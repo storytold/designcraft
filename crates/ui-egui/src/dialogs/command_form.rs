@@ -5,7 +5,7 @@
 
 use super::framework::Form;
 use super::text_forms::{Attrs, check, field, message, select_at, text_of};
-use super::{CommandField, Dialog, command_fields, humanize};
+use super::{CommandField, Dialog, dialog_command_fields, humanize};
 use crate::DesignApp;
 use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui_widgets::form::FieldGroup;
@@ -26,7 +26,7 @@ fn command_form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
     let lang = app.ui.language.clone();
     let lang = lang.as_str();
     let command = d.id.strip_prefix("cmd:").unwrap_or_default().to_owned();
-    let fields = command_fields(designcraft_engine::find_command(&command).map_or("", |c| c.params));
+    let fields = dialog_command_fields(&command, d, designcraft_engine::find_command(&command).map_or("", |c| c.params));
     let none = Value::Null;
     let a = Attrs::new("", &none);
     // The document's layouts, for a parameter that names one: it is picked from them, not typed.
@@ -116,7 +116,7 @@ mod tests {
     /// type, so it is a text field the command reads as JSON, as in the native form.
     #[test]
     fn command_form_edits_the_documented_parameters_and_ok_runs_the_command() {
-        let fields = command_fields(designcraft_engine::find_command("file.new").unwrap().params);
+        let fields = super::super::command_fields(designcraft_engine::find_command("file.new").unwrap().params);
         assert!(fields.iter().any(|f| f.key == "title") && fields.iter().any(|f| f.key == "primaryTextFrame" && f.boolean), "{fields:?}");
         let mut app = kit::app(1, false);
         app.ui.dialog = Some(Dialog::new("cmd:file.new", json!({})));
@@ -158,5 +158,33 @@ mod tests {
         assert!(is_generic("cmd:file.new"));
         assert!(!is_generic(super::super::STEP_AND_REPEAT) && !is_generic(super::super::TOC) && !is_generic(super::super::CORNER_OPTIONS));
         assert!(!is_generic("insertTable"));
+    }
+
+    /// Guards the dual-shape `layout.pages.move` dialog: single-page drafts keep `From`/`To`, while multi-page drafts
+    /// render `Pages`/`Before`/`After`/`To` and move the group together in one undo step.
+    #[test]
+    fn move_pages_group_form_renders_and_moves_selected_pages() {
+        let params = designcraft_engine::find_command("layout.pages.move").unwrap().params;
+        let single_keys: Vec<_> =
+            dialog_command_fields("layout.pages.move", &Dialog::new("cmd:layout.pages.move", json!({"from": 0, "to": 0})), params)
+                .into_iter()
+                .map(|f| f.key)
+                .collect();
+        assert_eq!(single_keys, ["from", "to"]);
+
+        let mut app = kit::app(4, false);
+        let orig: Vec<_> = (0..4).map(|i| app.session.active().unwrap().doc.page(i).unwrap().id).collect();
+        app.ui.dialog = Some(Dialog::new("cmd:layout.pages.move", json!({"pages": [1, 3]})));
+        let mut h = kit::harness(app);
+        kit::type_into(&mut h, "Before", 0, "0");
+        kit::click(&mut h, &[Role::Button], "OK", 0);
+        assert!(h.state().ui.dialog.is_none());
+        let doc = &h.state().session.active().unwrap().doc;
+        let ids: Vec<_> = (0..4).map(|i| doc.page(i).unwrap().id).collect();
+        assert_eq!(ids, [orig[1], orig[3], orig[0], orig[2]]);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        let doc = &h.state().session.active().unwrap().doc;
+        let ids: Vec<_> = (0..4).map(|i| doc.page(i).unwrap().id).collect();
+        assert_eq!(ids, orig);
     }
 }

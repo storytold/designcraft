@@ -341,12 +341,10 @@ fn a_repeated_value_flag_keeps_the_last_value() {
     let second = at(&["--page", "1"], "p1.png");
     assert_ne!(second, one, "page 1 of the sample is not page 0");
     assert_eq!(at(&["--page", "1", "--page", "0"], "p10.png"), one, "the last --page won");
-    // `--connect` and `--port`: the address the error names says it.
+    // `--port`: the address the error names says it.
     let (a, b) = (closed_port(), closed_port());
-    for args in [vec!["mcp", "--connect", &a, "--connect", &b], vec!["app", "--port", &a, "--port", &b, "document.list"]] {
-        let err = run(&args).failed(&format!("{args:?}"));
-        assert!(err.contains(&format!("127.0.0.1:{b}")), "{args:?} dialled the last port: {err:?}");
-    }
+    let err = run(&["app", "--port", &a, "--port", &b, "document.list"]).failed("--port twice");
+    assert!(err.contains(&format!("127.0.0.1:{b}")), "dialled the last port: {err:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

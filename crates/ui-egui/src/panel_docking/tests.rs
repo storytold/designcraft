@@ -1501,6 +1501,34 @@ fn default_layout_floats_keep_their_window_ids() {
 }
 
 #[test]
+fn wayland_keeps_the_floating_character_panel_in_the_main_window() {
+    use craft_host::target::{Backend, WindowChrome};
+    use craft_ui_widgets::runtime::{env::RootEnv, frame};
+
+    let ctx = egui::Context::default();
+    ctx.set_embed_viewports(false);
+    crate::framework_transform::install_with(&ctx, WindowChrome::Native, Backend::Wayland);
+    frame::set_input(&ctx, frame::FrameInput::new(RootEnv::new()));
+
+    let mut app = app();
+    app.run("file.new", json!({})).unwrap();
+    app.run("window.panel.float", json!({"panel": "character", "x": 200, "y": 160})).unwrap();
+    let language = app.ui.language.clone();
+    let mut h = Harness::builder()
+        .with_context(ctx)
+        .with_context_setup(move |ctx| {
+            crate::theme::install_fonts(ctx, &language);
+        })
+        .with_size(vec2(1280.0, 800.0))
+        .build_ui_state(|ui, app| super::show(app, ui), app);
+    h.state_mut().run("app.characterPanel", json!({})).unwrap();
+    h.run_steps(6);
+
+    assert!(super::native_viewports(h.state(), &h.ctx).is_empty());
+    assert!(h.ctx.content_rect().contains(tab_rect(&h, "character").center()));
+}
+
+#[test]
 fn dialogs_about_and_quick_apply_block_native_floating_windows() {
     let mut app = app();
     assert!(!modal_open(&app));

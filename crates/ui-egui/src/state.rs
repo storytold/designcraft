@@ -82,6 +82,18 @@ pub enum ScreenMode {
     Presentation,
 }
 
+/// Pages selected in the Pages panel for one document (session-only; never carries over to
+/// another document).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PagesSelection {
+    pub uid: u64,
+    pub identity_epoch: u64,
+    pub removal_seq: u64,
+    pub checked_revision: u64,
+    pub pages: Vec<designcraft_doc::PageId>,
+    pub anchor: Option<designcraft_doc::PageId>,
+}
+
 /// A saved workspace: which bars show and where the panels are.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -244,6 +256,10 @@ pub struct UiState {
     /// document it belongs to (a selection never carries over to another document or session).
     #[serde(skip)]
     pub pages_selected_parent: Option<(u64, designcraft_doc::SpreadId)>,
+    /// Pages selected in the Pages panel for one document (session-only; never carries over to
+    /// another document or session).
+    #[serde(skip)]
+    pub pages_selection: Option<PagesSelection>,
     /// The Pages panel's Panel Options.
     pub pages_panel: panels::pages::PanelOptions,
     /// Edit › Color Settings (re-applied at start).
@@ -460,6 +476,7 @@ impl Default for UiState {
             skip_delete_pages_warning: false,
             pages_parents_height: None,
             pages_selected_parent: None,
+            pages_selection: None,
             pages_panel: Default::default(),
             color_settings: None,
             color_profiles: Vec::new(),

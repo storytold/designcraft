@@ -145,3 +145,82 @@ fn catalog_publication_refreshes_the_unchanged_canvas_and_discards_old_results()
     let _ = draw(&ctx, &mut app);
     assert_eq!(app.canvas.pixels_generation, ready, "the completed catalog does not rerender an unchanged canvas every frame");
 }
+
+#[test]
+fn catalog_publication_moves_cached_inline_wrap_outline() {
+    const CHILD: &str = "DESIGNCRAFT_INITIAL_FONT_WRAP_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "initial_font_catalog::catalog_publication_moves_cached_inline_wrap_outline", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let db = FontDb::global();
+    let dir = tempfile::tempdir().unwrap();
+    // Bundled Source Sans 3 'i' is narrow, while `font_with_names` maps 'i' to 'X' in style
+    // "Wide Catalog Only", widening the text run once system font discovery finishes.
+    let bytes = designcraft_fonts::testing::font_with_names(
+        &[(1, FALLBACK_FAMILY), (2, "Wide Catalog Only"), (16, FALLBACK_FAMILY), (17, "Wide Catalog Only")],
+        &['i'],
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("WideLater.ttf"), bytes).unwrap();
+    let ctx = egui::Context::default();
+    let draw_wrap_rects = |ctx: &egui::Context, app: &mut DesignApp, want: &egui::epaint::ColorMode| -> Vec<egui::Rect> {
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0))), ..Default::default() },
+                |ui| canvas::show(app, ui),
+            );
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Path(p) if &p.stroke.color == want && p.points.len() >= 2 => Some(egui::Rect::from_points(&p.points)),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let (mut app, shown_doc, want, before_rect) = db
+        .during_initial_catalog(vec![dir.path().to_path_buf()], || {
+            let _ = designcraft_ui_egui::theme::install_fonts(&ctx, "en");
+            let mut app = DesignApp::new(Session::new(), Services::default());
+            app.canvas.worker_started = true;
+            app.run("file.new", json!({})).unwrap();
+            let made = app.run("frame.create", json!({"rect":[36,36,420,180],"content":"text","text":"iiiiiiiiii","caret":false})).unwrap();
+            let sid = designcraft_doc::StoryId(made["story"].as_u64().unwrap());
+            Arc::make_mut(&mut app.session.doc_mut().unwrap().doc).story_mut(sid).unwrap().format_chars(0..10, |f| {
+                f.over.font_family = Some(FALLBACK_FAMILY.into());
+                f.over.font_style = Some("Wide Catalog Only".into());
+            });
+            let box_id = app.run("frame.create", json!({"rect": [0, 0, 20, 20]})).unwrap()["id"].as_u64().unwrap();
+            app.run("object.textWrap", json!({"ids": [box_id], "mode": "boundingBox", "offset": 6})).unwrap();
+            app.run("anchored.insert", json!({"ids": [box_id], "story": sid.0, "pos": 10})).unwrap();
+            app.run("edit.deselectAll", json!({})).unwrap();
+            let shown_doc = app.session.doc().unwrap().doc.clone();
+            let [r, g, b] = shown_doc.layer(shown_doc.default_layer()).unwrap().color;
+            let want = egui::epaint::ColorMode::Solid(egui::Color32::from_rgb(r, g, b).gamma_multiply(0.65));
+            let rects = draw_wrap_rects(&ctx, &mut app, &want);
+            assert_eq!(rects.len(), 1, "wrap outline must be painted and cached before catalog completion: {rects:?}");
+            (app, shown_doc, want, rects[0])
+        })
+        .expect("the subprocess must own a fresh initial catalog");
+    assert!(db.system_fonts_cataloged());
+    let doc_key = app.canvas.shown.unwrap().doc;
+    let after_rects = draw_wrap_rects(&ctx, &mut app, &want);
+    assert_eq!(app.canvas.shown.unwrap().doc, doc_key, "catalog completion does not change the document revision");
+    assert!(Arc::ptr_eq(&shown_doc, &app.session.doc().unwrap().doc), "catalog completion is not a document edit");
+    assert_eq!(after_rects.len(), 1, "wrap outline remains visible after catalog completion");
+    assert!(
+        after_rects[0].min.x > before_rect.min.x + 10.0,
+        "cached wrap outline must move right with the widened text run: before={before_rect:?}, after={:?}",
+        after_rects[0]
+    );
+}

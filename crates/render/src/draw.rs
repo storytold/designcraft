@@ -26,6 +26,12 @@ fn draw_body_fill(ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, x
     }
 }
 
+/// Whether the render skips `it`: hidden itself, in the render options, or non-printing in a
+/// printing render.
+fn skipped(f: &Frame, it: &Item) -> bool {
+    it.hidden || f.opts.hidden.contains(&it.id) || f.opts.printing_only && it.nonprinting
+}
+
 /// Each item spread `sr` draws at the top level, in drawing order (layers back to front; within
 /// each layer parent items first), with its transform to the spread and where it shows.
 fn each_top_item(doc: &Document, sr: SpreadRef, opts: &RenderOptions, mut visit: impl FnMut(&Item, Affine, ShownOn)) {
@@ -67,18 +73,22 @@ pub(crate) fn wanted_images(f: &Frame, sr: SpreadRef, out: &mut Vec<images::Want
     if f.opts.quality == DisplayQuality::Fast {
         return;
     }
-    each_top_item(f.doc, sr, f.opts, |it, parent, _| wanted_in(f, it, parent, 0, out));
+    each_top_item(f.doc, sr, f.opts, |it, parent, _| wanted_in(f, it, parent, 0, 0.0, out));
 }
 
-fn wanted_in(f: &Frame, it: &Item, parent: Affine, depth: usize, out: &mut Vec<images::Want>) {
+/// `reach`: how far (spread space) the shadows and glows of the groups around `it` extend what
+/// shows of it, as their silhouette passes draw it with the visible area widened by that.
+fn wanted_in(f: &Frame, it: &Item, parent: Affine, depth: usize, reach: f64, out: &mut Vec<images::Want>) {
     // As deep as draw_item draws.
     if depth >= 64 || it.hidden || f.opts.hidden.contains(&it.id) || f.opts.printing_only && it.nonprinting {
         return;
     }
     let xf = parent * it.xf;
     if !it.children().is_empty() && !it.has_nested_items() {
+        let own =
+            if it.effects.any() && f.opts.quality != DisplayQuality::Fast { fx::outset_scaled(it, fx::max_scale(xf).unwrap_or(1.0)) } else { 0.0 };
         for c in it.shown_children() {
-            wanted_in(f, c, xf, depth + 1, out);
+            wanted_in(f, c, xf, depth + 1, reach + own, out);
         }
         return;
     }
@@ -87,7 +97,8 @@ fn wanted_in(f: &Frame, it: &Item, parent: Affine, depth: usize, out: &mut Vec<i
     let stroke = it.stroke.extent() * scale;
     let vb = xf.transform_rect_bbox(it.inner_bounds()).inflate(stroke + 2.0, stroke + 2.0);
     let fx_outset = if it.effects.any() && f.opts.quality != DisplayQuality::Fast { fx::outset_scaled(it, scale) } else { 0.0 };
-    if !rect_overlaps(vb.inflate(fx_outset, fx_outset), f.visible) {
+    let outset = fx_outset.max(reach);
+    if !rect_overlaps(vb.inflate(outset, outset), f.visible) {
         return;
     }
     match &it.content {
@@ -103,7 +114,7 @@ fn wanted_in(f: &Frame, it: &Item, parent: Affine, depth: usize, out: &mut Vec<i
         }
         Content::Group { items } if it.has_nested_items() => {
             for c in items {
-                wanted_in(f, c, xf, depth + 1, out);
+                wanted_in(f, c, xf, depth + 1, reach, out);
             }
         }
         _ => {}
@@ -176,39 +187,42 @@ impl Renderer {
 
     /// A group: children carry their own transforms relative to the group.
     fn draw_group(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, xf: Affine, page: ShownOn) {
-        // Isolate Blending / Knockout: the group is its own layer (blend modes stop at it).
-        let layered = it.opacity < 0.999 || it.blend != DcBlend::Normal || it.isolate || it.knockout;
+        // Opacity and blend mode: the group is one layer, shadow and glow included.
+        let layered = it.opacity < 0.999 || it.blend != DcBlend::Normal;
         if layered {
             ctx.set_transform(Affine::IDENTITY);
             ctx.push_layer(None, Some(blend_mode(it.blend)), Some(it.opacity), None, None);
         }
+        // Drop shadow and outer glow: cast by the group's objects together, unless they lie too far
+        // outside the view to reach it. Not in a layer of their own: they blend with what is behind
+        // the group, whether its objects are isolated or not.
+        let e = &it.effects;
+        let mut below = f.opts.quality != DisplayQuality::Fast && !self.bare && (e.drop_shadow.on || e.outer_glow.on);
+        if below {
+            let reach = fx::group_reach(it, xf);
+            let outset = fx::outset_scaled(it, fx::max_scale(xf).unwrap_or(1.0));
+            below = rect_overlaps(reach.inflate(outset, outset), f.visible);
+            if below {
+                let bp = it.path.to_bezpath();
+                self.draw_below(ctx, f, fx::Caster { it, bp: &bp, xf, page }, reach);
+            }
+        }
         // Gradient feather: the group's objects drawn together, then faded as one.
         let feather = it.effects.gradient_feather.on && f.opts.quality != DisplayQuality::Fast;
-        if feather {
+        // Isolate Blending / Knockout: the group's objects are their own layer (blend modes stop at
+        // it), above the group's shadow and glow. A knockout group's objects clear what is behind
+        // them there, so only their siblings, not the effect.
+        let isolated = it.isolate || it.knockout;
+        let own_layer = feather || isolated && (below || !layered);
+        if own_layer {
             ctx.set_transform(Affine::IDENTITY);
             ctx.push_layer(None, None, None, None, None);
         }
-        if it.knockout {
-            // Knockout: each object first clears its area of those behind it, so it composites
-            // with the group's backdrop rather than with its siblings.
-            for c in it.shown_children() {
-                if !c.hidden {
-                    ctx.set_transform(Affine::IDENTITY);
-                    ctx.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::DestOut)), None, None, None);
-                    ctx.set_transform(f.view * xf * c.xf);
-                    ctx.set_paint(peniko::Color::BLACK);
-                    ctx.fill_path(&c.path.to_bezpath());
-                    ctx.pop_layer();
-                }
-                self.draw_item(ctx, f, c, xf, page);
-            }
-        } else {
-            for c in it.shown_children() {
-                self.draw_item(ctx, f, c, xf, page);
-            }
-        }
+        self.draw_children(ctx, f, it, xf, page);
         if feather {
             fx::gradient_feather_mask(ctx, f, it, xf);
+        }
+        if own_layer {
             ctx.pop_layer();
         }
         if layered {
@@ -216,12 +230,30 @@ impl Renderer {
         }
     }
 
+    /// A group's objects in order; in a knockout group each object first clears its area of those
+    /// behind it, so it composites with the group's backdrop rather than with its siblings.
+    pub(crate) fn draw_children(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, xf: Affine, page: ShownOn) {
+        for c in it.shown_children() {
+            // An object the render skips clears nothing.
+            if it.knockout && !skipped(f, c) {
+                ctx.set_transform(Affine::IDENTITY);
+                ctx.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::DestOut)), None, None, None);
+                ctx.set_transform(f.view * xf * c.xf);
+                ctx.set_paint(peniko::Color::BLACK);
+                ctx.fill_path(&c.path.to_bezpath());
+                ctx.pop_layer();
+            }
+            self.draw_item(ctx, f, c, xf, page);
+        }
+    }
+
     fn draw_item_inner(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, parent: Affine, page: ShownOn) {
-        if it.hidden || f.opts.hidden.contains(&it.id) || f.opts.printing_only && it.nonprinting {
+        if skipped(f, it) {
             return;
         }
         let xf = parent * it.xf;
-        // The stroke and the effects' growth are drawn through `xf`, which stretches them.
+        // The stroke is drawn through `xf`, which stretches it, and the effects' growth is measured
+        // with its largest stretch.
         let scale = fx::max_scale(xf).unwrap_or(1.0);
         let stroke = it.stroke.extent() * scale;
         let vb = xf.transform_rect_bbox(it.inner_bounds()).inflate(stroke + 2.0, stroke + 2.0);
@@ -233,16 +265,16 @@ impl Renderer {
         }
         // Composed text stays inside its frame apart from glyph overhang (italics, swashes, big
         // initials), so text frames get a margin rather than being exempt from culling.
-        let margin = match it.content {
-            Content::Text(_) => 36.0 + 0.25 * vb.width().max(vb.height()),
-            _ => 0.0,
-        };
-        let effects = it.effects.any() && f.opts.quality != DisplayQuality::Fast;
+        let margin = fx::text_margin(it, vb);
+        let effects = it.effects.any() && f.opts.quality != DisplayQuality::Fast && !self.bare;
         let fx_outset = if effects { fx::outset_scaled(it, scale) } else { 0.0 };
         if !rect_overlaps(vb.inflate(margin + fx_outset, margin + fx_outset), f.visible) {
             return;
         }
-        self.stats.items += 1;
+        // A group's silhouette passes draw its objects again: they count once.
+        if !self.bare {
+            self.stats.items += 1;
+        }
         let bp = if it.corners.is_none() { it.path.to_bezpath() } else { corners::apply(&it.path, &it.corners) };
         let layered = it.opacity < 0.999 || it.blend != DcBlend::Normal;
         if layered {
@@ -251,6 +283,9 @@ impl Renderer {
         }
         if effects {
             self.draw_item_fx(ctx, f, it, &bp, xf, page);
+        } else if self.bare {
+            // In a group's silhouette its objects paint as they show: feathered, without the rest.
+            self.draw_faded(ctx, f, it, &bp, xf, page);
         } else {
             self.draw_body(ctx, f, it, &bp, xf, page);
         }
@@ -261,7 +296,7 @@ impl Renderer {
 
     /// The composed story for a frame (memoised for the current render: the cache lookup
     /// validates the whole thread each time).
-    fn story(&mut self, f: &Frame, sid: StoryId, page: ShownOn) -> Arc<ComposedStory> {
+    pub(crate) fn story(&mut self, f: &Frame, sid: StoryId, page: ShownOn) -> Arc<ComposedStory> {
         let key = (sid, page);
         if let Some(cs) = self.stories.get(&key) {
             return cs.clone();
