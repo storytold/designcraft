@@ -132,6 +132,12 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
             app.session.selection_has_list(if id == "list.bullets" { designcraft_doc::ListType::Bullets } else { designcraft_doc::ListType::Numbers })
         }
         "window.controlBar" => app.ui.control_bar && app.ui.hidden_panels == 0,
+        "window.controlBarDock" => match params.get("dock").and_then(Value::as_str) {
+            Some("top") => app.ui.control_bar_dock == crate::ControlBarDock::Top,
+            Some("bottom") => app.ui.control_bar_dock == crate::ControlBarDock::Bottom,
+            None => app.ui.control_bar_dock == crate::ControlBarDock::Bottom,
+            Some(_) => return None,
+        },
         "window.split" => app.split,
         "window.newWindow" => app.second_window,
         "view.proofColors" => app.ui.proof_colors,

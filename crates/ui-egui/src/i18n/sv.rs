@@ -3166,6 +3166,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Duplicate Spreads at End of Document", "Duplicera uppslag i slutet av dokumentet"),
     ("Ruby Adjusts Leading", "Ruby justerar radavstånd"),
     ("These settings are saved as you change them; Cancel doesn't undo them.", "Inställningarna sparas när du ändrar dem; Avbryt ångrar dem inte."),
+    ("Control: Dock at Bottom", "Kontroll: docka längst ned"),
 ];
 
 pub(super) const CONTEXT: &[(&str, &str, &str)] = &[

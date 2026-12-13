@@ -4375,3 +4375,66 @@ fn the_object_styles_command_opens_the_object_styles_panel() {
     run_ui(&mut app, "app.objectStylesPanel", &json!({})).unwrap().unwrap();
     assert!(crate::panel_docking::showing(&app, "objectStyles"));
 }
+
+#[test]
+fn control_bar_dock_command_workspaces_preferences_and_control_channel() {
+    use crate::ControlBarDock;
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Top);
+    assert_eq!(checked(&app, "window.controlBarDock", &Value::Null), Some(false));
+    assert_eq!(checked(&app, "window.controlBarDock", &json!({"dock": "top"})), Some(true));
+    assert_eq!(checked(&app, "window.controlBarDock", &json!({"dock": "bottom"})), Some(false));
+
+    // Toggle, explicit top/bottom, and invalid value rejection.
+    assert_eq!(run_ui(&mut app, "window.controlBarDock", &json!({})).unwrap().unwrap(), json!("bottom"));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+    assert_eq!(checked(&app, "window.controlBarDock", &Value::Null), Some(true));
+    assert_eq!(checked(&app, "window.controlBarDock", &json!({"dock": "bottom"})), Some(true));
+    assert!(run_ui(&mut app, "window.controlBarDock", &json!({"dock": "left"})).unwrap().is_err());
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+    assert_eq!(run_ui(&mut app, "window.controlBarDock", &json!({"dock": "top"})).unwrap().unwrap(), json!("top"));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Top);
+
+    // Custom workspaces capture/restore/reset control_bar_dock, while panelLocations: false and built-in workspaces preserve the user's choice.
+    app.ui.control_bar = true;
+    app.ui.control_bar_dock = ControlBarDock::Bottom;
+    run_ui(&mut app, "window.newWorkspace", &json!({"name": "BottomDock"})).unwrap().unwrap();
+    run_ui(&mut app, "window.workspace", &json!({"name": "Essentials Classic"})).unwrap().unwrap();
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom, "built-in workspaces preserve the user's dock position");
+    app.ui.control_bar_dock = ControlBarDock::Top;
+    run_ui(&mut app, "window.newWorkspace", &json!({"name": "MenusOnly", "panelLocations": false})).unwrap().unwrap();
+    app.ui.control_bar_dock = ControlBarDock::Bottom;
+    run_ui(&mut app, "window.workspace", &json!({"name": "MenusOnly"})).unwrap().unwrap();
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom, "panelLocations: false leaves dock position alone");
+    app.ui.control_bar_dock = ControlBarDock::Top;
+    run_ui(&mut app, "window.workspace", &json!({"name": "BottomDock"})).unwrap().unwrap();
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+    app.ui.control_bar_dock = ControlBarDock::Top;
+    run_ui(&mut app, "window.resetWorkspace", &json!({})).unwrap().unwrap();
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+
+    // Saved JSON backward compatibility: missing field defaults to Top; Bottom round-trips.
+    let old_ui: crate::UiState = serde_json::from_str("{}").unwrap();
+    assert_eq!(old_ui.control_bar_dock, ControlBarDock::Top);
+    let old_ws: crate::SavedWorkspace = serde_json::from_value(json!({"name": "Legacy"})).unwrap();
+    assert_eq!(old_ws.control_bar_dock, ControlBarDock::Top);
+    let saved_json = serde_json::to_value(&app.ui).unwrap();
+    let roundtrip: crate::UiState = serde_json::from_value(saved_json).unwrap();
+    assert_eq!(roundtrip.control_bar_dock, ControlBarDock::Bottom);
+
+    // Control channel: ui.set {controlBarDock} and ui.inspect.
+    let ctx = egui::Context::default();
+    let call = |app: &mut crate::DesignApp, method: &str, params: Value| {
+        let (req, _) = crate::control::ControlRequest::new(method, params);
+        match crate::control::handle(app, &ctx, &req) {
+            crate::control::Outcome::Done(v) => v,
+            crate::control::Outcome::Screenshot { .. } => panic!("unexpected screenshot"),
+        }
+    };
+    assert_eq!(call(&mut app, "ui.set", json!({"controlBarDock": "top"}))["ok"], json!(true));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Top);
+    assert_eq!(call(&mut app, "ui.set", json!({"controlBarDock": "bottom"}))["ok"], json!(true));
+    assert_eq!(call(&mut app, "ui.inspect", json!({}))["result"]["ui"]["controlBarDock"], json!("bottom"));
+    assert_eq!(call(&mut app, "ui.set", json!({"controlBarDock": "side"}))["ok"], json!(false));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+}

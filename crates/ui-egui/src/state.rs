@@ -91,6 +91,39 @@ pub enum ScreenMode {
     Presentation,
 }
 
+/// Where the Control panel docks in the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ControlBarDock {
+    #[default]
+    Top,
+    Bottom,
+}
+
+impl ControlBarDock {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "top" => Some(Self::Top),
+            "bottom" => Some(Self::Bottom),
+            _ => None,
+        }
+    }
+
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+        }
+    }
+}
+
 /// Pages selected in the Pages panel for one document (session-only; never carries over to
 /// another document).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -109,6 +142,7 @@ pub struct PagesSelection {
 pub struct SavedWorkspace {
     pub name: String,
     pub control_bar: bool,
+    pub control_bar_dock: ControlBarDock,
     pub task_bar: bool,
     pub task_bar_pin: Option<[f32; 2]>,
     pub tools_double_column: bool,
@@ -373,6 +407,7 @@ pub struct UiState {
     #[serde(deserialize_with = "prefs::lenient_sets")]
     pub shortcut_sets: craft_keymap::Profiles,
     pub control_bar: bool,
+    pub control_bar_dock: ControlBarDock,
     pub tools_double_column: bool,
     /// The front tab of the default layout's Properties · Pages · Layers group. `dock_tab`,
     /// `open_panel`, `floating`, `dock_expanded` and `icon_groups` describe a workspace's
@@ -562,6 +597,7 @@ impl Default for UiState {
             shortcuts: Default::default(),
             shortcut_sets: Default::default(),
             control_bar: false,
+            control_bar_dock: ControlBarDock::Top,
             tools_double_column: false,
             dock_tab: "properties".into(),
             open_panel: None,
