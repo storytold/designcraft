@@ -7,6 +7,43 @@ use serde_json::{Value, json};
 use super::{CommandSpec, bad, cmd, has_doc, has_text, ok};
 use crate::{Result, Session};
 
+/// The endnote whose text in the endnote frame holds the caret: (its story, its id). A caret at either end of an
+/// endnote's text is in it, so one that has just typed the last character still is.
+fn caret_endnote(s: &Session) -> Option<(StoryId, u64)> {
+    let st = s.active()?;
+    let t = st.selection.text?;
+    if t.cell.is_some() || st.doc.endnote_story != Some(t.story) {
+        return None;
+    }
+    st.doc.endnote_frame_spans().into_iter().find(|(_, _, r)| r.start <= t.focus && t.focus <= r.end).map(|(owner, id, _)| (owner, id))
+}
+
+fn in_endnote(s: &Session) -> std::result::Result<(), String> {
+    has_text(s)?;
+    caret_endnote(s).map(|_| ()).ok_or_else(|| "the insertion point is not in endnote text".into())
+}
+
+/// Type › Go to Endnote Reference: the caret goes from the endnote's text to just after its reference.
+fn go_to_reference(s: &mut Session, _: &Value) -> Result<Value> {
+    const ID: &str = "endnote.goToReference";
+    let (owner, id) = caret_endnote(s).ok_or_else(|| bad(ID, "the insertion point is not in endnote text"))?;
+    let st = s.doc_mut()?;
+    let t = st.selection.text.ok_or_else(|| bad(ID, "no caret"))?;
+    let story = st.doc.story(owner).ok_or_else(|| bad(ID, "no such story"))?;
+    let k = story.endnotes.iter().position(|n| n.id == id).ok_or_else(|| bad(ID, format!("no endnote {id}")))?;
+    let at = story
+        .text
+        .match_indices(designcraft_doc::ENDNOTE_REF)
+        .nth(k)
+        .map(|(i, _)| i)
+        .ok_or_else(|| bad(ID, format!("endnote {id} has no reference in the text")))?;
+    let pos = at + designcraft_doc::ENDNOTE_REF.len_utf8();
+    st.selection.text = Some(TextSel { story: owner, anchor: pos, focus: pos, cell: None, ..t });
+    st.bump_revision();
+    s.typing_format = None;
+    Ok(json!({"story": owner.0, "pos": pos}))
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -17,6 +54,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{text?} — a reference at the insertion point; the first one makes the endnote frame on a new last page → {story, id, frame}",
             has_text,
             insert
+        ),
+        cmd!(
+            noundo "endnote.goToReference",
+            "Go to Endnote Reference",
+            ["Type"],
+            None,
+            "{} — from endnote text in the endnote frame, puts the caret after the endnote's reference",
+            in_endnote,
+            go_to_reference
         ),
         cmd!("endnote.edit", "Edit Endnote", [], None, "{story, id, text}", has_doc, |s, p| {
             let (sid, id) = target(p)?;
@@ -300,6 +346,37 @@ mod tests {
         s.execute("endnote.insert", &json!({"text": "Earlier"})).unwrap();
         s.execute("text.insert", &json!({"text": "!"})).unwrap();
         assert_eq!(shown(&s), "Endnotes\n1\tEarlier!\n2\tOne Two");
+    }
+
+    /// Go to Endnote Reference: from an endnote's text in the endnote frame, the caret goes to just after that
+    /// endnote's reference in the body text; elsewhere it does not apply.
+    #[test]
+    fn go_to_endnote_reference_returns_to_just_after_the_reference() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha beta gamma."})).unwrap();
+        let body = StoryId(a["story"].as_u64().unwrap());
+        // Two endnotes; Insert Endnote puts the caret in the new endnote's text, where the user types it.
+        for at in [5, 11] {
+            s.execute("text.select", &json!({"story": body.0, "anchor": at, "focus": at})).unwrap();
+            s.execute("endnote.insert", &json!({})).unwrap();
+            s.execute("text.insert", &json!({"text": format!("Note at {at}.")})).unwrap();
+        }
+        let caret = |s: &Session| s.doc().unwrap().selection.text.map(|t| (t.story, t.focus, t.cell.is_none())).unwrap();
+        let refs: Vec<usize> = s.doc().unwrap().doc.stories[&body].text.match_indices(designcraft_doc::ENDNOTE_REF).map(|(i, _)| i).collect();
+        let after = |k: usize| refs[k] + designcraft_doc::ENDNOTE_REF.len_utf8();
+        s.execute("endnote.goToReference", &json!({})).unwrap();
+        assert_eq!(caret(&s), (body, after(1), true), "back after the second endnote's reference, in the body text");
+        // From the first endnote's text, in the frame: back after the first reference.
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        let shown = s.doc().unwrap().doc.stories[&esid].text.clone();
+        let first = shown.find("Note at 5.").unwrap() + 2;
+        s.execute("text.select", &json!({"story": esid.0, "anchor": first, "focus": first})).unwrap();
+        s.execute("endnote.goToReference", &json!({})).unwrap();
+        assert_eq!(caret(&s), (body, after(0), true));
+        // In the body text it does not apply, and the caret stays.
+        assert!(s.execute("endnote.goToReference", &json!({})).is_err());
+        assert_eq!(caret(&s), (body, after(0), true));
     }
 
     /// Where the endnote frame's text repeats, comparing it before and after an edit can't tell where the edit was; the
