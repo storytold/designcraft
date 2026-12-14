@@ -445,6 +445,119 @@ fn word_footnotes_follow_style_mapping_and_remove_styles() {
     assert_eq!(n.format_after(0).over.font_style, None, "and its local formatting");
 }
 
+/// Placing a Word file with footnotes into a document that has none makes the footnotes' style the
+/// document's footnote paragraph style, so one style controls the book's footnotes. A style the
+/// document already has is kept, and a file without footnotes changes nothing.
+#[test]
+fn word_footnote_style_becomes_the_footnote_options_style() {
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let styles = format!(
+        r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+           <w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/></w:style></w:styles>"#
+    );
+    let body = |notes: bool| {
+        let r = if notes { r#"<w:r><w:footnoteReference w:id="1"/></w:r>"# } else { "" };
+        format!(r#"<w:document {W}><w:body><w:p><w:r><w:t>Body</w:t></w:r>{r}</w:p></w:body></w:document>"#)
+    };
+    let footnotes = format!(
+        r#"<w:footnotes {W}><w:footnote w:id="1"><w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr>
+           <w:r><w:footnoteRef/></w:r><w:r><w:t>Note</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+    );
+    let b64 = |notes: bool| {
+        super::super::file::base64_encode(&super::word_package_with_footnotes(&body(notes), &styles, if notes { &footnotes } else { "" }))
+    };
+    let basic = designcraft_doc::story::BASIC_PARAGRAPH;
+    let opt = |s: &Session| s.doc().unwrap().doc.footnote_options.para_style.clone();
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("file.place", &json!({"base64": b64(false), "name": "a.docx"})).unwrap();
+    assert_eq!(opt(&s), basic, "no footnotes: nothing changes");
+    assert_eq!(s.doc().unwrap().doc.story(StoryId(r["story"].as_u64().unwrap())).unwrap().paras[0].style, "Normal");
+
+    let r = s.execute("file.place", &json!({"base64": b64(true), "name": "a.docx", "rect": [72, 400, 300, 500]})).unwrap();
+    assert_eq!(opt(&s), "Footnote Text");
+    let st = s.doc().unwrap().doc.story(StoryId(r["story"].as_u64().unwrap())).unwrap().clone();
+    assert_eq!(st.notes[0].text.paras[0].style, "Footnote Text");
+    assert_ne!(st.paras[0].style, "Footnote Text", "the body keeps its own style");
+
+    // A footnote without a style of its own has the body's default one: not a footnote style.
+    let plain = footnotes.replace(r#"<w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr>"#, "");
+    let nostyle = super::super::file::base64_encode(&super::word_package_with_footnotes(&body(true), &styles, &plain));
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.place", &json!({"base64": nostyle, "name": "a.docx"})).unwrap();
+    assert_eq!(opt(&s), basic, "a footnote in the body's style adopts nothing");
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Notes"})).unwrap();
+    s.execute("footnote.options", &json!({"paraStyle": "Notes"})).unwrap();
+    s.execute("file.place", &json!({"base64": b64(true), "name": "a.docx"})).unwrap();
+    assert_eq!(opt(&s), "Notes", "a configured footnote style is respected");
+}
+
+/// The footnote style is the first footnote paragraph with one, not just the first footnote's
+/// first paragraph: an earlier footnote (or paragraph) in the body's style doesn't hide it.
+#[test]
+fn word_footnote_style_skips_notes_without_a_footnote_style() {
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let styles = format!(
+        r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+           <w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/></w:style></w:styles>"#
+    );
+    let body = format!(
+        r#"<w:document {W}><w:body><w:p><w:r><w:t>Body</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r>
+           <w:r><w:footnoteReference w:id="2"/></w:r></w:p></w:body></w:document>"#
+    );
+    let plain = r#"<w:p><w:r><w:t>Plain</w:t></w:r></w:p>"#;
+    let styled = r#"<w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr><w:r><w:t>Styled</w:t></w:r></w:p>"#;
+    let adopted = |first: &str, second: &str| {
+        let notes = format!(r#"<w:footnotes {W}><w:footnote w:id="1">{first}</w:footnote><w:footnote w:id="2">{second}</w:footnote></w:footnotes>"#);
+        let b64 = super::super::file::base64_encode(&super::word_package_with_footnotes(&body, &styles, &notes));
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.place", &json!({"base64": b64, "name": "a.docx"})).unwrap();
+        s.doc().unwrap().doc.footnote_options.para_style.clone()
+    };
+    assert_eq!(adopted(plain, styled), "Footnote Text", "a later footnote's style is found");
+    assert_eq!(adopted("<w:p/>", styled), "Footnote Text", "after an empty footnote");
+    assert_eq!(adopted(&format!("{plain}{styled}"), plain), "Footnote Text", "a later paragraph of the first footnote");
+    assert_eq!(adopted(plain, plain), designcraft_doc::story::BASIC_PARAGRAPH, "none has one: nothing is adopted");
+}
+
+/// A file whose Normal is customized and whose body paragraphs all name a style: a footnote
+/// without a style takes Normal (the file's default), which no body paragraph uses, so the body
+/// check doesn't catch it. It is still not a footnote style: a later styled footnote's is.
+#[test]
+fn word_footnote_style_skips_the_files_default_style() {
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let styles = format!(
+        r#"<w:styles {W}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:jc w:val="both"/></w:pPr></w:style>
+           <w:style w:type="paragraph" w:styleId="BodyText"><w:name w:val="Body Text"/></w:style>
+           <w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/></w:style></w:styles>"#
+    );
+    let body = format!(
+        r#"<w:document {W}><w:body><w:p><w:pPr><w:pStyle w:val="BodyText"/></w:pPr><w:r><w:t>Body</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r>
+           <w:r><w:footnoteReference w:id="2"/></w:r></w:p></w:body></w:document>"#
+    );
+    let plain = r#"<w:p><w:r><w:t>Plain</w:t></w:r></w:p>"#;
+    let styled = r#"<w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr><w:r><w:t>Styled</w:t></w:r></w:p>"#;
+    let adopted = |first: &str, second: &str, map: Value| {
+        let notes = format!(r#"<w:footnotes {W}><w:footnote w:id="1">{first}</w:footnote><w:footnote w:id="2">{second}</w:footnote></w:footnotes>"#);
+        let b64 = super::super::file::base64_encode(&super::word_package_with_footnotes(&body, &styles, &notes));
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.place", &json!({"base64": b64, "name": "a.docx", "styleMap": map})).unwrap();
+        s.doc().unwrap().doc.footnote_options.para_style.clone()
+    };
+    assert_eq!(adopted(plain, styled, json!({})), "Footnote Text");
+    assert_eq!(adopted("<w:p/>", styled, json!({})), "Footnote Text");
+    assert_eq!(adopted(plain, plain, json!({})), designcraft_doc::story::BASIC_PARAGRAPH, "only the default: nothing is adopted");
+    // The default style mapped to another one is still the default.
+    assert_eq!(adopted(plain, styled, json!({"Normal": "Basic Paragraph"})), "Footnote Text");
+}
+
 /// A Word file with two numbered lists (numIds 1 and 2) and `body` in its document.
 fn numbered_word_file(body: &str) -> Vec<u8> {
     use std::io::Write;
