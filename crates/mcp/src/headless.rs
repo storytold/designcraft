@@ -270,8 +270,8 @@ impl Headless {
         }
     }
 
-    /// `app.export {path, page?, scale?}`: PNG (or JPEG by extension) of one page, like the
-    /// app's Export Page as PNG.
+    /// `app.export {path, page?, scale?}`: PNG (or JPEG / JPEG XL by extension) of one page,
+    /// like the app's Export Page as PNG.
     fn export(&mut self, p: &Value) -> Result<Value, String> {
         let path = s(p, "path").ok_or("missing `path`")?;
         let st = self.session.active().ok_or("no document open")?;
@@ -281,8 +281,11 @@ impl Headless {
             .renderer
             .render_page(&st.doc, &self.session.cache, page, scale, false, &RenderOptions { printing_only: true, ..Default::default() })
             .ok_or_else(|| format!("no page {page}"))?;
-        let jpeg = craft_file_formats::detect(path, &[]) == Some(craft_file_formats::Format::Jpeg);
-        let bytes = if jpeg { img.to_jpeg(90) } else { img.to_png() };
+        let bytes = match craft_file_formats::detect(path, &[]) {
+            Some(craft_file_formats::Format::Jpeg) => img.to_jpeg(90),
+            Some(craft_file_formats::Format::Jxl) => img.to_jxl()?,
+            _ => img.to_png(),
+        };
         designcraft_engine::io::write_file(path, &bytes)?;
         Ok(json!({"path": path, "width": img.width, "height": img.height}))
     }

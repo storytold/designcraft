@@ -1,7 +1,7 @@
 //! Headless DesignCraft.
 //!
 //! ```text
-//! designcraft-cli run [--in FILE.designcraft|FILE.idml | --sample] [--cmd ID[=JSON]]... [--page N] [--scale S] [--pdf-options JSON] [--export OUT.png|.jpg|.pdf|.designcraft|.idml|.epub|.pptx|.html|.rtf|.txt] [--all-pages DIR]
+//! designcraft-cli run [--in FILE.designcraft|FILE.idml | --sample] [--cmd ID[=JSON]]... [--page N] [--scale S] [--pdf-options JSON] [--export OUT.png|.jpg|.jxl|.pdf|.designcraft|.idml|.epub|.pptx|.html|.rtf|.txt] [--all-pages DIR]
 //!                                      # --page, --scale and --pdf-options apply to the exports that follow them
 //!                                      # .rtf and .txt hold the story being edited or of the selected frame
 //! designcraft-cli commands [FILTER]   # list commands (JSON), optionally only ids/labels/menus containing FILTER
@@ -76,7 +76,7 @@ with `designcraft-cli describe COMMAND`.
 Options:
   --in FILE / --sample   open a document (.designcraft or .idml) or the sample first
   --save OUT             save as .designcraft after the script succeeds
-  --export OUT           export after the script succeeds (.pdf, .idml, .epub, .pptx, .png, .jpg); repeatable
+  --export OUT           export after the script succeeds (.pdf, .idml, .epub, .pptx, .png, .jpg, .jxl); repeatable
   --keep-going           run every step, recording failures as {"error": ...} results
 
 Prints {"completed": n, "results": [...]}, plus failedIndex / failedCommand / error and a
@@ -537,7 +537,7 @@ impl Export {
     fn of(out: &str) -> Result<Self, String> {
         let ext = std::path::Path::new(out).extension().and_then(std::ffi::OsStr::to_str).map(str::to_lowercase);
         Ok(match ext.as_deref() {
-            None | Some("png" | "jpg" | "jpeg") => Export::Image,
+            None | Some("png" | "jpg" | "jpeg" | "jxl") => Export::Image,
             Some("pdf") => Export::Pdf,
             Some("designcraft") => Export::Document,
             Some("idml") => Export::Command("file.exportIdml"),
@@ -547,7 +547,9 @@ impl Export {
             // The story being edited or of the selected frame.
             Some("rtf" | "txt") => Export::Command("file.exportText"),
             Some(_) => {
-                return Err(format!("--export {out}: unknown file type (.png, .jpg, .pdf, .designcraft, .idml, .epub, .pptx, .html, .rtf, .txt)"));
+                return Err(format!(
+                    "--export {out}: unknown file type (.png, .jpg, .jxl, .pdf, .designcraft, .idml, .epub, .pptx, .html, .rtf, .txt)"
+                ));
             }
         })
     }
@@ -748,7 +750,7 @@ fn handle_export(s: &mut Session, out: &str, page: usize, scale: f64, pdf_opts: 
     Ok(())
 }
 
-/// A page as PNG, or as JPEG for `.jpg` and `.jpeg`.
+/// A page as PNG, JPEG (`.jpg`/`.jpeg`), or lossless JPEG XL (`.jxl`).
 fn export(s: &mut Session, out: &str, page: usize, scale: f64) -> Result<(), String> {
     let st = s.doc().map_err(|e| e.to_string())?;
     let mut r = designcraft_render::Renderer::new();
@@ -756,8 +758,11 @@ fn export(s: &mut Session, out: &str, page: usize, scale: f64) -> Result<(), Str
     let img = r
         .render_page(&st.doc, &s.cache, page, scale, true, &designcraft_render::RenderOptions { printing_only: true, ..Default::default() })
         .ok_or("no such page")?;
-    let jpeg = craft_file_formats::detect(out, &[]) == Some(craft_file_formats::Format::Jpeg);
-    let bytes = if jpeg { img.to_jpeg(90) } else { img.to_png() };
+    let bytes = match craft_file_formats::detect(out, &[]) {
+        Some(craft_file_formats::Format::Jpeg) => img.to_jpeg(90),
+        Some(craft_file_formats::Format::Jxl) => img.to_jxl()?,
+        _ => img.to_png(),
+    };
     designcraft_engine::atomic::write_atomic(std::path::Path::new(out), &bytes).map_err(|e| format!("{out}: {e}"))?;
     let ms = t.elapsed().as_secs_f64() * 1000.0;
     eprintln!("wrote {out} ({}×{}, {ms:.1} ms, {} glyphs)", img.width, img.height, r.stats.glyphs);

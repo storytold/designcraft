@@ -705,7 +705,7 @@ fn file_name_of(name: &str) -> &str {
 /// EPS. A PDF can't (it may ask which page), nor can text, media or documents.
 pub(crate) fn is_cursor_image(name: &str) -> bool {
     std::path::Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| {
-        matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "svg" | "psd" | "eps")
+        matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "jxl" | "svg" | "psd" | "eps")
     })
 }
 

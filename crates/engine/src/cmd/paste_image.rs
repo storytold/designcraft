@@ -17,7 +17,7 @@ pub const MAX_PASTED_PIXELS: u64 = 64_000_000;
 const MAX_PASTED_BYTES: usize = 256 << 20;
 
 /// The extensions a pasted image's name may end in.
-pub const IMAGE_EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", "bmp"];
+pub const IMAGE_EXTENSIONS: [&str; 9] = ["png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", "bmp", "jxl"];
 
 /// The name a pasted bitmap gets in the Links panel when it comes with none.
 pub const PASTED_IMAGE_NAME: &str = "Pasted image.png";
@@ -28,7 +28,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Paste Image",
         [],
         None,
-        "{base64: an image file (PNG/JPEG/GIF/WebP/TIFF/BMP) as base64, name?: its name in the Links panel ending in an image extension (default \"Pasted image.png\"), spread?, at?: [x, y] (spread coords of the image's center; default the first page's center)} → {id, asset} — embedded; a selected empty frame takes the image, otherwise a new frame holds it at the size File › Place gives it (the resolution stored in the file, or one point per pixel when the file stores none) and at most 60% of the page width",
+        "{base64: an image file (PNG/JPEG/GIF/WebP/TIFF/BMP/JXL) as base64, name?: its name in the Links panel ending in an image extension (default \"Pasted image.png\"), spread?, at?: [x, y] (spread coords of the image's center; default the first page's center)} → {id, asset} — embedded; a selected empty frame takes the image, otherwise a new frame holds it at the size File › Place gives it (the resolution stored in the file, or one point per pixel when the file stores none) and at most 60% of the page width",
         has_doc,
         paste_image
     )]

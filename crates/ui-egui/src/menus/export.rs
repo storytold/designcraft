@@ -68,11 +68,44 @@ pub(super) fn export_png(app: &mut DesignApp, p: &Value) -> Result<Value, String
             &designcraft_render::RenderOptions { printing_only: true, rich_black: app.session.prefs.rich_black_output, ..Default::default() },
         )
         .ok_or("no such page")?;
-    let png = img.to_png();
+    let bytes = if craft_file_formats::detect(&path, &[]) == Some(craft_file_formats::Format::Jxl) { img.to_jxl()? } else { img.to_png() };
     match app.services.write.as_mut() {
-        Some(w) => w(&path, &png).map(|_| json!({"path": path, "width": img.width, "height": img.height})),
+        Some(w) => w(&path, &bytes).map(|_| json!({"path": path, "width": img.width, "height": img.height})),
         None => Err("no writer".into()),
     }
+}
+
+/// File › Export Page as JPEG XL…: export through `file.exportJxl` to `path`, else to a file the
+/// user picks (defaulting to the page currently in view).
+pub(super) fn export_jxl(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    let st = app.session.active().ok_or("no document")?;
+    let mut q = if p.is_object() { p.clone() } else { json!({}) };
+    let default_page = crate::canvas::current_page(app).unwrap_or(0);
+    let page = if q.get("spread").is_some_and(|v| !v.is_null()) {
+        default_page
+    } else {
+        let page = crate::control::page_index(&q, default_page, st.doc.page_count())?;
+        if let Some(o) = q.as_object_mut() {
+            o.insert("page".into(), json!(page));
+        }
+        page
+    };
+    let Some(path) = q.get("path").and_then(Value::as_str).map(str::to_string) else {
+        let name = if let Some(si) = q.get("spread").and_then(Value::as_u64) {
+            format!("{}-spread{}.jxl", st.doc.title, si.saturating_add(1))
+        } else {
+            format!("{}-p{}.jxl", st.doc.title, page.saturating_add(1))
+        };
+        return ask_then_export(app, &name, q, export_jxl);
+    };
+    if let Some(o) = q.as_object_mut() {
+        o.remove("path");
+    }
+    let r = app.run("file.exportJxl", q)?;
+    let bytes = designcraft_engine::cmd::base64_decode(r["base64"].as_str().unwrap_or_default());
+    let w = app.services.write.as_mut().ok_or("no writer")?;
+    w(&path, &bytes)?;
+    Ok(json!({"path": path, "bytes": bytes.len(), "width": r["width"], "height": r["height"]}))
 }
 
 /// Export IDML: native paths go through the engine's checked writer; the web

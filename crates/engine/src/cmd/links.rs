@@ -45,7 +45,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Relink…",
             ["Window", "Links"],
             None,
-            "{asset | story, path} — use another file for every placement of the graphic (keeps the selected PDF page; error if missing). A relink to a flat raster (TIFF, JPEG, PNG, GIF, WebP, BMP, by the file's bytes) clears the placements' layer options, and fails, changing nothing, when a placement of the graphic nests too deeply in the document to be reached. Or import another text file into the linked story",
+            "{asset | story, path} — use another file for every placement of the graphic (keeps the selected PDF page; error if missing). A relink to a flat raster (TIFF, JPEG, PNG, GIF, WebP, BMP, JPEG XL, by the file's bytes) clears the placements' layer options, and fails, changing nothing, when a placement of the graphic nests too deeply in the document to be reached. Or import another text file into the linked story",
             has_doc,
             relink
         ),
@@ -1053,7 +1053,7 @@ fn too_deep(cmd: &str) -> EngineError {
 /// A file format with no layers to show or hide, by the type read from its bytes: the Object
 /// Layer Options kept for the old file name layers the new one doesn't have, so a relink drops them.
 fn flat_raster(mime: &str) -> bool {
-    matches!(mime, "image/tiff" | "image/jpeg" | "image/png" | "image/gif" | "image/webp" | "image/bmp")
+    matches!(mime, "image/tiff" | "image/jpeg" | "image/png" | "image/gif" | "image/webp" | "image/bmp" | "image/jxl")
 }
 
 /// `links.relinkFolder`: relink graphics to same-named files in a folder and/or with another
@@ -1355,6 +1355,7 @@ fn write_into(folder: &Path, name: &str, mime: &str, bytes: &[u8]) -> Result<std
             "image/gif" => "gif",
             "image/tiff" => "tif",
             "image/webp" => "webp",
+            "image/jxl" => "jxl",
             "image/svg+xml" => "svg",
             "application/pdf" => "pdf",
             "application/postscript" => "eps",

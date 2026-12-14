@@ -112,12 +112,13 @@ fn script_from_stdin_with_references_saves_and_exports() {
 #[test]
 fn export_writes_the_file_type_its_extension_names() {
     let frame = r#"{"rect": [72, 72, 400, 200], "content": "text", "text": "Hello"}"#;
-    let types: [(&str, &[u8]); 13] = [
+    let types: [(&str, &[u8]); 14] = [
         // No extension: a PNG, as before.
         ("a", b"\x89PNG"),
         ("a.png", b"\x89PNG"),
         ("a.jpg", b"\xFF\xD8"),
         ("A.JPEG", b"\xFF\xD8"),
+        ("a.jxl", b"\xFF\x0A"),
         ("a.pdf", b"%PDF"),
         ("A.PDF", b"%PDF"),
         ("a.designcraft", b"PK"),

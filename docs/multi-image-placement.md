@@ -24,7 +24,7 @@ A single selected file retains the normal Place behavior, including filling a se
 
 Each placed image links to its file (see [linked-artwork.md](linked-artwork.md)). Images supplied as `base64` bytes are embedded, as on the web.
 
-Images here are PNG, JPEG, GIF, WebP, BMP, TIFF, SVG, PSD and EPS files.
+Images here are PNG, JPEG, GIF, WebP, BMP, TIFF, JPEG XL, SVG, PSD and EPS files.
 
 ## Automation
 

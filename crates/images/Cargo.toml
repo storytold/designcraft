@@ -3,7 +3,7 @@ name = "designcraft-images"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "DesignCraft placed-graphic decoding: raster formats (PNG, JPEG, GIF, WebP, TIFF, BMP, PSD) and SVG"
+description = "DesignCraft placed-graphic decoding: raster formats (PNG, JPEG, GIF, WebP, TIFF, BMP, JPEG XL, PSD) and SVG"
 
 [lints]
 workspace = true
@@ -20,6 +20,7 @@ log = { workspace = true }
 craft-cms = { workspace = true }
 quick-xml = { workspace = true }
 craft-image-codecs = { workspace = true }
+brotli-decompressor = { workspace = true }
 craft-psd = { workspace = true }
 craft-file-formats = { workspace = true }
 craft-jpeg = { workspace = true }
@@ -28,4 +29,5 @@ craft-jpeg = { workspace = true }
 image = { workspace = true, features = ["png", "jpeg", "webp", "gif", "tiff", "bmp"] }
 designcraft-fonts = { workspace = true, features = ["testing"] }
 flate2 = "1"
+proptest = { workspace = true }
 tiff = { workspace = true }

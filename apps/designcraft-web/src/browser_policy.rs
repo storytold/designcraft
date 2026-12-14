@@ -11,6 +11,7 @@ pub(crate) fn mime_for(name: &str) -> &'static str {
     match name.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",
+        Some("jxl") => "image/jxl",
         Some("pdf") => "application/pdf",
         Some("designcraft") => designcraft_format::MIME,
         Some("idml") => "application/vnd.adobe.indesign-idml-package",
@@ -58,6 +59,7 @@ mod tests {
             ("page.png", "image/png"),
             ("page.jpg", "image/jpeg"),
             ("page.JPEG", "image/jpeg"),
+            ("page.jxl", "image/jxl"),
             ("document.idml", "application/vnd.adobe.indesign-idml-package"),
             ("unknown.bin", "application/octet-stream"),
         ] {
