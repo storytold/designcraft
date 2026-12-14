@@ -7,8 +7,7 @@ pub(super) fn warichu_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => v,
         None if has_opts => true,
         None => !format_targets(s).first().is_some_and(|t| {
-            s.doc()
-                .ok()
+            s.active()
                 .and_then(|d| d.doc.text_story(t.story, t.cell))
                 .is_some_and(|st| st.char_format_at(if t.range.is_empty() { t.range.start } else { t.range.start + 1 }).over.warichu == Some(true))
         }),
@@ -297,6 +296,7 @@ pub(super) fn ruby_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         ("autoTcyAutoScale", "rubyAutoTcyAutoScale"),
         ("autoAlign", "rubyAutoAlign"),
         ("autoScaling", "rubyAutoScaling"),
+        ("adjustLeading", "rubyAdjustLeading"),
     ] {
         if let Some(v) = p.get(key) {
             let b = v.as_bool().ok_or_else(|| bad("type.ruby", format!("{key}: expected true or false")))?;
@@ -369,7 +369,7 @@ mod tcy_tests {
         let f = |s: &Session| s.doc().unwrap().doc.stories[&designcraft_doc::StoryId(sid)].char_format_at(1).over.clone();
         s.execute(
             "type.ruby",
-            &json!({"text": "かん\u{3000}じ", "type": "perCharacter", "alignment": "oneAki", "position": "belowLeft", "size": 1e9, "xScale": -50, "scalingPercent": 5, "autoTcyDigits": 99, "fillTint": 250, "yOffset": -1e12, "fill": "[Black]"}),
+            &json!({"text": "かん\u{3000}じ", "type": "perCharacter", "alignment": "oneAki", "position": "belowLeft", "size": 1e9, "xScale": -50, "scalingPercent": 5, "autoTcyDigits": 99, "fillTint": 250, "yOffset": -1e12, "fill": "[Black]", "adjustLeading": true}),
         )
         .unwrap();
         let a = f(&s);
@@ -383,6 +383,7 @@ mod tcy_tests {
         assert_eq!(a.ruby_auto_tcy_digits, Some(9));
         assert_eq!(a.ruby_fill_tint, Some(Some(1.0)));
         assert_eq!(a.ruby_y_offset, Some(-1000.0));
+        assert_eq!(a.ruby_adjust_leading, Some(true));
         // Options alone keep the reading.
         s.execute("type.ruby", &json!({"alignment": "center"})).unwrap();
         assert_eq!((f(&s).ruby, f(&s).ruby_alignment), (a.ruby.clone(), Some(RubyAlignment::Center)));
@@ -394,6 +395,7 @@ mod tcy_tests {
             json!({"text": long}),
             json!({"fill": "Nope"}),
             json!({"autoAlign": 1}),
+            json!({"adjustLeading": 1}),
             json!({"text": 5}),
         ] {
             assert!(s.execute("type.ruby", &p).is_err(), "{p}");

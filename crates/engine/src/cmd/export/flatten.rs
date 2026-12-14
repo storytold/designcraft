@@ -8,18 +8,23 @@ pub(super) fn transparent(it: &designcraft_doc::Item) -> bool {
 /// Transparency Flattener: each object involving transparency becomes an opaque image of its
 /// area as it looks over what's beneath it (so the rest stays vector); spreads whose parent items
 /// involve transparency are rasterised whole. Works on a copy of the document made for export.
-/// Returns the copy and the number of rasterised regions.
-pub(super) fn flatten(d: &designcraft_doc::Document, cache: &designcraft_compose::Cache, ppi: f64) -> (designcraft_doc::Document, usize) {
+/// Returns the copy, the number of rasterised regions and, for each region drawn object by
+/// object, its [`Covered`] part of the source (the images show it as the renderer draws it).
+pub(super) fn flatten(
+    d: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    ppi: f64,
+) -> (designcraft_doc::Document, usize, Vec<Covered>) {
     use designcraft_doc::{Asset, AssetId, Content, Graphic, Item, ItemId, Shape, SpreadRef};
     let mut out = d.clone();
     let mut n = 0;
+    let mut covered = Vec::new();
     let mut rr = designcraft_render::Renderer::new();
     rr.threads = designcraft_render::default_threads();
     let k = ppi / 72.0;
-    let parent_transparent = |pid: Option<designcraft_doc::SpreadId>| {
-        pid.and_then(|id| d.parent_index(id))
-            .is_some_and(|pi| d.parent_chain(pi).iter().filter_map(|&i| d.parents.get(i)).any(|p| p.items.iter().any(|it| transparent(it))))
-    };
+    // Whether parent items showing on page `pi` of spread `si` (its parent's and that parent's
+    // bases', less hidden and overridden ones) involve transparency.
+    let parent_transparent = |si: usize, pi: usize| d.shown_parent_items(SpreadRef::Doc(si), pi).iter().any(|s| transparent(s.item));
     // An opaque image item showing `img` over `r`.
     let image_item =
         |out: &mut designcraft_doc::Document, r: designcraft_geom::Rect, img: designcraft_render::Rendered, layer: designcraft_doc::LayerId| {
@@ -54,14 +59,20 @@ pub(super) fn flatten(d: &designcraft_doc::Document, cache: &designcraft_compose
             it
         };
     for (si, sp) in d.spreads.iter().enumerate() {
-        let whole = sp.pages.iter().any(|pg| pg.show_parent_items && parent_transparent(pg.parent));
+        let whole = (0..sp.pages.len()).any(|pi| parent_transparent(si, pi));
         if whole {
             // Parent items involve transparency: every page of the spread as one image.
             let first = d.first_page_of_spread(si);
-            let lid = out.default_layer();
+            // The page image must survive the PDF layer filter. Layers are listed top first, so
+            // this is the default (top) layer when it prints, else the top-most printing one.
+            // The spread's own items and parent items are all removed below, so the layer's
+            // stacking order can't change what composites. If nothing can print, leave the
+            // spread alone: the normal export pipeline already emits an empty page.
+            let Some(lid) = out.layers.iter().find(|layer| designcraft_pdf::layer_exported(layer)).map(|layer| layer.id) else { continue };
+            let opts = designcraft_render::RenderOptions { printing_only: true, ..Default::default() };
             let mut images = Vec::new();
             for (pi, pg) in sp.pages.iter().enumerate() {
-                if let Some(img) = rr.render_page(d, cache, first + pi, k, false, &Default::default()) {
+                if let Some(img) = rr.render_page(d, cache, first + pi, k, false, &opts) {
                     images.push((pg.bounds(), img));
                 }
             }
@@ -104,6 +115,7 @@ pub(super) fn flatten(d: &designcraft_doc::Document, cache: &designcraft_compose
                 view,
                 &opts,
             );
+            covered.push(Covered { spread: si, items: idx + 1, reach });
             let new = image_item(&mut out, reach, img, it.layer);
             let osp = std::sync::Arc::make_mut(&mut out.spreads[si]);
             let Some(pos) = osp.items.iter().position(|x| x.id == it.id) else {
@@ -118,7 +130,15 @@ pub(super) fn flatten(d: &designcraft_doc::Document, cache: &designcraft_compose
             n += 1;
         }
     }
-    (out, n)
+    (out, n, covered)
+}
+
+/// A region of a spread that [`flatten`] rendered into an image: the first `items` of the spread's
+/// items and the parent items its pages show, as far as they reach into `reach`.
+pub(super) struct Covered {
+    pub(super) spread: usize,
+    pub(super) items: usize,
+    pub(super) reach: designcraft_geom::Rect,
 }
 
 /// A text frame in a story that runs through other frames (replacing it would reflow the story).
@@ -382,6 +402,7 @@ fn link_stand_in(it: &designcraft_doc::Item, depth: usize) -> designcraft_doc::I
     c.form_field = None;
     c.button = None;
     c.media = None;
+    drop_layer_options(&mut c);
     if let Content::Group { items } = &it.content {
         c.content = Content::Group {
             items: if depth < MAX_STAND_IN_DEPTH {
@@ -412,7 +433,16 @@ fn wrap_stand_in(it: &designcraft_doc::Item, depth: usize) -> designcraft_doc::I
         Content::Group { .. } => Content::Group { items: Vec::new() },
         other => other.clone(),
     };
+    drop_layer_options(&mut c);
     c
+}
+
+/// A stand-in is never drawn, so its placed graphic carries no layer choice: the choice belongs
+/// to the image that replaced the object, and the export reports that it was not applied.
+fn drop_layer_options(c: &mut designcraft_doc::Item) {
+    if let designcraft_doc::Content::Graphic(g) = &mut c.content {
+        g.layer_options = None;
+    }
 }
 
 /// A copy of `d` where placed PDFs with Object Layer Options hidden layers are 300 ppi images.
@@ -554,6 +584,7 @@ mod placed_layer_tests {
         }
     }
 
+    /// Verify PDF layer selection survives flattening for this placement.
     fn check_choice(location: &str, all_on: bool) {
         let mut s = Session::new();
         s.execute("file.new", &json!({"width": 100, "height": 100, "pages": 1})).unwrap();
@@ -577,7 +608,7 @@ mod placed_layer_tests {
             if !matches!(location, "doc" | "parent") {
                 let item = (**d.spreads[0].items.iter().find(|it| it.id == id).unwrap()).clone();
                 Arc::make_mut(&mut d.spreads[0]).items.retain(|it| it.id != id);
-                let object = AnchoredObject { item, position: Default::default() };
+                let object = AnchoredObject { item, position: Default::default(), caption_id: None };
                 let story = d.story_mut(sid).unwrap();
                 match location {
                     "cell" => {

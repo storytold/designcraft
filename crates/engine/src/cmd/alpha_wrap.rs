@@ -19,6 +19,9 @@ const MAX_EDGES: usize = 1 << 16;
 /// Trace the outlines new Alpha Channel contours need and drop the ones nothing uses. Cheap when
 /// nothing changed: tracing happens only for an image and threshold not seen before.
 pub(crate) fn sync(doc: &mut Document) {
+    if doc.assets.is_empty() && doc.alpha_outlines.is_empty() {
+        return;
+    }
     let mut wanted: BTreeSet<(AssetId, u8)> = BTreeSet::new();
     // Every frame, in groups and Paste Into containers too, with the wrap set on the frame or on
     // its placed graphic (Direct Selection sets the graphic's).
@@ -31,9 +34,9 @@ pub(crate) fn sync(doc: &mut Document) {
         }
     };
     for sp in doc.spreads.iter().chain(doc.parents.iter()) {
-        for top in &sp.items {
+        sp.items.for_each_with_flag(designcraft_doc::ItemFlags::ALPHA_WRAP, |top| {
             top.walk(&mut want);
-        }
+        });
     }
     // Objects anchored in text wrap the lines after their anchor; anchored_items lists their
     // children too.

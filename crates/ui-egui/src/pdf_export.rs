@@ -56,6 +56,7 @@ pub(crate) struct Export {
     path: String,
     started: f64,
     pub last: Option<serde_json::Value>,
+    pub(crate) name_key: Option<crate::PdfExportNameKey>,
     notice: bool,
 }
 impl Export {
@@ -225,6 +226,7 @@ impl Export {
         self.path = path;
         self.started = crate::now_ms();
         self.last = None;
+        self.name_key = None;
         self.notice = false;
         Ok(())
     }
