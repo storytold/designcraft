@@ -40,7 +40,7 @@ impl DesignApp {
     /// as the panel's Open… does, rather than being read as a document (#2727); anything else opens
     /// as a new document ([`Self::open_document`]).
     pub(crate) fn open_path(&mut self, path: &str) -> Result<Value, String> {
-        if !is_book_file(path) {
+        if !designcraft_engine::cmd::book::is_book_file(path) {
             return self.open_document(path.to_string());
         }
         let opened = self.open_file("book.open", json!({"path": path}))?;
@@ -54,7 +54,7 @@ impl DesignApp {
     /// panel and anything else as `file.open` opens it (no `path` is `file.open`'s error). An error
     /// is answered, not shown in an alert, so automation never waits on a click.
     pub(crate) fn open_scripted(&mut self, path: Option<&str>) -> Result<Value, String> {
-        let Some(book) = path.filter(|p| is_book_file(p)) else { return self.run("file.open", json!({"path": path})) };
+        let Some(book) = path.filter(|p| designcraft_engine::cmd::book::is_book_file(p)) else { return self.run("file.open", json!({"path": path})) };
         let opened = self.run("book.open", json!({"path": book}))?;
         if let Err(e) = self.run("window.panel.activate", json!({"panel": "book"})) {
             log::warn!("{book}: {e}");
@@ -436,7 +436,7 @@ impl DesignApp {
         if craft_file_formats::detect(path, &[]) == Some(craft_file_formats::Format::Ase) {
             return self.run("swatch.load", json!({"path": path}));
         }
-        if is_book_file(path) {
+        if designcraft_engine::cmd::book::is_book_file(path) {
             return self.open_path(path);
         }
         let document = opens_as_document(path)
@@ -528,31 +528,37 @@ impl DesignApp {
             }
             self.ui.dialog = Some(dialogs::Dialog::new("alert", json!({"title": title, "file": file, "message": e})));
         } else if let Ok(result) = &r {
-            // Each warning with the frame it is about (`warningItems`), if any.
-            let items = result.get("warningItems").and_then(Value::as_array);
-            let (warnings, lines): (Vec<&str>, Vec<Value>) = result
-                .get("warnings")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .enumerate()
-                .filter_map(|(i, w)| Some((i, w.as_str()?)))
-                .filter(|(_, warning)| !warning.is_empty())
-                .map(|(i, w)| (w, json!({"text": w, "item": items.and_then(|a| a.get(i)).cloned().unwrap_or(Value::Null)})))
-                .unzip();
-            if !warnings.is_empty() {
-                self.status(format!("{file}: {}", warnings.join("; ")));
-                // Find Font, offered for the document's missing fonts, stays up: the status line
-                // keeps the warnings.
-                if self.ui.dialog.as_ref().is_none_or(|d| d.id != "findFont") {
-                    self.ui.dialog = Some(dialogs::Dialog::new(
-                        "alert",
-                        json!({"title": "Import Warnings", "file": file, "message": warnings.join("\n"), "lines": lines}),
-                    ));
-                }
-            }
+            self.show_warnings("Import Warnings", &file, result);
         }
         r
+    }
+
+    /// The `warnings` of an import or export `result` about `file`: in the status line, and in an
+    /// alert titled `title` that offers Show on each warning naming a frame (`warningItems`).
+    /// Nothing happens when there are none.
+    pub(crate) fn show_warnings(&mut self, title: &str, file: &str, result: &Value) {
+        // Each warning with the frame it is about (`warningItems`), if any.
+        let items = result.get("warningItems").and_then(Value::as_array);
+        let (warnings, lines): (Vec<&str>, Vec<Value>) = result
+            .get("warnings")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(i, w)| Some((i, w.as_str()?)))
+            .filter(|(_, warning)| !warning.is_empty())
+            .map(|(i, w)| (w, json!({"text": w, "item": items.and_then(|a| a.get(i)).cloned().unwrap_or(Value::Null)})))
+            .unzip();
+        if warnings.is_empty() {
+            return;
+        }
+        self.status(format!("{file}: {}", warnings.join("; ")));
+        // Find Font, offered for the document's missing fonts, stays up: the status line keeps
+        // the warnings.
+        if self.ui.dialog.as_ref().is_none_or(|d| d.id != "findFont") {
+            self.ui.dialog =
+                Some(dialogs::Dialog::new("alert", json!({"title": title, "file": file, "message": warnings.join("\n"), "lines": lines})));
+        }
     }
 
     /// Relink graphics from delivered files, returning the files left to import. Files chosen
@@ -701,11 +707,6 @@ pub(crate) fn is_cursor_image(name: &str) -> bool {
     std::path::Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| {
         matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "svg" | "psd" | "eps")
     })
-}
-
-/// A book file (.dcbook, any case), saved from the Book panel: it opens in that panel.
-fn is_book_file(name: &str) -> bool {
-    std::path::Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("dcbook"))
 }
 
 /// Files that open as documents (when dropped or picked) rather than being placed: DesignCraft,

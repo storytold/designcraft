@@ -261,3 +261,16 @@ fn dont_ask_again_holds_for_the_document_in_this_session() {
     assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("idmlLoss"));
     crate::dialogs::cancel(&mut app);
 }
+
+/// Hyphenation exceptions alone are enough for the IDML loss question.
+#[test]
+fn an_idml_save_that_would_lose_hyphenation_exceptions_asks_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"title": "Words"})).unwrap();
+    app.run("hyphenation.addException", json!({"word": "Zu~ckerkuchen"})).unwrap();
+    let path = dir.path().join("Words.idml");
+    app.run("app.saveDialog", json!({"path": path.to_string_lossy()})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("idmlLoss"));
+    assert!(!path.exists());
+}

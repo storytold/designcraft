@@ -55,7 +55,12 @@ impl<'r> Importer<'r> {
             craft_idml::model::ItemKind::Polygon => Shape::Polygon,
             craft_idml::model::ItemKind::GraphicLine => Shape::GraphicLine,
             craft_idml::model::ItemKind::Group => Shape::Group,
-            _ => return None,
+            _ => {
+                if let Some(s) = model_item.self_id() {
+                    self.unread_item_ids.insert(s.to_string());
+                }
+                return None;
+            }
         };
         let id = ItemId(self.alloc());
         if let Some(s) = model_item.self_id() {
@@ -160,10 +165,17 @@ impl<'r> Importer<'r> {
             }
             it.wrap = tw;
         }
-        // Type on a path.
-        if !matches!(&model_item.kind, craft_idml::model::ItemKind::TextFrame)
-            && let Some(tp) = model_item.text_path()
-        {
+        // Object Export Options: alt text, and whether the item is decorative (from the item, then
+        // its object style).
+        if let Some(x) = self.with_style(e, "ObjectExportOption") {
+            self.object_export_option(&x, &mut it, model_item.self_id().unwrap_or("an item"));
+        }
+        // Type on a path: a TextPath child holds the story. It may sit on a plain
+        // path (Polygon/GraphicLine) or on an item the converter wrote as a TextFrame, whose
+        // own ParentStory is then an empty story (#3522). The TextPath's story and path options
+        // are set as the item's content here; for a TextFrame, read_content then replaces them
+        // when the frame's own ParentStory has text.
+        if let Some(tp) = model_item.text_path() {
             let story_self = tp.parent_story().unwrap_or("n").to_string();
             if let Some(story) = self.story_ids.get(&story_self).copied() {
                 let options = TextFrameOptions {
@@ -180,14 +192,28 @@ impl<'r> Importer<'r> {
                     ..Default::default()
                 };
                 it.content = Content::Text(TextFrame { story, options });
-                self.ctx.threads.push((id, story_self, "n".into(), "n".into()));
+                // A plain path (Polygon/GraphicLine) never reaches the TextFrame arm of
+                // read_content, so its thread is pushed here. A TextFrame is threaded there,
+                // once it is known which story it keeps.
+                if tag != "TextFrame" {
+                    self.ctx.threads.push((
+                        id,
+                        story_self,
+                        model_item.previous_text_frame().unwrap_or("n").to_string(),
+                        model_item.next_text_frame().unwrap_or("n").to_string(),
+                    ));
+                }
             }
         }
         self.read_content(e, &model_item, tag, id, &mut it);
         // A text frame drawn as a slightly slanted rectangle carries the slant in its transform:
         // its text is set in the rectangle and slants with the frame, instead of being cut by
         // the sloped edges as in a shaped frame (#2615).
+        // Skip unslanting for path-text frames (TextPath): their glyphs follow the path, not a
+        // sheared rectangle.
         if tag == "TextFrame"
+            && let Some(tf) = it.text_frame_mut()
+            && tf.options.path.is_none()
             && let Some((rect, slant)) = unslant_text_frame_path(&it.path)
         {
             let back = slant.inverse();
@@ -213,21 +239,35 @@ impl<'r> Importer<'r> {
         Some(it)
     }
 
+    /// Alt text and decoration from an `ObjectExportOption`, as InDesign writes them. Typed-in
+    /// alt text (`SourceCustom`) is read; a decorative image (`SourceDecorativeImage`, or an
+    /// artifact in tagged PDF) is an artifact with none. InDesign works out alt text from an image's
+    /// XMP metadata when it exports, which DesignCraft doesn't: such an item gets none, and a
+    /// warning says so. `SourceXMLStructure`, InDesign's default, is no alt text of its own.
+    fn object_export_option(&mut self, x: &El, it: &mut Item, who: &str) {
+        let source = x.get("AltTextSourceType").unwrap_or_default();
+        let decorative = source == "SourceDecorativeImage" || x.get("ApplyTagType") == Some("TagArtifact");
+        if decorative {
+            it.export_options.artifact = true;
+        }
+        match source {
+            "SourceCustom" => {
+                if let Some(text) = idml_string(x.get("CustomAltText")) {
+                    it.alt_text = text.to_string();
+                }
+            }
+            "SourceXMPTitle" | "SourceXMPDescription" | "SourceXMPHeadline" | "SourceXMPOther" if !decorative => {
+                self.warnings.push(format!(
+                    "{who}: alt text from the image's metadata ({source}) is not read; it has none (Object › Object Export Options… sets it)"
+                ));
+            }
+            _ => {}
+        }
+    }
+
     fn read_content(&mut self, e: &El, model_item: &craft_idml::model::PageItem, tag: &str, id: ItemId, item: &mut Item) {
         match tag {
             "TextFrame" => {
-                let mut story_self = model_item.parent_story().unwrap_or("n").to_string();
-                let story = match self.story_ids.get(&story_self) {
-                    Some(s) => *s,
-                    None => {
-                        let sid = StoryId(self.alloc());
-                        self.stories.insert(sid, Story::new(sid));
-                        // Threaded by this key (an anchored frame isn't on a spread to find it by).
-                        story_self = format!("#orphan{}", sid.0);
-                        self.story_ids.insert(story_self.clone(), sid);
-                        sid
-                    }
-                };
                 // Options the frame doesn't set come from its object style chain.
                 let style_chain = self.object_style_chain(e);
                 let prefs: Vec<&El> = std::iter::once(e).chain(style_chain.iter()).filter_map(|s| s.find("TextFramePreference")).collect();
@@ -251,7 +291,65 @@ impl<'r> Importer<'r> {
                         });
                     }
                 }
-                item.content = Content::Text(TextFrame { story, options });
+                // Type on a path: the TextPath child (read above) set the story and path
+                // options. Use them only if the frame's own ParentStory is empty; if both have
+                // text, keep the body story (and its thread) and warn about the path text.
+                let mut use_path_story = false;
+                let mut path_from_textpath = None;
+                let mut story_self = model_item.parent_story().unwrap_or("n").to_string();
+                let textpath_story_self = model_item.text_path().map(|tp| tp.parent_story().unwrap_or("n").to_string());
+                if let Content::Text(tf) = &mut item.content
+                    && tf.options.path.is_some()
+                {
+                    // Whether the frame's own story has text comes from the story nodes read
+                    // before any story is parsed, so it doesn't depend on parse order (an anchored
+                    // frame is read while its host story is parsed, before a later story is).
+                    let frame_story_has_text = self.story_ids.get(&story_self).is_some_and(|sid| self.stories_with_text.contains(sid));
+                    let different_stories = textpath_story_self.as_ref().is_some_and(|tps| tps != &story_self);
+                    if !frame_story_has_text {
+                        use_path_story = true;
+                    } else if different_stories {
+                        self.warnings.push(format!(
+                            "IDML: TextFrame {} has both body text and type on path; keeping body text and dropping path text",
+                            model_item.self_id().unwrap_or("an item")
+                        ));
+                    }
+                    path_from_textpath = tf.options.path.take();
+                }
+                if use_path_story {
+                    // The frame takes the TextPath's story: its own empty story is left without a
+                    // frame, and dropped after threading.
+                    if let Some(&own) = self.story_ids.get(&story_self) {
+                        self.superseded_stories.push(own);
+                    }
+                    let path_story_self = textpath_story_self.clone().unwrap_or(story_self);
+                    if let Some(tf) = item.text_frame_mut() {
+                        tf.options = TextFrameOptions { path: path_from_textpath, ..options };
+                    }
+                    self.ctx.threads.push((
+                        id,
+                        path_story_self,
+                        model_item.previous_text_frame().unwrap_or("n").to_string(),
+                        model_item.next_text_frame().unwrap_or("n").to_string(),
+                    ));
+                    return;
+                }
+                let story = match self.story_ids.get(&story_self) {
+                    Some(s) => *s,
+                    None => {
+                        let sid = StoryId(self.alloc());
+                        self.stories.insert(sid, Story::new(sid));
+                        // Threaded by this key (an anchored frame isn't on a spread to find it by).
+                        story_self = format!("#orphan{}", sid.0);
+                        self.story_ids.insert(story_self.clone(), sid);
+                        sid
+                    }
+                };
+                // When body text wins over a DIFFERENT path story, path options should NOT be kept.
+                // If it's the SAME story (text on path), keep the path options.
+                let same_story = textpath_story_self.as_ref().map(|tps| tps == &story_self).unwrap_or(false);
+                let path = if same_story { path_from_textpath } else { None };
+                item.content = Content::Text(TextFrame { story, options: TextFrameOptions { path, ..options } });
                 self.ctx.threads.push((
                     id,
                     story_self,
@@ -280,13 +378,6 @@ impl<'r> Importer<'r> {
                     let fill = self.image_fill(graphic);
                     if let Content::Graphic(gr) = &mut item.content {
                         gr.fill = fill;
-                        // The frame owns the export options, independent of how the graphic is stored.
-                        if let Some(options) = e.find("ObjectExportOption")
-                            && options.get("AltTextSourceType") == Some("SourceCustom")
-                            && let Some(text) = options.get("CustomAltText").filter(|text| *text != "$ID/")
-                        {
-                            item.alt_text = text.to_owned();
-                        }
                     }
                     if let (Some(ff), Content::Graphic(gr)) = (self.with_style(e, "FrameFittingOption"), &mut item.content) {
                         let fitting = craft_idml::model::FrameFittingOption::from_el(&crate::xml::to_craft(&ff));
@@ -303,12 +394,14 @@ impl<'r> Importer<'r> {
                 } else {
                     // Page items pasted into this frame (Paste Into).
                     let outer = self.parent_layer.replace(item.layer);
-                    let kids: Vec<Arc<Item>> = e
-                        .elements()
-                        .filter(|c| matches!(c.local(), "Rectangle" | "Oval" | "Polygon" | "GraphicLine" | "Group" | "TextFrame"))
-                        .filter_map(|c| self.item(c, Affine::IDENTITY))
-                        .map(Arc::new)
-                        .collect();
+                    // A plain loop: this recurses, and iterator adapters cost a debug build
+                    // several frames, each holding an `Item`, per level.
+                    let mut kids = Vec::new();
+                    for c in e.elements().filter(|c| matches!(c.local(), "Rectangle" | "Oval" | "Polygon" | "GraphicLine" | "Group" | "TextFrame")) {
+                        if let Some(k) = self.item(c, Affine::IDENTITY) {
+                            kids.push(Arc::new(k));
+                        }
+                    }
                     self.parent_layer = outer;
                     if !kids.is_empty() {
                         item.content = Content::Group { items: kids };
@@ -342,9 +435,19 @@ impl<'r> Importer<'r> {
         let gxf = Affine::new(model.item_transform());
         let [l, t, r, b] = model.bounds();
         let size = ((r - l).abs(), (b - t).abs());
-        let wrap =
+        let wrap_el =
             if model.applied_object_style().is_some() { self.with_style(g, "TextWrapPreference") } else { g.find("TextWrapPreference").cloned() };
-        let wrap = wrap.map(|w| text_wrap(&w)).unwrap_or_default();
+        let mut wrap = wrap_el.as_ref().map(text_wrap).unwrap_or_default();
+        // The boundary InDesign stored (a contour it traced from the graphic's pixels or clipping
+        // path, which a missing link leaves nothing to trace) is in the graphic's own space, and
+        // stays there: the graphic's transform is applied where the wrap is composed, so whatever
+        // moves or scales the graphic moves the boundary with it.
+        if let Some(pg) = wrap_el.as_ref().and_then(|w| w.prop_el("PathGeometry")) {
+            match wrap_path_of(pg) {
+                Ok(p) => wrap.path = Some(p.transformed(Affine::translate((-l, -t)))),
+                Err(why) => log::warn!("IDML: custom text wrap boundary of {} dropped: {why}", model.self_id().unwrap_or("a graphic")),
+            }
+        }
         let clip = clipping_path(g, Affine::translate((-l, -t)));
         let uri = model.link().and_then(|link| link.uri()).map(uri_to_path);
         let graphic = |asset, size| {
@@ -364,21 +467,38 @@ impl<'r> Importer<'r> {
             })
         };
         let mut data = model.contents().unwrap_or_default();
+        // An embedded WMF (a screenshot pasted from the Windows clipboard) is drawn as the bitmap
+        // it holds: nothing else reads WMF.
+        if designcraft_images::is_wmf(&data) {
+            let id = model.self_id().unwrap_or("(unnamed)");
+            match designcraft_images::wmf_bitmap(&data) {
+                Some(bitmap) => {
+                    if bitmap.partial {
+                        self.warnings.push(format!("graphic {id}: only one bitmap of the embedded WMF is shown; the rest of its drawing is dropped"));
+                    }
+                    data = bitmap.file;
+                }
+                None => self.warnings.push(format!("graphic {id}: embedded WMF draws no bitmap that can be shown")),
+            }
+        }
         let pdf_attribute = model.pdf_attribute();
         let page = pdf_attribute.as_ref().map(craft_idml::model::PdfAttribute::page_index).unwrap_or(0);
         // Where the box sits on the page needs the PDF parsed: the engine finds it after import.
         let pdf_crop =
             pdf_attribute.as_ref().and_then(craft_idml::model::PdfAttribute::crop).map_or(designcraft_doc::PdfCrop::Crop, names::pdf_crop_in);
+        // A Bounding Box crop's `GraphicBounds` are the box InDesign measured, in the page's user
+        // space: drawing takes them for the box when they still fit the file.
+        let content_crop = matches!(pdf_crop, designcraft_doc::PdfCrop::ContentVisible | designcraft_doc::PdfCrop::ContentAll);
+        let pdf_recorded_box = Some([l, t, r, b]).filter(|v| content_crop && v.iter().all(|x| x.is_finite()) && r > l && b > t);
         let mut read_from = None;
         if data.is_empty()
             && let Some(p) = &uri
         {
-            // Every placement of a linked file with one page and crop shares one asset; read the
-            // file once.
-            let key = (p.clone(), page, pdf_crop);
-            if let Some(id) = self.linked_assets.get(&key) {
-                let size = self.assets.get(id).and_then(|a| svg_viewbox_size(a.data.embedded_bytes()?)).unwrap_or(size);
-                return graphic(*id, size);
+            // Every placement of a linked file with one page and crop (and recorded box) shares
+            // one asset; read the file once.
+            let key = (p.clone(), page, pdf_crop, pdf_recorded_box.map(|b| b.map(f64::to_bits)));
+            if let Some(&(id, svg_size)) = self.linked_assets.get(&key) {
+                return graphic(id, svg_size.unwrap_or(size));
             }
             if let Some(d) = (self.read_link)(p) {
                 data = d;
@@ -397,7 +517,8 @@ impl<'r> Importer<'r> {
         });
         // InDesign draws a viewBox-only SVG at one unit to the point: its GraphicBounds are the
         // art's bounds, which can overhang the viewBox, so they must not size the viewBox.
-        let size = svg_viewbox_size(&data).unwrap_or(size);
+        let svg_size = svg_viewbox_size(&data);
+        let size = svg_size.unwrap_or(size);
         let (mime, px) = if preview.is_some() { (None, None) } else { sniff_image(&data) };
         let mime = mime.map(str::to_string).unwrap_or_else(|| model.fallback_mime().to_owned());
         let pixels = px.or_else(|| {
@@ -408,23 +529,25 @@ impl<'r> Importer<'r> {
             uri.as_deref().and_then(|p| p.rsplit(['/', '\\']).next()).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| "image".into());
         let fresh = AssetId(self.alloc());
         let link_path = uri.filter(|p| p.contains('/') || p.contains('\\'));
-        let id = self.asset_index.insert_asset(
-            &mut self.assets,
-            Asset {
-                page,
-                id: fresh,
-                name,
-                mime,
-                link: link_path,
-                data: designcraft_doc::AssetData::embedded(preview.cloned().unwrap_or_else(|| Arc::new(data))),
-                pixels,
-                pdf_crop,
-                proxy,
-                ..Default::default()
-            },
-        );
+        let mut asset = Asset {
+            page,
+            id: fresh,
+            name,
+            mime,
+            link: link_path,
+            data: designcraft_doc::AssetData::embedded(preview.cloned().unwrap_or_else(|| Arc::new(data))),
+            pixels,
+            pdf_crop,
+            pdf_recorded_box,
+            proxy,
+            ..Default::default()
+        };
+        if let Some((link, _, _, _)) = &read_from {
+            (self.link_asset)(link, &mut asset);
+        }
+        let id = self.asset_index.insert_asset(&mut self.assets, asset);
         if let Some(key) = read_from {
-            self.linked_assets.insert(key, id);
+            self.linked_assets.insert(key, (id, svg_size));
         }
         graphic(id, size)
     }
@@ -561,4 +684,9 @@ fn wrap_path_of(pg: &El) -> std::result::Result<PathData, &'static str> {
         return Err("no points");
     }
     Ok(path)
+}
+
+/// An IDML string attribute's value, with `$ID/` (InDesign's empty string) and "" as none.
+fn idml_string(v: Option<&str>) -> Option<&str> {
+    v.filter(|s| !s.is_empty() && *s != "$ID/")
 }

@@ -333,7 +333,7 @@ impl Headless {
             "ui.render" => self.render(p),
             // A book file opens as a book, as File › Open does in the app.
             "app.open" => match s(p, "path") {
-                Some(path) if is_book_file(path) => self.exec("book.open", &json!({"path": path})),
+                Some(path) if designcraft_engine::cmd::book::is_book_file(path) => self.exec("book.open", &json!({"path": path})),
                 path => self.exec("file.open", &json!({"path": path})),
             },
             "app.save" => self.exec("file.save", &json!({"path": s(p, "path")})),
@@ -344,11 +344,6 @@ impl Headless {
             other => Err(format!("unknown method `{other}`")),
         }
     }
-}
-
-/// A book file (.dcbook, any case), saved from the Book panel.
-fn is_book_file(name: &str) -> bool {
-    std::path::Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("dcbook"))
 }
 
 /// A supplied page must be a representable unsigned index; only omission selects page zero.

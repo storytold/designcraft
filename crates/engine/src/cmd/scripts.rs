@@ -16,16 +16,21 @@ fn run(s: &mut crate::Session, p: &Value) -> Result<Value> {
     // strands edits that can't be undone (#709).
     s.guard_save_all_histories();
     s.in_undo_step = false;
-    let before = s.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone(), d.history.clone()));
+    let before = s.active().map(|d| {
+        (d.uid, d.doc.clone(), d.selection.clone(), d.history.clone(), d.page_removal_seq, d.page_removed_floor, Arc::clone(&d.page_removed_at))
+    });
     let report = s.run_script(&steps);
     if let Some(st) = s.active_mut()
-        && let Some((uid, doc, selection, history)) = &before
+        && let Some((uid, doc, selection, history, page_removal_seq, page_removed_floor, page_removed_at)) = &before
         && st.uid == *uid
     {
         if report.failed.is_some() {
             st.doc = Arc::clone(doc);
             st.selection = selection.clone();
             st.history = history.clone();
+            st.page_removal_seq = *page_removal_seq;
+            st.page_removed_floor = *page_removed_floor;
+            st.page_removed_at = Arc::clone(page_removed_at);
             st.bump_revision();
         } else if st.history.undo.len() > history.undo.len() {
             st.history.undo.truncate(history.undo.len());

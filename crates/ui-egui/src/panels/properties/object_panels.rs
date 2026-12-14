@@ -899,7 +899,8 @@ mod framework {
             labels.iter().enumerate().map(|(k, label)| MenuRow { key: k, label, checked: None, enabled: true, shortcut: None }).collect();
         let id = cid(ui, "fx-menu");
         if let Some(k) = menu(ui, id, &tip, &opener, &[rows]) {
-            crate::effects_dialog::open(app, crate::effects_dialog::PAGES[k].0);
+            // A refusal is on the status line, except with no document open.
+            let _ = crate::effects_dialog::open(app, crate::effects_dialog::PAGES[k].0);
         }
     }
 }
