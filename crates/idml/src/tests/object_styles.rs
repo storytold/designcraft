@@ -597,3 +597,11 @@ fn empty_anchored_object_setting_stays_distinct_from_an_absent_setting() {
     assert_eq!(options.enabled, None);
     assert_eq!(options.settings.as_ref().map(|settings| settings.len()), Some(0));
 }
+
+#[test]
+fn of_two_object_styles_with_one_id_frames_take_the_later() {
+    let styles = r#"<ObjectStyle Self="ObjectStyle/Twice" Name="Twice" StrokeWeight="3"/>
+        <ObjectStyle Self="ObjectStyle/Twice" Name="Twice" StrokeWeight="7"/>"#;
+    let d = fixture(styles, &[(r#"AppliedObjectStyle="ObjectStyle/Twice""#, "")]);
+    assert_eq!(d.spreads[0].items[0].stroke.weight, 7.0);
+}
