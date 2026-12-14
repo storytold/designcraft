@@ -4668,6 +4668,43 @@ fn text_variable_hit_stays_on_its_own_marker_in_mixed_bidi_text() {
 }
 
 #[test]
+fn text_variable_trailing_caret_ignores_the_offset_of_an_arabic_mark() {
+    let marker = designcraft_doc::vars::var_char(0).unwrap();
+    let (mut d, sid) = text_variable_document(&marker.to_string(), "ببَ", ParaAttrs::default());
+    let db = designcraft_fonts::FontDb::global();
+    let Some(face) = db.fallback_for('ب', db.face(designcraft_fonts::DEFAULT_FAMILY, "Regular").id(), None) else { return };
+    if !face.covers('َ') {
+        return;
+    }
+    d.story_mut(sid).unwrap().format_chars(0..marker.len_utf8(), |f| {
+        f.over.font_family = Some(face.family.clone());
+        f.over.diacritic_x_offset = Some(200.0);
+    });
+    let story = compose_story(&d, sid, &ComposeOptions::default());
+    let line = all_lines(&story)[0];
+    let base = line.glyphs.iter().rfind(|g| g.text_variable && !face.glyph_is_mark(g.gid)).unwrap();
+    assert!(variable_glyphs(line, 0).any(|g| face.glyph_is_mark(g.gid)));
+    assert!((caret_x(line, marker.len_utf8()) - base.x).abs() < 1e-6);
+}
+
+#[test]
+fn a_long_text_variable_keeps_its_caret_and_hits_on_the_same_line() {
+    let marker = designcraft_doc::vars::var_char(0).unwrap();
+    let value = "a long header ".repeat(20);
+    let story = compose_text_variable(&format!("Before {marker} after"), &value, ParaAttrs::default());
+    let lines = all_lines(&story);
+    let mut containing = lines.iter().filter(|l| l.glyphs.iter().any(|g| g.text_variable));
+    let line = containing.next().unwrap();
+    assert!(containing.next().is_none(), "a generated value stays with its source marker");
+    let last = line.glyphs.iter().rfind(|g| g.text_variable && g.adv > 0.0).unwrap();
+    let hit = hit_with_variable_side(&story, 0, Point::new(last.x + last.adv * 0.8, line.baseline)).unwrap();
+    assert_eq!(hit.variable_side, Some(TextVariableSide::After));
+    assert_eq!(hit.byte, "Before ".len() + marker.len_utf8());
+    let (_, _, y, ..) = caret_with_variable_side(&story, hit.byte, hit.variable_side).unwrap();
+    assert_eq!(y, line.baseline);
+}
+
+#[test]
 fn text_variable_caret_preserves_negative_advance() {
     let marker = designcraft_doc::vars::var_char(0).unwrap();
     let start = "A".len();

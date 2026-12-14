@@ -190,7 +190,8 @@ fn text_composition(cs: std::sync::Arc<compose::ComposedStory>, cell: Option<Cel
 /// The composed line holding the character at byte `pos`, or an empty line's return if it has one.
 fn line_at(cs: &compose::ComposedStory, text: &str, pos: usize) -> Option<(usize, usize)> {
     let lines = || cs.frames.iter().flat_map(|f| f.lines.iter());
-    let (a, e) = lines().find(|l| l.range.contains(&pos)).map(|l| (l.range.start, l.range.end)).or_else(|| line_of(cs, pos, false))?;
+    let line = lines().find(|l| l.range.contains(&pos)).or_else(|| compose::caret_line_with_affinity(cs, pos, None, false).map(|(_, line)| line))?;
+    let (a, e) = (line.range.start, line.range.end);
     Some(if a == e && text.as_bytes().get(e) == Some(&b'\n') { (a, e + 1) } else { (a, e) })
 }
 
@@ -253,7 +254,7 @@ pub(super) fn place(s: &mut Session, p: &Value, extend: bool) -> Result<Value> {
         (true, Some(t)) if t.story == sid && t.cell == cell => TextSel { focus: b, frame: Some(frame), ..t },
         _ => TextSel { story: sid, anchor: b, focus: b, frame: Some(frame), cell },
     };
-    let text_variable_caret = hit.variable_side.filter(|_| t.is_caret()).map(|side| (t, side));
+    let text_variable_caret = hit.variable_side.map(|side| (t, side));
     st.selection = Selection { text_variable_caret, ..Selection::text(t) };
     st.bump_revision();
     Ok(json!({"story": sid.0, "pos": b, "cell": cell}))
@@ -470,8 +471,8 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
     let held = last_end.is_some_and(|(sel, rev)| sel == t && rev == st.revision);
     // Vertical lines run top to bottom and follow each other right to left: Down and Up move along
     // the line (Right and Left of horizontal text), Left and Right to the next and previous line.
-    let vertical_text =
-        compose::caret_line_with_affinity(&cs, pos, variable_side, held).and_then(|(fi, _)| cs.frames.get(fi)).is_some_and(|f| f.vertical);
+    let current_line = compose::caret_line_with_affinity(&cs, pos, variable_side, held);
+    let vertical_text = current_line.and_then(|(fi, _)| cs.frames.get(fi)).is_some_and(|f| f.vertical);
     let dir = match (vertical_text, dir.as_str()) {
         (true, "down") => "right",
         (true, "up") => "left",
@@ -510,8 +511,8 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
             picked_side = Some(hit.variable_side);
             hit.byte
         }),
-        "lineStart" => line_of(&cs, pos, held).map(|l| l.0).unwrap_or(0),
-        "lineEnd" => match line_end(&cs, &text, pos, held) {
+        "lineStart" => current_line.map_or(0, |(_, line)| line.range.start),
+        "lineEnd" => match current_line.and_then(|(_, line)| line_end(line, &text)) {
             Some((p, ambiguous)) => {
                 at_break = ambiguous;
                 p
@@ -526,7 +527,7 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
     let stm = s.doc_mut()?;
     let next = if extend { TextSel { focus: new, ..t } } else { TextSel { anchor: new, focus: new, ..t } };
     stm.selection.text = Some(next);
-    if let Some(side) = picked_side.filter(|_| next.is_caret()) {
+    if let Some(side) = picked_side {
         stm.selection.text_variable_caret = side.map(|side| (next, side));
     } else if next != t {
         stm.selection.text_variable_caret = None;
@@ -540,27 +541,11 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"pos": new}))
 }
 
-/// The line the caret at `pos` is on. At a soft wrap, where one line ends and the next starts at
-/// `pos`, the caret is drawn on the next line (only a paragraph's last line owns its end), unless
-/// `held`: End put it there, so it stays on the line End was pressed on.
-fn caret_line_of(cs: &compose::ComposedStory, pos: usize, held: bool) -> Option<&compose::Line> {
-    let lines = || cs.frames.iter().flat_map(|f| f.lines.iter());
-    held.then(|| lines().find(|l| l.range.end == pos && l.range.start < pos))
-        .flatten()
-        .or_else(|| lines().find(|l| pos >= l.range.start && (pos < l.range.end || (pos == l.range.end && l.last_in_para))))
-        .or_else(|| lines().find(|l| pos >= l.range.start && pos <= l.range.end))
-}
-
-fn line_of(cs: &compose::ComposedStory, pos: usize, held: bool) -> Option<(usize, usize)> {
-    caret_line_of(cs, pos, held).map(|l| (l.range.start, l.range.end))
-}
-
 /// Where End puts the caret, and whether that is a soft line break, where the caret is also the
 /// start of the next line: the end of the line's text. A line that wraps ends before the spaces the
 /// break trimmed, or after its last character when it has none (a long word, CJK text, a break after
 /// a hyphen).
-fn line_end(cs: &compose::ComposedStory, text: &str, pos: usize, held: bool) -> Option<(usize, bool)> {
-    let l = caret_line_of(cs, pos, held)?;
+fn line_end(l: &compose::Line, text: &str) -> Option<(usize, bool)> {
     let (start, end) = (l.range.start, l.range.end);
     if l.last_in_para {
         return Some((end, false));
@@ -950,8 +935,57 @@ mod bidi_caret_tests {
                 assert!((after - x) * sign > 0.01, "Arrow {dir} moves from the displayed position {x}, got {after}");
             }
         }
+        // Approach from the right: both markers start at the same visual x.
+        for drag in [true, false] {
+            s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+            if drag {
+                let p = xf * Point::new(next.x + next.adv * 0.1, line.baseline);
+                s.execute("text.extendTo", &json!({"frame": fid.0, "point": [p.x, p.y]})).unwrap();
+            } else {
+                let end = glyph("ה");
+                let p = xf * Point::new(end.x + end.adv * 0.1, line.baseline);
+                s.execute("text.extendTo", &json!({"frame": fid.0, "point": [p.x, p.y]})).unwrap();
+                assert_eq!(s.active().unwrap().selection.text.unwrap().focus, shared + second.len_utf8());
+                s.execute("text.move", &json!({"dir": "left", "extend": true})).unwrap();
+            }
+            let sel = &s.active().unwrap().selection;
+            assert_eq!(sel.text.unwrap().focus, shared);
+            assert_eq!(sel.text_variable_side(), Some(TextVariableSide::Before));
+            let down = s.execute("text.move", &json!({"dir": "down", "extend": true})).unwrap();
+            assert_eq!(down["pos"], down_at(next.x), "Shift+Down follows the focus column");
+            assert_eq!(s.active().unwrap().selection.text.unwrap().anchor, 0);
+        }
         s.execute("text.select", &json!({"story": sid.0, "anchor": shared, "focus": shared})).unwrap();
         assert_eq!(s.active().unwrap().selection.text_variable_side(), None);
+    }
+
+    #[test]
+    fn home_and_end_use_the_clicked_variable_line_at_a_soft_wrap() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("variables.define", &json!({"name": "Label", "type": "custom", "text": "abc"})).unwrap();
+        let marker = var_char(s.active().unwrap().doc.variable("Label").unwrap()).unwrap();
+        let text = format!("A{marker}ZZZZZZZZZZ");
+        let end = 1 + marker.len_utf8();
+        let frame = s.execute("frame.create", &json!({"rect": [0, 0, 30, 200], "content": "text", "text": text})).unwrap();
+        let fid = ItemId(frame["id"].as_u64().unwrap());
+        let sid = StoryId(frame["story"].as_u64().unwrap());
+        let d = &s.active().unwrap().doc;
+        let loc = d.find(fid).unwrap();
+        let xf = d.parent_xf(&loc) * d.text_xf(d.item_at(&loc).unwrap());
+        let cs = s.cache.get(d, sid, None);
+        let line = &cs.frames[0].lines[0];
+        assert_eq!(line.range, 0..end);
+        assert_eq!(cs.frames[0].lines[1].range.start, end);
+        let g = line.glyphs.iter().find(|g| g.generated_text.as_deref() == Some("c")).unwrap();
+        let p = xf * Point::new(g.x + g.adv * 0.9, line.baseline);
+        for (dir, expected) in [("lineStart", 0), ("lineEnd", end)] {
+            s.execute("text.placeCaret", &json!({"frame": fid.0, "point": [p.x, p.y]})).unwrap();
+            assert_eq!(s.active().unwrap().selection.text_variable_side(), Some(TextVariableSide::After));
+            assert_eq!(s.execute("text.move", &json!({"dir": dir})).unwrap()["pos"], expected);
+        }
+        assert!(s.line_end_held(s.active().unwrap().selection.text.unwrap()));
+        assert_eq!(s.execute("text.move", &json!({"dir": "lineStart"})).unwrap()["pos"], 0);
     }
 
     #[test]

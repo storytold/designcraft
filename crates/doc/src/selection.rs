@@ -101,7 +101,7 @@ pub struct Selection {
     pub anchors: Vec<(ItemId, usize, usize)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<TextSel>,
-    /// Pointer placement of the current caret. Saved selections still use story byte offsets.
+    /// Visual side at the focus of the caret or range. Saved selections still use story byte offsets.
     #[serde(skip)]
     pub text_variable_caret: Option<(TextSel, TextVariableSide)>,
     /// Selected table cells.
