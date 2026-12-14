@@ -4,7 +4,9 @@
 //! the section list and the commands stay `style_cjk`'s and the controller's.
 
 use crate::DesignApp;
-use crate::dialogs::style_cjk::{RUBY_SECTIONS, kinsoku_sets, mojikumi_built_in, mojikumi_sets, mojikumi_value, pick_kenten};
+use crate::dialogs::style_cjk::{
+    KINSOKU_HANGS, KINSOKU_TYPES, RUBY_SECTIONS, kinsoku_label, kinsoku_sets, kinsoku_type_value, mojikumi_menu, mojikumi_value, pick_kenten,
+};
 use crate::dialogs::text_forms::{self, Spec, Swatches, field, heading, line, message, number_edit, pick, swatch_value, toggle};
 use crate::dialogs::{CharFields, Dialog};
 use craft_ui_panels::sections::GroupBox;
@@ -480,21 +482,6 @@ fn warichu(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cf: &CharFields) {
     });
 }
 
-/// The built-in kinsoku sets' labels.
-fn kinsoku_label(app: &DesignApp, name: &str) -> String {
-    const BUILT_IN: &[(&str, &str)] = &[
-        ("HardKinsoku", "Hard Kinsoku"),
-        ("SoftKinsoku", "Soft Kinsoku"),
-        ("SimplifiedChineseKinsoku", "Simplified Chinese Kinsoku"),
-        ("TraditionalChineseKinsoku", "Traditional Chinese Kinsoku"),
-        ("KoreanKinsoku", "Korean Kinsoku"),
-    ];
-    if name.is_empty() {
-        return tr(app, "None");
-    }
-    BUILT_IN.iter().find(|k| k.0 == name).map_or_else(|| name.to_owned(), |k| tr(app, k.1))
-}
-
 /// Japanese Composition Settings: kinsoku, hanging, bunri-kinshi, mojikumi, the leading model, rensuuji, rotated roman in
 /// vertical text, line-end ideographic spaces and roman word breaks.
 fn japanese_composition(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cf: &CharFields, pv: &Value, doc: &designcraft_doc::Document) {
@@ -503,30 +490,14 @@ fn japanese_composition(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cf: &CharF
     // `null`: no set given, so the composer's default rules apply.
     let name = pval(d, pv, "kinsoku").get("name").and_then(Value::as_str).map(str::to_owned);
     let mut kinsoku_entries = vec![(DEFAULT_RULES.to_owned(), tr(app, "Default Rules"))];
-    kinsoku_entries.extend(sets.iter().map(|k| (k.name.clone(), kinsoku_label(app, &k.name))));
+    kinsoku_entries.extend(sets.iter().map(|k| (k.name.clone(), kinsoku_label(&app.ui.language, &k.name))));
     let kinsoku_shown = name.clone().unwrap_or_else(|| DEFAULT_RULES.to_owned());
     let kind = pval(d, pv, "kinsokuType");
-    let kind = match kind.as_str().unwrap_or("") {
-        "KinsokuPushInFirst" => "",
-        k => k,
-    }
-    .to_owned();
+    let kind = kinsoku_type_value(kind.as_str().unwrap_or("")).to_owned();
     let hang = pval(d, pv, "kinsokuHang").as_str().unwrap_or("none").to_owned();
     let raw = pval(d, pv, "mojikumi");
     let current = mojikumi_value(raw.as_str().unwrap_or("")).to_owned();
-    let moji: Vec<(String, String)> = mojikumi_sets(doc, &current)
-        .into_iter()
-        .map(|(v, l)| {
-            let label = if l.is_empty() {
-                tr(app, "None")
-            } else if mojikumi_built_in(&v) {
-                tr(app, &l)
-            } else {
-                l
-            };
-            (v, label)
-        })
-        .collect();
+    let moji = mojikumi_menu(&app.ui.language, doc, &current);
     // Space below (`akiBelow`) measures the leading from the em box top, space above from its bottom
     // (`cjk_line_reference` in compose).
     let mut leading = vec![
@@ -553,25 +524,8 @@ fn japanese_composition(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cf: &CharF
                     }
                 }
             });
-            field(ui, &type_label, "kinsokuType", |ui| {
-                pchoice(
-                    app,
-                    ui,
-                    d,
-                    "kinsokuType",
-                    &type_label,
-                    &kind,
-                    &[
-                        ("", "Push In First"),
-                        ("KinsokuPushOutFirst", "Push Out First"),
-                        ("KinsokuPushOutOnly", "Push Out Only"),
-                        ("KinsokuPrioritizeAdjustmentAmount", "Prioritize Adjustment Amount"),
-                    ],
-                )
-            });
-            field(ui, &hang_label, "kinsokuHang", |ui| {
-                pchoice(app, ui, d, "kinsokuHang", &hang_label, &hang, &[("none", "None"), ("regular", "Standard"), ("force", "Force")])
-            });
+            field(ui, &type_label, "kinsokuType", |ui| pchoice(app, ui, d, "kinsokuType", &type_label, &kind, KINSOKU_TYPES));
+            field(ui, &hang_label, "kinsokuHang", |ui| pchoice(app, ui, d, "kinsokuHang", &hang_label, &hang, KINSOKU_HANGS));
         });
         pcheck(ui, d, pv, "bunriKinshi", &tr(app, "Bunri-Kinshi"));
         FieldGroup::new(tr(app, "Mojikumi Set:")).id_salt("cjk_composition_more").show(ui, |ui, _| {

@@ -149,15 +149,65 @@ const BUILT_IN_KINSOKU: &[(&str, &str)] = &[
     ("KoreanKinsoku", "Korean Kinsoku"),
 ];
 
+/// The Kinsoku Type menu (how a line that kinsoku leaves too long or too short is set): value and label.
+pub(crate) const KINSOKU_TYPES: &[(&str, &str)] = &[
+    ("", "Push In First"),
+    ("KinsokuPushOutFirst", "Push Out First"),
+    ("KinsokuPushOutOnly", "Push Out Only"),
+    ("KinsokuPrioritizeAdjustmentAmount", "Prioritize Adjustment Amount"),
+];
+
+/// The Hanging Type menu: value and label.
+pub(crate) const KINSOKU_HANGS: &[(&str, &str)] = &[("none", "None"), ("regular", "Standard"), ("force", "Force")];
+
+/// A paragraph's kinsoku type as [`KINSOKU_TYPES`] has it: Push In First is also the empty value.
+pub(crate) fn kinsoku_type_value(v: &str) -> &str {
+    if v == "KinsokuPushInFirst" { "" } else { v }
+}
+
+/// The label of kinsoku set `name` in `language`: None for the empty set, a built-in set's translated name, else the
+/// set's own.
+pub(crate) fn kinsoku_label(language: &str, name: &str) -> String {
+    if name.is_empty() {
+        return crate::i18n::tr(language, "None").to_string();
+    }
+    BUILT_IN_KINSOKU.iter().find(|k| k.0 == name).map_or_else(|| name.to_owned(), |k| crate::i18n::tr(language, k.1).to_string())
+}
+
+/// The Mojikumi Set menu of [`mojikumi_sets`] with its labels in `language`.
+pub(crate) fn mojikumi_menu(language: &str, doc: &designcraft_doc::Document, current: &str) -> Vec<(String, String)> {
+    mojikumi_sets(doc, current)
+        .into_iter()
+        .map(|(v, l)| {
+            let label = if l.is_empty() {
+                crate::i18n::tr(language, "None").to_string()
+            } else if mojikumi_built_in(&v) {
+                crate::i18n::tr(language, &l).to_string()
+            } else {
+                l
+            };
+            (v, label)
+        })
+        .collect()
+}
+
 /// The Kinsoku Set menu: no kinsoku, the built-in sets, then every other named set the document's
-/// paragraph styles and paragraphs use (the model keeps each set by value, not in a list).
-pub(super) fn kinsoku_sets(doc: &designcraft_doc::Document) -> Vec<Kinsoku> {
+/// paragraph styles and paragraphs use (the model keeps each set by value, not in a list). A set the
+/// document has under a built-in set's name is that name's set: the document's rules come before the
+/// built-in ones.
+pub(crate) fn kinsoku_sets(doc: &designcraft_doc::Document) -> Vec<Kinsoku> {
     let mut sets = vec![Kinsoku::default()];
     sets.extend(BUILT_IN_KINSOKU.iter().filter_map(|(name, _)| Kinsoku::named(name)));
     let used = doc.styles.paragraph.iter().map(|s| &s.para.kinsoku).chain(doc.stories.values().flat_map(|s| s.paras.iter().map(|p| &p.para.kinsoku)));
+    let mut seen = std::collections::HashSet::new();
     for k in used.flatten().flatten() {
-        if !k.name.is_empty() && !sets.iter().any(|s| s.name == k.name) {
-            sets.push(k.clone());
+        // The first set of a name is the one listed.
+        if k.name.is_empty() || !seen.insert(k.name.as_str()) {
+            continue;
+        }
+        match sets.iter_mut().find(|s| s.name == k.name) {
+            Some(built_in) => *built_in = k.clone(),
+            None => sets.push(k.clone()),
         }
     }
     sets
@@ -173,7 +223,7 @@ pub(crate) const BUILT_IN_MOJIKUMI: &[(&str, &str)] = &[
 
 /// A paragraph's mojikumi value as the menu has it: IDML's names for "no mojikumi set" are the
 /// empty value, and its other names for a built-in set are that set.
-pub(super) fn mojikumi_value(v: &str) -> &str {
+pub(crate) fn mojikumi_value(v: &str) -> &str {
     match v.trim_start_matches("$ID/") {
         "Nothing" | "None" => "",
         "kMojikumiDefaultName1" => "LineEndAllOneHalfEmEnum",

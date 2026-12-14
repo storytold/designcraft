@@ -91,11 +91,26 @@ struct ParagraphRow {
     enabled: bool,
     shortcut: Option<String>,
     action: ParagraphAction,
+    /// The rows of its submenu: a row with any opens it and runs nothing itself.
+    submenu: Vec<ParagraphRow>,
 }
 
 /// The Paragraph panel menu, in the order of InDesign's, in groups set off by separators.
 fn paragraph_menu_rows(app: &DesignApp, p: &Value) -> Vec<Vec<ParagraphRow>> {
-    let row = |label, checked, enabled, action| ParagraphRow { label, checked, enabled, shortcut: None, action };
+    let row = |label, checked, enabled, action| ParagraphRow { label, checked, enabled, shortcut: None, action, submenu: Vec::new() };
+    // Hanging Type and Kinsoku Type, each a submenu, lead the menu under Show CJK Features (as InDesign's).
+    let composition = {
+        use crate::dialogs::style_cjk::{KINSOKU_HANGS, KINSOKU_TYPES, kinsoku_type_value};
+        let hang = p["kinsokuHang"].as_str().unwrap_or("none");
+        let kind = kinsoku_type_value(p["kinsokuType"].as_str().unwrap_or_default());
+        [("Hanging Type:", "kinsokuHang", hang, KINSOKU_HANGS), ("Kinsoku Type:", "kinsokuType", kind, KINSOKU_TYPES)]
+            .into_iter()
+            .map(|(label, key, current, options)| ParagraphRow {
+                submenu: options.iter().map(|&(v, l)| row(l, Some(v == current), true, ParagraphAction::Attrs(json!({key: v})))).collect(),
+                ..row(label, None, true, ParagraphAction::Nothing)
+            })
+            .collect::<Vec<_>>()
+    };
     let composers: Vec<ParagraphRow> = composer_entries(&p["composer"], &p["worldReady"])
         .into_iter()
         .map(|(label, selected, set)| row(label, Some(selected), true, ParagraphAction::Attrs(set)))
@@ -131,6 +146,7 @@ fn paragraph_menu_rows(app: &DesignApp, p: &Value) -> Vec<Vec<ParagraphRow>> {
         enabled: true,
         shortcut: crate::menus::shortcut_of(app, id).map(|sc| crate::menus::shortcut_text(&sc)),
         action: ParagraphAction::Command(id),
+        submenu: Vec::new(),
     })
     .collect();
     // Restart Numbering at 1, or Continue Numbering from the paragraph before, for a numbered list.
@@ -161,7 +177,11 @@ fn paragraph_menu_rows(app: &DesignApp, p: &Value) -> Vec<Vec<ParagraphRow>> {
             row(label, Some(on), true, action)
         })
         .collect();
-    vec![composers, options, dialogs, lists, direction]
+    let mut groups = vec![composers, options, dialogs, lists, direction];
+    if crate::cjk_features(app) {
+        groups.insert(0, composition);
+    }
+    groups
 }
 
 /// Runs what a Paragraph panel menu row does; as a menu choice, a command opens its dialog.
@@ -276,18 +296,21 @@ pub(crate) fn para_field_min(key: &str) -> f64 {
 mod framework {
     use super::{
         Align, DIGIT_OPTIONS, DesignApp, FIELD_H, GRID_BUTTONS, PANEL_FIELD_W, PARA_ALIGNS, PARA_DECORATIONS, PARA_ROWS, ParagraphAction,
-        SAME_STYLE_SPACING, Ui, Value, axis_step, block, caption_width, digit_label, direction_attrs, direction_icon, full_width, json,
+        ParagraphRow, SAME_STYLE_SPACING, Ui, Value, axis_step, block, caption_width, digit_label, direction_attrs, direction_icon, full_width, json,
         para_field_min, paragraph_menu_rows, run_paragraph_action, show_typography_panel, sub, text_attrs, units, usable_axes, variable_font_style,
     };
     use crate::framework_transform::{
-        Artwork, Letters, MenuRow, Number, Quantity, caption, check, choice, font_style_select, icon_button, icon_number, icon_toggle,
-        letters_button, menu, number_field, swatch_select,
+        Artwork, Letters, Number, Quantity, caption, check, choice, font_style_select, icon_button, icon_number, icon_toggle, letters_button,
+        number_field, swatch_select,
     };
     use crate::panels::properties::text::framework::{kerning_field, language_select};
     use craft_behavior::EditEvent;
     use craft_ui_widgets::buttons::IconButton;
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _};
+    use craft_ui_widgets::contract::{ShowContainer as _, Trigger};
     use craft_ui_widgets::controls::disclosure::Disclosure;
+    use craft_ui_widgets::display::Divider;
+    use craft_ui_widgets::menu::{Menu, MenuItem};
     use craft_ui_widgets::primitives::IconSpec;
     use craft_ui_widgets::value_drag::Slider;
 
@@ -714,26 +737,57 @@ mod framework {
             }
         }
         ui.add_space(4.0);
+        // Kinsoku Set and Mojikumi Set end the panel under Show CJK Features, as InDesign's.
+        if crate::cjk_features(app) {
+            ui.add_space(6.0);
+            crate::panels::properties::text::framework::composition(app, ui, &p, fw, false);
+        }
     }
 
     /// The Paragraph panel menu hung from `opener`, its rows those of [`paragraph_menu_rows`].
     fn paragraph_menu(app: &mut DesignApp, ui: &mut Ui, opener: &craft_ui_widgets::buttons::ButtonOutput, p: &Value) {
         let lang = app.ui.language.clone();
         let groups = paragraph_menu_rows(app, p);
-        let labels: Vec<Vec<String>> = groups.iter().map(|g| g.iter().map(|r| crate::i18n::tr(&lang, r.label).to_owned()).collect()).collect();
-        let rows: Vec<Vec<MenuRow<'_, ParagraphAction>>> = groups
-            .iter()
-            .zip(&labels)
-            .map(|(g, l)| {
-                g.iter()
-                    .zip(l)
-                    .map(|(r, label)| MenuRow { key: r.action.clone(), label, checked: r.checked, enabled: r.enabled, shortcut: r.shortcut.clone() })
-                    .collect()
-            })
-            .collect();
         let id = cid(ui, "paragraph-menu-rows");
-        if let Some(action) = menu(ui, id, crate::i18n::tr(&lang, "Paragraph"), opener, &rows) {
+        let ran = Menu::new(crate::i18n::tr(&lang, "Paragraph").to_owned())
+            .id(id)
+            .opened_by(opener, Trigger::Click)
+            .show(ui, |ui, _| {
+                let mut ran = None;
+                for (g, rows) in groups.iter().enumerate() {
+                    if g > 0 {
+                        Divider::horizontal().show(ui);
+                    }
+                    paragraph_menu_group(ui, &lang, id.with(g), rows, &mut ran);
+                }
+                ran
+            })
+            .inner
+            .flatten();
+        if let Some(action) = ran {
             run_paragraph_action(app, action);
+        }
+    }
+
+    /// The rows of one group of the Paragraph panel menu, or of a submenu of it; the row run is put in `ran`.
+    fn paragraph_menu_group(ui: &mut Ui, lang: &str, id: egui::Id, rows: &[ParagraphRow], ran: &mut Option<ParagraphAction>) {
+        for (r, row) in rows.iter().enumerate() {
+            // A submenu's name is the dialogs' field label in the translations, with its colon.
+            let label = crate::i18n::tr(lang, row.label).trim_end_matches([':', '\u{ff1a}']).to_owned();
+            if !row.submenu.is_empty() {
+                Menu::submenu_row_enabled(ui, label, row.enabled, |ui, _| paragraph_menu_group(ui, lang, id.with(("sub", r)), &row.submenu, ran));
+                continue;
+            }
+            let mut item = MenuItem::new(label).id(id.with(("row", r))).enabled(row.enabled);
+            if let Some(on) = row.checked {
+                item = item.check(on);
+            }
+            if let Some(shortcut) = &row.shortcut {
+                item = item.shortcut(shortcut.clone());
+            }
+            if item.show(ui).ran {
+                *ran = Some(row.action.clone());
+            }
         }
     }
 }
@@ -773,6 +827,106 @@ mod framework_tests {
         let at = h.query_all_by_label("Balance Ragged Lines").last().expect("the panel menu lists Balance Ragged Lines").rect().center();
         click_at(&mut h, at);
         assert_eq!(journal(&h, "type.para").last(), Some(&json!({"attrs": {"balanceRagged": true}})));
+    }
+
+    /// With Show CJK Features the Paragraph panel ends with the kinsoku set and the mojikumi set, and its menu starts
+    /// with Hanging Type and Kinsoku Type, each a submenu whose pick sets the paragraph; without, it has none of them.
+    #[test]
+    fn the_paragraph_panel_has_the_composition_settings_where_cjk_features_show() {
+        let mut app = document();
+        text_frame(&mut app, "漢字、仮名。");
+        app.run("prefs.set", json!({"cjkFeatures": false})).expect("the preference");
+        let mut h = open(app, crate::panels::properties::paragraph_panel);
+        assert!(!has(&h, Role::ComboBox, "Mojikumi Set"), "Western: no composition rows");
+        click(&mut h, Role::Button, "Paragraph");
+        assert!(h.query_all_by_label("Hanging Type").next().is_none(), "Western: no composition submenus");
+        h.key_press(egui::Key::Escape);
+        h.state_mut().run("prefs.set", json!({"cjkFeatures": true})).expect("the preference");
+        steps(&mut h, 3);
+        pick(&mut h, "Mojikumi Set", "Half-Width Line-End Punctuation");
+        assert_eq!(text_attrs(&mut h)["para"]["mojikumi"], "LineEndAllOneHalfEmEnum");
+        pick(&mut h, "Kinsoku Set", "Hard Kinsoku");
+        assert_eq!(text_attrs(&mut h)["para"]["kinsoku"]["name"], "HardKinsoku");
+        for (submenu, entry, key, value) in
+            [("Hanging Type", "Standard", "kinsokuHang", "regular"), ("Kinsoku Type", "Push Out Only", "kinsokuType", "KinsokuPushOutOnly")]
+        {
+            click(&mut h, Role::Button, "Paragraph");
+            let at = h.query_all_by_label(submenu).last().expect("the submenu's row").rect().center();
+            click_at(&mut h, at);
+            let at = h.query_all_by_label(entry).last().expect("the submenu's entry").rect().center();
+            click_at(&mut h, at);
+            assert_eq!(text_attrs(&mut h)["para"][key], value, "{submenu} › {entry}");
+        }
+    }
+
+    /// A kinsoku set only a table cell's paragraph has is in the cell's Kinsoku Set menu, so picking it again after
+    /// another set gives it back.
+    #[test]
+    fn a_kinsoku_set_only_a_table_cell_uses_is_in_that_cells_menu() {
+        let mut app = document();
+        app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "caret": true})).expect("a text frame");
+        let table = app.run("table.insert", json!({"rows": 1, "cols": 1})).expect("a table");
+        app.run("table.setCell", json!({"row": 0, "col": 0, "text": "漢字、仮名。"})).expect("the cell's text");
+        app.run("table.select", json!({"story": table["story"], "table": table["table"], "rows": [0, 0], "cols": [0, 0]})).expect("the cell");
+        app.run("type.para", json!({"attrs": {"kinsoku": {"name": "CellRules", "noStart": "、。"}}})).expect("the cell's set");
+        app.run("prefs.set", json!({"cjkFeatures": true})).expect("the preference");
+        let mut h = open(app, crate::panels::properties::paragraph_panel);
+        assert_eq!(text_attrs(&mut h)["para"]["kinsoku"]["name"], "CellRules");
+        click(&mut h, Role::ComboBox, "Kinsoku Set");
+        assert!(h.query_all_by_label("Hard Kinsoku").next().is_some(), "the built-in sets stay");
+        let at = h.query_all_by_label("CellRules").last().expect("the cell's own set is listed").rect().center();
+        click_at(&mut h, at);
+        assert_eq!(text_attrs(&mut h)["para"]["kinsoku"]["noStart"], "、。", "the set goes by value");
+    }
+
+    /// The Kinsoku Set menu follows the document: a set another paragraph gets while the panel is open is listed.
+    #[test]
+    fn the_kinsoku_set_menu_lists_a_set_the_document_gets_while_the_panel_is_open() {
+        let mut app = document();
+        let (_, story) = text_frame(&mut app, "漢字、仮名。\n二段落目。");
+        app.run("prefs.set", json!({"cjkFeatures": true})).expect("the preference");
+        let mut h = open(app, crate::panels::properties::paragraph_panel);
+        click(&mut h, Role::ComboBox, "Kinsoku Set");
+        assert!(h.query_all_by_label("LateRules").next().is_none(), "not in the document yet");
+        h.key_press(egui::Key::Escape);
+        steps(&mut h, 2);
+        let second = "漢字、仮名。\n".len();
+        let app = h.state_mut();
+        app.run("text.select", json!({"story": story, "anchor": second, "focus": second})).expect("the second paragraph");
+        app.run("type.para", json!({"attrs": {"kinsoku": {"name": "LateRules", "noStart": "。"}}})).expect("its set");
+        app.run("text.select", json!({"story": story, "anchor": 0, "focus": 0})).expect("the first paragraph");
+        steps(&mut h, 2);
+        pick(&mut h, "Kinsoku Set", "LateRules");
+        assert_eq!(text_attrs(&mut h)["para"]["kinsoku"]["name"], "LateRules");
+    }
+
+    /// A set the document has under a built-in set's name is the set its label picks: the document's rules, not the
+    /// built-in ones, reach another paragraph, and a table cell's own rules stay the cell's when its label is picked.
+    #[test]
+    fn a_built_in_names_label_picks_the_documents_set_of_that_name() {
+        let own_rules = |h: &mut Window| text_attrs(h)["para"]["kinsoku"].clone();
+        let mut app = document();
+        let (_, story) = text_frame(&mut app, "漢字、仮名。\n二段落目。");
+        app.run("prefs.set", json!({"cjkFeatures": true})).expect("the preference");
+        let second = "漢字、仮名。\n".len();
+        app.run("text.select", json!({"story": story, "anchor": second, "focus": second})).expect("the second paragraph");
+        app.run("type.para", json!({"attrs": {"kinsoku": {"name": "HardKinsoku", "noStart": "X"}}})).expect("the document's set");
+        let documents = app.session.execute("type.selectionAttrs", &json!({})).expect("attrs")["para"]["kinsoku"].clone();
+        app.run("text.select", json!({"story": story, "anchor": 0, "focus": 0})).expect("the first paragraph");
+        let mut h = open(app, crate::panels::properties::paragraph_panel);
+        pick(&mut h, "Kinsoku Set", "Hard Kinsoku");
+        assert_eq!(own_rules(&mut h), documents, "the document's rules, not the built-in set's");
+        // A cell's set of that name with rules of its own.
+        let app = h.state_mut();
+        let table = app.run("table.insert", json!({"rows": 1, "cols": 1})).expect("a table");
+        app.run("table.setCell", json!({"row": 0, "col": 0, "text": "漢字"})).expect("the cell's text");
+        app.run("table.select", json!({"story": table["story"], "table": table["table"], "rows": [0, 0], "cols": [0, 0]})).expect("the cell");
+        app.run("type.para", json!({"attrs": {"kinsoku": {"name": "HardKinsoku", "noStart": "Y"}}})).expect("the cell's set");
+        steps(&mut h, 2);
+        let cells = own_rules(&mut h);
+        assert_ne!(cells, documents);
+        pick(&mut h, "Kinsoku Set", "Hard Kinsoku");
+        assert_eq!(own_rules(&mut h), cells, "the cell keeps its rules");
     }
 
     #[test]
