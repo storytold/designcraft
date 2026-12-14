@@ -115,9 +115,10 @@ fn the_save_format_preference_takes_only_known_formats() {
     assert_eq!(crate::SaveFormat::of_path("/a/idml"), crate::SaveFormat::Designcraft, "a name, not an extension");
 }
 
-/// CodeRabbit on #1105: a save as IDML would drop editorial notes (and turn endnotes into plain
-/// text), then mark the document saved and drop its recovery copy, so the loss would be silent
-/// and for good. Such a save is refused unless `allowLoss`; file.idmlLosses says what it loses.
+/// CodeRabbit on #1105: a save as IDML would drop editorial notes, then mark the document saved
+/// and drop its recovery copy, so the loss would be silent and for good. Such a save is refused
+/// unless `allowLoss`; file.idmlLosses says what it loses. Endnotes, written as IDML endnotes with
+/// their endnote story since #2753, are not among the losses.
 #[test]
 fn an_idml_save_that_would_lose_content_is_refused_unless_allowed() {
     let dir = temp_dir("lossy");
@@ -143,7 +144,7 @@ fn an_idml_save_that_would_lose_content_is_refused_unless_allowed() {
     s.execute("file.saveAs", &json!({"path": path.to_string_lossy(), "allowLoss": true})).unwrap();
     assert!(designcraft_idml::is_idml(&std::fs::read(&path).unwrap()));
     s.execute("endnote.insert", &json!({"text": "An endnote."})).unwrap();
-    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap(), json!({"editorialNotes": 1, "endnotes": 1, "hyphenationExceptions": 0}));
+    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap(), json!({"editorialNotes": 1, "endnotes": 0, "hyphenationExceptions": 0}));
     assert!(s.execute("file.save", &json!({})).is_err());
     assert!(s.doc().unwrap().is_dirty());
     s.execute("file.save", &json!({"allowLoss": true})).unwrap();

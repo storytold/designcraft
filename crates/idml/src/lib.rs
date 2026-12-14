@@ -92,12 +92,13 @@ impl Unwritten {
 
 /// What [`export_idml`] leaves out of `d`. Editorial notes and endnotes are anchored only in
 /// stories (not in table cells or footnotes), so the stories are all there is to count;
-/// hyphenation exceptions belong to the document.
+/// hyphenation exceptions belong to the document. Endnotes are written with the endnote story
+/// their text goes in, so they are lost only in a document without one.
 pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
     let all = Unwritten { hyphenation_exceptions: d.hyphenation_exceptions.len(), ..Unwritten::default() };
     d.stories.values().fold(all, |u, st| Unwritten {
         editorial_notes: u.editorial_notes.saturating_add(st.editorial.len()),
-        endnotes: u.endnotes.saturating_add(st.endnotes.len()),
+        endnotes: u.endnotes.saturating_add(if d.endnote_story.is_some() { 0 } else { st.endnotes.len() }),
         ..u
     })
 }

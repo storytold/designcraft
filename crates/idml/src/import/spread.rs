@@ -154,8 +154,17 @@ impl<'r> Importer<'r> {
             });
         }
         let mut items = Vec::new();
-        for item in model_spread.items() {
-            let item_el = crate::xml::from_craft(item.to_el());
+        for child in &model_spread.children {
+            let item_el = match child {
+                craft_idml::model::SpreadChild::Item(item) => crate::xml::from_craft(item.to_el()),
+                // The endnote frame: a text frame of the endnote story, with a text frame's attributes.
+                craft_idml::model::SpreadChild::Other(e) if e.name == "EndnoteTextFrame" => {
+                    let mut e = crate::xml::from_craft(e.clone());
+                    e.name = "TextFrame".into();
+                    e
+                }
+                _ => continue,
+            };
             if let Some(it) = self.item(&item_el, shift) {
                 items.push(Arc::new(it));
             }
