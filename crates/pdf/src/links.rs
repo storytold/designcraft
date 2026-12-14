@@ -56,6 +56,13 @@ fn placed_on(doc: &Document, loc: &ItemLoc, si: usize, pi: Option<usize>) -> Opt
 /// flattening). Flattening leaves no stand-in on a parent spread, so a nonprinting parent item is
 /// one the PDF does not draw, and it has no link.
 fn shown(doc: &Document, loc: &ItemLoc) -> bool {
+    shown_with(doc, loc, false)
+}
+
+/// [`shown`], and with `drawn` also false for an item the PDF does not draw because it, or a group
+/// around it, is nonprinting, on a document spread as well: the frames an anchored table of contents
+/// is anchored in must be drawn for it to be linked.
+fn shown_with(doc: &Document, loc: &ItemLoc, drawn: bool) -> bool {
     let Some(sp) = doc.spread(loc.spread) else { return false };
     let mut children: Option<&[std::sync::Arc<designcraft_doc::Item>]> = None;
     let mut only: Option<usize> = None;
@@ -66,7 +73,7 @@ fn shown(doc: &Document, loc: &ItemLoc) -> bool {
         };
         let Some(it) = item.filter(|_| only.is_none_or(|a| a == i)) else { return false };
         if it.hidden
-            || (it.nonprinting && matches!(loc.spread, SpreadRef::Parent(_)))
+            || (it.nonprinting && (drawn || matches!(loc.spread, SpreadRef::Parent(_))))
             || (depth == 0 && !doc.layer(it.layer).is_some_and(crate::export::layer_exported))
         {
             return false;
@@ -140,28 +147,85 @@ struct SheetLines {
     spans: Spans,
 }
 
-/// The frames of a story that all sit on document spreads, with where each one is, found once for
-/// the whole export: a story threaded across many pages would otherwise look for its frames among
-/// all the items again on each page.
+/// Whether the frame `fid`, anchored in the text of another story, is in the PDF: neither it nor a
+/// group around it is hidden or nonprinting (its layer does not matter, the PDF draws an anchored
+/// object with its host), and a frame that holds it is drawn, or is itself anchored and drawn.
+/// `items` is [`Document::anchored_items`]. A link on a frame the PDF does not draw would cover
+/// nothing.
+fn anchored_shown(
+    doc: &Document,
+    cache: &designcraft_compose::Cache,
+    items: &[(designcraft_doc::StoryId, &designcraft_doc::Item)],
+    fid: designcraft_doc::ItemId,
+    depth: usize,
+) -> bool {
+    /// How far hosts are followed, as the composer does.
+    const MAX_HOSTS: usize = 8;
+    /// Whether `fid` is `it` or inside it, and drawn with it.
+    fn drawn_in(it: &designcraft_doc::Item, fid: designcraft_doc::ItemId) -> bool {
+        crate::export::item_exported(it) && (it.id == fid || crate::export::drawn_children(it).any(|c| drawn_in(c, fid)))
+    }
+    fn holds(ft: &designcraft_compose::FrameText, fid: designcraft_doc::ItemId, depth: usize) -> bool {
+        depth <= MAX_HOSTS
+            && (ft.objects.iter().any(|o| drawn_in(&o.object.item, fid))
+                || ft.notes.iter().any(|n| n.text.frames.first().is_some_and(|f| holds(f, fid, depth + 1)))
+                || ft.tables.iter().flat_map(|t| &t.cells).any(|c| c.text.frames.first().is_some_and(|f| holds(f, fid, depth + 1))))
+    }
+    if depth > MAX_HOSTS {
+        return false;
+    }
+    let Some((owner, _)) = items.iter().find(|(_, it)| it.id == fid) else { return false };
+    cache.get(doc, *owner, None).frames.iter().filter(|ft| holds(ft, fid, 0)).any(|ft| match doc.find(ft.frame) {
+        Some(loc) => shown_with(doc, &loc, true),
+        None => anchored_shown(doc, cache, items, ft.frame, depth + 1),
+    })
+}
+
+/// Where a frame of a [`PlacedFrames`] story is.
+enum FramePlace {
+    /// Among the items of a document spread.
+    Item(ItemLoc),
+    /// Anchored in other text, where that text's composition placed it.
+    Anchored(designcraft_compose::Placement),
+}
+
+/// The frames of a story that all sit on document spreads or are anchored in text there, with
+/// where each one is, found once for the whole export: a story threaded across many pages would
+/// otherwise look for its frames among all the items again on each page.
 struct PlacedFrames {
-    story: designcraft_doc::StoryId,
     composed: std::sync::Arc<designcraft_compose::ComposedStory>,
     /// By spread: each frame of the story on it as its index in `composed.frames` and its place.
-    by_spread: HashMap<usize, Vec<(usize, ItemLoc)>>,
+    by_spread: HashMap<usize, Vec<(usize, FramePlace)>>,
 }
 
 impl PlacedFrames {
-    /// `None` when the story has a frame that is not on a document spread (on a parent page, or
-    /// anchored in text): those are looked for page by page.
+    /// `None` when the story has a frame on a parent page: those are looked for page by page.
     fn new(doc: &Document, cache: &designcraft_compose::Cache, story: designcraft_doc::StoryId) -> Option<Self> {
         let composed = cache.get(doc, story, None);
-        let mut by_spread: HashMap<usize, Vec<(usize, ItemLoc)>> = HashMap::new();
+        let mut by_spread: HashMap<usize, Vec<(usize, FramePlace)>> = HashMap::new();
+        let mut anchored = None;
         for (index, ft) in composed.frames.iter().enumerate() {
-            let loc = doc.find(ft.frame)?;
-            let SpreadRef::Doc(si) = loc.spread else { return None };
-            by_spread.entry(si).or_default().push((index, loc));
+            let (spread, place) = match doc.find(ft.frame) {
+                Some(loc) => (loc.spread, FramePlace::Item(loc)),
+                None => match designcraft_compose::frame_placement_with(doc, story, ft.frame, &mut |host| cache.get(doc, host, None)) {
+                    Some(p) if anchored_shown(doc, cache, anchored.get_or_insert_with(|| doc.anchored_items()), ft.frame, 0) => {
+                        (p.spread, FramePlace::Anchored(p))
+                    }
+                    // Not placed, or not drawn: it has no lines to link.
+                    _ => continue,
+                },
+            };
+            let SpreadRef::Doc(si) = spread else {
+                // An anchored frame on a parent page is not drawn on a document spread; a frame
+                // of the story's own there is shown on several.
+                if matches!(place, FramePlace::Item(_)) {
+                    return None;
+                }
+                continue;
+            };
+            by_spread.entry(si).or_default().push((index, place));
         }
-        Some(Self { story, composed, by_spread })
+        Some(Self { composed, by_spread })
     }
 }
 
@@ -184,10 +248,18 @@ fn sheet_lines(
         frames.push((m, cs.clone(), index));
     };
     if let Some(placed) = placed {
-        for (index, loc) in placed.by_spread.get(&si).into_iter().flatten() {
-            let Some(it) = doc.item_at(loc) else { continue };
-            let Some(xf) = placed_on(doc, loc, si, None) else { continue };
-            add(xf * doc.text_xf(it), &placed.composed, *index);
+        for (index, place) in placed.by_spread.get(&si).into_iter().flatten() {
+            match place {
+                FramePlace::Item(loc) => {
+                    let Some(it) = doc.item_at(loc) else { continue };
+                    let Some(xf) = placed_on(doc, loc, si, None) else { continue };
+                    add(xf * doc.text_xf(it), &placed.composed, *index);
+                }
+                FramePlace::Anchored(p) => {
+                    let Some(it) = doc.anchored_item(placed.composed.frames[*index].frame) else { continue };
+                    add(p.xf * doc.text_xf(it), &placed.composed, *index);
+                }
+            }
         }
         let spans = Spans::new(ranges.into_iter());
         return SheetLines { frames, lines, spans };
@@ -392,9 +464,13 @@ const MAX_TOC_LINE: usize = 4096;
 pub(crate) struct TocLinks {
     /// In the order of the table of contents' text.
     links: Vec<Hyperlink>,
-    /// The spreads with a frame of the table of contents.
+    /// The table of contents' story.
+    story: Option<designcraft_doc::StoryId>,
+    /// The spreads with a frame of the table of contents, when `placed`.
     spreads: HashSet<usize>,
-    /// The table of contents' story, if its frames are all on document spreads.
+    /// A frame of the table of contents is on a parent page, so any spread may show it.
+    everywhere: bool,
+    /// The table of contents' story, if none of its frames is on a parent page.
     placed: Option<PlacedFrames>,
     /// Where the table of contents' paragraphs end.
     breaks: std::sync::Arc<[usize]>,
@@ -454,7 +530,7 @@ pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> T
                 TocPageNumber::Before if toc.page_numbers => format!("{}{separator}{text}", doc.page_name(abs)),
                 _ => text,
             };
-            lines.entry(line.trim().to_string()).or_default().push(abs);
+            lines.entry(line).or_default().push(abs);
         }
     }
     for pages in lines.values_mut() {
@@ -471,12 +547,10 @@ pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> T
             continue;
         }
         let Some(written) = story.text.get(range.clone()) else { continue };
-        let Some(pages) = lines.get_mut(written.trim()) else { continue };
-        // Lines that read the same take their headings in page order.
-        let Some(&page) = pages.last() else { continue };
-        if pages.len() > 1 {
-            pages.pop();
-        }
+        let Some(pages) = lines.get_mut(written) else { continue };
+        // Lines that read the same take their headings in page order, one each: a line beyond
+        // the headings that read so is a copy, or a stale one, and has no link.
+        let Some(page) = pages.pop() else { continue };
         // The document's own link replaces ours, but the line still stands for its heading.
         if !linked.overlapping(range.start, range.end).is_empty() {
             continue;
@@ -489,15 +563,13 @@ pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> T
         });
     }
     out.placed = PlacedFrames::new(doc, cache, toc.story);
+    out.story = Some(toc.story);
     out.breaks = story.text.match_indices('\n').map(|(i, _)| i).collect();
-    out.spreads = story
-        .frames
-        .iter()
-        .filter_map(|f| match doc.find(*f)?.spread {
-            SpreadRef::Doc(s) => Some(s),
-            SpreadRef::Parent(_) => None,
-        })
-        .collect();
+    match &out.placed {
+        Some(placed) => out.spreads = placed.by_spread.keys().copied().collect(),
+        // A frame on a parent page is shown on any spread that uses the page.
+        None => out.everywhere = true,
+    }
     out
 }
 
@@ -514,16 +586,13 @@ pub(crate) fn annotations(
     let mut tagged = Vec::new();
     let mut text = SheetText::default();
     let mut toc_links: &[Hyperlink] = &[];
-    if toc.spreads.contains(&sh.spread) {
-        toc_links = &toc.links;
+    if let Some(story) = toc.story.filter(|_| toc.everywhere || toc.spreads.contains(&sh.spread)) {
         // The table of contents' lines on this sheet, and the links on them, without going through
         // the table's other pages: a long table has hundreds of them.
-        if let Some(placed) = &toc.placed {
-            let sheet = sheet_lines(doc, cache, placed.story, sh.spread, Some(placed));
-            toc_links = sheet.spans.extent().map_or(&[], |(start, end)| toc.between(start, end));
-            text.lines.insert(placed.story, sheet);
-            text.breaks.insert(placed.story, toc.breaks.clone());
-        }
+        let sheet = sheet_lines(doc, cache, story, sh.spread, toc.placed.as_ref());
+        toc_links = sheet.spans.extent().map_or(&[], |(start, end)| toc.between(start, end));
+        text.lines.insert(story, sheet);
+        text.breaks.insert(story, toc.breaks.clone());
     }
     for h in doc.hyperlinks.iter().chain(toc_links) {
         let rects = source_rects(doc, cache, &h.source, sh.spread, &mut text);
