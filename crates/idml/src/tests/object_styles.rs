@@ -146,6 +146,33 @@ fn object_style_fill_opacity_round_trips() {
 }
 
 #[test]
+fn opaque_item_overrides_a_translucent_style_but_sibling_inherits_it() {
+    let mut d = small_doc();
+    let style_name = "Transparent fill";
+    std::sync::Arc::make_mut(&mut d.styles).object.push(designcraft_doc::ObjectStyle {
+        name: style_name.into(),
+        fill: Some(Fill { opacity: 0.37, ..Fill::swatch("Brand") }),
+        ..Default::default()
+    });
+    let first = d.spreads[0].items[0].id;
+    let second = d.spreads[1].items[0].id;
+    for (id, opacity) in [(first, 1.0), (second, 0.37)] {
+        let item = d.item_mut(id).unwrap();
+        item.object_style = style_name.into();
+        item.fill.opacity = opacity;
+    }
+
+    let bytes = export_idml(&d);
+    let spreads = zip_text(&bytes, "Spreads/");
+    assert_eq!(spreads.matches("<FillTransparencySetting>").count(), 1, "{spreads}");
+    assert!(spreads.contains("Opacity=\"100"), "{spreads}");
+
+    let back = import_idml(&bytes).unwrap();
+    assert_eq!(back.spreads[0].items[0].fill.opacity, 1.0);
+    assert!((back.spreads[1].items[0].fill.opacity - 0.37).abs() < 1e-6);
+}
+
+#[test]
 fn values_resolve_through_the_based_on_chain_attribute_by_attribute() {
     let styles = format!(
         r#"{ROUND}

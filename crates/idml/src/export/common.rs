@@ -13,8 +13,8 @@ pub(super) fn with_props(el: El, props: Vec<El>) -> El {
     crate::xml::from_craft_for_write(craft_idml::with_props(crate::xml::to_craft(&el), props.into_iter().map(|p| crate::xml::to_craft(&p)).collect()))
 }
 
-pub(super) fn append_fill_transparency(el: &mut El, opacity: f32) {
-    if opacity < 1.0 {
+pub(super) fn append_fill_transparency(el: &mut El, opacity: Option<f32>) {
+    if let Some(opacity) = opacity {
         let mut fill_transparency = El::new("FillTransparencySetting");
         fill_transparency.push(El::new("BlendingSetting").attr("Opacity", num(f64::from(opacity) * 100.0)));
         el.push(fill_transparency);

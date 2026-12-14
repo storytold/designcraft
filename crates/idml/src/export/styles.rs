@@ -126,7 +126,8 @@ impl<'a> Ex<'a> {
             if let Some(f) = &os.fill {
                 el.set("FillColor", self.sw(&f.swatch));
                 el.set("FillTint", tint_value(f.tint));
-                append_fill_transparency(&mut el, f.opacity);
+                let base_opacity = self.style_base_fill_opacity(os);
+                append_fill_transparency(&mut el, (f.opacity != base_opacity).then_some(f.opacity));
             }
             if let Some(s) = &os.stroke {
                 self.stroke_attrs(&mut el, s);
