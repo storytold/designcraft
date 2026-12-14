@@ -755,7 +755,8 @@ fn import_document(doc: &craft_wordmodel::Document) -> Imported {
     };
     keep(&mut para_styles, &used_p);
     keep(&mut char_styles, &used_c);
-    Imported { story, para_styles, char_styles, warnings: ctx.warnings }
+    let default_para = (ctx.default_para != BASIC_PARAGRAPH).then(|| ctx.default_para.clone());
+    Imported { story, para_styles, char_styles, default_para, warnings: ctx.warnings }
 }
 
 fn add_warning(warnings: &mut Vec<String>, message: String) {
