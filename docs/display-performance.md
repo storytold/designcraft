@@ -8,13 +8,6 @@ Image decoding, linked originals and 1024 px persistent image proxies are suppli
 upstream's linked-artwork implementation; see [linked-artwork.md](linked-artwork.md).
 This change adds no second image cache or persistent disk-preview preference.
 
-Document-page thumbnails render on a separate native worker, one visible page at a time.
-The texture cache retains at most 128 thumbnails and follows the Pages panel's size and
-Show Thumbnails controls. Revisions invalidate affected spreads; changes to fonts, assets,
-parents and colour settings conservatively invalidate the relevant caches. Stale worker
-results cannot replace newer revisions. Web fallback processes one thumbnail per frame.
-
-`ui.inspect.perf` reports thumbnail, drag and scrolling-preview counters.
 `cargo run -p designcraft-ui-egui --example perf_calendar -- DOCUMENT` measures navigation
 and two all-page render passes on a supplied local file.
 
@@ -33,8 +26,7 @@ redraws. Large or unbounded changes, proof/ink-limit views and the browser's no-
 use a reduced-resolution canvas when a complete repaint is needed during the interaction.
 Full-quality pixels are restored after release, asynchronously on native views. This affects
 screen previews only. Complex cases retain their real rendering semantics in the draft and final
-result instead of flattening blends against the wrong background. Existing page thumbnails stay
-visible during the transaction; committed edits then invalidate the affected spreads.
+result instead of flattening blends against the wrong background.
 
 Superseded native canvas jobs check a generation token between items and around rasterization.
 An image decoder already in progress completes before the next cancellation checkpoint. Cancelled

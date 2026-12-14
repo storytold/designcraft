@@ -143,6 +143,7 @@ fn grid_areas(layout: &CanvasLayout) -> Vec<(designcraft_doc::SpreadRef, DRect)>
 /// The display options that change how the canvas texture looks without touching the document.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DisplayKey {
+    font_cataloged: bool,
     quality: designcraft_render::DisplayQuality,
     rich_black: bool,
     overprint_preview: bool,
@@ -157,9 +158,11 @@ pub struct DisplayKey {
     highlight_custom_tracking: bool,
 }
 
-fn display_key(app: &DesignApp) -> DisplayKey {
+pub(super) fn display_key(app: &DesignApp) -> DisplayKey {
     let (ui, prefs) = (&app.ui, &app.session.prefs);
     DisplayKey {
+        // Discovery can replace fallback outlines without a document edit or view change.
+        font_cataloged: designcraft_fonts::FontDb::global().system_fonts_cataloged(),
         quality: ui.display_quality,
         rich_black: ui.rich_black,
         overprint_preview: ui.overprint_preview,
@@ -212,6 +215,11 @@ pub(super) fn image_generation(seen: &mut (u64, f64), live: u64, now: f64, rende
 pub(super) fn render_texture(app: &mut DesignApp, ctx: &egui::Context, rect: Rect, xf: &Xf, layout: &CanvasLayout, preview: bool) {
     invalidate_on_display_change(app);
     let Some(st) = app.session.active() else { return };
+    // The copy of the canvas's pixels serves the text highlight only: none without a text
+    // selection, so a canvas without one holds no second full-size image.
+    if st.selection.text.is_none() {
+        app.canvas.pixels = None;
+    }
     let ppp = ctx.pixels_per_point() as f64;
     let doc_key = (st.uid, std::sync::Arc::as_ptr(&st.doc) as u64, st.revision, preview);
     let editing_parents = st.editing_parents;
@@ -258,11 +266,15 @@ pub(super) fn render_texture(app: &mut DesignApp, ctx: &egui::Context, rect: Rec
             x0 >= -0.5 && y0 >= -0.5 && x0 + rect.width() as f64 <= s.size.0 as f64 + 0.5 && y0 + rect.height() as f64 <= s.size.1 as f64 + 0.5
         }
     };
+    // Text just selected: the highlight needs the canvas's pixels (see `upload`), so the view is
+    // rendered again, on the worker, to keep a copy.
+    let needs_pixels = app.canvas.pixels.is_none() && app.session.active().is_some_and(|st| st.selection.text.is_some());
     let expected_resolution = app.canvas.shown.zip(app.canvas.texture.as_ref()).is_some_and(|(sh, tex)| {
         let expected = crate::widgets::fit_texture_size(canvas_pixels(sh, ppp), ctx.input(|i| i.max_texture_side));
         tex.size() == expected
     });
     if ((!app.canvas.low_quality && expected_resolution) || (app.canvas.low_quality && app.canvas.drag_active))
+        && !needs_pixels
         && app.canvas.shown.is_some_and(|s| covers(&s))
     {
         // A small edit may already be fully painted; an empty interaction needs no refresh.
@@ -409,7 +421,9 @@ pub(super) fn patch_texture(app: &mut DesignApp, layout: &CanvasLayout, ppp: f64
         * Affine::translate((-sh.origin.x, -sh.origin.y));
     let opts = screen_options(app, layout, preview, ppp);
     let mut img = app.canvas.patcher.render(&new, &app.session.cache, &placed, ((x1 - x0) as u32, (y1 - y0) as u32), view, &opts);
-    process_canvas_colors(app, &mut img);
+    // Proof Colors as for a full upload: the repainted region (and the highlight's copy of it)
+    // showed the unproofed colours until the next full render.
+    screen_post(app, &mut img);
     let Some(tex) = app.canvas.texture.as_mut() else { return false };
     let size = tex.size();
     if (x0 as usize).checked_add(img.width as usize).is_none_or(|end| end > size[0])
@@ -419,6 +433,18 @@ pub(super) fn patch_texture(app: &mut DesignApp, layout: &CanvasLayout, ppp: f64
     }
     let ci = egui::ColorImage::from_rgba_premultiplied([img.width as usize, img.height as usize], &img.pixels);
     tex.set_partial([x0 as usize, y0 as usize], ci, egui::TextureOptions::LINEAR);
+    // The same region in the canvas's own copy of its pixels.
+    if let Some(all) = app.canvas.pixels.as_mut() {
+        let all = std::sync::Arc::make_mut(all);
+        let (aw, pw) = (all.width as usize, img.width as usize);
+        for (row, src) in img.pixels.chunks_exact(pw * 4).enumerate() {
+            let start = ((y0 as usize + row) * aw + x0 as usize) * 4;
+            if let Some(dst) = all.pixels.get_mut(start..start + pw * 4) {
+                dst.copy_from_slice(src);
+            }
+        }
+        app.canvas.pixels_generation += 1;
+    }
     done(app);
     app.canvas.patches += 1;
     app.perf.render_ms = crate::now_ms() - t0;
@@ -450,6 +476,10 @@ fn upload(app: &mut DesignApp, ctx: &egui::Context, mut img: designcraft_render:
         Some(tex) => tex.set(ci, egui::TextureOptions::LINEAR),
         None => app.canvas.texture = Some(ctx.load_texture("canvas", ci, egui::TextureOptions::LINEAR)),
     }
+    // Kept only while text is selected (see `render_texture`).
+    let selecting = app.session.active().is_some_and(|st| st.selection.text.is_some());
+    app.canvas.pixels = selecting.then(|| std::sync::Arc::new(img));
+    app.canvas.pixels_generation += 1;
 }
 
 /// Full uploads and damage patches must use the same proof transform.

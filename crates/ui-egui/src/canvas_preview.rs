@@ -113,6 +113,7 @@ pub(crate) struct Previews {
     clock: u64,
     pending: bool,
     colour: u64,
+    font_cataloged: bool,
     pub rendered: u64,
     pub reused: u64,
     #[cfg(not(target_arch = "wasm32"))]
@@ -143,11 +144,13 @@ impl Previews {
 
     pub fn begin(&mut self, uid: u64, revision: u64, doc: Arc<Document>, settings: Settings, ctx: &egui::Context) {
         let colour = designcraft_color::cms::generation();
+        let font_cataloged = designcraft_fonts::FontDb::global().system_fonts_cataloged();
         if self.uid != uid
             || self.revision != revision
             || self.doc.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &doc))
             || self.settings.as_ref() != Some(&settings)
             || self.colour != colour
+            || self.font_cataloged != font_cataloged
         {
             self.clear();
             self.uid = uid;
@@ -155,6 +158,7 @@ impl Previews {
             self.doc = Some(doc);
             self.settings = Some(settings);
             self.colour = colour;
+            self.font_cataloged = font_cataloged;
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(done) = self.worker.as_ref().and_then(|worker| worker.rx.try_recv().ok()) {

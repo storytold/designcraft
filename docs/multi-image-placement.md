@@ -16,10 +16,10 @@ A single selected file retains the normal Place behavior, including filling a se
 
 ## Dropping files
 
-- One image dropped on an empty or graphic frame fills it, or replaces the image in it.
-- One image dropped anywhere else is placed at once where it lands, at its natural size.
+- When the drop position is known, one image dropped on an empty or graphic frame fills it or replaces its image. A drop elsewhere on the canvas places the image at its natural size, unless images are already queued.
+- If you drop just one of the supported images below on the main window and the app receives no position (as can happen with Explorer on Windows), it loads the place cursor instead. Click the intended frame to fill it, or click the page to make a new frame.
 - Several images dropped together load into the place cursor in the order they came, wherever they are dropped.
-- Images dropped while the cursor already holds some queue after them, a single one included.
+- Images that load the place cursor queue after any images it already holds.
 - DesignCraft, IDML and InDesign documents open; text files (.txt, .docx, .rtf, .md) and spreadsheets go into a new frame where they are dropped; a PDF is placed where it is dropped (or fills the frame under it); swatch exchange (.ase) files load their swatches.
 
 Each placed image links to its file (see [linked-artwork.md](linked-artwork.md)). Images supplied as `base64` bytes are embedded, as on the web.
