@@ -341,27 +341,43 @@ fn parent_in_the_way(d: &Document, si: usize, pi: usize, live: &[Rect]) -> bool 
 }
 
 /// The parent and Show Parent Items a page added after `from` gets ([`add_flow_pages`]): the
-/// parent of `from` and its Show Parent Items, unless the page the flow `start`ed on has that
-/// parent and hides parent items: the pages added since take on what the start page hides only
-/// where something is in the way, and that must not make the pages after them look as if the
-/// start page's choice were gone.
-fn added_page_parent(d: &Document, start: usize, from: usize) -> Option<(Option<designcraft_doc::SpreadId>, bool)> {
+/// parent of `from` and its Show Parent Items, unless a page the story already fills with that
+/// parent hides parent items (`hidden`): the pages added since take on what those pages hide
+/// only where something is in the way, and that must not make the pages after them look as if
+/// that choice were gone.
+fn added_page_parent(d: &Document, hidden: &[Option<designcraft_doc::SpreadId>], from: usize) -> Option<(Option<designcraft_doc::SpreadId>, bool)> {
     let (si, pi) = d.page_loc(from)?;
-    let (ssi, spi) = d.page_loc(start)?;
-    let (page, first) = (&d.spreads[si].pages[pi], &d.spreads[ssi].pages[spi]);
-    Some((page.parent, page.show_parent_items && (first.parent != page.parent || first.show_parent_items)))
+    let page = &d.spreads[si].pages[pi];
+    Some((page.parent, page.show_parent_items && !hidden.contains(&page.parent)))
 }
 
 /// Whether no parent item shows under the live area of `page` that the pages added after `from`
-/// wouldn't show: they take its parent and, where the page the flow `start`ed on hides parent
-/// items and some would be in the way, its Show Parent Items ([`add_flow_pages`]). With the same
-/// parent, a page is clear unless that hides parent items and this page shows some under the
-/// live area: an existing page of that parent is no worse than one added, whichever side of a
-/// spread it is on, mirrored items included. Items of another parent all count. Overrides are not
-/// compared: an added page doesn't take them (see [`add_flow_pages`]).
-fn parent_clear(d: &Document, start: usize, from: usize, page: usize, live: &[Rect]) -> bool {
-    let (Some((si, pi)), Some((parent, shows))) = (d.page_loc(page), added_page_parent(d, start, from)) else { return false };
+/// wouldn't show: they take its parent and, where a page the story already fills with that
+/// parent hides parent items (`hidden`) and some would be in the way, its Show Parent Items
+/// ([`add_flow_pages`]). With the same parent, a page is clear unless that hides parent items and
+/// this page shows some under the live area: an existing page of that parent is no worse than one
+/// added, whichever side of a spread it is on, mirrored items included. Items of another parent
+/// all count. Overrides are not compared: an added page doesn't take them (see [`add_flow_pages`]).
+fn parent_clear(d: &Document, hidden: &[Option<designcraft_doc::SpreadId>], from: usize, page: usize, live: &[Rect]) -> bool {
+    let (Some((si, pi)), Some((parent, shows))) = (d.page_loc(page), added_page_parent(d, hidden, from)) else { return false };
     (parent == d.spreads[si].pages[pi].parent && shows) || !parent_in_the_way(d, si, pi, live)
+}
+
+/// The parents whose items some page the story already fills hides (Show Parent Items off): what
+/// pages added to the list may show of each parent. Not just the page the flow started on, nor
+/// the last one: after an update the last frame can be on a page an earlier run added, which
+/// shows parent items where nothing was in its way and says nothing about a page the list
+/// began on or fills that hides them, and the pages of a list can have several parents.
+fn hidden_parents(d: &Document, sid: StoryId) -> Vec<Option<designcraft_doc::SpreadId>> {
+    let mut parents = Vec::new();
+    for f in d.story(sid).map_or(&[][..], |s| s.frames.as_slice()) {
+        let Some((si, pi)) = d.page_of_item(*f).and_then(|pg| d.page_loc(pg)) else { continue };
+        let page = &d.spreads[si].pages[pi];
+        if !page.show_parent_items && !parents.contains(&page.parent) {
+            parents.push(page.parent);
+        }
+    }
+    parents
 }
 
 /// [`autoflow`]; with `spare`, existing columns and pages that hold anything else get no frame.
@@ -373,13 +389,12 @@ fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str,
     let (dir, story_vertical) = d.story(sid).map(|s| (s.direction, s.vertical)).ok_or_else(|| bad(cmd, "no such story"))?;
     // One frame per page: on the live area, its columns those of the page.
     let vertical = story_vertical || primary;
-    // The page the flow starts on: what it hides decides what the pages after it may show.
-    let start = d.page_of_item(last).unwrap_or(0);
+    let hidden = hidden_parents(d, sid);
     // Whether following page `to` can take frames of a story that has got as far as page `from`.
     let free = |d: &Document, from: usize, to: usize| {
-        !spare || d.page(to).is_some_and(|p| clear(d, sid, to, p.bounds()) && parent_clear(d, start, from, to, &flow_rects(d, dir, vertical, to)))
+        !spare || d.page(to).is_some_and(|p| clear(d, sid, to, p.bounds()) && parent_clear(d, &hidden, from, to, &flow_rects(d, dir, vertical, to)))
     };
-    let flow = Flow { dir, vertical, primary, spare, start };
+    let flow = Flow { dir, vertical, primary, spare, hidden: &hidden };
     let mut added = 0;
     let mut made = Vec::new();
     let mut new_pages = Vec::new();
@@ -549,7 +564,7 @@ fn trim_tail(
 
 /// How autoflow sets the frames of a page.
 #[derive(Clone, Copy)]
-struct Flow {
+struct Flow<'a> {
     dir: TextDirection,
     /// One frame on the live area, not one per column.
     vertical: bool,
@@ -558,27 +573,28 @@ struct Flow {
     /// Generated text (index, table of contents): a page added after one that hides parent items
     /// hides them too when they would be under its frames.
     spare: bool,
-    /// The page the flow started on, which the pages added after it follow in what they hide.
-    start: usize,
+    /// The parents some page the story already fills hides items of, which the pages added after
+    /// it follow in what they hide.
+    hidden: &'a [Option<designcraft_doc::SpreadId>],
 }
 
 /// Insert `pages` pages after `page`, each with the frames autoflow sets on a page, threaded
-/// after `prev` and listed in `made`. Returns the new pages. With `spare`, when the page the flow
-/// started on hides parent items and the parent would put some under a new page's frames, the
-/// new page hides them too; otherwise it shows them, so folios and running heads stay. Overrides are not carried over, as
+/// after `prev` and listed in `made`. Returns the new pages. With `spare`, when a page the story
+/// already fills with the parent hides parent items and the parent would put some under a new
+/// page's frames, the new page hides them too; otherwise it shows them, so folios and running heads stay. Overrides are not carried over, as
 /// the local copies they stand for are not.
 fn add_flow_pages(
     d: &mut Document,
     page: usize,
     pages: usize,
-    flow: Flow,
+    flow: Flow<'_>,
     mut prev: designcraft_doc::ItemId,
     made: &mut Vec<designcraft_doc::ItemId>,
     cmd: &str,
 ) -> Result<Vec<designcraft_doc::PageId>> {
-    let Flow { dir, vertical, primary, spare, start } = flow;
+    let Flow { dir, vertical, primary, spare, hidden } = flow;
     let layer = d.item(prev).map_or_else(|| d.default_layer(), |it| it.layer);
-    let (parent, shows) = added_page_parent(d, start, page).unwrap_or((None, true));
+    let (parent, shows) = added_page_parent(d, hidden, page).unwrap_or((None, true));
     let new = d.insert_pages(Some(page), pages, parent)?;
     for pg in page + 1..=page + pages {
         let (si, pi) = d.page_loc(pg).ok_or_else(|| bad(cmd, "page insert failed"))?;
