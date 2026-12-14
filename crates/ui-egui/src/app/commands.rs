@@ -6,9 +6,19 @@ impl DesignApp {
         if let Some(r) = menus::run_ui(self, id, &params) {
             return r;
         }
+        if dialogs::runs_history(id, &params) {
+            dialogs::end_preview_before_history(self, id);
+        }
         // Only user-initiated runs touch the system clipboard, never the control channel's.
         let system_clipboard = !self.in_control && !self.control_input_frame.load(std::sync::atomic::Ordering::Relaxed);
-        let mut params = if system_clipboard { self.with_system_clipboard(id, params) } else { params };
+        let mut params = if system_clipboard {
+            match self.with_system_clipboard(id, params) {
+                super::clipboard::Pasted::Params(params) => params,
+                super::clipboard::Pasted::Image(image) => return self.paste_clipboard_image(image),
+            }
+        } else {
+            params
+        };
         // Vector art copied in another app (Illustrator, VectorCraft, Figma) is SVG markup on the
         // system clipboard: with no insertion point it pastes as editable paths where text would go.
         let typing = self.session.active().is_some_and(|d| d.selection.text.is_some());
@@ -30,6 +40,18 @@ impl DesignApp {
         }
         let r = self.session.execute(id, &params).map_err(|e| e.to_string());
         self.after_engine();
+        // Where a save or an open gave the document its file, that path is resolved once here, in
+        // the I/O path that just ran (#2712): resolving can block on an unreachable share, and the
+        // export-name proposal reads the cache alone rather than paying that on the UI thread. A
+        // save also moves the name remembered while the document had none to that file's key, so a
+        // pre-save export's name is proposed after the save and nothing is left under the uid for
+        // another file to pick up.
+        if r.is_ok() && matches!(id, "file.save" | "file.saveAs" | "file.open" | "file.openIdml" | "file.openBytes") {
+            self.cache_pdf_export_file_key();
+            if matches!(id, "file.save" | "file.saveAs") {
+                self.settle_pdf_export_name();
+            }
+        }
         match &r {
             Err(e) => self.status(e.clone()),
             // Copied text goes to the system clipboard too, whichever way Copy was chosen.
@@ -37,14 +59,18 @@ impl DesignApp {
                 let text = match v.get("text").and_then(Value::as_str) {
                     Some(t) => {
                         self.object_clip_text = None;
+                        self.object_clip_change = None;
                         Some(t.to_string())
                     }
                     None if !self.native_menu => {
                         self.object_clip_text = Some(designcraft_engine::cmd::copied_objects_text(&self.session));
+                        self.object_clip_change = None;
                         self.object_clip_text.clone()
                     }
                     None => {
-                        self.object_clip_text = self.services.clipboard_text.as_mut().and_then(|f| f());
+                        // Empty text counts as no text, as Paste reads it.
+                        self.object_clip_text = self.services.clipboard_text.as_mut().and_then(|f| f()).filter(|t| !t.is_empty());
+                        self.object_clip_change = self.services.clipboard_change.as_mut().and_then(|f| f());
                         None
                     }
                 };
@@ -60,7 +86,11 @@ impl DesignApp {
                 self.ui.dialog = None;
             }
             match self.session.execute("font.list", &json!({})) {
-                Ok(fonts) if fonts.as_array().is_some_and(|fonts| fonts.iter().any(|f| f["missing"] == true || f["styleMissing"] == true)) => {
+                Ok(fonts)
+                    if fonts.as_array().is_some_and(|fonts| {
+                        fonts.iter().any(|f| f["inStylesOnly"] != true && (f["missing"] == true || f["styleMissing"] == true))
+                    }) =>
+                {
                     self.ui.dialog = Some(dialogs::Dialog::new("findFont", json!({"_fonts": fonts, "onOpen": true})));
                 }
                 Err(e) => self.status(e.to_string()),
@@ -83,8 +113,11 @@ impl DesignApp {
             let was_find = self.ui.dialog.as_ref().is_some_and(|d| d.id == "findChange");
             match r {
                 UiRequest::Dialog { id, params } if id == "colorTheme" => dialogs::open_color_theme(self, params),
-                UiRequest::Dialog { id, params } if id == "frameSize" => self.ui.dialog = Some(dialogs::frame_size_dialog(self, params)),
-                UiRequest::Dialog { id, params } => self.ui.dialog = Some(dialogs::Dialog::new(&id, params)),
+                UiRequest::Dialog { id, params } if id == "frameSize" => {
+                    let d = dialogs::frame_size_dialog(self, params);
+                    dialogs::replace_dialog(self, d);
+                }
+                UiRequest::Dialog { id, params } => dialogs::replace_dialog(self, dialogs::Dialog::new(&id, params)),
                 UiRequest::View { params } => canvas::apply_view_request(self, &params),
                 UiRequest::Pick { purpose, params } => {
                     let _ = params;
@@ -101,6 +134,7 @@ impl DesignApp {
             let uid = st.uid;
             self.views.entry(uid).or_default();
         }
+        crate::panels::pages::reconcile_selection(self);
     }
 
     pub fn select_tool(&mut self, id: &str) {

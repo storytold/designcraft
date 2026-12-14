@@ -28,6 +28,22 @@ pub struct ItemLoc {
     pub path: ItemPath,
 }
 
+/// A gap between adjacent items (or between an item and the page edge) on a spread.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gap {
+    /// True for a vertical gap (between left and right neighbours, moving along X);
+    /// false for a horizontal gap (between top and bottom neighbours, moving along Y).
+    pub vertical: bool,
+    /// Leading edge of the gap along its movement axis.
+    pub a: f64,
+    /// Trailing edge of the gap along its movement axis.
+    pub z: f64,
+    /// Items ending at `a` that resize when the gap moves.
+    pub before: Vec<ItemId>,
+    /// Items starting at `z` that resize when the gap moves.
+    pub after: Vec<ItemId>,
+}
+
 impl ItemLoc {
     /// Top-level index in the spread.
     pub fn top(&self) -> usize {
@@ -139,8 +155,12 @@ impl Document {
     pub fn find(&self, id: ItemId) -> Option<ItemLoc> {
         for r in self.spread_refs() {
             let mut path = Vec::new();
-            if find_in(&self.spread(r)?.items, id, &mut path) {
-                return Some(ItemLoc { spread: r, path });
+            for (i, it) in self.spread(r)?.items.iter().enumerate() {
+                path.push(i);
+                if it.id == id || find_in(it.children(), id, &mut path) {
+                    return Some(ItemLoc { spread: r, path });
+                }
+                path.pop();
             }
         }
         None
@@ -204,15 +224,16 @@ impl Document {
     /// Spread-space transform of the parent group chain of the item at `loc` (identity at top level).
     pub fn parent_xf(&self, loc: &ItemLoc) -> designcraft_geom::Affine {
         let mut xf = designcraft_geom::Affine::IDENTITY;
-        if let Some(sp) = self.spread(loc.spread) {
-            let mut items = &sp.items;
-            for &i in &loc.path[..loc.path.len().saturating_sub(1)] {
-                let it = &items[i];
+        let ancestors = &loc.path[..loc.path.len().saturating_sub(1)];
+        if let (Some(sp), Some((&first, rest))) = (self.spread(loc.spread), ancestors.split_first())
+            && let Some(top) = sp.items.get(first)
+        {
+            xf *= top.xf;
+            let mut items = top.children();
+            for &i in rest {
+                let Some(it) = items.get(i) else { break };
                 xf *= it.xf;
-                items = match &it.content {
-                    Content::Group { items } => items,
-                    _ => break,
-                };
+                items = it.children();
             }
         }
         xf
@@ -222,28 +243,37 @@ impl Document {
     pub fn insert_item(&mut self, r: SpreadRef, item: Item, index: Option<usize>) -> Result<ItemId> {
         let id = item.id;
         let sp = self.spread_mut(r).ok_or_else(|| DocError::Invalid(format!("no spread {r:?}")))?;
-        let i = index.unwrap_or(sp.items.len()).min(sp.items.len());
-        sp.items.insert(i, Arc::new(item));
+        match index {
+            None => sp.items.push(Arc::new(item)),
+            Some(i) => {
+                let i = i.min(sp.items.len());
+                sp.items.insert(i, Arc::new(item));
+            }
+        }
         Ok(id)
+    }
+
+    /// Remove an item (and its descendants) from its spread or group, leaving text frames in
+    /// their stories' threads. Anchoring a text frame needs its story to stay threaded to it
+    /// after the frame is no longer a spread item.
+    pub fn take_item(&mut self, id: ItemId) -> Result<Arc<Item>> {
+        let loc = self.find(id).ok_or(DocError::NoItem(id))?;
+        let sp = self.spread_mut(loc.spread).ok_or(DocError::NoItem(id))?;
+        if loc.path.len() == 1 {
+            return Ok(sp.items.remove(loc.path[0]));
+        }
+        let mut it: &mut Item = Arc::make_mut(&mut sp.items[loc.path[0]]);
+        for &i in &loc.path[1..loc.path.len() - 1] {
+            it = Arc::make_mut(&mut it.children_mut().ok_or(DocError::NoItem(id))?[i]);
+        }
+        let last = *loc.path.last().ok_or(DocError::NoItem(id))?;
+        Ok(it.children_mut().ok_or(DocError::NoItem(id))?.remove(last))
     }
 
     /// Remove an item (and its descendants) from the document. Text frames leave their threads;
     /// stories that lose their last frame are deleted.
     pub fn remove_item(&mut self, id: ItemId) -> Result<Arc<Item>> {
-        let loc = self.find(id).ok_or(DocError::NoItem(id))?;
-        let removed = {
-            let sp = self.spread_mut(loc.spread).ok_or(DocError::NoItem(id))?;
-            if loc.path.len() == 1 {
-                sp.items.remove(loc.path[0])
-            } else {
-                let mut it: &mut Item = Arc::make_mut(&mut sp.items[loc.path[0]]);
-                for &i in &loc.path[1..loc.path.len() - 1] {
-                    it = Arc::make_mut(&mut it.children_mut().ok_or(DocError::NoItem(id))?[i]);
-                }
-                let last = *loc.path.last().ok_or(DocError::NoItem(id))?;
-                it.children_mut().ok_or(DocError::NoItem(id))?.remove(last)
-            }
-        };
+        let removed = self.take_item(id)?;
         let mut frames = Vec::new();
         removed.walk(&mut |i| {
             if let Some(t) = i.text_frame() {
@@ -617,35 +647,69 @@ impl Document {
     /// Hit test: the frontmost visible, unlocked-layer item on spread `si` containing `p` (spread space).
     /// Frames hit by area if they have a fill or are text/graphic frames; otherwise near the outline.
     pub fn hit_item(&self, si: usize, p: Point, tol: f64) -> Option<ItemId> {
-        let sp = self.spreads.get(si)?;
-        let mut items: Vec<&Arc<Item>> = sp.items.iter().collect();
-        items.sort_by_key(|i| self.layer_rank(i.layer));
-        for it in items.into_iter().rev() {
-            let layer = self.layer(it.layer);
-            if it.hidden || layer.is_some_and(|l| !l.visible || l.locked) {
-                continue;
-            }
-            if item_hit(it, p, tol) {
-                return Some(it.id);
-            }
-        }
-        None
+        self.hit_items(si, p, tol).next()
     }
 
-    /// Hit test on a parent spread (master page): like [`Self::hit_item`], but also skips locked
-    /// items. Items on hidden or locked layers can't be picked there either.
-    pub fn hit_parent_item(&self, sr: SpreadRef, p: Point, tol: f64) -> Option<ItemId> {
-        let sp = self.spread(sr)?;
-        let mut items: Vec<&Arc<Item>> = sp.items.iter().collect();
+    /// Every top-level item under `p` on document spread `si`, frontmost first; the items
+    /// [`Self::hit_item`] could pick (see [`Self::hit_stack`]).
+    pub fn hit_items(&self, si: usize, p: Point, tol: f64) -> impl Iterator<Item = ItemId> + '_ {
+        self.hit_stack(SpreadRef::Doc(si), p, tol)
+    }
+
+    /// Every top-level item under `p` on spread `sr` (spread space), frontmost first as drawn: by
+    /// layer, then stacking order. Hidden items and items on hidden or locked layers are skipped,
+    /// and on parent spreads locked items too. The one stack every pick reads: a click takes the
+    /// first, a Cmd-click steps through the rest.
+    pub fn hit_stack(&self, sr: SpreadRef, p: Point, tol: f64) -> impl Iterator<Item = ItemId> + '_ {
+        let parent = matches!(sr, SpreadRef::Parent(_));
+        let mut items: Vec<&Arc<Item>> = self.spread(sr).map(|sp| sp.items.iter().collect()).unwrap_or_default();
         items.sort_by_key(|i| self.layer_rank(i.layer));
         items
             .into_iter()
             .rev()
-            .find(|it| {
-                let layer = self.layer(it.layer);
-                !it.locked && !it.hidden && !layer.is_some_and(|l| !l.visible || l.locked) && item_hit(it, p, tol)
+            .filter(move |it| {
+                !it.hidden && !(parent && it.locked) && !self.layer(it.layer).is_some_and(|l| !l.visible || l.locked) && item_hit(it, p, tol)
             })
             .map(|it| it.id)
+    }
+
+    /// Hit test on a parent spread (master page): like [`Self::hit_item`], but also skips locked
+    /// items. Items on hidden or locked layers can't be picked there either. The first of
+    /// [`Self::hit_stack`].
+    pub fn hit_parent_item(&self, sr: SpreadRef, p: Point, tol: f64) -> Option<ItemId> {
+        self.hit_stack(sr, p, tol).next()
+    }
+
+    /// The gap at `p` (spread space) on spread `sr`: between left and right neighbours (vertical
+    /// gap moving along X), or above and below (horizontal gap moving along Y).
+    pub fn find_gap(&self, sr: SpreadRef, p: Point) -> Option<Gap> {
+        let sp = self.spread(sr)?;
+        let page = sp.page_at_x(p.x).and_then(|i| sp.pages.get(i)).map(|pg| pg.bounds())?;
+        let items: Vec<(ItemId, Rect)> = sp
+            .items
+            .iter()
+            .filter(|it| !it.hidden && !it.locked && self.layer(it.layer).is_none_or(|l| !l.locked && l.visible))
+            .map(|it| (it.id, it.bounds()))
+            .collect();
+        if items.iter().any(|(_, b)| b.contains(p)) {
+            return None;
+        }
+        // Between left and right neighbours (a vertical gap), or above and below (horizontal).
+        let side = |vertical: bool| {
+            let (pos, lo, hi) = if vertical { (p.x, page.x0, page.x1) } else { (p.y, page.y0, page.y1) };
+            let across = |b: &Rect| if vertical { b.y0 <= p.y && p.y <= b.y1 } else { b.x0 <= p.x && p.x <= b.x1 };
+            let end = |b: &Rect| if vertical { b.x1 } else { b.y1 };
+            let start = |b: &Rect| if vertical { b.x0 } else { b.y0 };
+            let a = items.iter().filter(|(_, b)| across(b) && end(b) <= pos).map(|(_, b)| end(b)).fold(lo, f64::max);
+            let z = items.iter().filter(|(_, b)| across(b) && start(b) >= pos).map(|(_, b)| start(b)).fold(hi, f64::min);
+            let before: Vec<ItemId> = items.iter().filter(|(_, b)| across(b) && (end(b) - a).abs() < 0.5).map(|(i, _)| *i).collect();
+            let after: Vec<ItemId> = items.iter().filter(|(_, b)| across(b) && (start(b) - z).abs() < 0.5).map(|(i, _)| *i).collect();
+            (!before.is_empty() || !after.is_empty()).then_some(Gap { vertical, a, z, before, after })
+        };
+        match (side(true), side(false)) {
+            (Some(v), Some(h)) => Some(if v.z - v.a <= h.z - h.a { v } else { h }),
+            (v, h) => v.or(h),
+        }
     }
 
     /// The first item on a document or parent spread whose geometry isn't finite
@@ -793,7 +857,119 @@ impl Document {
         st.editorial.clear();
         st.fix_marks();
         st.rev = st.rev.wrapping_add(1);
+        self.prune_story_text_ranges(sid);
         Ok(())
+    }
+
+    /// Prune text-anchored hyperlinks and placeholders for `story` (e.g. after wholesale story replacement).
+    pub fn prune_story_text_ranges(&mut self, story: StoryId) {
+        self.hyperlinks.retain(|h| match &h.source {
+            crate::HyperlinkSource::Text { story: sid, .. } => *sid != story,
+            _ => true,
+        });
+        self.data_merge.placeholders.retain(|ph| match &ph.anchor {
+            crate::PlaceholderAnchor::Text { story: sid, .. } => *sid != story,
+            _ => true,
+        });
+    }
+
+    /// Remaps text range `s..e` when `del_range` is replaced by `ins_len` bytes.
+    /// Returns `None` if the range is inverted (`s > e`) or emptied by the edit (`s < e && s_new >= e_new`).
+    pub fn remap_range(del_range: std::ops::Range<usize>, ins_len: usize, s: usize, e: usize) -> Option<(usize, usize)> {
+        if s > e {
+            return None;
+        }
+        let (da, db) = (del_range.start, del_range.end);
+        let del_before = db.min(s).saturating_sub(da);
+        let del_inside = db.min(e).saturating_sub(da.max(s));
+        let mut s_new = s.saturating_sub(del_before);
+        let mut e_new = e.saturating_sub(del_before).saturating_sub(del_inside);
+        if da < s || (da == s && db == s) {
+            s_new = s_new.saturating_add(ins_len);
+            e_new = e_new.saturating_add(ins_len);
+        } else if da < e {
+            e_new = e_new.saturating_add(ins_len);
+        }
+        if s < e && s_new >= e_new { None } else { Some((s_new, e_new)) }
+    }
+
+    /// Adjust story-external text references (hyperlinks and data-merge placeholders) after text
+    /// in `story` has `del_range` replaced by `ins_len` bytes.
+    pub fn adjust_text_ranges(&mut self, story: StoryId, del_range: std::ops::Range<usize>, ins_len: usize) {
+        self.hyperlinks.retain_mut(|h| {
+            if let crate::HyperlinkSource::Text { story: sid, start, end } = &mut h.source
+                && *sid == story
+            {
+                if let Some((ns, ne)) = Self::remap_range(del_range.clone(), ins_len, *start, *end) {
+                    *start = ns;
+                    *end = ne;
+                    return true;
+                }
+                return false;
+            }
+            true
+        });
+
+        self.data_merge.placeholders.retain_mut(|ph| {
+            if let crate::PlaceholderAnchor::Text { story: sid, start, end } = &mut ph.anchor
+                && *sid == story
+            {
+                if let Some((ns, ne)) = Self::remap_range(del_range.clone(), ins_len, *start, *end) {
+                    *start = ns;
+                    *end = ne;
+                    return true;
+                }
+                return false;
+            }
+            true
+        });
+    }
+
+    /// Shifts text ranges when a block of text in `story` is moved from `from` to `to` (the insertion offset after deletion).
+    /// Preserves the existing order of items in `hyperlinks` and `placeholders`.
+    pub fn move_text_ranges(&mut self, story: StoryId, from: std::ops::Range<usize>, to: usize) {
+        if from.is_empty() {
+            return;
+        }
+        let (da, db) = (from.start, from.end);
+        let len = db - da;
+
+        let remap_moved = |s: usize, e: usize| -> Option<(usize, usize)> {
+            if s >= da && e <= db {
+                Some((to + (s - da), to + (e - da)))
+            } else {
+                let (s1, e1) = Self::remap_range(da..db, 0, s, e)?;
+                Self::remap_range(to..to, len, s1, e1)
+            }
+        };
+
+        self.hyperlinks.retain_mut(|h| {
+            if let crate::HyperlinkSource::Text { story: sid, start, end } = &mut h.source
+                && *sid == story
+            {
+                if let Some((ns, ne)) = remap_moved(*start, *end) {
+                    *start = ns;
+                    *end = ne;
+                    return true;
+                }
+                return false;
+            }
+            true
+        });
+
+        self.data_merge.placeholders.retain_mut(|ph| {
+            if let crate::PlaceholderAnchor::Text { story: sid, start, end } = &mut ph.anchor
+                && *sid == story
+            {
+                if let Some((ns, ne)) = remap_moved(*start, *end) {
+                    *start = ns;
+                    *end = ne;
+                    return true;
+                }
+                return false;
+            }
+            true
+        });
     }
 }
 
@@ -979,12 +1155,16 @@ mod placed_item_tests {
         assert!(item_hit(&group, Point::new(60.0, 60.0), 1.0));
     }
 
-    /// Placing or dropping a graphic fills a frame holding only nested graphics, not one holding
-    /// other objects.
+    /// Placing or dropping a graphic fills a frame holding one nested graphic, not one holding
+    /// several, or other objects.
     #[test]
-    fn a_frame_with_only_nested_graphics_takes_a_graphic() {
+    fn a_frame_with_one_nested_graphic_takes_a_graphic() {
         let frame = frame_with_nested_image();
         assert!(frame.takes_graphic());
+        let mut several = frame.clone();
+        let Content::Group { items } = &mut several.content else { panic!("a nested image") };
+        items.push(items[0].clone());
+        assert!(!several.takes_graphic(), "one graphic would replace them all");
         let mut other = frame.clone();
         other.content = Content::Group { items: vec![Arc::new(Item::new(ItemId(3), LayerId(1), Shape::Rectangle, Default::default()))] };
         assert!(!other.takes_graphic());
@@ -993,6 +1173,7 @@ mod placed_item_tests {
         assert!(!group.takes_graphic(), "a group of images is not a frame");
     }
 
+    /// Verify nested placement edits preserve unrelated copy-on-write branches.
     #[test]
     fn exhaustive_placements_keep_unselected_branches_shared() {
         let mut d = Document::new(&Default::default());
@@ -1003,7 +1184,7 @@ mod placed_item_tests {
         item.content = Content::Group { items: vec![Arc::new(Item::new(ItemId(d.alloc()), layer, Shape::Rectangle, Default::default()))] };
         let child = item.children()[0].id;
         let mut table = crate::Table::new(1, 1, 1, 0, 0, 20.0);
-        table.cells[0].text.insert_object(0, crate::AnchoredObject { item, position: Default::default() });
+        table.cells[0].text.insert_object(0, crate::AnchoredObject { item, position: Default::default(), caption_id: None });
         d.story_mut(sid).unwrap().insert_table(0, table);
         let untouched = StoryId(d.alloc());
         d.stories.insert(untouched, Arc::new(Story::new(untouched)));
@@ -1022,6 +1203,7 @@ mod placed_item_tests {
         assert!(d.parents.iter().zip(&unchanged.parents).all(|(a, b)| Arc::ptr_eq(a, b)));
         assert!(d.stories.iter().all(|(id, st)| Arc::ptr_eq(st, &unchanged.stories[id])));
     }
+    /// Verify recursive placement traversal respects its maximum nesting depth.
     #[test]
     fn exhaustive_placements_bound_nested_stories_and_groups() {
         let mut d = Document::new(&Default::default());
@@ -1044,7 +1226,11 @@ mod placed_item_tests {
         let mut story = Story::new(sid);
         story.insert_object(
             0,
-            crate::AnchoredObject { item: Item::new(nested, layer, Shape::Rectangle, Default::default()), position: Default::default() },
+            crate::AnchoredObject {
+                item: Item::new(nested, layer, Shape::Rectangle, Default::default()),
+                position: Default::default(),
+                caption_id: None,
+            },
         );
         for _ in 0..MAX_PLACEMENT_DEPTH + 2 {
             let mut outer = Story::new(sid);

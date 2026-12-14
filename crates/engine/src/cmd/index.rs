@@ -15,7 +15,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Page Reference…",
             ["Layout", "Index"],
             None,
-            "{topics?: [level 1..4] | topic?: \"Level 1 > Level 2\" (default: the selected text), sort?: [keys], range?: currentPage|toEndOfStory|suppressPageRange|nextParagraphs|see|seeAlso, paragraphs?: n, target?: topic for see/seeAlso} — a marker at the insertion point",
+            "{topic?: \"Level 1 > Level 2\" (default: the selected text), topics?: [level 1..4] (takes precedence over topic when supplied as an array), sort?: [keys], range?: currentPage|toEndOfStory|suppressPageRange|nextParagraphs|see|seeAlso, paragraphs?: n, target?: topic for see/seeAlso} — a marker at the insertion point",
             in_story_text,
             add_reference
         ),
@@ -88,6 +88,9 @@ fn add_reference(s: &mut Session, p: &Value) -> Result<Value> {
         let at = t.range().start.min(st.len());
         st.insert_index_ref(at, r.clone());
         let shift = INDEX_MARK.len_utf8();
+        if t.cell.is_none() {
+            d.adjust_text_ranges(t.story, at..at, shift);
+        }
         sel.text = Some(TextSel { anchor: t.anchor + shift, focus: t.focus + shift, ..t });
         Ok(json!({"pos": at}))
     })
@@ -184,14 +187,17 @@ fn fill_index(s: &mut Session, spec: IndexSpec, new_frame: Option<(usize, Option
             }
         };
         let text = paras.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n");
-        let st = d.story_mut(story).ok_or(designcraft_doc::DocError::NoStory(story))?;
-        let len = st.len();
-        st.replace(0..len, &text);
-        for (pi, r) in st.para_ranges().into_iter().enumerate() {
-            if let Some((name, _)) = paras.get(pi) {
-                st.format_paras(r.start..r.start, |f| *f = ParaFormat { style: name.clone(), ..Default::default() });
+        {
+            let st = d.story_mut(story).ok_or(designcraft_doc::DocError::NoStory(story))?;
+            let len = st.len();
+            st.replace(0..len, &text);
+            for (pi, r) in st.para_ranges().into_iter().enumerate() {
+                if let Some((name, _)) = paras.get(pi) {
+                    st.format_paras(r.start..r.start, |f| *f = ParaFormat { style: name.clone(), ..Default::default() });
+                }
             }
         }
+        d.prune_story_text_ranges(story);
         d.index = Some(IndexSpec { story, ..spec.clone() });
         Ok(json!({"story": story.0, "entries": paras.iter().filter(|(s, _)| s.starts_with("Index Level")).count()}))
     })
