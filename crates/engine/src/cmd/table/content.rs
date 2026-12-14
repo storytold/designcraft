@@ -83,6 +83,7 @@ pub(super) fn place_graphic(s: &mut Session, p: &Value) -> Result<Value> {
         name: source.name.clone(),
         mime: designcraft_render::image_mime(bytes).to_string(),
         pixels: Some((pw, ph)),
+        metadata: designcraft_images::extract_metadata(bytes),
         ..Default::default()
     };
     let pending = source.give(&mut asset, crate::cmd::file::document_of(s).as_deref());

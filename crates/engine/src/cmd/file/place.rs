@@ -107,7 +107,8 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mime = designcraft_render::image_mime(&bytes).to_string();
     let file = link.as_deref().map(|l| FileLink::of(std::path::Path::new(l), before));
-    let mut asset = Asset { page: pdf_page, name, mime, pixels: Some((pw, ph)), pdf_crop, ..Default::default() };
+    let metadata = designcraft_images::extract_metadata(&bytes);
+    let mut asset = Asset { page: pdf_page, name, mime, pixels: Some((pw, ph)), pdf_crop, metadata, ..Default::default() };
     // The graphic's natural size: the box in points (the whole page when the box can't be found,
     // and then the document says so).
     let cropped = crop_pdf_from(&mut asset, &bytes);
@@ -388,6 +389,7 @@ pub(super) fn place_load(s: &mut Session, p: &Value) -> Result<Value> {
             name: source.name.clone(),
             mime: designcraft_render::image_mime(bytes).to_string(),
             pixels: Some((pw, ph)),
+            metadata: designcraft_images::extract_metadata(bytes),
             ..Default::default()
         };
         let pending = source.give(&mut asset, document.as_deref());
@@ -414,6 +416,7 @@ pub(super) fn place_load(s: &mut Session, p: &Value) -> Result<Value> {
             name: source.name.clone(),
             mime: designcraft_render::image_mime(bytes).to_string(),
             pixels: Some((pw, ph)),
+            metadata: designcraft_images::extract_metadata(bytes),
             ..Default::default()
         };
         pending.extend(source.give(&mut asset, document.as_deref()));

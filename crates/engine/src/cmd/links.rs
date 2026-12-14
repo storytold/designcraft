@@ -33,7 +33,7 @@ use crate::{EngineError, Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(query "links.list", "Links", [], None, "{} → [{asset, name, path, storage: linked|embedded (where a save keeps the bytes), status: ok|modified|missing|embedded|checking (a linked file still being hashed), refused?: why a missing link isn't followed (a path on another computer, a device), pixels, pdfCrop (placed PDFs: the box shown), uses: [{id, page, ppi, layers?: [{name, visible}] when the placement overrides the file's layer visibility (Object Layer Options)}]}], then linked text files: [{story, name, path, status (also tooLarge: unchanged size, too big to check), edited (the story was changed in the layout), uses: [{id, page}]}]", has_doc, |s, _| {
+        cmd!(query "links.list", "Links", [], None, "{} → [{asset, name, path, storage: linked|embedded (where a save keeps the bytes), status: ok|modified|missing|embedded|checking (a linked file still being hashed), refused?: why a missing link isn't followed (a path on another computer, a device), pixels, pdfCrop (placed PDFs: the box shown), metadata?: {title?, creator?, description?, headline?, copyright?, dateCreated?, keywords?}, uses: [{id, page, ppi, layers?: [{name, visible}] when the placement overrides the file's layer visibility (Object Layer Options)}]}], then linked text files: [{story, name, path, status (also tooLarge: unchanged size, too big to check), edited (the story was changed in the layout), uses: [{id, page}]}]", has_doc, |s, _| {
             // Taken out for the call so the document needn't be cloned on every poll.
             let mut checks = std::mem::take(&mut s.link_checks);
             let links = s.doc().map(|d| list(&d.doc, &s.cache, d.path.as_deref().map(Path::new), Some(&mut checks), None, Some(&d.links)).unwrap_or_default());
@@ -854,7 +854,13 @@ fn list(
                 Storage::Linked => "linked",
                 Storage::Embedded => "embedded",
             };
-            Some(json!({"asset": a.id.0, "name": a.name, "path": a.link, "storage": storage, "status": status, "refused": why, "pixels": a.pixels, "pdfCrop": pdf_crop, "uses": uses}))
+            let mut row = json!({"asset": a.id.0, "name": a.name, "path": a.link, "storage": storage, "status": status, "refused": why, "pixels": a.pixels, "pdfCrop": pdf_crop, "uses": uses});
+            if let Some(meta) = a.metadata.as_ref().filter(|m| !m.is_empty())
+                && let Ok(val) = serde_json::to_value(meta)
+            {
+                row["metadata"] = val;
+            }
+            Some(row)
         })
         .chain(texts)
         .collect()
@@ -994,6 +1000,7 @@ fn relinked_from(a: &designcraft_doc::Asset, bytes: &[u8], px: (u32, u32), label
     a.mime = designcraft_render::image_mime(bytes).to_string();
     a.pixels = Some(px);
     a.page = page;
+    a.metadata = designcraft_images::extract_metadata(bytes);
     // A placed PDF keeps its crop choice. A new version of its file keeps the Bounding Box recorded
     // for it while its drawing still fits there, so the art keeps its scale in the graphic's size
     // (#3737); another file's box is found on it, not taken from the document that placed the old

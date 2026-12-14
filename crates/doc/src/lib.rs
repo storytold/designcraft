@@ -795,6 +795,41 @@ pub struct Asset {
     /// (`designcraft_render::shown_box`); a file that changed since is measured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_recorded_box: Option<[f64; 4]>,
+    /// Embedded photo metadata (EXIF, IPTC, XMP) read from the image bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<ImageMetadata>,
+}
+
+/// Embedded EXIF, IPTC, and XMP descriptive metadata read from a placed image.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ImageMetadata {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creator: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub headline: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copyright: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date_created: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
+}
+
+impl ImageMetadata {
+    pub fn is_empty(&self) -> bool {
+        self.title.is_none()
+            && self.creator.is_none()
+            && self.description.is_none()
+            && self.headline.is_none()
+            && self.copyright.is_none()
+            && self.date_created.is_none()
+            && self.keywords.is_empty()
+    }
 }
 
 /// An asset's bytes for output ([`Asset::output_bytes`]) and what to tell the user about them.
