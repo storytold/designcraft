@@ -354,9 +354,11 @@ mod tests {
         empty_after: usize,
         /// The parent's boxes are on a hidden layer.
         hidden_layer: bool,
+        /// Index entries to generate.
+        entries: usize,
     }
 
-    const SINGLE: Setup = Setup { facing: false, empty_after: 6, hidden_layer: false };
+    const SINGLE: Setup = Setup { facing: false, empty_after: 6, hidden_layer: false, entries: 130 };
     const FACING: Setup = Setup { facing: true, ..SINGLE };
 
     /// A chapter page, page 2 and `empty_after` empty pages after it, all of one parent with a box
@@ -367,7 +369,7 @@ mod tests {
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 1, "facingPages": setup.facing})).unwrap();
         s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Chapter.", "caret": true})).unwrap();
-        for i in 0..130 {
+        for i in 0..setup.entries {
             s.execute("index.addReference", &json!({"topic": format!("Term {i}")})).unwrap();
         }
         s.execute("layout.pages.insert", &json!({"count": setup.empty_after + 1})).unwrap();
@@ -524,6 +526,52 @@ mod tests {
     fn a_long_index_stays_clear_of_mirrored_boxes_its_own_page_hides() {
         let o = long_index_over_parent_boxes(FACING, &MIRRORED, hide_parent_items_on_page_2);
         assert!(o.added > 0 && !o.used_existing && o.overlaps == 0, "{o:?}");
+    }
+
+    /// Only the right page of the parent has a box: the pages the index adds to the left of it
+    /// have nothing in the way, and must not make the pages after them look free.
+    #[test]
+    fn a_long_index_stays_clear_of_a_box_only_a_right_page_shows_when_its_own_page_hides_it() {
+        for entries in [200, 260, 400] {
+            let o = long_index_over_parent_boxes(Setup { entries, ..FACING }, &[MIRRORED[1]], hide_parent_items_on_page_2);
+            assert!(o.added > 0 && o.overlaps == 0, "{entries} entries: {o:?}");
+        }
+    }
+
+    /// Blank pages the index left in the middle of the document: they hold an empty frame of it.
+    fn blank_index_pages(d: &Document, sid: StoryId, added: &[designcraft_doc::PageId]) -> usize {
+        let cs = designcraft_compose::compose_story(d, sid, &Default::default());
+        (0..d.page_count())
+            .filter(|p| added.contains(&d.page(*p).unwrap().id))
+            .filter(|p| !cs.frames.iter().any(|ft| d.page_of_item(ft.frame) == Some(*p) && !ft.range.is_empty()))
+            .count()
+    }
+
+    #[test]
+    fn an_entry_that_fits_only_on_a_taller_page_leaves_no_blank_pages_behind() {
+        for ordinary in [0, 40] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"pages": 3, "facingPages": false})).unwrap();
+            s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Chapter.", "caret": true})).unwrap();
+            for i in 0..ordinary {
+                s.execute("index.addReference", &json!({"topic": format!("Term {i:02}")})).unwrap();
+            }
+            s.execute("index.addReference", &json!({"topic": "Zed > Giant"})).unwrap();
+            s.execute("style.paragraph.create", &json!({"name": "Index Level 2", "chars": {"size": 700}})).unwrap();
+            // Page 2 holds something else, so pages are added after page 1; page 3 is a much taller
+            // page that nothing else is on, and the last entry fits only there.
+            s.execute("frame.create", &json!({"spread": 1, "rect": [72, 72, 200, 200], "content": "unassigned"})).unwrap();
+            s.execute("layout.pageSize", &json!({"pages": [3], "height": 1000})).unwrap();
+            s.execute("edit.deselectAll", &json!({})).unwrap();
+            let before: Vec<_> = (0..3).map(|p| s.doc().unwrap().doc.page(p).unwrap().id).collect();
+            let r = s.execute("index.generate", &json!({"page": 1, "rect": [72, 72, 400, 80], "title": "", "sectionHeadings": false})).unwrap();
+            assert_eq!(r["overset"].as_bool(), Some(false), "{ordinary}: {r}");
+            let d = &s.doc().unwrap().doc;
+            let sid = StoryId(r["story"].as_u64().unwrap());
+            let added: Vec<_> = (0..d.page_count()).map(|p| d.page(p).unwrap().id).filter(|id| !before.contains(id)).collect();
+            assert_eq!(blank_index_pages(d, sid, &added), 0, "{ordinary} ordinary entries: {r}");
+            assert_eq!(added.len() as u64, r["pagesAdded"].as_u64().unwrap(), "{r}");
+        }
     }
 
     #[test]

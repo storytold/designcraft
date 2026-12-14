@@ -340,17 +340,28 @@ fn parent_in_the_way(d: &Document, si: usize, pi: usize, live: &[Rect]) -> bool 
     })
 }
 
+/// The parent and Show Parent Items a page added after `from` gets ([`add_flow_pages`]): the
+/// parent of `from` and its Show Parent Items, unless the page the flow `start`ed on has that
+/// parent and hides parent items: the pages added since take on what the start page hides only
+/// where something is in the way, and that must not make the pages after them look as if the
+/// start page's choice were gone.
+fn added_page_parent(d: &Document, start: usize, from: usize) -> Option<(Option<designcraft_doc::SpreadId>, bool)> {
+    let (si, pi) = d.page_loc(from)?;
+    let (ssi, spi) = d.page_loc(start)?;
+    let (page, first) = (&d.spreads[si].pages[pi], &d.spreads[ssi].pages[spi]);
+    Some((page.parent, page.show_parent_items && (first.parent != page.parent || first.show_parent_items)))
+}
+
 /// Whether no parent item shows under the live area of `page` that the pages added after `from`
-/// wouldn't show: they take its parent and, where it hides parent items and some would be in
-/// the way, its Show Parent Items ([`add_flow_pages`]). With the same parent, a page is clear
-/// unless `from` hides parent items and this page shows some under the live area: an existing
-/// page of that parent is no worse than one added, whichever side of a spread it is on, mirrored
-/// items included. Items of another parent all count. Overrides are not compared: an added page
-/// doesn't take them (see [`add_flow_pages`]).
-fn parent_clear(d: &Document, from: usize, page: usize, live: &[Rect]) -> bool {
-    let (Some((si, pi)), Some((fsi, fpi))) = (d.page_loc(page), d.page_loc(from)) else { return false };
-    let src = &d.spreads[fsi].pages[fpi];
-    (src.parent == d.spreads[si].pages[pi].parent && src.show_parent_items) || !parent_in_the_way(d, si, pi, live)
+/// wouldn't show: they take its parent and, where the page the flow `start`ed on hides parent
+/// items and some would be in the way, its Show Parent Items ([`add_flow_pages`]). With the same
+/// parent, a page is clear unless that hides parent items and this page shows some under the
+/// live area: an existing page of that parent is no worse than one added, whichever side of a
+/// spread it is on, mirrored items included. Items of another parent all count. Overrides are not
+/// compared: an added page doesn't take them (see [`add_flow_pages`]).
+fn parent_clear(d: &Document, start: usize, from: usize, page: usize, live: &[Rect]) -> bool {
+    let (Some((si, pi)), Some((parent, shows))) = (d.page_loc(page), added_page_parent(d, start, from)) else { return false };
+    (parent == d.spreads[si].pages[pi].parent && shows) || !parent_in_the_way(d, si, pi, live)
 }
 
 /// [`autoflow`]; with `spare`, existing columns and pages that hold anything else get no frame.
@@ -362,11 +373,13 @@ fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str,
     let (dir, story_vertical) = d.story(sid).map(|s| (s.direction, s.vertical)).ok_or_else(|| bad(cmd, "no such story"))?;
     // One frame per page: on the live area, its columns those of the page.
     let vertical = story_vertical || primary;
+    // The page the flow starts on: what it hides decides what the pages after it may show.
+    let start = d.page_of_item(last).unwrap_or(0);
     // Whether following page `to` can take frames of a story that has got as far as page `from`.
     let free = |d: &Document, from: usize, to: usize| {
-        !spare || d.page(to).is_some_and(|p| clear(d, sid, to, p.bounds()) && parent_clear(d, from, to, &flow_rects(d, dir, vertical, to)))
+        !spare || d.page(to).is_some_and(|p| clear(d, sid, to, p.bounds()) && parent_clear(d, start, from, to, &flow_rects(d, dir, vertical, to)))
     };
-    let flow = Flow { dir, vertical, primary, spare };
+    let flow = Flow { dir, vertical, primary, spare, start };
     let mut added = 0;
     let mut made = Vec::new();
     let mut new_pages = Vec::new();
@@ -389,7 +402,14 @@ fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str,
         if spare && idle >= 3 {
             // Pages of one shape that took nothing more won't take it: look on, past them, for an
             // existing page of another shape (a taller one), before giving up.
+            // The pages tried and the empty frames on them go first, or they stay as blank pages in
+            // the middle of the document.
+            let pages = d.page_count();
+            trim_tail(d, sid, &mut made, &new_pages, &mut added, true)?;
             let tried = d.story(sid).and_then(|s| s.frames.last()).and_then(|f| d.page_of_item(*f)).unwrap_or(0);
+            if d.page_count() < pages {
+                following = following.min(tried + 1);
+            }
             let shape = flow_rects(d, dir, vertical, tried);
             let other =
                 (following.max(tried + 1)..d.page_count()).find(|&to| free(d, tried, to) && !same_shape(&flow_rects(d, dir, vertical, to), &shape));
@@ -456,37 +476,7 @@ fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str,
         new_pages.extend(add_flow_pages(d, page, pages, flow, prev, &mut made, cmd)?);
         added += pages;
     }
-    let cs = designcraft_compose::compose_story(d, sid, &Default::default());
-    while let Some(&f) = made.last() {
-        let frames = d.story(sid).map_or(&[][..], |s| s.frames.as_slice());
-        let [.., before, tail] = frames else { break };
-        if *tail != f || cs.frame(f).is_some_and(|ft| !ft.range.is_empty()) {
-            break;
-        }
-        let page = d.page_of_item(f);
-        if d.page_of_item(*before) != page {
-            // The first frame on its page: the estimate asked for more pages than the text needs.
-            // Drop the page too when autoflow added it and the frame is all it holds; a page the
-            // document had keeps whatever else is on it.
-            match page.filter(|pg| d.page(*pg).is_some_and(|p| new_pages.contains(&p.id))) {
-                Some(pg) => {
-                    let alone = d.spreads.iter().flat_map(|sp| sp.items.iter()).all(|it| it.id == f || d.page_of_item(it.id) != Some(pg));
-                    if !alone {
-                        break;
-                    }
-                    d.remove_item(f)?;
-                    d.delete_pages(&[pg])?;
-                    added = added.saturating_sub(1);
-                }
-                None => {
-                    d.remove_item(f)?;
-                }
-            }
-        } else {
-            d.remove_item(f)?;
-        }
-        made.pop();
-    }
+    trim_tail(d, sid, &mut made, &new_pages, &mut added, false)?;
     // Not an error when the text left over fits on no page: one big first estimate can spend every
     // page on such text. Pages cut for parity are gone by now too, so `added` can't tell the two
     // apart: try some more pages, as many as the stall limit above, on a copy. A `spare` trial
@@ -509,6 +499,54 @@ fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str,
     Ok(added)
 }
 
+/// Take the frames at the end of the thread that hold no text off again, and the pages `new_pages`
+/// lists that hold only such a frame, counting them off `added`. With `added_only`, frames on pages
+/// the document had are left alone.
+fn trim_tail(
+    d: &mut Document,
+    sid: StoryId,
+    made: &mut Vec<designcraft_doc::ItemId>,
+    new_pages: &[designcraft_doc::PageId],
+    added: &mut usize,
+    added_only: bool,
+) -> Result<()> {
+    let cs = designcraft_compose::compose_story(d, sid, &Default::default());
+    while let Some(&f) = made.last() {
+        let frames = d.story(sid).map_or(&[][..], |s| s.frames.as_slice());
+        let [.., before, tail] = frames else { break };
+        if *tail != f || cs.frame(f).is_some_and(|ft| !ft.range.is_empty()) {
+            break;
+        }
+        let page = d.page_of_item(f);
+        if d.page_of_item(*before) != page {
+            // The first frame on its page: the estimate asked for more pages than the text needs.
+            // Drop the page too when autoflow added it and the frame is all it holds; a page the
+            // document had keeps whatever else is on it.
+            match page.filter(|pg| d.page(*pg).is_some_and(|p| new_pages.contains(&p.id))) {
+                Some(pg) => {
+                    let alone = d.spreads.iter().flat_map(|sp| sp.items.iter()).all(|it| it.id == f || d.page_of_item(it.id) != Some(pg));
+                    if !alone {
+                        break;
+                    }
+                    d.remove_item(f)?;
+                    d.delete_pages(&[pg])?;
+                    *added = added.saturating_sub(1);
+                }
+                None if added_only => break,
+                None => {
+                    d.remove_item(f)?;
+                }
+            }
+        } else if added_only && !page.is_some_and(|pg| d.page(pg).is_some_and(|p| new_pages.contains(&p.id))) {
+            break;
+        } else {
+            d.remove_item(f)?;
+        }
+        made.pop();
+    }
+    Ok(())
+}
+
 /// How autoflow sets the frames of a page.
 #[derive(Clone, Copy)]
 struct Flow {
@@ -520,12 +558,14 @@ struct Flow {
     /// Generated text (index, table of contents): a page added after one that hides parent items
     /// hides them too when they would be under its frames.
     spare: bool,
+    /// The page the flow started on, which the pages added after it follow in what they hide.
+    start: usize,
 }
 
 /// Insert `pages` pages after `page`, each with the frames autoflow sets on a page, threaded
-/// after `prev` and listed in `made`. Returns the new pages. With `spare`, when `page` hides parent
-/// items and the parent would put some under a new page's frames, the new page hides them too;
-/// otherwise it shows them, so folios and running heads stay. Overrides are not carried over, as
+/// after `prev` and listed in `made`. Returns the new pages. With `spare`, when the page the flow
+/// started on hides parent items and the parent would put some under a new page's frames, the
+/// new page hides them too; otherwise it shows them, so folios and running heads stay. Overrides are not carried over, as
 /// the local copies they stand for are not.
 fn add_flow_pages(
     d: &mut Document,
@@ -536,10 +576,9 @@ fn add_flow_pages(
     made: &mut Vec<designcraft_doc::ItemId>,
     cmd: &str,
 ) -> Result<Vec<designcraft_doc::PageId>> {
-    let Flow { dir, vertical, primary, spare } = flow;
+    let Flow { dir, vertical, primary, spare, start } = flow;
     let layer = d.item(prev).map_or_else(|| d.default_layer(), |it| it.layer);
-    let (parent, shows) =
-        d.page_loc(page).map_or((None, true), |(si, pi)| (d.spreads[si].pages[pi].parent, d.spreads[si].pages[pi].show_parent_items));
+    let (parent, shows) = added_page_parent(d, start, page).unwrap_or((None, true));
     let new = d.insert_pages(Some(page), pages, parent)?;
     for pg in page + 1..=page + pages {
         let (si, pi) = d.page_loc(pg).ok_or_else(|| bad(cmd, "page insert failed"))?;
