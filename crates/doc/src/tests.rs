@@ -370,6 +370,90 @@ fn placed_pdf_without_a_crop_choice_loads_with_the_crop_box() {
     assert_eq!(Asset { pdf_box: Some([0.5, 0.5, 0.5, 0.9]), ..back }.shown_box(), None);
 }
 
+/// One stack for every pick, on document and parent spreads alike: front to back as drawn (by
+/// layer, then stacking order), without hidden items or items on hidden or locked layers. Parent
+/// spreads also skip locked items, as their picks always have.
+#[test]
+fn the_hit_stack_is_the_drawn_order_of_pickable_items() {
+    for sr in [SpreadRef::Doc(0), SpreadRef::Parent(0)] {
+        let mut d = doc();
+        let below = d.default_layer();
+        let mut upper = d.layers[0].clone();
+        upper.id = LayerId(9_999);
+        upper.name = "Upper".into();
+        d.layers.insert(0, upper);
+        let above = LayerId(9_999);
+        let mut frame = |layer| d.add_text_frame(sr, Rect::new(10.0, 10.0, 100.0, 100.0), layer, "x", ParaFormat::default()).unwrap().0;
+        // Added first but on the upper layer, so drawn in front of the two added after it.
+        let top = frame(above);
+        let back = frame(below);
+        let front = frame(below);
+        let p = designcraft_geom::Point::new(50.0, 50.0);
+        let stack = |d: &Document| d.hit_stack(sr, p, 2.0).collect::<Vec<_>>();
+        assert_eq!(stack(&d), vec![top, front, back], "{sr:?}");
+        if let SpreadRef::Doc(si) = sr {
+            assert_eq!(d.hit_items(si, p, 2.0).collect::<Vec<_>>(), stack(&d));
+            assert_eq!(d.hit_item(si, p, 2.0), Some(top));
+        }
+
+        d.item_mut(front).unwrap().hidden = true;
+        assert_eq!(stack(&d), vec![top, back], "{sr:?}: hidden items are not picked");
+        d.item_mut(front).unwrap().hidden = false;
+
+        d.item_mut(back).unwrap().locked = true;
+        let locked = if sr == SpreadRef::Doc(0) { vec![top, front, back] } else { vec![top, front] };
+        assert_eq!(stack(&d), locked, "{sr:?}: locked items");
+        d.item_mut(back).unwrap().locked = false;
+
+        d.layer_mut(above).unwrap().visible = false;
+        assert_eq!(stack(&d), vec![front, back], "{sr:?}: hidden layer");
+        d.layer_mut(above).unwrap().visible = true;
+        d.layer_mut(above).unwrap().locked = true;
+        assert_eq!(stack(&d), vec![front, back], "{sr:?}: locked layer");
+    }
+}
+
+/// Checking a document looks each frame up once: 20,000 text frames check in well under a
+/// second (each lookup searched every item before).
+#[test]
+fn check_is_linear_in_the_frames() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    for i in 0..20_000 {
+        let y = f64::from(i % 100);
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, y, 10.0, y + 1.0), lid, "x", ParaFormat::default()).unwrap();
+    }
+    let t = std::time::Instant::now();
+    d.check().unwrap();
+    assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+    // A frame its story names but the document doesn't have is still refused.
+    let sid = *d.stories.keys().next().unwrap();
+    Arc::make_mut(d.stories.get_mut(&sid).unwrap()).frames.push(ItemId(u64::MAX));
+    assert!(matches!(d.check(), Err(DocError::NoItem(ItemId(u64::MAX)))));
+}
+
+#[test]
+fn page_numbers_in_one_pass_match_page_number() {
+    let mut d = crate::Document::new(&crate::build::NewDocument { pages: 12, facing_pages: false, ..Default::default() });
+    let sec = |start, start_number| crate::Section {
+        start,
+        start_number,
+        style: Default::default(),
+        prefix: String::new(),
+        marker: String::new(),
+        include_prefix: false,
+        layout: None,
+    };
+    // Out of order, a repeated start, continuing sections and one with its own number.
+    d.sections = vec![sec(7, None), sec(2, Some(10)), sec(4, None), sec(7, Some(3)), sec(9, None), sec(11, Some(u32::MAX)), sec(12, None)];
+    assert_eq!(d.page_numbers(14), (0..14).map(|i| d.page_number(i)).collect::<Vec<_>>());
+    d.sections = vec![sec(3, None)];
+    assert_eq!(d.page_numbers(6), (0..6).map(|i| d.page_number(i)).collect::<Vec<_>>());
+    // Many continuing sections: one pass, not one walk per page.
+    d.sections = (1..5000).map(|i| sec(i, None)).collect();
+    assert_eq!(d.page_numbers(5000)[4999], 5000);
+}
+
 #[test]
 fn adjust_text_ranges_tracks_and_prunes_hyperlinks_and_placeholders() {
     let mut d = doc();
@@ -549,6 +633,35 @@ fn set_story_text_prunes_story_hyperlinks_and_placeholders() {
     assert_eq!(d.data_merge.placeholders[0].id, 20);
 }
 
+/// Many note references put in at once each get a note with an id of its own, in one pass.
+#[test]
+fn many_note_references_get_their_notes_at_once() {
+    let n = 20_000;
+    let mut st = Story::new(StoryId(1));
+    let refs = format!("{}{}", FOOTNOTE_REF.to_string().repeat(n), crate::ENDNOTE_REF.to_string().repeat(n));
+    st.insert(0, &refs);
+    assert_eq!((st.notes.len(), st.endnotes.len()), (n, n));
+    let ids: std::collections::HashSet<u64> = st.notes.iter().map(|x| x.id).collect();
+    assert_eq!(ids.len(), n);
+    let ids: std::collections::HashSet<u64> = st.endnotes.iter().map(|x| x.id).collect();
+    assert_eq!(ids.len(), n);
+}
+
+/// An existing note whose id is `u64::MAX` can't be counted past: the next note still gets an id
+/// of its own.
+#[test]
+fn note_ids_survive_a_maximal_existing_id() {
+    let mut st = Story::new(StoryId(1));
+    st.insert(0, &FOOTNOTE_REF.to_string());
+    st.insert(0, &crate::ENDNOTE_REF.to_string());
+    Arc::make_mut(&mut st.notes[0]).id = u64::MAX;
+    Arc::make_mut(&mut st.endnotes[0]).id = u64::MAX;
+    st.insert(0, &FOOTNOTE_REF.to_string());
+    st.insert(0, &crate::ENDNOTE_REF.to_string());
+    assert_ne!(st.notes[0].id, st.notes[1].id);
+    assert_ne!(st.endnotes[0].id, st.endnotes[1].id);
+}
+
 /// Exceptions are read in one pass: breaks are char positions of the lowercased word, a break
 /// at the start, at the end or twice in a row counts once or not at all, and a long exception
 /// full of breaks takes no longer than its length.
@@ -565,4 +678,143 @@ fn hyphenation_exceptions_are_read_in_one_pass() {
     let map = d.hyphenation_exception_map();
     assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
     assert_eq!(map.values().next().map(Vec::len), Some(199_999));
+}
+
+/// A layer's objects wrap text when it is visible, and when it is hidden unless it suppresses
+/// wrap when hidden.
+#[test]
+fn layer_wraps_text_unless_hidden_and_suppressed() {
+    let d = doc();
+    let mut l = d.layers[0].clone();
+    for (visible, suppress, wraps) in [(true, false, true), (true, true, true), (false, false, true), (false, true, false)] {
+        (l.visible, l.suppress_wrap_when_hidden) = (visible, suppress);
+        assert_eq!(l.wraps_text(), wraps, "visible {visible}, suppress {suppress}");
+    }
+}
+
+#[test]
+fn move_pages_reorders_contiguous_and_disjoint_pages_with_items_and_sections() {
+    let mut d = Document::new(&NewDocument { pages: 6, facing_pages: true, ..Default::default() });
+    let lid = d.default_layer();
+    let mut item_by_page = Vec::new();
+    for abs in 0..6 {
+        let (si, pi) = d.page_loc(abs).unwrap();
+        let x0 = d.spreads[si].pages[pi].x;
+        let (id, _) = d
+            .add_text_frame(SpreadRef::Doc(si), Rect::new(x0 + 10.0, 10.0, x0 + 60.0, 60.0), lid, &format!("p{abs}"), ParaFormat::default())
+            .unwrap();
+        item_by_page.push(id);
+    }
+    let page_ids: Vec<PageId> = (0..6).map(|i| d.page(i).unwrap().id).collect();
+    d.sections.push(Section {
+        start: 3,
+        start_number: Some(10),
+        style: Default::default(),
+        prefix: String::new(),
+        marker: String::new(),
+        include_prefix: false,
+        layout: None,
+    });
+
+    // Move non-contiguous pages [1, 4] (repeated index deduplicated) to end (`insert_at = 6`).
+    d.move_pages(&[4, 1, 1], 6).unwrap();
+    d.check().unwrap();
+    let order = |d: &Document| (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>();
+    assert_eq!(order(&d), [page_ids[0], page_ids[2], page_ids[3], page_ids[5], page_ids[1], page_ids[4]]);
+    for (orig, id) in item_by_page.iter().enumerate() {
+        let expected_abs = order(&d).iter().position(|pid| *pid == page_ids[orig]).unwrap();
+        assert_eq!(d.page_of_item(*id), Some(expected_abs), "item follows page {orig}");
+    }
+    // Page 3 moved from index 3 to index 2; the section starting at it followed.
+    assert_eq!(d.sections.iter().find(|s| s.start_number == Some(10)).map(|s| s.start), Some(2));
+
+    // Move contiguous slice [4, 5] before index 1 (backward).
+    d.move_pages(&[4, 5], 1).unwrap();
+    d.check().unwrap();
+    assert_eq!(order(&d), [page_ids[0], page_ids[1], page_ids[4], page_ids[2], page_ids[3], page_ids[5]]);
+
+    // Moving the section's start page moves the section start to the next staying page.
+    let s_start = d.sections.iter().find(|s| s.start_number == Some(10)).unwrap().start;
+    assert_eq!(s_start, 4);
+    d.move_pages(&[4], 0).unwrap();
+    d.check().unwrap();
+    assert_eq!(d.sections.iter().find(|s| s.start_number == Some(10)).map(|s| s.start), Some(5));
+}
+
+#[test]
+fn move_pages_validates_bounds_and_fixed_spreads_before_mutation() {
+    let mut d = Document::new(&NewDocument { pages: 4, facing_pages: true, ..Default::default() });
+    let before = d.spreads.clone();
+    assert!(matches!(d.move_pages(&[0, 9], 1), Err(DocError::NoPage(9))));
+    assert!(matches!(d.move_pages(&[0], 5), Err(DocError::NoPage(5))));
+    assert_eq!(d.spreads, before);
+
+    d.page_to_spread(3, 1).unwrap();
+    let fixed = d.spreads.clone();
+    assert!(d.move_pages(&[0, 1], 0).is_ok());
+    assert!(d.move_pages(&[0, 1], 2).is_ok());
+    assert_eq!(d.spreads, fixed);
+    assert!(matches!(d.move_pages(&[0, 1], 4), Err(DocError::Invalid(_))));
+    assert_eq!(d.spreads, fixed);
+}
+
+#[test]
+fn move_pages_preserves_entire_moved_numbered_sections() {
+    let sec = |start: usize, start_number: Option<u32>, style: NumberStyle, prefix: &str| Section {
+        start,
+        start_number,
+        style,
+        prefix: prefix.into(),
+        marker: String::new(),
+        include_prefix: false,
+        layout: None,
+    };
+
+    // 1. Move all pages of the last section ([4, 5]) earlier to index 2.
+    let mut d = Document::new(&NewDocument { pages: 6, facing_pages: false, ..Default::default() });
+    d.sections.push(sec(4, Some(10), NumberStyle::UpperRoman, "R-"));
+    d.move_pages(&[4, 5], 2).unwrap();
+    d.check().unwrap();
+    assert_eq!(d.sections.len(), 2);
+    assert_eq!(d.sections[1].start, 2);
+    assert_eq!(d.sections[1].style, NumberStyle::UpperRoman);
+    assert_eq!(d.sections[1].prefix, "R-");
+    assert_eq!((d.page_number(2), d.page_number(3)), (10, 11));
+
+    // 2. Move all pages of the last section ([4, 5]) to the front (index 0).
+    let mut d = Document::new(&NewDocument { pages: 6, facing_pages: false, ..Default::default() });
+    d.sections.push(sec(4, Some(10), NumberStyle::UpperRoman, "R-"));
+    d.move_pages(&[4, 5], 0).unwrap();
+    d.check().unwrap();
+    assert_eq!(d.sections.len(), 2);
+    assert_eq!((d.sections[0].start, d.sections[0].style, d.page_number(0)), (0, NumberStyle::UpperRoman, 10));
+    assert_eq!((d.sections[1].start, d.sections[1].style, d.page_number(2)), (2, NumberStyle::Arabic, 1));
+
+    // 3. Move an entire middle section ([2, 3]) past a third section ([4, 5]) to the end (index 6).
+    let mut d = Document::new(&NewDocument { pages: 6, facing_pages: false, ..Default::default() });
+    d.sections.push(sec(2, Some(1), NumberStyle::UpperLetters, "A-"));
+    d.sections.push(sec(4, Some(5), NumberStyle::LowerRoman, "r-"));
+    d.move_pages(&[2, 3], 6).unwrap();
+    d.check().unwrap();
+    assert_eq!(d.sections.len(), 3);
+    assert_eq!((d.sections[0].start, d.sections[0].style), (0, NumberStyle::Arabic));
+    assert_eq!((d.sections[1].start, d.sections[1].style, d.sections[1].prefix.as_str(), d.page_number(2)), (2, NumberStyle::LowerRoman, "r-", 5));
+    assert_eq!((d.sections[2].start, d.sections[2].style, d.sections[2].prefix.as_str(), d.page_number(4)), (4, NumberStyle::UpperLetters, "A-", 1));
+
+    // 4. Move an entire single-page middle section ([2]) to the end, and move the first section ([0, 1]) to the end.
+    let mut d = Document::new(&NewDocument { pages: 5, facing_pages: false, ..Default::default() });
+    d.sections.push(sec(2, Some(20), NumberStyle::UpperLetters, "M-"));
+    d.sections.push(sec(3, Some(30), NumberStyle::LowerRoman, "L-"));
+    d.move_pages(&[2], 5).unwrap();
+    d.check().unwrap();
+    assert_eq!(d.sections.len(), 3);
+    assert_eq!((d.sections[2].start, d.sections[2].style, d.page_number(4)), (4, NumberStyle::UpperLetters, 20));
+
+    let mut d = Document::new(&NewDocument { pages: 6, facing_pages: false, ..Default::default() });
+    d.sections.push(sec(2, Some(1), NumberStyle::UpperLetters, "A-"));
+    d.sections.push(sec(4, Some(5), NumberStyle::LowerRoman, "r-"));
+    d.move_pages(&[0, 1], 6).unwrap();
+    d.check().unwrap();
+    assert_eq!(d.sections.len(), 3);
+    assert_eq!(d.sections[0].start, 0);
 }
