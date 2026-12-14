@@ -193,11 +193,17 @@ impl Session {
                 {
                     parent.merge_from(frame);
                 }
+                if self.guard_history.is_empty() && std::mem::take(&mut self.history_pushed) {
+                    self.enforce_history_budget();
+                }
                 r
             }
             Err(payload) => {
                 let msg = panic_message(payload.as_ref());
                 let frame = self.guard_history.pop();
+                if self.guard_history.is_empty() {
+                    self.history_pushed = false;
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(frame) = &frame {
                     for doc in &mut docs {

@@ -263,6 +263,27 @@ fn is_zero_i64(v: &i64) -> bool {
 }
 
 impl Story {
+    /// The memory this story's own vectors take: text, paragraph and run records, frame list and
+    /// the pointers to its notes and marks. This is what copying the story for an edit duplicates;
+    /// the notes, tables and the like are shared `Arc`s, counted as pointers only. An estimate
+    /// (it leaves out the short strings inside the records), so a little under the true size.
+    pub fn owned_bytes(&self) -> usize {
+        use std::mem::size_of;
+        let pointers = self.notes.len()
+            + self.endnotes.len()
+            + self.anchors.len()
+            + self.xrefs.len()
+            + self.index_refs.len()
+            + self.objects.len()
+            + self.editorial.len();
+        size_of::<Story>()
+            + self.text.len()
+            + self.paras.len() * size_of::<ParaFormat>()
+            + self.chars.len() * size_of::<CharRun>()
+            + self.frames.len() * size_of::<ItemId>()
+            + pointers * size_of::<usize>()
+    }
+
     pub fn new(id: StoryId) -> Self {
         Story {
             id,

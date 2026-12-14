@@ -17,6 +17,7 @@ mod disk_version;
 pub mod dtd;
 pub mod file_access;
 pub mod guard;
+mod history_acct;
 pub mod io;
 pub mod links;
 pub mod math;
@@ -79,6 +80,28 @@ pub struct History {
     pub limit: usize,
 }
 
+/// How much story data the undo and redo steps of all open documents may keep alive together.
+/// An edit copies the whole story it changes, so a step of a book-length story holds megabytes:
+/// without this, the step count alone ([`History::limit`]) lets typing hold gigabytes.
+pub const HISTORY_BUDGET: usize = 512 << 20;
+
+/// For each step, the story bytes only that step keeps alive: the stories of its document that the
+/// next state (the document of the following step, `live` after the last) does not share.
+fn step_bytes(steps: &[HistoryEntry], live: &Document) -> Vec<usize> {
+    let mut next = live;
+    let mut out: Vec<usize> = steps
+        .iter()
+        .rev()
+        .map(|e| {
+            let bytes = history_acct::step_size(&e.doc, next);
+            next = &e.doc;
+            bytes
+        })
+        .collect();
+    out.reverse();
+    out
+}
+
 #[derive(Clone, Debug)]
 pub struct Interaction {
     pub label: String,
@@ -99,6 +122,8 @@ pub struct DocState {
     pub doc: Arc<Document>,
     pub selection: Selection,
     pub history: History,
+    /// Running byte count of `history` for the session's history budget.
+    pub(crate) history_acct: history_acct::HistoryAcct,
     pub path: Option<String>,
     /// Fingerprint of the exact bytes last read or written. Recovery states with
     /// no verified baseline must use Save As rather than trusting the current disk contents.
@@ -189,6 +214,7 @@ impl DocState {
             doc,
             selection: Selection::default(),
             history: History { limit: 1000, ..Default::default() },
+            history_acct: Default::default(),
             path,
             #[cfg(not(target_arch = "wasm32"))]
             disk_version: None,
@@ -218,6 +244,7 @@ impl DocState {
             doc: self.doc.clone(),
             selection: self.selection.clone(),
             history: History { limit: self.history.limit, ..Default::default() },
+            history_acct: Default::default(),
             path: self.path.clone(),
             #[cfg(not(target_arch = "wasm32"))]
             disk_version: self.disk_version.clone(),
@@ -614,6 +641,12 @@ pub struct Session {
     pub(crate) link_checks: cmd::LinkListChecks,
     /// Per-nesting-level history rollback logs while [`Session::guarded`] is active.
     pub(crate) guard_history: Vec<guard::GuardFrame>,
+    /// What the undo and redo steps of all open documents together may keep alive, in bytes of
+    /// story data ([`HISTORY_BUDGET`] unless a test sets another); see [`Session::history_bytes`].
+    pub(crate) history_budget: usize,
+    /// A step was recorded since the outermost guarded command began: check the budget when it
+    /// commits.
+    pub(crate) history_pushed: bool,
 }
 
 impl Default for Session {
@@ -655,6 +688,8 @@ impl Session {
             text_clipboard: None,
             link_checks: Default::default(),
             guard_history: Vec::new(),
+            history_budget: HISTORY_BUDGET,
+            history_pushed: false,
             ui_requests: vec![],
             loaded: None,
             loaded_queue: Default::default(),
@@ -1021,8 +1056,44 @@ impl Session {
     pub(crate) fn record_undo_entry(&mut self, entry: HistoryEntry) {
         let Some(st) = self.active_mut() else { return };
         let uid = st.uid;
+        st.acct_validate();
+        let live_before = st.acct_live();
         let (evicted, old_redo) = push_undo(st, entry);
+        st.acct_after_push(evicted.is_some(), live_before);
         self.guard_record_push(uid, evicted, old_redo);
+        // Inside a guarded command the budget waits for the commit: a rollback can give back
+        // the step the count limit evicted, but not steps the budget dropped.
+        if self.guard_history.is_empty() {
+            self.enforce_history_budget();
+        } else {
+            self.history_pushed = true;
+        }
+    }
+
+    /// Drop the oldest undo steps until the open documents' history fits [`Self::history_budget`]:
+    /// from the document whose undo steps hold the most, and never its newest step. Runs when a
+    /// command that recorded a step is committed (the outermost [`Session::guarded`] call
+    /// returns, or a step is recorded outside any), so history may exceed the budget transiently
+    /// inside one command. Costs O(open documents) while under the budget: the sizes are counted
+    /// once, when a step is recorded ([`history_acct`]).
+    fn enforce_history_budget(&mut self) {
+        let mut total = 0;
+        for d in &mut self.docs {
+            d.acct_sync();
+            total += d.acct_total();
+        }
+        while total > self.history_budget {
+            let docs = &self.docs;
+            let Some(i) = (0..docs.len()).filter(|&i| docs[i].history.undo.len() > 1).max_by_key(|&i| docs[i].acct_undo_bytes()) else { break };
+            total -= self.docs[i].acct_evict_front();
+        }
+    }
+
+    /// Story bytes the undo and redo steps of all open documents keep alive beyond the documents
+    /// themselves (an estimate: [`Story::owned_bytes`] of each story a step no longer shares with
+    /// the state after it; documents that share stories are counted once each).
+    pub fn history_bytes(&self) -> usize {
+        self.docs.iter().map(|d| step_bytes(&d.history.undo, &d.doc).iter().chain(&step_bytes(&d.history.redo, &d.doc)).sum::<usize>()).sum()
     }
 
     /// Smart Text Reflow for the primary story: add threaded pages while it oversets; remove

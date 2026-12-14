@@ -1,0 +1,362 @@
+//! Undo history is bounded in bytes across the session, not only in steps: an edit copies the
+//! whole story it changes, so typing in a book-length story must not keep one copy per key.
+
+use designcraft_doc::build::NewDocument;
+use designcraft_doc::{Document, ParaFormat, SpreadRef, StoryId};
+use serde_json::{Value, json};
+
+use crate::{DocState, Session};
+
+/// A document with one story of `paras` short paragraphs, and the caret at its start.
+fn big_doc(paras: usize) -> (Document, StoryId) {
+    let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
+    let layer = d.default_layer();
+    let rect = d.spreads[0].pages[0].margin_rect();
+    let text = (0..paras).map(|i| format!("paragraph {i}")).collect::<Vec<_>>().join("\n");
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), rect, layer, &text, ParaFormat::default()).unwrap();
+    (d, sid)
+}
+
+fn open(s: &mut Session, paras: usize) -> StoryId {
+    let (d, sid) = big_doc(paras);
+    s.add_document(DocState::new(d, None));
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    sid
+}
+
+fn type_keys(s: &mut Session, n: usize) {
+    for _ in 0..n {
+        s.execute("text.insert", &json!({"text": "x"})).unwrap();
+    }
+}
+
+fn text(s: &Session, sid: StoryId) -> String {
+    s.active().unwrap().doc.story(sid).unwrap().text.clone()
+}
+
+fn story_bytes(s: &Session, sid: StoryId) -> usize {
+    s.active().unwrap().doc.story(sid).unwrap().owned_bytes()
+}
+
+#[test]
+fn typing_in_a_large_story_keeps_the_history_within_the_budget() {
+    let mut s = Session::new();
+    let sid = open(&mut s, 300);
+    let one = story_bytes(&s, sid);
+    s.history_budget = 5 * one;
+    type_keys(&mut s, 40);
+    assert!(s.history_bytes() <= s.history_budget, "{} > {}", s.history_bytes(), s.history_budget);
+    let kept = s.active().unwrap().history.undo.len();
+    assert!((2..40).contains(&kept), "the newest steps stay, the oldest go: {kept}");
+    // The steps that stayed undo exactly.
+    for k in 1..=kept {
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(text(&s, sid).matches('x').count(), 40 - k);
+    }
+    assert!(s.execute("edit.undo", &json!({})).is_err(), "nothing older was kept");
+}
+
+#[test]
+fn a_budget_that_is_not_reached_changes_nothing() {
+    let mut s = Session::new();
+    let sid = open(&mut s, 300);
+    type_keys(&mut s, 40);
+    assert!(s.history_bytes() < s.history_budget);
+    assert_eq!(s.active().unwrap().history.undo.len(), 40);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text(&s, sid).matches('x').count(), 39);
+}
+
+#[test]
+fn the_budget_is_shared_by_all_open_documents() {
+    let mut s = Session::new();
+    let a = open(&mut s, 300);
+    let one = story_bytes(&s, a);
+    s.history_budget = 6 * one;
+    type_keys(&mut s, 20);
+    let b = open(&mut s, 300);
+    type_keys(&mut s, 20);
+    assert!(s.history_bytes() <= s.history_budget, "{} > {}", s.history_bytes(), s.history_budget);
+    for (d, doc) in s.docs.iter().enumerate() {
+        assert!(!doc.history.undo.is_empty(), "document {d} keeps a step to undo");
+    }
+    assert_eq!(text(&s, b).matches('x').count(), 20);
+}
+
+#[test]
+fn the_newest_step_stays_when_one_step_alone_is_over_the_budget() {
+    let mut s = Session::new();
+    let sid = open(&mut s, 300);
+    s.history_budget = 1;
+    type_keys(&mut s, 5);
+    assert_eq!(s.active().unwrap().history.undo.len(), 1);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text(&s, sid).matches('x').count(), 4);
+}
+
+#[test]
+fn a_panicking_command_after_an_eviction_leaves_a_working_history() {
+    let mut s = Session::new();
+    let sid = open(&mut s, 300);
+    s.history_budget = 4 * story_bytes(&s, sid);
+    type_keys(&mut s, 12);
+    let before = text(&s, sid);
+    let err = s
+        .guarded("test.panic", |s| {
+            s.execute("text.insert", &json!({"text": "y"}))?;
+            panic!("boom");
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("boom"), "{err}");
+    assert_eq!(text(&s, sid), before, "the document is as it was");
+    assert!(s.history_bytes() <= s.history_budget);
+    let kept = s.active().unwrap().history.undo.len();
+    assert!(kept >= 1);
+    let r: Value = s.execute("edit.undo", &json!({})).unwrap();
+    assert!(r["undone"].is_string());
+    assert_eq!(text(&s, sid).matches('x').count(), 11);
+}
+
+fn undo_depth(s: &Session) -> usize {
+    s.active().unwrap().history.undo.len()
+}
+
+#[test]
+fn a_panic_after_an_eviction_keeps_every_step_it_found() {
+    let mut s = Session::new();
+    let sid = open(&mut s, 300);
+    s.active_mut().unwrap().history.limit = 6;
+    s.history_budget = 4 * story_bytes(&s, sid);
+    type_keys(&mut s, 5);
+    let depth = undo_depth(&s);
+    let before = text(&s, sid);
+    s.guarded("test.panic", |s| {
+        s.execute("text.insert", &json!({"text": "y"}))?;
+        s.execute("text.insert", &json!({"text": "y"}))?;
+        panic!("boom");
+    })
+    .unwrap_err();
+    assert_eq!(text(&s, sid), before);
+    assert_eq!(undo_depth(&s), depth, "rollback gives back the steps the command's own pushes would have evicted");
+    for k in 1..=depth {
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(text(&s, sid).matches('x').count(), 5 - k);
+    }
+}
+
+#[test]
+fn a_panic_where_the_count_limit_and_the_budget_both_evict_loses_no_step() {
+    let mut s = Session::new();
+    let sid = open(&mut s, 300);
+    s.active_mut().unwrap().history.limit = 2;
+    type_keys(&mut s, 2);
+    // From here on every push is over the budget as well as over the count limit.
+    s.history_budget = story_bytes(&s, sid);
+    let before = text(&s, sid);
+    s.guarded("test.panic", |s| {
+        s.execute("text.insert", &json!({"text": "y"}))?;
+        panic!("boom");
+    })
+    .unwrap_err();
+    assert_eq!(text(&s, sid), before);
+    assert_eq!(undo_depth(&s), 2);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text(&s, sid).matches('x').count(), 1);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text(&s, sid).matches('x').count(), 0);
+}
+
+#[test]
+fn a_committed_guarded_command_is_held_to_the_budget() {
+    let mut s = Session::new();
+    let sid = open(&mut s, 300);
+    s.history_budget = 4 * story_bytes(&s, sid);
+    s.guarded("test.ok", |s| {
+        for _ in 0..12 {
+            s.execute("text.insert", &json!({"text": "x"}))?;
+        }
+        Ok(json!({}))
+    })
+    .unwrap();
+    assert!(s.history_bytes() <= s.history_budget, "{} > {}", s.history_bytes(), s.history_budget);
+    assert!(undo_depth(&s) >= 1);
+}
+
+fn rebuilds() -> usize {
+    crate::history_acct::REBUILDS.with(|c| c.get())
+}
+
+fn step_sizes() -> usize {
+    crate::history_acct::STEP_SIZES.with(|c| c.get())
+}
+
+#[test]
+fn enforcing_the_budget_costs_a_constant_number_of_step_sizes_when_under_it() {
+    let mut s = Session::new();
+    let mut sids = vec![];
+    for _ in 0..10 {
+        sids.push(open(&mut s, 5));
+        type_keys(&mut s, 1000);
+    }
+    assert!(s.docs.iter().all(|d| d.history.undo.len() == 1000));
+    assert!(s.history_bytes() < s.history_budget);
+    // One more edit among 10,000 steps: the step it records and the one below it, not a rescan.
+    s.active = Some(3);
+    let before = step_sizes();
+    s.execute("text.select", &json!({"story": sids[3].0, "anchor": 0, "focus": 0})).unwrap();
+    let selecting = step_sizes() - before;
+    type_keys(&mut s, 1);
+    let typing = step_sizes() - before - selecting;
+    assert_eq!(selecting, 0, "a command that records no step does not count anything");
+    assert!(typing <= 4, "one edit sized {typing} steps");
+    // Undo and redo size the step they move, and nothing else.
+    let before = step_sizes();
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.redo", &json!({})).unwrap();
+    let moving = step_sizes() - before;
+    assert!(moving <= 8, "undo and redo sized {moving} steps");
+    assert_eq!(rebuilds(), 0, "no recount from scratch");
+    for d in &s.docs {
+        assert!(d.acct_is_exact());
+    }
+}
+
+/// Small deterministic generator for the random sequences below.
+struct Rng(u64);
+
+impl Rng {
+    fn n(&mut self, bound: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as usize % bound.max(1)
+    }
+}
+
+#[test]
+fn the_running_history_count_never_drifts_from_a_recount() {
+    let dir = tempfile::tempdir().unwrap();
+    for seed in 1..=300u64 {
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut s = Session::new();
+        let mut sids: Vec<(u64, StoryId)> = vec![];
+        let mut one = 0;
+        for _ in 0..(1 + r.n(3)) {
+            let sid = open(&mut s, 3 + r.n(20));
+            one = one.max(story_bytes(&s, sid));
+            sids.push((s.active().unwrap().uid, sid));
+        }
+        for step in 0..30 {
+            let before = rebuilds();
+            let mut rolled_back = false;
+            let uid = s.active().unwrap().uid;
+            let sid = sids.iter().find(|(u, _)| *u == uid).unwrap().1;
+            let len = text(&s, sid).len();
+            let at = r.n(len + 1);
+            let sel = |s: &mut Session, a: usize, b: usize| s.execute("text.select", &json!({"story": sid.0, "anchor": a, "focus": b})).unwrap();
+            let op = r.n(14);
+            match op {
+                0..=3 => {
+                    sel(&mut s, at, at);
+                    let typed = ["x", "\n", "é"][r.n(3)];
+                    s.execute("text.insert", &json!({"text": typed})).unwrap();
+                }
+                4 | 5 => {
+                    sel(&mut s, at, (at + r.n(8)).min(len));
+                    let _ = s.execute("text.delete", &json!({}));
+                }
+                6 | 7 => drop(s.execute("edit.undo", &json!({}))),
+                8 | 9 => drop(s.execute("edit.redo", &json!({}))),
+                10 => s.history_budget = [usize::MAX, 4 * one, one, 1][r.n(4)],
+                11 => s.active = Some(r.n(s.docs.len())),
+                12 if s.docs.len() > 1 && r.n(3) == 0 => {
+                    s.execute("file.close", &json!({"discard": true})).ok();
+                    sids.retain(|(u, _)| s.docs.iter().any(|d| d.uid == *u));
+                    if s.active.is_none() {
+                        s.active = Some(0);
+                    }
+                }
+                12 => {
+                    let path = dir.path().join(format!("{seed}-{step}.designcraft"));
+                    s.execute("file.saveAs", &json!({"path": path.to_string_lossy()})).unwrap();
+                    sel(&mut s, 0, 0);
+                    s.execute("text.insert", &json!({"text": "z"})).unwrap();
+                    if r.n(2) == 0 {
+                        s.execute("file.revert", &json!({})).unwrap();
+                        let uid = s.active().unwrap().uid;
+                        let sid = s.active().unwrap().doc.stories.iter().find(|(_, st)| !st.frames.is_empty()).map(|(id, _)| *id).unwrap();
+                        sids.retain(|(u, _)| *u != uid);
+                        sids.push((uid, sid));
+                    }
+                }
+                _ => {
+                    sel(&mut s, at, at);
+                    let _ = s.guarded("test.panic", |s| {
+                        s.execute("text.insert", &json!({"text": "y"}))?;
+                        s.execute("text.insert", &json!({"text": "y"}))?;
+                        panic!("boom");
+                    });
+                    rolled_back = true;
+                }
+            }
+            // What the next command would do first: make the count current.
+            for d in &mut s.docs {
+                d.acct_sync();
+            }
+            if !rolled_back {
+                assert_eq!(rebuilds(), before, "seed {seed} step {step} op {op}: a recount was needed");
+            }
+            for d in &s.docs {
+                assert!(d.acct_is_exact(), "seed {seed} step {step} op {op}: the running count drifted");
+            }
+            let total: usize = s.docs.iter().map(|d| d.acct_total()).sum();
+            assert_eq!(total, s.history_bytes(), "seed {seed} step {step} op {op}");
+        }
+    }
+}
+
+/// The background link check rewrites assets in the document and in every undo and redo step
+/// (`native_links::add_everywhere`): the steps' documents are new allocations, the stories they
+/// hold are the same, so the count stays right without being told.
+#[test]
+fn rewriting_link_data_in_the_history_leaves_the_running_count_exact() {
+    let dir = std::env::temp_dir().join(format!("dc-acct-links-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.svg");
+    std::fs::write(&path, r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#).unwrap();
+    let mut s = Session::new();
+    let sid = open(&mut s, 50);
+    type_keys(&mut s, 3);
+    s.doc_mut().unwrap().selection = Default::default();
+    s.execute("file.place", &json!({"path": path.to_string_lossy()})).unwrap();
+    // Steps recorded while the link is still unchecked hold the asset without its hash.
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    type_keys(&mut s, 3);
+    s.execute("edit.undo", &json!({})).unwrap();
+    for d in &mut s.docs {
+        d.acct_sync();
+        assert!(d.acct_is_exact());
+    }
+    let docs_before: Vec<_> = s.active().unwrap().history.undo.iter().chain(&s.active().unwrap().history.redo).map(|e| e.doc.clone()).collect();
+    crate::cmd::native_links::wait(&mut s);
+    let st = s.active().unwrap();
+    let rewritten = st.history.undo.iter().chain(&st.history.redo).zip(&docs_before).filter(|(e, old)| !std::sync::Arc::ptr_eq(&e.doc, old)).count();
+    assert!(rewritten > 0, "the link check rewrote steps of the history");
+    let (steps, redo) = (st.history.undo.len(), st.history.redo.len());
+    assert!(steps >= 6 && redo == 1);
+    for d in &mut s.docs {
+        d.acct_sync();
+        assert!(d.acct_is_exact(), "the count after the link check");
+    }
+    assert_eq!(s.docs[0].acct_total(), s.history_bytes());
+    // And it keeps following the history afterwards.
+    s.execute("edit.redo", &json!({})).unwrap();
+    type_keys(&mut s, 2);
+    s.execute("links.update", &json!({})).unwrap();
+    for d in &mut s.docs {
+        d.acct_sync();
+        assert!(d.acct_is_exact());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

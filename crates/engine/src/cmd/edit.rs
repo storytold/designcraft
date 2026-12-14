@@ -283,6 +283,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let mut doc = last.doc.clone();
                 super::rulers::keep_zero_point(&st.doc, &mut doc);
                 super::file::keep_title(&st.doc, &mut doc);
+                st.acct_sync();
                 let Some(e) = st.history.undo.pop() else {
                     return Err(super::bad("edit.undo", "nothing to undo"));
                 };
@@ -290,6 +291,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let prev_doc = st.doc.clone();
                 st.history.redo.push(HistoryEntry { label: label.clone(), doc: prev_doc.clone(), selection: st.selection.clone() });
                 st.doc = doc;
+                st.acct_after_undo(std::sync::Arc::as_ptr(&e.doc) as usize);
                 st.record_removed_pages(&prev_doc);
                 st.selection = e.selection.clone();
                 st.bump_revision();
@@ -307,6 +309,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let mut doc = last.doc.clone();
                 super::rulers::keep_zero_point(&st.doc, &mut doc);
                 super::file::keep_title(&st.doc, &mut doc);
+                st.acct_sync();
                 let Some(e) = st.history.redo.pop() else {
                     return Err(super::bad("edit.redo", "nothing to redo"));
                 };
@@ -314,6 +317,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let prev_doc = st.doc.clone();
                 st.history.undo.push(HistoryEntry { label: label.clone(), doc: prev_doc.clone(), selection: st.selection.clone() });
                 st.doc = doc;
+                st.acct_after_redo(std::sync::Arc::as_ptr(&e.doc) as usize);
                 st.record_removed_pages(&prev_doc);
                 st.selection = e.selection.clone();
                 st.bump_revision();
