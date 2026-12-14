@@ -28,7 +28,9 @@ fn go_to_reference(s: &mut Session, _: &Value) -> Result<Value> {
     const ID: &str = "endnote.goToReference";
     let (owner, id) = caret_endnote(s).ok_or_else(|| bad(ID, "the insertion point is not in endnote text"))?;
     let st = s.doc_mut()?;
-    let t = st.selection.text.ok_or_else(|| bad(ID, "no caret"))?;
+    if st.selection.text.is_none() {
+        return Err(bad(ID, "no caret"));
+    }
     let story = st.doc.story(owner).ok_or_else(|| bad(ID, "no such story"))?;
     let k = story.endnotes.iter().position(|n| n.id == id).ok_or_else(|| bad(ID, format!("no endnote {id}")))?;
     let at = story
@@ -38,7 +40,8 @@ fn go_to_reference(s: &mut Session, _: &Value) -> Result<Value> {
         .map(|(i, _)| i)
         .ok_or_else(|| bad(ID, format!("endnote {id} has no reference in the text")))?;
     let pos = at + designcraft_doc::ENDNOTE_REF.len_utf8();
-    st.selection.text = Some(TextSel { story: owner, anchor: pos, focus: pos, cell: None, ..t });
+    // The caret leaves the endnote frame: Select Frame and switching tools then take the body story's frame.
+    st.selection.text = Some(TextSel { story: owner, anchor: pos, focus: pos, frame: None, cell: None });
     st.bump_revision();
     s.typing_format = None;
     Ok(json!({"story": owner.0, "pos": pos}))
@@ -192,6 +195,7 @@ mod tests {
 
     use crate::Session;
     use designcraft_doc::StoryId;
+    use designcraft_doc::TextSel;
 
     #[test]
     fn endnotes_number_through_the_document_and_fill_the_endnote_frame() {
@@ -346,6 +350,26 @@ mod tests {
         s.execute("endnote.insert", &json!({"text": "Earlier"})).unwrap();
         s.execute("text.insert", &json!({"text": "!"})).unwrap();
         assert_eq!(shown(&s), "Endnotes\n1\tEarlier!\n2\tOne Two");
+    }
+
+    /// After Go to Endnote Reference from a caret placed in the endnote frame by a click (which records that frame), Select
+    /// Frame selects the body text's frame, not the endnote frame.
+    #[test]
+    fn go_to_endnote_reference_leaves_the_endnote_frame() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha beta."})).unwrap();
+        let (body, body_frame) = (StoryId(a["story"].as_u64().unwrap()), a["id"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": body.0, "anchor": 5, "focus": 5})).unwrap();
+        s.execute("endnote.insert", &json!({"text": "Note."})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let esid = d.endnote_story.unwrap();
+        let note_frame = d.stories[&esid].frames[0];
+        let at = d.stories[&esid].text.find("Note.").unwrap() + 2;
+        s.doc_mut().unwrap().selection.text = Some(TextSel { story: esid, anchor: at, focus: at, frame: Some(note_frame), cell: None });
+        s.execute("endnote.goToReference", &json!({})).unwrap();
+        s.execute("text.exitToFrame", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().selection.items.iter().map(|i| i.0).collect::<Vec<_>>(), vec![body_frame]);
     }
 
     /// Go to Endnote Reference: from an endnote's text in the endnote frame, the caret goes to just after that
