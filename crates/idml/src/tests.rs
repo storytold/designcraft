@@ -6964,6 +6964,32 @@ fn nested_footnotes_round_trip_written_out_for_indesign() {
     assert!(s.notes[0].text.text.starts_with("Changed2\u{2028}2"), "{:?}", s.notes[0].text.text);
 }
 
+/// A footnote added in InDesign before a footnote holding nested notes moves that one to the next place: it still reads
+/// back nested, found by its written-out text, and the new footnote stays as it is.
+#[test]
+fn nested_footnotes_come_back_after_a_footnote_added_before_them() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), lid, "Body text.", ParaFormat::default()).unwrap();
+    let st = d.story_mut(sid).unwrap();
+    let a = st.insert_note(4, "Outer", ParaFormat::default()).unwrap();
+    let c = st.next_note_id_deep();
+    let n = st.note_mut(a).unwrap();
+    let local = n.text.insert_note(5, "Inner", ParaFormat::default()).unwrap();
+    std::sync::Arc::make_mut(n.text.notes.iter_mut().find(|x| x.id == local).unwrap()).id = c;
+    let bytes = export_idml(&d);
+    assert_eq!(zip_text(&bytes, "Stories/").matches("<Footnote>").count(), 1);
+    // An ordinary footnote added in InDesign just before it.
+    let added = r#"<Footnote><ParagraphStyleRange><CharacterStyleRange><Content><?ACE 4?>Plain</Content></CharacterStyleRange></ParagraphStyleRange></Footnote><Footnote>"#;
+    let back = import_idml(&rewrite_parts(&bytes, "Stories/", "<Footnote>", added)).unwrap();
+    back.check().unwrap();
+    let s = back.stories.values().find(|s| !s.notes.is_empty()).unwrap();
+    assert_eq!(s.notes.len(), 2);
+    assert!(s.notes[0].text.text.contains("Plain") && s.notes[0].text.notes.is_empty(), "{:?}", s.notes[0].text.text);
+    assert_eq!(s.notes[1].text.text, format!("Outer{}", designcraft_doc::FOOTNOTE_REF), "the moved footnote is nested again");
+    assert_eq!(s.notes[1].text.notes.iter().map(|n| n.text.text.as_str()).collect::<Vec<_>>(), ["Inner"]);
+}
+
 /// A story part holding `before`, then the anchored text frame `a1` (120 × 40 pt) with
 /// attributes `attrs` (its story reference), then `after`.
 fn story_with_anchored_text_frame(before: &str, attrs: &str, after: &str) -> String {
