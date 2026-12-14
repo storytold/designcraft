@@ -404,18 +404,15 @@ impl Document {
         // Whether each shuffled page was a left page, to mirror its dragged columns if it moves.
         let mut was_left: BTreeMap<PageId, bool> = BTreeMap::new();
         let mut abs = 0;
-        // A kept spread stays where it is: pages on its two sides don't pair up across it.
-        let mut after_kept = false;
         for sp in self.spreads.drain(..) {
             if !sp.allow_shuffle && sp.pages.len() > 1 {
                 abs += sp.pages.len();
                 kept.push((pages.len(), sp));
-                after_kept = true;
                 continue;
             }
             for p in &sp.pages {
                 parity.push(odd.get(abs).copied().unwrap_or(abs % 2 == 0));
-                breaks.push(layout_starts.contains(&abs) || std::mem::take(&mut after_kept));
+                breaks.push(layout_starts.contains(&abs));
                 was_left.insert(p.id, p.side == PageSide::Left);
                 abs += 1;
             }
@@ -1226,16 +1223,6 @@ mod tests {
         assert_eq!(d.spreads[1].items.iter().map(|i| i.id).collect::<Vec<_>>(), [under, over]);
         renumber_from(&mut d, 2); // [2 3] [4]: page 3 of the document is alone, at x = 0
         assert_eq!(d.page(2).map(|p| (p.x, p.guides[0].position)), Some((0.0, 50.0)));
-    }
-
-    #[test]
-    fn repaginating_does_not_move_pages_around_a_kept_spread() {
-        let mut d = Document::new(&NewDocument { pages: 4, ..Default::default() });
-        Arc::make_mut(&mut d.spreads[1]).allow_shuffle = false;
-        let ids = |d: &Document| d.spreads.iter().flat_map(|s| &s.pages).map(|p| p.id).collect::<Vec<_>>();
-        let before = ids(&d);
-        renumber_from(&mut d, 2);
-        assert_eq!(ids(&d), before);
     }
 
     /// A document whose parent spread has no pages passes `check()`; showing the parent behind a
