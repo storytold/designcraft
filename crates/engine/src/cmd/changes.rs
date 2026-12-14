@@ -45,20 +45,16 @@ fn ranges(st: &Story, mark: ChangeMark) -> Vec<std::ops::Range<usize>> {
     v
 }
 
-/// Where an endnote's text shows in the endnote frame: (story, endnote id, range), from
-/// [`Document::endnote_frame_spans`].
-type FrameSpans = [(StoryId, u64, std::ops::Range<usize>)];
-
 /// Accept (or reject) every change in `sid`: in its own text unless `notes_only`, and in its endnotes. Text taken out of
-/// an endnote is added to `shown` where the endnote frame shows it (`spans`), so the caller can move a caret there.
+/// an endnote is added to `taken` (story, endnote id, range in the endnote's text), so the caller can keep a caret in the
+/// endnote frame where it was in its endnote.
 fn resolve(
     d: &mut Document,
     sel: &mut Selection,
     sid: StoryId,
     accept: bool,
     notes_only: bool,
-    spans: &FrameSpans,
-    shown: &mut Vec<std::ops::Range<usize>>,
+    taken: &mut Vec<(StoryId, u64, std::ops::Range<usize>)>,
 ) -> usize {
     let (remove, keep) = if accept { (ChangeMark::Deleted, ChangeMark::Inserted) } else { (ChangeMark::Inserted, ChangeMark::Deleted) };
     let (removed, keep_count) = if notes_only {
@@ -96,9 +92,7 @@ fn resolve(
             let t = &mut note.text;
             let removed = ranges(t, remove);
             n += removed.len() + ranges(t, keep).len();
-            if let Some((_, _, span)) = spans.iter().find(|(o, e, _)| (*o, *e) == (sid, id)) {
-                shown.extend(removed.iter().map(|r| span.start + r.start..span.start + r.end));
-            }
+            taken.extend(removed.iter().map(|r| (sid, id, r.clone())));
             for r in removed {
                 t.delete(r);
             }
@@ -203,22 +197,42 @@ fn all(s: &mut Session, p: &Value, accept: bool) -> Result<Value> {
         let frame = d.endnote_story;
         let notes_only = only.is_some() && only == frame;
         let ids: Vec<StoryId> = d.stories.keys().copied().filter(|id| Some(*id) != frame && (notes_only || only.is_none_or(|o| o == *id))).collect();
+        // A caret in the endnote frame, as which endnote it is in and where in it: the frame is rebuilt from the
+        // endnotes, and an endnote resolving takes out, or a body reference taken out with its endnote, moves the
+        // others and can renumber them, so a position in the frame alone would point at other text.
         let spans = d.endnote_frame_spans();
-        let mut shown = Vec::new();
+        let in_frame = sel.text.filter(|t| t.cell.is_none() && Some(t.story) == frame);
+        let place = |x: usize| spans.iter().position(|(_, _, r)| r.start <= x && x <= r.end).map(|k| (k, x - spans[k].2.start));
+        let caret = in_frame.map(|t| (place(t.anchor), place(t.focus)));
+        let mut taken = Vec::new();
         let mut n = 0;
         for id in ids {
-            n += resolve(d, sel, id, accept, notes_only, &spans, &mut shown);
+            n += resolve(d, sel, id, accept, notes_only, &mut taken);
         }
-        // A caret in the endnote frame moves past the endnote text taken out, last first.
-        if let Some(f) = frame {
-            shown.sort_by_key(|r| std::cmp::Reverse(r.start));
-            for r in shown {
-                super::notes::follow_delete(sel, f, r);
+        if let (Some(f), Some((anchor, focus))) = (frame, caret) {
+            let listed = d.endnote_text(f).len();
+            // Where a place in an endnote is in the rebuilt frame: the endnote text taken out before it moves it back;
+            // an endnote taken out sends it to the start of the next endnote that stays, or the end of the frame.
+            let back = |was: Option<(usize, usize)>, x: usize| -> usize {
+                let Some((k, off)) = was else { return x.min(listed) };
+                let (owner, id, _) = spans[k];
+                let gone: usize =
+                    taken.iter().filter(|(o, e, _)| (*o, *e) == (owner, id)).map(|(_, _, r)| off.min(r.end).saturating_sub(r.start.min(off))).sum();
+                match d.endnote_frame_span(owner, id) {
+                    Some(r) => r.start + (off - gone).min(r.len()),
+                    None => spans[k + 1..].iter().find_map(|(o, e, _)| d.endnote_frame_span(*o, *e)).map_or(listed, |r| r.start),
+                }
+            };
+            if let Some(t) = &mut sel.text {
+                t.anchor = back(anchor, t.anchor);
+                t.focus = back(focus, t.focus);
             }
         }
-        // A body-text edit must not clamp a cell or note caret against the body length.
+        // A body-text edit must not clamp a cell or note caret against the body length; a caret in the endnote frame is
+        // placed in the frame as it will be rebuilt, above.
         if let Some(t) = &mut sel.text
             && t.cell.is_none()
+            && Some(t.story) != frame
             && let Some(st) = d.story(t.story)
         {
             t.anchor = t.anchor.min(st.len());
