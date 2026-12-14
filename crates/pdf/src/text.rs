@@ -252,9 +252,15 @@ impl Exporter<'_> {
         }
     }
 
-    pub(crate) fn story_languages(&mut self, sid: designcraft_doc::StoryId) -> Arc<StoryLanguages> {
+    /// The languages of a story's paragraphs, read off its composition `cs` the first time it is
+    /// drawn as tagged text.
+    fn story_languages(&mut self, sid: designcraft_doc::StoryId, cs: &ComposedStory) -> Arc<StoryLanguages> {
         let doc = self.doc;
-        self.languages.entry(sid).or_insert_with(|| Arc::new(doc.story(sid).map(|st| StoryLanguages::new(doc, st)).unwrap_or_default())).clone()
+        self.languages
+            .stories
+            .entry(sid)
+            .or_insert_with(|| Arc::new(doc.story(sid).map(|st| StoryLanguages::new(&st.text, cs)).unwrap_or_default()))
+            .clone()
     }
 
     /// A glyph run, tagged under its paragraph while a story is being tagged.
@@ -264,10 +270,13 @@ impl Exporter<'_> {
             Some(sid) => {
                 let pi = self.doc.story(sid).map_or(0, |st| st.para_at(g0.byte.min(st.len())));
                 let first = gs.iter().map(|g| g.byte).min().unwrap_or(0);
-                let languages = self.story_languages(sid);
+                let languages = self.story_languages(sid, cs);
                 // A run in another language than its paragraph says so. A list label does not:
                 // its glyphs carry the paragraph style's language, not the item's.
                 let language = g0.lang.filter(|l| !g0.list_label && Some(*l) != languages.para(pi));
+                if let (Some(tag), Some(st)) = (g0.lang, self.doc.story(sid)) {
+                    self.languages.add(tag, gs.iter().map(|g| crate::lang::weight(&st.text, g)).sum());
+                }
                 let id = s.start_tagged(ContentTag::Span(SpanTag::empty().with_lang(language)));
                 self.run(s, cs, gs, baseline, story);
                 s.end_tagged();

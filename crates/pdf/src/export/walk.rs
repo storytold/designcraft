@@ -149,7 +149,9 @@ impl Exporter<'_> {
         const NESTING: usize = 64;
         let doc = self.doc;
         let story = doc.story(sid);
-        let languages = self.story_languages(sid);
+        // Drawn before its elements are made, so its paragraphs' languages are known; a story
+        // that drew no tagged text has no elements.
+        let languages = self.languages.stories.get(&sid).cloned().unwrap_or_default();
         let para = |at: usize| story.map_or(0, |st| st.para_at(at.min(st.len())));
         let mut anchored = if depth < NESTING { self.anchored_tags.remove(&sid).unwrap_or_default() } else { Vec::new() };
         anchored.sort_by_key(|&(at, _)| at);

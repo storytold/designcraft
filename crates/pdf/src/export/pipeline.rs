@@ -1,6 +1,6 @@
 use super::common::{tf, to_path};
 use super::images::ImageContentCache;
-use super::metadata::{date_time, export_time, file_info_metadata};
+use super::metadata::{date_time, export_time, file_info_metadata, with_language};
 use super::*;
 
 /// Export `doc` as PDF bytes.
@@ -240,8 +240,9 @@ fn export_with_form_fields(
     let created = opts.created.or_else(export_time);
     let metadata = Metadata { created: created.map(date_time), ..file_info_metadata(doc, opts.title.as_deref(), opts.author.as_deref()) };
     let display_doc_title = metadata.title.as_deref().is_some_and(|title| !title.trim().is_empty());
-    let language = if opts.tagged { crate::lang::document_language(doc) } else { None };
-    let mut writer = Writer::new_with_language(settings, metadata, language.map(str::to_string));
+    // The catalog's language is known once the text is drawn: it is the one drawn most.
+    let info = opts.tagged.then(|| metadata.clone());
+    let mut writer = Writer::new(settings, metadata);
     let pdf = writer.document_mut();
 
     let mut ex = Exporter {
@@ -283,7 +284,7 @@ fn export_with_form_fields(
         anchored_tags: std::collections::BTreeMap::new(),
         text_area: None,
         para_tags: HashMap::new(),
-        languages: HashMap::new(),
+        languages: Default::default(),
     };
     if ex.rgb_only {
         ex.warn("PDF/A: CMYK colours were converted to RGB (no CMYK output intent profile is available yet)");
@@ -337,7 +338,11 @@ fn export_with_form_fields(
         }
         page.finish();
     }
-    if opts.tagged {
+    if let Some(info) = info {
+        let language = ex.languages.document(doc);
+        if let Some(language) = language {
+            pdf.set_metadata(with_language(&info, language));
+        }
         pdf.set_tag_tree(ex.tag_tree(link_tags, language));
     }
     ex.check_placed_versions()?;

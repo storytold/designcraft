@@ -82,3 +82,48 @@ fn a_language_set_by_a_grep_style_marks_the_run() {
     story.paras[0].para.grep_styles = Some(vec![designcraft_doc::GrepStyle { style: "French".into(), pattern: "bonjour".into() }]);
     assert!(squeeze(&d).contains("/Lang(fr-FR)>>BDC"));
 }
+
+/// A character style that sets only a language.
+fn language_style(d: &mut Document, name: &str, language: &str) {
+    std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+        name: name.into(),
+        based_on: None,
+        chars: designcraft_doc::CharAttrs { language: Some(language.into()), ..Default::default() },
+        shortcut: String::new(),
+    });
+}
+
+#[test]
+fn a_grep_style_over_all_the_text_sets_the_document_and_paragraph_language() {
+    let text = "An English sentence that a GREP style turns French all the way through.";
+    let (mut d, sid) = english(text);
+    language_style(&mut d, "French", "fr-FR");
+    d.story_mut(sid).unwrap().paras[0].para.grep_styles = Some(vec![designcraft_doc::GrepStyle { style: "French".into(), pattern: ".+".into() }]);
+    // The style sits under the text's own formatting: take the English override off.
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.language = None);
+    let pdf = squeeze(&d);
+    let catalog = pdf.split("endobj").find(|object| object.contains("/Type/Catalog")).unwrap();
+    assert!(catalog.contains("/Lang(fr-FR)"), "{catalog}");
+    assert!(!pdf.contains("/Lang(en-US)"), "nothing is English");
+    assert!(!pdf.contains("/Lang(fr-FR)>>BDC"), "the paragraph is French: its runs inherit");
+    assert!(!pdf.split("endobj").any(|object| object.contains("/Type/StructElem") && object.contains("/Lang(")), "so do its elements");
+}
+
+#[test]
+fn a_grep_style_over_a_whole_paragraph_sets_that_paragraphs_language() {
+    let text = "Das ist der erste deutsche Absatz, lang genug.\nUnd das ist der zweite deutsche Absatz, auch lang.\nCeci est un paragraphe.";
+    let (mut d, sid) = english(text);
+    language_style(&mut d, "French", "fr-FR");
+    let story = d.story_mut(sid).unwrap();
+    story.format_chars(0..text.len(), |f| f.over.language = Some("de-DE".into()));
+    story.paras[2].para.grep_styles = Some(vec![designcraft_doc::GrepStyle { style: "French".into(), pattern: ".+".into() }]);
+    // A style sits under the characters' own language: take it off the third paragraph's.
+    story.format_chars(text.rfind("Ceci").unwrap()..text.len(), |f| f.over.language = None);
+    let pdf = squeeze(&d);
+    let catalog = pdf.split("endobj").find(|object| object.contains("/Type/Catalog")).unwrap();
+    assert!(catalog.contains("/Lang(de-DE)"), "{catalog}");
+    let elements = pdf.split("endobj").filter(|object| object.contains("/Type/StructElem") && object.contains("/Lang(fr-FR)")).count();
+    assert_eq!(elements, 1, "the paragraph the style makes French");
+    assert!(!pdf.contains("/Lang(fr-FR)>>BDC"), "its runs inherit from it");
+    assert!(!pdf.contains("/Lang(en-US)"), "nothing is English");
+}
