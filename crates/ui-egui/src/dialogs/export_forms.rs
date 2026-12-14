@@ -11,7 +11,7 @@ use craft_theme::variant::Tone;
 use craft_ui_panels::sections::{GroupBox, HeaderStrength, Section};
 use craft_ui_widgets::buttons::Button;
 use craft_ui_widgets::choice::{Checkbox, Radio, RadioGroup};
-use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui_widgets::contract::{Bind, Politeness, Props as _, Show as _, ShowContainer as _, Sizing, announce};
 use craft_ui_widgets::display::{Shade, Text};
 use craft_ui_widgets::form::FieldGroup;
 use craft_ui_widgets::layout_components::{Row, Stack};
@@ -254,11 +254,27 @@ fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
             d.fields.insert("layouts".into(), json!(layouts.iter().filter(|n| next_chosen.contains(n)).collect::<Vec<_>>()));
             check(ui, d, "separateJobs", &tr("Print each layout separately"), on);
         }
+        let spreads = d.b("spreads");
+        if spreads && d.s("sequence") != "all" {
+            d.fields.insert("sequence".into(), json!("all"));
+        }
         FieldGroup::new(tr("Page Order")).id_salt("print_page_order").show(ui, |ui, _| {
-            field(ui, &tr("Sequence:"), "sequence", |ui| select(ui, d, "sequence", &tr("Sequence:"), &sequences, true));
+            field(ui, &tr("Sequence:"), "sequence", |ui| select(ui, d, "sequence", &tr("Sequence:"), &sequences, !spreads));
         });
         check(ui, d, "reverseOrder", &tr("Reverse Order"), true);
         check(ui, d, "spreads", &tr("Spreads"), true);
+        if d.b("spreads") != spreads {
+            if d.b("spreads") {
+                let prev_sequence = d.s("sequence");
+                if prev_sequence != "all" {
+                    d.fields.insert("sequence".into(), json!("all"));
+                    if !prev_sequence.is_empty() {
+                        announce(ui.ctx(), tr("Sequence reset to All for spreads"), Politeness::Polite);
+                    }
+                }
+            }
+            ui.ctx().request_repaint();
+        }
         GroupBox::new(tr("Setup"), None).id_salt("print_setup").show(ui, |ui, _| {
             FieldGroup::new(tr("Setup")).id_salt("print_setup_fields").show(ui, |ui, _| {
                 field(ui, &tr("Scaling:"), "scaling", |ui| select(ui, d, "scaling", &tr("Scaling:"), &scalings, true));
@@ -480,5 +496,71 @@ mod tests {
         assert!(crate::dialogs::confirm(&mut app).is_err());
         let d = app.ui.dialog.as_ref().expect("the dialog stays open");
         assert!(!d.s("status").is_empty());
+    }
+
+    /// Clicks the control named `label` of `role` and collects all live-region announcements emitted during the click
+    /// and its settle frames.
+    fn click_announcements(h: &mut egui_kittest::Harness<'_, DesignApp>, role: Role, label: &str) -> Vec<String> {
+        let _ = craft_ui::runtime::frame::take_output(&h.ctx);
+        let at = h.get_by_role_and_label(role, label).rect().center();
+        let mut out = Vec::new();
+        kit::event(h, egui::Event::PointerMoved(at));
+        out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+        for pressed in [true, false] {
+            kit::event(h, egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+        }
+        for _ in 0..3 {
+            kit::steps(h, 1);
+            out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+        }
+        out
+    }
+
+    /// Regression (#4097): enabling Spreads disables Sequence, resets it to All with a live-region
+    /// announcement, and reports the printed sheet count rather than the underlying single-page count.
+    #[test]
+    fn print_spreads_disables_sequence_and_reports_sheet_count() {
+        let mut app = kit::app(4, true);
+        crate::dialogs::open_print(&mut app);
+        // Even before the first UI pass, print_params keeps spreads consistent with sequence="all".
+        {
+            let d = app.ui.dialog.as_mut().unwrap();
+            d.fields.insert("spreads".into(), json!(true));
+            d.fields.insert("sequence".into(), json!("odd"));
+            assert_eq!(crate::dialogs::print_params(d)["sequence"], "all");
+            d.fields.insert("spreads".into(), json!(false));
+            d.fields.insert("sequence".into(), json!("all"));
+        }
+
+        let mut h = kit::harness(app);
+        let _ = h.get_by_role_and_label(Role::Dialog, "Print");
+        assert!(!kit::disabled(&h, &[Role::ComboBox], "Sequence:", 0));
+        kit::pick(&mut h, "Sequence:", "Odd Pages");
+        assert_eq!(kit::draft(&h).s("sequence"), "odd");
+
+        let announced = click_announcements(&mut h, Role::CheckBox, "Spreads");
+        assert_eq!(announced, vec!["Sequence reset to All for spreads".to_owned()], "resetting Sequence away from focus must be announced once");
+        kit::steps(&mut h, 1);
+        assert!(craft_ui::runtime::frame::take_output(&h.ctx).announcements.is_empty(), "later renders must not re-announce");
+        assert!(kit::disabled(&h, &[Role::ComboBox], "Sequence:", 0), "Sequence must be disabled while Spreads is on");
+        assert_eq!(kit::draft(&h).s("sequence"), "all");
+        let params = crate::dialogs::print_params(kit::draft(&h));
+        assert_eq!((&params["spreads"], &params["sequence"]), (&json!(true), &json!("all")));
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut dry_params = params;
+            dry_params["dryRun"] = json!(true);
+            let res = h.state_mut().session.execute("file.print", &dry_params).unwrap();
+            assert_eq!(res["pages"], 3, "4 facing pages print as 3 spreads");
+        }
+
+        let uncheck_announced = click_announcements(&mut h, Role::CheckBox, "Spreads");
+        assert!(uncheck_announced.is_empty(), "unchecking Spreads must not announce a reset");
+        assert!(!kit::disabled(&h, &[Role::ComboBox], "Sequence:", 0), "Sequence is active again when Spreads is off");
+
+        let noop_announced = click_announcements(&mut h, Role::CheckBox, "Spreads");
+        assert!(noop_announced.is_empty(), "enabling Spreads when Sequence is already All must not announce a reset");
     }
 }
