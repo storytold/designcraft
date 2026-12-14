@@ -407,6 +407,8 @@ fn character_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> 
                     }
                 });
             });
+            // Why OK didn't apply (a taken name, an action in progress), below every section.
+            status_line(ui, d, &app.ui.language);
         });
     }
     None
@@ -460,7 +462,6 @@ fn character_general(
                 }
             });
         });
-        status_line(ui, d, lang);
         heading(ui, &tr(app, "Style Settings:"));
         message(ui, &parts.join(" + "), false);
     });

@@ -28,15 +28,42 @@ pub struct GraphicLayerOptions {
     pub parents: Vec<Option<usize>>,
 }
 
-pub const GRAPHIC_LAYER_RENDERING_WARNING: &str =
-    "Placed graphic layer visibility overrides are preserved but are not applied to rendering or PDF output";
+pub const GRAPHIC_LAYER_RENDERING_WARNING: &str = "Placed graphic layer visibility overrides are preserved but not fully applied: rendering ignores them, and PDF export applies them only to a placed PDF with matching layers (view, export and print states are never applied)";
 
 impl GraphicLayerOptions {
+    /// The layer choice this placement kept from InDesign's Object Layer Options: the layers it
+    /// shows hidden (its current visibility, else the file's), and every layer it names. `None`
+    /// when it changes no layer's visibility, so the file's defaults stay, and when the choice
+    /// can't be told by name (a layer without a name, or two layers of one name that differ in
+    /// visibility), so that it fails closed instead of hiding or showing the wrong layers.
+    pub fn kept_layer_choice(&self) -> Option<(Vec<String>, Vec<String>)> {
+        let changed = self.layers.iter().any(|l| l.get("CurrentVisibility").is_some_and(|v| Some(v) != l.get("OriginalVisibility")));
+        if !changed {
+            return None;
+        }
+        let mut hidden_by_name = std::collections::BTreeMap::new();
+        for layer in &self.layers {
+            let name = layer.get("Name")?;
+            let name = name.strip_prefix("$ID/").unwrap_or(name);
+            let hidden = layer.get("CurrentVisibility").or_else(|| layer.get("OriginalVisibility")).is_some_and(|v| v == "false");
+            if *hidden_by_name.entry(name.to_string()).or_insert(hidden) != hidden {
+                return None;
+            }
+        }
+        let hidden = hidden_by_name.iter().filter(|(_, hidden)| **hidden).map(|(name, _)| name.clone()).collect();
+        Some((hidden, hidden_by_name.into_keys().collect()))
+    }
+
+    /// Whether a layer overrides its view, export or print state, which drawing never applies.
+    pub fn has_state_overrides(&self) -> bool {
+        self.layers
+            .iter()
+            .any(|layer| ["HasViewState", "HasExportState", "HasPrintState"].iter().any(|key| layer.get(*key).is_some_and(|v| v == "true")))
+    }
+
     pub fn has_visibility_overrides(&self) -> bool {
-        self.layers.iter().any(|layer| {
-            layer.get("CurrentVisibility").is_some_and(|v| Some(v) != layer.get("OriginalVisibility"))
-                || ["HasViewState", "HasExportState", "HasPrintState"].iter().any(|key| layer.get(*key).is_some_and(|v| v == "true"))
-        })
+        self.layers.iter().any(|layer| layer.get("CurrentVisibility").is_some_and(|v| Some(v) != layer.get("OriginalVisibility")))
+            || self.has_state_overrides()
     }
 }
 

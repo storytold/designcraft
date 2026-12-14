@@ -870,7 +870,8 @@ fn a_narrow_window_scrolls_the_control_bar() {
     let w = 700.0;
     let mut h = test_window::open(app_with_selection(), vec2(w, 600.0));
     let bar = test_window::panel_rect(&h, "control_bar");
-    assert!(rect(&h, LAST_CONTROL).max.x > w, "the controls are wider than the window");
+    // The layout, not the accessibility tree: AccessKit clips off-screen bounds to the window.
+    assert!(group(&h, "align").max.x > w, "the controls are wider than the window");
     // A plain mouse wheel scrolls the bar sideways.
     let first = rect(&h, FIRST_CONTROL).center();
     wheel(&mut h, first, vec2(0.0, -3000.0));
