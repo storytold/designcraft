@@ -107,6 +107,11 @@ impl Spans {
         Self { by_start, reach }
     }
 
+    /// The first start and the last end among the ranges, if there are any.
+    fn extent(&self) -> Option<(usize, usize)> {
+        Some((self.by_start.first()?.0, *self.reach.last()?))
+    }
+
     /// The ordinals of the ranges that end after `start` and start before `end`, in their order.
     fn overlapping(&self, start: usize, end: usize) -> Vec<usize> {
         let before = self.by_start.partition_point(|r| r.0 < end);
@@ -135,13 +140,61 @@ struct SheetLines {
     spans: Spans,
 }
 
-fn sheet_lines(doc: &Document, cache: &designcraft_compose::Cache, story: designcraft_doc::StoryId, si: usize) -> SheetLines {
-    let first = doc.first_page_of_spread(si);
-    let own = cache.get(doc, story, None);
-    let on_parent = own.frames.iter().any(|ft| doc.find(ft.frame).is_some_and(|l| matches!(l.spread, SpreadRef::Parent(_))));
+/// The frames of a story that all sit on document spreads, with where each one is, found once for
+/// the whole export: a story threaded across many pages would otherwise look for its frames among
+/// all the items again on each page.
+struct PlacedFrames {
+    story: designcraft_doc::StoryId,
+    composed: std::sync::Arc<designcraft_compose::ComposedStory>,
+    /// By spread: each frame of the story on it as its index in `composed.frames` and its place.
+    by_spread: HashMap<usize, Vec<(usize, ItemLoc)>>,
+}
+
+impl PlacedFrames {
+    /// `None` when the story has a frame that is not on a document spread (on a parent page, or
+    /// anchored in text): those are looked for page by page.
+    fn new(doc: &Document, cache: &designcraft_compose::Cache, story: designcraft_doc::StoryId) -> Option<Self> {
+        let composed = cache.get(doc, story, None);
+        let mut by_spread: HashMap<usize, Vec<(usize, ItemLoc)>> = HashMap::new();
+        for (index, ft) in composed.frames.iter().enumerate() {
+            let loc = doc.find(ft.frame)?;
+            let SpreadRef::Doc(si) = loc.spread else { return None };
+            by_spread.entry(si).or_default().push((index, loc));
+        }
+        Some(Self { story, composed, by_spread })
+    }
+}
+
+/// `placed`: the story's frames, when they are known already (see [`PlacedFrames`]).
+fn sheet_lines(
+    doc: &Document,
+    cache: &designcraft_compose::Cache,
+    story: designcraft_doc::StoryId,
+    si: usize,
+    placed: Option<&PlacedFrames>,
+) -> SheetLines {
     let mut frames = Vec::new();
     let mut lines = Vec::new();
     let mut ranges = Vec::new();
+    let mut add = |m: Affine, cs: &std::sync::Arc<designcraft_compose::ComposedStory>, index: usize| {
+        for (l, line) in cs.frames[index].lines.iter().enumerate() {
+            lines.push((frames.len(), l));
+            ranges.push(line.range.clone());
+        }
+        frames.push((m, cs.clone(), index));
+    };
+    if let Some(placed) = placed {
+        for (index, loc) in placed.by_spread.get(&si).into_iter().flatten() {
+            let Some(it) = doc.item_at(loc) else { continue };
+            let Some(xf) = placed_on(doc, loc, si, None) else { continue };
+            add(xf * doc.text_xf(it), &placed.composed, *index);
+        }
+        let spans = Spans::new(ranges.into_iter());
+        return SheetLines { frames, lines, spans };
+    }
+    let first = doc.first_page_of_spread(si);
+    let own = cache.get(doc, story, None);
+    let on_parent = own.frames.iter().any(|ft| doc.find(ft.frame).is_some_and(|l| matches!(l.spread, SpreadRef::Parent(_))));
     for pi in page_slots(doc, si) {
         // Text on a parent page is composed for each page that shows it (its page numbers).
         let cs = match pi {
@@ -170,11 +223,7 @@ fn sheet_lines(doc: &Document, cache: &designcraft_compose::Cache, story: design
                     placement.xf * doc.text_xf(it)
                 }
             };
-            for (l, line) in ft.lines.iter().enumerate() {
-                lines.push((frames.len(), l));
-                ranges.push(line.range.clone());
-            }
-            frames.push((m, cs.clone(), index));
+            add(m, &cs, index);
         }
     }
     let spans = Spans::new(ranges.into_iter());
@@ -186,7 +235,7 @@ fn sheet_lines(doc: &Document, cache: &designcraft_compose::Cache, story: design
 struct SheetText {
     lines: HashMap<designcraft_doc::StoryId, SheetLines>,
     /// Where each story's paragraphs end.
-    breaks: HashMap<designcraft_doc::StoryId, Vec<usize>>,
+    breaks: HashMap<designcraft_doc::StoryId, std::sync::Arc<[usize]>>,
 }
 
 impl SheetText {
@@ -205,7 +254,7 @@ fn source_rects(doc: &Document, cache: &designcraft_compose::Cache, src: &Hyperl
             page_slots(doc, si).filter_map(|pi| placed_on(doc, &loc, si, pi)).map(|xf| xf.transform_rect_bbox(it.bounds())).collect()
         }
         HyperlinkSource::Text { story, start, end } => {
-            let sheet = text.lines.entry(*story).or_insert_with(|| sheet_lines(doc, cache, *story, si));
+            let sheet = text.lines.entry(*story).or_insert_with(|| sheet_lines(doc, cache, *story, si, None));
             let mut out = Vec::new();
             for at in sheet.spans.overlapping(*start, *end) {
                 let Some((f, l)) = sheet.lines.get(at) else { continue };
@@ -331,18 +380,37 @@ mod span_tests {
     }
 }
 
-/// Longest heading or table of contents line that is matched, in bytes.
+/// Longest heading or table of contents line that is matched, in bytes: a longer one gets no link.
+/// A real heading is nowhere near it; this stops a document from making the export copy and
+/// compare a line as long as itself for each of its lines. The number of lines has no limit: the
+/// work and what is held are proportional to the text the document already holds.
 const MAX_TOC_LINE: usize = 4096;
-/// Most headings and most lines of a table of contents that are looked at.
-const MAX_TOC_ENTRIES: usize = 10_000;
 
 /// The links from a table of contents' lines to their headings' pages. Not stored in the
 /// document: derived at export, so a table made before this has them too.
 #[derive(Default)]
 pub(crate) struct TocLinks {
+    /// In the order of the table of contents' text.
     links: Vec<Hyperlink>,
     /// The spreads with a frame of the table of contents.
     spreads: HashSet<usize>,
+    /// The table of contents' story, if its frames are all on document spreads.
+    placed: Option<PlacedFrames>,
+    /// Where the table of contents' paragraphs end.
+    breaks: std::sync::Arc<[usize]>,
+}
+
+impl TocLinks {
+    /// The links on the text from `start` to `end`: those on the lines of one spread.
+    fn between(&self, start: usize, end: usize) -> &[Hyperlink] {
+        let text = |h: &Hyperlink| match h.source {
+            HyperlinkSource::Text { start, end, .. } => (start, end),
+            HyperlinkSource::Item { .. } => (0, 0),
+        };
+        let from = self.links.partition_point(|h| text(h).1 <= start);
+        let to = self.links.partition_point(|h| text(h).0 < end);
+        self.links.get(from..to.max(from)).unwrap_or_default()
+    }
 }
 
 /// A line is linked when it reads as the table of contents would write it for a heading now,
@@ -356,7 +424,6 @@ pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> T
     }
     // Line as written → the pages of the headings that read so.
     let mut lines: HashMap<String, Vec<usize>> = HashMap::new();
-    let mut headings = 0;
     // The page each heading's frame is on, found once for all the headings in it.
     let mut frame_pages: HashMap<designcraft_doc::ItemId, Option<usize>> = HashMap::new();
     for (sid, st) in &doc.stories {
@@ -369,7 +436,7 @@ pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> T
         let deleted = st.deleted_paras(&ranges);
         for ((range, para), deleted) in ranges.into_iter().zip(&st.paras).zip(deleted) {
             let Some(e) = entries.get(para.style.as_str()) else { continue };
-            if deleted || headings >= MAX_TOC_ENTRIES || range.len() > MAX_TOC_LINE {
+            if deleted || range.len() > MAX_TOC_LINE {
                 continue;
             }
             let Some(text) = st.text.get(range.clone()).map(designcraft_doc::toc_heading_text).filter(|t| !t.is_empty()) else { continue };
@@ -388,7 +455,6 @@ pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> T
                 _ => text,
             };
             lines.entry(line.trim().to_string()).or_default().push(abs);
-            headings += 1;
         }
     }
     for pages in lines.values_mut() {
@@ -400,7 +466,7 @@ pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> T
         _ => None,
     }));
     let title = usize::from(!toc.title.is_empty());
-    for range in story.para_ranges().into_iter().skip(title).take(MAX_TOC_ENTRIES) {
+    for range in story.para_ranges().into_iter().skip(title) {
         if range.len() > MAX_TOC_LINE {
             continue;
         }
@@ -422,6 +488,8 @@ pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> T
             dest: HyperlinkDest::Page(page),
         });
     }
+    out.placed = PlacedFrames::new(doc, cache, toc.story);
+    out.breaks = story.text.match_indices('\n').map(|(i, _)| i).collect();
     out.spreads = story
         .frames
         .iter()
@@ -445,7 +513,18 @@ pub(crate) fn annotations(
     let mut out = Vec::new();
     let mut tagged = Vec::new();
     let mut text = SheetText::default();
-    let toc_links = if toc.spreads.contains(&sh.spread) { toc.links.as_slice() } else { &[] };
+    let mut toc_links: &[Hyperlink] = &[];
+    if toc.spreads.contains(&sh.spread) {
+        toc_links = &toc.links;
+        // The table of contents' lines on this sheet, and the links on them, without going through
+        // the table's other pages: a long table has hundreds of them.
+        if let Some(placed) = &toc.placed {
+            let sheet = sheet_lines(doc, cache, placed.story, sh.spread, Some(placed));
+            toc_links = sheet.spans.extent().map_or(&[], |(start, end)| toc.between(start, end));
+            text.lines.insert(placed.story, sheet);
+            text.breaks.insert(placed.story, toc.breaks.clone());
+        }
+    }
     for h in doc.hyperlinks.iter().chain(toc_links) {
         let rects = source_rects(doc, cache, &h.source, sh.spread, &mut text);
         if rects.is_empty() {

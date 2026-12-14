@@ -100,3 +100,36 @@ fn a_line_with_its_own_hyperlink_still_takes_its_heading() {
     s.execute("hyperlink.create", &json!({"page": 1})).unwrap();
     assert_eq!(destinations(&mut s, json!({})), [0, 2]);
 }
+
+/// A page 1 table of contents for `count` headings on page 2, all at one point size so that they
+/// fit one tall page each.
+fn long_session(count: usize, heading: &str) -> Session {
+    let mut d = Document::new(&NewDocument { pages: 2, facing_pages: false, width: 400.0, height: 14_000.0, ..NewDocument::default() });
+    let mut style = ParagraphStyle { name: "Heading".into(), ..d.styles.paragraph[0].clone() };
+    style.chars.size = Some(1.0);
+    d.styles_mut().paragraph.push(style);
+    let layer = d.default_layer();
+    let text = vec![heading; count].join("\n");
+    let format = ParaFormat { style: "Heading".into(), ..Default::default() };
+    d.add_text_frame(SpreadRef::Doc(1), Rect::new(0.0, 0.0, 400.0, 14_000.0), layer, &text, format).unwrap();
+    let mut s = Session::new();
+    s.add_document(DocState::new(d, None));
+    let entries = json!([{"style": "Heading", "level": 1, "entryStyle": "Heading"}]);
+    s.execute("toc.generate", &json!({"entries": entries, "page": 1, "rect": [0, 0, 400, 14_000]})).unwrap();
+    s
+}
+
+#[test]
+fn a_table_of_contents_of_many_lines_links_every_one() {
+    let count = 10_500;
+    let mut s = long_session(count, "Summary");
+    let found = destinations(&mut s, json!({}));
+    assert_eq!(found.len(), count);
+    assert!(found.iter().all(|&page| page == 1));
+}
+
+#[test]
+fn a_heading_too_long_to_match_takes_no_link() {
+    let mut s = long_session(3, &"x".repeat(5000));
+    assert_eq!(destinations(&mut s, json!({})), Vec::<usize>::new());
+}
