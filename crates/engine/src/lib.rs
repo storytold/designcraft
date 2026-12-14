@@ -1149,12 +1149,23 @@ impl Session {
 
     /// Mutate the active document (copy-on-write) and bump the revision.
     pub fn edit<T>(&mut self, f: impl FnOnce(&mut Document, &mut Selection) -> Result<T>) -> Result<T> {
+        self.edit_noting(|doc, sel, _| f(doc, sel))
+    }
+
+    /// [`Self::edit`] for a command that knows the replacements it makes in the endnote frame's text (Find/Change): it
+    /// sets them in the third argument, ranges in the frame's text as it was, so they reach the endnotes where they were
+    /// made.
+    pub fn edit_noting<T>(
+        &mut self,
+        f: impl FnOnce(&mut Document, &mut Selection, &mut Option<Vec<designcraft_doc::TextEdit>>) -> Result<T>,
+    ) -> Result<T> {
         let st = self.doc_mut()?;
         let mut doc = (*st.doc).clone();
         let mut sel = st.selection.clone();
         let anchored = sel.anchored;
         let anchored_id = anchored.and_then(|a| doc.story(a.story)?.objects.get(a.index)).map(|o| o.item.id);
-        let r = f(&mut doc, &mut sel)?;
+        let mut frame_edits = None;
+        let r = f(&mut doc, &mut sel, &mut frame_edits)?;
         // An anchored selection names its object by place in the story: an edit that inserts or
         // removes objects before it would leave it naming another. Follow the object instead (a
         // command that chose a new selection keeps its choice).
@@ -1169,7 +1180,9 @@ impl Session {
         // The generated endnote story first: it replaces its text, anchored frames pasted into it
         // included. Text typed and formatting applied to endnote text in the frame go into the endnotes first.
         let caret = sel.text.filter(|t| Some(t.story) == doc.endnote_story && t.cell.is_none() && t.anchor == t.focus).map(|t| t.focus);
-        doc.keep_endnote_frame_text(&st.doc, caret);
+        // An edit there that can't be kept as made changes nothing, and says why, rather than report what the rebuild
+        // would undo.
+        doc.keep_endnote_frame_text(&st.doc, caret, frame_edits.as_deref()).map_err(|why| crate::cmd::bad("endnote frame", why))?;
         doc.keep_endnote_frame_formatting(&st.doc);
         doc.sync_endnote_story();
         // Text and frames copied or deleted: anchored items keep ids and stories of their own. The
