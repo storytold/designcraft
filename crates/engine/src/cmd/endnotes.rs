@@ -487,6 +487,61 @@ mod tests {
         assert!(note.contains('\n'), "the endnote lost its return: {note:?}");
     }
 
+    /// Find/Change in the endnote frame that changes text on both sides of an endnote's return changes each match where it
+    /// is and keeps the return between them (the frame shows it as a space): the unchanged text between the matches
+    /// comes from the endnote, not the frame.
+    #[test]
+    fn find_change_across_an_endnotes_return_keeps_the_return() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha."})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 5, "focus": 5})).unwrap();
+        let r = s.execute("endnote.insert", &json!({"text": "cat\ncat"})).unwrap();
+        let (sid, id) = (StoryId(r["story"].as_u64().unwrap()), r["id"].as_u64().unwrap());
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        s.execute("find.change", &json!({"find": "cat", "change": "dog", "scope": "story", "story": esid.0})).unwrap();
+        let note = s.doc().unwrap().doc.stories[&sid].endnote(id).unwrap().text.text.clone();
+        assert_eq!(note, "dog\ndog");
+    }
+
+    /// When Accept All takes out a body reference, its endnote goes from the frame, and the numbers after it can change
+    /// length: a caret in a later endnote's text stays in that endnote, where it was in it, so what is typed next goes
+    /// there.
+    #[test]
+    fn accept_all_keeps_a_frame_caret_in_its_endnote() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let text = "a b c d e f g h i j k.";
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": text})).unwrap();
+        let body = StoryId(a["story"].as_u64().unwrap());
+        // Eleven endnotes, so taking out the first renumbers "10" to "9" and "11" to "10" as well.
+        let mut notes = vec![];
+        for k in (0..11).rev() {
+            s.execute("text.select", &json!({"story": body.0, "anchor": 2 * k + 1, "focus": 2 * k + 1})).unwrap();
+            let r = s.execute("endnote.insert", &json!({"text": format!("note{k}")})).unwrap();
+            notes.push(r["id"].as_u64().unwrap());
+        }
+        notes.reverse();
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        s.execute("changes.track", &json!({"on": true})).unwrap();
+        // Delete the first reference with Track Changes on: it stays, marked deleted, until accepted.
+        let first = s.doc().unwrap().doc.stories[&body].text.find(designcraft_doc::ENDNOTE_REF).unwrap();
+        s.execute("text.select", &json!({"story": body.0, "anchor": first, "focus": first + designcraft_doc::ENDNOTE_REF.len_utf8()})).unwrap();
+        s.execute("text.delete", &json!({})).unwrap();
+        // The caret in the last endnote's text, after "note".
+        let at = s.doc().unwrap().doc.stories[&esid].text.find("note10").unwrap() + 4;
+        s.execute("text.select", &json!({"story": esid.0, "anchor": at, "focus": at})).unwrap();
+        s.execute("changes.acceptAll", &json!({})).unwrap();
+        s.execute("changes.track", &json!({"on": false})).unwrap();
+        s.execute("text.insert", &json!({"text": "X", "raw": true})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert!(d.stories[&body].endnote(notes[0]).is_none(), "the first endnote went with its reference");
+        assert_eq!(d.stories[&body].endnote(notes[10]).unwrap().text.text, "noteX10", "typed where the caret was");
+        for (k, id) in notes.iter().enumerate().skip(1).take(9) {
+            assert_eq!(d.stories[&body].endnote(*id).unwrap().text.text, format!("note{k}"), "endnote {k} is unchanged");
+        }
+    }
+
     /// Accept or Reject All counts each endnote change once (the endnote frame only shows it), and a caret in the
     /// endnote frame moves past endnote text it takes out, also when only the endnotes' story is resolved.
     #[test]

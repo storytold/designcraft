@@ -137,6 +137,48 @@ impl Story {
     }
 }
 
+/// The pieces of `old` that became pieces of `new` (byte ranges in each, in order), around the longest run of characters
+/// the two keep in common; `None` when the texts are too long to compare that way.
+fn changed_pieces(old: &str, new: &str) -> Option<Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>> {
+    let (a, b): (Vec<(usize, char)>, Vec<(usize, char)>) = (old.char_indices().collect(), new.char_indices().collect());
+    let (n, m) = (a.len(), b.len());
+    // The common run is at most min(n, m) long, which this bound keeps within a u16.
+    if (n + 1).checked_mul(m + 1)? > 1 << 22 {
+        return None;
+    }
+    // keep[i * (m + 1) + j]: how many characters old[i..] and new[j..] keep in common.
+    let w = m + 1;
+    let mut keep = vec![0u16; (n + 1) * w];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            keep[i * w + j] = if a[i].1 == b[j].1 { keep[(i + 1) * w + j + 1] + 1 } else { keep[(i + 1) * w + j].max(keep[i * w + j + 1]) };
+        }
+    }
+    let at_a = |i: usize| a.get(i).map_or(old.len(), |c| c.0);
+    let at_b = |j: usize| b.get(j).map_or(new.len(), |c| c.0);
+    let (mut i, mut j, mut open, mut out) = (0, 0, None, Vec::new());
+    while i < n || j < m {
+        if i < n && j < m && a[i].1 == b[j].1 && keep[i * w + j] == keep[(i + 1) * w + j + 1] + 1 {
+            if let Some((si, sj)) = open.take() {
+                out.push((at_a(si)..at_a(i), at_b(sj)..at_b(j)));
+            }
+            i += 1;
+            j += 1;
+        } else {
+            open.get_or_insert((i, j));
+            if j < m && (i == n || keep[i * w + j + 1] >= keep[(i + 1) * w + j]) {
+                j += 1;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    if let Some((si, sj)) = open {
+        out.push((at_a(si)..old.len(), at_b(sj)..new.len()));
+    }
+    Some(out)
+}
+
 impl crate::Document {
     /// Number of the first endnote of story `sid`.
     pub fn endnote_start(&self, sid: StoryId) -> u32 {
@@ -304,24 +346,42 @@ impl crate::Document {
                     (runs != runs_in(old, was)).then_some((at, runs))
                 })
                 .collect();
-        // The new text with its formats, as typed.
-        let pieces: Vec<(String, CharFormat)> = cur
-            .runs()
-            .filter_map(|(x, f)| {
-                let (u, v) = (x.start.max(p), x.end.min(new_end));
-                (u < v).then(|| (cur.text[u..v].to_owned(), f.clone()))
-            })
-            .collect();
+        // The new text of `x` (frame positions) with its formats, as typed.
+        let pieces = |x: std::ops::Range<usize>| -> Vec<(String, CharFormat)> {
+            cur.runs()
+                .filter_map(|(y, f)| {
+                    let (u, v) = (y.start.max(x.start), y.end.min(x.end));
+                    (u < v).then(|| (cur.text[u..v].to_owned(), f.clone()))
+                })
+                .collect()
+        };
+        let (from, to) = (p - r.start, old_end - r.start);
+        // The changed stretch can hold more than one edit (Find/Change replaces each match): where it also holds text
+        // the frame shows differently from the endnote (a return shown as a space), only the pieces that changed are
+        // replaced, and the endnote keeps its own text between them.
+        let hunks = if before.stories.get(&owner).and_then(|st| st.endnote(id)).and_then(|e| e.text.text.get(from..to)) == Some(&old.text[p..old_end])
+        {
+            vec![(0..dl, 0..nl)]
+        } else {
+            match changed_pieces(&old.text[p..old_end], &cur.text[p..new_end]) {
+                Some(h) => h,
+                None => return,
+            }
+        };
+        let hunks: Vec<(std::ops::Range<usize>, Vec<(String, CharFormat)>)> =
+            hunks.into_iter().map(|(was, now)| (was, pieces(p + now.start..p + now.end))).collect();
         let Some(note) = self.story_mut(owner).and_then(|st| st.endnote_mut(id)) else { return };
         if note.text.len() != r.len() {
             return;
         }
-        let (from, to) = (p - r.start, old_end - r.start);
-        note.text.delete(from..to);
-        let mut at = from;
-        for (t, f) in pieces {
-            note.text.insert_with(at, &t, f);
-            at += t.len();
+        // Last first, so the earlier pieces' positions hold.
+        for (was, new) in hunks.into_iter().rev() {
+            note.text.delete(from + was.start..from + was.end);
+            let mut at = from + was.start;
+            for (t, f) in new {
+                note.text.insert_with(at, &t, f);
+                at += t.len();
+            }
         }
         for (at, runs) in restyled {
             for (x, f) in runs {
