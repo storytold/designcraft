@@ -72,7 +72,7 @@ fn stack_height<'a>(notes: impl IntoIterator<Item = &'a NoteMetrics>, space_betw
 
 pub(crate) struct Notes {
     /// Byte offsets of the reference characters (index = footnote index).
-    refs: Vec<usize>,
+    refs: Arc<[usize]>,
     /// Number of each footnote (assigned when its paragraph is shaped).
     numbers: Vec<u32>,
     /// Next number and the restart unit (page / spread / section start) it counts in.
@@ -90,9 +90,7 @@ pub(crate) struct Notes {
 }
 
 impl Notes {
-    pub fn new(doc: &Document, story: &Story, starts: impl FnOnce() -> u32) -> Notes {
-        let refs: Vec<usize> = if story.notes.is_empty() { Vec::new() } else { story.text.match_indices(FOOTNOTE_REF).map(|(i, _)| i).collect() };
-        let start = if refs.is_empty() { 1 } else { starts() };
+    pub fn from_prepared(doc: &Document, story: &Story, refs: Arc<[usize]>, start: u32) -> Notes {
         Notes {
             numbers: vec![start; refs.len()],
             refs,
