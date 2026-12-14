@@ -293,6 +293,11 @@ mod archive {
         // An array claiming four billion elements in a few bytes.
         let huge = synth::stream(&[(tag(b"Big_"), F::Raw(vec![0x81, b'_', b'g', b'i', b'B', 0xff, 0xff, 0xff, 0xff, 0]))]);
         assert_eq!(stream::parse(&huge).unwrap_err(), Error::Malformed("array longer than its data"));
+        // Records of no bytes: a million of them, out of eight bytes of input.
+        let empty = synth::stream(&[(tag(b"Big_"), F::Raw(vec![0x80 | 0x2c, b'_', b'g', b'i', b'B', 0x40, 0x42, 0x0f, 0, 0, 0]))]);
+        assert_eq!(stream::parse(&empty).unwrap_err(), Error::Malformed("array longer than its data"));
+        let none = synth::stream(&[(tag(b"Big_"), F::Records(0, Vec::new()))]);
+        assert!(stream::parse(&none).is_ok());
         let forward = synth::stream(&[(tag(b"Link"), F::Ref(99))]);
         assert!(stream::parse(&forward).is_err());
         let twice = synth::stream(&[(tag(b"A___"), F::Def(1, vec![tag(b"RGBA")], vec![])), (tag(b"B___"), F::Def(1, vec![tag(b"RGBA")], vec![]))]);

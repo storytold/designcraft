@@ -533,11 +533,9 @@ pub fn grabber_at(cx: &ToolContext, p: Point) -> Option<ItemId> {
 /// there with the Selection tool moves the content, as in InDesign, where the pointer turns into a
 /// hand over it.
 fn on_selected_content(cx: &ToolContext, p: Point) -> bool {
+    // The selected frame may be the top-level item under `p` or one inside a group there.
     cx.selection.content
-        && cx.hit(p).is_some_and(|(_, id)| {
-            let id = cx.doc.top_level_of(id).unwrap_or(id);
-            cx.selection.contains(id) && cx.doc.item(id).is_some_and(holds_content)
-        })
+        && cx.hit_chain(p).is_some_and(|(_, chain)| chain.iter().any(|id| cx.selection.contains(*id) && cx.doc.item(*id).is_some_and(holds_content)))
         && content_bounds(cx).is_some_and(|b| b.contains(p))
 }
 
@@ -1031,6 +1029,7 @@ impl SelectionTool {
         // The second press of a double click on a group: one level into it, the object under the
         // pointer below the selected one (clicks then stay at that level, see `pick_in_chain`).
         if !self.direct
+            && !cycling
             && let Some(id) = into_group(cx, p)
         {
             return Some(vec![Action::Exec("selection.set".into(), json!({"ids": [id.0]}))]);
@@ -2004,13 +2003,18 @@ impl Tool for SelectionTool {
 
 /// What a double click at `p` selects in a group: the object one level below the selected one in
 /// the chain under the pointer (the top-level item when nothing in the chain is selected). `None`
-/// off groups.
+/// off groups, and on a frame with pasted-in items, whose double click toggles between the frame
+/// and its content instead.
 fn into_group(cx: &ToolContext, p: Point) -> Option<ItemId> {
     let (_, chain) = cx.hit_chain(p)?;
     if chain.len() < 2 {
         return None;
     }
-    chain.get(chain.iter().rposition(|id| cx.selection.contains(*id)).map_or(0, |d| d + 1)).copied()
+    let group = |id: &ItemId| cx.doc.item(*id).is_some_and(Item::is_group);
+    match chain.iter().rposition(|id| cx.selection.contains(*id)) {
+        Some(d) => chain.get(d).filter(|id| group(id)).and_then(|_| chain.get(d + 1)).copied(),
+        None => chain.first().filter(|id| group(id)).copied(),
+    }
 }
 
 /// What a Direct Selection click on `chain` (top-level item → innermost object) selects: the

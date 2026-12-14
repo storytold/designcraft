@@ -466,12 +466,21 @@ fn master_pages_become_parents_showing_the_right_master_page() {
     // A two-page master spread (pages 0–100 and 100–200 wide) with a box on each page; the
     // document's one page shows its second page, as Affinity's instance says (MPOf 1).
     let master_page = |x0: f64| F::Obj(tag(b"PagR"), vec![(tag(b"rctp"), F::F64s(vec![x0, 0.0, x0 + 100.0, 150.0]))]);
+    // Text on the first master page too: it goes with that page, its story included.
+    let mut left_text = artistic_text(32, "Left", 12.0);
+    if let F::Def(_, _, fields) = &mut left_text {
+        for (t, v) in fields.iter_mut() {
+            if *t == tag(b"Xfrm") {
+                *v = F::F64s(vec![0.1, 0.0, 10.0, 0.0, 0.1, 100.0]);
+            }
+        }
+    }
     let master = F::Def(
         7,
         vec![tag(b"Sprd")],
         vec![
             (tag(b"SpMd"), F::Obj(tag(b"SpMd"), vec![(tag(b"PagR"), F::Shared(vec![master_page(0.0), master_page(100.0)]))])),
-            (tag(b"Chld"), F::Shared(vec![rectangle(30, (10.0, 10.0), (20.0, 20.0)), rectangle(31, (110.0, 10.0), (30.0, 40.0))])),
+            (tag(b"Chld"), F::Shared(vec![rectangle(30, (10.0, 10.0), (20.0, 20.0)), rectangle(31, (110.0, 10.0), (30.0, 40.0)), left_text])),
         ],
     );
     let instance = F::Def(
@@ -507,6 +516,7 @@ fn master_pages_become_parents_showing_the_right_master_page() {
     assert!(near(b.x0, 10.0) && near(b.y0, 10.0) && near(b.width(), 30.0) && near(b.height(), 40.0), "{b:?}");
     assert_eq!(d.parent_page_for(0), Some((0, 0)));
     d.check().unwrap();
+    assert_eq!(d.stories.keys().count(), 0, "the left page's text went with it");
 }
 
 #[test]
@@ -543,6 +553,39 @@ fn shadows_point_where_affinity_puts_them() {
     // A bevel without a radius draws nothing, in Affinity as here.
     assert!(!rect.effects.bevel.on);
     assert!(!imported.warnings.iter().any(|w| w.contains("bevel")), "{:?}", imported.warnings);
+}
+
+/// Only 64 effects of a layer are looked at: an enabled one past them is said to be left out,
+/// disabled ones need no word.
+#[test]
+fn enabled_effects_past_the_effect_limit_are_reported() {
+    let shadow = |id: u32, on: bool| {
+        F::Def(
+            id,
+            vec![tag(b"Shad")],
+            vec![
+                (tag(b"Enab"), F::Bool(on)),
+                (tag(b"Radi"), F::F64(2.0)),
+                (tag(b"Offs"), F::F64(10.0)),
+                (
+                    tag(b"Colr"),
+                    F::Obj(tag(b"RGBA"), vec![(tag(b"_col"), F::Struct([0.0f32, 0.0, 1.0, 1.0].iter().flat_map(|v| v.to_le_bytes()).collect()))]),
+                ),
+            ],
+        )
+    };
+    let with = |last_on: bool| {
+        let mut node = rectangle(10, (0.0, 0.0), (50.0, 50.0));
+        let mut effects: Vec<F> = (0..64).map(|i| shadow(100 + i, false)).collect();
+        effects.push(shadow(200, last_on));
+        if let F::Def(_, _, fields) = &mut node {
+            fields.push((tag(b"FiEf"), F::Shared(effects)));
+        }
+        designcraft_affinity::import(&canvas_with(vec![node], None)).unwrap().warnings
+    };
+    let reported = |w: &[String]| w.iter().any(|w| w.starts_with("layers with more than 64 effects"));
+    assert!(reported(&with(true)), "{:?}", with(true));
+    assert!(!reported(&with(false)), "{:?}", with(false));
 }
 
 #[test]
@@ -623,22 +666,23 @@ proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(256))]
     #[test]
     fn mutated_documents_never_panic(edits in proptest::collection::vec((0usize..4096, proptest::prelude::any::<u8>()), 1..16)) {
-        // The stream is stored uncompressed so edits reach the object graph, not just the codec.
-        let mut file = {
+        // The stream is edited before it is packaged, so its checksum matches and the edits reach
+        // the object graph (the container's own checks are tested on edited containers).
+        let mut data = {
             let page = F::Obj(tag(b"PagR"), vec![(tag(b"rctp"), F::F64s(vec![0.0, 0.0, 2480.0, 3508.0]))]);
             let spread = F::Def(2, vec![tag(b"Sprd")], vec![
                 (tag(b"SpMd"), F::Obj(tag(b"SpMd"), vec![(tag(b"PagR"), F::Shared(vec![page]))])),
                 (tag(b"Chld"), F::Shared(vec![rectangle(10, (1.0, 2.0), (3.0, 4.0)), artistic_text(20, "Hi", 40.0), table_node(30, 6, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0])])),
             ]);
-            let data = stream(vec![(tag(b"DocR"), F::Def(1, vec![tag(b"DocN")], vec![(tag(b"Chld"), F::Shared(vec![spread]))]))]);
-            synth::container(&[("doc.dat", &data, Method::Stored)], None)
+            stream(vec![(tag(b"DocR"), F::Def(1, vec![tag(b"DocN")], vec![(tag(b"Chld"), F::Shared(vec![spread]))]))])
         };
-        let n = file.len();
+        let n = data.len();
         for (at, v) in edits {
-            if let Some(b) = file.get_mut(at % n) {
+            if let Some(b) = data.get_mut(at % n) {
                 *b = v;
             }
         }
+        let file = synth::container(&[("doc.dat", &data, Method::Stored)], None);
         if let Ok(imported) = designcraft_affinity::import(&file) {
             proptest::prop_assert!(imported.document.check().is_ok());
         }
@@ -691,6 +735,32 @@ fn strokes_whose_style_is_none_are_left_out() {
     assert_eq!(imported.document.spreads[0].items[0].stroke.weight, 2.0);
 }
 
+/// A dashed line that starts `phase` into its pattern can't start there in DesignCraft: that is
+/// said, and only then.
+#[test]
+fn a_dash_phase_that_is_dropped_is_reported() {
+    let dashed = |phase: f64| {
+        let mut node = stroked(10, 2);
+        if let F::Def(_, _, fields) = &mut node
+            && let Some((_, F::Obj(_, style))) = fields.iter_mut().find(|(t, _)| *t == tag(b"LSty"))
+        {
+            let mut pattern = vec![0x80 | 0x0a];
+            pattern.extend(tag(b"Patn").0.to_le_bytes());
+            pattern.extend(2u32.to_le_bytes());
+            [3.0f64, 1.0].iter().for_each(|v| pattern.extend(v.to_le_bytes()));
+            style.push((tag(b"Patn"), F::Raw(pattern)));
+            style.push((tag(b"Phse"), F::F64(phase)));
+        }
+        designcraft_affinity::import(&canvas_with(vec![node], None)).unwrap()
+    };
+    let reported = |i: &designcraft_affinity::Imported| i.warnings.iter().any(|w| w.starts_with("dashed lines that start part way"));
+    let plain = dashed(0.0);
+    assert!(matches!(plain.document.spreads[0].items[0].stroke.kind, designcraft_doc::StrokeType::Dashed { .. }));
+    assert!(!reported(&plain), "{:?}", plain.warnings);
+    let shifted = dashed(1.5);
+    assert!(reported(&shifted), "{:?}", shifted.warnings);
+}
+
 #[test]
 fn outline_effects_on_stroked_shapes_go_around_their_stroke() {
     use designcraft_doc::StrokeAlign;
@@ -713,11 +783,13 @@ fn outline_effects_on_stroked_shapes_go_around_their_stroke() {
             // Outside: from the path to 3 px past the stroke, under the shape.
             (4.0, StrokeAlign::Outside, red),
             (2.0, StrokeAlign::Center, black),
-            // Centred on the stroke's outer edge, over it: the 4 px radius on each side of it.
-            (10.0, StrokeAlign::Center, red),
+            // Centred on the stroke's outer edge (1 px out), over it, the 4 px radius either
+            // side of that edge: from 5 px outside the path to 3 px inside it.
+            (5.0, StrokeAlign::Outside, red),
+            (3.0, StrokeAlign::Inside, red),
         ]
     );
-    assert!(items[0].fill.is_none() && items[2].fill.is_none() && !items[1].fill.is_none(), "only the shape fills");
+    assert!(items[0].fill.is_none() && items[2].fill.is_none() && items[3].fill.is_none() && !items[1].fill.is_none(), "only the shape fills");
 }
 
 #[test]
@@ -970,10 +1042,20 @@ fn a_layer_with_effects_becomes_a_group_that_keeps_them() {
             (tag(b"FiEf"), F::Shared(vec![shadow])),
         ],
     );
-    let imported = designcraft_affinity::import(&canvas_with(vec![layer], None)).unwrap();
+    let plain = F::Def(
+        4,
+        vec![tag(b"Scop")],
+        vec![(tag(b"Desc"), F::Str("Plain".into())), (tag(b"Chld"), F::Shared(vec![rectangle(11, (0.0, 0.0), (50.0, 50.0))]))],
+    );
+    // The plain layer below, the shadowed one above it.
+    let imported = designcraft_affinity::import(&canvas_with(vec![plain, layer], None)).unwrap();
     let d = &imported.document;
     let group = d.spreads[0].items.iter().find(|i| i.name == "Shadowed").expect("the layer is a group");
     assert!(group.effects.drop_shadow.on, "the layer's shadow is kept");
     let Content::Group { items } = &group.content else { panic!("{:?}", group.content) };
     assert_eq!(items[0].name, "Magenta box");
+    // It keeps its place above the plain layer (DesignCraft's first layer is the frontmost).
+    let names: Vec<&str> = d.layers.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["Shadowed", "Plain"]);
+    assert_eq!(d.layers[0].id, group.layer);
 }

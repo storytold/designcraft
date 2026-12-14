@@ -8,7 +8,7 @@
 //! Colours stay in their own space (CMYK stays CMYK) as unnamed colours. Everything the reader
 //! or this mapping can't represent is listed in [`Imported::warnings`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use designcraft_color::{BlendMode, Color, ColorType, Gradient, GradientKind, GradientStop, Swatch, SwatchValue, swatch};
@@ -72,6 +72,12 @@ struct Builder {
     layers: HashMap<String, LayerId>,
     /// Swatch names by colour, for reuse.
     colors: Vec<(Color, String)>,
+    /// Every swatch name in the document, and the next number to try after each base name: a
+    /// document can have thousands of gradients, each named after the ones before it.
+    swatch_names: HashSet<String>,
+    next_suffix: HashMap<String, u64>,
+    /// Gradient swatches by their gradient (its debug form, which equal gradients share).
+    gradients: HashMap<String, String>,
     warnings: BTreeMap<String, usize>,
     images: usize,
     /// Fonts' line heights and line gaps in em, by family and style.
@@ -85,6 +91,8 @@ struct Builder {
     cmyk_lut: Option<Arc<CmykLut>>,
     /// What winding tests of even-odd outlines may still take ([`MAX_WINDING_WORK`]).
     winding_work: u64,
+    /// What the check for crossing subpaths of even-odd outlines may still take ([`MAX_CROSSING_WORK`]).
+    crossing_work: u64,
     /// Outline effects of the node being mapped that go around its own stroke: (the outline as
     /// a stroke, whether it lies over the node). See [`Builder::with_outlines`].
     outlines: Vec<(Stroke, bool)>,
@@ -111,12 +119,24 @@ impl Builder {
         let mut doc = Document::new(&nd);
         // Parents come from the Affinity masters the pages use (see `parent_for`).
         doc.parents.clear();
+        let swatch_names = doc.swatches.iter().map(|w| w.name.clone()).collect();
+        let gradients = doc
+            .swatches
+            .iter()
+            .filter_map(|w| match &w.value {
+                SwatchValue::Gradient { gradient } => Some((format!("{gradient:?}"), w.name.clone())),
+                _ => None,
+            })
+            .collect();
         Self {
             doc,
             scale,
             parents: HashMap::new(),
             layers: HashMap::new(),
             colors: Vec::new(),
+            swatch_names,
+            next_suffix: HashMap::new(),
+            gradients,
             warnings: BTreeMap::new(),
             images: 0,
             line_heights: HashMap::new(),
@@ -124,6 +144,7 @@ impl Builder {
             cmyk_profile: src.cmyk_profile.clone(),
             cmyk_lut: None,
             winding_work: MAX_WINDING_WORK,
+            crossing_work: MAX_CROSSING_WORK,
             outlines: Vec::new(),
         }
     }
@@ -284,12 +305,23 @@ impl Builder {
         for node in &m.nodes {
             self.top_level(node, to_spread, default_layer, &mut items);
         }
-        // A master spread's other page draws its own objects.
+        // A master spread's other page draws its own objects. Those left out take their text
+        // with them: a story whose frames are gone would leave the document inconsistent.
         let area = Rect::new(0.0, 0.0, w, h);
-        items.retain(|it| {
+        let (kept, left_out): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|it| {
             let b = it.bounds();
             b.x1 > area.x0 && b.x0 < area.x1 && b.y1 > area.y0 && b.y0 < area.y1
         });
+        let items = kept;
+        let mut gone = std::collections::HashSet::new();
+        for it in &left_out {
+            it.walk(&mut |i| {
+                gone.insert(i.id);
+            });
+        }
+        if !gone.is_empty() {
+            self.doc.stories.retain(|_, story| !story.frames.iter().any(|f| gone.contains(f)));
+        }
         let index = self.doc.parents.len();
         let prefix = parent_prefix(index);
         let id = SpreadId(self.doc.alloc());
@@ -345,7 +377,10 @@ impl Builder {
             }
             return;
         }
-        if let Some(it) = self.item(node, xf, default_layer, 0) {
+        // A layer that becomes a group still gets a document layer of its own, so it stays in
+        // its place among the other layers: DesignCraft paints layer by layer.
+        let layer = if matches!(node.kind, Kind::Layer) { self.layer(&node.name) } else { default_layer };
+        if let Some(it) = self.item(node, xf, layer, 0) {
             out.push(it);
         }
     }
@@ -395,17 +430,25 @@ impl Builder {
                 g
             }
             Kind::Shape { path, fills, strokes, even_odd } => {
-                let mut it = self.shape((path, *even_odd), fills, strokes, xf, layer, !node.children.is_empty())?;
+                let (mut it, open_stroke) = self.shape((path, *even_odd), fills, strokes, xf, layer, !node.children.is_empty())?;
                 if !node.children.is_empty() {
                     // Children of a shape are clipped by it: DesignCraft's frame with pasted-into items.
                     if let Some(kids) = self.children(node, xf, layer, depth) {
                         it.content = Content::Group { items: kids };
                     }
                 }
-                it
+                match open_stroke {
+                    // An open curve's stroke, over what its closed outline clips.
+                    Some(stroke) => {
+                        let mut g = self.new_item(layer, Shape::Group, PathData::default());
+                        g.content = Content::Group { items: vec![Arc::new(it), Arc::new(stroke)] };
+                        g
+                    }
+                    None => it,
+                }
             }
             Kind::Artboard { path, even_odd, background, strokes, .. } => {
-                let mut it = self.shape((path, *even_odd), background, strokes, xf, layer, true)?;
+                let (mut it, _) = self.shape((path, *even_odd), background, strokes, xf, layer, true)?;
                 it.shape = Shape::Rectangle;
                 if let Some(kids) = self.children(node, xf, layer, depth) {
                     it.content = Content::Group { items: kids };
@@ -428,18 +471,19 @@ impl Builder {
         if node.pixel_mask.is_some() && !matches!(node.kind, Kind::Image(_)) {
             self.warn("pixel masks on objects other than images (imported without them)");
         }
-        match &node.mask {
-            Some(mask) => {
-                let path = self.path_data(mask, xf, false);
-                if path.is_empty() {
-                    return Some(it);
-                }
-                let mut clip = self.new_item(layer, Shape::Path, path);
-                clip.content = Content::Group { items: vec![Arc::new(it)] };
-                Some(clip)
-            }
-            None => Some(it),
+        Some(self.masked(node, it, xf, layer))
+    }
+
+    /// `it` inside a frame of `node`'s vector mask, when it has one: the frame clips it.
+    fn masked(&mut self, node: &Node, it: Item, xf: Affine, layer: LayerId) -> Item {
+        let Some(mask) = &node.mask else { return it };
+        let path = self.path_data(mask, xf, false);
+        if path.is_empty() {
+            return it;
         }
+        let mut clip = self.new_item(layer, Shape::Path, path);
+        clip.content = Content::Group { items: vec![Arc::new(it)] };
+        clip
     }
 
     /// `it` with the outlines [`Builder::effects`] left in `self.outlines`: a group of `it` and
@@ -505,9 +549,13 @@ impl Builder {
         clip.push(AlphaMask { image: img, alpha: true });
         let mut items = vec![Arc::new(it)];
         for child in &node.children {
+            // Its own overlays, unless this image's own were baked into it already, and its
+            // vector mask, as for any object.
+            let child = &*self.overlaid(child);
             let Kind::Image(ci) = &child.kind else { continue };
             if let Some(mut c) = self.image_node(child, ci, xf, layer, depth + 1, &clip) {
                 self.node_props(child, &mut c);
+                let c = self.masked(child, c, xf, layer);
                 items.push(Arc::new(c));
             }
         }
@@ -605,13 +653,30 @@ impl Builder {
                                 StrokeAlign::Inside => 0.0,
                             };
                             let reach = if reach.is_finite() { reach.max(0.0) } else { 0.0 };
-                            let (align, weight, over) = match align {
-                                1 => (StrokeAlign::Inside, weight, true),
-                                // Centred on the stroke's outer edge: as far in as out.
-                                2 => (StrokeAlign::Center, weight + 2.0 * reach, true),
-                                _ => (StrokeAlign::Outside, weight + reach, false),
+                            let line = |align, weight: f64| Stroke {
+                                swatch: swatch.clone(),
+                                weight: weight.min(1000.0),
+                                align,
+                                join: Join::Round,
+                                ..Stroke::default()
                             };
-                            self.outlines.push((Stroke { swatch, weight: weight.min(1000.0), align, join: Join::Round, ..Stroke::default() }, over));
+                            match align {
+                                1 => self.outlines.push((line(StrokeAlign::Inside, weight), true)),
+                                // Centred on the stroke's outer edge, `radius` either side of it: from
+                                // `reach - radius` to `reach + radius` off the path, over the stroke.
+                                // Where that crosses the path, a line outside and one inside draw it.
+                                2 if radius > reach => {
+                                    self.outlines.push((line(StrokeAlign::Outside, reach + radius), true));
+                                    self.outlines.push((line(StrokeAlign::Inside, radius - reach), true));
+                                }
+                                2 => {
+                                    // Wholly outside the path: a line can't start off it, so this one
+                                    // also covers the stroke between the path and the outline.
+                                    self.warn("outline effects centred inside a wider stroke (approximated)");
+                                    self.outlines.push((line(StrokeAlign::Outside, reach + radius), true));
+                                }
+                                _ => self.outlines.push((line(StrokeAlign::Outside, weight + reach), false)),
+                            }
                         }
                         _ => self.warn("outline effects on groups or images (left out)"),
                     }
@@ -730,8 +795,14 @@ impl Builder {
             }
             subpaths.push(bp);
         }
-        if even_odd && subpaths.len() > 1 && !nonzero_like_even_odd(&mut subpaths, &mut self.winding_work) {
-            self.warn("even-odd outlines too complex to convert to DesignCraft's nonzero filling (their holes may fill)");
+        if even_odd && subpaths.len() > 1 {
+            match nonzero_like_even_odd(&mut subpaths, &mut self.winding_work, &mut self.crossing_work) {
+                Some(true) => {}
+                Some(false) => {
+                    self.warn("even-odd outlines whose parts cross (where they overlap, filled as DesignCraft's nonzero filling fills them)")
+                }
+                None => self.warn("even-odd outlines too complex to convert to DesignCraft's nonzero filling (their holes may fill)"),
+            }
         }
         let mut all = BezPath::new();
         for bp in subpaths {
@@ -750,7 +821,7 @@ impl Builder {
         xf: Affine,
         layer: LayerId,
         clip: bool,
-    ) -> Option<Item> {
+    ) -> Option<(Item, Option<Item>)> {
         let data = self.path_data(path, xf, even_odd);
         if data.is_empty() {
             return None;
@@ -784,9 +855,18 @@ impl Builder {
         if !it.fill.is_none() && !it.path.is_closed() {
             let mut closed = it.path.clone();
             closed.subpaths.iter_mut().for_each(|sp| sp.closed = true);
-            if it.stroke.is_none() || clip {
+            if it.stroke.is_none() {
                 it.shape = shape_kind(&closed);
                 it.path = closed;
+            } else if clip {
+                // The fill and the clip closed, the stroke still open: the stroke is an object of
+                // its own, for the caller to put over what the outline clips.
+                let mut stroke = self.new_item(layer, it.shape, it.path.clone());
+                stroke.stroke = std::mem::replace(&mut it.stroke, Stroke::none());
+                stroke.opacity = it.opacity;
+                it.shape = shape_kind(&closed);
+                it.path = closed;
+                return Some((it, Some(stroke)));
             } else {
                 // The fill closed, the stroke still open: a group of the two.
                 let mut filled = self.new_item(layer, shape_kind(&closed), closed);
@@ -794,10 +874,10 @@ impl Builder {
                 filled.opacity = it.opacity;
                 let mut g = self.new_item(layer, Shape::Group, PathData::default());
                 g.content = Content::Group { items: vec![Arc::new(filled), Arc::new(it)] };
-                return Some(g);
+                return Some((g, None));
             }
         }
-        Some(it)
+        Some((it, None))
     }
 
     /// A fill and its opacity (colour alpha becomes the object's opacity).
@@ -878,7 +958,11 @@ impl Builder {
         };
         let weight = s.width * scale;
         let kind = match &s.dash {
-            Some((dashes, _)) if dashes.iter().any(|d| *d > 0.0) => {
+            Some((dashes, phase)) if dashes.iter().any(|d| *d > 0.0) => {
+                // DesignCraft's dashes always start at the path's start.
+                if phase.is_finite() && phase.abs() > 1e-9 {
+                    self.warn("dashed lines that start part way into their pattern (imported starting with a whole dash)");
+                }
                 let pattern: Vec<f64> = dashes.iter().take(16).map(|d| (d * scale).max(0.0)).filter(|d| d.is_finite()).collect();
                 if pattern.is_empty() { StrokeType::Solid } else { StrokeType::Dashed { pattern } }
             }
@@ -958,19 +1042,30 @@ impl Builder {
     }
 
     fn gradient_swatch(&mut self, gradient: Gradient) -> String {
-        if let Some(w) = self.doc.swatches.iter().find(|w| matches!(&w.value, SwatchValue::Gradient { gradient: g } if *g == gradient)) {
-            return w.name.clone();
+        let key = format!("{gradient:?}");
+        if let Some(name) = self.gradients.get(&key) {
+            return name.clone();
         }
         let name = self.unique_swatch_name("Gradient");
         self.doc.swatches.push(Swatch { name: name.clone(), value: SwatchValue::Gradient { gradient }, locked: false, named: false, hidden: true });
+        self.gradients.insert(key, name.clone());
         name
     }
 
-    fn unique_swatch_name(&self, base: &str) -> String {
-        if self.doc.swatch(base).is_none() {
+    /// `base`, or `base 2`, `base 3`… whichever no swatch has yet, taken for the swatch about to
+    /// be made. Each base name remembers how far its numbers went.
+    fn unique_swatch_name(&mut self, base: &str) -> String {
+        if self.swatch_names.insert(base.to_string()) {
             return base.to_string();
         }
-        (2..).map(|i| format!("{base} {i}")).find(|n| self.doc.swatch(n).is_none()).unwrap_or_else(|| base.to_string())
+        let next = self.next_suffix.entry(base.to_string()).or_insert(2);
+        loop {
+            let name = format!("{base} {next}");
+            *next = next.saturating_add(1);
+            if self.swatch_names.insert(name.clone()) {
+                return name;
+            }
+        }
     }
 
     // ---------- text ----------
@@ -1731,37 +1826,72 @@ fn shape_kind(p: &PathData) -> Shape {
 /// path elements each is tested against); past it, outlines keep their stored directions.
 const MAX_WINDING_WORK: u64 = 1 << 26;
 
+/// Tests for crossing subpaths all even-odd outlines of one import may take together (points
+/// along one subpath times the path elements of another): kept apart from the conversion's, so
+/// the check for a warning never leaves an outline unconverted. Past it, crossings go unsaid.
+const MAX_CROSSING_WORK: u64 = 1 << 26;
+
+/// Subpaths of one even-odd outline converted to nonzero filling, at most.
+const MAX_WINDING_SUBPATHS: usize = 4096;
+
 /// DesignCraft fills by the nonzero rule. For an even-odd outline whose subpaths don't cross,
 /// alternating the direction of nested subpaths gives the same holes. Each subpath's start is
-/// tested against every other subpath, which `work` pays for: false (and nothing changed) when
-/// what is left can't.
-fn nonzero_like_even_odd(subpaths: &mut [BezPath], work: &mut u64) -> bool {
-    use designcraft_geom::Shape as _;
-    let n = subpaths.len().min(4096);
-    let elements: u64 = subpaths.iter().take(n).map(|bp| bp.elements().len() as u64).sum();
-    let Some(left) = work.checked_sub((n as u64).saturating_mul(elements)) else { return false };
-    *work = left;
+/// tested against every other subpath, which `work` pays for: `None` (and nothing changed) when
+/// what is left can't, or when there are more subpaths than are converted. `Some(false)` when
+/// two subpaths cross, where no choice of directions fills as even-odd does (converted as if
+/// nested): seen where some points along one's segments lie inside the other and some outside,
+/// tested for subpaths whose boxes overlap while `checks` lasts.
+fn nonzero_like_even_odd(subpaths: &mut [BezPath], work: &mut u64, checks: &mut u64) -> Option<bool> {
+    use designcraft_geom::{ParamCurve as _, Shape as _};
+    let n = subpaths.len();
+    if n > MAX_WINDING_SUBPATHS {
+        return None;
+    }
+    let elements: u64 = subpaths.iter().map(|bp| bp.elements().len() as u64).sum();
+    *work = work.checked_sub((n as u64).saturating_mul(elements))?;
     let starts: Vec<Option<Point>> = subpaths.iter().map(|bp| bp.elements().first().and_then(|e| e.end_point())).collect();
+    let boxes: Vec<designcraft_geom::Rect> = subpaths.iter().map(|bp| bp.bounding_box()).collect();
+    // Two points a segment: one could lie on the other subpath's outline, where it is neither in nor out.
+    let mids: Vec<Vec<Point>> = subpaths.iter().map(|bp| bp.segments().flat_map(|s| [s.eval(1.0 / 3.0), s.eval(2.0 / 3.0)]).collect()).collect();
+    let apart = |a: &designcraft_geom::Rect, b: &designcraft_geom::Rect| a.x1 <= b.x0 || b.x1 <= a.x0 || a.y1 <= b.y0 || b.y1 <= a.y0;
     let mut depth = vec![0usize; n];
+    let (mut crossing, mut checking) = (false, true);
     for i in 0..n {
         let Some(Some(p)) = starts.get(i) else { continue };
-        for (j, other) in subpaths.iter().enumerate().take(n) {
-            if j != i
-                && other.winding(*p) != 0
+        let (Some(own), Some(points)) = (boxes.get(i), mids.get(i)) else { continue };
+        for (j, other) in subpaths.iter().enumerate() {
+            if j == i {
+                continue;
+            }
+            if other.winding(*p) != 0
                 && let Some(d) = depth.get_mut(i)
             {
                 *d += 1;
             }
+            // Apart, nested or side by side, this one's segments are all inside the other or
+            // all outside it; crossing, some are each.
+            if checking && !crossing && boxes.get(j).is_some_and(|theirs| !apart(own, theirs)) {
+                let cost = (points.len() as u64).saturating_mul(other.elements().len() as u64);
+                let Some(left) = checks.checked_sub(cost) else {
+                    checking = false;
+                    continue;
+                };
+                *checks = left;
+                let mut sides = points.iter().map(|q| other.winding(*q) != 0);
+                if let Some(first) = sides.next() {
+                    crossing = sides.any(|s| s != first);
+                }
+            }
         }
     }
-    let Some(outer) = subpaths.first().map(|bp| bp.area().signum()) else { return true };
+    let Some(outer) = subpaths.first().map(|bp| bp.area().signum()) else { return Some(true) };
     for (bp, d) in subpaths.iter_mut().zip(depth) {
         let want = if d % 2 == 0 { outer } else { -outer };
         if bp.area().signum() != want {
             *bp = bp.reverse_subpaths();
         }
     }
-    true
+    Some(!crossing)
 }
 
 /// `Bold Italic`, `Light`, `Regular`…: the style names DesignCraft's font matching understands.
@@ -1983,15 +2113,58 @@ mod tests {
         let mut subpaths: Vec<BezPath> = (0..4096).map(|i| square(f64::from(i) * 3.0, 2.0, true)).collect();
         let before = subpaths.clone();
         let mut work = 1_000_000;
-        assert!(!nonzero_like_even_odd(&mut subpaths, &mut work));
+        assert!(nonzero_like_even_odd(&mut subpaths, &mut work, &mut { u64::MAX }).is_none());
         assert_eq!((work, subpaths), (1_000_000, before), "nothing changed, nothing charged");
+        // More subpaths than are converted: none is changed (not just those past the limit).
+        let mut subpaths: Vec<BezPath> = (0..=MAX_WINDING_SUBPATHS).map(|i| square(i as f64 * 3.0, 2.0, true)).collect();
+        let before = subpaths.clone();
+        assert!(nonzero_like_even_odd(&mut subpaths, &mut { u64::MAX }, &mut { u64::MAX }).is_none());
+        assert_eq!(subpaths, before);
+    }
+
+    /// The check for crossings, there for a warning, has its own budget: spent, it leaves the
+    /// conversion of later outlines alone, and their crossings go unsaid.
+    #[test]
+    fn checking_for_crossings_leaves_the_conversion_its_budget() {
+        let mut nested = vec![square(0.0, 100.0, true), square(20.0, 20.0, true)];
+        let mut work = 1_000;
+        assert_eq!(nonzero_like_even_odd(&mut nested, &mut work, &mut 0), Some(true));
+        assert!(nested[0].area().signum() != nested[1].area().signum(), "converted: the hole runs the other way");
+        assert_eq!(work, 1_000 - 2 * 10, "the conversion paid only its own tests");
+        let mut crossing = vec![square(0.0, 20.0, true), square(10.0, 20.0, true)];
+        assert_eq!(nonzero_like_even_odd(&mut crossing, &mut { u64::MAX }, &mut 0), Some(true));
+    }
+
+    /// Two subpaths that cross can't be filled even-odd by any choice of directions: said, not
+    /// passed off as converted. Apart and nested ones convert exactly.
+    #[test]
+    fn crossing_even_odd_subpaths_are_reported() {
+        let crossing = |a: f64, b: f64| {
+            let mut s = vec![square(a, 20.0, true), square(b, 20.0, true)];
+            nonzero_like_even_odd(&mut s, &mut { u64::MAX }, &mut { u64::MAX })
+        };
+        assert_eq!(crossing(0.0, 10.0), Some(false), "overlapping, neither inside the other");
+        assert_eq!(crossing(0.0, 50.0), Some(true), "apart");
+        let mut nested = vec![square(0.0, 100.0, true), square(20.0, 20.0, true)];
+        assert_eq!(nonzero_like_even_odd(&mut nested, &mut { u64::MAX }, &mut { u64::MAX }), Some(true));
+        // An L and a box in its notch, reaching past it: their boxes overlap, the outlines don't cross.
+        let poly = |pts: &[(f64, f64)]| {
+            let mut bp = BezPath::new();
+            bp.move_to(pts[0]);
+            pts[1..].iter().for_each(|p| bp.line_to(*p));
+            bp.close_path();
+            bp
+        };
+        let ell = poly(&[(0.0, 0.0), (10.0, 0.0), (10.0, 20.0), (30.0, 20.0), (30.0, 30.0), (0.0, 30.0)]);
+        let mut side_by_side = vec![ell, poly(&[(15.0, 0.0), (40.0, 0.0), (40.0, 15.0), (15.0, 15.0)])];
+        assert_eq!(nonzero_like_even_odd(&mut side_by_side, &mut { u64::MAX }, &mut { u64::MAX }), Some(true));
     }
 
     #[test]
     fn even_odd_holes_survive_nonzero_filling() {
         // Three nested squares drawn the same way round: even-odd shows a ring and a centre.
         let mut subpaths = vec![square(0.0, 100.0, true), square(20.0, 60.0, true), square(40.0, 20.0, true)];
-        assert!(nonzero_like_even_odd(&mut subpaths, &mut { u64::MAX }));
+        assert_eq!(nonzero_like_even_odd(&mut subpaths, &mut { u64::MAX }, &mut { u64::MAX }), Some(true));
         let mut all = BezPath::new();
         for bp in subpaths {
             all.extend(bp);
@@ -2081,6 +2254,68 @@ mod tests {
         assert!(imported.warnings.iter().all(|w| !w.contains("pixel mask")), "{:?}", imported.warnings);
     }
 
+    /// An image inside another is an object like any: its colour overlay is baked into its
+    /// pixels, and its vector mask clips it, also when the image it lies in has neither.
+    #[test]
+    fn images_inside_images_keep_their_overlays_and_vector_masks() {
+        const W: [u8; 4] = [255, 255, 255, 255];
+        let mut tinted = node(Kind::Image(rgba(2, 2, &[W; 4])), vec![], None);
+        tinted.name = "Tinted".into();
+        tinted.effects = vec![model::Effect::ColorOverlay {
+            color: paint::Color::Rgb { r: 1.0, g: 0.0, b: 0.0, a: 1.0 },
+            opacity: 1.0,
+            blend: model::Blend::Normal,
+        }];
+        let p = |x: f64, y: f64| model::Point { x, y };
+        let line = |b: model::Point| [b, b, b];
+        let mut masked = node(Kind::Image(rgba(2, 2, &[W; 4])), vec![], None);
+        masked.name = "Masked".into();
+        masked.mask = Some(model::Path {
+            subpaths: vec![model::SubPath {
+                start: p(0.0, 0.0),
+                segments: vec![line(p(1.0, 0.0)), line(p(1.0, 2.0)), line(p(0.0, 2.0))],
+                closed: true,
+            }],
+        });
+        let tree = node(Kind::Image(rgba(2, 2, &[W; 4])), vec![tinted, masked], None);
+        let src = one_page(vec![tree]);
+        let imported = Builder::new(&src).build(&src).unwrap();
+        let d = &imported.document;
+        let Content::Group { items } = &d.spreads[0].items[0].content else { panic!("parent and children form a group") };
+
+        let tinted = items.iter().find(|i| i.name == "Tinted").expect("the tinted image");
+        let Content::Graphic(g) = &tinted.content else { panic!("an image") };
+        let png = d.assets[&g.asset].data.load().unwrap();
+        let first = image::load_from_memory(&png).unwrap().to_rgba8().get_pixel(0, 0).0;
+        assert_eq!(first, [255, 0, 0, 255], "the overlay is in its pixels");
+
+        let clip = items.iter().find(|i| matches!(&i.content, Content::Group { items } if items.iter().any(|c| c.name == "Masked")));
+        let clip = clip.expect("the masked image inside a frame of its mask");
+        // At 72 dpi a pixel is a point: the mask is 1 wide, the image 2.
+        assert!(clip.bounds().width() < 1.5, "{:?}", clip.bounds());
+    }
+
+    /// Each new gradient is named after those before it without trying all their names again
+    /// (20,000 gradients took that many name lookups, each through every swatch).
+    #[test]
+    fn many_gradients_are_named_at_once() {
+        let src = one_page(vec![]);
+        let mut b = Builder::new(&src);
+        let gradient = |i: usize| {
+            let stop =
+                |offset: f32| GradientStop { offset, color: Color::rgb(i as f32 / 20_000.0, 0.0, 0.0), opacity: 1.0, midpoint: 0.5, swatch: None };
+            Gradient { kind: GradientKind::Linear, stops: vec![stop(0.0), stop(1.0)] }
+        };
+        let started = std::time::Instant::now();
+        let names: Vec<String> = (0..20_000).map(|i| b.gradient_swatch(gradient(i))).collect();
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+        assert_eq!((names[0].as_str(), names[1].as_str(), names[19_999].as_str()), ("Gradient", "Gradient 2", "Gradient 20000"));
+        assert_eq!(b.gradient_swatch(gradient(7)), names[7], "an equal gradient keeps its swatch");
+        let unique: HashSet<&String> = b.doc.swatches.iter().map(|w| &w.name).collect();
+        assert_eq!(unique.len(), b.doc.swatches.len());
+    }
+
     fn one_page(nodes: Vec<Node>) -> model::Document {
         model::Document {
             dpi: 72.0,
@@ -2122,12 +2357,20 @@ mod tests {
         };
         let shape =
             |strokes: Vec<paint::Stroke>| node(Kind::Shape { path: open.clone(), fills: vec![blue.clone()], strokes, even_odd: false }, vec![], None);
-        let src = one_page(vec![shape(vec![]), shape(vec![black])]);
+        let child = node(Kind::Image(rgba(1, 1, &[[0, 0, 0, 255]])), vec![], None);
+        let clipping =
+            node(Kind::Shape { path: open.clone(), fills: vec![blue.clone()], strokes: vec![black.clone()], even_odd: false }, vec![child], None);
+        let src = one_page(vec![shape(vec![]), shape(vec![black]), clipping]);
         let d = Builder::new(&src).build(&src).unwrap().document;
         let items = &d.spreads[0].items;
         assert!(items[0].path.is_closed() && !items[0].fill.is_none(), "fill only: the outline is closed");
         let Content::Group { items: parts } = &items[1].content else { panic!("fill and stroke: a group") };
         assert!(parts[0].path.is_closed() && !parts[0].fill.is_none() && parts[0].stroke.is_none(), "the closed fill");
+        assert!(!parts[1].path.is_closed() && parts[1].fill.is_none() && !parts[1].stroke.is_none(), "the open stroke");
+        // Clipping a child: the closed outline fills and clips it, the stroke stays open, over it.
+        let Content::Group { items: parts } = &items[2].content else { panic!("clip and stroke: a group") };
+        assert!(parts[0].path.is_closed() && !parts[0].fill.is_none() && parts[0].stroke.is_none(), "the closed clip");
+        assert!(matches!(&parts[0].content, Content::Group { items } if items.len() == 1), "the clip holds the child");
         assert!(!parts[1].path.is_closed() && parts[1].fill.is_none() && !parts[1].stroke.is_none(), "the open stroke");
     }
 

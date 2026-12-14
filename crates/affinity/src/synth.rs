@@ -134,7 +134,9 @@ fn payload(out: &mut Vec<u8>, f: &F) {
         }
         F::Pos(items) => {
             for f in items {
-                out.push(code(f));
+                if !matches!(f, F::Raw(_)) {
+                    out.push(code(f));
+                }
                 payload(out, f);
             }
             out.push(0);

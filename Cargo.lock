@@ -2689,6 +2689,7 @@ dependencies = [
  "craft-ui-widgets",
  "craft-update",
  "craft-window",
+ "designcraft-affinity",
  "designcraft-color",
  "designcraft-compose",
  "designcraft-doc",

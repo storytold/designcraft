@@ -190,7 +190,13 @@ fn decode_within(r: &mut Reader, bitmap: ObjId, crop: (u32, u32, u32, u32), worl
     // duplicating the pixels. State 5 is checked in the public Patchy embedded-jpeg fixture.
     // Support only the observed, same-size RGBA8 image with a zero bitmap origin; other
     // representations still receive the existing loss warning rather than guessing a mapping.
-    let needs_source = (1..=channels).any(|c| matches!(s.field(bitmap, &tag(b"Sta", c)), Some(Value::Array(a)) if a.contains(&Value::UInt(5))));
+    // Only tiles the crop reads count: a small crop of cached tiles needs no original, however
+    // much of the rest of the bitmap is drawn from it.
+    let in_crop = |c: usize| -> Vec<(usize, u8)> {
+        let (tw, th, states) = grid(s, bitmap, c, bps);
+        states.into_iter().enumerate().take(tw.saturating_mul(th)).filter(|(t, _)| overlaps(*t, tw, bps, (x0, y0, w, h))).collect()
+    };
+    let needs_source = (1..=channels).any(|c| in_crop(c).iter().any(|(_, state)| *state == 5));
     let source = if needs_source && format == Some(0) && s.int(bitmap, b"LInf") == Some(0) && s.int(bitmap, b"TInf") == Some(0) {
         if let Some(name) = s.entry(bitmap, b"Bckg") {
             let width = s.int(bitmap, b"BmpW").and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
@@ -210,21 +216,29 @@ fn decode_within(r: &mut Reader, bitmap: ObjId, crop: (u32, u32, u32, u32), worl
     // a tile's colour is in the original but its alpha is stored, as in CMYK layers, it would come
     // out opaque white instead: such a layer (a HEIC photo in a CMYK document) is left out, and said.
     if needs_source && source.is_none() && channels > 1 {
-        let states = |c: usize| match s.field(bitmap, &tag(b"Sta", c)) {
-            Some(Value::Array(a)) => a.clone(),
-            _ => Vec::new(),
-        };
-        let alpha = states(channels);
-        let blank = (1..channels).any(|c| states(c).iter().enumerate().any(|(i, v)| *v == Value::UInt(5) && alpha.get(i) != Some(&Value::UInt(5))));
+        let alpha: HashMap<usize, u8> = in_crop(channels).into_iter().collect();
+        let blank = (1..channels).any(|c| in_crop(c).iter().any(|(t, state)| *state == 5 && alpha.get(t) != Some(&5)));
         if blank {
             r.warn("placed images whose pixels are only in an original the reader can't decode, such as HEIC photos (left out)");
             return Ok(None);
         }
     }
     if step > 1 {
-        // Its stored tiles must fit what is left of the import's extraction budget.
-        let stored: usize = (1..=channels).map(|c| tiles_in(s, bitmap, c, bps, (x0, y0, w, h)).len()).sum();
-        if stored.saturating_mul(TILE_BYTES) > r.archive.remaining().max_total {
+        // Its stored tiles must fit what is left of the import's extraction budget, each as large
+        // as its entry says it is: older files wrap a tile in a few more bytes.
+        let mut stored = 0usize;
+        for c in 1..=channels {
+            let tiles = s.objs(bitmap, &tag(b"Idx", c));
+            for i in tiles_in(s, bitmap, c, bps, (x0, y0, w, h)) {
+                let size = tiles
+                    .get(i)
+                    .and_then(|blck| s.entry(*blck, b"Data"))
+                    .and_then(|name| r.archive.entry(name))
+                    .map_or(TILE_BYTES, |e| usize::try_from(e.size()).unwrap_or(usize::MAX));
+                stored = stored.saturating_add(size);
+            }
+        }
+        if stored > r.archive.remaining().max_total {
             r.warn("pixel layers too large to read (left out)");
             return Ok(None);
         }
@@ -234,10 +248,13 @@ fn decode_within(r: &mut Reader, bitmap: ObjId, crop: (u32, u32, u32, u32), worl
     for c in 1..=channels {
         planes.push(plane(r, bitmap, c, bps, (x0, y0, w, h), step, &mut cache)?);
     }
+    let (crop_w, crop_h) = (w, h);
     let (w, h) = (w.div_ceil(step), h.div_ceil(step));
     let n = (w as usize) * (h as usize);
-    let k = f64::from(step);
-    let transform = Affine([k, 0.0, 0.0, k, f64::from(x0), f64::from(y0)]).then(world);
+    // The samples cover the crop exactly: where it doesn't divide by the step, the last ones
+    // stand for fewer pixels, and the samples are spread a little to keep the crop's edges.
+    let (kx, ky) = (f64::from(crop_w) / f64::from(w.max(1)), f64::from(crop_h) / f64::from(h.max(1)));
+    let transform = Affine([kx, 0.0, 0.0, ky, f64::from(x0), f64::from(y0)]).then(world);
     if channels == 5 {
         // Ink amounts and alpha as stored (8 bits), interleaved.
         let mut cmyka = vec![0u8; n * 5];
@@ -325,19 +342,24 @@ fn grid(s: &stream::Stream, bitmap: ObjId, c: usize, bps: usize) -> (usize, usiz
     (tw, th, states)
 }
 
-/// The stored tiles (state 4) of channel `c` that overlap the crop, by their index in `Idx`.
-fn tiles_in(s: &stream::Stream, bitmap: ObjId, c: usize, bps: usize, (x0, y0, w, h): (u32, u32, u32, u32)) -> Vec<usize> {
-    let (tw, th, states) = grid(s, bitmap, c, bps);
+/// Whether tile `t` of a grid `tw` tiles across overlaps the crop (x0, y0, w, h) (pixels).
+fn overlaps(t: usize, tw: usize, bps: usize, (x0, y0, w, h): (u32, u32, u32, u32)) -> bool {
     let (bx0, bx1) = (x0 as usize * bps, (x0 + w) as usize * bps);
     let (py0, py1) = (y0 as usize, (y0 + h) as usize);
+    let (ox, oy) = ((t % tw.max(1)) * TILE, (t / tw.max(1)) * TILE);
+    !(ox >= bx1 || ox + TILE <= bx0 || oy >= py1 || oy + TILE <= py0)
+}
+
+/// The stored tiles (state 4) of channel `c` that overlap the crop, by their index in `Idx`.
+fn tiles_in(s: &stream::Stream, bitmap: ObjId, c: usize, bps: usize, crop: (u32, u32, u32, u32)) -> Vec<usize> {
+    let (tw, th, states) = grid(s, bitmap, c, bps);
     let mut out = Vec::new();
     let mut next = 0usize;
     for (t, state) in states.iter().enumerate().take(tw.saturating_mul(th)) {
         if *state != 4 {
             continue;
         }
-        let (ox, oy) = ((t % tw.max(1)) * TILE, (t / tw.max(1)) * TILE);
-        if !(ox >= bx1 || ox + TILE <= bx0 || oy >= py1 || oy + TILE <= py0) {
+        if overlaps(t, tw, bps, crop) {
             out.push(next);
         }
         next += 1;
@@ -409,6 +431,10 @@ fn plane(
                 None
             }
             5 => {
+                // Tiles outside the crop give nothing, and need no original.
+                if !overlaps(t, tw, bps, (x0, y0, w, h)) {
+                    continue;
+                }
                 if let Some((source_width, pixels)) = source.as_ref() {
                     let (ox, oy) = (tx * TILE, ty * TILE);
                     copy(&mut out, &at, (ox, oy), |x, y| pixels.get(((oy + y) * source_width + ox + x) * 4 + c - 1).copied().unwrap_or(0));
@@ -566,6 +592,12 @@ mod tests {
 
     /// `cmyk`: a CMYK bitmap whose colour tiles are all in the source and whose alpha is stored.
     fn fixture_in(source: &[u8], origin: i32, cmyk: bool) -> Vec<u8> {
+        fixture_with(source, origin, cmyk, [250, 0, 270, 2], false)
+    }
+
+    /// [`fixture_in`] with the layer's content in `crop` (`BitR`), its stored tiles wrapped as
+    /// older files wrap them when `wrapped`.
+    fn fixture_with(source: &[u8], origin: i32, cmyk: bool, crop_box: [i32; 4], wrapped: bool) -> Vec<u8> {
         let channels = if cmyk { 5 } else { 4 };
         let mut bitmap = vec![
             (tag(b"Frmt"), F::Enum(if cmyk { 4 } else { 0 }, 0)),
@@ -591,7 +623,7 @@ mod tests {
         }
         let mut crop = vec![0x17];
         crop.extend(tag(b"BitR").0.to_le_bytes());
-        crop.extend([250i32, 0, 270, 2].into_iter().flat_map(i32::to_le_bytes));
+        crop.extend(crop_box.into_iter().flat_map(i32::to_le_bytes));
         let raster = F::Def(
             10,
             vec![tag(b"Rstr")],
@@ -608,7 +640,14 @@ mod tests {
         blob.extend((source.len() as u32).to_le_bytes());
         blob.extend(source);
         let block = synth::stream(&[(tag(b"Data"), F::Raw(blob))]);
-        let tiles: Vec<_> = [200u8, 10, 30, 255, 255].into_iter().map(|v| vec![v; TILE_BYTES]).collect();
+        let wrap = |tile: Vec<u8>| {
+            let mut w = b"\x00\xffKS".to_vec();
+            w.resize(21, 0);
+            w.extend(tile);
+            w.push(0);
+            w
+        };
+        let tiles: Vec<_> = [200u8, 10, 30, 255, 255].into_iter().map(|v| vec![v; TILE_BYTES]).map(|t| if wrapped { wrap(t) } else { t }).collect();
         let names: Vec<String> = (1..=channels).map(|c| format!("d/{c}")).collect();
         let mut entries = vec![("doc.dat", doc.as_slice(), Method::Zlib), ("c/1", block.as_slice(), Method::Zlib)];
         for (name, tile) in names.iter().zip(&tiles) {
@@ -646,6 +685,51 @@ mod tests {
         // Within budget, nothing changes.
         let image = decode_within(&mut r, bitmap, (250, 0, 270, 2), Affine::IDENTITY, 40).unwrap().unwrap();
         assert_eq!((image.width, image.height), (20, 2));
+        // 21 × 2 at every other pixel: 11 × 1 samples, spread over the 21 × 2 pixels, not 22 × 2.
+        let image = decode_within(&mut r, bitmap, (250, 0, 271, 2), Affine::IDENTITY, 11).unwrap().unwrap();
+        assert_eq!((image.width, image.height), (11, 1));
+        let corner = image.transform.apply(crate::model::Point { x: 11.0, y: 1.0 });
+        assert!((corner.x - 271.0).abs() < 1e-9 && (corner.y - 2.0).abs() < 1e-9, "{corner:?}");
+    }
+
+    /// A crop of cached tiles needs no original, even an original over the archive's limits: the
+    /// rest of the bitmap, which is drawn from it, isn't read.
+    #[test]
+    fn a_crop_of_cached_tiles_never_reads_the_original() {
+        let big = vec![7u8; 200_000];
+        let limits = crate::Limits { max_entry: 100_000, ..crate::Limits::default() };
+        let both = fixture_with(&big, 0, false, [250, 0, 270, 2], false);
+        assert!(matches!(crate::read(&both, limits), Err(Error::Limit(_))), "the original is read, and over the limit");
+        let cached = fixture_with(&big, 0, false, [260, 0, 270, 2], false);
+        let doc = crate::read(&cached, limits).unwrap();
+        assert!(!doc.warnings.iter().any(|w| w.contains("embedded image")), "{:?}", doc.warnings);
+        let Kind::Image(image) = &doc.spreads[0].nodes[0].kind else { panic!("{:?}", doc.spreads[0].nodes[0].kind) };
+        assert_eq!((image.width, image.height), (10, 2));
+        let Pixels::Rgba8(pixels) = &image.pixels else { panic!() };
+        assert!(pixels.chunks(4).all(|p| p == [200, 10, 30, 255]));
+    }
+
+    /// A layer read at a lower resolution checks its tiles against what the archive may still
+    /// extract by their entries' sizes, wrappers included: one that doesn't fit is left out, not
+    /// the whole document.
+    #[test]
+    fn wrapped_tiles_are_checked_at_their_stored_size() {
+        let bytes = fixture_with(&png(), 0, false, [260, 0, 270, 2], true);
+        let doc_size = {
+            let mut archive = crate::Archive::open(&bytes, crate::Limits::default()).unwrap();
+            archive.read("doc.dat").unwrap();
+            archive.extracted()
+        };
+        // Room for the four tiles, not for their wrappers.
+        let limits = crate::Limits { max_total: doc_size + 4 * TILE_BYTES + 40, ..crate::Limits::default() };
+        let mut archive = crate::Archive::open(&bytes, limits).unwrap();
+        let doc = archive.read("doc.dat").unwrap();
+        let s = stream::parse(&doc).unwrap();
+        let bitmap = s.objects.iter().position(|o| o.class == Tag::of(b"DyBm")).unwrap();
+        let mut r = Reader::new(&s, &mut archive, Affine::IDENTITY, 0);
+        let image = decode_within(&mut r, bitmap, (260, 0, 270, 2), Affine::IDENTITY, 5).unwrap();
+        assert!(image.is_none());
+        assert!(r.warnings.contains_key("pixel layers too large to read (left out)"), "{:?}", r.warnings);
     }
 
     #[test]

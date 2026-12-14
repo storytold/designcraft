@@ -238,7 +238,7 @@ fn border_at(cx: &ToolContext, pos: Point) -> Option<BorderDrag> {
     // A table frame inside a group too, as the caret reaches it.
     let (_, id) = cx.hit_leaf(pos)?;
     let it = cx.doc.item(id)?;
-    if it.locked {
+    if it.locked || cx.doc.locked_by_ancestor(id) {
         return None;
     }
     let sid = it.text_frame()?.story;

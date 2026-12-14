@@ -717,25 +717,42 @@ impl Document {
     pub fn hit_chain(&self, si: usize, p: Point, tol: f64) -> Vec<ItemId> {
         let Some(top) = self.hit_item(si, p, tol) else { return Vec::new() };
         match self.spreads.get(si).and_then(|sp| sp.items.iter().find(|i| i.id == top)) {
-            Some(it) => self.chain_below(it, p, tol),
+            Some(it) => self.chain_below(it, p, tol, false),
             None => vec![top],
         }
     }
 
     /// `top` (an item hit at spread point `p`) and the objects under `p` inside it, down to the
     /// innermost one: hidden objects and those on hidden or locked layers are passed over, as
-    /// [`Self::hit_item`] passes over top-level ones.
-    pub fn chain_below(&self, top: &Item, p: Point, tol: f64) -> Vec<ItemId> {
+    /// [`Self::hit_item`] passes over top-level ones, and with `skip_locked` (on parent spreads,
+    /// as [`Self::hit_stack`] does there) locked ones too. A multi-state object is entered
+    /// through the state it shows.
+    pub fn chain_below(&self, top: &Item, p: Point, tol: f64, skip_locked: bool) -> Vec<ItemId> {
         let mut chain = vec![top.id];
         let (mut it, mut p) = (top, p);
-        while let Content::Group { items } = &it.content {
+        while let Content::Group { .. } = &it.content {
             p = it.xf.inverse() * p;
-            let open = |c: &Item| !c.hidden && self.layer(c.layer).is_none_or(|l| l.visible && !l.locked);
-            let Some(child) = items.iter().rev().find(|c| open(c) && item_hit(c, p, tol)) else { break };
+            let open = |c: &Item| !c.hidden && !(skip_locked && c.locked) && self.layer(c.layer).is_none_or(|l| l.visible && !l.locked);
+            let shown: Vec<&Arc<Item>> = it.shown_children().collect();
+            let Some(child) = shown.into_iter().rev().find(|c| open(c) && item_hit(c, p, tol)) else { break };
             chain.push(child.id);
             it = child;
         }
         chain
+    }
+
+    /// Whether a group or frame that `id` lies in is locked: a locked group keeps what is in it
+    /// in place, whatever their own lock says.
+    pub fn locked_by_ancestor(&self, id: ItemId) -> bool {
+        let Some(mut loc) = self.find(id) else { return false };
+        loc.path.pop();
+        while !loc.path.is_empty() {
+            if self.item_at(&loc).is_some_and(|it| it.locked) {
+                return true;
+            }
+            loc.path.pop();
+        }
+        false
     }
 
     /// The first item on a document or parent spread whose geometry isn't finite

@@ -99,26 +99,9 @@ pub(crate) fn table(r: &mut Reader, id: ObjId, world: Affine) -> Option<Table> {
     }
     // The story holds the text of every cell that isn't merged away, row by row, each ended by a
     // cell break.
-    let owner_list: Vec<usize> = (0..count).filter(|i| cells.get(*i).is_some_and(|c| !c.merged_left)).collect();
-    let mut owners = owner_list.into_iter();
-    let mut target = owners.next();
-    let mut extra = false;
+    let owners: Vec<usize> = (0..count).filter(|i| cells.get(*i).is_some_and(|c| !c.merged_left)).collect();
     let (runs, _) = story_runs(r, story, world);
-    for run in runs {
-        let mut parts = run.text.split(CELL_BREAK).peekable();
-        while let Some(part) = parts.next() {
-            if !part.is_empty() {
-                match target.and_then(|i| cells.get_mut(i)) {
-                    Some(cell) => cell.runs.push(TextRun { text: part.to_string(), ..run.clone() }),
-                    None => extra = true,
-                }
-            }
-            if parts.peek().is_some() {
-                target = owners.next();
-            }
-        }
-    }
-    if extra {
+    if distribute(r, runs, &mut cells, owners) {
         r.warn("table text beyond its last cell (left out)");
     }
     let mut edges = |tag: &[u8; 4], expected: usize| -> Vec<Option<crate::paint::Stroke>> {
@@ -145,6 +128,51 @@ pub(crate) fn table(r: &mut Reader, id: ObjId, world: Affine) -> Option<Table> {
     }
     let text_transform = text_scale(r, id).then(r.type_base);
     Some(Table { columns, rows, cells, vertical, horizontal, transform: world, text_transform })
+}
+
+/// Split a table story's `runs` at cell breaks into the `owners` cells (those not merged away),
+/// in order; whether text was left beyond the last cell.
+fn distribute(r: &mut Reader, runs: Vec<TextRun>, cells: &mut [TableCell], owners: Vec<usize>) -> bool {
+    let mut owners = owners.into_iter();
+    let mut target = owners.next();
+    let mut extra = false;
+    for run in runs {
+        // A run spanning several cells is copied into each: the story charged its attributes
+        // once, so every further copy is charged too, or keeps its text with default formatting.
+        let bytes = retained_bytes(&run);
+        let mut copies = 0usize;
+        let mut parts = run.text.split(CELL_BREAK).peekable();
+        while let Some(part) = parts.next() {
+            if !part.is_empty() {
+                match target.and_then(|i| cells.get_mut(i)) {
+                    Some(cell) => {
+                        let kept = copies == 0
+                            || match r.budget.attributes.checked_sub(bytes) {
+                                Some(left) => {
+                                    r.budget.attributes = left;
+                                    true
+                                }
+                                None => {
+                                    r.warn("table text beyond the text attributes one document may hold (default formatting used)");
+                                    false
+                                }
+                            };
+                        copies += 1;
+                        cell.runs.push(if kept {
+                            TextRun { text: part.to_string(), ..run.clone() }
+                        } else {
+                            plain_run(r, part.to_string(), run.paragraph)
+                        });
+                    }
+                    None => extra = true,
+                }
+            }
+            if parts.peek().is_some() {
+                target = owners.next();
+            }
+        }
+    }
+    extra
 }
 
 /// A story's character runs, each with its paragraph's format, and the first paragraph's
@@ -296,27 +324,52 @@ fn push_run(
             if attrs.is_none() {
                 r.warn("text without character attributes (characters preserved with default attributes)");
             }
-            TextRun {
-                text,
-                postscript: String::new(),
-                family: String::new(),
-                weight: 400,
-                italic: false,
-                features: Vec::new(),
-                all_caps: false,
-                underline: false,
-                strikethrough: false,
-                size: 12.0 * r.dpi / 72.0,
-                tracking: 0.0,
-                h_scale: 1.0,
-                leading: None,
-                fill: Paint::Solid(Color::Gray { v: 0.0, a: 1.0 }),
-                stroke: None,
-                paragraph,
-            }
+            plain_run(r, text, paragraph)
         }
     };
     runs.push(run);
+}
+
+/// `text` in the default formatting (12 pt black in the default font), keeping its paragraph.
+fn plain_run(r: &Reader, text: String, paragraph: Paragraph) -> TextRun {
+    TextRun {
+        text,
+        postscript: String::new(),
+        family: String::new(),
+        weight: 400,
+        italic: false,
+        features: Vec::new(),
+        all_caps: false,
+        underline: false,
+        strikethrough: false,
+        size: 12.0 * r.dpi / 72.0,
+        tracking: 0.0,
+        h_scale: 1.0,
+        leading: None,
+        fill: Paint::Solid(Color::Gray { v: 0.0, a: 1.0 }),
+        stroke: None,
+        paragraph,
+    }
+}
+
+/// The attribute bytes a run keeps, counted as [`run_attrs`] charges them: font names, feature
+/// settings, gradient stops and dashes.
+fn retained_bytes(run: &TextRun) -> usize {
+    let string = |s: &String| if s.is_empty() { 0 } else { s.len().saturating_add(std::mem::size_of::<String>()) };
+    let stops = |p: &Paint| match p {
+        Paint::Gradient(g) => g.stops.len().saturating_mul(std::mem::size_of::<paint::Stop>()),
+        _ => 0,
+    };
+    let stroke = run
+        .stroke
+        .as_ref()
+        .map_or(0, |st| stops(&st.paint).saturating_add(st.dash.as_ref().map_or(0, |(d, _)| d.len().saturating_mul(std::mem::size_of::<f64>()))));
+    run.features
+        .iter()
+        .map(string)
+        .fold(string(&run.postscript).saturating_add(string(&run.family)), usize::saturating_add)
+        .saturating_add(stops(&run.fill))
+        .saturating_add(stroke)
 }
 
 fn slot<T: Copy>(v: Option<&Value>, i: usize, f: impl Fn(&Value) -> Option<T>) -> Option<T> {
@@ -600,5 +653,32 @@ mod tests {
         assert!(runs[0].family.is_empty(), "the third copy's font names are over the document's budget");
         assert!(r.warnings.keys().any(|w| w.starts_with("text attribute budget exceeded")), "{:?}", r.warnings);
         assert_eq!(r.budget.attributes, 0);
+    }
+
+    /// A run spanning several table cells is copied into each: each copy after the first pays for
+    /// its attributes, and once they run out a cell keeps its text in the default formatting.
+    #[test]
+    fn each_cell_a_run_spans_pays_for_its_copy_of_the_attributes() {
+        let name = "A".repeat(200);
+        let bytes = document(vec![block(utf8("Hello"), vec![run(5, Some(attrs(&name, &name, 400, false, 12.0)))], &[0])], false, 72.0, IDENTITY);
+        let mut archive = crate::Archive::open(&bytes, crate::Limits::default()).unwrap();
+        let doc = archive.read("doc.dat").unwrap();
+        let s = crate::stream::parse(&doc).unwrap();
+        let story = s.objects.iter().position(|o| o.class == Tag::of(b"Stry")).unwrap();
+        let mut r = crate::model::Reader::new(&s, &mut archive, Affine::IDENTITY, 0);
+        let (mut runs, _) = story_runs(&mut r, story, Affine::IDENTITY);
+        runs[0].text = format!("one{CELL_BREAK}two{CELL_BREAK}three");
+        let copy = retained_bytes(&runs[0]);
+        assert!(copy >= 2 * name.len(), "{copy}");
+
+        let blank = || TableCell { runs: Vec::new(), inset: [0.0; 4], valign: VAlign::Top, merged_left: false };
+        let mut cells: Vec<TableCell> = (0..3).map(|_| blank()).collect();
+        // Room for one more copy, not two.
+        r.budget.attributes = copy + copy / 2;
+        assert!(!distribute(&mut r, runs, &mut cells, vec![0, 1, 2]));
+        let texts: Vec<(&str, &str)> = cells.iter().map(|c| (c.runs[0].text.as_str(), c.runs[0].family.as_str())).collect();
+        assert_eq!(texts, [("one", name.as_str()), ("two", name.as_str()), ("three", "")]);
+        assert_eq!(r.budget.attributes, copy / 2);
+        assert!(r.warnings.keys().any(|w| w.starts_with("table text beyond the text attributes")), "{:?}", r.warnings);
     }
 }

@@ -36,6 +36,11 @@ pub fn is_affinity_path(path: &str) -> bool {
     std::path::Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| AFFINITY_EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
+/// Whether `bytes` are an Affinity document, by their content (a file named without its extension too).
+pub fn is_affinity(bytes: &[u8]) -> bool {
+    designcraft_affinity::is_affinity(bytes)
+}
+
 pub(crate) fn open_affinity(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "file.openAffinity";
     let (bytes, name) = if let Some(b) = str_param(p, "base64") {

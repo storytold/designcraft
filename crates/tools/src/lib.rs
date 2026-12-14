@@ -263,7 +263,8 @@ impl ToolContext<'_> {
         let SpreadRef::Doc(si) = sr else {
             let id = self.doc.hit_stack(sr, sp, self.tol(4.0)).next()?;
             let top = self.doc.spread(sr)?.items.iter().find(|i| i.id == id)?;
-            return Some((sr, self.doc.chain_below(top, sp, self.tol(4.0))));
+            // Locked objects can't be picked on parent spreads, inside groups either.
+            return Some((sr, self.doc.chain_below(top, sp, self.tol(4.0), true)));
         };
         let chain = self.doc.hit_chain(si, sp, self.tol(4.0));
         if chain.is_empty() { None } else { Some((sr, chain)) }

@@ -134,6 +134,26 @@ fn floats(v: &Value) -> Option<Vec<f64>> {
     }
 }
 
+/// A gradient stop's offset and bias (the midpoint towards the next stop), from its position
+/// record: only its first two numbers are read.
+fn stop_position(v: &Value) -> Option<(f64, f64)> {
+    let at = |i: usize| -> Option<f64> {
+        match v {
+            Value::Floats(f) => f.get(i).copied(),
+            Value::Bytes(b) => b.as_chunks::<4>().0.get(i).map(|c| f64::from(f32::from_le_bytes(*c))),
+            _ => None,
+        }
+    };
+    match v {
+        Value::Floats(_) => {}
+        Value::Bytes(b) if b.len() % 4 == 0 => {}
+        _ => return None,
+    }
+    let offset = at(0).filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0);
+    let bias = at(1).filter(|v| v.is_finite()).unwrap_or(0.5).clamp(0.0, 1.0);
+    Some((offset, bias))
+}
+
 /// Spot colours whose equivalent is itself a spot colour are followed this deep: a crafted one
 /// can name itself as its own equivalent.
 const MAX_SPOT_DEPTH: usize = 4;
@@ -230,16 +250,24 @@ pub(crate) fn descriptor(r: &mut Reader, id: ObjId, local: Affine) -> Option<Pai
                 }
             };
             let grad = s.obj(fill, b"Grad")?;
-            let cols = s.objs(grad, b"Cols");
-            let posn: Vec<Vec<f64>> = match s.field(grad, b"Posn") {
-                Some(Value::Array(a)) => a.iter().filter_map(floats).collect(),
-                _ => Vec::new(),
+            let list = |tag: &[u8; 4]| match s.field(grad, tag) {
+                Some(Value::Array(a)) => a.as_slice(),
+                _ => &[],
             };
+            let (cols, posn) = (list(b"Cols"), list(b"Posn"));
+            if cols.len() != posn.len() {
+                r.warn("gradients whose colours and positions don't pair up (unpaired stops left out)");
+            }
+            // Colour and position by their index, only as many as are kept: an unreadable stop
+            // is left out without moving the others to its position.
             let mut stops = Vec::new();
-            for (c, p) in cols.iter().zip(&posn).take(MAX_STOPS) {
+            for (c, p) in cols.iter().zip(posn).take(MAX_STOPS) {
+                let (Value::Obj(Some(c)), Some(p)) = (c, stop_position(p)) else {
+                    r.warn("gradient stops that could not be read (left out)");
+                    continue;
+                };
                 let color = color(r, *c)?;
-                let offset = p.first().copied().filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0);
-                let bias = p.get(1).copied().filter(|v| v.is_finite()).unwrap_or(0.5).clamp(0.0, 1.0);
+                let (offset, bias) = p;
                 stops.push(Stop { offset, color, bias });
             }
             if stops.is_empty() {
@@ -346,4 +374,76 @@ pub(crate) fn stroke(r: &mut Reader, pen: ObjId, ldsc: ObjId, local: Affine, beh
         r.warn("brush and pressure strokes (imported as plain strokes)");
     }
     Some(Stroke { paint, width, cap, join, miter_limit, align, dash, behind })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::model::Affine;
+    use crate::stream::Tag;
+    use crate::synth::{self, F, Method, tag};
+
+    /// The fill of a gradient with `colours` (red, green or blue by name, or `None` for a missing
+    /// one) at `positions`, and the warnings reading it gave.
+    fn gradient(colours: &[Option<&str>], positions: &[f64]) -> (Option<Paint>, Vec<String>) {
+        let rgb = |name: &str| match name {
+            "red" => [1.0f32, 0.0, 0.0, 1.0],
+            "green" => [0.0, 1.0, 0.0, 1.0],
+            _ => [0.0, 0.0, 1.0, 1.0],
+        };
+        let cols = colours
+            .iter()
+            .enumerate()
+            .map(|(i, c)| match c {
+                Some(c) => {
+                    F::Def(300 + i as u32, vec![tag(b"RGBA")], vec![(tag(b"_col"), F::Struct(rgb(c).iter().flat_map(|v| v.to_le_bytes()).collect()))])
+                }
+                None => F::Null,
+            })
+            .collect();
+        // An array of records of two doubles each (offset, bias).
+        let mut posn = vec![0x80 | 0x24];
+        posn.extend(tag(b"Posn").0.to_le_bytes());
+        posn.extend((positions.len() as u32).to_le_bytes());
+        positions.iter().for_each(|p| posn.extend(p.to_le_bytes().into_iter().chain(0.5f64.to_le_bytes())));
+        let grad = F::Obj(tag(b"Grad"), vec![(tag(b"Cols"), F::Shared(cols)), (tag(b"Posn"), F::Raw(posn))]);
+        let fill = F::Def(100, vec![tag(b"FilG")], vec![(tag(b"Grad"), grad)]);
+        let stream = synth::stream(&[(tag(b"Defs"), F::Shared(vec![fill]))]);
+        let bytes = synth::container(&[("doc.dat", &stream, Method::Zlib)], None);
+        let mut archive = crate::Archive::open(&bytes, crate::Limits::default()).unwrap();
+        let doc = archive.read("doc.dat").unwrap();
+        let s = crate::stream::parse(&doc).unwrap();
+        let id = s.objects.iter().position(|o| o.class == Tag::of(b"FilG")).unwrap();
+        let mut r = Reader::new(&s, &mut archive, Affine::IDENTITY, 0);
+        let paint = descriptor(&mut r, id, Affine::IDENTITY);
+        (paint, r.warnings.into_keys().collect())
+    }
+
+    fn offsets(paint: Option<Paint>) -> Vec<(f64, Color)> {
+        match paint {
+            Some(Paint::Gradient(g)) => g.stops.into_iter().map(|s| (s.offset, s.color)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Each colour keeps its own position: a missing middle colour leaves its stop out, without
+    /// the next colour taking that stop's position.
+    #[test]
+    fn gradient_colours_keep_their_own_positions() {
+        let blue = Color::Rgb { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
+        let (paint, warnings) = gradient(&[Some("red"), Some("green"), Some("blue")], &[0.0, 0.5, 1.0]);
+        assert_eq!(offsets(paint).len(), 3);
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let (paint, warnings) = gradient(&[Some("red"), None, Some("blue")], &[0.0, 0.5, 1.0]);
+        let stops = offsets(paint);
+        assert_eq!(stops.len(), 2);
+        assert_eq!(stops[1], (1.0, blue));
+        assert_eq!(warnings, ["gradient stops that could not be read (left out)"]);
+
+        let (paint, warnings) = gradient(&[Some("red"), Some("blue")], &[0.0, 1.0, 0.5]);
+        assert_eq!(offsets(paint).len(), 2);
+        assert_eq!(warnings, ["gradients whose colours and positions don't pair up (unpaired stops left out)"]);
+    }
 }

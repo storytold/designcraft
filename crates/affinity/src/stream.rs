@@ -344,7 +344,9 @@ impl Parser<'_> {
             0x2c => {
                 let n = usize::try_from(self.c.u32()?).map_err(|_| Error::Malformed("array length"))?;
                 let size = usize::from(self.c.u16()?);
-                if n.checked_mul(size).is_none_or(|b| b > self.c.remaining()) {
+                // Records take at least a byte each, like every other array's elements: a count of
+                // empty records would make a value per record out of no input at all.
+                if n.checked_mul(size.max(1)).is_none_or(|b| b > self.c.remaining()) {
                     return Err(Error::Malformed("array longer than its data"));
                 }
                 let mut v = self.vec(n)?;

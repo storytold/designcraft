@@ -472,6 +472,9 @@ const MAX_NODES: usize = 500_000;
 /// count the bytes extracted from it, and a layer of one flat colour needs none (#1704).
 const MAX_LAYER_PIXELS: u64 = 512 << 20;
 
+/// Layer effects looked at per layer.
+const MAX_EFFECTS: usize = 64;
+
 /// Embedded documents inside embedded documents are followed this deep.
 const MAX_EMBED_DEPTH: usize = 4;
 /// Characters of all stories together (a story may be shared by many text layers).
@@ -513,6 +516,8 @@ impl Budget {
         geometry: MAX_DOCUMENT_GEOMETRY,
         attributes: MAX_DOCUMENT_ATTRIBUTE_BYTES,
     };
+    /// Nothing to use.
+    const NONE: Budget = Budget { nodes: 0, pixels: 0, chars: 0, cells: 0, geometry: 0, attributes: 0 };
 }
 
 /// Read a document: archive, `doc.dat` and the model.
@@ -522,7 +527,18 @@ pub fn read(bytes: &[u8], limits: Limits) -> Result<Document, Error> {
 
 /// [`read`], its pixel layers holding at most `pixels` pixels together.
 pub(crate) fn read_within(bytes: &[u8], limits: Limits, pixels: u64) -> Result<Document, Error> {
-    read_at(bytes, limits, &mut Budget { pixels, ..Budget::FULL }, Affine::IDENTITY, 0).document
+    let mut allowances = Allowances { content: Budget { pixels, ..Budget::FULL }, probes: Budget::FULL };
+    read_at(bytes, limits, &mut allowances, Affine::IDENTITY, 0, false).document
+}
+
+/// What a read may use: `content` for what it keeps, and `probes` for the first readings of
+/// embedded documents, which only find where their content goes and keep nothing. Kept apart,
+/// a probe can't take what the content it places then needs; both are shared by the whole
+/// read, embedded documents included, so neither multiplies.
+#[derive(Clone, Copy, Debug)]
+struct Allowances {
+    content: Budget,
+    probes: Budget,
 }
 
 /// A document read by [`read_at`] (or why it couldn't be), with the bytes its archive extracted
@@ -533,24 +549,41 @@ struct ReadAt {
 }
 
 /// Read a document whose spreads are placed by `base` (for embedded documents, nested `depth`
-/// deep). What it uses is taken from `budget`, also when it fails part of the way.
-fn read_at(bytes: &[u8], limits: Limits, budget: &mut Budget, base: Affine, depth: usize) -> ReadAt {
+/// deep). What it uses is taken from `allowances`, also when it fails part of the way. A `probe`
+/// reads only the first spread, and embedded documents in it as their cached pictures.
+fn read_at(bytes: &[u8], limits: Limits, allowances: &mut Allowances, base: Affine, depth: usize, probe: bool) -> ReadAt {
     let mut archive = match Archive::open(bytes, limits) {
         Ok(a) => a,
         Err(e) => return ReadAt { document: Err(e), extracted: 0 },
     };
-    let document = read_archive(&mut archive, budget, base, depth);
+    let document = read_archive(&mut archive, allowances, base, depth, probe);
     ReadAt { document, extracted: archive.extracted() }
 }
 
-fn read_archive(archive: &mut Archive, budget: &mut Budget, base: Affine, depth: usize) -> Result<Document, Error> {
+fn read_archive(archive: &mut Archive, allowances: &mut Allowances, base: Affine, depth: usize, probe: bool) -> Result<Document, Error> {
     let doc = archive.read("doc.dat")?;
     let s = stream::parse(&doc)?;
     let mut reader = Reader::new(&s, archive, base, depth);
-    reader.budget = *budget;
+    reader.budget = allowances.content;
+    reader.probes = allowances.probes;
+    reader.probe = probe;
     let document = reader.document();
-    *budget = reader.budget;
+    allowances.content = reader.budget;
+    allowances.probes = reader.probes;
     document
+}
+
+/// The first page of the first spread of document `bytes`, as its spread stores it (without
+/// reading any of its content), and the bytes that took.
+fn first_page(bytes: &[u8], limits: Limits) -> (Option<Rect>, usize) {
+    let Ok(mut archive) = Archive::open(bytes, limits) else { return (None, 0) };
+    let page = archive.read("doc.dat").ok().and_then(|doc| {
+        let s = stream::parse(&doc).ok()?;
+        let root = s.obj(s.root, b"DocR")?;
+        let spread = s.objs(root, b"Chld").into_iter().find(|c| s.is(*c, b"Sprd"))?;
+        pages(&s, spread).first().copied()
+    });
+    (page, archive.extracted())
 }
 
 pub(crate) struct Reader<'s, 'a, 'b> {
@@ -571,6 +604,10 @@ pub(crate) struct Reader<'s, 'a, 'b> {
     master_ids: Vec<ObjId>,
     /// What the rest of the read may use.
     pub(crate) budget: Budget,
+    /// What the probes of embedded documents may still use (see [`Allowances`]).
+    probes: Budget,
+    /// Only finding where the content goes: the first spread, embedded documents as pictures.
+    probe: bool,
 }
 
 impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
@@ -588,6 +625,8 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
             pending: None,
             master_ids: Vec::new(),
             budget: Budget::FULL,
+            probes: Budget::FULL,
+            probe: false,
         }
     }
 
@@ -613,13 +652,18 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
         for spread in s.objs(doc, b"Chld") {
             if let Some(sp) = self.spread(doc, spread)? {
                 spreads.push(sp);
+                if self.probe {
+                    break;
+                }
             }
         }
         if spreads.is_empty() {
             return Err(Error::Malformed("document has no pages"));
         }
         let mut masters = Vec::new();
-        for master in self.master_ids.clone() {
+        // A probe only places the first spread, which shows its masters through instances.
+        let master_ids = if self.probe { Vec::new() } else { self.master_ids.clone() };
+        for master in master_ids {
             match self.spread(doc, master)? {
                 Some(sp) => masters.push(sp),
                 // Keep the indices of `MasterInstance::master` valid.
@@ -846,7 +890,12 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
     fn effects(&mut self, id: ObjId, world: Affine, bounds: Option<Rect>) -> Vec<Effect> {
         let s = self.s;
         let mut out = Vec::new();
-        for e in s.objs(id, b"FiEf").into_iter().take(64) {
+        let list = s.objs(id, b"FiEf");
+        // At most 64 are looked at; enabled ones past them are said to be left out.
+        if list.iter().skip(MAX_EFFECTS).any(|e| s.bool(*e, b"Enab") != Some(false)) {
+            self.warn("layers with more than 64 effects (the rest left out)");
+        }
+        for e in list.into_iter().take(MAX_EFFECTS) {
             if s.bool(e, b"Enab") == Some(false) {
                 continue;
             }
@@ -952,6 +1001,42 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
         Ok((mask, pixels))
     }
 
+    /// The first page of embedded document `inner`, from its first spread alone, without reading
+    /// any content: `Some(None)` when that spread has no pages (its first artboard or its content
+    /// then places it), `None` past the archive's limits.
+    fn embedded_page(&mut self, inner: &[u8]) -> Option<Option<Rect>> {
+        let (page, extracted) = first_page(inner, self.archive.remaining());
+        if self.archive.charge(extracted).is_err() {
+            self.warn("embedded documents beyond the size limit (left out)");
+            return None;
+        }
+        Some(page)
+    }
+
+    /// Where embedded document `inner` goes by what it holds: its first artboard, or with
+    /// `content` (and without artboards) the bounds of its content. A probe of its first spread
+    /// finds them, out of the probes' allowance: it leaves the content's to the reading that keeps it.
+    fn embedded_extent(&mut self, inner: &[u8], content: bool) -> Option<Rect> {
+        let mut allowances = Allowances { content: self.probes, probes: Budget::NONE };
+        let probe = read_at(inner, self.archive.remaining(), &mut allowances, Affine::IDENTITY, self.depth + 1, true);
+        self.probes = allowances.content;
+        if self.archive.charge(probe.extracted).is_err() {
+            self.warn("embedded documents beyond the size limit (left out)");
+            return None;
+        }
+        let probe = match probe.document {
+            Ok(d) => d,
+            Err(e) => {
+                self.warn(format!("embedded documents that could not be read ({e})"));
+                return None;
+            }
+        };
+        let spread = probe.spreads.first()?;
+        let first_board =
+            if content { None } else { spread.nodes.iter().find_map(|n| if let Kind::Artboard { rect, .. } = &n.kind { Some(*rect) } else { None }) };
+        Some(first_board.or_else(|| nodes_bounds(&spread.nodes)).unwrap_or(spread.bounds))
+    }
+
     /// The content of an Affinity document embedded in this one (`EmbN` whose `EmbC` entry holds
     /// `EmDc`, four more bytes and a complete Affinity document): its first spread's nodes,
     /// placed so the centre of its page, first artboard or content is the node's origin.
@@ -965,36 +1050,22 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
             self.warn("embedded documents nested more than four deep");
             return None;
         }
+        // A probe only needs where things are: an embedded document's cached picture says that.
+        if self.probe {
+            return None;
+        }
         let data = self.archive.read(&entry).ok()?;
         let inner = data.strip_prefix(b"EmDc").and_then(|d| d.get(4..))?;
         if !crate::is_affinity(inner) {
             return None;
         }
-        // A first reading finds its page and resolution, the second places it.
-        // Both readings are charged to the budget and the archive's limits, also when they fail:
-        // each does the work.
-        let mut budget = self.budget;
-        let probe = read_at(inner, self.archive.remaining(), &mut budget, Affine::IDENTITY, self.depth + 1);
-        self.budget = budget;
-        if self.archive.charge(probe.extracted).is_err() {
-            self.warn("embedded documents beyond the size limit (left out)");
-            return None;
-        }
-        let probe = match probe.document {
-            Ok(d) => d,
-            Err(e) => {
-                self.warn(format!("embedded documents that could not be read ({e})"));
-                return None;
-            }
-        };
-        let spread = probe.spreads.first()?;
         // `PBBx` 2 places the content's own bounds (as with a cached picture); otherwise its page.
         let content = s.obj(id, b"Bitm").and_then(|b| s.enumeration(b, b"PBBx")).is_some_and(|(k, _)| k == 2);
-        let first_board = spread.nodes.iter().find_map(|n| if let Kind::Artboard { rect, .. } = &n.kind { Some(*rect) } else { None });
-        let page = if content { None } else { spread.pages.first().copied().or(first_board) };
-        let page = page.or_else(|| nodes_bounds(&spread.nodes)).unwrap_or(spread.bounds);
-        // Its pixels aren't needed any more: never hold both readings' at once.
-        drop(probe);
+        let page = if content { None } else { self.embedded_page(inner)? };
+        let page = match page {
+            Some(page) => page,
+            None => self.embedded_extent(inner, content)?,
+        };
         // Its document pixels are the node's units, whatever either document's resolution.
         let k = 1.0;
         let (cx, cy) = ((page.x0 + page.x1) / 2.0, (page.y0 + page.y1) / 2.0);
@@ -1003,14 +1074,20 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
             self.warn("embedded documents with an invalid placement");
             return None;
         }
-        let mut budget = self.budget;
-        let placed = read_at(inner, self.archive.remaining(), &mut budget, base, self.depth + 1);
-        self.budget = budget;
+        let mut allowances = Allowances { content: self.budget, probes: self.probes };
+        let placed = read_at(inner, self.archive.remaining(), &mut allowances, base, self.depth + 1, false);
+        (self.budget, self.probes) = (allowances.content, allowances.probes);
         if self.archive.charge(placed.extracted).is_err() {
             self.warn("embedded documents beyond the size limit (left out)");
             return None;
         }
-        let doc = placed.document.ok()?;
+        let doc = match placed.document {
+            Ok(d) => d,
+            Err(e) => {
+                self.warn(format!("embedded documents that could not be read ({e})"));
+                return None;
+            }
+        };
         for w in doc.warnings {
             self.warn(format!("{w} [in embedded documents]"));
         }
@@ -1210,5 +1287,69 @@ pub(crate) fn describe(class: Tag) -> &'static str {
         b"3DLA" => "3D",
         [_, _, b'R', b'A'] => "adjustment",
         _ => "unknown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::synth::{self, F, Method, tag};
+
+    /// A canvas document holding `nodes` (shared object ids from `first`), with the
+    /// document embedded as `edc/1` when given.
+    fn file(first: u32, nodes: Vec<F>, embedded: Option<&[u8]>) -> Vec<u8> {
+        let spread = F::Def(first, vec![tag(b"Sprd")], vec![(tag(b"SprB"), F::F64s(vec![0.0, 0.0, 400.0, 300.0])), (tag(b"Chld"), F::Shared(nodes))]);
+        let data = synth::stream(&[(tag(b"DocR"), F::Def(first + 1, vec![tag(b"DocN")], vec![(tag(b"Chld"), F::Shared(vec![spread]))]))]);
+        let entry = embedded.map(|inner| [b"EmDc\0\0\0\0".as_slice(), inner].concat());
+        let mut entries = vec![("doc.dat", data.as_slice(), Method::Zlib)];
+        if let Some(entry) = &entry {
+            entries.push(("edc/1", entry.as_slice(), Method::Stored));
+        }
+        synth::container(&entries, None)
+    }
+
+    fn rect(id: u32) -> F {
+        F::Def(id, vec![tag(b"ShpN")], vec![(tag(b"ShpB"), F::F64s(vec![0.0, 0.0, 10.0, 10.0])), (tag(b"Shpe"), F::Obj(tag(b"ShNR"), vec![]))])
+    }
+
+    /// The nodes of `bytes` read with `nodes` nodes left.
+    fn read_with(bytes: &[u8], nodes: usize) -> Document {
+        let mut archive = Archive::open(bytes, Limits::default()).unwrap();
+        let doc = archive.read("doc.dat").unwrap();
+        let s = stream::parse(&doc).unwrap();
+        let mut r = Reader::new(&s, &mut archive, Affine::IDENTITY, 0);
+        r.budget.nodes = nodes;
+        r.document().unwrap()
+    }
+
+    fn count(nodes: &[Node]) -> usize {
+        nodes.iter().map(|n| 1 + count(&n.children)).sum()
+    }
+
+    /// Finding where an embedded document goes takes nothing from what its content may keep:
+    /// 60 shapes fit in an allowance of 100, as they would without the first reading.
+    #[test]
+    fn placing_an_embedded_document_leaves_its_content_the_whole_allowance() {
+        let inner = file(1, (0..60).map(|i| rect(100 + i)).collect(), None);
+        // Placed by its content's bounds: it has no pages to place it by.
+        let node = F::Def(
+            900,
+            vec![tag(b"EmbN")],
+            vec![(
+                tag(b"Bitm"),
+                F::Obj(
+                    tag(b"EmbR"),
+                    vec![(tag(b"EmCn"), F::Obj(tag(b"EmbC"), vec![(tag(b"EmbC"), F::Entry("edc/1".into()))])), (tag(b"PBBx"), F::Enum(2, 0))],
+                ),
+            )],
+        );
+        let outer = file(800, vec![node], Some(&inner));
+        let d = read_with(&outer, 100);
+        assert_eq!(count(&d.spreads[0].nodes), 1 + 60, "{:?}", d.warnings);
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+        // What it keeps is still counted: 60 shapes don't fit in 50.
+        let d = read_with(&outer, 50);
+        assert!(count(&d.spreads[0].nodes) < 61);
     }
 }
