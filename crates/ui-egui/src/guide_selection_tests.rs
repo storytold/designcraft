@@ -385,3 +385,184 @@ fn a_guide_click_released_during_space_does_not_leave_the_guide_on_the_pointer()
     click(&mut h, empty, Modifiers::NONE);
     assert_eq!(positions(&h), [200.0, 300.0, 400.0], "no guide moved");
 }
+
+#[test]
+fn selecting_parallel_guides_shows_distance_in_control_bar_properties_and_info() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    app.run("file.new", json!({})).unwrap();
+    app.run("window.workspace", json!({"name": "Advanced"})).unwrap();
+    app.run("document.preferences", json!({"horizontalUnits": "millimeters", "verticalUnits": "inches", "rulerOrigin": "spread"})).unwrap();
+    for (orientation, position) in [("vertical", 100.0), ("vertical", 172.0), ("horizontal", 200.0), ("horizontal", 272.0)] {
+        app.run("guide.add", json!({"orientation": orientation, "position": position, "page": 0})).unwrap();
+    }
+    let mut h = crate::test_window::open(app, vec2(1440.0, 900.0));
+    let bar = crate::test_window::panel_rect(&h, "control_bar");
+
+    fn field_in<'a>(h: &'a Harness<'static, crate::test_window::Window>, bar: egui::Rect, name: &'a str, in_bar: bool) -> egui_kittest::Node<'a> {
+        h.query_all_by_label(name)
+            .find(|n| matches!(n.accesskit_node().role(), Role::SpinButton | Role::TextInput) && bar.contains(n.rect().center()) == in_bar)
+            .unwrap_or_else(|| panic!("no numeric field named {name:?} (in_bar={in_bar})"))
+    }
+    let assert_empty_disabled = |h: &Harness<'static, crate::test_window::Window>, name: &str, in_bar: bool| {
+        let node = field_in(h, bar, name, in_bar);
+        assert!(node.accesskit_node().is_disabled(), "{name} (in_bar={in_bar}) should be disabled");
+        assert!(node.value().as_deref().unwrap_or("").is_empty(), "{name} (in_bar={in_bar}) should be empty, got {:?}", node.value());
+    };
+
+    // Two vertical guides 72 pt apart -> 25.4 mm in W.
+    h.state_mut().app.run("guide.select", json!({"guides": [{"page": 0, "index": 0}, {"page": 0, "index": 1}]})).unwrap();
+    h.run_steps(3);
+    for in_bar in [true, false] {
+        let w = field_in(&h, bar, "W", in_bar);
+        assert!(w.accesskit_node().is_disabled(), "W (in_bar={in_bar}) should be disabled");
+        let w_val = w.value().unwrap_or_default();
+        assert!(w_val.contains("25.4") && w_val.contains("mm"), "W (in_bar={in_bar}) should show 25.4 mm, got {w_val:?}");
+        assert_empty_disabled(&h, "H", in_bar);
+        assert_empty_disabled(&h, "X", in_bar);
+        assert_empty_disabled(&h, "Y", in_bar);
+    }
+
+    // Two horizontal guides 72 pt apart -> 1 in in H.
+    h.state_mut().app.run("guide.select", json!({"guides": [{"page": 0, "index": 2}, {"page": 0, "index": 3}]})).unwrap();
+    h.run_steps(3);
+    for in_bar in [true, false] {
+        let height = field_in(&h, bar, "H", in_bar);
+        assert!(height.accesskit_node().is_disabled(), "H (in_bar={in_bar}) should be disabled");
+        let h_val = height.value().unwrap_or_default();
+        assert!(h_val.contains('1') && h_val.contains("in"), "H (in_bar={in_bar}) should show 1 in, got {h_val:?}");
+        assert_empty_disabled(&h, "W", in_bar);
+        assert_empty_disabled(&h, "X", in_bar);
+        assert_empty_disabled(&h, "Y", in_bar);
+    }
+
+    // Picas exercise the MeasureCodec TextInput path: 72 pt -> "6p0".
+    h.state_mut().app.run("document.preferences", json!({"horizontalUnits": "picas", "verticalUnits": "picas"})).unwrap();
+    h.run_steps(3);
+    for in_bar in [true, false] {
+        let height = field_in(&h, bar, "H", in_bar);
+        assert!(height.accesskit_node().is_disabled(), "H in picas (in_bar={in_bar}) should be disabled");
+        assert_eq!(height.value().as_deref(), Some("6p0"), "H in picas (in_bar={in_bar})");
+    }
+
+    // Mixed orientations: W and H must both be empty and disabled.
+    h.state_mut().app.run("guide.selectAll", json!({})).unwrap();
+    h.run_steps(3);
+    for in_bar in [true, false] {
+        assert_empty_disabled(&h, "W", in_bar);
+        assert_empty_disabled(&h, "H", in_bar);
+        assert_empty_disabled(&h, "X", in_bar);
+        assert_empty_disabled(&h, "Y", in_bar);
+    }
+
+    // Info panel shows W: ... for vertical guides and H: ... for horizontal guides.
+    h.state_mut().app.run("document.preferences", json!({"horizontalUnits": "millimeters", "verticalUnits": "inches"})).unwrap();
+    h.state_mut().app.run("window.panel", json!({"panel": "info"})).unwrap();
+    h.state_mut().app.run("guide.select", json!({"guides": [{"page": 0, "index": 0}, {"page": 0, "index": 1}]})).unwrap();
+    h.run_steps(4);
+    let has_info_text = |h: &Harness<'static, crate::test_window::Window>, prefix: &str, needle: &str| {
+        h.query_all_by(|n| {
+            let label = n.label();
+            label.as_deref().is_some_and(|s| s.starts_with(prefix) && s.contains(needle))
+        })
+        .next()
+        .is_some()
+    };
+    assert!(has_info_text(&h, "W:", "25.4 mm"), "Info panel should show W: in mm");
+    h.state_mut().app.run("guide.select", json!({"guides": [{"page": 0, "index": 2}, {"page": 0, "index": 3}]})).unwrap();
+    h.run_steps(4);
+    assert!(has_info_text(&h, "H:", "1 in"), "Info panel should show H: in inches");
+}
+
+#[test]
+fn guide_distance_measures_parallel_guides_in_their_axis_units() {
+    use designcraft_doc::{GuideSel, Orientation};
+    use designcraft_geom::Unit;
+
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 3, "facingPages": true})).unwrap();
+    app.run("document.preferences", json!({"horizontalUnits": "millimeters", "verticalUnits": "inches"})).unwrap();
+
+    // 0 guides -> None.
+    assert!(crate::panels::guide_distance(&app).is_none());
+
+    // Add vertical guides on spread 0 page 0 and spread 1 pages 0 & 1; plus horizontal guides.
+    for params in [
+        json!({"spread": 0, "page": 0, "orientation": "vertical", "position": 100.0}),
+        json!({"spread": 0, "page": 0, "orientation": "vertical", "position": 244.0}),
+        json!({"spread": 0, "page": 0, "orientation": "vertical", "position": -120.0}),
+        json!({"spread": 0, "page": 0, "orientation": "vertical", "position": 100.0}),
+        json!({"spread": 0, "page": 0, "orientation": "horizontal", "position": 50.0}),
+        json!({"spread": 0, "page": 0, "orientation": "horizontal", "position": 194.0}),
+        json!({"spread": 1, "page": 0, "orientation": "vertical", "position": 200.0}),
+        json!({"spread": 1, "page": 1, "orientation": "vertical", "position": 700.0}),
+    ] {
+        app.run("guide.add", params).unwrap();
+    }
+
+    // 1 guide -> None.
+    app.run("guide.select", json!({"spread": 0, "page": 0, "index": 0})).unwrap();
+    assert!(crate::panels::guide_distance(&app).is_none());
+
+    // Two vertical guides (including reversed selection order) and zero-point invariance.
+    app.run("guide.select", json!({"guides": [{"spread": 0, "page": 0, "index": 1}, {"spread": 0, "page": 0, "index": 0}]})).unwrap();
+    app.run("view.zeroPoint", json!({"at": [37.5, -19.0]})).unwrap();
+    let d = crate::panels::guide_distance(&app).expect("two vertical guides");
+    assert_eq!((d.orientation, d.row(), d.control_index(), d.unit), (Orientation::Vertical, 0, 2, Unit::Millimeters));
+    assert!((d.value - 144.0).abs() < 1e-9, "got {}", d.value);
+
+    // 3+ parallel guides (including negative coordinate and interior guide) -> outermost span.
+    app.run(
+        "guide.select",
+        json!({"guides": [
+            {"spread": 0, "page": 0, "index": 0},
+            {"spread": 0, "page": 0, "index": 1},
+            {"spread": 0, "page": 0, "index": 2},
+        ]}),
+    )
+    .unwrap();
+    let d = crate::panels::guide_distance(&app).expect("three vertical guides");
+    assert!((d.value - 364.0).abs() < 1e-9, "span [-120, 244] = 364, got {}", d.value);
+
+    // Coincident guides -> 0.0.
+    app.run("guide.select", json!({"guides": [{"spread": 0, "page": 0, "index": 0}, {"spread": 0, "page": 0, "index": 3}]})).unwrap();
+    let d = crate::panels::guide_distance(&app).expect("coincident guides");
+    assert_eq!(d.value, 0.0);
+
+    // Two horizontal guides -> vertical_units distinct from horizontal_units.
+    app.run("guide.select", json!({"guides": [{"spread": 0, "page": 0, "index": 4}, {"spread": 0, "page": 0, "index": 5}]})).unwrap();
+    let d = crate::panels::guide_distance(&app).expect("two horizontal guides");
+    assert_eq!((d.orientation, d.row(), d.control_index(), d.unit), (Orientation::Horizontal, 1, 3, Unit::Inches));
+    assert!((d.value - 144.0).abs() < 1e-9, "got {}", d.value);
+
+    // Guides across two pages of the same facing-pages spread.
+    app.run("guide.select", json!({"guides": [{"spread": 1, "page": 0, "index": 0}, {"spread": 1, "page": 1, "index": 0}]})).unwrap();
+    let d = crate::panels::guide_distance(&app).expect("same facing-pages spread");
+    assert!((d.value - 500.0).abs() < 1e-9, "span [200, 700] = 500, got {}", d.value);
+
+    // Mixed orientations -> None.
+    app.run("guide.select", json!({"guides": [{"spread": 0, "page": 0, "index": 0}, {"spread": 0, "page": 0, "index": 4}]})).unwrap();
+    assert!(crate::panels::guide_distance(&app).is_none());
+
+    // Guides on different spreads -> None.
+    app.run("guide.select", json!({"guides": [{"spread": 0, "page": 0, "index": 0}, {"spread": 1, "page": 0, "index": 0}]})).unwrap();
+    assert!(crate::panels::guide_distance(&app).is_none());
+
+    // Duplicate GuideSel of a single guide -> None.
+    let g0 = GuideSel { spread: SpreadRef::Doc(0), page: 0, index: 0 };
+    app.session.doc_mut().unwrap().selection.guides = vec![g0, g0];
+    assert!(crate::panels::guide_distance(&app).is_none());
+
+    // Non-finite guide position -> None.
+    let g1 = GuideSel { spread: SpreadRef::Doc(0), page: 0, index: 1 };
+    {
+        let st = app.session.doc_mut().unwrap();
+        st.selection.guides = vec![g0, g1];
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        std::sync::Arc::make_mut(&mut doc.spreads[0]).pages[0].guides[1].position = f64::NAN;
+    }
+    assert!(crate::panels::guide_distance(&app).is_none());
+}

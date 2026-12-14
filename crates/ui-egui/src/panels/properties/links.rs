@@ -346,8 +346,8 @@ pub fn info_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::info_panel(app, ui)
 }
 
-/// The Info panel's lines: the selection's position, size, fill and stroke, or the document's page, story and item
-/// counts (none without a document).
+/// The Info panel's lines: the selection's position, size, fill and stroke, the span of selected
+/// parallel ruler guides, or the document's page, story and item counts (none without a document).
 fn info_lines(app: &mut DesignApp) -> Vec<String> {
     let u = units(app);
     match sel_info(app) {
@@ -359,19 +359,27 @@ fn info_lines(app: &mut DesignApp) -> Vec<String> {
                 format!("{}: {}   {}: {}", crate::i18n::tr(&app.ui.language, "Fill"), i.fill, crate::i18n::tr(&app.ui.language, "Stroke"), i.stroke),
             ]
         }
-        None => app
-            .session
-            .active()
-            .map(|st| {
-                format!(
-                    "{} · {} · {}",
-                    crate::i18n::count_label(&app.ui.language, "pages", st.doc.page_count()),
-                    crate::i18n::count_label(&app.ui.language, "stories", st.doc.stories.len()),
-                    crate::i18n::count_label(&app.ui.language, "items", st.doc.all_items().len())
-                )
-            })
-            .into_iter()
-            .collect(),
+        None => {
+            if let Some(d) = crate::panels::guide_distance(app) {
+                let label = match d.orientation {
+                    designcraft_doc::Orientation::Vertical => "W",
+                    designcraft_doc::Orientation::Horizontal => "H",
+                };
+                return vec![format!("{label}: {}", designcraft_geom::format_measure(d.value, d.unit))];
+            }
+            app.session
+                .active()
+                .map(|st| {
+                    format!(
+                        "{} · {} · {}",
+                        crate::i18n::count_label(&app.ui.language, "pages", st.doc.page_count()),
+                        crate::i18n::count_label(&app.ui.language, "stories", st.doc.stories.len()),
+                        crate::i18n::count_label(&app.ui.language, "items", st.doc.all_items().len())
+                    )
+                })
+                .into_iter()
+                .collect()
+        }
     }
 }
 

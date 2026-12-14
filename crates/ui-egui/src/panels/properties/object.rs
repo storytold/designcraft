@@ -173,7 +173,8 @@ pub(crate) fn transform_anchors(app: &mut DesignApp, set: &Value) -> Result<Valu
 }
 
 /// Properties › Transform for selected ruler guides: X for one vertical guide, Y for one
-/// horizontal guide; with several guides both fields are empty.
+/// horizontal guide, and W or H for the distance between two or more parallel guides on one
+/// spread; mixed guides leave the fields empty.
 pub(super) fn guide_section(app: &mut DesignApp, ui: &mut Ui) {
     framework::guide_section(app, ui);
 }
@@ -590,20 +591,28 @@ pub(super) mod framework {
 
     pub(super) fn guide_section(app: &mut DesignApp, ui: &mut Ui) {
         let lang = app.ui.language.clone();
+        let fallback_units = units(app);
         let guide = crate::panels::guide_field(app);
+        let distance = crate::panels::guide_distance(app);
         let target = guide.and_then(|g| guide_edit_target(app, g));
         let b = block(ui, 2.0 * FIELD_H + 4.0);
-        for (row, (text, key)) in [("X:", "gx"), ("Y:", "gy")].into_iter().enumerate() {
+        for (row, (lx, kx, lw, kw)) in [("X:", "gx", "W:", "gw"), ("Y:", "gy", "H:", "gh")].into_iter().enumerate() {
             let yy = row as f32 * 25.0;
-            let on = guide.filter(|g| g.row() == row);
-            caption(ui, b, 40.0, yy, 18.0, text);
-            let label = crate::i18n::tr(&lang, text.trim_end_matches(':')).to_owned();
-            let length = Length { value: on.map(|g| g.value), unit: on.map_or_else(|| units(app), |g| g.unit), range: None };
-            let id = control_id(ui, ("guide", key));
-            let (typed, _) = length_field_for_target(ui, sub(b, 59.0, yy, 135.0, FIELD_H), id, &label, length, on.is_some(), target);
-            if let (Some(v), Some(g)) = (typed, on) {
+            let on_guide = guide.filter(|g| g.row() == row);
+            caption(ui, b, 40.0, yy, 18.0, lx);
+            let x_label = crate::i18n::tr(&lang, lx.trim_end_matches(':')).to_owned();
+            let x_length = Length { value: on_guide.map(|g| g.value), unit: on_guide.map_or(fallback_units, |g| g.unit), range: None };
+            let x_id = control_id(ui, ("guide", kx));
+            let (typed, _) = length_field_for_target(ui, sub(b, 59.0, yy, 54.0, FIELD_H), x_id, &x_label, x_length, on_guide.is_some(), target);
+            if let (Some(v), Some(g)) = (typed, on_guide) {
                 let _ = app.run("guide.move", g.move_to(v));
             }
+            let on_distance = distance.filter(|d| d.row() == row);
+            caption(ui, b, 120.0, yy, 19.0, lw);
+            let w_label = crate::i18n::tr(&lang, lw.trim_end_matches(':')).to_owned();
+            let w_length = Length { value: on_distance.map(|d| d.value), unit: on_distance.map_or(fallback_units, |d| d.unit), range: None };
+            let w_id = control_id(ui, ("guide", kw));
+            let _ = length_field_for_target(ui, sub(b, 140.0, yy, 54.0, FIELD_H), w_id, &w_label, w_length, false, None);
         }
     }
 

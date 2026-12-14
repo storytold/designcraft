@@ -181,7 +181,9 @@ pub(crate) mod framework {
         let reference = app.ui.ref_point.min(8);
         let geometry = info.as_ref().map(|i| i.page_rect);
         // One ruler guide selected: X (vertical guide) or Y (horizontal guide) is where it is.
+        // Two or more parallel guides on one spread: W (vertical) or H (horizontal) is their span.
         let guide = panels::guide_field(app);
+        let guide_distance = panels::guide_distance(app);
         let object_target = kit::object_edit_target(app);
         let geometry_target = guide.map_or(object_target, |guide| kit::guide_edit_target(app, guide));
         group(ui, "reference", 26.0, |ui, rect| {
@@ -200,9 +202,16 @@ pub(crate) mod framework {
                     let x = column as f32 * 108.0;
                     cell(ui, rect, x, row, 14.0, true, |ui, at| kit::caption(ui, Some(at), label));
                     let on_guide = guide.filter(|g| g.row() == index);
-                    let value = if guide.is_some() { on_guide.map(|g| g.value) } else { values.map(|v| v[index]) };
+                    let on_distance = guide_distance.filter(|d| d.control_index() == index);
+                    let value = if guide.is_some() {
+                        on_guide.map(|g| g.value)
+                    } else if guide_distance.is_some() {
+                        on_distance.map(|d| d.value)
+                    } else {
+                        values.map(|v| v[index])
+                    };
                     let enabled = selected || on_guide.is_some();
-                    let unit = on_guide.map_or(units, |g| g.unit);
+                    let unit = on_guide.map(|g| g.unit).or_else(|| on_distance.map(|d| d.unit)).unwrap_or(units);
                     let name = tr(label.trim_end_matches(':'));
                     let committed = cell(ui, rect, x + 15.0, row, 86.0, enabled, |ui, at| {
                         kit::length_field_for_target(ui, at, id(key), &name, Length { value, unit, range: None }, enabled, geometry_target).0
