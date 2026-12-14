@@ -1,6 +1,6 @@
 //! The browser shell: web `Services`, drag-and-drop, and the eframe web runner.
 
-use super::browser_policy::{PACKAGE_DOC_EXTS, deliver_dropped_folder, has_query_flag, mime_for};
+use super::browser_policy::{deliver_dropped_folder, has_package_extension, has_query_flag, mime_for, route_drop};
 use super::prefs_store::{self, PrefsSync};
 use crate::graphics::{GraphicsState, RecoveryDocument, recovery_documents};
 use designcraft_engine::Session;
@@ -9,8 +9,6 @@ use wasm_bindgen::JsCast as _;
 
 /// What Open… offers: the documents, and a zipped package (a document with its Document Fonts).
 const DOC_EXTS: &[&str] = &["designcraft", "idml", "indd", "indt", "zip"];
-/// The documents a package folder holds, and the font files of its `Document Fonts` folder.
-const FONT_EXTS: &[&str] = &["ttf", "otf", "ttc", "otc"];
 const IMAGE_EXTS: &[&str] = &[
     "png",
     "jpg",
@@ -78,7 +76,8 @@ pub fn start() {
                         });
                     }
                     let inbox: Inbox = Inbox::default();
-                    install_folder_drop(inbox.clone(), cc.egui_ctx.clone());
+                    let loose_drops = LooseDrops::default();
+                    install_folder_drop(inbox.clone(), cc.egui_ctx.clone(), loose_drops.clone());
                     let mut app = DesignApp::new(Session::new(), services(inbox.clone(), cc.egui_ctx.clone()));
                     // The preferences saved by an earlier visit (as the desktop app reads prefs.json).
                     let stored = local_storage().and_then(|s| s.get_item(prefs_store::KEY).ok().flatten());
@@ -93,7 +92,7 @@ pub fn start() {
                     if has_query_flag(&query(), "sample") {
                         let _ = app.run("file.newSample", serde_json::json!({}));
                     }
-                    Ok(Box::new(WebShell { app, inbox, read_errors: Default::default(), graphics: creator_graphics, prefs_sync }))
+                    Ok(Box::new(WebShell { app, inbox, loose_drops, read_errors: Default::default(), graphics: creator_graphics, prefs_sync }))
                 }),
             )
             .await;
@@ -366,6 +365,8 @@ fn query() -> String {
 struct WebShell {
     app: DesignApp,
     inbox: Inbox,
+    /// The plain files dropped beside a folder, read here as any dropped files are.
+    loose_drops: LooseDrops,
     /// Why a dropped file couldn't be read, for the status bar (the read finishes outside a frame).
     read_errors: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     graphics: GraphicsState,
@@ -412,39 +413,19 @@ impl eframe::App for WebShell {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        let _ = self.graphics.run_if_healthy(|| {
+        let graphics = self.graphics.clone();
+        let _ = graphics.run_if_healthy(|| {
             // Dropped files belong to this host iteration's raw input, not to stale logic input:
             // read them here once, before the batch is saved as pending for a hidden pass.
             // Files dropped together arrive together, in their order, so several images load the
             // place cursor as one batch.
             let dropped = std::mem::take(&mut raw.dropped_files);
-            if !dropped.is_empty() {
-                let request = self.app.import_request("drop");
-                let inbox = self.inbox.clone();
-                let read_errors = self.read_errors.clone();
-                let ctx = ctx.clone();
-                wasm_bindgen_futures::spawn_local(async move {
-                    let files = crate::browser_policy::read_batch(dropped, |f| {
-                        let request = request.clone();
-                        async move {
-                            let name = f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped".into());
-                            let bytes = f.bytes_async().await.map_err(|e| format!("couldn't read dropped file {name}: {e}"))?;
-                            Ok::<_, String>(ImportedFile { request, name, bytes })
-                        }
-                    })
-                    .await;
-                    match files {
-                        Ok(files) => {
-                            inbox.lock().unwrap_or_else(|e| e.into_inner()).extend(files);
-                            ctx.request_repaint();
-                        }
-                        Err(error) => {
-                            log::error!("{error}");
-                            read_errors.lock().unwrap_or_else(|e| e.into_inner()).push(error);
-                            ctx.request_repaint();
-                        }
-                    }
-                });
+            self.read_drop(ctx, dropped.into_iter().map(DroppedPlainFile::Eframe).collect());
+            // The plain files dropped beside a folder, which eframe never saw: each drop's the same
+            // way, as a batch of its own.
+            let loose = std::mem::take(&mut *self.loose_drops.borrow_mut());
+            for files in loose {
+                self.read_drop(ctx, files.into_iter().map(DroppedPlainFile::Browser).collect());
             }
             designcraft_ui_egui::drop_key_name_text(raw, ctx.text_edit_focused() || self.app.canvas_ime());
             self.app.raw_input_hook(ctx, raw);
@@ -457,6 +438,73 @@ impl eframe::App for WebShell {
 
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         Some(self)
+    }
+}
+
+impl WebShell {
+    /// Read one drop's plain files in order and hand them to the app as a drop for the active
+    /// document; nothing is handed over unless every file can be read.
+    fn read_drop(&self, ctx: &egui::Context, dropped: Vec<DroppedPlainFile>) {
+        if dropped.is_empty() {
+            return;
+        }
+        let request = self.app.import_request("drop");
+        let inbox = self.inbox.clone();
+        let read_errors = self.read_errors.clone();
+        let ctx = ctx.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let files = crate::browser_policy::read_batch(dropped, |f| {
+                let request = request.clone();
+                async move {
+                    let name = f.name();
+                    let bytes = f.bytes().await.map_err(|e| format!("couldn't read dropped file {name}: {e}"))?;
+                    Ok::<_, String>(ImportedFile { request, name, bytes })
+                }
+            })
+            .await;
+            match files {
+                Ok(files) => {
+                    inbox.lock().unwrap_or_else(|e| e.into_inner()).extend(files);
+                    ctx.request_repaint();
+                }
+                Err(error) => {
+                    log::error!("{error}");
+                    read_errors.lock().unwrap_or_else(|e| e.into_inner()).push(error);
+                    ctx.request_repaint();
+                }
+            }
+        });
+    }
+}
+
+/// A plain file of a drop: one eframe handed over, or one dropped beside a folder (see
+/// [`install_folder_drop`]).
+enum DroppedPlainFile {
+    Eframe(egui::DroppedFileHandle),
+    Browser(web_sys::File),
+}
+
+impl DroppedPlainFile {
+    fn name(&self) -> String {
+        match self {
+            Self::Eframe(f) => f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped".into()),
+            Self::Browser(f) => Some(f.name()).filter(|n| !n.is_empty()).unwrap_or_else(|| "dropped".into()),
+        }
+    }
+
+    async fn bytes(&self) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Eframe(f) => f.bytes_async().await,
+            Self::Browser(f) => {
+                // As eframe reads its dropped files.
+                if f.size() > f64::from(u32::MAX) {
+                    return Err(format!("File is too large: browser file reads are limited to {} bytes", u32::MAX));
+                }
+                let buf =
+                    wasm_bindgen_futures::JsFuture::from(f.array_buffer()).await.map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))?;
+                Ok(js_sys::Uint8Array::new(&buf).to_vec())
+            }
+        }
     }
 }
 
@@ -634,8 +682,7 @@ const MAX_PACKAGE_DEPTH: usize = 16;
 /// document and its Document Fonts). Links and everything else are left unread, as are macOS
 /// resource forks (`._Name.ttf`).
 fn wanted_in_folder(name: &str) -> bool {
-    !name.starts_with("._")
-        && name.rsplit_once('.').is_some_and(|(_, ext)| PACKAGE_DOC_EXTS.iter().chain(FONT_EXTS).any(|e| e.eq_ignore_ascii_case(ext)))
+    !name.starts_with("._") && has_package_extension(name)
 }
 
 /// Hand a folder's files ((path in the folder, bytes)) to the app, all at once with `request`
@@ -716,20 +763,35 @@ fn js_method(v: &wasm_bindgen::JsValue, name: &str) -> Option<js_sys::Function> 
     js_get(v, name)?.dyn_into::<js_sys::Function>().ok()
 }
 
+/// The plain files dropped together with a folder, one list per drop, which eframe never sees:
+/// [`WebShell::raw_input_hook`] takes them the way it takes a drop of plain files.
+type LooseDrops = std::rc::Rc<std::cell::RefCell<Vec<Vec<web_sys::File>>>>;
+
 /// A folder dropped on the page: eframe hands over dropped files only (a folder arrives as an
 /// unreadable file), so a drop holding a folder is taken here first, in the capture phase, and
-/// its documents and font files go to the app as `folder:drop`. A drop of files only is left to
-/// eframe. Every current browser gives a drop's entries (`webkitGetAsEntry`).
-fn install_folder_drop(inbox: Inbox, ctx: egui::Context) {
+/// its documents and font files go to the app as `folder:drop`. The other plain files dropped
+/// beside the folder go to `loose`, for the plain-file drop (see [`route_drop`]). A drop of files
+/// only is left to eframe. Every current browser gives a drop's entries (`webkitGetAsEntry`).
+fn install_folder_drop(inbox: Inbox, ctx: egui::Context, loose: LooseDrops) {
     let Some(window) = web_sys::window() else { return };
     let on_drop = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
-        // The entries are only there while the event is handled: taken now, read after.
-        let entries = dropped_folder_entries(&event);
-        if entries.is_empty() {
-            return;
-        }
+        // The entries and files are only there while the event is handled: taken now, read after.
+        let Some(route) = dropped_folder_entries(&event) else { return };
         event.prevent_default();
         event.stop_immediate_propagation();
+        let files: Vec<web_sys::File> = route
+            .loose
+            .iter()
+            .filter_map(|(_, item)| js_method(item, "getAsFile").and_then(|f| f.call0(item).ok()).and_then(|f| f.dyn_into::<web_sys::File>().ok()))
+            .collect();
+        if files.len() < route.loose.len() {
+            log::warn!("some files dropped beside the folder couldn't be taken");
+        }
+        if !files.is_empty() {
+            loose.borrow_mut().push(files);
+            ctx.request_repaint();
+        }
+        let entries: Vec<wasm_bindgen::JsValue> = route.folder.into_iter().map(|(entry, _)| entry).collect();
         let (inbox, ctx) = (inbox.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
             let (files, partial) = read_dropped(entries).await;
@@ -747,22 +809,22 @@ fn install_folder_drop(inbox: Inbox, ctx: egui::Context) {
     on_drop.forget();
 }
 
-/// The entries of a drop (`DataTransferItem.webkitGetAsEntry`) when one of them is a folder;
-/// none otherwise.
-fn dropped_folder_entries(event: &web_sys::Event) -> Vec<wasm_bindgen::JsValue> {
-    let Some(items) = js_get(event.as_ref(), "dataTransfer").and_then(|dt| js_get(&dt, "items")) else { return Vec::new() };
+/// The entries of a drop (`DataTransferItem.webkitGetAsEntry`), each with its item, split by
+/// [`route_drop`] when one of them is a folder; `None` otherwise.
+fn dropped_folder_entries(event: &web_sys::Event) -> Option<crate::browser_policy::DropRoute<(wasm_bindgen::JsValue, wasm_bindgen::JsValue)>> {
+    let items = js_get(event.as_ref(), "dataTransfer").and_then(|dt| js_get(&dt, "items"))?;
     let len = js_get(&items, "length").and_then(|l| l.as_f64()).unwrap_or(0.0).clamp(0.0, MAX_PACKAGE_FILES as f64) as u32;
     let mut entries = Vec::new();
-    let mut folder = false;
     for i in 0..len {
         let Ok(item) = js_sys::Reflect::get_u32(&items, i) else { continue };
         let Some(entry) = js_method(&item, "webkitGetAsEntry").and_then(|f| f.call0(&item).ok()).filter(|e| !e.is_null() && !e.is_undefined()) else {
             continue;
         };
-        folder |= js_get(&entry, "isDirectory").and_then(|v| v.as_bool()).unwrap_or(false);
-        entries.push(entry);
+        let folder = js_get(&entry, "isDirectory").and_then(|v| v.as_bool()).unwrap_or(false);
+        let name = js_get(&entry, "name").and_then(|v| v.as_string()).unwrap_or_default();
+        entries.push(((entry, item), name, folder));
     }
-    if folder { entries } else { Vec::new() }
+    route_drop(entries)
 }
 
 /// Every entry of a dropped folder (`FileSystemDirectoryReader.readEntries`, read until a batch
