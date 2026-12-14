@@ -27,9 +27,10 @@ impl<'r> Importer<'r> {
             link_srcs: Vec::new(),
             index_refs: Vec::new(),
             objects: Vec::new(),
+            endnote_refs: Vec::new(),
         };
         self.walk_story_nodes(&source.children, &mut b, &default_para, &CharAttrs::default(), &CharFormat::default(), None);
-        let StoryBuilder { text, mut paras, runs, last, tables: tbls, notes, anchors, xrefs, index_refs, objects, link_srcs, .. } = b;
+        let StoryBuilder { text, mut paras, runs, last, tables: tbls, notes, anchors, xrefs, index_refs, objects, link_srcs, endnote_refs, .. } = b;
         for (me, start, end) in link_srcs {
             // A cell's or a footnote's story is built under the `StoryId(0)` placeholder, so a
             // range recorded against it names no story of the document (noted in review).
@@ -95,7 +96,9 @@ impl<'r> Importer<'r> {
             rev: 0,
             tables,
             notes,
-            endnotes: Vec::new(),
+            // Each reference's text is attached once every story is read (`attach_endnotes`): the endnote story holding
+            // it can come after this one.
+            endnotes: (1..=endnote_refs.len() as u64).map(|id| Arc::new(designcraft_doc::Footnote { id, text: Story::new(StoryId(0)) })).collect(),
             anchors: anchor_list,
             xrefs: xref_list,
             index_refs: index_refs.into_iter().map(Arc::new).collect(),
@@ -104,6 +107,9 @@ impl<'r> Importer<'r> {
             link: None,
             file_link: None,
         };
+        if !endnote_refs.is_empty() && id.0 != 0 {
+            self.endnote_refs.push((id, endnote_refs));
+        }
         st.fix_notes();
         st.fix_marks();
         // Drop anything inconsistent (e.g. a table sharing a paragraph with another).
@@ -238,7 +244,8 @@ impl<'r> Importer<'r> {
             craft_idml::model::ContainerKind::Change => self.change_node(container, b, pf, pchars, cf, brk),
             craft_idml::model::ContainerKind::XMLElement => self.walk_story_nodes(&container.children, b, pf, pchars, cf, brk),
             craft_idml::model::ContainerKind::CrossReferenceSource => self.cross_reference_node(container, b, pchars, cf),
-            craft_idml::model::ContainerKind::Note | craft_idml::model::ContainerKind::EndnoteRange => {}
+            craft_idml::model::ContainerKind::EndnoteRange => self.endnote_range_node(container),
+            craft_idml::model::ContainerKind::Note => {}
         }
     }
 
@@ -253,6 +260,49 @@ impl<'r> Importer<'r> {
         let mut rcf = cf.clone();
         rcf.over.position = None;
         b.push(&designcraft_doc::FOOTNOTE_REF.to_string(), &rcf);
+    }
+
+    /// An endnote's text in the endnote story, kept for its reference (`attach_endnotes`); the endnote frame's text is
+    /// generated from the endnotes, so nothing goes into this story. The number InDesign generates at its start (an ACE
+    /// marker, dropped on reading) and the separator after it are left out, as for a footnote.
+    fn endnote_range_node(&mut self, container: &craft_idml::model::Container) {
+        let container_el = crate::xml::from_craft(container.to_el());
+        let mut note = self.story(StoryId(0), &container_el);
+        let sep = self.endnote_options.separator.clone();
+        if !sep.is_empty() && note.text.starts_with(&sep) {
+            note.delete(0..sep.len());
+        }
+        let me = container_el.get("Self").unwrap_or("").to_string();
+        let source = container_el.get("SourceEndnote").map(str::to_owned);
+        self.endnote_ranges.insert(me, (source, note));
+    }
+
+    /// Each story's endnote references take their text from the `EndnoteRange` they name (`EndnoteTextRange`), or the
+    /// one that names them (`SourceEndnote`). A reference with no text, or text with no reference, is reported.
+    pub(super) fn attach_endnotes(&mut self) {
+        let mut by_source: HashMap<String, String> = HashMap::new();
+        for (me, (source, _)) in &self.endnote_ranges {
+            if let Some(s) = source {
+                by_source.insert(s.clone(), me.clone());
+            }
+        }
+        for (sid, refs) in std::mem::take(&mut self.endnote_refs) {
+            for (k, (me, range)) in refs.into_iter().enumerate() {
+                let key = range.filter(|r| self.endnote_ranges.contains_key(r)).or_else(|| by_source.get(&me).cloned());
+                let Some((_, text)) = key.and_then(|r| self.endnote_ranges.remove(&r)) else {
+                    self.warnings.push(format!("endnote {me}: its text is not in the package, so the endnote is empty"));
+                    continue;
+                };
+                if let Some(note) = self.stories.get_mut(&sid).and_then(|st| st.endnotes.get_mut(k)) {
+                    Arc::make_mut(note).text = text;
+                }
+            }
+        }
+        let mut left: Vec<String> = std::mem::take(&mut self.endnote_ranges).into_keys().collect();
+        left.sort();
+        for me in left {
+            self.warnings.push(format!("endnote text {me}: no reference in the text points to it, so it was dropped"));
+        }
     }
 
     fn change_node(
@@ -375,6 +425,14 @@ impl<'r> Importer<'r> {
                     b.objects.push(designcraft_doc::AnchoredObject::new(item, position));
                     b.push(&designcraft_doc::OBJECT_MARK.to_string(), cf);
                 }
+            }
+            "Endnote" => {
+                let me = c.get("Self").unwrap_or("").to_string();
+                b.endnote_refs.push((me, c.get("EndnoteTextRange").map(str::to_owned)));
+                // The reference is raised as it is drawn, not by its range's position.
+                let mut rcf = cf.clone();
+                rcf.over.position = None;
+                b.push(&designcraft_doc::ENDNOTE_REF.to_string(), &rcf);
             }
             "Properties" | "Note" | "StoryPreference" | "InCopyExportOption" => {}
             _ => {
@@ -528,6 +586,8 @@ struct StoryBuilder {
     /// `HyperlinkTextSource` Self and the byte range of the text it wrapped (#1446).
     link_srcs: Vec<(String, usize, usize)>,
     objects: Vec<designcraft_doc::AnchoredObject>,
+    /// `Endnote` references in order: (Self, `EndnoteTextRange`).
+    endnote_refs: Vec<(String, Option<String>)>,
 }
 
 /// A cross-reference source as saved: its id, its format's id, and its text with each page number

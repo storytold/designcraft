@@ -287,6 +287,14 @@ struct Importer<'r> {
     ctx: ItemCtx,
     sections: Vec<Section>,
     footnote_options: designcraft_doc::FootnoteOptions,
+    /// `designmap.xml` › `EndnoteOption`.
+    endnote_options: designcraft_doc::EndnoteOptions,
+    /// The story marked `IsEndnoteStory`: the endnote frame's.
+    endnote_story: Option<StoryId>,
+    /// Each `EndnoteRange` read (Self → its `SourceEndnote` and its text), for the references to take.
+    endnote_ranges: HashMap<String, (Option<String>, Story)>,
+    /// Each story's `Endnote` references in order: (its Self, its `EndnoteTextRange`).
+    endnote_refs: Vec<(StoryId, Vec<(String, Option<String>)>)>,
     /// Text destination Self → anchor id.
     anchor_ids: HashMap<String, u64>,
     /// Cross-reference source Self → (story, index in its cross-references).
@@ -401,6 +409,10 @@ impl<'r> Importer<'r> {
             ctx: ItemCtx { threads: Vec::new() },
             sections: Vec::new(),
             footnote_options: Default::default(),
+            endnote_options: Default::default(),
+            endnote_story: None,
+            endnote_ranges: HashMap::new(),
+            endnote_refs: Vec::new(),
             anchor_ids: HashMap::new(),
             xref_srcs: HashMap::new(),
             link_item_srcs: HashMap::new(),
@@ -613,6 +625,10 @@ impl<'r> Importer<'r> {
             self.footnote_option(&e);
         }
         self.footnote_marks_label(root);
+        // Read before the stories: an endnote's text drops the separator these options name.
+        if let Some(e) = top.iter().filter(|node| node.kind == TopKind::Other).map(top_el).find(|e| e.local() == "EndnoteOption") {
+            self.endnote_option(&e);
+        }
         if let Some(e) = top_els_of(top, TopKind::EpubExportPreference).next() {
             self.epub_split(&e);
         }
@@ -653,12 +669,16 @@ impl<'r> Importer<'r> {
             if !source.text(|a| text_attrs::ace_char(&a.code().to_string())).is_empty() || has_body_objects(&source.children) {
                 self.stories_with_text.insert(id);
             }
+            if source.values.get("IsEndnoteStory").is_some_and(|v| v.trim() == "true") {
+                self.endnote_story = Some(id);
+            }
             pending_stories.push((id, source.clone()));
         }
         for (id, source) in pending_stories {
             let story = self.story_from_model(id, source, ParaFormat::default());
             self.stories.insert(id, story);
         }
+        self.attach_endnotes();
         self.toc = self.toc_of(top);
         self.place_index_xrefs();
         // Cross-references point at their hyperlink's destination.
@@ -914,8 +934,8 @@ impl<'r> Importer<'r> {
             stroke_styles: std::mem::take(&mut self.stroke_styles),
             articles: vec![],
             xml: Default::default(),
-            endnote_options: Default::default(),
-            endnote_story: None,
+            endnote_options: std::mem::take(&mut self.endnote_options),
+            endnote_story: self.endnote_story,
             sections: std::mem::take(&mut self.sections),
             assets: std::mem::take(&mut self.assets),
             hyperlinks: self.hyperlink_list(),
@@ -955,6 +975,8 @@ impl<'r> Importer<'r> {
         // Cross-reference text the format generates exactly is generated again; any other was
         // typed over it and is kept (needs the destinations, resolved above).
         d.drop_generated_xref_text();
+        // The endnote frame's text is generated from the endnotes, as DesignCraft shows it.
+        d.sync_endnote_story();
         Ok((d, std::mem::take(&mut self.warnings)))
     }
 }

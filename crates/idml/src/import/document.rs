@@ -235,6 +235,38 @@ impl<'r> Importer<'r> {
         }
     }
 
+    /// `designmap.xml` › `EndnoteOption` (after styles: it names the endnote title and text styles). DesignCraft's
+    /// endnote options have no marker style, marker position, restarting, scope or frame placement, so those are not
+    /// read.
+    pub(super) fn endnote_option(&mut self, e: &El) {
+        let mut o = designcraft_doc::EndnoteOptions::default();
+        if let Some(v) = e.get("StartEndnoteNumberAt").and_then(|v| v.trim().parse::<u32>().ok()) {
+            o.start_at = v.max(1);
+        }
+        if let Some(v) = e.get("EndnotePrefix") {
+            o.prefix = v.to_string();
+        }
+        if let Some(v) = e.get("EndnoteSuffix") {
+            o.suffix = v.to_string();
+        }
+        if let Some(v) = e.get("EndnoteSeparatorText") {
+            o.separator = v.to_string();
+        }
+        if let Some(v) = e.get("EndnoteTitle") {
+            o.heading = v.to_string();
+        }
+        if let Some(r) = e.get("EndnoteTitleStyle") {
+            o.heading_style = self.para_style_ref(r);
+        }
+        if let Some(r) = e.get("EndnoteTextStyle") {
+            o.para_style = self.para_style_ref(r);
+        }
+        if let Some(v) = e.prop("EndnoteNumberingStyle") {
+            o.style = names::note_style_in(v.trim());
+        }
+        self.endnote_options = o;
+    }
+
     /// Preferences › `FootnoteOption` (after styles: it names the footnote text and marker styles).
     pub(super) fn footnote_option(&mut self, e: &El) {
         let values = craft_idml::model::FootnotePreferences::from_el(&crate::xml::to_craft(e));
