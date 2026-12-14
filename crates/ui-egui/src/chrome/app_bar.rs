@@ -78,19 +78,49 @@ mod framework {
     use craft_ui_widgets::text::TextField;
     use std::cell::RefCell;
 
-    /// 128 px stable full-bleed rounded tile (`#7bb51c` field): sharp at icon size on HiDPI displays.
+    /// 128 px stable full-bleed rounded tile (`#7bb51c` field), averaged down to `ICON_TEXTURE_SIDE` when decoded.
     const STABLE_ICON_PNG: &[u8] = include_bytes!("../../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.designcraft.png");
-    /// 256 px nightly full-bleed rounded tile (`#26400f` field), matching the window and taskbar icon.
+    /// 256 px nightly full-bleed rounded tile (`#26400f` field), matching the window and taskbar icon, averaged down
+    /// to `ICON_TEXTURE_SIDE` when decoded.
     const NIGHTLY_ICON_PNG: &[u8] = include_bytes!("../../../../assets/app-icon/designcraft-nightly.png");
     const STABLE_ICON_KEY: u64 = 0x6465_7369_676e_6372;
     const NIGHTLY_ICON_KEY: u64 = 0x6465_7369_676e_6e74;
+
+    /// The side of the icon texture in pixels: twice the bar's icon side at 1x, so the store's linear sampling blends
+    /// every source pixel there, and one texel to a pixel at 2x.
+    const ICON_TEXTURE_SIDE: usize = 32;
+
+    /// `src`, `w` x `h` premultiplied RGBA, averaged down by whole boxes of source pixels to `side` x `side`.
+    /// Sampling a large tile at icon size would skip most of its pixels; the box average keeps them all.
+    fn box_downscale(src: &[u8], w: usize, h: usize, side: usize) -> egui::ColorImage {
+        let mut pixels = Vec::with_capacity(side * side);
+        for y in 0..side {
+            let (y0, y1) = (y * h / side, ((y + 1) * h / side).max(y * h / side + 1).min(h));
+            for x in 0..side {
+                let (x0, x1) = (x * w / side, ((x + 1) * w / side).max(x * w / side + 1).min(w));
+                let mut sum = [0_u32; 4];
+                for sy in y0..y1 {
+                    for sx in x0..x1 {
+                        let at = (sy * w + sx) * 4;
+                        for (acc, v) in sum.iter_mut().zip(&src[at..at + 4]) {
+                            *acc += u32::from(*v);
+                        }
+                    }
+                }
+                let n = ((y1 - y0) * (x1 - x0)) as u32;
+                let avg = |c: u32| ((c + n / 2) / n) as u8;
+                pixels.push(egui::Color32::from_rgba_premultiplied(avg(sum[0]), avg(sum[1]), avg(sum[2]), avg(sum[3])));
+            }
+        }
+        egui::ColorImage { size: [side, side], source_size: egui::vec2(side as f32, side as f32), pixels }
+    }
 
     fn decode_icon(png: &[u8]) -> egui::ColorImage {
         if let Some(pm) = designcraft_render::decode_pixmap(png) {
             let (w, h) = (usize::from(pm.width()), usize::from(pm.height()));
             let bytes = pm.data_as_u8_slice();
-            if w > 0 && h > 0 && bytes.len() == w.saturating_mul(h).saturating_mul(4) {
-                return egui::ColorImage::from_rgba_premultiplied([w, h], bytes);
+            if w >= ICON_TEXTURE_SIDE && h >= ICON_TEXTURE_SIDE && bytes.len() == w.saturating_mul(h).saturating_mul(4) {
+                return box_downscale(bytes, w, h, ICON_TEXTURE_SIDE);
             }
         }
         egui::ColorImage::filled([1, 1], egui::Color32::TRANSPARENT)
