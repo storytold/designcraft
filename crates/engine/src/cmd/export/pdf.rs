@@ -82,7 +82,7 @@ pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
 
 /// Every page sharing a spread with one of `pages` (0-based), for an export that puts whole
 /// spreads on a sheet. The pages come back in document order.
-fn with_their_spreads(d: &designcraft_doc::Document, pages: &[usize]) -> Vec<usize> {
+pub(crate) fn with_their_spreads(d: &designcraft_doc::Document, pages: &[usize]) -> Vec<usize> {
     let spreads: std::collections::BTreeSet<usize> = pages.iter().filter_map(|p| d.page_loc(*p)).map(|(si, _)| si).collect();
     if spreads.is_empty() {
         return pages.to_vec();
