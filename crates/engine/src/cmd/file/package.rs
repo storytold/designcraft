@@ -124,7 +124,12 @@ pub(crate) fn keep_font_scope(now: &designcraft_doc::Document, to: &mut Arc<desi
 fn load_fonts(s: &mut Session, index: usize, fonts: Vec<(String, Vec<u8>)>) -> Result<(usize, Vec<String>)> {
     let r = FontDb::global().load_document_font_files(fonts);
     attach_fonts(s, index, &r)?;
-    Ok((r.faces, r.skipped.into_iter().map(|w| format!("{DOCUMENT_FONTS_FOLDER}: {w}")).collect()))
+    Ok((r.faces, font_warnings(r.skipped)))
+}
+
+/// The notes on the font files a load skipped, as warnings.
+fn font_warnings(skipped: Vec<String>) -> Vec<String> {
+    skipped.into_iter().map(|w| format!("{DOCUMENT_FONTS_FOLDER}: {w}")).collect()
 }
 
 /// `file.openPackage {files: [{path, base64}]}`: open the package's document (see
@@ -156,7 +161,8 @@ fn open_with_fonts(s: &mut Session, path: &str, bytes: &[u8], fonts: Vec<(String
 
 /// `font.loadDocumentFonts {files: [{path, base64}], index?}`: the fonts of a folder handed over
 /// become the fonts of document `index` (by default the active one; see [`folder_fonts`]): for a
-/// document opened by itself, in a browser that can't look beside it.
+/// document opened by itself, in a browser that can't look beside it. When none of them loads,
+/// the document keeps the fonts it had and the command fails, naming why each was skipped.
 pub(super) fn load_document_fonts(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "font.loadDocumentFonts";
     let files = files_param(ID, p)?;
@@ -171,8 +177,20 @@ pub(super) fn load_document_fonts(s: &mut Session, p: &Value) -> Result<Value> {
     if fonts.is_empty() {
         return Err(bad(ID, format!("no font files (.ttf, .otf, .ttc, .otc) in the folder or its {DOCUMENT_FONTS_FOLDER} folder")));
     }
-    let (faces, warnings) = load_fonts(s, index, fonts)?;
-    Ok(json!({"documentFonts": faces, "warnings": warnings}))
+    let mut r = FontDb::global().load_document_font_files(fonts);
+    let warnings = font_warnings(std::mem::take(&mut r.skipped));
+    if r.faces == 0 {
+        // Nothing usable: the document keeps the fonts, layout and saved state it had.
+        return Err(bad(
+            ID,
+            format!(
+                "no usable fonts in the folder, so the document keeps the fonts it had; choose a folder with fonts DesignCraft can read ({})",
+                warnings.join("; ")
+            ),
+        ));
+    }
+    attach_fonts(s, index, &r)?;
+    Ok(json!({"documentFonts": r.faces, "warnings": warnings}))
 }
 
 /// Whether `bytes` are a zipped package: a zip that is neither an IDML package nor a DesignCraft

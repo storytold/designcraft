@@ -211,6 +211,26 @@ fn document_fonts_stay_through_undo_and_redo() {
     assert_eq!(font_entry(&mut s, FAMILY)["missing"], false, "after redo");
 }
 
+/// A folder none of whose fonts loads leaves the document as it was: the fonts it had still set
+/// its text, it isn't drawn again, it stays saved, and the error says why each file was skipped.
+#[test]
+fn a_folder_without_a_usable_font_keeps_the_fonts_the_document_had() {
+    const FAMILY: &str = "Package Kept Test Family";
+    let mut s = Session::new();
+    s.execute("file.openBytes", &json!({"name": "Issue.designcraft", "base64": base64_encode(&document_bytes(FAMILY))})).unwrap();
+    s.execute("font.loadDocumentFonts", &json!({"files": files(&[("Document Fonts/f.ttf", &font(FAMILY))])})).unwrap();
+    let (revision, scope, cache) = (s.doc().unwrap().revision, s.doc().unwrap().doc.font_scope, s.cache.clone());
+    let e = s.execute("font.loadDocumentFonts", &json!({"files": files(&[("Document Fonts/broken.ttf", b"not a font")])})).unwrap_err().to_string();
+    assert!(e.contains("no usable fonts") && e.contains("broken.ttf"), "{e}");
+    let st = s.doc().unwrap();
+    assert!(!st.is_dirty(), "still saved");
+    assert_eq!(st.revision, revision, "not drawn again");
+    assert_eq!(st.doc.font_scope, scope, "the same fonts");
+    assert!(std::sync::Arc::ptr_eq(&s.cache, &cache), "the layout composed with them is kept");
+    let f = font_entry(&mut s, FAMILY);
+    assert_eq!((f["missing"].clone(), f["source"].clone()), (json!(false), json!("document")), "{f}");
+}
+
 /// File › Package writes a document font handed over as contents from those contents, never
 /// from a file at the path it was handed over under.
 #[cfg(not(target_arch = "wasm32"))]
