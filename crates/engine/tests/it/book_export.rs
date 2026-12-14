@@ -112,3 +112,61 @@ fn outside_callers_are_refused_unknown_keys() {
         "bookmarksPanel": false, "advanceSeconds": 0});
     check_params("book.exportPdf", &documented).unwrap();
 }
+
+fn has(pdf: &[u8], needle: &str) -> bool {
+    String::from_utf8_lossy(pdf).contains(needle)
+}
+
+/// With the default options a merge is what it was before the options came: the pages have no
+/// trim or bleed box of their own to carry over (the sheet is the page), so none appears.
+#[test]
+fn a_merge_with_the_default_options_adds_no_page_boxes() {
+    let (_d, mut s) = book();
+    for p in [json!({}), json!({"compressImages": true, "flatten": "low"})] {
+        let (r, pdf) = export(&mut s, p.clone());
+        assert_eq!(r["pages"], 5);
+        assert!(!has(&pdf, "/TrimBox") && !has(&pdf, "/BleedBox"), "{p}");
+    }
+    // Printer's marks give each page a trim inside its sheet, which the merge keeps.
+    let (_, pdf) = export(&mut s, json!({"marks": true}));
+    assert!(has(&pdf, "/TrimBox") && has(&pdf, "/BleedBox"));
+}
+
+/// A book of one chapter is that chapter as File > Export to PDF writes it (so with its title, dates
+/// and viewer preferences), not a copy of its pages.
+#[test]
+fn a_book_of_one_chapter_is_the_chapter_exported_as_a_file() {
+    let (d, mut s) = book();
+    let path = d.path().join("a.designcraft").to_string_lossy().to_string();
+    s.execute("book.remove", &json!({"index": 1})).unwrap();
+    for p in [json!({"created": 0}), json!({"created": 0, "bleed": true, "marks": true, "spreads": true, "title": "T"})] {
+        let (_, book_pdf) = export(&mut s, p.clone());
+        let mut f = Session::new();
+        f.execute("file.open", &json!({"path": path})).unwrap();
+        let r = f.execute("file.exportPdf", &p).unwrap();
+        assert_eq!(book_pdf, base64_decode(r["base64"].as_str().unwrap()), "{p}");
+        assert!(has(&book_pdf, "/Title") && has(&book_pdf, "/DisplayDocTitle"), "{p}");
+    }
+}
+
+/// File > Export to PDF warns about characters drawn as the font's missing-glyph box; so does the
+/// book export, for each chapter, with its file.
+#[test]
+fn characters_a_chapter_draws_as_missing_glyph_boxes_are_warned_about_with_its_file() {
+    let (d, mut s) = book();
+    let path = d.path().join("b.designcraft").to_string_lossy().to_string();
+    s.execute("file.open", &json!({"path": path})).unwrap();
+    s.execute("frame.create", &json!({"rect": [72, 300, 400, 400], "content": "text", "text": "Hello 漢字 ☃ 😀 world"})).unwrap();
+    let on_file = s.execute("file.exportPdf", &json!({})).unwrap()["warnings"].clone();
+    assert!(on_file.as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("missing-glyph")), "{on_file}");
+    s.execute("file.save", &json!({})).unwrap();
+    s.execute("file.close", &json!({})).unwrap();
+    let missing = |r: &Value| -> Vec<String> {
+        r["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).filter(|w| w.contains("missing-glyph")).map(str::to_string).collect()
+    };
+    let merged = missing(&export(&mut s, json!({})).0);
+    assert!(merged.len() == 1 && merged[0].starts_with(&path), "{merged:?}");
+    // Only for the pages that are exported: the frame is on the first page of the second chapter.
+    assert_eq!(missing(&export(&mut s, json!({"pages": "4"})).0).len(), 1);
+    assert!(missing(&export(&mut s, json!({"pages": "1-3,5"})).0).is_empty());
+}

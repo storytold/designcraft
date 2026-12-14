@@ -32,11 +32,12 @@ fn merge_pdfs_inner(parts: &[(Vec<u8>, Vec<(f32, f32)>)], title: Option<&str>) -
                     let r = source.raw().get::<craft_pdf::syntax::object::Rect>(key)?;
                     krilla::geom::Rect::from_ltrb(r.x0 as f32, h - r.y1 as f32, r.x1 as f32, h - r.y0 as f32)
                 };
-                if let Some(r) = page_box(b"TrimBox") {
-                    settings = settings.with_trim_box(Some(r));
-                }
-                if let Some(r) = page_box(b"BleedBox") {
-                    settings = settings.with_bleed_box(Some(r));
+                let (trim, bleed) = (page_box(b"TrimBox"), page_box(b"BleedBox"));
+                // A page whose boxes are the whole sheet (no bleed, no marks) had none in a merge
+                // before they were carried over, and gets none now.
+                let inside = |r: &krilla::geom::Rect| r.width() < w - 0.01 || r.height() < h - 0.01;
+                if trim.iter().chain(bleed.iter()).any(inside) {
+                    settings = settings.with_trim_box(trim).with_bleed_box(bleed);
                 }
             }
             let mut page = pdf.start_page_with(settings);

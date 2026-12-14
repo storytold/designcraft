@@ -508,7 +508,7 @@ fn export_pdf_with(s: &Session, p: &Value, mut read: impl FnMut(&str) -> Result<
         }
         let (options, cache) = (Value::Object(options), designcraft_compose::Cache::new());
         let r = super::export::pdf_report(&d, &cache, &options)?;
-        let unfit = super::export::unfit_text_warnings(&d, &cache, &options)?;
+        let unfit = super::export::content_warnings(&d, &cache, &options)?;
         warnings.extend(r.warnings.into_iter().chain(unfit).map(|w| format!("{path}: {w}")));
         if merge && d.spreads.iter().any(|sp| sp.pages.iter().any(|pg| pg.transition.is_some())) {
             warnings.push(format!("{path}: page transitions are lost when chapters are merged"));

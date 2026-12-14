@@ -15,9 +15,9 @@ mod registry;
 #[cfg(test)]
 use flatten::{rasterize_effects, shadow_coverage};
 pub(crate) use pdf::{check_pdf_options, pdf_report, with_their_spreads};
-pub(crate) use pdf::{flatten_ppi, options, print_pdf};
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use pdf::{pages_param, pdf_export, unfit_text_warnings};
+pub(crate) use pdf::{content_warnings, pages_param, pdf_export};
+pub(crate) use pdf::{flatten_ppi, options, print_pdf};
 pub use registry::specs;
 
 #[cfg(test)]

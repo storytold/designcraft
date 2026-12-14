@@ -129,6 +129,11 @@ fn parent_item_pages(d: &Document, item: designcraft_doc::ItemId) -> Option<Vec<
 /// no box in the file. A frame anchored in text is on the pages of the frame that holds it, and a
 /// frame on a parent page is checked on each page that shows it, as that page composes it.
 pub fn missing_glyph_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<String> {
+    s.active().map(|st| missing_glyph_warnings_in(&st.doc, &s.cache, pages)).unwrap_or_default()
+}
+
+/// [`missing_glyph_warnings`] for a document that need not be open.
+pub(crate) fn missing_glyph_warnings_in(d: &Document, cache: &Cache, pages: Option<&[usize]>) -> Vec<String> {
     type Found = Vec<(FaceRef, Vec<char>, designcraft_doc::ItemId, Vec<usize>)>;
     // One report per frame, font and characters, with every page it is on.
     fn add(found: &mut Found, face: FaceRef, chars: Vec<char>, item: designcraft_doc::ItemId, on: &[usize]) {
@@ -144,21 +149,19 @@ pub fn missing_glyph_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<Strin
             None => found.push((face, chars, item, on.to_vec())),
         }
     }
-    let Some(st) = s.active() else { return vec![] };
-    let d = &st.doc;
     let exported = |p: &usize| pages.is_none_or(|sel| sel.contains(p));
     // The text frames PDF export draws, anchored ones included.
-    let (_, printed) = white_overprint::printed(&s.cache, d);
+    let (_, printed) = white_overprint::printed(cache, d);
     let mut found = Found::new();
     for story in d.stories.values() {
         let parents: Vec<_> = story.frames.iter().filter_map(|f| parent_item_pages(d, *f).map(|ps| (*f, ps))).collect();
         if parents.is_empty() {
             let mut missing = Vec::new();
-            missing_glyphs(&s.cache.get(d, story.id, None), None, 0, &mut missing);
+            missing_glyphs(&cache.get(d, story.id, None), None, 0, &mut missing);
             for (face, chars, item) in missing.into_iter().filter(|(_, _, item)| printed.contains_key(item)) {
                 // `Document::find` has no anchored frames: they are found through their host, which
                 // can itself be on a parent page.
-                let on = match overset_location(d, &s.cache, item) {
+                let on = match overset_location(d, cache, item) {
                     Some((host, _, ps)) => parent_item_pages(d, host).unwrap_or(ps),
                     None => vec![],
                 };
@@ -174,7 +177,7 @@ pub fn missing_glyph_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<Strin
         showing.dedup();
         for page in showing {
             let mut missing = Vec::new();
-            missing_glyphs(&s.cache.get(d, story.id, Some(page)), None, 0, &mut missing);
+            missing_glyphs(&cache.get(d, story.id, Some(page)), None, 0, &mut missing);
             for (face, chars, item) in missing {
                 let on_page = parents.iter().any(|(f, ps)| *f == item && ps.contains(&page));
                 if on_page && printed.contains_key(&item) {

@@ -1059,7 +1059,12 @@ mod book_workflow_tests {
         let ran = &h.state().app.session.journal[start..];
         assert_eq!(ran.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["book.paginate", "book.syncStyles", "book.exportPdf"]);
         assert_eq!([&ran[0].1, &ran[1].1], [&json!({}), &json!({})]);
-        assert_eq!(ran[2].1["path"], pdf);
+        // The dialog's untouched options, then the file it was saved to.
+        assert_eq!(
+            ran[2].1,
+            json!({"standard": "none", "compressImages": false, "spreads": false, "bleed": true, "tagged": false,
+                "marks": {"crop": false, "bleed": false, "pageInfo": false, "weight": 0.25, "offset": 6.0}, "flatten": false, "path": pdf})
+        );
         unchanged(&h, &before);
     }
 

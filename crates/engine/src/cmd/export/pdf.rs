@@ -90,13 +90,19 @@ pub(crate) fn with_their_spreads(d: &designcraft_doc::Document, pages: &[usize])
     (0..d.page_count()).filter(|p| d.page_loc(*p).is_some_and(|(si, _)| spreads.contains(&si))).collect()
 }
 
-/// Text the pages exported with options `p` have no room for is not in the file: say so, as
-/// preflight does (#1465). A spread export puts the whole spread on the sheet, so choosing page 2
+/// What the pages exported with options `p` lose or draw wrongly, as warnings: the text they have
+/// no room for (#1465) and the characters drawn as the font's missing-glyph box (#3339).
+///
+/// Text the pages have no room for is not in the file: say so, as preflight does. A spread export puts the whole spread on the sheet, so choosing page 2
 /// exports page 3 as well and page 3's overset is as absent from the file as page 2's would be.
 /// The selection is widened to the spreads it touches before the warnings are collected (noted
 /// in review).
-pub(crate) fn unfit_text_warnings(d: &designcraft_doc::Document, cache: &designcraft_compose::Cache, p: &Value) -> Result<Vec<String>> {
-    Ok(crate::cmd::preflight::overset_warnings_in(d, cache, warned_pages(d, p)?.as_deref()))
+pub(crate) fn content_warnings(d: &designcraft_doc::Document, cache: &designcraft_compose::Cache, p: &Value) -> Result<Vec<String>> {
+    let pages = warned_pages(d, p)?;
+    let mut out = crate::cmd::preflight::overset_warnings_in(d, cache, pages.as_deref());
+    // Characters drawn as the font's missing-glyph box are in the file as boxes (#3339).
+    out.extend(crate::cmd::preflight::missing_glyph_warnings_in(d, cache, pages.as_deref()));
+    Ok(out)
 }
 
 /// The pages (0-based) whose problems an export with options `p` warns about, `None` for all:
@@ -108,10 +114,7 @@ fn warned_pages(d: &designcraft_doc::Document, p: &Value) -> Result<Option<Vec<u
 
 pub(super) fn export_pdf(s: &mut Session, p: &Value) -> Result<Value> {
     let mut r = pdf_export(s, p)?;
-    r.warnings.extend(unfit_text_warnings(&s.doc()?.doc, &s.cache, p)?);
-    // Characters drawn as the font's missing-glyph box are in the file as boxes (#3339).
-    let warn_pages = warned_pages(&s.doc()?.doc, p)?;
-    r.warnings.extend(crate::cmd::preflight::missing_glyph_warnings(s, warn_pages.as_deref()));
+    r.warnings.extend(content_warnings(&s.doc()?.doc, &s.cache, p)?);
     match str_param(p, "path") {
         Some(path) => {
             write_file(path, &r.bytes)?;
