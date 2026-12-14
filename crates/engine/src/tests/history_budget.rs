@@ -254,7 +254,7 @@ fn the_running_history_count_never_drifts_from_a_recount() {
             let len = text(&s, sid).len();
             let at = r.n(len + 1);
             let sel = |s: &mut Session, a: usize, b: usize| s.execute("text.select", &json!({"story": sid.0, "anchor": a, "focus": b})).unwrap();
-            let op = r.n(14);
+            let op = r.n(20);
             match op {
                 0..=3 => {
                     sel(&mut s, at, at);
@@ -288,6 +288,19 @@ fn the_running_history_count_never_drifts_from_a_recount() {
                         sids.retain(|(u, _)| *u != uid);
                         sids.push((uid, sid));
                     }
+                }
+                // A gesture: begin, preview (more than once: each replaces the last), cancel or
+                // commit it, or cancel the one of another document.
+                14 => drop(s.begin_interaction("test")),
+                15 | 16 => {
+                    let typed = ["x", "yy", "é"][r.n(3)];
+                    drop(s.preview("text.insert", json!({"text": typed})));
+                }
+                17 => s.cancel_interaction(),
+                18 => drop(s.commit_interaction()),
+                19 => {
+                    let uid = s.docs[r.n(s.docs.len())].uid;
+                    s.cancel_interaction_of(uid);
                 }
                 _ => {
                     sel(&mut s, at, at);
@@ -359,4 +372,74 @@ fn rewriting_link_data_in_the_history_leaves_the_running_count_exact() {
         assert!(d.acct_is_exact());
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Deleting text does not shrink the story's buffers. The step recorded by the next edit holds that
+/// story as it was, allocation and all, so the count must charge what the step keeps allocated.
+#[test]
+fn a_step_is_charged_for_the_capacity_a_delete_left_in_its_story() {
+    let mut s = Session::new();
+    let sid = open(&mut s, 2000);
+    let len = text(&s, sid).len();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 4, "focus": len})).unwrap();
+    s.execute("text.delete", &json!({})).unwrap();
+    let kept = s.active().unwrap().doc.story(sid).unwrap();
+    assert!(kept.text.len() < len / 100, "most of the text is gone");
+    assert!(kept.text.capacity() > len / 2, "the delete left the buffer allocated: {}", kept.text.capacity());
+    let allocated = kept.owned_bytes();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    type_keys(&mut s, 1);
+    // The step just recorded holds the story as the delete left it.
+    let step = *step_sizes_of(&s).last().unwrap();
+    assert!(step >= allocated, "the step is charged {step} bytes for a story that keeps {allocated} allocated");
+    assert!(step > len / 2, "the step is charged for the retained buffer: {step} bytes, deleted {len}");
+    assert!(s.active().unwrap().acct_is_exact());
+}
+
+fn step_sizes_of(s: &Session) -> Vec<usize> {
+    let d = s.active().unwrap();
+    crate::step_bytes(&d.history.undo, &d.doc)
+}
+
+/// A preview's document is dropped when the preview is replaced or cancelled. The count must not
+/// take a later document at the same address for the one it sized the top steps against.
+#[test]
+fn the_count_does_not_mistake_a_new_document_for_a_dropped_one_at_its_address() {
+    let mut reused = 0;
+    for _ in 0..20 {
+        let mut s = Session::new();
+        open(&mut s, 50);
+        type_keys(&mut s, 3);
+        let st = s.active_mut().unwrap();
+        st.acct_sync();
+        // A document that is live for a moment (a preview), is sized against, and is dropped. It
+        // shares every story with the newest step, so that step's size is 0 against it.
+        let snapshot = st.doc.clone();
+        let shown = (*st.history.undo.last().unwrap().doc).clone();
+        st.doc = std::sync::Arc::new(shown);
+        st.acct_sync();
+        assert!(st.acct_is_exact());
+        let gone = std::sync::Arc::as_ptr(&st.doc) as usize;
+        st.doc = snapshot.clone();
+        // New documents, until one is allocated where the dropped one was.
+        let mut held = vec![];
+        let mut found = None;
+        for _ in 0..4096 {
+            let a = std::sync::Arc::new((*snapshot).clone());
+            if std::sync::Arc::as_ptr(&a) as usize == gone {
+                found = Some(a);
+                break;
+            }
+            held.push(a);
+        }
+        if let Some(a) = found {
+            reused += 1;
+            let st = s.active_mut().unwrap();
+            st.doc = a;
+            st.acct_sync();
+            assert!(st.acct_is_exact(), "sized against a document that is gone");
+        }
+    }
+    // Where the allocator never hands the address out again nothing was tested; say so.
+    eprintln!("address reused in {reused} of 20 attempts");
 }
