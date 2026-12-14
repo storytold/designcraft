@@ -80,9 +80,9 @@ impl Dispatcher {
             match &event {
                 Event::Key { pressed: true, repeat: false, .. } => {
                     let raw_in = key_input(&event, platform, input);
-                    // Only adjust Cmd non-letter chords (Period/Comma physical fallback for German/Estonian/Nordic);
-                    // leaves logical letters (Dvorak V/W) and plain symbol shortcuts (Dvorak '=' on CloseBracket) intact.
-                    let key_in = if raw_in.mods.cmd && !raw_in.typed.is_some_and(Key::is_letter) { self.layout.adjust(raw_in, "") } else { raw_in };
+                    // Only adjust the Shift chords whose shifted character moved off the physical Period and Comma keys
+                    // (German, Estonian, Nordic); every other press keeps the character it typed.
+                    let key_in = if types_shifted_period_or_comma_symbol(&raw_in) { self.layout.adjust(raw_in, "") } else { raw_in };
                     let held = key_in.mods;
                     if let Some(chord) = self.layout.resolve(&key_in) {
                         let plain_clip = is_plain_clipboard(chord.key, chord.mods);
@@ -210,6 +210,15 @@ fn key_input(event: &Event, platform: Platform, input: &InputState) -> KeyInput 
         key.latin = input.latin_layout_char(*physical);
     }
     key
+}
+
+/// Whether a Cmd+Shift press typed ':' on the physical Period key or ';' on the physical Comma key, as layouts where
+/// Shift+. and Shift+, type those do. Such a press is the Period or Comma shortcut; on other layouts the same keys type
+/// ';' or '.' for shortcuts of their own.
+fn types_shifted_period_or_comma_symbol(input: &KeyInput) -> bool {
+    input.mods.cmd
+        && input.mods.shift
+        && matches!((input.typed, input.physical), (Some(Key::Colon), Some(Key::Period)) | (Some(Key::Semicolon), Some(Key::Comma)))
 }
 
 /// For each clipboard key press whose clipboard event comes later in the frame, as the web build sends them: the index of
@@ -406,6 +415,37 @@ mod tests {
             }
             assert_eq!(run(EguiKey::Semicolon, EguiKey::Semicolon, cmd, &Active::NONE), ["view.guides"]);
             assert_eq!(run(EguiKey::Colon, EguiKey::Semicolon, cmd_shift, &Active::NONE), ["view.snapToGuides"]);
+        }
+    }
+
+    /// On French and Belgian AZERTY the physical Comma key types ';' and '.' with Shift, and the physical Period key
+    /// types ':' and '/' with Shift. These presses keep the character they typed.
+    #[test]
+    fn azerty_comma_and_period_presses_keep_their_typed_character() {
+        let catalog = || {
+            vec![
+                CommandDef::new("view.guides", "Show/Hide Guides", Scope::app()).with_default(Binding::parse("Cmd+;").unwrap()),
+                CommandDef::new("view.lockGuides", "Lock Guides", Scope::app()).with_default(Binding::parse("Cmd+Alt+;").unwrap()),
+                CommandDef::new("type.sizeUp", "Increase Point Size", Scope::app()).with_default(Binding::parse("Cmd+Shift+.").unwrap()),
+                CommandDef::new("type.sizeDown", "Decrease Point Size", Scope::app()).with_default(Binding::parse("Cmd+Shift+,").unwrap()),
+            ]
+        };
+        for platform in [Platform::Linux, Platform::Mac] {
+            let km = Keymap::new(catalog(), Scopes::new(), platform);
+            let cmd = Mods::CMD.to_egui(platform);
+            let cmd_alt = Mods { cmd: true, alt: true, ..Mods::NONE }.to_egui(platform);
+            let cmd_shift = Mods { cmd: true, shift: true, ..Mods::NONE }.to_egui(platform);
+            let run = |key, physical, modifiers| {
+                let mut d = Dispatcher::new();
+                let mut input = InputState::default();
+                input.events = vec![Event::Key { key, physical_key: Some(physical), pressed: true, repeat: false, modifiers }];
+                let hits = d.dispatch_filtered(&mut input, &km, &Active::NONE, |_| true);
+                hits.into_iter().map(|h| h.command.id).collect::<Vec<_>>()
+            };
+            assert_eq!(run(EguiKey::Semicolon, EguiKey::Comma, cmd), ["view.guides"], "{platform:?}");
+            assert_eq!(run(EguiKey::Semicolon, EguiKey::Comma, cmd_alt), ["view.lockGuides"], "{platform:?}");
+            assert_eq!(run(EguiKey::Period, EguiKey::Comma, cmd_shift), ["type.sizeUp"], "{platform:?}");
+            assert!(run(EguiKey::Slash, EguiKey::Period, cmd_shift).is_empty(), "{platform:?}");
         }
     }
 
