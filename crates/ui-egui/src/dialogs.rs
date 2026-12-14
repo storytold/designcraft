@@ -1823,18 +1823,21 @@ fn seed_text_frame_options(app: &DesignApp, d: &mut Dialog) {
         m.insert("inset".into(), json!(format_measure(o.inset[0], units)));
     }
     d.fields.insert("_shaped".into(), json!(shaped));
-    // Footnotes: the frame's own options, or the document's while it has none.
+    // Footnotes: the frame's own options, or the document's while it has none, with their exact points so values left
+    // alone are not rounded to what the fields show. The document's are kept to show while the frame's own are off.
     if let Value::Object(m) = &mut shown {
         let doc = app.session.active().map(|s| s.doc.footnote_options.clone()).unwrap_or_default();
-        let f = o.footnotes.unwrap_or(designcraft_doc::FrameFootnotes {
-            span_columns: doc.span_columns,
-            min_spacing: doc.space_before,
-            space_between: doc.space_between,
-        });
+        let doc = designcraft_doc::FrameFootnotes { span_columns: doc.span_columns, min_spacing: doc.space_before, space_between: doc.space_between };
         m.insert("frameFootnotes".into(), json!(o.footnotes.is_some()));
-        m.insert("footnoteSpan".into(), json!(f.span_columns));
-        m.insert("footnoteMinSpacing".into(), json!(format_measure(f.min_spacing, units)));
-        m.insert("footnoteSpaceBetween".into(), json!(format_measure(f.space_between, units)));
+        for (k, v) in footnote_fields(&o.footnotes.unwrap_or(doc), units) {
+            if k.starts_with("_pt.") {
+                d.fields.insert(k, v);
+            } else {
+                m.insert(k, v);
+            }
+        }
+        d.fields.insert(FOOTNOTES_DOC.into(), Value::Object(footnote_fields(&doc, units)));
+        d.fields.insert(FOOTNOTES_OWN_SHOWN.into(), json!(o.footnotes.is_some()));
     }
     if let Some(targets) = typing_frame_ids(app) {
         d.fields.entry("_targets").or_insert(targets);
@@ -2229,6 +2232,50 @@ fn text_frame_baseline_grid(d: &Dialog, bad: &dyn Fn(&str) -> String) -> Result<
     Ok(Some(Value::Object(g)))
 }
 
+/// Text Frame Options › Footnotes: the document's options, as fields, shown while the frame's own are off.
+const FOOTNOTES_DOC: &str = "_footnotesDoc";
+/// Whether the footnote fields show the frame's own options (else the document's).
+const FOOTNOTES_OWN_SHOWN: &str = "_footnotesOwnShown";
+/// The frame's own options as last shown, kept while the document's are shown, to come back when turned on again.
+const FOOTNOTES_DRAFT: &str = "_footnotesDraft";
+/// The fields of the footnote options, with the exact points of each measure.
+const FOOTNOTE_KEYS: [&str; 5] = ["footnoteSpan", "footnoteMinSpacing", "_pt.footnoteMinSpacing", "footnoteSpaceBetween", "_pt.footnoteSpaceBetween"];
+
+/// Footnote options as the dialog's fields: shown text in `units` and the exact points beside each measure.
+fn footnote_fields(f: &designcraft_doc::FrameFootnotes, units: Unit) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("footnoteSpan".into(), json!(f.span_columns));
+    for (k, points) in [("footnoteMinSpacing", f.min_spacing), ("footnoteSpaceBetween", f.space_between)] {
+        m.insert(k.into(), json!(format_measure(points, units)));
+        m.insert(format!("_pt.{k}"), json!(points));
+    }
+    m
+}
+
+/// After "Use Custom Footnote Options" changes, the footnote fields show what applies: the document's options while it
+/// is off (the frame's draft kept aside), the frame's draft again when it is turned back on (the document's, as a start,
+/// for a frame that had none).
+pub(super) fn show_effective_footnotes(d: &mut Dialog) {
+    let own = d.b("frameFootnotes");
+    let Some(shown_own) = d.fields.get(FOOTNOTES_OWN_SHOWN).and_then(Value::as_bool) else { return };
+    if own == shown_own {
+        return;
+    }
+    if !own {
+        let draft: Map<String, Value> = FOOTNOTE_KEYS.iter().filter_map(|k| d.fields.get(*k).map(|v| ((*k).to_owned(), v.clone()))).collect();
+        d.fields.insert(FOOTNOTES_DRAFT.into(), Value::Object(draft));
+    }
+    if let Some(Value::Object(values)) = d.fields.get(if own { FOOTNOTES_DRAFT } else { FOOTNOTES_DOC }).cloned() {
+        for k in FOOTNOTE_KEYS {
+            match values.get(k) {
+                Some(v) => d.fields.insert(k.into(), v.clone()),
+                None => d.fields.remove(k),
+            };
+        }
+    }
+    d.fields.insert(FOOTNOTES_OWN_SHOWN.into(), json!(own));
+}
+
 /// The frame's own footnote options of Text Frame Options: `None` if nothing about them was edited, else off (null) or
 /// the fields the user changed (all of them when they are turned on, since they show the document's).
 fn text_frame_footnotes(d: &Dialog, bad: &dyn Fn(&str) -> String) -> Result<Option<Value>, String> {
@@ -2257,6 +2304,7 @@ fn text_frame_footnotes(d: &Dialog, bad: &dyn Fn(&str) -> String) -> Result<Opti
 
 fn confirm_text_frame_options(app: &mut DesignApp, d: &mut Dialog) -> Result<Value, String> {
     seed_text_frame_options(app, d);
+    show_effective_footnotes(d);
     // The preview goes from its document; the options are set once, as one undo step. The dialog
     // keeps that document, so a refused value does not move the preview elsewhere.
     if d.fields.contains_key(PREVIEWED) {

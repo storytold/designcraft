@@ -1598,9 +1598,10 @@ fn round_trips_footnotes_and_options() {
     d.footnote_options.prefix = "[".into();
     d.footnote_options.rule.width = 100.0;
     d.footnote_options.space_before = 4.0;
-    // The frame's own footnote options (Text Frame Options > Footnotes) come back too.
+    // The frame's own footnote options (Text Frame Options > Footnotes) come back too, a spacing the command accepts
+    // above 10000 pt as well.
     let frame = d.story(sid).unwrap().frames[0];
-    let own = designcraft_doc::FrameFootnotes { span_columns: true, min_spacing: 14.0, space_between: 8.0 };
+    let own = designcraft_doc::FrameFootnotes { span_columns: true, min_spacing: 12_000.0, space_between: 8.0 };
     d.item_mut(frame).unwrap().text_frame_mut().unwrap().options.footnotes = Some(own);
     d.check().unwrap();
     let bytes = export_idml(&d);

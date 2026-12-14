@@ -108,7 +108,8 @@ pub(super) fn text_frame_options(prefs: &[&El]) -> TextFrameOptions {
     let attr = |name: &str| found.prop(name).map(|v| v.trim().to_string());
     if attr("FootnotesEnableOverrides").as_deref() == Some("true") {
         let defaults = designcraft_doc::FrameFootnotes::default();
-        let num = |name: &str, d: f64| attr(name).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).map_or(d, |v| v.clamp(0.0, 10_000.0));
+        // Within the bound `object.textFrameOptions` takes, so a spacing set there comes back unchanged.
+        let num = |name: &str, d: f64| attr(name).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).map_or(d, |v| v.clamp(0.0, 15_552.0));
         o.footnotes = Some(designcraft_doc::FrameFootnotes {
             span_columns: attr("FootnotesSpanAcrossColumns").as_deref() == Some("true"),
             min_spacing: num("FootnotesMinimumSpacing", defaults.min_spacing),
