@@ -483,6 +483,73 @@ fn an_undecodable_picture_in_a_shadowed_frame_is_reported() {
     assert!(warnings.contains("image `huge.png` could not be decoded"), "{warnings}");
 }
 
+/// A 65,536 × 4,097 RGBA PackBits TIFF in 64-row strips: too large to decode in full, yet read at
+/// a reduced size (about 16 MiB).
+fn oversized_tiff() -> Vec<u8> {
+    let (w, h, rows) = (65_536u32, 4_097u32, 64u32);
+    // A row of 4 * 65,536 bytes of 200: PackBits runs of 128.
+    let row = [129u8, 200].repeat(w as usize * 4 / 128);
+    let strips: Vec<Vec<u8>> = (0..h.div_ceil(rows)).map(|i| row.repeat((h - i * rows).min(rows) as usize)).collect();
+    let n = strips.len() as u32;
+    let mut entries = vec![(256u16, 4u16, 1u32, w), (257, 4, 1, h), (258, 3, 4, 0), (259, 3, 1, 32773), (262, 3, 1, 2), (273, 4, n, 0)];
+    entries.extend([(277, 3, 1, 4), (278, 4, 1, rows), (279, 4, n, 0), (338, 3, 1, 2)]);
+    let tables = 8 + 2 + entries.len() * 12 + 4;
+    let (offsets_at, counts_at) = (tables + 8, tables + 8 + 4 * n as usize);
+    let mut next = counts_at + 4 * n as usize;
+    let (mut offsets, mut counts) = (Vec::new(), Vec::new());
+    for s in &strips {
+        offsets.push(next as u32);
+        counts.push(s.len() as u32);
+        next += s.len();
+    }
+    for e in &mut entries {
+        match e.0 {
+            258 => e.3 = tables as u32,
+            273 => e.3 = offsets_at as u32,
+            279 => e.3 = counts_at as u32,
+            _ => {}
+        }
+    }
+    let mut out = b"II*\0".to_vec();
+    out.extend(8u32.to_le_bytes());
+    out.extend((entries.len() as u16).to_le_bytes());
+    for (tag, kind, count, value) in entries {
+        out.extend(tag.to_le_bytes());
+        out.extend(kind.to_le_bytes());
+        out.extend(count.to_le_bytes());
+        out.extend(value.to_le_bytes());
+    }
+    out.extend(0u32.to_le_bytes());
+    out.extend([8u16; 4].iter().flat_map(|b| b.to_le_bytes()));
+    out.extend(offsets.iter().flat_map(|o| o.to_le_bytes()));
+    out.extend(counts.iter().flat_map(|c| c.to_le_bytes()));
+    out.extend(strips.concat());
+    out
+}
+
+/// A picture too large to decode in full, but drawn by the renderer from a reduced decode, is in
+/// the effects image: it is not reported as skipped.
+#[test]
+fn an_oversized_tiff_in_a_shadowed_frame_is_not_reported_as_skipped() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![255; 64] }.to_png();
+    let f = s.execute("frame.create", &json!({"rect": [72, 72, 272, 272]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("file.place", &json!({"base64": super::super::file::base64_encode(&png), "name": "scan.tif", "frame": f})).unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [f], "on": true, "distance": 8, "size": 6})).unwrap();
+    let tiff = oversized_tiff();
+    assert!(designcraft_images::too_large_to_decode(&tiff));
+    assert!(designcraft_images::decode_rgba_reduced(&tiff, 3).is_some());
+    let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    let aid = d.item(designcraft_doc::ItemId(f)).unwrap().graphic().unwrap().asset;
+    std::sync::Arc::make_mut(d.assets.get_mut(&aid).unwrap()).data = designcraft_doc::AssetData::embedded(tiff);
+
+    let r = s.execute("file.exportPdf", &json!({})).unwrap();
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains("soft effects"), "{warnings}");
+    assert!(!warnings.contains("scan.tif"), "{warnings}");
+}
+
 /// A picture the effects image doesn't draw, hidden or nonprinting inside a shadowed group, is
 /// not reported as skipped.
 #[test]

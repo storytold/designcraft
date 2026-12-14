@@ -178,8 +178,20 @@ fn effects_image(
     raster_effects(it) && !threaded(d, it) && !skip.contains_key(&it.id)
 }
 
-/// The names of placed images too large to decode in the objects [`rasterize_effects`] draws. The
-/// PDF writer reports such an image it draws itself; inside an effects image it would go unsaid.
+/// Whether the renderer draws `asset` into an effects image: a raster too large to decode in full
+/// is drawn from a reduced decode (JPEGs and TIFFs), else from the asset's preview image.
+fn drawn_by_renderer(asset: &designcraft_doc::Asset, bytes: &[u8]) -> bool {
+    if !designcraft_images::too_large_to_decode(bytes) {
+        return true;
+    }
+    let reduced = designcraft_images::supports_reduced_decode(bytes)
+        && (1..=designcraft_images::MAX_REDUCED_SHRINK).any(|shrink| designcraft_images::reduced_estimate(bytes, shrink).is_some());
+    reduced || asset.proxy.as_ref().is_some_and(|p| p.data.load().is_ok_and(|b| !designcraft_images::too_large_to_decode(&b)))
+}
+
+/// The names of placed images in the objects [`rasterize_effects`] draws that the renderer can't
+/// draw: too large to decode, with no reduced decode or preview to draw instead. The PDF writer
+/// reports such an image it draws itself; inside an effects image it would go unsaid.
 pub(super) fn undecodable_in_effects(
     d: &designcraft_doc::Document,
     skip: &std::collections::HashMap<designcraft_doc::ItemId, designcraft_pdf::ShadowMask>,
@@ -193,7 +205,7 @@ pub(super) fn undecodable_in_effects(
     {
         walk_printed(it, &mut |x| {
             if let Some(a) = x.graphic().and_then(|g| d.assets.get(&g.asset))
-                && a.data.load().is_ok_and(|b| designcraft_images::too_large_to_decode(&b))
+                && a.data.load().is_ok_and(|b| !drawn_by_renderer(a, &b))
             {
                 names.insert(a.name.clone());
             }
