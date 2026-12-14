@@ -2273,6 +2273,8 @@ struct ParagraphLines<'a> {
     sub_objects: &'a HashMap<usize, shape::ObjectSpec>,
     spanning: bool,
     at_top: bool,
+    /// The start option a break character that ends the paragraph before it asks for.
+    after_break: Option<StartParagraph>,
     paragraph_count: usize,
     info: &'a [ParaInfo],
     label_aligned: usize,
@@ -2906,6 +2908,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
         sub_objects,
         spanning,
         at_top,
+        after_break,
         paragraph_count: np,
         info,
         label_aligned,
@@ -3148,6 +3151,13 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 LineFit::NextColumn => {
                     g0 = s;
                     advance_placement_column(cur, spanning, cols);
+                    // The first line didn't fit where the start option put the paragraph: it still
+                    // has to start on a page of the asked parity, not on whatever frame comes next.
+                    if line_no == 0 {
+                        for start in after_break.into_iter().chain([para_props.start_paragraph]) {
+                            cur.start_at_top(start, frames, doc);
+                        }
+                    }
                     col_first_line = line_no;
                     moved = true;
                     break;
@@ -4325,6 +4335,7 @@ fn compose_run(
                 sub_objects: &sub_objects,
                 spanning,
                 at_top,
+                after_break,
                 paragraph_count: np,
                 info: &info,
                 label_aligned,

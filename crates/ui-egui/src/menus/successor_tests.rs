@@ -146,7 +146,7 @@ fn a_framework_menu_row_is_chosen_by_a_click_at_its_far_end() {
     let window = h.ctx.content_rect();
     let menu = menu_bounds(&h, "Preferences").unwrap_or_else(|| panic!("the Edit menu is open: {}", menus_seen(&h, "Preferences")));
     assert!(window.contains_rect(rect) && menu.contains(rect.center()), "Preferences… is in view: {rect:?} in the menu {menu:?}, window {window:?}");
-    assert!(rect.width() >= 200.0, "the row is the menu's full width: {rect:?}");
+    assert!(rect.left() <= menu.left() + 1.0 && rect.right() >= menu.right() - 1.0, "the row is the menu's full width: {rect:?} in {menu:?}");
     let far = egui::pos2(rect.right() - 6.0, rect.center().y);
     test_window::click_at(&mut h, far);
     assert!(h.state().app.ui.dialog.is_some(), "clicking the empty end of the Preferences… row chooses it");
