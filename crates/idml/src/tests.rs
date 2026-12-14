@@ -1018,7 +1018,7 @@ fn assert_fixture_items(d: &Document) {
 }
 
 /// Hand-written inset encodings, independent of the exporter's four-item list.
-fn inset_fixture(preference: &str, object_styles: &str) -> Document {
+fn inset_fixture_zip(preference: &str, object_styles: &str) -> Vec<u8> {
     let designmap = format!(
         r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
           <RootObjectStyleGroup Self="ro">{object_styles}</RootObjectStyleGroup>
@@ -1039,7 +1039,11 @@ fn inset_fixture(preference: &str, object_styles: &str) -> Document {
           </Spread>
         </idPkg:Spread>"#
     );
-    import_idml(&zip_files(&[("designmap.xml", &designmap), ("Spreads/Spread_s.xml", &spread)])).unwrap()
+    zip_files(&[("designmap.xml", &designmap), ("Spreads/Spread_s.xml", &spread)])
+}
+
+fn inset_fixture(preference: &str, object_styles: &str) -> Document {
+    import_idml(&inset_fixture_zip(preference, object_styles)).unwrap()
 }
 
 fn frame_inset(d: &Document) -> [f64; 4] {
@@ -4708,7 +4712,7 @@ fn imports_and_round_trips_text_wrap_side_and_contour_type() {
     assert_eq!((w.side, w.contour), (designcraft_doc::WrapSide::AwayFromSpine, designcraft_doc::ContourType::DetectEdges));
 }
 
-fn feather_fixture(transparency: &str) -> Document {
+fn feather_fixture_zip(transparency: &str) -> Vec<u8> {
     let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
           <idPkg:Spread src="Spreads/Spread_s.xml"/>
         </Document>"#;
@@ -4733,7 +4737,11 @@ fn feather_fixture(transparency: &str) -> Document {
         rect("a", transparency),
         rect("b", "")
     );
-    import_idml(&zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", &spread)])).unwrap()
+    zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", &spread)])
+}
+
+fn feather_fixture(transparency: &str) -> Document {
+    import_idml(&feather_fixture_zip(transparency)).unwrap()
 }
 
 #[test]
@@ -4796,6 +4804,280 @@ fn gradient_and_directional_feathers_round_trip() {
     let back = import_idml(&export_idml(&d)).unwrap();
     let effects: Vec<_> = back.spreads[0].items.iter().map(|i| i.effects.clone()).collect();
     assert_eq!(effects, [linear, radial, designcraft_doc::Effects::default()]);
+}
+
+#[test]
+fn drop_shadow_without_blend_mode_keeps_normal_for_legacy_exports_and_multiply_for_indesign() {
+    use designcraft_color::BlendMode;
+    use designcraft_doc::{DropShadow, Effects, Item, ItemId, ObjectStyle};
+    use std::io::Read;
+
+    // 1. Legacy DesignCraft export: real export_idml package with DropShadowSetting/@BlendMode
+    // stripped (as earlier DesignCraft versions wrote it, with DesignCraft's metadata.xml lacking
+    // xmp:CreatorTool). Reopening must keep Normal so existing documents do not change appearance.
+    let mut doc = Document::new(&NewDocument::default());
+    let lid = doc.default_layer();
+    let shadow = Effects { drop_shadow: DropShadow { on: true, size: 6.0, ..Default::default() }, ..Default::default() };
+    doc.styles_mut().object.push(ObjectStyle { name: "LegacyShadow".into(), effects: Some(shadow.clone()), ..Default::default() });
+    let mut it = Item::new(ItemId(doc.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(20.0, 20.0, 120.0, 100.0)));
+    it.effects = shadow;
+    doc.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    let exported = export_idml(&doc);
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&exported)).unwrap();
+    let mut stripped_parts: Vec<(String, String)> = Vec::new();
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).unwrap();
+        let name = f.name().unwrap().into_owned();
+        if name == "mimetype" {
+            continue;
+        }
+        let mut text = String::new();
+        f.read_to_string(&mut text).unwrap();
+        let text = text.replace(r#" BlendMode="Multiply""#, "").replace(r#" BlendMode="Normal""#, "");
+        stripped_parts.push((name, text));
+    }
+    let refs: Vec<(&str, &str)> = stripped_parts.iter().map(|(n, c)| (n.as_str(), c.as_str())).collect();
+    let legacy = import_idml(&zip_files(&refs)).unwrap();
+    assert_eq!(legacy.spreads[0].items[0].effects.drop_shadow.mode, BlendMode::Normal, "legacy DesignCraft item drop shadow stays Normal");
+    let legacy_style = legacy.styles.object.iter().find(|s| s.name == "LegacyShadow").unwrap().effects.as_ref().unwrap();
+    assert_eq!(legacy_style.drop_shadow.mode, BlendMode::Normal, "legacy DesignCraft style drop shadow stays Normal");
+    // Re-saving makes Normal explicit and keeps it on reopen.
+    let legacy_reopened = import_idml(&export_idml(&legacy)).unwrap();
+    assert_eq!(legacy_reopened.spreads[0].items[0].effects.drop_shadow.mode, BlendMode::Normal);
+
+    // 2. InDesign file omitting DropShadowSetting/@BlendMode (both element and attribute forms of
+    // xmp:CreatorTool): defaults to Multiply on items and object styles, while explicit Normal is
+    // still honored and Multiply survives re-export + reopen.
+    let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+          <idPkg:Styles src="Resources/Styles.xml"/>
+          <idPkg:Spread src="Spreads/Spread_s.xml"/>
+        </Document>"#;
+    let styles = r#"<idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+          <RootObjectStyleGroup Self="ro">
+            <ObjectStyle Self="ObjectStyle/InDesignShadow" Name="InDesignShadow">
+              <TransparencySetting><DropShadowSetting Mode="Drop" Size="4"/></TransparencySetting>
+              <ObjectStyleObjectEffectsCategorySettings EnableDropShadow="true"/>
+            </ObjectStyle>
+          </RootObjectStyleGroup>
+        </idPkg:Styles>"#;
+    let spread = r#"<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+          <Spread Self="s">
+            <Page Self="p" GeometricBounds="0 0 200 200" ItemTransform="1 0 0 1 0 0"/>
+            <Rectangle Self="a" ItemTransform="1 0 0 1 0 0">
+              <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+                <PathPointType Anchor="0 0"/><PathPointType Anchor="0 100"/>
+                <PathPointType Anchor="100 100"/><PathPointType Anchor="100 0"/>
+              </PathPointArray></GeometryPathType></PathGeometry></Properties>
+              <TransparencySetting><DropShadowSetting Mode="Drop" Size="4"/></TransparencySetting>
+            </Rectangle>
+            <Rectangle Self="b" ItemTransform="1 0 0 1 0 0">
+              <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+                <PathPointType Anchor="0 0"/><PathPointType Anchor="0 100"/>
+                <PathPointType Anchor="100 100"/><PathPointType Anchor="100 0"/>
+              </PathPointArray></GeometryPathType></PathGeometry></Properties>
+              <TransparencySetting><DropShadowSetting Mode="Drop" Size="4" BlendMode="Normal"/></TransparencySetting>
+            </Rectangle>
+          </Spread>
+        </idPkg:Spread>"#;
+    for xmp in [
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"><xmp:CreatorTool>Adobe InDesign 20.5 (Macintosh)</xmp:CreatorTool></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreatorTool="Adobe InDesign 20.5 (Windows)"/></rdf:RDF></x:xmpmeta>"#,
+    ] {
+        let indd = import_idml(&zip_files(&[
+            ("designmap.xml", designmap),
+            ("META-INF/metadata.xml", xmp),
+            ("Resources/Styles.xml", styles),
+            ("Spreads/Spread_s.xml", spread),
+        ]))
+        .unwrap();
+        assert_eq!(indd.spreads[0].items[0].effects.drop_shadow.mode, BlendMode::Multiply, "InDesign omits its default Multiply");
+        assert_eq!(indd.spreads[0].items[1].effects.drop_shadow.mode, BlendMode::Normal, "explicit Normal overrides InDesign default");
+        let style = indd.styles.object.iter().find(|s| s.name == "InDesignShadow").unwrap().effects.as_ref().unwrap();
+        assert_eq!(style.drop_shadow.mode, BlendMode::Multiply, "InDesign object style omits its default Multiply");
+        let reopened = import_idml(&export_idml(&indd)).unwrap();
+        assert_eq!(reopened.spreads[0].items[0].effects.drop_shadow.mode, BlendMode::Multiply);
+        assert_eq!(reopened.spreads[0].items[1].effects.drop_shadow.mode, BlendMode::Normal);
+    }
+}
+
+#[test]
+fn imports_shadows_glows_bevel_and_satin_with_indesign_defaults() {
+    // Each setting as InDesign writes it: only the values that differ from its defaults.
+    let d = feather_fixture(
+        r#"<TransparencySetting>
+             <InnerShadowSetting Applied="true" Size="8" Distance="7"/>
+             <OuterGlowSetting Applied="true" EffectColor="n" Spread="43" Size="22.677"/>
+             <InnerGlowSetting Applied="true" Size="15" Spread="25" Source="CenterSourced"/>
+             <BevelAndEmbossSetting Applied="true" Size="10"/>
+             <SatinSetting Applied="true" Size="15"/>
+           </TransparencySetting>"#,
+    );
+    let fx = &d.spreads[0].items[0].effects;
+    let def = designcraft_doc::Effects::default();
+    assert!(fx.inner_shadow.on && fx.outer_glow.on && fx.inner_glow.on && fx.bevel.on && fx.satin.on, "{fx:?}");
+    assert!(fx.outer_glow.size > def.outer_glow.size && fx.outer_glow.spread > def.outer_glow.spread, "{:?}", fx.outer_glow);
+    assert_eq!(fx.outer_glow.color, def.outer_glow.color);
+    assert_eq!(fx.inner_glow.choke, 25.0);
+    assert!(fx.inner_glow.center);
+    assert!(fx.inner_shadow.size > def.inner_shadow.size && fx.satin.size > def.satin.size && fx.bevel.size > def.bevel.size);
+    // What the file leaves out takes the defaults.
+    assert_eq!((fx.inner_shadow.mode, fx.outer_glow.mode, &fx.satin.color), (def.inner_shadow.mode, def.outer_glow.mode, &def.satin.color));
+    assert_eq!(d.spreads[0].items[1].effects, def);
+
+    let off =
+        feather_fixture(r#"<TransparencySetting><SatinSetting Applied="false" Size="15"/><OuterGlowSetting Applied="false"/></TransparencySetting>"#);
+    assert_eq!(off.spreads[0].items[0].effects, def);
+
+    let rep = import_idml_report(
+        &feather_fixture_zip(r#"<TransparencySetting><BevelAndEmbossSetting Applied="true" Style="Emboss" Size="10"/></TransparencySetting>"#),
+        &|_| None,
+    )
+    .unwrap();
+    assert!(rep.document.spreads[0].items[0].effects.bevel.on);
+    assert!(rep.warnings.iter().any(|w| w.contains("Emboss") && w.contains("Bevel")), "{:?}", rep.warnings);
+
+    // A satin blend mode or outer glow technique the model can't keep is reported, not dropped silently.
+    let warnings = |satin: &str, glow: &str| {
+        let t = format!(
+            r#"<TransparencySetting><OuterGlowSetting Applied="true" Technique="{glow}"/><SatinSetting Applied="true" BlendMode="{satin}"/></TransparencySetting>"#
+        );
+        let rep = import_idml_report(&feather_fixture_zip(&t), &|_| None).unwrap();
+        let fx = &rep.document.spreads[0].items[0].effects;
+        assert!(fx.outer_glow.on && fx.satin.on, "{fx:?}");
+        rep.warnings
+    };
+    let w = warnings("Screen", "Precise");
+    assert!(w.iter().any(|w| w.contains("Satin") && w.contains("Screen")), "{w:?}");
+    assert!(w.iter().any(|w| w.contains("Outer Glow") && w.contains("Precise")), "{w:?}");
+    let w = warnings("Multiply", "Softer");
+    assert!(!w.iter().any(|w| w.contains("Satin") || w.contains("Outer Glow")), "{w:?}");
+
+    // Non-default Bevel highlight/shadow blend modes and nonzero Soften warn; defaults do not.
+    let bevel_warnings = |hi: &str, sh: &str, soften: &str| {
+        let t = format!(
+            r#"<TransparencySetting><BevelAndEmbossSetting Applied="true" Style="InnerBevel" HighlightBlendMode="{hi}" ShadowBlendMode="{sh}" Soften="{soften}"/></TransparencySetting>"#
+        );
+        let rep = import_idml_report(&feather_fixture_zip(&t), &|_| None).unwrap();
+        assert!(rep.document.spreads[0].items[0].effects.bevel.on);
+        rep.warnings
+    };
+    let w = bevel_warnings("Multiply", "Screen", "4");
+    assert!(w.iter().any(|w| w.contains("Bevel") && w.contains("highlight") && w.contains("Multiply")), "{w:?}");
+    assert!(w.iter().any(|w| w.contains("Bevel") && w.contains("shadow") && w.contains("Screen")), "{w:?}");
+    assert!(w.iter().any(|w| w.contains("Bevel") && w.contains("soften")), "{w:?}");
+    let w = bevel_warnings("Screen", "Multiply", "0");
+    assert!(!w.iter().any(|w| w.contains("Bevel")), "{w:?}");
+}
+
+#[test]
+fn shadows_glows_bevel_and_satin_round_trip() {
+    use designcraft_doc::{Bevel, GlowTechnique, InnerGlow, InnerShadow, Item, ItemId, OuterGlow, Satin};
+    let mut d = Document::new(&NewDocument::default());
+    d.settings.global_light = 45.0;
+    let lid = d.default_layer();
+    let effects = designcraft_doc::Effects {
+        inner_shadow: InnerShadow { on: true, distance: 3.0, size: 8.0, choke: 20.0, angle: 120.0, global_light: true, ..Default::default() },
+        outer_glow: OuterGlow { on: true, size: 22.5, spread: 43.0, opacity: 0.5, ..Default::default() },
+        inner_glow: InnerGlow { on: true, size: 15.0, choke: 25.0, center: true, technique: GlowTechnique::Precise, ..Default::default() },
+        bevel: Bevel { on: true, size: 10.0, depth: 250.0, angle: 120.0, global_light: true, ..Default::default() },
+        satin: Satin { on: true, size: 15.0, invert: true, ..Default::default() },
+        ..Default::default()
+    };
+    let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(40.0, 40.0, 140.0, 120.0)));
+    it.effects = effects.clone();
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let mut expected = effects;
+    expected.inner_shadow.angle = 45.0;
+    expected.inner_shadow.global_light = false;
+    expected.bevel.angle = 45.0;
+    expected.bevel.global_light = false;
+    assert_eq!(back.spreads[0].items[0].effects, expected);
+}
+
+#[test]
+fn imports_global_light_for_inner_shadow_and_bevel() {
+    let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+          <idPkg:Preferences src="Resources/Preferences.xml"/>
+          <idPkg:Spread src="Spreads/Spread_s.xml"/>
+        </Document>"#;
+    let prefs = r#"<idPkg:Preferences xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+          <TransparencyPreference BlendingSpace="RGB" GlobalLightAngle="45"/>
+        </idPkg:Preferences>"#;
+    let rect = |id: &str, inner: &str| {
+        format!(
+            r#"<Rectangle Self="{id}" ItemTransform="1 0 0 1 0 0">
+              <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+                <PathPointType Anchor="0 0"/><PathPointType Anchor="0 100"/>
+                <PathPointType Anchor="100 100"/><PathPointType Anchor="100 0"/>
+              </PathPointArray></GeometryPathType></PathGeometry></Properties>
+              <TransparencySetting>{inner}</TransparencySetting>
+            </Rectangle>"#
+        )
+    };
+    let spread = format!(
+        r#"<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+          <Spread Self="s">
+            <Page Self="p" GeometricBounds="0 0 200 200" ItemTransform="1 0 0 1 0 0"/>
+            {}{}{}
+          </Spread>
+        </idPkg:Spread>"#,
+        rect(
+            "global",
+            r#"<InnerShadowSetting Applied="true" UseGlobalLight="true" Angle="120"/>
+               <BevelAndEmbossSetting Applied="true" UseGlobalLight="true" Angle="120"/>"#,
+        ),
+        rect(
+            "local",
+            r#"<InnerShadowSetting Applied="true" UseGlobalLight="false" Angle="120"/>
+               <BevelAndEmbossSetting Applied="true" UseGlobalLight="false" Angle="35"/>"#,
+        ),
+        rect(
+            "default_flag",
+            r#"<InnerShadowSetting Applied="true" Angle="120"/>
+               <BevelAndEmbossSetting Applied="true" Angle="120"/>"#,
+        ),
+    );
+    let zip = zip_files(&[("designmap.xml", designmap), ("Resources/Preferences.xml", prefs), ("Spreads/Spread_s.xml", &spread)]);
+    let d = import_idml(&zip).unwrap();
+    assert_eq!(d.settings.global_light, 45.0);
+    let global_fx = &d.spreads[0].items[0].effects;
+    assert_eq!(global_fx.inner_shadow.angle, 45.0);
+    assert!(!global_fx.inner_shadow.global_light);
+    assert_eq!(global_fx.bevel.angle, 45.0);
+    assert!(!global_fx.bevel.global_light);
+    let local_fx = &d.spreads[0].items[1].effects;
+    assert_eq!(local_fx.inner_shadow.angle, 120.0);
+    assert!(!local_fx.inner_shadow.global_light);
+    assert_eq!(local_fx.bevel.angle, 35.0);
+    assert!(!local_fx.bevel.global_light);
+    let default_fx = &d.spreads[0].items[2].effects;
+    assert_eq!(default_fx.inner_shadow.angle, 120.0);
+    assert_eq!(default_fx.bevel.angle, 45.0);
+    assert!(!default_fx.bevel.global_light);
+}
+
+#[test]
+fn object_style_warns_when_five_effects_are_dropped() {
+    use designcraft_doc::{Effects, ObjectStyle, OuterGlow};
+    let styles = r#"
+      <ObjectStyle Self="ObjectStyle/Enabled" Name="Enabled">
+        <TransparencySetting><InnerShadowSetting Applied="true" Size="8"/></TransparencySetting>
+        <ObjectStyleObjectEffectsCategorySettings EnableInnerShadow="true"/>
+      </ObjectStyle>
+      <ObjectStyle Self="ObjectStyle/Disabled" Name="Disabled">
+        <TransparencySetting><InnerShadowSetting Applied="true" Size="8"/></TransparencySetting>
+        <ObjectStyleObjectEffectsCategorySettings EnableInnerShadow="false"/>
+      </ObjectStyle>"#;
+    let rep = import_idml_report(&inset_fixture_zip("", styles), &|_| None).unwrap();
+    assert!(rep.warnings.iter().any(|w| w.contains("Enabled") && w.contains("Inner Shadow")), "{:?}", rep.warnings);
+    assert!(!rep.warnings.iter().any(|w| w.contains("Disabled")), "{:?}", rep.warnings);
+
+    let mut d = Document::new(&NewDocument::default());
+    let effects = Effects { outer_glow: OuterGlow { on: true, ..Default::default() }, ..Default::default() };
+    d.styles_mut().object.push(ObjectStyle { name: "GlowStyle".into(), effects: Some(effects), ..Default::default() });
+    let (_, export_warnings) = export_idml_report(&d, &ExportOptions::default());
+    assert!(export_warnings.iter().any(|w| w.contains("GlowStyle") && w.contains("Outer Glow")), "{export_warnings:?}");
 }
 
 /// One single-column text frame at (0, 0)-(300, 200) on page 1, beside a 100 pt wide rectangle
