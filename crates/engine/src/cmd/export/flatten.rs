@@ -178,54 +178,70 @@ fn effects_image(
     raster_effects(it) && !threaded(d, it) && !skip.contains_key(&it.id)
 }
 
-/// Whether the renderer draws `asset` into an effects image: a raster too large to decode in full
-/// is drawn from a reduced decode (JPEGs and TIFFs), else from the asset's preview image.
-fn drawn_by_renderer(asset: &designcraft_doc::Asset, bytes: &[u8]) -> bool {
-    if !designcraft_images::too_large_to_decode(bytes) {
-        return true;
-    }
-    let reduced = designcraft_images::supports_reduced_decode(bytes)
-        && (1..=designcraft_images::MAX_REDUCED_SHRINK).any(|shrink| designcraft_images::reduced_estimate(bytes, shrink).is_some());
-    reduced || asset.proxy.as_ref().is_some_and(|p| p.data.load().is_ok_and(|b| !designcraft_images::too_large_to_decode(&b)))
-}
-
-/// The names of placed images in the objects [`rasterize_effects`] draws that the renderer can't
-/// draw: too large to decode, with no reduced decode or preview to draw instead. The PDF writer
-/// reports such an image it draws itself; inside an effects image it would go unsaid.
-pub(super) fn undecodable_in_effects(
+/// Warnings for placed images too large to decode in full in the objects [`rasterize_effects`]
+/// draws: drawn from a reduced copy (its size and resolution named), or not at all. The PDF writer
+/// reports an image it draws itself; inside an effects image it would go unsaid.
+pub(super) fn effects_image_warnings(
     d: &designcraft_doc::Document,
     skip: &std::collections::HashMap<designcraft_doc::ItemId, designcraft_pdf::ShadowMask>,
 ) -> Vec<String> {
-    let mut names = std::collections::BTreeSet::new();
+    fn visit(
+        d: &designcraft_doc::Document,
+        it: &designcraft_doc::Item,
+        parent: designcraft_geom::Affine,
+        out: &mut std::collections::BTreeMap<designcraft_doc::AssetId, String>,
+    ) {
+        if it.hidden || it.nonprinting {
+            return;
+        }
+        let xf = parent * it.xf;
+        if let Some(g) = it.graphic()
+            && let Some(a) = d.assets.get(&g.asset)
+            && !out.contains_key(&a.id)
+            && let Ok(bytes) = a.data.load()
+            && designcraft_images::too_large_to_decode(&bytes)
+            && let copy =
+                (1..=designcraft_images::MAX_REDUCED_SHRINK).find(|&s| designcraft_images::reduced_estimate(&bytes, s).is_some()).and_then(|s| {
+                    let png = bytes.starts_with(b"\x89PNG");
+                    (!png || designcraft_images::decode_rgba_reduced(&bytes, s).is_some())
+                        .then(|| designcraft_images::reduced_estimate(&bytes, s))
+                        .flatten()
+                })
+            && (if copy.is_some() {
+                bytes.starts_with(b"\x89PNG")
+            } else {
+                !a.proxy.as_ref().is_some_and(|p| p.data.load().is_ok_and(|b| !designcraft_images::too_large_to_decode(&b)))
+            })
+        {
+            let m = xf * g.xf;
+            let shown = (m * designcraft_geom::Point::new(g.size.0, 0.0) - m * designcraft_geom::Point::ZERO).hypot();
+            let line = match copy {
+                Some((w, h, _)) if shown > 0.0 => format!(
+                    "image `{}` is too large to decode in full and was drawn from a {w} x {h} px copy ({:.0} ppi)",
+                    a.name,
+                    f64::from(w) / (shown / 72.0)
+                ),
+                Some((w, h, _)) => format!("image `{}` is too large to decode in full and was drawn from a {w} x {h} px copy", a.name),
+                None => format!("image `{}` could not be decoded and was skipped", a.name),
+            };
+            out.insert(a.id, line);
+        }
+        let kids: Box<dyn Iterator<Item = &std::sync::Arc<designcraft_doc::Item>>> =
+            if it.has_nested_items() { Box::new(it.children().iter()) } else { Box::new(it.shown_children()) };
+        for c in kids {
+            visit(d, c, xf, out);
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
     for it in d
         .spreads
         .iter()
         .flat_map(|sp| sp.items.iter())
         .filter(|it| !it.hidden && d.layer(it.layer).is_some_and(designcraft_pdf::layer_exported) && effects_image(d, skip, it))
     {
-        walk_printed(it, &mut |x| {
-            if let Some(a) = x.graphic().and_then(|g| d.assets.get(&g.asset))
-                && a.data.load().is_ok_and(|b| !drawn_by_renderer(a, &b))
-            {
-                names.insert(a.name.clone());
-            }
-        });
+        visit(d, it, designcraft_geom::Affine::IDENTITY, &mut out);
     }
-    names.into_iter().collect()
-}
-
-/// `it` and the descendants a printing render draws: not hidden, not nonprinting, and only the
-/// active state of a multi-state group (a frame draws every object pasted into it).
-fn walk_printed<'a>(it: &'a designcraft_doc::Item, f: &mut impl FnMut(&'a designcraft_doc::Item)) {
-    if it.hidden || it.nonprinting {
-        return;
-    }
-    f(it);
-    let kids: Box<dyn Iterator<Item = &'a std::sync::Arc<designcraft_doc::Item>>> =
-        if it.has_nested_items() { Box::new(it.children().iter()) } else { Box::new(it.shown_children()) };
-    for c in kids {
-        walk_printed(c, f);
-    }
+    out.into_values().collect()
 }
 
 /// A drop shadow is the object's only soft effect, and the PDF writer draws its shadow itself

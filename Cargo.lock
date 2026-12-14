@@ -2433,6 +2433,7 @@ dependencies = [
  "designcraft-render",
  "designcraft-textimport",
  "designcraft-tools",
+ "flate2",
  "hayro-cmap",
  "hayro-interpret",
  "hayro-syntax",
