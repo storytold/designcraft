@@ -306,7 +306,17 @@ fn adjust_guides(
                     continue;
                 }
                 let pair = if g.spread && vertical { owner.and_then(valid_pair) } else { pg_pair };
-                let Some((om, nm)) = pair else { continue };
+                let Some((om, nm)) = pair else {
+                    // A spread guide belongs to the page it was over, not the page that stores it:
+                    // it goes where that page went, not where the storing page carried it.
+                    if g.spread && vertical {
+                        let next = was + owner.and_then(page_shift).map_or(0.0, |(dx, _)| dx);
+                        if next.is_finite() {
+                            g.position = next;
+                        }
+                    }
+                    continue;
+                };
                 let next = match g.orientation {
                     designcraft_doc::Orientation::Vertical => nm.x0 + (nm.width() / om.width()) * (was - om.x0),
                     designcraft_doc::Orientation::Horizontal => nm.y0 + (nm.height() / om.height()) * (was - om.y0),
@@ -1962,6 +1972,21 @@ mod adjust_tests {
             let want = if locked || !resize { 188.0 } else { 36.0 + (1224.0 - 72.0) / (612.0 - 72.0) * (188.0 - 36.0) };
             assert!((offset - want).abs() < 1e-6, "locked {locked}, resized {resize}: guide {offset} pt into the page, wanted {want}");
         }
+    }
+
+    #[test]
+    fn adjust_layout_keeps_an_unlocked_spread_guide_without_margin_change_where_it_was() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": true, "width": 612, "height": 792, "margins": 36})).unwrap();
+        s.execute("layout.documentSetup", &json!({"binding": "rightToLeft"})).unwrap();
+        // No page: the guide is stored on the spread's first page, the right one, from 612.
+        s.execute("guide.add", &json!({"spread": 1, "orientation": "vertical", "position": 100, "spreadGuide": true})).unwrap();
+        let stored = s.doc().unwrap().doc.spreads[1].pages.iter().position(|p| !p.guides.is_empty()).unwrap();
+        assert_eq!(s.doc().unwrap().doc.spreads[1].pages[stored].x, 612.0);
+        s.execute("layout.documentSetup", &json!({"facingPages": false, "adjustLayout": true})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let g: Vec<f64> = d.spreads.iter().flat_map(|sp| sp.pages.iter().flat_map(|p| p.guides.iter().map(|g| g.position))).collect();
+        assert_eq!(g, [100.0], "the guide stays 100 pt from the spread's left edge");
     }
 
     #[test]
