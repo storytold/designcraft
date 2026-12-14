@@ -246,6 +246,7 @@ impl<'a> Ex<'a> {
                 }),
                 gradient_feather,
                 directional_feather,
+                ..Default::default()
             };
             el.push(crate::xml::from_craft(transparency.to_el(&uid(it.id.0))));
         }

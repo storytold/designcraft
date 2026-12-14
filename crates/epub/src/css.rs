@@ -114,6 +114,12 @@ pub(crate) fn stylesheet_with(doc: &Document, generics: &BTreeMap<String, String
         if let Some(selector) = class_selector(tag, &class) {
             let _ = writeln!(css, "{selector} {{ {rule}}}");
         }
+        // A list paragraph of an untagged style is written as an `li`.
+        if st.export_tag(&ps.name, false).is_none_or(|e| e.tag.is_empty())
+            && let Some(selector) = class_selector("li", &class)
+        {
+            let _ = writeln!(css, "{selector} {{ {rule}}}");
+        }
     }
     for cs in &st.character {
         if cs.name == story::NO_CHAR_STYLE {

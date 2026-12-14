@@ -2991,10 +2991,19 @@ mod ui223_swatches_rename_apply_tests {
     }
     fn reveal(h: &mut Harness<'_, Rig>, name: &str) -> egui::Pos2 {
         let mut rect = row(h, name);
-        if !h.state().viewport.contains(rect.center()) {
+        for _ in 0..20 {
             let viewport = h.state().viewport;
+            if rect.height() >= 16.0 && viewport.contains_rect(rect) {
+                break;
+            }
+            let before_offset = h.state().offset;
             frame(h, Some(Event::PointerMoved(viewport.center())));
-            let delta = vec2(0.0, viewport.center().y - rect.center().y);
+            let delta_y = if rect.height() < 1.0 {
+                if rect.center().y >= viewport.center().y { -viewport.height() * 0.5 } else { viewport.height() * 0.5 }
+            } else {
+                viewport.center().y - rect.center().y
+            };
+            let delta = vec2(0.0, delta_y);
             for phase in [egui::TouchPhase::Start, egui::TouchPhase::Move, egui::TouchPhase::End] {
                 frame(
                     h,
@@ -3009,10 +3018,13 @@ mod ui223_swatches_rename_apply_tests {
             }
             idle(h, 2);
             rect = row(h, name);
+            if (h.state().offset - before_offset).length() < 0.5 {
+                break;
+            }
         }
         // The middle of the row is in the name's column whichever way the row reads; the ends hold the chip and the marks.
         let at = rect.center();
-        assert!(h.state().viewport.contains(at), "the same real row must be physically visible");
+        assert!(rect.height() >= 8.0 && h.state().viewport.contains(at), "the same real row must be physically visible: {rect:?}");
         at
     }
     /// The framework list's rename field is named after the name it renames.
