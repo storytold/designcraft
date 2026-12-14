@@ -745,7 +745,9 @@ mod tests {
         assert_eq!(std::fs::read(&chapter).unwrap(), before);
         crate::panels::library::update_book(&mut app, "book.paginate");
         let mut h = open(app);
-        assert!(shows(&h, &chapter.to_string_lossy()), "the actual outside path is shown");
+        // The dialog shows the real path, which differs from the temp dir's where that is a link (macOS's /var).
+        let shown = std::fs::canonicalize(&chapter).unwrap();
+        assert!(shows(&h, &shown.to_string_lossy()), "the actual outside path is shown");
         click(&mut h, Role::Button, "Cancel");
         assert!(h.state().ui.dialog.is_none());
         assert_eq!(std::fs::read(&chapter).unwrap(), before, "Cancel never writes");
