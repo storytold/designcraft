@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use designcraft_doc::vars::{Use, VarKind, var_index};
+use designcraft_doc::vars::{Use, VarKind, holds_var, var_index};
 use designcraft_doc::{Document, SpreadRef, Story, StoryId};
 
 use crate::ComposedStory;
@@ -25,7 +25,7 @@ fn story_any(st: &Story, depth: usize, f: &impl Fn(&Story) -> bool) -> bool {
 /// Does the story (or any embedded table cell, footnote or endnote) contain a text variable
 /// instance?
 pub fn has_vars(st: &Story) -> bool {
-    story_any(st, 0, &|s| s.text.chars().any(|c| var_index(c).is_some()))
+    story_any(st, 0, &|s| holds_var(&s.text))
 }
 
 /// Does the story (or any embedded table cell, footnote or endnote) contain a running-header
