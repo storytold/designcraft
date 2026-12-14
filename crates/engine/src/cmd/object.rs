@@ -8932,6 +8932,40 @@ mod nested_page_space_tests {
     }
 
     #[test]
+    fn distributing_group_members_matches_distributing_them_after_ungrouping() {
+        // Two members of one rotated and scaled group plus two free frames, spread along each axis, evenly or by a fixed gap.
+        let cases = [("horizontal", None), ("vertical", None), ("horizontal", Some(30.0)), ("vertical", Some(30.0))];
+        for rotated_scaled in [false, true] {
+            for (axis, spacing) in cases {
+                let build = || {
+                    let (mut s, a) = nested(rotated_scaled);
+                    let g = s.doc().unwrap().doc.spreads[0].items[0].id.0;
+                    let mut ids = vec![a];
+                    ids.push(s.doc().unwrap().doc.item(ItemId(g)).and_then(|g| g.children().get(1).map(|c| c.id)).unwrap());
+                    for rect in [[-80, -90, -60, -70], [500, 420, 520, 440]] {
+                        ids.push(ItemId(s.execute("frame.create", &json!({"rect": rect})).unwrap()["id"].as_u64().unwrap()));
+                    }
+                    (s, g, ids)
+                };
+                let mut params = json!({"axis": axis});
+                if let Some(gap) = spacing {
+                    params["spacing"] = json!(gap);
+                }
+                let (mut grouped, _, ids) = build();
+                params["ids"] = json!(ids.iter().map(|i| i.0).collect::<Vec<_>>());
+                grouped.execute("object.distribute", &params).unwrap();
+                let (mut flat, g, _) = build();
+                flat.execute("object.ungroup", &json!({"ids": [g]})).unwrap();
+                flat.execute("object.distribute", &params).unwrap();
+                for id in &ids {
+                    let (got, want) = (page(&grouped, *id), page(&flat, *id));
+                    assert!(near(got, want), "rotated_scaled={rotated_scaled} {axis} {spacing:?}: {got:?} != {want:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn sizing_a_stroked_member_of_a_scaled_group_counts_the_scaled_stroke() {
         for angle in [0.0, 30.0] {
             let (mut s, a) = nested(false);
