@@ -25,7 +25,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print…",
             ["File"],
             Some("Cmd+P"),
-            "{printer?, copies?: 1, collate?: true, duplex?: \"default\"|\"off\"|\"longEdge\"|\"shortEdge\", scaling?: \"shrinkToFit\"|\"exact\", grayscale?: false, sequence?: \"all\"|\"odd\"|\"even\" (1-based page positions), reverseOrder?: false, driverOptions?: {ppdKey: value} (CUPS PPD options; refused on non-CUPS backends), pages?: \"1-3,5\", layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs}",
+            "{printer?, copies?: 1, collate?: true, duplex?: \"default\"|\"off\"|\"longEdge\"|\"shortEdge\", scaling?: \"shrinkToFit\"|\"exact\", grayscale?: false, sequence?: \"all\"|\"odd\"|\"even\" (1-based page positions; cannot be combined with `spreads`), reverseOrder?: false, driverOptions?: {ppdKey: value} (CUPS PPD options; refused on non-CUPS backends), pages?: \"1-3,5\", layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs}",
             has_doc,
             print
         ),
@@ -109,7 +109,7 @@ fn craft_print_accepts_driver_option(base_args: &[String], key: &str, value: &st
 }
 
 impl PageOrder {
-    fn parse(p: &Value) -> Result<Self> {
+    fn parse(p: &Value, spreads: bool) -> Result<Self> {
         let sequence = match p.get("sequence") {
             None | Some(Value::Null) => PageSequence::All,
             Some(Value::String(s)) => match s.as_str() {
@@ -120,6 +120,9 @@ impl PageOrder {
             },
             Some(_) => return Err(bad("file.print", "`sequence` must be a string (all, odd, even)")),
         };
+        if spreads && sequence != PageSequence::All {
+            return Err(bad("file.print", format!("`sequence` \"{}\" cannot be combined with `spreads`", sequence.label())));
+        }
         let reverse_order = bool_opt(p, "reverseOrder", false)?;
         Ok(Self { sequence, reverse_order })
     }
@@ -214,7 +217,7 @@ fn print(s: &mut Session, p: &Value) -> Result<Value> {
     {
         let page_count = s.doc()?.doc.page_count();
         let opts = super::export::options(p, page_count)?;
-        let order = PageOrder::parse(p)?;
+        let order = PageOrder::parse(p, opts.spreads)?;
         order.apply(opts.pages.as_deref(), page_count)?;
         let _ = build_job(p, String::new(), craft_print::backend())?;
         Err(bad("file.print", "printing isn't available on the web: export a PDF and print it"))
@@ -242,7 +245,7 @@ fn print_with_backend(
     let d = &s.doc()?.doc;
     let page_count = d.page_count();
     let opts = super::export::options(p, page_count)?;
-    let order = PageOrder::parse(p)?;
+    let order = PageOrder::parse(p, opts.spreads)?;
     let base_job = build_job(p, d.title.clone(), backend)?;
     // Layouts: their pages, in one job or a job each (`None`: the pages `p` names).
     let jobs: Vec<(String, Option<Vec<usize>>)> = match p.get("layouts") {
@@ -275,7 +278,7 @@ fn print_with_backend(
         }
         let pdf = super::export::pdf_export(s, &params)?;
         let command = craft_print::command_preview(&job).map_err(|e| bad("file.print", e.to_string()))?;
-        total_pages += resolved_pages.as_ref().or(opts.pages.as_ref()).map_or(page_count, Vec::len);
+        total_pages += pdf.pages;
         total_bytes += pdf.bytes.len();
         for w in pdf.warnings {
             if !warnings.contains(&w) {
@@ -563,5 +566,55 @@ mod tests {
         assert_eq!(sent, [(Some(2), "Mag - Layout 1".to_string()), (Some(2), "Mag - Wide".to_string())]);
         assert!(print_with(&mut s, &json!({"layouts": ["Nope"]}), |_, _| panic!("unknown layouts must not spool")).is_err());
         assert!(print_with(&mut s, &json!({"layouts": "Wide"}), |_, _| panic!("bad layouts must not spool")).is_err());
+    }
+
+    #[test]
+    fn print_spreads_rejects_odd_even_sequence_and_counts_sheets() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 4, "facingPages": true})).unwrap();
+        // Give each spread a distinct height so the emitted PDF proves both sheet count and spread order.
+        s.edit(|d, _| {
+            for (i, height) in [200.0, 300.0, 400.0].into_iter().enumerate() {
+                for page in &mut std::sync::Arc::make_mut(&mut d.spreads[i]).pages {
+                    page.height = height;
+                }
+            }
+            Ok(Value::Null)
+        })
+        .unwrap();
+
+        for seq in ["odd", "even"] {
+            let err = print_with(&mut s, &json!({"spreads": true, "sequence": seq}), |_, _| panic!("odd/even sequence with spreads must not spool"))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("spreads") && err.contains("sequence"), "expected spreads+sequence error, got: {err}");
+        }
+
+        let mut heights = Vec::new();
+        let r = print_with(&mut s, &json!({"spreads": true}), |pdf, _| {
+            heights = designcraft_render::pdf_page_sizes(pdf).unwrap().into_iter().map(|(_, h)| h.round() as i32).collect();
+            Ok("ok".into())
+        })
+        .unwrap();
+        assert_eq!(r["pages"], 3, "4 facing pages print as 3 spreads");
+        assert_eq!(heights, [200, 300, 400]);
+
+        heights.clear();
+        let r = print_with(&mut s, &json!({"pages": "2-3", "spreads": true}), |pdf, _| {
+            heights = designcraft_render::pdf_page_sizes(pdf).unwrap().into_iter().map(|(_, h)| h.round() as i32).collect();
+            Ok("ok".into())
+        })
+        .unwrap();
+        assert_eq!(r["pages"], 1, "facing pages 2-3 print as 1 spread");
+        assert_eq!(heights, [300]);
+
+        heights.clear();
+        let r = print_with(&mut s, &json!({"spreads": true, "reverseOrder": true}), |pdf, _| {
+            heights = designcraft_render::pdf_page_sizes(pdf).unwrap().into_iter().map(|(_, h)| h.round() as i32).collect();
+            Ok("ok".into())
+        })
+        .unwrap();
+        assert_eq!(r["pages"], 3);
+        assert_eq!(heights, [400, 300, 200], "reversed spreads keep spread order");
     }
 }

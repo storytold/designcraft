@@ -4290,6 +4290,24 @@ fn the_text_highlight_follows_the_display_options() {
     app.run("edit.selectAll", serde_json::json!({})).unwrap();
     let mut h = crate::test_window::open(app, vec2(900.0, 600.0));
     h.run_steps(6);
+    // The canvas's pixels come from the render worker, and the highlight is drawn again whenever new ones arrive (they are in
+    // its cache key): a render that lands between the two samples below is not "a changed display option". Wait for the last.
+    let mut quiet = 0;
+    let mut seen = h.state().app.canvas.pixels_generation;
+    for _ in 0..1000 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+        let canvas = &h.state().app.canvas;
+        // The canvas takes a newer image generation up to 250 ms late, without a render pending in between: only a canvas
+        // that has taken the current one is quiet.
+        let adopted = canvas.images.0 == designcraft_render::images::generation();
+        quiet = if canvas.pixels_generation == seen && canvas.pending.is_none() && adopted { quiet + 1 } else { 0 };
+        seen = canvas.pixels_generation;
+        if quiet == 10 {
+            break;
+        }
+    }
+    assert_eq!(quiet, 10, "the canvas's render settles");
     let cached = |h: &Harness<'_, crate::test_window::Window>| {
         h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(egui::Id::unique("inverse_sel_tex"))).map(|(k, _)| k)
     };
@@ -5173,6 +5191,76 @@ mod swatch_drop_tests {
 
     fn undo_len(h: &Harness<'_, DesignApp>) -> usize {
         h.state().session.active().unwrap().history.undo.len()
+    }
+
+    /// A group's member on a hidden layer is painted through the group, so a drop on it colours it: the preview marks it
+    /// and the committed fill lands on it. The control hides the member itself, which is not painted, so the drop falls
+    /// through to the member behind it.
+    #[test]
+    fn a_swatch_dropped_on_a_group_member_on_a_hidden_layer_colours_it() {
+        // Two frames over the same box in one group, the front one being the group's last child. The steps assert the
+        // group is hittable at all before any layer is hidden, so a failure says which rule broke.
+        let build = |step: &str| {
+            let (mut app, under) = app();
+            // The frame made second is in front; it is the one that goes on the hidden layer, so the group keeps the
+            // document layer (a group takes its backmost member's layer).
+            let over = designcraft_doc::ItemId(
+                app.run("frame.create", json!({"rect": [72, 72, 300, 300], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap(),
+            );
+            app.run("object.fill", json!({"ids": [under.0, over.0], "swatch": "[Black]"})).unwrap();
+            let layer = app.run("layer.new", json!({"name": "Hidden"})).unwrap()["id"].as_u64().unwrap();
+            if step != "visible" {
+                app.run("object.setLayer", json!({"ids": [over.0], "layer": layer})).unwrap();
+                app.run("layer.set", json!({"id": layer, "visible": false})).unwrap();
+            }
+            let group = designcraft_doc::ItemId(app.run("object.group", json!({"ids": [under.0, over.0]})).unwrap()["id"].as_u64().unwrap());
+            let doc = app.session.doc().unwrap().doc.clone();
+            assert!(doc.layer(doc.item(group).unwrap().layer).is_some_and(|l| l.visible), "the group's own layer is visible");
+            let children: Vec<designcraft_doc::ItemId> = doc.item(group).unwrap().children().iter().map(|c| c.id).collect();
+            let front = *children.last().expect("the group holds both frames");
+            assert_eq!(front, over, "the frame made second is the group's front member");
+            if step != "visible" {
+                assert!(doc.layer(doc.item(front).unwrap().layer).is_some_and(|l| !l.visible), "its own layer is hidden");
+            }
+            if step == "member-hidden" {
+                app.run("object.hide", json!({"ids": [front.0]})).unwrap();
+            }
+            app.run("selection.set", json!({"ids": []})).unwrap();
+            (app, front, under)
+        };
+        let land = |h: &Harness<'_, DesignApp>, at: Pos2| {
+            let state = h.state();
+            let rect = state.canvas_rect.unwrap();
+            super::swatch_drop::landing(state, rect, rect, at)
+        };
+        // 1. Both members on the visible layer: the group is a target, and the front member is the one.
+        let (app, front, _back) = build("visible");
+        let h = harness(app);
+        let to = on_screen(&h, Point::new(186.0, 186.0));
+        let landed = land(&h, to).expect("the group is under the pointer");
+        assert_eq!(landed.id, front, "the front member, the group's last child");
+        // 2. The front member's own layer hidden: still the target, because the group paints it.
+        let (app, front, back) = build("layer-hidden");
+        let mut h = harness(app);
+        let to = on_screen(&h, Point::new(186.0, 186.0));
+        let landed = land(&h, to).expect("the member on the hidden layer is under the pointer");
+        assert_eq!(landed.id, front, "the preview marks the member painted through its group");
+        assert!(!landed.stroke, "inside the box, so its fill");
+        assert!(landed.mark.contains(to), "the preview rectangle surrounds the pointer: {landed:?}");
+        // Both frames share the same box, so the mark's geometry cannot say which one it is; the landing's id does,
+        // and the committed fill proves which member took the drop.
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, front).fill.swatch, CYAN, "the member on the hidden layer takes the fill");
+        assert_ne!(item(&h, back).fill.swatch, CYAN, "not the member behind it");
+        // 3. The control: hidden itself, it takes nothing and the drop falls through to the member behind.
+        let (app, front, back) = build("member-hidden");
+        let mut h = harness(app);
+        let to = on_screen(&h, Point::new(186.0, 186.0));
+        let landed = land(&h, to).expect("the member behind is under the pointer");
+        assert_eq!(landed.id, back, "a hidden member is not a target");
+        drag_swatch(&mut h, CYAN, to);
+        assert_ne!(item(&h, front).fill.swatch, CYAN, "a hidden member takes nothing");
+        assert_eq!(item(&h, back).fill.swatch, CYAN, "the drop falls through to the member behind");
     }
 
     /// Let go inside an object, the swatch is its fill: one undo step, the stroke and the selection as they were.

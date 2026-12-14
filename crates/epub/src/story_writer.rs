@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
-use designcraft_doc::AssetId;
+use designcraft_doc::generated::{ListLabels, MAX_GENERATED_BYTES, StoryXrefs, XrefTargets, within};
+use designcraft_doc::{AssetId, ListType, XREF_MARK};
 
 use super::chapters::{CHAPTER_MARK, heading_level, starts_chapter};
 use super::css::{char_classes, export_mapping, override_css, para_classes};
@@ -73,13 +74,12 @@ pub(crate) struct StoryWriter<'a, 'f> {
     /// Per story (by address): the byte offsets of its footnote and endnote references, so a note's
     /// index is a search, not a count over the text before it.
     note_refs: std::collections::HashMap<usize, (Vec<usize>, Vec<usize>)>,
-    /// Bytes of variable values still allowed into the output (see [`MAX_VARIABLE_BYTES`]).
-    variable_bytes: usize,
+    /// Bytes of variable values, list labels and cross-references still allowed into the output
+    /// (see [`MAX_GENERATED_BYTES`]).
+    generated_bytes: usize,
+    /// The cross-reference destinations read so far.
+    targets: XrefTargets<'a>,
 }
-
-/// Bytes of variable values one export may write: one stored value referenced many times would
-/// otherwise multiply into the output.
-const MAX_VARIABLE_BYTES: usize = 64 * 1024 * 1024;
 
 impl<'a, 'f> StoryWriter<'a, 'f> {
     pub(crate) fn new(doc: &'a Document, epub: bool, img_src: Option<&'f dyn Fn(&str, &str, &[u8]) -> String>) -> Self {
@@ -100,7 +100,8 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             heading_ids: None,
             split: doc.settings.epub_split.clone(),
             note_refs: std::collections::HashMap::new(),
-            variable_bytes: MAX_VARIABLE_BYTES,
+            generated_bytes: MAX_GENERATED_BYTES,
+            targets: XrefTargets::new(doc),
         }
     }
 
@@ -135,14 +136,23 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
     ///
     /// Consecutive `li` paragraphs share one list (`ol` for a numbered style, `ul` for a bulleted
     /// one, an unmarked `ul` when the style has no list type of its own, e.g. typed bullets), and
-    /// consecutive `pre` paragraphs of one style one block, their lines separated by newlines.
+    /// a list paragraph without an export tag is an `li` too. A number or bullet a browser
+    /// wouldn't draw by itself is written as text. Consecutive `pre` paragraphs of one style one block, their lines separated by newlines.
     fn paragraphs(&mut self, st: &Story, depth: usize, lead: &str, out: &mut String) {
         let doc = self.doc;
         let mut lead = lead;
         let mut list: Option<&str> = None;
         let mut pre: Option<(String, bool)> = None;
         let runs: Vec<(std::ops::Range<usize>, &story::CharFormat)> = st.runs().collect();
-        for (pi, (r, pf)) in st.para_ranges().into_iter().zip(&st.paras).enumerate() {
+        let ranges = st.para_ranges();
+        let mut labels = ListLabels::new(doc, st, &ranges);
+        let xrefs = StoryXrefs::new(st);
+        // The number the browser gives the next item of the open `ol`.
+        let mut next_value = 1u32;
+        for (pi, (r, pf)) in ranges.iter().cloned().zip(&st.paras).enumerate() {
+            // Counted for every paragraph, written or not.
+            let starts = &self.starts;
+            let label = labels.next(pi, &r, true, &move || starts);
             let Some(text) = st.text.get(r.clone()) else { continue };
             let base = doc.styles.resolve_para(pf).1;
             // A table whose anchor is hidden or deleted is off the page, so it stays out.
@@ -151,6 +161,9 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             if !only_table || !lead.is_empty() {
                 // Export Tagging: the style's element and class.
                 let (tag, class) = export_mapping(&doc.styles, &pf.style, false, &self.pc);
+                let label = label.map(|l| within(l, &mut self.generated_bytes)).filter(|l| !l.is_empty());
+                let untagged = doc.styles.export_tag(&pf.style, false).is_none_or(|e| e.tag.is_empty());
+                let tag = if untagged && label.is_some() { "li" } else { tag };
                 let props = doc.styles.resolve_para(pf).0;
                 let rtl = props.direction == designcraft_doc::TextDirection::RightToLeft;
                 // Chapter files start only at top-level paragraphs, after any open list or
@@ -163,10 +176,24 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 if !continues_pre && pre.take().is_some() {
                     out.push_str("</pre>\n");
                 }
+                // The number of a label that reads as a browser's own "1.".
+                // "01." is not one: a browser would write "1.".
+                let number = label.as_deref().and_then(|l| {
+                    let digits = l.trim_end().strip_suffix('.')?;
+                    digits.parse::<u32>().ok().filter(|n| n.to_string() == digits)
+                });
+                let drawn = tag == "li"
+                    && match props.list_type {
+                        ListType::Numbers => number.is_some(),
+                        ListType::Bullets => label.as_deref().is_some_and(|l| l.trim_end() == "\u{2022}"),
+                        ListType::None => false,
+                    };
+                let as_text = label.as_deref().filter(|_| !drawn);
                 let list_tag = (tag == "li").then_some(match props.list_type {
-                    designcraft_doc::ListType::Numbers => "ol",
-                    designcraft_doc::ListType::Bullets => "ul",
-                    designcraft_doc::ListType::None => "ul style=\"list-style:none\"",
+                    ListType::Numbers if as_text.is_none() => "ol",
+                    ListType::Numbers => "ol style=\"list-style:none\"",
+                    ListType::Bullets if as_text.is_none() => "ul",
+                    ListType::Bullets | ListType::None => "ul style=\"list-style:none\"",
                 });
                 if list != list_tag {
                     close_list(&mut list, out);
@@ -174,6 +201,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                         let _ = writeln!(out, "<{l}>");
                     }
                     list = list_tag;
+                    next_value = 1;
                 }
                 if continues_pre {
                     out.push('\n');
@@ -182,16 +210,27 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                         Some(prefix) if depth == 0 && heading_level(tag).is_some() => format!(" id=\"{prefix}-p{pi}\""),
                         _ => String::new(),
                     };
-                    let _ = write!(out, "<{tag}{id} class=\"{}\"{}>", xml_attr(&class), if rtl { " dir=\"rtl\"" } else { "" });
+                    let mut value = String::new();
+                    if list_tag == Some("ol") {
+                        let n = number.unwrap_or(next_value);
+                        if n != next_value {
+                            value = format!(" value=\"{n}\"");
+                        }
+                        next_value = n.saturating_add(1);
+                    }
+                    let _ = write!(out, "<{tag}{id} class=\"{}\"{}{value}>", xml_attr(&class), if rtl { " dir=\"rtl\"" } else { "" });
                 }
                 out.push_str(lead);
+                if let Some(l) = as_text {
+                    out.push_str(&xml_text(l));
+                }
                 if lead.is_empty() && text.trim().is_empty() {
                     out.push_str("&#160;");
                 }
                 lead = "";
                 let mut after = String::new();
                 if !only_table {
-                    self.runs(st, &runs, r, &base, depth, out, &mut after);
+                    self.runs(st, &runs, &xrefs, r, &base, depth, out, &mut after);
                 }
                 if tag == "pre" {
                     // Closed when the next paragraph isn't a line of the same block.
@@ -217,7 +256,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
 
     /// The markup for one run's text `raw` (starting at byte `a` of the story): anchored objects
     /// and notes where their marks are.
-    fn run_markup(&mut self, st: &Story, raw: &str, a: usize, depth: usize, after: &mut String) -> String {
+    fn run_markup(&mut self, st: &Story, xrefs: &StoryXrefs, raw: &str, a: usize, depth: usize, after: &mut String) -> String {
         let doc = self.doc;
         let mut t = String::new();
         let mut seg_start = 0;
@@ -225,10 +264,10 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         // `Story::object_at` counts them (counted once, at the run's first mark).
         let mut mark: Option<usize> = None;
         for (i, c) in raw.char_indices() {
-            if c != FOOTNOTE_REF && c != ENDNOTE_REF && c != OBJECT_MARK {
+            if c != FOOTNOTE_REF && c != ENDNOTE_REF && c != OBJECT_MARK && c != XREF_MARK {
                 continue;
             }
-            t.push_str(&run_text(doc, raw.get(seg_start..i).unwrap_or_default(), &mut self.variable_bytes));
+            t.push_str(&run_text(doc, raw.get(seg_start..i).unwrap_or_default(), &mut self.generated_bytes));
             seg_start = i + c.len_utf8();
             if c == OBJECT_MARK {
                 let k = mark.unwrap_or_else(|| st.text.get(..a).map_or(0, |t| t.matches(OBJECT_MARK).count()));
@@ -236,6 +275,9 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 if let Some(o) = st.objects.get(k) {
                     t.push_str(&self.object(o));
                 }
+            } else if c == XREF_MARK {
+                let starts = &self.starts;
+                t.push_str(&story_markup(&xrefs.shown(&self.targets, a + i, &move || starts, &mut self.generated_bytes)));
             } else if depth < MAX_DEPTH {
                 if c == FOOTNOTE_REF {
                     self.footnote(st, a + i, depth, &mut t, after);
@@ -244,7 +286,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 }
             }
         }
-        t.push_str(&run_text(doc, raw.get(seg_start..).unwrap_or_default(), &mut self.variable_bytes));
+        t.push_str(&run_text(doc, raw.get(seg_start..).unwrap_or_default(), &mut self.generated_bytes));
         t
     }
 
@@ -255,6 +297,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         &mut self,
         st: &Story,
         runs: &[(std::ops::Range<usize>, &story::CharFormat)],
+        xrefs: &StoryXrefs,
         para: std::ops::Range<usize>,
         base: &designcraft_doc::CharProps,
         depth: usize,
@@ -274,7 +317,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 continue;
             }
             let Some(raw) = st.text.get(a..b) else { continue };
-            let t = self.run_markup(st, raw, a, depth, after);
+            let t = self.run_markup(st, xrefs, raw, a, depth, after);
             let (ctag, cls) = if f.style != story::NO_CHAR_STYLE {
                 let (tag, class) = export_mapping(&doc.styles, &f.style, true, &self.cc);
                 (tag, format!(" class=\"{}\"", xml_attr(&class)))
