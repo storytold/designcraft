@@ -328,7 +328,10 @@ impl crate::Document {
             return;
         }
         // The endnote's text around the edit, before and after it: where its formats changed (Track Changes marking
-        // replaced text deleted), the endnote takes the new ones.
+        // replaced text deleted), the endnote takes the new ones. So does the changed stretch itself, for the text it
+        // keeps between changed pieces (Find/Change formatting a whole replacement whose letters partly stay): once the
+        // pieces are in, it lines up with the frame byte for byte, a return with the space shown for it, and taking
+        // formats changes no text.
         let runs_in = |st: &Story, x: std::ops::Range<usize>| -> Vec<(std::ops::Range<usize>, CharFormat)> {
             st.runs()
                 .filter_map(|(y, f)| {
@@ -339,7 +342,7 @@ impl crate::Document {
         };
         let tail = r.end - old_end;
         let restyled: Vec<(usize, Vec<(std::ops::Range<usize>, CharFormat)>)> =
-            [(r.start..p, r.start..p, 0), (old_end..r.end, new_end..new_end + tail, p - r.start + nl)]
+            [(r.start..p, r.start..p, 0), (p..old_end, p..new_end, p - r.start), (old_end..r.end, new_end..new_end + tail, p - r.start + nl)]
                 .into_iter()
                 .filter_map(|(was, now, at)| {
                     let runs = runs_in(cur, now);

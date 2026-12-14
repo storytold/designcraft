@@ -528,6 +528,27 @@ mod tests {
         assert_eq!(note, "dog\ndog");
     }
 
+    /// Find/Change formatting its replacements across an endnote's return formats the whole of each replacement in the
+    /// endnote, letters it keeps from the old text as well, and the return stays.
+    #[test]
+    fn find_change_formatting_across_an_endnotes_return_covers_whole_words() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha."})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 5, "focus": 5})).unwrap();
+        let r = s.execute("endnote.insert", &json!({"text": "cat\ncat"})).unwrap();
+        let (sid, id) = (StoryId(r["story"].as_u64().unwrap()), r["id"].as_u64().unwrap());
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        let p = json!({"find": "cat", "change": "cot", "attrs": {"fontStyle": "Italic"}, "scope": "story", "story": esid.0});
+        s.execute("find.change", &p).unwrap();
+        let doc = &s.doc().unwrap().doc;
+        let note = &doc.stories[&sid].endnote(id).unwrap().text;
+        assert_eq!(note.text, "cot\ncot");
+        for (i, c) in note.text.char_indices().filter(|(_, c)| *c != '\n') {
+            assert_eq!(note.format_after(i).over.font_style.as_deref(), Some("Italic"), "{c:?} at {i}");
+        }
+    }
+
     /// When Accept All takes out a body reference, its endnote goes from the frame, and the numbers after it can change
     /// length: a caret in a later endnote's text stays in that endnote, where it was in it, so what is typed next goes
     /// there.
