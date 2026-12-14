@@ -186,7 +186,7 @@ pub(super) fn undecodable_in_effects(
 ) -> Vec<String> {
     let mut names = std::collections::BTreeSet::new();
     for it in d.spreads.iter().flat_map(|sp| sp.items.iter()).filter(|it| !it.hidden && effects_image(d, skip, it)) {
-        it.walk(&mut |x| {
+        walk_printed(it, &mut |x| {
             if let Some(a) = x.graphic().and_then(|g| d.assets.get(&g.asset))
                 && a.data.load().is_ok_and(|b| designcraft_images::too_large_to_decode(&b))
             {
@@ -195,6 +195,18 @@ pub(super) fn undecodable_in_effects(
         });
     }
     names.into_iter().collect()
+}
+
+/// `it` and the descendants a printing render draws: not hidden, not nonprinting, and only the
+/// active state of a multi-state object.
+fn walk_printed<'a>(it: &'a designcraft_doc::Item, f: &mut impl FnMut(&'a designcraft_doc::Item)) {
+    if it.hidden || it.nonprinting {
+        return;
+    }
+    f(it);
+    for c in it.shown_children() {
+        walk_printed(c, f);
+    }
 }
 
 /// A drop shadow is the object's only soft effect, and the PDF writer draws its shadow itself
@@ -341,7 +353,9 @@ fn rasterize_where_with_links(
         }
         // Skipped, the PDF would draw a soft shadow as the frame's hard outline: too big an
         // object is an image at a lower resolution instead.
-        let fit = (MAX_EFFECT_PIXELS / (reach.width() * reach.height() * k * k)).sqrt();
+        let side = f64::from(designcraft_render::MAX_SIDE);
+        let fit =
+            (MAX_EFFECT_PIXELS / (reach.width() * reach.height() * k * k)).sqrt().min(side / (reach.width() * k)).min(side / (reach.height() * k));
         let k = if fit >= 1.0 {
             k
         } else if fit > 0.0 {
@@ -350,7 +364,7 @@ fn rasterize_where_with_links(
             continue;
         };
         let (w, h) = ((reach.width() * k).ceil().max(1.0) as u32, (reach.height() * k).ceil().max(1.0) as u32);
-        if w as u64 * h as u64 > MAX_EFFECT_PIXELS as u64 {
+        if w > designcraft_render::MAX_SIDE || h > designcraft_render::MAX_SIDE || w as u64 * h as u64 > MAX_EFFECT_PIXELS as u64 {
             continue;
         }
         let view = designcraft_geom::Affine::scale(k) * designcraft_geom::Affine::translate((-reach.x0, -reach.y0));

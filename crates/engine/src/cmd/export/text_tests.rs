@@ -440,6 +440,26 @@ fn an_oversized_shadowed_picture_is_an_image_shadowed_by_its_transparency() {
     assert_eq!(alpha(1800.0, 1200.0), 255, "the picture's opaque half");
 }
 
+/// A long, thin object is an image no wider than the renderer draws, so the PDF doesn't stretch
+/// a cropped image across it.
+#[test]
+fn a_long_shadowed_strip_is_an_image_the_renderer_draws_whole() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let f = s.execute("frame.create", &json!({"rect": [0, 0, 20000, 4]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"ids": [f], "swatch": "[Black]"})).unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [f], "on": true, "distance": 2, "size": 2})).unwrap();
+
+    let d = &s.doc().unwrap().doc;
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    assert_eq!(n, 1, "the shadowed strip is an image");
+    let fx = fx.unwrap();
+    let it = fx.spreads[0].items.iter().find(|it| it.graphic().is_some()).unwrap();
+    let asset = &fx.assets[&it.graphic().unwrap().asset];
+    let img = designcraft_images::decode_rgba(asset.data.embedded_bytes().unwrap()).unwrap();
+    assert_eq!(Some((img.width(), img.height())), asset.pixels, "the image is the size its frame says");
+}
+
 /// A picture too large to decode, in an object drawn as an effects image, is reported as the PDF
 /// reports it elsewhere, not dropped in silence.
 #[test]
@@ -461,6 +481,44 @@ fn an_undecodable_picture_in_a_shadowed_frame_is_reported() {
     let warnings = r["warnings"].to_string();
     assert!(warnings.contains("soft effects"), "{warnings}");
     assert!(warnings.contains("image `huge.png` could not be decoded"), "{warnings}");
+}
+
+/// A picture the effects image doesn't draw, hidden or nonprinting inside a shadowed group, is
+/// not reported as skipped.
+#[test]
+fn an_undrawn_picture_in_a_shadowed_group_is_not_reported() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![255; 64] }.to_png();
+    let side = 17_000u32.to_be_bytes();
+    let huge = [b"\x89PNG\r\n\x1a\n".as_slice(), &[0, 0, 0, 13], b"IHDR", &side, &side, &[8, 6, 0, 0, 0], &[0; 4]].concat();
+    let mut frames = Vec::new();
+    for (i, name) in ["hidden.png", "nonprinting.png"].into_iter().enumerate() {
+        let x = 72 + 120 * i as u64;
+        let f = s.execute("frame.create", &json!({"rect": [x, 72, x + 100, 172]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("file.place", &json!({"base64": super::super::file::base64_encode(&png), "name": name, "frame": f})).unwrap();
+        frames.push(f);
+    }
+    let shape = s.execute("frame.create", &json!({"rect": [72, 200, 172, 300]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"ids": [shape], "swatch": "[Black]"})).unwrap();
+    let group = s.execute("object.group", &json!({"ids": [frames[0], frames[1], shape]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [group], "on": true, "distance": 8, "size": 6})).unwrap();
+    let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    for (k, f) in frames.into_iter().enumerate() {
+        let kid = d.item_mut(designcraft_doc::ItemId(f)).unwrap();
+        if k == 0 {
+            kid.hidden = true;
+        } else {
+            kid.nonprinting = true;
+        }
+        let aid = kid.graphic().unwrap().asset;
+        std::sync::Arc::make_mut(d.assets.get_mut(&aid).unwrap()).data = designcraft_doc::AssetData::embedded(huge.clone());
+    }
+
+    let r = s.execute("file.exportPdf", &json!({})).unwrap();
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains("soft effects"), "{warnings}");
+    assert!(!warnings.contains("hidden.png") && !warnings.contains("nonprinting.png"), "{warnings}");
 }
 
 #[test]
