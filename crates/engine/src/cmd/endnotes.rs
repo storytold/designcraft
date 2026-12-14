@@ -393,8 +393,8 @@ mod tests {
     }
 
     /// Find/Change in the endnote frame leaves its text selected, so no caret says where an edit was. In "One \nTwo",
-    /// shown as "One  Two", taking out one of the two spaces could be the space or the return: the endnote keeps its
-    /// return rather than lose it on a guess.
+    /// shown as "One  Two", a match over both spaces takes in the return the frame can't show: the change is refused, so
+    /// the endnote keeps its return and nothing is reported changed that the frame's rebuild would undo.
     #[test]
     fn find_change_in_the_endnote_frame_keeps_an_endnotes_returns() {
         let mut s = Session::new();
@@ -405,9 +405,11 @@ mod tests {
         let (sid, id) = (StoryId(r["story"].as_u64().unwrap()), r["id"].as_u64().unwrap());
         let esid = s.doc().unwrap().doc.endnote_story.unwrap();
         assert!(s.doc().unwrap().doc.stories[&esid].text.contains("One  Two"));
-        s.execute("find.change", &json!({"find": "One  ", "change": "One ", "scope": "story", "story": esid.0})).unwrap();
+        let out = s.execute("find.change", &json!({"find": "One  ", "change": "One ", "scope": "story", "story": esid.0}));
+        assert!(out.is_err(), "refused, not reported as changed: {out:?}");
         let note = s.doc().unwrap().doc.stories[&sid].endnote(id).unwrap().text.text.clone();
         assert!(note.contains('\n'), "the endnote lost its return: {note:?}");
+        assert_eq!(note, "One \nTwo", "the endnote unchanged");
     }
 
     /// Find/Change in the endnote frame that changes text on both sides of an endnote's return changes each match where it
@@ -425,6 +427,39 @@ mod tests {
         s.execute("find.change", &json!({"find": "cat", "change": "dog", "scope": "story", "story": esid.0})).unwrap();
         let note = s.doc().unwrap().doc.stories[&sid].endnote(id).unwrap().text.text.clone();
         assert_eq!(note, "dog\ndog");
+    }
+
+    /// Find/Change in the endnote frame changes each match where it was found: in "a\na", changing every "a" to a space
+    /// gives " \n ", the return between the two, though the frame shows all three as spaces.
+    #[test]
+    fn find_change_in_the_endnote_frame_changes_each_match_where_it_was() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha."})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 5, "focus": 5})).unwrap();
+        let r = s.execute("endnote.insert", &json!({"text": "a\na"})).unwrap();
+        let (sid, id) = (StoryId(r["story"].as_u64().unwrap()), r["id"].as_u64().unwrap());
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        s.execute("find.change", &json!({"find": "a", "change": " ", "scope": "story", "story": esid.0})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.stories[&sid].endnote(id).unwrap().text.text, " \n ");
+    }
+
+    /// Find/Change's count is what the endnote took: in a long endnote with a return between two matches, both
+    /// replacements reach the endnote, the return stays, and the count says two.
+    #[test]
+    fn find_change_in_a_long_endnote_counts_what_it_changed() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha."})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 5, "focus": 5})).unwrap();
+        let long = "x".repeat(2100);
+        let r = s.execute("endnote.insert", &json!({"text": format!("cat{long}\ncat")})).unwrap();
+        let (sid, id) = (StoryId(r["story"].as_u64().unwrap()), r["id"].as_u64().unwrap());
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        let out = s.execute("find.change", &json!({"find": "cat", "change": "dog", "scope": "story", "story": esid.0})).unwrap();
+        let note = s.doc().unwrap().doc.stories[&sid].endnote(id).unwrap().text.text.clone();
+        assert_eq!(note, format!("dog{long}\ndog"));
+        assert_eq!(out["count"], 2);
     }
 
     /// When Accept All takes out a body reference, its endnote goes from the frame, and the numbers after it can change

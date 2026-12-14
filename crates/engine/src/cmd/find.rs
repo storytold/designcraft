@@ -747,7 +747,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         (None, None)
     };
-    let (count, changed) = s.edit(|d, sel| {
+    let (count, changed) = s.edit_noting(|d, sel, frame_edits| {
         let styles = d.styles.clone();
         let mut count = 0usize;
         let mut changed = None;
@@ -815,6 +815,11 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             if cell.is_none() && !format_only {
                 for (range, new) in edits.iter().rev() {
                     d.adjust_text_ranges(sid, range.clone(), new.len());
+                }
+                // In the endnote frame, the replacements go into the endnotes where they were made.
+                if Some(sid) == d.endnote_story && !edits.is_empty() {
+                    *frame_edits =
+                        Some(edits.iter().map(|(range, new)| designcraft_doc::TextEdit { old: range.clone(), new_len: new.len() }).collect());
                 }
             }
             // Change leaves the changed text selected.
