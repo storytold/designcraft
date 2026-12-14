@@ -125,6 +125,12 @@ fn endnotes_round_trip() {
     let bytes = export_idml(&first);
     let stories = zip_text(&bytes, "Stories/");
     assert_eq!(stories.matches("<Endnote ").count(), 2, "{stories}");
+    // Each reference's range is superscript: InDesign shows the reference with its range's position.
+    let raised = stories
+        .match_indices("<Endnote ")
+        .filter(|(at, _)| stories[..*at].rfind("<CharacterStyleRange").is_some_and(|csr| stories[csr..*at].contains(r#"Position="Superscript""#)))
+        .count();
+    assert_eq!(raised, 2, "{stories}");
     assert_eq!(stories.matches("<EndnoteRange ").count(), 2, "{stories}");
     assert_eq!(stories.matches(r#"IsEndnoteStory="true""#).count(), 1, "{stories}");
     assert!(zip_text(&bytes, "designmap.xml").contains("<EndnoteOption "));

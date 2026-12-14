@@ -86,13 +86,16 @@ impl<'a> Ex<'a> {
     }
 
     /// The character range of endnote `k`'s reference in story `s` (format `f`): an `Endnote` pointing at its
-    /// `EndnoteRange` in the endnote story (#2753). A document without an endnote story has nowhere to put the endnotes'
-    /// text, so there the reference keeps its number as superscript text, and the endnote's place isn't lost.
+    /// `EndnoteRange` in the endnote story (#2753), raised as DesignCraft draws it. InDesign shows an endnote reference
+    /// with its own range's position, not `EndnoteOption`'s marker position, so the range says superscript (import takes
+    /// it off the reference again). A document without an endnote story has nowhere to put the endnotes' text, so there
+    /// the reference keeps its number as superscript text, and the endnote's place isn't lost.
     fn endnote_ref_el(&mut self, s: &Story, k: usize, f: &CharFormat) -> El {
         let mut c = self.csr_el(f);
         match s.endnotes.get(k).filter(|_| self.d.endnote_story.is_some()) {
             Some(note) => {
                 let (en, rg) = endnote_ids(s.id.0, note.id);
+                c.set("Position", names::position_out(designcraft_doc::Position::Superscript));
                 c.push(El::new("Endnote").attr("Self", en).attr("EndnoteTextRange", rg));
             }
             None => {
