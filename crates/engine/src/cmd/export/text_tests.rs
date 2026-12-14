@@ -521,6 +521,67 @@ fn an_undrawn_picture_in_a_shadowed_group_is_not_reported() {
     assert!(!warnings.contains("hidden.png") && !warnings.contains("nonprinting.png"), "{warnings}");
 }
 
+/// A placed PNG that only declares a size too large to decode.
+fn undecodable_png() -> Vec<u8> {
+    let side = 17_000u32.to_be_bytes();
+    [b"\x89PNG\r\n\x1a\n".as_slice(), &[0, 0, 0, 13], b"IHDR", &side, &side, &[8, 6, 0, 0, 0], &[0; 4]].concat()
+}
+
+/// A shadowed frame placed with distinct pixels, whose file is then swapped for `bytes`.
+fn shadowed_picture(s: &mut Session, x: u64, shade: u8, name: &str) -> u64 {
+    let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![shade; 64] }.to_png();
+    let f = s.execute("frame.create", &json!({"rect": [x, 72, x + 100, 172]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("file.place", &json!({"base64": super::super::file::base64_encode(&png), "name": name, "frame": f})).unwrap();
+    f
+}
+
+fn set_file(s: &mut Session, frame: u64, bytes: Vec<u8>) {
+    let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    let aid = d.item(designcraft_doc::ItemId(frame)).unwrap().graphic().unwrap().asset;
+    std::sync::Arc::make_mut(d.assets.get_mut(&aid).unwrap()).data = designcraft_doc::AssetData::embedded(bytes);
+}
+
+/// A shadowed object on a layer that doesn't print reports nothing about its pictures.
+#[test]
+fn a_shadowed_picture_on_a_nonprinting_layer_is_not_reported() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let shown = shadowed_picture(&mut s, 72, 40, "shown.png");
+    let off = shadowed_picture(&mut s, 200, 80, "off.png");
+    s.execute("object.dropShadow", &json!({"ids": [shown, off], "on": true, "distance": 8, "size": 6})).unwrap();
+    s.execute("layer.new", &json!({"name": "Notes"})).unwrap();
+    let notes = s.doc().unwrap().doc.layers[0].id;
+    s.execute("layer.set", &json!({"id": notes.0, "printable": false})).unwrap();
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).item_mut(designcraft_doc::ItemId(off)).unwrap().layer = notes;
+    set_file(&mut s, off, undecodable_png());
+
+    let r = s.execute("file.exportPdf", &json!({})).unwrap();
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains("soft effects"), "{warnings}");
+    assert!(!warnings.contains("off.png"), "{warnings}");
+}
+
+/// A frame keeps a multi-state group's states when converted, yet draws every object in it, so
+/// each inactive state's picture is reported too.
+#[test]
+fn every_picture_in_a_shadowed_frame_with_states_is_reported() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let a = shadowed_picture(&mut s, 72, 40, "active.png");
+    let b = shadowed_picture(&mut s, 200, 80, "inactive.png");
+    let ms = s.execute("states.create", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+    let at = s.doc().unwrap().doc.item(designcraft_doc::ItemId(ms)).unwrap().children().iter().position(|c| c.id.0 == a).unwrap();
+    s.execute("states.show", &json!({"id": ms, "index": at})).unwrap();
+    s.execute("flex.convert", &json!({"ids": [ms]})).unwrap();
+    assert!(!s.doc().unwrap().doc.item(designcraft_doc::ItemId(ms)).unwrap().states.is_empty(), "the frame keeps its states");
+    s.execute("object.dropShadow", &json!({"ids": [ms], "on": true, "distance": 8, "size": 6})).unwrap();
+    set_file(&mut s, b, undecodable_png());
+
+    let r = s.execute("file.exportPdf", &json!({})).unwrap();
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains("image `inactive.png` could not be decoded"), "{warnings}");
+}
+
 #[test]
 fn export_story_as_text_and_rtf() {
     let mut s = Session::new();

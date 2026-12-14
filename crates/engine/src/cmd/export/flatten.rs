@@ -185,7 +185,12 @@ pub(super) fn undecodable_in_effects(
     skip: &std::collections::HashMap<designcraft_doc::ItemId, designcraft_pdf::ShadowMask>,
 ) -> Vec<String> {
     let mut names = std::collections::BTreeSet::new();
-    for it in d.spreads.iter().flat_map(|sp| sp.items.iter()).filter(|it| !it.hidden && effects_image(d, skip, it)) {
+    for it in d
+        .spreads
+        .iter()
+        .flat_map(|sp| sp.items.iter())
+        .filter(|it| !it.hidden && d.layer(it.layer).is_some_and(designcraft_pdf::layer_exported) && effects_image(d, skip, it))
+    {
         walk_printed(it, &mut |x| {
             if let Some(a) = x.graphic().and_then(|g| d.assets.get(&g.asset))
                 && a.data.load().is_ok_and(|b| designcraft_images::too_large_to_decode(&b))
@@ -198,13 +203,15 @@ pub(super) fn undecodable_in_effects(
 }
 
 /// `it` and the descendants a printing render draws: not hidden, not nonprinting, and only the
-/// active state of a multi-state object.
+/// active state of a multi-state group (a frame draws every object pasted into it).
 fn walk_printed<'a>(it: &'a designcraft_doc::Item, f: &mut impl FnMut(&'a designcraft_doc::Item)) {
     if it.hidden || it.nonprinting {
         return;
     }
     f(it);
-    for c in it.shown_children() {
+    let kids: Box<dyn Iterator<Item = &'a std::sync::Arc<designcraft_doc::Item>>> =
+        if it.has_nested_items() { Box::new(it.children().iter()) } else { Box::new(it.shown_children()) };
+    for c in kids {
         walk_printed(c, f);
     }
 }
