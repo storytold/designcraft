@@ -426,14 +426,7 @@ impl<'r> Importer<'r> {
                     b.push(&designcraft_doc::OBJECT_MARK.to_string(), cf);
                 }
             }
-            "Endnote" => {
-                let me = c.get("Self").unwrap_or("").to_string();
-                b.endnote_refs.push((me, c.get("EndnoteTextRange").map(str::to_owned)));
-                // The reference is raised as it is drawn, not by its range's position.
-                let mut rcf = cf.clone();
-                rcf.over.position = None;
-                b.push(&designcraft_doc::ENDNOTE_REF.to_string(), &rcf);
-            }
+            "Endnote" => endnote_node(&c, b, cf),
             "Properties" | "Note" | "StoryPreference" | "InCopyExportOption" => {}
             _ => {
                 if let craft_idml::model::TextNode::Other(other) = node {
@@ -592,6 +585,16 @@ struct StoryBuilder {
 
 /// A cross-reference source as saved: its id, its format's id, and its text with each page number
 /// as `<pageNum />` (and the page it last showed).
+/// An `Endnote` in body text: its reference, raised as it is drawn, not by its range's position; its text is attached
+/// later (`attach_endnotes`). Its own function, so the recursive story walk's frame stays small.
+fn endnote_node(c: &El, b: &mut StoryBuilder, cf: &CharFormat) {
+    let me = c.get("Self").unwrap_or("").to_string();
+    b.endnote_refs.push((me, c.get("EndnoteTextRange").map(str::to_owned)));
+    let mut rcf = cf.clone();
+    rcf.over.position = None;
+    b.push(&designcraft_doc::ENDNOTE_REF.to_string(), &rcf);
+}
+
 struct XrefSource {
     me: String,
     format: String,
