@@ -977,3 +977,214 @@ fn change_all_is_bounded_by_what_it_would_put_in() {
     let r = s.execute("find.change", &json!({"find": "x", "change": "yy"})).unwrap();
     assert_eq!(r["count"], 2048);
 }
+
+#[test]
+fn change_all_budget_counts_break_normalization_growth() {
+    let initial = "x ".repeat(2048);
+    for (grep, token) in [(false, "^P"), (true, "~P")] {
+        let (mut s, sid) = scope_session(&initial);
+        let e = s.execute("find.change", &json!({"find": "x", "change": token.repeat(10_000), "grep": grep})).unwrap_err().to_string();
+        assert!(e.contains("would put more than"), "grep={grep}: {e}");
+        let st = s.doc().unwrap();
+        st.doc.check().unwrap();
+        assert_eq!(st.doc.story(sid).unwrap().text, initial);
+    }
+
+    let brk = designcraft_doc::PAGE_BREAK.to_string();
+    let two_breaks = vec![(0..1, brk.clone()), (2..3, brk.clone())];
+    assert!(super::check_normalized_budget("x x", &two_breaks, 8).is_ok());
+    let e = super::check_normalized_budget("x x", &two_breaks, 7).unwrap_err().to_string();
+    assert!(e.contains("would put more than"), "{e}");
+    assert!(super::check_normalized_budget("x\nx\n", &two_breaks, 6).is_ok());
+    assert!(super::check_normalized_budget("x\nx\n", &two_breaks, 5).is_err());
+
+    let adj_return = vec![(0..1, brk.clone()), (1..2, "\n".to_string())];
+    assert!(super::check_normalized_budget("xy", &adj_return, 4).is_ok());
+    assert!(super::check_normalized_budget("xy", &adj_return, 3).is_err());
+
+    let adj_delete = vec![(0..1, brk), (1..2, String::new())];
+    assert!(super::check_normalized_budget("xy\n", &adj_delete, 3).is_ok());
+    assert!(super::check_normalized_budget("xy\n", &adj_delete, 2).is_err());
+}
+
+#[test]
+fn text_and_grep_target_forced_line_breaks_and_paragraph_returns_independently() {
+    for (grep, forced_break, para_return) in [(false, "^n", "^p"), (true, r"\n", r"\r")] {
+        let (mut s, sid) = scope_session(&format!("Para 1\nLine 1{}Line 2", designcraft_doc::FORCED_LINE_BREAK));
+        let hits = s.execute("find.find", &json!({"find": forced_break, "grep": grep})).unwrap();
+        assert_eq!(hits.as_array().map(Vec::len), Some(1), "grep={grep}: matches only forced line break");
+        let changed = s.execute("find.change", &json!({"find": forced_break, "change": para_return, "grep": grep})).unwrap();
+        assert_eq!(changed["count"], 1);
+        let st = s.doc().unwrap();
+        st.doc.check().unwrap();
+        let story = st.doc.story(sid).unwrap();
+        assert_eq!(story.text, "Para 1\nLine 1\nLine 2");
+        assert_eq!(story.paras.len(), 3);
+
+        let (mut s, sid) = scope_session(&format!("Para 1\nPara 2{}Line 2", designcraft_doc::FORCED_LINE_BREAK));
+        let hits = s.execute("find.find", &json!({"find": para_return, "grep": grep})).unwrap();
+        assert_eq!(hits.as_array().map(Vec::len), Some(1), "grep={grep}: matches only paragraph return");
+        let changed = s.execute("find.change", &json!({"find": para_return, "change": forced_break, "grep": grep})).unwrap();
+        assert_eq!(changed["count"], 1);
+        let st = s.doc().unwrap();
+        st.doc.check().unwrap();
+        let story = st.doc.story(sid).unwrap();
+        assert_eq!(story.text, format!("Para 1{}Para 2{}Line 2", designcraft_doc::FORCED_LINE_BREAK, designcraft_doc::FORCED_LINE_BREAK));
+        assert_eq!(story.paras.len(), 1);
+    }
+}
+
+#[test]
+fn text_metachars_parse_single_pass_and_extended_codes() {
+    use designcraft_doc::story;
+    assert_eq!(super::metachars("^^p"), "^p");
+    assert_eq!(super::metachars("^^^p"), "^\n");
+    assert_eq!(super::metachars("a^"), "a^");
+    assert_eq!(super::metachars("^q"), "^q");
+
+    let cases = [
+        ("^p", '\n'),
+        ("^n", story::FORCED_LINE_BREAK),
+        ("^t", '\t'),
+        ("^y", story::RIGHT_INDENT_TAB),
+        ("^i", story::INDENT_HERE),
+        ("^#", story::PAGE_NUMBER),
+        ("^N", story::PAGE_NUMBER),
+        ("^X", story::NEXT_PAGE_NUMBER),
+        ("^V", story::PREV_PAGE_NUMBER),
+        ("^x", story::SECTION_MARKER),
+        ("^M", story::COLUMN_BREAK),
+        ("^R", story::FRAME_BREAK),
+        ("^P", story::PAGE_BREAK),
+        ("^L", story::ODD_PAGE_BREAK),
+        ("^E", story::EVEN_PAGE_BREAK),
+        ("^k", '\u{200B}'),
+        ("^j", '\u{200C}'),
+        ("^_", '\u{2014}'),
+        ("^=", '\u{2013}'),
+        ("^-", '\u{AD}'),
+        ("^~", '\u{2011}'),
+        ("^S", '\u{A0}'),
+        ("^s", '\u{A0}'),
+        ("^m", '\u{2003}'),
+        ("^>", '\u{2002}'),
+        ("^f", '\u{2001}'),
+        ("^|", '\u{200A}'),
+        ("^%", '\u{2006}'),
+        ("^<", '\u{2009}'),
+        ("^4", '\u{2005}'),
+        ("^3", '\u{2004}'),
+        ("^.", '\u{2008}'),
+        ("^/", '\u{2007}'),
+        ("^8", '\u{2022}'),
+        ("^2", '\u{A9}'),
+        ("^e", '\u{2026}'),
+        ("^7", '\u{B6}'),
+        ("^r", '\u{AE}'),
+        ("^6", '\u{A7}'),
+        ("^d", '\u{2122}'),
+        ("^{", '\u{201C}'),
+        ("^}", '\u{201D}'),
+        ("^[", '\u{2018}'),
+        ("^]", '\u{2019}'),
+        ("^^", '^'),
+    ];
+    for (token, ch) in cases {
+        assert_eq!(super::metachars(token), ch.to_string(), "token {token}");
+    }
+
+    let (mut s, sid) = scope_session("a\u{2003}b\u{E006}c\u{2014}d");
+    assert_eq!(s.execute("find.find", &json!({"find": "^m"})).unwrap().as_array().map(Vec::len), Some(1));
+    assert_eq!(s.execute("find.change", &json!({"find": "^y", "change": "^>"})).unwrap()["count"], 1);
+    assert_eq!(s.execute("find.change", &json!({"find": "^_", "change": "^="})).unwrap()["count"], 1);
+    let st = s.doc().unwrap();
+    st.doc.check().unwrap();
+    assert_eq!(st.doc.story(sid).unwrap().text, "a\u{2003}b\u{2002}c\u{2013}d");
+}
+
+#[test]
+fn grep_find_format_only_decodes_grep_change_escapes_without_capture_expansion() {
+    let (mut s, sid) = scope_session("Keep X End");
+    s.execute("style.character.create", &json!({"name": "Emph"})).unwrap();
+    s.execute("find.change", &json!({"find": "X", "change": "", "charStyle": "Emph"})).unwrap();
+
+    let r = s.execute("find.change", &json!({"find": "", "change": r"\r", "grep": true, "findFormat": {"charStyle": "Emph"}})).unwrap();
+    assert_eq!(r["count"], 1);
+    let st = s.doc().unwrap();
+    st.doc.check().unwrap();
+    let story = st.doc.story(sid).unwrap();
+    assert_eq!(story.text, "Keep \n End");
+    assert_eq!(story.paras.len(), 2);
+
+    let (mut s, sid) = scope_session("Keep X End");
+    s.execute("style.character.create", &json!({"name": "Emph"})).unwrap();
+    s.execute("find.change", &json!({"find": "X", "change": "", "charStyle": "Emph"})).unwrap();
+    let r = s.execute("find.change", &json!({"find": "", "change": r"a~m\n\$1\\b", "grep": true, "findFormat": {"charStyle": "Emph"}})).unwrap();
+    assert_eq!(r["count"], 1);
+    let st = s.doc().unwrap();
+    st.doc.check().unwrap();
+    assert_eq!(st.doc.story(sid).unwrap().text, format!("Keep a\u{2003}{}$1\\b End", designcraft_doc::FORCED_LINE_BREAK));
+
+    let (mut s, sid) = scope_session("Keep X End");
+    s.execute("style.character.create", &json!({"name": "Emph"})).unwrap();
+    s.execute("find.change", &json!({"find": "X", "change": "", "charStyle": "Emph"})).unwrap();
+    let r = s.execute("find.change", &json!({"find": "", "change": "^p", "grep": false, "findFormat": {"charStyle": "Emph"}})).unwrap();
+    assert_eq!(r["count"], 1);
+    let st = s.doc().unwrap();
+    st.doc.check().unwrap();
+    assert_eq!(st.doc.story(sid).unwrap().text, "Keep \n End");
+}
+
+#[test]
+fn find_change_break_codes_end_paragraphs_without_duplicating_existing_returns() {
+    use designcraft_doc::story::{COLUMN_BREAK, EVEN_PAGE_BREAK, FRAME_BREAK, ODD_PAGE_BREAK, PAGE_BREAK};
+    let cases = [
+        ("^M", "~M", COLUMN_BREAK),
+        ("^R", "~R", FRAME_BREAK),
+        ("^P", "~P", PAGE_BREAK),
+        ("^L", "~L", ODD_PAGE_BREAK),
+        ("^E", "~E", EVEN_PAGE_BREAK),
+    ];
+    for (text_code, grep_code, ch) in cases {
+        for (grep, code, find_pat) in [(false, text_code, "|"), (true, grep_code, r"\|")] {
+            for (input, expected_tail) in [("Alpha|Beta", "Beta"), ("Alpha|\nBeta", "Beta"), ("Alpha|", "")] {
+                let (mut s, sid) = scope_session(input);
+                assert_eq!(s.execute("find.change", &json!({"find": find_pat, "change": code, "grep": grep})).unwrap()["count"], 1);
+                let st = s.doc().unwrap();
+                st.doc.check().unwrap();
+                let story = st.doc.story(sid).unwrap();
+                assert_eq!(story.text, format!("Alpha{ch}\n{expected_tail}"), "grep={grep}, code={code}, input={input:?}");
+                assert_eq!(story.paras.len(), 2);
+
+                let hits = s.execute("find.find", &json!({"find": code, "grep": grep})).unwrap();
+                let hits = hits.as_array().unwrap();
+                assert_eq!(hits.len(), 1);
+                assert_eq!((hits[0]["start"].as_u64(), hits[0]["end"].as_u64()), (Some(5), Some(5 + ch.len_utf8() as u64)));
+            }
+        }
+    }
+
+    for (grep, from_code, to_code) in [(false, "^M", "^P"), (true, "~M", "~P")] {
+        let (mut s, sid) = scope_session(&format!("Alpha{COLUMN_BREAK}\nBeta"));
+        assert_eq!(s.execute("find.change", &json!({"find": from_code, "change": to_code, "grep": grep})).unwrap()["count"], 1);
+        let st = s.doc().unwrap();
+        st.doc.check().unwrap();
+        let story = st.doc.story(sid).unwrap();
+        assert_eq!(story.text, format!("Alpha{PAGE_BREAK}\nBeta"));
+        assert_eq!(story.paras.len(), 2);
+    }
+
+    let (mut s, sid) = scope_session("Alpha|Beta|Gamma");
+    scope_select(&mut s, sid, 0, 0);
+    let p = json!({"find": "|", "change": "^P", "scope": "story"});
+    scope_hit(&mut s, &p, sid, 5, 6);
+    let mut found = p.clone();
+    found["found"] = json!(true);
+    assert_eq!(s.execute("find.change", &found).unwrap()["count"], 1);
+    let st = s.doc().unwrap();
+    st.doc.check().unwrap();
+    let end = 5 + PAGE_BREAK.len_utf8() + 1;
+    assert_eq!(st.doc.story(sid).unwrap().text, format!("Alpha{PAGE_BREAK}\nBeta|Gamma"));
+    assert_eq!(st.selection.text.unwrap().range(), 5..end);
+    scope_hit(&mut s, &p, sid, end + 4, end + 5);
+}
