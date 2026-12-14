@@ -134,8 +134,13 @@ fn measure(doc: &Document, runs: usize) -> Result<Vec<Row>, String> {
     let dump = std::env::var("DESIGNCRAFT_PERF_DUMP").ok();
     let save = |name: &str, img: designcraft_render::Rendered| {
         if let Some(d) = &dump {
-            let _ = std::fs::create_dir_all(d);
-            let _ = std::fs::write(format!("{d}/{name}.png"), img.to_png());
+            if let Err(e) = std::fs::create_dir_all(d) {
+                eprintln!("perf dump: {d}: {e}");
+                return;
+            }
+            if let Err(e) = std::fs::write(format!("{d}/{name}.png"), img.to_png()) {
+                eprintln!("perf dump: {d}/{name}.png: {e}");
+            }
         }
     };
     save("fit", r.render(doc, &cache, &all, (W, H), fit.1, &greek(fit.0)));
