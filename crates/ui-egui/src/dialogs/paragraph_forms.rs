@@ -46,7 +46,7 @@ fn paragraph_local(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<b
     Stack::new().id_salt("paragraph_local").fill_width().show(ui, |ui, _| match section.as_str() {
         "span" => span_columns(lang, ui, d, &a, &doc),
         "keep" => keep_options(lang, ui, d, &a),
-        "nested" => nested_styles(lang, ui, d, &a, &char_styles),
+        "nested" => nested_styles(lang, ui, d, &a, &char_styles, &|| crate::panels::properties::no_drop_cap_chars(app)),
         "grep" => grep_styles(lang, ui, d, &a, &char_styles),
         "bullets" => bullets_and_numbering(lang, ui, d, &a, &doc, &bullets),
         other => {
@@ -181,8 +181,9 @@ pub(super) fn span_columns(lang: &str, ui: &mut Ui, d: &mut Dialog, a: &Attrs, d
 // ---------------------------------------------------------------------------------------------------------------------
 // Drop Caps and Nested Styles
 
-/// The drop cap, nested styles and nested line styles.
-pub(super) fn nested_styles(lang: &str, ui: &mut Ui, d: &mut Dialog, a: &Attrs, char_styles: &[String]) {
+/// The drop cap, nested styles and nested line styles. `no_chars`: whether none of the paragraphs edited has drop
+/// cap characters.
+pub(super) fn nested_styles(lang: &str, ui: &mut Ui, d: &mut Dialog, a: &Attrs, char_styles: &[String], no_chars: &dyn Fn() -> bool) {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     let style = a.get(d, "dropCapStyle").as_str().filter(|s| !s.is_empty()).unwrap_or(designcraft_doc::NO_CHAR_STYLE).to_owned();
     let captions: Vec<String> = char_styles.iter().map(|c| crate::i18n::style_name(lang, c).to_string()).collect();
@@ -197,13 +198,14 @@ pub(super) fn nested_styles(lang: &str, ui: &mut Ui, d: &mut Dialog, a: &Attrs, 
                 ] {
                     field(ui, &tr(caption), key, |ui| number(ui, d, a, key, &tr(caption), &Spec::whole(0.0, f64::from(most)), true));
                 }
-                // Lines alone set no drop cap: lines set while Characters shows 0 (every paragraph has none, or it
-                // was set to 0 here) bring one. Differing paragraphs show no value and keep their counts.
+                // Lines alone set no drop cap: lines set while there are no characters bring one. Characters typed
+                // here decide; else the paragraphs do, all of them (the field shows only the first one's count).
                 let now = a.get(d, "dropCapLines");
                 if now != lines
                     && let Some(v) = now.as_u64()
                 {
-                    let none = a.get(d, "dropCapChars").as_f64() == Some(0.0);
+                    let typed = d.fields.get(&a.field("dropCapChars")).and_then(Value::as_f64);
+                    let none = typed.map_or_else(|| a.get(d, "dropCapChars").as_f64() == Some(0.0) && no_chars(), |n| n == 0.0);
                     let edit = crate::panels::properties::drop_cap_attrs("dropCapLines", v, none);
                     if let Some(chars) = edit.get("dropCapChars") {
                         a.set(d, "dropCapChars", chars.clone());
