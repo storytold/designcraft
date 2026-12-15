@@ -489,6 +489,63 @@ impl TocLinks {
     }
 }
 
+/// The page each text frame on a document spread is on, by the frame's id.
+fn text_frame_pages(doc: &Document) -> HashMap<designcraft_doc::ItemId, usize> {
+    fn walk<'a>(
+        spread: &designcraft_doc::Spread,
+        first: usize,
+        items: impl Iterator<Item = &'a std::sync::Arc<designcraft_doc::Item>>,
+        out: &mut HashMap<designcraft_doc::ItemId, usize>,
+    ) {
+        for it in items {
+            if it.is_text_frame() {
+                out.entry(it.id).or_insert_with(|| first + spread.page_at_x(it.bounds().center().x).unwrap_or(0));
+            }
+            walk(spread, first, it.children().iter(), out);
+        }
+    }
+    let mut out = HashMap::new();
+    let mut first = 0;
+    for spread in &doc.spreads {
+        walk(spread, first, spread.items.iter(), &mut out);
+        first += spread.pages.len();
+    }
+    out
+}
+
+/// Whether the frame `frame`, or an item it is in, is the source of one of `sources`.
+fn under_link(doc: &Document, frame: designcraft_doc::ItemId, sources: &HashSet<designcraft_doc::ItemId>) -> bool {
+    let Some(loc) = doc.find(frame) else { return false };
+    let Some(sp) = doc.spread(loc.spread) else { return false };
+    let mut children: Option<&[std::sync::Arc<designcraft_doc::Item>]> = None;
+    for &i in &loc.path {
+        let Some(it) = children.map_or_else(|| sp.items.get(i), |items| items.get(i)) else { return false };
+        if sources.contains(&it.id) {
+            return true;
+        }
+        children = Some(it.children());
+    }
+    false
+}
+
+/// The text of the frames of `story` that a hyperlink with an item as its source covers: the
+/// annotation of the link is the whole frame, so a line of the table in it can't be linked as well.
+fn covered_by_item_links(doc: &Document, cache: &designcraft_compose::Cache, story: designcraft_doc::StoryId) -> Spans {
+    let sources: HashSet<_> = doc
+        .hyperlinks
+        .iter()
+        .filter_map(|h| match h.source {
+            HyperlinkSource::Item { id } => Some(id),
+            HyperlinkSource::Text { .. } => None,
+        })
+        .collect();
+    if sources.is_empty() {
+        return Spans::new(std::iter::empty());
+    }
+    let composed = cache.get(doc, story, None);
+    Spans::new(composed.frames.iter().filter(|ft| under_link(doc, ft.frame, &sources)).map(|ft| ft.range.clone()))
+}
+
 /// A line is linked when it reads as the table of contents would write it for a heading now,
 /// page number included: an edited or out-of-date line gets no link.
 pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> TocLinks {
@@ -500,13 +557,16 @@ pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> T
     }
     // Line as written → the pages of the headings that read so.
     let mut lines: HashMap<String, Vec<usize>> = HashMap::new();
-    // The page each heading's frame is on, found once for all the headings in it.
-    let mut frame_pages: HashMap<designcraft_doc::ItemId, Option<usize>> = HashMap::new();
+    // The page each text frame on a spread is on, found once when the first heading asks: looking
+    // each heading's frame up among the items would go through all of them for every heading.
+    let mut frame_pages: Option<HashMap<designcraft_doc::ItemId, usize>> = None;
     for (sid, st) in &doc.stories {
         if *sid == toc.story || !st.paras.iter().any(|p| entries.contains_key(p.style.as_str())) {
             continue;
         }
         let composed = cache.get(doc, *sid, None);
+        // The frames by the text they hold: a heading looks its frame up without going through the others.
+        let frame_spans = Spans::new(composed.frames.iter().map(|f| f.range.clone()));
         let ranges = st.para_ranges();
         // A track-deleted heading still has its text but no place in the table of contents.
         let deleted = st.deleted_paras(&ranges);
@@ -516,14 +576,8 @@ pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> T
                 continue;
             }
             let Some(text) = st.text.get(range.clone()).map(designcraft_doc::toc_heading_text).filter(|t| !t.is_empty()) else { continue };
-            let Some(frame) = composed.frames.iter().find(|f| f.range.contains(&range.start)) else { continue };
-            let page = *frame_pages.entry(frame.frame).or_insert_with(|| {
-                let (loc, item) = (doc.find(frame.frame)?, doc.item(frame.frame)?);
-                let SpreadRef::Doc(si) = loc.spread else { return None };
-                let spread = doc.spreads.get(si)?;
-                Some(doc.first_page_of_spread(si) + spread.page_at_x(item.bounds().center().x).unwrap_or(0))
-            });
-            let Some(abs) = page else { continue };
+            let Some(frame) = frame_spans.overlapping(range.start, range.start + 1).first().and_then(|&at| composed.frames.get(at)) else { continue };
+            let Some(&abs) = frame_pages.get_or_insert_with(|| text_frame_pages(doc)).get(&frame.frame) else { continue };
             let separator = e.separator.as_deref().unwrap_or("\t");
             let line = match e.page_number {
                 TocPageNumber::After if toc.page_numbers => format!("{text}{separator}{}", doc.page_name(abs)),
@@ -541,9 +595,20 @@ pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> T
         HyperlinkSource::Text { story, start, end } if story == toc.story => Some(start..end),
         _ => None,
     }));
+    // The text of the table's frames that a link of the document's own on the frame, or on a group
+    // around it, covers.
+    let covered = covered_by_item_links(doc, cache, toc.story);
+    // What the PDF draws of the table's text: not what is track-deleted or hidden by its conditions.
+    let drawn = doc.visible_spans(story);
     let title = usize::from(!toc.title.is_empty());
     for range in story.para_ranges().into_iter().skip(title) {
         if range.len() > MAX_TOC_LINE {
+            continue;
+        }
+        // A line with text the PDF leaves out is drawn as something else than the table wrote, or
+        // not at all: it is no more linked than an edited line, and takes no heading.
+        let first = drawn.partition_point(|d| d.end <= range.start);
+        if !drawn.get(first).is_some_and(|d| d.start <= range.start && d.end >= range.end) {
             continue;
         }
         let Some(written) = story.text.get(range.clone()) else { continue };
@@ -552,7 +617,7 @@ pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> T
         // the headings that read so is a copy, or a stale one, and has no link.
         let Some(page) = pages.pop() else { continue };
         // The document's own link replaces ours, but the line still stands for its heading.
-        if !linked.overlapping(range.start, range.end).is_empty() {
+        if !linked.overlapping(range.start, range.end).is_empty() || !covered.overlapping(range.start, range.end).is_empty() {
             continue;
         }
         out.links.push(Hyperlink {

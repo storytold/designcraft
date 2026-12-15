@@ -25,8 +25,8 @@ fn session() -> Session {
     s
 }
 
-/// For each link on the first page, the index of the page it goes to.
-fn destinations(s: &mut Session, params: serde_json::Value) -> Vec<usize> {
+/// Each link on the first page: the index of the page it goes to and its rectangle.
+fn links(s: &mut Session, params: serde_json::Value) -> Vec<(usize, Vec<f32>)> {
     let out = s.execute("file.exportPdf", &params).unwrap();
     let pdf = hayro_syntax::Pdf::new(base64_decode(out["base64"].as_str().unwrap())).unwrap();
     let pages: Vec<_> = pdf.pages().iter().map(|p| p.raw().obj_id().unwrap().obj_number).collect();
@@ -37,9 +37,15 @@ fn destinations(s: &mut Session, params: serde_json::Value) -> Vec<usize> {
             assert_eq!(a.get::<Name>(b"Subtype").unwrap().as_str(), "Link");
             let dest = a.get::<Array>(b"Dest").or_else(|| a.get::<Dict>(b"A")?.get::<Array>(b"D")).unwrap();
             let Some(MaybeRef::Ref(page)) = dest.raw_iter().next() else { panic!("a destination starts with its page") };
-            pages.iter().position(|&n| n == page.obj_number).unwrap()
+            let rect = a.get::<Array>(b"Rect").unwrap().iter::<f32>().collect();
+            (pages.iter().position(|&n| n == page.obj_number).unwrap(), rect)
         })
         .collect()
+}
+
+/// For each link on the first page, the index of the page it goes to.
+fn destinations(s: &mut Session, params: serde_json::Value) -> Vec<usize> {
+    links(s, params).into_iter().map(|(page, _)| page).collect()
 }
 
 #[test]
@@ -468,14 +474,16 @@ fn a_copy_of_a_row_with_its_page_number_takes_no_link() {
 }
 
 /// The headings go to the rows in order: with a row added in front, the rows from the first take
-/// them and the last has none.
+/// them and the last has none. The links are where those two rows are, not just two links.
 #[test]
 fn the_headings_go_to_the_rows_in_order() {
+    let rows = links(&mut identical_headings(2, false), json!({}));
+    assert_eq!(rows.len(), 2);
     let mut s = identical_headings(2, false);
     let toc = s.doc().unwrap().doc.toc.as_ref().unwrap().story;
     let at = s.doc().unwrap().doc.story(toc).unwrap().text.find("Summary").unwrap();
     s.execute("story.replaceRange", &json!({"story": toc.0, "start": at, "end": at, "text": "Summary\n"})).unwrap();
-    assert_eq!(destinations(&mut s, json!({})), [1, 2]);
+    assert_eq!(links(&mut s, json!({})), rows);
 }
 
 /// As many rows as headings, in a table nobody has changed, all link.
@@ -486,4 +494,81 @@ fn as_many_rows_as_headings_all_link() {
         let expected: Vec<usize> = (1..=headings).collect();
         assert_eq!(destinations(&mut s, json!({})), expected, "{headings} headings, page numbers: {page_numbers}");
     }
+}
+
+/// The table's text, tracked-deleted from `start` to `end`.
+fn track_delete(s: &mut Session, start: usize, end: usize) {
+    let toc = s.doc().unwrap().doc.toc.as_ref().unwrap().story;
+    s.execute("changes.track", &json!({"on": true})).unwrap();
+    s.execute("text.select", &json!({"story": toc.0, "anchor": start, "focus": end})).unwrap();
+    s.execute("text.delete", &json!({})).unwrap();
+}
+
+/// A row whose page number is track-deleted is drawn without it: it no longer reads as the table
+/// wrote it, so it has no link, as an edited row has none.
+#[test]
+fn a_row_with_its_page_number_track_deleted_takes_no_link() {
+    let mut s = session();
+    let toc = s.doc().unwrap().doc.toc.as_ref().unwrap().story;
+    let at = s.doc().unwrap().doc.story(toc).unwrap().text.find("Summary\t2").unwrap() + "Summary\t".len();
+    track_delete(&mut s, at, at + 1);
+    assert_eq!(destinations(&mut s, json!({})), [2]);
+}
+
+/// A row that is track-deleted is not drawn: it takes no heading, so a row that reads the same
+/// takes the first one.
+#[test]
+fn a_track_deleted_row_takes_no_heading() {
+    let mut s = identical_headings(2, false);
+    let toc = s.doc().unwrap().doc.toc.as_ref().unwrap().story;
+    let at = s.doc().unwrap().doc.story(toc).unwrap().text.find("Summary").unwrap();
+    track_delete(&mut s, at, at + "Summary\n".len());
+    assert_eq!(destinations(&mut s, json!({})), [1]);
+}
+
+/// A hyperlink of the document's own on the table's frame, or on a group around it, covers its
+/// lines: they get no link of their own. A link on another object does not.
+#[test]
+fn a_link_on_the_tables_frame_wins_over_its_lines() {
+    for in_group in [false, true] {
+        let mut s = session();
+        let frame = table_frame(&s);
+        let target = if in_group {
+            let r = rectangle(&mut s);
+            group(&mut s, &[frame.0, r]).0
+        } else {
+            frame.0
+        };
+        s.execute("hyperlink.create", &json!({"page": 3, "ids": [target]})).unwrap();
+        for tagged in [false, true] {
+            assert_eq!(destinations(&mut s, json!({"tagged": tagged})), [2], "group: {in_group}, tagged: {tagged}");
+        }
+    }
+    let mut s = session();
+    let r = rectangle(&mut s);
+    s.execute("hyperlink.create", &json!({"page": 1, "ids": [r]})).unwrap();
+    assert_eq!(destinations(&mut s, json!({})), [0, 1, 2]);
+}
+
+/// A story threaded through a frame on each page: each heading's line links to the page of the
+/// frame that holds the heading.
+#[test]
+fn headings_in_threaded_frames_link_to_their_own_pages() {
+    let mut d = Document::new(&NewDocument { pages: 4, facing_pages: false, ..NewDocument::default() });
+    let style = ParagraphStyle { name: "Heading".into(), ..d.styles.paragraph[0].clone() };
+    d.styles_mut().paragraph.push(style);
+    let layer = d.default_layer();
+    let mut previous = None;
+    for (spread, name) in [(1, "Alpha"), (2, "Beta"), (3, "Gamma")] {
+        let format = ParaFormat { style: "Heading".into(), ..Default::default() };
+        let (frame, _) = d.add_text_frame(SpreadRef::Doc(spread), Rect::new(50.0, 50.0, 400.0, 66.0), layer, name, format).unwrap();
+        if let Some(from) = previous {
+            d.thread(from, frame).unwrap();
+        }
+        previous = Some(frame);
+    }
+    let mut s = Session::new();
+    s.add_document(DocState::new(d, None));
+    s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1})).unwrap();
+    assert_eq!(destinations(&mut s, json!({})), [1, 2, 3]);
 }
