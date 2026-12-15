@@ -875,4 +875,7 @@ fn link_addresses_left_out_are_reported() {
     assert_eq!(i.warnings, said);
     let inside = r#"<w:p><w:hyperlink w:anchor="_Toc1"><w:r><w:t>Chapter 1</w:t></w:r></w:hyperlink></w:p>"#;
     assert!(warnings(inside).is_empty(), "{:?}", warnings(inside));
+    // Markdown has a warning of its own, and gets no second one.
+    let markdown = crate::import("a.md", b"[the site](https://example.com/)").unwrap();
+    assert_eq!(markdown.warnings.len(), 1, "{:?}", markdown.warnings);
 }

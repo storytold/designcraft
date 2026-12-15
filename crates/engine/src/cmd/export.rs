@@ -9,6 +9,7 @@ use crate::{EngineError, Result, Session};
 
 mod flatten;
 mod formats;
+mod images;
 mod pdf;
 mod registry;
 
