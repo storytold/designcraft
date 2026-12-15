@@ -1,4 +1,4 @@
-use super::common::{affine_s, bool_s, color_percent, tint_value, uid, with_props};
+use super::common::{affine_s, append_fill_transparency, bool_s, color_percent, tint_value, uid, with_props};
 use super::{Affine, ColumnsKind, Content, El, Ex, Item, Node, OBJECT_BUILTINS, PathData, Shape, TextFrameOptions, base64_encode, names, num, pt};
 
 impl<'a> Ex<'a> {
@@ -96,6 +96,8 @@ impl<'a> Ex<'a> {
             props.push(path_geometry(&it.path));
         }
         let mut el = with_props(el, props);
+        let inherited_fill_opacity = self.style_fill_opacity(os);
+        append_fill_transparency(&mut el, (it.fill.opacity != inherited_fill_opacity).then_some(it.fill.opacity));
         self.append_transparency(&mut el, it, os);
         if let Content::Text(t) = &it.content {
             el.push(text_frame_pref(&t.options, &self.sw(&t.options.column_rule_color)));
@@ -156,6 +158,34 @@ impl<'a> Ex<'a> {
             _ => {}
         }
         el
+    }
+
+    /// Effective fill opacity of an object style, including its based-on chain.
+    pub(super) fn style_fill_opacity(&self, name: &str) -> f32 {
+        let defaults = designcraft_doc::Styles::default();
+        let style = |n: &str| self.d.styles.object_style(n).or_else(|| defaults.object_style(n));
+        let mut seen: Vec<&str> = Vec::new();
+        let mut cur = Some(name);
+        while let Some(n) = cur {
+            if seen.contains(&n) {
+                break;
+            }
+            let Some(os) = style(n) else { break };
+            if let Some(fill) = &os.fill {
+                return fill.opacity;
+            }
+            seen.push(n);
+            cur = os.based_on.as_deref();
+        }
+        1.0
+    }
+
+    pub(super) fn style_base_fill_opacity(&self, style: &designcraft_doc::ObjectStyle) -> f32 {
+        if style.name == designcraft_doc::NO_OBJECT_STYLE {
+            1.0
+        } else {
+            self.style_fill_opacity(style.based_on.as_deref().unwrap_or(designcraft_doc::NO_OBJECT_STYLE))
+        }
     }
 
     /// Whether object style `name`, a style it is based on, or `[None]` (which an import reads

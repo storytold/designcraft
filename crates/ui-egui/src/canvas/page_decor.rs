@@ -227,7 +227,12 @@ fn draw_guide(cx: &GuideCtx, pr: DRect, g: &designcraft_doc::Guide, selected: bo
 /// modes, effects, knockout) — what flattening or export rasterising affects.
 pub(super) fn draw_flattener_preview(painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
     fn transparent(it: &Item) -> bool {
-        it.opacity < 1.0 || it.blend != Default::default() || it.effects.any() || it.knockout || it.children().iter().any(|c| transparent(c))
+        it.opacity < 1.0
+            || it.fill.opacity < 1.0
+            || it.blend != Default::default()
+            || it.effects.any()
+            || it.knockout
+            || it.children().iter().any(|c| transparent(c))
     }
     let red = Color32::from_rgba_unmultiplied(230, 30, 30, 110);
     for slot in &layout.slots {

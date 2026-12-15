@@ -345,6 +345,39 @@ fn overprint_preview_mixes_inks() {
 }
 
 #[test]
+fn translucent_overprinted_text_fill_multiplies_with_the_backdrop() {
+    use designcraft_doc::{CharAttrs, ItemId, Shape, SpreadRef};
+    use designcraft_geom::shapes;
+
+    let mut d = Document::new(&NewDocument::default());
+    let layer = d.default_layer();
+    let mut backdrop = Item::new(ItemId(d.alloc()), layer, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 120.0, 60.0)));
+    backdrop.fill = Fill::swatch("C=0 M=0 Y=100 K=0");
+    d.insert_item(SpreadRef::Doc(0), backdrop, None).unwrap();
+    let (frame, _) = d
+        .add_text_frame(
+            SpreadRef::Doc(0),
+            Rect::new(10.0, 10.0, 110.0, 50.0),
+            layer,
+            "H",
+            ParaFormat { chars: CharAttrs { size: Some(30.0), ..Default::default() }, ..Default::default() },
+        )
+        .unwrap();
+    d.item_mut(frame).unwrap().fill =
+        Fill { swatch: designcraft_color::swatch::BLACK.into(), tint: 0.5, opacity: 0.5, overprint: true, ..Fill::none() };
+
+    let mut renderer = Renderer::new();
+    renderer.threads = 0;
+    let pixel = renderer
+        .render_page(&d, &Cache::new(), 0, 1.0, false, &RenderOptions { overprint_preview: true, ..Default::default() })
+        .unwrap()
+        .pixel(100, 30);
+    assert_eq!(pixel[3], 255, "the backdrop remains opaque: {pixel:?}");
+    assert!(pixel[0] < 255 && pixel[1] < 255, "translucent black tint darkens the yellow backdrop: {pixel:?}");
+    assert!(pixel[2] < 20, "Multiply must blend against the yellow backdrop, not a transparent buffer: {pixel:?}");
+}
+
+#[test]
 fn cmyk_blend_space_shows_transparent_spreads_in_cmyk() {
     let mut d = Document::new(&NewDocument::default());
     d.swatches.push(designcraft_color::swatch::Swatch::color("Green", designcraft_color::Color::rgb8(0, 255, 0)));

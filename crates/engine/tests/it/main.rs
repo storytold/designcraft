@@ -11,6 +11,7 @@ mod combined_close_glyph;
 mod distribute_locks;
 mod export_page_input;
 mod find_footnotes;
+mod idml_text_frame_background;
 mod insert_pages_bounds;
 mod insert_pages_parent;
 #[cfg(not(target_arch = "wasm32"))]

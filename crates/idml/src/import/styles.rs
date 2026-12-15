@@ -207,7 +207,13 @@ impl<'r> Importer<'r> {
             let fill = category_on(&levels, "EnableFill", |l| l.get("FillColor").is_some()).then(|| {
                 let on = category_levels(&levels, "EnableFill");
                 let sw = on.iter().find_map(|l| l.get("FillColor")).map(|r| self.swatch_ref(r)).unwrap_or_else(|| swatch::NONE.into());
-                Fill { swatch: sw, tint: tint(on.iter().find_map(|l| l.num("FillTint"))).unwrap_or(1.0), ..Fill::none() }
+                let opacity = on
+                    .iter()
+                    .find_map(|l| l.find("FillTransparencySetting"))
+                    .and_then(|setting| craft_idml::model::TransparencySetting::from_el(&crate::xml::to_craft(setting)).opacity)
+                    .map(|opacity| (opacity / 100.0).clamp(0.0, 1.0) as f32)
+                    .unwrap_or(1.0);
+                Fill { swatch: sw, tint: tint(on.iter().find_map(|l| l.num("FillTint"))).unwrap_or(1.0), opacity, ..Fill::none() }
             });
             let stroke = category_on(&levels, "EnableStroke", |l| l.get("StrokeColor").is_some())
                 .then(|| self.stroke_in(&category_levels(&levels, "EnableStroke")));
