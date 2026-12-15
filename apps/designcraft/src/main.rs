@@ -267,11 +267,11 @@ fn services() -> Services {
             let clip = clip.clone();
             move || clip.text()
         })),
-        clipboard_art: Some(Box::new({
+        clipboard_svg: Some(Box::new({
             let clip = clip.clone();
-            move || clip.art()
+            move |wait| clip.svg(wait)
         })),
-        clipboard_image: Some(Box::new(move || clip.image())),
+        clipboard_image: Some(Box::new(move |wait| clip.image(wait))),
         #[cfg(target_os = "macos")]
         clipboard_change: Some(Box::new(clipboard::change_count)),
         #[cfg(target_os = "macos")]

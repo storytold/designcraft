@@ -16,7 +16,8 @@ pub enum ClipboardImage {
     /// A bitmap (a screenshot, an image copied in a browser): unpremultiplied RGBA, rows top to
     /// bottom.
     Pixels { width: u32, height: u32, rgba: Vec<u8> },
-    /// An image file copied in a file manager: its name and contents.
+    /// An image file copied in a file manager, or a PDF or EPS the clipboard holds under its own
+    /// type: its name and contents.
     File { name: String, bytes: Vec<u8> },
 }
 
@@ -34,21 +35,17 @@ impl ClipboardImage {
     }
 }
 
-/// Vector art on the system clipboard under its own type.
-pub enum ClipboardArt {
-    /// SVG markup (`image/svg+xml`: VectorCraft, Inkscape).
-    Svg(String),
-    /// A PDF or EPS file, named for its type, that Paste places as a graphic.
-    Graphic { name: String, bytes: Vec<u8> },
-}
+/// How long one Paste waits for the system clipboard in all: the reads of one Paste share it.
+pub const CLIPBOARD_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 
-/// The system clipboard's vector art: SVG, else PDF, else EPS. Like [`ClipboardImageFn`] it returns
-/// within a short bound.
-pub type ClipboardArtFn = Box<dyn FnMut() -> Option<ClipboardArt>>;
+/// The system clipboard's SVG markup, under its own type (`image/svg+xml`: VectorCraft, Inkscape). The
+/// argument is what is left of [`CLIPBOARD_WAIT`]; `None` when there is none or it doesn't answer in time.
+pub type ClipboardSvgFn = Box<dyn FnMut(std::time::Duration) -> Option<String>>;
 
-/// The system clipboard's image, for Paste chosen from a menu. It returns within a short bound
-/// even when the application that owns the clipboard is slow to answer (`None` then).
-pub type ClipboardImageFn = Box<dyn FnMut() -> Option<ClipboardImage>>;
+/// The system clipboard's image for Paste chosen from a menu: a PDF, else an EPS, else a bitmap,
+/// else the first image file of a copied file list. The argument is what is left of
+/// [`CLIPBOARD_WAIT`]; `None` when it holds none or does not answer in time.
+pub type ClipboardImageFn = Box<dyn FnMut(std::time::Duration) -> Option<ClipboardImage>>;
 
 /// A number the system raises with every copy to the clipboard (the macOS pasteboard's change
 /// count), read without waiting for the clipboard's owner.
@@ -83,11 +80,11 @@ pub struct Services {
     /// The system clipboard's text, for Paste chosen from a menu (egui only delivers it with the
     /// paste keys, which a native menu bar takes first).
     pub clipboard_text: Option<ClipboardFn>,
-    /// The system clipboard's vector art under its own type, read before its text: Paste prefers it
-    /// to the text another app puts beside it.
-    pub clipboard_art: Option<ClipboardArtFn>,
-    /// The system clipboard's image (a bitmap, else the first image file of a copied file list),
-    /// for Paste chosen from a menu when the clipboard holds no text or only an image's address.
+    /// The system clipboard's SVG under its own type, read before its text: Paste prefers it to
+    /// the text another app puts beside it.
+    pub clipboard_svg: Option<ClipboardSvgFn>,
+    /// The system clipboard's image (a PDF or EPS, else a bitmap, else the first image file of a
+    /// copied file list), for Paste when the clipboard holds no text or only an image's address.
     pub clipboard_image: Option<ClipboardImageFn>,
     /// The clipboard's change count, so Paste can tell an image copied after an object Copy from
     /// one that was there before it. Needed where Copy leaves the system clipboard alone (a

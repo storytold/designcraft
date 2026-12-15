@@ -1,8 +1,10 @@
-//! The system clipboard for Edit › Paste (`Services::clipboard_text`, `clipboard_art`,
-//! `clipboard_image`), read through craft-platform: vector art under its own type (SVG, PDF, EPS),
-//! text, a bitmap and copied files. The slow part of a read runs on its own thread, and Paste waits
-//! for it at most [`WAIT`], so an application that is slow to hand over the clipboard does not
-//! freeze the window. While a read that timed out is still waiting, Paste starts no other.
+//! The system clipboard for Edit › Paste (`Services::clipboard_text`, `clipboard_svg`,
+//! `clipboard_image`), read through craft-platform: SVG under its own type, text, then a PDF or
+//! EPS, a bitmap or copied files. Every read except the text's, formats included, runs on its own
+//! thread with its own clipboard handle, and Paste waits for it at most the wait it has left
+//! (`designcraft_ui_egui::CLIPBOARD_WAIT` in all), so an application that is slow to hand over the
+//! clipboard does not freeze the window. While a read that timed out is still waiting, Paste starts
+//! no other.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -12,10 +14,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use craft_platform::clipboard::{BITMAP, Clipboard, EPS, PDF, SVG, SystemClipboard};
-use designcraft_ui_egui::{ClipboardArt, ClipboardImage};
-
-/// How long Paste waits for the clipboard.
-const WAIT: Duration = Duration::from_millis(1500);
+use designcraft_ui_egui::ClipboardImage;
 
 /// The largest image file Paste reads from a copied file list, in bytes.
 const MAX_FILE_BYTES: u64 = 256 << 20;
@@ -37,32 +36,55 @@ impl SystemClip {
         self.0.borrow_mut().read_text().ok().flatten()
     }
 
-    /// Vector art the clipboard holds under its own type: SVG, else PDF, else EPS.
-    pub fn art(&self) -> Option<ClipboardArt> {
-        let read = self.0.borrow_mut().try_read_later(&[SVG, PDF, EPS]).ok().flatten()?;
-        let flavor = within(&READING, WAIT, move || read().map_err(|e| log::warn!("clipboard art: {e}")).ok().flatten())?;
-        match &*flavor.mime {
-            SVG => String::from_utf8(flavor.data).ok().filter(|svg| designcraft_engine::cmd::is_svg_markup(svg)).map(ClipboardArt::Svg),
-            PDF => Some(ClipboardArt::Graphic { name: "Pasted graphic.pdf".into(), bytes: flavor.data }),
-            EPS => Some(ClipboardArt::Graphic { name: "Pasted graphic.eps".into(), bytes: flavor.data }),
-            _ => None,
-        }
+    /// The clipboard's SVG markup under its own type; `None` when it holds none or it is not SVG.
+    pub fn svg(&self, wait: Duration) -> Option<String> {
+        let flavor = read_flavor(&[SVG], wait)?;
+        svg_text(&flavor.data).filter(|svg| designcraft_engine::cmd::is_svg_markup(svg))
     }
 
-    /// The clipboard's bitmap, else the first image file of files copied in a file manager.
-    pub fn image(&self) -> Option<ClipboardImage> {
-        let bitmap = self.0.borrow_mut().try_read_later(&[BITMAP]).ok().flatten();
-        within(&READING, WAIT, move || {
-            if let Some(read) = bitmap
-                && let Some(image) = read().map_err(|e| log::warn!("clipboard image: {e}")).ok().flatten().and_then(|flavor| flavor.rgba8_image())
-            {
-                return Some(ClipboardImage::Pixels { width: image.width, height: image.height, rgba: image.rgba });
+    /// The clipboard's PDF, else EPS, else bitmap, else the first image file of copied files.
+    pub fn image(&self, wait: Duration) -> Option<ClipboardImage> {
+        if wait.is_zero() {
+            return None;
+        }
+        within(&READING, wait, || {
+            let mut clipboard = Clipboard::new(SystemClipboard::new());
+            let read = clipboard.try_read_later(&[PDF, EPS, BITMAP]).map_err(|e| log::warn!("clipboard image: {e}")).ok().flatten();
+            if let Some(flavor) = read.and_then(|read| read().map_err(|e| log::warn!("clipboard image: {e}")).ok().flatten()) {
+                match &*flavor.mime {
+                    PDF => return Some(ClipboardImage::File { name: "Pasted graphic.pdf".into(), bytes: flavor.data }),
+                    EPS => return Some(ClipboardImage::File { name: "Pasted graphic.eps".into(), bytes: flavor.data }),
+                    _ => {
+                        let image = flavor.rgba8_image()?;
+                        return Some(ClipboardImage::Pixels { width: image.width, height: image.height, rgba: image.rgba });
+                    }
+                }
             }
-            // A second handle: this thread may outlive the wait.
-            let files = Clipboard::new(SystemClipboard::new()).read_files().ok().flatten()?;
-            first_image_file(&files)
+            first_image_file(&clipboard.read_files().ok().flatten()?)
         })
     }
+}
+
+/// The first of `mimes` the clipboard holds, read on a thread of its own within `wait`.
+fn read_flavor(mimes: &'static [&'static str], wait: Duration) -> Option<craft_platform::clipboard::Flavor> {
+    if wait.is_zero() {
+        return None;
+    }
+    within(&READING, wait, move || {
+        let read = Clipboard::new(SystemClipboard::new()).try_read_later(mimes).map_err(|e| log::warn!("clipboard: {e}")).ok().flatten()?;
+        read().map_err(|e| log::warn!("clipboard: {e}")).ok().flatten()
+    })
+}
+
+/// SVG markup from the bytes the clipboard holds: UTF-8, or the UTF-16LE Windows programs put there.
+fn svg_text(bytes: &[u8]) -> Option<String> {
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    if bytes.starts_with(&[0xff, 0xfe]) || bytes.get(1) == Some(&0) {
+        let units: Vec<u16> =
+            bytes.strip_prefix(&[0xff, 0xfe]).unwrap_or(bytes).chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+        return String::from_utf16(&units).ok();
+    }
+    std::str::from_utf8(bytes).ok().map(str::to_owned)
 }
 
 /// Clears the in-flight flag when the read's thread ends.
@@ -143,6 +165,21 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(within(&BUSY, Duration::from_secs(60), || Some(3)), Some(3), "an answer is taken as soon as it comes");
+    }
+
+    #[test]
+    fn svg_markup_reads_as_utf8_or_the_utf16_windows_programs_put_there() {
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        assert_eq!(svg_text(svg.as_bytes()).as_deref(), Some(svg));
+        let mut bom = vec![0xef, 0xbb, 0xbf];
+        bom.extend(svg.as_bytes());
+        assert_eq!(svg_text(&bom).as_deref(), Some(svg));
+        let mut utf16 = vec![0xff, 0xfe];
+        utf16.extend(svg.encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(svg_text(&utf16).as_deref(), Some(svg));
+        // Without a byte order mark the NUL after the first character says so.
+        assert_eq!(svg_text(&utf16[2..]).as_deref(), Some(svg));
+        assert_eq!(svg_text(&[0xff, 0xff, 0xff]), None);
     }
 
     #[test]

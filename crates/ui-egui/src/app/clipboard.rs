@@ -1,5 +1,5 @@
 use super::{DesignApp, Value, canvas, json};
-use crate::services::{ClipboardArt, ClipboardImage};
+use crate::services::{CLIPBOARD_WAIT, ClipboardImage};
 
 /// What Paste takes from the system clipboard.
 pub(super) enum Pasted {
@@ -27,6 +27,7 @@ impl DesignApp {
     /// only an address) becomes a placed image, unless nothing was copied to the clipboard since
     /// objects were last copied here.
     pub(super) fn with_system_clipboard(&mut self, id: &str, mut params: Value) -> Pasted {
+        let started = web_time::Instant::now();
         let typing = self.session.active().is_some_and(|d| d.selection.text.is_some());
         if !matches!(id, "edit.paste" | "edit.pasteWithoutFormatting") || !(typing || id == "edit.paste") {
             return Pasted::Params(params);
@@ -52,29 +53,26 @@ impl DesignApp {
         let text = params.get("text").and_then(Value::as_str);
         let copied_here =
             text.is_none() && self.session.clipboard.is_some() && self.object_clip_text.is_none() && self.object_clip_change.is_some() && unchanged;
-        // Vector art under its own type beats the text beside it: SVG pastes as paths (the markup
-        // takes the text's place), PDF and EPS as a placed graphic.
+        // SVG under its own type beats the text beside it: it pastes as paths (the markup takes the
+        // text's place). One wait covers all of Paste's clipboard reads.
+        let left = || CLIPBOARD_WAIT.saturating_sub(started.elapsed());
         if !typing
             && id == "edit.paste"
             && !ours
             && !copied_here
-            && let Some(art) = self.services.clipboard_art.as_mut().and_then(|f| f())
+            && let Some(svg) = self.services.clipboard_svg.as_mut().and_then(|f| f(left()))
+            && let Some(o) = params.as_object_mut()
         {
-            match art {
-                ClipboardArt::Graphic { name, bytes } => return Pasted::Image(ClipboardImage::File { name, bytes }),
-                ClipboardArt::Svg(svg) => {
-                    if let Some(o) = params.as_object_mut() {
-                        o.insert("text".into(), Value::String(svg));
-                    }
-                }
-            }
+            o.insert("text".into(), Value::String(svg));
         }
+        // A PDF or EPS, else a bitmap or copied files, when there is no text or only an address:
+        // word processors put a PDF beside the text they copy, and that text pastes as text.
         let text = params.get("text").and_then(Value::as_str);
         if !typing
             && !ours
             && !copied_here
             && text.is_none_or(|t| t.trim().is_empty() || is_bare_address(t))
-            && let Some(image) = self.services.clipboard_image.as_mut().and_then(|f| f())
+            && let Some(image) = self.services.clipboard_image.as_mut().and_then(|f| f(left()))
         {
             return Pasted::Image(image);
         }
