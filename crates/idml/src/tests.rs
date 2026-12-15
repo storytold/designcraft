@@ -6729,6 +6729,19 @@ fn toc_style_entries_read_id_prefixed_separators_and_styles() {
     assert_eq!(toc.title_style.as_deref(), Some("TOC/TOC Header"));
 }
 
+/// Older exports wrote the one table's own TOC style as `TOCStyle/Table of Contents`, unlabelled: it
+/// stays the table's settings, not a saved style.
+#[test]
+fn toc_style_of_older_exports_is_not_a_saved_style() {
+    let styles = TOC_STYLES
+        .replace("TOCStyle/$ID/DefaultTOCStyleName", "TOCStyle/Table of Contents")
+        .replace(r#"Name="$ID/DefaultTOCStyleName""#, r#"Name="Table of Contents""#);
+    let story = TOC_STORY.replace("TOCStyle/$ID/DefaultTOCStyleName", "TOCStyle/Table of Contents");
+    let d = import_idml(&fixture_with_table_styles(&styles, &story)).unwrap();
+    assert!(d.toc_styles.is_empty());
+    assert_eq!(d.tocs.iter().map(|t| t.style.as_deref()).collect::<Vec<_>>(), [None]);
+}
+
 #[test]
 fn toc_style_entries_fall_back_on_malformed_and_unsupported_values() {
     let long = "x".repeat(65);

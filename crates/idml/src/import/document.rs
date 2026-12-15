@@ -291,18 +291,32 @@ impl<'r> Importer<'r> {
     /// in story order.
     pub(super) fn tocs_of(&self, top: &[TopLevelNode]) -> (Vec<designcraft_doc::TocStyle>, Vec<designcraft_doc::Toc>) {
         let mut saved: Vec<designcraft_doc::TocStyle> = Vec::new();
-        // Self id → (saved name, settings).
+        // Self id → (the saved style its tables were made from, settings).
         let mut by_id: HashMap<String, (Option<String>, designcraft_doc::TocStyle)> = HashMap::new();
         for node in top.iter().filter(|node| node.kind == TopKind::TocStyle) {
             let values = craft_idml::model::TocStyleValues::from_el(&node.to_el());
             let attrs = node.values();
             let (Some(id), Some(settings)) = (attrs.self_id(), self.toc_settings(&values)) else { continue };
+            // A style export made for one table's own settings names the saved style it came from.
+            let generated = attrs
+                .properties
+                .iter()
+                .filter(|p| p.local() == "Label")
+                .flat_map(|l| l.children("KeyValuePair"))
+                .find(|kv| kv.attr("Key") == Some(names::GENERATED_TOC_STYLE_LABEL))
+                .map(|kv| kv.attr("Value").unwrap_or("").trim().to_string());
             let name = attrs.get("Name").unwrap_or("").trim();
-            let default = name.is_empty() || name == "[Default]" || name.eq_ignore_ascii_case("$ID/DefaultTOCStyleName");
-            let name = (!default && name.chars().count() <= 256 && !saved.iter().any(|t| t.name == name)).then(|| name.to_string());
-            if let Some(name) = &name {
-                saved.push(designcraft_doc::TocStyle { name: name.clone(), ..settings.clone() });
-            }
+            let default =
+                name.is_empty() || designcraft_doc::reserved_toc_style_name(name) || (generated.is_none() && id == names::OLD_GENERATED_TOC_STYLE_ID);
+            let fits = name.chars().count() <= 256 && saved.len() < designcraft_doc::MAX_TOC_STYLES;
+            let name = match generated {
+                Some(from) => Some(from).filter(|n| !n.is_empty()),
+                None if !default && fits && !saved.iter().any(|t| t.name == name) => {
+                    saved.push(designcraft_doc::TocStyle { name: name.to_string(), ..settings.clone() });
+                    Some(name.to_string())
+                }
+                None => None,
+            };
             by_id.entry(id.to_string()).or_insert((name, settings));
         }
         let mut tocs = Vec::new();
@@ -315,7 +329,8 @@ impl<'r> Importer<'r> {
             }
             tocs.push(designcraft_doc::Toc {
                 story: *story,
-                style: style.clone(),
+                // A label may name a style the file doesn't keep.
+                style: style.clone().filter(|n| saved.iter().any(|t| t.name == *n)),
                 title: t.title.clone(),
                 entries: t.entries.clone(),
                 page_numbers: t.page_numbers,
@@ -363,9 +378,17 @@ impl<'r> Importer<'r> {
         if entries.is_empty() {
             return None;
         }
+        let mut entries = entries;
+        entries.truncate(designcraft_doc::MAX_TOC_ENTRIES);
+        // Without page numbers, export writes every entry without one; such a style is read back
+        // as one without page numbers whose entries take the default position.
+        let page_numbers = !entries.iter().all(|e| e.page_number == TocPageNumber::None);
+        if !page_numbers {
+            entries.iter_mut().for_each(|e| e.page_number = TocPageNumber::After);
+        }
         let title: String = toc.title.as_deref().unwrap_or("").chars().filter(|c| !matches!(c, '\n' | '\r' | '\u{2029}')).take(1024).collect();
         let title_style = known(toc.title_style.as_deref()).filter(|n| n != "TOC Title");
         let create_bookmarks = toc.create_bookmarks == Some(true);
-        Some(designcraft_doc::TocStyle { name: String::new(), title, title_style, entries, page_numbers: true, create_bookmarks })
+        Some(designcraft_doc::TocStyle { name: String::new(), title, title_style, entries, page_numbers, create_bookmarks })
     }
 }

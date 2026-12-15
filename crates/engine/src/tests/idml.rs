@@ -892,7 +892,16 @@ fn tables_of_contents_and_their_toc_styles_round_trip_through_idml() {
         &json!({"name": "Covers", "title": "Covers", "createBookmarks": true, "entries": [{"style": "Cover Title", "pageNumber": "before"}]}),
     )
     .unwrap();
-    for mut p in [json!({"style": "Contents"}), json!({"style": "Covers"}), json!({"styles": ["Headline", "Cover Title"], "title": "All"})] {
+    s.execute("toc.style.save", &json!({"name": "Bare", "styles": ["Headline"], "pageNumbers": false})).unwrap();
+    for mut p in [
+        json!({"style": "Contents"}),
+        json!({"style": "Covers"}),
+        json!({"style": "Bare"}),
+        // Two tables without a style, and one whose settings differ from its style's.
+        json!({"styles": ["Headline", "Cover Title"], "title": "All"}),
+        json!({"styles": ["Cover Title"], "title": "Some"}),
+        json!({"style": "Contents", "title": "Inside"}),
+    ] {
         p["page"] = json!(page);
         p["replace"] = json!(false);
         s.execute("toc.generate", &p).unwrap();
@@ -903,13 +912,13 @@ fn tables_of_contents_and_their_toc_styles_round_trip_through_idml() {
     };
     let before = s.doc().unwrap().doc.clone();
     let text = texts(&s);
-    assert_eq!(text.len(), 3);
+    assert_eq!(text.len(), 6);
     let b64 = s.execute("file.exportIdml", &json!({})).unwrap()["base64"].as_str().unwrap().to_string();
     s.execute("file.openIdml", &json!({"base64": b64, "name": "tocs.idml"})).unwrap();
     let after = s.doc().unwrap().doc.clone();
     assert_eq!(after.toc_styles, before.toc_styles);
     let settings = |d: &designcraft_doc::Document| {
-        d.tocs.iter().map(|t| (t.style.clone(), t.title.clone(), t.entries.clone(), t.create_bookmarks)).collect::<Vec<_>>()
+        d.tocs.iter().map(|t| (t.style.clone(), t.title.clone(), t.entries.clone(), t.page_numbers, t.create_bookmarks)).collect::<Vec<_>>()
     };
     assert_eq!(settings(&after), settings(&before));
     assert_eq!(texts(&s), text);

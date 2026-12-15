@@ -377,7 +377,7 @@ impl<'a> Ex<'a> {
 
     /// The `i`th TOC style to write; the stories generated from it name it in `AppliedTOCStyle`.
     fn toc_style_el(&mut self, i: usize) -> El {
-        let TocOut { self_id, name, settings: toc, .. } = self.toc_styles[i].clone();
+        let TocOut { self_id, name, settings: toc, generated, .. } = self.toc_styles[i].clone();
         let para = |n: &str| names::style_self("ParagraphStyle", PARA_BUILTINS, n);
         let chars = |n: Option<&str>| names::style_self("CharacterStyle", CHAR_BUILTINS, n.unwrap_or(designcraft_doc::NO_CHAR_STYLE));
         let entries = toc
@@ -410,7 +410,13 @@ impl<'a> Ex<'a> {
             create_bookmarks: Some(toc.create_bookmarks),
             entries,
         };
-        crate::xml::from_craft(model.to_el(&name, || self.fresh()))
+        let mut el = crate::xml::from_craft(model.to_el(&name, || self.fresh()));
+        if let Some(from) = generated {
+            let mut label = El::new("Label");
+            label.push(El::new("KeyValuePair").attr("Key", names::GENERATED_TOC_STYLE_LABEL).attr("Value", from));
+            el.children.insert(0, crate::xml::Node::El(El::new("Properties").child(label)));
+        }
+        el
     }
 
     pub(super) fn rule(&mut self, el: &mut El, props: &mut Vec<El>, k: &str, r: &Rule) {
@@ -464,15 +470,21 @@ pub(super) struct TocOut {
     pub name: String,
     pub settings: designcraft_doc::TocStyle,
     pub stories: Vec<designcraft_doc::StoryId>,
+    /// Made for one table's own settings: the saved style that table was made from, or "".
+    pub generated: Option<String>,
 }
 
 /// Each saved TOC style, then one for each table of contents whose settings aren't those of the
 /// saved style it was made from (or that has none): the default TOC style first, then
-/// "Table of Contents", "Table of Contents 2", … under names and ids no other element has.
+/// "Table of Contents", "Table of Contents 2", … under names and ids no other element has, each
+/// labelled [`names::GENERATED_TOC_STYLE_LABEL`] so an import doesn't take it for a saved style.
 pub(super) fn toc_styles_out(d: &designcraft_doc::Document) -> Vec<TocOut> {
     let self_of = |name: &str| names::style_self("TOCStyle", &[], name);
-    let mut out: Vec<TocOut> =
-        d.toc_styles.iter().map(|t| TocOut { self_id: self_of(&t.name), name: t.name.clone(), settings: t.clone(), stories: Vec::new() }).collect();
+    let mut out: Vec<TocOut> = d
+        .toc_styles
+        .iter()
+        .map(|t| TocOut { self_id: self_of(&t.name), name: t.name.clone(), settings: t.clone(), stories: Vec::new(), generated: None })
+        .collect();
     let mut n = 0;
     for toc in d.tocs.iter().filter(|t| d.story(t.story).is_some()) {
         let settings = designcraft_doc::TocStyle {
@@ -502,7 +514,7 @@ pub(super) fn toc_styles_out(d: &designcraft_doc::Document) -> Vec<TocOut> {
         } else {
             (TOC_STYLE_ID.to_string(), TOC_STYLE_NAME.to_string())
         };
-        out.push(TocOut { self_id, name, settings, stories: vec![toc.story] });
+        out.push(TocOut { self_id, name, settings, stories: vec![toc.story], generated: Some(toc.style.clone().unwrap_or_default()) });
     }
     out
 }

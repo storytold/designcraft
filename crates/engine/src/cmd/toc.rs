@@ -116,14 +116,17 @@ fn valid_name(v: Option<&Value>, cmd: &str) -> Result<String> {
     if name.chars().count() > MAX_NAME {
         return Err(bad(cmd, format!("TOC style names are at most {MAX_NAME} characters")));
     }
+    if designcraft_doc::reserved_toc_style_name(name) {
+        return Err(bad(cmd, format!("`{name}` is the default TOC style's name")));
+    }
     Ok(name.to_string())
 }
 
-const MAX_ENTRIES: usize = 64;
+const MAX_ENTRIES: usize = designcraft_doc::MAX_TOC_ENTRIES;
 const MAX_NAME: usize = 256;
 const MAX_TITLE: usize = 1024;
 const MAX_SEPARATOR: usize = 64;
-const MAX_STYLES: usize = 64;
+const MAX_STYLES: usize = designcraft_doc::MAX_TOC_STYLES;
 
 fn entries_param(p: &Value, cmd: &str) -> Result<Vec<TocEntry>> {
     let mut entries: Vec<TocEntry> = if let Some(v) = p.get("entries") {
@@ -910,7 +913,9 @@ mod tests {
         for bad in [json!({"name": ""}), json!({"name": "x".repeat(300)}), json!({"name": "Nope"})] {
             assert!(s.execute("toc.style.delete", &bad).is_err(), "{bad}");
         }
-        assert!(s.execute("toc.style.save", &json!({"name": "  ", "styles": ["Head"]})).is_err());
+        for name in ["  ", "[default]", "$id/defaulttocstylename"] {
+            assert!(s.execute("toc.style.save", &json!({"name": name, "styles": ["Head"]})).is_err(), "{name}");
+        }
         assert!(s.execute("toc.style.save", &json!({"name": "Bad", "styles": ["No Such Style"]})).is_err());
         assert!(s.execute("toc.generate", &json!({"style": "Figures"})).is_err(), "a deleted style");
         s.doc().unwrap().doc.check().unwrap();

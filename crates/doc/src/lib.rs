@@ -1200,18 +1200,35 @@ fn one() -> u8 {
 
 /// `tocs` as a list, or as the single object (or null) of older files.
 fn one_or_many_tocs<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<Toc>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum OneOrMany {
-        Many(Vec<Toc>),
-        One(Box<Toc>),
-        None(()),
+    struct Tocs;
+    impl<'de> serde::de::Visitor<'de> for Tocs {
+        type Value = Vec<Toc>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a table of contents, a list of them, or null")
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Vec<Toc>, E> {
+            Ok(Vec::new())
+        }
+        fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Vec<Toc>, E> {
+            Ok(Vec::new())
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> std::result::Result<Vec<Toc>, A::Error> {
+            Ok(vec![Toc::deserialize(serde::de::value::MapAccessDeserializer::new(map))?])
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> std::result::Result<Vec<Toc>, A::Error> {
+            Vec::<Toc>::deserialize(serde::de::value::SeqAccessDeserializer::new(seq))
+        }
     }
-    Ok(match OneOrMany::deserialize(d)? {
-        OneOrMany::Many(v) => v,
-        OneOrMany::One(t) => vec![*t],
-        OneOrMany::None(()) => Vec::new(),
-    })
+    d.deserialize_any(Tocs)
+}
+
+/// At most this many saved TOC styles, and entries in a TOC or TOC style.
+pub const MAX_TOC_STYLES: usize = 64;
+pub const MAX_TOC_ENTRIES: usize = 64;
+
+/// Names a saved TOC style can't have: the default TOC style's, as interchange files write it.
+pub fn reserved_toc_style_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("[Default]") || name.eq_ignore_ascii_case("$ID/DefaultTOCStyleName")
 }
 
 /// A saved TOC style: the settings a table of contents is generated from, under a name.
