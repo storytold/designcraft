@@ -82,12 +82,8 @@ impl Session {
         if matches!(self.tool.id(), "selection" | "directSelection") {
             self.last_selection_tool = self.tool.id();
         }
-        // Free Transform works on frames (it has no content handles): a selected graphic gives way
-        // to its frame, whose handles then show.
-        if id == "freeTransform"
-            && let Some(st) = self.active_mut()
-        {
-            st.selection.content = false;
+        if id == "freeTransform" {
+            self.free_transform_frame();
         }
         // Any other tool unloads the place cursor.
         if id != "placeGun" {
@@ -115,6 +111,9 @@ impl Session {
             let prev = self.tool_doc;
             self.tool_doc = uid;
             self.text_drag = false;
+            if self.tool.id() == "freeTransform" {
+                self.free_transform_frame();
+            }
             let mut settle = self.tool.clear_document_gesture();
             if let Some(t) = self.temp_tool.as_deref_mut() {
                 settle |= t.clear_document_gesture();
@@ -128,6 +127,14 @@ impl Session {
             } else if settle {
                 self.refused_gesture = false;
             }
+        }
+    }
+
+    /// Free Transform works on frames (it has no content handles): a selected graphic gives way to
+    /// its frame, whose handles then show.
+    fn free_transform_frame(&mut self) {
+        if let Some(st) = self.active_mut() {
+            st.selection.content = false;
         }
     }
 

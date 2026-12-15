@@ -1826,11 +1826,15 @@ fn scale_object(d: &mut Document, id: ItemId, m: Affine, k: f64, strokes: bool) 
 /// leading, baseline shift, text stroke and underline weights follow the vertical scale, the
 /// horizontal scale takes the difference between the two axes, and the indents and paragraph
 /// spacing follow their own axes. False (the frame is then transformed as a whole) for a story that
-/// runs through other frames, vertical text, and a scale that flips or isn't along the frame's own
-/// axes.
+/// runs through other frames, vertical text, text on a path, and a scale that flips or isn't along
+/// the frame's own axes.
 fn scale_text_frame(d: &mut Document, id: ItemId, m: Affine, k: f64, strokes: bool) -> bool {
     let Some(it) = d.item(id) else { return false };
     let Content::Text(tf) = &it.content else { return false };
+    // Path text's start and end are offsets along the path, which a scaled path would leave behind.
+    if tf.options.path.is_some() {
+        return false;
+    }
     let story = tf.story;
     let inner = it.xf.inverse() * m * it.xf;
     let [sx, b, c, sy, _, _] = inner.as_coeffs();
