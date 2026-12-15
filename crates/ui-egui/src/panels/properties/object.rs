@@ -292,6 +292,11 @@ pub(super) fn appearance_section(app: &mut DesignApp, ui: &mut Ui, i: &SelInfo) 
     framework::appearance_section(app, ui, i);
 }
 
+/// Properties › Object Style: the style of the selected objects, with a button to its panel.
+pub(super) fn object_style_section(app: &mut DesignApp, ui: &mut Ui) {
+    framework::object_style_section(app, ui);
+}
+
 /// Whether every selected object is a text frame: the Fill and Stroke popups then offer Apply To Frame or Text, for
 /// one frame or several, as InDesign's do.
 fn all_text_frames(app: &DesignApp, i: &SelInfo) -> bool {
@@ -514,6 +519,55 @@ pub(super) mod framework {
         let out = ReferencePoint::new(crate::i18n::tr(language, "Reference Point").to_owned(), Bind::given(held)).id(id).show_at(ui, at);
         let picked = out.events.committed().copied().flatten()?;
         Anchor9::ALL.iter().position(|point| *point == picked).and_then(|at| u8::try_from(at).ok())
+    }
+
+    /// The Object Style row: a dropdown of the document's object styles (`+` after the current one when the
+    /// selection overrides it, blank when the objects have different styles) and a button to the Object Styles panel.
+    pub(super) fn object_style_section(app: &mut DesignApp, ui: &mut Ui) {
+        let lang = app.ui.language.clone();
+        let tr = |s: &'static str| crate::i18n::tr(&lang, s).to_owned();
+        let (names, held, locked) = {
+            let Some(st) = app.session.active() else { return };
+            let selected = || st.selection.items.iter().filter_map(|id| st.doc.item(*id));
+            // A locked object keeps its look, as its Transform fields do.
+            let locked = selected().any(|it| it.locked);
+            let mut current = selected().map(|it| it.object_style.clone());
+            let held = match current.next() {
+                Some(f) if current.all(|n| n == f) => Mixed::Same(f),
+                _ => Mixed::Mixed,
+            };
+            (st.doc.styles.object.iter().map(|o| o.name.clone()).collect::<Vec<_>>(), held, locked)
+        };
+        let overridden = crate::panels::styles::selection_overrides_styles(app);
+        let entries: Vec<Entry<String>> = names
+            .iter()
+            .map(|n| {
+                let shown = crate::i18n::style_name(&lang, n).to_owned();
+                let entry = Entry::new(n.clone(), shown.clone());
+                if overridden && matches!(&held, Mixed::Same(h) if h == n) { entry.closed_label(format!("{shown}+")) } else { entry }
+            })
+            .collect();
+        let held = match held {
+            Mixed::Same(h) if names.contains(&h) => Mixed::Same(h),
+            _ => Mixed::Mixed,
+        };
+        let b = block(ui, FIELD_H);
+        let fw = full_width(ui);
+        let id = control_id(ui, "object-style");
+        let pick = Select::new(tr("Object Style"), Bind::given(held), &entries)
+            .id(id)
+            .enabled(!locked)
+            .show_at(ui, sub(b, 0.0, 0.0, fw - 27.0, FIELD_H))
+            .events
+            .committed()
+            .cloned();
+        if let Some(n) = pick {
+            let _ = app.run("style.object.apply", json!({"name": n}));
+        }
+        let id = control_id(ui, "object-styles-panel");
+        if icon_button(ui, sub(b, fw - 23.0, 0.0, 23.0, 21.0), id, "style-load", &tr("Object Styles panel"), false) {
+            show_panel(app, "objectStyles");
+        }
     }
 
     pub(super) fn transform_section(app: &mut DesignApp, ui: &mut Ui, i: &SelInfo) {

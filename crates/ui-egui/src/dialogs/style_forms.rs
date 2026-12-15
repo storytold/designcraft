@@ -29,6 +29,8 @@ pub(crate) const CHARACTER_STYLE_OPTIONS: Form = Form::new(character_style_optio
 pub(crate) const DELETE_PARAGRAPH_STYLE: Form = Form::new(delete_paragraph_style).width(380.0);
 /// Delete Character Style: what the text using it is reassigned to.
 pub(crate) const DELETE_CHARACTER_STYLE: Form = Form::new(delete_character_style).width(380.0);
+/// Delete Object Style: what the objects using it are reassigned to.
+pub(crate) const DELETE_OBJECT_STYLE: Form = Form::new(delete_object_style).width(380.0);
 /// The Ruby dialog: the reading over the selected text and the four ruby panes.
 pub(crate) const RUBY: Form = Form::new(cjk_forms::ruby).width(700.0);
 /// Load Styles: which styles of the chosen file to bring in, and what to do on a name conflict.
@@ -518,6 +520,32 @@ fn delete_character_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> O
     delete_style(app, ui, d, false)
 }
 
+/// A plain confirmation when no object uses the style; otherwise also the style they take instead.
+fn delete_object_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let name = d.s("name");
+    let lang = app.ui.language.clone();
+    let question = crate::i18n::tr(&lang, "Delete the object style \"{name}\"?").replace("{name}", crate::i18n::style_name(&lang, &name));
+    let st = app.session.active()?;
+    let in_use = st.doc.placed_items().iter().any(|it| it.object_style == name);
+    let names: Vec<String> = st.doc.styles.object.iter().map(|o| o.name.clone()).filter(|n| *n != name).collect();
+    if !d.fields.contains_key("replaceWith") {
+        d.fields.insert("replaceWith".into(), json!(designcraft_doc::NO_OBJECT_STYLE));
+    }
+    let entries: Vec<(String, String)> = names.iter().map(|n| (n.clone(), crate::i18n::style_name(&lang, n).to_string())).collect();
+    let replace = d.s("replaceWith");
+    let prompt = crate::i18n::tr(&lang, "This style is in use. Objects using it will be reassigned to:").to_string();
+    Stack::new().id_salt("delete_style_object").fill_width().show(ui, |ui, _| {
+        line(ui, &question);
+        if in_use {
+            message(ui, &prompt, false);
+            if let Some(next) = pick(ui, "delete_object_replace", &prompt, &replace, &entries, true) {
+                d.fields.insert("replaceWith".into(), json!(next));
+            }
+        }
+    });
+    None
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Load Styles
 
@@ -770,7 +798,15 @@ mod tests {
 
     #[test]
     fn every_style_dialog_has_a_framework_form() {
-        for id in ["paragraphStyleOptions", "characterStyleOptions", "deleteParagraphStyle", "deleteCharacterStyle", "loadStyles", "ruby"] {
+        for id in [
+            "paragraphStyleOptions",
+            "characterStyleOptions",
+            "deleteParagraphStyle",
+            "deleteCharacterStyle",
+            "deleteObjectStyle",
+            "loadStyles",
+            "ruby",
+        ] {
             assert!(super::super::form(id).is_some(), "{id} is registered with the host");
         }
     }
@@ -901,6 +937,21 @@ mod tests {
         assert!(h.state().ui.dialog.is_none());
         let styles = &h.state().session.active().unwrap().doc.styles;
         assert!(styles.char_style("Term").is_some() && styles.char_style("Key Term").is_none());
+    }
+
+    /// A points field reads a length typed in another unit: 5 mm in the Size field is 5 mm of type, not 5 pt.
+    #[test]
+    fn character_size_converts_a_typed_millimetre_length() {
+        let mut app = app_of();
+        app.run("style.character.create", json!({"name": "Key Term"})).unwrap();
+        crate::dialogs::open_style_options(&mut app, false, "Key Term");
+        let mut h = open(app);
+        click_section(&mut h, "Basic Character Formats");
+        type_into(&mut h, Role::SpinButton, "Size:", "5mm");
+        click(&mut h, Role::Button, "OK");
+        let size = h.state().session.active().unwrap().doc.styles.char_style("Key Term").unwrap().chars.size;
+        let five_mm = 5.0 * 72.0 / 25.4;
+        assert!(size.is_some_and(|pt| (pt - five_mm).abs() < 0.01), "5mm is {five_mm} pt, the style got {size:?}");
     }
 
     fn load_dialog() -> DesignApp {
