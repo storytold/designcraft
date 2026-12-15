@@ -104,17 +104,32 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             |_s, p| set(p)
         ),
-        cmd!(noundo "color.loadProfile", "Load Profile…", [], None, "{path} — an ICC profile (.icc/.icm) to use as a working space or proof target", always, |_s, p| {
+        cmd!(noundo "color.loadProfile", "Load Profile…", [], None, "{path, kind?: rgb|cmyk|gray (a profile of another kind is refused and not loaded)} → {name, kind, builtin} — an ICC profile (.icc/.icm) to use as a working space, proof target or PDF destination", always, |_s, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("color.loadProfile", "`path` required"))?;
+            let kind: Option<cms::ProfileKind> = match p.get("kind") {
+                None | Some(Value::Null) => None,
+                Some(k) => Some(serde_json::from_value(k.clone()).map_err(|_| bad("color.loadProfile", format!("bad `kind` {k}: rgb, cmyk or gray")))?),
+            };
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let bytes = crate::io::read_file(path).map_err(|e| bad("color.loadProfile", e))?;
+                if let Some(kind) = kind {
+                    let info = cms::inspect_icc(&bytes).map_err(|e| bad("color.loadProfile", e.to_string()))?;
+                    if info.kind != kind {
+                        let want = match kind {
+                            cms::ProfileKind::Rgb => "an RGB",
+                            cms::ProfileKind::Cmyk => "a CMYK",
+                            cms::ProfileKind::Gray => "a grey",
+                        };
+                        return Err(bad("color.loadProfile", format!("{} is not {want} profile", info.name)));
+                    }
+                }
                 let info = cms::register_icc(&bytes, None).map_err(|e| bad("color.loadProfile", e.to_string()))?;
                 Ok(json!(info))
             }
             #[cfg(target_arch = "wasm32")]
             {
-                let _ = path;
+                let _ = (path, kind);
                 Err(bad("color.loadProfile", "no file system on the web"))
             }
         }),
@@ -197,5 +212,21 @@ mod installed_tests {
         assert_eq!(r["profiles"].as_array().map(Vec::len), Some(first.len()));
         let fresh = super::installed_profiles(true);
         assert!(!std::sync::Arc::ptr_eq(&first, &fresh), "rescanned");
+    }
+
+    /// `color.loadProfile {kind}` refuses a profile of another kind before registering it, so a
+    /// wrong pick leaves the colour settings as they were. (Nothing is loaded here: the profile
+    /// registry is shared by the tests running beside it.)
+    #[test]
+    fn load_profile_of_a_kind_refuses_another_kind_without_registering_it() {
+        let mut s = Session::new();
+        let srgb = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/icc/sRGB-v2-magic.icc");
+        let before = designcraft_color::cms::profiles();
+        let e = s.execute("color.loadProfile", &json!({"path": srgb, "kind": "cmyk"})).unwrap_err().to_string();
+        assert!(e.contains("not a CMYK profile"), "{e}");
+        assert_eq!(designcraft_color::cms::profiles(), before, "nothing registered");
+        let e = s.execute("color.loadProfile", &json!({"path": srgb, "kind": "spot"})).unwrap_err().to_string();
+        assert!(e.contains("bad `kind`"), "an unknown kind is refused: {e}");
+        assert_eq!(designcraft_color::cms::profiles(), before);
     }
 }

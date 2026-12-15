@@ -1,7 +1,6 @@
 //! Document → IDML package.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::io::Write;
 
 use designcraft_color::{Color, ColorType, GradientKind, SwatchValue, swatch};
 use designcraft_doc::{
@@ -10,9 +9,9 @@ use designcraft_doc::{
 };
 use designcraft_geom::{Affine, PathData};
 
+use crate::base64_encode;
 use crate::names::{self, CHAR_BUILTINS, OBJECT_BUILTINS, PARA_BUILTINS, escape_id, num, pt};
-use crate::xml::{El, Node, document, document_with_pi};
-use crate::{DOM_VERSION, MIMETYPE, base64_encode};
+use crate::xml::{El, Node, document};
 
 mod common;
 mod designmap;
@@ -32,7 +31,6 @@ pub(crate) use item::corner_names;
 #[cfg(test)]
 pub(crate) use item::path_to_uri;
 
-const PKG_NS: &str = "http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging";
 const NO_PARA_ID: &str = "ParagraphStyle/$ID/[No paragraph style]";
 const TOC_STYLE_ID: &str = "TOCStyle/Table of Contents";
 const TOC_STYLE_NAME: &str = "Table of Contents";
@@ -69,7 +67,8 @@ pub fn export_idml_with(doc: &Document, opts: &ExportOptions) -> Vec<u8> {
 }
 
 /// [`export_idml_with`] and its warnings: an image written as a link only because the export's
-/// embedded-image limit was reached is named in one, so the package is not silently incomplete.
+/// embedded-image limit was reached is named in one, and so is a document with hyphenation
+/// exceptions (not written to IDML), so the package is not silently incomplete.
 pub fn export_idml_report(doc: &Document, opts: &ExportOptions) -> (Vec<u8>, Vec<String>) {
     export_with_limit(doc, opts, MAX_EMBEDDED_BYTES)
 }
@@ -78,26 +77,15 @@ pub(crate) fn export_with_limit(doc: &Document, opts: &ExportOptions, embed_limi
     let mut ex = Ex::new(doc, opts);
     ex.embed_limit = embed_limit;
     let parts = ex.build();
+    let exceptions = doc.hyphenation_exceptions.len();
+    if exceptions > 0 {
+        ex.warnings.push(format!("{exceptions} hyphenation exception(s) are not written to IDML: the words they cover can break differently"));
+    }
     (zip_parts(&parts), ex.warnings)
 }
 
 fn zip_parts(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
-    use zip::write::SimpleFileOptions;
-    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    let deflated = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    let mut write = || -> zip::result::ZipResult<()> {
-        w.start_file("mimetype", stored)?;
-        w.write_all(MIMETYPE.as_bytes())?;
-        for (name, data) in parts {
-            w.start_file(name.as_str(), deflated)?;
-            w.write_all(data)?;
-        }
-        Ok(())
-    };
-    // Writing into memory cannot fail except on internal errors; return what we have then.
-    let _ = write();
-    w.finish().map(|c| c.into_inner()).unwrap_or_default()
+    craft_idml::write_package(parts).unwrap_or_default()
 }
 
 struct Ex<'a> {

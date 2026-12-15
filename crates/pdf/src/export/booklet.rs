@@ -82,12 +82,12 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
     }
     let pdf_opts = PdfOptions { title: opts.title.clone(), ..PdfOptions::default() };
     let mut warnings = Vec::new();
-    let base = if print_color(doc, &pdf_opts) {
-        let (settings, warning) = crate::pdfx::print_settings(false)?;
+    let (base, cmyk_icc) = if print_color(doc, &pdf_opts) {
+        let (settings, icc, warning) = crate::pdfx::print_settings_and_profile(false)?;
         warnings.extend(warning);
-        settings
+        (settings, Some(icc))
     } else {
-        krilla::SerializeSettings::default()
+        (krilla::SerializeSettings::default(), None)
     };
     let settings = krilla::SerializeSettings { compress_content_streams: true, ..base };
     let metadata = file_info_metadata(doc, opts.title.as_deref(), None);
@@ -100,15 +100,19 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         cache,
         composed: HashMap::new(),
         opts: &pdf_opts,
+        // A booklet gets no form fields, so a field frame's text is the only thing showing it.
+        field_items: Default::default(),
         clip: Rect::ZERO,
         warnings,
         images: HashMap::new(),
+        outputs: HashMap::new(),
         images_by_content: ImageContentCache::default(),
-        placed_widths: images::placed_widths(doc, &pdf_opts.images),
+        placed_widths: HashMap::new(),
         #[cfg(test)]
         image_conversions: 0,
         pdfs: HashMap::new(),
         variants: HashMap::new(),
+        kept_layers: HashMap::new(),
         has_optional_content: false,
         #[cfg(test)]
         pdf_preparations: 0,
@@ -121,13 +125,24 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         reverse_cmaps: HashMap::new(),
         rgb_only: false,
         to_cmyk: None,
+        x1a_process: None,
         tags: Vec::new(),
         story_tags: HashMap::new(),
         tag_story: None,
+        tag_anchor: None,
+        anchored_tags: std::collections::BTreeMap::new(),
         text_area: None,
         para_tags: HashMap::new(),
     };
     let pairs = booklet_pairs(n, opts.kind);
+    // Each page is drawn in its own area of its spread.
+    let page_area = |si: usize, pi: usize| {
+        let p = &doc.spreads[si].pages[pi];
+        Rect::new(p.x, 0.0, p.x + p.width, p.height)
+    };
+    let views: Vec<(usize, Rect)> =
+        pairs.iter().flat_map(|(l, r)| [l, r]).filter_map(|abs| abs.and_then(|a| doc.page_loc(a))).map(|(si, pi)| (si, page_area(si, pi))).collect();
+    ex.placed_widths = ex.placed_widths_on(&views);
     // Sheet size from the largest page.
     let (mut pw, mut ph) = (0.0f64, 0.0f64);
     for i in 0..n {
@@ -147,7 +162,7 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         for (slot, abs) in [(0.0, left), (pw + gap, right)] {
             let Some((si, pi)) = abs.and_then(|a| doc.page_loc(a)) else { continue };
             let p = &doc.spreads[si].pages[pi];
-            let r = Rect::new(p.x, 0.0, p.x + p.width, p.height);
+            let r = page_area(si, pi);
             // Pages narrower than the slot sit against the fold.
             let dx = if slot == 0.0 { pw - p.width } else { 0.0 };
             s.push_transform(&tf(Affine::translate((slot + dx - p.x, (ph - p.height) / 2.0))));
@@ -171,6 +186,7 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         bytes = crate::optional_content::register(&bytes)?;
     }
     let mut warnings = ex.warnings;
+    bytes = crate::default_cmyk::attach(bytes, cmyk_icc.as_deref(), Standard::None, &mut warnings)?;
     warnings.dedup();
     Ok(ExportReport { bytes, pages: pairs.len(), warnings })
 }
