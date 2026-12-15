@@ -1401,6 +1401,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-flow"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c#586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c"
+dependencies = [
+ "craft-wordmodel",
+ "image",
+ "log",
+]
+
+[[package]]
 name = "craft-font-catalog"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c#586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c"
@@ -1440,6 +1450,11 @@ dependencies = [
  "toml",
  "web-time",
 ]
+
+[[package]]
+name = "craft-html"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c#586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c"
 
 [[package]]
 name = "craft-i18n"
@@ -1537,6 +1552,16 @@ dependencies = [
  "egui",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "craft-markdown"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c#586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c"
+dependencies = [
+ "craft-flow",
+ "craft-html",
+ "craft-wordmodel",
 ]
 
 [[package]]
@@ -2428,6 +2453,7 @@ dependencies = [
  "craft-file-formats",
  "craft-indd",
  "craft-mime",
+ "craft-pdf",
  "craft-prepress",
  "craft-print",
  "craft-svg",
@@ -2450,6 +2476,7 @@ dependencies = [
  "hayro-cmap",
  "hayro-interpret",
  "hayro-syntax",
+ "image",
  "kurbo",
  "log",
  "same-file",
@@ -2643,6 +2670,7 @@ dependencies = [
  "craft-docx",
  "craft-file-formats",
  "craft-idml",
+ "craft-markdown",
  "craft-rtf",
  "craft-wordmodel",
  "craft-xls",
@@ -2677,6 +2705,7 @@ dependencies = [
  "craft-i18n",
  "craft-keymap",
  "craft-menu",
+ "craft-pdf",
  "craft-prepress",
  "craft-theme",
  "craft-ui",

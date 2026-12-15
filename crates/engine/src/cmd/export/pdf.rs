@@ -1,6 +1,7 @@
 use super::flatten::{flatten, rasterize_effects, rasterize_layered, shadow_masks, transparent, undecodable_in_effects};
 use super::formats::write_file;
 use super::{EngineError, Marks, PdfOptions, Result, Session, Standard, Value, bad, json, str_param};
+use designcraft_pdf::{CompressionSettings, ImageCodec, ImageCompression, MonoCompression, OutputSettings};
 
 /// The `pages` parameter: a range string ("1-3,5"), a list or a number of 1-based positions.
 pub(super) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Option<Vec<usize>>> {
@@ -36,6 +37,98 @@ pub(super) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Opti
     })
 }
 
+/// `v` without its null members, at any depth: a null setting is one left out.
+fn without_nulls(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => Value::Object(m.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), without_nulls(v))).collect()),
+        v => v.clone(),
+    }
+}
+
+/// `v` (at `path`) deserialized as craft-pdf settings type `T`; an unknown key, an unknown choice
+/// id or a value of the wrong type is an error naming its key.
+fn settings_object<T: Default + serde::Serialize + serde::de::DeserializeOwned>(id: &str, path: &str, v: &Value) -> Result<T> {
+    let Value::Object(m) = v else { return Err(bad(id, format!("`{path}` must be an object"))) };
+    let known = match serde_json::to_value(T::default()) {
+        Ok(Value::Object(known)) => known,
+        _ => serde_json::Map::new(),
+    };
+    for (k, v) in m {
+        if !known.contains_key(k) {
+            let keys: Vec<&str> = known.keys().map(String::as_str).collect();
+            return Err(bad(id, format!("unknown `{path}.{k}` (one of {})", keys.join(", "))));
+        }
+        if let Err(e) = serde_json::from_value::<T>(json!({ k: v })) {
+            return Err(bad(id, format!("bad `{path}.{k}`: {e}")));
+        }
+    }
+    serde_json::from_value(v.clone()).map_err(|e| bad(id, format!("bad `{path}`: {e}")))
+}
+
+/// The `compression` parameter (Compression), craft-pdf's settings model. A class that gives
+/// `ppi` but no `abovePpi` downsamples above 1.5 × `ppi`. With the legacy `compressImages`, a
+/// colour or grey class whose codec is `auto` and which names a quality is JPEG at it (one that
+/// names none is JPEG quality 90; see `PdfOptions::compress_images`).
+fn compression_param(id: &str, p: &Value, legacy_jpeg: bool) -> Result<CompressionSettings> {
+    let v = match p.get("compression") {
+        None | Some(Value::Null) => return Ok(CompressionSettings::default()),
+        Some(v @ Value::Object(_)) => without_nulls(v),
+        Some(v) => return Err(bad(id, format!("bad `compression`: {v} (an object with color, gray and mono classes)"))),
+    };
+    for (class, c) in v.as_object().into_iter().flatten() {
+        let path = format!("compression.{class}");
+        match class.as_str() {
+            "color" | "gray" => settings_object::<ImageCompression>(id, &path, c).map(drop)?,
+            "mono" => settings_object::<MonoCompression>(id, &path, c).map(drop)?,
+            _ => {}
+        }
+    }
+    let mut settings: CompressionSettings = settings_object(id, "compression", &v)?;
+    designcraft_pdf::check_compression(&settings).map_err(|e| bad(id, e.to_string()))?;
+    designcraft_pdf::check_compression_values(&settings).map_err(|e| bad(id, e.to_string()))?;
+    let given = |class: &str, key: &str| v.get(class).and_then(|c| c.get(key)).is_some();
+    let derived_above = |class: &str, ppi: f64| (given(class, "ppi") && !given(class, "abovePpi")).then_some(ppi * 1.5);
+    for (class, c) in [("color", &mut settings.color), ("gray", &mut settings.gray)] {
+        if let Some(above) = derived_above(class, c.ppi) {
+            c.above_ppi = above;
+        }
+        if legacy_jpeg && c.compression == ImageCodec::Auto && given(class, "quality") {
+            c.compression = ImageCodec::Jpeg;
+        }
+    }
+    if let Some(above) = derived_above("mono", settings.mono.ppi) {
+        settings.mono.above_ppi = above;
+    }
+    Ok(settings)
+}
+
+/// The `output` parameter (Output), craft-pdf's settings model: `conversion` and `destination`;
+/// the other keys are refused unless left at their defaults (see `designcraft_pdf::check_output`).
+/// The destination is a CMYK profile the colour settings already know (built in, or loaded with
+/// `color.loadProfile`): reading the options loads nothing.
+fn output_param(id: &str, p: &Value) -> Result<OutputSettings> {
+    let v = match p.get("output") {
+        None | Some(Value::Null) => return Ok(OutputSettings::default()),
+        Some(v @ Value::Object(_)) => without_nulls(v),
+        Some(v) => return Err(bad(id, format!("bad `output`: {v} (an object with conversion and destination)"))),
+    };
+    let mut output: OutputSettings = settings_object(id, "output", &v)?;
+    designcraft_pdf::check_output(&output).map_err(|e| bad(id, e.to_string()))?;
+    let destination = output.destination.trim();
+    if !destination.is_empty() && destination != designcraft_pdf::DOCUMENT_CMYK {
+        let known =
+            designcraft_color::cms::profiles().into_iter().any(|i| i.kind == designcraft_color::cms::ProfileKind::Cmyk && i.name == destination);
+        if !known {
+            return Err(bad(
+                id,
+                format!("`output.destination` `{destination}` is not a CMYK profile the colour settings know (load it with color.loadProfile first)"),
+            ));
+        }
+    }
+    output.destination = destination.to_string();
+    Ok(output)
+}
+
 pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
     const ID: &str = "file.exportPdf";
 
@@ -64,13 +157,18 @@ pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_i64().ok_or_else(|| bad(ID, "`created`: Unix seconds, an integer"))?),
     };
+    let compress_images = p.get("compressImages").and_then(Value::as_bool).unwrap_or(false);
+    let compression = compression_param(ID, p, compress_images)?;
     Ok(PdfOptions {
         pages,
         spreads,
         bleed,
         marks,
         standard,
-        compress_images: p.get("compressImages").and_then(Value::as_bool).unwrap_or(false),
+        compress_images,
+        compress: compression.compress_text,
+        compression,
+        output: output_param(ID, p)?,
         title: str_param(p, "title").map(str::to_string),
         author: str_param(p, "author").map(str::to_string),
         tagged: p.get("tagged").and_then(Value::as_bool).unwrap_or(false),
@@ -951,5 +1049,147 @@ mod missing_glyph_tests {
         let w = boxes(&mut s, json!({}));
         assert_eq!(w.len(), 1, "{w:?}");
         assert!(w[0].contains("pages 1, 2") && w[0].contains(&format!("frame {inner}")), "{}", w[0]);
+    }
+}
+
+#[cfg(test)]
+mod compression_option_tests {
+    use designcraft_pdf::{CompressionSettings, Downsample, ImageCodec, JpegQuality, MonoCodec};
+    use serde_json::json;
+
+    use super::options;
+
+    /// `compression` per class through craft-pdf's model: a threshold of 1.5 × the target when
+    /// only the target is given; bad values are errors that name their key.
+    #[test]
+    fn compression_parameter() {
+        let o = options(&json!({}), 1).unwrap();
+        assert_eq!(o.compression, CompressionSettings::default());
+        assert!(o.compress, "content streams are compressed by default");
+        let o = options(
+            &json!({"compression": {
+                "color": {"downsample": "bicubic", "ppi": 300, "abovePpi": 450, "compression": "jpeg", "quality": "high"},
+                "gray": {"downsample": "average", "ppi": 150, "compression": "jpeg", "quality": "medium"},
+                "mono": {"downsample": "subsample", "ppi": 1200, "abovePpi": 1800, "compression": "zip"},
+                "compressText": false
+            }}),
+            1,
+        )
+        .unwrap();
+        let c = &o.compression;
+        assert_eq!((c.color.downsample, c.color.compression, c.color.quality), (Downsample::Bicubic, ImageCodec::Jpeg, JpegQuality::High));
+        assert!(c.color.above_ppi > c.color.ppi);
+        assert_eq!((c.gray.downsample, c.gray.quality), (Downsample::Average, JpegQuality::Medium));
+        assert_eq!(c.gray.above_ppi, c.gray.ppi * 1.5, "no threshold: 1.5 × the target");
+        assert_eq!((c.mono.downsample, c.mono.compression), (Downsample::Subsample, MonoCodec::Zip));
+        assert!(!o.compress, "compressText: false leaves content streams uncompressed");
+        // A null is a setting left out.
+        let o = options(&json!({"compression": {"color": {"quality": null}, "gray": null}}), 1).unwrap();
+        assert_eq!(o.compression, CompressionSettings::default());
+        for (bad, key) in [
+            (json!({"color": {"quality": "best"}}), "compression.color.quality"),
+            (json!({"color": {"quality": 90}}), "compression.color.quality"),
+            (json!({"color": {"downsample": "lanczos"}}), "compression.color.downsample"),
+            (json!({"color": {"ppi": -300}}), "compression.color.ppi"),
+            (json!({"gray": {"abovePpi": "450"}}), "compression.gray.abovePpi"),
+            (json!({"mono": {"quality": "high"}}), "compression.mono.quality"),
+            (json!({"color": {"qualty": "high"}}), "compression.color.qualty"),
+            (json!({"color": 300}), "compression.color"),
+            (json!({"compressText": "yes"}), "compression.compressText"),
+            (json!([]), "compression"),
+        ] {
+            let e = options(&json!({"compression": bad}), 1).unwrap_err().to_string();
+            assert!(e.contains(key), "{bad}: {e}");
+        }
+    }
+
+    /// Codecs this writer can't produce are refused, naming the setting and what it takes,
+    /// rather than written as something else.
+    #[test]
+    fn compression_refuses_codecs_it_cannot_write() {
+        for (bad, key, supported) in [
+            (json!({"color": {"compression": "jpeg2000"}}), "compression.color.compression", "jpeg"),
+            (json!({"gray": {"compression": "none"}}), "compression.gray.compression", "zip"),
+            (json!({"mono": {"compression": "ccittG4"}}), "compression.mono.compression", "zip"),
+            (json!({"mono": {"compression": "runLength"}}), "compression.mono.compression", "zip"),
+        ] {
+            let e = options(&json!({"compression": bad}), 1).unwrap_err().to_string();
+            assert!(e.contains(key) && e.contains(supported), "{bad}: {e}");
+        }
+        // The export refuses them too when the options come from elsewhere.
+        let mut compression = CompressionSettings::default();
+        compression.mono.compression = MonoCodec::CcittG3;
+        let doc = designcraft_doc::Document::new(&designcraft_doc::build::NewDocument::default());
+        let opts = designcraft_pdf::PdfOptions { compression, ..Default::default() };
+        assert!(designcraft_pdf::export_pdf(&doc, &designcraft_compose::Cache::new(), &opts).is_err());
+    }
+
+    /// The legacy `compressImages` makes a class with codec `auto` JPEG; an explicit `zip` stays
+    /// lossless, and a named quality is kept.
+    #[test]
+    fn legacy_compress_images_keeps_an_explicit_zip() {
+        let o = options(&json!({"compressImages": true, "compression": {"color": {"compression": "zip"}, "gray": {"quality": "low"}}}), 1).unwrap();
+        assert!(o.compress_images);
+        assert_eq!(o.compression.color.compression, ImageCodec::Zip, "an explicit zip stays lossless");
+        assert_eq!((o.compression.gray.compression, o.compression.gray.quality), (ImageCodec::Jpeg, JpegQuality::Low), "a named quality is kept");
+        let o = options(&json!({"compression": {"gray": {"quality": "low"}}}), 1).unwrap();
+        assert_eq!(o.compression.gray.compression, ImageCodec::Auto, "without compressImages the codec stays auto");
+    }
+}
+
+#[cfg(test)]
+mod output_option_tests {
+    use designcraft_pdf::{ColorConversion, OutputSettings};
+    use serde_json::json;
+
+    use super::options;
+
+    fn output(conversion: ColorConversion, destination: &str) -> OutputSettings {
+        OutputSettings { conversion, destination: destination.into(), ..Default::default() }
+    }
+
+    /// `output`: the conversion by id and a destination the colour settings know; an unknown
+    /// destination is an error and nothing is loaded.
+    #[test]
+    fn output_parameter() {
+        assert_eq!(options(&json!({}), 1).unwrap().output, OutputSettings::default());
+        let generic = designcraft_color::cms::GENERIC_CMYK;
+        let o = options(&json!({"output": {"conversion": "preserveNumbers", "destination": generic}}), 1).unwrap();
+        assert_eq!(o.output, output(ColorConversion::PreserveNumbers, generic));
+        let o = options(&json!({"output": {"conversion": "destination"}}), 1).unwrap();
+        assert_eq!(o.output, output(ColorConversion::Destination, ""));
+        // Spaces around a name are not part of it.
+        let o = options(&json!({"output": {"conversion": "destination", "destination": format!(" {generic} ")}}), 1).unwrap();
+        assert_eq!(o.output.destination, generic);
+        for bad in [
+            json!({"destination": "Some CMYK profile that isn't loaded"}),
+            json!({"conversion": "rgb"}),
+            json!({"conversion": 1}),
+            json!({"colorConversion": "destination"}),
+            json!({"destination": "/tmp/some.icc"}),
+            json!({"destination": designcraft_color::cms::SRGB}),
+            json!("destination"),
+        ] {
+            assert!(options(&json!({"output": bad}), 1).is_err(), "{bad}");
+        }
+    }
+
+    /// Output settings the export doesn't honour are refused, naming the key, unless left at
+    /// their defaults.
+    #[test]
+    fn unhonoured_output_settings_are_refused() {
+        let defaults = json!({"conversion": "destination", "profiles": null, "outputIntent": "", "trapped": false});
+        assert!(options(&json!({"output": defaults}), 1).is_ok());
+        for (key, value) in [
+            ("profiles", json!("destination")),
+            ("outputIntent", json!("Coated FOGRA39")),
+            ("outputCondition", json!("Offset")),
+            ("outputConditionId", json!("FOGRA39")),
+            ("registry", json!("http://www.color.org")),
+            ("trapped", json!(true)),
+        ] {
+            let e = options(&json!({"output": {key: value}}), 1).unwrap_err().to_string();
+            assert!(e.contains(&format!("output.{key}")), "{key}: {e}");
+        }
     }
 }

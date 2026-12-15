@@ -1137,6 +1137,23 @@ fn paint_text(pen: &mut Pen, name: &str) -> bool {
             pen.line(&[(12.0, 3.5), (12.0, 16.5)]);
             pen.line(&[(9.0, 10.0), (11.0, 10.0)]);
         }
+        "text-inset" => {
+            // A frame with the text area set in from each of its sides.
+            pen.rect(2.5, 2.5, 17.5, 17.5);
+            pen.rect(6.5, 6.5, 13.5, 13.5);
+            pen.line(&[(10.0, 2.5), (10.0, 6.5)]);
+            pen.line(&[(10.0, 13.5), (10.0, 17.5)]);
+            pen.line(&[(2.5, 10.0), (6.5, 10.0)]);
+            pen.line(&[(13.5, 10.0), (17.5, 10.0)]);
+        }
+        "text-autosize" => {
+            // A frame of two text lines whose bottom edge grows down with the text.
+            pen.line(&[(2.5, 11.5), (2.5, 2.5), (17.5, 2.5), (17.5, 11.5)]);
+            pen.line(&[(5.5, 5.5), (14.5, 5.5)]);
+            pen.line(&[(5.5, 8.5), (14.5, 8.5)]);
+            pen.line(&[(10.0, 10.5), (10.0, 15.0)]);
+            pen.fill(&[(7.0, 14.5), (13.0, 14.5), (10.0, 18.0)]);
+        }
         "vjust-top" | "vjust-center" | "vjust-bottom" | "vjust-justify" => {
             // A frame with three lines of text at its top, middle or bottom, or spread over it.
             pen.rect(2.5, 2.5, 17.5, 17.5);
@@ -1536,10 +1553,10 @@ mod tests {
         }
     }
 
-    /// Each Vertical Justification button in Properties › Text Frame has its own glyph.
+    /// Each text frame option in Properties › Text Frame and the object Control panel has its own glyph.
     #[test]
-    fn vertical_justification_glyphs_are_distinct() {
-        let names = ["vjust-top", "vjust-center", "vjust-bottom", "vjust-justify"];
+    fn text_frame_option_glyphs_are_distinct() {
+        let names = ["vjust-top", "vjust-center", "vjust-bottom", "vjust-justify", "text-columns", "text-gutter", "text-inset", "text-autosize"];
         let unknown = drawing("no-such-icon");
         let glyphs: Vec<String> = names.iter().map(|n| drawing(n)).collect();
         for (k, g) in glyphs.iter().enumerate() {

@@ -8,6 +8,7 @@ mod ico;
 mod layers;
 mod parity;
 mod pdf_deps;
+mod release_notes;
 mod stats;
 mod version;
 
@@ -30,6 +31,8 @@ commands:
                   show where test corpora live; --download fetches PngSuite into corpus/pngsuite
   stats [--exact] count tests and lines per crate (--exact: ask the test harness via `-- --list`)
   parity          recompute the InDesign feature-parity summary in docs/parity-checklist.md
+  release-notes [--from <ref>] [--to <ref>] [--repo <owner/name>] [--out <file>]
+                  draft Markdown release notes from the PRs merged between two refs (read-only, needs gh)
   ico <out.ico> <in.png>...
                   pack square PNGs (<= 256 px) into a Windows .ico (see packaging/icons.sh)
 ";
@@ -49,6 +52,7 @@ fn main() -> ExitCode {
         Some("stats") => stats::run(&root(), rest.contains(&"--exact")),
         Some("parity") => parity::run(&root()),
         Some("ico") => ico::run(&rest),
+        Some("release-notes") => release_notes::run(&root(), &rest),
         Some("version") => version::run(&root(), &rest),
         Some("-h" | "--help" | "help") | None => {
             print!("{USAGE}");
