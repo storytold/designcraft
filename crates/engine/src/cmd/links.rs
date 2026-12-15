@@ -299,6 +299,26 @@ pub(crate) fn link_to_file_under(
     link_recorded(a, bytes, key, document, |a, bytes| preview.or_else(|| proxy_of(a, bytes)));
 }
 
+/// [`link_to_file_under`] with the proxy left for the links worker
+/// ([`super::native_links::prepare`]): → its work, none when `preview` stands in or `a` ends up
+/// embedded.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn link_to_file_deferred(
+    a: &mut Asset,
+    bytes: Arc<Vec<u8>>,
+    file: FileLink,
+    key: designcraft_doc::SourceKey,
+    hash: String,
+    document: Option<&Path>,
+    preview: Option<designcraft_doc::Proxy>,
+) -> Option<super::native_links::Pending> {
+    record_file(a, &bytes, file, document);
+    a.link_hash = Some(hash);
+    let has_preview = preview.is_some();
+    link_recorded(a, Arc::clone(&bytes), key, document, |_, _| preview);
+    (a.storage == Storage::Linked && !has_preview).then(|| super::native_links::Pending::of(a, bytes))
+}
+
 /// Add to a graphic placed with [`give_placed`] (or opened with a link that has no hash) its
 /// content `hash` and `proxy`, made from the bytes it has under its current key: the hash when it
 /// has none, the proxy when it is linked and has none. Its storage stays as it is (a graphic

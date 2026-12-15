@@ -168,6 +168,11 @@ impl Pending {
     pub(super) fn of(a: &Asset, bytes: Arc<Vec<u8>>) -> Self {
         Pending { key: a.data.key(), bytes, hash: a.link_hash.clone(), page: a.page, proxy: !media(a) }
     }
+
+    /// The key of the bytes it is for: graphics sharing the key share its results.
+    pub(crate) fn key(&self) -> SourceKey {
+        self.key
+    }
 }
 
 /// Video and sound, which have no image proxy.

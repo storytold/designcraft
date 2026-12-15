@@ -225,7 +225,8 @@ pub(crate) fn import_idml_confined(bytes: &[u8], package: Option<&std::path::Pat
 /// [`import_idml_confined`] with each graphic read from a file linked to it
 /// ([`designcraft_doc::Storage::Linked`]), as opening the package links them.
 pub(crate) fn import_idml_linking(bytes: &[u8], package: Option<&std::path::Path>) -> designcraft_idml::Result<Document> {
-    import_within(bytes, package, &std::collections::HashMap::new(), designcraft_doc::asset_data::MAX_LINKED_BYTES).map(|(document, _, _)| document)
+    import_within(bytes, package, &std::collections::HashMap::new(), designcraft_doc::asset_data::MAX_LINKED_BYTES, false)
+        .map(|imported| imported.document)
 }
 
 /// The character that draws glyph `gid` of an available font `family` `style`, for a bullet IDML
@@ -265,7 +266,9 @@ fn import_report_with_previews(
     package: Option<&std::path::Path>,
     previews: &std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
 ) -> Result<(Document, Vec<String>, std::collections::HashMap<String, designcraft_doc::StoryId>)> {
-    import_within(bytes, package, previews, designcraft_doc::asset_data::MAX_LINKED_BYTES).map_err(|e| EngineError::Other(e.to_string()))
+    import_within(bytes, package, previews, designcraft_doc::asset_data::MAX_LINKED_BYTES, false)
+        .map(|imported| (imported.document, imported.warnings, imported.story_ids))
+        .map_err(|e| EngineError::Other(e.to_string()))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -277,13 +280,29 @@ struct ResolvedFile {
     linked: Option<(designcraft_doc::AssetData, String)>,
 }
 
+/// What [`import_within`] made of a package.
+struct Within {
+    document: Document,
+    warnings: Vec<String>,
+    story_ids: std::collections::HashMap<String, designcraft_doc::StoryId>,
+    /// The proxies left for the links worker of the document's state ([`super::native_links::prepare`]).
+    pending: Vec<super::native_links::Pending>,
+}
+
+/// Import IDML `bytes`, linking each graphic to the file it was read from. With `defer_proxies`
+/// a linked graphic's proxy is left for the links worker (`pending`), so a package with many
+/// large images opens without decoding each of them first; else it is made here.
 fn import_within(
     bytes: &[u8],
     package: Option<&std::path::Path>,
     previews: &std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
     cap: u64,
-) -> designcraft_idml::Result<(Document, Vec<String>, std::collections::HashMap<String, designcraft_doc::StoryId>)> {
+    defer_proxies: bool,
+) -> designcraft_idml::Result<Within> {
     crate::asset_io::install();
+    let pending = std::cell::RefCell::new(Vec::<super::native_links::Pending>::new());
+    #[cfg(target_arch = "wasm32")]
+    let _ = defer_proxies;
     #[cfg(not(target_arch = "wasm32"))]
     let resolved_links = std::cell::RefCell::new(std::collections::HashMap::<String, (String, bool)>::new());
     #[cfg(not(target_arch = "wasm32"))]
@@ -338,7 +357,8 @@ fn import_within(
             let crop_size = (!asset.content_box_pending())
                 .then(|| asset.data.embedded_bytes().cloned().and_then(|b| super::file::crop_pdf_from(asset, &b)))
                 .flatten();
-            if let Some((data, hash)) = link_read_file_with(asset, package, existing, from_resident) {
+            let deferred = defer_proxies.then_some(&pending);
+            if let Some((data, hash)) = link_read_file_with(asset, package, existing, from_resident, deferred) {
                 if let Some(size) = crop_size {
                     crop_sizes.borrow_mut().insert((data.key(), asset.page, asset.pdf_crop), size);
                 }
@@ -376,7 +396,7 @@ fn import_within(
     resolve_pdf_crops(&mut document, &std::collections::HashMap::new());
     #[cfg(not(target_arch = "wasm32"))]
     resolve_packaged_links(&mut document, package);
-    Ok((document, warnings, story_ids))
+    Ok(Within { document, warnings, story_ids, pending: pending.into_inner() })
 }
 
 /// `asset`, whose embedded bytes were just read from the file its link names, as a linked asset
@@ -385,7 +405,7 @@ fn import_within(
 /// [`shows_whole`]), else one made from the file, else the preview.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 fn link_read_file(asset: &mut designcraft_doc::Asset, package: Option<&std::path::Path>) {
-    let _ = link_read_file_with(asset, package, None, false);
+    let _ = link_read_file_with(asset, package, None, false, None);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -394,6 +414,7 @@ fn link_read_file_with(
     package: Option<&std::path::Path>,
     existing: Option<(designcraft_doc::SourceKey, String)>,
     from_resident: bool,
+    deferred: Option<&std::cell::RefCell<Vec<super::native_links::Pending>>>,
 ) -> Option<(designcraft_doc::AssetData, String)> {
     let bytes = asset.data.embedded_bytes().cloned()?;
     let path = asset.link.clone()?;
@@ -412,9 +433,24 @@ fn link_read_file_with(
     };
     // The fingerprint kept by the read (none for a file just written: its hash tells its bytes).
     let file = super::links::FileLink::of(std::path::Path::new(&path), asset.link_fingerprint);
-    super::links::link_to_file_under(asset, bytes, file, key, hash.clone(), package, whole);
-    if asset.storage == designcraft_doc::Storage::Linked && asset.proxy.is_none() {
-        asset.proxy = fallback;
+    match deferred {
+        // A partial preview stands in only when no proxy can be made, which is known only once
+        // one is tried: that graphic's proxy is made now.
+        Some(pending) if fallback.is_none() => {
+            if let Some(work) = super::links::link_to_file_deferred(asset, bytes, file, key, hash.clone(), package, whole) {
+                let mut pending = pending.borrow_mut();
+                // Placements of one file share its key, and so the proxy made for it.
+                if !pending.iter().any(|p| p.key() == work.key()) {
+                    pending.push(work);
+                }
+            }
+        }
+        _ => {
+            super::links::link_to_file_under(asset, bytes, file, key, hash.clone(), package, whole);
+            if asset.storage == designcraft_doc::Storage::Linked && asset.proxy.is_none() {
+                asset.proxy = fallback;
+            }
+        }
     }
     (asset.storage == designcraft_doc::Storage::Linked).then(|| (asset.data.clone(), hash))
 }
@@ -719,7 +755,9 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
     } else {
         bytes
     };
-    let (mut d, import_warnings, story_ids) = import_report_with_previews(&bytes, package, &previews)?;
+    let Within { document: mut d, warnings: import_warnings, story_ids, pending } =
+        import_within(&bytes, package, &previews, designcraft_doc::asset_data::MAX_LINKED_BYTES, true)
+            .map_err(|e| EngineError::Other(e.to_string()))?;
     warnings.extend(import_warnings);
     if !title.is_empty() {
         d.title = title;
@@ -742,6 +780,7 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
     };
     let mut st = DocState::new(d, path);
     st.fonts = fonts;
+    super::native_links::prepare(&mut st, pending);
     let i = s.add_document(st);
     Ok(json!({"index": i, "documentFonts": faces, "warnings": warnings, "warningItems": warning_items}))
 }
@@ -939,6 +978,31 @@ mod tests {
         assert_eq!(asset.link_relative.as_deref(), Some("Links/logo.png"));
         assert!(asset.proxy.is_some(), "a proxy made from the file");
         assert_eq!(asset.data.load().ok().map(|b| (*b).clone()), Some(png));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Opening a package leaves its linked graphics' proxies to the links worker, so a book with
+    /// hundreds of large images opens without decoding each of them first. The proxy still comes.
+    #[test]
+    fn opening_a_package_makes_its_proxies_in_the_background() {
+        let dir = std::env::temp_dir().join(format!("dc-idml-deferred-proxy-{}", std::process::id()));
+        let path = dir.join("Links").join("logo.png");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (idml, png) = linked_idml("/original-computer/project/logo.png", false).unwrap();
+        std::fs::write(&path, &png).unwrap();
+        let package = dir.join("x.idml");
+        std::fs::write(&package, &idml).unwrap();
+
+        let mut s = Session::new();
+        s.execute("file.openIdml", &json!({"path": package.to_string_lossy()})).unwrap();
+        let has_proxy = |s: &Session| {
+            let asset = s.doc().unwrap().doc.assets.values().next().cloned().unwrap();
+            assert_eq!(asset.storage, designcraft_doc::Storage::Linked);
+            asset.proxy.is_some()
+        };
+        assert!(!has_proxy(&s), "the open didn't make the proxy");
+        crate::cmd::native_links::wait(&mut s);
+        assert!(has_proxy(&s), "the worker's proxy is added");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1140,13 +1204,13 @@ mod tests {
         let package = dir.join("x.idml");
 
         // Over the cap: read_packaged_link skips the file without reading its bytes.
-        let (skipped, _, _) = import_within(&idml, Some(&package), &Default::default(), (png.len() - 1) as u64).unwrap();
+        let skipped = import_within(&idml, Some(&package), &Default::default(), (png.len() - 1) as u64, false).unwrap().document;
         let skipped_asset = skipped.assets.values().next().unwrap();
         assert_eq!(skipped_asset.storage, designcraft_doc::Storage::Embedded);
         assert!(skipped_asset.data.is_empty());
 
         // Within the cap: imported directly into Storage::Linked.
-        let (linked, _, _) = import_within(&idml, Some(&package), &Default::default(), png.len() as u64).unwrap();
+        let linked = import_within(&idml, Some(&package), &Default::default(), png.len() as u64, false).unwrap().document;
         let asset = linked.assets.values().next().unwrap();
         assert_eq!(asset.storage, designcraft_doc::Storage::Linked);
         assert!(asset.data.embedded_bytes().is_none());
@@ -1361,18 +1425,19 @@ mod tests {
         };
 
         let mut first = make_asset(&original);
-        let (first_data, first_hash) = link_read_file_with(&mut first, None, None, false).unwrap();
+        let (first_data, first_hash) = link_read_file_with(&mut first, None, None, false, None).unwrap();
 
         // Same bytes re-read from disk keep the existing SourceKey and hash.
         let mut same = make_asset(&original);
-        let (same_data, same_hash) = link_read_file_with(&mut same, None, Some((first_data.key(), first_hash.clone())), false).unwrap();
+        let (same_data, same_hash) = link_read_file_with(&mut same, None, Some((first_data.key(), first_hash.clone())), false, None).unwrap();
         assert_eq!(same_data.key(), first_data.key());
         assert_eq!(same_hash, first_hash);
 
         // Modified bytes re-read from disk must mint a fresh SourceKey and updated hash.
         std::fs::write(&path, &modified).unwrap();
         let mut changed = make_asset(&modified);
-        let (changed_data, changed_hash) = link_read_file_with(&mut changed, None, Some((first_data.key(), first_hash.clone())), false).unwrap();
+        let (changed_data, changed_hash) =
+            link_read_file_with(&mut changed, None, Some((first_data.key(), first_hash.clone())), false, None).unwrap();
         assert_ne!(changed_data.key(), first_data.key());
         assert_eq!(changed_hash, crate::asset_io::content_hash(&modified));
         assert_eq!(changed.link_hash.as_deref(), Some(changed_hash.as_str()));
