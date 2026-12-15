@@ -431,7 +431,7 @@ fn issue_at(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Text rebuilt from its source (endnotes, a table of contents, an index): an edit here wouldn't last.
 pub fn generated(d: &designcraft_doc::Document, sid: StoryId) -> bool {
-    d.endnote_story == Some(sid) || d.toc.as_ref().is_some_and(|t| t.story == sid) || d.index.as_ref().is_some_and(|i| i.story == sid)
+    d.endnote_story == Some(sid) || d.tocs.iter().any(|t| t.story == sid) || d.index.as_ref().is_some_and(|i| i.story == sid)
 }
 
 /// The languages of the checked stories' text, each once, in the order first met, and whether
