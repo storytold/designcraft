@@ -526,14 +526,17 @@ pub(super) mod framework {
     pub(super) fn object_style_section(app: &mut DesignApp, ui: &mut Ui) {
         let lang = app.ui.language.clone();
         let tr = |s: &'static str| crate::i18n::tr(&lang, s).to_owned();
-        let (names, held) = {
+        let (names, held, locked) = {
             let Some(st) = app.session.active() else { return };
-            let mut current = st.selection.items.iter().filter_map(|id| st.doc.item(*id)).map(|it| it.object_style.clone());
+            let selected = || st.selection.items.iter().filter_map(|id| st.doc.item(*id));
+            // A locked object keeps its look, as its Transform fields do.
+            let locked = selected().any(|it| it.locked);
+            let mut current = selected().map(|it| it.object_style.clone());
             let held = match current.next() {
                 Some(f) if current.all(|n| n == f) => Mixed::Same(f),
                 _ => Mixed::Mixed,
             };
-            (st.doc.styles.object.iter().map(|o| o.name.clone()).collect::<Vec<_>>(), held)
+            (st.doc.styles.object.iter().map(|o| o.name.clone()).collect::<Vec<_>>(), held, locked)
         };
         let overridden = crate::panels::styles::selection_overrides_styles(app);
         let entries: Vec<Entry<String>> = names
@@ -553,6 +556,7 @@ pub(super) mod framework {
         let id = control_id(ui, "object-style");
         let pick = Select::new(tr("Object Style"), Bind::given(held), &entries)
             .id(id)
+            .enabled(!locked)
             .show_at(ui, sub(b, 0.0, 0.0, fw - 27.0, FIELD_H))
             .events
             .committed()
