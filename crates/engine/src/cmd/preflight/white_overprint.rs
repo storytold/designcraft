@@ -106,6 +106,9 @@ pub(super) fn printed(cache: &Cache, d: &Document) -> (Vec<Issue>, BTreeMap<Item
     // A parent page's item shows on every page based on it: it is reported once, on the first.
     // This also stops an anchored object that would contain its own frame.
     let mut seen = HashSet::new();
+    // A text frame of a parent page whose text differs from page to page places its anchored
+    // objects page by page, so it is looked into again for each page that shows it, once for each.
+    let mut looked_into = HashSet::new();
     for (si, sp) in d.spreads.iter().enumerate() {
         let first = d.first_page_of_spread(si);
         // With the page the PDF composes the item's text for (a parent page's, per page).
@@ -118,15 +121,29 @@ pub(super) fn printed(cache: &Cache, d: &Document) -> (Vec<Issue>, BTreeMap<Item
         stack.extend(exported.map(|it| (Node::Item(it.clone()), On::Spread(si, Affine::IDENTITY), None)));
         while let Some((node, on, composed)) = stack.pop() {
             let it = node.item();
-            if !item_exported(it) || !seen.insert(it.id) {
+            if !item_exported(it) {
                 continue;
+            }
+            // Seen on another page already: its issues and children were taken then. Only a text
+            // frame that places different anchored objects on this page is looked into again.
+            let again = !seen.insert(it.id);
+            if again {
+                let per_page = composed.is_some()
+                    && matches!(&it.content, Content::Text(tf) if d.stories.get(&tf.story).is_some_and(|st| has_anchored_content(st) && super::page_dependent(st)));
+                if !per_page || !looked_into.insert((it.id, composed)) {
+                    continue;
+                }
+            } else {
+                looked_into.insert((it.id, composed));
             }
             let (page, inside) = match on {
                 On::Spread(si, parent) => (page_of(d, SpreadRef::Doc(si), it, parent), On::Spread(si, parent * it.xf)),
                 On::Page(page) => (page, on),
             };
-            issues.extend(item_issue(d, it, page));
-            let children: Vec<_> = drawn_children(it).map(|c| (Node::Item(c.clone()), inside, composed)).collect();
+            if !again {
+                issues.extend(item_issue(d, it, page));
+            }
+            let children: Vec<_> = if again { vec![] } else { drawn_children(it).map(|c| (Node::Item(c.clone()), inside, composed)).collect() };
             if let Content::Text(tf) = &it.content {
                 frames.entry(it.id).or_insert(page);
                 // The frame's anchored objects, and those in its footnotes and table cells. A story

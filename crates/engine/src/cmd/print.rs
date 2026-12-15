@@ -279,7 +279,7 @@ fn print_with_backend(
         }
         let mut pdf = super::export::pdf_export(s, &params)?;
         // The warnings Export PDF gives for it: text left out of the file, missing glyphs.
-        pdf.warnings.extend(super::export::content_warnings(s, &params)?);
+        pdf.warnings.extend(super::export::content_warnings(s, &params, std::mem::take(&mut pdf.widget_frames))?);
         let command = craft_print::command_preview(&job).map_err(|e| bad("file.print", e.to_string()))?;
         total_pages += pdf.pages;
         total_bytes += pdf.bytes.len();
