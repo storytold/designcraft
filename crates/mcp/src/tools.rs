@@ -228,7 +228,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "place_image",
             "Place image",
             "Place an image (PNG, JPEG, WebP, GIF, TIFF, PDF, AI with PDF compatibility, EPS) from a file `path` or `base64` data. \
-             AI files without PDF compatibility are not supported. EPS files are drawn from their PostScript, as vectors in PDF export; one whose PostScript can't be run shows its TIFF preview when present, or else a grey placeholder. \
+             AI files without PDF compatibility are not supported. EPS files are drawn from their PostScript on screen and in PDF export (as vectors, except in PDF/A-2b, which uses the preview); HTML and EPUB use the preview. One whose PostScript can't be run shows its TIFF preview when present, or else a grey placeholder. \
              It goes into `frame` (or the selected empty/graphic frame), otherwise into a new frame at x, y (default: the page's top-left margin) with an optional width.",
             obj(
                 json!({

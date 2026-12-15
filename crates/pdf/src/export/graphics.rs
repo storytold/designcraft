@@ -115,7 +115,11 @@ impl Exporter<'_> {
                 self.images.insert(id, None);
                 return None;
             };
-            if let Err(why) = designcraft_images::eps_pdf(&source) {
+            // PDF/A-2b forbids embedding a PDF page, so its EPS files always go in as the proxy.
+            let converted = designcraft_images::eps_pdf(&source);
+            if self.opts.standard == Standard::PdfA2b && converted.is_ok() {
+                self.warn(format!("{}: PDF/A-2b can't hold the EPS's PostScript drawing as vectors; its preview was exported instead", asset.name));
+            } else if let Err(why) = converted {
                 let instead = match kind {
                     designcraft_images::EpsProxyKind::Preview => "its low-resolution preview was exported instead",
                     designcraft_images::EpsProxyKind::Rectangles => "its rectangles were exported as an image instead",
@@ -313,6 +317,10 @@ impl Exporter<'_> {
         // An EPS has no layers and one page, the size of its bounding box.
         let (mut hidden, mut page) = (hidden, asset.page as usize);
         if !proxied && designcraft_images::is_eps(&bytes) {
+            // PDF/A-2b can't embed a PDF page: the EPS goes in as its proxy ([`Self::load_image`]).
+            if self.opts.standard == Standard::PdfA2b {
+                return false;
+            }
             let Ok(converted) = designcraft_images::eps_pdf(&bytes) else { return false };
             for warning in &converted.warnings {
                 self.warn(format!("{}: part of the EPS was not drawn ({warning})", asset.name));

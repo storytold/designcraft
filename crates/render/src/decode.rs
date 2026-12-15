@@ -42,6 +42,7 @@ fn drawn_size(bytes: &[u8], page: u32) -> Option<(f64, f64)> {
         ((w * k).round().max(1.0), (h * k).round().max(1.0))
     };
     if designcraft_images::is_eps(bytes) {
+        // The budget counts the largest candidate: which one draws isn't known without converting.
         image_size(bytes).zip(designcraft_images::eps_size(bytes)).map(|((pw, ph), (w, h))| {
             // Which of these is drawn is known only once the PostScript has run: its PDF page, as
             // a placed PDF is drawn; else the preview's pixels (`image_size`), the rectangles of a

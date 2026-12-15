@@ -2546,6 +2546,7 @@ dependencies = [
  "image",
  "log",
  "quick-xml 0.41.0",
+ "sha2 0.10.9",
  "skrifa 0.47.0",
  "tiff",
 ]

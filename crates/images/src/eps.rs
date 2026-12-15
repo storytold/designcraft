@@ -126,11 +126,14 @@ const PDF_CACHE_BYTES: usize = 256 << 20;
 /// A conversion, done or under way.
 type Conversion = Arc<OnceLock<Result<Arc<EpsPdf>, String>>>;
 
-/// Conversions by content (hash and length), and their keys from least to most recently used.
+/// The SHA-256 of an EPS file's bytes: equal keys mean equal files.
+type ContentKey = [u8; 32];
+
+/// Conversions by content, and their keys from least to most recently used.
 #[derive(Default)]
 struct PdfCache {
-    map: HashMap<(u64, usize), Conversion>,
-    order: VecDeque<(u64, usize)>,
+    map: HashMap<ContentKey, Conversion>,
+    order: VecDeque<ContentKey>,
 }
 
 fn pdf_cache() -> &'static Mutex<PdfCache> {
@@ -143,10 +146,8 @@ fn pdf_cache() -> &'static Mutex<PdfCache> {
 /// convert an EPS once; a caller that asks while another converts the same file waits for that
 /// conversion. `Err` says why it can't be drawn: callers fall back to [`eps_proxy`].
 pub fn eps_pdf(bytes: &[u8]) -> Result<Arc<EpsPdf>, String> {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    let key = (hasher.finish(), bytes.len());
+    use sha2::Digest;
+    let key: ContentKey = sha2::Sha256::digest(bytes).into();
     let lock = || pdf_cache().lock().unwrap_or_else(PoisonError::into_inner);
     let slot = {
         let mut c = lock();
@@ -157,8 +158,8 @@ pub fn eps_pdf(bytes: &[u8]) -> Result<Arc<EpsPdf>, String> {
     // Convert outside the lock: other EPS files keep drawing meanwhile.
     let result = slot
         .get_or_init(|| {
-            craft_ps::read::eps_to_pdf(bytes, craft_ps::read::Limits::default())
-                .map(|c| Arc::new(EpsPdf { pdf: Arc::new(c.pdf), warnings: c.warnings }))
+            let limits = craft_ps::read::Limits { fallback_font: Some(stand_in_font), ..craft_ps::read::Limits::default() };
+            craft_ps::read::eps_to_pdf(bytes, limits).map(|c| Arc::new(EpsPdf { pdf: Arc::new(c.pdf), warnings: c.warnings }))
         })
         .clone();
     let mut c = lock();
@@ -172,6 +173,18 @@ pub fn eps_pdf(bytes: &[u8]) -> Result<Arc<EpsPdf>, String> {
         }
     }
     result
+}
+
+/// A bundled font for a font the EPS doesn't embed: the serif for serif-looking names, else the
+/// sans, so that text still draws.
+fn stand_in_font(name: &[u8]) -> Option<&'static [u8]> {
+    let name = String::from_utf8_lossy(name).to_ascii_lowercase();
+    let serif =
+        ["times", "serif", "roman", "georgia", "garamond", "minion", "palatino", "bookman", "century", "caslon", "baskerville", "didot", "bodoni"]
+            .iter()
+            .any(|hint| name.contains(hint))
+            && !name.contains("sans");
+    Some(designcraft_fonts::stand_in_regular(serif))
 }
 
 fn encode_png(img: image::RgbaImage) -> Option<Vec<u8>> {

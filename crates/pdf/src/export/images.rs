@@ -698,7 +698,9 @@ mod eps_tests {
         }
     }
 
-    /// An EPS prints from its PostScript as vectors, its inks kept, not from its preview.
+    /// An EPS prints from its PostScript as vectors, its inks kept, not from its preview, where
+    /// the standard allows a PDF page inside the file. PDF/A-2b doesn't: it gets the preview
+    /// and a warning.
     #[test]
     fn eps_postscript_prints_as_vectors() {
         let ps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 100\n%%EndComments\n0 1 1 0 setcmykcolor\nnewpath 50 50 40 0 360 arc closepath fill\n%%EOF\n";
@@ -708,18 +710,42 @@ mod eps_tests {
             .write_image::<tiff::encoder::colortype::RGB8>(1, 1, &[0, 0, 255])
             .unwrap();
         let doc = placed_eps(dos_eps(ps, &tiff), (100.0, 100.0));
-        for standard in [Standard::None, Standard::PdfX4] {
-            let report = export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard, ..Default::default() }).unwrap();
-            assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        for standard in [Standard::None, Standard::PdfX4, Standard::PdfX1a, Standard::PdfA2b] {
+            let report = export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard, ..Default::default() })
+                .unwrap_or_else(|e| panic!("{standard:?}: {e:?}"));
             let pdf = craft_pdf::syntax::Pdf::new(report.bytes).unwrap();
+            if standard == Standard::PdfA2b {
+                let ours: Vec<_> = report.warnings.iter().filter(|w| w.starts_with("art.eps:")).collect();
+                assert!(ours.len() == 1 && ours[0].contains("PDF/A-2b"), "{:?}", report.warnings);
+                assert_eq!(streams(&pdf, "Image").len(), 1, "the preview: {standard:?}");
+                continue;
+            }
+            assert!(report.warnings.is_empty(), "{standard:?}: {:?}", report.warnings);
             assert!(streams(&pdf, "Image").is_empty(), "no image: {standard:?}");
-            // The disc: curves filled in CMYK, in a form drawn from the page.
-            let curves_in_cmyk = streams(&pdf, "Form").iter().any(|(_, content)| {
-                let ops: Vec<&[u8]> = content.split(|b| b.is_ascii_whitespace()).collect();
-                ops.contains(&&b"c"[..]) && ops.contains(&&b"k"[..])
+            // The disc: curves filled in CMYK, in a form drawn from the page (PDF/X-1a flattens
+            // the form into the page's own content).
+            let curves_in_cmyk = pdf.objects().into_iter().filter_map(|o| o.into_stream()).any(|s| {
+                s.dict().get::<Name>("Subtype").is_none_or(|n| n.as_str() == "Form")
+                    && s.decoded().is_ok_and(|content| {
+                        let ops: Vec<&[u8]> = content.split(|b| b.is_ascii_whitespace()).collect();
+                        ops.contains(&&b"c"[..]) && ops.contains(&&b"k"[..])
+                    })
             });
             assert!(curves_in_cmyk, "{standard:?}");
         }
+    }
+
+    /// Text in a font the EPS doesn't embed is drawn in a bundled stand-in, not left out.
+    #[test]
+    fn eps_text_in_an_unembedded_font_is_drawn() {
+        let ps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 40\n%%EndComments\n/Helvetica findfont 24 scalefont setfont 10 10 moveto (Hello) show\n%%EOF\n";
+        let pdf = designcraft_images::eps_pdf(ps).unwrap().pdf.clone();
+        let pdf = craft_pdf::syntax::Pdf::new(pdf.to_vec()).unwrap();
+        let drawn = pdf.objects().into_iter().filter_map(|o| o.into_stream()).any(|s| {
+            s.decoded()
+                .is_ok_and(|c| c.windows(2).any(|w| w == b"Tj" || w == b"TJ") || c.split(|b| b.is_ascii_whitespace()).any(|t| t == b"c" || t == b"f"))
+        });
+        assert!(drawn, "the text draws something");
     }
 
     #[test]
