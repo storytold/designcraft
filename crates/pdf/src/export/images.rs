@@ -245,17 +245,19 @@ pub(super) fn cmyk_tiff(data: &[u8], mode: RasterMode, c: &Compression) -> Optio
         return None;
     }
     let plan = c.plan(Class::Color, (r.width, r.height), false);
-    if plan.size.is_some() {
-        // Four 8-bit inks resample like RGBA; alpha like a grey image.
-        let cmyk = image::RgbaImage::from_raw(r.width, r.height, std::mem::take(&mut r.cmyk))?;
-        let cmyk = plan.resample(image::DynamicImage::ImageRgba8(cmyk)).into_rgba8();
-        let alpha = match r.alpha.take() {
+    if plan.target().is_some() {
+        // Four 8-bit inks resample as four channels, weighted by alpha when there is one.
+        r = match r.alpha.take() {
             Some(a) => {
-                Some(plan.resample(image::DynamicImage::ImageLuma8(image::GrayImage::from_raw(r.width, r.height, a)?)).into_luma8().into_raw())
+                let (width, height, cmyk, alpha) = plan.resample_weighted((r.width, r.height), &r.cmyk, 4, &a)?;
+                designcraft_images::CmykRaster { width, height, cmyk, alpha: Some(alpha) }
             }
-            None => None,
+            None => {
+                let cmyk = image::RgbaImage::from_raw(r.width, r.height, std::mem::take(&mut r.cmyk))?;
+                let cmyk = plan.resize(&image::DynamicImage::ImageRgba8(cmyk)).into_rgba8();
+                designcraft_images::CmykRaster { width: cmyk.width(), height: cmyk.height(), cmyk: cmyk.into_raw(), alpha: None }
+            }
         };
-        r = designcraft_images::CmykRaster { width: cmyk.width(), height: cmyk.height(), cmyk: cmyk.into_raw(), alpha };
     }
     Image::from_custom(CmykImage(Arc::new(r)), mode.interpolate).ok().map(OrientedImage::upright)
 }
@@ -271,7 +273,7 @@ pub(super) struct Compression<'a> {
     pub(super) settings: &'a crate::CompressionSettings,
     /// `PdfOptions::compress_images`: JPEG quality 90 for classes whose codec is `auto`.
     pub(super) legacy_jpeg: bool,
-    /// The image's narrowest placed width in points (`None`: not placed, so never downsampled).
+    /// The image's widest placed width in points (`None`: not drawn, so never downsampled).
     pub(super) placed: Option<f64>,
 }
 
@@ -294,17 +296,94 @@ pub(super) struct RasterPlan {
 
 impl RasterPlan {
     /// `img` resampled to the plan's size: bicubic (Catmull-Rom), average (each target pixel the
-    /// mean of the source pixels it covers) or subsample (nearest pixel).
-    pub(super) fn resample(&self, img: image::DynamicImage) -> image::DynamicImage {
+    /// mean of the source pixels it covers) or subsample (nearest pixel). Colour is weighted by
+    /// alpha ([`RasterPlan::resample_weighted`]). `None` only when the image's samples don't
+    /// match its size.
+    pub(super) fn resample(&self, img: image::DynamicImage) -> Option<image::DynamicImage> {
+        if self.target().is_none() {
+            return Some(img);
+        }
+        if !img.color().has_alpha() {
+            return Some(self.resize(&img));
+        }
+        let (w, h) = (img.width(), img.height());
+        let (n, pixels) = if img.color().has_color() { (3, img.into_rgba8().into_raw()) } else { (1, img.into_luma_alpha8().into_raw()) };
+        let (colour, alpha): (Vec<u8>, Vec<u8>) = {
+            let mut colour = Vec::with_capacity(pixels.len() / (n + 1) * n);
+            let mut alpha = Vec::with_capacity(pixels.len() / (n + 1));
+            for p in pixels.chunks_exact(n + 1) {
+                colour.extend_from_slice(&p[..n]);
+                alpha.push(p[n]);
+            }
+            (colour, alpha)
+        };
+        let (nw, nh, colour, alpha) = self.resample_weighted((w, h), &colour, n, &alpha)?;
+        let mut out = Vec::with_capacity(alpha.len() * (n + 1));
+        for (c, a) in colour.chunks_exact(n).zip(&alpha) {
+            out.extend_from_slice(c);
+            out.push(*a);
+        }
+        if n == 1 {
+            image::GrayAlphaImage::from_raw(nw, nh, out).map(image::DynamicImage::ImageLumaA8)
+        } else {
+            image::RgbaImage::from_raw(nw, nh, out).map(image::DynamicImage::ImageRgba8)
+        }
+    }
+
+    /// 8-bit colour samples (`n` = 1, 3 or 4 a pixel) of a `px` image and their 8-bit alpha,
+    /// resampled to the plan's size with the colour weighted by alpha (premultiplied, in 16 bits),
+    /// so the colour under transparent pixels doesn't spread into visible ones. The new size,
+    /// colour and alpha; `None` when nothing is resampled or the lengths don't match `px`.
+    pub(super) fn resample_weighted(&self, px: (u32, u32), colour: &[u8], n: usize, alpha: &[u8]) -> Option<(u32, u32, Vec<u8>, Vec<u8>)> {
+        self.target()?;
+        let pre: Vec<u16> = colour.chunks_exact(n).zip(alpha).flat_map(|(c, &a)| c.iter().map(move |&v| premultiply(v, a))).collect();
+        let colour = match n {
+            1 => image::DynamicImage::ImageLuma16(image::ImageBuffer::from_raw(px.0, px.1, pre)?),
+            3 => image::DynamicImage::ImageRgb16(image::ImageBuffer::from_raw(px.0, px.1, pre)?),
+            4 => image::DynamicImage::ImageRgba16(image::ImageBuffer::from_raw(px.0, px.1, pre)?),
+            _ => return None,
+        };
+        let alpha = image::DynamicImage::ImageLuma16(image::ImageBuffer::from_raw(px.0, px.1, alpha.iter().map(|&a| u16::from(a) * 257).collect())?);
+        let (colour, alpha) = (self.resize(&colour), self.resize(&alpha).into_luma16());
+        let (w, h) = alpha.dimensions();
+        let colour: Vec<u16> = match colour {
+            image::DynamicImage::ImageLuma16(b) => b.into_raw(),
+            image::DynamicImage::ImageRgb16(b) => b.into_raw(),
+            image::DynamicImage::ImageRgba16(b) => b.into_raw(),
+            _ => return None,
+        };
+        let straight = colour.chunks_exact(n).zip(alpha.as_raw()).flat_map(|(c, &a)| c.iter().map(move |&v| unpremultiply(v, a))).collect();
+        let alpha = alpha.as_raw().iter().map(|&a| ((u32::from(a) + 128) / 257) as u8).collect();
+        Some((w, h, straight, alpha))
+    }
+
+    /// The size the plan resamples to, when it resamples.
+    fn target(&self) -> Option<(u32, u32)> {
+        self.size.filter(|_| self.downsample != crate::Downsample::None)
+    }
+
+    /// `img` resized to the plan's size, each channel on its own.
+    fn resize(&self, img: &image::DynamicImage) -> image::DynamicImage {
         use crate::Downsample as D;
         use image::imageops::FilterType as F;
         match (self.size, self.downsample) {
-            (None, _) | (_, D::None) => img,
+            (None, _) | (_, D::None) => img.clone(),
             (Some((w, h)), D::Average) => img.thumbnail_exact(w, h),
             (Some((w, h)), D::Subsample) => img.resize_exact(w, h, F::Nearest),
             (Some((w, h)), D::Bicubic) => img.resize_exact(w, h, F::CatmullRom),
         }
     }
+}
+
+/// An 8-bit sample `v` times 8-bit alpha `a`, in 16 bits.
+fn premultiply(v: u8, a: u8) -> u16 {
+    ((u32::from(v) * u32::from(a) * 257 + 127) / 255) as u16
+}
+
+/// A 16-bit premultiplied sample `v` under 16-bit alpha `a`, as an 8-bit straight sample (0 where
+/// nothing shows). A filter that overshoots may leave `v` above `a`: it clamps to full.
+fn unpremultiply(v: u16, a: u16) -> u8 {
+    if a == 0 { 0 } else { ((u32::from(v) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8 }
 }
 
 /// The JPEG quality a class's codec gives an image: `jpeg` always; `auto` only to a JPEG source
@@ -346,11 +425,6 @@ impl Compression<'_> {
         })();
         RasterPlan { size, downsample, quality }
     }
-}
-
-/// Whether every pixel is black or white: a monochrome image (decoded to grey).
-fn is_mono(img: &image::DynamicImage) -> bool {
-    !img.color().has_alpha() && img.to_luma8().pixels().all(|p| p[0] == 0 || p[0] == 255)
 }
 
 /// `img` as JPEG at `quality`, with the profile to tag it with: grey stays grey (#1426), and the
@@ -422,9 +496,9 @@ fn decode_8bit(data: &[u8]) -> Option<(image::DynamicImage, Option<Vec<u8>>)> {
 }
 
 /// A raster other than a CMYK TIFF per Compression: downsampled when its class asks for it, then
-/// JPEG at the class's quality (opaque colour and grey images) or lossless. A JPEG is passed
-/// through unless it is downsampled, and a CMYK JPEG always is (its inks are kept). `None` when
-/// the image can't be decoded.
+/// JPEG at the class's quality (opaque colour and grey images) or lossless. The class follows the
+/// pixels ([`classify`]). A JPEG is passed through unless it is downsampled, and a CMYK JPEG always
+/// is (its inks are kept). `None` when the image can't be decoded.
 pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format>, mode: RasterMode, c: &Compression) -> Option<OrientedImage> {
     use craft_image_codecs::RasterColorType as T;
     let is_jpeg = fmt == Some(craft_image_codecs::Format::Jpeg);
@@ -432,7 +506,7 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
         return passed_jpeg(data, mode);
     }
     // Formats the shared codecs read are probed from their header. A PSD, which only
-    // `designcraft_images` reads, counts as colour that may be transparent.
+    // `designcraft_images` reads, may hold any pixels.
     let probe = craft_image_codecs::inspect_raster(data).ok().flatten().filter(|_| !designcraft_images::is_psd(data)).map(|info| {
         let grey = matches!(info.color_type, T::Gray | T::GrayAlpha | T::Bitmap);
         // The header gives the stored size; decoding turns the pixels upright.
@@ -440,21 +514,17 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
         (px, grey)
     });
     let readable = probe.is_some();
-    let Some((px, grey)) = probe.or_else(|| designcraft_images::pixel_size(data).map(|px| (px, false))) else {
+    let Some((px, header_grey)) = probe.or_else(|| designcraft_images::pixel_size(data).map(|px| (px, false))) else {
         return lossless(data, fmt, mode);
     };
-    let plan = c.plan(if grey { Class::Gray } else { Class::Color }, px, is_jpeg);
-    // Monochrome is told from the pixels, so a grey image starts in the grey class; it may
-    // downsample as monochrome when the grey class doesn't.
-    let mono_may_shrink = grey && c.plan(Class::Mono, px, is_jpeg).size.is_some();
-    if plan.size.is_none() && !mono_may_shrink {
-        // A JPEG is never re-encoded (a second lossy generation) unless it is downsampled.
-        if is_jpeg {
-            return passed_jpeg(data, mode);
-        }
-        if plan.quality.is_none() {
-            return lossless(data, fmt, mode);
-        }
+    // Whether a plan changes the file: a JPEG is never re-encoded (a second lossy generation)
+    // unless it is downsampled.
+    let changes = |plan: &RasterPlan| plan.size.is_some() || (!is_jpeg && plan.quality.is_some());
+    let as_it_is = || if is_jpeg { passed_jpeg(data, mode) } else { lossless(data, fmt, mode) };
+    // The pixels are decoded only when a class they may fall in changes the file.
+    let classes: &[Class] = if header_grey { &[Class::Gray, Class::Mono] } else { &[Class::Color, Class::Gray, Class::Mono] };
+    if !classes.iter().any(|&class| changes(&c.plan(class, px, is_jpeg))) {
+        return as_it_is();
     }
     // Past the RGBA budget nothing is decoded here; `lossless` refuses it too (#1586).
     if designcraft_images::too_large_to_decode(data) {
@@ -472,17 +542,16 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
     let Some((img, own_icc)) = decoded else {
         return lossless(data, fmt, mode);
     };
-    let plan = if grey && is_mono(&img) { c.plan(Class::Mono, px, is_jpeg) } else { plan };
-    if plan.size.is_none() {
-        // Decoded only because it might have been monochrome: a JPEG still isn't re-encoded.
-        if is_jpeg {
-            return passed_jpeg(data, mode);
-        }
-        if plan.quality.is_none() {
-            return lossless(data, fmt, mode);
-        }
+    let class = classify(&img);
+    let plan = c.plan(class, px, is_jpeg);
+    if !changes(&plan) {
+        return as_it_is();
     }
-    let img = plan.resample(img);
+    let Some(img) = plan.resample(img) else {
+        return lossless(data, fmt, mode);
+    };
+    // Neutral pixels go in as grey, unless that would drop the file's RGB profile.
+    let grey = class != Class::Color && !own_icc.as_deref().is_some_and(is_rgb_icc);
     let icc = own_icc.filter(|p| if grey { is_grey_icc(p) } else { is_rgb_icc(p) });
     let transparent = has_transparency(&img);
     if let Some(q) = plan.quality.filter(|_| !transparent)
@@ -498,6 +567,31 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
     lossless(&png, Some(craft_image_codecs::Format::Png), mode)
 }
 
+/// The Compression class an image's pixels put it in, whatever its file's colour type:
+/// monochrome when every pixel is opaque black or white, grey when every pixel is neutral, colour
+/// otherwise.
+fn classify(img: &image::DynamicImage) -> Class {
+    use image::DynamicImage as D;
+    let (mut neutral, mut mono) = (true, true);
+    let mut see = |r: u8, g: u8, b: u8, a: u8| {
+        neutral &= r == g && g == b;
+        mono &= a == 255 && (r == 0 || r == 255);
+        neutral
+    };
+    match img {
+        D::ImageLuma8(i) => i.pixels().all(|p| see(p[0], p[0], p[0], 255)),
+        D::ImageLumaA8(i) => i.pixels().all(|p| see(p[0], p[0], p[0], p[1])),
+        D::ImageRgb8(i) => i.pixels().all(|p| see(p[0], p[1], p[2], 255)),
+        D::ImageRgba8(i) => i.pixels().all(|p| see(p[0], p[1], p[2], p[3])),
+        i => i.to_rgba8().pixels().all(|p| see(p[0], p[1], p[2], p[3])),
+    };
+    match (neutral, mono) {
+        (false, _) => Class::Color,
+        (true, true) => Class::Mono,
+        (true, false) => Class::Gray,
+    }
+}
+
 /// Whether a pixel of `img` is less than opaque, read from its own alpha channel (no copy for
 /// the 8-bit layouts).
 fn has_transparency(img: &image::DynamicImage) -> bool {
@@ -510,81 +604,47 @@ fn has_transparency(img: &image::DynamicImage) -> bool {
     }
 }
 
-/// The narrowest placed width (points) of each raster asset, over spreads, parent pages and
-/// objects anchored in text, parent transforms included: with its pixel width it gives the
-/// effective resolution Compression compares. The width is the length of the image's transformed
-/// x axis, so a graphic scaled unevenly counts its horizontal scale. Assets holding the same file
-/// share the narrowest of their widths, as they share one embedded image. Empty, without walking
-/// the document, when no class of `c` downsamples.
-pub(super) fn placed_widths(doc: &designcraft_doc::Document, c: &crate::CompressionSettings) -> HashMap<designcraft_doc::AssetId, f64> {
-    use designcraft_doc::{Content, Item};
-    use designcraft_geom::Affine;
-    const MAX_DEPTH: usize = 64;
-    fn visit(it: &Item, xf: Affine, out: &mut HashMap<designcraft_doc::AssetId, f64>, depth: usize) {
-        if depth > MAX_DEPTH {
-            return;
+impl super::Exporter<'_> {
+    /// The placed width (points) of each raster asset that Compression compares with its pixel
+    /// width: the widest the export draws it on `views` ([`super::Exporter::drawn_widths`]), so
+    /// no placement falls below a class's resolution. Assets holding the same file share the
+    /// widest of their widths, as they share one embedded image. Empty, without walking the
+    /// document, when no class downsamples.
+    pub(super) fn placed_widths_on(&mut self, views: &[(usize, super::Rect)]) -> HashMap<designcraft_doc::AssetId, f64> {
+        let c = &self.opts.compression;
+        if [c.color.downsample, c.gray.downsample, c.mono.downsample].iter().all(|d| *d == crate::Downsample::None) {
+            return HashMap::new();
         }
-        let m = xf * it.xf;
-        match &it.content {
-            Content::Graphic(g) => {
-                let [a, b, ..] = (m * g.xf).as_coeffs();
-                let w = g.size.0 * a.hypot(b);
-                if w.is_finite() && w > 0.0 {
-                    out.entry(g.asset).and_modify(|v| *v = v.min(w)).or_insert(w);
+        let mut out = self.drawn_widths(views);
+        let doc = self.doc;
+        // Only assets of the same length can hold the same file, so only those are compared
+        // (embedded bytes by content, linked files as the same version).
+        let mut by_len: HashMap<u64, Vec<designcraft_doc::AssetId>> = HashMap::new();
+        for id in out.keys() {
+            if let Some(a) = doc.assets.get(id) {
+                by_len.entry(a.data.len()).or_default().push(*id);
+            }
+        }
+        for ids in by_len.into_values().filter(|ids| ids.len() > 1) {
+            let mut by_content: Vec<(&designcraft_doc::AssetData, f64)> = Vec::new();
+            for id in &ids {
+                if let (Some(a), Some(&w)) = (doc.assets.get(id), out.get(id)) {
+                    match by_content.iter_mut().find(|(data, _)| **data == a.data) {
+                        Some((_, v)) => *v = v.max(w),
+                        None => by_content.push((&a.data, w)),
+                    }
                 }
             }
-            Content::Group { items } => {
-                for child in items {
-                    visit(child, m, out, depth + 1);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut out = HashMap::new();
-    if [c.color.downsample, c.gray.downsample, c.mono.downsample].iter().all(|d| *d == crate::Downsample::None) {
-        return out;
-    }
-    for it in doc.spreads.iter().chain(doc.parents.iter()).flat_map(|sp| &sp.items) {
-        visit(it, Affine::IDENTITY, &mut out, 0);
-    }
-    // Anchored objects: their own transform carries their scale.
-    let mut stories: Vec<&designcraft_doc::Story> = doc.stories.values().map(AsRef::as_ref).collect();
-    while let Some(story) = stories.pop() {
-        stories.extend(story.notes.iter().chain(&story.endnotes).map(|n| &n.text));
-        stories.extend(story.tables.values().flat_map(|t| t.cells.iter().map(|c| &c.text)));
-        for o in &story.objects {
-            visit(&o.item, Affine::IDENTITY, &mut out, 0);
-        }
-    }
-    // One file, one embedded image: the narrowest placement of any asset holding it. Only assets
-    // of the same length can hold the same file, so only those are compared (embedded bytes by
-    // content, linked files as the same version).
-    let mut by_len: HashMap<u64, Vec<designcraft_doc::AssetId>> = HashMap::new();
-    for id in out.keys() {
-        if let Some(a) = doc.assets.get(id) {
-            by_len.entry(a.data.len()).or_default().push(*id);
-        }
-    }
-    for ids in by_len.into_values().filter(|ids| ids.len() > 1) {
-        let mut by_content: Vec<(&designcraft_doc::AssetData, f64)> = Vec::new();
-        for id in &ids {
-            if let (Some(a), Some(&w)) = (doc.assets.get(id), out.get(id)) {
-                match by_content.iter_mut().find(|(data, _)| **data == a.data) {
-                    Some((_, v)) => *v = v.min(w),
-                    None => by_content.push((&a.data, w)),
+            for id in &ids {
+                if let (Some(a), Some(w)) = (doc.assets.get(id), out.get_mut(id))
+                    && let Some((_, widest)) = by_content.iter().find(|(data, _)| **data == a.data)
+                {
+                    *w = *widest;
                 }
             }
         }
-        for id in &ids {
-            if let (Some(a), Some(w)) = (doc.assets.get(id), out.get_mut(id))
-                && let Some((_, narrowest)) = by_content.iter().find(|(data, _)| **data == a.data)
-            {
-                *w = *narrowest;
-            }
-        }
+        out
     }
-    out
 }
 
 #[cfg(test)]
@@ -626,7 +686,7 @@ mod image_content_cache_tests {
             images: HashMap::new(),
             outputs: HashMap::new(),
             images_by_content: ImageContentCache::default(),
-            placed_widths: placed_widths(doc, &opts.compression),
+            placed_widths: HashMap::new(),
             image_conversions: 0,
             pdfs: HashMap::new(),
             variants: HashMap::new(),
@@ -991,6 +1051,51 @@ mod recompress_tests {
         assert!(raster(&Arc::new(crate::tests::blank_png(16_385)), fmt, mode, &jpeg).is_none());
         assert_eq!(decodes(), start);
         assert!(raster(&Arc::new(crate::tests::blank_png(9)), fmt, mode, &jpeg).is_some());
+        assert_eq!(decodes(), start + 1);
+    }
+
+    /// Downsampling weights colour by alpha: the colour under transparent pixels (black here)
+    /// doesn't darken the visible pixels beside them, for RGBA, grey with alpha and CMYK inks.
+    #[test]
+    fn downsampling_does_not_darken_the_edges_of_transparent_images() {
+        let half = |x: u32| x < 4;
+        let rgba = image::RgbaImage::from_fn(8, 8, |x, _| if half(x) { image::Rgba([255; 4]) } else { image::Rgba([0; 4]) });
+        let la = image::GrayAlphaImage::from_fn(8, 8, |x, _| if half(x) { image::LumaA([255; 2]) } else { image::LumaA([0; 2]) });
+        for downsample in [crate::Downsample::Bicubic, crate::Downsample::Average] {
+            let plan = RasterPlan { size: Some((4, 4)), downsample, quality: None };
+            let out = plan.resample(image::DynamicImage::ImageRgba8(rgba.clone())).unwrap().into_rgba8();
+            for p in out.pixels().filter(|p| p[3] > 0) {
+                assert_eq!(&p.0[..3], &[255; 3], "{downsample:?}: {:?}", out.pixels().collect::<Vec<_>>());
+            }
+            let out = plan.resample(image::DynamicImage::ImageLumaA8(la.clone())).unwrap().into_luma_alpha8();
+            assert!(out.pixels().filter(|p| p[1] > 0).all(|p| p[0] == 255), "{downsample:?}");
+            // Full ink (0 = none) beside transparent pixels whose inks are 0.
+            let cmyk: Vec<u8> = (0..64u32).flat_map(|i| if half(i % 8) { [255; 4] } else { [0; 4] }).collect();
+            let alpha: Vec<u8> = (0..64u32).map(|i| if half(i % 8) { 255 } else { 0 }).collect();
+            let (.., inks, alpha) = plan.resample_weighted((8, 8), &cmyk, 4, &alpha).unwrap();
+            assert!(inks.chunks_exact(4).zip(&alpha).filter(|(_, a)| **a > 0).all(|(c, _)| c == [255; 4]), "{downsample:?}");
+        }
+    }
+
+    /// A JPEG that no class would re-encode or downsample goes in without being decoded to tell
+    /// its class; one a class would downsample is decoded.
+    #[test]
+    fn a_jpeg_no_class_changes_is_not_decoded_to_classify() {
+        let mode = RasterMode { interpolate: false, tag_rgb: false };
+        let img = image::RgbImage::from_fn(8, 8, |x, y| image::Rgb([(x * 30) as u8, (y * 30) as u8, 128]));
+        let mut jpg = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg).unwrap();
+        let jpg = Arc::new(jpg);
+        let quality = crate::ImageCompression { compression: crate::ImageCodec::Jpeg, ..Default::default() };
+        let mut settings = crate::CompressionSettings { color: quality.clone(), gray: quality, ..Default::default() };
+        let decodes = || RASTER_DECODES.with(std::cell::Cell::get);
+        let fmt = Some(craft_image_codecs::Format::Jpeg);
+        let start = decodes();
+        // 8 px over 400 pt: 1.44 ppi.
+        assert!(raster(&jpg, fmt, mode, &Compression { settings: &settings, legacy_jpeg: false, placed: Some(400.0) }).is_some());
+        assert_eq!(decodes(), start);
+        settings.gray = crate::ImageCompression { downsample: crate::Downsample::Bicubic, ppi: 0.72, above_ppi: 1.2, ..settings.gray };
+        assert!(raster(&jpg, fmt, mode, &Compression { settings: &settings, legacy_jpeg: false, placed: Some(400.0) }).is_some());
         assert_eq!(decodes(), start + 1);
     }
 

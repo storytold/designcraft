@@ -82,7 +82,7 @@ pub(crate) struct Exporter<'a> {
     images: HashMap<AssetId, Option<OrientedImage>>,
     /// Each asset's output bytes, read once per export (`None`: nothing to export, warned once).
     outputs: HashMap<AssetId, Option<Output>>,
-    /// Each raster asset's narrowest placed width in points (see [`images::placed_widths`]).
+    /// Each raster asset's widest placed width in points (see [`Exporter::placed_widths_on`]).
     placed_widths: HashMap<AssetId, f64>,
     // Immutable export options (including rgb_only) make bytes the complete conversion key.
     // PDF-page/SVG/media routing precedes this path. Failures remain per AssetId.

@@ -21,8 +21,9 @@
 //!   Appearance of Black says so) as `/op` and `/OP` with `/OPM 1`; left out of PDF/A.
 //! - **Images:** clipped to their frame; JPEG data is passed through, PNG/GIF/WebP are embedded
 //!   losslessly. Compression ([`PdfOptions::compression`], craft-pdf's settings model)
-//!   downsamples colour, greyscale and monochrome images above a resolution (pixel width over the
-//!   narrowest placement; bicubic, average or subsample) and writes opaque colour and grey ones
+//!   downsamples colour, greyscale and monochrome images (told from their pixels) above a
+//!   resolution (pixel width over the widest placement drawn; bicubic, average or subsample, with
+//!   colour weighted by alpha) and writes opaque colour and grey ones
 //!   as JPEG at the class's quality when its codec is `jpeg` ([`PdfOptions::compress_images`]:
 //!   quality 90 for `auto`); a JPEG is re-encoded only when downsampled. PDF/X-4 and PDF/A
 //!   images are written without interpolation. In PDF/X-4 an RGB image without a PDF 1.6-compatible
