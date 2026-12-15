@@ -50,9 +50,15 @@ pub(crate) fn sync(doc: &mut Document) {
     if wanted.is_empty() && doc.alpha_outlines.is_empty() {
         return;
     }
-    // An outline traced from data the asset no longer has (relinked or updated) is traced again.
+    // An outline traced from data the asset no longer has (relinked or updated) is traced again,
+    // and so is one of an image's edges traced under other colour settings.
     let assets = &doc.assets;
-    doc.alpha_outlines.retain(|o| wanted.contains(&(o.asset, o.edges, o.threshold)) && assets.get(&o.asset).is_some_and(|a| o.traced_from(&a.data)));
+    let colour = designcraft_color::cms::generation();
+    doc.alpha_outlines.retain(|o| {
+        wanted.contains(&(o.asset, o.edges, o.threshold))
+            && assets.get(&o.asset).is_some_and(|a| o.traced_from(&a.data))
+            && (!o.edges || o.colour == colour)
+    });
     let traced: BTreeSet<(AssetId, bool, u8)> = doc.alpha_outlines.iter().map(|o| (o.asset, o.edges, o.threshold)).collect();
     let kept = doc.alpha_outlines.len();
     for (asset, edges, threshold) in wanted {
@@ -96,6 +102,7 @@ fn no_outline(data: &AssetData, Key { asset, edges, threshold }: Key) -> AlphaOu
         asset,
         edges,
         threshold,
+        colour: if edges { designcraft_color::cms::generation() } else { 0 },
         width: 0,
         height: 0,
         outer: Default::default(),
@@ -116,6 +123,8 @@ pub(crate) fn trace(data: &AssetData, key: Key) -> Option<AlphaOutline> {
 /// is scaled to an image of that size (a preview traced for the original it stands for).
 fn trace_bytes(bytes: &[u8], source: designcraft_doc::SourceKey, size: Option<(u32, u32)>, key: Key) -> Option<AlphaOutline> {
     let Key { asset, edges, threshold } = key;
+    // Read before decoding: settings changed during the decode retrace at the next sync.
+    let colour = if edges { designcraft_color::cms::generation() } else { 0 };
     let (w, h) = designcraft_images::pixel_size(bytes)?;
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
         return None;
@@ -155,7 +164,18 @@ fn trace_bytes(bytes: &[u8], source: designcraft_doc::SourceKey, size: Option<(u
                 PathData::from_bezpath(&p)
             };
             let serial = AlphaOutline::next_serial();
-            return Some(AlphaOutline { asset, edges, threshold, width: tw, height: th, outer: path(&outer), holes: path(&holes), source, serial });
+            return Some(AlphaOutline {
+                asset,
+                edges,
+                threshold,
+                width: tw,
+                height: th,
+                outer: path(&outer),
+                holes: path(&holes),
+                source,
+                colour,
+                serial,
+            });
         }
         finer = Some((mask, cols, rows));
         grid /= 2;
@@ -633,10 +653,43 @@ mod tests {
         assert!(overset(&s, story), "opaque everywhere: the alpha outline covers the gap");
         s.execute("object.textWrap", &json!({"ids": [image], "contour": "detectEdges"})).unwrap();
         assert!(!overset(&s, story), "the white between the legs is left to the text");
+        // A caption over the left leg is overset while the leg is wrapped.
+        let over_leg = s.execute("frame.create", &json!({"rect": [118, 120, 138, 170], "content": "text", "text": "Hi"})).unwrap();
+        s.execute("selection.set", &json!({"ids": [over_leg["id"]]})).unwrap();
+        s.execute("type.char", &json!({"size": 8})).unwrap();
+        let leg_story = over_leg["story"].as_u64().unwrap();
+        assert!(overset(&s, leg_story), "the dark leg covers the caption");
         // A threshold so high that only black counts: nothing is dark enough, nothing wraps.
-        let big = s.execute("frame.create", &json!({"rect": [100, 100, 228, 228], "content": "text", "text": "Hi"})).unwrap();
         s.execute("object.textWrap", &json!({"ids": [image], "threshold": 254})).unwrap();
-        assert!(!overset(&s, big["story"].as_u64().unwrap()), "no pixel past the threshold: the text is left alone");
+        let d = &s.doc().unwrap().doc;
+        let asset = d.item(designcraft_doc::ItemId(image.as_u64().unwrap())).and_then(|it| it.graphic()).unwrap().asset;
+        let o = d.alpha_outline(asset, true, 254).expect("traced at the new threshold");
+        assert!(o.width > 0 && o.outer.subpaths.is_empty(), "no pixel past the threshold: the outline is empty");
+        assert!(!overset(&s, leg_story), "no pixel past the threshold: the text over the leg is left alone");
+    }
+
+    /// Detect Edges outlines traced under other colour settings are traced again when the
+    /// settings change, with no document edit in between.
+    #[test]
+    fn a_detect_edges_outline_is_traced_again_when_the_colour_settings_change() {
+        let data = png(|_, _| true);
+        let (mut s, image, _) = page(&data, [150.0, 120.0, 178.0, 170.0]);
+        s.execute("object.textWrap", &json!({"ids": [image], "contour": "detectEdges"})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.alpha_outlines.len(), 1);
+        // The settings are process-wide, so tests don't change them: the outline is made to
+        // look as if traced under others.
+        let st = s.doc_mut().unwrap();
+        let mut d = (*st.doc).clone();
+        let mut stale = (*d.alpha_outlines[0]).clone();
+        stale.colour = u64::MAX;
+        d.alpha_outlines = vec![Arc::new(stale)];
+        st.doc = Arc::new(d);
+        let before = s.doc().unwrap().doc.alpha_outlines.clone();
+        s.refresh_colour_outlines();
+        let after = &s.doc().unwrap().doc.alpha_outlines;
+        assert_eq!(after.len(), 1);
+        assert!(!Arc::ptr_eq(&before[0], &after[0]), "traced again under the new settings");
+        assert_ne!(after[0].colour, u64::MAX);
     }
 
     /// A hole enclosed by the image stays blocked unless Include Inside Edges is on.

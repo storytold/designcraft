@@ -936,8 +936,8 @@ impl PdfCrop {
 #[derive(Clone, Debug)]
 pub struct AlphaOutline {
     pub asset: AssetId,
-    /// Traced from the pixels darker than the threshold over white (Detect Edges) rather than
-    /// the ones more opaque than it (Alpha Channel).
+    /// Traced from the pixels darker than 255 minus the threshold over white (Detect Edges)
+    /// rather than the ones more opaque than the threshold (Alpha Channel).
     pub edges: bool,
     pub threshold: u8,
     pub width: u32,
@@ -949,6 +949,9 @@ pub struct AlphaOutline {
     /// The image data it was traced from: a relink or link update replaces the asset's data
     /// under the same id, and the outline is traced again.
     pub source: SourceKey,
+    /// Detect Edges: the colour settings generation (`designcraft_color::cms::generation`) it was
+    /// traced under, since a CMYK image's colours over white depend on them; 0 for Alpha Channel.
+    pub colour: u64,
     /// A number no other outline traced in this process has ([`AlphaOutline::next_serial`]):
     /// composition caches compare it to tell a new outline from the one they used.
     pub serial: u64,

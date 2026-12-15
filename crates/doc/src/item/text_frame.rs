@@ -329,8 +329,8 @@ pub enum WrapSide {
 pub enum ContourType {
     /// The placed graphic's rectangle (within the frame).
     BoundingBox,
-    /// The outline of the image's pixels darker than the threshold over white (a picture on a
-    /// light background).
+    /// The outline of the image's pixels darker than 255 minus the threshold over white (a
+    /// picture on a light background).
     DetectEdges,
     /// The image's alpha channel. Composition follows the outline of the image's visible pixels.
     AlphaChannel,
