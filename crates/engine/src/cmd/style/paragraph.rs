@@ -286,6 +286,20 @@ mod application_inheritance_tests {
         assert_eq!(attrs(&mut s)["chars"]["size"], 22.0, "overrides outside the selection stay");
     }
 
+    /// Clearing overrides in a final empty paragraph still increments the story revision, so a
+    /// linked copy becomes out of date.
+    #[test]
+    fn clear_overrides_in_an_empty_final_paragraph_updates_linked_stories() {
+        let (mut s, story) = setup("A\n");
+        select(&mut s, &story, 2, 2);
+        s.execute("type.para", &json!({"spaceAfter": 20})).unwrap();
+        s.execute("story.placeAndLink", &json!({"story": story, "rect": [36, 340, 300, 420]})).unwrap();
+        assert_eq!(s.execute("story.links", &json!({})).unwrap()[0]["outOfDate"], false);
+        select(&mut s, &story, 2, 2);
+        s.execute("style.paragraph.clearOverrides", &json!({})).unwrap();
+        assert_eq!(s.execute("story.links", &json!({})).unwrap()[0]["outOfDate"], true);
+    }
+
     #[test]
     fn paragraph_selection_excludes_the_next_paragraph_at_its_start() {
         let (mut s, story) = setup("é\nNext");
@@ -532,10 +546,10 @@ pub(super) fn clear_para_overrides(s: &mut Session, _p: &Value) -> Result<Value>
             let (first, last) = (st.para_at(t.range.start), st.para_at(end));
             let para_ranges = st.para_ranges();
             for (pi, range) in para_ranges.into_iter().enumerate().take(last.saturating_add(1)).skip(first) {
-                if let Some(pf) = st.paras.get_mut(pi) {
+                st.format_paras(range.clone(), |pf| {
                     pf.para = ParaAttrs::default();
                     pf.chars = CharAttrs::default();
-                }
+                });
                 let end = range.end.saturating_add(1).min(st.len());
                 let range = if t.range.is_empty() { range.start..end } else { range.start.max(t.range.start)..end.min(t.range.end) };
                 if !range.is_empty() {
