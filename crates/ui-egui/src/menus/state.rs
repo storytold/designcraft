@@ -190,6 +190,9 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     if matches!(id, "app.cellOptionsDialog" | "app.diagonalLinesDialog") {
         return enabled(app, "table.setCell");
     }
+    if id == "app.insertIndentToHere" {
+        return enabled(app, "text.insert");
+    }
     if id == "app.graphicCell" {
         return enabled(app, "table.placeGraphic");
     }

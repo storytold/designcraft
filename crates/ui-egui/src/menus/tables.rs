@@ -248,7 +248,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             ">Other",
             "cmd:text.insert|Tab|{\"text\": \"\\t\", \"raw\": true}",
             "cmd:text.insert|Right Indent Tab|{\"text\": \"\u{e006}\", \"raw\": true}",
-            "cmd:text.insert|Indent to Here|{\"text\": \"\u{e005}\", \"raw\": true}",
+            "ui:app.insertIndentToHere",
             "<",
             "<",
             ">Insert White Space",
