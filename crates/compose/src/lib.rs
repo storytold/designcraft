@@ -2120,7 +2120,11 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
     }
     // The break character before the table and the table paragraph's own start option, as for a paragraph.
     let starts: Vec<StartParagraph> = after_break.into_iter().chain([props.start_paragraph]).collect();
+    let mut retry_start = None;
     for &start in &starts {
+        if matches!(start, StartParagraph::NextOddPage | StartParagraph::NextEvenPage) {
+            retry_start = Some(start);
+        }
         if cursor.last_baseline.is_some() {
             cursor.start(start, columns, frames, doc);
         } else {
@@ -2129,7 +2133,7 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
     }
     let at_top = cursor.last_baseline.is_none();
     let start_at = (cursor.fi, cursor.col);
-    if !table::place_table(doc, table, anchor, paragraph, props, frames, columns, cursor, out, notes, opts, &starts) {
+    if !table::place_table(doc, table, anchor, paragraph, props, frames, columns, cursor, out, notes, opts, retry_start) {
         if let Some(j) = trial_failed(trial, limits, *balance_runs < balance_budget) {
             *balance_runs += 1;
             rewind(j, snaps, note_snaps, notes, out, cursor, list_counter, force_col, line_cap, no_hyph);

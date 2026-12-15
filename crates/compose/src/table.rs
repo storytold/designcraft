@@ -369,7 +369,7 @@ pub(crate) fn place_table(
     out: &mut ComposedStory,
     notes: &mut crate::notes::Notes,
     opts: &ComposeOptions,
-    starts: &[StartParagraph],
+    retry_start: Option<StartParagraph>,
 ) -> bool {
     if cur.fi >= frames.len() || table.nrows() == 0 || table.ncols() == 0 {
         return false;
@@ -378,16 +378,18 @@ pub(crate) fn place_table(
     let mut col = col_rect(cur);
     // Column widths as set: a table wider than the measure runs past the frame's edge, as in
     // InDesign (it isn't overset and doesn't shrink).
-    let avail = (col.width() - pp.left_indent - pp.right_indent).max(1.0);
     let widths: Vec<f64> = table.columns.iter().map(|c| c.width).collect();
     let total_w: f64 = widths.iter().sum();
-    let align_off = match pp.align {
-        Align::Center | Align::CenterJustified => (avail - total_w) / 2.0,
-        Align::Right | Align::RightJustified => avail - total_w,
-        _ => 0.0,
+    let x_offset = |col: Rect| {
+        let avail = (col.width() - pp.left_indent - pp.right_indent).max(1.0);
+        let align_off = match pp.align {
+            Align::Center | Align::CenterJustified => (avail - total_w) / 2.0,
+            Align::Right | Align::RightJustified => avail - total_w,
+            _ => 0.0,
+        };
+        (pp.left_indent + align_off.max(0.0), align_off < 0.0)
     };
-    let pinned_to_start = align_off < 0.0;
-    let x_off = pp.left_indent + align_off.max(0.0);
+    let (mut x_off, mut pinned_to_start) = x_offset(col);
     let mut colx = vec![0.0; widths.len() + 1];
     for (i, w) in widths.iter().enumerate() {
         colx[i + 1] = colx[i] + w;
@@ -568,11 +570,10 @@ pub(crate) fn place_table(
         if cur.fi >= frames.len() {
             return false;
         }
-        // The first fragment didn't fit where the start option (or the break before the table) put
-        // it: apply them again, as the first line of a paragraph does, so a table still starts
-        // on a page of the asked parity.
+        // The first fragment didn't fit where the start options put it: keep the final odd/even
+        // page request, without applying earlier breaks again and skipping a fitting frame.
         if was_first {
-            for &start in starts {
+            if let Some(start) = retry_start {
                 cur.start_at_top(start, frames, doc);
             }
             if cur.fi >= frames.len() {
@@ -580,6 +581,7 @@ pub(crate) fn place_table(
             }
         }
         col = col_rect(cur);
+        (x_off, pinned_to_start) = x_offset(col);
         reserve = column_reserve(notes, cur, col);
         y = col.y0;
         top = y;
