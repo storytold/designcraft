@@ -480,7 +480,18 @@ fn shortcut_field(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, styles: &designc
         Some(Value::String(s)) => s.clone(),
         _ => stored.to_owned(),
     };
-    let recording = d.b("shortcutRecording");
+    // The recorder takes focus back while it records, so a control that took focus since (a click on Style Name)
+    // ends the recording before the recorder is shown.
+    let recorder_key = egui::Id::unique("style_shortcut_recorder");
+    let mut recording = d.b("shortcutRecording");
+    if recording {
+        let recorder = ui.data(|m| m.get_temp::<egui::Id>(recorder_key));
+        let focused = ui.memory(|m| m.focused());
+        if focused.is_some() && focused != recorder {
+            recording = false;
+            d.fields.remove("shortcutRecording");
+        }
+    }
     let shown = if recording {
         tr(app, "Press keys…")
     } else {
@@ -503,7 +514,9 @@ fn shortcut_field(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, styles: &designc
                 .description(hint.clone())
                 .tooltip(hint.clone())
                 .show(ui);
+            ui.data_mut(|m| m.insert_temp(recorder_key, out.response.id));
             if out.started {
+                out.response.request_focus();
                 d.fields.insert("shortcutRecording".into(), json!(true));
             } else if recording && !out.response.has_focus() {
                 // Focus went elsewhere (a click outside, another control): recording ends with nothing recorded.
@@ -540,6 +553,12 @@ fn shortcut_field(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, styles: &designc
     }
 }
 
+/// `chord` with Ctrl counted as Cmd, as the engine compares style shortcuts: a document's shortcuts must differ on
+/// every system, and off macOS the two are one key.
+fn cmd_folded(c: craft_keymap::Chord) -> craft_keymap::Chord {
+    craft_keymap::Chord::new(craft_keymap::Mods { cmd: c.mods.cmd || c.mods.ctrl, ctrl: false, ..c.mods }, c.key)
+}
+
 /// Why `chord` can't be the style's shortcut: no Cmd or Ctrl and not a function key (typing keeps those keys), a
 /// text-editing chord, a chord the system keeps, or one an app command or another style holds.
 fn shortcut_refusal(app: &DesignApp, styles: &designcraft_doc::Styles, own: (bool, &str), chord: craft_keymap::Chord) -> Option<String> {
@@ -558,7 +577,10 @@ fn shortcut_refusal(app: &DesignApp, styles: &designcraft_doc::Styles, own: (boo
     if keymap.is_reserved(&chord) {
         return Some(tr(app, "{chord} is reserved by the system.").replace("{chord}", &shown));
     }
-    if !keymap.typing_rule().fires(&chord, platform) {
+    // The document may be opened on another system: a chord that edits text there (Ctrl+K on macOS) is refused too.
+    use craft_keymap::{Platform, text_editing_chords};
+    let edits_text = [Platform::Mac, Platform::Windows, Platform::Linux].into_iter().any(|p| text_editing_chords(p).contains(&chord.effective(p)));
+    if edits_text || !keymap.typing_rule().fires(&chord, platform) {
         return Some(tr(app, "{chord} edits text, so it can't apply a style.").replace("{chord}", &shown));
     }
     if let Some(command) = keymap.holders(&chord).first() {
@@ -568,7 +590,7 @@ fn shortcut_refusal(app: &DesignApp, styles: &designcraft_doc::Styles, own: (boo
     let paragraphs = styles.paragraph.iter().map(|s| (true, &s.name, &s.shortcut));
     let holder = paragraphs
         .chain(styles.character.iter().map(|s| (false, &s.name, &s.shortcut)))
-        .find(|(para, name, sc)| (*para, name.as_str()) != own && craft_keymap::Chord::parse(sc).is_ok_and(|c| c.effective(platform) == chord));
+        .find(|(para, name, sc)| (*para, name.as_str()) != own && craft_keymap::Chord::parse(sc).is_ok_and(|c| cmd_folded(c) == cmd_folded(chord)));
     holder.map(|(para, name, _)| {
         let message = if para { "{chord} is the shortcut of paragraph style {name}." } else { "{chord} is the shortcut of character style {name}." };
         tr(app, message).replace("{chord}", &shown).replace("{name}", crate::i18n::style_name(&app.ui.language, name))

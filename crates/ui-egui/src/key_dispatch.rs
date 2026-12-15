@@ -141,7 +141,8 @@ impl Dispatcher {
         hits
     }
 
-    /// Takes out of `input` each key press (never a repeat) that `pick` answers for its chord, with the text it typed
+    /// Takes out of `input` each key press (never a repeat) that `pick` answers for its chords (the layout's candidates,
+    /// most specific first: `Cmd+?` and `Cmd+Shift+/` for one press on a US layout), with the text it typed
     /// when it has no command modifier, and returns the answers in press order. Presses resolve on the layout
     /// [`dispatch_filtered`](Self::dispatch_filtered) learned; while `typing`, a press that typed text stays with the
     /// text, as it does there. The matcher sees none of these presses.
@@ -150,7 +151,7 @@ impl Dispatcher {
         input: &mut InputState,
         platform: Platform,
         typing: bool,
-        mut pick: impl FnMut(Chord) -> Option<T>,
+        mut pick: impl FnMut(&[Chord]) -> Option<T>,
     ) -> Vec<T> {
         let events = std::mem::take(&mut input.events);
         let text_of = text_of_press(&events, self.text_first && !typing);
@@ -163,7 +164,11 @@ impl Dispatcher {
             }
             let raw = key_input(event, platform, input);
             let key_in = if types_shifted_period_or_comma_symbol(&raw) { self.layout.adjust(raw, "") } else { raw };
-            let Some(answer) = self.layout.resolve(&key_in).and_then(&mut pick) else { continue };
+            let candidates = self.layout.candidates(&key_in);
+            if candidates.is_empty() {
+                continue;
+            }
+            let Some(answer) = pick(&candidates) else { continue };
             picked.push(answer);
             drop[i] = true;
             if let Some(j) = text_of[i].filter(|_| !(key_in.mods.cmd || key_in.mods.ctrl)) {

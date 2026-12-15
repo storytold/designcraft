@@ -6,7 +6,7 @@
 //! it doesn't know is refused. Cmd and Ctrl count as one modifier when chords are compared: off macOS they are the
 //! same key.
 
-use craft_keymap::{Chord, Mods};
+use craft_keymap::{Chord, Mods, Platform, text_editing_chords};
 use designcraft_doc::Styles;
 use serde_json::Value;
 
@@ -29,6 +29,11 @@ fn canonical(text: &str) -> std::result::Result<String, String> {
     let chord = Chord::parse(text).map_err(|e| format!("can't read shortcut `{}`: {e}", text.trim()))?;
     if !(chord.has_command() || chord.is_function_key()) {
         return Err(format!("shortcut `{chord}` needs Cmd or Ctrl, or a function key, so typing doesn't run it"));
+    }
+    // A document travels between systems: a chord that edits text on any of them (Ctrl+K on macOS, Cmd+Left
+    // elsewhere) would not apply the style there.
+    if [Platform::Mac, Platform::Windows, Platform::Linux].into_iter().any(|p| text_editing_chords(p).contains(&chord.effective(p))) {
+        return Err(format!("shortcut `{chord}` edits text, so it can't apply a style"));
     }
     Ok(chord.to_string())
 }
@@ -59,7 +64,7 @@ pub(super) fn check_free(cmd: &str, styles: &Styles, chord: &str, own: (bool, &s
 }
 
 /// Clears the shortcut of each style in `loaded` whose chord another style already holds: styles the document had
-/// keep theirs, and among loaded styles the first keeps it.
+/// keep theirs, and loaded styles claim chords in load order, the first keeping it.
 pub(crate) fn drop_taken(styles: &mut Styles, loaded: &[(bool, String)]) {
     let is_loaded = |para: bool, name: &str| loaded.iter().any(|(p, n)| *p == para && n == name);
     let mut held: Vec<Chord> = styles
@@ -70,19 +75,19 @@ pub(crate) fn drop_taken(styles: &mut Styles, loaded: &[(bool, String)]) {
         .chain(styles.character.iter().filter(|s| !is_loaded(false, &s.name)).map(|s| &s.shortcut))
         .filter_map(|sc| folded(sc))
         .collect();
-    let mut claim = |sc: &mut String| {
-        let Some(chord) = folded(sc) else { return };
+    for (para, name) in loaded {
+        let shortcut = if *para {
+            styles.paragraph.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut)
+        } else {
+            styles.character.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut)
+        };
+        let Some(sc) = shortcut else { continue };
+        let Some(chord) = folded(sc) else { continue };
         if held.contains(&chord) {
             sc.clear();
         } else {
             held.push(chord);
         }
-    };
-    for s in styles.paragraph.iter_mut().filter(|s| is_loaded(true, &s.name)) {
-        claim(&mut s.shortcut);
-    }
-    for s in styles.character.iter_mut().filter(|s| is_loaded(false, &s.name)) {
-        claim(&mut s.shortcut);
     }
 }
 
@@ -114,7 +119,7 @@ mod tests {
         assert_eq!(s.execute("style.list", &json!({})).unwrap()["shortcuts"]["paragraph"]["Body Text"], "Ctrl+Alt+1");
 
         // Keys typing keeps and keys the keymap doesn't know are refused; an empty shortcut clears.
-        for refused in ["Shift+K", "Alt+K", "Cmd+Alt+Banana"] {
+        for refused in ["Shift+K", "Alt+K", "Cmd+Alt+Banana", "Ctrl+K", "Cmd+Left"] {
             assert!(s.execute("style.character.edit", &json!({"name": "Emphasis", "shortcut": refused})).is_err(), "{refused}");
         }
         s.execute("style.character.edit", &json!({"name": "Emphasis", "shortcut": ""})).unwrap();

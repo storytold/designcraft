@@ -117,6 +117,20 @@ mod application_inheritance_tests {
     }
 
     #[test]
+    fn a_character_style_applied_at_a_caret_styles_the_next_typing() {
+        let (mut s, story) = setup("ab");
+        s.execute("style.character.create", &json!({"name": "Emphasis", "chars": {"underline": true}})).unwrap();
+        select(&mut s, &story, 1, 1);
+        s.execute("style.character.apply", &json!({"name": "Emphasis"})).unwrap();
+        assert_eq!(attrs(&mut s)["characterStyle"], "Emphasis");
+        s.execute("text.insert", &json!({"text": "x"})).unwrap();
+        select(&mut s, &story, 1, 2);
+        assert_eq!(attrs(&mut s)["characterStyle"], "Emphasis", "the typed text takes the style");
+        select(&mut s, &story, 0, 1);
+        assert_ne!(attrs(&mut s)["characterStyle"], "Emphasis", "the text before the caret keeps its own");
+    }
+
+    #[test]
     fn paragraph_capture_source_follows_later_style_edits_and_undo() {
         let (mut s, story) = setup("First\nSecond");
         select(&mut s, &story, 0, 5);
@@ -443,6 +457,10 @@ pub(super) fn apply_char(s: &mut Session, p: &Value) -> Result<Value> {
     let clear = p.get("clearOverrides").and_then(Value::as_bool).unwrap_or(false);
     if s.doc()?.doc.styles.char_style(&name).is_none() {
         return Err(bad("style.character.apply", format!("no character style `{name}`")));
+    }
+    // A caret: the style is for what is typed there next.
+    if crate::cmd::text::set_typing_char_style(s, &name, clear)? {
+        return ok();
     }
     let targets = crate::cmd::text::format_targets_pub(s);
     s.edit(|d, _| {
