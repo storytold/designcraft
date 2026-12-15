@@ -576,24 +576,36 @@ pub(super) fn leading_step(s: &mut Session, delta: f64) -> Result<Value> {
         let mut out = json!({});
         for t in &targets {
             let Some(st) = d.text_story_mut(t.story, t.cell) else { continue };
+            let step = |f: &mut designcraft_doc::CharFormat, pc: &designcraft_doc::CharProps, auto_pct: f64, out: &mut Value| {
+                let resolved = styles.resolve_char(pc, f);
+                let current = match resolved.leading {
+                    Leading::Points(v) => v,
+                    Leading::Auto => resolved.size * auto_pct,
+                };
+                let value = (current + delta).clamp(0.0, 5000.0);
+                f.over.leading = Some(Leading::Points(value));
+                *out = json!({"leading": value});
+            };
+            if st.is_empty() {
+                // An empty story (one of several selected frames): its one run is the format typing takes.
+                let (pp, pc) = styles.resolve_para(&st.paras.first().cloned().unwrap_or_default());
+                if let Some(run) = st.chars.first_mut() {
+                    step(&mut run.format, &pc, pp.auto_leading, &mut out);
+                    st.rev = st.rev.wrapping_add(1);
+                }
+                continue;
+            }
+            let text_len = st.text.len();
             for (i, pr) in st.para_ranges().into_iter().enumerate() {
-                let r = pr.start.max(t.range.start)..pr.end.min(t.range.end);
+                // A selected paragraph return belongs to its paragraph: an empty paragraph's mark alone sets that line's height.
+                let end = if pr.end < t.range.end && pr.end < text_len { pr.end + 1 } else { pr.end };
+                let r = pr.start.max(t.range.start)..end.min(t.range.end);
                 let Some(para) = st.paras.get(i).cloned() else { break };
                 if r.is_empty() {
                     continue;
                 }
                 let (pp, pc) = styles.resolve_para(&para);
-                let auto_pct = pp.auto_leading;
-                st.format_chars(r, |f| {
-                    let resolved = styles.resolve_char(&pc, f);
-                    let current = match resolved.leading {
-                        Leading::Points(v) => v,
-                        Leading::Auto => resolved.size * auto_pct,
-                    };
-                    let value = (current + delta).clamp(0.0, 5000.0);
-                    f.over.leading = Some(Leading::Points(value));
-                    out = json!({"leading": value});
-                });
+                st.format_chars(r, |f| step(f, &pc, pp.auto_leading, &mut out));
             }
         }
         Ok(out)
@@ -1733,5 +1745,29 @@ mod leading_step_tests {
         assert_eq!(leading_at(&mut s, 0), json!({"kind": "points", "value": 12.0}), "the 10pt run moved by 2, not to the first run's 12pt for both");
         assert_eq!(leading_at(&mut s, 3), json!({"kind": "points", "value": 16.4}), "the Auto run resolved (12pt text at 120%) then stepped");
         assert_eq!(leading_at(&mut s, 5), json!({"kind": "points", "value": 22.0}), "the 20pt run moved by 2, keeping its own value");
+    }
+
+    #[test]
+    fn a_selected_empty_paragraph_and_an_empty_story_step_too() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": "a\n\nb"})).unwrap();
+        let leading_at = |s: &mut Session, at: usize| {
+            s.execute("text.select", &json!({"story": r["story"], "anchor": at, "focus": at + 1})).unwrap();
+            s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["leading"].clone()
+        };
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 4})).unwrap();
+        s.execute("type.leadingStep", &json!({"amount": 2.0})).unwrap();
+        assert_eq!(leading_at(&mut s, 2), json!({"kind": "points", "value": 16.4}), "the empty paragraph's mark moved with its neighbours");
+        // Two empty frames selected together.
+        let e1 = s.execute("frame.create", &json!({"rect": [10, 10, 100, 100], "content": "text", "text": ""})).unwrap();
+        let e2 = s.execute("frame.create", &json!({"rect": [200, 10, 300, 100], "content": "text", "text": ""})).unwrap();
+        s.execute("selection.set", &json!({"ids": [e1["id"], e2["id"]]})).unwrap();
+        s.execute("type.leadingStep", &json!({"amount": 2.0})).unwrap();
+        for e in [&e1, &e2] {
+            s.execute("text.select", &json!({"story": e["story"], "anchor": 0, "focus": 0})).unwrap();
+            let l = s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["leading"].clone();
+            assert_eq!(l, json!({"kind": "points", "value": 16.4}));
+        }
     }
 }
