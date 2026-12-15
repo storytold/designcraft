@@ -93,6 +93,79 @@ fn a_short_place_cursor_drag_places_the_frame_it_previews() {
     }
 }
 
+/// Dragging with several images loaded lets arrow keys add rows and columns and Cmd/Ctrl+arrow
+/// keys adjust column and row gaps; the previewed grid matches the placed frames on release.
+#[test]
+fn place_cursor_grid_drag_adjusts_rows_columns_and_spacing_in_canvas() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let files: Vec<_> = (0..4)
+        .map(|i| {
+            let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![50 + i * 40; 40 * 20 * 4] }.to_png();
+            json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": format!("{i}.png")})
+        })
+        .collect();
+    app.run("place.load", json!({"files": files})).unwrap();
+    let mut h = crate::test_window::builder().with_size(vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut DesignApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(6);
+    let (from, to, slot) = {
+        let app = h.state();
+        let layout = CanvasLayout::new(&app.session.doc().unwrap().doc, false);
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        (xf.to_screen(layout.slots[0].xf * Point::new(100.0, 100.0)), xf.to_screen(layout.slots[0].xf * Point::new(300.0, 300.0)), layout.slots[0].xf)
+    };
+    let send_key = |h: &mut egui_kittest::Harness<'_, DesignApp>, key: egui::Key, modifiers: egui::Modifiers| {
+        h.event(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+        h.event(egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers });
+        h.run_steps(1);
+    };
+    h.hover_at(from);
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(to));
+    h.run_steps(2);
+    // Add one column and one row (2x2 grid), then widen column gap and narrow row gap with Cmd/Ctrl.
+    send_key(&mut h, egui::Key::ArrowRight, egui::Modifiers::NONE);
+    send_key(&mut h, egui::Key::ArrowUp, egui::Modifiers::NONE);
+    for _ in 0..4 {
+        send_key(&mut h, egui::Key::ArrowRight, egui::Modifiers::COMMAND);
+    }
+    for _ in 0..2 {
+        send_key(&mut h, egui::Key::ArrowDown, egui::Modifiers::COMMAND);
+    }
+    let vi = h.state().view_info();
+    let preview: Vec<_> = h
+        .state_mut()
+        .session
+        .overlays(vi)
+        .into_iter()
+        .filter_map(|o| match o {
+            designcraft_tools::Overlay::Marquee(r) => Some(slot.inverse().transform_rect_bbox(r)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(preview.len(), 4, "expected 2x2 grid preview");
+    assert!(preview[1].x0 - preview[0].x1 > preview[2].y0 - preview[0].y1, "column gap widened beyond row gap");
+
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(3);
+    let items = &h.state().session.doc().unwrap().doc.spreads[0].items;
+    assert_eq!(items.len(), 4);
+    for (item, shown) in items.iter().zip(&preview) {
+        let placed = item.bounds();
+        for (a, b) in [(placed.x0, shown.x0), (placed.y0, shown.y0), (placed.x1, shown.x1), (placed.y1, shown.y1)] {
+            assert!((a - b).abs() < 0.01, "placed {placed:?}, previewed {shown:?}");
+        }
+    }
+}
+
 #[test]
 fn a_press_after_a_drag_is_not_a_double_click() {
     let (delay, dist) = (0.3, 6.0);
@@ -3926,34 +3999,155 @@ fn trailing_spaces_show_dots_before_the_paragraph_mark() {
     let cs = compose::compose_story(&d, sid, &compose::ComposeOptions::default());
     let lines: Vec<_> = cs.frames.iter().flat_map(|f| &f.lines).collect();
     assert_eq!(lines.len(), 2);
-    for (l, end_mark) in lines.iter().zip(["¶", "#"]) {
-        let marks = hidden_marks(text, l);
-        let dots: Vec<f64> = marks.iter().filter(|m| m.1 == "·").map(|m| m.0).collect();
+    for (l, end_mark) in lines.iter().zip([MarkKind::Pilcrow, MarkKind::StoryEnd]) {
+        let marks = compose::hidden::line_marks(text, l);
+        let dots: Vec<f64> = marks.iter().filter(|m| m.kind == DOT).map(|m| m.x + m.adv / 2.0).collect();
         assert_eq!(dots.len(), 2, "a dot for each trailing space: {marks:?}");
-        let &(para_x, mark, _) = marks.last().unwrap();
-        assert_eq!(mark, end_mark);
+        let (para_x, mark) = marks.last().map(|m| (m.x, &m.kind)).unwrap();
+        assert_eq!(mark, &end_mark);
         // The dots sit past the last letter, and the mark comes after both spaces.
         let space = l.glyphs.iter().rev().find(|g| g.len > 0).unwrap();
-        assert!(dots.iter().all(|&x| x > l.end_x && x < para_x), "{dots:?} then {mark} at {para_x}");
-        assert!(para_x >= space.x + space.adv, "{mark} at {para_x} overlaps the last space");
+        assert!(dots.iter().all(|&x| x > l.end_x && x < para_x), "{dots:?} then {mark:?} at {para_x}");
+        assert!(para_x >= space.x + space.adv, "{mark:?} at {para_x} overlaps the last space");
     }
 }
 
-/// Capture the text shapes emitted by the hidden-character painter for the supplied canvas.
-fn painted_hidden_character_marks(app: &DesignApp, doc: &Document, layout: &CanvasLayout) -> Vec<String> {
-    let ctx = egui::Context::default();
+use compose::hidden::MarkKind;
+const DOT: MarkKind = MarkKind::Dot;
+const TAB: MarkKind = MarkKind::Tab;
+const PILCROW: MarkKind = MarkKind::Pilcrow;
+
+/// The kinds of the marks the hidden-character painter draws on the supplied canvas.
+fn painted_hidden_character_marks(app: &DesignApp, doc: &Document, layout: &CanvasLayout) -> Vec<MarkKind> {
     let xf = Xf::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)), &View::default());
-    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-        draw_hidden_characters(app, ui.painter(), &xf, doc, layout);
-    });
-    out.textures_delta.clear();
-    out.shapes
-        .iter()
-        .filter_map(|s| match &s.shape {
-            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
-            _ => None,
-        })
-        .collect()
+    hidden_character_marks(app, &xf, doc, layout).into_iter().map(|m| m.kind).collect()
+}
+
+/// Every mark kind paints finite shapes, zoomed far out (the size floor) and far in, and the
+/// marks that come from the mark fonts lay out a real glyph of them.
+#[test]
+fn hidden_marks_paint_at_any_zoom() {
+    use designcraft_doc::story;
+    let app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let mut doc = Document::new(&designcraft_doc::build::NewDocument::default());
+    let layer = doc.default_layer();
+    let mut text = String::new();
+    for c in [
+        ' ',
+        '\u{2003}',
+        '\u{2002}',
+        '\u{3000}',
+        '\u{2004}',
+        '\u{2005}',
+        '\u{2006}',
+        '\u{2009}',
+        '\u{200A}',
+        '\u{2007}',
+        '\u{2008}',
+        '\u{2001}',
+        '\u{A0}',
+        '\u{202F}',
+        '\u{2011}',
+        '\u{200B}',
+        '\u{AD}',
+        '\u{200C}',
+        '\t',
+        story::RIGHT_INDENT_TAB,
+        story::INDENT_HERE,
+        story::FORCED_LINE_BREAK,
+        designcraft_doc::OBJECT_MARK,
+        designcraft_doc::INDEX_MARK,
+        designcraft_doc::ANCHOR_MARK,
+        designcraft_doc::NOTE_MARK,
+        story::TABLE_ANCHOR,
+        story::PAGE_NUMBER,
+    ] {
+        text.push('a');
+        text.push(c);
+    }
+    text.push_str("\npqr");
+    let (_, sid) = doc.add_text_frame(SpreadRef::Doc(0), DRect::new(36.0, 36.0, 336.0, 336.0), layer, &text, Default::default()).unwrap();
+    // Tracked-deleted text is drawn as hidden text.
+    let q = text.find("pqr").unwrap() + 1;
+    doc.story_mut(sid).unwrap().format_chars(q..q + 2, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+    for (i, c) in [story::COLUMN_BREAK, story::FRAME_BREAK, story::PAGE_BREAK, story::ODD_PAGE_BREAK, story::EVEN_PAGE_BREAK].into_iter().enumerate()
+    {
+        let rect = DRect::new(380.0, 36.0 + 60.0 * i as f64, 530.0, 86.0 + 60.0 * i as f64);
+        doc.add_text_frame(SpreadRef::Doc(0), rect, layer, &format!("a{c}\nb"), Default::default()).unwrap();
+    }
+    let layout = CanvasLayout::new(&doc, false);
+
+    // Every kind is drawn.
+    let xf = Xf::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)), &View::default());
+    let kinds: Vec<MarkKind> = hidden_character_marks(&app, &xf, &doc, &layout).into_iter().map(|m| m.kind).collect();
+    use compose::hidden::{BreakKind, FixedSpace};
+    let mut wanted = vec![
+        MarkKind::Dot,
+        MarkKind::Caret { dot: false },
+        MarkKind::Caret { dot: true },
+        MarkKind::HyphenBar,
+        MarkKind::DiscretionaryHyphen,
+        MarkKind::DottedLine,
+        MarkKind::NonJoiner,
+        MarkKind::Tab,
+        MarkKind::RightIndentTab,
+        MarkKind::IndentHere,
+        MarkKind::ForcedBreak,
+        MarkKind::Pilcrow,
+        MarkKind::StoryEnd,
+        MarkKind::Anchored,
+        MarkKind::Index,
+        MarkKind::Destination,
+        MarkKind::Note,
+        MarkKind::TableAnchor,
+        MarkKind::Hidden,
+        MarkKind::Tint,
+    ];
+    wanted.extend(
+        [
+            FixedSpace::Em,
+            FixedSpace::En,
+            FixedSpace::Ideographic,
+            FixedSpace::Third,
+            FixedSpace::Quarter,
+            FixedSpace::Sixth,
+            FixedSpace::Thin,
+            FixedSpace::Hair,
+            FixedSpace::Figure,
+            FixedSpace::Punctuation,
+            FixedSpace::Flush,
+        ]
+        .map(MarkKind::FixedSpace),
+    );
+    wanted.extend([BreakKind::Column, BreakKind::Frame, BreakKind::Page, BreakKind::OddPage, BreakKind::EvenPage].map(MarkKind::Break));
+    for k in &wanted {
+        assert!(kinds.contains(k), "{k:?} is not drawn: {kinds:?}");
+    }
+
+    // The mark fonts are loaded, as in the app, so the glyphs are laid out for real.
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::theme::font_definitions(&[], "en"));
+    // Marks drawn in code, not from a font glyph.
+    let in_code = |k: &MarkKind| matches!(k, MarkKind::HyphenBar | MarkKind::Pilcrow | MarkKind::DottedLine | MarkKind::TableAnchor | MarkKind::Tint);
+    for zoom in [0.02, 1.0, 16.0] {
+        let xf = Xf::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)), &View { zoom, ..View::default() });
+        let from_font = hidden_character_marks(&app, &xf, &doc, &layout).iter().filter(|m| !in_code(&m.kind)).count();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| draw_hidden_characters(&app, ui.painter(), &xf, &doc, &layout));
+        out.textures_delta.clear();
+        let mut glyphs = 0;
+        for s in &out.shapes {
+            let r = s.shape.visual_bounding_rect();
+            assert!(r.min.is_finite() && r.max.is_finite(), "{:?}", s.shape);
+            if let egui::Shape::Text(t) = &s.shape {
+                let g = t.galley.rows.first().and_then(|r| r.glyphs.first());
+                if g.is_some_and(|g| ('\u{F100}'..='\u{F1FF}').contains(&g.chr)) {
+                    assert!(g.is_some_and(|g| !g.uv_rect.is_nothing()), "a mark glyph without a shape: {:?}", t.galley.job.text);
+                    glyphs += 1;
+                }
+            }
+        }
+        assert_eq!(glyphs, from_font, "zoom {zoom}: every font mark lays out a glyph of its own");
+    }
 }
 
 /// #1994: hiding a frame or its layer must also hide the separately painted marks.
@@ -3967,8 +4161,8 @@ fn hidden_characters_follow_frame_layer_and_group_visibility() {
     let layer = doc.item(id).unwrap().layer;
     let marks = |app: &DesignApp, doc: &Document| painted_hidden_character_marks(app, doc, &CanvasLayout::new(doc, false));
     let expected = marks(&app, &doc);
-    for mark in ["·", "»", "¶", "#"] {
-        assert!(expected.iter().any(|m| m == mark), "visible text draws {mark}: {expected:?}");
+    for mark in [DOT, TAB, PILCROW, MarkKind::StoryEnd] {
+        assert!(expected.contains(&mark), "visible text draws {mark:?}: {expected:?}");
     }
     doc.layer_mut(layer).unwrap().visible = false;
     assert!(marks(&app, &doc).is_empty(), "hidden layers draw no marks");
@@ -4003,26 +4197,17 @@ fn hidden_characters_follow_type_on_a_path() {
     app.run("type.onPath", json!({"id": id, "text": "AAAA BBBB CCCC DDDD EEEE"})).unwrap();
     let doc = (*app.session.active().unwrap().doc).clone();
     let layout = CanvasLayout::new(&doc, false);
-    let ctx = egui::Context::default();
     let xf = Xf::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)), &View::default());
-    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| draw_hidden_characters(&app, ui.painter(), &xf, &doc, &layout));
-    out.textures_delta.clear();
-    // Where each mark is anchored: the bottom of its text, at its centre (spaces) or its start.
-    let marks: Vec<(String, Pos2)> = out
-        .shapes
-        .iter()
-        .filter_map(|s| match &s.shape {
-            egui::Shape::Text(t) => {
-                let r = t.galley.rect.translate(t.pos.to_vec2());
-                let mark = t.galley.text().to_owned();
-                let x = if mark == "·" { r.center().x } else { r.left() };
-                Some((mark, Pos2::new(x, r.bottom())))
-            }
-            _ => None,
+    // Where each mark is anchored on its baseline: its centre (spaces) or its start.
+    let marks: Vec<(MarkKind, Pos2)> = hidden_character_marks(&app, &xf, &doc, &layout)
+        .into_iter()
+        .map(|m| {
+            let at = if m.kind == DOT { m.start + (m.end - m.start) / 2.0 } else { m.start };
+            (m.kind, at)
         })
         .collect();
-    assert_eq!(marks.iter().filter(|(m, _)| m == "·").count(), 4, "{marks:?}");
-    assert!(marks.iter().any(|(m, _)| m == "#"), "{marks:?}");
+    assert_eq!(marks.iter().filter(|(m, _)| *m == DOT).count(), 4, "{marks:?}");
+    assert!(marks.iter().any(|(m, _)| *m == MarkKind::StoryEnd), "{marks:?}");
     // The arch on screen, finely sampled.
     let it = doc.item(designcraft_doc::ItemId(id)).unwrap();
     let a = layout.slots[0].xf * it.xf;
@@ -4032,9 +4217,9 @@ fn hidden_characters_follow_type_on_a_path() {
     // Every mark sits on the arch (within its own height), and the spaces climb and fall with it.
     for (mark, p) in &marks {
         let d = arch.iter().map(|q| q.distance(*p)).fold(f32::INFINITY, f32::min);
-        assert!(d < 12.0, "{mark} at {p:?} is {d} px off the path");
+        assert!(d < 12.0, "{mark:?} at {p:?} is {d} px off the path");
     }
-    let ys: Vec<f32> = marks.iter().filter(|(m, _)| m == "·").map(|(_, p)| p.y).collect();
+    let ys: Vec<f32> = marks.iter().filter(|(m, _)| *m == DOT).map(|(_, p)| p.y).collect();
     assert!(ys.iter().fold(f32::INFINITY, |a, &b| a.min(b)) < ys.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b)) - 20.0, "{ys:?}");
 }
 
@@ -4053,8 +4238,8 @@ fn hidden_characters_only_paint_laid_out_spreads() {
     doc.add_text_frame(SpreadRef::Parent(0), rect, layer, "a\tb", Default::default()).unwrap();
     let document_marks = painted_hidden_character_marks(&app, &doc, &document_layout);
     let parent_marks = painted_hidden_character_marks(&app, &doc, &parent_layout);
-    assert_eq!(document_marks, ["·", "#"], "parent marks stay off the document canvas");
-    assert_eq!(parent_marks, ["»", "#"], "only the parent frame is painted while editing parents");
+    assert_eq!(document_marks, [DOT, MarkKind::StoryEnd], "parent marks stay off the document canvas");
+    assert_eq!(parent_marks, [TAB, MarkKind::StoryEnd], "only the parent frame is painted while editing parents");
     let mut culled = document_layout;
     culled.slots.clear();
     assert!(painted_hidden_character_marks(&app, &doc, &culled).is_empty(), "culled spreads have no marks");
@@ -4072,10 +4257,10 @@ fn hidden_characters_in_table_cells_follow_frame_visibility() {
     doc.story_mut(story).unwrap().insert_table(0, table);
     let layout = CanvasLayout::new(&doc, false);
     let expected = painted_hidden_character_marks(&app, &doc, &layout);
-    for mark in ["·", "»", "¶", "#"] {
-        assert!(expected.iter().any(|m| m == mark), "visible table cells draw {mark}: {expected:?}");
+    for mark in [DOT, TAB, PILCROW, MarkKind::StoryEnd] {
+        assert!(expected.contains(&mark), "visible table cells draw {mark:?}: {expected:?}");
     }
-    assert!(expected.iter().filter(|m| *m == "#").count() >= 2, "including the empty cell's end mark");
+    assert!(expected.iter().filter(|m| **m == MarkKind::StoryEnd).count() >= 2, "including the empty cell's end mark");
     doc.item_mut(frame).unwrap().hidden = true;
     assert!(painted_hidden_character_marks(&app, &doc, &layout).is_empty(), "hidden frames hide cell marks too");
     doc.item_mut(frame).unwrap().hidden = false;
@@ -4100,21 +4285,22 @@ fn table_cells_show_their_hidden_characters() {
     // The whole frame: the table's own line adds no second ¶; the story's last paragraph
     // (after the table) has its #.
     let story = d.story(sid).unwrap().text.clone();
-    let all = frame_hidden_marks(&story, &cs.frames[0]);
-    let marks: Vec<_> = all.iter().filter(|m| frag.rect.inflate(2.0, 2.0).contains(m.0)).cloned().collect();
-    let ends = |m: &str| marks.iter().filter(|x| x.1 == m).count();
-    assert_eq!(ends("#"), 4, "one per cell: {marks:?}");
-    assert_eq!(ends("¶"), 2, "the cell's first paragraph and the table's, once: {marks:?}");
-    assert_eq!(all.iter().filter(|m| m.1 == "¶" && m.3 > 20.0).count(), 0, "no ¶ the size of the table: {all:?}");
-    // Each # is inside its cell, after the cell's text.
+    let all = compose::hidden::frame_marks(&story, &cs.frames[0]);
+    let at = |m: &compose::hidden::HiddenMark| designcraft_geom::Point::new(m.x, m.baseline);
+    let marks: Vec<_> = all.iter().filter(|m| frag.rect.inflate(2.0, 2.0).contains(at(m))).cloned().collect();
+    let ends = |k: &MarkKind| marks.iter().filter(|x| x.kind == *k).count();
+    assert_eq!(ends(&MarkKind::StoryEnd), 4, "one per cell: {marks:?}");
+    assert_eq!(ends(&PILCROW), 2, "the cell's first paragraph and the table's, once: {marks:?}");
+    assert_eq!(all.iter().filter(|m| m.kind == PILCROW && m.em > 20.0).count(), 0, "no ¶ the size of the table: {all:?}");
+    // Each end square is inside its cell, after the cell's text.
     for c in &frag.cells {
-        let inside = marks.iter().filter(|m| m.1 == "#" && c.rect.contains(m.0)).count();
+        let inside = marks.iter().filter(|m| m.kind == MarkKind::StoryEnd && c.rect.contains(at(m))).count();
         assert_eq!(inside, 1, "cell {},{}: {marks:?}", c.row, c.col);
     }
     let name = frag.cell(0, 0).unwrap();
-    assert!(marks.iter().any(|m| m.1 == "#" && name.rect.contains(m.0) && m.0.x > name.origin.x + 20.0), "after Name:");
+    assert!(marks.iter().any(|m| m.kind == MarkKind::StoryEnd && name.rect.contains(at(m)) && m.x > name.origin.x + 20.0), "after Name:");
     let last = marks.last().unwrap();
-    assert_eq!((last.0, last.1), (designcraft_geom::Point::new(frag.rect.x1 + 1.0, frag.rect.y1), "¶"));
+    assert_eq!((at(last), &last.kind), (designcraft_geom::Point::new(frag.rect.x1 + 1.0, frag.rect.y1), &PILCROW));
 }
 
 #[test]
