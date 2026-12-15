@@ -531,6 +531,22 @@ impl Document {
         self.sync_parent_margins();
     }
 
+    /// [`repaginate`](Self::repaginate), unless the pages are already where it would put them:
+    /// then the spreads stay as they were, with their ids and the document's id counter, so
+    /// repaginating a document twice is the same as doing it once. Returns whether anything
+    /// changed. A page on the wrong side is not "already there", whatever its number.
+    pub fn repaginate_if_needed(&mut self) -> bool {
+        let before = self.spreads.clone();
+        let next_id = self.next_id;
+        self.repaginate();
+        if same_layout(&before, &self.spreads) {
+            self.spreads = before;
+            self.next_id = next_id;
+            return false;
+        }
+        true
+    }
+
     /// Insert `count` pages after absolute page `after` (None = at the start), using `parent`.
     pub fn insert_pages(&mut self, after: Option<usize>, count: usize, parent: Option<SpreadId>) -> Result<Vec<PageId>> {
         if count == 0 {
@@ -1140,6 +1156,22 @@ pub struct ShownParentItem<'a> {
 
 /// Deepest `based_on` chain followed.
 pub const MAX_PARENT_DEPTH: usize = 64;
+
+/// Are `a` and `b` the same spreads laid out the same way, spread ids aside? Pages are compared
+/// exactly (side, place, margins, guides). Items are compared by order and, within a rounding
+/// error, place: repaginating moves each one out of its page and back, which can leave its last
+/// digit different without having moved it.
+fn same_layout(a: &[Arc<Spread>], b: &[Arc<Spread>]) -> bool {
+    let same_item = |x: &Arc<Item>, y: &Arc<Item>| x.id == y.id && x.xf.as_coeffs().iter().zip(y.xf.as_coeffs()).all(|(p, q)| (p - q).abs() <= 1e-6);
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            x.pages == y.pages
+                && x.parent == y.parent
+                && x.allow_shuffle == y.allow_shuffle
+                && x.items.len() == y.items.len()
+                && x.items.iter().zip(y.items.iter()).all(|(p, q)| same_item(p, q))
+        })
+}
 
 /// Sections after their starts moved (pages deleted or moved), in page order: of sections that now
 /// share a start the last is kept, those past the last of `left` pages go, and when the first

@@ -918,3 +918,22 @@ fn ruler_guides_keep_their_place_on_their_page_when_pages_change() {
         }
     }
 }
+
+#[test]
+fn repaginating_only_when_pages_are_on_the_wrong_side_keeps_the_spreads_otherwise() {
+    let mut d = Document::new(&NewDocument { pages: 5, facing_pages: true, ..Default::default() });
+    d.repaginate();
+    let (ids, next) = (d.spreads.iter().map(|s| s.id).collect::<Vec<_>>(), d.alloc());
+    assert!(!d.repaginate_if_needed(), "pages 1 to 5 are where they belong");
+    assert_eq!(d.spreads.iter().map(|s| s.id).collect::<Vec<_>>(), ids, "spread ids");
+    assert_eq!(d.alloc(), next + 1, "no id was used up");
+    // Numbered from 2, the same pages are on the wrong side: the number is right, the layout isn't.
+    d.sections[0].start_number = Some(2);
+    let sides = |d: &Document| d.spreads.iter().flat_map(|s| s.pages.iter().map(|p| p.side)).collect::<Vec<_>>();
+    let wrong = sides(&d);
+    assert!(d.repaginate_if_needed());
+    assert_ne!(sides(&d), wrong);
+    let (ids, sides_now) = (d.spreads.iter().map(|s| s.id).collect::<Vec<_>>(), sides(&d));
+    assert!(!d.repaginate_if_needed());
+    assert_eq!((d.spreads.iter().map(|s| s.id).collect::<Vec<_>>(), sides(&d)), (ids, sides_now));
+}

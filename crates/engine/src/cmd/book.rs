@@ -323,9 +323,11 @@ fn paginate(s: &Session, p: &Value) -> Result<Value> {
     for path in &self::chapters(b)? {
         writable_chapter(s, path, "book.paginate")?;
         let mut d = load(path)?;
+        let (sections, chapter_number) = (d.sections.clone(), d.settings.chapter_number);
         start_at(&mut d, next);
-        // The new numbers can change which side a page is on.
-        d.repaginate();
+        // The new numbers can change which side a page is on. A chapter whose pages are already
+        // where they belong keeps its spreads (and their ids), so a second update leaves it alone.
+        let repaginated = d.repaginate_if_needed();
         let pages = u32::try_from(d.page_count()).map_err(|_| bad("book.paginate", "too many pages for continuous numbering"))?;
         next = next.checked_add(pages).ok_or_else(|| bad("book.paginate", "too many pages for continuous numbering"))?;
         chapter = match d.settings.chapter_source {
@@ -335,7 +337,10 @@ fn paginate(s: &Session, p: &Value) -> Result<Value> {
         };
         d.settings.chapter_number = chapter;
         chapters.push(d.chapter_label());
-        batch.stage(path, &d)?;
+        // Nothing to write for a chapter this update leaves as it is.
+        if repaginated || d.sections != sections || d.settings.chapter_number != chapter_number {
+            batch.stage(path, &d)?;
+        }
     }
     batch.commit()?;
     Ok(json!({"pages": next - 1, "chapters": chapters, "outsideFolder": outside}))
@@ -419,6 +424,10 @@ fn sync_styles(_: &Session, _: &Value) -> Result<Value> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "book/safety_tests.rs"]
 mod safety_tests;
+
+#[cfg(test)]
+#[path = "book/paginate_tests.rs"]
+mod paginate_tests;
 
 /// Make page numbering of `d` start at `n` (the first section).
 #[cfg(not(target_arch = "wasm32"))]
