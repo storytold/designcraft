@@ -1035,6 +1035,39 @@ fn a_reduced_png_past_the_32_bit_limit_is_estimated_and_decoded() {
     assert_eq!(half.get_pixel(8_000, 4_000).0, [255, 255, 255, 255]);
 }
 
+/// `png` with a `zTXt` chunk of `len` zero bytes of text before its `IEND`.
+fn with_ztxt(png: &[u8], len: usize) -> Vec<u8> {
+    use std::io::Write;
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    z.write_all(&vec![b'a'; len]).unwrap();
+    let mut data = b"Comment\x00\x00".to_vec();
+    data.extend(z.finish().unwrap());
+    let (head, iend) = png.split_at(png.len() - 12);
+    let mut out = head.to_vec();
+    out.extend((data.len() as u32).to_be_bytes());
+    let mut crc = flate2::Crc::new();
+    crc.update(b"zTXt");
+    crc.update(&data);
+    out.extend(b"zTXt");
+    out.extend(&data);
+    out.extend(crc.sum().to_be_bytes());
+    out.extend(iend);
+    out
+}
+
+/// The text a PNG's rows stream past is held beside the reduced output, so it is bounded: a few
+/// kilobytes of `zTXt` that inflate to tens of megabytes refuse the reduced decode, while a
+/// small comment still decodes.
+#[test]
+fn a_reduced_png_bounds_its_text_metadata() {
+    let png = half_clear_png(16_400);
+    let bomb = with_ztxt(&png, 48 << 20);
+    assert!(bomb.len() < png.len() + (1 << 20), "{} bytes", bomb.len());
+    assert!(decode_rgba_reduced(&bomb, 1).is_none());
+    let noted = with_ztxt(&png, 1 << 10);
+    assert_eq!(decode_rgba_reduced(&noted, 1).expect("a reduced decode").dimensions(), (8_200, 8_200));
+}
+
 /// The reduced output is reserved once at its size, the figure the estimate counts, not grown by
 /// doubling past it.
 #[test]

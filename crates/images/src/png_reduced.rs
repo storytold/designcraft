@@ -15,9 +15,13 @@ pub(crate) fn applies(bytes: &[u8]) -> bool {
     is_png(bytes) && crate::too_large_to_decode(bytes)
 }
 
+/// The most one group of source rows, or the PNG's decoded text, may hold. A group is at most
+/// 16 MiB (`2^18` RGBA16 pixels a row, 8 rows); the text is kept until the last row is read.
+const MAX_HELD: u64 = 32 << 20;
+
 /// The size and plausibility checks of a full decode; the rows are never all held.
 fn limits() -> Limits {
-    Limits::default()
+    Limits { max_alloc: MAX_HELD, ..Limits::default() }
 }
 
 /// The reduced size at `1 / 2^shrink` and the bytes of one source row, after the decoder's own
@@ -47,7 +51,7 @@ fn open_within(bytes: &[u8], shrink: u8, limits: &Limits) -> Option<(u32, u32, u
 }
 
 /// Reduced `(width, height, estimated_peak_bytes)` without decoding any pixels: the output, a
-/// row of sums and one group of source rows.
+/// row of sums, one group of source rows and the decoded text, up to `limits`.
 pub(crate) fn reduced_estimate(bytes: &[u8], shrink: u8) -> Option<(u32, u32, usize)> {
     reduced_estimate_within(bytes, shrink, &limits())
 }
@@ -57,7 +61,8 @@ pub(crate) fn reduced_estimate_within(bytes: &[u8], shrink: u8, limits: &Limits)
     let out = usize::try_from(rw).ok()?.checked_mul(usize::try_from(rh).ok()?)?.checked_mul(4)?;
     let sums = usize::try_from(rw).ok()?.checked_mul(32)?;
     let group = line.checked_mul(1 << shrink)?;
-    Some((rw, rh, out.saturating_add(sums).saturating_add(group)))
+    let text = usize::try_from(limits.max_alloc).unwrap_or(usize::MAX);
+    Some((rw, rh, out.saturating_add(sums).saturating_add(group).saturating_add(text)))
 }
 
 /// [`crate::decode_rgba`] at `1 / 2^shrink` (each side rounded up) for a PNG past its budget.
