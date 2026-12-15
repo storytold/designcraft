@@ -1614,6 +1614,7 @@ pub fn open_print(app: &mut DesignApp) {
 /// document and the PDF takes its title from File Info.
 pub fn open_pdf_export(app: &mut DesignApp) {
     let mut fields = serde_json::to_value(&app.ui.pdf_export).unwrap_or_else(|_| json!({}));
+    let mut announce = false;
     if let Value::Object(m) = &mut fields {
         m.insert("pages".into(), json!("all"));
         let flatten = app.ui.pdf_export.resolved_flatten(&app.ui.flattener);
@@ -1632,10 +1633,14 @@ pub fn open_pdf_export(app: &mut DesignApp) {
                     .replace("{name}", destination);
                 m.insert("status".into(), json!(note));
                 m.insert("destinationNote".into(), json!(note));
+                // The substitution happens away from focus, so it is announced, unless no conversion uses it.
+                announce = !matches!(app.ui.pdf_export.color_conversion.as_str(), "" | "none");
             }
         }
     }
-    app.ui.dialog = Some(Dialog::new("pdfExport", fields));
+    let mut d = Dialog::new("pdfExport", fields);
+    d.announce_status = announce;
+    app.ui.dialog = Some(d);
 }
 
 /// File › Export EPUB…: the EPUB Export Options dialog, seeded from the document's Split

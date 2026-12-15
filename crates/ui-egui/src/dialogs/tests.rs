@@ -1905,6 +1905,21 @@ fn pdf_export_destination_falls_back_to_the_working_cmyk() {
     }
 }
 
+/// The fallback from a destination that isn't loaded is announced when the dialog opens with a conversion that uses
+/// it, and not when no conversion does.
+#[test]
+fn pdf_export_destination_fallback_is_announced_only_when_converting() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.pdf_export.destination = "Gone CMYK".into();
+    for (conversion, announced) in [("destination", true), ("preserveNumbers", true), ("none", false)] {
+        app.ui.pdf_export.color_conversion = conversion.into();
+        open_pdf_export(&mut app);
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert!(d.s("status").contains("Gone CMYK"), "{conversion}");
+        assert_eq!(d.announce_status, announced, "{conversion}");
+    }
+}
+
 /// A resolution or threshold the PDF writer refuses is caught before the dialog closes, for every
 /// class; a blank threshold is never refused, nor are the fields of a class that doesn't downsample.
 #[test]
