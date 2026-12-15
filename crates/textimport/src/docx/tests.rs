@@ -846,3 +846,23 @@ fn a_reference_inside_a_footnote_is_left_out_quietly() {
         assert!(!i.warnings.iter().any(|w| w.contains("referenced more than once")), "{order:?}: {:?}", i.warnings);
     }
 }
+
+/// Stories have no place for a link's address yet, so the import says once that it left some out,
+/// wherever they were (#77). A link inside the file, as in a table of contents, is not reported.
+#[test]
+fn link_addresses_left_out_are_reported() {
+    let warnings = |body: &str| {
+        let document = format!(
+            r#"<w:document {W} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body}</w:body></w:document>"#
+        );
+        let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/" TargetMode="External"/></Relationships>"#;
+        let i = import(&docx_parts(&[("word/document.xml", &document), ("word/_rels/document.xml.rels", rels)])).unwrap();
+        i.warnings
+    };
+    let link = r#"<w:p><w:hyperlink r:id="rId9"><w:r><w:t>the site</w:t></w:r></w:hyperlink></w:p>"#;
+    let said = warnings(&link.repeat(3));
+    assert!(said.len() == 1 && said[0].contains("addresses were not imported"), "{said:?}");
+    assert_eq!(warnings(&format!("<w:tbl><w:tr><w:tc>{link}</w:tc></w:tr></w:tbl>")), said);
+    let inside = r#"<w:p><w:hyperlink w:anchor="_Toc1"><w:r><w:t>Chapter 1</w:t></w:r></w:hyperlink></w:p>"#;
+    assert!(warnings(inside).is_empty(), "{:?}", warnings(inside));
+}
