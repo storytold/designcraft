@@ -1277,7 +1277,7 @@ fn duplicate_placed_with_story_map(
 /// is a field of its own in the exported PDF: viewers treat fields of one name as one field and fill them together.
 /// `names` holds `dst`'s names once read and gains the new ones. Copied fields that shared a name keep sharing one:
 /// the new name is chosen once per old name for the whole copy, so fields linked on purpose stay linked.
-fn rename_copied_fields(dst: &Document, it: &mut Item, names: &mut CopiedFieldNames) {
+pub(in crate::cmd) fn rename_copied_fields(dst: &Document, it: &mut Item, names: &mut CopiedFieldNames) {
     fn has_field(it: &Item) -> bool {
         let mut found = false;
         it.walk(&mut |i| found |= i.form_field.is_some());
@@ -1318,7 +1318,7 @@ fn rename_copied_fields(dst: &Document, it: &mut Item, names: &mut CopiedFieldNa
 /// The form-field names a copy operation works with: `dst`'s own names (read once, when a copy first carries a
 /// field, and gaining each new name) and the new name given to each old name.
 #[derive(Default)]
-pub(super) struct CopiedFieldNames {
+pub(in crate::cmd) struct CopiedFieldNames {
     taken: Option<HashSet<String>>,
     renamed: HashMap<String, String>,
 }

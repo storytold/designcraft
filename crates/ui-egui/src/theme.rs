@@ -537,6 +537,17 @@ pub(crate) fn font_definitions(craft: &'static [designcraft_fonts::CraftFont], l
     add(&mut fonts, "ui", include_bytes!("../../../assets/fonts/SourceSans3-Regular.ttf"));
     add(&mut fonts, "ui-semibold", include_bytes!("../../../assets/fonts/SourceSans3-Semibold.ttf"));
     add(&mut fonts, "mono", include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf"));
+    // The hidden-character marks: one family per stroke weight (see `canvas::hidden_marks`).
+    let hidden: [&'static [u8]; 4] = [
+        include_bytes!("../../../assets/fonts/hidden-chars/DesignCraftHidden1.ttf"),
+        include_bytes!("../../../assets/fonts/hidden-chars/DesignCraftHidden2.ttf"),
+        include_bytes!("../../../assets/fonts/hidden-chars/DesignCraftHidden3.ttf"),
+        include_bytes!("../../../assets/fonts/hidden-chars/DesignCraftHidden4.ttf"),
+    ];
+    for (i, bytes) in hidden.into_iter().enumerate() {
+        add(&mut fonts, &format!("hidden{}", i + 1), bytes);
+        fonts.families.insert(FontFamily::Name(format!("hidden{}", i + 1).into()), vec![format!("hidden{}", i + 1)]);
+    }
     fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "ui".into());
     fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "mono".into());
     fonts.families.insert(FontFamily::Name("semibold".into()), vec!["ui-semibold".into(), "ui".into()]);
