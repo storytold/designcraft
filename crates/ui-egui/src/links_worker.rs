@@ -262,6 +262,8 @@ pub(crate) struct State {
     shown: Option<(Option<Instant>, Arc<Vec<Value>>)>,
     live: Arc<AtomicUsize>,
     pool: Pool,
+    /// Whether the window had the focus when the panel last drew.
+    was_focused: bool,
     #[cfg(test)]
     hooks: Option<Hooks>,
 }
@@ -326,6 +328,8 @@ impl State {
             }
         }
 
+        self.note_focus(ctx.input(|i| i.viewport().focused).unwrap_or(true));
+
         let due = self.checked.get(&key.uid).is_none_or(|checked| checked.key != key || Instant::now() >= checked.due);
         if due && self.in_flight.is_none() && self.retry_at.is_none() {
             self.next_token = self.next_token.wrapping_add(1);
@@ -348,6 +352,18 @@ impl State {
             ctx.request_repaint_after(checked.due.saturating_duration_since(Instant::now()));
         }
         Rows { values, unavailable: self.retry_at.is_some(), verified }
+    }
+
+    /// A linked file edited in another program shows as modified when the window comes back, not only when the
+    /// check's interval ends (up to [`REFRESH_MAX`] on a slow share): the next frame asks the files again.
+    pub(crate) fn note_focus(&mut self, focused: bool) {
+        if focused && !self.was_focused {
+            let now = Instant::now();
+            for checked in self.checked.values_mut() {
+                checked.due = checked.due.min(now);
+            }
+        }
+        self.was_focused = focused;
     }
 
     fn spawn(&self, ctx: &egui::Context) -> Option<Worker> {
@@ -605,6 +621,28 @@ mod tests {
         assert_eq!(refresh_after(Duration::from_millis(30)), REFRESH_MIN, "a quick check is repeated after two seconds");
         assert_eq!(refresh_after(Duration::from_secs(4)), Duration::from_secs(4), "a slow share is idle as long as it was busy");
         assert_eq!(refresh_after(Duration::from_secs(3600)), REFRESH_MAX);
+    }
+
+    #[test]
+    fn the_files_are_asked_again_when_the_window_regains_focus() {
+        let ctx = egui::Context::default();
+        let (mut state, _) = state(|_| vec![row(1, "checking")], |_, _| Some(vec![row(1, "ok")]));
+        assert_eq!(statuses(&settle(&mut state, &ctx, key(1, 1))), ["ok"]);
+        state.note_focus(false);
+        state.note_focus(true);
+        state.rows(&ctx, snapshot(key(1, 1)));
+        assert!(state.checking(), "coming back to the window checks the files before the interval ends");
+    }
+
+    #[test]
+    fn a_window_that_keeps_the_focus_waits_for_the_interval() {
+        let ctx = egui::Context::default();
+        let (mut state, _) = state(|_| vec![row(1, "checking")], |_, _| Some(vec![row(1, "ok")]));
+        state.note_focus(true);
+        assert_eq!(statuses(&settle(&mut state, &ctx, key(1, 1))), ["ok"]);
+        state.note_focus(true);
+        state.rows(&ctx, snapshot(key(1, 1)));
+        assert!(!state.checking());
     }
 
     #[test]
