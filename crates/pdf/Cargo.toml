@@ -19,8 +19,6 @@ craft-pdf = { workspace = true, features = ["read", "write-pdf", "write-svg"] }
 craft-image-codecs = { workspace = true }
 craft-prepress = { workspace = true }
 craft-cms = { workspace = true }
-# CMYK JPEG for converted and CMYK rasters with an Image Quality (`image` writes only grey and RGB).
-jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }
 craft-xml = { workspace = true }
 designcraft-images = { workspace = true }
 image = { workspace = true }

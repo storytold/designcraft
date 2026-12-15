@@ -2755,15 +2755,15 @@ fn cmyk_psd_keeps_its_inks() {
     assert_ne!(image_xobjects(&r.bytes)[0].0, "DeviceCMYK");
 }
 
-fn convert(conversion: ColorConversion, destination: Option<&str>) -> Output {
-    Output { conversion, destination: destination.map(str::to_string) }
+fn convert(conversion: ColorConversion, destination: Option<&str>) -> OutputSettings {
+    OutputSettings { conversion, destination: destination.unwrap_or_default().into(), ..Default::default() }
 }
 
 /// Output › Convert to Destination: RGB swatches and RGB rasters become CMYK; CMYK and grey
 /// keep their numbers in their own space; PDF/A stays RGB; an unknown destination is an error.
 #[test]
 fn color_conversion_to_destination_makes_cmyk() {
-    let to_dest = convert(ColorConversion::ToDestination, None);
+    let to_dest = convert(ColorConversion::Destination, None);
     let mut d = doc_with_text("x");
     d.swatches.push(Swatch::color("Web Red", Color::rgb(1.0, 0.0, 0.0)));
     add_box(&mut d, Rect::new(36.0, 36.0, 136.0, 136.0), "Web Red");
@@ -2816,7 +2816,7 @@ fn convert_and_preserve_numbers_differ_and_the_output_intent_is_the_destination(
     };
     let (plain, plain_images) = export(ColorConversion::None);
     let (kept, kept_images) = export(ColorConversion::PreserveNumbers);
-    let (moved, moved_images) = export(ColorConversion::ToDestination);
+    let (moved, moved_images) = export(ColorConversion::Destination);
     let fill = |s: &str| s.lines().find(|l| l.ends_with(" k")).map(str::to_string);
     assert_eq!(fill(&kept), fill(&plain), "Preserve Numbers keeps the swatch's numbers");
     assert_ne!(fill(&moved), fill(&plain), "Convert to Destination converts them");
@@ -2826,12 +2826,12 @@ fn convert_and_preserve_numbers_differ_and_the_output_intent_is_the_destination(
     assert_ne!(moved_images[0].1, inks);
 
     // PDF/X-4: the output intent is the destination when converting, else the working CMYK.
-    let x4 = |output: Output| {
+    let x4 = |output: OutputSettings| {
         let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfX4, output, ..Default::default() }).unwrap();
         crate::print_tests::output_intent(&bytes).expect("output intent")
     };
     let names = |i: &crate::print_tests::Intent| format!("{} / {}", i.identifier, i.condition);
-    let (dest, working) = (x4(convert(ColorConversion::PreserveNumbers, Some(other))), x4(Output::default()));
+    let (dest, working) = (x4(convert(ColorConversion::PreserveNumbers, Some(other))), x4(OutputSettings::default()));
     assert!(names(&dest).contains("Generic CMYK"), "{}", names(&dest));
     assert!(!names(&working).contains("Generic CMYK"), "{}", names(&working));
     assert_ne!(dest.profile, working.profile, "the destination's own profile");
@@ -2854,12 +2854,11 @@ fn cmyk_rasters_with_a_quality_are_cmyk_jpeg() {
 
     let mut d = doc_with_text("x");
     place(&mut d, raster(image::ImageFormat::Png, false), (8, 8));
-    let opts =
-        PdfOptions { output: convert(ColorConversion::ToDestination, None), compression: colour(jpeg(JpegQuality::High)), ..Default::default() };
+    let opts = PdfOptions { output: convert(ColorConversion::Destination, None), compression: colour(jpeg(JpegQuality::High)), ..Default::default() };
     let s = uncompressed(&d, opts);
     assert!(cmyk_jpeg(&s), "{}", &s[..s.len().min(3000)]);
     // Converted, the legacy switch alone doesn't make it JPEG either.
-    let s = uncompressed(&d, PdfOptions { output: convert(ColorConversion::ToDestination, None), compress_images: true, ..Default::default() });
+    let s = uncompressed(&d, PdfOptions { output: convert(ColorConversion::Destination, None), compress_images: true, ..Default::default() });
     assert!(s.contains("/ColorSpace/DeviceCMYK") && !s.contains("/DCTDecode"), "{}", &s[..s.len().min(3000)]);
 }
 

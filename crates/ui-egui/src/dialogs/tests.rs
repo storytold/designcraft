@@ -1871,9 +1871,9 @@ fn pdf_export_output_param() {
     let mut d = Dialog::new("pdfExport", json!({}));
     assert!(pdf_export_params(&d).get("output").is_none());
     d.fields.insert("colorConversion".into(), json!("preserveNumbers"));
-    assert_eq!(pdf_export_params(&d)["output"], json!({"colorConversion": "preserveNumbers"}));
+    assert_eq!(pdf_export_params(&d)["output"], json!({"conversion": "preserveNumbers"}));
     d.fields.insert("destination".into(), json!(designcraft_color::cms::GENERIC_CMYK));
-    assert_eq!(pdf_export_params(&d)["output"], json!({"colorConversion": "preserveNumbers", "destination": designcraft_color::cms::GENERIC_CMYK}));
+    assert_eq!(pdf_export_params(&d)["output"], json!({"conversion": "preserveNumbers", "destination": designcraft_color::cms::GENERIC_CMYK}));
     d.fields.insert("colorConversion".into(), json!("bogus"));
     assert!(pdf_export_params(&d).get("output").is_none());
     // Presets leave the conversion as it is.

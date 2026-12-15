@@ -143,7 +143,10 @@ impl Default for Marks {
     }
 }
 
-pub use craft_pdf::settings::{CompressionSettings, Downsample, ImageCodec, ImageCompression, JpegQuality, MonoCodec, MonoCompression};
+pub use craft_pdf::settings::{
+    ColorConversion, CompressionSettings, DOCUMENT_CMYK, Downsample, ImageCodec, ImageCompression, JpegQuality, MonoCodec, MonoCompression,
+    OutputSettings,
+};
 
 /// The JPEG quality (1–100) an Image Quality choice is written at.
 pub fn jpeg_quality(q: JpegQuality) -> u8 {
@@ -178,39 +181,28 @@ pub fn check_compression_values(c: &CompressionSettings) -> Result<()> {
     craft_pdf::settings::PdfSettings { compression: c.clone(), ..Default::default() }.check_values().map_err(|e| PdfError::Unsupported(e.message))
 }
 
-/// Export PDF › Output › Color Conversion.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ColorConversion {
-    /// Colours and images stay in their own spaces.
-    #[default]
-    None,
-    /// Convert to Destination: RGB becomes CMYK through the destination profile, and CMYK in the
-    /// document's working CMYK space is converted to the destination when that is another profile.
-    ToDestination,
-    /// Convert to Destination (Preserve Numbers): RGB becomes CMYK; CMYK keeps its numbers.
-    PreserveNumbers,
-}
-
-impl ColorConversion {
-    /// From a command parameter: `none`, `destination`, `preserveNumbers` (or their dialog names).
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().replace(['-', '_', ' ', '(', ')'], "").as_str() {
-            "none" | "nocolorconversion" => Some(Self::None),
-            "destination" | "converttodestination" => Some(Self::ToDestination),
-            "preservenumbers" | "converttodestinationpreservenumbers" => Some(Self::PreserveNumbers),
-            _ => None,
+/// Refuse Output settings this export doesn't honour, naming the setting: it converts colours
+/// (`conversion`, `destination`) and names the destination, or the working CMYK, as the PDF/X
+/// output intent; it writes no other profiles, output condition or trapping key.
+pub fn check_output(o: &OutputSettings) -> Result<()> {
+    let refuse = |key: &str, what: &str| Err(PdfError::Unsupported(format!("output.{key} can't be honoured: {what}")));
+    if let Some(p) = o.profiles {
+        return refuse("profiles", &format!("`{}` (profile inclusion follows the standard; leave it unset)", p.id()));
+    }
+    for (key, v) in [
+        ("outputIntent", &o.output_intent),
+        ("outputCondition", &o.output_condition),
+        ("outputConditionId", &o.output_condition_id),
+        ("registry", &o.registry),
+    ] {
+        if !v.trim().is_empty() {
+            return refuse(key, "the PDF/X output intent is the destination, or the working CMYK without a conversion; leave it empty");
         }
     }
-}
-
-/// Export PDF › Output.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Output {
-    pub conversion: ColorConversion,
-    /// The destination CMYK profile, by the name the colour settings know it by (a built-in or
-    /// loaded profile); `None` = the working CMYK space. Converting PDFs carry it as their output
-    /// intent (PDF/X) and blend transparency in it.
-    pub destination: Option<String>,
+    if o.trapped {
+        return refuse("trapped", "this export doesn't trap, so it doesn't mark the file trapped");
+    }
+    Ok(())
 }
 
 /// Export options.
@@ -232,8 +224,9 @@ pub struct PdfOptions {
     /// codecs this writer produces). Its `compress_text` is not read here: [`Self::compress`]
     /// carries it.
     pub compression: CompressionSettings,
-    /// Output: colour conversion to a CMYK destination.
-    pub output: Output,
+    /// Output: colour conversion to a CMYK destination, craft-pdf's settings model
+    /// ([`check_output`] lists what this export honours).
+    pub output: OutputSettings,
     /// Flate-compress content streams.
     pub compress: bool,
     /// Title for the metadata; `None` = the document title.
@@ -275,7 +268,7 @@ impl Default for PdfOptions {
             standard: Standard::None,
             compress_images: false,
             compression: CompressionSettings::default(),
-            output: Output::default(),
+            output: OutputSettings::default(),
             compress: true,
             title: None,
             author: None,

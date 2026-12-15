@@ -1738,9 +1738,9 @@ fn pdf_output_param(d: &Dialog) -> Option<Value> {
     }
     let destination = d.s("destination");
     Some(if destination.trim().is_empty() {
-        json!({"colorConversion": conversion})
+        json!({"conversion": conversion})
     } else {
-        json!({"colorConversion": conversion, "destination": destination})
+        json!({"conversion": conversion, "destination": destination})
     })
 }
 

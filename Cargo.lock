@@ -2573,7 +2573,6 @@ dependencies = [
  "hayro-cmap",
  "hayro-interpret",
  "image",
- "jpeg-encoder",
  "kurbo",
  "log",
  "skrifa 0.47.0",

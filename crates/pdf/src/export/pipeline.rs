@@ -216,6 +216,7 @@ fn export_with_form_fields(
     hide_field_text: bool,
 ) -> Result<ExportReport> {
     crate::check_compression(&opts.compression)?;
+    crate::check_output(&opts.output)?;
     let sheets = sheets(doc, opts)?;
     let (version, archival) = match opts.standard {
         Standard::None => (PdfVersion::Pdf17, None),

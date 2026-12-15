@@ -310,7 +310,7 @@ fn cmyk_image(
         };
     }
     if let Some(conv) = conv {
-        r = conv.cmyk_raster(r);
+        r = conv.cmyk_raster(r)?;
     }
     if let Some(q) = quality
         && r.alpha.is_none()
@@ -322,17 +322,21 @@ fn cmyk_image(
     Image::from_custom(CmykImage(Arc::new(r)), mode.interpolate).ok()
 }
 
-/// Inks as a CMYK JPEG at `quality`. The encoder writes Adobe-inverted samples with Adobe's
-/// marker, so the PDF's Decode array turns them back. `None` past JPEG's 65 535-pixel sides, or
-/// when the inks don't fill the size.
+/// Inks as a CMYK JPEG at `quality`, through the shared codecs: 4:4:4 (CMYK is never
+/// subsampled), Adobe-inverted samples under Adobe's APP14 marker, which the PDF's Decode array
+/// (`[1 0 1 0 1 0 1 0]`, written for every CMYK JPEG) turns back. `None` past JPEG's 65 535-pixel
+/// sides, or when the inks don't fill the size.
 fn encode_cmyk_jpeg(r: &designcraft_images::CmykRaster, quality: u8) -> Option<Vec<u8>> {
-    let (w, h) = (u16::try_from(r.width).ok().filter(|w| *w > 0)?, u16::try_from(r.height).ok().filter(|h| *h > 0)?);
-    if r.cmyk.len() != usize::from(w).checked_mul(usize::from(h))?.checked_mul(4)? {
-        return None;
-    }
-    let mut buf = Vec::new();
-    jpeg_encoder::Encoder::new(&mut buf, quality.clamp(1, 100)).encode(&r.cmyk, w, h, jpeg_encoder::ColorType::Cmyk).ok()?;
-    Some(buf)
+    let raw = craft_image_codecs::Image::from_raw(
+        r.width,
+        r.height,
+        craft_image_codecs::ChannelLayout::Cmyk,
+        craft_image_codecs::SampleType::U8,
+        r.cmyk.clone(),
+    )
+    .ok()?;
+    let options = craft_image_codecs::EncodeOptions { jpeg_quality: quality, ..Default::default() };
+    craft_image_codecs::encode(&raw, craft_image_codecs::Format::Jpeg, &options).ok()
 }
 
 #[cfg(test)]
@@ -657,7 +661,7 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
         // A converted raster is CMYK JPEG only at its class's own Image Quality: the legacy
         // `compressImages` alone never makes a CMYK raster JPEG.
         let quality = class_quality(&c.settings.color, false, false);
-        return cmyk_image(conv.rgb_raster(&img.to_rgba8()), None, quality, None, mode).map(OrientedImage::upright);
+        return cmyk_image(conv.rgb_raster(&img.to_rgba8())?, None, quality, None, mode).map(OrientedImage::upright);
     }
     // Neutral pixels go in as grey, unless that would drop the file's RGB profile.
     let grey = class != Class::Color && !own_icc.as_deref().is_some_and(is_rgb_icc);
