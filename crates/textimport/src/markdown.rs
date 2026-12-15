@@ -12,7 +12,7 @@ pub fn is_markdown(name: &str) -> bool {
 }
 
 pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
-    let text = crate::tagged::decode(bytes);
+    let text = crate::drop_story_markers(&crate::tagged::decode(bytes));
     let doc = craft_markdown::import(&text);
     Ok(docx::import_document(&doc))
 }

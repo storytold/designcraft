@@ -67,15 +67,16 @@ impl std::fmt::Display for ImportError {
 
 /// Text files this crate reads, by extension.
 pub fn is_text_file(name: &str) -> bool {
-    matches!(
-        craft_file_formats::detect(name, &[]),
-        Some(
-            craft_file_formats::Format::PlainText
-                | craft_file_formats::Format::Docx
-                | craft_file_formats::Format::Rtf
-                | craft_file_formats::Format::Xlsx
+    markdown::is_markdown(name)
+        || matches!(
+            craft_file_formats::detect(name, &[]),
+            Some(
+                craft_file_formats::Format::PlainText
+                    | craft_file_formats::Format::Docx
+                    | craft_file_formats::Format::Rtf
+                    | craft_file_formats::Format::Xlsx
+            )
         )
-    )
 }
 
 /// Import `bytes` (format from the file name, else sniffed).
@@ -101,9 +102,15 @@ pub fn import(name: &str, bytes: &[u8]) -> Result<Imported, ImportError> {
 /// marker without its payload.
 pub fn plain(text: &str) -> Imported {
     let t = text.trim_start_matches('\u{FEFF}').replace("\r\n", "\n").replace('\r', "\n");
-    let t: String = t.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect();
+    let t = drop_story_markers(&t);
     let story = Story::with_text(designcraft_doc::StoryId(0), &t, Default::default());
     Imported { story, para_styles: vec![], char_styles: vec![], default_para: None, warnings: vec![] }
+}
+
+/// `text` without the private-use characters (U+E000–U+E1FF) that stories use as markers: a
+/// stray one in a source file would be read as a marker without its payload.
+pub(crate) fn drop_story_markers(text: &str) -> String {
+    text.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect()
 }
 
 #[cfg(test)]
@@ -141,6 +148,17 @@ mod tests {
         assert_eq!(table.cell(0, 1).unwrap().text.text.trim(), "B");
         assert_eq!(table.cell(1, 0).unwrap().text.text.trim(), "1");
         assert_eq!(import("cap.MARKDOWN", b"# T").unwrap().story.text.trim(), "T");
+    }
+
+    #[test]
+    fn markdown_is_text_and_drops_story_markers() {
+        assert!(is_text_file("notes.markdown") && is_text_file("NOTES.MD"));
+        let md = "a\u{E002}b\n\n| A | B\u{E000} |\n|---|---|\n| 1\u{E009} | 2 |\n";
+        let i = import("m.md", md.as_bytes()).unwrap();
+        let table = i.story.tables.values().next().unwrap();
+        let cells = [table.cell(0, 1).unwrap(), table.cell(1, 0).unwrap()];
+        assert!(i.story.text.starts_with("ab"), "{:?}", i.story.text);
+        assert!(cells.iter().all(|c| !c.text.text.chars().any(|ch| ('\u{E000}'..='\u{E1FF}').contains(&ch))));
     }
 
     #[test]
