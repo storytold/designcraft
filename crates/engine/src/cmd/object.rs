@@ -828,7 +828,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Distribute",
             ["Window", "Object & Layout", "Align"],
             None,
-            "{axis: horizontal|vertical, by?: centers|spacing, edge?: top|vcenter|bottom|left|hcenter|right (Distribute Objects: that line of each object; `axis` follows from it), spacing?: points (with edge, the lines this far apart; without edge, the gaps between objects), to?: selection|keyObject|margins|page|spread (default: keyObject while a key object is set), ids?} → without spacing, evenly between the outermost objects (they stay put, the key object included), or across the margins, page or spread (two objects are enough then); with spacing, from the key object (to: keyObject), which stays put, else from the first object (margins, page and spread then play no part). Locked objects count but stay put; an error when one would have to move to the margins, page or spread, or around the key object",
+            "{axis: horizontal|vertical, by?: centers|spacing, edge?: top|vcenter|bottom|left|hcenter|right (Distribute Objects: that line of each object; `axis` follows from it), spacing?: points (with edge, the lines this far apart; without edge, the gaps between objects), to?: selection|keyObject|margins|page|spread (default: keyObject while a key object is set), ids?} → without spacing, evenly between the outermost objects, which stay put (the key object moves like any other), or across the margins, page or spread (two objects are enough then); with spacing, from the key object (to: keyObject), which stays put, else from the first object (margins, page and spread then play no part). Locked objects count but stay put; an error when one would have to move to the margins, page or spread, or around the key object",
             has_selection,
             distribute
         ),
@@ -4315,7 +4315,8 @@ fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
     // Margins, page or spread: without a spacing, the objects fill that range.
     let range = match to {
         "margins" | "page" | "spread" if spacing.is_none() => {
-            let r = distribution_area(&s.doc()?.doc, &ids, to).ok_or_else(|| bad(ID, "nothing to distribute"))?;
+            let r = distribution_area(&s.doc()?.doc, &ids, to)
+                .ok_or_else(|| bad(ID, "the objects must be on one spread to distribute across its margins, page or spread"))?;
             Some(if horizontal { (r.x0, r.x1) } else { (r.y0, r.y1) })
         }
         _ => None,
@@ -4406,9 +4407,14 @@ fn plan_distribution(spans: &[Span], how: Spread, spacing: Option<f64>, range: O
 }
 
 /// The margins, page or spread (`to`) under the objects as they sit on the spread, through any groups they are in.
+/// `None` when the objects are on more than one spread: there is no one area to share.
 fn distribution_area(d: &Document, ids: &[ItemId], to: &str) -> Option<Rect> {
     let union = ids.iter().filter_map(|i| distribution_bounds(d, *i)).reduce(|a, b| a.union(b))?;
-    let sp = d.spread(d.find(*ids.first()?)?.spread)?;
+    let spread = d.find(*ids.first()?)?.spread;
+    if ids.iter().any(|i| d.find(*i).is_some_and(|l| l.spread != spread)) {
+        return None;
+    }
+    let sp = d.spread(spread)?;
     let page = sp.page_at_x(union.center().x).and_then(|pi| sp.pages.get(pi));
     match to {
         "margins" => page.map(|p| p.margin_rect()),
