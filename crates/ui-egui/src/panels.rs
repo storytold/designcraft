@@ -20,6 +20,9 @@ pub mod table;
 pub mod tabs;
 pub mod typography;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
+mod book_toc_tests;
 #[cfg(test)]
 mod color_panel_tests;
 #[cfg(not(target_arch = "wasm32"))]
