@@ -1,5 +1,8 @@
 use super::{DesignApp, UiRequest, Value, canvas, dialogs, json, menus};
 
+/// The status line, once per session, when the history budget first releases older Undo steps.
+const HISTORY_TRIMMED: &str = "Older Undo steps were released to keep memory in check";
+
 impl DesignApp {
     /// THE entry point for every action (menus, shortcuts, palette, panels, control channel).
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
@@ -38,6 +41,7 @@ impl DesignApp {
         {
             p.entry("spread").or_insert(json!(spread));
         }
+        let status_before = self.ui.status.clone();
         let r = self.session.execute(id, &params).map_err(|e| e.to_string());
         self.after_engine();
         // Where a save or an open gave the document its file, that path is resolved once here, in
@@ -103,7 +107,26 @@ impl DesignApp {
         {
             dialog.fields.remove("_fonts");
         }
+        // After the run's own status: a command that failed, or said something, keeps its line.
+        self.announce_history_trim(r.is_ok() && self.ui.status == status_before);
         r
+    }
+
+    /// The first time the history budget releases older Undo steps (this document's or another open
+    /// document's), say so in the status bar, which is a live region. Once per session: typing on
+    /// past the budget stays silent. The notice never takes the place of a status line a command
+    /// just set, an error above all: it waits, and `replace` says whether the status bar may be
+    /// written over now (a command that succeeded without saying anything). Without it the notice
+    /// waits for an empty status bar.
+    pub(crate) fn announce_history_trim(&mut self, replace: bool) {
+        if self.session.take_history_trimmed() && !self.ui.history_trim_told {
+            self.ui.history_trim_pending = true;
+        }
+        if self.ui.history_trim_pending && (replace || self.ui.status.is_empty()) {
+            self.ui.history_trim_pending = false;
+            self.ui.history_trim_told = true;
+            self.status(crate::i18n::tr(&self.ui.language, HISTORY_TRIMMED));
+        }
     }
 
     /// Handle requests produced by tools/commands (dialogs, view changes, file pickers).
@@ -140,5 +163,89 @@ impl DesignApp {
     pub fn select_tool(&mut self, id: &str) {
         let _ = self.run("tool.select", json!({"tool": id}));
         self.ui.flyout = None;
+    }
+}
+
+#[cfg(test)]
+mod history_trim_tests {
+    use super::*;
+    use designcraft_doc::{Document, SpreadRef, build::NewDocument};
+    use designcraft_engine::{DocState, Session};
+
+    /// An app with a book-sized story open and the caret in it, and a budget of a few steps.
+    fn app_with_story() -> (DesignApp, designcraft_doc::StoryId) {
+        let mut d = Document::new(&NewDocument::default());
+        let layer = d.default_layer();
+        let rect = d.spreads[0].pages[0].margin_rect();
+        let text = (0..300).map(|i| format!("paragraph {i}")).collect::<Vec<_>>().join("\n");
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), rect, layer, &text, Default::default()).unwrap();
+        let mut app = DesignApp::new(Session::new(), crate::services::Services::default());
+        app.session.add_document(DocState::new(d, None));
+        app.run("text.select", json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+        (app, sid)
+    }
+
+    fn type_keys(app: &mut DesignApp, n: usize) {
+        for _ in 0..n {
+            app.run("text.insert", json!({"text": "x"})).unwrap();
+        }
+    }
+
+    fn one_step(app: &DesignApp, sid: designcraft_doc::StoryId) -> usize {
+        app.session.active().unwrap().doc.story(sid).unwrap().owned_bytes()
+    }
+
+    #[test]
+    fn the_status_bar_says_once_that_older_undo_steps_were_released() {
+        let (mut app, sid) = app_with_story();
+        app.session.set_history_budget(4 * one_step(&app, sid));
+        type_keys(&mut app, 2);
+        assert_eq!(app.ui.status, "", "nothing is released yet, so nothing is said");
+        assert!(!app.ui.history_trim_told);
+        type_keys(&mut app, 10);
+        assert_eq!(app.ui.status, HISTORY_TRIMMED, "the first release is said");
+        assert!(app.ui.history_trim_told);
+        // Other news takes the status bar; the release is not said again on the next keys.
+        app.status("Something else");
+        type_keys(&mut app, 30);
+        assert_eq!(app.ui.status, "Something else", "typing on, with steps released at every key, is silent");
+        assert!(!app.session.take_history_trimmed(), "the flag was drained by the notice, not left set");
+    }
+
+    #[test]
+    fn a_trim_outside_run_is_said_when_the_frame_polls() {
+        // Typing and pointer tools reach the session without `run`: the per-frame poll finds the flag.
+        let (mut app, _) = app_with_story();
+        app.session.set_history_budget(1);
+        for _ in 0..3 {
+            app.session.execute("text.insert", &json!({"text": "x"})).unwrap();
+        }
+        assert_eq!(app.ui.status, "");
+        app.announce_history_trim(false);
+        assert_eq!(app.ui.status, HISTORY_TRIMMED);
+    }
+
+    #[test]
+    fn a_run_that_fails_keeps_its_error_and_the_notice_comes_later_once() {
+        let (mut app, _) = app_with_story();
+        app.session.set_history_budget(1);
+        // The budget released steps, then a command fails: the error is what the status bar shows.
+        for _ in 0..3 {
+            app.session.execute("text.insert", &json!({"text": "x"})).unwrap();
+        }
+        let err = app.run("no.such.command", json!({})).unwrap_err();
+        assert_eq!(app.ui.status, err, "the error is not overwritten");
+        assert!(!app.ui.history_trim_told, "and the notice has not been used up");
+        // The frame poll leaves a status line alone as well.
+        app.announce_history_trim(false);
+        assert_eq!(app.ui.status, err);
+        // The next command that succeeds without a status line of its own says it, once.
+        type_keys(&mut app, 1);
+        assert_eq!(app.ui.status, HISTORY_TRIMMED);
+        app.status("Something else");
+        type_keys(&mut app, 5);
+        let _ = app.run("no.such.command", json!({}));
+        type_keys(&mut app, 5);
+        assert_ne!(app.ui.status, HISTORY_TRIMMED, "said once, not again");
     }
 }

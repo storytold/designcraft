@@ -443,3 +443,61 @@ fn the_count_does_not_mistake_a_new_document_for_a_dropped_one_at_its_address() 
     // Where the allocator never hands the address out again nothing was tested; say so.
     eprintln!("address reused in {reused} of 20 attempts");
 }
+
+#[test]
+fn the_budget_reports_a_trim_once_per_ask_and_a_step_limit_does_not() {
+    let mut s = Session::new();
+    let sid = open(&mut s, 300);
+    let one = story_bytes(&s, sid);
+    type_keys(&mut s, 3);
+    assert!(!s.take_history_trimmed(), "a budget that is not reached trims nothing");
+    // The step limit drops the oldest step too, but that is not the budget.
+    s.active_mut().unwrap().history.limit = 4;
+    type_keys(&mut s, 10);
+    assert_eq!(undo_depth(&s), 4);
+    assert!(!s.take_history_trimmed(), "the step limit is not a budget trim");
+    s.history_budget = 2 * one;
+    type_keys(&mut s, 1);
+    assert!(s.take_history_trimmed(), "the budget released a step");
+    assert!(!s.take_history_trimmed(), "asking clears it");
+    // The newest step stays however small the budget: every key releases the one before it.
+    s.history_budget = 1;
+    type_keys(&mut s, 3);
+    assert!(s.take_history_trimmed());
+    assert_eq!(undo_depth(&s), 1);
+}
+
+#[test]
+fn editing_one_document_reports_the_steps_it_released_from_another() {
+    let mut s = Session::new();
+    let a = open(&mut s, 300);
+    let one = story_bytes(&s, a);
+    s.history_budget = 6 * one;
+    type_keys(&mut s, 5);
+    let a_steps = undo_depth(&s);
+    let b = open(&mut s, 300);
+    assert!(!s.take_history_trimmed(), "opening a document trims nothing");
+    type_keys(&mut s, 20);
+    assert!(s.take_history_trimmed());
+    let docs = &s.docs;
+    let a_doc = docs.iter().find(|d| d.doc.story(a).is_some_and(|st| st.text.matches('x').count() == 5)).unwrap();
+    assert!(a_doc.history.undo.len() < a_steps, "document A lost older steps while B was edited");
+    assert_eq!(text(&s, b).matches('x').count(), 20);
+}
+
+#[test]
+fn asking_whether_history_was_trimmed_does_not_change_what_is_trimmed() {
+    let run = |ask: bool| {
+        let mut s = Session::new();
+        let sid = open(&mut s, 300);
+        s.history_budget = 5 * story_bytes(&s, sid);
+        for _ in 0..40 {
+            type_keys(&mut s, 1);
+            if ask {
+                s.take_history_trimmed();
+            }
+        }
+        (undo_depth(&s), s.history_bytes(), text(&s, sid))
+    };
+    assert_eq!(run(false), run(true));
+}

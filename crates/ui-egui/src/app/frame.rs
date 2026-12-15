@@ -26,6 +26,7 @@ impl DesignApp {
     pub(super) fn logic_tick(&mut self, ctx: &egui::Context) {
         self.update_screenshot_epoch(ctx);
         self.drain_control(ctx);
+        self.announce_history_trim(false);
         updates_ui::tick(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
         let _ = self.dialog_wake.set(ctx.clone());

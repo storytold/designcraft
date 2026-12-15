@@ -419,6 +419,13 @@ pub struct UiState {
     pub pending_urls: Vec<String>,
     #[serde(skip)]
     pub status: String,
+    /// The status bar already told this session that the history budget released older Undo
+    /// steps; it says so once and never again.
+    #[serde(skip)]
+    pub history_trim_told: bool,
+    /// The budget released steps and the notice is waiting for a status bar it may use.
+    #[serde(skip)]
+    pub history_trim_pending: bool,
     #[serde(skip)]
     pub dialog: Option<dialogs::Dialog>,
     #[serde(skip)]
@@ -538,6 +545,8 @@ impl Default for UiState {
             about_tab: 0,
             pending_urls: Vec::new(),
             status: String::new(),
+            history_trim_told: false,
+            history_trim_pending: false,
             dialog: None,
             palette: None,
             flyout: None,

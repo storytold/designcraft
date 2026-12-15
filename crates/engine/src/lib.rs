@@ -644,6 +644,9 @@ pub struct Session {
     /// What the undo and redo steps of all open documents together may keep alive, in bytes of
     /// story data ([`HISTORY_BUDGET`] unless a test sets another); see [`Session::history_bytes`].
     pub(crate) history_budget: usize,
+    /// The budget dropped an undo step since [`Self::take_history_trimmed`] last asked. One flag,
+    /// not a count: the UI shows one notice per session and nothing is kept per step.
+    history_trimmed: bool,
     /// A step was recorded since the outermost guarded command began: check the budget when it
     /// commits.
     pub(crate) history_pushed: bool,
@@ -689,6 +692,7 @@ impl Session {
             link_checks: Default::default(),
             guard_history: Vec::new(),
             history_budget: HISTORY_BUDGET,
+            history_trimmed: false,
             history_pushed: false,
             ui_requests: vec![],
             loaded: None,
@@ -1086,7 +1090,22 @@ impl Session {
             let docs = &self.docs;
             let Some(i) = (0..docs.len()).filter(|&i| docs[i].history.undo.len() > 1).max_by_key(|&i| docs[i].acct_undo_bytes()) else { break };
             total -= self.docs[i].acct_evict_front();
+            self.history_trimmed = true;
         }
+    }
+
+    /// Set the history budget, in bytes. For tests that need a budget they can reach.
+    #[doc(hidden)]
+    pub fn set_history_budget(&mut self, bytes: usize) {
+        self.history_budget = bytes;
+    }
+
+    /// Whether the history budget dropped an undo step (of any open document, which may not be the
+    /// one being edited) since this was last called; asking clears it. The step limit
+    /// ([`History::limit`]) does not count: that one only ever drops the edited document's own oldest
+    /// step.
+    pub fn take_history_trimmed(&mut self) -> bool {
+        std::mem::take(&mut self.history_trimmed)
     }
 
     /// Story bytes the undo and redo steps of all open documents keep alive beyond the documents
