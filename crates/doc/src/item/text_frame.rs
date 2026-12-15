@@ -329,7 +329,8 @@ pub enum WrapSide {
 pub enum ContourType {
     /// The placed graphic's rectangle (within the frame).
     BoundingBox,
-    /// Edges detected in the image. Composition follows the frame path.
+    /// The outline of the image's pixels darker than 255 minus the threshold over white (a
+    /// picture on a light background).
     DetectEdges,
     /// The image's alpha channel. Composition follows the outline of the image's visible pixels.
     AlphaChannel,
@@ -357,11 +358,13 @@ pub struct TextWrap {
     /// item transforms it with the path; other path edits keep it as it is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<PathData>,
-    /// Contour Options › Include Inside Edges: an Alpha Channel contour also lets text into the
-    /// transparent holes it encloses (off: holes are blocked with the shape around them).
+    /// Contour Options › Include Inside Edges: an Alpha Channel or Detect Edges contour also lets
+    /// text into the transparent (or light) holes it encloses (off: holes are blocked with the
+    /// shape around them).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub inside_edges: bool,
-    /// Alpha Channel contour: pixels more opaque than this (0..254) count as the image.
+    /// Alpha Channel contour: pixels more opaque than this (0..254) count as the image. Detect
+    /// Edges: pixels darker than 255 minus this, over white.
     #[serde(skip_serializing_if = "is_default_alpha_threshold")]
     pub alpha_threshold: u8,
 }
@@ -391,6 +394,17 @@ impl Default for TextWrap {
 impl TextWrap {
     pub fn is_default(&self) -> bool {
         *self == TextWrap::default()
+    }
+
+    /// For a contour wrap that follows an outline traced from a raster's pixels: whether it is
+    /// traced from the image's edges (Detect Edges) rather than its alpha (Alpha Channel). None
+    /// for other wraps.
+    pub fn traced(&self) -> Option<bool> {
+        match (self.mode, self.contour) {
+            (WrapMode::Contour, ContourType::AlphaChannel) => Some(false),
+            (WrapMode::Contour, ContourType::DetectEdges) => Some(true),
+            _ => None,
+        }
     }
 }
 
