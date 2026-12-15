@@ -160,8 +160,8 @@ impl DataMergeControls {
                 craft_ui_widgets::display::Text::new(name.to_owned()).show(ui);
             }
             let field = match length {
-                // Shown in the ruler unit and read in any unit ("5mm"); a unit the framework has no kind for (picas,
-                // Q) shows in points.
+                // Shown in the ruler unit, and reads mm, cm, in and pt ("5mm"); a ruler unit the framework has no kind for
+                // (picas, Q) shows in points.
                 Some(unit) => {
                     let shown = crate::framework_transform::unit_kind(unit).unwrap_or(UnitKind::Points);
                     NumberField::length(name.to_owned(), Bind::given(Some(value)), LengthUnits::new(UnitKind::Points, shown, 72.0))

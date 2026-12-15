@@ -150,7 +150,7 @@ pub(super) fn number_edit(ui: &mut Ui, salt: &str, label: &str, shown: Option<f6
     if spec.whole {
         field = field.snap_typed(true).fixed_decimals(0).commit_decimals(0);
     }
-    // A points field reads a typed length in any unit ("5mm", "1p").
+    // A points field reads a length typed in mm, cm, in or pt ("5mm").
     match spec.unit.as_deref() {
         Some("pt") => field = field.lengths(LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0)),
         Some(unit) => field = field.unit(unit.to_owned()),

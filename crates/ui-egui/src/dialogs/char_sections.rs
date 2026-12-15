@@ -52,7 +52,7 @@ fn number(ui: &mut Ui, d: &mut Dialog, cf: &CharFields, key: &str, spec: Spec<'_
         .id_salt(("char_number", key))
         .range(range.0..=range.1)
         .step_arrows(StepArrows::Leading);
-    // A points field reads a typed length in any unit ("5mm", "1p"), as the Leading field beside it does.
+    // A points field reads a length typed in mm, cm, in or pt ("5mm"), as the control bar's points fields do.
     match unit {
         Some("pt") => field = field.lengths(LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0)),
         Some(unit) => field = field.unit(unit),
