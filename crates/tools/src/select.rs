@@ -1447,7 +1447,7 @@ impl SelectionTool {
                 self.guides.clear();
                 vec![Action::Preview(
                     "transform.resize".into(),
-                    json!({"ids": [id.0], "from": rect_json(from), "to": rect_json(to), "own": true, "content": ev.mods.cmd}),
+                    json!({"ids": [id.0], "from": rect_json(from), "to": rect_json(to), "own": true, "content": ev.mods.cmd || self.free}),
                 )]
             }
             Drag::AnchoredContent { sel, start, canvas_to_frame, scale_frame } => {

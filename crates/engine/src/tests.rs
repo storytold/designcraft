@@ -2256,6 +2256,20 @@ fn free_transform_scales_with_contents_rotates_reflects_shears_and_moves() {
     assert!(near(corners(&s)[0], 100.0, 150.0), "{:?}", corners(&s));
     s.execute("edit.undo", &json!({})).unwrap();
     assert!(near(corners(&s)[0], 100.0, 100.0) && (item(&s).bounds().width() - 200.0).abs() < 1e-6, "every gesture undoes in one step");
+    // A turned frame scales along its own axes, the picture with it.
+    s.execute("transform.rotate", &json!({"ids": [f], "angle": 30})).unwrap();
+    let spread_graphic_w = |s: &Session| {
+        let it = item(s);
+        let [a, b, ..] = (it.xf * it.graphic().unwrap().xf).as_coeffs();
+        a.hypot(b)
+    };
+    let (turned, g0) = (item(&s).xf, spread_graphic_w(&s));
+    let from = turned * designcraft_geom::Point::new(300.0, 200.0);
+    let to = turned * designcraft_geom::Point::new(400.0, 200.0);
+    drag(&mut s, at(from.x, from.y), at(to.x, to.y), none);
+    assert!(spread_graphic_w(&s) > g0 * 1.2, "the picture in a turned frame scales with it: {g0} → {}", spread_graphic_w(&s));
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
     // The picture selected (Direct Selection), then Free Transform: the frame's handles work.
     s.set_tool("directSelection");
     s.execute("selection.set", &json!({"ids": [f], "content": true})).unwrap();
