@@ -242,11 +242,21 @@ pub(super) fn sample_color(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // The objects being coloured are left out, so a selected object over the point doesn't tint
     // its own sample.
-    let hidden = if p.get("ids").is_some() || p.get("id").is_some() || st.selection.text.is_none() {
+    let mut hidden = if p.get("ids").is_some() || p.get("id").is_some() || st.selection.text.is_none() {
         crate::cmd::targets(s, p).unwrap_or_default()
     } else {
         vec![]
     };
+    // The sampled image, and every group or frame holding it, stays: leaving it out would sample
+    // the bare paper instead of the image.
+    if let Some(loc) = st.doc.find(from) {
+        let mut keep = vec![from];
+        keep.extend(
+            (1..=loc.path.len())
+                .filter_map(|n| st.doc.item_at(&designcraft_doc::ItemLoc { spread: loc.spread, path: loc.path[..n].to_vec() }).map(|it| it.id)),
+        );
+        hidden.retain(|id| !keep.contains(id));
+    }
     let color = shown_color_at(&st.doc, &s.cache, sr, at, hidden).unwrap_or(file_color);
     let hex = color.to_hex();
     let mut params = p.clone();
@@ -261,7 +271,8 @@ pub(super) fn sample_color(s: &mut Session, p: &Value) -> Result<Value> {
 /// file's pixel changed by what the page does to it (a swatch applied to a greyscale image, its
 /// opacity and effects, text and strokes over it), without the `hidden` objects. Blacks show as
 /// rich black and transparency blends in the document's blend space, as the canvas shows them by
-/// default; Proof Colors is not applied. None where nothing was drawn.
+/// default; Proof Colors and Preview mode are not followed (non-printing objects are drawn too).
+/// None where nothing was drawn.
 fn shown_color_at(
     d: &designcraft_doc::Document,
     cache: &designcraft_compose::Cache,

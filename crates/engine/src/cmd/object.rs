@@ -166,7 +166,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Apply Attributes (Eyedropper)",
             [],
             None,
-            "{from: id, ids?, target?: fill|stroke} — copy fill, stroke, corners, opacity, effects, wrap; with text selected and no ids, the text takes from's fill colour (its stroke colour with target stroke)",
+            "{from: id, ids?, target?: fill|stroke} — copy fill, stroke, corners, opacity, effects, wrap; with text selected, no ids or id and no objects selected, the text takes from's fill colour (its stroke colour with target stroke)",
             has_text_or_selection,
             match_attributes
         ),
@@ -2783,6 +2783,11 @@ pub(super) fn match_attributes(s: &mut Session, p: &Value) -> Result<Value> {
         // A stroke of no weight shows nothing to pick up.
         if swatch.is_empty() || (if stroke { src.stroke.is_none() } else { src.fill.is_none() }) {
             return Err(bad(ID, if stroke { "the clicked object has no stroke colour" } else { "the clicked object has no fill colour" }));
+        }
+        // A shape can still name a deleted swatch; say so here, not as the text command's error.
+        if st.doc.swatch(swatch).is_none() {
+            let which = if stroke { "stroke" } else { "fill" };
+            return Err(bad(ID, format!("the clicked object's {which} swatch `{swatch}` is no longer in the document")));
         }
         let attrs = if stroke { json!({"stroke": swatch, "strokeTint": tint}) } else { json!({"fill": swatch, "fillTint": tint}) };
         return crate::cmd::text::format_chars(s, &attrs);

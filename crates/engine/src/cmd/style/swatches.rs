@@ -708,6 +708,31 @@ mod sample_color_tests {
         assert!(blue > red.saturating_add(60) && blue > green.saturating_add(20), "blue, not the file's black: {r}");
     }
 
+    /// The image being sampled stays in the render even when it is selected or named in `ids`.
+    #[test]
+    fn the_eyedropper_samples_an_image_that_is_itself_selected() {
+        let (mut s, image) = session_with_image();
+        s.execute("selection.set", &json!({"ids": [image]})).unwrap();
+        let r = s.execute("color.sample", &json!({"at": [180, 100], "target": "stroke"})).unwrap();
+        assert_eq!(r["color"], "#0000ff", "{r}");
+        let r = s.execute("color.sample", &json!({"at": [180, 100], "target": "stroke", "ids": [image]})).unwrap();
+        assert_eq!(r["color"], "#0000ff", "{r}");
+    }
+
+    #[test]
+    fn a_shape_naming_a_deleted_swatch_is_refused_for_selected_text_without_a_text_command_hint() {
+        let (mut s, _) = session_with_image();
+        let f = s.execute("frame.create", &json!({"rect": [300, 300, 500, 360], "content": "text", "text": "Hi"})).unwrap();
+        let story = s.doc().unwrap().doc.item(ItemId(f["id"].as_u64().unwrap())).unwrap().text_frame().unwrap().story;
+        s.execute("swatch.create", &json!({"name": "Gone", "color": {"c": 100, "m": 0, "y": 0, "k": 0}})).unwrap();
+        let rect = s.execute("frame.create", &json!({"rect": [300, 400, 400, 500]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.fill", &json!({"swatch": "Gone", "ids": [rect]})).unwrap();
+        s.execute("swatch.delete", &json!({"name": "Gone"})).unwrap();
+        s.execute("text.select", &json!({"story": story.0, "anchor": 0, "focus": 2})).unwrap();
+        let e = s.execute("object.matchAttributes", &json!({"from": rect})).unwrap_err().to_string();
+        assert!(e.contains("Gone") && !e.contains("type.char") && !e.contains("swatch.create"), "{e}");
+    }
+
     #[test]
     fn a_caret_takes_the_sample_for_typing_and_nothing_to_sample_is_refused() {
         let (mut s, _) = session_with_image();
