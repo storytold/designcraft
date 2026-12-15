@@ -701,7 +701,7 @@ fn only_decodes_the_canvas_drew_as_pending_render_it_again() {
     assert!(settled(&h), "the canvas renders the placed image again once it has decoded");
 
     let token = h.state().app.canvas.token;
-    let links = designcraft_doc::asset_data::link_generation();
+    let links = h.state().app.canvas.shown.map(|s| s.links);
     let before = designcraft_render::images::generation();
     let elsewhere = designcraft_doc::AssetData::embedded(png(97));
     let _ = designcraft_render::images::mip_now(&elsewhere, 0, 100.0, 1.0);
@@ -718,7 +718,7 @@ fn only_decodes_the_canvas_drew_as_pending_render_it_again() {
         h.run_steps(1);
     }
     // A link check in a test running beside this one renders the canvas again, rightly.
-    if designcraft_doc::asset_data::link_generation() == links {
+    if Some(designcraft_doc::asset_data::link_generation()) == links {
         assert_eq!(h.state().app.canvas.token, token, "no render for an image the canvas doesn't show");
     }
 }
