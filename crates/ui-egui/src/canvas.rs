@@ -25,6 +25,7 @@ mod place_cursor;
 mod render;
 mod rulers;
 mod scroll;
+mod swatch_drop;
 mod text_overlay;
 mod tool_overlays;
 mod view;
@@ -320,6 +321,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             fit(app, rect, "spread");
         }
         handle_input(app, ui, &resp, rect);
+        swatch_drop::take(app, ui, rect, screen);
         view::follow_caret(app, ui.ctx(), rect);
     }
     if bars {
