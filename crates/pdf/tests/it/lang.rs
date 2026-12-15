@@ -183,3 +183,27 @@ fn a_list_label_in_another_language_does_not_outvote_untagged_text() {
     let bytes = tagged_as(&d, designcraft_pdf::Standard::None);
     assert_eq!(catalog_language(&bytes).as_deref(), Some("de-DE"));
 }
+
+#[test]
+fn text_that_draws_nothing_does_not_count_towards_the_catalog_language() {
+    // 100 German letters with no fill and no stroke, then 10 painted English ones.
+    let (german, english) = ("der Haus ".repeat(12)[..100].to_string(), "the book ".repeat(2)[..10].to_string());
+    let text = format!("{german}{english}");
+    let catalog = |painted: bool| {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(50.0, 50.0, 500.0, 400.0), lid, &text, ParaFormat::default()).unwrap();
+        let story = d.story_mut(sid).unwrap();
+        story.format_chars(0..german.len(), |f| {
+            f.over.language = Some("de-DE".into());
+            if !painted {
+                f.over.fill = Some(designcraft_color::swatch::NONE.into());
+                f.over.stroke = Some(designcraft_color::swatch::NONE.into());
+            }
+        });
+        story.format_chars(german.len()..text.len(), |f| f.over.language = Some("en-US".into()));
+        catalog_language(&tagged_as(&d, designcraft_pdf::Standard::None))
+    };
+    assert_eq!(catalog(false).as_deref(), Some("en-US"), "the unpainted German is not text that is shown");
+    assert_eq!(catalog(true).as_deref(), Some("de-DE"), "painted, the German is most of the text");
+}

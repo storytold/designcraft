@@ -75,8 +75,9 @@ fn is_marker(c: char) -> bool {
 #[cfg(test)]
 thread_local!(pub(crate) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
-/// Can `b` join the run `a` is in? A missing glyph (.notdef) is a run of its own.
-fn same_run(a: &PlacedGlyph, b: &PlacedGlyph) -> bool {
+/// Can `b` join the run `a` is in? A missing glyph (.notdef) is a run of its own. With
+/// `by_language`, so is a glyph in another language.
+fn same_run(a: &PlacedGlyph, b: &PlacedGlyph, by_language: bool) -> bool {
     #[cfg(test)]
     COMPARED.with(|c| c.set(c.get() + 1));
     b.visible
@@ -84,14 +85,17 @@ fn same_run(a: &PlacedGlyph, b: &PlacedGlyph) -> bool {
         && b.gid != 0
         && a.face.id() == b.face.id()
         && a.style == b.style
+        && (!by_language || a.lang == b.lang)
         && (a.sx - b.sx).abs() < 1e-9
         && (a.sy - b.sy).abs() < 1e-9
 }
 
-/// End of the run of `gs` that starts at `i`.
-fn run_end(ft: &FrameText, gs: &[PlacedGlyph], i: usize) -> usize {
+/// End of the run of `gs` that starts at `i`: one scan, which stops at the first change of font,
+/// style or scale (or of language, with `by_language`), so each glyph is looked at about once
+/// however often the run boundaries come.
+fn run_end(ft: &FrameText, gs: &[PlacedGlyph], i: usize, by_language: bool) -> usize {
     let mut j = i + 1;
-    while j < gs.len() && same_run(&gs[i], &gs[j]) && !(ft.vertical && (gs[j].upright || gs[j].tcy.is_some())) {
+    while j < gs.len() && same_run(&gs[i], &gs[j], by_language) && !(ft.vertical && (gs[j].upright || gs[j].tcy.is_some())) {
         j += 1;
     }
     j
@@ -110,19 +114,9 @@ fn tagged_run_end(gs: &[PlacedGlyph], i: usize, j: usize, text: &str) -> usize {
     if mark(i) { i + 1 } else { (i + 1..j).find(|&k| gs.get(k).is_some_and(|g| g.list_label) || mark(k)).unwrap_or(j) }
 }
 
-/// A tagged run ends where the language changes.
-fn language_end(gs: &[PlacedGlyph], i: usize, j: usize) -> usize {
-    let language = |k: usize| gs.get(k).and_then(|g| g.lang);
-    let first = language(i);
-    (i + 1..j).find(|&k| language(k) != first).unwrap_or(j)
-}
-
-/// End of the tagged run of `gs` that starts at `i`. The language boundary comes first, so that
-/// the other scans stop there: text that changes language often would otherwise have each run
-/// look through the rest of its line for where the font changes.
+/// End of the tagged run of `gs` that starts at `i`.
 fn tagged_end(ft: &FrameText, gs: &[PlacedGlyph], i: usize, text: &str) -> usize {
-    let end = language_end(gs, i, gs.len());
-    tagged_run_end(gs, i, run_end(ft, &gs[..end], i), text)
+    tagged_run_end(gs, i, run_end(ft, gs, i, true), text)
 }
 
 /// Clusters of several glyphs (a base and its marks, as in pointed Hebrew) map glyph by glyph
@@ -288,15 +282,18 @@ impl Exporter<'_> {
                 // A run in another language than its paragraph says so. A list label does not:
                 // its glyphs carry the paragraph style's language, not the item's.
                 let language = g0.lang.filter(|l| !g0.list_label && Some(*l) != languages.para(pi));
-                if let (Some(tag), Some(st)) = (g0.lang, self.doc.story(sid)) {
+                let id = s.start_tagged(ContentTag::Span(SpanTag::empty().with_lang(language)));
+                let drawn = self.run(s, cs, gs, baseline, story);
+                s.end_tagged();
+                // Only text that is drawn counts towards the document's language.
+                if let (true, Some(tag), Some(st)) = (drawn, g0.lang, self.doc.story(sid)) {
                     self.languages.add(tag, gs.iter().map(|g| crate::lang::weight(&st.text, g)).sum());
                 }
-                let id = s.start_tagged(ContentTag::Span(SpanTag::empty().with_lang(language)));
-                self.run(s, cs, gs, baseline, story);
-                s.end_tagged();
                 self.para_tags.entry((sid, pi)).or_default().push(ParaTag { first, id, list_label: g0.list_label });
             }
-            None => self.run(s, cs, gs, baseline, story),
+            None => {
+                self.run(s, cs, gs, baseline, story);
+            }
         }
     }
 
@@ -324,7 +321,7 @@ impl Exporter<'_> {
             }
             let j = match self.tag_story {
                 Some(_) => tagged_end(ft, gs, i, story),
-                None => run_end(ft, gs, i),
+                None => run_end(ft, gs, i, false),
             };
             self.tagged_run(s, cs, &gs[i..j], l.para, l.baseline, story);
             i = j;
@@ -613,7 +610,8 @@ impl Exporter<'_> {
         (text, ranges)
     }
 
-    fn run(&mut self, s: &mut Surface, cs: &ComposedStory, glyphs: &[PlacedGlyph], baseline: f64, story: &str) {
+    /// Draws a run; false when it has neither fill nor stroke and so draws nothing.
+    fn run(&mut self, s: &mut Surface, cs: &ComposedStory, glyphs: &[PlacedGlyph], baseline: f64, story: &str) -> bool {
         let g0 = &glyphs[0];
         let st = &cs.styles[g0.style as usize];
         let face = g0.face;
@@ -632,7 +630,7 @@ impl Exporter<'_> {
             None
         };
         if fill.is_none() && stroke.is_none() {
-            return;
+            return false;
         }
         let fill_op = fill.is_some() && self.overprints(&st.fill, st.fill_tint, st.overprint_fill);
         let stroke_op = stroke.is_some() && self.overprints(&st.stroke, st.stroke_tint, st.overprint_stroke);
@@ -671,6 +669,7 @@ impl Exporter<'_> {
         if overprint {
             s.pop();
         }
+        true
     }
 
     /// A run as real text.
