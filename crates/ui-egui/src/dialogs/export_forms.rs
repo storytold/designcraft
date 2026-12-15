@@ -235,6 +235,8 @@ fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
     let sequences = captioned(&lang, &[("all", "All"), ("odd", "Odd Pages"), ("even", "Even Pages")]);
     let scalings = captioned(&lang, &[("shrinkToFit", "Shrink to Fit"), ("exact", "Actual Size")]);
+    // The shared print panel's words (craft-print `PrintWords`), so moving onto it changes no caption.
+    let sides = captioned(&lang, &[("default", "Printer default"), ("off", "One-sided"), ("longEdge", "Long edge"), ("shortEdge", "Short edge")]);
     let standards = captioned(&lang, &[("none", "None"), ("x1a", "PDF/X-1a:2003"), ("x4", "PDF/X-4")]);
     let flatteners = captioned(&lang, &[("", "None"), ("high", "High Resolution"), ("medium", "Medium Resolution"), ("low", "Low Resolution")]);
     let printers: Vec<(String, String)> = d
@@ -325,6 +327,7 @@ fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         GroupBox::new(tr("Setup"), None).id_salt("print_setup").show(ui, |ui, _| {
             FieldGroup::new(tr("Setup")).id_salt("print_setup_fields").show(ui, |ui, _| {
                 field(ui, &tr("Scaling:"), "scaling", |ui| select(ui, d, "scaling", &tr("Scaling:"), &scalings, true));
+                field(ui, &tr("Two-sided:"), "duplex", |ui| select(ui, d, "duplex", &tr("Two-sided:"), &sides, true));
             });
         });
         // Expand legacy `marks: true` into the individual checkboxes so the UI matches what
@@ -446,6 +449,7 @@ mod tests {
         kit::click(&mut h, CHECK, "Page Information", 0);
         kit::type_and_commit(&mut h, "Weight:", 0, "0.5 pt");
         kit::type_and_commit(&mut h, "Offset:", 0, "8 pt");
+        kit::pick(&mut h, "Two-sided:", "Short edge");
         kit::pick(&mut h, "Standard:", "PDF/X-4");
         kit::pick(&mut h, "Transparency Flattener:", "Medium Resolution");
         kit::click(&mut h, CHECK, "Compress images", 0);
@@ -464,6 +468,7 @@ mod tests {
         assert_eq!(params["sequence"], "odd");
         assert_eq!(params["reverseOrder"], true);
         assert_eq!(params["scaling"], "exact");
+        assert_eq!(params["duplex"], "shortEdge");
         assert_eq!(params["marks"], json!({"crop": true, "bleed": false, "pageInfo": true, "weight": 0.5, "offset": 8.0}));
         assert_eq!(params["bleed"], true);
         assert_eq!(params["standard"], "x4");
@@ -482,6 +487,7 @@ mod tests {
                 command.contains(&"fit-to-page=false") || command.contains(&"scaling=exact"),
                 "Actual Size scaling must reach craft-print: {command:?}"
             );
+            assert!(command.iter().any(|c| c.ends_with("two-sided-short-edge")), "the Two-sided choice must reach craft-print: {command:?}");
         }
 
         h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("status".into(), json!("No printer is available"));
