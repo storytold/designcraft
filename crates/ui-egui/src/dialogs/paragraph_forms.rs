@@ -190,11 +190,22 @@ pub(super) fn nested_styles(lang: &str, ui: &mut Ui, d: &mut Dialog, a: &Attrs, 
     Stack::new().id_salt("nested_styles").fill_width().show(ui, |ui, _| {
         GroupBox::new(tr("Drop Caps"), None).id_salt("drop_caps_box").show(ui, |ui, _| {
             FieldGroup::new(tr("Drop Caps")).id_salt("drop_caps_fields").show(ui, |ui, _| {
+                let lines = a.get(d, "dropCapLines");
                 for (caption, key, most) in [
                     ("Lines:", "dropCapLines", designcraft_compose::MAX_DROP_CAP_LINES),
                     ("Characters:", "dropCapChars", designcraft_compose::MAX_DROP_CAP_CHARS),
                 ] {
                     field(ui, &tr(caption), key, |ui| number(ui, d, a, key, &tr(caption), &Spec::whole(0.0, f64::from(most)), true));
+                }
+                // Lines alone set no drop cap: lines set while there are no characters bring one.
+                let now = a.get(d, "dropCapLines");
+                if now != lines
+                    && let Some(v) = now.as_u64()
+                {
+                    let edit = crate::panels::properties::drop_cap_attrs("dropCapLines", v, a.get(d, "dropCapChars").as_f64());
+                    if let Some(chars) = edit.get("dropCapChars") {
+                        a.set(d, "dropCapChars", chars.clone());
+                    }
                 }
                 field(ui, &tr("Character Style:"), "dropCapStyle", |ui| {
                     let placeholder = Some(crate::i18n::style_name(lang, &style).to_string());

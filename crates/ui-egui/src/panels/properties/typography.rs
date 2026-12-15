@@ -272,12 +272,19 @@ pub(crate) fn para_field_min(key: &str) -> f64 {
     if matches!(key, "firstLineIndent" | "lastLineIndent") { -10_000.0 } else { 0.0 }
 }
 
+/// The paragraph attributes a drop cap field sets to `v`: lines set while the paragraph has no drop cap
+/// characters (`chars` 0) also set one character, as lines alone set no drop cap.
+pub(crate) fn drop_cap_attrs(key: &str, v: u64, chars: Option<f64>) -> Value {
+    if key == "dropCapLines" && v > 0 && chars == Some(0.0) { json!({key: v, "dropCapChars": 1}) } else { json!({key: v}) }
+}
+
 /// The Character and Paragraph panels on the craft UI framework: every control a framework component over the engine commands.
 mod framework {
     use super::{
         Align, DIGIT_OPTIONS, DesignApp, FIELD_H, GRID_BUTTONS, PANEL_FIELD_W, PARA_ALIGNS, PARA_DECORATIONS, PARA_ROWS, ParagraphAction,
-        SAME_STYLE_SPACING, Ui, Value, axis_step, block, caption_width, digit_label, direction_attrs, direction_icon, full_width, json,
-        para_field_min, paragraph_menu_rows, run_paragraph_action, show_typography_panel, sub, text_attrs, units, usable_axes, variable_font_style,
+        SAME_STYLE_SPACING, Ui, Value, axis_step, block, caption_width, digit_label, direction_attrs, direction_icon, drop_cap_attrs, full_width,
+        json, para_field_min, paragraph_menu_rows, run_paragraph_action, show_typography_panel, sub, text_attrs, units, usable_axes,
+        variable_font_style,
     };
     use crate::framework_transform::{
         Artwork, Letters, MenuRow, Number, Quantity, caption, check, choice, font_style_select, icon_button, icon_number, icon_toggle,
@@ -669,7 +676,8 @@ mod framework {
             let label = tr(tip);
             let n = Number::new(&label, p[key].as_f64(), Quantity::Plain { decimals: 0 }).range(0.0, max as f64);
             if let Some(Some(v)) = icon_number(ui, icon_at, field_at, id, artwork, n) {
-                let _ = app.run("type.para", json!({"attrs": {key: (v.max(0.0) as u64).min(max as u64)}}));
+                let v = (v.max(0.0) as u64).min(max as u64);
+                let _ = app.run("type.para", json!({"attrs": drop_cap_attrs(key, v, p["dropCapChars"].as_f64())}));
             }
         }
         // Shading and Border: on or off at the left; at the right the Paragraph Borders and Shading dialog on its tab
