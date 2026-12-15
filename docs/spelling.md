@@ -10,7 +10,7 @@ document's user dictionary. **[No Language]** text is not checked. A language wi
 available is not checked either: its words get no marks, which doesn't mean they are correct.
 
 - **Edit > Spelling > Dynamic Spelling** underlines misspelled words as you type. A story is checked
-  again only when its text, its styles, the user dictionary or the dictionaries change.
+  again only when its text or styles change, or after Add to Dictionary or Ignore All.
 - **Right-clicking a misspelled word** while typing (with the caret in it, or with exactly that word
   selected) opens the menu with up to six suggestions, then **Ignore All** and **Add to Dictionary**.
   A word with nothing close in the dictionary shows **No Suggestions**. In text whose language has
@@ -30,11 +30,12 @@ Hunspell dictionaries are looked for in this order:
 
 1. The `dictionaries` folder in DesignCraft's settings folder. DesignCraft doesn't create it; add
    the folder and put the `.aff` and `.dic` files in it (for example `fr_FR.aff` and `fr_FR.dic`).
-   It isn't read when `DESIGNCRAFT_NO_PREFS` is set.
+   It isn't read when `DESIGNCRAFT_NO_PREFS` is set. A Nightly build uses its own settings folder.
 2. The other places `craft-proof` documents, including the system's Hunspell and LibreOffice
    dictionaries.
 
-The web build has no dictionaries folder and reads no system dictionaries: only English is checked
+Dictionaries are found when DesignCraft starts: a dictionary added while it runs is read after a
+restart. The web build has no dictionaries folder and reads no system dictionaries: only English is checked
 there. Hyphenation doesn't use these dictionaries; it keeps its own patterns.
 
 ## Limits
@@ -50,6 +51,6 @@ there. Hyphenation doesn't use these dictionaries; it keeps its own patterns.
 | `spelling.check {story?, suggestions?}` | Lists misspelled words with their language and suggestions |
 | `spelling.at {story, at}` | The language of the run at a byte offset, whether it is checked, and the misspelling there, if any |
 | `spelling.status {}` | The languages the document's text uses and whether each is checked |
-| `spelling.change {story, start, end, to}` | Replaces a word; a selection on it follows the new text |
+| `spelling.change {story, start, end, to, word?}` | Replaces a word; a selection on it follows the new text. With `word`, refused when the text there differs |
 | `spelling.addWord {word}` | Adds to the document's user dictionary |
 | `spelling.ignoreWord {word}` | Ignore All, for this app session |
