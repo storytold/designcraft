@@ -73,7 +73,11 @@ pub(super) fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
         let index = s.active_index().ok_or(EngineError::NoDocument)?;
         crate::recovery::discard_document(s, index, recovery_dir.as_deref());
         s.prefs.note_recent_file(&path);
-        crate::cmd::book::finish_toc_save(s)?;
+        // The document is written; a Book TOC freshness that could not be recorded is a warning.
+        if let Some(warning) = crate::cmd::book::finish_toc_save(s) {
+            warnings.push(warning.clone());
+            return Ok(json!({"path": path, "bytes": bytes.len(), "warnings": warnings, "bookTocWarning": warning}));
+        }
     }
     Ok(json!({"path": path, "bytes": bytes.len(), "warnings": warnings}))
 }

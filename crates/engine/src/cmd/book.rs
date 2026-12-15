@@ -407,13 +407,27 @@ pub(crate) use toc::PendingToc;
 #[cfg(not(target_arch = "wasm32"))]
 /// Generate (`params`) or update the active document's Entire Book table of contents through
 /// bounded Book stabilization; `all` also regenerates the document's other tables in each pass.
-pub(super) fn active_toc(s: &mut Session, params: Option<&Value>, all: bool) -> Result<Value> {
-    toc::active(s, params, all)
+/// `consent` carries `allowOutside` for chapters outside the book's folder.
+pub(super) fn active_toc(s: &mut Session, params: Option<&Value>, consent: &Value, all: bool) -> Result<Value> {
+    toc::active(s, params, consent, all)
 }
 
+/// After the active document was saved: records Book TOC freshness it confirmed, or why that
+/// failed (a warning for the save's result).
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn finish_toc_save(s: &mut Session) -> Result<()> {
+pub(crate) fn finish_toc_save(s: &mut Session) -> Option<String> {
     toc::finish_save(s)
+}
+
+/// Why Entire Book TOC work waits on Update Numbering when only the TOC document's save is left.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn pending_toc_save(s: &Session) -> Option<String> {
+    toc::pending_save(s)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn pending_toc_save(_: &Session) -> Option<String> {
+    None
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -452,14 +466,14 @@ fn refresh_available(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-fn refresh_toc(s: &mut Session) -> Result<Value> {
+fn refresh_toc(s: &mut Session, p: &Value) -> Result<Value> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        toc::refresh(s)
+        toc::refresh(s, p)
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = s;
+        let _ = (s, p);
         Err(bad("book.refreshToc", "books need a file system"))
     }
 }
@@ -703,13 +717,15 @@ pub fn specs() -> Vec<CommandSpec> {
             s.book = Some(b);
             ok()
         }),
-        cmd!(query "book.list", "Book", [], None, "{} → {path, styleSource, documents: [{path, pages, firstPage}]}", has_book, |s, _| {
+        cmd!(query "book.list", "Book", [], None, "{} → {path, styleSource, documents: [{path (as the book stores it), file (resolved against the book's folder), pages, firstPage}]}", has_book, |s, _| {
             let b = s.book.as_ref().ok_or_else(no_book)?;
             let mut first = 1usize;
             let mut docs = Vec::new();
             for p in &b.documents {
-                let pages = chapter(b, p).and_then(|p| load(&p)).map(|d| d.page_count()).unwrap_or(0);
-                docs.push(json!({"path": p, "pages": pages, "firstPage": first}));
+                let file = chapter(b, p);
+                let pages = file.as_ref().map_err(|e| EngineError::Other(e.to_string())).and_then(|p| load(p)).map(|d| d.page_count()).unwrap_or(0);
+                let file = file.unwrap_or_else(|_| p.clone());
+                docs.push(json!({"path": p, "file": file, "pages": pages, "firstPage": first}));
                 first = first.saturating_add(pages);
             }
             Ok(json!({"path": b.path, "styleSource": b.style_source, "numberingNeedsUpdate": b.numbering_needs_update, "documents": docs}))
@@ -727,13 +743,13 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "book.syncStyles", "Synchronize Book", [], None, "{allowOutside?: bool} — paragraph and character styles and swatches of the style source go into every document (by name) (chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {synced, outsideFolder}", has_book, |s, p| {
             sync_styles(s, p)
         }),
-        cmd!(query "book.outsideFolder", "Chapters Outside the Book's Folder", [], None, "{command?: \"book.paginate\"|\"book.syncStyles\"} — the chapters that update would rewrite outside the book's own folder, links resolved, to ask about first (default book.paginate, which writes them all) → {chapters}", has_book, |s, p| {
+        cmd!(query "book.outsideFolder", "Chapters Outside the Book's Folder", [], None, "{command?: \"book.paginate\"|\"book.syncStyles\"|\"book.refreshToc\"} — the chapters that update would rewrite outside the book's own folder, links resolved, to ask about first (default book.paginate, which writes them all, as book.refreshToc and an Entire Book toc.generate or toc.update may) → {chapters}", has_book, |s, p| {
             let b = s.book.as_ref().ok_or_else(no_book)?;
             // Only a missing `command` takes the default; one of another type is an error.
             let command = match p.get("command") {
                 None => "book.paginate",
-                Some(Value::String(c)) if matches!(c.as_str(), "book.paginate" | "book.syncStyles") => c.as_str(),
-                Some(other) => return Err(bad("book.outsideFolder", format!("`command` is book.paginate or book.syncStyles, not {other}"))),
+                Some(Value::String(c)) if matches!(c.as_str(), "book.paginate" | "book.syncStyles" | "book.refreshToc") => c.as_str(),
+                Some(other) => return Err(bad("book.outsideFolder", format!("`command` is book.paginate, book.syncStyles or book.refreshToc, not {other}"))),
             };
             #[cfg(not(target_arch = "wasm32"))]
             within_batch_limit(b.documents.len(), "book.outsideFolder")?;
@@ -744,12 +760,10 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"chapters": chapters}))
         }),
         cmd!(noundo "book.refreshToc", "Refresh Table of Contents", [], None,
-        "{} — close all Book documents first; stabilize one configured Entire Book TOC and Book numbering in at most four passes, then save", refresh_available, |s, _| refresh_toc(s)),
+        "{allowOutside?: bool} — close all Book documents first; stabilize one configured Entire Book TOC and Book numbering in at most four passes, then save (chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {story, entries, tocs: [{story, entries}], passes, fresh, pendingSave, history}", refresh_available, refresh_toc),
         cmd!(query "book.tocFreshness", "Book Table of Contents Freshness", [], None,
         "{} → {configured, fresh, reason?}; read-only validation of saved Book TOC sources, numbering and content", has_book, |s, _| toc_freshness(s)),
         cmd!(noundo "book.exportPdf", "Export Book to PDF…", [], None, "{path?} — every document in order as one PDF → {path, bytes, pages} (no path: {base64, …})", has_book, |s, p| {
-            #[cfg(not(target_arch = "wasm32"))]
-            let validated = toc::export_snapshot(s)?;
             let b = s.book.clone().ok_or_else(no_book)?;
             // The same cap the staged updates use, which this path never applied, plus a budget
             // for what it holds: every chapter's whole PDF is kept in memory to be merged, so a
@@ -758,13 +772,31 @@ pub fn specs() -> Vec<CommandSpec> {
             if b.documents.len() > MAX_BATCH_CHAPTERS {
                 return Err(bad("book.exportPdf", format!("a book export supports at most {MAX_BATCH_CHAPTERS} chapters")));
             }
+            // A Book with an Entire Book TOC exports its checked snapshot. Without one, each chapter
+            // is read once; the first that turns out to hold one starts the export again from the snapshot.
+            #[cfg(not(target_arch = "wasm32"))]
+            let mut validated = if toc::open_book_toc(s)? { Some(toc::export_snapshot(s)?) } else { None };
+            let paths = chapters(&b)?;
             let mut held = 0usize;
             let mut parts = Vec::new();
-            for (index, path) in chapters(&b)?.iter().enumerate() {
+            let mut index = 0;
+            while let Some(path) = paths.get(index) {
                 #[cfg(not(target_arch = "wasm32"))]
-                let mut d = match &validated { Some(snapshot) => snapshot.document(index)?.clone(), None => load(path)? };
+                let mut d = match &validated {
+                    Some(snapshot) => snapshot.document(index)?.clone(),
+                    None => {
+                        let d = load(path)?;
+                        if super::toc::book_toc(&d).is_some() {
+                            validated = Some(toc::export_snapshot(s)?);
+                            (held, index) = (0, 0);
+                            parts.clear();
+                            continue;
+                        }
+                        d
+                    }
+                };
                 #[cfg(target_arch = "wasm32")]
-                let mut d = { let _ = index; load(path)? };
+                let mut d = load(path)?;
                 // Keep the validated snapshot's font scopes alive; do not reload its sources.
                 #[cfg(not(target_arch = "wasm32"))]
                 let _fonts = if validated.is_none() { super::file::load_document_fonts(&mut d, path).0 } else { None };
@@ -786,6 +818,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     ));
                 }
                 parts.push((r.bytes, sizes));
+                index += 1;
             }
             let pages: usize = parts.iter().map(|p| p.1.len()).sum();
             let bytes = designcraft_pdf::merge_pdfs(&parts, None).map_err(|e| EngineError::Other(e.to_string()))?;

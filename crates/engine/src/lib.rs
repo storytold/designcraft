@@ -881,6 +881,7 @@ impl Session {
         let before = self.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
         let before_revision = self.active().map(|d| d.revision);
         let stabilized_toc = cmd::toc::stabilizes(self, id, params);
+        let find_before = if matches!(id, "toc.generate" | "toc.update") { self.find_context.clone() } else { None };
         // What an undoable command runs is part of its undo step.
         let nested = self.in_undo_step;
         self.in_undo_step = nested || spec.undoable;
@@ -920,13 +921,15 @@ impl Session {
             if !stabilized_toc
                 && matches!(id, "toc.generate" | "toc.update")
                 && let (Some((_, old, selection)), Some(st)) = (before.as_ref(), self.active_mut())
-                && let Err(e) = cmd::toc::validate_book_layout(old, &st.doc)
+                && let Err(e) = cmd::toc::validate_book_layout(id, old, &st.doc)
             {
                 st.doc = old.clone();
                 st.selection = selection.clone();
                 if let Some(revision) = before_revision {
                     st.revision = revision;
                 }
+                // The rejected edit reset the Find/Change domain; the restored document still has it.
+                self.find_context = find_before;
                 self.cache.clear();
                 return Err(e);
             }

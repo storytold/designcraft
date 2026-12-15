@@ -21,7 +21,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Table of Contents…",
             ["Layout"],
             None,
-            "{style?: saved TOC style to start from (the other params override its settings; `entries`/`styles` may then be left out), entries: [{style, level?: 1 (1-9), entryStyle?: paragraph style of its entries (default \"TOC Level n\"), pageNumber?: \"after\"|\"before\"|\"none\", separator?: text between entry and number (default a tab), pageNumberStyle?: character style of the page number, separatorStyle?: character style of the separator, sort?: bool (Sort Entries in Alphabetical Order: among their siblings, each with the entries under it)}] | styles: [names] (levels 1, 2, …), title?: \"Contents\", titleStyle?: paragraph style of the title (default \"TOC Title\"), pageNumbers?: true, scope?: \"currentDocument\"|\"entireBook\" (Book order; bounded stabilization for Generate/Update; one Entire Book table per book), createBookmarks?: bool (generate PDF bookmarks, Current Document only: Entire Book destinations span documents; keeps the setting of the style, else of the table it regenerates, when omitted, which is off for a new table), replace?: true (regenerate in place the table of contents made from the same TOC style, or without `style` from no style: the one the selection is in, else the first; false, or no such table, makes a new frame), page?: 1-based page for a new frame (its margins), rect?: [x0,y0,x1,y1] (spread coords)} → {story, entries}",
+            "{style?: saved TOC style to start from (the other params override its settings; `entries`/`styles` may then be left out), entries: [{style, level?: 1 (1-9), entryStyle?: paragraph style of its entries (default \"TOC Level n\"), pageNumber?: \"after\"|\"before\"|\"none\", separator?: text between entry and number (default a tab), pageNumberStyle?: character style of the page number, separatorStyle?: character style of the separator, sort?: bool (Sort Entries in Alphabetical Order: among their siblings, each with the entries under it)}] | styles: [names] (levels 1, 2, …), title?: \"Contents\", titleStyle?: paragraph style of the title (default \"TOC Title\"), pageNumbers?: true, scope?: \"currentDocument\"|\"entireBook\" (Book order; bounded stabilization for Generate/Update; one Entire Book table per book), createBookmarks?: bool (generate PDF bookmarks, Current Document only: Entire Book destinations span documents; keeps the setting of the style, else of the table it regenerates, when omitted, which is off for a new table), allowOutside?: bool (Entire Book: may rewrite chapters outside the book's folder, see book.outsideFolder), replace?: true (regenerate in place the table of contents made from the same TOC style, or without `style` from no style: the one the selection is in, else the first; false, or no such table, makes a new frame), page?: 1-based page for a new frame (its margins), rect?: [x0,y0,x1,y1] (spread coords)} → {story, entries}",
             has_doc,
             generate
         ),
@@ -30,7 +30,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Update Table of Contents",
             ["Layout"],
             None,
-            "{} — regenerate the table of contents the selection is in, else every table of contents (an Entire Book one through bounded Book stabilization) → {story, entries (of the first), tocs: [{story, entries}]}",
+            "{allowOutside?: bool (Entire Book: may rewrite chapters outside the book's folder, see book.outsideFolder)} — regenerate the table of contents the selection is in, else every table of contents (an Entire Book one through bounded Book stabilization, which also returns passes, fresh, pendingSave and history) → {story, entries (of the first), tocs: [{story, entries}]}",
             has_toc,
             update
         ),
@@ -124,6 +124,9 @@ fn book_found(s: &Session, scope: TocScope, entries: &[TocEntry]) -> Result<Opti
         return Ok(None);
     }
     if s.book.as_ref().is_some_and(|b| b.numbering_needs_update) {
+        if let Some(why) = super::book::pending_toc_save(s) {
+            return Err(bad("toc", why));
+        }
         return Err(bad("toc", "Book order changed; save and close chapters, run Update Numbering, then reopen the TOC document and update the TOC"));
     }
     let mut collector = BookCollector::new(entries)?;
@@ -178,18 +181,30 @@ impl<'a> BookCollector<'a> {
 /// Successful native Entire Book commands skip this check in `Session::execute_unguarded`.
 /// A bypass must not adopt pagination/heading changes or overset after ordinary reflow. The
 /// caller restores the prior document on rejection; this check never writes chapter files.
-pub(crate) fn validate_book_layout(before: &Document, after: &Document) -> Result<()> {
+pub(crate) fn validate_book_layout(cmd: &str, before: &Document, after: &Document) -> Result<()> {
     let Some(toc) = book_toc(after) else { return Ok(()) };
-    let old = collect(before, &toc.entries, &toc_stories(before));
-    let new = collect(after, &toc.entries, &toc_stories(after));
-    if before.page_count() != after.page_count() || old != new {
+    if before.page_count() != after.page_count() {
         return Err(bad(
-            "toc",
-            "Entire Book TOC changed pagination or headings outside the bounded Book stabilization path; the result was not adopted",
+            cmd,
+            "this would change the Book's page count outside the bounded Book stabilization path; update every table of contents (nothing selected) or use Refresh Table of Contents",
         ));
     }
-    if compose_story(after, toc.story, &Default::default()).overset_at.is_some() {
-        return Err(bad("toc", "Entire Book TOC produced overset outside the bounded Book stabilization path; the result was not adopted"));
+    let old = collect(before, &toc.entries, &toc_stories(before));
+    let new = collect(after, &toc.entries, &toc_stories(after));
+    if old != new {
+        return Err(bad(
+            cmd,
+            "this would change the Book's headings outside the bounded Book stabilization path; update every table of contents (nothing selected) or use Refresh Table of Contents",
+        ));
+    }
+    // An Entire Book table that was overset already is the Book refresh's to fix; only new overset is refused.
+    let overset = |d: &Document| compose_story(d, toc.story, &Default::default()).overset_at.is_some();
+    let was_overset = book_toc(before).is_some_and(|t| t.story == toc.story) && overset(before);
+    if !was_overset && overset(after) {
+        return Err(bad(
+            cmd,
+            "this would leave the Entire Book table of contents overset outside the bounded Book stabilization path; update every table of contents (nothing selected) or use Refresh Table of Contents",
+        ));
     }
     Ok(())
 }
@@ -546,17 +561,17 @@ pub(crate) fn stabilizes(s: &Session, id: &str, p: &Value) -> bool {
         }
 }
 
-fn update(s: &mut Session, _: &Value) -> Result<Value> {
+fn update(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
     let which = update_targets(&st.doc, &st.selection);
     let all = st.doc.toc_at(&st.selection).is_none();
     let tocs: Vec<Toc> = which.iter().map(|&i| st.doc.tocs[i].clone()).collect();
     #[cfg(not(target_arch = "wasm32"))]
     if tocs.iter().any(|t| t.scope == TocScope::EntireBook) {
-        return super::book::active_toc(s, None, all);
+        return super::book::active_toc(s, None, p, all);
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = all;
+    let _ = (all, p);
     let found = tocs.iter().map(|t| book_found(s, t.scope, &t.entries)).collect::<Result<Vec<_>>>()?;
     s.edit(|d, _| {
         let mut done = Vec::new();
@@ -668,7 +683,7 @@ fn save_style(s: &mut Session, p: &Value) -> Result<Value> {
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     #[cfg(not(target_arch = "wasm32"))]
     if generate_scope(s, p)? == TocScope::EntireBook {
-        return super::book::active_toc(s, Some(p), false);
+        return super::book::active_toc(s, Some(p), p, false);
     }
     generate_impl(s, p, false)
 }

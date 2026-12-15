@@ -160,12 +160,34 @@ fn entire_book_layout_guard_rolls_back_overset_and_page_growth() {
     let original = (*f.session.doc().unwrap().doc).clone();
     let mut changed = original.clone();
     changed.insert_pages(None, 1, None).unwrap();
-    assert!(validate_book_layout(&original, &changed).unwrap_err().to_string().contains("outside the bounded Book stabilization path"));
+    assert!(validate_book_layout("toc.update", &original, &changed).unwrap_err().to_string().contains("outside the bounded Book stabilization path"));
     let mut overset = original.clone();
     let sid = overset.tocs.first().unwrap().story;
     let story = overset.story_mut(sid).unwrap();
     story.replace(0..story.len(), &"Contents ".repeat(5000));
-    assert!(validate_book_layout(&original, &overset).unwrap_err().to_string().contains("overset outside the bounded Book stabilization path"));
+    assert!(
+        validate_book_layout("toc.update", &original, &overset)
+            .unwrap_err()
+            .to_string()
+            .contains("overset outside the bounded Book stabilization path")
+    );
+}
+
+#[test]
+fn an_already_overset_book_table_does_not_block_a_local_table() {
+    let mut f = Fixture::new().unwrap();
+    let params = f.params();
+    f.session.execute("toc.generate", &params).unwrap();
+    f.session
+        .edit(|d, _| {
+            let sid = d.tocs.first().unwrap().story;
+            let story = d.story_mut(sid).unwrap();
+            story.replace(0..story.len(), &"Contents ".repeat(5000));
+            Ok(())
+        })
+        .unwrap();
+    let r = f.session.execute("toc.generate", &json!({"styles": ["Local Head"], "replace": false, "page": 1}));
+    assert!(r.is_ok(), "the Book table's old overset is not this command's doing: {r:?}");
 }
 
 #[test]
@@ -221,7 +243,7 @@ fn entire_book_routes_growth_through_bounded_smart_reflow() {
     assert!(f.session.doc().unwrap().doc.page_count() > before.page_count());
     assert!(f.session.doc().unwrap().revision > revision);
     assert_eq!(f.session.doc().unwrap().history.undo.len(), undo + 1);
-    assert!(validate_book_layout(&before, &f.session.doc().unwrap().doc).is_err());
+    assert!(validate_book_layout("toc.update", &before, &f.session.doc().unwrap().doc).is_err());
 }
 
 #[test]

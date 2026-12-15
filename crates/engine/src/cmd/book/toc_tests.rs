@@ -650,10 +650,11 @@ fn post_save_identity_failure_preserves_saved_document_and_error_cause() -> Test
     let moved = f.dir.join("moved.dcbook");
     std::fs::rename(&manifest, &moved)?;
     let cause = identity(manifest.to_str().ok_or("path")?).err().ok_or("identity should fail")?.to_string();
-    let error = f.s.execute("file.save", &json!({})).expect_err("freshness cannot identify the missing Book");
-    assert!(matches!(error, EngineError::BadParams { ref cmd, .. } if cmd == "file.save"));
-    let message = error.to_string();
-    assert!(message.contains("Document saved, but Book TOC freshness was not recorded:"), "{message}");
+    // The document was written, so the save succeeds and says what it could not record.
+    let saved = f.s.execute("file.save", &json!({}))?;
+    let message = saved["bookTocWarning"].as_str().ok_or("freshness cannot identify the missing Book")?.to_string();
+    assert!(saved["warnings"].as_array().is_some_and(|w| w.contains(&json!(message))), "{saved}");
+    assert!(message.contains("file.save") && message.contains("Document saved, but Book TOC freshness was not recorded:"), "{message}");
     assert!(message.contains(&cause), "{message}");
     assert_saved_without_freshness(&f)?;
     let book: Value = serde_json::from_slice(&std::fs::read(moved)?)?;
@@ -710,5 +711,29 @@ fn post_save_nonmatching_pending_confirmation_remains_a_noop() -> TestResult {
         assert_saved_without_freshness(&f)?;
         assert_eq!(std::fs::read(&before[0].0)?, before[0].1, "{case}: Book must not be rewritten");
     }
+    Ok(())
+}
+
+#[test]
+fn refresh_asks_before_rewriting_a_chapter_outside_the_book_folder() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let mut f = BookFixture::new(root.path(), "outside", vec![("toc", toc_document(160.0, 140.0, true, "\t")), ("head", chapter("Head", 2, 1)?)])?;
+    let elsewhere = root.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere)?;
+    let mine = elsewhere.join("mine.designcraft");
+    std::fs::write(&mine, designcraft_format::save(&chapter("Mine", 1, 1)?)?)?;
+    f.s.execute("book.add", &json!({"path": mine.to_string_lossy()}))?;
+    let asked = f.s.execute("book.outsideFolder", &json!({"command": "book.refreshToc"}))?;
+    assert_eq!(asked["chapters"].as_array().map(Vec::len), Some(1), "{asked}");
+    let before = std::fs::read(&mine)?;
+    // The open Entire Book table refuses too: its stabilization writes the other chapters.
+    let e = f.s.execute("toc.update", &json!({})).unwrap_err().to_string();
+    assert!(e.contains("mine.designcraft") && e.contains("allowOutside"), "{e}");
+    close(&mut f)?;
+    let e = f.s.execute("book.refreshToc", &json!({})).unwrap_err().to_string();
+    assert!(e.contains("mine.designcraft") && e.contains("allowOutside"), "{e}");
+    assert_eq!(std::fs::read(&mine)?, before, "a refused refresh rewrote the chapter outside the book's folder");
+    f.s.execute("book.refreshToc", &json!({"allowOutside": true}))?;
+    assert!(fresh(&mut f)?);
     Ok(())
 }

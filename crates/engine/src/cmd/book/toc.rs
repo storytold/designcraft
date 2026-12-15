@@ -1,7 +1,10 @@
 //! Checked Book TOC snapshots with at most one explicitly permitted live participant. No candidate pass writes a user file.
 use super::super::bad;
 use super::super::toc::{book_toc, one_book_toc};
-use super::{Book, ChapterBatch, MAX_BATCH_CHAPTERS, Numbering, chapters, identity, load, no_book, save, writable_chapter};
+use super::{
+    Book, ChapterBatch, MAX_BATCH_CHAPTERS, Numbering, allowed_outside, chapters, identity, load, no_book, save, within_batch_limit,
+    writable_chapter, written_outside,
+};
 use crate::{EngineError, Result, Session};
 use designcraft_doc::{Document, Toc, TocScope};
 use serde::Serialize;
@@ -46,17 +49,44 @@ fn participants(s: &Session, permitted: Option<u64>) -> Result<()> {
     Ok(())
 }
 
+/// Whether the Book has an Entire Book table of contents; stops at the first one.
 fn configured(s: &Session) -> Result<bool> {
     let b = s.book.as_ref().ok_or_else(no_book)?;
-    let mut found = false;
-    for path in chapters(b)? {
-        let d = load(&path)?;
-        found |= book_toc(&d).is_some();
-        // An unsaved scope change in a participant cannot silently bypass export validation.
-        let id = identity(&path)?;
-        found |= s.docs.iter().any(|st| st.path.as_ref().is_some_and(|p| identity(p).is_ok_and(|p| p == id)) && book_toc(&st.doc).is_some());
+    if open_book_toc(s)? {
+        return Ok(true);
     }
-    Ok(found)
+    for path in chapters(b)? {
+        if book_toc(&load(&path)?).is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether an open Book document holds an Entire Book table of contents, saved or not, so an
+/// unsaved scope change in a participant cannot silently bypass export validation.
+pub(super) fn open_book_toc(s: &Session) -> Result<bool> {
+    let b = s.book.as_ref().ok_or_else(no_book)?;
+    let open: Vec<PathBuf> =
+        s.docs.iter().filter(|st| book_toc(&st.doc).is_some()).filter_map(|st| st.path.as_deref().and_then(|p| identity(p).ok())).collect();
+    if open.is_empty() {
+        return Ok(false);
+    }
+    for path in chapters(b)? {
+        if identity(&path).is_ok_and(|id| open.contains(&id)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Every chapter is a possible write, as for Update Numbering, so one outside the book's folder
+/// needs the caller's consent (`allowOutside`) before anything is read or written (#1597).
+fn outside_consent(s: &Session, command: &str, p: &Value) -> Result<()> {
+    // Without a Book the snapshot says what is missing.
+    let Some(b) = s.book.as_ref() else { return Ok(()) };
+    within_batch_limit(b.documents.len(), command)?;
+    allowed_outside(command, &written_outside(b, REFRESH), p)
 }
 
 struct Chapter {
@@ -92,6 +122,8 @@ pub(super) struct Snapshot {
     live: Option<Live>,
     /// Each pass also regenerates the TOC document's Current Document tables.
     all: bool,
+    /// The entries of each table the last pass regenerated, by story.
+    regenerated: HashMap<u64, usize>,
 }
 
 impl Snapshot {
@@ -169,7 +201,17 @@ impl Snapshot {
         }
         let toc_identity = toc_identity
             .ok_or_else(|| bad(REFRESH, "configure and save an Entire Book TOC in a Book document first; Current Document TOCs are not converted"))?;
-        let snapshot = Self { book, book_identity, book_bytes, chapters: chapters_out, by_identity, toc_identity, live, all: false };
+        let snapshot = Self {
+            book,
+            book_identity,
+            book_bytes,
+            chapters: chapters_out,
+            by_identity,
+            toc_identity,
+            live,
+            all: false,
+            regenerated: HashMap::new(),
+        };
         snapshot.verify(s)?;
         Ok(snapshot)
     }
@@ -232,20 +274,24 @@ impl Snapshot {
         } else {
             Vec::new()
         };
+        // Local bookmarks name physical pages, which the Book table can move even when only it is regenerated.
+        let bookmarks = doc.tocs.iter().any(|t| t.create_bookmarks && t.scope == TocScope::CurrentDocument);
         let mut worker = Session::new();
         worker.prefs = prefs.clone();
         worker.add_document(crate::DocState::new(doc, None));
         let before = worker.active().map(|st| (st.uid, st.doc.clone(), st.selection.clone()));
-        worker.edit(|d, _| {
+        let regenerated = worker.edit(|d, _| {
+            let mut regenerated = HashMap::new();
             for other in &others {
-                super::super::toc::fill(d, other, None, None)?;
+                regenerated.insert(other.story.0, super::super::toc::fill(d, other, None, None)?);
             }
-            super::super::toc::fill(d, &toc, None, Some(found))?;
-            if !others.is_empty() {
+            regenerated.insert(toc.story.0, super::super::toc::fill(d, &toc, None, Some(found))?);
+            if bookmarks {
                 super::super::toc::refresh_bookmarks(d);
             }
-            Ok(())
+            Ok(regenerated)
         })?;
+        self.regenerated = regenerated;
         let spec = crate::find_command("toc.update").ok_or_else(|| bad(REFRESH, "TOC layout command is unavailable"))?;
         worker.layout_after_edit(spec, before.as_ref());
         let result = (*worker.doc()?.doc).clone();
@@ -428,15 +474,21 @@ impl Prepared {
             })?;
             s.pending_book_toc = Some(PendingToc { uid: live.uid, book_identity: snapshot.book_identity.clone(), state: self.state });
         }
-        let toc = if live_result { book_toc(&s.doc()?.doc) } else { book_toc(snapshot.document(snapshot.toc_index()?)?) }
-            .ok_or_else(|| bad(REFRESH, "TOC definition missing"))?;
-        Ok(
-            json!({"story":toc.story.0,"entries":snapshot.found()?.len(),"passes":self.history.len(),"fresh":!live_result,"pendingSave":live_result,"history":self.history}),
-        )
+        let toc_doc = if live_result { s.doc()?.doc.clone() } else { Arc::new(snapshot.document(snapshot.toc_index()?)?.clone()) };
+        let toc = book_toc(&toc_doc).ok_or_else(|| bad(REFRESH, "TOC definition missing"))?;
+        let mut regenerated = snapshot.regenerated.clone();
+        regenerated.insert(toc.story.0, snapshot.found()?.len());
+        // The `toc.update` shape, in document order: the Book table and the tables regenerated with it.
+        let tocs: Vec<Value> =
+            toc_doc.tocs.iter().filter_map(|t| regenerated.get(&t.story.0).map(|n| json!({"story": t.story.0, "entries": n}))).collect();
+        let first = tocs.first().cloned().ok_or_else(|| bad(REFRESH, "TOC definition missing"))?;
+        Ok(json!({"story":first["story"],"entries":first["entries"],"tocs":tocs,"passes":self.history.len(),"fresh":!live_result,
+            "pendingSave":live_result,"history":self.history}))
     }
 }
 
-pub(super) fn active(s: &mut Session, params: Option<&Value>, all: bool) -> Result<Value> {
+pub(super) fn active(s: &mut Session, params: Option<&Value>, consent: &Value, all: bool) -> Result<Value> {
+    outside_consent(s, if params.is_some() { "toc.generate" } else { "toc.update" }, consent)?;
     let st = s.doc()?;
     if st.path.as_ref().is_none_or(|p| identity(p).is_err()) {
         return Err(bad(REFRESH, "Save this document before creating an Entire Book Table of Contents."));
@@ -458,30 +510,39 @@ pub(super) fn active(s: &mut Session, params: Option<&Value>, all: bool) -> Resu
     Prepared::from_snapshot(s, snapshot)?.commit(s)
 }
 
-pub(super) fn finish_save(s: &mut Session) -> Result<()> {
-    let Some(pending) = &s.pending_book_toc else { return Ok(()) };
+/// Publish the pending confirmation of the saved TOC document. A failure here comes after the
+/// document was written, so it is a warning for the save's result, not an error.
+pub(super) fn finish_save(s: &mut Session) -> Option<String> {
+    let pending = s.pending_book_toc.as_ref()?;
     if s.active().is_none_or(|st| st.uid != pending.uid || st.is_dirty()) {
-        return Ok(());
+        return None;
     }
-    let Some(book) = &s.book else { return Ok(()) };
-    if identity(&book.path).map_err(saved_toc_error)? != pending.book_identity {
-        return Ok(());
+    let book = s.book.as_ref()?;
+    match identity(&book.path) {
+        Ok(id) if id != pending.book_identity => return None,
+        Ok(_) => {}
+        Err(e) => return Some(saved_toc_error(e).to_string()),
     }
     let expected = pending.state.clone();
-    let st = s.doc().map_err(saved_toc_error)?;
-    let Ok(snapshot) = Snapshot::load_with(s, false, Some(((*st.doc).clone(), st.selection.clone()))) else { return Ok(()) };
-    // Undo, later edits or changed sources must not publish the old pending confirmation.
-    let active_chapter = snapshot
-        .chapters
-        .get(snapshot.toc_index().map_err(saved_toc_error)?)
-        .ok_or_else(|| saved_toc_error(bad("file.save", "TOC snapshot missing")))?;
-    if active_chapter.original != value(&active_chapter.doc).map_err(saved_toc_error)? {
-        return Err(saved_toc_error(bad("file.save", "Saved TOC file changed before Book freshness could be recorded; retry.")));
-    }
-    if snapshot.signature().map_err(saved_toc_error)? != expected {
-        return Ok(());
-    }
-    publish_saved_toc(s, snapshot, expected)
+    let st = s.active()?;
+    let Ok(snapshot) = Snapshot::load_with(s, false, Some(((*st.doc).clone(), st.selection.clone()))) else { return None };
+    let published = (|| {
+        // Undo, later edits or changed sources must not publish the old pending confirmation.
+        let index = snapshot.toc_index().map_err(saved_toc_error)?;
+        let active_chapter = snapshot.chapters.get(index).ok_or_else(|| saved_toc_error(bad("file.save", "TOC snapshot missing")))?;
+        if active_chapter.original != value(&active_chapter.doc).map_err(saved_toc_error)? {
+            return Err(saved_toc_error(bad("file.save", "Saved TOC file changed before Book freshness could be recorded; retry.")));
+        }
+        if snapshot.signature().map_err(saved_toc_error)? != expected {
+            // The saved document is not the confirmed one; that confirmation can never be published.
+            s.pending_book_toc = None;
+            return Ok(());
+        }
+        publish_saved_toc(s, snapshot, expected)?;
+        s.pending_book_toc = None;
+        Ok(())
+    })();
+    published.err().map(|e| e.to_string())
 }
 
 fn saved_toc_error(error: EngineError) -> EngineError {
@@ -499,7 +560,8 @@ fn publish_saved_toc(s: &mut Session, snapshot: Snapshot, expected: Value) -> Re
     Ok(())
 }
 
-pub(super) fn refresh(s: &mut Session) -> Result<Value> {
+pub(super) fn refresh(s: &mut Session, p: &Value) -> Result<Value> {
+    outside_consent(s, REFRESH, p)?;
     Prepared::new(s)?.commit(s)
 }
 
@@ -513,13 +575,21 @@ pub(super) fn freshness(s: &Session) -> Value {
         },
     }
 }
-pub(super) fn export_snapshot(s: &Session) -> Result<Option<Snapshot>> {
-    if !configured(s).map_err(|e| bad("book.exportPdf", format!("{STALE} {e}")))? {
-        return Ok(None);
-    }
+/// The checked Book snapshot an export reads every chapter from, for a Book with an Entire Book
+/// table of contents.
+pub(super) fn export_snapshot(s: &Session) -> Result<Snapshot> {
     let mut snapshot = Snapshot::load(s, false).map_err(|e| bad("book.exportPdf", format!("{STALE} {e}")))?;
     snapshot.check_fresh(s).map_err(|e| bad("book.exportPdf", format!("{STALE} {e}")))?;
-    Ok(Some(snapshot))
+    Ok(snapshot)
+}
+
+/// Why Entire Book TOC work waits on Update Numbering: the TOC document's own pending save,
+/// when that is all that is left, else `None`.
+pub(super) fn pending_save(s: &Session) -> Option<String> {
+    let pending = s.pending_book_toc.as_ref()?;
+    let st = s.docs.iter().find(|st| st.uid == pending.uid)?;
+    let name = st.path.as_deref().map_or_else(|| st.doc.title.clone(), |p| p.to_string());
+    Some(format!("Save {name}, which holds the Entire Book table of contents; the Book records its numbering when that document is saved"))
 }
 
 #[cfg(test)]
