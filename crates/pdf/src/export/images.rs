@@ -1348,7 +1348,7 @@ mod recompress_tests {
         let settings = crate::CompressionSettings { color, ..Default::default() };
         let mode = RasterMode { interpolate: false, tag_rgb: false };
         // 8 px over 4 pt: 144 ppi.
-        let c = Compression { settings: &settings, legacy_jpeg: false, placed: Some(4.0), to_cmyk: None, rgb_only: false, unconverted: Default::default() };
+        let c = compression(&settings, 4.0);
         assert!(raster(&Arc::new(jpg), Some(craft_image_codecs::Format::Jpeg), mode, &c).is_some());
     }
 
@@ -1359,7 +1359,7 @@ mod recompress_tests {
         let color = crate::ImageCompression { downsample: crate::Downsample::Bicubic, ppi: 300.0, above_ppi: 450.0, ..Default::default() };
         let settings = crate::CompressionSettings { color, ..Default::default() };
         let placed = 72.1;
-        let c = Compression { settings: &settings, legacy_jpeg: false, placed: Some(placed), to_cmyk: None, rgb_only: false, unconverted: Default::default() };
+        let c = compression(&settings, placed);
         let (w, h) = c.plan(Class::Color, (1200, 900), false).size.expect("downsampled");
         assert!(f64::from(w) / (placed / 72.0) >= 300.0, "{w} px over {placed} pt");
         assert!(f64::from(h) / (placed * 0.75 / 72.0) >= 300.0, "{h} px over {} pt", placed * 0.75);
