@@ -531,6 +531,7 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
         // A replacement based on the deleted style, directly or through others, takes the deleted
         // style's parent, so the styles based on the deleted one can be based on it.
         let detach = descends_from(&repl, &name, &chain);
+        let before = d.styles.clone();
         let st = d.styles_mut();
         if detach && let Some(r) = st.cell.iter_mut().find(|c| c.name == repl) {
             r.based_on = parent.clone().filter(|b| *b != repl);
@@ -551,7 +552,12 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
             // The replacement took the deleted style's parent, so it and the styles below it resolve
             // differently, also beyond the resolver's depth from the deleted style.
             let after = dependent_styles(&repl, d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())));
-            let extra: Vec<_> = after.into_iter().filter(|n| !based.contains(n)).collect();
+            // Only users whose resolved style changed: re-applying the others would drop their own overrides.
+            let extra: Vec<_> = after
+                .into_iter()
+                .filter(|n| !based.contains(n))
+                .filter(|n| designcraft_doc::resolve_cell_style(&before.cell, n) != designcraft_doc::resolve_cell_style(&d.styles.cell, n))
+                .collect();
             based.extend(extra);
         }
         // Its cells take the replacement; cells of the styles based on it follow their new parent.
@@ -596,6 +602,7 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
         let chain: Vec<_> = d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())).collect();
         let based = dependent_styles(&name, chain.iter().copied());
         let detach = descends_from(&repl, &name, &chain);
+        let before = d.styles.clone();
         let st = d.styles_mut();
         if detach && let Some(r) = st.table.iter_mut().find(|t| t.name == repl) {
             r.based_on = parent.clone().filter(|b| *b != repl);
@@ -608,7 +615,11 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
         if detach {
             // As for cell styles: the replacement and what is based on it resolve differently now.
             let after = dependent_styles(&repl, d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())));
-            let extra: Vec<_> = after.into_iter().filter(|n| !based.contains(n)).collect();
+            let extra: Vec<_> = after
+                .into_iter()
+                .filter(|n| !based.contains(n))
+                .filter(|n| before.resolve_table_style(n) != d.styles.resolve_table_style(n))
+                .collect();
             based.extend(extra);
         }
         // Its tables take the replacement; tables of the styles based on it follow their new parent.

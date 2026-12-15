@@ -104,20 +104,22 @@ fn stroke_shown(d: &Dialog, own: Option<&designcraft_doc::CellStroke>, key: &str
     v
 }
 
-/// The stroke fields, writing an edit to the draft under `key`. A style that sets its edges one by one
-/// (an imported one) shows a note instead: the command replaces all edges with one stroke, so an edit here
-/// would drop the differences.
-fn stroke_form(
-    app: &DesignApp,
-    ui: &mut Ui,
-    d: &mut Dialog,
-    own: Option<&designcraft_doc::CellStroke>,
-    per_edge: &[designcraft_doc::CellStrokeAttrs; 4],
-    key: &str,
-    salt: &str,
-) {
+/// Why the stroke fields are not offered: the command replaces all edges with one whole stroke from the defaults, which
+/// would drop edges a style sets one by one (an imported one) and the stroke it inherits from Based On.
+fn stroke_lock(per_edge: &[designcraft_doc::CellStrokeAttrs; 4], inherits: bool) -> Option<&'static str> {
     if per_edge.iter().any(|edge| !edge.is_empty()) {
-        line(ui, &tr(app, "This style sets its edges one by one. They stay as they are."));
+        Some("This style sets its edges one by one. They stay as they are.")
+    } else if inherits {
+        Some("This style takes its stroke from the style it is based on. Change it there.")
+    } else {
+        None
+    }
+}
+
+/// The stroke fields, writing an edit to the draft under `key`; a style with a `lock` shows its note instead.
+fn stroke_form(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, own: Option<&designcraft_doc::CellStroke>, lock: Option<&str>, key: &str, salt: &str) {
+    if let Some(note) = lock {
+        line(ui, &tr(app, note));
         return;
     }
     let shown = Value::Object(stroke_shown(d, own, key));
@@ -194,6 +196,11 @@ fn cell_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Optio
     let (fill_label, tint_label, vj_label, para_label) =
         (tr(app, "Color"), tr(app, "Tint"), tr(app, "Vertical Justification:"), tr(app, "Paragraph Style:"));
     let inset_labels = ["Top", "Left", "Bottom", "Right"].map(|l| tr(app, l));
+    let inherits_stroke = style.stroke.is_none()
+        && app
+            .session
+            .active()
+            .is_some_and(|st| designcraft_doc::resolve_cell_style(&st.doc.styles.cell, &name).strokes.iter().any(|e| !e.is_empty()));
     let inherited_insets =
         app.session.active().map(|st| designcraft_doc::resolve_cell_style(&st.doc.styles.cell, &name).inset_overrides).unwrap_or_default();
     Stack::new().id_salt("cell_style_options").fill_width().show(ui, |ui, _| {
@@ -240,7 +247,7 @@ fn cell_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Optio
             }
         });
         GroupBox::new(tr(app, "Cell Stroke"), None).id_salt("cell_style_stroke").show(ui, |ui, _| {
-            stroke_form(app, ui, d, style.stroke.as_ref(), &style.strokes, "stroke", "cell_style_stroke");
+            stroke_form(app, ui, d, style.stroke.as_ref(), stroke_lock(&style.strokes, inherits_stroke), "stroke", "cell_style_stroke");
         });
         status_line(app, ui, d);
     });
@@ -269,6 +276,11 @@ fn table_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
     let styles: Vec<String> = table_style_names(app).into_iter().filter(|n| *n != name).collect();
     let cell_styles: Vec<(String, String)> =
         cell_style_names(app).into_iter().map(|n| (n.clone(), crate::i18n::style_name(&lang, &n).to_string())).collect();
+    let inherits_stroke = style.border.is_none()
+        && app.session.active().is_some_and(|st| {
+            let resolved = st.doc.styles.resolve_table_style(&name);
+            resolved.border.is_some() || resolved.borders.iter().any(|e| !e.is_empty())
+        });
     let region_labels = REGIONS.map(|(_, label)| format!("{}:", tr(app, label)));
     Stack::new().id_salt("table_style_options").fill_width().show(ui, |ui, _| {
         name_and_based_on(app, ui, d, &base, &styles, designcraft_doc::BASIC_TABLE);
@@ -283,7 +295,7 @@ fn table_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
             }
         });
         GroupBox::new(tr(app, "Table Border"), None).id_salt("table_style_border").show(ui, |ui, _| {
-            stroke_form(app, ui, d, style.border.as_ref(), &style.borders, "border", "table_style_border");
+            stroke_form(app, ui, d, style.border.as_ref(), stroke_lock(&style.borders, inherits_stroke), "border", "table_style_border");
         });
         status_line(app, ui, d);
     });
@@ -540,6 +552,18 @@ mod tests {
         assert!(shows(&h, "This style sets its edges one by one. They stay as they are."));
         click(&mut h, Role::Button, "OK");
         assert_eq!(cell_style(&h, "Edged").unwrap().strokes[1], edge);
+    }
+
+    #[test]
+    fn a_style_that_inherits_its_stroke_offers_no_partial_stroke_edit() {
+        let mut app = app_of();
+        app.run("style.cell.create", json!({"name": "Base", "stroke": {"weight": 2, "color": "[Paper]"}})).unwrap();
+        app.run("style.cell.create", json!({"name": "Child", "basedOn": "Base"})).unwrap();
+        super::open_options(&mut app, true, "Child");
+        let mut h = open(app);
+        assert!(shows(&h, "This style takes its stroke from the style it is based on. Change it there."));
+        click(&mut h, Role::Button, "OK");
+        assert!(cell_style(&h, "Child").unwrap().stroke.is_none(), "the child keeps inheriting");
     }
 
     #[test]
