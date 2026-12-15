@@ -174,6 +174,7 @@ enum PendingBytes {
     Load(designcraft_doc::AssetData),
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 impl Pending {
     /// The work for `a`, linked with `bytes` just read from its file. Video and sound get no proxy.
     pub(super) fn of(a: &Asset, bytes: Arc<Vec<u8>>) -> Self {
@@ -192,7 +193,7 @@ impl Pending {
 }
 
 /// Video and sound, which have no image proxy.
-fn media(a: &Asset) -> bool {
+pub(super) fn media(a: &Asset) -> bool {
     a.mime.starts_with("video/") || a.mime.starts_with("audio/")
 }
 

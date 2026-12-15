@@ -316,7 +316,8 @@ pub(crate) fn link_to_file_deferred(
     a.link_hash = Some(hash);
     let has_preview = preview.is_some();
     link_recorded(a, bytes, key, document, |_, _| preview);
-    (a.storage == Storage::Linked && !has_preview).then(|| super::native_links::Pending::loading(a))
+    // Video and sound have no proxy, and their hash is made: nothing is left to do.
+    (a.storage == Storage::Linked && !has_preview && !super::native_links::media(a)).then(|| super::native_links::Pending::loading(a))
 }
 
 /// Add to a graphic placed with [`give_placed`] (or opened with a link that has no hash) its
