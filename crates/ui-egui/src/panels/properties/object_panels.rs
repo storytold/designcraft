@@ -769,8 +769,8 @@ mod framework {
         }
     }
 
-    /// The Align panel, whether or not anything is selected: Align Objects, Distribute Objects, Distribute Spacing
-    /// with Use Spacing, and Align To, each under its caption. A button that can't run with this selection is
+    /// The Align panel, whether or not anything is selected: Align Objects, Distribute Objects and Distribute Spacing,
+    /// each with its own Use Spacing, and Align To, each under its caption. A button that can't run with this selection is
     /// disabled and says why.
     pub(super) fn align_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
         use crate::panels::properties::object::framework::{
@@ -790,11 +790,13 @@ mod framework {
         title(ui, app, "Distribute Objects:");
         let b = block(ui, 21.0);
         distribute_objects_buttons(app, ui, b, strip, cid(ui, "distribute"));
+        ui.add_space(4.0);
+        use_spacing_row(app, ui, cid(ui, "use-object-spacing"), true);
         title(ui, app, "Distribute Spacing:");
         let b = block(ui, 21.0);
         distribute_spacing_buttons(app, ui, b, strip, cid(ui, "distribute-spacing"));
         ui.add_space(4.0);
-        use_spacing_row(app, ui, cid(ui, "use-spacing"));
+        use_spacing_row(app, ui, cid(ui, "use-spacing"), false);
         title(ui, app, "Align To:");
         let b = block(ui, FIELD_H);
         align_to_button(app, ui, sub(b, 0.0, 0.0, 23.0, FIELD_H), cid(ui, "align-to"), cid(ui, "align-to-menu"));
@@ -2333,8 +2335,10 @@ mod framework_panel_tests {
             .collect();
         app.run("selection.set", serde_json::json!({"ids": ids})).expect("all three are selected");
         let mut h = open(app, crate::panels::properties::align_panel);
-        click(&mut h, Role::CheckBox, "Use Spacing");
-        type_into(&mut h, "Spacing", "12pt");
+        let at = h.query_all_by_role_and_label(Role::CheckBox, "Use Spacing").nth(1).expect("Distribute Spacing's Use Spacing").rect().center();
+        click_at(&mut h, at);
+        assert!(h.state().ui.use_spacing && !h.state().ui.use_object_spacing, "only Distribute Spacing's Use Spacing is on");
+        type_into_nth(&mut h, "Spacing", 1, "12pt");
         click(&mut h, Role::Button, "Distribute horizontal space");
         let mut spans: Vec<(f64, f64)> = ids.iter().map(|id| item(&h, *id).bounds()).map(|r| (r.x0, r.x1)).collect();
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -2342,6 +2346,26 @@ mod framework_panel_tests {
             let gap = pair[1].0 - pair[0].1;
             assert!((gap - 12.0).abs() < 0.01, "each gap is the typed spacing, not {gap}");
         }
+    }
+
+    #[test]
+    fn the_align_panels_distribute_objects_ignores_distribute_spacings_use_spacing() {
+        let mut app = document();
+        let ids: Vec<u64> = [[72, 72, 122, 122], [150, 72, 250, 122], [400, 72, 430, 122]]
+            .into_iter()
+            .map(|rect| app.run("frame.create", serde_json::json!({"rect": rect})).expect("a frame")["id"].as_u64().expect("an id"))
+            .collect();
+        app.run("selection.set", serde_json::json!({"ids": ids})).expect("all three are selected");
+        app.ui.use_spacing = true;
+        app.ui.spacing = 12.0;
+        let mut h = open(app, crate::panels::properties::align_panel);
+        click(&mut h, Role::Button, "Distribute left edges");
+        assert_eq!(journal(&h, "object.distribute").last(), Some(&json!({"edge": "left", "to": "selection"})));
+        let at = h.query_all_by_role_and_label(Role::CheckBox, "Use Spacing").next().expect("Distribute Objects' Use Spacing").rect().center();
+        click_at(&mut h, at);
+        type_into(&mut h, "Spacing", "90pt");
+        click(&mut h, Role::Button, "Distribute left edges");
+        assert_eq!(journal(&h, "object.distribute").last(), Some(&json!({"edge": "left", "to": "selection", "spacing": 90.0})));
     }
 
     #[test]

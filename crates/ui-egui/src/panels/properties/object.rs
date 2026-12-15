@@ -409,20 +409,20 @@ fn align_blocker(app: &DesignApp) -> Option<&'static str> {
 
 /// Why the distribute buttons can't run, if they can't: they need three objects, or two with Use Spacing on or with
 /// margins, the page or the spread to spread them across.
-fn distribute_blocker(app: &DesignApp) -> Option<&'static str> {
+fn distribute_blocker(app: &DesignApp, use_spacing: bool) -> Option<&'static str> {
     let (to, _, _) = align_target(app);
-    let two_do = app.ui.use_spacing || matches!(to.as_str(), "margins" | "page" | "spread");
+    let two_do = use_spacing || matches!(to.as_str(), "margins" | "page" | "spread");
     let needed = if two_do { 2 } else { 3 };
     let why = if two_do { "Select two or more objects." } else { "Select three or more objects, or use spacing." };
     (selected_count(app) < needed).then_some(why)
 }
 
-/// Runs `object.distribute` with `params`, the Align To target and, while Use Spacing is on, its spacing.
-fn run_distribute(app: &mut DesignApp, mut params: serde_json::Map<String, Value>) {
+/// Runs `object.distribute` with `params`, the Align To target and the `spacing` of the row's Use Spacing, if it is on.
+fn run_distribute(app: &mut DesignApp, mut params: serde_json::Map<String, Value>, spacing: Option<f64>) {
     let (to, _, _) = align_target(app);
     params.insert("to".into(), json!(to));
-    if app.ui.use_spacing {
-        params.insert("spacing".into(), json!(app.ui.spacing));
+    if let Some(spacing) = spacing {
+        params.insert("spacing".into(), json!(spacing));
     }
     if let Err(e) = app.run("object.distribute", Value::Object(params)) {
         app.status_error("Distribute", e);
@@ -1067,12 +1067,12 @@ pub(super) mod framework {
     /// The six Distribute Objects buttons in the row `b`; `id` is the caller's id for the row.
     pub(in crate::panels::properties) fn distribute_objects_buttons(app: &mut DesignApp, ui: &mut Ui, b: Rect, strip: Strip, id: egui::Id) {
         let lang = app.ui.language.clone();
-        let blocked = distribute_blocker(app).map(|why| crate::i18n::tr(&lang, why).to_owned());
+        let blocked = distribute_blocker(app, app.ui.use_object_spacing).map(|why| crate::i18n::tr(&lang, why).to_owned());
         for (k, (edge, artwork, tip)) in DISTRIBUTE_EDGES.into_iter().enumerate() {
             if strip_button(ui, strip, strip.at(b, k), id.with(edge), artwork, crate::i18n::tr(&lang, tip), blocked.as_deref()) {
                 let mut params = serde_json::Map::new();
                 params.insert("edge".into(), json!(edge));
-                run_distribute(app, params);
+                run_distribute(app, params, app.ui.use_object_spacing.then_some(app.ui.object_spacing));
             }
         }
     }
@@ -1080,33 +1080,34 @@ pub(super) mod framework {
     /// The two Distribute Spacing buttons in the row `b`; `id` is the caller's id for the row.
     pub(in crate::panels::properties) fn distribute_spacing_buttons(app: &mut DesignApp, ui: &mut Ui, b: Rect, strip: Strip, id: egui::Id) {
         let lang = app.ui.language.clone();
-        let blocked = distribute_blocker(app).map(|why| crate::i18n::tr(&lang, why).to_owned());
+        let blocked = distribute_blocker(app, app.ui.use_spacing).map(|why| crate::i18n::tr(&lang, why).to_owned());
         for (k, (axis, artwork, tip)) in DISTRIBUTE_SPACING.into_iter().enumerate() {
             if strip_button(ui, strip, strip.at(b, k), id.with(axis), artwork, crate::i18n::tr(&lang, tip), blocked.as_deref()) {
                 let mut params = serde_json::Map::new();
                 params.insert("axis".into(), json!(axis));
                 params.insert("by".into(), json!("spacing"));
-                run_distribute(app, params);
+                run_distribute(app, params, app.ui.use_spacing.then_some(app.ui.spacing));
             }
         }
     }
 
     /// The Use Spacing check box and, after it, its Spacing field in the document's unit, off while the box is off;
-    /// `id` is the caller's id for the row. Both edit the setting the Align panel and Properties share.
-    pub(in crate::panels::properties) fn use_spacing_row(app: &mut DesignApp, ui: &mut Ui, id: egui::Id) {
+    /// `id` is the caller's id for the row. They edit the Distribute Objects setting when `objects`, else the
+    /// Distribute Spacing one; the Align panel and Properties share both.
+    pub(in crate::panels::properties) fn use_spacing_row(app: &mut DesignApp, ui: &mut Ui, id: egui::Id, objects: bool) {
         const FIELD_W: f32 = 76.0;
         let lang = app.ui.language.clone();
         let b = block(ui, FIELD_H);
         let field_x = (b.width() - FIELD_W).clamp(0.0, 150.0);
-        let on = app.ui.use_spacing;
+        let (on, value) = if objects { (app.ui.use_object_spacing, app.ui.object_spacing) } else { (app.ui.use_spacing, app.ui.spacing) };
         let box_at = sub(b, 0.0, 0.0, (field_x - 6.0).max(0.0), FIELD_H);
         if let Some(on) = check(ui, Some(box_at), id.with("use"), crate::i18n::tr(&lang, "Use Spacing"), on, true) {
-            app.ui.use_spacing = on;
+            *(if objects { &mut app.ui.use_object_spacing } else { &mut app.ui.use_spacing }) = on;
         }
-        let length = Length { value: Some(app.ui.spacing), unit: units(app), range: Some(-8000.0..=8000.0) };
+        let length = Length { value: Some(value), unit: units(app), range: Some(-8000.0..=8000.0) };
         let field_at = sub(b, field_x, 0.0, FIELD_W, FIELD_H);
-        if let (Some(v), _) = length_field(ui, field_at, id.with("spacing"), crate::i18n::tr(&lang, "Spacing"), length, app.ui.use_spacing) {
-            app.ui.spacing = v;
+        if let (Some(v), _) = length_field(ui, field_at, id.with("spacing"), crate::i18n::tr(&lang, "Spacing"), length, on) {
+            *(if objects { &mut app.ui.object_spacing } else { &mut app.ui.spacing }) = v;
         }
     }
 
@@ -1123,10 +1124,12 @@ pub(super) mod framework {
         let b = block(ui, FIELD_H);
         distribute_objects_buttons(app, ui, b, strip, control_id(ui, "distribute"));
         ui.add_space(4.0);
+        use_spacing_row(app, ui, control_id(ui, "use-object-spacing"), true);
+        ui.add_space(4.0);
         let b = block(ui, FIELD_H);
         distribute_spacing_buttons(app, ui, b, strip, control_id(ui, "distribute-spacing"));
         ui.add_space(4.0);
-        use_spacing_row(app, ui, control_id(ui, "use-spacing"));
+        use_spacing_row(app, ui, control_id(ui, "use-spacing"), false);
     }
 
     pub(super) fn wrap_section(app: &mut DesignApp, ui: &mut Ui, i: &SelInfo) {
