@@ -240,7 +240,13 @@ pub(super) fn font_dirs_in(env: &craft_font_catalog::FontEnv) -> Vec<std::path::
     dirs
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub(super) fn platform_font_files() -> Vec<std::path::PathBuf> {
+    // Asked again on every scan, so a rescan finds fonts a font service loaded since.
+    craft_font_catalog::listed_font_files(true)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub(super) fn platform_font_files() -> Vec<std::path::PathBuf> {
     Vec::new()
 }
