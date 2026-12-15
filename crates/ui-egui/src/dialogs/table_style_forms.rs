@@ -1,0 +1,457 @@
+//! Cell Style Options, Table Style Options, Delete Cell Style and Delete Table Style on the framework's forms. The
+//! options forms edit a draft of the style's settings and OK sends the edited ones to `style.cell.edit` or
+//! `style.table.edit` (a new name goes as `rename`); the delete forms choose what the cells or tables using the style
+//! take, and OK runs `style.cell.delete` or `style.table.delete`.
+
+use craft_ui_panels::sections::GroupBox;
+use craft_ui_widgets::contract::{Props as _, ShowContainer as _};
+use craft_ui_widgets::layout_components::Stack;
+use egui::Ui;
+use serde_json::{Map, Value, json};
+
+use super::Dialog;
+use super::framework::Form;
+use super::text_forms::{Attrs, Spec, field, line, message, number_edit, pick, text};
+use crate::DesignApp;
+use crate::panels::cell_stroke::framework as stroke;
+
+/// Cell Style Options.
+pub(crate) const CELL_STYLE_OPTIONS: Form = Form::new(cell_style_options).width(480.0);
+/// Table Style Options.
+pub(crate) const TABLE_STYLE_OPTIONS: Form = Form::new(table_style_options).width(480.0);
+/// Delete Cell Style: what the cells using it take.
+pub(crate) const DELETE_CELL_STYLE: Form = Form::new(delete_cell_style).width(380.0);
+/// Delete Table Style: what the tables using it take.
+pub(crate) const DELETE_TABLE_STYLE: Form = Form::new(delete_table_style).width(380.0);
+
+/// The form ids and what each is for.
+pub(crate) const IDS: [&str; 4] = ["cellStyleOptions", "tableStyleOptions", "deleteCellStyle", "deleteTableStyle"];
+
+fn tr(app: &DesignApp, s: &str) -> String {
+    crate::i18n::tr(&app.ui.language, s).to_string()
+}
+
+/// The options dialog of cell style (`cell`) or table style `name`; the built-in styles have none.
+pub(crate) fn open_options(app: &mut DesignApp, cell: bool, name: &str) {
+    if name == if cell { designcraft_doc::NO_CELL_STYLE } else { designcraft_doc::BASIC_TABLE } {
+        return;
+    }
+    let id = if cell { "cellStyleOptions" } else { "tableStyleOptions" };
+    app.ui.dialog = Some(Dialog::new(id, json!({"name": name, "rename": name})));
+}
+
+/// The delete dialog of cell style (`cell`) or table style `name`.
+pub(crate) fn open_delete(app: &mut DesignApp, cell: bool, name: &str) {
+    let id = if cell { "deleteCellStyle" } else { "deleteTableStyle" };
+    app.ui.dialog = Some(Dialog::new(id, json!({"name": name})));
+}
+
+/// A dialog's title.
+pub(crate) fn title(id: &str) -> &'static str {
+    match id {
+        "cellStyleOptions" => "Cell Style Options",
+        "tableStyleOptions" => "Table Style Options",
+        "deleteCellStyle" => "Delete Cell Style",
+        _ => "Delete Table Style",
+    }
+}
+
+/// What the dialog shows for `key`: the draft's edit, else the style's own value under `base_key`.
+fn shown(d: &Dialog, base: &Value, key: &str, base_key: &str) -> Value {
+    d.fields.get(key).cloned().unwrap_or_else(|| base.get(base_key).cloned().unwrap_or(Value::Null))
+}
+
+/// A stroke as `stroke_fields` and the style commands name its attributes.
+fn stroke_value(s: &designcraft_doc::CellStroke) -> Map<String, Value> {
+    let mut v = Map::new();
+    v.insert("weight".into(), json!(s.weight));
+    v.insert("color".into(), json!(s.color));
+    v.insert("tint".into(), json!(s.tint));
+    v.insert("type".into(), serde_json::to_value(s.kind.clone()).unwrap_or(Value::Null));
+    v.insert("gapColor".into(), json!(s.gap_color));
+    v.insert("gapTint".into(), json!(s.gap_tint));
+    v
+}
+
+/// The stroke the dialog shows: the style's, and the edits over it. Empty where the style sets none and nothing was edited.
+fn stroke_shown(d: &Dialog, own: Option<&designcraft_doc::CellStroke>, key: &str) -> Map<String, Value> {
+    let mut v = own.map(stroke_value).unwrap_or_default();
+    if let Some(edits) = d.fields.get(key).and_then(Value::as_object) {
+        if v.is_empty() {
+            v = stroke_value(&designcraft_doc::CellStroke::default());
+        }
+        v.extend(edits.iter().map(|(k, x)| (k.clone(), x.clone())));
+    }
+    v
+}
+
+/// The stroke fields, writing an edit to the draft under `key`.
+fn stroke_form(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, own: Option<&designcraft_doc::CellStroke>, key: &str, salt: &str) {
+    let shown = Value::Object(stroke_shown(d, own, key));
+    if let Some((attribute, value)) = stroke::stroke_fields(app, ui, salt, &shown, true) {
+        let mut edits = d.fields.get(key).and_then(Value::as_object).cloned().unwrap_or_default();
+        edits.insert(attribute.into(), value);
+        d.fields.insert(key.into(), Value::Object(edits));
+    }
+}
+
+/// The Style Name and Based On fields every options form starts with. `styles` are the names Based On can take.
+fn name_and_based_on(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, base: &Value, styles: &[String], built_in: &str) {
+    let lang = app.ui.language.clone();
+    let (name_label, based_label) = (tr(app, "Style Name:"), tr(app, "Based On:"));
+    let plain_base = Value::Null;
+    let plain = Attrs::new("", &plain_base);
+    field(ui, &name_label, "style_name", |ui| text(ui, d, &plain, "rename", &name_label, true));
+    let entries: Vec<(String, String)> = styles.iter().map(|n| (n.clone(), crate::i18n::style_name(&lang, n).to_string())).collect();
+    let current =
+        d.fields.get("basedOn").and_then(Value::as_str).map(str::to_owned).or_else(|| base.get("basedOn").and_then(Value::as_str).map(str::to_owned));
+    let current = current.unwrap_or_else(|| built_in.to_owned());
+    field(ui, &based_label, "style_based_on", |ui| {
+        if let Some(picked) = pick(ui, "table_style_based_on", &based_label, &current, &entries, true) {
+            d.fields.insert("basedOn".into(), json!(picked));
+        }
+    });
+}
+
+fn status_line(app: &DesignApp, ui: &mut Ui, d: &Dialog) {
+    let status = d.s("status");
+    if !status.is_empty() {
+        line(ui, &tr(app, &status));
+    }
+}
+
+/// The names of the document's cell styles, `[None]` first.
+fn cell_style_names(app: &DesignApp) -> Vec<String> {
+    app.session.active().map(|st| st.doc.styles.cell.iter().map(|s| s.name.clone()).collect()).unwrap_or_default()
+}
+
+/// The names of the document's table styles, `[Basic Table]` first.
+fn table_style_names(app: &DesignApp) -> Vec<String> {
+    app.session.active().map(|st| st.doc.styles.table.iter().map(|s| s.name.clone()).collect()).unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Cell Style Options
+
+fn cell_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let name = d.s("name");
+    let style = app.session.active().and_then(|st| st.doc.styles.cell.iter().find(|c| c.name == name).cloned());
+    let Some(style) = style else {
+        line(ui, &format!("No style named {name}"));
+        return None;
+    };
+    let base = serde_json::to_value(&style).unwrap_or_default();
+    let lang = app.ui.language.clone();
+    let styles: Vec<String> = cell_style_names(app).into_iter().filter(|n| *n != name).collect();
+    let paragraph_styles: Vec<(String, String)> = app
+        .session
+        .active()
+        .map(|st| st.doc.styles.paragraph.iter().map(|p| (p.name.clone(), crate::i18n::style_name(&lang, &p.name).to_string())).collect())
+        .unwrap_or_default();
+    let vj_options: Vec<(String, String)> = [("top", "Top"), ("center", "Center"), ("bottom", "Bottom"), ("justify", "Justify")]
+        .iter()
+        .map(|(v, c)| ((*v).to_owned(), tr(app, c)))
+        .collect();
+    let (fill_label, tint_label, vj_label, para_label) =
+        (tr(app, "Color"), tr(app, "Tint"), tr(app, "Vertical Justification:"), tr(app, "Paragraph Style:"));
+    let inset_labels = ["Top", "Left", "Bottom", "Right"].map(|l| tr(app, l));
+    Stack::new().id_salt("cell_style_options").fill_width().show(ui, |ui, _| {
+        name_and_based_on(app, ui, d, &base, &styles, designcraft_doc::NO_CELL_STYLE);
+        GroupBox::new(tr(app, "Cell Fill"), None).id_salt("cell_style_fill").show(ui, |ui, _| {
+            field(ui, &fill_label, "cell_style_fill_color", |ui| {
+                let current = shown(d, &base, "fill", "fill");
+                if let Some(swatch) = stroke::swatch_select(app, ui, "cell_style_fill", &fill_label, current.as_str()) {
+                    d.fields.insert("fill".into(), json!(swatch));
+                }
+            });
+            field(ui, &tint_label, "cell_style_fill_tint", |ui| {
+                let current = shown(d, &base, "tint", "fillTint").as_f64();
+                if let Some(percent) = stroke::percent_field(ui, "cell_style_tint", &tint_label, current) {
+                    d.fields.insert("tint".into(), json!(percent / 100.0));
+                }
+            });
+        });
+        GroupBox::new(tr(app, "Cell Insets"), None).id_salt("cell_style_insets").show(ui, |ui, _| {
+            let current = shown(d, &base, "insets", "insets");
+            let values: Vec<Option<f64>> = (0..4).map(|i| current.get(i).and_then(Value::as_f64)).collect();
+            for (i, label) in inset_labels.iter().enumerate() {
+                field(ui, label, &format!("cell_style_inset{i}"), |ui| {
+                    let spec = Spec::real(0.0, 1000.0).unit("pt");
+                    if let Some(Some(v)) = number_edit(ui, &format!("cell_style_inset{i}"), label, values[i], &spec, true) {
+                        let mut all: Vec<f64> = values.iter().map(|v| v.unwrap_or(0.0)).collect();
+                        all[i] = v;
+                        d.fields.insert("insets".into(), json!(all));
+                    }
+                });
+            }
+        });
+        field(ui, &vj_label, "cell_style_vj", |ui| {
+            let current = shown(d, &base, "vj", "vj").as_str().unwrap_or_default().to_owned();
+            if let Some(picked) = pick(ui, "cell_style_vj_pick", &vj_label, &current, &vj_options, true) {
+                d.fields.insert("vj".into(), json!(picked));
+            }
+        });
+        field(ui, &para_label, "cell_style_paragraph", |ui| {
+            let current = shown(d, &base, "paragraphStyle", "paragraphStyle").as_str().unwrap_or_default().to_owned();
+            if let Some(picked) = pick(ui, "cell_style_paragraph_pick", &para_label, &current, &paragraph_styles, true) {
+                d.fields.insert("paragraphStyle".into(), json!(picked));
+            }
+        });
+        GroupBox::new(tr(app, "Cell Stroke"), None).id_salt("cell_style_stroke").show(ui, |ui, _| {
+            stroke_form(app, ui, d, style.stroke.as_ref(), "stroke", "cell_style_stroke");
+        });
+        status_line(app, ui, d);
+    });
+    None
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Table Style Options
+
+/// The regions of a table style, each set to a cell style: the draft key, the label and the style's attribute.
+const REGIONS: [(&str, &str); 5] =
+    [("header", "Header"), ("body", "Body"), ("footer", "Footer"), ("leftColumn", "Left Column"), ("rightColumn", "Right Column")];
+
+fn table_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let name = d.s("name");
+    let style = app.session.active().and_then(|st| st.doc.styles.table.iter().find(|t| t.name == name).cloned());
+    let Some(style) = style else {
+        line(ui, &format!("No style named {name}"));
+        return None;
+    };
+    let base = serde_json::to_value(&style).unwrap_or_default();
+    let lang = app.ui.language.clone();
+    let styles: Vec<String> = table_style_names(app).into_iter().filter(|n| *n != name).collect();
+    let cell_styles: Vec<(String, String)> =
+        cell_style_names(app).into_iter().map(|n| (n.clone(), crate::i18n::style_name(&lang, &n).to_string())).collect();
+    let region_labels = REGIONS.map(|(_, label)| format!("{}:", tr(app, label)));
+    Stack::new().id_salt("table_style_options").fill_width().show(ui, |ui, _| {
+        name_and_based_on(app, ui, d, &base, &styles, designcraft_doc::BASIC_TABLE);
+        GroupBox::new(tr(app, "Cell Styles"), None).id_salt("table_style_regions").show(ui, |ui, _| {
+            for ((key, _), label) in REGIONS.iter().zip(&region_labels) {
+                field(ui, label, &format!("table_style_{key}"), |ui| {
+                    let current = shown(d, &base, key, key).as_str().unwrap_or_default().to_owned();
+                    if let Some(picked) = pick(ui, &format!("table_style_{key}_pick"), label, &current, &cell_styles, true) {
+                        d.fields.insert((*key).into(), json!(picked));
+                    }
+                });
+            }
+        });
+        GroupBox::new(tr(app, "Table Border"), None).id_salt("table_style_border").show(ui, |ui, _| {
+            stroke_form(app, ui, d, style.border.as_ref(), "border", "table_style_border");
+        });
+        status_line(app, ui, d);
+    });
+    None
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Delete styles
+
+fn delete_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, cell: bool) -> Option<bool> {
+    let name = d.s("name");
+    let lang = app.ui.language.clone();
+    let question = crate::i18n::tr(&lang, if cell { "Delete the cell style \"{name}\"?" } else { "Delete the table style \"{name}\"?" })
+        .replace("{name}", crate::i18n::style_name(&lang, &name));
+    let st = app.session.active()?;
+    let in_use =
+        st.doc.stories.values().any(|s| s.tables.values().any(|t| if cell { t.cells.iter().any(|c| c.style == name) } else { t.style == name }));
+    let names: Vec<String> = if cell { cell_style_names(app) } else { table_style_names(app) }.into_iter().filter(|n| *n != name).collect();
+    let default = if cell { designcraft_doc::NO_CELL_STYLE } else { designcraft_doc::BASIC_TABLE };
+    if !d.fields.contains_key("replaceWith") {
+        d.fields.insert("replaceWith".into(), json!(default));
+    }
+    let entries: Vec<(String, String)> = names.iter().map(|n| (n.clone(), crate::i18n::style_name(&lang, n).to_string())).collect();
+    let replace = d.s("replaceWith");
+    let prompt = crate::i18n::tr(
+        &lang,
+        match (in_use, cell) {
+            (true, true) => "This style is in use. Cells using it will be reassigned to:",
+            (true, false) => "This style is in use. Tables using it will be reassigned to:",
+            (false, _) => "Replace with:",
+        },
+    )
+    .to_string();
+    Stack::new().id_salt(("delete_table_style", cell)).fill_width().show(ui, |ui, _| {
+        line(ui, &question);
+        message(ui, &prompt, false);
+        if let Some(next) = pick(ui, if cell { "delete_cell_replace" } else { "delete_table_replace" }, &prompt, &replace, &entries, true) {
+            d.fields.insert("replaceWith".into(), json!(next));
+        }
+        status_line(app, ui, d);
+    });
+    None
+}
+
+fn delete_cell_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    delete_style(app, ui, d, true)
+}
+
+fn delete_table_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    delete_style(app, ui, d, false)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// OK
+
+/// The stroke the edit sends: the whole stroke (the command replaces the style's), from the style's with the edits over it.
+fn stroke_params(d: &Dialog, own: Option<&designcraft_doc::CellStroke>, key: &str) -> Option<Value> {
+    d.fields.contains_key(key).then(|| Value::Object(stroke_shown(d, own, key)))
+}
+
+/// OK of an options form or a delete form; the form stays open, with the reason, when the command refuses.
+pub(crate) fn confirm(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    let cell = matches!(d.id.as_str(), "cellStyleOptions" | "deleteCellStyle");
+    let name = d.s("name");
+    let result = if d.id.starts_with("delete") {
+        let replace = d.s("replaceWith");
+        let default = if cell { designcraft_doc::NO_CELL_STYLE } else { designcraft_doc::BASIC_TABLE };
+        let params = json!({"name": name, "replaceWith": if replace.is_empty() { default } else { replace.as_str() }});
+        app.run(if cell { "style.cell.delete" } else { "style.table.delete" }, params)
+    } else {
+        let mut params = json!({"name": name});
+        let rename = d.s("rename").trim().to_owned();
+        if !rename.is_empty() && rename != name {
+            params["rename"] = json!(rename);
+        }
+        let own = app.session.active().and_then(|st| {
+            if cell {
+                st.doc.styles.cell.iter().find(|c| c.name == name).and_then(|c| c.stroke.clone())
+            } else {
+                st.doc.styles.table.iter().find(|t| t.name == name).and_then(|t| t.border.clone())
+            }
+        });
+        let (keys, stroke_key, stroke_param): (&[&str], &str, &str) = if cell {
+            (&["fill", "tint", "insets", "vj", "paragraphStyle"], "stroke", "stroke")
+        } else {
+            (&["header", "body", "footer", "leftColumn", "rightColumn"], "border", "border")
+        };
+        for key in keys {
+            if let Some(v) = d.fields.get(*key) {
+                params[*key] = v.clone();
+            }
+        }
+        // A Based On of the built-in style is none.
+        if let Some(v) = d.fields.get("basedOn") {
+            let built_in = if cell { designcraft_doc::NO_CELL_STYLE } else { designcraft_doc::BASIC_TABLE };
+            params["basedOn"] = if v.as_str() == Some(built_in) { Value::Null } else { v.clone() };
+        }
+        if let Some(s) = stroke_params(&d, own.as_ref(), stroke_key) {
+            params[stroke_param] = s;
+        }
+        app.run(if cell { "style.cell.edit" } else { "style.table.edit" }, params)
+    };
+    if let Err(e) = &result {
+        // Keep the dialog open with the reason (a taken name, a based-on loop).
+        let mut d = d;
+        d.fields.insert("status".into(), json!(e));
+        app.ui.dialog = Some(d);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::accesskit::Role;
+    use serde_json::json;
+
+    use super::super::framework::style_forms::tests::{app_of, choose, click, dialog, journal, open, shows, type_into};
+
+    fn cell_style(h: &super::super::framework::style_forms::tests::Window, name: &str) -> Option<designcraft_doc::CellStyle> {
+        h.state().session.active().unwrap().doc.styles.cell.iter().find(|c| c.name == name).cloned()
+    }
+
+    #[test]
+    fn every_table_style_dialog_has_a_framework_form() {
+        for id in super::IDS {
+            assert!(super::super::framework::form(id).is_some(), "{id} is registered with the host");
+        }
+    }
+
+    #[test]
+    fn cell_style_options_rename_and_rebase_in_one_edit_and_a_taken_name_keeps_the_dialog_open() {
+        let mut app = app_of();
+        app.run("style.cell.create", json!({"name": "Shaded", "fill": "[Black]"})).unwrap();
+        app.run("style.cell.create", json!({"name": "Other"})).unwrap();
+        super::open_options(&mut app, true, "Shaded");
+        let mut h = open(app);
+        assert!(shows(&h, "Style Name:"));
+        assert_eq!(dialog(&h).s("rename"), "Shaded", "the field starts at the style's name");
+
+        type_into(&mut h, Role::TextInput, "Style Name:", "Other");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_some(), "a taken name keeps the dialog open");
+        assert!(!dialog(&h).s("status").is_empty(), "and says why");
+        assert!(cell_style(&h, "Shaded").is_some());
+
+        type_into(&mut h, Role::TextInput, "Style Name:", "Dark");
+        choose(&mut h, "Based On:", "Other");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        assert!(cell_style(&h, "Shaded").is_none());
+        let dark = cell_style(&h, "Dark").expect("renamed");
+        assert_eq!((dark.based_on.as_deref(), dark.fill.as_deref()), (Some("Other"), Some("[Black]")), "the settings it had stay");
+        let edits = journal(&h, "style.cell.edit");
+        assert_eq!(edits.last().unwrap()["rename"], "Dark");
+    }
+
+    #[test]
+    fn table_style_options_set_the_cell_style_of_a_region() {
+        let mut app = app_of();
+        app.run("style.cell.create", json!({"name": "Head"})).unwrap();
+        app.run("style.table.create", json!({"name": "Data"})).unwrap();
+        super::open_options(&mut app, false, "Data");
+        let mut h = open(app);
+        choose(&mut h, "Header:", "Head");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        let styles = &h.state().session.active().unwrap().doc.styles;
+        assert_eq!(styles.table.iter().find(|t| t.name == "Data").unwrap().header.as_deref(), Some("Head"));
+    }
+
+    #[test]
+    fn deleting_a_cell_style_takes_the_chosen_replacement_and_cancel_deletes_nothing() {
+        let setup = || {
+            let mut app = app_of();
+            app.run("style.cell.create", json!({"name": "Shaded"})).unwrap();
+            app.run("style.cell.create", json!({"name": "Plain"})).unwrap();
+            super::open_delete(&mut app, true, "Shaded");
+            app
+        };
+        let mut h = open(setup());
+        assert_eq!(dialog(&h).s("replaceWith"), designcraft_doc::NO_CELL_STYLE, "the default replacement");
+        click(&mut h, Role::Button, "Cancel");
+        assert!(cell_style(&h, "Shaded").is_some(), "Cancel deletes nothing");
+
+        let mut h = open(setup());
+        choose(&mut h, "Replace with:", "Plain");
+        assert_eq!(dialog(&h).s("replaceWith"), "Plain");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        assert!(cell_style(&h, "Shaded").is_none());
+        assert_eq!(journal(&h, "style.cell.delete"), [json!({"name": "Shaded", "replaceWith": "Plain"})]);
+    }
+
+    #[test]
+    fn deleting_a_table_style_rebases_the_styles_based_on_it_onto_the_replacement() {
+        let mut app = app_of();
+        app.run("style.table.create", json!({"name": "Data"})).unwrap();
+        app.run("style.table.create", json!({"name": "Ruled"})).unwrap();
+        app.run("style.table.create", json!({"name": "Boxed", "basedOn": "Ruled"})).unwrap();
+        super::open_delete(&mut app, false, "Ruled");
+        let mut h = open(app);
+        choose(&mut h, "Replace with:", "Data");
+        click(&mut h, Role::Button, "OK");
+        let styles = &h.state().session.active().unwrap().doc.styles;
+        assert!(styles.table.iter().all(|t| t.name != "Ruled"));
+        assert_eq!(styles.table.iter().find(|t| t.name == "Boxed").unwrap().based_on.as_deref(), Some("Data"));
+    }
+
+    #[test]
+    fn the_built_in_styles_have_no_options_dialog() {
+        let mut app = app_of();
+        super::open_options(&mut app, true, designcraft_doc::NO_CELL_STYLE);
+        super::open_options(&mut app, false, designcraft_doc::BASIC_TABLE);
+        assert!(app.ui.dialog.is_none());
+    }
+}
