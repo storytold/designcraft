@@ -151,7 +151,7 @@ mod tests {
     }
 
     #[test]
-    fn markdown_is_text_and_drops_story_markers() {
+    fn markdown_extension_story_markers_and_cr_lines() {
         assert!(is_text_file("notes.markdown") && is_text_file("NOTES.MD"));
         let md = "a\u{E002}b\n\n| A | B\u{E000} |\n|---|---|\n| 1\u{E009} | 2 |\n";
         let i = import("m.md", md.as_bytes()).unwrap();
@@ -159,6 +159,8 @@ mod tests {
         let cells = [table.cell(0, 1).unwrap(), table.cell(1, 0).unwrap()];
         assert!(i.story.text.starts_with("ab"), "{:?}", i.story.text);
         assert!(cells.iter().all(|c| !c.text.text.chars().any(|ch| ('\u{E000}'..='\u{E1FF}').contains(&ch))));
+        let headings = import("m.md", b"# One\r\r# Two\r").unwrap();
+        assert!(headings.story.paras.len() >= 2, "a CR ends a line: {:?}", headings.story.text);
     }
 
     #[test]

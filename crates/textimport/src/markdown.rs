@@ -12,7 +12,9 @@ pub fn is_markdown(name: &str) -> bool {
 }
 
 pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
-    let text = crate::drop_story_markers(&crate::tagged::decode(bytes));
+    // craft-markdown splits lines only at LF.
+    let text = crate::tagged::decode(bytes).replace("\r\n", "\n").replace('\r', "\n");
+    let text = crate::drop_story_markers(&text);
     let doc = craft_markdown::import(&text);
     Ok(docx::import_document(&doc))
 }
