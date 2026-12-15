@@ -75,7 +75,11 @@ pub(super) fn paint(painter: &egui::Painter, m: &ScreenMark, _paper: Color32) {
     let mid = m.mid();
     let adv = (m.end - m.start).length();
     let pt = |from: Pos2, u: f32, v: f32| m.at(from, u * s, v * s);
+    // Strokes have round caps and joins, as egui's lines have flat ends.
     let width = |pts: Vec<Pos2>, k: f32| {
+        for &p in &pts {
+            painter.add(Shape::circle_filled(p, lw * k / 2.0, col));
+        }
         painter.add(Shape::line(pts, Stroke::new(lw * k, col)));
     };
     let line = |pts: Vec<Pos2>| width(pts, 1.0);
@@ -91,6 +95,8 @@ pub(super) fn paint(painter: &egui::Painter, m: &ScreenMark, _paper: Color32) {
     // A capsule as wide as a dot and as tall as two dots.
     let capsule = |c: Pos2| {
         let (a, b) = (c + m.up * r, c - m.up * r);
+        painter.add(Shape::circle_filled(a, r, col));
+        painter.add(Shape::circle_filled(b, r, col));
         painter.add(Shape::line_segment([a, b], Stroke::new(2.0 * r, col)));
     };
     // A horizontal bar across `frac` of the advance, `v` up, centred on `mid`.
@@ -203,12 +209,11 @@ pub(super) fn paint(painter: &egui::Painter, m: &ScreenMark, _paper: Color32) {
         }
         MarkKind::ForcedBreak => line(vec![pt(o, 0.04, 0.40), pt(o, 0.30, 0.40), pt(o, 0.30, 0.18)]),
         MarkKind::Pilcrow => {
-            // A filled bowl on the left of two stems.
-            let (stem, stem2, top, foot) = (0.2, 0.28, 0.44, -0.06);
-            let rr = 0.12;
-            let bowl = (0..=12).map(|k| PI / 2.0 + k as f32 / 12.0 * PI).map(|t| pt(o, stem + rr * t.cos(), top - rr + rr * t.sin())).collect();
-            fill(bowl);
-            line(vec![pt(o, stem, foot), pt(o, stem, top), pt(o, stem2, top), pt(o, stem2, foot)]);
+            // The font's own pilcrow, 0.8 of the em, with its baseline on the text's.
+            let galley = painter.layout_no_wrap("\u{b6}".to_owned(), egui::FontId::proportional(0.8 * s), col);
+            let angle = m.along.y.atan2(m.along.x);
+            let top_left = pt(o, 0.03, 0.0) + m.up * (0.8 * galley.size().y);
+            painter.add(egui::epaint::TextShape::new(top_left, galley, col).with_angle(angle));
         }
         MarkKind::Break(kind) => {
             let u = 0.20;
