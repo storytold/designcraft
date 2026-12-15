@@ -544,6 +544,16 @@ mod tests {
         assert_ne!(app.session.active().unwrap().uid, first);
         assert!(crate::dialogs::confirm(&mut app).is_err());
         assert!(app.session.active().unwrap().doc.styles.object_style("Framed").is_some());
+        let open = app.ui.dialog.as_ref().expect("the refused dialog stays open");
+        assert!(!open.s("status").is_empty(), "the refusal is shown");
+
+        // Opened through the control channel, the dialog binds the active document and confirms.
+        app.ui.dialog = None;
+        let ctx = egui::Context::default();
+        let (req, _) = crate::control::ControlRequest::new("ui.dialog.open", json!({"id": "deleteObjectStyle", "fields": {"name": "Framed"}}));
+        crate::control::handle(&mut app, &ctx, &req);
+        crate::dialogs::confirm(&mut app).unwrap();
+        assert!(app.session.active().unwrap().doc.styles.object_style("Framed").is_none());
     }
 
     /// Clear Overrides is on when any selected frame differs from its style, not only the first;

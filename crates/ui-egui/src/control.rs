@@ -506,6 +506,11 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                     d.vertical_unit = Some(d.unit);
                     d
                 }
+                "deleteObjectStyle" => {
+                    let mut d = crate::dialogs::Dialog::new(id, fields);
+                    d.fields.insert("doc".into(), crate::object_style_dialog::document_key(app));
+                    d
+                }
                 _ => crate::dialogs::Dialog::new(id, fields),
             };
             let v = serde_json::to_value(&d).unwrap_or_default();

@@ -3878,7 +3878,11 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
         }
         "deleteObjectStyle" => {
             if app.session.active().is_none_or(|st| d.fields.get("doc") != Some(&json!([st.uid, st.identity_epoch]))) {
-                return Err("the active document changed after Delete Object Style opened".into());
+                let message = "the active document changed after Delete Object Style opened".to_string();
+                let mut d = d;
+                d.fields.insert("status".into(), json!(message));
+                app.ui.dialog = Some(d);
+                return Err(message);
             }
             let name = d.s("name");
             let replace = d.s("replaceWith");
