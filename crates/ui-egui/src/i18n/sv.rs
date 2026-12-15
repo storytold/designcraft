@@ -1402,6 +1402,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Object Export Options", "Exportalternativ för objekt"),
     ("Object Export Options…", "Exportalternativ för objekt…"),
     ("Object Layer Options…", "Lageralternativ för objekt…"),
+    ("Placed PDF Page…", "Placerad PDF-sida…"),
     ("Object Layers", "Objektlager"),
     ("Object Liquid Settings", "Inställningar för flexibel layout"),
     ("Open Book", "Öppna bok"),
