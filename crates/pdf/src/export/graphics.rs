@@ -1,7 +1,7 @@
 use super::common::{device, tf, to_path};
 use super::images::{
     CMYK_FALLBACK_CONVERTED_WARNING, CMYK_FALLBACK_WARNING, Compression, ConvertedImage, OrientedImage, RasterMode, UNCONVERTED_VECTORS_WARNING,
-    UNCONVERTED_WARNING, class_quality, cmyk_psd, cmyk_tiff, lossless, raster, upright_placement,
+    UNCONVERTED_WARNING, Class, cmyk_psd, cmyk_tiff, lossless, raster, upright_placement,
 };
 use super::pipeline::{relabel_catalog_version, relabel_pdf_header};
 use super::*;
@@ -451,9 +451,10 @@ impl Exporter<'_> {
     /// through the image's ink coverage (its darkness), over 0% ink for a greyscale image, whose
     /// white is opaque, and with transparent white for a bitmap image. `false`, drawing nothing,
     /// when the image keeps its own colours: a colour image, an uncoloured greyscale image, or
-    /// one with a missing swatch. The coverage of a greyscale image is a grey JPEG when the grey
-    /// class's codec makes a decoded image JPEG (`jpeg`, or `auto` with `compress_images`), as
-    /// the image itself would be.
+    /// one with a missing swatch. The coverage follows Compression as the image itself would:
+    /// downsampled for its widest placement per the grey class (the monochrome class for a
+    /// bitmap image), and for a greyscale image a grey JPEG when the grey class's codec makes a
+    /// decoded image JPEG (`jpeg`, or `auto` with `compress_images`); a bitmap's stays lossless.
     fn colorized(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic) -> bool {
         let Some((bytes, _)) = self.asset_bytes(g.asset) else { return false };
         let default_black =
@@ -472,10 +473,21 @@ impl Exporter<'_> {
             };
             (tone, paint)
         };
-        let Some(coverage) = designcraft_images::decode_rgba(&bytes).and_then(|img| CoverageImage::new(&img)) else { return false };
+        let Some(rgba) = designcraft_images::decode_rgba(&bytes) else { return false };
+        let compression = Compression {
+            settings: &self.opts.compression,
+            legacy_jpeg: self.opts.compress_images,
+            placed: self.placed_widths.get(&g.asset).copied(),
+            to_cmyk: None,
+            rgb_only: false,
+            unconverted: Default::default(),
+        };
+        let class = if tone == designcraft_images::Tone::Bitmap { Class::Mono } else { Class::Gray };
+        let plan = compression.plan(class, rgba.dimensions(), false);
+        let Some(coverage) = CoverageImage::new(&rgba).and_then(|c| c.resampled(&plan)) else { return false };
+        drop(rgba);
         let interpolate = RasterMode::for_standard(self.opts.standard).interpolate;
-        let quality = class_quality(&self.opts.compression.gray, self.opts.compress_images, false);
-        let mask = match quality {
+        let mask = match plan.quality {
             Some(q) if tone == designcraft_images::Tone::Gray => coverage.jpeg(q, interpolate),
             _ => None,
         };

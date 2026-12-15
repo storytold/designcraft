@@ -159,6 +159,17 @@ impl CoverageImage {
         Image::from_jpeg(buf.into(), interpolate).ok()
     }
 
+    /// The coverage at `plan`'s size, as the image would be resampled; as it is when the plan
+    /// doesn't resample.
+    fn resampled(self, plan: &images::RasterPlan) -> Option<Self> {
+        if plan.size.is_none() {
+            return Some(self);
+        }
+        let grey = image::GrayImage::from_raw(self.size.0, self.size.1, Arc::unwrap_or_clone(self.grey))?;
+        let out = plan.resample(image::DynamicImage::ImageLuma8(grey))?.into_luma8();
+        Some(Self { size: out.dimensions(), grey: Arc::new(out.into_raw()) })
+    }
+
     /// Coverage given directly, one byte per pixel; `None` when the size doesn't match.
     fn from_grey(grey: Arc<Vec<u8>>, size: (u32, u32)) -> Option<Self> {
         let n = usize::try_from(u64::from(size.0) * u64::from(size.1)).ok()?;

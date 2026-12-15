@@ -2348,6 +2348,39 @@ fn compression_effective_resolution_follows_the_placed_width() {
     assert_eq!(compressed(&d, colour(class(0.72, 1.2, None))), [(4, 4, "FlateDecode".into())]);
 }
 
+/// A greyscale image coloured by a swatch is downsampled as it would be without the swatch: its
+/// coverage gets the grey class's size. A bitmap image (coloured black by default) follows the
+/// monochrome class and stays lossless.
+#[test]
+fn compression_downsamples_images_coloured_by_a_swatch() {
+    let grey = grey_png(|x| (x * 30) as u8);
+    let gray = CompressionSettings { gray: class(0.72, 1.2, None), ..Default::default() };
+    let mut plain = doc_with_text("x");
+    place(&mut plain, grey.clone(), (8, 8));
+    let alone = compressed(&plain, gray.clone());
+    assert!(alone[0].0 < 8, "{alone:?}");
+    let mut d = doc_with_text("x");
+    d.swatches.push(Swatch {
+        name: "PANTONE Test".into(),
+        value: SwatchValue::Color { color: Color::cmyk(1.0, 0.5, 0.0, 0.0), color_type: ColorType::Spot },
+        locked: false,
+        named: true,
+        hidden: false,
+    });
+    place(&mut d, grey, (8, 8));
+    let id = d.spreads[0].items.last().unwrap().id;
+    if let designcraft_doc::Content::Graphic(g) = &mut d.item_mut(id).unwrap().content {
+        g.fill = Fill::swatch("PANTONE Test");
+    }
+    assert_eq!(compressed(&d, gray), alone);
+
+    let mut d = doc_with_text("x");
+    place(&mut d, blank_png(8), (8, 8));
+    let full = compressed(&d, CompressionSettings::default());
+    let smaller = compressed(&d, CompressionSettings { mono: mono(0.72, 1.2), ..Default::default() });
+    assert!(smaller[0].0 < full[0].0 && smaller[0].2 != "DCTDecode", "{full:?} {smaller:?}");
+}
+
 /// Two placements of one file share one embedded image, downsampled for the wider one, so
 /// neither placement falls below the class's resolution.
 #[test]
