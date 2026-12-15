@@ -5471,16 +5471,20 @@ fn toc_style_names(app: &DesignApp) -> Vec<String> {
 }
 
 /// Pick the saved TOC style `name` ("" is [Default]) in the dialog: a saved style's settings fill the form.
-fn toc_pick_style(app: &DesignApp, d: &mut Dialog, name: &str) {
+fn toc_pick_style(app: &mut DesignApp, d: &mut Dialog, name: &str) {
     let Some(st) = app.session.active() else { return };
-    if let Some(t) = st.doc.toc_styles.iter().find(|t| t.name == name) {
-        d.fields.insert("title".into(), json!(t.title));
-        d.fields.insert("titleStyle".into(), json!(t.title_style.clone().unwrap_or_default()));
-        d.fields.insert("included".into(), json!(toc_rows_of(&t.entries, t.page_numbers)));
-        d.fields.insert("selected".into(), json!(0));
-        d.fields.insert("createBookmarks".into(), json!(t.create_bookmarks));
-    }
+    let style = st.doc.toc_styles.iter().find(|t| t.name == name).cloned();
     d.fields.insert("tocStyle".into(), json!(name));
+    let Some(t) = style else { return };
+    d.fields.insert("title".into(), json!(t.title));
+    d.fields.insert("titleStyle".into(), json!(t.title_style.clone().unwrap_or_default()));
+    d.fields.insert("included".into(), json!(toc_rows_of(&t.entries, t.page_numbers)));
+    d.fields.insert("selected".into(), json!(0));
+    d.fields.insert("createBookmarks".into(), json!(t.create_bookmarks));
+    // The style's scope, with the source styles of that scope; outside its Book the source
+    // list says why it is empty.
+    d.fields.insert("scope".into(), json!(t.scope));
+    refresh_toc_sources(app, d);
 }
 
 /// The dialog's TOC settings as `toc.style.save` takes them (without the name).

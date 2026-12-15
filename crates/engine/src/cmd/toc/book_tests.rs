@@ -382,3 +382,47 @@ fn imported_idml_book_preference_survives_local_commands_and_native_save() {
         assert_eq!(imported.tocs.first().unwrap().idml_include_book_documents, Some(preference));
     }
 }
+
+/// A TOC style saved with Entire Book scope keeps it, even with source styles only other
+/// documents of the book have, and a table generated from the style alone is book-wide.
+#[test]
+fn an_entire_book_toc_style_generates_an_entire_book_table() {
+    let mut f = Fixture::new().unwrap();
+    let entries = f.params()["entries"].clone();
+    f.session.execute("toc.style.save", &json!({"name": "Book Contents", "scope": "entireBook", "entries": entries})).unwrap();
+    assert!(
+        f.session
+            .execute("toc.style.save", &json!({"name": "Marked", "scope": "entireBook", "styles": ["Book Head"], "createBookmarks": true}))
+            .is_err()
+    );
+    let saved = f.session.execute("toc.styles", &json!({})).unwrap();
+    assert_eq!(saved[0]["scope"], "entireBook");
+    f.session.execute("toc.generate", &json!({"style": "Book Contents", "page": 2})).unwrap();
+    let d = &f.session.doc().unwrap().doc;
+    let toc = d.tocs.iter().find(|t| t.style.as_deref() == Some("Book Contents")).unwrap();
+    assert_eq!(toc.scope, TocScope::EntireBook);
+    assert!(d.story(toc.story).unwrap().text.contains("Zulu"), "it lists another document's headings");
+}
+
+/// A book has one Entire Book table of contents: a second one beside it is refused, and a
+/// Current Document table beside it still updates with it.
+#[test]
+fn a_second_entire_book_table_is_refused_and_a_local_one_updates_beside_it() {
+    let mut f = Fixture::new().unwrap();
+    f.session.execute("toc.generate", &f.params()).unwrap();
+    let mut second = f.params();
+    second["replace"] = json!(false);
+    second["title"] = json!("Again");
+    assert!(f.session.execute("toc.generate", &second).is_err());
+    assert_eq!(f.session.doc().unwrap().doc.tocs.len(), 1, "nothing was added");
+    f.session.execute("toc.generate", &json!({"styles": ["Local Head"], "title": "Here", "replace": false, "page": 2})).unwrap();
+    let local = f.session.doc().unwrap().doc.tocs.iter().find(|t| t.scope == TocScope::CurrentDocument).unwrap().story;
+    let source = *f.session.doc().unwrap().doc.stories.keys().next().unwrap();
+    f.session.execute("story.replaceRange", &json!({"story": source.0, "start": 0, "end": 5, "text": "Renamed"})).unwrap();
+    f.session.execute("edit.deselectAll", &json!({})).unwrap();
+    f.session.execute("toc.update", &json!({})).unwrap();
+    let d = &f.session.doc().unwrap().doc;
+    assert!(d.story(local).unwrap().text.contains("Renamed"), "the local table updated");
+    let book = d.tocs.iter().find(|t| t.scope == TocScope::EntireBook).unwrap().story;
+    assert!(d.story(book).unwrap().text.contains("Renamed"), "and so did the book-wide one");
+}

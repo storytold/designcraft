@@ -64,7 +64,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Save TOC Style",
             [],
             None,
-            "{name: 1-256 characters (replaces a saved style of that name), entries | styles, title?: \"Contents\", titleStyle?, pageNumbers?: true, createBookmarks?: false} — the settings `toc.generate` takes, saved as a TOC style → {name, styles: count}",
+            "{name: 1-256 characters (replaces a saved style of that name), entries | styles, title?: \"Contents\", titleStyle?, pageNumbers?: true, scope?: \"currentDocument\"|\"entireBook\", createBookmarks?: false (Current Document only)} — the settings `toc.generate` takes, saved as a TOC style → {name, styles: count}",
             has_doc,
             save_style
         ),
@@ -88,7 +88,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 })
             }
         ),
-        cmd!(query "toc.styles", "TOC Styles", [], None, "{} → [{name, title, titleStyle?, entries, pageNumbers, createBookmarks?}] the saved TOC styles", has_doc, |s, _| {
+        cmd!(query "toc.styles", "TOC Styles", [], None, "{} → [{name, title, titleStyle?, entries, pageNumbers, createBookmarks?, scope?, idmlIncludeBookDocuments?}] the saved TOC styles", has_doc, |s, _| {
             Ok(json!(s.doc()?.doc.toc_styles))
         }),
     ]
@@ -520,9 +520,14 @@ fn update_targets(d: &Document, sel: &designcraft_doc::Selection) -> Vec<usize> 
 }
 
 /// The scope `toc.generate` makes a table with: the `scope` parameter, else Current Document.
+/// The scope `toc.generate` makes a table with: the `scope` parameter, else that of the saved
+/// TOC style `style`, else Current Document.
 fn generate_scope(s: &Session, p: &Value) -> Result<TocScope> {
-    let _ = s;
-    Ok(scope_param(p)?.unwrap_or_default())
+    if let Some(scope) = scope_param(p)? {
+        return Ok(scope);
+    }
+    let style = p.get("style").and_then(Value::as_str).map(str::trim);
+    Ok(style.and_then(|name| s.doc().ok()?.doc.toc_styles.iter().find(|t| t.name == name).map(|t| t.scope)).unwrap_or_default())
 }
 
 /// Whether the command runs as an Entire Book TOC, which stabilizes the Book itself and so skips
@@ -603,12 +608,30 @@ fn settings_param(p: &Value, base: Option<&TocStyle>, cmd: &str) -> Result<TocSt
         Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "createBookmarks must be a boolean"))?,
         None => base.is_some_and(|b| b.create_bookmarks),
     };
-    Ok(TocStyle { name: String::new(), title: one_line(title), title_style, entries, page_numbers, create_bookmarks })
+    let scope = scope_param(p)?.or(base.map(|b| b.scope)).unwrap_or_default();
+    if scope == TocScope::EntireBook && create_bookmarks {
+        return Err(bad(cmd, NO_BOOK_BOOKMARKS));
+    }
+    if scope == TocScope::EntireBook && entries.iter().any(|e| e.sort) {
+        return Err(bad(cmd, "Entire Book uses Book order; alphabetical sorting is available only for Current Document"));
+    }
+    let idml_include_book_documents = base.and_then(|b| b.idml_include_book_documents);
+    Ok(TocStyle {
+        name: String::new(),
+        title: one_line(title),
+        title_style,
+        entries,
+        page_numbers,
+        create_bookmarks,
+        scope,
+        idml_include_book_documents,
+    })
 }
 
 /// Every paragraph and character style the settings name exists.
 fn styles_exist(d: &Document, t: &TocStyle, cmd: &str) -> Result<()> {
-    let entries = t.entries.iter().map(|e| e.style.as_str());
+    // An Entire Book table lists styles of other documents of the book too.
+    let entries = t.entries.iter().map(|e| e.style.as_str()).filter(|_| t.scope == TocScope::CurrentDocument);
     for name in entries.chain(t.entries.iter().filter_map(|e| e.entry_style.as_deref())).chain(t.title_style.as_deref()) {
         para_style_exists(d, name, cmd)?;
     }
@@ -666,12 +689,9 @@ fn generate_impl(s: &mut Session, p: &Value, configure_only: bool) -> Result<Val
         None => None,
     };
     let settings = settings_param(p, base.as_ref(), "toc.generate")?;
-    let scope = generate_scope(s, p)?;
+    let scope = settings.scope;
     // Omitted, it is the style's setting, else that of the table regenerated.
     let keep_bookmarks = p.get("createBookmarks").is_none() && base.is_none();
-    if scope == TocScope::EntireBook && settings.create_bookmarks {
-        return Err(bad("toc.generate", NO_BOOK_BOOKMARKS));
-    }
     let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(true);
     let rect = super::rect_param(p, "rect");
     if rect.is_some_and(|r| ![r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()) || r.width() <= 0.0 || r.height() <= 0.0) {
@@ -720,7 +740,7 @@ fn generate_impl(s: &mut Session, p: &Value, configure_only: bool) -> Result<Val
         };
         let toc = Toc {
             scope,
-            idml_include_book_documents: target.and_then(|i| d.tocs[i].idml_include_book_documents),
+            idml_include_book_documents: target.and_then(|i| d.tocs[i].idml_include_book_documents).or(settings.idml_include_book_documents),
             story,
             style: style.clone(),
             title: settings.title.clone(),

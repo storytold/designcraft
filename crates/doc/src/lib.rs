@@ -1245,6 +1245,12 @@ pub struct TocStyle {
     pub page_numbers: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub create_bookmarks: bool,
+    /// The scope of the tables made from it.
+    #[serde(default, skip_serializing_if = "TocScope::is_current_document")]
+    pub scope: TocScope,
+    /// Imported IDML `IncludeBookDocuments` preference, as on [`Toc`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idml_include_book_documents: Option<bool>,
 }
 
 /// Sources included when regenerating a table of contents.
@@ -1254,6 +1260,12 @@ pub enum TocScope {
     #[default]
     CurrentDocument,
     EntireBook,
+}
+
+impl TocScope {
+    pub fn is_current_document(&self) -> bool {
+        *self == TocScope::CurrentDocument
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

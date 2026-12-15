@@ -1441,6 +1441,8 @@ mod delete_tests {
                 entries: vec![TocEntry { entry_style: Some("Table Body".into()), ..TocEntry::new("Table Body", 1) }],
                 page_numbers: true,
                 create_bookmarks: false,
+                scope: Default::default(),
+                idml_include_book_documents: None,
             }];
             Ok(())
         })
