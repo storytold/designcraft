@@ -1,5 +1,6 @@
 # DesignCraft roadmap
 
+- **2026-12-15** · With text frames selected, the Control bar sets their gutter (under Number of Columns), their inset on all four sides, and their auto-sizing, beside the vertical justification buttons. Each control has an icon with its name as tooltip and accessible name and runs `object.textFrameOptions`; the Inset Spacing field is empty when sides differ. Inset Spacing and Auto-Sizing don't show for type on a path or a selection with other objects.
 - **2026-12-15** · Placing a PDF that opens only with a password says it is password-protected and to place a copy without the password; it said "unsupported or corrupt image". A PDF with only an owner password (printing or copying restricted) places as before.
 - **2026-12-15** · Type › Insert Special Character › Other › Indent to Here has a shortcut, ⌘\ (Ctrl+\ on Windows and Linux), and a row in Edit › Keyboard Shortcuts, where it can be given another key or none. It was a menu row only, and menu rows that pass parameters to their command cannot take a shortcut.
 - **2026-12-15** · Type › Story opens the Story panel (Optical Margin Alignment and its size), next to Character, Paragraph, Tabs and Glyphs; it is also in Window › Type & Tables. No readiness percentage change.
