@@ -32,6 +32,10 @@ pub(super) fn print_booklet(s: &mut Session, p: &Value) -> Result<Value> {
 /// landscape). No `paper`: `None`, the sheet is the spread's own size.
 fn booklet_paper(p: &Value, doc: &designcraft_doc::Document) -> Result<Option<(f64, f64)>> {
     const ID: &str = "file.printBooklet";
+    let orientation = match str_param(p, "orientation") {
+        o @ (None | Some("landscape" | "portrait")) => o,
+        Some(o) => return Err(bad(ID, format!("unknown orientation `{o}` (portrait, landscape)"))),
+    };
     let (w, h) = match p.get("paper") {
         None | Some(Value::Null) => return Ok(None),
         Some(Value::String(name)) => {
@@ -46,10 +50,8 @@ fn booklet_paper(p: &Value, doc: &designcraft_doc::Document) -> Result<Option<(f
             _ => return Err(bad(ID, "`paper`: a page-size preset name or [width, height] in points (1–14400)")),
         },
     };
-    let landscape = match str_param(p, "orientation") {
-        Some("landscape") => true,
-        Some("portrait") => false,
-        Some(o) => return Err(bad(ID, format!("unknown orientation `{o}` (portrait, landscape)"))),
+    let landscape = match orientation {
+        Some(o) => o == "landscape",
         None => {
             let (mut pw, mut ph) = (0.0f64, 0.0f64);
             for page in doc.spreads.iter().flat_map(|s| &s.pages) {
@@ -529,7 +531,12 @@ mod booklet_tests {
         let (ink, unscaled) = (at(ox + (612.0 + 200.0) * k, oy + 200.0 * k), at(612.0 + 108.0, 290.0));
         assert!(ink.a > 200 && ink.r < 60, "page 1's box is scaled with its spread: {ink:?}");
         assert!(unscaled.a < 30 || unscaled.r > 200, "nothing at the unscaled position: {unscaled:?}");
-        for bad in [json!({"paper": "No Such Paper"}), json!({"paper": [0, 100]}), json!({"paper": "A4", "orientation": "sideways"})] {
+        for bad in [
+            json!({"paper": "No Such Paper"}),
+            json!({"paper": [0, 100]}),
+            json!({"paper": "A4", "orientation": "sideways"}),
+            json!({"orientation": "sideways"}),
+        ] {
             assert!(s.execute("file.printBooklet", &bad).is_err(), "{bad}");
         }
     }

@@ -1611,9 +1611,28 @@ pub fn open_pdf_export(app: &mut DesignApp) {
     app.ui.dialog = Some(Dialog::new("pdfExport", fields));
 }
 
-/// File › Print Booklet…: the Print Booklet options, then the save dialog.
-pub fn open_print_booklet(app: &mut DesignApp) {
-    app.ui.dialog = Some(Dialog::new("printBooklet", json!({})));
+/// File › Print Booklet…: the Print Booklet options, then the save dialog. The `file.printBooklet`
+/// options in `p` fill the fields; a `[width, height]` paper is a Custom size.
+pub fn open_print_booklet(app: &mut DesignApp, p: &Value) {
+    let mut fields = json!({});
+    for key in ["type", "orientation"] {
+        if let Some(v) = p.get(key).and_then(Value::as_str) {
+            fields[key] = json!(v);
+        }
+    }
+    if let Some(gap) = p.get("spaceBetween").and_then(Value::as_f64) {
+        fields["spaceBetween"] = json!(format!("{gap} pt"));
+    }
+    match p.get("paper") {
+        Some(Value::String(name)) => fields["paper"] = json!(name),
+        Some(Value::Array(wh)) if wh.len() == 2 => {
+            fields["paper"] = json!("custom");
+            fields["paperWidth"] = json!(format!("{} pt", wh[0]));
+            fields["paperHeight"] = json!(format!("{} pt", wh[1]));
+        }
+        _ => {}
+    }
+    app.ui.dialog = Some(Dialog::new("printBooklet", fields));
 }
 
 /// File › Export EPUB…: the EPUB Export Options dialog, seeded from the document's Split

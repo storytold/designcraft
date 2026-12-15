@@ -410,7 +410,11 @@ mod tests {
     #[test]
     fn print_booklet_writes_sheets_of_the_chosen_paper() {
         let (mut app, writes) = app_with_files("/tmp/designcraft-booklet.pdf");
-        app.run("app.printBooklet", json!({})).unwrap();
+        app.run("app.printBooklet", json!({"paper": [500, 400], "type": "twoUpConsecutive"})).unwrap();
+        let d = app.ui.dialog.as_ref().expect("the options come first");
+        assert_eq!((d.s("paper"), d.s("type")), ("custom".to_owned(), "twoUpConsecutive".to_owned()), "a script's options fill the fields");
+        app.ui.dialog = None;
+        app.run("app.printBooklet", json!({"path": null})).unwrap();
         let mut h = kit::harness(app);
         let _ = h.get_by_role_and_label(Role::Dialog, "Print Booklet");
         kit::pick(&mut h, "Paper Size:", "A4");
