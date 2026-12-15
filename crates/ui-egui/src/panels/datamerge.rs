@@ -164,7 +164,9 @@ impl DataMergeControls {
                 // (picas, Q) shows in points.
                 Some(unit) => {
                     let shown = crate::framework_transform::unit_kind(unit).unwrap_or(UnitKind::Points);
-                    NumberField::length(name.to_owned(), Bind::given(Some(value)), LengthUnits::new(UnitKind::Points, shown, 72.0))
+                    let field = NumberField::length(name.to_owned(), Bind::given(Some(value)), LengthUnits::new(UnitKind::Points, shown, 72.0));
+                    // Points show up to three decimals, not the one the points kind rounds to.
+                    if shown == UnitKind::Points { field.max_decimals(3) } else { field }
                 }
                 None => NumberField::new(name.to_owned(), Bind::given(Some(value))).step(1.0),
             };

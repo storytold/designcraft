@@ -48,6 +48,7 @@ fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             .id_salt("story_optical_margin_size")
             .edit_target(&owner)
             .lengths(LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0))
+            .max_decimals(3)
             .range(designcraft_doc::OpticalMargin::MIN_SIZE..=designcraft_doc::OpticalMargin::MAX_SIZE)
             .step(1.0)
             .tooltip(label)

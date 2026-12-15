@@ -54,7 +54,7 @@ fn number(ui: &mut Ui, d: &mut Dialog, cf: &CharFields, key: &str, spec: Spec<'_
         .step_arrows(StepArrows::Leading);
     // A points field reads a length typed in mm, cm, in or pt ("5mm"), as the control bar's points fields do.
     match unit {
-        Some("pt") => field = field.lengths(LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0)),
+        Some("pt") => field = field.lengths(LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0)).max_decimals(3),
         Some(unit) => field = field.unit(unit),
         None => {}
     }
