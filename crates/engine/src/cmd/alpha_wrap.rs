@@ -16,6 +16,8 @@ const MAX_PIXELS: u64 = 40_000_000;
 const MAX_GRID: u32 = 256;
 /// Boundary edges an outline may have.
 const MAX_EDGES: usize = 1 << 16;
+/// The area (square pixels) below which a saved path's closed subpath encloses nothing to wrap.
+const MIN_PATH_AREA: f64 = 1e-6;
 
 /// Trace the outlines new Alpha Channel, Detect Edges and Image Path contours need and drop the
 /// ones nothing uses. Cheap when nothing changed: tracing happens only for an image, kind and
@@ -24,29 +26,7 @@ pub(crate) fn sync(doc: &mut Document) {
     if doc.assets.is_empty() && doc.alpha_outlines.is_empty() {
         return;
     }
-    let mut wanted: BTreeSet<(AssetId, OutlineKind, u8)> = BTreeSet::new();
-    // Every frame, in groups and Paste Into containers too, with the wrap set on the frame or on
-    // its placed graphic (Direct Selection sets the graphic's).
-    let mut want = |it: &Item| {
-        let Some(g) = it.graphic() else { return };
-        for w in [&it.wrap, &g.wrap] {
-            if let Some((kind, threshold)) = w.traced() {
-                wanted.insert((g.asset, kind, threshold));
-            }
-        }
-    };
-    for sp in doc.spreads.iter().chain(doc.parents.iter()) {
-        sp.items.for_each_with_flag(designcraft_doc::ItemFlags::ALPHA_WRAP, |top| {
-            top.walk(&mut want);
-        });
-    }
-    // Objects anchored in text wrap the lines after their anchor; anchored_items lists their
-    // children too.
-    if doc.has_anchored_items() {
-        for (_, it) in doc.anchored_items() {
-            want(it);
-        }
-    }
+    let wanted = wanted(doc);
     if wanted.is_empty() && doc.alpha_outlines.is_empty() {
         return;
     }
@@ -89,6 +69,46 @@ pub(crate) fn sync(doc: &mut Document) {
         doc.alpha_outlines.extend(new);
         doc.alpha_outlines.sort_by(|a, b| (a.asset, &a.kind, a.threshold).cmp(&(b.asset, &b.kind, b.threshold)));
     }
+}
+
+/// The outlines the document's contour wraps follow: image, kind and threshold.
+fn wanted(doc: &Document) -> BTreeSet<(AssetId, OutlineKind, u8)> {
+    let mut wanted: BTreeSet<(AssetId, OutlineKind, u8)> = BTreeSet::new();
+    // Every frame, in groups and Paste Into containers too, with the wrap set on the frame or on
+    // its placed graphic (Direct Selection sets the graphic's).
+    let mut want = |it: &Item| {
+        let Some(g) = it.graphic() else { return };
+        for w in [&it.wrap, &g.wrap] {
+            if let Some((kind, threshold)) = w.traced() {
+                wanted.insert((g.asset, kind, threshold));
+            }
+        }
+    };
+    for sp in doc.spreads.iter().chain(doc.parents.iter()) {
+        sp.items.for_each_with_flag(designcraft_doc::ItemFlags::ALPHA_WRAP, |top| {
+            top.walk(&mut want);
+        });
+    }
+    // Objects anchored in text wrap the lines after their anchor; anchored_items lists their
+    // children too.
+    if doc.has_anchored_items() {
+        for (_, it) in doc.anchored_items() {
+            want(it);
+        }
+    }
+    wanted
+}
+
+/// Whether [`sync`] would read an outline it couldn't before: a linked image a wrap needs, with
+/// no outline yet, whose bytes have since been loaded (for drawing it).
+pub(crate) fn pending(doc: &Document) -> bool {
+    if doc.assets.is_empty() {
+        return false;
+    }
+    wanted(doc).iter().any(|(asset, kind, threshold)| {
+        doc.alpha_outline(*asset, kind, *threshold).is_none()
+            && doc.assets.get(asset).is_some_and(|a| a.is_raster() && a.data.is_linked() && a.data.resident().is_some())
+    })
 }
 
 /// What an outline is traced for: the image, what the outline follows, and the threshold.
@@ -162,13 +182,22 @@ fn path_outline(bytes: &[u8], source: designcraft_doc::SourceKey, key: &Key, nam
     let mut p = BezPath::new();
     for sub in path.subpaths.iter().filter(|s| s.closed) {
         let Some((first, rest)) = sub.knots.split_first() else { continue };
-        p.move_to(pt(first.anchor));
+        let mut ring = BezPath::new();
+        ring.move_to(pt(first.anchor));
         let mut prev = first;
         for k in rest.iter().chain(std::iter::once(first)) {
-            p.curve_to(pt(prev.post), pt(k.pre), pt(k.anchor));
+            ring.curve_to(pt(prev.post), pt(k.pre), pt(k.anchor));
             prev = k;
         }
-        p.close_path();
+        ring.close_path();
+        // Each closed subpath blocks text on its own: all are wound one way, as traced outer
+        // boundaries are, so one drawn the other way doesn't cancel the one it overlaps. A
+        // subpath that encloses nothing (one knot, or knots on a line) is left out.
+        let area = designcraft_geom::kurbo::Shape::area(&ring);
+        if area.abs() < MIN_PATH_AREA {
+            continue;
+        }
+        p.extend(if area < 0.0 { ring.reverse_subpaths() } else { ring });
     }
     if p.elements().is_empty() {
         o.fallback = Some(PathFallback::NotClosed(path.name.clone()));
@@ -733,9 +762,10 @@ mod tests {
         assert!(!overset(&s, leg_story), "no pixel past the threshold: the text over the leg is left alone");
     }
 
-    /// A 64 × 64 white RGB PSD with `paths` saved in it, each a rectangle `[x0, y0, x1, y1]` in
-    /// fractions of the image, and `clipping` naming its clipping path.
-    fn psd_with_paths(paths: &[(&str, [f64; 4])], clipping: Option<&str>) -> Vec<u8> {
+    /// A 64 × 64 white RGB PSD with `paths` saved in it, and `clipping` naming its clipping path.
+    /// Each path is closed subpaths, rectangles `[x0, y0, x1, y1]` in fractions of the image,
+    /// drawn from (x0, y0) to (x1, y0): x0 > x1 draws one the other way round.
+    fn psd_with_paths(paths: &[(&str, &[[f64; 4]])], clipping: Option<&str>) -> Vec<u8> {
         let resource = |res: &mut Vec<u8>, id: u16, name: &str, data: &[u8]| {
             res.extend(b"8BIM");
             res.extend(id.to_be_bytes());
@@ -751,16 +781,20 @@ mod tests {
             }
         };
         let mut res = Vec::new();
-        for (i, (name, [x0, y0, x1, y1])) in paths.iter().enumerate() {
-            // A closed subpath of four corner knots, the control points on their anchors:
+        for (i, (name, rects)) in paths.iter().enumerate() {
+            // Each a closed subpath of four corner knots, the control points on their anchors:
             // records of a selector and 24 bytes, the coordinates 8.24 fixed, y first.
-            let mut records = vec![0u8, 0, 0, 4];
-            records.resize(26, 0);
-            for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
-                records.extend(2u16.to_be_bytes());
-                for _ in 0..3 {
-                    for v in [y, x] {
-                        records.extend(((v * 16_777_216.0) as i32).to_be_bytes());
+            let mut records = Vec::new();
+            for [x0, y0, x1, y1] in rects.iter() {
+                let mut length = vec![0u8, 0, 0, 4];
+                length.resize(26, 0);
+                records.extend(length);
+                for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+                    records.extend(2u16.to_be_bytes());
+                    for _ in 0..3 {
+                        for v in [y, x] {
+                            records.extend(((v * 16_777_216.0) as i32).to_be_bytes());
+                        }
                     }
                 }
             }
@@ -796,7 +830,17 @@ mod tests {
     #[test]
     fn an_image_path_contour_follows_a_path_saved_in_the_image() {
         // "Leg" covers pixels 8..20 (116..140 on the page), "Wide" the whole image.
-        let data = psd_with_paths(&[("Wide", [0.0, 0.0, 1.0, 1.0]), ("Leg", [8.0 / 64.0, 0.0, 20.0 / 64.0, 1.0])], Some("Leg"));
+        // "Ring" is the whole image with the middle (pixels 24..40) drawn the other way round;
+        // "Line" encloses nothing.
+        let data = psd_with_paths(
+            &[
+                ("Wide", &[[0.0, 0.0, 1.0, 1.0]]),
+                ("Leg", &[[8.0 / 64.0, 0.0, 20.0 / 64.0, 1.0]]),
+                ("Ring", &[[0.0, 0.0, 1.0, 1.0], [40.0 / 64.0, 0.0, 24.0 / 64.0, 1.0]]),
+                ("Line", &[[0.5, 0.0, 0.5, 1.0]]),
+            ],
+            Some("Leg"),
+        );
         let (mut s, image, story) = page(&data, [150.0, 120.0, 178.0, 170.0]);
         assert!(overset(&s, story), "the frame's contour covers the caption");
         let r = s.execute("object.textWrap", &json!({"ids": [image], "contour": "photoshopPath"})).unwrap();
@@ -805,10 +849,14 @@ mod tests {
         let d = &s.doc().unwrap().doc;
         let asset = d.item(designcraft_doc::ItemId(image.as_u64().unwrap())).and_then(|it| it.graphic()).unwrap().asset;
         let o = d.alpha_outline(asset, &OutlineKind::Path(String::new()), 0).expect("the image's paths are read");
-        assert_eq!(o.paths, ["Wide", "Leg"]);
+        assert_eq!(o.paths, ["Wide", "Leg", "Ring", "Line"]);
         assert!(o.outer.bounds().is_some_and(|b| b.width() < f64::from(o.width) / 2.0), "narrower than the image");
         s.execute("object.textWrap", &json!({"ids": [image], "contourPath": "Wide"})).unwrap();
         assert!(overset(&s, story), "the path named covers the caption");
+        s.execute("object.textWrap", &json!({"ids": [image], "contourPath": "Ring"})).unwrap();
+        assert!(overset(&s, story), "a subpath drawn the other way round blocks text too");
+        let r = s.execute("object.textWrap", &json!({"ids": [image], "contourPath": "Line"})).unwrap();
+        assert!(overset(&s, story) && r["warnings"].to_string().contains("Line"), "nothing enclosed: the frame, said why: {r}");
         // No path of that name: the frame, and the command says why.
         s.execute("object.textWrap", &json!({"ids": [image], "contourPath": "Leg"})).unwrap();
         assert!(!overset(&s, story));
@@ -834,7 +882,7 @@ mod tests {
         d.alpha_outlines = vec![Arc::new(stale)];
         st.doc = Arc::new(d);
         let before = s.doc().unwrap().doc.alpha_outlines.clone();
-        s.refresh_colour_outlines();
+        s.refresh_outlines();
         let after = &s.doc().unwrap().doc.alpha_outlines;
         assert_eq!(after.len(), 1);
         assert!(!Arc::ptr_eq(&before[0], &after[0]), "traced again under the new settings");

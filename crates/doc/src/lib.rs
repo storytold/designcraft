@@ -1437,10 +1437,11 @@ impl Document {
     }
 
     /// An Image Path contour `wrap` around a placed `asset`: why it follows the frame instead of
-    /// a path saved in the image, when it does. None for other wraps, and for a raster image the
-    /// engine hasn't read yet (a linked file not loaded).
+    /// a path saved in the image, when it does. None for other wraps, for a wrap with a custom
+    /// boundary (it follows that), and for a raster image the engine hasn't read yet (a linked
+    /// file not loaded).
     pub fn image_path_fallback(&self, asset: AssetId, wrap: &TextWrap) -> Option<PathFallback> {
-        if !matches!(wrap.traced(), Some((OutlineKind::Path(_), _))) {
+        if wrap.path.is_some() || !matches!(wrap.traced(), Some((OutlineKind::Path(_), _))) {
             return None;
         }
         match self.wrap_outline(asset, wrap) {

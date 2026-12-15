@@ -614,6 +614,9 @@ pub struct Session {
     pub(crate) link_checks: cmd::LinkListChecks,
     /// Per-nesting-level history rollback logs while [`Session::guarded`] is active.
     pub(crate) guard_history: Vec<guard::GuardFrame>,
+    /// The background image loads [`Session::refresh_outlines`] last saw
+    /// (`designcraft_render::images::generation`).
+    outline_images: u64,
 }
 
 impl Default for Session {
@@ -655,6 +658,7 @@ impl Session {
             text_clipboard: None,
             link_checks: Default::default(),
             guard_history: Vec::new(),
+            outline_images: 0,
             ui_requests: vec![],
             loaded: None,
             loaded_queue: Default::default(),
@@ -934,7 +938,7 @@ impl Session {
         self.discard_stale_find_scope();
         // Colour settings and loaded profiles change outside any document edit (and an undo
         // brings back outlines traced under older ones): retrace what they changed.
-        self.refresh_colour_outlines();
+        self.refresh_outlines();
         Ok(r)
     }
 
@@ -1150,14 +1154,18 @@ impl Session {
         command_specs().iter().map(|c| c.info(self)).collect()
     }
 
-    /// Trace again the Detect Edges outlines of every open document that were traced under other
-    /// colour settings. Settings change process-wide, with no document edit (Color Settings, a
-    /// loaded profile), so text wrapping keeps following an outline the image no longer has until
-    /// this runs. It changes no saved content, so a document that was unmodified stays so.
-    pub fn refresh_colour_outlines(&mut self) {
+    /// Bring the contour wrap outlines of every open document up to date where something other
+    /// than a document edit changed them: Detect Edges outlines traced under other colour
+    /// settings (Color Settings, a loaded profile), and outlines of linked images whose bytes
+    /// were loaded after the document was read (for drawing them). Until this runs, text keeps
+    /// wrapping around an outline the image no longer has, or around the frame. It changes no
+    /// saved content, so a document that was unmodified stays so.
+    pub fn refresh_outlines(&mut self) {
+        self.outline_images = designcraft_render::images::generation();
         let colour = designcraft_color::cms::generation();
         for st in &mut self.docs {
-            if !st.doc.alpha_outlines.iter().any(|o| o.kind == designcraft_doc::OutlineKind::Edges && o.colour != colour) {
+            let stale = st.doc.alpha_outlines.iter().any(|o| o.kind == designcraft_doc::OutlineKind::Edges && o.colour != colour);
+            if !stale && !crate::cmd::alpha_wrap::pending(&st.doc) {
                 continue;
             }
             let clean = !st.is_dirty();
@@ -1168,6 +1176,14 @@ impl Session {
                 st.saved_doc = st.doc.clone();
             }
             st.bump_revision();
+        }
+    }
+
+    /// [`Session::refresh_outlines`] once a background image load has finished since it last
+    /// ran: cheap to call on every frame.
+    pub fn refresh_outlines_after_image_loads(&mut self) {
+        if designcraft_render::images::generation() != self.outline_images {
+            self.refresh_outlines();
         }
     }
 

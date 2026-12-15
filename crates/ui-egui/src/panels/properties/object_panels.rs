@@ -691,16 +691,24 @@ mod framework {
         }
     }
 
-    /// Image Path's Path: the paths saved in the image, the one the contour follows chosen; and why the contour
-    /// follows the frame when it does.
+    /// Image Path's Path: Automatic (the image's clipping path, else its first path) and the paths saved in the
+    /// image, the wrap's choice chosen; and why the contour follows the frame when it does.
     fn image_path_choice(app: &mut DesignApp, ui: &mut Ui, i: &SelInfo) {
         let lang = app.ui.language.clone();
         let name = crate::i18n::tr(&lang, "Path").to_owned();
         let label_w = caption_width(app, ui, &["Wrap To", "Contour Type", "Path"]);
         let at = labelled(ui, &name, label_w, 170.0);
-        let choices: Vec<(String, String)> = i.wrap_image_paths.iter().map(|p| (p.clone(), p.clone())).collect();
-        let held = i.wrap_image_paths.iter().find(|p| **p == i.wrap_contour_path).cloned();
-        let id = cid(ui, "wrap-image-path");
+        let auto = if i.wrap_auto_path.is_empty() {
+            crate::i18n::tr(&lang, "Automatic").to_owned()
+        } else {
+            crate::i18n::tr(&lang, "Automatic ({name})").replace("{name}", &i.wrap_auto_path)
+        };
+        let choices: Vec<(String, String)> =
+            std::iter::once((String::new(), auto)).chain(i.wrap_image_paths.iter().map(|p| (p.clone(), p.clone()))).collect();
+        let held = choices.iter().map(|c| &c.0).find(|p| **p == i.wrap_contour_path).cloned();
+        // Keyed by the selection: a keyboard preview in the list ends with the selection it was made for.
+        let owner = app.session.active().map(|st| (st.uid, st.identity_epoch, st.selection.items.clone()));
+        let id = cid(ui, ("wrap-image-path", owner));
         let shown = Some(i.wrap_contour_path.as_str()).filter(|p| !p.is_empty());
         if let Some(p) = choice(ui, Some(at), id, &name, held, &choices, shown) {
             let _ = app.run("object.textWrap", json!({ "contourPath": p }));
