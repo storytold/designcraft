@@ -28,8 +28,9 @@ pub(super) fn print_booklet(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Print Booklet's sheet: `paper` (a page-size preset name, or `[width, height]` in points) turned
-/// to `orientation`; without one, the orientation of the printer spread (wider than tall:
-/// landscape). No `paper`: `None`, the sheet is the spread's own size.
+/// to `orientation`; without one, the orientation of the printer spread (two pages and the
+/// `spaceBetween` gap, as the writer lays it out; wider than tall: landscape). No `paper`: `None`,
+/// the sheet is the spread's own size.
 fn booklet_paper(p: &Value, doc: &designcraft_doc::Document) -> Result<Option<(f64, f64)>> {
     const ID: &str = "file.printBooklet";
     let orientation = match str_param(p, "orientation") {
@@ -58,7 +59,8 @@ fn booklet_paper(p: &Value, doc: &designcraft_doc::Document) -> Result<Option<(f
                 pw = pw.max(page.width);
                 ph = ph.max(page.height);
             }
-            2.0 * pw > ph
+            let gap = p.get("spaceBetween").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
+            2.0 * pw + gap > ph
         }
     };
     let (short, long) = (w.min(h), w.max(h));
@@ -539,6 +541,21 @@ mod booklet_tests {
         ] {
             assert!(s.execute("file.printBooklet", &bad).is_err(), "{bad}");
         }
+    }
+
+    /// The default orientation follows the printer spread the writer builds, gap included.
+    #[test]
+    fn booklet_paper_orientation_counts_the_gap() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 620, "pages": 4})).unwrap();
+        let sheet = |s: &mut Session, p: serde_json::Value| {
+            let r = s.execute("file.printBooklet", &p).unwrap();
+            designcraft_render::pdf_page_sizes(&crate::cmd::file::base64_decode(r["base64"].as_str().unwrap())).unwrap()[0]
+        };
+        let gapped = sheet(&mut s, json!({"paper": "A4", "spaceBetween": 30}));
+        let tight = sheet(&mut s, json!({"paper": "A4", "spaceBetween": 0}));
+        assert!(gapped.0 > gapped.1, "a 630 pt wide spread takes landscape paper: {gapped:?}");
+        assert!(tight.0 < tight.1, "a 600 pt wide spread under 620 pt pages takes portrait paper: {tight:?}");
     }
 }
 
