@@ -58,14 +58,13 @@ fn glyph_for(kind: &MarkKind) -> Option<(char, f32)> {
         RightIndentTab => g(0xF116, 0.0),
         IndentHere => g(0xF117, 0.0),
         DiscretionaryHyphen => g(0xF119, 0.0),
-        HyphenBar => g(0xF11A, 0.33),
         NonJoiner => g(0xF11B, 0.0),
         Index => g(0xF11C, 0.0),
         Destination => g(0xF11D, 0.0),
         Anchored => g(0xF11F, 0.0),
         Hidden => g(0xF120, 0.0),
         Note => g(0xF121, 0.0),
-        Pilcrow | DottedLine | TableAnchor | Tint => None,
+        HyphenBar | Pilcrow | DottedLine | TableAnchor | Tint => None,
     }
 }
 
@@ -126,6 +125,15 @@ pub(super) fn paint(painter: &egui::Painter, m: &ScreenMark, _paper: Color32) {
             let top_left = pt(o, 0.03, 0.0) + m.up * (0.8 * galley.size().y);
             painter.add(egui::epaint::TextShape::new(top_left, galley, col).with_angle(angle));
         }
+        MarkKind::HyphenBar => {
+            // A heavy bar over the hyphen, as wide as the character.
+            let w = 1.6 * (0.03 * s).max(1.1);
+            let (a, b) = (pt(o, 0.02, 0.26), m.at(m.end, -0.02 * s, 0.26 * s));
+            for p in [a, b] {
+                painter.add(Shape::circle_filled(p, w / 2.0, col));
+            }
+            painter.add(Shape::line_segment([a, b], Stroke::new(w, col)));
+        }
         MarkKind::DottedLine => {
             // A dotted vertical line: the zero-width space.
             let r = (0.034 * s).max(0.85);
@@ -155,27 +163,14 @@ pub(super) fn paint(painter: &egui::Painter, m: &ScreenMark, _paper: Color32) {
 }
 
 /// Draw glyph `ch` of the weight nearest size `s`. A glyph with an advance is centred on the
-/// mark's advance, or stretched to it when it is a bar (the nonbreaking hyphen); the others start
-/// at the mark's start.
+/// mark's advance; the others start at the mark's start.
 fn paint_glyph(painter: &egui::Painter, m: &ScreenMark, ch: char, design_adv: f32, s: f32) {
     let weight = (0..WEIGHT_SIZES.len()).min_by(|&a, &b| (WEIGHT_SIZES[a] - s).abs().total_cmp(&(WEIGHT_SIZES[b] - s).abs())).unwrap_or(0);
     let galley = painter.layout_no_wrap(ch.to_string(), FontId::new(s, weight_family(weight)), m.color);
-    let advance_px = (m.end - m.start).length();
     let design_px = design_adv * s;
-    let (origin, scale_x) = if design_px <= 0.0 {
-        (m.start, 1.0)
-    } else if matches!(m.kind, MarkKind::HyphenBar) {
-        (m.start, (advance_px / design_px).clamp(0.5, 2.0))
-    } else {
-        (m.mid() - m.along * (design_px / 2.0), 1.0)
-    };
+    let origin = if design_px <= 0.0 { m.start } else { m.mid() - m.along * (design_px / 2.0) };
     // The galley's top-left is the ascent above the baseline origin.
     let top_left = origin + m.up * (ASCENT_EM * s);
-    for row in &galley.rows {
-        let mut mesh = row.visuals.mesh.clone();
-        for v in &mut mesh.vertices {
-            v.pos = top_left + m.along * (v.pos.x * scale_x) - m.up * v.pos.y;
-        }
-        painter.add(Shape::mesh(mesh));
-    }
+    let angle = m.along.y.atan2(m.along.x);
+    painter.add(egui::epaint::TextShape::new(top_left, galley, m.color).with_angle(angle));
 }
