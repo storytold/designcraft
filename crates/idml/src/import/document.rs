@@ -294,6 +294,9 @@ impl<'r> Importer<'r> {
         let mut warnings: Vec<String> = Vec::new();
         // Self id → (the saved style its tables were made from, settings).
         let mut by_id: HashMap<String, (Option<String>, designcraft_doc::TocStyle)> = HashMap::new();
+        // Older exports wrote one TOC style and nothing else, so a style of their id next to
+        // others is a saved style that has that name.
+        let only_style = top.iter().filter(|node| node.kind == TopKind::TocStyle).count() == 1;
         for node in top.iter().filter(|node| node.kind == TopKind::TocStyle) {
             let values = craft_idml::model::TocStyleValues::from_el(&node.to_el());
             let attrs = node.values();
@@ -307,8 +310,9 @@ impl<'r> Importer<'r> {
                 .find(|kv| kv.attr("Key") == Some(names::GENERATED_TOC_STYLE_LABEL))
                 .map(|kv| kv.attr("Value").unwrap_or("").trim().to_string());
             let name = attrs.get("Name").unwrap_or("").trim();
-            let default =
-                name.is_empty() || designcraft_doc::reserved_toc_style_name(name) || (generated.is_none() && id == names::OLD_GENERATED_TOC_STYLE_ID);
+            let default = name.is_empty()
+                || designcraft_doc::reserved_toc_style_name(name)
+                || (generated.is_none() && only_style && id == names::OLD_GENERATED_TOC_STYLE_ID);
             let shown = if name.is_empty() { "(unnamed)" } else { name };
             if truncated {
                 warnings.push(format!("TOC style {shown}: only its first {} entries are kept", designcraft_doc::MAX_TOC_ENTRIES));
