@@ -617,6 +617,8 @@ pub struct Session {
     /// The background image loads [`Session::refresh_outlines`] last saw
     /// (`designcraft_render::images::generation`).
     outline_images: u64,
+    /// A refresh skipped a document with an open interaction; the next call retries.
+    outlines_deferred: bool,
 }
 
 impl Default for Session {
@@ -659,6 +661,7 @@ impl Session {
             link_checks: Default::default(),
             guard_history: Vec::new(),
             outline_images: 0,
+            outlines_deferred: false,
             ui_requests: vec![],
             loaded: None,
             loaded_queue: Default::default(),
@@ -1162,10 +1165,17 @@ impl Session {
     /// saved content, so a document that was unmodified stays so.
     pub fn refresh_outlines(&mut self) {
         self.outline_images = designcraft_render::images::generation();
+        self.outlines_deferred = false;
         let colour = designcraft_color::cms::generation();
         for st in &mut self.docs {
             let stale = st.doc.alpha_outlines.iter().any(|o| o.kind == designcraft_doc::OutlineKind::Edges && o.colour != colour);
             if !stale && !crate::cmd::alpha_wrap::pending(&st.doc) {
+                continue;
+            }
+            // A cancelled interaction restores its snapshot, which would drop the refreshed
+            // outline and leave the unchanged document dirty: retry once it has ended.
+            if st.interaction.is_some() {
+                self.outlines_deferred = true;
                 continue;
             }
             let clean = !st.is_dirty();
@@ -1182,7 +1192,7 @@ impl Session {
     /// [`Session::refresh_outlines`] once a background image load has finished since it last
     /// ran: cheap to call on every frame.
     pub fn refresh_outlines_after_image_loads(&mut self) {
-        if designcraft_render::images::generation() != self.outline_images {
+        if self.outlines_deferred || designcraft_render::images::generation() != self.outline_images {
             self.refresh_outlines();
         }
     }
