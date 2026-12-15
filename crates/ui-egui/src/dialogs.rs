@@ -140,7 +140,19 @@ impl Dialog {
                 json!({
                     "preset": "Desktop Printing",
                     "standard": "none",
-                    "compressImages": false,
+                    "colorDownsample": "bicubic",
+                    "colorPpi": "300",
+                    "colorAbove": "450",
+                    "colorCompression": "auto",
+                    "colorQuality": "maximum",
+                    "grayDownsample": "bicubic",
+                    "grayPpi": "300",
+                    "grayAbove": "450",
+                    "grayCompression": "auto",
+                    "grayQuality": "maximum",
+                    "monoDownsample": "bicubic",
+                    "monoPpi": "1200",
+                    "monoAbove": "1800",
                     "flatten": "",
                     "spreads": false,
                     "bleed": true,
@@ -1684,6 +1696,71 @@ fn set_epub_cover(app: &mut DesignApp, path: String) -> Result<Value, String> {
 const PDF_EXPORT_PRESETS: &[&str] =
     &["Desktop Printing", "Commercial Printing", "Screen and Email", "PDF/X-1a:2003", "PDF/X-4", "PDF/A-2b", "Custom"];
 
+/// The image classes of Export PDF › Compression: field prefix and caption.
+const PDF_IMAGE_CLASSES: [(&str, &str); 3] = [("color", "Color Images"), ("gray", "Grayscale Images"), ("mono", "Monochrome Images")];
+
+/// The `compression` option from the Compression fields. Downsampling `none` sends no resolutions; any other sends
+/// `ppi` and, when given, `abovePpi` (an empty threshold is left to the command's 1.5 × the resolution). Colour and
+/// grey send their compression and, unless it is ZIP, their quality; monochrome is always ZIP. A value the command can't
+/// read goes as it is, so the command refuses it instead of exporting something else.
+fn pdf_images_param(d: &Dialog) -> Value {
+    let field = |k: &str| match d.n(k).filter(|v| v.is_finite()) {
+        Some(v) => json!(v),
+        None => json!(d.s(k)),
+    };
+    let mut compression = Map::new();
+    for (class, _) in PDF_IMAGE_CLASSES {
+        let mut c = Map::new();
+        let downsample = d.s(&format!("{class}Downsample"));
+        if downsample != "none" {
+            c.insert("ppi".into(), field(&format!("{class}Ppi")));
+            let above = format!("{class}Above");
+            if !d.s(&above).trim().is_empty() {
+                c.insert("abovePpi".into(), field(&above));
+            }
+        }
+        c.insert("downsample".into(), json!(downsample));
+        if class == "mono" {
+            c.insert("compression".into(), json!("zip"));
+        } else {
+            let codec = d.s(&format!("{class}Compression"));
+            if codec != "zip" {
+                c.insert("quality".into(), json!(d.s(&format!("{class}Quality"))));
+            }
+            c.insert("compression".into(), json!(codec));
+        }
+        compression.insert(class.into(), Value::Object(c));
+    }
+    Value::Object(compression)
+}
+
+/// Why the Compression fields can't be exported as they are: a class downsampling with a
+/// resolution or threshold that isn't a number in the PDF writer's range (an empty threshold is
+/// 1.5 × the resolution). Classes that don't downsample aren't checked.
+fn pdf_images_error(d: &Dialog, lang: &str) -> Option<String> {
+    // Unreadable is NaN, which no range takes.
+    let value = |k: &str| d.n(k).filter(|v| v.is_finite()).unwrap_or(f64::NAN);
+    PDF_IMAGE_CLASSES.iter().find_map(|(class, caption)| {
+        if d.s(&format!("{class}Downsample")) == "none" {
+            return None;
+        }
+        let ppi = value(&format!("{class}Ppi"));
+        let above = format!("{class}Above");
+        // The command doesn't check the threshold it derives, so a blank one stands in as the resolution.
+        let above = if d.s(&above).trim().is_empty() { ppi } else { value(&above) };
+        let mut compression = craft_pdf::settings::CompressionSettings::default();
+        match *class {
+            "color" => (compression.color.ppi, compression.color.above_ppi) = (ppi, above),
+            "gray" => (compression.gray.ppi, compression.gray.above_ppi) = (ppi, above),
+            _ => (compression.mono.ppi, compression.mono.above_ppi) = (ppi, above),
+        }
+        let e = craft_pdf::settings::PdfSettings { compression, ..Default::default() }.check_values().err()?;
+        let range = e.value("range").unwrap_or_default();
+        let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
+        Some(format!("{}: {}", tr(caption), tr("Downsampling needs resolutions of {range}").replace("{range}", range)))
+    })
+}
+
 fn marks_params(d: &Dialog) -> Value {
     json!({
         "crop": d.b("marksCrop"),
@@ -1698,7 +1775,7 @@ fn marks_params(d: &Dialog) -> Value {
 fn pdf_export_params(d: &Dialog) -> Value {
     let mut params = json!({
         "standard": d.s("standard"),
-        "compressImages": d.b("compressImages"),
+        "compression": pdf_images_param(d),
         "spreads": d.b("spreads"),
         "bleed": d.b("bleed"),
         "tagged": d.b("tagged"),
@@ -1776,20 +1853,41 @@ pub(crate) fn pdf_preset_params(preset: &str) -> Value {
     pdf_export_params(&d)
 }
 
+/// The Compression fields of a preset, as the reference app's presets have them: the print presets (and Custom, which
+/// has no values of its own) downsample colour and grey images to 300 ppi above 450 with automatic compression at
+/// maximum quality and monochrome to 1200 ppi above 1800; Screen and Email downsample to 100 ppi above 150 with JPEG at
+/// low quality, monochrome to 300 above 450.
+pub(crate) fn pdf_preset_compression(preset: &str) -> Map<String, Value> {
+    let screen = preset == "Screen and Email";
+    let (ppi, mono_ppi, codec, quality) = if screen { (100, 300, "jpeg", "low") } else { (300, 1200, "auto", "maximum") };
+    let mut fields = Map::new();
+    for (class, _) in PDF_IMAGE_CLASSES {
+        let target: u32 = if class == "mono" { mono_ppi } else { ppi };
+        fields.insert(format!("{class}Downsample"), json!("bicubic"));
+        fields.insert(format!("{class}Ppi"), json!(target.to_string()));
+        fields.insert(format!("{class}Above"), json!((target * 3 / 2).to_string()));
+        if class != "mono" {
+            fields.insert(format!("{class}Compression"), json!(codec));
+            fields.insert(format!("{class}Quality"), json!(quality));
+        }
+    }
+    fields
+}
+
 /// Apply a preset's dependent fields. Every preset keeps live transparency (`flatten = ""`)
 /// except `"PDF/X-1a:2003"` (High Resolution); `"Custom"` (and any unknown value) changes nothing.
 fn apply_pdf_preset(d: &mut Dialog, preset: &str) {
-    let (standard, compress, crop, bleed, page_info, flatten) = match preset {
-        "Desktop Printing" => ("none", false, false, false, false, ""),
-        "Commercial Printing" => ("none", true, true, true, false, ""),
-        "Screen and Email" => ("none", true, false, false, false, ""),
-        "PDF/X-1a:2003" => ("x1a", false, true, true, false, "high"),
-        "PDF/X-4" => ("x4", false, true, true, false, ""),
-        "PDF/A-2b" => ("a2b", false, false, false, false, ""),
+    let (standard, crop, bleed, page_info, flatten) = match preset {
+        "Desktop Printing" => ("none", false, false, false, ""),
+        "Commercial Printing" => ("none", true, true, false, ""),
+        "Screen and Email" => ("none", false, false, false, ""),
+        "PDF/X-1a:2003" => ("x1a", true, true, false, "high"),
+        "PDF/X-4" => ("x4", true, true, false, ""),
+        "PDF/A-2b" => ("a2b", false, false, false, ""),
         _ => return,
     };
+    d.fields.extend(pdf_preset_compression(preset));
     d.fields.insert("standard".into(), json!(standard));
-    d.fields.insert("compressImages".into(), json!(compress));
     d.fields.insert("marksCrop".into(), json!(crop));
     d.fields.insert("marksBleed".into(), json!(bleed));
     d.fields.insert("marksPageInfo".into(), json!(page_info));
@@ -3974,6 +4072,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 // Keep the dialog open, saying why, rather than print with the default weight or offset.
                 let mut d = d.clone();
                 d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
                 app.ui.dialog = Some(d);
                 return Err(e);
             }
@@ -4033,10 +4132,33 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
         }
         "pdfExport" => {
+            // Resolutions that don't read keep the dialog open to be fixed, rather than silently
+            // not downsampling.
+            if let Some(e) = pdf_images_error(&d, &app.ui.language) {
+                let mut d = d;
+                d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
+                app.ui.dialog = Some(d);
+                return Err(e);
+            }
             // Remember the last-used options; `pages` and `title` are per-job and not persisted.
             app.ui.pdf_export.preset = d.s("preset");
             app.ui.pdf_export.standard = d.s("standard");
-            app.ui.pdf_export.compress_images = d.b("compressImages");
+            let pe = &mut app.ui.pdf_export;
+            pe.compress_images = false;
+            pe.color_downsample = d.s("colorDownsample");
+            pe.color_ppi = d.s("colorPpi");
+            pe.color_above = d.s("colorAbove");
+            pe.color_compression = d.s("colorCompression");
+            pe.color_quality = d.s("colorQuality");
+            pe.gray_downsample = d.s("grayDownsample");
+            pe.gray_ppi = d.s("grayPpi");
+            pe.gray_above = d.s("grayAbove");
+            pe.gray_compression = d.s("grayCompression");
+            pe.gray_quality = d.s("grayQuality");
+            pe.mono_downsample = d.s("monoDownsample");
+            pe.mono_ppi = d.s("monoPpi");
+            pe.mono_above = d.s("monoAbove");
             app.ui.pdf_export.flatten = d.s("flatten");
             app.ui.pdf_export.flatten_chosen = true;
             app.ui.pdf_export.spreads = d.b("spreads");

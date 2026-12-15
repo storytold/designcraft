@@ -397,3 +397,35 @@ fn read_preferences_migrates_named_pdf_preset_flatten_and_keeps_custom() {
     assert_eq!(crate::menus::checked(&app, "app.flattener", &json!({"preset": "low"})), Some(true));
     assert_eq!(crate::menus::checked(&app, "app.flattener", &json!({"preset": ""})), Some(false));
 }
+
+fn read_pdf_export(pdf_export: serde_json::Value) -> crate::PdfExportSettings {
+    let bytes = serde_json::to_vec(&json!({ "pdfExport": pdf_export })).unwrap();
+    UiState::from_preferences_json(&bytes).unwrap().pdf_export
+}
+
+#[test]
+fn export_pdf_compression_of_earlier_settings_is_migrated() {
+    // The boolean shape: Bicubic Downsampling on or off, and Image Quality `lossless` as ZIP.
+    let pdf = read_pdf_export(json!({
+        "preset": "Custom",
+        "colorDownsample": true, "colorPpi": "200", "colorAbove": "", "colorQuality": "lossless",
+        "grayDownsample": false, "grayPpi": "150", "grayAbove": "225", "grayQuality": "low",
+        "monoDownsample": false, "monoPpi": "600", "monoAbove": "900",
+    }));
+    assert_eq!((pdf.color_downsample.as_str(), pdf.color_compression.as_str(), pdf.color_quality.as_str()), ("bicubic", "zip", "maximum"));
+    assert_eq!((pdf.color_ppi.as_str(), pdf.color_above.as_str()), ("200", ""));
+    assert_eq!((pdf.gray_downsample.as_str(), pdf.gray_compression.as_str(), pdf.gray_quality.as_str()), ("none", "jpeg", "low"));
+    assert_eq!((pdf.mono_downsample.as_str(), pdf.mono_ppi.as_str()), ("none", "600"));
+
+    // Saved before Compression existed: the named preset's values, not the defaults.
+    let pdf = read_pdf_export(json!({ "preset": "Screen and Email", "standard": "none" }));
+    assert_eq!((pdf.color_ppi.as_str(), pdf.color_compression.as_str(), pdf.gray_quality.as_str()), ("100", "jpeg", "low"));
+    assert_eq!((pdf.mono_ppi.as_str(), pdf.mono_above.as_str()), ("300", "450"));
+    let pdf = read_pdf_export(json!({ "preset": "Custom" }));
+    assert_eq!((pdf.color_ppi.as_str(), pdf.color_compression.as_str(), pdf.mono_ppi.as_str()), ("300", "auto", "1200"));
+    // The legacy `compressImages: true` stays JPEG for colour and grey.
+    let pdf = read_pdf_export(json!({ "preset": "Custom", "compressImages": true }));
+    assert_eq!((pdf.color_compression.as_str(), pdf.color_quality.as_str()), ("jpeg", "high"));
+    assert_eq!((pdf.gray_compression.as_str(), pdf.gray_quality.as_str()), ("jpeg", "high"));
+    assert_eq!(pdf.mono_ppi.as_str(), "1200");
+}
