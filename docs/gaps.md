@@ -159,8 +159,9 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
 - **Estimate:** 25–40 h.
 
 ### 13. Hyphenation and spelling languages (T, L)
-- **Missing:** hyphenation patterns for every language but English, Spanish, Portuguese, Norwegian, Danish, Estonian, Greek, German (2006 reform), French, Italian, Dutch, Croatian and 11 Indic languages; spelling for
-  every language but English. InDesign ships dictionaries for ~40 languages.
+- **Missing:** hyphenation patterns for every language but English, Spanish, Portuguese, Norwegian, Danish, Estonian, Greek, German (2006 reform), French, Italian, Dutch, Croatian and 11 Indic languages; bundled spelling
+  dictionaries for every language but English (others are checked only with an installed Hunspell
+  dictionary, [spelling.md](spelling.md)). InDesign ships dictionaries for ~40 languages.
 - **Estimate:** 30–60 h (permissively licensed patterns exist for most; spelling word lists need
   licence review). **Doc:** [typography-parity.md](typography-parity.md)
 
