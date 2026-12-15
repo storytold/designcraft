@@ -465,7 +465,14 @@ impl Document {
             }
             spreads.push(sp);
         };
+        // A retained spread goes back between two shuffled pages, so the pages around it never
+        // share a spread.
+        let boundaries: HashSet<usize> = kept.iter().map(|(at, _)| *at).collect();
         for (i, (mut p, items)) in pages.into_iter().enumerate() {
+            if facing && boundaries.contains(&i) && !cur.is_empty() {
+                let id = SpreadId(self.alloc());
+                flush(&mut cur, &mut spreads, id);
+            }
             if facing {
                 // A page is a right page when its number is odd (1, 3, 5 …), counting each
                 // section from its start number (Document Setup › Start Page # included).

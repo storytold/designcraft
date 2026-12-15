@@ -478,13 +478,18 @@ mod spread_tests {
         assert!(-br.x0 > br.x1 - w, "right page: more bleed at the spine than outside");
 
         // Adding a page before them reshuffles the others but leaves the split pages as they are.
+        let page_ids = |d: &designcraft_doc::Document| (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>();
+        let old_ids = page_ids(&s.doc().unwrap().doc);
         s.execute("layout.pages.insert", &json!({"after": 0, "count": 1})).unwrap();
         let d = &s.doc().unwrap().doc;
         d.check().unwrap();
         assert_eq!(d.page_count(), 5);
+        let still: Vec<_> = page_ids(d).into_iter().filter(|id| old_ids.contains(id)).collect();
+        assert_eq!(still, old_ids, "the pages after the split pages stay after them");
         let ids: Vec<_> = d.spreads.iter().filter(|sp| !sp.allow_shuffle).map(|sp| (sp.pages.len(), sp.pages[0].side)).collect();
         assert_eq!(ids, [(1, Left), (1, Right)]);
         assert!(s.execute("layout.pages.splitSpread", &json!({"spread": 99})).is_err());
+        assert!(s.execute("layout.pages.splitSpread", &json!({"spread": 4_294_967_297u64})).is_err(), "no wrapping to another spread");
         assert!(s.execute("layout.pages.splitSpread", &json!({"page": 1})).is_err(), "a single page has nothing to split");
         // Undo brings the pair back.
         s.execute("edit.undo", &json!({})).unwrap();
