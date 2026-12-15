@@ -199,6 +199,7 @@ impl DesignApp {
             cursors: cursors::Images::default(),
             live_preview: LivePreview::default(),
             updates_rt: updates_ui::Runtime::default(),
+            data_merge_notice: None,
         }
     }
 
