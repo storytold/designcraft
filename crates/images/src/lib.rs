@@ -623,6 +623,13 @@ pub fn decode_cmyk_psd(bytes: &[u8]) -> Option<CmykRaster> {
     psd::decode_cmyk(bytes)
 }
 
+/// A grey or duotone Photoshop document's composite with its own grey values (its profile not
+/// applied, unlike [`decode_rgba`]) and the embedded profile; `None` for other modes or a
+/// document without a profile.
+pub fn decode_grey_psd_with_profile(bytes: &[u8]) -> Option<(image::RgbaImage, Vec<u8>)> {
+    psd::decode_grey_with_profile(bytes)
+}
+
 /// The ink values (0 = no ink) of a CMYK or YCCK JPEG; `None` for other JPEGs and anything that
 /// doesn't decode.
 pub fn decode_cmyk_jpeg(bytes: &[u8]) -> Option<CmykRaster> {

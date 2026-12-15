@@ -209,6 +209,13 @@ fn decoded(data: &[u8], rgba: image::RgbaImage, mode: RasterMode, own_icc: Optio
     let i = mode.interpolate;
     // A grey TIFF, BMP… stays DeviceGray, as a grey PNG or JPEG does (#1426); so does a grey or
     // bitmap file only `designcraft_images` reads (a PSD), from its neutral composite.
+    // A grey PSD with a grey profile keeps its own values and carries the profile, as a grey TIFF
+    // does; its display-sRGB `rgba` would be written as DeviceGray levels.
+    if let Some((raw, icc)) = designcraft_images::decode_grey_psd_with_profile(data).filter(|(_, icc)| is_grey_icc(icc))
+        && let Some(grey) = GreyImage::from_neutral(&raw)
+    {
+        return Image::from_custom(GreyImage { icc: Some(Arc::new(icc)), ..grey }, i).ok();
+    }
     if let Some(grey) = GreyImage::new(data).or_else(|| is_grey(data).then(|| GreyImage::from_neutral(&rgba)).flatten()) {
         return Image::from_custom(grey, i).ok();
     }
@@ -290,7 +297,7 @@ fn cmyk_jpeg(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compression) -> Option<O
         c.unconverted.set(conv.is_some());
         return pass();
     };
-    cmyk_image(r, Some(&plan), class_quality(&c.settings.color, false, false), conv, mode).map(OrientedImage::upright)
+    cmyk_image(r, Some(&plan), class_quality(&c.settings.color, false, true), conv, mode).map(OrientedImage::upright)
 }
 
 /// Ink values (working CMYK) as a DeviceCMYK image: resampled per `plan`, through `conv`, then a
@@ -679,7 +686,7 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
     if let Some(conv) = conv.filter(|_| converting) {
         // A converted raster is CMYK JPEG only at its class's own Image Quality: the legacy
         // `compressImages` alone never makes a CMYK raster JPEG.
-        let quality = class_quality(&c.settings.color, false, false);
+        let quality = class_quality(&c.settings.color, false, is_jpeg);
         return cmyk_image(conv.rgb_raster(&img.to_rgba8())?, None, quality, None, mode).map(OrientedImage::upright);
     }
     // Neutral pixels go in as grey, unless that would drop the file's RGB profile.

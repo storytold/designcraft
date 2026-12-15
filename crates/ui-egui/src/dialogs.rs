@@ -1626,6 +1626,13 @@ pub fn open_pdf_export(app: &mut DesignApp) {
             || designcraft_color::cms::profiles().iter().any(|p| p.kind == designcraft_color::cms::ProfileKind::Cmyk && p.name == destination);
         if !destination.is_empty() && (destination == designcraft_color::cms::active_settings().cmyk || !loaded()) {
             m.insert("destination".into(), json!(""));
+            if destination != designcraft_color::cms::active_settings().cmyk {
+                // The status line says so, and keeps saying it until the dialog closes.
+                let note = crate::i18n::tr(&app.ui.language, "The destination profile “{name}” isn't loaded; the working CMYK is used.")
+                    .replace("{name}", destination);
+                m.insert("status".into(), json!(note));
+                m.insert("destinationNote".into(), json!(note));
+            }
         }
     }
     app.ui.dialog = Some(Dialog::new("pdfExport", fields));

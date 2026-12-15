@@ -1898,7 +1898,10 @@ fn pdf_export_destination_falls_back_to_the_working_cmyk() {
     {
         app.ui.pdf_export.destination = remembered.clone();
         open_pdf_export(&mut app);
-        assert_eq!(app.ui.dialog.as_ref().unwrap().s("destination"), opens, "{remembered}");
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert_eq!(d.s("destination"), opens, "{remembered}");
+        // Only a profile that isn't loaded is reported; the working CMYK by name isn't a fallback.
+        assert_eq!(d.s("status").contains(&remembered), remembered == "Gone CMYK", "{remembered}: {:?}", d.s("status"));
     }
 }
 

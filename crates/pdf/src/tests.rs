@@ -2800,8 +2800,8 @@ fn color_conversion_to_destination_makes_cmyk() {
     // A placed RGB JPEG is converted too, not passed through.
     let mut j = doc_with_text("x");
     place(&mut j, raster(image::ImageFormat::Jpeg, false), (8, 8));
-    let r = export_pdf_with_report(&j, &Cache::new(), &PdfOptions { output: to_dest.clone(), ..Default::default() }).unwrap();
-    assert_eq!(image_xobjects(&r.bytes)[0].0, "DeviceCMYK");
+    let s = uncompressed(&j, PdfOptions { output: to_dest.clone(), ..Default::default() });
+    assert!(s.contains("/ColorSpace/DeviceCMYK") && !s.contains("DeviceRGB"), "{}", &s[..s.len().min(3000)]);
     let mut g = doc_with_text("x");
     place(&mut g, grey_png(|x| if x < 4 { 40 } else { 200 }), (8, 8));
     let r = export_pdf_with_report(&g, &Cache::new(), &PdfOptions { output: to_dest, ..Default::default() }).unwrap();
@@ -2872,6 +2872,31 @@ fn cmyk_rasters_with_a_quality_are_cmyk_jpeg() {
     // Converted, the legacy switch alone doesn't make it JPEG either.
     let s = uncompressed(&d, PdfOptions { output: convert(ColorConversion::Destination, None), compress_images: true, ..Default::default() });
     assert!(s.contains("/ColorSpace/DeviceCMYK") && !s.contains("/DCTDecode"), "{}", &s[..s.len().min(3000)]);
+}
+
+/// With codec `auto` a JPEG source stays JPEG when it is converted into the destination or
+/// downsampled, RGB or CMYK; a PNG source stays lossless.
+#[test]
+fn auto_keeps_a_converted_or_downsampled_jpeg_a_jpeg() {
+    let auto = |downsample: Downsample| {
+        colour(ImageCompression { downsample, ppi: 0.72, above_ppi: 1.2, compression: ImageCodec::Auto, ..Default::default() })
+    };
+    let dct = |s: &str| s.contains("/Filter/DCTDecode") && s.contains("/ColorSpace/DeviceCMYK");
+    let mut rgb = doc_with_text("x");
+    place(&mut rgb, raster(image::ImageFormat::Jpeg, false), (8, 8));
+    let opts = PdfOptions { output: convert(ColorConversion::Destination, None), compression: auto(Downsample::None), ..Default::default() };
+    let s = uncompressed(&rgb, opts);
+    assert!(dct(&s), "converted RGB JPEG: {}", &s[..s.len().min(3000)]);
+
+    let mut cmyk = doc_with_text("x");
+    place(&mut cmyk, cmyk_jpeg([0, 255, 255, 255], Some(0)), (8, 8));
+    let s = uncompressed(&cmyk, PdfOptions { compression: auto(Downsample::Bicubic), ..Default::default() });
+    assert!(dct(&s), "downsampled CMYK JPEG: {}", &s[..s.len().min(3000)]);
+
+    let mut png = doc_with_text("x");
+    place(&mut png, raster(image::ImageFormat::Png, false), (8, 8));
+    let opts = PdfOptions { output: convert(ColorConversion::Destination, None), compression: auto(Downsample::None), ..Default::default() };
+    assert!(!uncompressed(&png, opts).contains("/DCTDecode"), "a PNG source is not made lossy by auto");
 }
 
 /// PDF/A takes no CMYK: a placed CMYK JPEG goes in as RGB, downsampled or not, never as the
@@ -2953,6 +2978,45 @@ fn a_grey_psd_stays_grey_when_converting() {
     let opts = PdfOptions { output: convert(ColorConversion::Destination, None), ..Default::default() };
     let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
     assert_eq!(image_xobjects(&r.bytes).iter().map(|(cs, _)| cs.as_str()).collect::<Vec<_>>(), ["DeviceGray"], "{:?}", r.warnings);
+}
+
+/// A grey Photoshop file with a grey profile goes in as ICCBased grey holding its own values, not
+/// as DeviceGray holding the sRGB levels its profile converts them to for display.
+#[test]
+fn a_grey_psd_with_a_profile_keeps_its_values_and_profile() {
+    let profile = craft_cms::Profile::gray(craft_cms::math::D50, craft_cms::Curve::gamma(1.0).unwrap()).unwrap().to_bytes();
+    let mut resource = b"8BIM".to_vec();
+    resource.extend(1039u16.to_be_bytes()); // ICC profile
+    resource.extend([0, 0]); // empty name
+    resource.extend(u32::try_from(profile.len()).unwrap().to_be_bytes());
+    resource.extend(profile.iter());
+    if resource.len() % 2 == 1 {
+        resource.push(0);
+    }
+    let mut b = Vec::new();
+    b.extend(b"8BPS");
+    b.extend(1u16.to_be_bytes());
+    b.extend([0u8; 6]);
+    b.extend(1u16.to_be_bytes()); // channels
+    b.extend(1u32.to_be_bytes()); // height
+    b.extend(2u32.to_be_bytes()); // width
+    b.extend(8u16.to_be_bytes());
+    b.extend(1u16.to_be_bytes()); // grayscale
+    b.extend(0u32.to_be_bytes()); // colour mode data
+    b.extend(u32::try_from(resource.len()).unwrap().to_be_bytes());
+    b.extend(resource);
+    b.extend(0u32.to_be_bytes()); // layers
+    b.extend(0u16.to_be_bytes()); // raw
+    b.extend([40, 200]);
+    // The profile moves the values for display, so the two readings differ.
+    let shown = designcraft_images::decode_rgba(&b).expect("decodes");
+    assert_ne!(shown.get_pixel(0, 0)[0], 40, "the profile changes the displayed grey");
+    let mut d = doc_with_text("x");
+    place(&mut d, b, (2, 1));
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, ..Default::default() }).unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("/ICCBased"), "tagged with its profile");
+    let values: Vec<Vec<u8>> = image_xobjects(&bytes).into_iter().map(|(_, v)| v).collect();
+    assert_eq!(values, [vec![40, 200]]);
 }
 
 /// Placed PDF and SVG content keeps its own colours in a converting export, and says so; the

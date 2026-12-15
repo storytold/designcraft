@@ -191,8 +191,9 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
     if !preset_clicked && d.fields != before {
         d.fields.insert("preset".into(), json!("Custom"));
     }
-    // A refusal of the Compression fields goes once they can be exported.
-    if d.fields.contains_key("status") && pdf_images_error(d, &lang).is_none() {
+    // A refusal of the Compression fields goes once they can be exported; the note about a
+    // destination that isn't loaded stays.
+    if d.fields.contains_key("status") && d.fields.get("status") != d.fields.get("destinationNote") && pdf_images_error(d, &lang).is_none() {
         d.fields.remove("status");
         d.announce_status = false;
     }

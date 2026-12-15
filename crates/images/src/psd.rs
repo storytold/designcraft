@@ -26,6 +26,18 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
     }
 }
 
+/// A grey or duotone document's composite as the file stores it (no profile applied) with its
+/// embedded profile; `None` for other modes, a document without a profile, or a damaged file.
+pub(crate) fn decode_grey_with_profile(bytes: &[u8]) -> Option<(image::RgbaImage, Vec<u8>)> {
+    let (file, _) = open(bytes)?;
+    if !matches!(file.header.color_mode, ColorMode::Grayscale | ColorMode::Duotone) {
+        return None;
+    }
+    let icc = file.icc_profile()?.to_vec();
+    let composite = file.composite_rgba8().ok()?;
+    Some((image::RgbaImage::from_raw(composite.width, composite.height, composite.data)?, icc))
+}
+
 /// A CMYK document's composite as its ink values (0 = no ink) with straight alpha, as [`decode`]
 /// would convert them for display; `None` for other modes or a damaged file.
 pub(crate) fn decode_cmyk(bytes: &[u8]) -> Option<CmykRaster> {

@@ -249,7 +249,9 @@ fn export_with_form_fields(
             )),
             (warning, _) => warning,
         };
-        if opts.standard == Standard::PdfX1a {
+        // Without an Output conversion only: the converter turns every RGB colour into the
+        // destination's CMYK itself, from the same display RGB, intent and black point compensation.
+        if opts.standard == Standard::PdfX1a && to_cmyk.is_none() {
             let profile = crate::pdfx::output_profile(intent_cms, warning.is_some());
             let colors = intent_cms.settings();
             x1a_process = crate::pdfx1a::ProcessConversion::new(&profile, colors.intent, colors.bpc);
