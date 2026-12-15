@@ -52,12 +52,16 @@ pub(super) fn upright_placement(o: u16, (w, h): (f64, f64)) -> ((f64, f64), Affi
 
 pub(super) const CMYK_FALLBACK_WARNING: &str = "converted to RGB (a CMYK TIFF that uses other inks or is over 256 MiB)";
 
+/// A conversion's identity: the bytes converted and the placed width (as `f64` bits) Compression
+/// sized it for, so an image downsampled for a small placement is never reused for a larger one.
+pub(super) type ImageContentKey = (Arc<Vec<u8>>, Option<u64>);
+
 #[cfg(not(test))]
-pub(super) type ImageContentCache = HashMap<Arc<Vec<u8>>, ConvertedImage>;
+pub(super) type ImageContentCache = HashMap<ImageContentKey, ConvertedImage>;
 
 // Unit tests force collisions through the real cache path; production keeps RandomState.
 #[cfg(test)]
-pub(super) type ImageContentCache = HashMap<Arc<Vec<u8>>, ConvertedImage, std::hash::BuildHasherDefault<ConstantImageHasher>>;
+pub(super) type ImageContentCache = HashMap<ImageContentKey, ConvertedImage, std::hash::BuildHasherDefault<ConstantImageHasher>>;
 
 #[cfg(test)]
 #[derive(Default)]
@@ -825,8 +829,8 @@ mod image_content_cache_tests {
         }
         assert_eq!(ex.images.len(), 4);
         assert_eq!(ex.images_by_content.len(), 2);
-        let first_key = ex.images_by_content.keys().find(|key| key.as_slice() == d.assets[&a1].data.embedded_bytes().unwrap().as_slice()).unwrap();
-        assert!(Arc::ptr_eq(first_key, d.assets[&a1].data.embedded_bytes().unwrap()), "cache keys share the original encoded payload");
+        let first_key = ex.images_by_content.keys().find(|key| key.0.as_slice() == d.assets[&a1].data.embedded_bytes().unwrap().as_slice()).unwrap();
+        assert!(Arc::ptr_eq(&first_key.0, d.assets[&a1].data.embedded_bytes().unwrap()), "cache keys share the original encoded payload");
         ex.images_by_content.clear();
         assert_eq!(ex.load_image(a1).unwrap().image.size(), (2, 1));
         assert_eq!(ex.image_conversions, 2, "the AssetId cache remains the first lookup");
@@ -919,6 +923,27 @@ mod image_content_cache_tests {
         }
     }
 
+    /// The same file placed through two assets at different widths (as two links to copies of it
+    /// are) gets enough pixels for each, whichever is drawn first.
+    #[test]
+    fn equal_bytes_placed_wider_are_not_given_a_smaller_conversion() {
+        let mut d = Document::new(&Default::default());
+        let bytes = png(100, 100, [240, 20, 30, 255]);
+        let small = asset(&mut d, bytes.clone(), "small.png");
+        let large = asset(&mut d, bytes, "large.png");
+        let cache = Cache::new();
+        let color = crate::ImageCompression { downsample: crate::Downsample::Average, ppi: 72.0, above_ppi: 72.0, ..Default::default() };
+        let opts = PdfOptions { compression: crate::CompressionSettings { color, ..Default::default() }, ..Default::default() };
+        let mut ex = exporter(&d, &cache, &opts);
+        // 100 px at 72 ppi: 25 pt needs 25 px, 50 pt 50 px.
+        ex.placed_widths.insert(small, 25.0);
+        ex.placed_widths.insert(large, 50.0);
+        let small_px = ex.load_image(small).unwrap().image.size().0;
+        let large_px = ex.load_image(large).unwrap().image.size().0;
+        assert!(small_px < 100, "downsampled");
+        assert!(large_px >= 50, "{large_px} px for 50 pt at 72 ppi");
+    }
+
     /// An RGB-only export that downsamples a CMYK TIFF gets the colours the screen shows, as one
     /// that doesn't downsample it does.
     #[test]
@@ -987,7 +1012,7 @@ mod image_content_cache_tests {
         assert!(ex.load_image(b).is_some());
         assert_eq!(duplicate.strong_count(), 1, "a content hit must not retain the second encoded allocation");
         let key = ex.images_by_content.keys().next().unwrap();
-        assert!(Arc::ptr_eq(key, d.assets[&a].data.embedded_bytes().unwrap()));
+        assert!(Arc::ptr_eq(&key.0, d.assets[&a].data.embedded_bytes().unwrap()));
         drop(ex);
         drop(d);
         assert!(payload.upgrade().is_none(), "no converted image or encoded key outlives this exporter");
