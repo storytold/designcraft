@@ -108,22 +108,18 @@ pub(crate) fn image_labels(app: &DesignApp, p: &Value) -> Result<Vec<String>, St
 /// The name is chosen: the numbered files that exist already are replaced only when the user says
 /// so, as the Save panel's own question covers just the name it was given.
 fn export_images_chosen(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
-    let existing = existing_image_files(app, p);
+    let files = image_files(app, p);
     let p = p.clone();
-    app.ask_replace_files(Bound::Document, &existing, move |app, _| write_image_files(app, &p))
+    app.ask_replace_files(Bound::Document, &files, move |app, _| write_image_files(app, &p))
 }
 
-/// The files an Export Images of `p` (with its path) would write that exist already.
-fn existing_image_files(app: &DesignApp, p: &Value) -> Vec<String> {
+/// The files an Export Images of `p` (with its path) would write. Options the engine refuses give none: they are
+/// refused again, with their message, when it writes.
+fn image_files(app: &DesignApp, p: &Value) -> Vec<String> {
     let Some(path) = p.get("path").and_then(Value::as_str) else { return Vec::new() };
-    // A browser download has no file to replace. Options the engine refuses are refused again, with their message,
-    // when it writes.
-    if cfg!(target_arch = "wasm32") {
-        return Vec::new();
-    }
     let Ok(labels) = image_labels(app, p) else { return Vec::new() };
     let numbered = labels.len() > 1;
-    labels.iter().map(|label| designcraft_engine::cmd::image_file_name(path, label, numbered)).filter(|f| std::path::Path::new(f).exists()).collect()
+    labels.iter().map(|label| designcraft_engine::cmd::image_file_name(path, label, numbered)).collect()
 }
 
 /// Writes the images of `p` at its `path`.

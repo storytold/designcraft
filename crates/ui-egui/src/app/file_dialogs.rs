@@ -443,21 +443,23 @@ impl DesignApp {
         self.file_dialogs.ask_message(message, Asked { key, dialog, step: Step::Replace { path, then } });
     }
 
-    /// Asks once before a save replaces the `existing` files it is about to write, files the Save
-    /// panel never asked about (the numbered files an export of several images makes beside the
-    /// name chosen). Yes runs `then`; No or Cancel runs nothing. With none existing, it runs now.
+    /// Asks once before a save replaces those of the `files` it is about to write that exist, files
+    /// the Save panel never asked about (the numbered files an export of several images makes
+    /// beside the name chosen). Yes runs `then`; No or Cancel runs nothing. With none existing, it
+    /// runs now. A browser download has no file to replace.
     #[track_caller]
     pub(crate) fn ask_replace_files(
         &mut self,
         bound: Bound,
-        existing: &[String],
+        files: &[String],
         then: impl FnOnce(&mut DesignApp, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
         #[cfg(not(target_arch = "wasm32"))]
         {
+            let existing: Vec<String> = files.iter().filter(|f| std::path::Path::new(f).exists()).cloned().collect();
             let Some(first) = existing.first() else { return then(self, String::new()) };
             let lang = &self.ui.language;
-            let (title, description) = match existing {
+            let (title, description) = match existing.as_slice() {
                 [_] => {
                     let file = std::path::Path::new(first).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                     (
@@ -493,7 +495,7 @@ impl DesignApp {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (bound, existing);
+            let _ = (bound, files);
             then(self, String::new())
         }
     }
