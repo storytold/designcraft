@@ -73,6 +73,10 @@ pub struct RenderOptions {
     /// or a grey box, and decode them in the background ([`crate::images::mip_now`]); render
     /// again when [`crate::images::generation`] advances (canvas).
     pub defer_images: bool,
+    /// Draw a graphic that no swatch colours from its stored proxy, whether it is linked or
+    /// embedded, when the proxy has the pixels the size drawn needs, without decoding the
+    /// original (the Pages panel's thumbnails).
+    pub proxies: bool,
 }
 
 /// View › Display Performance: how placed graphics and effects are drawn on screen.
