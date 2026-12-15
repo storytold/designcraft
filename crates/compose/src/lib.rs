@@ -260,6 +260,9 @@ pub struct Line {
     /// The drop cap a paragraph's first line starts with (its first glyphs, set down to a later
     /// line's baseline).
     pub drop_cap: Option<DropCapBox>,
+    /// How far the line's text is moved in for a drop cap beside it, the drop cap's own line
+    /// included; 0 for every other line.
+    pub cap_indent: f64,
 }
 
 /// Where a drop cap sits (frame inner space).
@@ -3242,6 +3245,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 hj: hj_severity(ratio, pp.word_space_min, pp.word_space_max),
                 keep_violation: false,
                 drop_cap: drop_box,
+                cap_indent: beside.unwrap_or(0.0),
             });
             let placed_notes = !line_notes.is_empty();
             for k in line_notes {

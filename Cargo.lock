@@ -2451,6 +2451,7 @@ dependencies = [
  "hayro-cmap",
  "hayro-interpret",
  "hayro-syntax",
+ "image",
  "kurbo",
  "log",
  "same-file",

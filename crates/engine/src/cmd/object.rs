@@ -13,8 +13,8 @@ use designcraft_geom::{Affine, Point, Rect, Vec2, shapes};
 use serde_json::{Value, json};
 
 use super::{
-    CommandSpec, bad, bool_or, cmd, f64_or, has_doc, has_selection, has_selection_or_guides, ok, point_param, rect_param, spread_param, str_param,
-    targets,
+    CommandSpec, bad, bool_or, cmd, f64_or, has_doc, has_selection, has_selection_or_guides, has_text_or_selection, ok, point_param, rect_param,
+    spread_param, str_param, targets,
 };
 use crate::{Result, Session};
 
@@ -166,8 +166,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Apply Attributes (Eyedropper)",
             [],
             None,
-            "{from: id, ids?} — copy fill, stroke, corners, opacity, effects, wrap",
-            has_selection,
+            "{from: id, ids?, target?: fill|stroke} — copy fill, stroke, corners, opacity, effects, wrap; with text selected, no ids or id and no objects selected, the text takes from's fill colour (its stroke colour with target stroke)",
+            has_text_or_selection,
             match_attributes
         ),
         cmd!(
@@ -2874,10 +2874,33 @@ fn corner_options(s: &mut Session, p: &Value) -> Result<Value> {
     )
 }
 
-/// `object.matchAttributes`: the selected objects (or `ids`) take `from`'s appearance.
+/// `object.matchAttributes`: the selected objects (or `ids`) take `from`'s appearance. With text
+/// or table cells selected and no `ids` or `id` (the Eyedropper from the Type tool), the text takes
+/// `from`'s fill colour, or its stroke colour with `target: "stroke"`.
 pub(super) fn match_attributes(s: &mut Session, p: &Value) -> Result<Value> {
-    let from = super::id_param(p, "from").ok_or_else(|| bad("object.matchAttributes", "missing from"))?;
+    const ID: &str = "object.matchAttributes";
+    let from = super::id_param(p, "from").ok_or_else(|| bad(ID, "missing from"))?;
     let src = s.doc()?.doc.item(from).cloned().ok_or(designcraft_doc::DocError::NoItem(from))?;
+    let st = s.doc()?;
+    if p.get("ids").is_none()
+        && p.get("id").is_none()
+        && st.selection.items.is_empty()
+        && (st.selection.text.is_some() || st.selection.cells.is_some())
+    {
+        let stroke = str_param(p, "target") == Some("stroke");
+        let (swatch, tint) = if stroke { (&src.stroke.swatch, src.stroke.tint) } else { (&src.fill.swatch, src.fill.tint) };
+        // A stroke of no weight shows nothing to pick up.
+        if swatch.is_empty() || (if stroke { src.stroke.is_none() } else { src.fill.is_none() }) {
+            return Err(bad(ID, if stroke { "the clicked object has no stroke colour" } else { "the clicked object has no fill colour" }));
+        }
+        // A shape can still name a deleted swatch; say so here, not as the text command's error.
+        if st.doc.swatch(swatch).is_none() {
+            let which = if stroke { "stroke" } else { "fill" };
+            return Err(bad(ID, format!("the clicked object's {which} swatch `{swatch}` is no longer in the document")));
+        }
+        let attrs = if stroke { json!({"stroke": swatch, "strokeTint": tint}) } else { json!({"fill": swatch, "fillTint": tint}) };
+        return crate::cmd::text::format_chars(s, &attrs);
+    }
     set_flag(
         s,
         p,
