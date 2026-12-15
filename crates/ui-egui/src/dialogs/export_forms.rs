@@ -92,8 +92,10 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
                 field(ui, &tr("Page Range:"), "pages", |ui| {
                     Row::new().id_salt("pdf_export_pages_row").fill_width().show(ui, |ui, _| {
                         text(ui, d, "pages", &tr("Page Range:"), true);
-                        // Alternate layouts: one pick puts a layout's pages in the range.
+                        // Alternate layouts: one pick puts a layout's pages in the range. A book's range counts
+                        // through its documents, not the open document's layouts, so a book export has no picker.
                         if layouts.len() > 1
+                            && !d.b("book")
                             && let Some(next) = picker(ui, "layout", &tr("Layout\u{2026}"), &tr("Layout\u{2026}"), &layout_options, false)
                         {
                             let pages = match layouts.iter().find(|l| l.name == next) {
@@ -509,6 +511,44 @@ mod tests {
         assert!(String::from_utf8_lossy(&std::fs::read(pdf).unwrap()).contains("/OutputIntents"));
         let kept = &h.state().ui.pdf_export;
         assert_eq!((kept.preset.clone(), kept.standard.clone()), before);
+    }
+
+    /// A book export keeps its own settings: what the document export remembers, preset and the settings the preset
+    /// sets together, is untouched however the book dialog was changed.
+    #[test]
+    fn book_export_leaves_every_remembered_document_setting_alone() {
+        let (_dir, mut app, pdf) = app_with_book(1);
+        let kept = &mut app.ui.pdf_export;
+        (kept.preset, kept.marks_crop, kept.marks_bleed, kept.compress_images) = ("Commercial Printing".to_owned(), true, true, true);
+        let before = app.ui.pdf_export.clone();
+        crate::dialogs::open_book_pdf_export(&mut app);
+        let mut h = kit::harness(app);
+        kit::pick(&mut h, "Preset:", "Screen and Email");
+        assert!(!kit::draft(&h).b("marksCrop"), "the book dialog took the preset's settings");
+        kit::click(&mut h, BUTTON, "OK", 0);
+        h.state_mut().settle_dialogs();
+        assert!(std::fs::read(pdf).unwrap().starts_with(b"%PDF"));
+        assert_eq!(h.state().ui.pdf_export, before);
+    }
+
+    /// The Layout picker lists the active document's layouts, which a book's page range does not count by: the book
+    /// dialog has none, and the page range stays.
+    #[test]
+    fn book_export_offers_no_layouts_of_the_open_document() {
+        let (_dir, mut app, _pdf) = app_with_book(1);
+        app.run("layout.alternate.duplicate", json!({"layout": 0})).unwrap();
+        assert_eq!(app.session.active().unwrap().doc.layouts().len(), 2);
+        use egui_kittest::kittest::NodeT;
+        let layout_picker =
+            |h: &egui_kittest::Harness<'_, DesignApp>| h.query_all_by_label_contains("Layout").any(|n| n.accesskit_node().role() == Role::ComboBox);
+        crate::dialogs::open_pdf_export(&mut app);
+        let h = kit::harness(app);
+        assert!(layout_picker(&h), "the document export offers its layouts");
+        let mut app = h.into_state();
+        crate::dialogs::open_book_pdf_export(&mut app);
+        let h = kit::harness(app);
+        assert!(!layout_picker(&h), "the book export offered a layout of the open document");
+        assert!(h.query_all_by_label_contains("Page Range").next().is_some(), "the page range stays");
     }
 
     /// Regression: legacy `marks: true` still works on untouched automation drafts, and once shown

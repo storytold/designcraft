@@ -510,7 +510,9 @@ fn export_pdf_with(s: &Session, p: &Value, mut read: impl FnMut(&str) -> Result<
         let r = super::export::pdf_report(&d, &cache, &options)?;
         let unfit = super::export::content_warnings(&d, &cache, &options)?;
         warnings.extend(r.warnings.into_iter().chain(unfit).map(|w| format!("{path}: {w}")));
-        if merge && d.spreads.iter().any(|sp| sp.pages.iter().any(|pg| pg.transition.is_some())) {
+        // The spreads this chapter exports, each read by its first page as `pdf_report` does.
+        let exported = designcraft_pdf::sheet_spreads(&d, &super::export::options(&options, d.page_count())?);
+        if merge && exported.iter().any(|si| d.spreads.get(*si).and_then(|sp| sp.pages.first()).is_some_and(|pg| pg.transition.is_some())) {
             warnings.push(format!("{path}: page transitions are lost when chapters are merged"));
         }
         // A budget for what is held: every chapter's whole PDF is kept in memory to be merged, so a

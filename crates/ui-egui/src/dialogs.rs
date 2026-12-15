@@ -3942,19 +3942,21 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             crate::menus::export_epub(app, &params)
         }
         "pdfExport" => {
-            // Remember the last-used options; `pages` and `title` are per-job and not persisted.
-            app.ui.pdf_export.compress_images = d.b("compressImages");
-            app.ui.pdf_export.flatten = d.s("flatten");
-            app.ui.pdf_export.flatten_chosen = true;
-            app.ui.pdf_export.spreads = d.b("spreads");
-            app.ui.pdf_export.bleed = d.b("bleed");
-            app.ui.pdf_export.marks_crop = d.b("marksCrop");
-            app.ui.pdf_export.marks_bleed = d.b("marksBleed");
-            app.ui.pdf_export.marks_page_info = d.b("marksPageInfo");
-            app.ui.pdf_export.marks_weight = d.s("marksWeight");
-            app.ui.pdf_export.marks_offset = d.s("marksOffset");
+            // Remember the last-used options; `pages` and `title` are per-job and not persisted. A book
+            // export has its own dialog values and leaves what File › Export PDF remembers as it was:
+            // the preset and the settings it set belong together.
             let book = d.b("book");
             if !book {
+                app.ui.pdf_export.compress_images = d.b("compressImages");
+                app.ui.pdf_export.flatten = d.s("flatten");
+                app.ui.pdf_export.flatten_chosen = true;
+                app.ui.pdf_export.spreads = d.b("spreads");
+                app.ui.pdf_export.bleed = d.b("bleed");
+                app.ui.pdf_export.marks_crop = d.b("marksCrop");
+                app.ui.pdf_export.marks_bleed = d.b("marksBleed");
+                app.ui.pdf_export.marks_page_info = d.b("marksPageInfo");
+                app.ui.pdf_export.marks_weight = d.s("marksWeight");
+                app.ui.pdf_export.marks_offset = d.s("marksOffset");
                 app.ui.pdf_export.preset = d.s("preset");
                 app.ui.pdf_export.standard = d.s("standard");
                 app.ui.pdf_export.tagged = d.b("tagged");
