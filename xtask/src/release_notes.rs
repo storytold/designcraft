@@ -21,6 +21,8 @@ struct Issue {
 #[derive(Debug, Clone, Default)]
 struct Pr {
     number: u64,
+    /// Position in merge order, oldest 0; PR numbers are not merge order (an open PR can be retitled later).
+    merged: usize,
     title: String,
     url: String,
     author_type: String,
@@ -156,6 +158,7 @@ fn s(v: &Value) -> String {
 fn parse_pr(v: &Value) -> Pr {
     Pr {
         number: v["number"].as_u64().unwrap_or(0),
+        merged: 0,
         title: s(&v["title"]),
         url: s(&v["url"]),
         author_type: s(&v["author"]["__typename"]),
@@ -204,7 +207,10 @@ fn fetch_prs(repo: &str, numbers: &[u64]) -> Result<Vec<Pr>, String> {
         for n in chunk {
             let v = &json["data"]["repository"][format!("p{n}")];
             if v["__typename"] == "PullRequest" {
-                prs.push(parse_pr(v));
+                let mut pr = parse_pr(v);
+                // `numbers` is the history newest first.
+                pr.merged = numbers.iter().position(|x| *x == pr.number).map_or(0, |i| numbers.len() - 1 - i);
+                prs.push(pr);
             }
         }
     }
@@ -291,7 +297,8 @@ fn classify(prs: &[Pr]) -> Notes<'_> {
         if dropped[r] {
             continue;
         }
-        if let Some(target) = (0..r).rev().find(|&i| !dropped[i] && prs[i].title == inner) {
+        let earlier = |i: &usize| prs[*i].merged < prs[r].merged && !dropped[*i] && prs[*i].title == inner;
+        if let Some(target) = (0..prs.len()).filter(earlier).max_by_key(|&i| prs[i].merged) {
             dropped[r] = true;
             dropped[target] = true;
         }
@@ -393,6 +400,7 @@ mod tests {
     fn pr(number: u64, title: &str, author: (&str, &str), labels: &[&str], issues: Vec<Issue>) -> Pr {
         Pr {
             number,
+            merged: number as usize,
             title: title.into(),
             url: format!("https://x/pull/{number}"),
             author_type: author.0.into(),
@@ -456,6 +464,16 @@ mod tests {
         let kept: Vec<u64> = notes.other.iter().map(|p| p.number).collect();
         assert_eq!(kept, [3]);
         assert_eq!(notes.contributors, ["cy"]);
+    }
+
+    #[test]
+    fn a_revert_pairs_by_merge_order_not_pr_number() {
+        // PR 10 was opened first and retitled as the revert after PR 11 merged.
+        let mut prs =
+            vec![pr(10, "Revert \"Draw page shadows\"", ("User", "bob"), &[], vec![]), pr(11, "Draw page shadows", ("User", "ann"), &[], vec![])];
+        (prs[0].merged, prs[1].merged) = (1, 0);
+        let notes = classify(&prs);
+        assert!(notes.other.is_empty() && notes.fixes.is_empty() && notes.features.is_empty(), "both cancel");
     }
 
     #[test]
