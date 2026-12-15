@@ -8,6 +8,7 @@ use designcraft_color::BlendMode;
 use designcraft_doc::{
     AssetId, Content, Document, Effects, Fill, Guide, GuideSel, Item, ItemId, ItemLoc, Orientation, ParaFormat, Selection, Shape, SpreadRef, Story,
     StoryId, Stroke, TextFrame, TextFrameOptions, TextSel,
+    styles::{BASIC_GRAPHICS_FRAME, BASIC_TEXT_FRAME, NO_OBJECT_STYLE},
 };
 use designcraft_geom::{Affine, Point, Rect, Vec2, shapes};
 use serde_json::{Value, json};
@@ -82,7 +83,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Create Frame",
             [],
             None,
-            "{spread?: index | {kind: doc|parent, index} (a parent spread: index into `parents` of document.inspect), rect: [x0,y0,x1,y1] (spread coords), shape?: rectangle|ellipse|polygon, content?: graphic|text|unassigned, sides?: 6, starInset?: 0–100 (%), text?: string, caret?: bool, vertical?: bool (text: a new vertical story)}",
+            "{spread?: index | {kind: doc|parent, index} (a parent spread: index into `parents` of document.inspect), rect: [x0,y0,x1,y1] (spread coords), shape?: rectangle|ellipse|polygon, content?: graphic|text|unassigned, sides?: 6, starInset?: 0–100 (%), text?: string, caret?: bool, vertical?: bool (text: a new vertical story)}. A graphic frame takes the default graphic frame style; a text frame takes the default text frame style, with its Text Frame General Options and paragraph style",
             has_doc,
             frame_create
         ),
@@ -154,11 +155,29 @@ pub fn specs() -> Vec<CommandSpec> {
             "Shear",
             ["Object", "Transform"],
             None,
-            "{angle (degrees), ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), ids?}",
+            "{angle (degrees), axis?: horizontal|vertical (default horizontal: points slide sideways), ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), origin?: [x, y] (spread coords: the point that stays, overriding ref; the Free Transform tool passes the middle of the edge across from the dragged handle, or the selection's centre with Alt held), own?: bool (the axis and origin are in each object's own space, for a turned object; without origin, ref is a point of each object's own box), ids?}",
             has_selection,
             |s, p| {
                 let a = f64_or(p, "angle", 0.0).clamp(-85.0, 85.0).to_radians().tan();
-                apply_about_ref(s, p, Affine::new([1.0, 0.0, a, 1.0, 0.0, 0.0]))
+                let m = match p.get("axis") {
+                    None | Some(Value::Null) => Affine::new([1.0, 0.0, a, 1.0, 0.0, 0.0]),
+                    Some(Value::String(v)) if v == "horizontal" => Affine::new([1.0, 0.0, a, 1.0, 0.0, 0.0]),
+                    Some(Value::String(v)) if v == "vertical" => Affine::new([1.0, a, 0.0, 1.0, 0.0, 0.0]),
+                    Some(Value::String(other)) => return Err(bad("transform.shear", format!("unknown axis `{other}`"))),
+                    Some(_) => return Err(bad("transform.shear", "axis is horizontal or vertical")),
+                };
+                match p.get("origin") {
+                    None | Some(Value::Null) if bool_or(p, "own", false) => apply_about_own_ref(s, p, m),
+                    None | Some(Value::Null) => apply_about_ref(s, p, m),
+                    Some(o) => {
+                        let o = serde_json::from_value::<[f64; 2]>(o.clone())
+                            .ok()
+                            .filter(|o| o.iter().all(|v| v.is_finite()))
+                            .ok_or_else(|| bad("transform.shear", "origin is [x, y]"))?;
+                        let o = Point::new(o[0], o[1]);
+                        if bool_or(p, "own", false) { apply_about_own(s, p, o, m) } else { apply_about(s, p, o, m) }
+                    }
+                }
             }
         ),
         cmd!(
@@ -1133,17 +1152,32 @@ fn frame_create(s: &mut Session, p: &Value) -> Result<Value> {
         };
         if content == "text" {
             let (id, sid) = d.add_text_frame(sr, rect, lid, &text, ParaFormat { style: d.styles.default_paragraph.clone(), ..Default::default() })?;
+            // The default text frame style again on the frame's own shape (its corners follow the
+            // shape), and its paragraph styles on the text, as `style.object.apply` gives them.
+            let os = d.styles.object_style(&d.styles.default_text_frame).cloned();
             if sh != Shape::Rectangle {
+                let reshape = |it: &mut Item| {
+                    it.path = path;
+                    it.shape = sh;
+                    if let Some(os) = &os {
+                        os.apply_to(it);
+                    }
+                };
                 if let Some(sp) = d.spread_mut(sr)
                     && let Some(last) = sp.items.last_mut()
                     && last.id == id
                 {
-                    let it = Arc::make_mut(last);
-                    it.path = path;
-                    it.shape = sh;
+                    reshape(Arc::make_mut(last));
                 } else if let Some(it) = d.item_mut(id) {
-                    it.path = path;
-                    it.shape = sh;
+                    reshape(it);
+                }
+            }
+            if let Some(os) = &os
+                && os.paragraph_style.is_some()
+            {
+                let styles = d.styles.clone();
+                if let Some(st) = d.story_mut(sid) {
+                    os.restyle(&styles, st);
                 }
             }
             super::text::set_story_direction(d, &[sid], vertical);
@@ -1158,8 +1192,8 @@ fn frame_create(s: &mut Session, p: &Value) -> Result<Value> {
         let mut it = Item::new(id, lid, sh, path);
         if content == "graphic" {
             it.object_style = d.styles.default_graphic_frame.clone();
-            if let Some(e) = d.styles.object_effects(&it.object_style) {
-                it.effects = e.clone();
+            if let Some(os) = d.styles.object_style(&it.object_style) {
+                os.apply_to(&mut it);
             }
         } else {
             // Shapes drawn with Rectangle/Ellipse/Polygon get the document's fill and stroke
@@ -1911,11 +1945,15 @@ fn scale_object(d: &mut Document, id: ItemId, m: Affine, k: f64, strokes: bool) 
 /// leading, baseline shift, text stroke and underline weights follow the vertical scale, the
 /// horizontal scale takes the difference between the two axes, and the indents and paragraph
 /// spacing follow their own axes. False (the frame is then transformed as a whole) for a story that
-/// runs through other frames, vertical text, and a scale that flips or isn't along the frame's own
-/// axes.
+/// runs through other frames, vertical text, text on a path, and a scale that flips or isn't along
+/// the frame's own axes.
 fn scale_text_frame(d: &mut Document, id: ItemId, m: Affine, k: f64, strokes: bool) -> bool {
     let Some(it) = d.item(id) else { return false };
     let Content::Text(tf) = &it.content else { return false };
+    // Path text's start and end are offsets along the path, which a scaled path would leave behind.
+    if tf.options.path.is_some() {
+        return false;
+    }
     let story = tf.story;
     let inner = it.xf.inverse() * m * it.xf;
     let [sx, b, c, sy, _, _] = inner.as_coeffs();
@@ -2058,6 +2096,20 @@ fn apply_about_ref(s: &mut Session, p: &Value, a: Affine) -> Result<Value> {
         }
         ok()
     })
+}
+
+/// Applies `m` (spread coordinates) to each unlocked item, in its parent's space when it sits in a
+/// transformed group.
+fn apply_in_spread(d: &mut Document, ids: &[ItemId], m: Affine) {
+    for id in ids {
+        let parent = d.find(*id).map_or(Affine::IDENTITY, |l| d.parent_xf(&l));
+        if parent.determinant().abs() < 1e-12 {
+            continue;
+        }
+        if let Some(it) = d.item_mut(*id).filter(|it| !it.locked) {
+            it.xf = parent.inverse() * m * parent * it.xf;
+        }
+    }
 }
 
 fn transform_rotate(s: &mut Session, p: &Value) -> Result<Value> {
@@ -3217,11 +3269,42 @@ fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                     if let Some(it) = d.item_mut(*id) {
                         it.content = Content::Unassigned;
+                        // A text frame made a graphic frame shows the empty graphic frame's X,
+                        // unless it carries a style of its own.
+                        if t == "graphic" && takes_graphic_x(it) {
+                            it.object_style = BASIC_GRAPHICS_FRAME.into();
+                        }
+                        // Unassigned leaves the frame with no X, picked by its outline.
+                        if t == "unassigned" {
+                            it.graphic_type = false;
+                            if it.is_empty_graphic_frame() {
+                                it.object_style = NO_OBJECT_STYLE.into();
+                            }
+                        }
                     }
                 }
                 ("graphic" | "unassigned", Some(Content::Graphic(_))) if t == "unassigned" => {
                     if let Some(it) = d.item_mut(*id) {
                         it.content = Content::Unassigned;
+                        it.graphic_type = false;
+                        if it.is_empty_graphic_frame() {
+                            it.object_style = NO_OBJECT_STYLE.into();
+                        }
+                    }
+                }
+                // An empty frame's content type lives in its object style: the graphic frame's
+                // style draws the X and takes clicks across the frame, none leaves only its lines.
+                ("unassigned", Some(Content::Unassigned)) => {
+                    if let Some(it) = d.item_mut(*id) {
+                        it.graphic_type = false;
+                        if it.is_empty_graphic_frame() {
+                            it.object_style = NO_OBJECT_STYLE.into();
+                        }
+                    }
+                }
+                ("graphic", Some(Content::Unassigned)) => {
+                    if let Some(it) = d.item_mut(*id).filter(|it| takes_graphic_x(it)) {
+                        it.object_style = BASIC_GRAPHICS_FRAME.into();
                     }
                 }
                 _ => {}
@@ -3229,6 +3312,12 @@ fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
         }
         ok()
     })
+}
+
+/// Whether Content › Graphic on an empty frame gives it the empty graphic frame's style (and its X):
+/// a closed path, picked across its area, with no style of its own.
+fn takes_graphic_x(it: &Item) -> bool {
+    it.path.is_closed() && it.path.encloses_area() && [NO_OBJECT_STYLE, BASIC_TEXT_FRAME].contains(&it.object_style.as_str())
 }
 
 /// The most columns a text frame takes.
@@ -3983,11 +4072,12 @@ fn fit_text_anchors(tf: &TextFrame, ref_pt: Option<usize>) -> FitAnchors {
 
 /// The side a width fit without a reference point keeps fixed: the side every line is set
 /// against, so centred or right-aligned text stays where it is and the frame closes in around it
-/// from both sides or from the left. Mixed or left-aligned text keeps the left edge.
+/// from both sides or from the left. Mixed or left-aligned text keeps the left edge, and so does a
+/// line the compositor set from the left edge of its measure because it doesn't fit there.
 fn aligned_side(d: &Document, story: &designcraft_doc::Story, lines: &[designcraft_compose::Line]) -> FitSide {
     use designcraft_doc::Align;
     let side = |l: &designcraft_compose::Line| {
-        let Some(pf) = story.paras.get(l.para) else { return FitSide::Start };
+        let Some(pf) = story.paras.get(l.para).filter(|_| !l.pinned_to_start) else { return FitSide::Start };
         match d.styles.resolve_para(pf).0.align {
             Align::Center => FitSide::Center,
             Align::CenterJustified if l.last_in_para => FitSide::Center,
@@ -4041,15 +4131,20 @@ fn line_h_indents_raw(d: &Document, story: &designcraft_doc::Story, para_idx: us
     if pp.direction == designcraft_doc::TextDirection::RightToLeft { (left, finite(right + first)) } else { (finite(left + first), right) }
 }
 
+/// Whether the paragraph's alignment centres this line.
+fn line_is_centred(d: &Document, story: &designcraft_doc::Story, l: &designcraft_compose::Line) -> bool {
+    use designcraft_doc::Align;
+    let Some(pf) = story.paras.get(l.para) else { return false };
+    let (pp, _) = d.styles.resolve_para(pf);
+    pp.align == Align::Center || pp.align == Align::CenterJustified && l.last_in_para
+}
+
 /// How far an overfull centred line hangs out left of its measure (the slot within the indents
 /// `ind_l` and `ind_r`): as far as it hangs out on the right. Zero for any other line, also one
 /// whose glyphs sit left of the slot for another reason (a negative first-line indent, optical
-/// margin alignment).
+/// margin alignment) and one set from the start of its measure.
 fn centred_overhang(d: &Document, story: &designcraft_doc::Story, l: &designcraft_compose::Line, ind_l: f64, ind_r: f64) -> f64 {
-    use designcraft_doc::Align;
-    let Some(pf) = story.paras.get(l.para) else { return 0.0 };
-    let (pp, _) = d.styles.resolve_para(pf);
-    if !(pp.align == Align::Center || pp.align == Align::CenterJustified && l.last_in_para) {
+    if l.pinned_to_start || !line_is_centred(d, story, l) {
         return 0.0;
     }
     let left = l.x0 + ind_l - l.glyphs.iter().filter(|g| g.visible).map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min);
@@ -4132,8 +4227,10 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
                 let (ind_l, ind_r) = line_h_indents(d, story, l.para, first_in_para);
                 // A centred line sits in its slot, which a negative indent moves off the frame's
                 // centre by half the indent. Measuring the indent as if it were as positive keeps
-                // the frame wide enough for the line to stay inside it, in place.
-                let (span_l, span_r) = if side_x == FitSide::Center {
+                // the frame wide enough for the line to stay inside it, in place. An explicit centre
+                // reference point keeps the frame's centre whatever the alignment, so a line that
+                // isn't centred measures the indents as set.
+                let (span_l, span_r) = if side_x == FitSide::Center && (ref_pt.is_none() || line_is_centred(d, story, l)) {
                     let (raw_l, raw_r) = line_h_indents_raw(d, story, l.para, first_in_para);
                     (raw_l.abs(), raw_r.abs())
                 } else {
@@ -8343,6 +8440,130 @@ mod fit_text_frame_tests {
     }
 
     #[test]
+    fn fit_frame_to_content_keeps_overfull_centred_and_right_aligned_content_in_place() {
+        // An overfull table at any alignment, and an overfull right-aligned word, start at the
+        // frame's left edge, so the fit keeps that edge instead of the aligned side.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let left_edge = |s: &Session, id: ItemId| {
+            let d = &s.doc().unwrap().doc;
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let cs = s.cache.get(d, sid, None);
+            let ft = cs.frame(id).unwrap();
+            ft.tables.first().map_or_else(|| ft.lines[0].glyphs.iter().map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min), |t| t.rect.x0)
+        };
+        for (align, table, text) in
+            [("center", true, ""), ("right", true, ""), ("right", false, "PAGELAYOUT"), ("rightJustified", false, "PAGE LAYOUT")]
+        {
+            let id = frame(&mut s, [100.0, 100.0, 130.0, 300.0], text);
+            s.execute("type.para", &json!({"attrs": {"align": align}})).unwrap();
+            if table {
+                let sid = s.doc().unwrap().doc.item(id).unwrap().text_frame().unwrap().story;
+                s.execute("text.select", &json!({"story": sid.0, "anchor": 0})).unwrap();
+                s.execute("table.insert", &json!({"rows": 1, "cols": 2, "width": 100.0})).unwrap();
+            } else {
+                s.execute("type.char", &json!({"attrs": {"noBreak": true}})).unwrap();
+            }
+            let before = left_edge(&s, id);
+            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+            let after = left_edge(&s, id);
+            assert!((after - before).abs() < 0.01, "{align} table={table}: moved from {before} to {after}, frame {:?}", bounds(&s, id));
+        }
+    }
+
+    #[test]
+    fn fit_frame_to_content_keeps_an_overfull_centred_line_with_a_leading_tab_in_place() {
+        // The line hangs out on both sides of its measure, so the fit keeps its centre.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 130.0, 300.0], "\tPAGELAYOUT");
+        s.execute("type.para", &json!({"attrs": {"align": "center"}})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"noBreak": true}})).unwrap();
+        let ink = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let cs = s.cache.get(d, sid, None);
+            let g = &cs.frame(id).unwrap().lines[0].glyphs;
+            g.iter().filter(|g| g.visible).map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min)
+        };
+        let before = ink(&s);
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+        let after = ink(&s);
+        assert!((after - before).abs() < 0.01, "moved from {before} to {after}, frame {:?}", bounds(&s, id));
+    }
+
+    #[test]
+    fn fit_frame_to_content_closes_in_on_right_aligned_text_with_optical_margin_alignment() {
+        // The final full stop hangs past the frame's right edge on purpose: the line fits.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "Hello.");
+        s.execute("type.para", &json!({"attrs": {"align": "right", "opticalMargin": true}})).unwrap();
+        let fit = |s: &mut Session| {
+            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "width", "ids": [id.0]})).unwrap();
+            bounds(s, id)
+        };
+        let first = fit(&mut s);
+        let second = fit(&mut s);
+        assert!(first.x1 == 500.0 && first.width() < 400.0, "{first:?}");
+        assert!(second.width() <= first.width() + 0.01, "{first:?} -> {second:?}");
+    }
+
+    #[test]
+    fn fit_frame_to_content_keeps_the_right_edge_of_short_right_aligned_text_with_a_hanging_mark() {
+        // The full stop hangs out past the right edge on purpose; the line fits, so the frame
+        // closes in on its text and the glyphs stay where they are.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "SHORT.");
+        s.execute("type.para", &json!({"attrs": {"align": "right", "opticalMargin": true}})).unwrap();
+        let ink = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let cs = s.cache.get(d, sid, None);
+            let g = &cs.frame(id).unwrap().lines[0].glyphs;
+            g.iter().filter(|g| g.visible).map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min)
+        };
+        let before = ink(&s);
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "width", "ids": [id.0]})).unwrap();
+        let b = bounds(&s, id);
+        assert!(b.width() < 300.0, "{b:?}");
+        assert!((ink(&s) - before).abs() < 0.01, "moved from {before} to {}, frame {b:?}", ink(&s));
+    }
+
+    #[test]
+    fn fit_frame_to_content_about_the_centre_keeps_a_centred_line_with_a_hanging_indent_inside() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "PAGELAYOUT");
+        s.execute("type.para", &json!({"attrs": {"align": "center", "firstLineIndent": -12.0}})).unwrap();
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "width", "ref": 4, "ids": [id.0]})).unwrap();
+        let b = bounds(&s, id);
+        let d = &s.doc().unwrap().doc;
+        let sid = d.item(id).unwrap().text_frame().unwrap().story;
+        let cs = s.cache.get(d, sid, None);
+        let left = cs.frame(id).unwrap().lines[0].glyphs.iter().filter(|g| g.visible).map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min);
+        assert!(left >= b.x0 - 0.01, "line starts at {left}, frame {b:?}");
+    }
+
+    #[test]
+    fn fit_frame_to_content_about_the_centre_measures_a_hanging_indent_as_set() {
+        // Left-aligned text with an explicit centre reference point: a negative first-line indent
+        // hangs the line out of the frame and adds no width.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let fitted = |s: &mut Session, attrs: Value| {
+            let id = frame(s, [100.0, 100.0, 500.0, 300.0], "PAGELAYOUT");
+            s.execute("type.para", &json!({ "attrs": attrs })).unwrap();
+            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "width", "ref": 4, "ids": [id.0]})).unwrap();
+            bounds(s, id)
+        };
+        let plain = fitted(&mut s, json!({}));
+        let hanging = fitted(&mut s, json!({"firstLineIndent": -12.0}));
+        assert!(hanging.width() < plain.width() + 0.5, "{hanging:?} {plain:?}");
+    }
+
+    #[test]
     fn rtl_table_width_fit_ignores_first_line_indent_while_text_keeps_it() {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
@@ -8761,6 +8982,95 @@ mod fill_tint_tests {
         let stroke_of = |s: &Session, id: u64| s.doc().unwrap().doc.item(ItemId(id)).unwrap().stroke.clone();
         assert_eq!((stroke_of(&s, a).swatch.as_str(), stroke_of(&s, a).tint, stroke_of(&s, a).weight), ("C=100 M=0 Y=0 K=0", 0.5, 2.0));
         assert!(stroke_of(&s, b).is_none());
+    }
+}
+
+/// `a` about `origin` (spread coordinates) on every target.
+fn apply_about(s: &mut Session, p: &Value, origin: Point, a: Affine) -> Result<Value> {
+    let ids = targets(s, p)?;
+    let m = Affine::translate(origin.to_vec2()) * a * Affine::translate(-origin.to_vec2());
+    s.edit(|d, _| {
+        apply_in_spread(d, &ids, m);
+        ok()
+    })
+}
+
+/// `a` about `origin`, a point in each unlocked target's own space, applied before its transform.
+fn apply_about_own(s: &mut Session, p: &Value, origin: Point, a: Affine) -> Result<Value> {
+    let ids = targets(s, p)?;
+    let m = Affine::translate(origin.to_vec2()) * a * Affine::translate(-origin.to_vec2());
+    s.edit(|d, _| {
+        for id in &ids {
+            if let Some(it) = d.item_mut(*id).filter(|it| !it.locked) {
+                it.xf *= m;
+            }
+        }
+        ok()
+    })
+}
+
+/// `a` along each unlocked target's own axes, about the `ref` point (0..8, default the centre) of
+/// its own box, applied before its transform.
+fn apply_about_own_ref(s: &mut Session, p: &Value, a: Affine) -> Result<Value> {
+    let ids = targets(s, p)?;
+    let rf = p.get("ref").and_then(Value::as_u64).unwrap_or(4).min(8) as usize;
+    s.edit(|d, _| {
+        for id in &ids {
+            if let Some(it) = d.item_mut(*id).filter(|it| !it.locked) {
+                let c = designcraft_geom::reference_point(it.local_bounds(), rf);
+                it.xf *= Affine::translate(c.to_vec2()) * a * Affine::translate(-c.to_vec2());
+            }
+        }
+        ok()
+    })
+}
+
+#[cfg(test)]
+mod shear_origin_tests {
+    use designcraft_doc::ItemId;
+    use designcraft_geom::{Affine, Point};
+    use serde_json::json;
+
+    #[test]
+    fn a_shear_about_an_origin_holds_that_point_inside_a_rotated_group() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 150]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [250, 100, 300, 150]})).unwrap()["id"].as_u64().unwrap();
+        let g = s.execute("object.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("transform.rotate", &json!({"ids": [g], "angle": 90})).unwrap();
+        let full = |s: &crate::Session| {
+            let d = &s.doc().unwrap().doc;
+            d.parent_xf(&d.find(ItemId(a)).unwrap()) * d.item(ItemId(a)).unwrap().xf
+        };
+        let before = full(&s);
+        assert!(before.as_coeffs()[1].abs() > 0.5, "the group turns the frame: {before:?}");
+        // The point that stays, and another, in spread coordinates.
+        let origin = before * Point::new(100.0, 150.0);
+        let other = before * Point::new(200.0, 100.0);
+        s.execute("transform.shear", &json!({"ids": [a], "angle": 20, "origin": [origin.x, origin.y]})).unwrap();
+        let after = full(&s);
+        let local = |xf: Affine, p: Point| xf.inverse() * p;
+        assert!((after * local(before, origin) - origin).hypot() < 1e-6, "the origin stays where it was");
+        let moved = after * local(before, other);
+        assert!(
+            (moved.y - other.y).abs() < 1e-6 && (moved.x - other.x).abs() > 1.0,
+            "a horizontal shear slides points sideways on the spread: {other:?} → {moved:?}"
+        );
+    }
+
+    #[test]
+    fn a_shear_about_an_origin_leaves_locked_frames_alone() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 150]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [250, 100, 300, 150]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.lock", &json!({"ids": [b]})).unwrap();
+        let xf = |s: &crate::Session, id: u64| s.doc().unwrap().doc.item(ItemId(id)).unwrap().xf;
+        let before = (xf(&s, a), xf(&s, b));
+        s.execute("transform.shear", &json!({"ids": [a, b], "angle": 20, "origin": [100.0, 150.0]})).unwrap();
+        assert_ne!(xf(&s, a), before.0, "the unlocked frame shears");
+        assert_eq!(xf(&s, b), before.1, "the locked frame stays");
     }
 }
 

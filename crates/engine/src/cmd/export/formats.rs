@@ -148,9 +148,10 @@ fn booklet_paper(p: &Value, doc: &designcraft_doc::Document) -> Result<Option<(f
     Ok(Some(if landscape { (long, short) } else { (short, long) }))
 }
 
-/// Whether Print Booklet's printer spread, two of the largest page side by side with
-/// `space_between` (a negative gap is none) between them as the writer lays it out, is wider than
-/// tall: the paper orientation it takes by default.
+/// Whether Print Booklet's printer spread, as the writer lays it out (two pages side by side, each
+/// as wide as the widest page, with `space_between` (a negative gap is none) between them, and as
+/// tall as the tallest page), is wider than tall: the paper orientation it takes by default. With
+/// pages of different shapes, that size is no single page's.
 pub fn booklet_spread_is_landscape(doc: &designcraft_doc::Document, space_between: f64) -> bool {
     let (mut pw, mut ph) = (0.0f64, 0.0f64);
     for page in doc.spreads.iter().flat_map(|s| &s.pages) {
