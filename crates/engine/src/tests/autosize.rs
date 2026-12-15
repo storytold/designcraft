@@ -114,6 +114,31 @@ fn width_only_counts_the_drop_cap_beside_a_later_line() {
     assert!(!cs.is_overset());
 }
 
+/// A negative left indent brings the lines beside a drop cap back toward the margin, so the frame
+/// fitted to them is narrower, not as wide as with no indent.
+#[test]
+fn width_only_beside_a_drop_cap_follows_a_negative_left_indent() {
+    let width = |indent: f64| {
+        let mut s = session();
+        let (id, sid) =
+            frame(&mut s, [36.0, 36.0, 56.0, 120.0], json!({"autoSize": "widthOnly", "autoSizeReference": "topLeft", "noLineBreaks": true}));
+        s.execute("type.para", &json!({"attrs": {"dropCapLines": 3, "dropCapChars": 1}})).unwrap();
+        s.execute("text.insert", &json!({"text": "Ab\u{2028}the much longer second line"})).unwrap();
+        // No command sets a negative indent; an import can. The next edit fits the frame again.
+        s.edit(|d, _| {
+            for pf in &mut d.story_mut(sid).unwrap().paras {
+                pf.para.left_indent = Some(indent);
+            }
+            Ok(())
+        })
+        .unwrap();
+        s.execute("text.insert", &json!({"text": "!"})).unwrap();
+        bounds(&s, id).width()
+    };
+    let (plain, pulled) = (width(0.0), width(-20.0));
+    assert!(pulled < plain - 10.0, "{pulled} vs {plain}");
+}
+
 #[test]
 fn minimum_height_is_respected() {
     let mut s = session();
