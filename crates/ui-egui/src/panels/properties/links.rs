@@ -619,8 +619,11 @@ mod framework {
         let chips: Vec<egui::Vec2> = looks.iter().map(|(words, look)| status_badge(words, *look).measure_in(ui, Proposal::Ideal)).collect();
         let uses: Vec<(String, bool)> = rows.iter().map(|r| use_info(&lang, r)).collect();
         let storage_w = if rows.iter().any(|r| r["storage"].as_str().is_some_and(|s| !s.is_empty())) { STORAGE_W } else { 0.0 };
-        let status_w = chips.iter().map(|chip| storage_w + chip.x).fold(caption_width(ui, &tr("Status")), f32::max);
-        let info_w = uses.iter().map(|(info, _)| caption_width(ui, info)).fold(caption_width(ui, &tr("Page · PPI")), f32::max);
+        // The headers are buttons, wide enough for their words, the face's padding and a direction arrow.
+        let header_w =
+            |words: &str| Button::new(format!("{words} \u{25BC}")).variant(Variant::GHOST).size(ControlSize::Sm).measure_in(ui, Proposal::Ideal).x;
+        let status_w = chips.iter().map(|chip| storage_w + chip.x).fold(header_w(&tr("Status")), f32::max);
+        let info_w = uses.iter().map(|(info, _)| caption_width(ui, info)).fold(header_w(&tr("Page · PPI")), f32::max);
         let name_width = (width - status_w - info_w - 2.0 * COLUMN_GAP).max(NAME_MIN);
         let status_x = name_width + COLUMN_GAP;
         let info_x = status_x + status_w + COLUMN_GAP;
@@ -660,11 +663,7 @@ mod framework {
             }
         }
         ui.data_mut(|d| d.insert_temp(sort_key, sort));
-        let page_of = |r: &Value| {
-            let first = r["uses"].as_array()?.first()?["id"].as_u64()?;
-            app.session.active()?.doc.page_of_item(designcraft_doc::ItemId(first))
-        };
-        let order = super::sort::order(&rows, sort, page_of);
+        let order = super::sort::order(&rows, sort, |r| r["uses"].as_array()?.first()?["pageIndex"].as_u64().map(|p| p as usize));
         let band = Tokens::get(ui.ctx()).panel_darker;
         for (index, &at) in order.iter().enumerate() {
             let (r, (words, look), chip, (info, low)) = (&rows[at], &looks[at], &chips[at], &uses[at]);
@@ -1302,7 +1301,7 @@ mod ui223_links_tests {
             std::fs::write(dir.join(name), "After the render").unwrap();
         }
         // The file check polls; wake it as the window coming back to the front does.
-        h.state_mut().links_worker.note_focus(false);
+        h.state_mut().links_worker.note_focus(egui::ViewportId::ROOT, false);
         wait(&mut h, true);
 
         let steps = undo(h.state());

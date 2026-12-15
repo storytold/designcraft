@@ -817,7 +817,7 @@ fn list(
                         (shown_w > 0.0).then(|| (pw as f64 / (shown_w / 72.0)).round())
                     })();
                     let page = u.page.map(|p| d.page_name(p));
-                    let mut out = json!({"id": it.id.0, "page": page, "ppi": ppi});
+                    let mut out = json!({"id": it.id.0, "page": page, "pageIndex": u.page, "ppi": ppi});
                     // InDesign's Object Layer Options when this placement overrides the file's
                     // layer visibility: each layer, as listed, and whether the placement shows it.
                     if let Content::Graphic(g) = &it.content

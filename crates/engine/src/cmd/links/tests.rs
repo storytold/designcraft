@@ -1003,6 +1003,7 @@ fn updating_all_links_is_one_undo_step() {
         std::fs::write(&path, png(100 + i as u8)).unwrap();
         set_age(&path, 30);
     }
+    assert_eq!(row(&mut s, ids[0])["uses"][0]["pageIndex"], 0, "a use carries its page's number, for ordering by page");
     let keys: Vec<_> = ids.iter().map(|id| asset_of(&s, *id).data.key()).collect();
     let steps = s.doc().unwrap().history.undo.len();
     assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 2);
