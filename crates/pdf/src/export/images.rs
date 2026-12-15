@@ -543,9 +543,10 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
     if !classes.iter().any(|&class| changes(&c.plan(class, px, is_jpeg))) {
         return as_it_is();
     }
-    // Past the RGBA budget nothing is decoded here; `lossless` refuses it too (#1586).
+    // Past the RGBA budget nothing is decoded here (#1586); the file goes in as it would without
+    // Compression.
     if designcraft_images::too_large_to_decode(data) {
-        return lossless(data, fmt, mode);
+        return as_it_is();
     }
     #[cfg(test)]
     {
@@ -557,7 +558,7 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
         if readable { decode_8bit(data) } else { designcraft_images::decode_rgba(data).map(|rgba| (image::DynamicImage::ImageRgba8(rgba), None)) };
     // What can't be decoded here goes in as it is, as it would without Compression.
     let Some((img, own_icc)) = decoded else {
-        return lossless(data, fmt, mode);
+        return as_it_is();
     };
     let class = classify(&img);
     let plan = c.plan(class, px, is_jpeg);
@@ -565,7 +566,7 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
         return as_it_is();
     }
     let Some(img) = plan.resample(img) else {
-        return lossless(data, fmt, mode);
+        return as_it_is();
     };
     // Neutral pixels go in as grey, unless that would drop the file's RGB profile.
     let grey = class != Class::Color && !own_icc.as_deref().is_some_and(is_rgb_icc);
@@ -1121,6 +1122,26 @@ mod recompress_tests {
             let (.., inks, alpha) = plan.resample_weighted((8, 8), &cmyk, 4, &alpha).unwrap();
             assert!(inks.as_chunks::<4>().0.iter().zip(&alpha).filter(|(_, a)| **a > 0).all(|(c, _)| *c == [255; 4]), "{downsample:?}");
         }
+    }
+
+    /// A JPEG a class would downsample but whose pixels can't be decoded goes in as it is, as it
+    /// would without Compression, not left out.
+    #[test]
+    fn a_jpeg_that_cant_be_decoded_to_downsample_is_passed_through() {
+        let img = image::RgbImage::from_fn(8, 8, |x, y| image::Rgb([(x * 30) as u8, (y * 30) as u8, 128]));
+        let mut jpg = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg).unwrap();
+        // Cut right after the scan header: the headers read, the pixels don't.
+        let sos = jpg.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+        let sos_len = usize::from(u16::from_be_bytes([jpg[sos + 2], jpg[sos + 3]]));
+        jpg.truncate(sos + 2 + sos_len);
+        assert!(designcraft_images::decode_rgba(&jpg).is_none());
+        let color = crate::ImageCompression { downsample: crate::Downsample::Bicubic, ppi: 72.0, above_ppi: 72.0, ..Default::default() };
+        let settings = crate::CompressionSettings { color, ..Default::default() };
+        let mode = RasterMode { interpolate: false, tag_rgb: false };
+        // 8 px over 4 pt: 144 ppi.
+        let c = Compression { settings: &settings, legacy_jpeg: false, placed: Some(4.0) };
+        assert!(raster(&Arc::new(jpg), Some(craft_image_codecs::Format::Jpeg), mode, &c).is_some());
     }
 
     /// A downsampled image keeps at least its class's resolution when the exact size isn't a
