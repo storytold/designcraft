@@ -231,6 +231,7 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "characterStyleOptions" => Some(style_forms::CHARACTER_STYLE_OPTIONS),
         "deleteParagraphStyle" => Some(style_forms::DELETE_PARAGRAPH_STYLE),
         "deleteCharacterStyle" => Some(style_forms::DELETE_CHARACTER_STYLE),
+        "deleteObjectStyle" => Some(style_forms::DELETE_OBJECT_STYLE),
         "loadStyles" => Some(style_forms::LOAD_STYLES),
         "ruby" => Some(style_forms::RUBY),
         super::STEP_AND_REPEAT => Some(super::special_forms::STEP_AND_REPEAT),

@@ -776,6 +776,65 @@ fn object_styles_create_and_apply() {
 }
 
 #[test]
+fn deleting_an_object_style_moves_every_reference_to_the_replacement() {
+    use designcraft_doc::{BASIC_GRAPHICS_FRAME, ItemId, NO_OBJECT_STYLE};
+    let mut s = session();
+    let frame = |s: &mut Session, x: f64| {
+        s.execute("frame.create", &json!({"rect": [x, 36, x + 100.0, 136], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap()
+    };
+    let a = frame(&mut s, 36.0);
+    s.execute("object.stroke", &json!({"weight": 4.0, "ids": [a]})).unwrap();
+    s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+    s.execute("style.object.create", &json!({"name": "Heavy"})).unwrap();
+    s.execute("style.object.duplicate", &json!({"name": "Heavy"})).unwrap();
+    let d = &s.doc().unwrap().doc.styles;
+    let (heavy, copy) = (d.object_style("Heavy").unwrap().clone(), d.object_style("Heavy copy").unwrap().clone());
+    assert_eq!(heavy.stroke, copy.stroke);
+    assert_eq!(heavy.fill, copy.fill);
+
+    s.execute("style.object.create", &json!({"name": "Child", "fromSelection": false})).unwrap();
+    s.edit(|d, _| {
+        d.styles_mut().object.iter_mut().find(|o| o.name == "Child").unwrap().based_on = Some("Heavy copy".into());
+        d.styles_mut().object.iter_mut().find(|o| o.name == "Heavy copy").unwrap().based_on = Some(BASIC_GRAPHICS_FRAME.into());
+        d.styles_mut().default_graphic_frame = "Heavy copy".into();
+        Ok(())
+    })
+    .unwrap();
+    let b = frame(&mut s, 200.0);
+    s.execute("style.object.apply", &json!({"name": "Heavy copy", "ids": [b]})).unwrap();
+
+    assert!(s.execute("style.object.delete", &json!({"name": NO_OBJECT_STYLE})).is_err());
+    assert!(s.execute("style.object.delete", &json!({"name": BASIC_GRAPHICS_FRAME})).is_err());
+    assert!(s.execute("style.object.delete", &json!({"name": "Nope"})).is_err());
+    let r = s.execute("style.object.delete", &json!({"name": "Heavy copy", "replaceWith": "Heavy"})).unwrap();
+    assert_eq!(r["restyled"], 1);
+    let d = &s.doc().unwrap().doc;
+    assert!(d.styles.object_style("Heavy copy").is_none());
+    assert_eq!(d.item(ItemId(b)).unwrap().object_style, "Heavy");
+    assert_eq!(d.item(ItemId(b)).unwrap().stroke.weight, 4.0);
+    assert_eq!(d.styles.object_style("Child").unwrap().based_on.as_deref(), Some(BASIC_GRAPHICS_FRAME));
+    assert_eq!(d.styles.default_graphic_frame, "Heavy");
+
+    // [None] keeps the look and drops the style.
+    s.execute("style.object.delete", &json!({"name": "Heavy"})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.item(ItemId(b)).unwrap().object_style, NO_OBJECT_STYLE);
+    assert_eq!(d.item(ItemId(b)).unwrap().stroke.weight, 4.0);
+    assert_eq!(d.styles.default_graphic_frame, BASIC_GRAPHICS_FRAME);
+    assert!(d.styles.object.iter().all(|o| o.name != "Heavy"));
+
+    // A custom name in brackets is not a built-in: it duplicates under its own name and deletes.
+    s.execute("style.object.create", &json!({"name": "[Draft] Frame", "fromSelection": false})).unwrap();
+    let r = s.execute("style.object.duplicate", &json!({"name": "[Draft] Frame"})).unwrap();
+    assert_eq!(r["name"], "[Draft] Frame copy");
+    s.execute("style.object.duplicate", &json!({"name": "[Draft] Frame", "to": "[Draft] Other"})).unwrap();
+    assert!(s.execute("style.object.duplicate", &json!({"name": "[Draft] Frame", "to": BASIC_GRAPHICS_FRAME})).is_err());
+    s.execute("style.object.delete", &json!({"name": "[Draft] Frame"})).unwrap();
+    assert!(s.doc().unwrap().doc.styles.object_style("[Draft] Frame").is_none());
+    assert!(s.execute("style.object.delete", &json!({"name": BASIC_GRAPHICS_FRAME})).is_err());
+}
+
+#[test]
 fn object_style_effects_follow_the_style_until_overridden() {
     use designcraft_doc::{BASIC_GRAPHICS_FRAME, ItemId};
     let mut s = session();

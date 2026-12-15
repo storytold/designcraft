@@ -20,6 +20,10 @@ unicode-bidi = { workspace = true }
 unicode-script = { workspace = true }
 log = { workspace = true }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Where the platform and the suite install fonts, as every Craft app reads them.
+craft-font-catalog = { workspace = true }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # The font files CoreText has available (src/mac_fonts.rs): fonts that font services and managers
 # register from their own folders. A safe API; MIT OR Apache-2.0. 20.x shares core-foundation 0.9
