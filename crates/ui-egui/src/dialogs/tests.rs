@@ -3753,6 +3753,23 @@ fn print_booklet_dialog_refuses_a_malformed_paper() {
     assert_eq!(app.ui.dialog.as_ref().unwrap().s("paper"), "custom");
 }
 
+/// A page-size preset `file.printBooklet` takes but the picker doesn't offer (A6, Letter - Half) opens as a
+/// Custom size of that preset, which OK sends.
+#[test]
+fn print_booklet_opened_with_another_preset_is_a_custom_size() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    app.run("app.printBooklet", json!({"path": null, "paper": "letter - half", "orientation": "portrait"})).unwrap();
+    let d = app.ui.dialog.as_ref().unwrap();
+    assert_eq!(d.s("paper"), "custom");
+    let p = print_booklet_params(d).unwrap();
+    assert_eq!((p["paper"][0].as_f64(), p["paper"][1].as_f64()), (Some(396.0), Some(612.0)));
+    app.run("app.printBooklet", json!({"path": null, "paper": "A6"})).unwrap();
+    let p = print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap();
+    let (w, h) = (p["paper"][0].as_f64().unwrap(), p["paper"][1].as_f64().unwrap());
+    assert!((w - 298.1).abs() < 0.5 && (h - 419.5).abs() < 0.5, "an A6 sheet in points: {w} x {h}");
+}
+
 /// Opening Print Booklet over a Style Options dialog with a preview ends the preview, as that dialog's Cancel does.
 #[test]
 fn print_booklet_replacing_a_style_preview_restores_the_document() {

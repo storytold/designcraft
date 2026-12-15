@@ -1687,7 +1687,16 @@ pub fn open_print_booklet(app: &mut DesignApp, p: &Value) -> Result<(), String> 
         Some(Value::String(name)) => {
             // A preset spelled in another case is the preset the picker offers.
             let offered = BOOKLET_PAPERS.iter().find(|p| p.eq_ignore_ascii_case(name.trim()));
-            fields["paper"] = json!(offered.map_or(name.as_str(), |p| *p));
+            // Any other page-size preset `file.printBooklet` takes is a Custom size of that preset's size.
+            let other = designcraft_doc::build::PRESETS.iter().find(|p| offered.is_none() && p.name.eq_ignore_ascii_case(name.trim()));
+            if let Some(preset) = other {
+                let pt = |v: f64| format!("{} pt", (v * 1000.0).round() / 1000.0);
+                fields["paper"] = json!("custom");
+                fields["paperWidth"] = json!(pt(preset.width));
+                fields["paperHeight"] = json!(pt(preset.height));
+            } else {
+                fields["paper"] = json!(offered.map_or(name.as_str(), |p| *p));
+            }
         }
         Some(Value::Array(wh)) if wh.len() == 2 && wh.iter().all(Value::is_number) => {
             fields["paper"] = json!("custom");
