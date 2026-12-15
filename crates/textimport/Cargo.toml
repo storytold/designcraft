@@ -15,6 +15,7 @@ craft-xlsx = { workspace = true }
 craft-xls = { workspace = true }
 craft-docx = { workspace = true }
 craft-wordmodel = { workspace = true }
+craft-markdown = { workspace = true }
 craft-idml = { workspace = true }
 craft-file-formats = { workspace = true }
 
