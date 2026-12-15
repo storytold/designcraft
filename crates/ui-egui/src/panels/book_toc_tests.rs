@@ -101,15 +101,6 @@ fn toc_dialog_after_real_book_panel_click_accepts_relative_member_with_missing_c
     pick_entire_book(&mut h);
 }
 
-/// The dialog half of the test above, with the chapter opened by `book.openDocument`.
-#[test]
-fn toc_dialog_book_scope_accepts_relative_member_with_missing_cover() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut app = relative_book(dir.path());
-    app.run("book.openDocument", json!({"index": 1})).unwrap();
-    pick_entire_book(&mut harness(app, panel_and_dialogs));
-}
-
 #[test]
 fn book_panel_drag_reorders_without_opening_and_click_still_opens() {
     let names = ["A", "B", "C", "D", "E"];
@@ -134,7 +125,8 @@ fn book_panel_drag_reorders_without_opening_and_click_still_opens() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut h = book(dir.path());
-        let handles: Vec<_> = h.query_all_by_label("⠿").map(|n| n.rect()).collect();
+        // Each handle is named for its row, its translated label first.
+        let handles: Vec<_> = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Drag to reorder: "))).map(|n| n.rect()).collect();
         assert_eq!(handles.len(), 5);
         let rows = names.map(|n| row_node(&h, "Open", n).rect());
         let origin = handles[from].center();
@@ -153,6 +145,10 @@ fn book_panel_drag_reorders_without_opening_and_click_still_opens() {
     let mut h = book(dir.path());
     click_row(&mut h, "Move Down", "A");
     assert_eq!(chapter_order(&h), ["B", "A", "C", "D", "E"]);
+    // The focus follows the chapter to its new row, so the next press moves it again.
+    let book = h.state().session.book.as_ref().unwrap();
+    let moved = super::library::book_move_id(&book.path, &book.documents[1], "down");
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(moved));
     click_row(&mut h, "Move Up", "E");
     assert_eq!(chapter_order(&h), ["B", "A", "C", "E", "D"]);
     assert!(h.state().session.active().is_none());

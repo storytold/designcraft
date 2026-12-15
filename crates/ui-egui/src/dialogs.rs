@@ -4135,7 +4135,7 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             json!({"name": d.s("name"), "panelLocations": d.b("panelLocations"), "menuCustomization": d.b("menuCustomization")}),
         ),
         "bookOutsideFolder" => match d.s("command").as_str() {
-            command @ ("book.paginate" | "book.syncStyles") => {
+            command @ ("book.paginate" | "book.syncStyles" | "book.refreshToc") => {
                 // The list was shown for one book: consent is not carried to another one opened
                 // meanwhile, even if it names the same paths.
                 let book = app.session.book.as_ref().map(|b| b.path.clone());
@@ -4150,7 +4150,11 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     app.status_error("Book", &why);
                     return Err(why);
                 }
-                app.run(command, json!({"allowOutside": true}))
+                let done = app.run(command, json!({"allowOutside": true}));
+                if done.is_ok() {
+                    crate::panels::library::book_updated(app, command);
+                }
+                done
             }
             other => {
                 let why = format!("not a book update: {other}");
@@ -5481,10 +5485,10 @@ fn toc_pick_style(app: &mut DesignApp, d: &mut Dialog, name: &str) {
     d.fields.insert("included".into(), json!(toc_rows_of(&t.entries, t.page_numbers)));
     d.fields.insert("selected".into(), json!(0));
     d.fields.insert("createBookmarks".into(), json!(t.create_bookmarks));
-    // The style's scope, with the source styles of that scope; outside its Book the source
-    // list says why it is empty.
-    d.fields.insert("scope".into(), json!(t.scope));
-    refresh_toc_sources(app, d);
+    // The style's scope, with the source styles of that scope. Entire Book needs the document in
+    // the open Book, as when it is picked: otherwise the scope stays and the status says why.
+    let scope = json!(t.scope);
+    toc_set_scope(app, d, scope.as_str().unwrap_or("currentDocument"));
 }
 
 /// The dialog's TOC settings as `toc.style.save` takes them (without the name).
