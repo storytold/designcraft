@@ -43,10 +43,23 @@ fn command_form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
                 .collect()
         })
         .unwrap_or_default();
-    // The other open documents, for a parameter that names one: picked by title.
+    // The other open documents, for a parameter that names one: picked by title, with the path
+    // when another has the same title.
     let active = app.session.active_index();
-    let documents: Vec<(usize, String)> =
-        app.session.documents().iter().enumerate().filter(|(i, _)| Some(*i) != active).map(|(i, st)| (i, st.title())).collect();
+    let docs = app.session.documents();
+    let documents: Vec<(u64, String)> = docs
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| Some(*i) != active)
+        .map(|(_, st)| {
+            let title = st.title();
+            let shared = docs.iter().filter(|o| o.title() == title).count() > 1;
+            match st.path.as_deref() {
+                Some(path) if shared => (st.uid, format!("{title} ({path})")),
+                _ => (st.uid, title),
+            }
+        })
+        .collect();
     let title = super::dialog_title(app, d);
     Stack::new().id_salt(("command_form", command.clone())).fill_width().show(ui, |ui, _| {
         FieldGroup::new(title.clone()).id_salt(("command_form_fields", command.clone())).show(ui, |ui, _| {
@@ -71,8 +84,8 @@ fn command_form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
 struct Picks<'a> {
     /// The document's layouts: name and first page size.
     layouts: &'a [(String, (f64, f64))],
-    /// The other open documents: index and title.
-    documents: &'a [(usize, String)],
+    /// The other open documents: uid and caption.
+    documents: &'a [(u64, String)],
     command: &'a str,
 }
 
@@ -80,12 +93,12 @@ struct Picks<'a> {
 fn parameter(ui: &mut Ui, d: &mut Dialog, a: &Attrs, lang: &str, f: &CommandField, label: &str, picks: &Picks) {
     let Picks { layouts, documents, command } = *picks;
     if f.key == "document" && !documents.is_empty() {
-        // Which open document: its index goes to the command.
-        let current = d.fields.get("document").and_then(Value::as_u64);
-        let captions: Vec<String> = documents.iter().map(|(_, title)| title.clone()).collect();
-        let at = documents.iter().position(|(i, _)| Some(*i as u64) == current);
+        // Which open document, kept by its uid: OK gives the command its index then.
+        let current = d.fields.get(super::DOCUMENT_UID).and_then(Value::as_u64);
+        let captions: Vec<String> = documents.iter().map(|(_, caption)| caption.clone()).collect();
+        let at = documents.iter().position(|(uid, _)| Some(*uid) == current);
         if let Some(picked) = select_at(ui, &f.key, label, &captions, at, None, true) {
-            d.fields.insert("document".into(), json!(documents[picked].0));
+            d.fields.insert(super::DOCUMENT_UID.into(), json!(documents[picked].0));
         }
     } else if f.key == "layout" && !layouts.is_empty() {
         // Pick which layout: its name, size and the rest of the draft follow it in Alternate Layout Options.

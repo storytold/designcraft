@@ -399,15 +399,28 @@ pub(crate) fn open_move_pages(app: &mut DesignApp, pages: Vec<usize>) {
 /// document and its page order as Move Pages… is.
 pub(crate) fn open_move_pages_to_document(app: &mut DesignApp, pages: Vec<usize>) {
     let active = app.session.active_index();
-    let Some(document) = (0..app.session.documents().len()).find(|i| Some(*i) != active) else { return };
-    let params = json!({"pages": page_range_text(&pages), "document": document, "deleteAfterMoving": true});
+    let Some(uid) = app.session.documents().iter().enumerate().find(|(i, _)| Some(*i) != active).map(|(_, st)| st.uid) else { return };
+    let params = json!({"pages": page_range_text(&pages), DOCUMENT_UID: uid, "deleteAfterMoving": true});
     let mut dialog = Dialog::new(&format!("cmd:{MOVE_PAGES_TO_DOCUMENT}"), params);
     dialog.move_pages_source = app.session.active().map(MovePagesSource::capture);
     app.ui.dialog = Some(dialog);
 }
 
+/// Give `p` the index of the document the draft `d` picked by uid, if it picked one; false when
+/// that document has closed since.
+fn pass_picked_document(app: &DesignApp, d: &Dialog, p: &mut Map<String, Value>) -> bool {
+    let Some(uid) = d.fields.get(DOCUMENT_UID).and_then(Value::as_u64) else { return true };
+    let Some(i) = app.session.documents().iter().position(|st| st.uid == uid) else { return false };
+    p.insert("document".into(), json!(i));
+    true
+}
+
 /// The command Move Pages to Document… runs.
 pub(crate) const MOVE_PAGES_TO_DOCUMENT: &str = "layout.pages.moveToDocument";
+
+/// Draft field of a form that picks an open document: its uid, which stays the same when other
+/// documents close; OK passes the command the document's index at that moment.
+pub(crate) const DOCUMENT_UID: &str = "documentUid";
 
 /// Separators the Convert dialogs offer by name; anything else typed in the field is the
 /// separator's own characters.
@@ -4500,6 +4513,7 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             {
                 p.insert("latex".into(), json!(v.trim()));
             }
+            let picked_closed = !pass_picked_document(app, &d, &mut p);
             let move_pages_stale = [MOVE_PAGES_TO_DOCUMENT, "layout.pages.move"].contains(&cid)
                 && d.move_pages_source.as_ref().is_some_and(|src| !app.session.active().is_some_and(|st| src.matches(st)));
             let r = if index_source.is_some() && index_source != index_reference_source(app).as_ref() {
@@ -4509,6 +4523,8 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 && d.fields.get("topic").and_then(Value::as_str).is_some_and(|topic| topic.trim().is_empty())
             {
                 Err(crate::i18n::tr(&app.ui.language, "Enter a topic for this page reference.").into())
+            } else if picked_closed {
+                Err(crate::i18n::tr(&app.ui.language, "The document you picked was closed. Choose another.").into())
             } else if move_pages_stale {
                 Err(crate::i18n::tr(&app.ui.language, "The document or its pages changed. Reopen Move Pages to move the current pages.").into())
             } else {

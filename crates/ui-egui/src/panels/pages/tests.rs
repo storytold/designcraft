@@ -1440,7 +1440,8 @@ mod framework_path {
         click(&mut h, "Move Pages to Document…");
         let d = h.state().ui.dialog.as_ref().expect("Move Pages to Document dialog");
         assert_eq!(d.id, "cmd:layout.pages.moveToDocument");
-        assert_eq!((d.s("pages"), d.fields.get("document")), ("2".to_owned(), Some(&json!(1))));
+        let other = h.state().session.documents()[1].uid;
+        assert_eq!((d.s("pages"), d.fields.get(crate::dialogs::DOCUMENT_UID)), ("2".to_owned(), Some(&json!(other))));
         crate::dialogs::confirm(h.state_mut()).unwrap();
         steps(&mut h, 3);
         let docs = h.state().session.documents();
