@@ -500,6 +500,11 @@ mod spread_tests {
         let after: Vec<_> = d.spreads.iter().filter(|sp| !sp.allow_shuffle).map(|sp| (sp.pages[0].id, sp.pages[0].side)).collect();
         assert_eq!(after, split_ids, "a page move keeps the split pages and their sides");
         s.execute("edit.undo", &json!({})).unwrap();
+        // Pages without facing pages can't be split: their parent page depends on their place in a spread.
+        let mut plain = crate::Session::new();
+        plain.execute("file.new", &json!({"pages": 4, "facingPages": false})).unwrap();
+        plain.execute("layout.pages.toSpread", &json!({"page": 3, "spread": 1})).unwrap();
+        assert!(plain.execute("layout.pages.splitSpread", &json!({"spread": 1})).is_err());
         // Facing pages off: every page shuffles again.
         s.execute("layout.documentSetup", &json!({"facingPages": false})).unwrap();
         assert!(s.doc().unwrap().doc.spreads.iter().all(|sp| sp.allow_shuffle), "no split pages without facing pages");

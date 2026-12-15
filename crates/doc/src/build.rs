@@ -855,6 +855,11 @@ impl Document {
         if sp.pages.len() < 2 {
             return Err(DocError::Invalid(format!("spread {si} is a single page")));
         }
+        // A single-sided page picks its parent page by its place in the spread, so splitting
+        // one would change the parent page it shows.
+        if sp.pages.iter().any(|p| p.side == PageSide::Single) {
+            return Err(DocError::Invalid(format!("spread {si} has single-sided pages: only facing pages can be split")));
+        }
         let mut sp = Arc::unwrap_or_clone(self.spreads.remove(si));
         let mut per: Vec<Vec<Arc<Item>>> = vec![Vec::new(); sp.pages.len()];
         for it in std::mem::take(&mut sp.items) {
