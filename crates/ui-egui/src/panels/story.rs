@@ -1,4 +1,4 @@
-//! Window › Type & Tables › Story: the story-wide options.
+//! Type › Story and Window › Type & Tables › Story: the story-wide options.
 
 use serde_json::{Value, json};
 
@@ -12,6 +12,7 @@ fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
     use craft_ui_widgets::choice::Checkbox;
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _};
     use craft_ui_widgets::layout_components::Row;
+    use craft_ui_widgets::runtime::env::{LengthUnits, UnitKind};
     use craft_ui_widgets::text::NumberField;
 
     let options = super::text_attrs(app).map(|a| a["storyOptions"].clone());
@@ -46,7 +47,8 @@ fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
         let out = NumberField::new(label.clone(), Bind::given(size))
             .id_salt("story_optical_margin_size")
             .edit_target(&owner)
-            .unit("pt".to_owned())
+            .lengths(LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0))
+            .max_decimals(3)
             .range(designcraft_doc::OpticalMargin::MIN_SIZE..=designcraft_doc::OpticalMargin::MAX_SIZE)
             .step(1.0)
             .tooltip(label)

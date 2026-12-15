@@ -23,6 +23,7 @@ mod edit;
 pub mod endnotes;
 pub mod file_info;
 pub mod flex;
+pub mod generated;
 pub mod ids;
 pub mod index;
 pub mod item;
@@ -929,12 +930,15 @@ impl PdfCrop {
     }
 }
 
-/// The outline of a raster image's visible pixels (Text Wrap › Contour › Alpha Channel), in the
-/// image's pixel space (0..width, 0..height). Derived from the image, so not saved: the engine
-/// traces it again when a document opens.
+/// The outline of a raster image's visible pixels (Text Wrap › Contour › Alpha Channel) or of its
+/// detected edges (Detect Edges), in the image's pixel space (0..width, 0..height). Derived from
+/// the image, so not saved: the engine traces it again when a document opens.
 #[derive(Clone, Debug)]
 pub struct AlphaOutline {
     pub asset: AssetId,
+    /// Traced from the pixels darker than 255 minus the threshold over white (Detect Edges)
+    /// rather than the ones more opaque than the threshold (Alpha Channel).
+    pub edges: bool,
     pub threshold: u8,
     pub width: u32,
     pub height: u32,
@@ -945,6 +949,9 @@ pub struct AlphaOutline {
     /// The image data it was traced from: a relink or link update replaces the asset's data
     /// under the same id, and the outline is traced again.
     pub source: SourceKey,
+    /// Detect Edges: the colour settings generation (`designcraft_color::cms::generation`) it was
+    /// traced under, since a CMYK image's colours over white depend on them; 0 for Alpha Channel.
+    pub colour: u64,
     /// A number no other outline traced in this process has ([`AlphaOutline::next_serial`]):
     /// composition caches compare it to tell a new outline from the one they used.
     pub serial: u64,
@@ -965,7 +972,7 @@ impl AlphaOutline {
 
 impl PartialEq for AlphaOutline {
     fn eq(&self, other: &Self) -> bool {
-        (self.asset, self.threshold, self.width, self.height) == (other.asset, other.threshold, other.width, other.height)
+        (self.asset, self.edges, self.threshold, self.width, self.height) == (other.asset, other.edges, other.threshold, other.width, other.height)
             && self.outer == other.outer
             && self.holes == other.holes
             && self.source == other.source
@@ -1125,6 +1132,15 @@ pub struct Hyperlink {
     pub name: String,
     pub source: HyperlinkSource,
     pub dest: HyperlinkDest,
+    /// IDML `Visible`: InDesign draws a box round the link. Kept for IDML only.
+    #[serde(default = "visible_when_unsaved")]
+    pub visible: bool,
+}
+
+/// A file saved before `visible` existed does not say what an imported link looked like, and
+/// IDML export wrote every link of it as visible, so it still does.
+fn visible_when_unsaved() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1351,10 +1367,17 @@ impl Document {
         if sec.include_prefix { format!("{}{}", sec.prefix, num) } else { num }
     }
 
-    /// The Alpha Channel outline of `asset` at `threshold`, once the engine has traced it.
-    pub fn alpha_outline(&self, asset: AssetId, threshold: u8) -> Option<&AlphaOutline> {
-        let i = self.alpha_outlines.binary_search_by_key(&(asset, threshold), |o| (o.asset, o.threshold)).ok()?;
+    /// The outline of `asset` traced at `threshold` (from its edges, or its alpha), once the
+    /// engine has traced it.
+    pub fn alpha_outline(&self, asset: AssetId, edges: bool, threshold: u8) -> Option<&AlphaOutline> {
+        let i = self.alpha_outlines.binary_search_by_key(&(asset, edges, threshold), |o| (o.asset, o.edges, o.threshold)).ok()?;
         self.alpha_outlines.get(i).map(|o| &**o)
+    }
+
+    /// The traced outline a contour `wrap` around a placed `asset` follows (Alpha Channel,
+    /// Detect Edges), once the engine has traced it.
+    pub fn wrap_outline(&self, asset: AssetId, wrap: &TextWrap) -> Option<&AlphaOutline> {
+        wrap.traced().and_then(|edges| self.alpha_outline(asset, edges, wrap.alpha_threshold))
     }
 
     pub fn layer(&self, id: LayerId) -> Option<&Layer> {
@@ -1396,6 +1419,42 @@ impl Document {
 
     pub fn resolve_color(&self, swatch: &str, tint: f32) -> Option<designcraft_color::Color> {
         designcraft_color::swatch::resolve(&self.swatches, swatch, tint)
+    }
+
+    /// Drop from each story's thread the frames that aren't a text frame of that story: a frame
+    /// deleted while its story kept its id, or one another story owns. A file holding such a
+    /// thread opens again (#2364). The story keeps its text; with no frame left it is unplaced,
+    /// as Preflight reports it, rather than lost.
+    pub fn drop_dangling_story_frames(&mut self) {
+        // Every item's text-frame story by id, built once so each threaded frame is a lookup, not
+        // a search of the document (a hostile file can thread very many ids): spread and parent
+        // items first, then anchored ones for ids not found there, the first of an id winning.
+        let mut frame_story: std::collections::HashMap<ItemId, Option<StoryId>> = std::collections::HashMap::new();
+        for sp in self.spreads.iter().chain(self.parents.iter()) {
+            for it in &sp.items {
+                it.walk(&mut |i| {
+                    frame_story.entry(i.id).or_insert_with(|| i.text_frame().map(|t| t.story));
+                });
+            }
+        }
+        let mut anchored: std::collections::HashMap<ItemId, Option<StoryId>> = std::collections::HashMap::new();
+        for (_, item) in self.anchored_items() {
+            anchored.entry(item.id).or_insert_with(|| item.text_frame().map(|t| t.story));
+        }
+        let owned_by = |frame: ItemId, story: StoryId| frame_story.get(&frame).or_else(|| anchored.get(&frame)).is_some_and(|s| *s == Some(story));
+        let kept: Vec<(StoryId, Vec<ItemId>)> = self
+            .stories
+            .iter()
+            .filter_map(|(sid, st)| {
+                let kept: Vec<ItemId> = st.frames.iter().copied().filter(|f| owned_by(*f, *sid)).collect();
+                (kept.len() < st.frames.len()).then_some((*sid, kept))
+            })
+            .collect();
+        for (sid, frames) in kept {
+            if let Some(st) = self.story_mut(sid) {
+                st.frames = frames;
+            }
+        }
     }
 
     /// Give items that reuse an earlier item's id (spreads, then parents, then items anchored in

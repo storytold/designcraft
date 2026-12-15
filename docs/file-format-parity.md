@@ -1,6 +1,6 @@
 # File format parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-08 · **Change:** minor (IDML object styles retain anchored-object settings, #2920; IDML import shows the bitmap inside an embedded WMF and warns about what it cannot show, #2829; IDML reads and writes alt text and decorative images from Object Export Options, #2974; native format 5 stores linked placed images as records with proxies; package PDF soft effects, hyperlinks and export warnings; PDF/X-4 visible unembedded font detection, #909; IDML liquid guide types, #872; .indd and .indt open through indd-utils; XLSX cached values preserve numeric precision and text; shared print spooler; Windows CI passes; content-indexed asset deduplication, #727) · **Target:** Adobe InDesign 2026 (21.6)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-08 · **Change:** minor (IDML parent/copy override import and review fixes; IDML object styles retain anchored-object settings, #2920; IDML import shows the bitmap inside an embedded WMF and warns about what it cannot show, #2829; IDML reads and writes alt text and decorative images from Object Export Options, #2974; native format 5 stores linked placed images as records with proxies; package PDF soft effects, hyperlinks and export warnings; PDF/X-4 visible unembedded font detection, #909; IDML liquid guide types, #872; .indd and .indt open through indd-utils; XLSX cached values preserve numeric precision and text; shared print spooler; Windows CI passes; content-indexed asset deduplication, #727) · **Target:** Adobe InDesign 2026 (21.6)
 
 Every format InDesign 2026 reads or writes, with DesignCraft's support, fidelity and tests. The
 InDesign list comes from its bundle's `Info.plist` (`CFBundleDocumentTypes`,
@@ -31,6 +31,18 @@ score below).
 | PageMaker | `.pmd`, `.p65`, `.t65`, `.pmt` | read | ✗ | — | | <1% |
 | QuarkXPress | `.qxd`, `.qxt` | read (old versions) | ✗ (#73) | — | | <1% |
 
+IDML imports page `OverrideList` parent/copy pairs, including copies inside groups and `n` for
+deleted overrides. Legacy parent-only lists keep their original parent order and duplicates
+without warnings, including even-length lists.
+Export writes `n` in the copy slot for a deleted override, rather than an unused id.
+Empty copies use their full transform to choose a page. Indexed candidate queues preserve
+page reservations, writer order and spread-wide fallback; a regression compares exact lists
+with the original scan.
+Unresolved copy ids keep the whole page's legacy behavior with a warning; conflicting parents
+keep the first pair with a warning. Synthetic import/export and 20,000-pair import regressions
+are in `crates/idml/src/tests/override_pairs.rs`. One 88-page real file was checked by hand in
+InDesign 2026 (21.3) with every override linked; no real-file corpus test exists yet.
+
 IDML preserves stored page liquid rules and distinguishes liquid guides from ordinary ruler
 guides on document and parent pages. Guide positions, orientation, Fit to Page, lock state and
 layer survive interchange; literal XML and round-trip tests are in
@@ -41,7 +53,7 @@ layer survive interchange; literal XML and round-trip tests are in
 
 | Format | Ext | InDesign | DesignCraft | Fidelity / tests | Weight |
 |---|---|---|---|---|---|
-| PDF (print) | `.pdf` | ✓ all presets, PDF/X-1a/3/4, PDF/A, PDF/UA | ✓ krilla: real text with subset fonts, DeviceCMYK/RGB, spot Separations, bleed/slug, marks, spreads, compression options, remembered settings (#196); **PDF/X-4** with output intent and a validator (#223, #200); **PDF/A-2b**; tagged PDF; **PDF/X-1a:2003** flattened in its inks by craft-prepress | 53 tests in `crates/pdf`; no PDF/X-3; no presets / `.joboptions`; no external validator (veraPDF / callas) in CI | 18% |
+| PDF (print) | `.pdf` | ✓ all presets, PDF/X-1a/3/4, PDF/A, PDF/UA | ✓ krilla: real text with subset fonts, DeviceCMYK/RGB, spot Separations, bleed/slug, marks, spreads, Compression per image class (craft-pdf's settings model: bicubic, average or subsample downsampling above a resolution, JPEG Image Quality or ZIP; colour, greyscale, monochrome), remembered settings (#196); **PDF/X-4** with output intent and a validator (#223, #200); **PDF/A-2b**; tagged PDF; **PDF/X-1a:2003** flattened in its inks by craft-prepress | 53 tests in `crates/pdf`; no PDF/X-3; no presets / `.joboptions`; no external validator (veraPDF / callas) in CI | 18% |
 | PDF (interactive) | `.pdf` | ✓ | ✓ links, bookmarks, buttons, AcroForm fields, page transitions, object states | | 2% |
 | JPEG / PNG | `.jpg`, `.png` | ✓ | PNG from the UI; JPEG from the CLI only | no resolution / colour space options dialog for JPEG | 3% |
 | EPUB reflowable | `.epub` | ✓ | ✓ stories in article order, tables, footnotes and endnotes, CSS from styles, images, nav | the cover is the first page, or a PNG or JPEG file named in EPUB Export Options (#1934) | 2% |
@@ -77,7 +89,7 @@ external PDF/X certification.
 | HEIC | `.heic` | ✓ | ✗ | | <1% |
 | Word | `.docx` | ✓ styles, footnotes, tables, track changes, options | ✓ styles by name, footnotes, tables, tabs, breaks, moved text (#257), bullets and numbering from `numbering.xml` (#626; levels become list levels, parent numbers in a label level references), style mapping and conflicts | `.doc` not supported (InDesign reads it) | 2% |
 | RTF | `.rtf` | ✓ | ✓ | | <1% |
-| Excel | `.xlsx`, `.xls` | ✓ | ~ `.xlsx` first sheet's used range | cached numbers keep their precision and formula strings stay text; no sheet/range options; `.xls` ✗ | <1% |
+| Excel | `.xlsx`, `.xls` | ✓ | ~ `.xlsx` and `.xls` first sheet's used range | cached numbers keep their precision and formula strings stay text; no sheet/range options; encrypted and BIFF5 `.xls` return an error | <1% |
 | Plain text, Markdown | `.txt`, `.md` | ✓ (txt) | ✓ | | <1% |
 | InDesign Tagged Text | `.txt` | ✓ | ✓ import and export | | <1% |
 | CSV / TSV (Data Merge) | | ✓ | ✓ (+ Excel) | | <1% |

@@ -932,6 +932,9 @@ impl Session {
             self.journal.push((id.to_string(), params.clone()));
         }
         self.discard_stale_find_scope();
+        // Colour settings and loaded profiles change outside any document edit (and an undo
+        // brings back outlines traced under older ones): retrace what they changed.
+        self.refresh_colour_outlines();
         Ok(r)
     }
 
@@ -1092,6 +1095,10 @@ impl Session {
         let mut d = (*st.doc).clone();
         if overset {
             let _ = cmd::place_text_autoflow(&mut d, sid, 500, "Smart Text Reflow", true);
+            // The rest fits on no page: no new revision or undo step for it.
+            if d.page_count() == st.doc.page_count() && d.story(sid).is_some_and(|s| s.frames == story.frames) {
+                return;
+            }
         } else {
             // Drop the last pages while all they hold is empty frames of the story.
             while let Some(story) = d.story(sid) {
@@ -1141,6 +1148,27 @@ impl Session {
 
     pub fn commands(&self) -> Vec<CommandInfo> {
         command_specs().iter().map(|c| c.info(self)).collect()
+    }
+
+    /// Trace again the Detect Edges outlines of every open document that were traced under other
+    /// colour settings. Settings change process-wide, with no document edit (Color Settings, a
+    /// loaded profile), so text wrapping keeps following an outline the image no longer has until
+    /// this runs. It changes no saved content, so a document that was unmodified stays so.
+    pub fn refresh_colour_outlines(&mut self) {
+        let colour = designcraft_color::cms::generation();
+        for st in &mut self.docs {
+            if !st.doc.alpha_outlines.iter().any(|o| o.edges && o.colour != colour) {
+                continue;
+            }
+            let clean = !st.is_dirty();
+            let mut doc = (*st.doc).clone();
+            crate::cmd::alpha_wrap::sync(&mut doc);
+            st.doc = Arc::new(doc);
+            if clean {
+                st.saved_doc = st.doc.clone();
+            }
+            st.bump_revision();
+        }
     }
 
     /// Mutate the active document (copy-on-write) and bump the revision.
