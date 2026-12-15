@@ -591,8 +591,8 @@ pub(super) fn place_cycle(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"remaining": loaded_count(s)}))
 }
 
-/// Validate bounded grid dimensions and a finite nonnegative gutter.
-fn grid_dimensions(p: &Value, command: &str, default_columns: usize, default_rows: usize) -> Result<(usize, usize, f64)> {
+/// Validate bounded grid dimensions and finite nonnegative column and row gutters.
+fn grid_dimensions(p: &Value, command: &str, default_columns: usize, default_rows: usize) -> Result<(usize, usize, f64, f64)> {
     let dimension = |key, default| -> Result<usize> {
         match p.get(key) {
             None => Ok(default),
@@ -603,26 +603,35 @@ fn grid_dimensions(p: &Value, command: &str, default_columns: usize, default_row
                 .ok_or_else(|| bad(command, "rows and columns must be integers between 1 and 100")),
         }
     };
-    let gutter = crate::cmd::f64_or(p, "gutter", 6.0);
-    if !gutter.is_finite() || gutter < 0.0 {
-        return Err(bad(command, "gutter must be finite and nonnegative"));
-    }
-    Ok((dimension("columns", default_columns)?, dimension("rows", default_rows)?, gutter))
+    let gutter_param = |key: &str, default: f64| -> Result<f64> {
+        let value = match p.get(key) {
+            None | Some(Value::Null) => default,
+            Some(v) => v.as_f64().ok_or_else(|| bad(command, format!("{key} must be finite and nonnegative")))?,
+        };
+        if !value.is_finite() || value < 0.0 {
+            return Err(bad(command, format!("{key} must be finite and nonnegative")));
+        }
+        Ok(value)
+    };
+    let gutter = gutter_param("gutter", 6.0)?;
+    let column_gutter = gutter_param("columnGutter", gutter)?;
+    let row_gutter = gutter_param("rowGutter", gutter)?;
+    Ok((dimension("columns", default_columns)?, dimension("rows", default_rows)?, column_gutter, row_gutter))
 }
 
 /// Calculate row-major cells, rejecting gutters that leave no usable space.
-fn grid_cells(rect: Rect, columns: usize, rows: usize, gutter: f64, command: &str) -> Result<Vec<Rect>> {
+fn grid_cells(rect: Rect, columns: usize, rows: usize, column_gutter: f64, row_gutter: f64, command: &str) -> Result<Vec<Rect>> {
     let (columns, rows) = (columns.max(1), rows.max(1));
-    let w = (rect.width() - gutter * columns.saturating_sub(1) as f64) / columns as f64;
-    let h = (rect.height() - gutter * rows.saturating_sub(1) as f64) / rows as f64;
+    let w = (rect.width() - column_gutter * columns.saturating_sub(1) as f64) / columns as f64;
+    let h = (rect.height() - row_gutter * rows.saturating_sub(1) as f64) / rows as f64;
     if ![rect.x0, rect.y0, rect.x1, rect.y1, w, h].iter().all(|v| v.is_finite()) || w <= 0.0 || h <= 0.0 {
         return Err(bad(command, "the grid area is too small for its rows, columns and gutter"));
     }
     Ok((0..rows)
         .flat_map(|row| {
             (0..columns).map(move |column| {
-                let x = rect.x0 + column as f64 * (w + gutter);
-                let y = rect.y0 + row as f64 * (h + gutter);
+                let x = rect.x0 + column as f64 * (w + column_gutter);
+                let y = rect.y0 + row as f64 * (h + row_gutter);
                 Rect::new(x, y, x + w, y + h)
             })
         })
@@ -671,9 +680,9 @@ fn insert_grid_image(
 pub(super) fn place_grid(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "place.grid";
     validate_place_cursor(s, ID)?;
-    let (columns, rows, gutter) = grid_dimensions(p, ID, 1, 1)?;
+    let (columns, rows, column_gutter, row_gutter) = grid_dimensions(p, ID, 1, 1)?;
     let rect = crate::cmd::rect_param(p, "rect").ok_or_else(|| bad(ID, "missing rect"))?;
-    let cells = grid_cells(rect, columns, rows, gutter, ID)?;
+    let cells = grid_cells(rect, columns, rows, column_gutter, row_gutter, ID)?;
     let images: Vec<_> = s.loaded.iter().chain(s.loaded_queue.iter()).copied().take(cells.len()).collect();
     if images.is_empty() {
         return Err(bad(ID, "nothing loaded in the place cursor"));
@@ -698,7 +707,7 @@ pub(super) fn place_grid(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn place_contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "place.contactSheet";
     validate_place_cursor(s, ID)?;
-    let (columns, rows, gutter) = grid_dimensions(p, ID, 3, 4)?;
+    let (columns, rows, column_gutter, row_gutter) = grid_dimensions(p, ID, 3, 4)?;
     let margin = crate::cmd::f64_or(p, "margin", 36.0);
     if !margin.is_finite() || margin < 0.0 {
         return Err(bad(ID, "invalid margin"));
@@ -718,7 +727,8 @@ pub(super) fn place_contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             let index = after.saturating_add(1).saturating_add(page_offset);
             let (si, pi) = d.page_loc(index).ok_or_else(|| bad(ID, "missing page"))?;
             let b = d.spreads.get(si).and_then(|sp| sp.pages.get(pi)).ok_or_else(|| bad(ID, "missing page"))?.bounds();
-            let cells = grid_cells(Rect::new(b.x0 + margin, b.y0 + margin, b.x1 - margin, b.y1 - margin), columns, rows, gutter, ID)?;
+            let cells =
+                grid_cells(Rect::new(b.x0 + margin, b.y0 + margin, b.x1 - margin, b.y1 - margin), columns, rows, column_gutter, row_gutter, ID)?;
             for (image, rect) in chunk.iter().zip(cells) {
                 ids.push(insert_grid_image(d, designcraft_doc::SpreadRef::Doc(si), layer, *image, rect, ID)?);
             }

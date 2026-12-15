@@ -157,6 +157,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:app.paragraphPanel",
             "ui:app.tabsPanel",
             "ui:app.glyphsPanel",
+            "ui:window.panel|Story|{\"panel\": \"story\"}",
             "-",
             "ui:app.characterStylesPanel",
             "ui:app.paragraphStylesPanel",
