@@ -139,10 +139,12 @@ mod tests {
         assert!(!i.story.text.contains('#') && !i.story.text.contains("**") && !i.story.text.contains('|'), "{}", i.story.text);
         assert!(i.story.text.starts_with("Capítulo"));
         let names: Vec<&str> = i.para_styles.iter().map(|s| s.name.as_str()).collect();
-        assert!(names.iter().any(|n| n.contains("Heading") || n.contains('1')), "{names:?}");
+        assert!(names.iter().any(|n| n.contains("Heading")), "{names:?}");
+        let style_of = |word: &str| i.story.text.find(word).map(|at| i.story.paras[i.story.para_at(at)].style.clone());
+        assert!(style_of("Capítulo").is_some_and(|s| s.contains("Heading")), "{:?}", style_of("Capítulo"));
         let at = i.story.text.find("negrito").unwrap();
         assert_eq!(i.story.format_after(at).over.font_style.as_deref(), Some("Bold"));
-        assert!(i.story.text.contains("Citação"));
+        assert_eq!(style_of("Citação").as_deref(), Some("Quote"), "{names:?}");
         assert_eq!(i.story.tables.len(), 1, "the pipe table is a table, not text");
         let table = i.story.tables.values().next().unwrap();
         assert_eq!(table.cell(0, 1).unwrap().text.text.trim(), "B");
@@ -161,6 +163,28 @@ mod tests {
         assert!(cells.iter().all(|c| !c.text.text.chars().any(|ch| ('\u{E000}'..='\u{E1FF}').contains(&ch))));
         let headings = import("m.md", b"# One\r\r# Two\r").unwrap();
         assert!(headings.story.paras.len() >= 2, "a CR ends a line: {:?}", headings.story.text);
+    }
+
+    #[test]
+    fn markdown_character_references_cannot_make_story_markers() {
+        let md = "a&#xE002;b\n\n| A | B |\n|---|---|\n| x&#xE000;y | 2 |\n";
+        let i = import("m.md", md.as_bytes()).unwrap();
+        let table = i.story.tables.values().next().unwrap();
+        assert!(i.story.text.starts_with("ab"), "{:?}", i.story.text);
+        assert_eq!(table.cell(1, 0).unwrap().text.text.trim(), "xy");
+    }
+
+    #[test]
+    fn markdown_tells_what_it_leaves_out() {
+        let wide = format!("|{}\n|{}\n|{}\n", " c |".repeat(70), "---|".repeat(70), " d |".repeat(70));
+        let i = import("wide.md", wide.as_bytes()).unwrap();
+        assert!(i.warnings.iter().any(|w| w.contains("Markdown tables")), "{:?}", i.warnings);
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        for md in [format!("Hi ![alt](data:image/png;base64,{png}) there"), format!("| A |\n|---|\n| ![alt](data:image/png;base64,{png}) |\n")] {
+            let i = import("pic.md", md.as_bytes()).unwrap();
+            assert!(i.warnings.iter().any(|w| w.contains("Markdown file") && !w.contains("Word")), "{md}: {:?}", i.warnings);
+        }
+        assert!(import("plain.md", b"Just text").unwrap().warnings.is_empty());
     }
 
     #[test]

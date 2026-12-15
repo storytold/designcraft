@@ -91,7 +91,7 @@ external PDF/X certification.
 | RTF | `.rtf` | ✓ | ✓ | | <1% |
 | Excel | `.xlsx`, `.xls` | ✓ | ~ `.xlsx` first sheet's used range | cached numbers keep their precision and formula strings stay text; no sheet/range options; `.xls` ✗ | <1% |
 | Plain text | `.txt` | ✓ | ✓ | | <1% |
-| Markdown | `.md`, `.markdown` | ✗ | ✓ through craft-markdown (WordCraft's reader): ATX and setext headings, emphasis, strikethrough, code, lists, block quotes and GitHub pipe tables become styles and tables, with the Word file's style mapping and conflicts (#77) | images other than `data:` URIs come in as their alt text; footnotes stay text | <1% |
+| Markdown | `.md`, `.markdown` | ✗ | ✓ through craft-markdown (WordCraft's reader): ATX and setext headings, emphasis, strikethrough, code, lists, block quotes and GitHub pipe tables become styles and tables, with the Word file's style mapping and conflicts (#77) | images other than `data:` URIs come in as their alt text, `data:` pictures are not imported (the import warns); tables past craft-markdown's size limits are cut (the import warns); thematic breaks (`---`) are dropped without a warning; footnotes stay text | <1% |
 | InDesign Tagged Text | `.txt` | ✓ | ✓ import and export | | <1% |
 | CSV / TSV (Data Merge) | | ✓ | ✓ (+ Excel) | | <1% |
 | Audio / video | `.mp4`, `.mp3`, … | ✓ placeholders for EPUB/PDF | ~ placed as media objects | no in-app playback | <1% |
