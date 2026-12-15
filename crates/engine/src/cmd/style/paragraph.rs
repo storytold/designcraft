@@ -286,6 +286,25 @@ mod application_inheritance_tests {
         assert_eq!(attrs(&mut s)["chars"]["size"], 22.0, "overrides outside the selection stay");
     }
 
+    /// A partial Clear Overrides keeps paragraph-level character values on the unselected text.
+    #[test]
+    fn partial_clear_overrides_keeps_paragraph_characters_on_unselected_text() {
+        let (mut s, story) = setup("First Second");
+        s.execute("style.paragraph.create", &json!({"name": "Head", "para": {"spaceAfter": 6}, "chars": {"size": 24}})).unwrap();
+        select(&mut s, &story, 0, 12);
+        s.execute("style.paragraph.apply", &json!({"name": "Head"})).unwrap();
+        s.execute("style.breakLink", &json!({"kind": "paragraph"})).unwrap();
+        assert_eq!(attrs(&mut s)["chars"]["size"], 24.0);
+
+        select(&mut s, &story, 0, 5);
+        s.execute("style.paragraph.clearOverrides", &json!({})).unwrap();
+        let selected = attrs(&mut s);
+        assert_eq!(selected["paragraphStyle"], designcraft_doc::styles::NO_PARA_STYLE);
+        assert_ne!(selected["chars"]["size"], 24.0, "the selected text is back to its style");
+        select(&mut s, &story, 6, 12);
+        assert_eq!(attrs(&mut s)["chars"]["size"], 24.0, "unselected text keeps the paragraph's size");
+    }
+
     /// Clearing overrides in a final empty paragraph still increments the story revision, so a
     /// linked copy becomes out of date.
     #[test]
@@ -540,21 +559,51 @@ pub(crate) fn apply_para_style(st: &mut designcraft_doc::Story, styles: &Styles,
 pub(super) fn clear_para_overrides(s: &mut Session, _p: &Value) -> Result<Value> {
     let targets = crate::cmd::text::format_targets_pub(s);
     s.edit(|d, _| {
+        let styles = d.styles.clone();
         for t in &targets {
             let Some(st) = d.text_story_mut(t.story, t.cell) else { continue };
+            let len = st.len();
             let end = if t.range.is_empty() { t.range.start } else { t.range.end.saturating_sub(1) };
             let (first, last) = (st.para_at(t.range.start), st.para_at(end));
             let para_ranges = st.para_ranges();
-            for (pi, range) in para_ranges.into_iter().enumerate().take(last.saturating_add(1)).skip(first) {
-                st.format_paras(range.clone(), |pf| {
-                    pf.para = ParaAttrs::default();
-                    pf.chars = CharAttrs::default();
-                });
-                let end = range.end.saturating_add(1).min(st.len());
-                let range = if t.range.is_empty() { range.start..end } else { range.start.max(t.range.start)..end.min(t.range.end) };
-                if !range.is_empty() {
-                    st.format_chars(range, |f| f.over = CharAttrs::default());
+            // Paragraph-level character values apply to the whole paragraph. For a partial
+            // selection, keep them on the unselected text as local overrides before the
+            // paragraph reset removes them.
+            let mut keep = Vec::new();
+            if !t.range.is_empty() {
+                for (pi, range) in para_ranges.iter().enumerate().take(last.saturating_add(1)).skip(first) {
+                    let full_end = range.end.saturating_add(1).min(len);
+                    let sel_start = range.start.max(t.range.start);
+                    let sel_end = full_end.min(t.range.end);
+                    let whole = sel_start <= range.start && sel_end >= full_end;
+                    let Some(pf) = st.paras.get(pi) else { continue };
+                    if !whole && !pf.chars.is_empty() {
+                        let old_base = styles.resolve_para(pf).1;
+                        let new_base = styles.resolve_para_style(&pf.style).1;
+                        keep.push((range.start..full_end, old_base, new_base));
+                    }
                 }
+            }
+            for (range, old_base, new_base) in keep {
+                st.format_chars(range, |f| {
+                    let inherited =
+                        styles.resolve_char(&new_base, &designcraft_doc::CharFormat { style: f.style.clone(), over: CharAttrs::default() });
+                    let old = styles.resolve_char(&old_base, f);
+                    f.over = inherited.delta(&old);
+                });
+            }
+            st.format_paras(para_ranges[first].start..para_ranges[last].end, |pf| {
+                pf.para = ParaAttrs::default();
+                pf.chars = CharAttrs::default();
+            });
+            let chars = if t.range.is_empty() {
+                let range = &para_ranges[first];
+                range.start..range.end.saturating_add(1).min(len)
+            } else {
+                t.range.start.min(len)..t.range.end.min(len)
+            };
+            if !chars.is_empty() {
+                st.format_chars(chars, |f| f.over = CharAttrs::default());
             }
         }
         ok()
