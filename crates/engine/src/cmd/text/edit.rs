@@ -1,5 +1,5 @@
 use super::caret::{StoryTarget, next_char, next_word, prev_code_point, prev_word, story_of, story_target};
-use super::format::{apply_typing_format, format_targets, typing_format};
+use super::format::{apply_typing_format, format_targets, live_typing_format};
 use super::{Result, Session, TextSel, Value, bad, bool_or, compose, floor_char_boundary, json, ok, str_param};
 #[cfg(test)]
 use designcraft_doc::StoryId;
@@ -79,7 +79,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let text = if s.prefs.typographers_quotes && !raw { smart_quotes(s, &text) } else { text };
     let tracking = s.doc()?.doc.settings.track_changes;
     let autocorrect = (s.prefs.autocorrect && !tracking && !raw).then(|| s.prefs.autocorrect_list.clone());
-    let typing = typing_format(s).cloned();
+    let typing = live_typing_format(s);
     // A position chosen for the typing wins over the one a note reference before the caret gives.
     let chosen_position = typing.as_ref().is_some_and(super::format::TypingFormat::sets_position);
     let mut follows_ref = false;

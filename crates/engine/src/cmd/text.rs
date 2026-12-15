@@ -25,8 +25,8 @@ pub use edit::{PLACEHOLDER, quote_marks};
 use edit::{change_case, delete, delete_surrounding, fill_placeholder, insert};
 pub(crate) use format::{
     Target, TypingFormat, apply_char_attrs, effective_char_format, format_chars, format_paras, format_targets, format_targets_pub,
-    justification_order_error, justification_rows_changed, justification_rows_named, rename_typing_swatch, set_typing_char_style, validate_char_fill,
-    validate_justification_order, validate_para_values,
+    justification_order_error, justification_rows_changed, justification_rows_named, rename_typing_char_style, rename_typing_swatch,
+    set_typing_char_style, validate_char_fill, validate_justification_order, validate_para_values,
 };
 use format::{break_link, kern_pair, kern_step, leading_step, link_style, para_toggle, pick_up_format, step_size, swap_fill_stroke};
 use opentype::{open_type, open_type_features, set_features};

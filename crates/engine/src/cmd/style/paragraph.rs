@@ -128,6 +128,18 @@ mod application_inheritance_tests {
         assert_eq!(attrs(&mut s)["characterStyle"], "Emphasis", "the typed text takes the style");
         select(&mut s, &story, 0, 1);
         assert_ne!(attrs(&mut s)["characterStyle"], "Emphasis", "the text before the caret keeps its own");
+
+        // The pending style follows a rename, and a deleted one is dropped: typing never names a missing style.
+        s.execute("style.character.create", &json!({"name": "Strong"})).unwrap();
+        select(&mut s, &story, 3, 3);
+        s.execute("style.character.apply", &json!({"name": "Strong"})).unwrap();
+        s.execute("style.character.edit", &json!({"name": "Strong", "rename": "Bold Lead"})).unwrap();
+        assert_eq!(attrs(&mut s)["characterStyle"], "Bold Lead");
+        s.execute("style.character.delete", &json!({"name": "Bold Lead"})).unwrap();
+        s.execute("text.insert", &json!({"text": "y"})).unwrap();
+        select(&mut s, &story, 3, 4);
+        let typed = attrs(&mut s)["characterStyle"].clone();
+        assert!(typed != "Bold Lead" && typed != "Strong", "{typed}");
     }
 
     #[test]
@@ -1095,7 +1107,12 @@ pub(super) fn edit_char(s: &mut Session, p: &Value) -> Result<Value> {
             rename_style(d, false, &name, n);
         }
         ok()
-    })
+    })?;
+    // A style chosen at the caret follows the rename too.
+    if let Some(n) = &rename {
+        crate::cmd::text::rename_typing_char_style(s, &name, n);
+    }
+    ok()
 }
 
 /// #777: the params descriptions name the attributes, and a wrong one is the command's error.

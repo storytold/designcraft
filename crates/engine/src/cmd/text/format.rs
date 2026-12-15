@@ -120,6 +120,17 @@ pub(crate) fn set_typing_char_style(s: &mut Session, name: &str, clear: bool) ->
 }
 
 /// The typing format for the active document's caret, if it was chosen at this caret.
+/// [`typing_format`] without a character style the document no longer has (deleted since it was chosen), so typing
+/// never writes a run naming a missing style.
+pub(super) fn live_typing_format(s: &Session) -> Option<TypingFormat> {
+    let mut f = typing_format(s)?.clone();
+    let styles = &s.active()?.doc.styles;
+    if f.style.as_deref().is_some_and(|name| styles.char_style(name).is_none()) {
+        f.style = None;
+    }
+    Some(f)
+}
+
 pub(super) fn typing_format(s: &Session) -> Option<&TypingFormat> {
     let st = s.active()?;
     let t = st.selection.text?;
@@ -678,17 +689,28 @@ pub(crate) fn effective_char_format(s: &Session, target: &Target) -> Result<desi
     let story = s.doc()?.doc.text_story(target.story, target.cell).ok_or(designcraft_doc::DocError::NoStory(target.story))?;
     let mut format =
         if target.range.is_empty() { story.insert_format_at(target.range.start) } else { story.format_after(target.range.start) }.clone();
-    if let Some(pending) = typing_format(s)
+    if let Some(pending) = live_typing_format(s)
         && target.story == pending.at.story
         && target.cell == pending.at.cell
         && target.range == pending.at.range()
     {
-        apply_typing_format(&mut format, pending);
+        apply_typing_format(&mut format, &pending);
     }
     Ok(format)
 }
 
 /// A swatch promoted to a named color keeps any not-yet-inserted text pointing at it.
+/// A character style renamed while it waits at the caret: the next typing takes it under its new name.
+pub(crate) fn rename_typing_char_style(s: &mut Session, from: &str, to: &str) {
+    let Some(uid) = s.active().map(|st| st.uid) else { return };
+    if let Some(pending) = &mut s.typing_format
+        && pending.doc == uid
+        && pending.style.as_deref() == Some(from)
+    {
+        pending.style = Some(to.to_string());
+    }
+}
+
 pub(crate) fn rename_typing_swatch(s: &mut Session, from: &str, to: &str) {
     let Some(uid) = s.active().map(|st| st.uid) else { return };
     if let Some(pending) = &mut s.typing_format
