@@ -246,6 +246,22 @@ fn cmd_click_selects_the_object_behind_and_wraps() {
     assert!(!t.pointer(&ctx(&d, &sel, &c, &l), &double).iter().any(|a| matches!(a, Action::Exec(id, _) if id == "selection.set")));
 }
 
+/// A click inside an unfilled rectangle with no content type selects the filled object behind
+/// it, as if the rectangle were only its lines; a click on its edge still selects it.
+#[test]
+fn a_click_inside_an_empty_unfilled_frame_selects_the_object_behind() {
+    let mut d = Document::new(&NewDocument::default());
+    let filled = add_rect(&mut d, Rect::new(100.0, 100.0, 300.0, 300.0));
+    d.item_mut(filled).unwrap().fill = designcraft_doc::Fill::swatch("[Black]");
+    let empty = add_rect(&mut d, Rect::new(120.0, 120.0, 280.0, 280.0));
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let set = |id: ItemId| vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [id.0], "content": false}))];
+    let mut t = create("selection");
+    assert_eq!(click(&mut t, &ctx(&d, &s, &c, &l), Point::new(200.0 + off.x, 200.0 + off.y), Mods::default()), set(filled));
+    assert_eq!(click(&mut t, &ctx(&d, &s, &c, &l), Point::new(120.0 + off.x, 200.0 + off.y), Mods::default()), set(empty));
+}
+
 /// A Cmd press on one of several selected objects steps behind only on release, so a Cmd-drag
 /// still moves the whole selection.
 #[test]

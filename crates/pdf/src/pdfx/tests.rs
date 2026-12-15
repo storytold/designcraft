@@ -414,6 +414,24 @@ fn own_profiles_and_grey_stay() {
     assert_eq!(image_profiles(&r.bytes), [rgb_icc(), rgb_icc()]);
 }
 
+/// A profiled image that Compression writes as JPEG keeps its profile outside PDF/X-4, as it
+/// does lossless.
+#[test]
+fn jpeg_compression_keeps_the_image_profile() {
+    let mut d = Document::new(&NewDocument::default());
+    place(&mut d, "tagged.png", png(false, Some(rgb_icc())), (4.0, 2.0), (72.0, 72.0));
+    let jpeg = crate::CompressionSettings {
+        color: crate::ImageCompression { compression: crate::ImageCodec::Jpeg, ..Default::default() },
+        ..Default::default()
+    };
+    for (compression, dct) in [(crate::CompressionSettings::default(), false), (jpeg, true)] {
+        let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { compression, compress: false, ..Default::default() }).unwrap();
+        assert_eq!(String::from_utf8_lossy(&r.bytes).contains("/DCTDecode"), dct);
+        assert_eq!(image_spaces(&r.bytes), ["[ICCBased"], "JPEG: {dct}");
+        assert_eq!(image_profiles(&r.bytes), [rgb_icc()], "JPEG: {dct}");
+    }
+}
+
 /// Encode a 4 × 2 RGB or RGBA image with `icc` embedded in `format`.
 fn encode_with_icc(format: craft_image_codecs::Format, rgba: bool, color: [u8; 4], icc: Vec<u8>) -> Vec<u8> {
     let (layout, pixels) = if rgba {

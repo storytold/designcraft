@@ -5,6 +5,7 @@
 use designcraft_compose::{ComposeOptions, caret, compose_story};
 use designcraft_doc::{
     Align, Document, NO_CHAR_STYLE, ParaAttrs, ParaFormat, ParagraphStyle, SpreadRef, StoryId, TabAlign, TabStop, Toc, TocEntry, TocPageNumber,
+    TocStyle,
 };
 use designcraft_geom::Rect;
 use serde_json::{Value, json};
@@ -20,64 +21,138 @@ pub fn specs() -> Vec<CommandSpec> {
             "Table of Contents…",
             ["Layout"],
             None,
-            "{entries: [{style, level?: 1 (1-9), entryStyle?: paragraph style of its entries (default \"TOC Level n\"), pageNumber?: \"after\"|\"before\"|\"none\", separator?: text between entry and number (default a tab), pageNumberStyle?: character style of the page number, separatorStyle?: character style of the separator, sort?: bool (Sort Entries in Alphabetical Order: among their siblings, each with the entries under it)}] | styles: [names] (levels 1, 2, …), title?: \"Contents\", titleStyle?: paragraph style of the title (default \"TOC Title\"), pageNumbers?: true, createBookmarks?: bool (generate PDF bookmarks; keeps the existing setting when omitted, which is off for a new table), replace?: true (regenerate the existing table of contents in place; false makes a new frame), page?: 1-based page for a new frame (its margins), rect?: [x0,y0,x1,y1] (spread coords)} → {story, entries}",
+            "{style?: saved TOC style to start from (the other params override its settings; `entries`/`styles` may then be left out), entries: [{style, level?: 1 (1-9), entryStyle?: paragraph style of its entries (default \"TOC Level n\"), pageNumber?: \"after\"|\"before\"|\"none\", separator?: text between entry and number (default a tab), pageNumberStyle?: character style of the page number, separatorStyle?: character style of the separator, sort?: bool (Sort Entries in Alphabetical Order: among their siblings, each with the entries under it)}] | styles: [names] (levels 1, 2, …), title?: \"Contents\", titleStyle?: paragraph style of the title (default \"TOC Title\"), pageNumbers?: true, createBookmarks?: bool (generate PDF bookmarks; keeps the setting of the style, else of the table it regenerates, when omitted, which is off for a new table), replace?: true (regenerate in place the table of contents made from the same TOC style, or without `style` from no style: the one the selection is in, else the first; false, or no such table, makes a new frame), page?: 1-based page for a new frame (its margins), rect?: [x0,y0,x1,y1] (spread coords)} → {story, entries}",
             has_doc,
             generate
         ),
-        cmd!("toc.update", "Update Table of Contents", ["Layout"], None, "{} — regenerate the existing table of contents", has_toc, |s, _| {
-            s.edit(|d, _| {
-                let toc = d.toc.clone().ok_or_else(|| bad("toc.update", "no table of contents"))?;
-                let n = fill(d, &toc, None)?;
-                Ok(json!({"story": toc.story.0, "entries": n}))
-            })
-        }),
+        cmd!(
+            "toc.update",
+            "Update Table of Contents",
+            ["Layout"],
+            None,
+            "{} — regenerate the table of contents the selection is in, else every table of contents → {story, entries (of the first), tocs: [{story, entries}]}",
+            has_toc,
+            |s, _| {
+                s.edit(|d, sel| {
+                    let which: Vec<usize> = match d.toc_at(sel) {
+                        Some(i) => vec![i],
+                        None => (0..d.tocs.len()).filter(|&i| d.story(d.tocs[i].story).is_some()).collect(),
+                    };
+                    let mut done = Vec::new();
+                    for i in which {
+                        let toc = d.tocs[i].clone();
+                        let n = fill(d, &toc, None)?;
+                        done.push(json!({"story": toc.story.0, "entries": n}));
+                    }
+                    let first = done.first().cloned().ok_or_else(|| bad("toc.update", "no table of contents"))?;
+                    refresh_bookmarks(d);
+                    Ok(json!({"story": first["story"], "entries": first["entries"], "tocs": done}))
+                })
+            }
+        ),
         cmd!(query "toc.entries", "Table of Contents Entries", [], None, "{entries | styles} → [{level, text, page}] without changing the document", has_doc, |s, p| {
-            let entries = entries_param(p)?;
+            let entries = entries_param(p, "toc.entries")?;
             let d = &s.doc()?.doc;
-            let skip = d.toc.as_ref().map(|t| t.story);
-            let found = sort_entries(collect(d, &entries, skip), &entries);
+            let found = sort_entries(collect(d, &entries, &toc_stories(d)), &entries);
             Ok(json!(found.into_iter().map(|e| json!({"level": e.level, "text": e.text, "page": e.page})).collect::<Vec<_>>()))
+        }),
+        cmd!(
+            "toc.style.save",
+            "Save TOC Style",
+            [],
+            None,
+            "{name: 1-256 characters (replaces a saved style of that name), entries | styles, title?: \"Contents\", titleStyle?, pageNumbers?: true, createBookmarks?: false} — the settings `toc.generate` takes, saved as a TOC style → {name, styles: count}",
+            has_doc,
+            save_style
+        ),
+        cmd!(
+            "toc.style.delete",
+            "Delete TOC Style",
+            [],
+            None,
+            "{name} — delete a saved TOC style; tables of contents made from it keep their settings and no longer name a style → {name, styles: count}",
+            has_doc,
+            |s, p| {
+                let name = name_param(p, "toc.style.delete")?;
+                s.edit(|d, _| {
+                    let i =
+                        d.toc_styles.iter().position(|t| t.name == name).ok_or_else(|| bad("toc.style.delete", format!("no TOC style `{name}`")))?;
+                    d.toc_styles.remove(i);
+                    for t in d.tocs.iter_mut().filter(|t| t.style.as_deref() == Some(name.as_str())) {
+                        t.style = None;
+                    }
+                    Ok(json!({"name": name, "styles": d.toc_styles.len()}))
+                })
+            }
+        ),
+        cmd!(query "toc.styles", "TOC Styles", [], None, "{} → [{name, title, titleStyle?, entries, pageNumbers, createBookmarks?}] the saved TOC styles", has_doc, |s, _| {
+            Ok(json!(s.doc()?.doc.toc_styles))
         }),
     ]
 }
 
 fn has_toc(s: &Session) -> std::result::Result<(), String> {
     match s.doc() {
-        Ok(st) if st.doc.toc.as_ref().is_some_and(|t| st.doc.story(t.story).is_some()) => Ok(()),
+        Ok(st) if st.doc.tocs.iter().any(|t| st.doc.story(t.story).is_some()) => Ok(()),
         _ => Err("the document has no table of contents".into()),
     }
 }
 
-const MAX_ENTRIES: usize = 64;
+/// The stories of every table of contents, which never list their own lines.
+fn toc_stories(d: &Document) -> Vec<StoryId> {
+    d.tocs.iter().map(|t| t.story).collect()
+}
+
+/// The TOC style `name`: trimmed, 1–256 characters.
+fn name_param(p: &Value, cmd: &str) -> Result<String> {
+    valid_name(p.get("name"), cmd)
+}
+
+fn valid_name(v: Option<&Value>, cmd: &str) -> Result<String> {
+    let name = v.and_then(Value::as_str).map(str::trim).unwrap_or_default();
+    if name.is_empty() {
+        return Err(bad(cmd, "a TOC style name is a non-empty string"));
+    }
+    if name.chars().count() > MAX_NAME {
+        return Err(bad(cmd, format!("TOC style names are at most {MAX_NAME} characters")));
+    }
+    if designcraft_doc::reserved_toc_style_name(name) {
+        return Err(bad(cmd, format!("`{name}` is the default TOC style's name")));
+    }
+    Ok(name.to_string())
+}
+
+const MAX_ENTRIES: usize = designcraft_doc::MAX_TOC_ENTRIES;
 const MAX_NAME: usize = 256;
 const MAX_TITLE: usize = 1024;
 const MAX_SEPARATOR: usize = 64;
+const MAX_STYLES: usize = designcraft_doc::MAX_TOC_STYLES;
 
-fn entries_param(p: &Value) -> Result<Vec<TocEntry>> {
+fn entries_param(p: &Value, cmd: &str) -> Result<Vec<TocEntry>> {
     let mut entries: Vec<TocEntry> = if let Some(v) = p.get("entries") {
         if v.as_array().is_some_and(|a| a.len() > MAX_ENTRIES) {
-            return Err(bad("toc.generate", format!("at most {MAX_ENTRIES} entries")));
+            return Err(bad(cmd, format!("at most {MAX_ENTRIES} entries")));
         }
-        serde_json::from_value(v.clone()).map_err(|e| bad("toc.generate", e.to_string()))?
+        serde_json::from_value(v.clone()).map_err(|e| bad(cmd, e.to_string()))?
     } else if let Some(a) = p.get("styles").and_then(Value::as_array) {
         if a.len() > MAX_ENTRIES {
-            return Err(bad("toc.generate", format!("at most {MAX_ENTRIES} styles")));
+            return Err(bad(cmd, format!("at most {MAX_ENTRIES} styles")));
         }
         a.iter().enumerate().filter_map(|(i, v)| v.as_str().map(|s| TocEntry::new(s, (i + 1).min(9) as u8))).collect()
     } else {
-        return Err(bad("toc.generate", "give `entries` or `styles`"));
+        return Err(bad(cmd, "give `entries` or `styles`"));
     };
     for e in &mut entries {
         if !(1..=9).contains(&e.level) {
-            return Err(bad("toc.generate", format!("level {} of `{}` is not 1–9", e.level, e.style)));
+            return Err(bad(cmd, format!("level {} of `{}` is not 1–9", e.level, e.style)));
         }
         let names = [&e.entry_style, &e.page_number_style, &e.separator_style];
         if e.style.chars().count() > MAX_NAME || names.iter().any(|n| n.as_ref().is_some_and(|n| n.chars().count() > MAX_NAME)) {
-            return Err(bad("toc.generate", format!("style names are at most {MAX_NAME} characters")));
+            return Err(bad(cmd, format!("style names are at most {MAX_NAME} characters")));
         }
         if let Some(sep) = &mut e.separator {
             if sep.chars().count() > MAX_SEPARATOR {
-                return Err(bad("toc.generate", format!("the separator is at most {MAX_SEPARATOR} characters")));
+                return Err(bad(cmd, format!("the separator is at most {MAX_SEPARATOR} characters")));
             }
             *sep = one_line(sep);
         }
@@ -102,17 +177,17 @@ fn one_line(s: &str) -> String {
     s.chars().map(|c| if matches!(c, '\n' | '\r' | '\u{2029}') { ' ' } else { c }).collect()
 }
 
-fn para_style_exists(d: &Document, name: &str) -> Result<()> {
+fn para_style_exists(d: &Document, name: &str, cmd: &str) -> Result<()> {
     match d.styles.para(name) {
         Some(_) => Ok(()),
-        None => Err(bad("toc.generate", format!("no paragraph style `{name}`"))),
+        None => Err(bad(cmd, format!("no paragraph style `{name}`"))),
     }
 }
 
-fn char_style_exists(d: &Document, name: &str) -> Result<()> {
+fn char_style_exists(d: &Document, name: &str, cmd: &str) -> Result<()> {
     match d.styles.char_style(name) {
         Some(_) => Ok(()),
-        None => Err(bad("toc.generate", format!("no character style `{name}`"))),
+        None => Err(bad(cmd, format!("no character style `{name}`"))),
     }
 }
 
@@ -160,10 +235,10 @@ pub struct Found {
 }
 
 /// Paragraphs in `entries` styles across the document, in page order.
-pub fn collect(d: &Document, entries: &[TocEntry], skip: Option<StoryId>) -> Vec<Found> {
+pub fn collect(d: &Document, entries: &[TocEntry], skip: &[StoryId]) -> Vec<Found> {
     let mut out = Vec::new();
     for (sid, st) in &d.stories {
-        if Some(*sid) == skip || !st.paras.iter().any(|f| entries.iter().any(|e| e.style == f.style)) {
+        if skip.contains(sid) || !st.paras.iter().any(|f| entries.iter().any(|e| e.style == f.style)) {
             continue;
         }
         let cs = compose_story(d, *sid, &ComposeOptions::default());
@@ -239,17 +314,17 @@ fn ensure_styles(d: &mut Document, levels: u8, width: f64) {
 
 /// Rewrite the TOC story; returns the number of entries.
 fn fill(d: &mut Document, toc: &Toc, width: Option<f64>) -> Result<usize> {
-    let found = collect(d, &toc.entries, Some(toc.story));
+    let found = collect(d, &toc.entries, &toc_stories(d));
     let levels = toc.entries.iter().map(|e| e.level).max().unwrap_or(1);
     let width = width.unwrap_or_else(|| {
         d.story(toc.story).and_then(|st| st.frames.first()).and_then(|f| d.item(*f)).map(|i| i.text_area().width()).unwrap_or(300.0)
     });
     ensure_styles(d, levels, width);
     for name in toc.entries.iter().filter_map(|e| e.entry_style.as_deref()).chain(toc.title_style.as_deref()) {
-        para_style_exists(d, name)?;
+        para_style_exists(d, name, "toc.generate")?;
     }
     for name in toc.entries.iter().flat_map(|e| [e.page_number_style.as_deref(), e.separator_style.as_deref()]).flatten() {
-        char_style_exists(d, name)?;
+        char_style_exists(d, name, "toc.generate")?;
     }
     let found = sort_entries(found, &toc.entries);
     let mut text = String::new();
@@ -306,12 +381,22 @@ fn fill(d: &mut Document, toc: &Toc, width: Option<f64>) -> Result<usize> {
         }
     }
     d.prune_story_text_ranges(toc.story);
+    Ok(found.len())
+}
+
+/// Replace the generated PDF bookmarks with those of every table of contents that creates them,
+/// in the order of `Document::tocs`, where the first generated bookmark was.
+fn refresh_bookmarks(d: &mut Document) {
+    let skip = toc_stories(d);
+    let made: Vec<_> = d
+        .tocs
+        .iter()
+        .filter(|t| t.create_bookmarks && d.story(t.story).is_some())
+        .flat_map(|t| bookmarks(&sort_entries(collect(d, &t.entries, &skip), &t.entries)))
+        .collect();
     let insertion = d.bookmarks.iter().position(|b| b.generated_by_toc).unwrap_or(d.bookmarks.len());
     d.bookmarks.retain(|b| !b.generated_by_toc);
-    if toc.create_bookmarks {
-        d.bookmarks.splice(insertion..insertion, bookmarks(&found));
-    }
-    Ok(found.len())
+    d.bookmarks.splice(insertion..insertion, made);
 }
 
 /// Levels are validated to 1–9. Recursion follows strictly increasing levels, including when
@@ -329,26 +414,78 @@ fn bookmarks(found: &[Found]) -> Vec<designcraft_doc::Bookmark> {
     children(&mut found.iter().peekable(), 0)
 }
 
+/// The TOC settings in `p` over those of `base` (a saved TOC style), validated. The name is
+/// left empty.
+fn settings_param(p: &Value, base: Option<&TocStyle>, cmd: &str) -> Result<TocStyle> {
+    let entries = match base {
+        Some(b) if p.get("entries").is_none() && p.get("styles").is_none() => b.entries.clone(),
+        _ => entries_param(p, cmd)?,
+    };
+    if entries.is_empty() {
+        return Err(bad(cmd, "no entries"));
+    }
+    let title = str_param(p, "title").or(base.map(|b| b.title.as_str())).unwrap_or("Contents");
+    if title.chars().count() > MAX_TITLE {
+        return Err(bad(cmd, format!("the title is at most {MAX_TITLE} characters")));
+    }
+    let title_style = match p.get("titleStyle") {
+        Some(_) => str_param(p, "titleStyle").filter(|n| !n.is_empty()).map(str::to_string),
+        None => base.and_then(|b| b.title_style.clone()),
+    };
+    if title_style.as_ref().is_some_and(|n| n.chars().count() > MAX_NAME) {
+        return Err(bad(cmd, format!("style names are at most {MAX_NAME} characters")));
+    }
+    let page_numbers = p.get("pageNumbers").and_then(Value::as_bool).or(base.map(|b| b.page_numbers)).unwrap_or(true);
+    let create_bookmarks = match p.get("createBookmarks") {
+        Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "createBookmarks must be a boolean"))?,
+        None => base.is_some_and(|b| b.create_bookmarks),
+    };
+    Ok(TocStyle { name: String::new(), title: one_line(title), title_style, entries, page_numbers, create_bookmarks })
+}
+
+/// Every paragraph and character style the settings name exists.
+fn styles_exist(d: &Document, t: &TocStyle, cmd: &str) -> Result<()> {
+    let entries = t.entries.iter().map(|e| e.style.as_str());
+    for name in entries.chain(t.entries.iter().filter_map(|e| e.entry_style.as_deref())).chain(t.title_style.as_deref()) {
+        para_style_exists(d, name, cmd)?;
+    }
+    for name in t.entries.iter().flat_map(|e| [e.page_number_style.as_deref(), e.separator_style.as_deref()]).flatten() {
+        char_style_exists(d, name, cmd)?;
+    }
+    Ok(())
+}
+
+/// Validate the settings and save them as a TOC style, replacing one of the same name.
+fn save_style(s: &mut Session, p: &Value) -> Result<Value> {
+    let name = name_param(p, "toc.style.save")?;
+    let style = TocStyle { name: name.clone(), ..settings_param(p, None, "toc.style.save")? };
+    s.edit(|d, _| {
+        styles_exist(d, &style, "toc.style.save")?;
+        match d.toc_styles.iter().position(|t| t.name == name) {
+            Some(i) => d.toc_styles[i] = style,
+            None if d.toc_styles.len() >= MAX_STYLES => return Err(bad("toc.style.save", format!("at most {MAX_STYLES} TOC styles"))),
+            None => d.toc_styles.push(style),
+        }
+        Ok(json!({"name": name, "styles": d.toc_styles.len()}))
+    })
+}
+
 /// Validate the TOC settings and generate its frame, text, and outline in one edit.
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
-    let entries = entries_param(p)?;
-    if entries.is_empty() {
-        return Err(bad("toc.generate", "no entries"));
-    }
-    let title = str_param(p, "title").unwrap_or("Contents");
-    if title.chars().count() > MAX_TITLE {
-        return Err(bad("toc.generate", format!("the title is at most {MAX_TITLE} characters")));
-    }
-    let title = one_line(title);
-    let title_style = str_param(p, "titleStyle").filter(|n| !n.is_empty()).map(str::to_string);
-    if title_style.as_ref().is_some_and(|n| n.chars().count() > MAX_NAME) {
-        return Err(bad("toc.generate", format!("style names are at most {MAX_NAME} characters")));
-    }
-    let page_numbers = p.get("pageNumbers").and_then(Value::as_bool).unwrap_or(true);
-    let create_bookmarks = match p.get("createBookmarks") {
-        Some(v) => v.as_bool().ok_or_else(|| bad("toc.generate", "createBookmarks must be a boolean"))?,
-        None => s.doc()?.doc.toc.as_ref().is_some_and(|t| t.create_bookmarks),
+    let style = match p.get("style") {
+        None | Some(Value::Null) => None,
+        v => Some(valid_name(v, "toc.generate")?),
     };
+    let base = match &style {
+        Some(name) => {
+            let found = s.doc()?.doc.toc_styles.iter().find(|t| &t.name == name).cloned();
+            Some(found.ok_or_else(|| bad("toc.generate", format!("no TOC style `{name}`")))?)
+        }
+        None => None,
+    };
+    let settings = settings_param(p, base.as_ref(), "toc.generate")?;
+    // Omitted, it is the style's setting, else that of the table regenerated.
+    let keep_bookmarks = p.get("createBookmarks").is_none() && base.is_none();
     let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(true);
     let rect = super::rect_param(p, "rect");
     if rect.is_some_and(|r| ![r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()) || r.width() <= 0.0 || r.height() <= 0.0) {
@@ -357,13 +494,18 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let page = p.get("page").and_then(Value::as_u64).map_or(Some(0), |n| usize::try_from(n.max(1) - 1).ok());
     let page = page.ok_or_else(|| bad("toc.generate", "no such page"))?;
     s.edit(|d, sel| {
-        for e in &entries {
-            para_style_exists(d, &e.style)?;
+        for e in &settings.entries {
+            para_style_exists(d, &e.style, "toc.generate")?;
         }
-        // Replace: regenerate the existing TOC story in place; otherwise make a frame.
-        let existing = d.toc.as_ref().map(|t| t.story).filter(|sid| replace && d.story(*sid).is_some());
-        let (story, width) = match existing {
-            Some(sid) => (sid, None),
+        // Tables whose story was deleted can no longer be updated.
+        let live: Vec<Toc> = d.tocs.iter().filter(|t| d.story(t.story).is_some()).cloned().collect();
+        d.tocs = live;
+        // Replace: regenerate in place the table made from the same style, preferring the one at
+        // the selection; otherwise make a frame.
+        let target =
+            if replace { d.toc_at(sel).filter(|&i| d.tocs[i].style == style).or_else(|| d.tocs.iter().position(|t| t.style == style)) } else { None };
+        let (story, width) = match target {
+            Some(i) => (d.tocs[i].story, None),
             None => {
                 let (si, pi) = d.page_loc(page).ok_or_else(|| bad("toc.generate", format!("no page {}", page + 1)))?;
                 let r: Rect = rect.unwrap_or_else(|| d.spreads[si].pages[pi].margin_rect());
@@ -374,9 +516,25 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
                 (sid, w)
             }
         };
-        let toc = Toc { story, title: title.clone(), entries: entries.clone(), page_numbers, title_style: title_style.clone(), create_bookmarks };
+        let create_bookmarks = match target {
+            Some(i) if keep_bookmarks => d.tocs[i].create_bookmarks,
+            _ => settings.create_bookmarks,
+        };
+        let toc = Toc {
+            story,
+            style: style.clone(),
+            title: settings.title.clone(),
+            entries: settings.entries.clone(),
+            page_numbers: settings.page_numbers,
+            title_style: settings.title_style.clone(),
+            create_bookmarks,
+        };
         let n = fill(d, &toc, width)?;
-        d.toc = Some(toc);
+        match target {
+            Some(i) => d.tocs[i] = toc,
+            None => d.tocs.push(toc),
+        }
+        refresh_bookmarks(d);
         Ok(json!({"story": story.0, "entries": n}))
     })
 }
@@ -424,7 +582,7 @@ mod tests {
 
     fn toc_lines(s: &Session) -> Vec<(String, String)> {
         let d = &s.doc().unwrap().doc;
-        let st = d.story(d.toc.as_ref().unwrap().story).unwrap();
+        let st = d.story(d.tocs[0].story).unwrap();
         st.para_ranges().into_iter().zip(&st.paras).map(|(r, f)| (st.text[r].trim_end_matches('\n').to_string(), f.style.clone())).collect()
     }
 
@@ -473,7 +631,7 @@ mod tests {
         let r = s.execute("toc.generate", &json!({"styles": ["Headline"], "page": page, "replace": false})).unwrap();
         assert_ne!(r["story"], first);
         assert_eq!(stories(&s), n + 1);
-        assert_eq!(s.doc().unwrap().doc.toc.as_ref().unwrap().story.0, r["story"].as_u64().unwrap());
+        assert_eq!(s.doc().unwrap().doc.tocs.last().unwrap().story.0, r["story"].as_u64().unwrap());
     }
 
     #[test]
@@ -507,7 +665,7 @@ mod tests {
             let rev = s.doc().unwrap().revision;
             assert!(s.execute("toc.generate", &merge(&p, page)).is_err(), "{p}");
             assert_eq!(s.doc().unwrap().revision, rev, "{p}");
-            assert!(s.doc().unwrap().doc.toc.is_none());
+            assert!(s.doc().unwrap().doc.tocs.is_empty());
         }
     }
 
@@ -538,7 +696,7 @@ mod tests {
     /// The table of contents' character runs as (text, character style), merged by style.
     fn toc_runs(s: &Session) -> Vec<(String, String)> {
         let d = &s.doc().unwrap().doc;
-        let st = d.story(d.toc.as_ref().unwrap().story).unwrap();
+        let st = d.story(d.tocs[0].story).unwrap();
         let mut out: Vec<(String, String)> = Vec::new();
         for (r, f) in st.runs() {
             match out.last_mut() {
@@ -573,7 +731,7 @@ mod tests {
             ]
         };
         assert_eq!(toc_runs(&s), want("Pears"));
-        let e = &s.doc().unwrap().doc.toc.as_ref().unwrap().entries[0];
+        let e = &s.doc().unwrap().doc.tocs[0].entries[0];
         assert_eq!((e.page_number_style.as_deref(), e.separator_style.as_deref()), (Some("Number"), Some("Dots")));
         s.execute("toc.update", &json!({})).unwrap();
         assert_eq!(toc_runs(&s), want("Pears"));
@@ -618,7 +776,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(lines(&s), ["apricot", "Mix", "Bread", "Zucchini", "Zest", "Bake"]);
-        assert!(s.doc().unwrap().doc.toc.as_ref().unwrap().entries[0].sort);
+        assert!(s.doc().unwrap().doc.tocs[0].entries[0].sort);
         // Sections sorted within each chapter only.
         s.execute(
             "toc.generate",
@@ -646,7 +804,7 @@ mod tests {
             .unwrap();
         s.execute("style.character.edit", &json!({"name": "Number", "rename": "Folio"})).unwrap();
         s.execute("style.character.delete", &json!({"name": "Dots"})).unwrap();
-        let e = s.doc().unwrap().doc.toc.as_ref().unwrap().entries[0].clone();
+        let e = s.doc().unwrap().doc.tocs[0].entries[0].clone();
         assert_eq!((e.page_number_style.as_deref(), e.separator_style), (Some("Folio"), None));
         s.execute("toc.update", &json!({})).unwrap();
         assert!(toc_runs(&s).iter().any(|(t, st)| t == "1" && st == "Folio"), "{:?}", toc_runs(&s));
@@ -680,7 +838,7 @@ mod tests {
         // Native storage retains both the option and ownership; old bookmarks default to manual.
         let stored = serde_json::to_value(&s.doc().unwrap().doc).unwrap();
         let back: Document = serde_json::from_value(stored).unwrap();
-        assert!(back.toc.as_ref().unwrap().create_bookmarks);
+        assert!(back.tocs[0].create_bookmarks);
         assert_eq!(back.bookmarks, refreshed);
         let old: designcraft_doc::Bookmark = serde_json::from_value(json!({"name": "Old", "page": 0})).unwrap();
         assert!(!old.generated_by_toc);
@@ -705,6 +863,77 @@ mod tests {
         let old: TocEntry = serde_json::from_value(json!({"style": "Head", "level": 1, "pageNumber": "after"})).unwrap();
         assert_eq!(old, TocEntry::new("Head", 1));
         assert!(serde_json::to_value(&old).unwrap().get("sort").is_none());
+    }
+
+    #[test]
+    fn two_tables_from_two_saved_styles_coexist_and_update_together() {
+        let (mut s, page) = doc_with(&[("Apples", "Head"), ("Figure: a pear", "Caption"), ("Pears", "Head")]);
+        s.execute("toc.style.save", &json!({"name": "Contents", "styles": ["Head"]})).unwrap();
+        s.execute("toc.style.save", &json!({"name": "Figures", "title": "Figures", "styles": ["Caption"], "pageNumbers": false})).unwrap();
+        // Saving leaves the generated styles to `toc.generate`, which sets their tab for the frame it fills.
+        assert!(s.doc().unwrap().doc.styles.para("TOC Title").is_none());
+        let styles = s.execute("toc.styles", &json!({})).unwrap();
+        assert_eq!(styles.as_array().unwrap().len(), 2, "{styles}");
+        let contents = s.execute("toc.generate", &json!({"style": "Contents", "page": page})).unwrap()["story"].as_u64().unwrap();
+        // Nothing selected: no table made from the style, so a new frame.
+        s.execute("edit.deselectAll", &json!({})).unwrap();
+        let figures = s.execute("toc.generate", &json!({"style": "Figures", "page": page})).unwrap()["story"].as_u64().unwrap();
+        assert_ne!(contents, figures, "the second table gets its own frame");
+        let text = |s: &Session, sid: u64| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().text.clone();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.tocs.len(), 2);
+        assert!(d.tocs.iter().any(|t| t.style.as_deref() == Some("Figures") && !t.page_numbers));
+        assert!(text(&s, contents).contains("Pears") && !text(&s, contents).contains("pear\t"));
+        assert!(text(&s, figures).starts_with("Figures") && text(&s, figures).contains("Figure: a pear"));
+        // Regenerating from a style replaces the table made from it, not the other one.
+        s.execute("edit.deselectAll", &json!({})).unwrap();
+        let again = s.execute("toc.generate", &json!({"style": "Contents", "title": "Inside"})).unwrap()["story"].as_u64().unwrap();
+        assert_eq!(again, contents);
+        assert!(text(&s, contents).starts_with("Inside"));
+        // With the contents selected, generating from the other style still replaces that style's table.
+        let frame = s.doc().unwrap().doc.story(StoryId(contents)).unwrap().frames[0];
+        s.execute("selection.set", &json!({"ids": [frame.0]})).unwrap();
+        let other = s.execute("toc.generate", &json!({"style": "Figures", "title": "Pictures"})).unwrap()["story"].as_u64().unwrap();
+        assert_eq!(other, figures);
+        assert!(text(&s, contents).starts_with("Inside") && text(&s, figures).starts_with("Pictures"));
+        assert_eq!(s.doc().unwrap().doc.tocs.len(), 2);
+
+        let body = s.doc().unwrap().doc.stories.iter().find(|(_, st)| st.text.starts_with("Apples")).map(|(id, _)| *id).unwrap();
+        s.execute("story.replaceRange", &json!({"story": body.0, "start": 0, "end": 6, "text": "Plums"})).unwrap();
+        s.execute("story.replaceRange", &json!({"story": body.0, "start": 14, "end": 15, "text": "A"})).unwrap();
+        s.execute("edit.deselectAll", &json!({})).unwrap();
+        let r = s.execute("toc.update", &json!({})).unwrap();
+        assert_eq!(r["tocs"].as_array().unwrap().len(), 2, "{r}");
+        assert!(text(&s, contents).contains("Plums"), "{}", text(&s, contents));
+        assert!(text(&s, figures).contains("Figure: A pear"), "{}", text(&s, figures));
+
+        // Deleting a style leaves its table working.
+        s.execute("toc.style.delete", &json!({"name": "Figures"})).unwrap();
+        assert!(s.doc().unwrap().doc.tocs.iter().all(|t| t.style.as_deref() != Some("Figures")));
+        s.execute("toc.update", &json!({})).unwrap();
+        assert!(text(&s, figures).contains("Figure: A pear"));
+        for bad in [json!({"name": ""}), json!({"name": "x".repeat(300)}), json!({"name": "Nope"})] {
+            assert!(s.execute("toc.style.delete", &bad).is_err(), "{bad}");
+        }
+        for name in ["  ", "[default]", "$id/defaulttocstylename"] {
+            assert!(s.execute("toc.style.save", &json!({"name": name, "styles": ["Head"]})).is_err(), "{name}");
+        }
+        assert!(s.execute("toc.style.save", &json!({"name": "Bad", "styles": ["No Such Style"]})).is_err());
+        assert!(s.execute("toc.generate", &json!({"style": "Figures"})).is_err(), "a deleted style");
+        s.doc().unwrap().doc.check().unwrap();
+    }
+
+    #[test]
+    fn a_document_saved_with_one_toc_object_loads_it() {
+        let (mut s, page) = doc_with(&[("Apples", "Head")]);
+        s.execute("toc.generate", &json!({"page": page, "styles": ["Head"]})).unwrap();
+        let mut v = serde_json::to_value(&s.doc().unwrap().doc).unwrap();
+        let o = v.as_object_mut().unwrap();
+        let tocs = o.remove("tocs").unwrap();
+        assert!(o.get("tocStyles").is_none(), "nothing written without saved styles");
+        o.insert("toc".into(), tocs[0].clone());
+        let old: Document = serde_json::from_value(v).unwrap();
+        assert_eq!(old.tocs, s.doc().unwrap().doc.tocs);
     }
 
     /// `p` with the TOC page added when it is an object and has none.

@@ -8,13 +8,14 @@ use designcraft_color::BlendMode;
 use designcraft_doc::{
     AssetId, Content, Document, Effects, Fill, Guide, GuideSel, Item, ItemId, ItemLoc, Orientation, ParaFormat, Selection, Shape, SpreadRef, Story,
     StoryId, Stroke, TextFrame, TextFrameOptions, TextSel,
+    styles::{BASIC_GRAPHICS_FRAME, BASIC_TEXT_FRAME, NO_OBJECT_STYLE},
 };
 use designcraft_geom::{Affine, Point, Rect, Vec2, shapes};
 use serde_json::{Value, json};
 
 use super::{
-    CommandSpec, bad, bool_or, cmd, f64_or, has_doc, has_selection, has_selection_or_guides, ok, point_param, rect_param, spread_param, str_param,
-    targets,
+    CommandSpec, bad, bool_or, cmd, f64_or, has_doc, has_selection, has_selection_or_guides, has_text_or_selection, ok, point_param, rect_param,
+    spread_param, str_param, targets,
 };
 use crate::{Result, Session};
 
@@ -166,8 +167,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Apply Attributes (Eyedropper)",
             [],
             None,
-            "{from: id, ids?} — copy fill, stroke, corners, opacity, effects, wrap",
-            has_selection,
+            "{from: id, ids?, target?: fill|stroke} — copy fill, stroke, corners, opacity, effects, wrap; with text selected, no ids or id and no objects selected, the text takes from's fill colour (its stroke colour with target stroke)",
+            has_text_or_selection,
             match_attributes
         ),
         cmd!(
@@ -732,7 +733,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Text Wrap",
             ["Window"],
             Some("Cmd+Alt+W"),
-            "{mode?: none|boundingBox|contour|jumpObject|jumpToNextColumn (boundingBox when absent, unless side, contour, insideEdges or threshold is given; null or those: each object's own, unchanged), offset?: number|[t,l,b,r] (a null side keeps each object's own), invert?: bool, side?: bothSides|leftSide|rightSide|towardsSpine|awayFromSpine|largestArea, contour?: boundingBox|graphicFrame|sameAsClipping|alphaChannel, insideEdges?: bool (alphaChannel: text may enter transparent holes), content?: bool (the placed graphic instead of its frame; default: whether the selection is the frame's content), threshold?: 0..254 (alphaChannel: pixels more opaque count; default 25), ids?}; offset or contour drops an imported custom wrap boundary",
+            "{mode?: none|boundingBox|contour|jumpObject|jumpToNextColumn (boundingBox when absent, unless side, contour, insideEdges or threshold is given; null or those: each object's own, unchanged), offset?: number|[t,l,b,r] (a null side keeps each object's own), invert?: bool, side?: bothSides|leftSide|rightSide|towardsSpine|awayFromSpine|largestArea, contour?: boundingBox|graphicFrame|sameAsClipping|alphaChannel|detectEdges, insideEdges?: bool (alphaChannel, detectEdges: text may enter transparent or light holes), content?: bool (the placed graphic instead of its frame; default: whether the selection is the frame's content), threshold?: 0..254 (alphaChannel: pixels more opaque count; detectEdges: pixels darker than 255 − threshold over white count; default 25), ids?}; offset or contour drops an imported custom wrap boundary",
             has_selection,
             text_wrap
         ),
@@ -2761,9 +2762,16 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| bad("object.textWrap", "unknown side"))?),
         None => None,
     };
-    // Alpha contours use the document's traced image mask; other unsupported contour types are rejected.
+    // Alpha Channel and Detect Edges contours follow an outline the engine traces from the image;
+    // image paths aren't read, so that type is rejected.
     let contour = match p.get("contour").map(|v| serde_json::from_value::<ContourType>(v.clone())) {
-        Some(Ok(c @ (ContourType::BoundingBox | ContourType::GraphicFrame | ContourType::SameAsClipping | ContourType::AlphaChannel))) => Some(c),
+        Some(Ok(
+            c @ (ContourType::BoundingBox
+            | ContourType::GraphicFrame
+            | ContourType::SameAsClipping
+            | ContourType::AlphaChannel
+            | ContourType::DetectEdges),
+        )) => Some(c),
         Some(_) => return Err(bad("object.textWrap", "unsupported contour type")),
         None => None,
     };
@@ -2867,10 +2875,33 @@ fn corner_options(s: &mut Session, p: &Value) -> Result<Value> {
     )
 }
 
-/// `object.matchAttributes`: the selected objects (or `ids`) take `from`'s appearance.
+/// `object.matchAttributes`: the selected objects (or `ids`) take `from`'s appearance. With text
+/// or table cells selected and no `ids` or `id` (the Eyedropper from the Type tool), the text takes
+/// `from`'s fill colour, or its stroke colour with `target: "stroke"`.
 pub(super) fn match_attributes(s: &mut Session, p: &Value) -> Result<Value> {
-    let from = super::id_param(p, "from").ok_or_else(|| bad("object.matchAttributes", "missing from"))?;
+    const ID: &str = "object.matchAttributes";
+    let from = super::id_param(p, "from").ok_or_else(|| bad(ID, "missing from"))?;
     let src = s.doc()?.doc.item(from).cloned().ok_or(designcraft_doc::DocError::NoItem(from))?;
+    let st = s.doc()?;
+    if p.get("ids").is_none()
+        && p.get("id").is_none()
+        && st.selection.items.is_empty()
+        && (st.selection.text.is_some() || st.selection.cells.is_some())
+    {
+        let stroke = str_param(p, "target") == Some("stroke");
+        let (swatch, tint) = if stroke { (&src.stroke.swatch, src.stroke.tint) } else { (&src.fill.swatch, src.fill.tint) };
+        // A stroke of no weight shows nothing to pick up.
+        if swatch.is_empty() || (if stroke { src.stroke.is_none() } else { src.fill.is_none() }) {
+            return Err(bad(ID, if stroke { "the clicked object has no stroke colour" } else { "the clicked object has no fill colour" }));
+        }
+        // A shape can still name a deleted swatch; say so here, not as the text command's error.
+        if st.doc.swatch(swatch).is_none() {
+            let which = if stroke { "stroke" } else { "fill" };
+            return Err(bad(ID, format!("the clicked object's {which} swatch `{swatch}` is no longer in the document")));
+        }
+        let attrs = if stroke { json!({"stroke": swatch, "strokeTint": tint}) } else { json!({"fill": swatch, "fillTint": tint}) };
+        return crate::cmd::text::format_chars(s, &attrs);
+    }
     set_flag(
         s,
         p,
@@ -3187,11 +3218,42 @@ fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                     if let Some(it) = d.item_mut(*id) {
                         it.content = Content::Unassigned;
+                        // A text frame made a graphic frame shows the empty graphic frame's X,
+                        // unless it carries a style of its own.
+                        if t == "graphic" && takes_graphic_x(it) {
+                            it.object_style = BASIC_GRAPHICS_FRAME.into();
+                        }
+                        // Unassigned leaves the frame with no X, picked by its outline.
+                        if t == "unassigned" {
+                            it.graphic_type = false;
+                            if it.is_empty_graphic_frame() {
+                                it.object_style = NO_OBJECT_STYLE.into();
+                            }
+                        }
                     }
                 }
                 ("graphic" | "unassigned", Some(Content::Graphic(_))) if t == "unassigned" => {
                     if let Some(it) = d.item_mut(*id) {
                         it.content = Content::Unassigned;
+                        it.graphic_type = false;
+                        if it.is_empty_graphic_frame() {
+                            it.object_style = NO_OBJECT_STYLE.into();
+                        }
+                    }
+                }
+                // An empty frame's content type lives in its object style: the graphic frame's
+                // style draws the X and takes clicks across the frame, none leaves only its lines.
+                ("unassigned", Some(Content::Unassigned)) => {
+                    if let Some(it) = d.item_mut(*id) {
+                        it.graphic_type = false;
+                        if it.is_empty_graphic_frame() {
+                            it.object_style = NO_OBJECT_STYLE.into();
+                        }
+                    }
+                }
+                ("graphic", Some(Content::Unassigned)) => {
+                    if let Some(it) = d.item_mut(*id).filter(|it| takes_graphic_x(it)) {
+                        it.object_style = BASIC_GRAPHICS_FRAME.into();
                     }
                 }
                 _ => {}
@@ -3199,6 +3261,12 @@ fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
         }
         ok()
     })
+}
+
+/// Whether Content › Graphic on an empty frame gives it the empty graphic frame's style (and its X):
+/// a closed path, picked across its area, with no style of its own.
+fn takes_graphic_x(it: &Item) -> bool {
+    it.path.is_closed() && it.path.encloses_area() && [NO_OBJECT_STYLE, BASIC_TEXT_FRAME].contains(&it.object_style.as_str())
 }
 
 /// The most columns a text frame takes.
@@ -3953,11 +4021,12 @@ fn fit_text_anchors(tf: &TextFrame, ref_pt: Option<usize>) -> FitAnchors {
 
 /// The side a width fit without a reference point keeps fixed: the side every line is set
 /// against, so centred or right-aligned text stays where it is and the frame closes in around it
-/// from both sides or from the left. Mixed or left-aligned text keeps the left edge.
+/// from both sides or from the left. Mixed or left-aligned text keeps the left edge, and so does a
+/// line the compositor set from the left edge of its measure because it doesn't fit there.
 fn aligned_side(d: &Document, story: &designcraft_doc::Story, lines: &[designcraft_compose::Line]) -> FitSide {
     use designcraft_doc::Align;
     let side = |l: &designcraft_compose::Line| {
-        let Some(pf) = story.paras.get(l.para) else { return FitSide::Start };
+        let Some(pf) = story.paras.get(l.para).filter(|_| !l.pinned_to_start) else { return FitSide::Start };
         match d.styles.resolve_para(pf).0.align {
             Align::Center => FitSide::Center,
             Align::CenterJustified if l.last_in_para => FitSide::Center,
@@ -4011,15 +4080,20 @@ fn line_h_indents_raw(d: &Document, story: &designcraft_doc::Story, para_idx: us
     if pp.direction == designcraft_doc::TextDirection::RightToLeft { (left, finite(right + first)) } else { (finite(left + first), right) }
 }
 
+/// Whether the paragraph's alignment centres this line.
+fn line_is_centred(d: &Document, story: &designcraft_doc::Story, l: &designcraft_compose::Line) -> bool {
+    use designcraft_doc::Align;
+    let Some(pf) = story.paras.get(l.para) else { return false };
+    let (pp, _) = d.styles.resolve_para(pf);
+    pp.align == Align::Center || pp.align == Align::CenterJustified && l.last_in_para
+}
+
 /// How far an overfull centred line hangs out left of its measure (the slot within the indents
 /// `ind_l` and `ind_r`): as far as it hangs out on the right. Zero for any other line, also one
 /// whose glyphs sit left of the slot for another reason (a negative first-line indent, optical
-/// margin alignment).
+/// margin alignment) and one set from the start of its measure.
 fn centred_overhang(d: &Document, story: &designcraft_doc::Story, l: &designcraft_compose::Line, ind_l: f64, ind_r: f64) -> f64 {
-    use designcraft_doc::Align;
-    let Some(pf) = story.paras.get(l.para) else { return 0.0 };
-    let (pp, _) = d.styles.resolve_para(pf);
-    if !(pp.align == Align::Center || pp.align == Align::CenterJustified && l.last_in_para) {
+    if l.pinned_to_start || !line_is_centred(d, story, l) {
         return 0.0;
     }
     let left = l.x0 + ind_l - l.glyphs.iter().filter(|g| g.visible).map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min);
@@ -4102,8 +4176,10 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
                 let (ind_l, ind_r) = line_h_indents(d, story, l.para, first_in_para);
                 // A centred line sits in its slot, which a negative indent moves off the frame's
                 // centre by half the indent. Measuring the indent as if it were as positive keeps
-                // the frame wide enough for the line to stay inside it, in place.
-                let (span_l, span_r) = if side_x == FitSide::Center {
+                // the frame wide enough for the line to stay inside it, in place. An explicit centre
+                // reference point keeps the frame's centre whatever the alignment, so a line that
+                // isn't centred measures the indents as set.
+                let (span_l, span_r) = if side_x == FitSide::Center && (ref_pt.is_none() || line_is_centred(d, story, l)) {
                     let (raw_l, raw_r) = line_h_indents_raw(d, story, l.para, first_in_para);
                     (raw_l.abs(), raw_r.abs())
                 } else {
@@ -8310,6 +8386,130 @@ mod fit_text_frame_tests {
         for (a, b) in before.iter().zip(after.iter()) {
             assert!((a - b).abs() < 1e-6, "baseline-grid line shifted: {before:?} -> {after:?}");
         }
+    }
+
+    #[test]
+    fn fit_frame_to_content_keeps_overfull_centred_and_right_aligned_content_in_place() {
+        // An overfull table at any alignment, and an overfull right-aligned word, start at the
+        // frame's left edge, so the fit keeps that edge instead of the aligned side.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let left_edge = |s: &Session, id: ItemId| {
+            let d = &s.doc().unwrap().doc;
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let cs = s.cache.get(d, sid, None);
+            let ft = cs.frame(id).unwrap();
+            ft.tables.first().map_or_else(|| ft.lines[0].glyphs.iter().map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min), |t| t.rect.x0)
+        };
+        for (align, table, text) in
+            [("center", true, ""), ("right", true, ""), ("right", false, "PAGELAYOUT"), ("rightJustified", false, "PAGE LAYOUT")]
+        {
+            let id = frame(&mut s, [100.0, 100.0, 130.0, 300.0], text);
+            s.execute("type.para", &json!({"attrs": {"align": align}})).unwrap();
+            if table {
+                let sid = s.doc().unwrap().doc.item(id).unwrap().text_frame().unwrap().story;
+                s.execute("text.select", &json!({"story": sid.0, "anchor": 0})).unwrap();
+                s.execute("table.insert", &json!({"rows": 1, "cols": 2, "width": 100.0})).unwrap();
+            } else {
+                s.execute("type.char", &json!({"attrs": {"noBreak": true}})).unwrap();
+            }
+            let before = left_edge(&s, id);
+            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+            let after = left_edge(&s, id);
+            assert!((after - before).abs() < 0.01, "{align} table={table}: moved from {before} to {after}, frame {:?}", bounds(&s, id));
+        }
+    }
+
+    #[test]
+    fn fit_frame_to_content_keeps_an_overfull_centred_line_with_a_leading_tab_in_place() {
+        // The line hangs out on both sides of its measure, so the fit keeps its centre.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 130.0, 300.0], "\tPAGELAYOUT");
+        s.execute("type.para", &json!({"attrs": {"align": "center"}})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"noBreak": true}})).unwrap();
+        let ink = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let cs = s.cache.get(d, sid, None);
+            let g = &cs.frame(id).unwrap().lines[0].glyphs;
+            g.iter().filter(|g| g.visible).map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min)
+        };
+        let before = ink(&s);
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+        let after = ink(&s);
+        assert!((after - before).abs() < 0.01, "moved from {before} to {after}, frame {:?}", bounds(&s, id));
+    }
+
+    #[test]
+    fn fit_frame_to_content_closes_in_on_right_aligned_text_with_optical_margin_alignment() {
+        // The final full stop hangs past the frame's right edge on purpose: the line fits.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "Hello.");
+        s.execute("type.para", &json!({"attrs": {"align": "right", "opticalMargin": true}})).unwrap();
+        let fit = |s: &mut Session| {
+            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "width", "ids": [id.0]})).unwrap();
+            bounds(s, id)
+        };
+        let first = fit(&mut s);
+        let second = fit(&mut s);
+        assert!(first.x1 == 500.0 && first.width() < 400.0, "{first:?}");
+        assert!(second.width() <= first.width() + 0.01, "{first:?} -> {second:?}");
+    }
+
+    #[test]
+    fn fit_frame_to_content_keeps_the_right_edge_of_short_right_aligned_text_with_a_hanging_mark() {
+        // The full stop hangs out past the right edge on purpose; the line fits, so the frame
+        // closes in on its text and the glyphs stay where they are.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "SHORT.");
+        s.execute("type.para", &json!({"attrs": {"align": "right", "opticalMargin": true}})).unwrap();
+        let ink = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let cs = s.cache.get(d, sid, None);
+            let g = &cs.frame(id).unwrap().lines[0].glyphs;
+            g.iter().filter(|g| g.visible).map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min)
+        };
+        let before = ink(&s);
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "width", "ids": [id.0]})).unwrap();
+        let b = bounds(&s, id);
+        assert!(b.width() < 300.0, "{b:?}");
+        assert!((ink(&s) - before).abs() < 0.01, "moved from {before} to {}, frame {b:?}", ink(&s));
+    }
+
+    #[test]
+    fn fit_frame_to_content_about_the_centre_keeps_a_centred_line_with_a_hanging_indent_inside() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "PAGELAYOUT");
+        s.execute("type.para", &json!({"attrs": {"align": "center", "firstLineIndent": -12.0}})).unwrap();
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "width", "ref": 4, "ids": [id.0]})).unwrap();
+        let b = bounds(&s, id);
+        let d = &s.doc().unwrap().doc;
+        let sid = d.item(id).unwrap().text_frame().unwrap().story;
+        let cs = s.cache.get(d, sid, None);
+        let left = cs.frame(id).unwrap().lines[0].glyphs.iter().filter(|g| g.visible).map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min);
+        assert!(left >= b.x0 - 0.01, "line starts at {left}, frame {b:?}");
+    }
+
+    #[test]
+    fn fit_frame_to_content_about_the_centre_measures_a_hanging_indent_as_set() {
+        // Left-aligned text with an explicit centre reference point: a negative first-line indent
+        // hangs the line out of the frame and adds no width.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let fitted = |s: &mut Session, attrs: Value| {
+            let id = frame(s, [100.0, 100.0, 500.0, 300.0], "PAGELAYOUT");
+            s.execute("type.para", &json!({ "attrs": attrs })).unwrap();
+            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "width", "ref": 4, "ids": [id.0]})).unwrap();
+            bounds(s, id)
+        };
+        let plain = fitted(&mut s, json!({}));
+        let hanging = fitted(&mut s, json!({"firstLineIndent": -12.0}));
+        assert!(hanging.width() < plain.width() + 0.5, "{hanging:?} {plain:?}");
     }
 
     #[test]

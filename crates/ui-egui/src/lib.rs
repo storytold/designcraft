@@ -401,6 +401,8 @@ pub struct DesignApp {
     /// the geometry a test needs to say whether the keyboard landed on the component or beside it.
     pub(crate) framework_opacity_component_stops: Vec<(usize, egui::Rect)>,
     pub(crate) updates_rt: updates_ui::Runtime,
+    /// What the Data Merge panel's last command reported (a refusal or warnings), shown in the panel.
+    pub(crate) data_merge_notice: Option<panels::datamerge::Notice>,
 }
 
 /// The preview a panel opened with `edit.preview`: it stays open while a panel holds it each frame.

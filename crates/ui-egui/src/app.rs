@@ -200,6 +200,7 @@ impl DesignApp {
             cursors: cursors::Images::default(),
             live_preview: LivePreview::default(),
             updates_rt: updates_ui::Runtime::default(),
+            data_merge_notice: None,
         }
     }
 
@@ -236,6 +237,9 @@ impl DesignApp {
             }
             let _ = designcraft_color::cms::set_active(&known);
         }
+        // Documents opened before the settings were applied (from the command line) have Detect
+        // Edges outlines traced under the defaults.
+        self.session.refresh_colour_outlines();
     }
 
     /// Queue and deadline work, run once per app callback.
