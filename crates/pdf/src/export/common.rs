@@ -37,7 +37,8 @@ pub(crate) fn q(v: f32) -> u8 {
 pub(crate) fn regular(c: &Color, out: ColorOut<'_>) -> krilla::color::RegularColor {
     use krilla::color::RegularColor as R;
     let c = &out.resolve(c);
-    if out.rgb_only && matches!(c, Color::Cmyk { .. }) {
+    // Into sRGB, RGB comes from the working RGB too.
+    if out.rgb_only && (matches!(c, Color::Cmyk { .. }) || out.srgb && matches!(c, Color::Rgb { .. })) {
         let [r, g, b] = c.to_rgb();
         return R::Rgb(rgb::Color::new(q(r), q(g), q(b)));
     }

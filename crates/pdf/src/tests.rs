@@ -2875,8 +2875,8 @@ fn color_conversion_to_destination_makes_cmyk() {
     assert!(export_pdf(&g, &Cache::new(), &PdfOptions { output: bad, ..Default::default() }).is_err());
 }
 
-/// Output into sRGB (the Screen and Email preset): CMYK and spot swatches, a gradient with a spot
-/// stop and a CMYK TIFF are written as RGB, so the file has no DeviceCMYK, no ink and no
+/// Output into sRGB (the Screen and Email preset): CMYK and spot swatches, a gradient from grey to
+/// a spot stop and a CMYK TIFF are written as RGB, without a mixed-space warning, so the file has no DeviceCMYK, no ink and no
 /// `/DefaultCMYK`, even in a document that blends in CMYK. Without the conversion the same
 /// document carries them, and PDF/X leaves the sRGB destination out.
 #[test]
@@ -2893,7 +2893,7 @@ fn srgb_output_writes_no_cmyk_and_no_cmyk_profile() {
         hidden: false,
     });
     let mut gradient = designcraft_color::Gradient::default();
-    gradient.stops[0].color = Color::cmyk(0.0, 0.0, 0.0, 1.0);
+    gradient.stops[0].color = Color::Gray { k: 0.8 };
     gradient.stops[1].color = gold;
     gradient.stops[1].swatch = Some("Gold".into());
     d.swatches.push(Swatch { name: "Blend".into(), value: SwatchValue::Gradient { gradient }, locked: false, named: true, hidden: false });
@@ -2908,7 +2908,9 @@ fn srgb_output_writes_no_cmyk_and_no_cmyk_profile() {
 
     let srgb =
         PdfOptions { output: convert(ColorConversion::Destination, Some(designcraft_color::cms::SRGB)), compress: false, ..Default::default() };
-    let screen = export_pdf(&d, &Cache::new(), &srgb).unwrap();
+    let report = export_pdf_with_report(&d, &Cache::new(), &srgb).unwrap();
+    assert!(!report.warnings.iter().any(|w| w.contains("mixed color spaces")), "{:?}", report.warnings);
+    let screen = report.bytes;
     assert_eq!(inks(&screen), (false, false, false), "DeviceCMYK, /DefaultCMYK, an ink");
     let print = export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, ..Default::default() }).unwrap();
     assert_eq!(inks(&print), (true, true, true), "DeviceCMYK, /DefaultCMYK, an ink");

@@ -183,9 +183,11 @@ pub(crate) fn migrate_pdf_compression(saved: &mut Value) {
 /// `"PDF/X-1a:2003"`, active for scripted `app.exportPdf`). `saved_preset` is the preset the
 /// file names, which `pdf.preset` may no longer be.
 fn migrate_pdf_export(pdf: &mut crate::PdfExportSettings, saved_preset: &str, global_flattener: &str) {
-    // Screen and Email converts to sRGB; settings saved before it did still name the preset only
-    // when untouched since, so they take its conversion.
-    if pdf.preset == "Screen and Email" && matches!(pdf.color_conversion.as_str(), "" | "none") {
+    // Screen and Email converts to sRGB. Settings saved before it did name the preset only when
+    // untouched since it was picked, with whatever conversion was set before, so they take it.
+    if pdf.preset == "Screen and Email"
+        && (matches!(pdf.color_conversion.as_str(), "" | "none") || pdf.destination.trim() != designcraft_color::cms::SRGB)
+    {
         pdf.color_conversion = "destination".into();
         pdf.destination = designcraft_color::cms::SRGB.into();
     }

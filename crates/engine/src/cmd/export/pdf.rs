@@ -622,6 +622,26 @@ mod print_group_tests {
         s
     }
 
+    /// RGB exports (Output into sRGB, PDF/A) blend in RGB, also in a document that blends in CMYK.
+    #[test]
+    fn rgb_exports_blend_in_rgb() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("edit.transparencyBlendSpace", &json!({"space": "cmyk"})).unwrap();
+        s.execute("frame.create", &json!({"rect": [10, 10, 90, 40]})).unwrap();
+        s.execute("object.fill", &json!({"swatch": "[Black]"})).unwrap();
+        s.execute("object.opacity", &json!({"opacity": 0.5})).unwrap();
+        let groups = |s: &mut Session, p: serde_json::Value| {
+            let r = s.execute("file.exportPdf", &p).unwrap();
+            let t = String::from_utf8_lossy(&base64_decode(r["base64"].as_str().unwrap())).into_owned();
+            (t.contains("/S/Transparency/CS/DeviceCMYK"), t.contains("/S/Transparency/CS/DeviceRGB"))
+        };
+        assert!(groups(&mut s, json!({})).0, "print output blends in CMYK");
+        let srgb = json!({"output": {"conversion": "destination", "destination": designcraft_color::cms::SRGB}});
+        assert_eq!(groups(&mut s, srgb), (false, true), "sRGB: (CMYK group, RGB group)");
+        assert_eq!(groups(&mut s, json!({"standard": "a2b"})), (false, true), "PDF/A: (CMYK group, RGB group)");
+    }
+
     /// A placed PDF's transparency group blends in CMYK in a print document and in RGB in a
     /// screen one.
     #[test]

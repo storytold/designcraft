@@ -430,12 +430,18 @@ fn export_pdf_compression_of_earlier_settings_is_migrated() {
     assert_eq!(pdf.mono_ppi.as_str(), "1200");
 }
 
-/// Screen and Email settings saved before the preset converted to sRGB take its conversion; Custom
-/// settings keep theirs.
+/// Screen and Email settings saved before the preset converted to sRGB take its conversion, also
+/// over a CMYK conversion the preset used to leave as it was; Custom settings keep theirs.
 #[test]
 fn saved_screen_and_email_settings_convert_to_srgb() {
-    let pdf = read_pdf_export(json!({ "preset": "Screen and Email", "colorConversion": "none" }));
-    assert_eq!((pdf.color_conversion.as_str(), pdf.destination.as_str()), ("destination", designcraft_color::cms::SRGB));
+    for old in [json!("none"), json!({"conversion": "preserveNumbers", "destination": designcraft_color::cms::GENERIC_CMYK})] {
+        let saved = match &old {
+            serde_json::Value::String(c) => json!({ "preset": "Screen and Email", "colorConversion": c }),
+            o => json!({ "preset": "Screen and Email", "colorConversion": o["conversion"], "destination": o["destination"] }),
+        };
+        let pdf = read_pdf_export(saved);
+        assert_eq!((pdf.color_conversion.as_str(), pdf.destination.as_str()), ("destination", designcraft_color::cms::SRGB), "{old}");
+    }
     let pdf = read_pdf_export(json!({ "preset": "Custom", "colorConversion": "none" }));
     assert_eq!(pdf.color_conversion, "none");
 }
