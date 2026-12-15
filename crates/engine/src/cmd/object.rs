@@ -741,7 +741,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Fitting",
             ["Object", "Fitting"],
             None,
-            "{mode: fillProportionally (preserves aspect ratio, covers frame, clips overflow)|fitProportionally (preserves aspect ratio, shows whole image, may leave empty space)|fitContentToFrame (stretches content to frame)|centerContent (keeps current size, positions at fitting alignment)|fitFrameToContent (resizes frame to content), axis?: both|height|width (frame-local sides Fit Frame to Content moves; default both), ref?: 0..8 (reference point 0..=8, row-major from top-left, kept fixed when fitting text frames; default follows vertical justification), ids?} — locked objects and objects on locked layers are left as they are",
+            "{mode: fillProportionally (preserves aspect ratio, covers frame, clips overflow)|fitProportionally (preserves aspect ratio, shows whole image, may leave empty space)|fitContentToFrame (stretches content to frame)|centerContent (keeps current size, positions at fitting alignment)|fitFrameToContent (resizes frame to content), axis?: both|height|width (frame-local sides Fit Frame to Content moves; default both), ref?: 0..8 (reference point 0..=8, row-major from top-left, kept fixed when fitting text frames; default follows vertical justification and the text's alignment), ids?} — locked objects and objects on locked layers are left as they are",
             has_selection,
             fit
         ),
@@ -3813,7 +3813,7 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum FitSide {
     Start,
     Center,
@@ -3841,6 +3841,26 @@ fn fit_text_anchors(tf: &TextFrame, ref_pt: Option<usize>) -> FitAnchors {
         designcraft_doc::VerticalJustification::Top | designcraft_doc::VerticalJustification::Justify => FitSide::Start,
     };
     FitAnchors { x: FitSide::Start, y }
+}
+
+/// The side a width fit without a reference point keeps fixed: the side every line is set
+/// against, so centred or right-aligned text stays where it is and the frame closes in around it
+/// from both sides or from the left. Mixed or left-aligned text keeps the left edge.
+fn aligned_side(d: &Document, story: &designcraft_doc::Story, lines: &[designcraft_compose::Line]) -> FitSide {
+    use designcraft_doc::Align;
+    let side = |l: &designcraft_compose::Line| {
+        let Some(pf) = story.paras.get(l.para) else { return FitSide::Start };
+        match d.styles.resolve_para(pf).0.align {
+            Align::Center => FitSide::Center,
+            Align::CenterJustified if l.last_in_para => FitSide::Center,
+            Align::Right => FitSide::End,
+            Align::RightJustified if l.last_in_para => FitSide::End,
+            _ => FitSide::Start,
+        }
+    };
+    let mut sides = lines.iter().map(side);
+    let first = sides.next().unwrap_or(FitSide::Start);
+    if sides.all(|s| s == first) { first } else { FitSide::Start }
 }
 
 fn anchored_span(start: f64, end: f64, size: f64, side: FitSide) -> (f64, f64) {
@@ -3901,7 +3921,7 @@ fn centred_overhang(d: &Document, story: &designcraft_doc::Story, l: &designcraf
 
 /// The inner rectangle that fits text frame `id` to its text (Fit Frame to Content): the smallest
 /// fitting height and column width (`width`, one column only), including insets, keeping `ref_pt`
-/// (or, when omitted, the vertical edge implied by vertical justification) fixed. Overset text
+/// (or, when omitted, the edges implied by vertical justification and the text's alignment) fixed. Overset text
 /// grows the frame first. None for frames that aren't horizontal text frames, have no text, or are
 /// threaded on to another frame, and for auto-size frames, which already fit their text around
 /// their reference point.
@@ -3962,7 +3982,8 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
     if width && tf.options.columns <= 1 {
         let cs = compose(out);
         if let Some(ft) = cs.frame(id) {
-            let measure_start = !matches!(anchors.x, FitSide::Start);
+            let side_x = if ref_pt.is_some() { anchors.x } else { aligned_side(d, story, &ft.lines) };
+            let measure_start = !matches!(side_x, FitSide::Start);
             let mut lo = f64::INFINITY;
             let mut hi = f64::NEG_INFINITY;
             for l in &ft.lines {
@@ -3997,13 +4018,12 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
                     hi = hi.max(t.rect.x1 + ind_r);
                 }
             }
-            // Keep measuring from out.x0 when left-anchored or when `ref` is omitted so menu
-            // Fit Frame to Content does not shift right- or center-aligned text leftward.
+            // Left-anchored, the frame keeps its left edge, so the span starts there.
             let start = if measure_start && lo.is_finite() { lo - inset_l } else { out.x0 };
             if hi.is_finite() && start.is_finite() {
                 let span_w = (hi - start + inset_r + 0.001).max(1.0);
                 if span_w.is_finite() {
-                    out = rect_with_width(out, span_w, anchors.x);
+                    out = rect_with_width(out, span_w, side_x);
                 }
             }
         }
@@ -7717,6 +7737,30 @@ mod fit_text_frame_tests {
     }
 
     #[test]
+    fn fit_frame_to_content_closes_in_on_a_centred_title() {
+        // The menu, shortcut and buttons pass no reference point: a centred title keeps its place
+        // and the frame closes in on it from both sides, so the frame centres the visible text.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "Title");
+        s.execute("type.para", &json!({"attrs": {"align": "center"}})).unwrap();
+        let ink = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let cs = s.cache.get(d, sid, None);
+            let g = &cs.frame(id).unwrap().lines[0].glyphs;
+            (g.first().unwrap().x, g.last().map(|g| g.x + g.adv).unwrap())
+        };
+        let (l0, r0) = ink(&s);
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+        let b = bounds(&s, id);
+        let (l1, r1) = ink(&s);
+        assert!((l1 - l0).abs() < 0.01 && (r1 - r0).abs() < 0.01, "the title moved: {l0}..{r0} -> {l1}..{r1}");
+        assert!(b.x0 > 100.0 && b.x1 < 500.0, "closes in from both sides: {b:?}");
+        assert!(((b.x0 + b.x1) * 0.5 - (l1 + r1) * 0.5).abs() < 0.5, "centred on its text: {b:?} {l1}..{r1}");
+    }
+
+    #[test]
     fn fit_frame_to_content_counts_both_sides_of_an_overfull_centred_line() {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
@@ -7727,7 +7771,8 @@ mod fit_text_frame_tests {
         let narrow = frame(&mut s, [100.0, 100.0, 130.0, 300.0], "INDESIGN");
         s.execute("type.para", &json!({"attrs": {"align": "center"}})).unwrap();
         s.execute("type.char", &json!({"attrs": {"noBreak": true}})).unwrap();
-        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [narrow.0]})).unwrap();
+        // Left edge kept (ref 0): the frame grows right by what the word hangs out on both sides.
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ref": 0, "ids": [narrow.0]})).unwrap();
         let b = bounds(&s, narrow);
         assert!(b.x0 == 100.0 && (b.width() - word).abs() < 0.5, "{b:?} {word}");
     }
@@ -7741,7 +7786,7 @@ mod fit_text_frame_tests {
         let fitted = |s: &mut Session, attrs: Value| {
             let id = frame(s, [100.0, 100.0, 500.0, 300.0], "INDESIGN");
             s.execute("type.para", &json!({ "attrs": attrs })).unwrap();
-            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ref": 0, "ids": [id.0]})).unwrap();
             let d = s.doc().unwrap().doc.clone();
             let sid = d.item(id).unwrap().text_frame().unwrap().story;
             let end = s.cache.get(&d, sid, None).frame(id).unwrap().lines[0].end_x;
@@ -7934,7 +7979,7 @@ mod fit_text_frame_tests {
             assert!((fb.y0 - 100.0).abs() < 1e-9 && fb.height() < 100.0, "{vj}: {fb:?}");
         }
 
-        // Right-aligned text fitted without ref keeps its right edge (does not shift left).
+        // Right-aligned text fitted without ref keeps its right edge and place; the frame closes in from the left.
         let right = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "SHORT");
         s.execute("type.para", &json!({"attrs": {"align": "right"}})).unwrap();
         s.execute("object.textFrameOptions", &json!({"ids": [right.0], "verticalJustification": "bottom"})).unwrap();
@@ -7943,7 +7988,10 @@ mod fit_text_frame_tests {
         s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "both", "ids": [right.0]})).unwrap();
         let rb = bounds(&s, right);
         let after_x0 = s.cache.get(&s.doc().unwrap().doc, right_sid, None).frame(right).unwrap().lines[0].glyphs[0].x;
-        assert!((rb.x1 - 500.001).abs() < 1e-6 && (after_x0 - glyph_x0).abs() < 0.002, "right-aligned text moved: {rb:?}, {glyph_x0} -> {after_x0}");
+        assert!(
+            (rb.x1 - 500.0).abs() < 1e-6 && rb.width() < 200.0 && (after_x0 - glyph_x0).abs() < 0.002,
+            "right-aligned text moved: {rb:?}, {glyph_x0} -> {after_x0}"
+        );
 
         // Rotated 90° bottom-aligned frame: fitting keeps its local bottom-center pinned in spread space.
         let rot = frame(&mut s, [200.0, 100.0, 500.0, 300.0], "Rotated bottom");
