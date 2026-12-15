@@ -3709,3 +3709,161 @@ fn dialog_number_fields_are_named_from_translated_captions() {
         }
     }
 }
+
+/// The booklet paper's orientation starts as the printer spread's (two tall pages stay portrait) and
+/// follows the Space Between Pages until the user picks one, unless the dialog was opened with one.
+#[test]
+fn print_booklet_orientation_starts_as_the_printer_spreads() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 100, "height": 300, "pages": 4})).unwrap();
+    let a4 = |app: &mut DesignApp, p: Value| {
+        open_print_booklet(app, &p).unwrap();
+        setup_fields(app, json!({"paper": "A4"}));
+        print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap()["orientation"].clone()
+    };
+    assert_eq!(a4(&mut app, json!({})), Value::Null, "the default orientation is the engine's");
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("orientation"), "portrait", "a 200 x 300 pt spread is portrait");
+    assert_eq!(a4(&mut app, json!({"orientation": "landscape"})), json!("landscape"), "a chosen orientation stays");
+    // A wider gap makes the spread landscape: the default follows it, a picked orientation doesn't.
+    open_print_booklet(&mut app, &json!({})).unwrap();
+    setup_fields(&mut app, json!({"paper": "A4", "spaceBetween": "150 pt"}));
+    let mut d = app.ui.dialog.take().unwrap();
+    sync_booklet_orientation(&app, &mut d);
+    assert_eq!(d.s("orientation"), "landscape");
+    assert_eq!(print_booklet_params(&d).unwrap().get("orientation"), None);
+    assert_eq!(print_booklet_params(&d).unwrap()["spaceBetween"], json!(150.0));
+    d.fields.insert("orientation".into(), json!("portrait"));
+    d.fields.insert("spaceBetween".into(), json!("0 pt"));
+    sync_booklet_orientation(&app, &mut d);
+    assert_eq!(print_booklet_params(&d).unwrap()["orientation"], json!("portrait"));
+}
+
+/// Print Booklet's OK refuses a paper, type or orientation it doesn't offer, in the dialog; a preset
+/// in another case is the offered one.
+#[test]
+fn print_booklet_params_refuse_what_the_dialog_does_not_offer() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    for fields in
+        [json!({"paper": "Foo"}), json!({"paper": [500, 400]}), json!({"type": "perfectBound"}), json!({"paper": "A4", "orientation": "sideways"})]
+    {
+        app.ui.dialog = Some(print_booklet_dialog(&app, fields.clone()));
+        assert!(confirm(&mut app).is_err(), "{fields}");
+        let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+        assert!(!d.s("status").is_empty() && d.announce_status, "{fields}");
+    }
+    app.ui.dialog = Some(print_booklet_dialog(&app, json!({"paper": "a4", "orientation": "portrait"})));
+    assert_eq!(print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap()["paper"], json!("A4"));
+}
+
+/// Print Booklet opened by a script: a bare number is in the ruler unit, as typed text is; a spaceBetween that
+/// is no measure is refused; with no document there is no dialog.
+#[test]
+fn print_booklet_opened_by_a_script_reads_numbers_in_the_ruler_unit() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    assert_eq!(open_print_booklet(&mut app, &json!({})).unwrap_err(), "no document");
+    assert!(app.ui.dialog.is_none());
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    app.run("document.preferences", json!({"horizontalUnits": "millimeters"})).unwrap();
+    app.ui.dialog = Some(print_booklet_dialog(&app, json!({"paper": "custom", "paperWidth": 210, "paperHeight": "297", "orientation": "portrait"})));
+    let p = print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap();
+    let (w, h) = (p["paper"][0].as_f64().unwrap(), p["paper"][1].as_f64().unwrap());
+    assert!((w - 595.3).abs() < 0.5 && (h - 841.9).abs() < 0.5, "an A4 sheet in points: {w} x {h}");
+    open_print_booklet(&mut app, &json!({"spaceBetween": "10 mm"})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("spaceBetween"), "10 mm");
+    for gap in [json!(true), json!([1]), json!({})] {
+        let e = open_print_booklet(&mut app, &json!({"spaceBetween": gap})).unwrap_err();
+        assert!(e.contains("spaceBetween"), "{gap}: {e}");
+    }
+}
+
+/// A `paper`, `type` or `orientation` the dialog can't show is refused, not dropped for its default.
+#[test]
+fn print_booklet_dialog_refuses_a_malformed_paper() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    for paper in [json!([500]), json!(true), json!(["a", "b"])] {
+        let e = app.run("app.printBooklet", json!({"path": null, "paper": paper})).unwrap_err();
+        assert!(e.contains("paper") && app.ui.dialog.is_none(), "{paper}: {e}");
+    }
+    for bad in [json!({"type": false}), json!({"type": "perfectBound"}), json!({"orientation": 1}), json!({"orientation": "sideways"})] {
+        let key = bad.as_object().unwrap().keys().next().unwrap().clone();
+        let mut p = bad.clone();
+        p["path"] = Value::Null;
+        let e = app.run("app.printBooklet", p).unwrap_err();
+        assert!(e.contains(&key) && app.ui.dialog.is_none(), "{bad}: {e}");
+    }
+    app.run("app.printBooklet", json!({"path": null, "type": "twoUp", "orientation": null})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("type"), "twoUpConsecutive");
+    app.run("app.printBooklet", json!({"path": null, "paper": [500, 400]})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("paper"), "custom");
+}
+
+/// A page-size preset `file.printBooklet` takes but the picker doesn't offer (A6, Letter - Half) opens as a
+/// Custom size of that preset, which OK sends.
+#[test]
+fn print_booklet_opened_with_another_preset_is_a_custom_size() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    app.run("app.printBooklet", json!({"path": null, "paper": "letter - half", "orientation": "portrait"})).unwrap();
+    let d = app.ui.dialog.as_ref().unwrap();
+    assert_eq!(d.s("paper"), "custom");
+    let p = print_booklet_params(d).unwrap();
+    assert_eq!((p["paper"][0].as_f64(), p["paper"][1].as_f64()), (Some(396.0), Some(612.0)));
+    app.run("app.printBooklet", json!({"path": null, "paper": "A6"})).unwrap();
+    let p = print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap();
+    let (w, h) = (p["paper"][0].as_f64().unwrap(), p["paper"][1].as_f64().unwrap());
+    assert!((w - 298.1).abs() < 0.5 && (h - 419.5).abs() < 0.5, "an A6 sheet in points: {w} x {h}");
+}
+
+/// Opening Print Booklet over a Style Options dialog with a preview ends the preview, as that dialog's Cancel does.
+#[test]
+fn print_booklet_replacing_a_style_preview_restores_the_document() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    let before = app.session.doc().unwrap().doc.clone();
+    app.session.begin_interaction("Style Options").unwrap();
+    app.session.preview("style.paragraph.edit", json!({"name": designcraft_doc::BASIC_PARAGRAPH, "chars": {"size": 24}})).unwrap();
+    let mut d = Dialog::new(
+        "paragraphStyleOptions",
+        json!({"name": designcraft_doc::BASIC_PARAGRAPH, "preview": true, "_previewed": {"chars": {"size": 24}}}),
+    );
+    record_preview_owner(&app, &mut d);
+    app.ui.dialog = Some(d);
+    assert_ne!(app.session.doc().unwrap().doc, before);
+    app.run("app.printBooklet", json!({"path": null})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("printBooklet"));
+    assert_eq!(app.session.doc().unwrap().doc, before);
+    assert!(app.session.doc().unwrap().interaction.is_none());
+}
+
+/// Bare numbers in Print Booklet's measures are in the document's ruler unit; a unit typed with
+/// one stays.
+#[test]
+fn print_booklet_measures_read_in_the_ruler_unit() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    app.run("document.preferences", json!({"horizontalUnits": "millimeters"})).unwrap();
+    open_print_booklet(&mut app, &json!({})).unwrap();
+    setup_fields(&mut app, json!({"paper": "custom", "paperWidth": "210", "paperHeight": "297 mm", "orientation": "portrait", "spaceBetween": "10"}));
+    let p = print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap();
+    let (w, h, gap) = (p["paper"][0].as_f64().unwrap(), p["paper"][1].as_f64().unwrap(), p["spaceBetween"].as_f64().unwrap());
+    assert!((w - 595.3).abs() < 0.5 && (h - 841.9).abs() < 0.5, "an A4 sheet in points: {w} x {h}");
+    assert!((gap - 28.35).abs() < 0.1, "10 mm between pages: {gap}");
+    setup_fields(&mut app, json!({"spaceBetween": ""}));
+    assert_eq!(print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap()["spaceBetween"], json!(0.0));
+}
+
+/// Print Booklet's refusals keep the dialog open and are announced.
+#[test]
+fn print_booklet_refusals_are_announced() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    for fields in [json!({"spaceBetween": "abc"}), json!({"paper": "custom", "paperWidth": "", "paperHeight": "300"})] {
+        open_print_booklet(&mut app, &json!({})).unwrap();
+        setup_fields(&mut app, fields.clone());
+        assert!(confirm(&mut app).is_err(), "{fields}");
+        let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+        assert!(!d.s("status").is_empty() && d.announce_status, "{fields}");
+    }
+}

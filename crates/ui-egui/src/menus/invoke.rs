@@ -146,6 +146,15 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         }
         return;
     }
+    // Split Spread into Single Pages: the spread in view, when run without a selector (Quick Apply).
+    if params.is_null() && id == "layout.pages.splitSpread" {
+        if let Some(page) = crate::canvas::current_page(app) {
+            let _ = app.run(id, json!({"page": page + 1}));
+        } else {
+            app.status("select a document page");
+        }
+        return;
+    }
     let p = if params.is_null() { json!({}) } else { params.clone() };
     // Update Link asks before replacing edits made to linked text in the layout.
     if id == "links.update" {
