@@ -485,8 +485,7 @@ mod framework {
             }
         });
         if let Some((key, v)) = drop {
-            let attrs = crate::panels::properties::drop_cap_attrs(key, v.max(0.0) as u64, crate::panels::properties::no_drop_cap_chars(app));
-            let _ = app.run("type.para", json!({"attrs": attrs}));
+            crate::panels::properties::set_drop_cap(app, ui.ctx(), key, v.max(0.0) as u64);
         }
         separator(ui);
         // Bulleted List over Numbered List: pressed when every selected paragraph has it, as Type › Apply Bullets
