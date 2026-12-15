@@ -31,7 +31,22 @@ impl<'r> Importer<'r> {
             literal_marks: 0,
         };
         self.walk_story_nodes(&source.children, &mut b, &default_para, &CharAttrs::default(), &CharFormat::default(), None);
-        let StoryBuilder { text, mut paras, runs, last, tables: tbls, notes, anchors, xrefs, index_refs, objects, link_srcs, endnote_refs, literal_marks, .. } = b;
+        let StoryBuilder {
+            text,
+            mut paras,
+            runs,
+            last,
+            tables: tbls,
+            notes,
+            anchors,
+            xrefs,
+            index_refs,
+            objects,
+            link_srcs,
+            endnote_refs,
+            literal_marks,
+            ..
+        } = b;
         if literal_marks > 0 {
             self.warnings.push(format!("{literal_marks} private-use character(s) that DesignCraft uses as text markers were left out of a story"));
         }
