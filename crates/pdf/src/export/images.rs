@@ -767,6 +767,18 @@ fn has_transparency(img: &image::DynamicImage) -> bool {
     }
 }
 
+/// A hash that equal [`designcraft_doc::AssetData`] share: embedded bytes by content, a linked
+/// file by its version's key.
+fn content_hash(data: &designcraft_doc::AssetData) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match data.embedded_bytes() {
+        Some(bytes) => bytes.hash(&mut h),
+        None => data.key().hash(&mut h),
+    }
+    h.finish()
+}
+
 impl super::Exporter<'_> {
     /// The placed width (points) of each raster asset that Compression compares with its pixel
     /// width: the widest the export draws it on `views` ([`super::Exporter::drawn_widths`]), so
@@ -780,8 +792,9 @@ impl super::Exporter<'_> {
         }
         let mut out = self.drawn_widths(views);
         let doc = self.doc;
-        // Only assets of the same length can hold the same file, so only those are compared
-        // (embedded bytes by content, linked files as the same version).
+        // Only assets of the same length can hold the same file, so only those are hashed, and
+        // only those in one hash bucket compared (embedded bytes by content, linked files as the
+        // same version).
         let mut by_len: HashMap<u64, Vec<designcraft_doc::AssetId>> = HashMap::new();
         for id in out.keys() {
             if let Some(a) = doc.assets.get(id) {
@@ -789,20 +802,27 @@ impl super::Exporter<'_> {
             }
         }
         for ids in by_len.into_values().filter(|ids| ids.len() > 1) {
-            let mut by_content: Vec<(&designcraft_doc::AssetData, f64)> = Vec::new();
-            for id in &ids {
-                if let (Some(a), Some(&w)) = (doc.assets.get(id), out.get(id)) {
-                    match by_content.iter_mut().find(|(data, _)| **data == a.data) {
-                        Some((_, v)) => *v = v.max(w),
-                        None => by_content.push((&a.data, w)),
+            let mut buckets: HashMap<u64, Vec<(&designcraft_doc::AssetData, f64)>> = HashMap::new();
+            let mut slots = Vec::with_capacity(ids.len());
+            for id in ids {
+                let (Some(a), Some(&w)) = (doc.assets.get(&id), out.get(&id)) else { continue };
+                let hash = content_hash(&a.data);
+                let bucket = buckets.entry(hash).or_default();
+                let slot = match bucket.iter().position(|(data, _)| **data == a.data) {
+                    Some(i) => {
+                        bucket[i].1 = bucket[i].1.max(w);
+                        i
                     }
-                }
+                    None => {
+                        bucket.push((&a.data, w));
+                        bucket.len() - 1
+                    }
+                };
+                slots.push((id, hash, slot));
             }
-            for id in &ids {
-                if let (Some(a), Some(w)) = (doc.assets.get(id), out.get_mut(id))
-                    && let Some((_, widest)) = by_content.iter().find(|(data, _)| **data == a.data)
-                {
-                    *w = *widest;
+            for (id, hash, slot) in slots {
+                if let Some(&(_, widest)) = buckets.get(&hash).and_then(|b| b.get(slot)) {
+                    out.insert(id, widest);
                 }
             }
         }
