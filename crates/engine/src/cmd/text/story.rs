@@ -115,10 +115,14 @@ pub(super) fn selection_attrs(s: &mut Session, p: &Value) -> Result<Value> {
     own.merge(&cf.over);
     // The selected text (its start, on one line), for previews such as the font menu's.
     let selected = selected_text_preview(story.text.get(r.start..r.end).unwrap_or_default().chars());
+    // Whether the selected paragraphs hold right-to-left letters, so the interface can offer
+    // paragraph direction where it hides it otherwise.
+    let rtl_text =
+        story.paras_touching(r.clone()).into_iter().any(|(_, pr)| story.text.get(pr).unwrap_or_default().chars().any(designcraft_fonts::is_rtl));
     let mut out = json!({"story": sid.0, "paragraphStyle": pf.style, "characterStyle": cf.style, "para": pp, "chars": cp, "ownChars": own,
         "paraOverrides": style_para.delta(&pp).count() + style_chars.delta(&base).count(),
         "charOverrides": char_delta.count(), "characterStyleOverrides": character_style_overrides,
-        "selectedText": selected.trim()});
+        "selectedText": selected.trim(), "rightToLeftText": rtl_text});
     let mut stories = s.doc()?.selected_story_ids();
     if stories.is_empty() {
         stories.push(sid);
