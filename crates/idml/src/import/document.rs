@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::values::tint;
 use super::{BaselineGrid, El, GridRelative, Importer, PARA_BUILTINS, TopKind, TopLevelNode, names};
 
@@ -284,16 +286,50 @@ impl<'r> Importer<'r> {
         self.footnote_options = o;
     }
 
-    /// The table of contents: the TOC style a story is generated from (`AppliedTOCStyle`), with
-    /// its entries. Styles the document doesn't have fall back to the generated TOC styles.
-    pub(super) fn toc_of(&self, top: &[TopLevelNode]) -> Option<designcraft_doc::Toc> {
+    /// The TOC styles, except the default one, as saved TOC styles, and the tables of contents:
+    /// each story generated from a TOC style (`AppliedTOCStyle`), with that style's settings,
+    /// in story order.
+    pub(super) fn tocs_of(&self, top: &[TopLevelNode]) -> (Vec<designcraft_doc::TocStyle>, Vec<designcraft_doc::Toc>) {
+        let mut saved: Vec<designcraft_doc::TocStyle> = Vec::new();
+        // Self id → (saved name, settings).
+        let mut by_id: HashMap<String, (Option<String>, designcraft_doc::TocStyle)> = HashMap::new();
+        for node in top.iter().filter(|node| node.kind == TopKind::TocStyle) {
+            let values = craft_idml::model::TocStyleValues::from_el(&node.to_el());
+            let attrs = node.values();
+            let (Some(id), Some(settings)) = (attrs.self_id(), self.toc_settings(&values)) else { continue };
+            let name = attrs.get("Name").unwrap_or("").trim();
+            let default = name.is_empty() || name == "[Default]" || name.eq_ignore_ascii_case("$ID/DefaultTOCStyleName");
+            let name = (!default && name.chars().count() <= 256 && !saved.iter().any(|t| t.name == name)).then(|| name.to_string());
+            if let Some(name) = &name {
+                saved.push(designcraft_doc::TocStyle { name: name.clone(), ..settings.clone() });
+            }
+            by_id.entry(id.to_string()).or_insert((name, settings));
+        }
+        let mut tocs = Vec::new();
+        for node in top.iter().filter(|node| node.kind == TopKind::Story) {
+            let attrs = node.values();
+            let Some((style, t)) = attrs.get("AppliedTOCStyle").and_then(|id| by_id.get(id)) else { continue };
+            let Some(story) = attrs.self_id().and_then(|id| self.story_ids.get(id)) else { continue };
+            if tocs.iter().any(|toc: &designcraft_doc::Toc| toc.story == *story) {
+                continue;
+            }
+            tocs.push(designcraft_doc::Toc {
+                story: *story,
+                style: style.clone(),
+                title: t.title.clone(),
+                entries: t.entries.clone(),
+                page_numbers: t.page_numbers,
+                title_style: t.title_style.clone(),
+                create_bookmarks: t.create_bookmarks,
+            });
+        }
+        (saved, tocs)
+    }
+
+    /// A TOC style's settings, unnamed; `None` without a usable entry. Styles the document doesn't
+    /// have fall back to the generated TOC styles.
+    fn toc_settings(&self, toc: &craft_idml::model::TocStyleValues) -> Option<designcraft_doc::TocStyle> {
         use designcraft_doc::{TocEntry, TocPageNumber};
-        let (toc, story) = top.iter().filter(|node| node.kind == TopKind::TocStyle).find_map(|node| {
-            let toc = craft_idml::model::TocStyleValues::from_el(&node.to_el());
-            let id = toc.self_id.as_deref()?;
-            let story = top.iter().find(|node| node.kind == TopKind::Story && node.values().get("AppliedTOCStyle") == Some(id))?;
-            Some((toc, *self.story_ids.get(story.values().self_id()?)?))
-        })?;
         // Property children are element text: formatting whitespace around a reference is dropped
         // unless the reference as written names a style.
         let known = |r: Option<&str>| r.map(|r| self.listed_para_style_ref(r)).filter(|n| self.styles.para(n).is_some());
@@ -330,6 +366,6 @@ impl<'r> Importer<'r> {
         let title: String = toc.title.as_deref().unwrap_or("").chars().filter(|c| !matches!(c, '\n' | '\r' | '\u{2029}')).take(1024).collect();
         let title_style = known(toc.title_style.as_deref()).filter(|n| n != "TOC Title");
         let create_bookmarks = toc.create_bookmarks == Some(true);
-        Some(designcraft_doc::Toc { story, title, entries, page_numbers: true, title_style, create_bookmarks })
+        Some(designcraft_doc::TocStyle { name: String::new(), title, title_style, entries, page_numbers: true, create_bookmarks })
     }
 }

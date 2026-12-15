@@ -1523,7 +1523,7 @@ mod color_theme_tests {
         }
         let separator = format!(" {} ", designcraft_doc::story::RIGHT_INDENT_TAB);
         let d = &app.session.doc().unwrap().doc;
-        let toc = d.toc.as_ref().unwrap();
+        let toc = &d.tocs[0];
         assert_eq!(toc.entries[0].separator.as_deref(), Some(separator.as_str()));
         assert!(d.story(toc.story).unwrap().text.contains(&separator));
         app.run("toc.update", json!({})).unwrap();
@@ -5365,35 +5365,43 @@ fn toc_rows(d: &Dialog) -> Vec<TocRow> {
     d.fields.get("included").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
 }
 
-/// Layout › Table of Contents…: prefilled from the document's table of contents when it has one.
+/// The dialog's rows for TOC `entries`; without page numbers every entry shows none.
+fn toc_rows_of(entries: &[designcraft_doc::TocEntry], page_numbers: bool) -> Vec<TocRow> {
+    entries
+        .iter()
+        .map(|e| TocRow {
+            style: e.style.clone(),
+            level: e.level,
+            entry_style: e.entry_style.clone().unwrap_or_default(),
+            page_number: match (page_numbers, e.page_number) {
+                (false, _) | (_, designcraft_doc::TocPageNumber::None) => "none",
+                (_, designcraft_doc::TocPageNumber::Before) => "before",
+                _ => "after",
+            }
+            .into(),
+            separator: toc_separator_shown(e.separator.as_deref().unwrap_or("\t")),
+            page_number_style: e.page_number_style.clone().unwrap_or_default(),
+            separator_style: e.separator_style.clone().unwrap_or_default(),
+            sort: e.sort,
+        })
+        .collect()
+}
+
+/// The table of contents the selection is in, else the document's first one.
+fn toc_in_view(st: &designcraft_engine::DocState) -> Option<&designcraft_doc::Toc> {
+    let d = &st.doc;
+    d.toc_at(&st.selection).and_then(|i| d.tocs.get(i)).or_else(|| d.tocs.iter().find(|t| d.story(t.story).is_some()))
+}
+
+/// Layout › Table of Contents…: prefilled from the table of contents the selection is in, else the document's first one.
 pub fn open_toc(app: &mut DesignApp) {
     let Some(st) = app.session.active() else { return };
     let d = &st.doc;
     let styles: Vec<&str> = d.styles.paragraph.iter().map(|p| p.name.as_str()).filter(|n| *n != designcraft_doc::NO_PARA_STYLE).collect();
     let char_styles: Vec<&str> = d.styles.character.iter().map(|c| c.name.as_str()).filter(|n| *n != designcraft_doc::NO_CHAR_STYLE).collect();
-    let toc = d.toc.as_ref().filter(|t| d.story(t.story).is_some());
-    let rows: Vec<TocRow> = toc
-        .map(|t| {
-            t.entries
-                .iter()
-                .map(|e| TocRow {
-                    style: e.style.clone(),
-                    level: e.level,
-                    entry_style: e.entry_style.clone().unwrap_or_default(),
-                    page_number: match (t.page_numbers, e.page_number) {
-                        (false, _) | (_, designcraft_doc::TocPageNumber::None) => "none",
-                        (_, designcraft_doc::TocPageNumber::Before) => "before",
-                        _ => "after",
-                    }
-                    .into(),
-                    separator: toc_separator_shown(e.separator.as_deref().unwrap_or("\t")),
-                    page_number_style: e.page_number_style.clone().unwrap_or_default(),
-                    separator_style: e.separator_style.clone().unwrap_or_default(),
-                    sort: e.sort,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let toc = toc_in_view(st);
+    let rows: Vec<TocRow> = toc.map(|t| toc_rows_of(&t.entries, t.page_numbers)).unwrap_or_default();
+    let saved = toc.and_then(|t| t.style.clone()).filter(|n| d.toc_styles.iter().any(|s| s.name == *n));
     let fields = json!({
         "title": toc.map_or("Contents", |t| t.title.as_str()),
         "titleStyle": toc.and_then(|t| t.title_style.clone()).unwrap_or_default(),
@@ -5404,12 +5412,32 @@ pub fn open_toc(app: &mut DesignApp) {
         "hasToc": toc.is_some(),
         "replace": toc.is_some(),
         "createBookmarks": toc.is_none_or(|t| t.create_bookmarks),
+        "tocStyle": saved.unwrap_or_default(),
+        "styleName": "",
     });
     app.ui.dialog = Some(Dialog::new(TOC, fields));
 }
 
-/// The dialog's fields as `toc.generate` params. A new frame goes on the page in view.
-fn toc_params(app: &DesignApp, d: &Dialog) -> Value {
+/// The saved TOC styles' names.
+fn toc_style_names(app: &DesignApp) -> Vec<String> {
+    app.session.active().map(|st| st.doc.toc_styles.iter().map(|t| t.name.clone()).collect()).unwrap_or_default()
+}
+
+/// Pick the saved TOC style `name` ("" is [Default]) in the dialog: a saved style's settings fill the form.
+fn toc_pick_style(app: &DesignApp, d: &mut Dialog, name: &str) {
+    let Some(st) = app.session.active() else { return };
+    if let Some(t) = st.doc.toc_styles.iter().find(|t| t.name == name) {
+        d.fields.insert("title".into(), json!(t.title));
+        d.fields.insert("titleStyle".into(), json!(t.title_style.clone().unwrap_or_default()));
+        d.fields.insert("included".into(), json!(toc_rows_of(&t.entries, t.page_numbers)));
+        d.fields.insert("selected".into(), json!(0));
+        d.fields.insert("createBookmarks".into(), json!(t.create_bookmarks));
+    }
+    d.fields.insert("tocStyle".into(), json!(name));
+}
+
+/// The dialog's TOC settings as `toc.style.save` takes them (without the name).
+fn toc_settings_params(d: &Dialog) -> Value {
     let entries: Vec<Value> = toc_rows(d)
         .iter()
         .map(|r| {
@@ -5432,10 +5460,21 @@ fn toc_params(app: &DesignApp, d: &Dialog) -> Value {
             e
         })
         .collect();
-    let mut p = json!({"title": d.s("title"), "entries": entries, "replace": d.b("replace"), "createBookmarks": d.b("createBookmarks")});
+    let mut p = json!({"title": d.s("title"), "entries": entries, "createBookmarks": d.b("createBookmarks")});
     let title_style = d.s("titleStyle");
     if !title_style.is_empty() {
         p["titleStyle"] = json!(title_style);
+    }
+    p
+}
+
+/// The dialog's fields as `toc.generate` params. A new frame goes on the page in view.
+fn toc_params(app: &DesignApp, d: &Dialog) -> Value {
+    let mut p = toc_settings_params(d);
+    p["replace"] = json!(d.b("replace"));
+    let style = d.s("tocStyle");
+    if !style.is_empty() {
+        p["style"] = json!(style);
     }
     if let Some(page) = crate::canvas::current_page(app) {
         p["page"] = json!(page + 1);

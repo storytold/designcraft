@@ -1049,9 +1049,13 @@ pub struct Document {
     /// no `~` that never hyphenates.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hyphenation_exceptions: Vec<String>,
-    /// The generated table of contents (Layout → Table of Contents), kept for Update.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub toc: Option<Toc>,
+    /// The generated tables of contents (Layout → Table of Contents), kept for Update. Files
+    /// written before a document could hold several have one `toc` object.
+    #[serde(default, alias = "toc", deserialize_with = "one_or_many_tocs", skip_serializing_if = "Vec::is_empty")]
+    pub tocs: Vec<Toc>,
+    /// Saved TOC styles: named table of contents settings to generate from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub toc_styles: Vec<TocStyle>,
     /// Text variable definitions (instances in stories are `vars::var_char(index)`).
     #[serde(default = "vars::defaults")]
     pub text_variables: Vec<vars::TextVariable>,
@@ -1194,10 +1198,46 @@ fn one() -> u8 {
     1
 }
 
+/// `tocs` as a list, or as the single object (or null) of older files.
+fn one_or_many_tocs<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<Toc>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        Many(Vec<Toc>),
+        One(Box<Toc>),
+        None(()),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::Many(v) => v,
+        OneOrMany::One(t) => vec![*t],
+        OneOrMany::None(()) => Vec::new(),
+    })
+}
+
+/// A saved TOC style: the settings a table of contents is generated from, under a name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TocStyle {
+    pub name: String,
+    pub title: String,
+    /// Paragraph style of the title; `None` is the generated "TOC Title" style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_style: Option<String>,
+    pub entries: Vec<TocEntry>,
+    #[serde(default)]
+    pub page_numbers: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub create_bookmarks: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Toc {
     pub story: StoryId,
+    /// The saved TOC style it was made from; `None` when it was made from the dialog's or
+    /// command's own settings, or its style was deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
     pub title: String,
     pub entries: Vec<TocEntry>,
     #[serde(default)]
@@ -1231,6 +1271,19 @@ pub struct Bookmark {
 }
 
 impl Document {
+    /// The table of contents whose text is `story`.
+    pub fn toc_of_story(&self, story: StoryId) -> Option<&Toc> {
+        self.tocs.iter().find(|t| t.story == story)
+    }
+
+    /// The index in `tocs` of the table of contents the selection is in: text in its story, or
+    /// one of its frames. Tables whose story was deleted are never found.
+    pub fn toc_at(&self, sel: &Selection) -> Option<usize> {
+        let frames = sel.items.iter().filter_map(|id| self.item(*id).and_then(|i| i.text_frame()).map(|t| t.story));
+        let mut stories = sel.text.as_ref().map(|t| t.story).into_iter().chain(frames);
+        stories.find_map(|sid| self.tocs.iter().position(|t| t.story == sid && self.story(sid).is_some()))
+    }
+
     /// Allocate a fresh id.
     pub fn alloc(&mut self) -> u64 {
         self.next_id += 1;
