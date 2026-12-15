@@ -246,17 +246,17 @@ impl ToolContext<'_> {
     /// [`Self::picks`].
     pub fn pick(&self, p: Point) -> Option<(SpreadRef, ItemId)> {
         let (sr, sp) = self.layout.spread_at(p)?;
-        self.doc.pick_stack(sr, sp, self.tol(4.0)).next().map(|id| (sr, id))
+        self.doc.pick_stack(sr, sp, self.tol(4.0), &self.selection.items).next().map(|id| (sr, id))
     }
 
     /// The items a selection click at a point can pick, frontmost first, on document and parent
     /// spreads alike: a click takes the first, a Cmd-click steps through the rest
     /// ([`designcraft_doc::Document::pick_stack`]). Unlike [`Self::hits`], a click inside an
-    /// empty unfilled shape with no content type reaches the objects behind it. Empty off the
-    /// spreads.
+    /// empty unfilled shape with no content type reaches the objects behind it, unless that
+    /// shape is selected. Empty off the spreads.
     pub fn picks(&self, p: Point) -> Vec<ItemId> {
         let Some((sr, sp)) = self.layout.spread_at(p) else { return Vec::new() };
-        self.doc.pick_stack(sr, sp, self.tol(4.0)).collect()
+        self.doc.pick_stack(sr, sp, self.tol(4.0), &self.selection.items).collect()
     }
 
     /// The frontmost item under a canvas point for putting something into it (typing, threading,

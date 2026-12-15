@@ -178,7 +178,7 @@ fn context_target(app: &mut DesignApp, p: Point, zoom: f64) -> crate::menus::Con
 fn pick_at(app: &DesignApp, p: Point, zoom: f64) -> Option<(designcraft_doc::ItemId, Point)> {
     let st = app.session.active()?;
     let (sr, sp) = CanvasLayout::new(&st.doc, st.editing_parents).spread_at(p)?;
-    let id = st.doc.pick_stack(sr, sp, 4.0 / zoom.max(1e-6)).next()?;
+    let id = st.doc.pick_stack(sr, sp, 4.0 / zoom.max(1e-6), &st.selection.items).next()?;
     Some((id, sp))
 }
 

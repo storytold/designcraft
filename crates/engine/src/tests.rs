@@ -44,7 +44,7 @@ fn unassigned_content_makes_an_empty_graphic_frame_click_through() {
         s.execute("frame.create", &json!({"rect": [36, 36, 300, 200], "content": "graphic"})).unwrap()["id"].as_u64().unwrap(),
     );
     let inside = s.doc().unwrap().doc.item(id).unwrap().bounds().center();
-    let picked = |s: &Session| s.doc().unwrap().doc.pick_stack(designcraft_doc::SpreadRef::Doc(0), inside, 2.0).next() == Some(id);
+    let picked = |s: &Session| s.doc().unwrap().doc.pick_stack(designcraft_doc::SpreadRef::Doc(0), inside, 2.0, &[]).next() == Some(id);
     let hit = |s: &Session| s.doc().unwrap().doc.hit_stack(designcraft_doc::SpreadRef::Doc(0), inside, 2.0).next() == Some(id);
     assert!(picked(&s) && hit(&s));
     s.execute("object.content", &json!({"type": "unassigned"})).unwrap();

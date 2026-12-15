@@ -250,12 +250,13 @@ fn a_selection_click_passes_through_an_empty_unfilled_frame() {
     let back = rect(&mut d, Rect::new(10.0, 10.0, 200.0, 200.0));
     let front = rect(&mut d, Rect::new(30.0, 30.0, 180.0, 180.0));
     let sr = SpreadRef::Doc(0);
-    let pick = |d: &Document, p| d.pick_stack(sr, p, 2.0).next();
+    let pick = |d: &Document, p| d.pick_stack(sr, p, 2.0, &[]).next();
     let inside = Point::new(100.0, 100.0);
     assert_eq!(pick(&d, inside), None, "inside both, away from their edges, nothing is picked");
     assert_eq!(pick(&d, Point::new(11.0, 100.0)), Some(back), "near the back one's edge");
     assert_eq!(pick(&d, Point::new(31.0, 100.0)), Some(front), "near the front one's edge");
     assert_eq!(d.hit_stack(sr, inside, 2.0).next(), Some(front), "putting something in finds the front one");
+    assert_eq!(d.pick_stack(sr, inside, 2.0, &[front]).next(), Some(front), "a selected one is picked by its area");
 
     d.item_mut(back).unwrap().fill = Fill::swatch("[Black]");
     assert_eq!(pick(&d, inside), Some(back), "through the front one to the filled one behind");
