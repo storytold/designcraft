@@ -117,8 +117,9 @@ fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Val
     let (transparent, bleed, spreads) = (flag(id, p, "transparent")?, flag(id, p, "bleed")?, flag(id, p, "spreads")?);
     let path = match p.get("path") {
         None | Some(Value::Null) => None,
-        // A trailing separator names a folder: `Path` ignores it, so the files would land beside it.
-        Some(Value::String(v)) if !v.trim().is_empty() && !v.ends_with(std::path::is_separator) => Some(v.clone()),
+        // A path ending in a separator, `.` or `..` names a folder: `Path` ignores that part, so the files would land
+        // beside it.
+        Some(Value::String(v)) if !v.trim().is_empty() && !names_a_folder(v) => Some(v.clone()),
         Some(v) => return Err(bad(id, format!("path must be a file name, not {v}"))),
     };
 
@@ -208,6 +209,11 @@ fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Val
     }
     let key = if path.is_some() { "files" } else { "images" };
     Ok(json!({key: out, "pages": shown.len(), "warnings": warnings}))
+}
+
+/// Whether `path` ends in a separator, `.` or `..`.
+fn names_a_folder(path: &str) -> bool {
+    matches!(path.rsplit(std::path::is_separator).next(), Some("" | "." | ".."))
 }
 
 /// `page.jpg` for one image, `page-3.jpg` for page 3 of several (`page-2-3.jpg` for the spread of
@@ -365,6 +371,9 @@ mod tests {
         refused(&mut s, "file.exportPng", json!({"path": 5}), "path must be a file name");
         refused(&mut s, "file.exportPng", json!({"path": ""}), "path must be a file name");
         refused(&mut s, "file.exportPng", json!({"path": format!("{path}/")}), "path must be a file name");
+        for tail in ["/.", "/..", "/./"] {
+            refused(&mut s, "file.exportPng", json!({"path": format!("{path}{tail}")}), "path must be a file name");
+        }
         refused(&mut s, "file.exportPng", json!({"colorSpace": "cmyk"}), "PNG has no CMYK");
         // Each command takes only the options its format has.
         refused(&mut s, "file.exportPng", json!({"quality": 50}), "unknown parameter `quality`");
