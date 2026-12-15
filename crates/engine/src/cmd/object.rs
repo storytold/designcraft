@@ -1708,16 +1708,22 @@ fn transform_resize(s: &mut Session, p: &Value) -> Result<Value> {
                 // default) unless the frame auto-fits it.
                 let inner = it.xf.inverse() * m * it.xf;
                 bake(it, inner);
-                let r = it.inner_bounds();
-                if let Content::Graphic(g) = &mut it.content
-                    && let Some(xf) = g.fitted(r, g.auto_fit)
-                {
-                    g.xf = xf;
-                }
+                refit(it);
             }
         }
         Ok(json!({"resized": ids.len()}))
     })
+}
+
+/// Fit a frame's placed graphic to the frame again after the frame's path changed, when the frame
+/// has Auto-Fit on.
+fn refit(it: &mut Item) {
+    let r = it.inner_bounds();
+    if let Content::Graphic(g) = &mut it.content
+        && let Some(xf) = g.fitted(r, g.auto_fit)
+    {
+        g.xf = xf;
+    }
 }
 
 /// A Flex Layout container takes the new box (its objects keep their size; the layout places them),
@@ -2113,12 +2119,15 @@ fn transform_set(s: &mut Session, p: &Value) -> Result<Value> {
                 } else {
                     let inner = it.xf.inverse() * m * it.xf;
                     bake(it, inner);
-                    // A pure move carries the placed graphic along; a resize leaves it at its size.
+                    // A pure move carries the placed graphic along; a resize leaves it at its size
+                    // unless the frame auto-fits it.
                     let c = inner.as_coeffs();
                     if let Content::Graphic(g) = &mut it.content
                         && [c[0] - 1.0, c[1], c[2], c[3] - 1.0].iter().all(|v| v.abs() < 1e-9)
                     {
                         g.xf = inner * g.xf;
+                    } else {
+                        refit(it);
                     }
                 }
             }
@@ -3510,6 +3519,7 @@ fn gap_move(s: &mut Session, p: &Value) -> Result<Value> {
                 } else {
                     let inner = it.xf.inverse() * m * it.xf;
                     bake(it, inner);
+                    refit(it);
                 }
                 n += 1;
             }
@@ -5995,6 +6005,35 @@ mod fitting_tests {
         let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc)).unwrap();
         let g = back.spreads.iter().flat_map(|sp| sp.items.iter()).find_map(|i| i.graphic().cloned()).unwrap();
         assert_eq!(g.auto_fit, designcraft_doc::Fitting::FillProportionally);
+    }
+
+    /// The W and H fields and a moved gap resize a frame as its handles do: with Auto-Fit on, the
+    /// picture follows the frame.
+    #[test]
+    fn auto_fit_follows_the_width_and_height_fields_and_a_moved_gap() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("frame.create", &json!({"rect": [100, 520, 700, 620]})).unwrap();
+        let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+        s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(&png), "name": "p.png", "frame": f})).unwrap();
+        s.execute("object.fittingOptions", &json!({"ids": [f], "autoFit": true, "fitting": "fillProportionally"})).unwrap();
+        // Fill Proportionally: the picture covers the frame and meets it on one axis.
+        let fills = |s: &Session| {
+            let it = s.doc().unwrap().doc.item(ItemId(f)).unwrap().clone();
+            let g = it.graphic().unwrap();
+            let (fr, c) = (it.bounds(), it.xf.transform_rect_bbox(g.xf.transform_rect_bbox(Rect::new(0.0, 0.0, g.size.0, g.size.1))));
+            let covers = c.x0 <= fr.x0 + 1e-6 && c.y0 <= fr.y0 + 1e-6 && c.x1 >= fr.x1 - 1e-6 && c.y1 >= fr.y1 - 1e-6;
+            let meets = (c.width() - fr.width()).abs() < 1e-6 || (c.height() - fr.height()).abs() < 1e-6;
+            covers && meets
+        };
+        assert!(fills(&s));
+        s.execute("transform.set", &json!({"ids": [f], "width": 600, "ref": 0})).unwrap();
+        assert!(fills(&s), "after the W field");
+        s.execute("transform.set", &json!({"ids": [f], "height": 400, "ref": 0})).unwrap();
+        assert!(fills(&s), "after the H field");
+        s.execute("gap.move", &json!({"at": [400, 510], "delta": 60})).unwrap();
+        assert!(fills(&s), "after moving the gap beside it");
     }
 
     /// Turning Auto-Fit off by itself keeps a moved picture where it is.
