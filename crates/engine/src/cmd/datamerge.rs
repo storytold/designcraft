@@ -339,6 +339,15 @@ fn copy_records(dst: &mut Document, src: &Document, table: &Table, selected: &[u
         let maps = append_copy(dst, src, first_new + k * n, &dst_starts, &src_starts)?;
         fill_at(dst, table, idx, sources, &maps, sink);
     }
+    // The guides last: they hold the template's coordinates, and a page that moves while a later
+    // page settles to its size would carry them along.
+    for k in 0..rest {
+        for i in 0..n {
+            if let Some(pg) = src.page(i) {
+                assign_guides(dst, loc_of(dst, &dst_starts, (first_new + k * n).saturating_add(i)), pg);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -410,6 +419,9 @@ fn tile_records(dst: &mut Document, src: &Document, table: &Table, selected: &[u
             let starts = spread_starts(dst);
             for i in 1..plan.pages {
                 assign_page(dst, loc_of(dst, &starts, i), &pg);
+            }
+            for i in 1..plan.pages {
+                assign_guides(dst, loc_of(dst, &starts, i), &pg);
             }
         }
     }
@@ -488,7 +500,6 @@ fn assign_page(dst: &mut Document, loc: Option<(usize, usize)>, from: &Page) {
     let sp = Arc::make_mut(sp);
     let Some(p) = sp.pages.get_mut(pi) else { return };
     let size_changed = (p.width - from.width).abs() > 0.01 || (p.height - from.height).abs() > 0.01;
-    p.guides = from.guides.clone();
     p.parent = from.parent;
     p.margins = from.margins;
     p.columns = p.columns_from(from);
@@ -497,6 +508,14 @@ fn assign_page(dst: &mut Document, loc: Option<(usize, usize)>, from: &Page) {
     p.height = from.height;
     if size_changed {
         sp.relayout();
+    }
+}
+
+fn assign_guides(dst: &mut Document, loc: Option<(usize, usize)>, from: &Page) {
+    let Some((si, pi)) = loc else { return };
+    let Some(sp) = dst.spreads.get_mut(si) else { return };
+    if let Some(p) = Arc::make_mut(sp).pages.get_mut(pi) {
+        p.guides = from.guides.clone();
     }
 }
 
