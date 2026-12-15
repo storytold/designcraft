@@ -677,27 +677,33 @@ fn finished_image_decodes_rerender_the_canvas_in_batches() {
 /// decode for another view (a Pages panel thumbnail of a page out of view) leaves it alone.
 #[test]
 fn only_decodes_the_canvas_drew_as_pending_render_it_again() {
-    // Bytes of this test's own, so no other test has them decoded.
+    // Bytes of this test's own, so no other test has them decoded, and larger than the canvas
+    // draws them, so the level it draws isn't the one placing decoded.
     let png = |seed: u8| {
-        let pixels = (0..240 * 160).flat_map(|i: u32| [seed, (i % 251) as u8, (i % 241) as u8, 255]).collect();
-        designcraft_render::Rendered { width: 240, height: 160, pixels }.to_png()
+        let pixels = (0..2400 * 1600).flat_map(|i: u32| [seed, (i % 251) as u8, (i % 241) as u8, 255]).collect();
+        designcraft_render::Rendered { width: 2400, height: 1600, pixels }.to_png()
     };
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", serde_json::json!({})).unwrap();
-    let b64 = designcraft_engine::cmd::base64_encode(&png(31));
-    app.run("file.place", serde_json::json!({"base64": b64, "name": "in-view.png", "x": 72, "y": 72, "width": 300})).unwrap();
     let mut h = crate::test_window::open(app, vec2(900.0, 600.0));
     let settled = |h: &Harness<'_, crate::test_window::Window>| {
         let canvas = &h.state().app.canvas;
         canvas.pending.is_none() && canvas.shown.is_some_and(|s| !s.images_pending)
     };
+    let drew_pending = |h: &Harness<'_, crate::test_window::Window>| h.state().app.canvas.shown.is_some_and(|s| s.images_pending);
+    // Placed into the open window, so the frames that draw it while it decodes can be seen.
+    let b64 = designcraft_engine::cmd::base64_encode(&png(31));
+    h.state_mut().app.run("file.place", serde_json::json!({"base64": b64, "name": "in-view.png", "x": 72, "y": 72, "width": 300})).unwrap();
+    let mut seen_pending = false;
     for _ in 0..1000 {
         h.run_steps(1);
+        seen_pending |= drew_pending(&h);
         if settled(&h) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    assert!(seen_pending, "the first render drew the image still decoding");
     assert!(settled(&h), "the canvas renders the placed image again once it has decoded");
 
     let token = h.state().app.canvas.token;
