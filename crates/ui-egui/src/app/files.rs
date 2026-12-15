@@ -40,12 +40,24 @@ impl DesignApp {
     /// as the panel's Open… does, rather than being read as a document (#2727); anything else opens
     /// as a new document ([`Self::open_document`]).
     pub(crate) fn open_path(&mut self, path: &str) -> Result<Value, String> {
-        if !is_book_file(path) {
+        if !designcraft_engine::cmd::book::is_book_file(path) {
             return self.open_document(path.to_string());
         }
         let opened = self.open_file("book.open", json!({"path": path}))?;
         if let Err(e) = self.run("window.panel.activate", json!({"panel": "book"})) {
             log::warn!("{path}: {e}");
+        }
+        Ok(opened)
+    }
+
+    /// [`Self::open_path`] for the control channel's `app.open`: a book file opens in the Book
+    /// panel and anything else as `file.open` opens it (no `path` is `file.open`'s error). An error
+    /// is answered, not shown in an alert, so automation never waits on a click.
+    pub(crate) fn open_scripted(&mut self, path: Option<&str>) -> Result<Value, String> {
+        let Some(book) = path.filter(|p| designcraft_engine::cmd::book::is_book_file(p)) else { return self.run("file.open", json!({"path": path})) };
+        let opened = self.run("book.open", json!({"path": book}))?;
+        if let Err(e) = self.run("window.panel.activate", json!({"panel": "book"})) {
+            log::warn!("{book}: {e}");
         }
         Ok(opened)
     }
@@ -72,14 +84,25 @@ impl DesignApp {
     /// File › Place of the file at `path`, asking a multi-page PDF's Image Import Options first.
     /// With `append`, an image that loads the cursor queues after the ones already loaded rather
     /// than replacing them.
-    fn place_path(&mut self, path: &str, append: bool) -> Result<Value, String> {
-        // Image Import Options: a multi-page PDF asks which page.
-        if path.to_ascii_lowercase().ends_with(".pdf") {
+    pub(crate) fn place_path(&mut self, path: &str, append: bool) -> Result<Value, String> {
+        // Image Import Options: a multi-page PDF asks which page, a multi-artboard .ai which artboard.
+        let lower = path.to_ascii_lowercase();
+        let artboards = lower.ends_with(".ai");
+        if artboards || lower.ends_with(".pdf") {
             let target = self.session.active().map(|d| d.uid);
-            let pages = self.services.read.as_mut().and_then(|r| r(path).ok()).and_then(|b| designcraft_render::pdf_page_count(&b)).unwrap_or(1);
+            let pages = self
+                .services
+                .read
+                .as_mut()
+                .and_then(|r| r(path).ok())
+                .filter(|b| !artboards || designcraft_render::is_pdf(b))
+                .and_then(|b| designcraft_render::pdf_page_count(&b))
+                .unwrap_or(1);
             if pages > 1 {
-                self.ui.dialog =
-                    Some(dialogs::Dialog::new("pdfImport", json!({"path": path, "page": "1", "pages": pages, "target": target, "append": append})));
+                self.ui.dialog = Some(dialogs::Dialog::new(
+                    "pdfImport",
+                    json!({"path": path, "page": "1", "pages": pages, "target": target, "append": append, "artboards": artboards}),
+                ));
                 return Ok(Value::Null);
             }
         }
@@ -341,12 +364,14 @@ impl DesignApp {
         if place || format == Some(craft_file_formats::Format::Ase) || file.request.purpose == "swatches" {
             self.activate_import_target(&file.request)?;
         }
-        if place && craft_file_formats::detect(&file.name, &file.bytes) == Some(craft_file_formats::Format::Pdf) {
+        let detected = craft_file_formats::detect(&file.name, &file.bytes);
+        let artboards = detected == Some(craft_file_formats::Format::Illustrator) && designcraft_render::is_pdf(&file.bytes);
+        if place && (detected == Some(craft_file_formats::Format::Pdf) || artboards) {
             let pages = designcraft_render::pdf_page_count(&file.bytes).unwrap_or(1);
             if pages > 1 {
                 self.ui.dialog = Some(dialogs::Dialog::new(
                     "pdfImport",
-                    json!({"async": true, "name": file.name.clone(), "page": "1", "pages": pages, "append": append}),
+                    json!({"async": true, "name": file.name.clone(), "page": "1", "pages": pages, "append": append, "artboards": artboards}),
                 ));
                 self.pending_pdf = Some(file);
                 return Ok(Value::Null);
@@ -424,7 +449,7 @@ impl DesignApp {
         if craft_file_formats::detect(path, &[]) == Some(craft_file_formats::Format::Ase) {
             return self.run("swatch.load", json!({"path": path}));
         }
-        if is_book_file(path) {
+        if designcraft_engine::cmd::book::is_book_file(path) {
             return self.open_path(path);
         }
         let document = opens_as_document(path)
@@ -516,31 +541,37 @@ impl DesignApp {
             }
             self.ui.dialog = Some(dialogs::Dialog::new("alert", json!({"title": title, "file": file, "message": e})));
         } else if let Ok(result) = &r {
-            // Each warning with the frame it is about (`warningItems`), if any.
-            let items = result.get("warningItems").and_then(Value::as_array);
-            let (warnings, lines): (Vec<&str>, Vec<Value>) = result
-                .get("warnings")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .enumerate()
-                .filter_map(|(i, w)| Some((i, w.as_str()?)))
-                .filter(|(_, warning)| !warning.is_empty())
-                .map(|(i, w)| (w, json!({"text": w, "item": items.and_then(|a| a.get(i)).cloned().unwrap_or(Value::Null)})))
-                .unzip();
-            if !warnings.is_empty() {
-                self.status(format!("{file}: {}", warnings.join("; ")));
-                // Find Font, offered for the document's missing fonts, stays up: the status line
-                // keeps the warnings.
-                if self.ui.dialog.as_ref().is_none_or(|d| d.id != "findFont") {
-                    self.ui.dialog = Some(dialogs::Dialog::new(
-                        "alert",
-                        json!({"title": "Import Warnings", "file": file, "message": warnings.join("\n"), "lines": lines}),
-                    ));
-                }
-            }
+            self.show_warnings("Import Warnings", &file, result);
         }
         r
+    }
+
+    /// The `warnings` of an import or export `result` about `file`: in the status line, and in an
+    /// alert titled `title` that offers Show on each warning naming a frame (`warningItems`).
+    /// Nothing happens when there are none.
+    pub(crate) fn show_warnings(&mut self, title: &str, file: &str, result: &Value) {
+        // Each warning with the frame it is about (`warningItems`), if any.
+        let items = result.get("warningItems").and_then(Value::as_array);
+        let (warnings, lines): (Vec<&str>, Vec<Value>) = result
+            .get("warnings")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(i, w)| Some((i, w.as_str()?)))
+            .filter(|(_, warning)| !warning.is_empty())
+            .map(|(i, w)| (w, json!({"text": w, "item": items.and_then(|a| a.get(i)).cloned().unwrap_or(Value::Null)})))
+            .unzip();
+        if warnings.is_empty() {
+            return;
+        }
+        self.status(format!("{file}: {}", warnings.join("; ")));
+        // Find Font, offered for the document's missing fonts, stays up: the status line keeps
+        // the warnings.
+        if self.ui.dialog.as_ref().is_none_or(|d| d.id != "findFont") {
+            self.ui.dialog =
+                Some(dialogs::Dialog::new("alert", json!({"title": title, "file": file, "message": warnings.join("\n"), "lines": lines})));
+        }
     }
 
     /// Relink graphics from delivered files, returning the files left to import. Files chosen
@@ -654,7 +685,12 @@ impl DesignApp {
         }
         // The count of files left goes; what the save reports stays.
         self.status(String::new());
-        let saved = (waiting.save)(self);
+        // An agent's save runs inside its folders; a person's runs unconfined, even when it resumes
+        // while an agent's queued input is being applied.
+        let saved = match waiting.roots.as_ref() {
+            Some(roots) => designcraft_engine::file_access::confine(Some(roots), || (waiting.save)(self)),
+            None => designcraft_engine::file_access::unconfined(|| (waiting.save)(self)),
+        };
         if active != Some(uid)
             && let Some(i) = active.and_then(|a| index_of(self, a))
         {
@@ -684,11 +720,6 @@ pub(crate) fn is_cursor_image(name: &str) -> bool {
     std::path::Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| {
         matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "svg" | "psd" | "eps")
     })
-}
-
-/// A book file (.dcbook, any case), saved from the Book panel: it opens in that panel.
-fn is_book_file(name: &str) -> bool {
-    std::path::Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("dcbook"))
 }
 
 /// Files that open as documents (when dropped or picked) rather than being placed: DesignCraft,
@@ -1319,6 +1350,20 @@ pub(crate) mod browser_import_tests {
         doc.assets[&g.asset].name.clone()
     }
 
+    /// #3685: Place with Import Options asks a multi-page PDF's page, as File › Place does, rather
+    /// than placing its first page.
+    #[test]
+    fn place_with_options_asks_a_multi_page_pdf_its_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("three.pdf").to_string_lossy().to_string();
+        std::fs::write(&path, pdf()).unwrap();
+        let mut app = app();
+        app.services.read = Some(Box::new(|p| std::fs::read(p).map_err(|e| e.to_string())));
+        app.run("app.placeWithOptions", json!({"path": path})).unwrap();
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("pdfImport"));
+        assert!(app.session.doc().unwrap().doc.assets.is_empty(), "nothing is placed before the page is chosen");
+    }
+
     /// A PDF first in a native batch joins the cursor like the rest; the selected frame keeps its
     /// picture. A PDF alone still fills it.
     #[test]
@@ -1859,5 +1904,50 @@ mod book_open_tests {
             assert!(app.session.documents().is_empty(), "{way}: no document opened");
             assert!(app.ui.docking.as_ref().is_some_and(|l| l.contains(&"book".into())), "{way}: the Book panel shows");
         }
+    }
+
+    /// A multi-artboard .ai asks which artboard before placing, and Object > Placed PDF Page
+    /// shows another one of the placed file in the same frame.
+    #[test]
+    fn a_multi_artboard_illustrator_file_asks_which_artboard_and_a_placed_one_can_change() {
+        let dir = std::env::temp_dir().join(format!("designcraft-artboards-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (pdf, ai) = (dir.join("two.pdf"), dir.join("two.ai"));
+        let mut app = DesignApp::new(Session::new(), Services::default());
+        app.services.read = Some(Box::new(|p| std::fs::read(p).map_err(|e| e.to_string())));
+        app.run("file.new", json!({"pages": 2, "facingPages": false})).unwrap();
+        app.run("file.exportPdf", json!({"path": pdf.to_string_lossy()})).unwrap();
+        let mut bytes = std::fs::read(&pdf).unwrap();
+        bytes.extend_from_slice(b"\n% /AIPrivateData1\n");
+        std::fs::write(&ai, bytes).unwrap();
+
+        app.place_path(&ai.to_string_lossy(), false).unwrap();
+        let d = app.ui.dialog.as_ref().expect("the dialog asks which artboard");
+        assert_eq!((d.id.as_str(), d.b("artboards")), ("pdfImport", true));
+        app.ui.dialog = None;
+
+        app.place_file(json!({"path": ai.to_string_lossy(), "x": 20, "y": 30})).unwrap();
+        let id = app.session.doc().unwrap().selection.items[0];
+        let page = |app: &DesignApp| {
+            let d = &app.session.doc().unwrap().doc;
+            d.assets[&d.item(id).unwrap().graphic().unwrap().asset].page
+        };
+        assert_eq!(page(&app), 0);
+        app.run("app.pdfPage", json!({})).unwrap();
+        let d = app.ui.dialog.as_mut().expect("the dialog offers the placed file's pages");
+        assert_eq!((d.b("replace"), d.b("artboards"), d.s("page")), (true, true, "1".to_string()));
+        d.fields.insert("page".into(), json!("2"));
+        // OK changes the placement the dialog was opened for, even with the selection gone.
+        app.session.doc_mut().unwrap().selection.items.clear();
+        let draft = app.ui.dialog.clone();
+        app.session.doc_mut().unwrap().revision += 1;
+        assert!(dialogs::confirm(&mut app).is_err(), "a document edited since the dialog opened refuses");
+        assert_eq!(page(&app), 0);
+        app.ui.dialog = draft;
+        app.session.doc_mut().unwrap().revision -= 1;
+        dialogs::confirm(&mut app).unwrap();
+        assert_eq!(page(&app), 1);
+        assert!(app.session.journal.iter().any(|(c, p)| c == "object.pdfPage" && p["page"] == 2));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

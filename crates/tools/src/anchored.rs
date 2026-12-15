@@ -38,9 +38,16 @@ pub fn placed(doc: &Document, cache: &Cache, layout: &CanvasLayout, story: Optio
                 continue;
             }
             let (Some(loc), Some(frame)) = (doc.find(ft.frame), doc.item(ft.frame)) else { continue };
-            let layer = doc.layer(frame.layer);
-            // A locked frame's objects are locked too (`anchored.select` refuses them).
-            if frame.hidden || frame.locked || layer.is_some_and(|l| !l.visible || l.locked) {
+            // Hidden or locked ancestor groups suppress their text frame's anchors too.
+            let mut ancestor = loc.clone();
+            let mut editable = true;
+            while !ancestor.path.is_empty() {
+                editable &= doc
+                    .item_at(&ancestor)
+                    .is_some_and(|item| !item.hidden && !item.locked && doc.layer(item.layer).is_none_or(|layer| layer.visible && !layer.locked));
+                ancestor.path.pop();
+            }
+            if !editable {
                 continue;
             }
             let Some(slot) = layout.slot(loc.spread) else { continue };
@@ -51,7 +58,7 @@ pub fn placed(doc: &Document, cache: &Cache, layout: &CanvasLayout, story: Optio
                 // A locked object (or one on a locked layer) can't be selected, as other items; a
                 // hidden one isn't drawn, so it can't be clicked.
                 let it = &o.object.item;
-                if it.hidden || it.locked || doc.layer(it.layer).is_some_and(|l| l.locked) {
+                if it.hidden || it.locked || doc.layer(it.layer).is_some_and(|l| !l.visible || l.locked) {
                     continue;
                 }
                 let r = o.object.item.bounds();

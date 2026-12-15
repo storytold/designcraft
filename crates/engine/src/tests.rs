@@ -843,7 +843,9 @@ fn object_style_effects_follow_the_style_until_overridden() {
 
 /// `style.object.create` and `edit` refuse an unknown swatch, a misspelled setting (a stroke type's
 /// included), a word or null for a switch, a rename that isn't a name, a corner size outside
-/// 0–10000 pt and a stroke gap tint outside 0–1.
+/// 0–10000 pt, a stroke gap tint outside 0–1, and a stroke type `object.stroke` refuses (a dash
+/// pattern of zeros or of 65 lengths, stripes that are empty, too many or past the weight, an
+/// unknown stroke style).
 #[test]
 fn object_style_parameters_are_checked() {
     let mut s = session();
@@ -863,6 +865,12 @@ fn object_style_parameters_are_checked() {
         json!({"stroke": {"type": {"kind": "dashed", "pattern": [2, 2], "patern": [4, 4]}}}),
         json!({"stroke": {"type": {"kind": "solid", "pattern": [2, 2]}}}),
         json!({"stroke": {"type": {"bands": [[0, 0.5]]}}}),
+        json!({"stroke": {"type": {"kind": "dashed", "pattern": [0, 0]}}}),
+        json!({"stroke": {"type": {"kind": "dashed", "pattern": vec![4; 65]}}}),
+        json!({"stroke": {"type": {"kind": "stripes", "bands": []}}}),
+        json!({"stroke": {"type": {"kind": "stripes", "bands": [[0.5, 0.7]]}}}),
+        json!({"stroke": {"type": {"kind": "stripes", "bands": vec![[0.0, 0.01]; 65]}}}),
+        json!({"stroke": {"type": {"kind": "style", "name": "Nope"}}}),
     ] {
         let mut p = bad.clone();
         p["name"] = json!("Framed");
@@ -880,6 +888,12 @@ fn object_style_parameters_are_checked() {
     }
     let names: Vec<_> = s.doc().unwrap().doc.styles.object.iter().map(|o| o.name.clone()).collect();
     assert!(!names.iter().any(|n| n == "Other" || n == "Odd"), "{names:?}");
+    // A stroke type the style already has is kept, even when its stroke style was deleted since.
+    s.execute("strokeStyle.new", &json!({"name": "Rails", "type": "stripes", "bands": [[0, 0.3], [0.7, 0.3]]})).unwrap();
+    let rails = json!({"kind": "style", "name": "Rails"});
+    s.execute("style.object.edit", &json!({"name": "Framed", "stroke": {"type": rails}})).unwrap();
+    s.execute("strokeStyle.delete", &json!({"name": "Rails"})).unwrap();
+    s.execute("style.object.edit", &json!({"name": "Framed", "stroke": {"type": rails, "weight": 3}})).unwrap();
 }
 
 /// An edit that leaves the style as it is answers with the same fields as one that changes it.
@@ -1293,7 +1307,7 @@ fn object_set_flags_and_wrap_invert() {
         (w.mode, w.side, w.contour),
         (designcraft_doc::WrapMode::Contour, designcraft_doc::WrapSide::LargestArea, designcraft_doc::ContourType::GraphicFrame)
     );
-    assert!(s.execute("object.textWrap", &json!({"contour": "detectEdges"})).is_err());
+    assert!(s.execute("object.textWrap", &json!({"contour": "photoshopPath"})).is_err());
     assert!(s.execute("object.textWrap", &json!({"side": "middle"})).is_err());
 }
 
@@ -1370,7 +1384,7 @@ fn gridify_while_drawing_frames() {
     }
     s.pointer(&PointerEvent::new(PointerKind::Up, 312.0, 212.0), v).unwrap();
     let d = &s.doc().unwrap().doc;
-    let new: Vec<_> = d.spreads[0].items[n0..].iter().map(|i| i.bounds()).collect();
+    let new: Vec<_> = d.spreads[0].items.iter().skip(n0).map(|i| i.bounds()).collect();
     assert_eq!(new.len(), 4, "2 columns × 2 rows");
     assert!((new[0].width() - 100.0).abs() < 1e-6 && (new[1].x0 - 212.0).abs() < 1e-6, "12 pt gutters: {new:?}");
     s.execute("edit.undo", &json!({})).unwrap();
@@ -2555,8 +2569,17 @@ fn image_grid_and_load_fail_atomically() {
     assert!(s.execute("place.load", &json!({"files": [{"base64": "bad"}]})).is_err());
     assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
     assert_eq!(s.loaded.unwrap().asset, first);
-    for params in [json!({"columns": 0}), json!({"columns": 101}), json!({"rows": 1.5}), json!({"gutter": -1}), json!({"columns": 3, "gutter": 1000})]
-    {
+    for params in [
+        json!({"columns": 0}),
+        json!({"columns": 101}),
+        json!({"rows": 1.5}),
+        json!({"gutter": -1}),
+        json!({"columnGutter": -1}),
+        json!({"rowGutter": "bad"}),
+        json!({"columns": 3, "gutter": 1000}),
+        json!({"columns": 2, "columnGutter": 100}),
+        json!({"rows": 2, "rowGutter": 100}),
+    ] {
         let mut p = params;
         p["rect"] = json!([0, 0, 100, 100]);
         assert!(s.execute("place.grid", &p).is_err());
@@ -2607,6 +2630,38 @@ fn place_drag_arrows_make_three_by_four_grid_and_escape_cancels() {
     assert!(s.loaded.is_some() && s.loaded_queue.is_empty());
     s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap();
     assert!(s.loaded.is_none());
+}
+
+#[test]
+fn place_drag_cmd_and_ctrl_arrows_adjust_grid_spacing() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
+    let mut s = session();
+    load_test_images(&mut s, 4);
+    let v = ViewInfo::at_zoom(1.0);
+    let cmd = Mods { cmd: true, ..Default::default() };
+    let ctrl = Mods { ctrl: true, ..Default::default() };
+    s.pointer(&PointerEvent::new(PointerKind::Down, 100.0, 100.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 300.0, 300.0), v).unwrap();
+    s.tool_key(ToolKey::Right, Mods::default(), v).unwrap();
+    s.tool_key(ToolKey::Up, Mods::default(), v).unwrap();
+    // Widen horizontal gap with Cmd+Right, narrow vertical gap with Ctrl+Down.
+    for _ in 0..4 {
+        assert!(s.tool_key(ToolKey::Right, cmd, v).unwrap());
+    }
+    for _ in 0..2 {
+        assert!(s.tool_key(ToolKey::Down, ctrl, v).unwrap());
+    }
+    s.pointer(&PointerEvent::new(PointerKind::Up, 300.0, 300.0), v).unwrap();
+    let items = &s.doc().unwrap().doc.spreads[0].items;
+    assert_eq!(items.len(), 4);
+    let col_gap = items[1].bounds().x0 - items[0].bounds().x1;
+    let row_gap = items[2].bounds().y0 - items[0].bounds().y1;
+    assert!(col_gap > 6.0, "expected widened column gap, got {col_gap}");
+    assert!((0.0..6.0).contains(&row_gap), "expected narrowed row gap, got {row_gap}");
+    assert!(s.loaded.is_none() && s.loaded_queue.is_empty());
+    assert_eq!(s.tool_id(), "selection");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().doc.spreads[0].items.is_empty(), "grid placement is one undo step");
 }
 
 /// With several images loaded, a release under the drag threshold is still a click: arrows set
@@ -2972,6 +3027,33 @@ fn selection_tool_drag_and_double_click_at_top_keeps_bottom_aligned_text_in_plac
     assert_eq!(s.doc().unwrap().doc.item(id).unwrap().bounds(), original);
 }
 
+/// The Eyedropper clicked on a shape while text is selected gives the text the shape's fill colour
+/// (#3497); the text frame keeps its own fill.
+#[test]
+fn the_eyedropper_on_a_shape_colours_the_selected_text() {
+    use designcraft_doc::{ItemId, SpreadRef};
+    use designcraft_geom::Point;
+    use designcraft_tools::{PointerEvent, PointerKind};
+
+    let mut s = session();
+    s.execute("swatch.create", &json!({"name": "Blue", "color": {"c": 100, "m": 60, "y": 0, "k": 0}})).unwrap();
+    let shape = s.execute("frame.create", &json!({"rect": [36, 36, 136, 136]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"swatch": "Blue", "ids": [shape]})).unwrap();
+    let body = s.execute("frame.create", &json!({"rect": [36, 200, 400, 300], "content": "text", "text": "Body copy"})).unwrap();
+    let body_id = ItemId(body["id"].as_u64().unwrap());
+    s.set_tool("type");
+    s.execute("text.select", &json!({"story": body["story"], "anchor": 0, "focus": 4})).unwrap();
+    s.execute("tool.select", &json!({"tool": "eyedropper"})).unwrap();
+
+    let pt = s.layout().to_canvas(SpreadRef::Doc(0), Point::new(80.0, 80.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, pt.x, pt.y), ViewInfo::at_zoom(1.0)).unwrap();
+    let story = s.doc().unwrap().doc.item(body_id).unwrap().text_frame().unwrap().story;
+    let st = s.doc().unwrap().doc.story(story).unwrap().clone();
+    assert_eq!(st.format_after(0).over.fill.as_deref(), Some("Blue"));
+    assert_ne!(st.format_after(5).over.fill.as_deref(), Some("Blue"), "unselected text keeps its colour");
+    assert!(s.doc().unwrap().doc.item(body_id).unwrap().fill.is_none(), "the text frame keeps its fill");
+}
+
 /// Choosing the Eyedropper while text is selected keeps the text selection active so clicking
 /// another text frame copies its formatting onto the selected text (#3264).
 #[test]
@@ -3020,4 +3102,36 @@ fn switching_to_eyedropper_keeps_text_selection_and_copies_formatting() {
     s.set_tool("selection");
     assert!(s.doc().unwrap().selection.text.is_none());
     assert_eq!(s.doc().unwrap().selection.items, vec![body_id]);
+}
+
+/// Post-edit passes pruned by `ItemFlags` (auto-size, live captions, flex layout) still run when
+/// enabled on frames sitting in later chunks of a large spread (#3342).
+#[test]
+fn multi_chunk_spread_runs_autosize_and_live_caption_passes() {
+    let mut s = session();
+    for i in 0..140u32 {
+        let x = 20 + (i % 20) * 12;
+        let y = 20 + (i / 20) * 12;
+        s.execute("frame.create", &json!({"rect": [x, y, x + 10, y + 10], "shape": "rectangle", "content": "unassigned"})).unwrap();
+    }
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), 140);
+
+    // Auto-size text frame created past the second 64-item leaf still grows when text is added.
+    let tf = s.execute("frame.create", &json!({"rect": [20, 200, 120, 220], "content": "text", "text": "Hi"})).unwrap();
+    let tf_id = designcraft_doc::ItemId(tf["id"].as_u64().unwrap());
+    s.execute("object.textFrameOptions", &json!({"ids": [tf_id.0], "autoSize": "heightOnly"})).unwrap();
+    let h_before = s.doc().unwrap().doc.item(tf_id).unwrap().bounds().height();
+    s.execute("text.insert", &json!({"text": "\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6"})).unwrap();
+    let h_after = s.doc().unwrap().doc.item(tf_id).unwrap().bounds().height();
+    assert!(h_after > h_before, "auto-size frame in a later chunk must grow ({h_before} -> {h_after})");
+
+    // Live caption created on a multi-chunk spread still updates when its source label changes.
+    let src = s.execute("frame.create", &json!({"rect": [200, 200, 260, 260], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.label", &json!({"ids": [src], "label": "First"})).unwrap();
+    let cap = s.execute("object.caption", &json!({"ids": [src], "text": "{label}", "live": true})).unwrap();
+    let cap_id = designcraft_doc::ItemId(cap["ids"][0].as_u64().unwrap());
+    let cap_story = s.doc().unwrap().doc.item(cap_id).unwrap().text_frame().unwrap().story;
+    assert_eq!(s.doc().unwrap().doc.story(cap_story).unwrap().text, "First");
+    s.execute("object.label", &json!({"ids": [src], "label": "Updated"})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.story(cap_story).unwrap().text, "Updated");
 }

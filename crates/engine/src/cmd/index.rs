@@ -15,11 +15,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Page Reference…",
             ["Layout", "Index"],
             None,
-            "{topic?: \"Level 1 > Level 2\" (default: the selected text), topics?: [level 1..4] (takes precedence over topic when supplied as an array), sort?: [keys], range?: currentPage|toEndOfStory|suppressPageRange|nextParagraphs|see|seeAlso, paragraphs?: n, target?: topic for see/seeAlso} — a marker at the insertion point",
+            "{topic?: \"Level 1 > Level 2\" (default: the selected text), topics?: [level 1..4] (takes precedence over topic when supplied as an array), sort?: \"key 1 > key 2\" or [keys] (sort each level as this instead of its text), range?: currentPage|toEndOfStory|suppressPageRange|nextParagraphs|see|seeAlso, paragraphs?: n, target?: topic for see/seeAlso} — a marker at the insertion point",
             in_story_text,
             add_reference
         ),
-        cmd!(query "index.list", "Index Page References", [], None, "{} → [{story, pos, topics, range, page}]", has_doc, list),
+        cmd!(query "index.list", "Index Page References", [], None, "{} → [{story, pos, topics, sort, range, page}]", has_doc, list),
         cmd!(
             "index.generate",
             "Generate Index…",
@@ -55,15 +55,17 @@ fn add_reference(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
     let t = st.selection.text.ok_or_else(|| bad("index.addReference", "no insertion point"))?;
     let selected = st.doc.story(t.story).map(|x| designcraft_doc::xref::clean(x.slice(t.range()))).unwrap_or_default();
-    let topics: Vec<String> = if let Some(a) = p.get("topics").and_then(Value::as_array) {
-        a.iter().filter_map(Value::as_str).map(str::to_string).collect()
+    // Levels as written, blank ones included, so a sort key stays with the level it was typed for.
+    let levels: Vec<String> = if let Some(a) = p.get("topics").and_then(Value::as_array) {
+        a.iter().filter_map(Value::as_str).map(|s| s.trim().to_string()).collect()
     } else if let Some(t) = str_param(p, "topic") {
-        t.split('>').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+        t.split('>').map(|s| s.trim().to_string()).collect()
     } else if !selected.is_empty() {
         vec![selected]
     } else {
         return Err(bad("index.addReference", "give `topic` or select the text to index"));
     };
+    let (topics, sort) = keep_filled_levels(levels, &sort_levels(p.get("sort")));
     if topics.is_empty() || topics.len() > 4 {
         return Err(bad("index.addReference", "1 to 4 topic levels"));
     }
@@ -79,8 +81,6 @@ fn add_reference(s: &mut Session, p: &Value) -> Result<Value> {
         "seeAlso" => IndexRange::SeeAlso(target()),
         r => return Err(bad("index.addReference", format!("unknown range `{r}`"))),
     };
-    let sort: Vec<String> =
-        p.get("sort").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
     let r = IndexRef { topics, sort, range };
     s.edit(|d, sel| {
         let st = d.story_mut(t.story).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
@@ -94,6 +94,32 @@ fn add_reference(s: &mut Session, p: &Value) -> Result<Value> {
         sel.text = Some(TextSel { anchor: t.anchor + shift, focus: t.focus + shift, ..t });
         Ok(json!({"pos": at}))
     })
+}
+
+/// The sort-as keys of `sort`, one per topic level: a list, or one string with the levels split by `>`
+/// as the topic is (the form's text field gives a string).
+fn sort_levels(sort: Option<&Value>) -> Vec<String> {
+    let key = |v: &Value| match v {
+        Value::String(s) => s.trim().to_string(),
+        // The form turns typed `1984` or `true` into a number or boolean; the key is the text typed.
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        _ => String::new(),
+    };
+    match sort {
+        Some(Value::Array(a)) => a.iter().map(key).collect(),
+        Some(Value::String(s)) => s.split('>').map(|k| k.trim().to_string()).collect(),
+        Some(v @ (Value::Number(_) | Value::Bool(_))) => vec![key(v)],
+        _ => Vec::new(),
+    }
+}
+
+/// The non-blank topic levels with their sort keys (a blank key sorts by the topic).
+fn keep_filled_levels(levels: Vec<String>, sort: &[String]) -> (Vec<String>, Vec<String>) {
+    let kept: Vec<(String, String)> =
+        levels.into_iter().enumerate().filter(|(_, t)| !t.is_empty()).map(|(i, t)| (t, sort.get(i).cloned().unwrap_or_default())).collect();
+    let sort = if kept.iter().all(|(_, k)| k.is_empty()) { Vec::new() } else { kept.iter().map(|(_, k)| k.clone()).collect() };
+    (kept.into_iter().map(|(t, _)| t).collect(), sort)
 }
 
 /// Every page reference with its page span.
@@ -130,7 +156,7 @@ fn list(s: &mut Session, _: &Value) -> Result<Value> {
     let rs = resolve(s, &d, None);
     Ok(Value::Array(
         rs.into_iter()
-            .map(|(sid, pos, r)| json!({"story": sid.0, "pos": pos, "topics": r.r.topics, "range": r.r.range, "page": r.pages.map(|p| d.page_name(p.0))}))
+            .map(|(sid, pos, r)| json!({"story": sid.0, "pos": pos, "topics": r.r.topics, "sort": r.r.sort, "range": r.r.range, "page": r.pages.map(|p| d.page_name(p.0))}))
             .collect(),
     ))
 }
@@ -263,5 +289,37 @@ mod tests {
         let text = s.doc().unwrap().doc.story(sid).unwrap().text.clone();
         assert!(text.contains("Kerning  2\n"), "{text}");
         s.doc().unwrap().doc.check().unwrap();
+    }
+
+    /// A sort-as value typed in the form arrives as text; the index lists the topic where its sort key puts it.
+    #[test]
+    fn sort_as_text_orders_the_entry_at_every_level() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+        let sp = s.doc().unwrap().doc.page_loc(0).unwrap().0;
+        let r = s.execute("frame.create", &json!({"spread": sp, "rect": [72, 72, 400, 300], "content": "text", "text": "Names."})).unwrap();
+        let sid = s.doc().unwrap().doc.item(designcraft_doc::ItemId(r["id"].as_u64().unwrap())).unwrap().text_frame().unwrap().story;
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+        // By text "Gabriel…" precedes "Isabel…", "Ana" precedes "Zoe"; by sort key the order flips.
+        let refs = [
+            json!({"topic": "Gabriel García Márquez", "sort": "García Márquez"}),
+            json!({"topic": "Isabel Allende", "sort": ["Allende"]}),
+            json!({"topic": "Writers > Zoe Adams > Ana Brown", "sort": " > Adams > Brown"}),
+            json!({"topic": "Writers > Ana Zed", "sort": "> Zed"}),
+            // The form sends typed `true` as a boolean; it is still the key.
+            json!({"topic": "Beta", "sort": true}),
+        ];
+        for p in &refs {
+            s.execute("index.addReference", p).unwrap();
+        }
+        let listed = s.execute("index.list", &json!({})).unwrap();
+        assert_eq!(listed[0]["sort"], json!(["García Márquez"]));
+        assert_eq!(listed[2]["sort"], json!(["", "Adams", "Brown"]));
+        let r = s.execute("index.generate", &json!({"title": "", "sectionHeadings": false})).unwrap();
+        let text = s.doc().unwrap().doc.story(StoryId(r["story"].as_u64().unwrap())).unwrap().text.clone();
+        let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle} in {text}"));
+        assert!(at("Isabel Allende") < at("Gabriel García Márquez"), "{text}");
+        assert!(at("Zoe Adams") < at("Ana Zed"), "{text}");
+        assert_eq!(listed[4]["sort"], json!(["true"]));
     }
 }

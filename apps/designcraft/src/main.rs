@@ -230,22 +230,38 @@ fn save_prefs(app: &DesignApp) {
         return;
     }
     if let Some(p) = prefs_path() {
-        let _ = std::fs::create_dir_all(p.parent().unwrap_or(std::path::Path::new(".")));
+        if let Err(e) = std::fs::create_dir_all(p.parent().unwrap_or(std::path::Path::new("."))) {
+            log::warn!("prefs: cannot create the folder for {}: {e}", p.display());
+        }
         if !KEEP_UI_PREFS.load(std::sync::atomic::Ordering::Relaxed)
             && let Ok(bytes) = serde_json::to_vec_pretty(&app.ui)
+            && let Err(e) = std::fs::write(&p, bytes)
         {
-            let _ = std::fs::write(&p, bytes);
+            log::warn!("prefs: cannot write {}: {e}", p.display());
         }
-        if let Ok(bytes) = serde_json::to_vec_pretty(&app.session.prefs) {
-            let _ = std::fs::write(p.with_file_name("prefs.json"), bytes);
+        let prefs = p.with_file_name("prefs.json");
+        if let Ok(bytes) = serde_json::to_vec_pretty(&app.session.prefs)
+            && let Err(e) = std::fs::write(&prefs, bytes)
+        {
+            log::warn!("prefs: cannot write {}: {e}", prefs.display());
         }
     }
 }
 
 fn services() -> Services {
+    use designcraft_engine::file_access::{check_read, check_write};
+    // An agent's request runs inside its agent folders (`designcraft_ui_egui::agents`): files read
+    // and written through these services are checked as the engine's own are. The person's own
+    // actions run with no folders in force, so nothing is checked for them.
     Services {
-        read: Some(Box::new(|p: &str| std::fs::read(p).map_err(|e| e.to_string()))),
-        write: Some(Box::new(|p: &str, b: &[u8]| designcraft_engine::atomic::write_atomic(std::path::Path::new(p), b).map_err(|e| e.to_string()))),
+        read: Some(Box::new(|p: &str| {
+            check_read(p)?;
+            std::fs::read(p).map_err(|e| e.to_string())
+        })),
+        write: Some(Box::new(|p: &str, b: &[u8]| {
+            check_write(p)?;
+            designcraft_engine::atomic::write_atomic(std::path::Path::new(p), b).map_err(|e| e.to_string())
+        })),
         clipboard_text: Some(Box::new(|| arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok())),
         clipboard_image: Some(Box::new(clipboard_image::read)),
         #[cfg(target_os = "macos")]
@@ -255,6 +271,41 @@ fn services() -> Services {
         open_in_background: true,
         ..Default::default()
     }
+}
+
+/// The window's agents link: the person's consent (Let AI agents use this window; with the `AI-MCP` flag the
+/// ArtCraft Launcher's switch), the agent settings saved in the settings folder (where `designcraft-cli mcp` reads them) and the folders agent requests run in.
+fn agents(ctx: &egui::Context, control_port: Option<u16>) -> designcraft_ui_egui::agents::Agents {
+    use designcraft_mcp::agents as cli;
+    let dir = profile::config_dir();
+    // A file a crashed (or, on macOS, quit) launch left behind names a port nothing serves.
+    if let Some(dir) = &dir {
+        craft_control::agents::remove_stale_connection(dir);
+    }
+    let switch = craft_control::agents::AgentSwitch::watch(cli::LAUNCHER_APP_ID, {
+        let ctx = ctx.clone();
+        move || ctx.request_repaint()
+    });
+    let settings = dir.as_deref().map(cli::read_settings).unwrap_or_default();
+    let consent = dir.as_deref().is_some_and(cli::read_consent);
+    let save_dir = dir.clone();
+    let save: designcraft_ui_egui::agents::SaveFn = Box::new(move |settings, consent| match &save_dir {
+        Some(dir) => cli::write_settings(dir, settings, consent).map_err(|e| format!("couldn't save the agent settings: {e}")),
+        None => Err("DesignCraft has no settings folder (no home folder), so the agent settings can't be saved".into()),
+    });
+    let app = format!("DesignCraft {}", env!("CARGO_PKG_VERSION"));
+    let agents = designcraft_ui_egui::agents::Agents::new(dir, app, switch, settings, save, Box::new(agent_scope)).with_consent(consent);
+    match control_port {
+        Some(port) => agents.launched_with_control(port),
+        None => agents,
+    }
+}
+
+/// What agent requests in the window may do with `folders`: the folder checks a headless agent
+/// session runs under (`designcraft-cli mcp`).
+fn agent_scope(folders: &craft_control::agents::AgentFolders) -> Result<designcraft_ui_egui::control::AgentScope, String> {
+    let roots = designcraft_mcp::agents::roots_for(folders, profile::config_dir().as_deref())?;
+    Ok(designcraft_ui_egui::control::AgentScope { folders: designcraft_mcp::agents::folders_answer(Some(&roots)), roots })
 }
 
 /// The window, Dock, taskbar and Alt-Tab icon. macOS gets Apple's icon grid (transparent margin);
@@ -528,9 +579,9 @@ fn main() -> std::process::ExitCode {
     gpu::watch_first_frame(startup.clone());
     // winit has no file drag-and-drop on Wayland (only on X11), so dropping images from the file
     // manager showed a "no" cursor. Run through XWayland when it's there; DESIGNCRAFT_WAYLAND=1
-    // keeps the native Wayland backend.
+    // keeps the native Wayland backend. The cursor faces read the same answer (`windowing::x11`).
     #[cfg(all(unix, not(target_os = "macos")))]
-    if std::env::var_os("DISPLAY").is_some() && std::env::var_os("DESIGNCRAFT_WAYLAND").is_none() {
+    if designcraft_ui_egui::windowing::x11() {
         options.event_loop_builder = Some(Box::new(|b| {
             use winit::platform::x11::EventLoopBuilderExtX11;
             b.with_x11();
@@ -610,7 +661,7 @@ fn main() -> std::process::ExitCode {
                 app.custom_titlebar = cfg!(target_os = "windows");
                 // The craft UI framework's runtime, before the context's first pass (it refuses to install
                 // inside one): the whole interface is the framework's.
-                app.install_framework(&cc.egui_ctx);
+                app.install_native_framework(&cc.egui_ctx, cc);
                 if nightly {
                     // Installed and updated by the Launcher: never check the stable feed from here.
                     app.set_updates_managed(Some("ArtCraft Launcher"));
@@ -642,6 +693,14 @@ fn main() -> std::process::ExitCode {
                 if let Some(port) = control_port {
                     let rx = control_server::start(port, cc.egui_ctx.clone());
                     app = app.with_control(rx);
+                }
+                // Agents in the open window: while the person lets agents in (Preferences › AI
+                // Agents › Let AI agents use this window; with the `AI-MCP` flag, the ArtCraft Launcher's
+                // switch), the window serves agents and publishes where. Not in a Nightly session,
+                // which the launcher doesn't list. With `--control` the launch
+                // options manage the connection for the whole run instead.
+                if !nightly {
+                    app = app.with_agents(agents(&cc.egui_ctx, control_port));
                 }
                 if sample {
                     let _ = app.run("file.newSample", serde_json::json!({}));

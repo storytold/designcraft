@@ -242,13 +242,18 @@ impl ToolContext<'_> {
         px / self.zoom.max(1e-9)
     }
 
-    /// Frontmost unlocked item under a canvas point.
+    /// The frontmost item under a canvas point: the first of [`Self::hits`].
     pub fn hit(&self, p: Point) -> Option<(SpreadRef, ItemId)> {
         let (sr, sp) = self.layout.spread_at(p)?;
-        let SpreadRef::Doc(si) = sr else {
-            return self.hit_parent(sr, sp);
-        };
-        self.doc.hit_item(si, sp, self.tol(4.0)).map(|id| (sr, id))
+        self.doc.hit_stack(sr, sp, self.tol(4.0)).next().map(|id| (sr, id))
+    }
+
+    /// The items under a point, frontmost first, on document and parent spreads alike: the
+    /// stack [`Self::hit`] takes the first of ([`designcraft_doc::Document::hit_stack`]). Empty off
+    /// the spreads.
+    pub fn hits(&self, p: Point) -> Vec<ItemId> {
+        let Some((sr, sp)) = self.layout.spread_at(p) else { return Vec::new() };
+        self.doc.hit_stack(sr, sp, self.tol(4.0)).collect()
     }
 
     /// The frontmost text frame under `p`, looking inside groups. [`Self::hit`] stops at the
@@ -271,38 +276,20 @@ impl ToolContext<'_> {
         let spread = self.doc.spreads.get(si)?;
         let pi = spread.page_at_x(sp.x)?;
         let page = self.doc.first_page_of_spread(si) + pi;
-        let pg = spread.pages.get(pi)?;
-        if !pg.show_parent_items {
-            return None;
-        }
         // What the renderer draws on this page, in its order: by layer, then the parent's bases
         // before the parent. The last hit is the topmost.
-        let mut shown = Vec::new();
-        let overridden = self.doc.overridden_parent_items(SpreadRef::Doc(si), pi);
-        for (ppi, ppg) in self.doc.shown_parent_pages(SpreadRef::Doc(si), pi) {
-            let Some(parent) = self.doc.parents.get(ppi) else { continue };
-            let Some(parent_page) = parent.pages.get(ppg) else { continue };
-            let off = designcraft_geom::Vec2::new(pg.x - parent_page.x, 0.0);
-            for it in &parent.items {
-                if overridden.contains(&it.id) || parent.pages.len() > 1 && parent.page_at_x(it.bounds().center().x) != Some(ppg) {
-                    continue;
-                }
-                shown.push((it, off));
-            }
-        }
-        shown.sort_by_key(|(it, _)| self.doc.layer_rank(it.layer));
+        let mut shown = self.doc.shown_parent_items(SpreadRef::Doc(si), pi);
+        shown.sort_by_key(|s| self.doc.layer_rank(s.item.layer));
         shown
             .into_iter()
             .rev()
-            .find(|(it, off)| {
+            .find(|s| {
+                let it = s.item;
                 let layer = self.doc.layer(it.layer);
-                !it.locked && !it.hidden && !layer.is_some_and(|l| !l.visible || l.locked) && designcraft_doc::edit_hit(it, sp - *off, self.tol(4.0))
+                let at = sp - designcraft_geom::Vec2::new(s.dx, 0.0);
+                !it.locked && !it.hidden && !layer.is_some_and(|l| !l.visible || l.locked) && designcraft_doc::edit_hit(it, at, self.tol(4.0))
             })
-            .map(|(it, _)| (page, it.id))
-    }
-
-    fn hit_parent(&self, sr: SpreadRef, sp: Point) -> Option<(SpreadRef, ItemId)> {
-        self.doc.hit_parent_item(sr, sp, self.tol(4.0)).map(|id| (sr, id))
+            .map(|s| (page, s.item.id))
     }
 
     /// Spread-space → canvas transform of the spread holding item `id`.
@@ -323,24 +310,35 @@ impl ToolContext<'_> {
         let mut found: std::collections::HashMap<ItemId, (&Item, Affine)> = std::collections::HashMap::new();
         // Pre-order with an explicit stack: a deep group tree must not exhaust the call stack.
         fn walk<'a>(
-            items: &'a [std::sync::Arc<Item>],
+            items: &'a designcraft_doc::ItemList,
             want: &mut std::collections::HashSet<ItemId>,
             found: &mut std::collections::HashMap<ItemId, (&'a Item, Affine)>,
         ) {
-            let mut stack = vec![(items.iter(), Affine::IDENTITY)];
-            while let Some((kids, xf)) = stack.last_mut() {
+            for top in items {
                 if want.is_empty() {
                     return;
                 }
-                let Some(it) = kids.next() else {
-                    stack.pop();
-                    continue;
-                };
-                let xf = *xf;
-                if want.remove(&it.id) {
-                    found.insert(it.id, (it, xf));
+                if want.remove(&top.id) {
+                    found.insert(top.id, (top, Affine::IDENTITY));
                 }
-                stack.push((it.children().iter(), xf * it.xf));
+                if top.children().is_empty() {
+                    continue;
+                }
+                let mut stack = vec![(top.children().iter(), top.xf)];
+                while let Some((kids, xf)) = stack.last_mut() {
+                    if want.is_empty() {
+                        return;
+                    }
+                    let Some(it) = kids.next() else {
+                        stack.pop();
+                        continue;
+                    };
+                    let xf = *xf;
+                    if want.remove(&it.id) {
+                        found.insert(it.id, (it, xf));
+                    }
+                    stack.push((it.children().iter(), xf * it.xf));
+                }
             }
         }
         for r in self.doc.spread_refs() {
@@ -508,6 +506,15 @@ pub enum Cursor {
     Unthread,
     LoadedGraphic,
     NotAllowed,
+    /// Table row/column/table selection arrow pointing in the given direction (canvas space).
+    TableSelectE,
+    TableSelectSe,
+    TableSelectS,
+    TableSelectSw,
+    TableSelectW,
+    TableSelectNw,
+    TableSelectN,
+    TableSelectNe,
 }
 
 pub trait Tool: Send {
@@ -523,6 +530,13 @@ pub trait Tool: Send {
         Cursor::Arrow
     }
     fn busy(&self) -> bool {
+        false
+    }
+    /// Active document changed: drop tool-local transient gesture state (such as `TypeTool`
+    /// press/selection drags) without discarding an open document-mutating interaction or IME
+    /// composition. Returns `true` if the tool cleared a selection-only interaction that the
+    /// session should settle on the outgoing document.
+    fn clear_document_gesture(&mut self) -> bool {
         false
     }
     /// The tool takes typed text (Type tool with a caret): single-key shortcuts are suppressed.

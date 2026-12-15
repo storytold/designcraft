@@ -64,7 +64,7 @@ pub(super) fn place_graphic(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, ID)?;
     let source = crate::cmd::file::read_source(p)?;
     let bytes = &source.bytes;
-    let (pw, ph) = designcraft_render::image_size(bytes).ok_or_else(|| bad(ID, "unsupported or corrupt image"))?;
+    let (pw, ph) = designcraft_render::image_size(bytes).ok_or_else(|| bad(ID, designcraft_render::unreadable_reason(bytes)))?;
     let (nw, nh) = designcraft_render::natural_size(bytes, 0).ok_or_else(|| bad(ID, "invalid image dimensions"))?;
     let fill = p.get("fit").and_then(Value::as_str) == Some("fill");
     // Compute fitting before the edit: a small EPS can overflow in a huge cell.
@@ -286,11 +286,10 @@ mod sort_tests {
         let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": ""})).unwrap();
         s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 0})).unwrap();
         s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
-        s.execute("table.rowHeight", &json!({"height": 100})).ok();
         // A red image into the first cell.
         let px: Vec<u8> = (0..40 * 40).flat_map(|_| [255, 0, 0, 255]).collect();
         let png = designcraft_render::Rendered { width: 40, height: 40, pixels: px }.to_png();
-        s.execute("table.setCell", &json!({"rows": [0, 0], "cols": [0, 0], "text": ""})).ok();
+        s.execute("table.setCell", &json!({"rows": [0, 0], "cols": [0, 0], "text": ""})).unwrap();
         let g = s.execute("table.placeGraphic", &json!({"base64": crate::cmd::file::base64_encode(&png), "name": "r.png", "fit": "fill"})).unwrap();
         assert_eq!((g["row"].as_u64(), g["col"].as_u64()), (Some(0), Some(0)));
         let d = s.doc().unwrap().doc.clone();

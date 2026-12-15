@@ -13,8 +13,8 @@ use designcraft_geom::{Affine, Point, Rect, Vec2, shapes};
 use serde_json::{Value, json};
 
 use super::{
-    CommandSpec, bad, bool_or, cmd, f64_or, has_doc, has_selection, has_selection_or_guides, ok, point_param, rect_param, spread_param, str_param,
-    targets,
+    CommandSpec, bad, bool_or, cmd, f64_or, has_doc, has_selection, has_selection_or_guides, has_text_or_selection, ok, point_param, rect_param,
+    spread_param, str_param, targets,
 };
 use crate::{Result, Session};
 
@@ -45,6 +45,36 @@ pub(crate) fn check_stroke_type_fields(v: &Value, base_kind: Option<&str>, cmd: 
     }
 }
 
+/// A stroke type a command may set: a dash pattern as [`StrokeType::valid_dash_pattern`]
+/// accepts, 1 to [`MAX_DASH_ENTRIES`](designcraft_doc::MAX_DASH_ENTRIES) stripes that each
+/// start at 0 or later, have a width above 0 and end inside the weight, or a stroke style
+/// the document defines whose own dash pattern or stripes pass the same checks.
+pub(crate) fn check_stroke_kind(doc: &Document, kind: &designcraft_doc::StrokeType, cmd: &str) -> Result<()> {
+    use designcraft_doc::StrokeType;
+    match kind {
+        StrokeType::Dashed { pattern } if !StrokeType::valid_dash_pattern(pattern) => {
+            Err(bad(cmd, "type: a dash `pattern` needs 1 to 64 lengths, each 0 or 0.1 to 10000 pt, not all 0"))
+        }
+        StrokeType::Stripes { bands }
+            if bands.is_empty()
+                || bands.len() > designcraft_doc::MAX_DASH_ENTRIES
+                || !bands
+                    .iter()
+                    .all(|(start, width)| start.is_finite() && width.is_finite() && *start >= 0.0 && *width > 0.0 && start + width <= 1.0 + 1e-9) =>
+        {
+            Err(bad(cmd, "type: stripes need 1 to 64 `bands`: [[start, width], …] inside 0–1"))
+        }
+        StrokeType::Style { name } => match doc.stroke_styles.iter().find(|s| s.name == *name) {
+            None => Err(bad(cmd, format!("type: no stroke style `{name}`; create one with `strokeStyle.new`"))),
+            // A style naming another style draws solid; only a dash pattern or stripes can fail to draw.
+            Some(def) if matches!(def.kind, StrokeType::Style { .. }) => Ok(()),
+            Some(def) => check_stroke_kind(doc, &def.kind, cmd)
+                .map_err(|_| bad(cmd, format!("type: stroke style `{name}` has a dash pattern or stripes that can't draw"))),
+        },
+        _ => Ok(()),
+    }
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -71,7 +101,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Resize",
             [],
             None,
-            "{from: rect, to: rect, content?: bool (scale content), distribute?: bool (Live Distribute: objects keep their size, their centres spread with the bounds), ids?}",
+            "{from: rect, to: rect, content?: bool (scale content), distribute?: bool (Live Distribute: objects keep their size, their centres spread with the bounds), own?: bool (from and to are in each object's own space, before its rotation: a turned object resizes along its own axes), ids?}",
             has_selection,
             transform_resize
         ),
@@ -80,7 +110,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Rotate",
             ["Object", "Transform"],
             None,
-            "{angle (degrees, CCW), ref?: 0..8 (reference point of the selection bounds, default 4: centre), ids?}",
+            "{angle (degrees, CCW), ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), ids?}",
             has_selection,
             transform_rotate
         ),
@@ -124,7 +154,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Shear",
             ["Object", "Transform"],
             None,
-            "{angle (degrees), ref?: 0..8 (reference point of the selection bounds, default 4: centre), ids?}",
+            "{angle (degrees), ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), ids?}",
             has_selection,
             |s, p| {
                 let a = f64_or(p, "angle", 0.0).clamp(-85.0, 85.0).to_radians().tan();
@@ -136,8 +166,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Apply Attributes (Eyedropper)",
             [],
             None,
-            "{from: id, ids?} — copy fill, stroke, corners, opacity, effects, wrap",
-            has_selection,
+            "{from: id, ids?, target?: fill|stroke} — copy fill, stroke, corners, opacity, effects, wrap; with text selected, no ids or id and no objects selected, the text takes from's fill colour (its stroke colour with target stroke)",
+            has_text_or_selection,
             match_attributes
         ),
         cmd!(
@@ -145,7 +175,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Flip",
             ["Object", "Transform"],
             None,
-            "{axis: horizontal|vertical, ref?: 0..8 (reference point of the selection bounds, default 4: centre), ids?}",
+            "{axis: horizontal|vertical, ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), ids?}",
             has_selection,
             |s, p| {
                 let h = str_param(p, "axis") != Some("vertical");
@@ -287,7 +317,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Stroke",
             [],
             None,
-            "{swatch?, tint?: 0–1, weight?: 0–1000 pt, align?: center|inside|outside, type?: {kind: solid|dashed|dotted|thickThin|thinThick|thinThin|thickThick|thinThickThin|thickThinThick|wavy|hashed|stripes|style, pattern?: [dash, gap, …] (dashed: required, points), bands?: [[start, width], …] (stripes: required, fractions of stroke weight), name?: string (style: required, document stroke style name)} (other kinds take no extra fields; unknown type fields are errors), cap?: butt|round|projecting, join?: miter|round|bevel, miterLimit?: 1–500, start?, end?: none|simple|simpleWide|triangle|triangleWide|barbed|curved|circle|circleSolid|square|squareSolid|bar, gapSwatch?, gapTint?: 0–1, gapOverprint?: bool, ids?} (a value out of range or not listed is an error). With nothing selected: the stroke of new shapes",
+            "{swatch?, tint?: 0–1, weight?: 0–1000 pt, align?: center|inside|outside, type?: {kind: solid|dashed|dotted|thickThin|thinThick|thinThin|thickThick|thinThickThin|thickThinThick|wavy|hashed|stripes|style, pattern?: [dash, gap, …] (dashed: required, 1 to 64 lengths in points, each 0 or 0.1 to 10000, not all 0), bands?: [[start, width], …] (stripes: required, 1 to 64 bands as fractions of stroke weight, width above 0, ending inside 0–1), name?: string (style: required, a stroke style of the document)} (other kinds take no extra fields; unknown type fields are errors), cap?: butt|round|projecting, join?: miter|round|bevel, miterLimit?: 1–500, start?, end?: none|simple|simpleWide|triangle|triangleWide|barbed|curved|circle|circleSolid|square|squareSolid|bar, gapSwatch?, gapTint?: 0–1, gapOverprint?: bool, ids?} (a value out of range or not listed is an error). With nothing selected: the stroke of new shapes",
             has_doc,
             |s, p| {
                 let kind: Option<designcraft_doc::StrokeType> = p
@@ -297,6 +327,9 @@ pub fn specs() -> Vec<CommandSpec> {
                         serde_json::from_value(v.clone()).map_err(|e| bad("object.stroke", format!("type: {e}")))
                     })
                     .transpose()?;
+                if let Some(kind) = &kind {
+                    check_stroke_kind(&s.doc()?.doc, kind, "object.stroke")?;
+                }
                 for key in ["swatch", "gapSwatch"] {
                     if let Some(name) = p.get(key).and_then(Value::as_str) {
                         known_swatch(&s.doc()?.doc, name, "object.stroke", key)?;
@@ -699,7 +732,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Text Wrap",
             ["Window"],
             Some("Cmd+Alt+W"),
-            "{mode?: none|boundingBox|contour|jumpObject|jumpToNextColumn (boundingBox when absent, unless side, contour, insideEdges or threshold is given; null or those: each object's own, unchanged), offset?: number|[t,l,b,r] (a null side keeps each object's own), invert?: bool, side?: bothSides|leftSide|rightSide|towardsSpine|awayFromSpine|largestArea, contour?: boundingBox|graphicFrame|sameAsClipping|alphaChannel, insideEdges?: bool (alphaChannel: text may enter transparent holes), content?: bool (the placed graphic instead of its frame; default: whether the selection is the frame's content), threshold?: 0..254 (alphaChannel: pixels more opaque count; default 25), ids?}; offset or contour drops an imported custom wrap boundary",
+            "{mode?: none|boundingBox|contour|jumpObject|jumpToNextColumn (boundingBox when absent, unless side, contour, insideEdges or threshold is given; null or those: each object's own, unchanged), offset?: number|[t,l,b,r] (a null side keeps each object's own), invert?: bool, side?: bothSides|leftSide|rightSide|towardsSpine|awayFromSpine|largestArea, contour?: boundingBox|graphicFrame|sameAsClipping|alphaChannel|detectEdges, insideEdges?: bool (alphaChannel, detectEdges: text may enter transparent or light holes), content?: bool (the placed graphic instead of its frame; default: whether the selection is the frame's content), threshold?: 0..254 (alphaChannel: pixels more opaque count; detectEdges: pixels darker than 255 − threshold over white count; default 25), ids?}; offset or contour drops an imported custom wrap boundary",
             has_selection,
             text_wrap
         ),
@@ -708,7 +741,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Fitting",
             ["Object", "Fitting"],
             None,
-            "{mode: fillProportionally (preserves aspect ratio, covers frame, clips overflow)|fitProportionally (preserves aspect ratio, shows whole image, may leave empty space)|fitContentToFrame (stretches content to frame)|centerContent (keeps current size, positions at fitting alignment)|fitFrameToContent (resizes frame to content), axis?: both|height|width (frame-local sides Fit Frame to Content moves; default both), ref?: 0..8 (reference point 0..=8, row-major from top-left, kept fixed when fitting text frames; default follows vertical justification), ids?} — locked objects and objects on locked layers are left as they are",
+            "{mode: fillProportionally (preserves aspect ratio, covers frame, clips overflow)|fitProportionally (preserves aspect ratio, shows whole image, may leave empty space)|fitContentToFrame (stretches content to frame)|centerContent (keeps current size, positions at fitting alignment)|fitFrameToContent (resizes frame to content), axis?: both|height|width (frame-local sides Fit Frame to Content moves; default both), ref?: 0..8 (reference point 0..=8, row-major from top-left, kept fixed when fitting text frames; default follows vertical justification and the text's alignment), ids?} — locked objects and objects on locked layers are left as they are",
             has_selection,
             fit
         ),
@@ -1100,9 +1133,18 @@ fn frame_create(s: &mut Session, p: &Value) -> Result<Value> {
         };
         if content == "text" {
             let (id, sid) = d.add_text_frame(sr, rect, lid, &text, ParaFormat { style: d.styles.default_paragraph.clone(), ..Default::default() })?;
-            if let Some(it) = d.item_mut(id) {
-                it.path = path;
-                it.shape = sh;
+            if sh != Shape::Rectangle {
+                if let Some(sp) = d.spread_mut(sr)
+                    && let Some(last) = sp.items.last_mut()
+                    && last.id == id
+                {
+                    let it = Arc::make_mut(last);
+                    it.path = path;
+                    it.shape = sh;
+                } else if let Some(it) = d.item_mut(id) {
+                    it.path = path;
+                    it.shape = sh;
+                }
             }
             super::text::set_story_direction(d, &[sid], vertical);
             *sel = if caret {
@@ -1162,9 +1204,16 @@ fn line_create(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-/// Deep-copy items `ids` from `src` into `dst` spread `to` (fresh ids; text frames get story copies).
+/// Deep-copy items `ids` from `src` into `dst` spread `to` (fresh ids; text frames get story copies;
+/// the swatches they name that `dst` lacks come along).
 pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: SpreadRef, off: Vec2) -> Result<Vec<ItemId>> {
     duplicate_from_with_story_map(dst, src, ids, to, off).map(|(items, _)| items)
+}
+
+/// Deep-copy items `entries` `(id, target_spread, offset)` from `src` into `dst`, sharing one story-ID map
+/// so threaded stories and cross-references stay connected across spreads.
+pub fn duplicate_from_placed(dst: &mut Document, src: &Document, entries: &[(ItemId, SpreadRef, Vec2)]) -> Result<Vec<ItemId>> {
+    duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default()).map(|(items, _)| items)
 }
 
 /// Copy items and retain the complete story-ID map, including stories in nested groups.
@@ -1175,16 +1224,41 @@ pub(super) fn duplicate_from_with_story_map(
     to: SpreadRef,
     off: Vec2,
 ) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
+    let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
+    duplicate_placed_with_story_map(dst, src, &entries, &mut CopiedFieldNames::default())
+}
+
+/// [`duplicate_from`] for one copy operation made of several calls: `names` carries the form-field names
+/// across them, so copied fields that shared a name share their new name in every call.
+pub(super) fn duplicate_from_sharing_names(
+    dst: &mut Document,
+    src: &Document,
+    ids: &[ItemId],
+    to: SpreadRef,
+    off: Vec2,
+    names: &mut CopiedFieldNames,
+) -> Result<Vec<ItemId>> {
+    let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
+    duplicate_placed_with_story_map(dst, src, &entries, names).map(|(items, _)| items)
+}
+
+fn duplicate_placed_with_story_map(
+    dst: &mut Document,
+    src: &Document,
+    entries: &[(ItemId, SpreadRef, Vec2)],
+    field_names: &mut CopiedFieldNames,
+) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
     let mut out = Vec::new();
     let mut story_map: HashMap<StoryId, StoryId> = HashMap::new();
     let mut item_ids = HashMap::new();
-    for id in ids {
-        let Some(it) = src.item(*id) else { continue };
+    for &(id, to, off) in entries {
+        let Some(it) = src.item(id) else { continue };
         let mut copy = it.clone();
         copy.xf = Affine::translate(off) * copy.xf;
         if !renumber_in(dst, src, &mut copy, &mut story_map, 0, true, &mut item_ids) {
             return Err(designcraft_doc::DocError::Invalid(format!("{id} nests groups or tables too deeply to copy")).into());
         }
+        rename_copied_fields(dst, &mut copy, field_names);
         if dst.layer(copy.layer).is_none() {
             copy.layer = dst.default_layer();
         }
@@ -1194,7 +1268,85 @@ pub(super) fn duplicate_from_with_story_map(
     }
     reorder_copied_threads(dst, src, &story_map, &item_ids);
     retarget_copied_xrefs(dst, src, &story_map);
+    // Objects from another document keep their named swatches (#1743).
+    dst.adopt_swatches(src, &out);
     Ok((out, story_map))
+}
+
+/// Give each form field in the copy `it` (and in the groups below it) a name no field of `dst` has, so the copy
+/// is a field of its own in the exported PDF: viewers treat fields of one name as one field and fill them together.
+/// `names` holds `dst`'s names once read and gains the new ones. Copied fields that shared a name keep sharing one:
+/// the new name is chosen once per old name for the whole copy, so fields linked on purpose stay linked.
+pub(in crate::cmd) fn rename_copied_fields(dst: &Document, it: &mut Item, names: &mut CopiedFieldNames) {
+    fn has_field(it: &Item) -> bool {
+        let mut found = false;
+        it.walk(&mut |i| found |= i.form_field.is_some());
+        found
+    }
+    fn rename(it: &mut Item, taken: &mut HashSet<String>, renamed: &mut HashMap<String, String>) {
+        if let Some(f) = it.form_field.as_mut() {
+            let new = match renamed.get(&f.name) {
+                Some(new) => new.clone(),
+                None => {
+                    let new = unique_field_name(&f.name, taken);
+                    taken.insert(new.clone());
+                    renamed.insert(f.name.clone(), new.clone());
+                    new
+                }
+            };
+            f.name = new;
+        }
+        for c in it.children_mut().into_iter().flatten() {
+            rename(Arc::make_mut(c), taken, renamed);
+        }
+    }
+    if !has_field(it) {
+        return;
+    }
+    let taken = names.taken.get_or_insert_with(|| {
+        let mut names = HashSet::new();
+        for sp in dst.spreads.iter().chain(dst.parents.iter()) {
+            for item in &sp.items {
+                item.walk(&mut |i| names.extend(i.form_field.as_ref().map(|f| f.name.clone())));
+            }
+        }
+        names
+    });
+    rename(it, taken, &mut names.renamed);
+}
+
+/// The form-field names a copy operation works with: `dst`'s own names (read once, when a copy first carries a
+/// field, and gaining each new name) and the new name given to each old name.
+#[derive(Default)]
+pub(in crate::cmd) struct CopiedFieldNames {
+    taken: Option<HashSet<String>>,
+    renamed: HashMap<String, String>,
+}
+
+/// `name` when `taken` lacks it, else the next free name that counts on from its trailing number
+/// ("Name" → "Name 2", "text_1" → "text_2").
+pub(super) fn unique_field_name(name: &str, taken: &HashSet<String>) -> String {
+    if !taken.contains(name) {
+        return name.to_string();
+    }
+    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let digits = &name[stem.len()..];
+    let plain = (format!("{} ", name.trim_end()), 2);
+    let (mut stem, mut n) = match digits.parse::<u64>().ok().filter(|_| !digits.is_empty()) {
+        Some(n) => n.checked_add(1).map_or_else(|| plain.clone(), |n| (stem.to_string(), n)),
+        None => plain.clone(),
+    };
+    loop {
+        let candidate = format!("{stem}{n}");
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+        // A counter at u64::MAX continues as "{name} 2", "{name} 3", ...
+        (stem, n) = match n.checked_add(1) {
+            Some(next) => (stem, next),
+            None => plain.clone(),
+        };
+    }
 }
 
 /// Groups, and tables and notes in table cells, nesting deeper than this are not copied: [`renumber`] reports them.
@@ -1425,7 +1577,30 @@ fn renumber_anchored(
     depth: usize,
     ids: &mut HashMap<ItemId, ItemId>,
 ) -> bool {
-    renumber_anchored_in(dst, src, st, stories, depth, 0, ids)
+    let complete = renumber_anchored_in(dst, src, st, stories, depth, 0, ids);
+    if complete {
+        remap_copied_captions(st, ids, 0);
+    }
+    complete
+}
+
+/// Remap explicit captions after every anchored item in the bounded story copy has a fresh id.
+fn remap_copied_captions(st: &mut Story, ids: &HashMap<ItemId, ItemId>, level: usize) {
+    for o in &mut st.objects {
+        let obj = Arc::make_mut(o);
+        obj.caption_id = obj.caption_id.and_then(|id| ids.get(&id).copied());
+    }
+    if level >= MAX_COPY_DEPTH {
+        return;
+    }
+    for t in st.tables.values_mut() {
+        for c in &mut Arc::make_mut(t).cells {
+            remap_copied_captions(&mut c.text, ids, level + 1);
+        }
+    }
+    for n in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
+        remap_copied_captions(&mut Arc::make_mut(n).text, ids, level + 1);
+    }
 }
 
 /// [`renumber_anchored`] for a story `level` table cells and notes below the story copy.
@@ -1476,9 +1651,10 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
         let ids = if copy {
             let src = d.clone();
             let mut new = Vec::new();
+            let mut names = CopiedFieldNames::default();
             for id in &ids {
                 let sr = d.find(*id).map(|l| l.spread).unwrap_or(SpreadRef::Doc(0));
-                new.extend(duplicate_from(d, &src, &[*id], to.unwrap_or(sr), Vec2::ZERO)?);
+                new.extend(duplicate_from_sharing_names(d, &src, &[*id], to.unwrap_or(sr), Vec2::ZERO, &mut names)?);
             }
             *sel = Selection::items(new.clone());
             new
@@ -1587,8 +1763,9 @@ fn transform_resize(s: &mut Session, p: &Value) -> Result<Value> {
     let distribute = bool_or(p, "distribute", false);
     let (sx, fx, tx) = resize_axis_transform(from.x0, from.x1, to.x0, to.x1);
     let (sy, fy, ty) = resize_axis_transform(from.y0, from.y1, to.y0, to.y1);
-    let m = Affine::translate((tx, ty)) * Affine::scale_non_uniform(sx, sy) * Affine::translate((-fx, -fy));
-    if !m.as_coeffs().iter().all(|v| v.is_finite()) {
+    let own = bool_or(p, "own", false);
+    let rect_map = Affine::translate((tx, ty)) * Affine::scale_non_uniform(sx, sy) * Affine::translate((-fx, -fy));
+    if !rect_map.as_coeffs().iter().all(|v| v.is_finite()) {
         return Err(bad("transform.resize", "the position and size must stay finite numbers"));
     }
     let strokes = s.prefs.scale_strokes;
@@ -1598,6 +1775,16 @@ fn transform_resize(s: &mut Session, p: &Value) -> Result<Value> {
             if it.locked {
                 continue;
             }
+            // In its own space the map applies before the object's transform. An object squashed
+            // flat has no own space to read `from` and `to` in: it is left alone.
+            let m = if own {
+                if it.xf.determinant().abs() <= 1e-12 {
+                    continue;
+                }
+                it.xf * rect_map * it.xf.inverse()
+            } else {
+                rect_map
+            };
             if distribute {
                 let c = it.bounds().center();
                 it.xf = Affine::translate(m * c - c) * it.xf;
@@ -1605,23 +1792,31 @@ fn transform_resize(s: &mut Session, p: &Value) -> Result<Value> {
                 scale_object(d, *id, m, (sx * sy).abs().sqrt(), strokes);
             } else if it.flex.is_some() {
                 resize_container(it, m);
-            } else if matches!(it.content, Content::Group { .. }) {
+            } else if it.is_group() || (!own && matches!(it.content, Content::Group { .. })) {
+                // A turned frame with pasted-in objects resizes its path below, as any frame:
+                // what is inside keeps its size.
                 it.xf = m * it.xf;
             } else {
                 // Resize the frame's path (in inner space); content keeps its size (InDesign's
                 // default) unless the frame auto-fits it.
                 let inner = it.xf.inverse() * m * it.xf;
                 bake(it, inner);
-                let r = it.inner_bounds();
-                if let Content::Graphic(g) = &mut it.content
-                    && let Some(xf) = g.fitted(r, g.auto_fit)
-                {
-                    g.xf = xf;
-                }
+                refit(it);
             }
         }
         Ok(json!({"resized": ids.len()}))
     })
+}
+
+/// Fit a frame's placed graphic to the frame again after the frame's path changed, when the frame
+/// has Auto-Fit on.
+fn refit(it: &mut Item) {
+    let r = it.inner_bounds();
+    if let Content::Graphic(g) = &mut it.content
+        && let Some(xf) = g.fitted(r, g.auto_fit)
+    {
+        g.xf = xf;
+    }
 }
 
 /// A Flex Layout container takes the new box (its objects keep their size; the layout places them),
@@ -2017,12 +2212,15 @@ fn transform_set(s: &mut Session, p: &Value) -> Result<Value> {
                 } else {
                     let inner = it.xf.inverse() * m * it.xf;
                     bake(it, inner);
-                    // A pure move carries the placed graphic along; a resize leaves it at its size.
+                    // A pure move carries the placed graphic along; a resize leaves it at its size
+                    // unless the frame auto-fits it.
                     let c = inner.as_coeffs();
                     if let Content::Graphic(g) = &mut it.content
                         && [c[0] - 1.0, c[1], c[2], c[3] - 1.0].iter().all(|v| v.abs() < 1e-9)
                     {
                         g.xf = inner * g.xf;
+                    } else {
+                        refit(it);
                     }
                 }
             }
@@ -2194,13 +2392,57 @@ fn opt_u64(p: &Value, cmd: &str, key: &str) -> Result<Option<u64>> {
     }
 }
 
+/// Mutable handle to either a spread's top-level [`designcraft_doc::ItemList`] or a group's
+/// `Vec<Arc<Item>>`.
+enum SiblingsMut<'a> {
+    Top(&'a mut designcraft_doc::ItemList),
+    Group(&'a mut Vec<Arc<Item>>),
+}
+
+impl SiblingsMut<'_> {
+    fn len(&self) -> usize {
+        match self {
+            SiblingsMut::Top(l) => l.len(),
+            SiblingsMut::Group(v) => v.len(),
+        }
+    }
+    fn get(&self, i: usize) -> Option<&Arc<Item>> {
+        match self {
+            SiblingsMut::Top(l) => l.get(i),
+            SiblingsMut::Group(v) => v.get(i),
+        }
+    }
+    fn remove(&mut self, i: usize) -> Arc<Item> {
+        match self {
+            SiblingsMut::Top(l) => l.remove(i),
+            SiblingsMut::Group(v) => v.remove(i),
+        }
+    }
+    fn insert(&mut self, i: usize, item: Arc<Item>) {
+        match self {
+            SiblingsMut::Top(l) => l.insert(i, item),
+            SiblingsMut::Group(v) => v.insert(i, item),
+        }
+    }
+    fn replace(&mut self, new_items: Vec<Arc<Item>>) {
+        match self {
+            SiblingsMut::Top(l) => **l = new_items.into(),
+            SiblingsMut::Group(v) => **v = new_items,
+        }
+    }
+}
+
 /// The sibling list under the group at `parent` (the spread's top level when empty).
-fn siblings_mut<'a>(d: &'a mut Document, r: SpreadRef, parent: &[usize]) -> Option<&'a mut Vec<Arc<Item>>> {
-    let mut items = &mut d.spread_mut(r)?.items;
-    for &i in parent {
+fn siblings_mut<'a>(d: &'a mut Document, r: SpreadRef, parent: &[usize]) -> Option<SiblingsMut<'a>> {
+    let sp = d.spread_mut(r)?;
+    let Some((&first, rest)) = parent.split_first() else {
+        return Some(SiblingsMut::Top(&mut sp.items));
+    };
+    let mut items = Arc::make_mut(sp.items.get_mut(first)?).children_mut()?;
+    for &i in rest {
         items = Arc::make_mut(items.get_mut(i)?).children_mut()?;
     }
-    Some(items)
+    Some(SiblingsMut::Group(items))
 }
 
 /// Detach siblings from ordinary groups into their spread. Work on the command's private document copy so a bad
@@ -2312,8 +2554,15 @@ fn reorder(s: &mut Session, p: &Value) -> Result<Value> {
         {
             return Err(bad(C, "group members stay on their group's layer"));
         }
-        let items = d.spread(loc.spread).map(|sp| sp.items.clone()).ok_or_else(|| no_object(first))?;
-        let items = parent.iter().try_fold(items, |items, &i| items.get(i).map(|g| g.children().to_vec())).ok_or_else(|| no_object(first))?;
+        let items: Vec<Arc<Item>> = match parent.split_first() {
+            None => d.spread(loc.spread).map(|sp| sp.items.iter().cloned().collect()).ok_or_else(|| no_object(first))?,
+            Some((&top_idx, rest)) => {
+                let top = d.spread(loc.spread).and_then(|sp| sp.items.get(top_idx)).ok_or_else(|| no_object(first))?;
+                rest.iter()
+                    .try_fold(top.children().to_vec(), |items, &i| items.get(i).map(|g| g.children().to_vec()))
+                    .ok_or_else(|| no_object(first))?
+            }
+        };
         // Moved objects keep their relative stacking order.
         let moved: Vec<Arc<Item>> = items.iter().filter(|i| ids.contains(&i.id)).cloned().collect();
         let rest: Vec<Arc<Item>> = items.iter().filter(|i| !ids.contains(&i.id)).cloned().collect();
@@ -2354,8 +2603,8 @@ fn reorder(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(doc) = extracted_doc {
             *d = doc;
         }
-        let items = siblings_mut(d, spread, &parent).ok_or_else(|| bad(C, "the objects moved"))?;
-        *items = new_items;
+        let mut items = siblings_mut(d, spread, &parent).ok_or_else(|| bad(C, "the objects moved"))?;
+        items.replace(new_items);
         ok()
     })
 }
@@ -2451,7 +2700,7 @@ fn group(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, sel| {
         let plan = group_plan(d, &ids).map_err(|e| bad("object.group", e))?;
         let missing = || bad("object.group", "the objects to group are gone");
-        let siblings = siblings_mut(d, plan.spread, &plan.parent).ok_or_else(missing)?;
+        let mut siblings = siblings_mut(d, plan.spread, &plan.parent).ok_or_else(missing)?;
         let (Some(&back), Some(&front)) = (plan.indices.first(), plan.indices.last()) else { return Err(missing()) };
         let layer = siblings.get(back).ok_or_else(missing)?.layer;
         // Keep stacking order: remove front to back, then restore back-to-front order.
@@ -2467,8 +2716,9 @@ fn group(s: &mut Session, p: &Value) -> Result<Value> {
         let mut g = Item::new(gid, layer, Shape::Group, designcraft_geom::PathData::default());
         let at = (front + 1).saturating_sub(kids.len());
         g.content = Content::Group { items: kids };
-        let siblings = siblings_mut(d, plan.spread, &plan.parent).ok_or_else(missing)?;
-        siblings.insert(at.min(siblings.len()), Arc::new(g));
+        let mut siblings = siblings_mut(d, plan.spread, &plan.parent).ok_or_else(missing)?;
+        let len = siblings.len();
+        siblings.insert(at.min(len), Arc::new(g));
         *sel = Selection::items(vec![gid]);
         Ok(json!({"id": gid.0}))
     })
@@ -2511,9 +2761,16 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| bad("object.textWrap", "unknown side"))?),
         None => None,
     };
-    // Alpha contours use the document's traced image mask; other unsupported contour types are rejected.
+    // Alpha Channel and Detect Edges contours follow an outline the engine traces from the image;
+    // image paths aren't read, so that type is rejected.
     let contour = match p.get("contour").map(|v| serde_json::from_value::<ContourType>(v.clone())) {
-        Some(Ok(c @ (ContourType::BoundingBox | ContourType::GraphicFrame | ContourType::SameAsClipping | ContourType::AlphaChannel))) => Some(c),
+        Some(Ok(
+            c @ (ContourType::BoundingBox
+            | ContourType::GraphicFrame
+            | ContourType::SameAsClipping
+            | ContourType::AlphaChannel
+            | ContourType::DetectEdges),
+        )) => Some(c),
         Some(_) => return Err(bad("object.textWrap", "unsupported contour type")),
         None => None,
     };
@@ -2617,10 +2874,33 @@ fn corner_options(s: &mut Session, p: &Value) -> Result<Value> {
     )
 }
 
-/// `object.matchAttributes`: the selected objects (or `ids`) take `from`'s appearance.
+/// `object.matchAttributes`: the selected objects (or `ids`) take `from`'s appearance. With text
+/// or table cells selected and no `ids` or `id` (the Eyedropper from the Type tool), the text takes
+/// `from`'s fill colour, or its stroke colour with `target: "stroke"`.
 pub(super) fn match_attributes(s: &mut Session, p: &Value) -> Result<Value> {
-    let from = super::id_param(p, "from").ok_or_else(|| bad("object.matchAttributes", "missing from"))?;
+    const ID: &str = "object.matchAttributes";
+    let from = super::id_param(p, "from").ok_or_else(|| bad(ID, "missing from"))?;
     let src = s.doc()?.doc.item(from).cloned().ok_or(designcraft_doc::DocError::NoItem(from))?;
+    let st = s.doc()?;
+    if p.get("ids").is_none()
+        && p.get("id").is_none()
+        && st.selection.items.is_empty()
+        && (st.selection.text.is_some() || st.selection.cells.is_some())
+    {
+        let stroke = str_param(p, "target") == Some("stroke");
+        let (swatch, tint) = if stroke { (&src.stroke.swatch, src.stroke.tint) } else { (&src.fill.swatch, src.fill.tint) };
+        // A stroke of no weight shows nothing to pick up.
+        if swatch.is_empty() || (if stroke { src.stroke.is_none() } else { src.fill.is_none() }) {
+            return Err(bad(ID, if stroke { "the clicked object has no stroke colour" } else { "the clicked object has no fill colour" }));
+        }
+        // A shape can still name a deleted swatch; say so here, not as the text command's error.
+        if st.doc.swatch(swatch).is_none() {
+            let which = if stroke { "stroke" } else { "fill" };
+            return Err(bad(ID, format!("the clicked object's {which} swatch `{swatch}` is no longer in the document")));
+        }
+        let attrs = if stroke { json!({"stroke": swatch, "strokeTint": tint}) } else { json!({"fill": swatch, "fillTint": tint}) };
+        return crate::cmd::text::format_chars(s, &attrs);
+    }
     set_flag(
         s,
         p,
@@ -2810,8 +3090,17 @@ fn unlocked(d: &Document, it: &Item) -> bool {
 /// Refuses a path edit on `id` when it, a group it sits in, or its layer is locked.
 pub(super) fn path_editable(d: &Document, id: ItemId, cmd: &str) -> Result<()> {
     let loc = d.find(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
-    let mut items = d.spread(loc.spread).map(|sp| &sp.items[..]).unwrap_or_default();
-    for &i in &loc.path {
+    let Some((&first, rest)) = loc.path.split_first() else {
+        return Ok(());
+    };
+    let Some(top) = d.spread(loc.spread).and_then(|sp| sp.items.get(first)) else {
+        return Ok(());
+    };
+    if !unlocked(d, top) {
+        return Err(bad(cmd, "the path is locked"));
+    }
+    let mut items = top.children();
+    for &i in rest {
         let Some(it) = items.get(i) else { break };
         if !unlocked(d, it) {
             return Err(bad(cmd, "the path is locked"));
@@ -2886,11 +3175,14 @@ fn set_effects(s: &mut Session, p: &Value, cmd: &'static str, f: impl Fn(&mut Ef
     })
 }
 
+/// Runs `f` on every top-level object of the spreads being edited: the parent spreads while
+/// parents are edited, otherwise the document spreads (as `edit.selectAll` does).
 fn all_flag(s: &mut Session, f: impl Fn(&mut Item)) -> Result<Value> {
+    let parents = s.doc()?.editing_parents;
     s.edit(|d, _| {
-        for i in 0..d.spreads.len() {
-            let sp = Arc::make_mut(&mut d.spreads[i]);
-            for it in &mut sp.items {
+        let spreads = if parents { &mut d.parents } else { &mut d.spreads };
+        for sp in spreads {
+            for it in &mut Arc::make_mut(sp).items {
                 f(Arc::make_mut(it));
             }
         }
@@ -2953,9 +3245,9 @@ pub fn text_frame_options_frames(s: &Session) -> Vec<ItemId> {
 }
 
 /// Text Frame Options act on the selected objects, or with the Type tool on the frames that hold
-/// the caret or the selected text.
+/// the caret or the selected text. A caret whose story gives no frame leaves nothing to act on.
 fn has_selection_or_text(s: &Session) -> std::result::Result<(), String> {
-    if s.active().is_some_and(|d| d.selection.text.is_some()) {
+    if s.active().is_some_and(|d| d.selection.text.is_some()) && !text_frame_options_frames(s).is_empty() {
         return Ok(());
     }
     has_selection(s)
@@ -3353,6 +3645,9 @@ fn gap_move(s: &mut Session, p: &Value) -> Result<Value> {
                 } else {
                     let inner = it.xf.inverse() * m * it.xf;
                     bake(it, inner);
+                    if to != b {
+                        refit(it);
+                    }
                 }
                 n += 1;
             }
@@ -3656,7 +3951,7 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum FitSide {
     Start,
     Center,
@@ -3686,6 +3981,26 @@ fn fit_text_anchors(tf: &TextFrame, ref_pt: Option<usize>) -> FitAnchors {
     FitAnchors { x: FitSide::Start, y }
 }
 
+/// The side a width fit without a reference point keeps fixed: the side every line is set
+/// against, so centred or right-aligned text stays where it is and the frame closes in around it
+/// from both sides or from the left. Mixed or left-aligned text keeps the left edge.
+fn aligned_side(d: &Document, story: &designcraft_doc::Story, lines: &[designcraft_compose::Line]) -> FitSide {
+    use designcraft_doc::Align;
+    let side = |l: &designcraft_compose::Line| {
+        let Some(pf) = story.paras.get(l.para) else { return FitSide::Start };
+        match d.styles.resolve_para(pf).0.align {
+            Align::Center => FitSide::Center,
+            Align::CenterJustified if l.last_in_para => FitSide::Center,
+            Align::Right => FitSide::End,
+            Align::RightJustified if l.last_in_para => FitSide::End,
+            _ => FitSide::Start,
+        }
+    };
+    let mut sides = lines.iter().map(side);
+    let first = sides.next().unwrap_or(FitSide::Start);
+    if sides.all(|s| s == first) { first } else { FitSide::Start }
+}
+
 fn anchored_span(start: f64, end: f64, size: f64, side: FitSide) -> (f64, f64) {
     match side {
         FitSide::Start => (start, start + size),
@@ -3709,20 +4024,21 @@ fn rect_with_height(cur: Rect, height: f64, side: FitSide) -> Rect {
 }
 
 fn line_h_indents(d: &Document, story: &designcraft_doc::Story, para_idx: usize, first_in_para: bool) -> (f64, f64) {
+    let (l, r) = line_h_indents_raw(d, story, para_idx, first_in_para);
+    (l.max(0.0), r.max(0.0))
+}
+
+/// The line's left and right indents as composed, a negative one (a hanging first line) included.
+fn line_h_indents_raw(d: &Document, story: &designcraft_doc::Story, para_idx: usize, first_in_para: bool) -> (f64, f64) {
     let Some(pf) = story.paras.get(para_idx) else {
         return (0.0, 0.0);
     };
     let (pp, _) = d.styles.resolve_para(pf);
-    let left = if pp.left_indent.is_finite() { pp.left_indent } else { 0.0 };
-    let right = if pp.right_indent.is_finite() { pp.right_indent } else { 0.0 };
-    let first = if first_in_para && pp.first_line_indent.is_finite() { pp.first_line_indent } else { 0.0 };
-    if pp.direction == designcraft_doc::TextDirection::RightToLeft {
-        let ind_r = right + first;
-        (left.max(0.0), if ind_r.is_finite() { ind_r.max(0.0) } else { 0.0 })
-    } else {
-        let ind_l = left + first;
-        (if ind_l.is_finite() { ind_l.max(0.0) } else { 0.0 }, right.max(0.0))
-    }
+    let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
+    let left = finite(pp.left_indent);
+    let right = finite(pp.right_indent);
+    let first = if first_in_para { finite(pp.first_line_indent) } else { 0.0 };
+    if pp.direction == designcraft_doc::TextDirection::RightToLeft { (left, finite(right + first)) } else { (finite(left + first), right) }
 }
 
 /// How far an overfull centred line hangs out left of its measure (the slot within the indents
@@ -3744,7 +4060,7 @@ fn centred_overhang(d: &Document, story: &designcraft_doc::Story, l: &designcraf
 
 /// The inner rectangle that fits text frame `id` to its text (Fit Frame to Content): the smallest
 /// fitting height and column width (`width`, one column only), including insets, keeping `ref_pt`
-/// (or, when omitted, the vertical edge implied by vertical justification) fixed. Overset text
+/// (or, when omitted, the edges implied by vertical justification and the text's alignment) fixed. Overset text
 /// grows the frame first. None for frames that aren't horizontal text frames, have no text, or are
 /// threaded on to another frame, and for auto-size frames, which already fit their text around
 /// their reference point.
@@ -3777,6 +4093,10 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
     let inset_b = edge_inset(tf.options.inset[2]);
     let inset_r = edge_inset(tf.options.inset[3]);
     let anchors = fit_text_anchors(tf, ref_pt);
+    // Bottom and Justify keep the last line's descenders inside the frame, so the fitted frame
+    // reaches down to them where the bottom inset doesn't, and the text stays where it was set.
+    let descenders_inside =
+        matches!(tf.options.vertical_justification, designcraft_doc::VerticalJustification::Bottom | designcraft_doc::VerticalJustification::Justify);
     // Keep trial layouts out of the session cache. Search with the actual columns and frame
     // options: measuring a very tall frame collapses columns and includes vertical alignment's
     // extra space. A fitting trial must compose all the text, regardless of its justification.
@@ -3796,12 +4116,13 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
     // First fit the height at the existing width, then measure the complete text's width.
     // Recheck height after fitting width, since a small width change can change a line break.
     if height {
-        out = fit_text_height(out, id, inset_b, anchors.y, &mut compose)?;
+        out = fit_text_height(out, id, (inset_b, descenders_inside.then_some(stroke_in)), anchors.y, &mut compose)?;
     }
     if width && tf.options.columns <= 1 {
         let cs = compose(out);
         if let Some(ft) = cs.frame(id) {
-            let measure_start = !matches!(anchors.x, FitSide::Start);
+            let side_x = if ref_pt.is_some() { anchors.x } else { aligned_side(d, story, &ft.lines) };
+            let measure_start = !matches!(side_x, FitSide::Start);
             let mut lo = f64::INFINITY;
             let mut hi = f64::NEG_INFINITY;
             for l in &ft.lines {
@@ -3809,11 +4130,20 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
                 // marked first_in_para; applying it here would inflate RTL table widths.
                 let first_in_para = l.first_in_para && story.para_table(l.para).is_none();
                 let (ind_l, ind_r) = line_h_indents(d, story, l.para, first_in_para);
+                // A centred line sits in its slot, which a negative indent moves off the frame's
+                // centre by half the indent. Measuring the indent as if it were as positive keeps
+                // the frame wide enough for the line to stay inside it, in place.
+                let (span_l, span_r) = if side_x == FitSide::Center {
+                    let (raw_l, raw_r) = line_h_indents_raw(d, story, l.para, first_in_para);
+                    (raw_l.abs(), raw_r.abs())
+                } else {
+                    (ind_l, ind_r)
+                };
                 if l.end_x.is_finite() {
                     // Measured from the frame's own edge, an overfull centred line counts what it
                     // hangs out on the left too.
                     let overhang = if measure_start { 0.0 } else { centred_overhang(d, story, l, ind_l, ind_r) };
-                    hi = hi.max(l.end_x + ind_r + overhang);
+                    hi = hi.max(l.end_x + span_r + overhang);
                 }
                 if measure_start {
                     for g in l.glyphs.iter().filter(|g| g.visible || (g.rendered_char == '\t' && g.adv > 0.0)) {
@@ -3821,7 +4151,7 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
                         if pen.is_finite() && g.adv.is_finite() {
                             let edge = pen.min(pen + g.adv);
                             if edge.is_finite() {
-                                lo = lo.min(edge - ind_l);
+                                lo = lo.min(edge - span_l);
                             }
                         }
                     }
@@ -3836,18 +4166,17 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
                     hi = hi.max(t.rect.x1 + ind_r);
                 }
             }
-            // Keep measuring from out.x0 when left-anchored or when `ref` is omitted so menu
-            // Fit Frame to Content does not shift right- or center-aligned text leftward.
+            // Left-anchored, the frame keeps its left edge, so the span starts there.
             let start = if measure_start && lo.is_finite() { lo - inset_l } else { out.x0 };
             if hi.is_finite() && start.is_finite() {
                 let span_w = (hi - start + inset_r + 0.001).max(1.0);
                 if span_w.is_finite() {
-                    out = rect_with_width(out, span_w, anchors.x);
+                    out = rect_with_width(out, span_w, side_x);
                 }
             }
         }
         if height {
-            out = fit_text_height(out, id, inset_b, anchors.y, &mut compose)?;
+            out = fit_text_height(out, id, (inset_b, descenders_inside.then_some(stroke_in)), anchors.y, &mut compose)?;
         }
     }
     super::finite_rect("object.fit", out).map(Some)
@@ -3856,15 +4185,28 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
 fn fit_text_height(
     rect: Rect,
     id: ItemId,
-    inset_bottom: f64,
+    (inset_bottom, descenders_inside): (f64, Option<f64>),
     anchor_y: FitSide,
     compose: &mut impl FnMut(Rect) -> Arc<designcraft_compose::ComposedStory>,
 ) -> Result<Rect> {
     let mut low = 1.0;
     let limit = 20_000.0;
+    // A frame is too small when the text is overset or, with the last line's descenders kept
+    // inside the frame (`descenders_inside`, holding the stroke's width), when they reach past it.
+    let mut too_small = |r: Rect| {
+        let cs = compose(r);
+        cs.is_overset()
+            || descenders_inside.is_some_and(|stroke| {
+                cs.frame(id).is_some_and(|ft| {
+                    let last = ft.lines.iter().map(|l| l.baseline).reduce(f64::max);
+                    let ink = last.map(|b| ft.lines.iter().filter(|l| l.baseline >= b - 1e-6).map(|l| b + l.descent.max(0.0)).fold(b, f64::max));
+                    ink.is_some_and(|ink| ink + stroke > r.y1 + 1e-6)
+                })
+            })
+    };
     let mut high = rect.height().clamp(1.0, limit);
     let mut cur = rect_with_height(rect, high, anchor_y);
-    while compose(cur).is_overset() {
+    while too_small(cur) {
         if high >= limit {
             return Err(bad("object.fit", "text does not fit within the 20,000 pt fitting limit"));
         }
@@ -3879,7 +4221,7 @@ fn fit_text_height(
         }
         let mid = low + (high - low) / 2.0;
         let candidate = rect_with_height(rect, mid, anchor_y);
-        if compose(candidate).is_overset() {
+        if too_small(candidate) {
             low = mid;
         } else {
             high = mid;
@@ -4484,9 +4826,10 @@ fn step_and_repeat(s: &mut Session, p: &Value) -> Result<Value> {
         let src = d.clone();
         let mut all = ids.clone();
         for off in offsets {
+            let mut names = CopiedFieldNames::default();
             for id in &ids {
                 let sr = src.find(*id).map(|l| l.spread).unwrap_or(SpreadRef::Doc(0));
-                all.extend(duplicate_from(d, &src, &[*id], sr, off)?);
+                all.extend(duplicate_from_sharing_names(d, &src, &[*id], sr, off, &mut names)?);
             }
         }
         *sel = Selection::items(all.clone());
@@ -5449,6 +5792,52 @@ mod reference_point_tests {
 mod again_tests {
     use super::*;
 
+    /// `own`: a turned frame resizes along its own axes: its path grows, its rotation stays.
+    #[test]
+    fn a_turned_frame_resizes_along_its_own_axes() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = ItemId(s.execute("frame.create", &json!({"rect": [100, 100, 200, 150]})).unwrap()["id"].as_u64().unwrap());
+        s.execute("transform.rotate", &json!({"angle": 30})).unwrap();
+        let before = s.doc().unwrap().doc.item(id).unwrap().clone();
+        let own = before.inner_bounds();
+        let wider = designcraft_geom::Rect::new(own.x0, own.y0, own.x0 + own.width() * 2.0, own.y1);
+        let r = |r: designcraft_geom::Rect| json!([r.x0, r.y0, r.x1, r.y1]);
+        s.execute("transform.resize", &json!({"from": r(own), "to": r(wider), "own": true})).unwrap();
+        let it = s.doc().unwrap().doc.item(id).unwrap().clone();
+        assert_eq!(it.xf, before.xf, "the rotation (and position) stay");
+        let b = it.inner_bounds();
+        assert!((b.width() - own.width() * 2.0).abs() < 1e-6 && (b.height() - own.height()).abs() < 1e-6, "{b:?}");
+        // The fixed side stays where it was on the spread.
+        let p = designcraft_geom::Point::new;
+        assert!(((it.xf * p(b.x0, b.y0)) - (before.xf * p(own.x0, own.y0))).hypot() < 1e-6);
+    }
+
+    /// `own` on a turned frame holding pasted-in objects: the frame resizes, they keep their size.
+    #[test]
+    fn a_turned_frame_with_pasted_in_objects_resizes_its_path_only() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let inside = s.execute("frame.create", &json!({"rect": [120, 110, 160, 140]})).unwrap()["id"].as_u64().unwrap();
+        let id = ItemId(s.execute("frame.create", &json!({"rect": [100, 100, 200, 150]})).unwrap()["id"].as_u64().unwrap());
+        s.execute("selection.set", &json!({"ids": [inside]})).unwrap();
+        s.execute("edit.cut", &json!({})).unwrap();
+        s.execute("selection.set", &json!({"ids": [id.0]})).unwrap();
+        s.execute("edit.pasteInto", &json!({})).unwrap();
+        s.execute("transform.rotate", &json!({"angle": 30})).unwrap();
+        let before = s.doc().unwrap().doc.item(id).unwrap().clone();
+        let child = |s: &Session| s.doc().unwrap().doc.item(id).unwrap().children().first().unwrap().bounds();
+        let child_before = child(&s);
+        let own = before.inner_bounds();
+        let wider = designcraft_geom::Rect::new(own.x0, own.y0, own.x0 + own.width() * 2.0, own.y1);
+        let r = |r: designcraft_geom::Rect| json!([r.x0, r.y0, r.x1, r.y1]);
+        s.execute("transform.resize", &json!({"from": r(own), "to": r(wider), "own": true})).unwrap();
+        let it = s.doc().unwrap().doc.item(id).unwrap().clone();
+        assert_eq!(it.xf, before.xf, "the frame's transform stays");
+        assert!((it.inner_bounds().width() - own.width() * 2.0).abs() < 1e-6, "{:?}", it.inner_bounds());
+        assert_eq!(child(&s), child_before, "the pasted-in object keeps its size and place");
+    }
+
     #[test]
     fn transform_again_sequence_and_clear() {
         let mut s = Session::new();
@@ -5477,7 +5866,7 @@ mod again_tests {
         s.execute("transform.again", &json!({})).unwrap();
         let d = &s.doc().unwrap().doc;
         assert_eq!(d.spreads[0].items.len(), n + 2);
-        let ys: Vec<f64> = d.spreads[0].items[n..].iter().map(|i| i.bounds().y0.round()).collect();
+        let ys: Vec<f64> = d.spreads[0].items.iter().skip(n).map(|i| i.bounds().y0.round()).collect();
         assert_eq!(ys[1] - ys[0], 60.0, "{ys:?}");
     }
 }
@@ -5775,6 +6164,35 @@ mod fitting_tests {
         let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc)).unwrap();
         let g = back.spreads.iter().flat_map(|sp| sp.items.iter()).find_map(|i| i.graphic().cloned()).unwrap();
         assert_eq!(g.auto_fit, designcraft_doc::Fitting::FillProportionally);
+    }
+
+    /// The W and H fields and a moved gap resize a frame as its handles do: with Auto-Fit on, the
+    /// picture follows the frame.
+    #[test]
+    fn auto_fit_follows_the_width_and_height_fields_and_a_moved_gap() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("frame.create", &json!({"rect": [100, 520, 700, 620]})).unwrap();
+        let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+        s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(&png), "name": "p.png", "frame": f})).unwrap();
+        s.execute("object.fittingOptions", &json!({"ids": [f], "autoFit": true, "fitting": "fillProportionally"})).unwrap();
+        // Fill Proportionally: the picture covers the frame and meets it on one axis.
+        let fills = |s: &Session| {
+            let it = s.doc().unwrap().doc.item(ItemId(f)).unwrap().clone();
+            let g = it.graphic().unwrap();
+            let (fr, c) = (it.bounds(), it.xf.transform_rect_bbox(g.xf.transform_rect_bbox(Rect::new(0.0, 0.0, g.size.0, g.size.1))));
+            let covers = c.x0 <= fr.x0 + 1e-6 && c.y0 <= fr.y0 + 1e-6 && c.x1 >= fr.x1 - 1e-6 && c.y1 >= fr.y1 - 1e-6;
+            let meets = (c.width() - fr.width()).abs() < 1e-6 || (c.height() - fr.height()).abs() < 1e-6;
+            covers && meets
+        };
+        assert!(fills(&s));
+        s.execute("transform.set", &json!({"ids": [f], "width": 600, "ref": 0})).unwrap();
+        assert!(fills(&s), "after the W field");
+        s.execute("transform.set", &json!({"ids": [f], "height": 400, "ref": 0})).unwrap();
+        assert!(fills(&s), "after the H field");
+        s.execute("gap.move", &json!({"at": [400, 510], "delta": 60})).unwrap();
+        assert!(fills(&s), "after moving the gap beside it");
     }
 
     /// Turning Auto-Fit off by itself keeps a moved picture where it is.
@@ -6793,10 +7211,99 @@ mod stroke_type_tests {
         }
     }
 
+    /// A dash pattern, stripes or style name that couldn't draw is refused, with or without a
+    /// selection, and the document stays as it was.
+    #[test]
+    fn stroke_types_that_cannot_draw_are_refused() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [0, 0, 100, 100]})).unwrap()["id"].clone();
+        for (kind, hint) in [
+            (json!({"kind": "dashed", "pattern": [0, 0]}), "pattern"),
+            (json!({"kind": "dashed", "pattern": []}), "pattern"),
+            (json!({"kind": "dashed", "pattern": [4, -2]}), "pattern"),
+            (json!({"kind": "dashed", "pattern": [4, 0.01]}), "pattern"),
+            (json!({"kind": "dashed", "pattern": [4, 20_000]}), "pattern"),
+            (json!({"kind": "dashed", "pattern": vec![4; 65]}), "pattern"),
+            (json!({"kind": "stripes", "bands": []}), "bands"),
+            (json!({"kind": "stripes", "bands": [[0.5, 0.7]]}), "bands"),
+            (json!({"kind": "stripes", "bands": [[-0.1, 0.5]]}), "bands"),
+            (json!({"kind": "stripes", "bands": [[0.2, 0]]}), "bands"),
+            (json!({"kind": "stripes", "bands": vec![[0.0, 0.01]; 65]}), "bands"),
+            (json!({"kind": "style", "name": "Nope"}), "Nope"),
+        ] {
+            for ids in [Some(json!([id])), Some(json!([])), None] {
+                let mut params = json!({"swatch": "[Black]", "type": kind});
+                match &ids {
+                    Some(ids) => params["ids"] = ids.clone(),
+                    // No ids and nothing selected: the stroke would go to new shapes.
+                    None => {
+                        s.execute("edit.deselectAll", &json!({})).unwrap();
+                    }
+                }
+                let before = s.doc().unwrap().doc.clone();
+                let error = s.execute("object.stroke", &params).unwrap_err();
+                assert!(matches!(error, crate::EngineError::BadParams { .. }), "{error}");
+                assert!(error.to_string().contains(hint), "{kind} {ids:?}: {error}");
+                assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "{kind} {ids:?}: nothing changed");
+            }
+        }
+        s.execute("object.stroke", &json!({"ids": [id], "type": {"kind": "dashed", "pattern": [0, 4, 0.1, 10_000]}})).unwrap();
+        s.execute("object.stroke", &json!({"ids": [id], "type": {"kind": "stripes", "bands": [[0, 0.5], [0.5, 0.5]]}})).unwrap();
+    }
+
+    /// A stroke style whose stripes or dash pattern can't draw (as a document import may bring in)
+    /// is refused by `object.stroke` and by an object style's stroke, and the document stays as it
+    /// was; a stroke style that draws is still accepted.
+    #[test]
+    fn stroke_styles_that_cannot_draw_are_refused() {
+        use designcraft_doc::{ItemId, StrokeStyleDef, StrokeType};
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [0, 0, 100, 100]})).unwrap()["id"].clone();
+        s.edit(|d, _| {
+            d.stroke_styles.push(StrokeStyleDef { name: "Empty".into(), kind: StrokeType::Stripes { bands: vec![] } });
+            d.stroke_styles.push(StrokeStyleDef { name: "Wide".into(), kind: StrokeType::Stripes { bands: vec![(0.5, 0.7)] } });
+            d.stroke_styles.push(StrokeStyleDef { name: "Zeros".into(), kind: StrokeType::Dashed { pattern: vec![0.0, 0.0] } });
+            d.stroke_styles.push(StrokeStyleDef { name: "Rails".into(), kind: StrokeType::Stripes { bands: vec![(0.0, 0.3), (0.7, 0.3)] } });
+            Ok(())
+        })
+        .unwrap();
+        for name in ["Empty", "Wide", "Zeros"] {
+            let kind = json!({"kind": "style", "name": name});
+            let before = s.doc().unwrap().doc.clone();
+            let error = s.execute("object.stroke", &json!({"ids": [id], "swatch": "[Black]", "type": kind})).unwrap_err();
+            assert!(matches!(error, crate::EngineError::BadParams { .. }), "{error}");
+            assert!(error.to_string().contains(name), "{name}: {error}");
+            let error = s.execute("style.object.create", &json!({"name": format!("S{name}"), "stroke": {"type": kind}})).unwrap_err();
+            assert!(matches!(error, crate::EngineError::BadParams { .. }), "{error}");
+            assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "{name}: nothing changed");
+        }
+        let rails = json!({"kind": "style", "name": "Rails"});
+        s.execute("object.stroke", &json!({"ids": [id], "type": rails})).unwrap();
+        s.execute("style.object.create", &json!({"name": "SRails", "stroke": {"type": rails}})).unwrap();
+        // A type given to `style.object.create` is checked even when the selected object already has it.
+        let item: ItemId = serde_json::from_value(id.clone()).unwrap();
+        s.edit(|d, sel| {
+            if let Some(it) = d.item_mut(item) {
+                it.stroke.kind = StrokeType::Stripes { bands: vec![] };
+            }
+            sel.items = vec![item];
+            Ok(())
+        })
+        .unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        let empty = json!({"kind": "stripes", "bands": []});
+        let error = s.execute("style.object.create", &json!({"name": "SEmpty", "stroke": {"type": empty}})).unwrap_err();
+        assert!(matches!(error, crate::EngineError::BadParams { .. }), "{error}");
+        assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "nothing changed");
+    }
+
     #[test]
     fn stroke_types_apply_all_supported_variants() {
         let mut s = crate::Session::new();
         s.execute("file.new", &json!({})).unwrap();
+        s.execute("strokeStyle.new", &json!({"name": "Rails", "type": "stripes", "bands": [[0, 0.3], [0.7, 0.3]]})).unwrap();
         let id = s.execute("frame.create", &json!({"rect": [0, 0, 100, 100]})).unwrap()["id"].as_u64().unwrap();
         for kind in [
             json!({"kind": "solid"}),
@@ -7408,6 +7915,53 @@ mod fit_text_frame_tests {
     }
 
     #[test]
+    fn fit_frame_to_content_closes_in_on_a_centred_title() {
+        // The menu, shortcut and buttons pass no reference point: a centred title keeps its place
+        // and the frame closes in on it from both sides, so the frame centres the visible text.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "Title");
+        s.execute("type.para", &json!({"attrs": {"align": "center"}})).unwrap();
+        let ink = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let cs = s.cache.get(d, sid, None);
+            let g = &cs.frame(id).unwrap().lines[0].glyphs;
+            (g.first().unwrap().x, g.last().map(|g| g.x + g.adv).unwrap())
+        };
+        let (l0, r0) = ink(&s);
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+        let b = bounds(&s, id);
+        let (l1, r1) = ink(&s);
+        assert!((l1 - l0).abs() < 0.01 && (r1 - r0).abs() < 0.01, "the title moved: {l0}..{r0} -> {l1}..{r1}");
+        assert!(b.x0 > 100.0 && b.x1 < 500.0, "closes in from both sides: {b:?}");
+        assert!(((b.x0 + b.x1) * 0.5 - (l1 + r1) * 0.5).abs() < 0.5, "centred on its text: {b:?} {l1}..{r1}");
+    }
+
+    #[test]
+    fn fit_frame_to_content_keeps_a_centred_line_with_a_negative_first_line_indent_inside() {
+        // The line sits half the indent left of the frame's centre, so the frame has to be wide
+        // enough for it to stay inside, in place.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "Title");
+        s.execute("type.para", &json!({"attrs": {"align": "center", "firstLineIndent": -12.0}})).unwrap();
+        let ink = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let cs = s.cache.get(d, sid, None);
+            let g = &cs.frame(id).unwrap().lines[0].glyphs;
+            (g.first().unwrap().x, g.last().map(|g| g.x + g.adv).unwrap())
+        };
+        let (l0, r0) = ink(&s);
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+        let b = bounds(&s, id);
+        let (l1, r1) = ink(&s);
+        assert!((l1 - l0).abs() < 0.01 && (r1 - r0).abs() < 0.01, "the title moved: {l0}..{r0} -> {l1}..{r1}");
+        assert!(b.x0 <= l1 + 0.01 && r1 <= b.x1 + 0.01, "the title sticks out of {b:?}: {l1}..{r1}");
+    }
+
+    #[test]
     fn fit_frame_to_content_counts_both_sides_of_an_overfull_centred_line() {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
@@ -7418,7 +7972,8 @@ mod fit_text_frame_tests {
         let narrow = frame(&mut s, [100.0, 100.0, 130.0, 300.0], "INDESIGN");
         s.execute("type.para", &json!({"attrs": {"align": "center"}})).unwrap();
         s.execute("type.char", &json!({"attrs": {"noBreak": true}})).unwrap();
-        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [narrow.0]})).unwrap();
+        // Left edge kept (ref 0): the frame grows right by what the word hangs out on both sides.
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ref": 0, "ids": [narrow.0]})).unwrap();
         let b = bounds(&s, narrow);
         assert!(b.x0 == 100.0 && (b.width() - word).abs() < 0.5, "{b:?} {word}");
     }
@@ -7432,7 +7987,7 @@ mod fit_text_frame_tests {
         let fitted = |s: &mut Session, attrs: Value| {
             let id = frame(s, [100.0, 100.0, 500.0, 300.0], "INDESIGN");
             s.execute("type.para", &json!({ "attrs": attrs })).unwrap();
-            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ref": 0, "ids": [id.0]})).unwrap();
             let d = s.doc().unwrap().doc.clone();
             let sid = d.item(id).unwrap().text_frame().unwrap().story;
             let end = s.cache.get(&d, sid, None).frame(id).unwrap().lines[0].end_x;
@@ -7598,7 +8153,9 @@ mod fit_text_frame_tests {
         let sid = it.text_frame().unwrap().story;
         let cs = s.cache.get(&d, sid, None);
         assert!(!cs.is_overset());
-        assert!((cs.frame(corner).unwrap().lines[0].baseline - it.text_area().y1).abs() < 1e-6);
+        // The descenders are deeper than the 8 pt bottom inset, so they end on the frame's bottom edge.
+        let line = &cs.frame(corner).unwrap().lines[0];
+        assert!(line.descent > 8.0 && (line.baseline + line.descent - cb.y1).abs() < 1e-6, "{line:?} in {cb:?}");
 
         // Center-justified without ref keeps vertical center and text baselines in place.
         let ctr = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "Centered");
@@ -7623,7 +8180,7 @@ mod fit_text_frame_tests {
             assert!((fb.y0 - 100.0).abs() < 1e-9 && fb.height() < 100.0, "{vj}: {fb:?}");
         }
 
-        // Right-aligned text fitted without ref keeps its right edge (does not shift left).
+        // Right-aligned text fitted without ref keeps its right edge and place; the frame closes in from the left.
         let right = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "SHORT");
         s.execute("type.para", &json!({"attrs": {"align": "right"}})).unwrap();
         s.execute("object.textFrameOptions", &json!({"ids": [right.0], "verticalJustification": "bottom"})).unwrap();
@@ -7632,7 +8189,10 @@ mod fit_text_frame_tests {
         s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "both", "ids": [right.0]})).unwrap();
         let rb = bounds(&s, right);
         let after_x0 = s.cache.get(&s.doc().unwrap().doc, right_sid, None).frame(right).unwrap().lines[0].glyphs[0].x;
-        assert!((rb.x1 - 500.001).abs() < 1e-6 && (after_x0 - glyph_x0).abs() < 0.002, "right-aligned text moved: {rb:?}, {glyph_x0} -> {after_x0}");
+        assert!(
+            (rb.x1 - 500.0).abs() < 1e-6 && rb.width() < 200.0 && (after_x0 - glyph_x0).abs() < 0.002,
+            "right-aligned text moved: {rb:?}, {glyph_x0} -> {after_x0}"
+        );
 
         // Rotated 90° bottom-aligned frame: fitting keeps its local bottom-center pinned in spread space.
         let rot = frame(&mut s, [200.0, 100.0, 500.0, 300.0], "Rotated bottom");
@@ -7671,7 +8231,9 @@ mod fit_text_frame_tests {
         assert!((rb.x1 - 500.0).abs() < 1e-9 && (rb.y1 - 300.0).abs() < 1e-9, "{rb:?}");
         assert!(rb.width() < 200.0 && rb.height() < 60.0, "did not shrink flush around right-aligned text: {rb:?}");
         assert!((after_x0 - glyph_x0).abs() < 0.002, "right-aligned text moved: {glyph_x0} -> {after_x0}");
-        assert!((cs.frame(right).unwrap().lines[0].baseline - s.doc().unwrap().doc.item(right).unwrap().text_area().y1).abs() < 1e-6);
+        // The descenders are deeper than the 8 pt bottom inset, so they end on the frame's bottom edge.
+        let line = &cs.frame(right).unwrap().lines[0];
+        assert!(line.descent > 8.0 && (line.baseline + line.descent - rb.y1).abs() < 1e-6, "{line:?} in {rb:?}");
 
         // Width-only fit with ref=5 (right edge pinned) shrinks from the left without moving height or glyphs.
         let w_only = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "SHORT");
@@ -8421,7 +8983,7 @@ mod anchored_copy_tests {
         let inner_story = d.stories.get(&inner_sid).unwrap().clone();
         d.remove_item(inner).unwrap();
         d.stories.insert(inner_sid, inner_story);
-        d.story_mut(host_sid).unwrap().insert_object(0, AnchoredObject { item, position: Default::default() });
+        d.story_mut(host_sid).unwrap().insert_object(0, AnchoredObject { item, position: Default::default(), caption_id: None });
         d.check().unwrap();
         let src = d.clone();
         let copy = duplicate_from(&mut d, &src, &[host], SpreadRef::Doc(0), Vec2::new(10.0, 10.0)).unwrap();
@@ -8453,7 +9015,7 @@ mod anchored_copy_tests {
             let story = d.stories.get(&sid).unwrap().clone();
             d.remove_item(id).unwrap();
             d.stories.insert(sid, story);
-            d.story_mut(into).unwrap().insert_object(0, AnchoredObject { item, position: Default::default() });
+            d.story_mut(into).unwrap().insert_object(0, AnchoredObject { item, position: Default::default(), caption_id: None });
         }
         d.check().unwrap();
         let src = d.clone();
@@ -8468,5 +9030,54 @@ mod anchored_copy_tests {
             assert_eq!(d.find_anchor(target).map(|(at, _)| at), Some(dest));
         }
         assert_reopens(&d);
+    }
+}
+
+#[cfg(test)]
+mod unlock_on_parent_spread_tests {
+    use designcraft_doc::ItemId;
+    use serde_json::json;
+
+    use crate::Session;
+
+    fn locked_frame(s: &mut Session, spread: serde_json::Value) -> ItemId {
+        let r = s.execute("frame.create", &json!({"spread": spread, "rect": [10, 10, 90, 90]})).unwrap();
+        let id = ItemId(r["id"].as_u64().unwrap());
+        s.execute("object.lock", &json!({"ids": [id.0]})).unwrap();
+        id
+    }
+
+    fn locked(s: &Session, id: ItemId) -> bool {
+        s.doc().unwrap().doc.item(id).unwrap().locked
+    }
+
+    #[test]
+    fn unlock_all_and_show_all_act_on_the_spreads_being_edited() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let on_page = locked_frame(&mut s, json!(0));
+        let on_parent = locked_frame(&mut s, json!({"kind": "parent", "index": 0}));
+        s.execute("object.hide", &json!({"ids": [on_parent.0]})).unwrap();
+
+        s.execute("layout.parents.edit", &json!({"on": true})).unwrap();
+        s.execute("object.unlockAll", &json!({})).unwrap();
+        s.execute("object.showAll", &json!({})).unwrap();
+        assert!(!locked(&s, on_parent), "a parent item unlocks while parents are edited");
+        assert!(!s.doc().unwrap().doc.item(on_parent).unwrap().hidden);
+        assert!(locked(&s, on_page), "the document pages are not the spreads being edited");
+
+        s.execute("layout.parents.edit", &json!({"on": false})).unwrap();
+        s.execute("object.unlockAll", &json!({})).unwrap();
+        assert!(!locked(&s, on_page));
+    }
+
+    #[test]
+    fn a_parent_item_unlocks_by_id() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let on_parent = locked_frame(&mut s, json!({"kind": "parent", "index": 0}));
+        assert!(locked(&s, on_parent));
+        s.execute("object.setFlags", &json!({"ids": [on_parent.0], "locked": false})).unwrap();
+        assert!(!locked(&s, on_parent));
     }
 }
