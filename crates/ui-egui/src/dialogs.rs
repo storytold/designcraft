@@ -1646,6 +1646,8 @@ pub fn open_print_booklet(app: &mut DesignApp, p: &Value) -> Result<(), String> 
         }
         Some(_) => return Err("`paper`: a page-size preset name or [width, height] in points".into()),
     }
+    // Replacing a dialog ends its transaction, as its Cancel does: an open style preview must not stay applied.
+    cancel(app);
     app.ui.dialog = Some(print_booklet_dialog(app, fields));
     Ok(())
 }

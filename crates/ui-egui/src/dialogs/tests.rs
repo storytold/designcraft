@@ -3507,6 +3507,27 @@ fn print_booklet_dialog_refuses_a_malformed_paper() {
     assert_eq!(app.ui.dialog.as_ref().unwrap().s("paper"), "custom");
 }
 
+/// Opening Print Booklet over a Style Options dialog with a preview ends the preview, as that dialog's Cancel does.
+#[test]
+fn print_booklet_replacing_a_style_preview_restores_the_document() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    let before = app.session.doc().unwrap().doc.clone();
+    app.session.begin_interaction("Style Options").unwrap();
+    app.session.preview("style.paragraph.edit", json!({"name": designcraft_doc::BASIC_PARAGRAPH, "chars": {"size": 24}})).unwrap();
+    let mut d = Dialog::new(
+        "paragraphStyleOptions",
+        json!({"name": designcraft_doc::BASIC_PARAGRAPH, "preview": true, "_previewed": {"chars": {"size": 24}}}),
+    );
+    record_preview_owner(&app, &mut d);
+    app.ui.dialog = Some(d);
+    assert_ne!(app.session.doc().unwrap().doc, before);
+    app.run("app.printBooklet", json!({"path": null})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("printBooklet"));
+    assert_eq!(app.session.doc().unwrap().doc, before);
+    assert!(app.session.doc().unwrap().interaction.is_none());
+}
+
 /// Bare numbers in Print Booklet's measures are in the document's ruler unit; a unit typed with
 /// one stays.
 #[test]
