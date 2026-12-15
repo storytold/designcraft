@@ -91,8 +91,8 @@ impl Exporter<'_> {
                 }
             }
         }
-        // Into sRGB every stop is RGB: a grey stop beside others is the same grey in RGB, so the
-        // shading has one space and nothing to warn about.
+        // Into sRGB every stop is RGB: a grey stop beside others is the same display grey in RGB,
+        // so the shading has one space and nothing to warn about.
         if self.srgb && expanded.iter().any(|(_, c, _)| !matches!(c, Color::Gray { .. })) {
             for (_, c, _) in &mut expanded {
                 if let Color::Gray { k } = *c {

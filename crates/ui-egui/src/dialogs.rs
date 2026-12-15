@@ -1942,7 +1942,7 @@ fn apply_pdf_preset(d: &mut Dialog, preset: &str) {
     if preset == "Screen and Email" {
         d.fields.insert("colorConversion".into(), json!("destination"));
         d.fields.insert("destination".into(), json!(srgb));
-    } else if d.s("destination") == srgb {
+    } else if d.s("destination").trim() == srgb {
         d.fields.insert("colorConversion".into(), json!("none"));
         d.fields.insert("destination".into(), json!(""));
     }

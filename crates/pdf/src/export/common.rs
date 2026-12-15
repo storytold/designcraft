@@ -37,8 +37,7 @@ pub(crate) fn q(v: f32) -> u8 {
 pub(crate) fn regular(c: &Color, out: ColorOut<'_>) -> krilla::color::RegularColor {
     use krilla::color::RegularColor as R;
     let c = &out.resolve(c);
-    // Into sRGB, RGB comes from the working RGB too.
-    if out.rgb_only && (matches!(c, Color::Cmyk { .. }) || out.srgb && matches!(c, Color::Rgb { .. })) {
+    if out.rgb_only && matches!(c, Color::Cmyk { .. }) {
         let [r, g, b] = c.to_rgb();
         return R::Rgb(rgb::Color::new(q(r), q(g), q(b)));
     }
@@ -170,7 +169,8 @@ impl Exporter<'_> {
                     let target =
                         self.doc.swatch(ink).filter(|w| matches!(w.value, SwatchValue::Color { color_type: ColorType::Spot, .. })).unwrap_or(sw);
                     let SwatchValue::Color { color, .. } = &target.value else { break };
-                    if process {
+                    // Into sRGB every spot prints as process: the file has no inks.
+                    if process || self.srgb {
                         return Some(self.process(&designcraft_color::swatch::apply_tint(*color, t)));
                     }
                     let space = SeparationSpace::new(SeparationColorant::Custom(target.name.clone()), regular(color, self.color_out()));

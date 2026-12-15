@@ -324,10 +324,6 @@ fn export_with_form_fields(
     };
     let views: Vec<(usize, Rect)> = sheets.iter().map(|sh| (sh.spread, sh.bleed)).collect();
     ex.placed_widths = ex.placed_widths_on(&views);
-    // Into sRGB, spot inks print as process colours too: the file has no inks.
-    if ex.srgb {
-        ex.inks.set_all_to_process(true);
-    }
     if archival.is_some() {
         ex.warn("PDF/A: CMYK colours were converted to RGB (no CMYK output intent profile is available yet)");
     }
