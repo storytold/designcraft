@@ -231,6 +231,61 @@ mod application_inheritance_tests {
         assert_eq!(attrs(&mut s)["chars"]["size"], 20.0);
     }
 
+    /// Clear Overrides clears local formatting in every selected paragraph but keeps each
+    /// paragraph's own paragraph style; a character style stays applied (#4051).
+    #[test]
+    fn clear_overrides_keeps_each_paragraphs_own_style() {
+        let (mut s, story) = setup("Heading\nBody text");
+        s.execute("style.paragraph.create", &json!({"name": "Heading", "para": {"spaceAfter": 12}, "chars": {"size": 18}})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Body", "para": {"spaceAfter": 6}, "chars": {"size": 10}})).unwrap();
+        s.execute("style.character.create", &json!({"name": "Emphasis", "chars": {"underline": true}})).unwrap();
+        select(&mut s, &story, 0, 7);
+        s.execute("style.paragraph.apply", &json!({"name": "Heading"})).unwrap();
+        s.execute("type.para", &json!({"align": "center"})).unwrap();
+        select(&mut s, &story, 8, 17);
+        s.execute("style.paragraph.apply", &json!({"name": "Body"})).unwrap();
+        s.execute("style.character.apply", &json!({"name": "Emphasis"})).unwrap();
+        s.execute("type.char", &json!({"size": 14})).unwrap();
+        s.execute("type.para", &json!({"spaceAfter": 20})).unwrap();
+
+        // The whole story selected: every paragraph keeps its style, all local overrides go.
+        let before = s.doc().unwrap().doc.clone();
+        let undo = s.doc().unwrap().history.undo.len();
+        select(&mut s, &story, 0, 17);
+        s.execute("style.paragraph.clearOverrides", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1);
+        select(&mut s, &story, 0, 7);
+        let a = attrs(&mut s);
+        assert_eq!(a["paragraphStyle"], "Heading");
+        assert_eq!(a["para"]["spaceAfter"], 12.0);
+        assert_eq!(a["chars"]["size"], 18.0);
+        assert_eq!(a["paraOverrides"], 0);
+        assert_eq!(a["charOverrides"], 0);
+        select(&mut s, &story, 8, 17);
+        let a = attrs(&mut s);
+        assert_eq!(a["paragraphStyle"], "Body");
+        assert_eq!(a["characterStyle"], "Emphasis");
+        assert_eq!(a["chars"]["underline"], true);
+        assert_eq!(a["para"]["spaceAfter"], 6.0);
+        assert_eq!(a["chars"]["size"], 10.0);
+        assert_eq!(a["paraOverrides"], 0);
+        assert_eq!(a["charOverrides"], 0);
+        assert_eq!(a["characterStyleOverrides"], 0);
+        // One undo step puts it all back.
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc, before);
+
+        // A partial selection clears only the overrides inside it.
+        select(&mut s, &story, 8, 17);
+        s.execute("type.char", &json!({"size": 22})).unwrap();
+        select(&mut s, &story, 8, 12);
+        s.execute("style.paragraph.clearOverrides", &json!({})).unwrap();
+        let head = attrs(&mut s);
+        assert_eq!(head["chars"]["size"], 10.0, "the selection is back to its style");
+        select(&mut s, &story, 13, 17);
+        assert_eq!(attrs(&mut s)["chars"]["size"], 22.0, "overrides outside the selection stay");
+    }
+
     #[test]
     fn paragraph_selection_excludes_the_next_paragraph_at_its_start() {
         let (mut s, story) = setup("é\nNext");
@@ -463,6 +518,33 @@ fn apply_para_in_story(
 pub(crate) fn apply_para_style(st: &mut designcraft_doc::Story, styles: &Styles, name: &str, r: &std::ops::Range<usize>, clear: bool) {
     let (style_para, style_chars) = styles.resolve_para_style(name);
     apply_para_in_story(st, r, name, clear, (&style_para, &style_chars), styles);
+}
+
+/// Clear Overrides in the Properties panel: the local paragraph and character overrides of the
+/// selected paragraphs go, while each paragraph keeps its own paragraph style and character
+/// styles. A partial selection clears only the overrides inside it.
+pub(super) fn clear_para_overrides(s: &mut Session, _p: &Value) -> Result<Value> {
+    let targets = crate::cmd::text::format_targets_pub(s);
+    s.edit(|d, _| {
+        for t in &targets {
+            let Some(st) = d.text_story_mut(t.story, t.cell) else { continue };
+            let end = if t.range.is_empty() { t.range.start } else { t.range.end.saturating_sub(1) };
+            let (first, last) = (st.para_at(t.range.start), st.para_at(end));
+            let para_ranges = st.para_ranges();
+            for (pi, range) in para_ranges.into_iter().enumerate().take(last.saturating_add(1)).skip(first) {
+                if let Some(pf) = st.paras.get_mut(pi) {
+                    pf.para = ParaAttrs::default();
+                    pf.chars = CharAttrs::default();
+                }
+                let end = range.end.saturating_add(1).min(st.len());
+                let range = if t.range.is_empty() { range.start..end } else { range.start.max(t.range.start)..end.min(t.range.end) };
+                if !range.is_empty() {
+                    st.format_chars(range, |f| f.over = CharAttrs::default());
+                }
+            }
+        }
+        ok()
+    })
 }
 
 pub(super) fn apply_para(s: &mut Session, p: &Value) -> Result<Value> {
