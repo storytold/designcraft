@@ -25,6 +25,7 @@ use craft_ui_widgets::layout::empty_cell;
 use craft_ui_widgets::layout_components::{Grid, Row, Stack};
 use craft_ui_widgets::list::{List, ListRow};
 use craft_ui_widgets::pickers::Select;
+use craft_ui_widgets::runtime::env::UnitKind;
 use craft_ui_widgets::style::SurfaceKind;
 use craft_ui_widgets::text::{NumberField, StepArrows, TextField};
 use craft_ui_widgets::value_drag::Slider;
@@ -149,8 +150,11 @@ pub(super) fn number_edit(ui: &mut Ui, salt: &str, label: &str, shown: Option<f6
     if spec.whole {
         field = field.snap_typed(true).fixed_decimals(0).commit_decimals(0);
     }
-    if let Some(unit) = &spec.unit {
-        field = field.unit(unit.clone());
+    // A points field reads a typed length in any unit ("5mm", "1p").
+    match spec.unit.as_deref() {
+        Some("pt") => field = field.unit_kind(UnitKind::Points),
+        Some(unit) => field = field.unit(unit.to_owned()),
+        None => {}
     }
     let landed = field.show(ui).edit.events.landed().copied()?;
     match landed {

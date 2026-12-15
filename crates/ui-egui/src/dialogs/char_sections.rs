@@ -52,8 +52,11 @@ fn number(ui: &mut Ui, d: &mut Dialog, cf: &CharFields, key: &str, spec: Spec<'_
         .id_salt(("char_number", key))
         .range(range.0..=range.1)
         .step_arrows(StepArrows::Leading);
-    if let Some(unit) = unit {
-        field = field.unit(unit);
+    // A points field reads a typed length in any unit ("5mm", "1p"), as the Leading field beside it does.
+    match unit {
+        Some("pt") => field = field.unit_kind(UnitKind::Points),
+        Some(unit) => field = field.unit(unit),
+        None => {}
     }
     match field.show(ui).edit.events.committed().copied() {
         Some(Some(n)) if n.is_finite() && Some(n) != shown => cf.set(d, key, make(n)),
