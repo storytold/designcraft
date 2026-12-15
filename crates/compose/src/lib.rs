@@ -256,6 +256,9 @@ pub struct Line {
     /// The drop cap a paragraph's first line starts with (its first glyphs, set down to a later
     /// line's baseline).
     pub drop_cap: Option<DropCapBox>,
+    /// Centred or right-aligned but too wide for its measure, so it starts at the measure's start
+    /// and runs out past the end instead of past the start.
+    pub pinned_to_start: bool,
 }
 
 /// Where a drop cap sits (frame inner space).
@@ -3180,7 +3183,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             // An overfull centred line hangs left of its slot only at the column's edge, not onto a drop cap or wrap.
             let beside = beside_cap.filter(|dc| line_no < dc.lines && col_first_line == 0).map(|dc| dc.indent());
             let hang_left = beside.is_none() && x0 <= col.x0;
-            let (mut placed, end_x, ratio) =
+            let (mut placed, end_x, ratio, pinned_to_start) =
                 layout_line(glyphs, s, e, b.hyphen, lx0, lx1, col.x0, pp, spacing, ends_para, forced_mid, f.left_page, hang_left, bidi_info);
             let end_x = if line_no == 0 && s == 0 { align_label(&mut placed, label_aligned, label_tab, list_align, end_x) } else { end_x };
             // Warichu runs before ruby so a reading is placed over the stacked note, and before
@@ -3244,6 +3247,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 hj: hj_severity(ratio, pp.word_space_min, pp.word_space_max),
                 keep_violation: false,
                 drop_cap: drop_box,
+                pinned_to_start,
             });
             let placed_notes = !line_notes.is_empty();
             for k in line_notes {
@@ -6216,7 +6220,7 @@ fn layout_line(
     left_page: bool,
     hang_left: bool,
     bidi_info: &unicode_bidi::BidiInfo<'_>,
-) -> (Vec<PlacedGlyph>, f64, f64) {
+) -> (Vec<PlacedGlyph>, f64, f64, bool) {
     let mut line: Vec<Glyph> = glyphs[s..e.max(s)].to_vec();
     mojikumi::edges(&mut line);
     let reference = line.iter().max_by(|a, b| a.size.total_cmp(&b.size)).cloned();
@@ -6276,6 +6280,7 @@ fn layout_line(
     let mut add = vec![0.0; line.len()];
     let mut scale = vec![1.0; line.len()];
     let mut offset = 0.0;
+    let mut pinned = false;
     // Kashidas: in justified Arabic, the joins of words take the extra length first.
     let kashidas = if justify_this { allocate_kashidas(&line, &mut add, pp, seg, &mut extra) } else { Vec::new() };
     if (justify_this || squeeze_last) && (extra >= 0.0 || !sp.push_out_only()) {
@@ -6336,6 +6341,7 @@ fn layout_line(
         // centres it, hanging out on both sides.
         if offset < 0.0 && !(last_align == Align::Center && hang_left) {
             offset = 0.0;
+            pinned = true;
         }
     }
     let ratio = word_space_ratio(&line, &add, &spaces);
@@ -6379,7 +6385,7 @@ fn layout_line(
         }
     }
     append_kashidas(&line, &mut out, kashidas);
-    (out, x, ratio)
+    (out, x, ratio, pinned)
 }
 
 /// Whether the paragraph's lines run right to left: a World-Ready right-to-left paragraph. A

@@ -3938,45 +3938,21 @@ fn fit_text_anchors(tf: &TextFrame, ref_pt: Option<usize>) -> FitAnchors {
 /// against, so centred or right-aligned text stays where it is and the frame closes in around it
 /// from both sides or from the left. Mixed or left-aligned text keeps the left edge, and so does a
 /// line the compositor set from the left edge of its measure because it doesn't fit there.
-fn aligned_side(d: &Document, story: &designcraft_doc::Story, ft: &designcraft_compose::FrameText) -> FitSide {
+fn aligned_side(d: &Document, story: &designcraft_doc::Story, lines: &[designcraft_compose::Line]) -> FitSide {
     use designcraft_doc::Align;
-    let side = |(i, l): (usize, &designcraft_compose::Line)| {
-        let Some(pf) = story.paras.get(l.para) else { return FitSide::Start };
-        let side = match d.styles.resolve_para(pf).0.align {
+    let side = |l: &designcraft_compose::Line| {
+        let Some(pf) = story.paras.get(l.para).filter(|_| !l.pinned_to_start) else { return FitSide::Start };
+        match d.styles.resolve_para(pf).0.align {
             Align::Center => FitSide::Center,
             Align::CenterJustified if l.last_in_para => FitSide::Center,
             Align::Right => FitSide::End,
             Align::RightJustified if l.last_in_para => FitSide::End,
             _ => FitSide::Start,
-        };
-        if side != FitSide::Start && pinned_to_start(d, story, ft, i, l) { FitSide::Start } else { side }
+        }
     };
-    let mut sides = ft.lines.iter().enumerate().map(side);
+    let mut sides = lines.iter().map(side);
     let first = sides.next().unwrap_or(FitSide::Start);
     if sides.all(|s| s == first) { first } else { FitSide::Start }
-}
-
-/// Whether line `i` runs past the end of its measure further than past its start: an overfull
-/// line or table the compositor kept from hanging out on the left (right-aligned text, a table,
-/// centred text beside a drop cap or wrap). Its alignment doesn't place it, its left edge does.
-fn pinned_to_start(
-    d: &Document,
-    story: &designcraft_doc::Story,
-    ft: &designcraft_compose::FrameText,
-    i: usize,
-    l: &designcraft_compose::Line,
-) -> bool {
-    let table = ft.tables.iter().find(|t| t.line == i);
-    // Tables ignore the first-line indent in composition.
-    let (ind_l, ind_r) = line_h_indents_raw(d, story, l.para, l.first_in_para && table.is_none());
-    let (start, end) = match table {
-        Some(t) => (t.rect.x0, t.rect.x1),
-        None => (l.glyphs.iter().filter(|g| g.visible).map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min), l.end_x),
-    };
-    let over_start = l.x0 + ind_l - start;
-    let over_end = end - (l.x1 - ind_r);
-    const EPS: f64 = 0.01;
-    over_end > EPS && over_end > over_start + EPS
 }
 
 fn anchored_span(start: f64, end: f64, size: f64, side: FitSide) -> (f64, f64) {
@@ -4099,7 +4075,7 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
     if width && tf.options.columns <= 1 {
         let cs = compose(out);
         if let Some(ft) = cs.frame(id) {
-            let side_x = if ref_pt.is_some() { anchors.x } else { aligned_side(d, story, ft) };
+            let side_x = if ref_pt.is_some() { anchors.x } else { aligned_side(d, story, &ft.lines) };
             let measure_start = !matches!(side_x, FitSide::Start);
             let mut lo = f64::INFINITY;
             let mut hi = f64::NEG_INFINITY;
@@ -8321,6 +8297,44 @@ mod fit_text_frame_tests {
             let after = left_edge(&s, id);
             assert!((after - before).abs() < 0.01, "{align} table={table}: moved from {before} to {after}, frame {:?}", bounds(&s, id));
         }
+    }
+
+    #[test]
+    fn fit_frame_to_content_keeps_an_overfull_centred_line_with_a_leading_tab_in_place() {
+        // The line hangs out on both sides of its measure, so the fit keeps its centre.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 130.0, 300.0], "\tPAGELAYOUT");
+        s.execute("type.para", &json!({"attrs": {"align": "center"}})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"noBreak": true}})).unwrap();
+        let ink = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let cs = s.cache.get(d, sid, None);
+            let g = &cs.frame(id).unwrap().lines[0].glyphs;
+            g.iter().filter(|g| g.visible).map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min)
+        };
+        let before = ink(&s);
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+        let after = ink(&s);
+        assert!((after - before).abs() < 0.01, "moved from {before} to {after}, frame {:?}", bounds(&s, id));
+    }
+
+    #[test]
+    fn fit_frame_to_content_closes_in_on_right_aligned_text_with_optical_margin_alignment() {
+        // The final full stop hangs past the frame's right edge on purpose: the line fits.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "Hello.");
+        s.execute("type.para", &json!({"attrs": {"align": "right", "opticalMargin": true}})).unwrap();
+        let fit = |s: &mut Session| {
+            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "width", "ids": [id.0]})).unwrap();
+            bounds(s, id)
+        };
+        let first = fit(&mut s);
+        let second = fit(&mut s);
+        assert!(first.x1 == 500.0 && first.width() < 400.0, "{first:?}");
+        assert!(second.width() <= first.width() + 0.01, "{first:?} -> {second:?}");
     }
 
     #[test]
