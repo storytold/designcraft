@@ -240,14 +240,32 @@ fn has_label(labels: &[String], wanted: &[&str]) -> bool {
     labels.iter().any(|l| wanted.iter().any(|w| l.eq_ignore_ascii_case(w)))
 }
 
+/// The type and scope of a conventional-commit title (`fix(ui): …` → `("fix", "ui")`), lowercased.
+fn conventional(title: &str) -> Option<(String, String)> {
+    let t = title.trim_start().to_ascii_lowercase();
+    let end = t.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(t.len());
+    let (kind, rest) = t.split_at(end);
+    let (scope, rest) = match rest.strip_prefix('(') {
+        Some(r) => r.split_once(')')?,
+        None => ("", rest),
+    };
+    let rest = rest.strip_prefix('!').unwrap_or(rest);
+    (!kind.is_empty() && rest.starts_with(':')).then(|| (kind.to_string(), scope.to_string()))
+}
+
 fn is_maintenance(p: &Pr) -> bool {
-    const PREFIXES: [&str; 13] =
-        ["ci", "build", "chore", "deps", "packaging", "nightly", "release:", "contributors:", "docs:", "test", "tests:", "ci(", "ci:"];
-    // AutoCraft's bot account opens real fixes and features, so only its titles count.
-    let t = p.title.trim_start().to_ascii_lowercase();
+    const KINDS: [&str; 13] =
+        ["ci", "build", "chore", "deps", "packaging", "nightly", "release", "contributors", "docs", "test", "tests", "revert", "refactor"];
+    const SCOPES: [&str; 7] = ["ci", "build", "deps", "packaging", "nightly", "release", "release-bump"];
+    let conv = conventional(&p.title);
     has_label(&p.labels, &["infra", "dependencies", "github_actions"])
+        // AutoCraft's bot account opens real fixes and features, so only its titles count.
         || (p.author_type == "Bot" && !p.author_login.contains("autocraft"))
-        || PREFIXES.iter().any(|x| t.starts_with(x))
+        || conv.is_some_and(|(kind, scope)| KINDS.contains(&kind.as_str()) || SCOPES.iter().any(|x| scope.starts_with(x)))
+}
+
+fn conventional_kind(p: &Pr, kind: &str) -> bool {
+    conventional(&p.title).is_some_and(|(k, _)| k == kind)
 }
 
 fn is_bot_login(login: &str) -> bool {
@@ -279,18 +297,20 @@ fn classify(prs: &[Pr]) -> Notes<'_> {
             n.maintenance.push(p);
             add_contributor(&mut n.contributors, p);
             continue;
-        } else if has_label(&p.labels, &["bugfix"]) || p.issues.iter().any(|i| has_label(&i.labels, &["bug", "bugfix", "regression"])) {
+        } else if has_label(&p.labels, &["bugfix"])
+            || conventional_kind(p, "fix")
+            || p.issues.iter().any(|i| has_label(&i.labels, &["bug", "bugfix", "regression"]))
+        {
             n.fixes.push(p);
         } else if has_label(&p.labels, &["missing feature", "small extra", "enhancement"])
+            || conventional_kind(p, "feat")
             || p.issues.iter().any(|i| has_label(&i.labels, &["enhancement", "missing feature"]))
         {
             n.features.push(p);
         } else {
             n.other.push(p);
         }
-        if p.author_type == "User" && !p.author_login.is_empty() && !is_bot_login(&p.author_login) {
-            n.contributors.push(p.author_login.clone());
-        }
+        add_contributor(&mut n.contributors, p);
         for i in &p.issues {
             if !n.fixed_issues.iter().any(|x| x.number == i.number) {
                 n.fixed_issues.push(i.clone());
@@ -381,6 +401,9 @@ mod tests {
             pr(3, "Pin runner image", ("User", "bob"), &["infra"], vec![]),
             pr(4, "Open files without crashing", ("User", "cy"), &[], vec![bug]),
             pr(5, "Bump serde", ("Bot", "dependabot"), &[], vec![]),
+            pr(6, "fix(ui): draw thumbnails off the interface thread", ("User", "dee"), &[], vec![]),
+            pr(7, "fix(nightly): sign Flatpak packages", ("User", "eve"), &[], vec![]),
+            pr(8, "CID fonts: embed every glyph used", ("User", "fay"), &[], vec![]),
         ];
         let notes = classify(&prs);
         let md = render(&notes, &[], "v1", "v2", "o/r");
@@ -395,6 +418,10 @@ mod tests {
         assert!(fixed < maint && maint < infra);
         assert!(md[fixed..maint].contains("Crash on open"));
         assert!(!md.contains("dependabot"));
+        let ui_fix = md.find("draw thumbnails").unwrap();
+        assert!(fixes < ui_fix && ui_fix < fixed);
+        assert!(md.find("sign Flatpak packages").unwrap() > maint);
+        assert!(md.find("CID fonts").unwrap() < maint);
     }
 
     #[test]
