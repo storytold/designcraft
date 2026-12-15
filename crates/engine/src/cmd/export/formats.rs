@@ -33,9 +33,11 @@ pub(super) fn print_booklet(s: &mut Session, p: &Value) -> Result<Value> {
 /// the sheet is the spread's own size.
 fn booklet_paper(p: &Value, doc: &designcraft_doc::Document) -> Result<Option<(f64, f64)>> {
     const ID: &str = "file.printBooklet";
-    let orientation = match str_param(p, "orientation") {
-        o @ (None | Some("landscape" | "portrait")) => o,
-        Some(o) => return Err(bad(ID, format!("unknown orientation `{o}` (portrait, landscape)"))),
+    let orientation = match p.get("orientation") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(o)) if matches!(o.as_str(), "landscape" | "portrait") => Some(o.as_str()),
+        Some(Value::String(o)) => return Err(bad(ID, format!("unknown orientation `{o}` (portrait, landscape)"))),
+        Some(o) => return Err(bad(ID, format!("`orientation`: \"portrait\" or \"landscape\", not {o}"))),
     };
     let (w, h) = match p.get("paper") {
         None | Some(Value::Null) => return Ok(None),
@@ -538,6 +540,7 @@ mod booklet_tests {
             json!({"paper": [0, 100]}),
             json!({"paper": "A4", "orientation": "sideways"}),
             json!({"orientation": "sideways"}),
+            json!({"paper": "A4", "orientation": false}),
         ] {
             assert!(s.execute("file.printBooklet", &bad).is_err(), "{bad}");
         }
