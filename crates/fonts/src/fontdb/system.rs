@@ -210,9 +210,12 @@ pub(super) fn file_face_names(path: &std::path::Path) -> Vec<ScannedFace> {
         .collect()
 }
 
-/// The platform's font folders (the system's and the user's) and the suite's font store, scanned
-/// by [`FontDb::global`]: the same folders every Craft app reads (craft-font-catalog's
-/// `font_dirs`), which on Linux include the Flatpak host folders and fontconfig's. Empty on wasm.
+/// The font folders [`FontDb::global`] scans: craft-font-catalog's `font_dirs` for the platform
+/// (on Linux and the BSDs also the Flatpak host folders, `~/.local/share/fonts`,
+/// `$XDG_DATA_DIRS/*/fonts` and fontconfig's `<dir>` entries), the suite's font store, and on
+/// macOS the Microsoft Office app fonts folder, which the shared list does not have. Fonts the
+/// system's font lookup lists on Linux, and the font files Windows lists outside its font
+/// folders, are not read. Empty on wasm.
 pub fn system_font_dirs() -> Vec<std::path::PathBuf> {
     #[cfg(target_arch = "wasm32")]
     return Vec::new();
@@ -391,6 +394,11 @@ impl FontDb {
             for e in rd.flatten() {
                 let p = e.path();
                 if p.is_dir() {
+                    // The font store keeps files it is still installing, or left by an
+                    // interrupted install, in `.staging`: they are not installed fonts.
+                    if p.file_name().is_some_and(|n| n == ".staging") && self.font_dirs.contains(&d) {
+                        continue;
+                    }
                     stack.push(p);
                     continue;
                 }

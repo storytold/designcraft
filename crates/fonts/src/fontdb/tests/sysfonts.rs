@@ -498,3 +498,19 @@ fn flatpak_host_fonts_and_the_font_store_are_installed_fonts() {
     assert_eq!(db.styles(FAMILY), ["Regular", "Bold"]);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Files the font store is still installing, or left by an interrupted install, sit in its
+/// `.staging` folder and are not installed fonts.
+#[test]
+fn the_font_stores_staging_folder_is_not_scanned() {
+    let root = std::env::temp_dir().join(format!("dc-sysfonts-staging-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let store = root.join("craft-fonts");
+    std::fs::create_dir_all(store.join(".staging")).unwrap();
+    std::fs::create_dir_all(store.join("sysfont")).unwrap();
+    std::fs::write(store.join(".staging/Sysfont-Bold.ttf"), renamed("SourceSans3-Bold.ttf")).unwrap();
+    std::fs::write(store.join("sysfont/Sysfont-Regular.ttf"), renamed("SourceSans3-Regular.ttf")).unwrap();
+    let db = FontDb::with_font_dirs(vec![store]);
+    assert_eq!(db.styles(FAMILY), ["Regular"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
