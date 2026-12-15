@@ -439,8 +439,8 @@ fn link_read_file_with(
         Some(pending) if fallback.is_none() => {
             if let Some(work) = super::links::link_to_file_deferred(asset, bytes, file, key, hash.clone(), package, whole) {
                 let mut pending = pending.borrow_mut();
-                // Placements of one file share its key, and so the proxy made for it.
-                if !pending.iter().any(|p| p.key() == work.key()) {
+                // Placements of one file's page share its key and page, and so the proxy made for it.
+                if !pending.iter().any(|p| p.same_as(&work)) {
                     pending.push(work);
                 }
             }

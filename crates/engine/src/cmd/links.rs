@@ -300,8 +300,8 @@ pub(crate) fn link_to_file_under(
 }
 
 /// [`link_to_file_under`] with the proxy left for the links worker
-/// ([`super::native_links::prepare`]): → its work, none when `preview` stands in or `a` ends up
-/// embedded.
+/// ([`super::native_links::prepare`]), which loads the bytes again when it comes to them: → its
+/// work, none when `preview` stands in or `a` ends up embedded.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn link_to_file_deferred(
     a: &mut Asset,
@@ -315,8 +315,8 @@ pub(crate) fn link_to_file_deferred(
     record_file(a, &bytes, file, document);
     a.link_hash = Some(hash);
     let has_preview = preview.is_some();
-    link_recorded(a, Arc::clone(&bytes), key, document, |_, _| preview);
-    (a.storage == Storage::Linked && !has_preview).then(|| super::native_links::Pending::of(a, bytes))
+    link_recorded(a, bytes, key, document, |_, _| preview);
+    (a.storage == Storage::Linked && !has_preview).then(|| super::native_links::Pending::loading(a))
 }
 
 /// Add to a graphic placed with [`give_placed`] (or opened with a link that has no hash) its

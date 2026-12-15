@@ -406,7 +406,7 @@ fn panicking_after_links_progress_restores_rewritten_history() {
     let job = Arc::new(super::Job::default());
     {
         let mut state = super::lock(&job);
-        state.results.push(super::Outcome::Prepared { key, hash: "deadbeef".into(), proxy: None });
+        state.results.push(super::Outcome::Prepared { key, hash: "deadbeef".into(), proxy: None, page: 0 });
         state.done = true;
     }
     s.doc_mut().unwrap().links.job = Some(Arc::new(super::JobHandle(job)));
@@ -423,4 +423,33 @@ fn panicking_after_links_progress_restores_rewritten_history() {
         s.doc().unwrap().history.undo.last().unwrap().doc.assets[&id].link_hash.is_none(),
         "guard rollback must restore undo history rewritten by links.progress"
     );
+}
+
+/// A proxy made for one page of a file goes only to the graphics showing that page: another page
+/// of the same PDF, sharing its bytes, keeps waiting for its own.
+#[test]
+fn a_page_proxy_goes_only_to_the_graphics_of_that_page() {
+    let dir = Dir::new("page-proxy");
+    let image = dir.0.join("links/art.png");
+    std::fs::write(&image, png(30)).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let (first, second) = (place(&mut s, &png(30)), place(&mut s, &png(31)));
+    link_to(&mut s, first, &image, true);
+    let st = s.doc_mut().unwrap();
+    let doc = Arc::make_mut(&mut st.doc);
+    let shared = doc.assets[&first].clone();
+    for (id, page) in [(first, 0), (second, 1)] {
+        let a = Arc::make_mut(doc.assets.get_mut(&id).unwrap());
+        a.storage = Storage::Linked;
+        a.data = shared.data.clone();
+        a.link_hash = shared.link_hash.clone();
+        a.page = page;
+        a.proxy = None;
+    }
+    let proxy = designcraft_doc::Proxy { mime: "image/png".into(), pixels: (40, 20), data: AssetData::embedded(png(30)) };
+    let hash = shared.link_hash.clone().unwrap();
+    assert!(super::add_to(&mut st.doc, shared.data.key(), &hash, Some((&proxy, 1))));
+    assert!(asset(&s, first).proxy.is_none(), "page 1's proxy doesn't stand for page 0");
+    assert!(asset(&s, second).proxy.is_some());
 }

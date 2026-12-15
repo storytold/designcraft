@@ -121,8 +121,8 @@ enum Work {
     /// Compare the file at `source`'s path (the first of its candidates that has the size of the
     /// embedded `bytes`) with the embedded bytes of a document saved before linked storage.
     Migrate { asset: AssetId, key: SourceKey, bytes: Arc<Vec<u8>>, source: LinkedSource, page: u32 },
-    /// Hash placed graphics that lack a `hash`, and make their proxy when requested.
-    Prepare { key: SourceKey, bytes: Arc<Vec<u8>>, hash: Option<String>, page: u32, proxy: bool },
+    /// Hash placed graphics that lack a `hash`, and make their proxy of `page` when requested.
+    Prepare { key: SourceKey, bytes: PendingBytes, hash: Option<String>, page: u32, proxy: bool },
 }
 
 /// What a [`Work`] found. `key` is the asset's bytes' key when the check started: a result for
@@ -148,8 +148,9 @@ enum Outcome {
     },
     /// The file isn't (or can't be shown to be) the embedded bytes: they stay embedded.
     Unconfirmed,
-    /// The content hash and proxy of placed graphics' bytes ([`Work::Prepare`]).
-    Prepared { key: SourceKey, hash: String, proxy: Option<designcraft_render::proxy::ProxyImage> },
+    /// The content hash of placed graphics' bytes, and the proxy of their page `page`
+    /// ([`Work::Prepare`]).
+    Prepared { key: SourceKey, hash: String, proxy: Option<designcraft_render::proxy::ProxyImage>, page: u32 },
 }
 
 /// A graphic placed from a file with preparation left ([`super::links::give_placed`]);
@@ -157,21 +158,36 @@ enum Outcome {
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) struct Pending {
     key: SourceKey,
-    bytes: Arc<Vec<u8>>,
+    bytes: PendingBytes,
     hash: Option<String>,
     page: u32,
     proxy: bool,
 }
 
+/// The bytes a [`Pending`] work is made from.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+enum PendingBytes {
+    /// Held until the work is done.
+    Held(Arc<Vec<u8>>),
+    /// Loaded by the worker: from memory while the linked-byte store still keeps them, else from
+    /// the file. Many works queued at once then hold no more than the store's budget.
+    Load(designcraft_doc::AssetData),
+}
+
 impl Pending {
     /// The work for `a`, linked with `bytes` just read from its file. Video and sound get no proxy.
     pub(super) fn of(a: &Asset, bytes: Arc<Vec<u8>>) -> Self {
-        Pending { key: a.data.key(), bytes, hash: a.link_hash.clone(), page: a.page, proxy: !media(a) }
+        Pending { key: a.data.key(), bytes: PendingBytes::Held(bytes), hash: a.link_hash.clone(), page: a.page, proxy: !media(a) }
     }
 
-    /// The key of the bytes it is for: graphics sharing the key share its results.
-    pub(crate) fn key(&self) -> SourceKey {
-        self.key
+    /// The work for `a`, linked to its file, whose bytes the worker loads ([`PendingBytes::Load`]).
+    pub(super) fn loading(a: &Asset) -> Self {
+        Pending { key: a.data.key(), bytes: PendingBytes::Load(a.data.clone()), hash: a.link_hash.clone(), page: a.page, proxy: !media(a) }
+    }
+
+    /// Whether `other` makes the same results: the same bytes, the same page's proxy.
+    pub(crate) fn same_as(&self, other: &Pending) -> bool {
+        self.key == other.key && self.page == other.page
     }
 }
 
@@ -476,12 +492,16 @@ fn check(work: Work, cancel: &AtomicBool) -> Option<Outcome> {
             Some(Outcome::Confirmed { asset, key, path, fingerprint, hash, proxy })
         }
         Work::Prepare { key, bytes, hash, page, proxy } => {
+            let bytes = match bytes {
+                PendingBytes::Held(bytes) => bytes,
+                PendingBytes::Load(data) => data.load().ok()?,
+            };
             let hash = hash.or_else(|| hash_bytes(&bytes, cancel))?;
             if cancel.load(Ordering::Relaxed) {
                 return None;
             }
             let proxy = if proxy { designcraft_render::proxy::make_proxy(&bytes, page) } else { None };
-            Some(Outcome::Prepared { key, hash, proxy })
+            Some(Outcome::Prepared { key, hash, proxy, page })
         }
     }
 }
@@ -650,7 +670,10 @@ fn apply_one(st: &mut DocState, outcome: Outcome, document: Option<&Path>) -> bo
             true
         }
         Outcome::Unconfirmed => false,
-        Outcome::Prepared { key, hash, proxy } => add_everywhere(st, key, &hash, proxy.map(doc_proxy).as_ref()),
+        Outcome::Prepared { key, hash, proxy, page } => {
+            let proxy = proxy.map(doc_proxy);
+            add_everywhere(st, key, &hash, proxy.as_ref().map(|proxy| (proxy, page)))
+        }
     }
 }
 
@@ -689,11 +712,12 @@ fn held(st: &mut DocState, id: AssetId, key: SourceKey, path: &Path, fingerprint
     true
 }
 
-/// Add the content `hash` and `proxy` of the bytes `key` to the graphics that have those bytes
-/// and lack them ([`super::links::add_prepared`]), in the live document, the undo history and the
+/// Add the content `hash` of the bytes `key`, and `proxy` of their page, to the graphics that
+/// have those bytes (the proxy only to those showing that page) and lack them
+/// ([`super::links::add_prepared`]), in the live document, the undo history and the
 /// last saved state alike: a redo of an undone placement, or an undo to before an open-time
 /// check, then has them too. → whether the live document changed.
-fn add_everywhere(st: &mut DocState, key: SourceKey, hash: &str, proxy: Option<&designcraft_doc::Proxy>) -> bool {
+fn add_everywhere(st: &mut DocState, key: SourceKey, hash: &str, proxy: Option<(&designcraft_doc::Proxy, u32)>) -> bool {
     // Each document changed once, its holders sharing the result: a history entry that was the
     // saved state still is.
     let mut done: Vec<(Arc<Document>, Arc<Document>)> = Vec::new();
@@ -718,8 +742,11 @@ fn add_everywhere(st: &mut DocState, key: SourceKey, hash: &str, proxy: Option<&
 }
 
 /// [`add_everywhere`] for one version of the document → whether `doc` changed.
-fn add_to(doc: &mut Arc<Document>, key: SourceKey, hash: &str, proxy: Option<&designcraft_doc::Proxy>) -> bool {
-    let wants = |a: &Asset| a.data.key() == key && (a.link_hash.is_none() || (proxy.is_some() && a.storage == Storage::Linked && a.proxy.is_none()));
+fn add_to(doc: &mut Arc<Document>, key: SourceKey, hash: &str, proxy: Option<(&designcraft_doc::Proxy, u32)>) -> bool {
+    // A proxy shows one page: other pages of the same file keep waiting for theirs.
+    let proxy_of = |a: &Asset| proxy.filter(|(_, page)| a.page == *page).map(|(proxy, _)| proxy);
+    let wants =
+        |a: &Asset| a.data.key() == key && (a.link_hash.is_none() || (proxy_of(a).is_some() && a.storage == Storage::Linked && a.proxy.is_none()));
     let ids: Vec<AssetId> = doc.assets.values().filter(|a| wants(a)).map(|a| a.id).collect();
     if ids.is_empty() {
         return false;
@@ -727,6 +754,7 @@ fn add_to(doc: &mut Arc<Document>, key: SourceKey, hash: &str, proxy: Option<&de
     let d = Arc::make_mut(doc);
     for id in ids {
         if let Some(a) = d.assets.get_mut(&id).map(Arc::make_mut) {
+            let proxy = proxy_of(a);
             super::links::add_prepared(a, hash, proxy);
         }
     }
