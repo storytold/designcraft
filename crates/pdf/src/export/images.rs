@@ -2,23 +2,55 @@
 use super::metadata::civil;
 #[cfg(test)]
 use super::pipeline::export_pdf_with_report;
+use super::{Affine, Image, krilla};
 #[cfg(test)]
 use super::{
-    Affine, AssetId, Cache, Content, Document, Exporter, Item, PageSettings, PdfOptions, PdfVersion, Rect, Size, Standard, Writer, registration_tests,
+    AssetId, Cache, Content, Document, Exporter, Item, PageSettings, PdfOptions, PdfVersion, Rect, Size, Standard, Writer, registration_tests,
 };
-use super::{Image, krilla};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 /// A successful conversion and its name-independent diagnostic. Replayed once for each asset.
 #[derive(Clone)]
 pub(super) struct ConvertedImage {
-    pub(super) image: Image,
+    pub(super) image: OrientedImage,
     pub(super) warning: Option<&'static str>,
 }
 
-pub(super) const CMYK_FALLBACK_WARNING: &str =
-    "converted to RGB (a CMYK TIFF that is planar, has premultiplied alpha, uses other inks or is over 256 MiB)";
+/// An image as written to the PDF, with the EXIF/TIFF orientation (1–8) of its pixels there: a
+/// file passed through as it is (JPEG, PNG, WebP) keeps its own, which krilla doesn't apply; a
+/// decoded one is already upright (1).
+#[derive(Clone)]
+pub(super) struct OrientedImage {
+    pub(super) image: Image,
+    pub(super) orientation: u16,
+}
+
+impl OrientedImage {
+    pub(super) fn upright(image: Image) -> Self {
+        Self { image, orientation: 1 }
+    }
+}
+
+/// How to draw pixels of EXIF/TIFF orientation `o` so that they show upright in a `w` × `h` box,
+/// as the canvas shows the decoded (upright) image: the size to draw the image at, and the
+/// transform from that box to the upright one. Orientations 5–8 swap the sides.
+pub(super) fn upright_placement(o: u16, (w, h): (f64, f64)) -> ((f64, f64), Affine) {
+    // Each maps a point (x, y) of the stored image's box to the upright box.
+    let (swap, coeffs) = match o {
+        2 => (false, [-1.0, 0.0, 0.0, 1.0, w, 0.0]),
+        3 => (false, [-1.0, 0.0, 0.0, -1.0, w, h]),
+        4 => (false, [1.0, 0.0, 0.0, -1.0, 0.0, h]),
+        5 => (true, [0.0, 1.0, 1.0, 0.0, 0.0, 0.0]),
+        6 => (true, [0.0, 1.0, -1.0, 0.0, w, 0.0]),
+        7 => (true, [0.0, -1.0, -1.0, 0.0, w, h]),
+        8 => (true, [0.0, -1.0, 1.0, 0.0, 0.0, h]),
+        _ => return ((w, h), Affine::IDENTITY),
+    };
+    (if swap { (h, w) } else { (w, h) }, Affine::new(coeffs))
+}
+
+pub(super) const CMYK_FALLBACK_WARNING: &str = "converted to RGB (a CMYK TIFF that uses other inks or is over 256 MiB)";
 
 /// An image Output colour conversion couldn't decode (or one past the decoding budget) goes in
 /// as it is.
@@ -50,12 +82,7 @@ pub(super) struct RasterMode {
 
 /// The ICC profile embedded in an image file, if it has one.
 pub(super) fn embedded_icc(data: &[u8]) -> Option<Vec<u8>> {
-    use image::ImageDecoder;
-    if !designcraft_images::webp_icc_is_sane(data) {
-        return None;
-    }
-    let mut dec = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?.into_decoder().ok()?;
-    dec.icc_profile().ok().flatten()
+    craft_image_codecs::embedded_icc(data).ok().flatten()
 }
 
 /// Whether an ICC profile describes RGB (its colour space signature, header bytes 16 to 20).
@@ -68,69 +95,121 @@ pub(super) fn is_grey_icc(icc: &[u8]) -> bool {
     icc.get(16..20) == Some(b"GRAY".as_slice())
 }
 
-/// Whether `data` decodes to grey (with or without alpha), read from its header.
-pub(super) fn is_grey(data: &[u8]) -> bool {
-    use image::ImageDecoder;
-    image::ImageReader::new(std::io::Cursor::new(data))
-        .with_guessed_format()
-        .ok()
-        .and_then(|r| r.into_decoder().ok())
-        .is_some_and(|dec| !dec.color_type().has_color())
+/// Whether an ICC profile describes CMYK.
+fn is_cmyk_icc(icc: &[u8]) -> bool {
+    icc.get(16..20) == Some(b"CMYK".as_slice())
 }
 
-/// A JPEG, passed through. With `tag_rgb`, a JPEG keeps its own profile, and one without gets
-/// sRGB. krilla uses a profile only when its channels match the JPEG's, so a grey or CMYK JPEG
-/// without a profile stays DeviceGray or DeviceCMYK.
+/// Whether krilla embeds `icc` as `/ICCBased` in a PDF 1.6 (PDF/X-4) file.
+///
+/// krilla's `PdfVersion::Pdf16::supports_icc` checks `major <= 4 && minor <= 1`, so ICC v2.2–2.4
+/// and v4.2+ profiles (such as LittleCMS/Pillow sRGB v4.4 or sRGB2014 v2.4) are dropped to
+/// `/DeviceRGB` if passed through unchanged.
+fn pdf16_accepts_icc(icc: &[u8]) -> bool {
+    icc.get(8).is_some_and(|&major| major <= 4) && icc.get(9).is_some_and(|&minor| (minor >> 4) <= 1)
+}
+
+/// Whether krilla embeds `icc` as an RGB `/ICCBased` space in PDF 1.6.
+fn pdf16_accepts_rgb_icc(icc: &[u8]) -> bool {
+    is_rgb_icc(icc) && pdf16_accepts_icc(icc)
+}
+
+/// Whether `icc` is a readable RGB profile whose colours differ from sRGB (e.g. Display P3 or
+/// Adobe RGB), so tagging raw pixels with `SRGB_ICC` without converting them would shift colour.
+fn needs_srgb_conversion(icc: &[u8]) -> bool {
+    is_rgb_icc(icc)
+        && icc.len() <= designcraft_images::colour::MAX_ICC_BYTES
+        && craft_cms::Profile::parse(icc)
+            .is_ok_and(|p| p.color_space == craft_cms::ColorSpace::Rgb && !p.same_colors(craft_cms::Builtin::Srgb.profile()))
+}
+
+/// Whether `data` decodes to grey (with or without alpha), read from its header.
+pub(super) fn is_grey(data: &[u8]) -> bool {
+    craft_image_codecs::inspect_raster(data).ok().flatten().is_some_and(|info| {
+        matches!(
+            info.color_type,
+            craft_image_codecs::RasterColorType::Bitmap | craft_image_codecs::RasterColorType::Gray | craft_image_codecs::RasterColorType::GrayAlpha
+        )
+    })
+}
+
+/// A JPEG, passed through. With `tag_rgb`, a JPEG keeps its own profile when PDF 1.6 accepts it
+/// and its colour space matches the JPEG's channels; an RGB JPEG whose profile PDF 1.6 drops is
+/// tagged with sRGB (after converting pixels to sRGB if the profile isn't sRGB), and an untagged
+/// RGB JPEG gets sRGB. Grey and CMYK JPEGs without an accepted matching profile stay DeviceGray
+/// or DeviceCMYK.
 pub(super) fn jpeg(data: krilla::Data, icc: impl FnOnce() -> Option<Vec<u8>>, mode: RasterMode) -> Option<Image> {
     if !mode.tag_rgb {
         return Image::from_jpeg(data, mode.interpolate).ok();
     }
-    let icc: krilla::Data = match icc() {
-        Some(own) => own.into(),
-        None => SRGB_ICC.into(),
-    };
-    Image::from_jpeg_with_icc(data, Some(icc), mode.interpolate).ok()
-}
-
-/// Whether krilla would write this PNG, GIF or WebP as untagged RGB: not grey, and no profile of
-/// its own.
-fn untagged_rgb(data: &[u8]) -> bool {
-    use image::ImageDecoder;
-    if !designcraft_images::webp_icc_is_sane(data) {
-        return false;
+    let color = craft_image_codecs::inspect_raster(data.as_ref()).ok().flatten().map(|info| info.color_type);
+    let own = icc();
+    let keep_own = own.as_deref().is_some_and(|p| {
+        pdf16_accepts_icc(p)
+            && match color {
+                Some(craft_image_codecs::RasterColorType::Gray | craft_image_codecs::RasterColorType::Bitmap) => is_grey_icc(p),
+                Some(craft_image_codecs::RasterColorType::Cmyk) => is_cmyk_icc(p),
+                _ => is_rgb_icc(p),
+            }
+    });
+    if keep_own {
+        return Image::from_jpeg_with_icc(data, own.map(Into::into), mode.interpolate).ok();
     }
-    let Some(mut dec) = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok().and_then(|r| r.into_decoder().ok()) else {
-        return false;
-    };
-    let grey = matches!(dec.color_type(), image::ColorType::L8 | image::ColorType::La8 | image::ColorType::L16 | image::ColorType::La16);
-    !grey && dec.icc_profile().ok().flatten().is_none()
+    let is_rgb = !matches!(
+        color,
+        Some(craft_image_codecs::RasterColorType::Gray | craft_image_codecs::RasterColorType::Bitmap | craft_image_codecs::RasterColorType::Cmyk)
+    );
+    if is_rgb && let Some(p) = own.as_deref().filter(|p| needs_srgb_conversion(p)) {
+        let rgba = designcraft_images::decode_rgb_to_srgb(data.as_ref(), p)?;
+        return SrgbImage::new(rgba).and_then(|img| Image::from_custom(img, mode.interpolate).ok());
+    }
+    Image::from_jpeg_with_icc(data, Some(SRGB_ICC.into()), mode.interpolate).ok()
 }
 
-pub(super) fn lossless(data: &Arc<Vec<u8>>, fmt: Option<image::ImageFormat>, mode: RasterMode) -> Option<Image> {
+pub(super) fn lossless(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format>, mode: RasterMode) -> Option<OrientedImage> {
+    if designcraft_images::too_large_to_decode(data) {
+        return None;
+    }
+    let i = mode.interpolate;
+    let direct_format = matches!(fmt, Some(craft_image_codecs::Format::Png | craft_image_codecs::Format::Gif | craft_image_codecs::Format::WebP));
+    let own_icc = if mode.tag_rgb { embedded_icc(data) } else { None };
+    let will_tag_srgb = mode.tag_rgb && !is_grey(data) && !(direct_format && own_icc.as_deref().is_some_and(pdf16_accepts_rgb_icc));
     // krilla reads PNG, GIF and WebP lazily: a damaged file is accepted here and fails the whole
     // export when the PDF is written. Decoding it first means it is skipped, like any other
     // image that can't be decoded.
-    let rgba = designcraft_images::decode_rgba(data)?;
-    let i = mode.interpolate;
+    let rgba = if will_tag_srgb && let Some(icc) = own_icc.as_deref().filter(|p| needs_srgb_conversion(p)) {
+        designcraft_images::decode_rgb_to_srgb(data, icc)?
+    } else {
+        designcraft_images::decode_rgba(data)?
+    };
     let direct = match fmt {
-        Some(image::ImageFormat::Png | image::ImageFormat::Gif | image::ImageFormat::WebP) if mode.tag_rgb && untagged_rgb(data) => None,
-        Some(image::ImageFormat::Png) => Image::from_png(data.clone().into(), i).ok(),
-        Some(image::ImageFormat::Gif) => Image::from_gif(data.clone().into(), i).ok(),
-        Some(image::ImageFormat::WebP) => Image::from_webp(data.clone().into(), i).ok(),
+        Some(craft_image_codecs::Format::Png | craft_image_codecs::Format::Gif | craft_image_codecs::Format::WebP) if will_tag_srgb => None,
+        Some(craft_image_codecs::Format::Png) => Image::from_png(data.clone().into(), i).ok(),
+        Some(craft_image_codecs::Format::Gif) => Image::from_gif(data.clone().into(), i).ok(),
+        Some(craft_image_codecs::Format::WebP) => Image::from_webp(data.clone().into(), i).ok(),
         _ => None,
     };
-    direct.or_else(|| {
-        // A grey TIFF, BMP… stays DeviceGray, as a grey PNG or JPEG does (#1426).
-        if let Some(grey) = GreyImage::new(data) {
-            return Image::from_custom(grey, i).ok();
-        }
-        // TIFF, BMP, PSD composites… and, with `tag_rgb`, untagged RGB.
-        if mode.tag_rgb {
-            return SrgbImage::new(rgba).and_then(|img| Image::from_custom(img, i).ok());
-        }
-        let (w, h) = rgba.dimensions();
-        Some(Image::from_rgba8(rgba.into_raw(), w, h))
-    })
+    if let Some(image) = direct {
+        return Some(OrientedImage { image, orientation: designcraft_images::orientation(data) });
+    }
+    decoded(data, rgba, mode, own_icc.as_deref().filter(|_| !will_tag_srgb)).map(OrientedImage::upright)
+}
+
+/// [`lossless`] for a file krilla doesn't take as it is: its decoded, upright pixels.
+fn decoded(data: &[u8], rgba: image::RgbaImage, mode: RasterMode, own_icc: Option<&[u8]>) -> Option<Image> {
+    let i = mode.interpolate;
+    // A grey TIFF, BMP… stays DeviceGray, as a grey PNG or JPEG does (#1426).
+    if let Some(grey) = GreyImage::new(data) {
+        return Image::from_custom(grey, i).ok();
+    }
+    // TIFF, BMP, PSD composites… and, with `tag_rgb`, untagged RGB.
+    if mode.tag_rgb {
+        let rgba =
+            if let Some(icc) = own_icc.filter(|p| needs_srgb_conversion(p)) { designcraft_images::decode_rgb_to_srgb(data, icc)? } else { rgba };
+        return SrgbImage::new(rgba).and_then(|img| Image::from_custom(img, i).ok());
+    }
+    let (w, h) = rgba.dimensions();
+    Some(Image::from_rgba8(rgba.into_raw(), w, h))
 }
 
 /// An RGB raster tagged with the sRGB profile, for PDF/X-4.
@@ -161,13 +240,13 @@ pub(super) struct GreyImage {
 pub(super) struct CmykImage(pub(super) Arc<designcraft_images::CmykRaster>);
 
 /// A CMYK TIFF as a DeviceCMYK image (see [`cmyk_inks`]). `None` when it can't be read as CMYK.
-pub(super) fn cmyk_tiff(data: &[u8], mode: RasterMode, c: &Compression) -> Option<Image> {
+pub(super) fn cmyk_tiff(data: &[u8], mode: RasterMode, c: &Compression) -> Option<OrientedImage> {
     cmyk_inks(designcraft_images::decode_cmyk_tiff(data)?, mode, c)
 }
 
 /// A CMYK Photoshop file as a DeviceCMYK image of its composite's inks (see [`cmyk_inks`]).
 /// `None` when it can't be read as CMYK.
-pub(super) fn cmyk_psd(data: &[u8], mode: RasterMode, c: &Compression) -> Option<Image> {
+pub(super) fn cmyk_psd(data: &[u8], mode: RasterMode, c: &Compression) -> Option<OrientedImage> {
     cmyk_inks(designcraft_images::decode_cmyk_psd(data)?, mode, c)
 }
 
@@ -175,22 +254,22 @@ pub(super) fn cmyk_psd(data: &[u8], mode: RasterMode, c: &Compression) -> Option
 /// into the Output destination when it converts CMYK, then a CMYK JPEG at the class's own
 /// quality or lossless. The legacy `compress_images` switch never makes these JPEG: it kept
 /// their inks exact, and callers rely on that.
-fn cmyk_inks(r: designcraft_images::CmykRaster, mode: RasterMode, c: &Compression) -> Option<Image> {
-    let plan = c.plan(c.classes.color, true, (r.width, r.height));
-    let quality = plan.quality.filter(|_| c.classes.color.quality.is_some());
+fn cmyk_inks(r: designcraft_images::CmykRaster, mode: RasterMode, c: &Compression) -> Option<OrientedImage> {
+    let plan = c.plan(Class::Color, (r.width, r.height), false);
+    let quality = class_quality(&c.settings.color, false, false);
     let conv = c.to_cmyk.as_deref().filter(|v| v.converts_cmyk());
-    cmyk_image(r, plan.size, quality, conv, mode)
+    cmyk_image(r, Some(&plan), quality, conv, mode).map(OrientedImage::upright)
 }
 
 /// A CMYK JPEG: passed through (its inks as they are) unless it is downsampled or converted into
 /// another CMYK destination; then decoded and written again, at the colour class's quality or
 /// lossless.
-fn cmyk_jpeg(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compression) -> Option<Image> {
-    let pass = || jpeg(data.clone().into(), || embedded_icc(data), mode);
+fn cmyk_jpeg(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compression) -> Option<OrientedImage> {
+    let pass = || passed_jpeg(data, mode);
     let Some(px) = designcraft_images::pixel_size(data) else { return pass() };
-    let size = c.plan(c.classes.color, true, px).size;
+    let plan = c.plan(Class::Color, px, true);
     let conv = c.to_cmyk.as_deref().filter(|v| v.converts_cmyk());
-    if size.is_none() && conv.is_none() {
+    if plan.target().is_none() && conv.is_none() {
         return pass();
     }
     let decoded = if designcraft_images::too_large_to_decode(data) { None } else { designcraft_images::decode_cmyk_jpeg(data) };
@@ -198,15 +277,15 @@ fn cmyk_jpeg(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compression) -> Option<I
         c.unconverted.set(conv.is_some());
         return pass();
     };
-    cmyk_image(r, size, c.classes.color.quality, conv, mode)
+    cmyk_image(r, Some(&plan), class_quality(&c.settings.color, false, false), conv, mode).map(OrientedImage::upright)
 }
 
-/// Ink values (working CMYK) as a DeviceCMYK image: resized to `size`, through `conv`, then a
+/// Ink values (working CMYK) as a DeviceCMYK image: resampled per `plan`, through `conv`, then a
 /// CMYK JPEG at `quality` when opaque, else lossless with its alpha. `None` when the channels
 /// don't match the size.
 fn cmyk_image(
     mut r: designcraft_images::CmykRaster,
-    size: Option<(u32, u32)>,
+    plan: Option<&RasterPlan>,
     quality: Option<u8>,
     conv: Option<&crate::color_out::CmykConverter>,
     mode: RasterMode,
@@ -216,17 +295,19 @@ fn cmyk_image(
     if r.cmyk.len() != pixels.checked_mul(4)? || r.alpha.as_ref().is_some_and(|a| a.len() != pixels) {
         return None;
     }
-    if let Some((w, h)) = size {
-        // Four 8-bit inks resample like RGBA; alpha like a grey image.
-        let cmyk = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(r.width, r.height, std::mem::take(&mut r.cmyk))?;
-        let alpha = match r.alpha.take() {
+    if let Some(plan) = plan.filter(|p| p.target().is_some()) {
+        // Four 8-bit inks resample as four channels, weighted by alpha when there is one.
+        r = match r.alpha.take() {
             Some(a) => {
-                let a = image::ImageBuffer::<image::Luma<u8>, Vec<u8>>::from_raw(r.width, r.height, a)?;
-                Some(image::imageops::resize(&a, w, h, DOWNSAMPLE).into_raw())
+                let (width, height, cmyk, alpha) = plan.resample_weighted((r.width, r.height), &r.cmyk, 4, &a)?;
+                designcraft_images::CmykRaster { width, height, cmyk, alpha: Some(alpha) }
             }
-            None => None,
+            None => {
+                let cmyk = image::RgbaImage::from_raw(r.width, r.height, std::mem::take(&mut r.cmyk))?;
+                let cmyk = plan.resize(&image::DynamicImage::ImageRgba8(cmyk)).into_rgba8();
+                designcraft_images::CmykRaster { width: cmyk.width(), height: cmyk.height(), cmyk: cmyk.into_raw(), alpha: None }
+            }
         };
-        r = designcraft_images::CmykRaster { width: w, height: h, cmyk: image::imageops::resize(&cmyk, w, h, DOWNSAMPLE).into_raw(), alpha };
     }
     if let Some(conv) = conv {
         r = conv.cmyk_raster(r);
@@ -260,15 +341,12 @@ thread_local! {
     static RASTER_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The reference app's "Bicubic Downsampling".
-const DOWNSAMPLE: image::imageops::FilterType = image::imageops::FilterType::CatmullRom;
-
 /// Export PDF › Compression as it applies to one image.
-pub(super) struct Compression {
-    pub(super) classes: crate::ImageCompression,
-    /// `PdfOptions::compress_images`: JPEG quality 90 for classes without a quality of their own.
+pub(super) struct Compression<'a> {
+    pub(super) settings: &'a crate::CompressionSettings,
+    /// `PdfOptions::compress_images`: JPEG quality 90 for classes whose codec is `auto`.
     pub(super) legacy_jpeg: bool,
-    /// The image's narrowest placed width in points (`None`: not placed, so never downsampled).
+    /// The image's widest placed width in points (`None`: not drawn, so never downsampled).
     pub(super) placed: Option<f64>,
     /// Output: colour images go into this destination CMYK.
     pub(super) to_cmyk: Option<Arc<crate::color_out::CmykConverter>>,
@@ -279,23 +357,155 @@ pub(super) struct Compression {
     pub(super) unconverted: std::cell::Cell<bool>,
 }
 
-/// How a raster goes into the PDF: resized to `size` when downsampling applies, and as JPEG at
-/// `quality` (`None` = lossless).
+/// The Compression class an image falls in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Class {
+    Color,
+    Gray,
+    Mono,
+}
+
+/// How a raster goes into the PDF: resampled with `downsample` to `size` when downsampling
+/// applies, and as JPEG at `quality` (`None` = lossless).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct RasterPlan {
     pub(super) size: Option<(u32, u32)>,
+    pub(super) downsample: crate::Downsample,
     pub(super) quality: Option<u8>,
 }
 
-impl Compression {
-    /// The plan for a raster of `px` pixels in `class`; `lossy` allows JPEG (not for monochrome).
-    pub(super) fn plan(&self, class: crate::ImageClass, lossy: bool, px: (u32, u32)) -> RasterPlan {
-        let quality = if lossy { class.quality.or(self.legacy_jpeg.then_some(90)).map(|q| q.clamp(1, 100)) } else { None };
+impl RasterPlan {
+    /// `img` resampled to the plan's size: bicubic (Catmull-Rom), average (each target pixel the
+    /// mean of the source pixels it covers) or subsample (nearest pixel). Colour is weighted by
+    /// alpha ([`RasterPlan::resample_weighted`]). `None` only when the image's samples don't
+    /// match its size.
+    pub(super) fn resample(&self, img: image::DynamicImage) -> Option<image::DynamicImage> {
+        if self.target().is_none() {
+            return Some(img);
+        }
+        if !img.color().has_alpha() {
+            return Some(self.resize(&img));
+        }
+        let (w, h) = (img.width(), img.height());
+        let (n, pixels) = if img.color().has_color() { (3, img.into_rgba8().into_raw()) } else { (1, img.into_luma_alpha8().into_raw()) };
+        // Straight from the interleaved samples to the 16-bit premultiplied colour and alpha, so
+        // the 8-bit buffer is freed before anything is resized.
+        let mut pre = Vec::with_capacity(pixels.len() / (n + 1) * n);
+        let mut alpha16 = Vec::with_capacity(pixels.len() / (n + 1));
+        for p in pixels.chunks_exact(n + 1) {
+            let a = p[n];
+            pre.extend(p[..n].iter().map(|&v| premultiply(v, a)));
+            alpha16.push(u16::from(a) * 257);
+        }
+        drop(pixels);
+        let (nw, nh, colour, alpha) = self.resample_premultiplied((w, h), n, pre, alpha16)?;
+        let mut out = Vec::with_capacity(alpha.len() * (n + 1));
+        for (c, a) in colour.chunks_exact(n).zip(&alpha) {
+            out.extend_from_slice(c);
+            out.push(*a);
+        }
+        if n == 1 {
+            image::GrayAlphaImage::from_raw(nw, nh, out).map(image::DynamicImage::ImageLumaA8)
+        } else {
+            image::RgbaImage::from_raw(nw, nh, out).map(image::DynamicImage::ImageRgba8)
+        }
+    }
+
+    /// 8-bit colour samples (`n` = 1, 3 or 4 a pixel) of a `px` image and their 8-bit alpha,
+    /// resampled to the plan's size with the colour weighted by alpha (premultiplied, in 16 bits),
+    /// so the colour under transparent pixels doesn't spread into visible ones. The new size,
+    /// colour and alpha; `None` when nothing is resampled or the lengths don't match `px`.
+    pub(super) fn resample_weighted(&self, px: (u32, u32), colour: &[u8], n: usize, alpha: &[u8]) -> Option<(u32, u32, Vec<u8>, Vec<u8>)> {
+        self.target()?;
+        let pre: Vec<u16> = colour.chunks_exact(n).zip(alpha).flat_map(|(c, &a)| c.iter().map(move |&v| premultiply(v, a))).collect();
+        let alpha16: Vec<u16> = alpha.iter().map(|&a| u16::from(a) * 257).collect();
+        self.resample_premultiplied(px, n, pre, alpha16)
+    }
+
+    /// [`RasterPlan::resample_weighted`] on 16-bit premultiplied colour and 16-bit alpha, each
+    /// buffer freed once it has been resized.
+    fn resample_premultiplied(&self, px: (u32, u32), n: usize, pre: Vec<u16>, alpha16: Vec<u16>) -> Option<(u32, u32, Vec<u8>, Vec<u8>)> {
+        let colour = match n {
+            1 => image::DynamicImage::ImageLuma16(image::ImageBuffer::from_raw(px.0, px.1, pre)?),
+            3 => image::DynamicImage::ImageRgb16(image::ImageBuffer::from_raw(px.0, px.1, pre)?),
+            4 => image::DynamicImage::ImageRgba16(image::ImageBuffer::from_raw(px.0, px.1, pre)?),
+            _ => return None,
+        };
+        let resized = self.resize(&colour);
+        drop(colour);
+        let colour: Vec<u16> = match resized {
+            image::DynamicImage::ImageLuma16(b) => b.into_raw(),
+            image::DynamicImage::ImageRgb16(b) => b.into_raw(),
+            image::DynamicImage::ImageRgba16(b) => b.into_raw(),
+            _ => return None,
+        };
+        let alpha = image::DynamicImage::ImageLuma16(image::ImageBuffer::from_raw(px.0, px.1, alpha16)?);
+        let alpha = self.resize(&alpha).into_luma16();
+        let (w, h) = alpha.dimensions();
+        let straight = colour.chunks_exact(n).zip(alpha.as_raw()).flat_map(|(c, &a)| c.iter().map(move |&v| unpremultiply(v, a))).collect();
+        let alpha = alpha.as_raw().iter().map(|&a| ((u32::from(a) + 128) / 257) as u8).collect();
+        Some((w, h, straight, alpha))
+    }
+
+    /// The size the plan resamples to, when it resamples.
+    fn target(&self) -> Option<(u32, u32)> {
+        self.size.filter(|_| self.downsample != crate::Downsample::None)
+    }
+
+    /// `img` resized to the plan's size, each channel on its own.
+    fn resize(&self, img: &image::DynamicImage) -> image::DynamicImage {
+        use crate::Downsample as D;
+        use image::imageops::FilterType as F;
+        match (self.size, self.downsample) {
+            (None, _) | (_, D::None) => img.clone(),
+            (Some((w, h)), D::Average) => img.thumbnail_exact(w, h),
+            (Some((w, h)), D::Subsample) => img.resize_exact(w, h, F::Nearest),
+            (Some((w, h)), D::Bicubic) => img.resize_exact(w, h, F::CatmullRom),
+        }
+    }
+}
+
+/// An 8-bit sample `v` times 8-bit alpha `a`, in 16 bits.
+fn premultiply(v: u8, a: u8) -> u16 {
+    ((u32::from(v) * u32::from(a) * 257 + 127) / 255) as u16
+}
+
+/// A 16-bit premultiplied sample `v` under 16-bit alpha `a`, as an 8-bit straight sample (0 where
+/// nothing shows). A filter that overshoots may leave `v` above `a`: it clamps to full.
+fn unpremultiply(v: u16, a: u16) -> u8 {
+    if a == 0 { 0 } else { ((u32::from(v) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8 }
+}
+
+/// The JPEG quality a class's codec gives an image: `jpeg` always; `auto` only to a JPEG source
+/// (which is re-encoded only when downsampled), or quality 90 with `legacy_jpeg`; `zip` never.
+pub(super) fn class_quality(class: &crate::ImageCompression, legacy_jpeg: bool, source_jpeg: bool) -> Option<u8> {
+    use crate::ImageCodec as C;
+    match class.compression {
+        C::Jpeg => Some(crate::jpeg_quality(class.quality)),
+        C::Auto if legacy_jpeg => Some(90),
+        C::Auto if source_jpeg => Some(crate::jpeg_quality(class.quality)),
+        // `check_compression` refuses the other codecs before anything is written.
+        _ => None,
+    }
+}
+
+impl Compression<'_> {
+    /// The plan for a raster of `px` pixels in `class`; `source_jpeg`: the file is a JPEG.
+    /// Monochrome images are always lossless.
+    pub(super) fn plan(&self, class: Class, px: (u32, u32), source_jpeg: bool) -> RasterPlan {
+        let s = self.settings;
+        let (downsample, to, above, quality) = match class {
+            Class::Color => (s.color.downsample, s.color.ppi, s.color.above_ppi, class_quality(&s.color, self.legacy_jpeg, source_jpeg)),
+            Class::Gray => (s.gray.downsample, s.gray.ppi, s.gray.above_ppi, class_quality(&s.gray, self.legacy_jpeg, source_jpeg)),
+            Class::Mono => (s.mono.downsample, s.mono.ppi, s.mono.above_ppi, None),
+        };
         let size = (|| {
-            let to = class.downsample_to.filter(|_| class.downsamples())?;
+            if downsample == crate::Downsample::None || !(to.is_finite() && to > 0.0) || px.0 == 0 || px.1 == 0 {
+                return None;
+            }
             let placed = self.placed.filter(|w| w.is_finite() && *w > 1e-6)?;
             let ppi = f64::from(px.0) / (placed / 72.0);
-            if !ppi.is_finite() || ppi <= class.above.max(to) {
+            if !ppi.is_finite() || ppi <= above.max(to) {
                 return None;
             }
             let k = to / ppi;
@@ -303,89 +513,115 @@ impl Compression {
             let (w, h) = (side(px.0), side(px.1));
             (w < px.0 || h < px.1).then_some((w, h))
         })();
-        RasterPlan { size, quality }
+        RasterPlan { size, downsample, quality }
     }
 }
 
-/// Whether every pixel is black or white: a monochrome image (decoded to grey).
-fn is_mono(img: &image::DynamicImage) -> bool {
-    !img.color().has_alpha() && img.to_luma8().pixels().all(|p| p[0] == 0 || p[0] == 255)
-}
-
-/// `img` as JPEG at `quality`: grey stays grey.
-fn encode_jpeg(img: &image::DynamicImage, grey: bool, quality: u8) -> Option<Vec<u8>> {
-    let mut buf = Vec::new();
-    let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
-    if grey {
-        let l = img.to_luma8();
-        image::ImageEncoder::write_image(enc, l.as_raw(), l.width(), l.height(), image::ExtendedColorType::L8).ok()?;
+/// `img` as JPEG at `quality`, with the profile to tag it with: grey stays grey (#1426), and the
+/// source's profile `icc` (of the image's kind) goes along. With `tag_rgb`, the JPEG keeps it only
+/// when PDF 1.6 accepts it; an RGB image whose profile PDF 1.6 drops and whose colours differ from
+/// sRGB is converted to sRGB first.
+fn encode_jpeg(img: &image::DynamicImage, grey: bool, quality: u8, icc: Option<&[u8]>, mode: RasterMode) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
+    use craft_image_codecs::ChannelLayout as L;
+    let keep = |p: &[u8]| !mode.tag_rgb || pdf16_accepts_icc(p);
+    let (layout, samples, out_icc) = if grey {
+        (L::Gray, img.to_luma8().into_raw(), icc.filter(|p| is_grey_icc(p) && keep(p)).map(<[u8]>::to_vec))
+    } else if mode.tag_rgb
+        && let Some(p) = icc.filter(|p| !pdf16_accepts_rgb_icc(p) && needs_srgb_conversion(p))
+    {
+        let converted = designcraft_images::colour::convert_rgb_to_srgb(img.to_rgba8(), p, &designcraft_images::colour::DisplayColour::active())?;
+        (L::Rgb, image::DynamicImage::ImageRgba8(converted).to_rgb8().into_raw(), None)
     } else {
-        let rgb = img.to_rgb8();
-        image::ImageEncoder::write_image(enc, rgb.as_raw(), rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8).ok()?;
+        (L::Rgb, img.to_rgb8().into_raw(), icc.filter(|p| is_rgb_icc(p) && keep(p)).map(<[u8]>::to_vec))
+    };
+    let raw = craft_image_codecs::Image::from_raw(img.width(), img.height(), layout, craft_image_codecs::SampleType::U8, samples).ok()?;
+    let options = craft_image_codecs::EncodeOptions { jpeg_quality: quality, ..Default::default() };
+    let buf = craft_image_codecs::encode(&raw, craft_image_codecs::Format::Jpeg, &options).ok()?;
+    Some((buf, out_icc))
+}
+
+/// A JPEG this export encoded, tagged with `icc`: under PDF/X-4 as [`jpeg`] tags it, otherwise
+/// with `icc` as it is (untagged without one).
+fn encoded_jpeg(buf: Vec<u8>, icc: Option<Vec<u8>>, mode: RasterMode) -> Option<Image> {
+    if mode.tag_rgb {
+        return jpeg(buf.into(), || icc, mode);
     }
-    Some(buf)
+    Image::from_jpeg_with_icc(buf.into(), icc.map(Into::into), mode.interpolate).ok()
 }
 
 /// `img` as PNG with `icc`: a downsampled image kept lossless goes in through [`lossless`] as a
 /// PNG of the source's channels would.
 fn encode_png(img: &image::DynamicImage, grey: bool, icc: Option<Vec<u8>>) -> Option<Vec<u8>> {
-    use image::ImageEncoder;
-    let mut buf = Vec::new();
-    let mut enc = image::codecs::png::PngEncoder::new(&mut buf);
-    if let Some(icc) = icc {
-        // A profile the encoder can't take: no PNG, so the pixels aren't left untagged.
-        enc.set_icc_profile(icc).ok()?;
-    }
-    if grey {
-        let la = img.to_luma_alpha8();
-        enc.write_image(la.as_raw(), la.width(), la.height(), image::ExtendedColorType::La8).ok()?;
-    } else {
-        let rgba = img.to_rgba8();
-        enc.write_image(rgba.as_raw(), rgba.width(), rgba.height(), image::ExtendedColorType::Rgba8).ok()?;
-    }
-    Some(buf)
+    use craft_image_codecs::ChannelLayout as L;
+    let (layout, samples) = if grey { (L::GrayA, img.to_luma_alpha8().into_raw()) } else { (L::Rgba, img.to_rgba8().into_raw()) };
+    let raw = craft_image_codecs::Image::from_raw(img.width(), img.height(), layout, craft_image_codecs::SampleType::U8, samples).ok()?;
+    craft_image_codecs::encode(&raw.with_icc(icc), craft_image_codecs::Format::Png, &Default::default()).ok()
+}
+
+/// A JPEG passed through as it is, keeping its orientation.
+fn passed_jpeg(data: &Arc<Vec<u8>>, mode: RasterMode) -> Option<OrientedImage> {
+    jpeg(data.clone().into(), || embedded_icc(data), mode).map(|image| OrientedImage { image, orientation: designcraft_images::orientation(data) })
+}
+
+/// `data` decoded by the shared codecs, upright, to 8-bit grey or RGB samples (with alpha when
+/// the file has it), and its embedded profile.
+fn decode_8bit(data: &[u8]) -> Option<(image::DynamicImage, Option<Vec<u8>>)> {
+    use craft_image_codecs::ChannelLayout as L;
+    let img = craft_image_codecs::decode(data).ok()?;
+    let layout = match img.layout() {
+        L::Gray => L::Gray,
+        L::GrayA => L::GrayA,
+        l if l.has_alpha() => L::Rgba,
+        _ => L::Rgb,
+    };
+    let (w, h) = img.dimensions();
+    let samples = img.convert(layout, craft_image_codecs::SampleType::U8).into_data();
+    let out = match layout {
+        L::Gray => image::DynamicImage::ImageLuma8(image::GrayImage::from_raw(w, h, samples)?),
+        L::GrayA => image::DynamicImage::ImageLumaA8(image::GrayAlphaImage::from_raw(w, h, samples)?),
+        L::Rgba => image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(w, h, samples)?),
+        _ => image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(w, h, samples)?),
+    };
+    Some((out, img.icc))
 }
 
 /// A raster other than a CMYK TIFF per Compression and Output: downsampled when its class asks
 /// for it, converted into the Output destination (colour images), then JPEG at the class's quality
-/// (opaque colour and grey images; CMYK JPEG when converted) or lossless. A JPEG is passed through
-/// unless it is downsampled or converted; a CMYK JPEG keeps its inks (see `cmyk_jpeg`), except in
-/// PDF/A, which takes it as RGB. `None` when the image can't be decoded at all.
-pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<image::ImageFormat>, mode: RasterMode, c: &Compression) -> Option<Image> {
-    use image::ImageDecoder;
+/// (opaque colour and grey images; CMYK JPEG when converted) or lossless. The class follows the
+/// pixels ([`classify`]), except that an image being converted counts as colour. A JPEG is passed
+/// through unless it is downsampled or converted; a CMYK JPEG keeps its inks (see `cmyk_jpeg`),
+/// except in PDF/A, which takes it as RGB. `None` when the image can't be decoded at all.
+pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format>, mode: RasterMode, c: &Compression) -> Option<OrientedImage> {
+    use craft_image_codecs::RasterColorType as T;
+    let is_jpeg = fmt == Some(craft_image_codecs::Format::Jpeg);
     // PDF/A takes no CMYK: a CMYK JPEG is decoded to display sRGB and written again as RGB.
-    let cmyk_to_rgb = fmt == Some(image::ImageFormat::Jpeg) && designcraft_images::is_cmyk_jpeg(data);
+    let cmyk_to_rgb = is_jpeg && designcraft_images::is_cmyk_jpeg(data);
     if cmyk_to_rgb && !c.rgb_only {
         return cmyk_jpeg(data, mode, c);
     }
     let conv = c.to_cmyk.as_deref();
-    // Formats `image` reads are probed from their header. A PSD, which only `designcraft_images`
-    // reads, counts as colour that may be transparent.
-    let probe = image::ImageReader::new(std::io::Cursor::new(&data[..])).with_guessed_format().ok().and_then(|r| r.into_decoder().ok()).map(|d| {
-        let ct = d.color_type();
-        let grey = matches!(ct, image::ColorType::L8 | image::ColorType::La8 | image::ColorType::L16 | image::ColorType::La16);
-        (d.dimensions(), grey, ct.has_alpha())
+    // Formats the shared codecs read are probed from their header. A PSD, which only
+    // `designcraft_images` reads, may hold any pixels.
+    let probe = craft_image_codecs::inspect_raster(data).ok().flatten().filter(|_| !designcraft_images::is_psd(data)).map(|info| {
+        let grey = matches!(info.color_type, T::Gray | T::GrayAlpha | T::Bitmap);
+        // The header gives the stored size; decoding turns the pixels upright.
+        let px = if (5..=8).contains(&designcraft_images::orientation(data)) { (info.height, info.width) } else { (info.width, info.height) };
+        (px, grey)
     });
     let readable = probe.is_some();
-    let Some((px, grey, typed_alpha)) = probe.or_else(|| designcraft_images::pixel_size(data).map(|px| (px, false, true))) else {
+    let Some((px, header_grey)) = probe.or_else(|| designcraft_images::pixel_size(data).map(|px| (px, false))) else {
         return lossless(data, fmt, mode);
     };
-    let classes = &c.classes;
-    let plan = c.plan(if grey { classes.gray } else { classes.color }, true, px);
-    // Monochrome is told from the pixels, so a grey image starts in the grey class; it may
-    // downsample as monochrome when the grey class doesn't.
-    let mono_may_shrink = grey && c.plan(classes.mono, false, px).size.is_some();
     // Output conversion: a colour image goes into the destination CMYK; grey stays grey.
-    let converting = conv.is_some() && !grey;
-    if plan.size.is_none() && !mono_may_shrink && !converting && !cmyk_to_rgb {
-        // A JPEG is never re-encoded (a second lossy generation) unless it is downsampled or
-        // converted.
-        if fmt == Some(image::ImageFormat::Jpeg) {
-            return jpeg(data.clone().into(), || embedded_icc(data), mode);
-        }
-        if plan.quality.is_none() {
-            return lossless(data, fmt, mode);
-        }
+    let converting = conv.is_some() && !header_grey;
+    // Whether a plan changes the file: a JPEG is never re-encoded (a second lossy generation)
+    // unless it is downsampled or converted.
+    let changes = |plan: &RasterPlan| converting || cmyk_to_rgb || plan.size.is_some() || (!is_jpeg && plan.quality.is_some());
+    let as_it_is = || if is_jpeg { passed_jpeg(data, mode) } else { lossless(data, fmt, mode) };
+    // The pixels are decoded only when a class they may fall in changes the file.
+    let classes: &[Class] = if header_grey { &[Class::Gray, Class::Mono] } else { &[Class::Color, Class::Gray, Class::Mono] };
+    if !classes.iter().any(|&class| changes(&c.plan(class, px, is_jpeg))) {
+        return as_it_is();
     }
     // Past the RGBA budget nothing is decoded here; `lossless` refuses it too (#1586).
     if designcraft_images::too_large_to_decode(data) {
@@ -396,55 +632,76 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<image::ImageFormat>, mode:
     {
         RASTER_DECODES.with(|n| n.set(n.get() + 1));
     }
-    // Files `image` reads keep their own samples (their profile goes along); the others, and an
-    // image to convert, are decoded to display sRGB (a converted image starts from display sRGB,
-    // its own profile applied).
+    // Files the shared codecs read keep their own samples (their profile goes along); the others,
+    // and an image to convert, are decoded to display sRGB (a converted image starts from display
+    // sRGB, its own profile applied).
     let decoded = if readable && !converting && !cmyk_to_rgb {
-        image::load_from_memory(data).ok()
+        decode_8bit(data)
     } else {
-        designcraft_images::decode_rgba(data).map(image::DynamicImage::ImageRgba8)
+        designcraft_images::decode_rgba(data).map(|rgba| (image::DynamicImage::ImageRgba8(rgba), None))
     };
     // What can't be decoded here goes in as it is, as it would without Compression.
-    let Some(img) = decoded else {
+    let Some((img, own_icc)) = decoded else {
         c.unconverted.set(converting);
         return lossless(data, fmt, mode);
     };
-    let plan = if grey && is_mono(&img) { c.plan(classes.mono, false, px) } else { plan };
-    if plan.size.is_none() && !converting && !cmyk_to_rgb {
-        // Decoded only because it might have been monochrome: a JPEG still isn't re-encoded.
-        if fmt == Some(image::ImageFormat::Jpeg) {
-            return jpeg(data.clone().into(), || embedded_icc(data), mode);
-        }
-        if plan.quality.is_none() {
-            return lossless(data, fmt, mode);
-        }
+    let class = if converting { Class::Color } else { classify(&img) };
+    let plan = c.plan(class, px, is_jpeg);
+    if !changes(&plan) {
+        return as_it_is();
     }
-    let img = match plan.size {
-        Some((w, h)) => img.resize_exact(w, h, DOWNSAMPLE),
-        None => img,
+    let Some(img) = plan.resample(img) else {
+        return lossless(data, fmt, mode);
     };
     if let Some(conv) = conv.filter(|_| converting) {
         // A converted raster is CMYK JPEG only at its class's own Image Quality: the legacy
         // `compressImages` alone never makes a CMYK raster JPEG.
-        let quality = plan.quality.filter(|_| classes.color.quality.is_some());
-        return cmyk_image(conv.rgb_raster(&img.to_rgba8()), None, quality, None, mode);
+        let quality = class_quality(&c.settings.color, false, false);
+        return cmyk_image(conv.rgb_raster(&img.to_rgba8()), None, quality, None, mode).map(OrientedImage::upright);
     }
-    let icc = || if readable { embedded_icc(data).filter(|p| if grey { is_grey_icc(p) } else { is_rgb_icc(p) }) } else { None };
-    let transparent = typed_alpha && has_transparency(&img);
+    // Neutral pixels go in as grey, unless that would drop the file's RGB profile.
+    let grey = class != Class::Color && !own_icc.as_deref().is_some_and(is_rgb_icc);
+    let icc = own_icc.filter(|p| if grey { is_grey_icc(p) } else { is_rgb_icc(p) });
+    let transparent = has_transparency(&img);
     if let Some(q) = plan.quality.filter(|_| !transparent)
-        && let Some(buf) = encode_jpeg(&img, grey, q)
+        && let Some((buf, out_icc)) = encode_jpeg(&img, grey, q, icc.as_deref(), mode)
     {
-        return jpeg(buf.into(), icc, mode);
+        return encoded_jpeg(buf, out_icc, mode).map(OrientedImage::upright);
     }
     // Not downsampled (transparent, or lossless by choice): the file goes in as it is, unless it
     // is a CMYK JPEG on its way to RGB.
     if plan.size.is_none() && !cmyk_to_rgb {
         return lossless(data, fmt, mode);
     }
-    match encode_png(&img, grey, icc()) {
-        Some(png) => lossless(&Arc::new(png), Some(image::ImageFormat::Png), mode),
+    match encode_png(&img, grey, icc) {
+        Some(png) => lossless(&Arc::new(png), Some(craft_image_codecs::Format::Png), mode),
         // A profile the encoder refuses: the file as it is rather than untagged pixels.
         None => lossless(data, fmt, mode),
+    }
+}
+
+/// The Compression class an image's pixels put it in, whatever its file's colour type:
+/// monochrome when every pixel is opaque black or white, grey when every pixel is neutral, colour
+/// otherwise.
+fn classify(img: &image::DynamicImage) -> Class {
+    use image::DynamicImage as D;
+    let (mut neutral, mut mono) = (true, true);
+    let mut see = |r: u8, g: u8, b: u8, a: u8| {
+        neutral &= r == g && g == b;
+        mono &= a == 255 && (r == 0 || r == 255);
+        neutral
+    };
+    match img {
+        D::ImageLuma8(i) => i.pixels().all(|p| see(p[0], p[0], p[0], 255)),
+        D::ImageLumaA8(i) => i.pixels().all(|p| see(p[0], p[0], p[0], p[1])),
+        D::ImageRgb8(i) => i.pixels().all(|p| see(p[0], p[1], p[2], 255)),
+        D::ImageRgba8(i) => i.pixels().all(|p| see(p[0], p[1], p[2], p[3])),
+        i => i.to_rgba8().pixels().all(|p| see(p[0], p[1], p[2], p[3])),
+    };
+    match (neutral, mono) {
+        (false, _) => Class::Color,
+        (true, true) => Class::Mono,
+        (true, false) => Class::Gray,
     }
 }
 
@@ -460,77 +717,47 @@ fn has_transparency(img: &image::DynamicImage) -> bool {
     }
 }
 
-/// The narrowest placed width (points) of each raster asset, over spreads, parent pages and
-/// objects anchored in text, parent transforms included: with its pixel width it gives the
-/// effective resolution Compression compares. The width is the length of the image's transformed
-/// x axis, so a graphic scaled unevenly counts its horizontal scale. Assets holding the same file
-/// share the narrowest of their widths, as they share one embedded image. Empty, without walking
-/// the document, when no class of `images` downsamples.
-pub(super) fn placed_widths(doc: &designcraft_doc::Document, images: &crate::ImageCompression) -> HashMap<designcraft_doc::AssetId, f64> {
-    use designcraft_doc::{Content, Item};
-    use designcraft_geom::Affine;
-    const MAX_DEPTH: usize = 64;
-    fn visit(it: &Item, xf: Affine, out: &mut HashMap<designcraft_doc::AssetId, f64>, depth: usize) {
-        if depth > MAX_DEPTH {
-            return;
+impl super::Exporter<'_> {
+    /// The placed width (points) of each raster asset that Compression compares with its pixel
+    /// width: the widest the export draws it on `views` ([`super::Exporter::drawn_widths`]), so
+    /// no placement falls below a class's resolution. Assets holding the same file share the
+    /// widest of their widths, as they share one embedded image. Empty, without walking the
+    /// document, when no class downsamples.
+    pub(super) fn placed_widths_on(&mut self, views: &[(usize, super::Rect)]) -> HashMap<designcraft_doc::AssetId, f64> {
+        let c = &self.opts.compression;
+        if [c.color.downsample, c.gray.downsample, c.mono.downsample].iter().all(|d| *d == crate::Downsample::None) {
+            return HashMap::new();
         }
-        let m = xf * it.xf;
-        match &it.content {
-            Content::Graphic(g) => {
-                let [a, b, ..] = (m * g.xf).as_coeffs();
-                let w = g.size.0 * a.hypot(b);
-                if w.is_finite() && w > 0.0 {
-                    out.entry(g.asset).and_modify(|v| *v = v.min(w)).or_insert(w);
+        let mut out = self.drawn_widths(views);
+        let doc = self.doc;
+        // Only assets of the same length can hold the same file, so only those are compared
+        // (embedded bytes by content, linked files as the same version).
+        let mut by_len: HashMap<u64, Vec<designcraft_doc::AssetId>> = HashMap::new();
+        for id in out.keys() {
+            if let Some(a) = doc.assets.get(id) {
+                by_len.entry(a.data.len()).or_default().push(*id);
+            }
+        }
+        for ids in by_len.into_values().filter(|ids| ids.len() > 1) {
+            let mut by_content: Vec<(&designcraft_doc::AssetData, f64)> = Vec::new();
+            for id in &ids {
+                if let (Some(a), Some(&w)) = (doc.assets.get(id), out.get(id)) {
+                    match by_content.iter_mut().find(|(data, _)| **data == a.data) {
+                        Some((_, v)) => *v = v.max(w),
+                        None => by_content.push((&a.data, w)),
+                    }
                 }
             }
-            Content::Group { items } => {
-                for child in items {
-                    visit(child, m, out, depth + 1);
+            for id in &ids {
+                if let (Some(a), Some(w)) = (doc.assets.get(id), out.get_mut(id))
+                    && let Some((_, widest)) = by_content.iter().find(|(data, _)| **data == a.data)
+                {
+                    *w = *widest;
                 }
             }
-            _ => {}
         }
+        out
     }
-    let mut out = HashMap::new();
-    if !images.downsamples() {
-        return out;
-    }
-    for it in doc.spreads.iter().chain(doc.parents.iter()).flat_map(|sp| &sp.items) {
-        visit(it, Affine::IDENTITY, &mut out, 0);
-    }
-    // Anchored objects: their own transform carries their scale.
-    let mut stories: Vec<&designcraft_doc::Story> = doc.stories.values().map(AsRef::as_ref).collect();
-    while let Some(story) = stories.pop() {
-        stories.extend(story.notes.iter().chain(&story.endnotes).map(|n| &n.text));
-        stories.extend(story.tables.values().flat_map(|t| t.cells.iter().map(|c| &c.text)));
-        for o in &story.objects {
-            visit(&o.item, Affine::IDENTITY, &mut out, 0);
-        }
-    }
-    // One file, one embedded image: the narrowest placement of any asset holding it. Only assets
-    // of the same length can hold the same file, so only those are compared.
-    let mut by_len: HashMap<usize, Vec<designcraft_doc::AssetId>> = HashMap::new();
-    for id in out.keys() {
-        if let Some(a) = doc.assets.get(id) {
-            by_len.entry(a.data.len()).or_default().push(*id);
-        }
-    }
-    for ids in by_len.into_values().filter(|ids| ids.len() > 1) {
-        let mut by_content: HashMap<&[u8], f64> = HashMap::new();
-        for id in &ids {
-            if let (Some(a), Some(w)) = (doc.assets.get(id), out.get(id)) {
-                by_content.entry(a.data.as_slice()).and_modify(|v| *v = v.min(*w)).or_insert(*w);
-            }
-        }
-        for id in &ids {
-            if let (Some(a), Some(w)) = (doc.assets.get(id), out.get_mut(id))
-                && let Some(narrowest) = by_content.get(a.data.as_slice())
-            {
-                *w = *narrowest;
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -546,7 +773,16 @@ mod image_content_cache_tests {
     }
     fn asset(doc: &mut Document, bytes: Vec<u8>, name: &str) -> AssetId {
         let id = AssetId(doc.alloc());
-        doc.assets.insert(id, Arc::new(Asset { id, name: name.into(), mime: "image/png".into(), data: Arc::new(bytes), ..Default::default() }));
+        doc.assets.insert(
+            id,
+            Arc::new(Asset {
+                id,
+                name: name.into(),
+                mime: "image/png".into(),
+                data: designcraft_doc::AssetData::embedded(bytes),
+                ..Default::default()
+            }),
+        );
         id
     }
     fn exporter<'a>(doc: &'a Document, cache: &'a Cache, opts: &'a PdfOptions) -> Exporter<'a> {
@@ -557,14 +793,17 @@ mod image_content_cache_tests {
             cache,
             composed: HashMap::new(),
             opts,
+            field_items: Default::default(),
             clip: Rect::ZERO,
             warnings: Vec::new(),
             images: HashMap::new(),
+            outputs: HashMap::new(),
             images_by_content: ImageContentCache::default(),
-            placed_widths: placed_widths(doc, &opts.images),
+            placed_widths: HashMap::new(),
             image_conversions: 0,
             pdfs: HashMap::new(),
             variants: HashMap::new(),
+            kept_layers: HashMap::new(),
             has_optional_content: false,
             pdf_preparations: 0,
             layer_error: None,
@@ -575,9 +814,12 @@ mod image_content_cache_tests {
             reverse_cmaps: HashMap::new(),
             rgb_only: false,
             to_cmyk: None,
+            x1a_process: None,
             tags: Vec::new(),
             story_tags: HashMap::new(),
             tag_story: None,
+            tag_anchor: None,
+            anchored_tags: std::collections::BTreeMap::new(),
             text_area: None,
             para_tags: HashMap::new(),
         }
@@ -623,10 +865,35 @@ mod image_content_cache_tests {
         // a, b, and a with its layer hidden (a copy of its own).
         assert_eq!(ex.pdfs.len(), 3);
         let variant = ex.variants.get(&(a, None)).unwrap();
-        assert!(Arc::ptr_eq(&variant.data, &doc.assets[&a].data));
+        assert!(Arc::ptr_eq(&variant.data, doc.assets[&a].data.embedded_bytes().unwrap()));
         surface.finish();
         page.finish();
         assert!(writer.finish().is_ok());
+    }
+    #[test]
+    fn a_refused_kept_layer_choice_is_not_prepared_again() {
+        let mut doc = Document::new(&Default::default());
+        let cache = Cache::new();
+        let opts = PdfOptions::default();
+        let content = "/OC /a BDC 0 0 1 rg 0 0 100 100 re f EMC";
+        let source = registration_tests::assemble(&[
+            "<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[5 0 R]>>>>".into(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</Properties<</a 5 0 R>>>>/Contents 4 0 R>>".into(),
+            format!("<</Length {}>>\nstream\n{content}\nendstream", content.len()),
+            "<</Type/OCG/Name(Hidden)>>".into(),
+        ]);
+        let id = asset(&mut doc, source, "a.pdf");
+        let mut ex = exporter(&doc, &cache, &opts);
+        // The PDF has no layer called "Elsewhere": the choice is refused, whatever is drawn after it.
+        let (hide, named) = (vec!["Elsewhere".to_string()], vec!["Elsewhere".to_string()]);
+        assert!(!ex.takes_kept_layers(id, &hide, &named));
+        let first = ex.pdf_preparations;
+        assert!(first > 0);
+        for _ in 0..3 {
+            assert!(!ex.takes_kept_layers(id, &hide, &named));
+        }
+        assert_eq!(ex.pdf_preparations, first, "a refusal is remembered");
     }
     #[test]
     fn exact_bytes_reuse_conversion_under_real_hash_collisions() {
@@ -638,26 +905,26 @@ mod image_content_cache_tests {
         let b1 = asset(&mut d, blue.clone(), "b1");
         let a2 = asset(&mut d, red, "a2");
         let b2 = asset(&mut d, blue, "b2");
-        assert!(!Arc::ptr_eq(&d.assets[&a1].data, &d.assets[&a2].data));
+        assert!(!Arc::ptr_eq(d.assets[&a1].data.embedded_bytes().unwrap(), d.assets[&a2].data.embedded_bytes().unwrap()));
         let cache = Cache::new();
         let opts = PdfOptions::default();
         let mut ex = exporter(&d, &cache, &opts);
         let mut h1 = ex.images_by_content.hasher().build_hasher();
-        h1.write(&d.assets[&a1].data);
+        h1.write(d.assets[&a1].data.embedded_bytes().unwrap());
         let mut h2 = ex.images_by_content.hasher().build_hasher();
-        h2.write(&d.assets[&b1].data);
+        h2.write(d.assets[&b1].data.embedded_bytes().unwrap());
         assert_eq!(h1.finish(), h2.finish());
         assert_ne!(d.assets[&a1].data, d.assets[&b1].data);
         for (id, count, size) in [(a1, 1, (2, 1)), (b1, 2, (1, 2)), (a2, 2, (2, 1)), (a1, 2, (2, 1)), (b2, 2, (1, 2))] {
-            assert_eq!(ex.load_image(id).unwrap().size(), size);
+            assert_eq!(ex.load_image(id).unwrap().image.size(), size);
             assert_eq!(ex.image_conversions, count, "count actual converter executions, not krilla resource equality");
         }
         assert_eq!(ex.images.len(), 4);
         assert_eq!(ex.images_by_content.len(), 2);
-        let first_key = ex.images_by_content.keys().find(|key| key.as_slice() == d.assets[&a1].data.as_slice()).unwrap();
-        assert!(Arc::ptr_eq(first_key, &d.assets[&a1].data), "cache keys share the original encoded payload");
+        let first_key = ex.images_by_content.keys().find(|key| key.as_slice() == d.assets[&a1].data.embedded_bytes().unwrap().as_slice()).unwrap();
+        assert!(Arc::ptr_eq(first_key, d.assets[&a1].data.embedded_bytes().unwrap()), "cache keys share the original encoded payload");
         ex.images_by_content.clear();
-        assert_eq!(ex.load_image(a1).unwrap().size(), (2, 1));
+        assert_eq!(ex.load_image(a1).unwrap().image.size(), (2, 1));
         assert_eq!(ex.image_conversions, 2, "the AssetId cache remains the first lookup");
         assert!(ex.images_by_content.is_empty());
     }
@@ -709,7 +976,7 @@ mod image_content_cache_tests {
             let opts = PdfOptions { compress_images, ..Default::default() };
             let mut ex = exporter(&d, &cache, &opts);
             for id in [a, b, a, b] {
-                assert_eq!(ex.load_image(id).unwrap().size(), (2, 1));
+                assert_eq!(ex.load_image(id).unwrap().image.size(), (2, 1));
             }
             assert_eq!(ex.image_conversions, 1);
             assert_eq!(ex.images_by_content.len(), 1);
@@ -732,28 +999,18 @@ mod image_content_cache_tests {
                 let opts = PdfOptions { standard, ..Default::default() };
                 let mut ex = exporter(&d, &cache, &opts);
                 ex.rgb_only = standard == Standard::PdfA2b;
-                // Unassociated alpha (2) decodes as inks, and as RGB for RGB-only exports.
-                // Associated alpha is rejected by both paths: retain both failure names.
-                let succeeds = alpha.is_none() || alpha == Some(2);
-                let first = ex.load_image(a);
-                assert_eq!(first.is_some(), succeeds, "{alpha:?} {standard:?}");
-                if alpha.is_none() {
-                    let (space, samples) = image_color_samples(first.unwrap());
-                    assert_eq!(space, if ex.rgb_only { "DeviceRGB" } else { "DeviceCMYK" });
-                    assert_eq!(samples, if ex.rgb_only { screen_rgb.clone() } else { crate::image_fixtures::INKS.to_vec() });
-                }
-                assert_eq!(ex.load_image(b).is_some(), succeeds, "{alpha:?} {standard:?}");
-                assert_eq!(ex.load_image(a).is_some(), succeeds);
-                assert_eq!(ex.image_conversions, if succeeds { 1 } else { 2 });
-                assert_eq!(ex.images_by_content.len(), usize::from(succeeds));
-                if succeeds {
-                    assert!(ex.warnings.is_empty());
-                } else {
-                    for name in ["a.tif", "b.tif"] {
-                        assert!(ex.warnings.contains(&format!("image `{name}` could not be decoded and was skipped")));
-                        assert_eq!(ex.warnings.contains(&format!("{name}: {CMYK_FALLBACK_WARNING}")), !ex.rgb_only);
-                    }
-                }
+                // Every alpha kind decodes as inks, and as RGB for RGB-only exports; associated
+                // alpha (1) is made straight, so it gives the same inks as unassociated (2).
+                let first = ex.load_image(a).unwrap().image;
+                let (space, samples) = image_color_samples(first);
+                assert_eq!(space, if ex.rgb_only { "DeviceRGB" } else { "DeviceCMYK" }, "{alpha:?} {standard:?}");
+                let want = if ex.rgb_only { screen_rgb.clone() } else { crate::image_fixtures::INKS.to_vec() };
+                assert_eq!(samples, want, "{alpha:?} {standard:?}");
+                assert!(ex.load_image(b).is_some(), "{alpha:?} {standard:?}");
+                assert!(ex.load_image(a).is_some());
+                assert_eq!(ex.image_conversions, 1);
+                assert_eq!(ex.images_by_content.len(), 1);
+                assert!(ex.warnings.is_empty());
             }
         }
     }
@@ -761,7 +1018,7 @@ mod image_content_cache_tests {
     // Serialize the converted raster without an archival validator so the RGB-only pixel
     // contract stays independent of main's existing PDF/A interpolation validation failure.
     fn image_color_samples(image: Image) -> (String, Vec<u8>) {
-        use hayro_syntax::object::Name;
+        use craft_pdf::syntax::object::{Name, Stream};
         let mut pdf = krilla::Document::new();
         let size = Size::from_wh(20.0, 20.0).unwrap();
         let mut page = pdf.start_page_with(PageSettings::new(size));
@@ -770,12 +1027,14 @@ mod image_content_cache_tests {
         surface.finish();
         page.finish();
         let bytes = pdf.finish().unwrap();
-        let pdf = hayro_syntax::Pdf::new(bytes).unwrap();
+        let pdf = craft_pdf::syntax::Pdf::new(bytes).unwrap();
         let stream = pdf
             .objects()
             .into_iter()
             .filter_map(|o| o.into_stream())
-            .find(|s| s.dict().get::<Name>("Subtype").is_some_and(|n| n.as_str() == "Image"))
+            .filter(|s| s.dict().get::<Name>("Subtype").is_some_and(|n| n.as_str() == "Image"))
+            // An image with alpha comes with its soft mask, another image; take the masked one.
+            .max_by_key(|s| s.dict().get::<Stream<'_>>("SMask").is_some())
             .unwrap();
         (stream.dict().get::<Name>("ColorSpace").unwrap().as_str().to_owned(), stream.decoded().unwrap().into_owned())
     }
@@ -786,8 +1045,8 @@ mod image_content_cache_tests {
         let bytes = png(2, 1, [20, 30, 40, 255]);
         let a = asset(&mut d, bytes.clone(), "a.png");
         let b = asset(&mut d, bytes, "b.png");
-        let payload = Arc::downgrade(&d.assets[&a].data);
-        let duplicate = Arc::downgrade(&d.assets[&b].data);
+        let payload = Arc::downgrade(d.assets[&a].data.embedded_bytes().unwrap());
+        let duplicate = Arc::downgrade(d.assets[&b].data.embedded_bytes().unwrap());
         let cache = Cache::new();
         let opts = PdfOptions::default();
         let mut ex = exporter(&d, &cache, &opts);
@@ -795,7 +1054,7 @@ mod image_content_cache_tests {
         assert!(ex.load_image(b).is_some());
         assert_eq!(duplicate.strong_count(), 1, "a content hit must not retain the second encoded allocation");
         let key = ex.images_by_content.keys().next().unwrap();
-        assert!(Arc::ptr_eq(key, &d.assets[&a].data));
+        assert!(Arc::ptr_eq(key, d.assets[&a].data.embedded_bytes().unwrap()));
         drop(ex);
         drop(d);
         assert!(payload.upgrade().is_none(), "no converted image or encoded key outlives this exporter");
@@ -806,7 +1065,7 @@ mod image_content_cache_tests {
 #[cfg(test)]
 mod eps_tests {
     use super::*;
-    use hayro_syntax::object::Name;
+    use craft_pdf::syntax::object::Name;
 
     #[test]
     fn eps_tiff_preview_keeps_cmyk_inks_in_pdf() {
@@ -834,7 +1093,7 @@ mod eps_tests {
                 name: "cmyk.eps".into(),
                 mime: "application/postscript".into(),
                 link: None,
-                data: Arc::new(eps),
+                data: designcraft_doc::AssetData::embedded(eps),
                 pixels: Some((2, 1)),
                 page: 0,
                 ..Default::default()
@@ -862,7 +1121,7 @@ mod eps_tests {
         for standard in [Standard::None, Standard::PdfX4] {
             let report = export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard, ..Default::default() }).unwrap();
             assert!(report.warnings.is_empty(), "{:?}", report.warnings);
-            let pdf = hayro_syntax::Pdf::new(report.bytes).unwrap();
+            let pdf = craft_pdf::syntax::Pdf::new(report.bytes).unwrap();
             let images: Vec<_> = pdf
                 .objects()
                 .into_iter()
@@ -917,20 +1176,119 @@ mod recompress_tests {
     #[test]
     fn a_raster_past_the_budget_is_not_decoded() {
         let mode = RasterMode { interpolate: false, tag_rgb: false };
-        let jpeg = Compression {
-            classes: crate::ImageCompression::NONE,
-            legacy_jpeg: true,
-            placed: None,
-            to_cmyk: None,
-            rgb_only: false,
-            unconverted: Default::default(),
-        };
+        let settings = crate::CompressionSettings::default();
+        let jpeg =
+            Compression { settings: &settings, legacy_jpeg: true, placed: None, to_cmyk: None, rgb_only: false, unconverted: Default::default() };
         let decodes = || RASTER_DECODES.with(std::cell::Cell::get);
         let start = decodes();
-        let fmt = Some(image::ImageFormat::Png);
+        let fmt = Some(craft_image_codecs::Format::Png);
         assert!(raster(&Arc::new(crate::tests::blank_png(16_385)), fmt, mode, &jpeg).is_none());
         assert_eq!(decodes(), start);
         assert!(raster(&Arc::new(crate::tests::blank_png(9)), fmt, mode, &jpeg).is_some());
         assert_eq!(decodes(), start + 1);
+    }
+
+    /// Downsampling weights colour by alpha: the colour under transparent pixels (black here)
+    /// doesn't darken the visible pixels beside them, for RGBA, grey with alpha and CMYK inks.
+    #[test]
+    fn downsampling_does_not_darken_the_edges_of_transparent_images() {
+        let half = |x: u32| x < 4;
+        let rgba = image::RgbaImage::from_fn(8, 8, |x, _| if half(x) { image::Rgba([255; 4]) } else { image::Rgba([0; 4]) });
+        let la = image::GrayAlphaImage::from_fn(8, 8, |x, _| if half(x) { image::LumaA([255; 2]) } else { image::LumaA([0; 2]) });
+        for downsample in [crate::Downsample::Bicubic, crate::Downsample::Average] {
+            let plan = RasterPlan { size: Some((4, 4)), downsample, quality: None };
+            let out = plan.resample(image::DynamicImage::ImageRgba8(rgba.clone())).unwrap().into_rgba8();
+            for p in out.pixels().filter(|p| p[3] > 0) {
+                assert_eq!(&p.0[..3], &[255; 3], "{downsample:?}: {:?}", out.pixels().collect::<Vec<_>>());
+            }
+            let out = plan.resample(image::DynamicImage::ImageLumaA8(la.clone())).unwrap().into_luma_alpha8();
+            assert!(out.pixels().filter(|p| p[1] > 0).all(|p| p[0] == 255), "{downsample:?}");
+            // Full ink (0 = none) beside transparent pixels whose inks are 0.
+            let cmyk: Vec<u8> = (0..64u32).flat_map(|i| if half(i % 8) { [255; 4] } else { [0; 4] }).collect();
+            let alpha: Vec<u8> = (0..64u32).map(|i| if half(i % 8) { 255 } else { 0 }).collect();
+            let (.., inks, alpha) = plan.resample_weighted((8, 8), &cmyk, 4, &alpha).unwrap();
+            assert!(inks.as_chunks::<4>().0.iter().zip(&alpha).filter(|(_, a)| **a > 0).all(|(c, _)| *c == [255; 4]), "{downsample:?}");
+        }
+    }
+
+    /// A JPEG that no class would re-encode or downsample goes in without being decoded to tell
+    /// its class; one a class would downsample is decoded.
+    #[test]
+    fn a_jpeg_no_class_changes_is_not_decoded_to_classify() {
+        let mode = RasterMode { interpolate: false, tag_rgb: false };
+        let img = image::RgbImage::from_fn(8, 8, |x, y| image::Rgb([(x * 30) as u8, (y * 30) as u8, 128]));
+        let mut jpg = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg).unwrap();
+        let jpg = Arc::new(jpg);
+        let quality = crate::ImageCompression { compression: crate::ImageCodec::Jpeg, ..Default::default() };
+        let mut settings = crate::CompressionSettings { color: quality.clone(), gray: quality, ..Default::default() };
+        let decodes = || RASTER_DECODES.with(std::cell::Cell::get);
+        let fmt = Some(craft_image_codecs::Format::Jpeg);
+        let start = decodes();
+        // 8 px over 400 pt: 1.44 ppi.
+        assert!(
+            raster(
+                &jpg,
+                fmt,
+                mode,
+                &Compression {
+                    settings: &settings,
+                    legacy_jpeg: false,
+                    placed: Some(400.0),
+                    to_cmyk: None,
+                    rgb_only: false,
+                    unconverted: Default::default()
+                }
+            )
+            .is_some()
+        );
+        assert_eq!(decodes(), start);
+        settings.gray = crate::ImageCompression { downsample: crate::Downsample::Bicubic, ppi: 0.72, above_ppi: 1.2, ..settings.gray };
+        assert!(
+            raster(
+                &jpg,
+                fmt,
+                mode,
+                &Compression {
+                    settings: &settings,
+                    legacy_jpeg: false,
+                    placed: Some(400.0),
+                    to_cmyk: None,
+                    rgb_only: false,
+                    unconverted: Default::default()
+                }
+            )
+            .is_some()
+        );
+        assert_eq!(decodes(), start + 1);
+    }
+
+    /// A wide-gamut RGB JPEG whose embedded profile PDF 1.6 drops cannot be silently tagged as
+    /// sRGB when `decode_rgba` fails; an sRGB-equivalent JPEG still passes through without decoding.
+    #[test]
+    fn wide_gamut_jpeg_conversion_failure_does_not_fall_back_to_srgb_passthrough() {
+        let img = craft_image_codecs::Image::from_raw(
+            4,
+            2,
+            craft_image_codecs::ChannelLayout::Rgb,
+            craft_image_codecs::SampleType::U8,
+            [60, 200, 60].repeat(8),
+        )
+        .unwrap();
+        let mut bad_scan = craft_image_codecs::encode(&img, craft_image_codecs::Format::Jpeg, &Default::default()).unwrap();
+        // Truncate right after the SOS header so header-only parsers succeed while full decode fails.
+        let sos = bad_scan.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+        let sos_len = usize::from(u16::from_be_bytes([bad_scan[sos + 2], bad_scan[sos + 3]]));
+        bad_scan.truncate(sos + 2 + sos_len);
+        assert!(designcraft_images::decode_rgba(&bad_scan).is_none());
+
+        let mode = RasterMode { interpolate: false, tag_rgb: true };
+        let p3 = craft_cms::Builtin::DisplayP3.profile().clone().with_encoded_bytes().to_bytes().to_vec();
+        assert!(jpeg(bad_scan.clone().into(), || Some(p3), mode).is_none());
+
+        let mut srgb_v44 = craft_cms::Builtin::Srgb.profile().clone().with_encoded_bytes().to_bytes().to_vec();
+        srgb_v44[8] = 4;
+        srgb_v44[9] = 0x40;
+        assert!(jpeg(bad_scan.into(), || Some(srgb_v44), mode).is_some());
     }
 }

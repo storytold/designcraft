@@ -1,7 +1,7 @@
 //! Compatibility recovery at the saved-preferences boundary. Command deserialization stays strict.
 
-use craft_ui::docking::{Layout, Location};
-use serde_json::Value;
+use craft_behavior::dock::{Layout, Location};
+use serde_json::{Value, json};
 
 use crate::{HiddenPanels, SavedWorkspace, UiState, panel_docking};
 
@@ -26,6 +26,9 @@ impl UiState {
     pub fn read_preferences(bytes: &[u8]) -> serde_json::Result<ReadPreferences> {
         let mut saved: Value = serde_json::from_slice(bytes)?;
         let mut intact = recover_docking(&mut saved);
+        // Panels and tools had one command id with their id in its params; each has an id of its own now.
+        migrate_shortcut_keys(&mut saved);
+        migrate_pdf_compression(&mut saved);
         // Shortcut sets this version cannot read load as none (`lenient_sets`): keep the file.
         intact &= saved.get("shortcutSets").is_none_or(|v| v.is_null() || serde_json::from_value::<craft_keymap::Profiles>(v.clone()).is_ok());
         if let Some(workspaces) = saved.get_mut("customWorkspaces").and_then(Value::as_array_mut) {
@@ -34,13 +37,29 @@ impl UiState {
             }
         }
         let mut ui: UiState = serde_json::from_value(saved)?;
+        ui.story_editor_style_width = crate::story_editor::style_column_width(ui.story_editor_style_width);
         clear_stale_open_panels(&mut ui);
+        migrate_pdf_export(&mut ui.pdf_export, &ui.flattener);
         intact &= migrate(&mut ui.docking, &mut ui.floating, &ui.docking_hidden, ui.dock_expanded, ui.icon_groups.as_deref());
         for workspace in &mut ui.custom_workspaces {
             let SavedWorkspace { docking, floating, docking_hidden, dock_expanded, icon_groups, .. } = workspace;
             intact &= migrate(docking, floating, docking_hidden, *dock_expanded, icon_groups.as_deref());
         }
         Ok(ReadPreferences { ui, intact })
+    }
+}
+
+/// The command keys of earlier versions in the saved shortcuts, `shortcutsMore` and shortcut sets become the keys the panels' and
+/// tools' commands have now (`keys::migrated_key`), so a saved ui.json keeps every binding.
+fn migrate_shortcut_keys(saved: &mut Value) {
+    let Some(fields) = saved.as_object_mut() else { return };
+    for field in ["shortcuts", "shortcutsMore"] {
+        if let Some(overrides) = fields.get_mut(field) {
+            crate::keys::migrate_overrides_value(overrides);
+        }
+    }
+    if let Some(sets) = fields.get_mut("shortcutSets") {
+        crate::keys::migrate_sets_value(sets);
     }
 }
 
@@ -124,6 +143,64 @@ fn clear_stale_open_panels(ui: &mut UiState) {
     if ui.open_panel.as_deref() != own {
         ui.open_panel = None;
     }
+}
+
+/// Export PDF settings saved with an earlier Compression shape: a boolean Bicubic Downsampling becomes `bicubic` or
+/// `none`, and Image Quality `lossless` becomes ZIP compression at quality `maximum`. Settings with no Compression fields
+/// at all (saved before the section existed) take them from the preset they name, or from the print values for Custom,
+/// so they don't name a preset while holding other values. With `compressImages` on, colour and grey are JPEG at quality
+/// `high`.
+pub(crate) fn migrate_pdf_compression(saved: &mut Value) {
+    let Some(pdf) = saved.get_mut("pdfExport").and_then(Value::as_object_mut) else { return };
+    const KEYS: [&str; 3] = ["Downsample", "Ppi", "Above"];
+    let has_any = ["color", "gray", "mono"]
+        .iter()
+        .any(|class| KEYS.iter().chain(&["Compression", "Quality"]).any(|k| pdf.contains_key(&format!("{class}{k}"))));
+    if !has_any {
+        let preset = pdf.get("preset").and_then(Value::as_str).unwrap_or("Custom").to_owned();
+        pdf.extend(crate::dialogs::pdf_preset_compression(&preset));
+        // The legacy flag meant JPEG; keep it for colour and grey rather than the preset's codec.
+        if pdf.get("compressImages").and_then(Value::as_bool) == Some(true) {
+            for class in ["color", "gray"] {
+                pdf.insert(format!("{class}Compression"), json!("jpeg"));
+                pdf.insert(format!("{class}Quality"), json!("high"));
+            }
+        }
+        return;
+    }
+    for class in ["color", "gray", "mono"] {
+        if let Some(on) = pdf.get(&format!("{class}Downsample")).and_then(Value::as_bool) {
+            pdf.insert(format!("{class}Downsample"), json!(if on { "bicubic" } else { "none" }));
+        }
+        if class == "mono" || pdf.contains_key(&format!("{class}Compression")) {
+            continue;
+        }
+        let quality = pdf.get(&format!("{class}Quality")).and_then(Value::as_str).unwrap_or("maximum").to_owned();
+        let lossless = quality == "lossless";
+        pdf.insert(format!("{class}Compression"), json!(if lossless { "zip" } else { "jpeg" }));
+        if lossless {
+            pdf.insert(format!("{class}Quality"), json!("maximum"));
+        }
+    }
+}
+
+/// Earlier versions seeded `"Screen and Email"` with `"low"` and left `flatten` untouched when
+/// switching to `"Desktop Printing"`, `"Commercial Printing"`, `"PDF/X-4"`, or `"PDF/A-2b"`, so
+/// a flattener active at the time was saved alongside those preset names. Align saved named
+/// presets with their preset flattener on load and mark it chosen while leaving `"Custom"`
+/// untouched (and keeping an explicit matching non-empty global flattener, such as `"high"` with
+/// `"PDF/X-1a:2003"`, active for scripted `app.exportPdf`).
+fn migrate_pdf_export(pdf: &mut crate::PdfExportSettings, global_flattener: &str) {
+    let flatten = match pdf.preset.as_str() {
+        "Desktop Printing" | "Commercial Printing" | "Screen and Email" | "PDF/X-4" | "PDF/A-2b" => "",
+        "PDF/X-1a:2003" => "high",
+        _ => return,
+    };
+    if pdf.uses_global_flatten() && !global_flattener.is_empty() && global_flattener == flatten {
+        return;
+    }
+    pdf.flatten = flatten.into();
+    pdf.flatten_chosen = true;
 }
 
 /// Drop docking data this version cannot read. True when nothing was dropped.

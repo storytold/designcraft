@@ -1,5 +1,6 @@
 use super::types::Rendered;
-use super::{Affine, Arc, HashMap, Pixmap, Rect, pdf_bounds, pdf_hide_layers, pdf_layers, vello_cpu};
+use super::{Affine, HashMap, Pixmap, Rect, pdf_bounds, pdf_hide_layers, pdf_layers, vello_cpu};
+use crate::prepare::Prepared;
 
 /// MIME type guess for encoded image bytes.
 /// Is this a PDF file (placed PDFs are graphics)?
@@ -178,6 +179,19 @@ pub fn pdf_page_box(bytes: &[u8], page: usize, kind: &str) -> Option<(f64, f64, 
 /// are the bounds of what the page draws, found from its drawing operations without rendering it
 /// (the whole page when it draws nothing).
 pub fn pdf_crop_box(bytes: &[u8], page: usize, crop: designcraft_doc::PdfCrop) -> Option<([f64; 4], (f64, f64))> {
+    pdf_crop_box_recorded(bytes, page, crop, None)
+}
+
+/// [`pdf_crop_box`], with a Bounding Box crop's box as the document placing the PDF recorded it
+/// ([`designcraft_doc::Asset::pdf_recorded_box`]). That box is the crop when it lies on the page
+/// and holds all the page draws; else (the file changed since, or no box was recorded) the box is
+/// measured.
+pub fn pdf_crop_box_recorded(
+    bytes: &[u8],
+    page: usize,
+    crop: designcraft_doc::PdfCrop,
+    recorded: Option<[f64; 4]>,
+) -> Option<([f64; 4], (f64, f64))> {
     use craft_pdf::syntax::object::{Rect as PRect, dict::keys};
     use designcraft_doc::PdfCrop;
     const WHOLE: [f64; 4] = [0.0, 0.0, 1.0, 1.0];
@@ -195,7 +209,12 @@ pub fn pdf_crop_box(bytes: &[u8], page: usize, crop: designcraft_doc::PdfCrop) -
             if pdf_layers::has_optional_content(&pdf) {
                 // If all-on rewriting is unsupported, a visible-only box could cut
                 // off hidden content. Keep the entire page conservatively instead.
-                pdf_hide_layers(bytes, &[]).and_then(|all_on| pdf_bounds::page_content_bounds(&all_on, page)).unwrap_or(WHOLE)
+                // The rewrite honours the same input limit as `pdf_hide_layers`.
+                check_pdf_input_size(bytes.len())
+                    .ok()
+                    .and_then(|()| pdf_layers::rewrite_layer_visibility(&pdf, &[]))
+                    .and_then(|all_on| pdf_bounds::page_content_bounds(&all_on, page))
+                    .unwrap_or(WHOLE)
             } else {
                 pdf_bounds::page_content_bounds(bytes, page).unwrap_or(WHOLE)
             }
@@ -218,41 +237,127 @@ pub fn pdf_crop_box(bytes: &[u8], page: usize, crop: designcraft_doc::PdfCrop) -
             [r.x0 / w, r.y0 / h, r.x1 / w, r.y1 / h]
         }
     };
+    let frac = match recorded.filter(|_| matches!(crop, PdfCrop::ContentVisible | PdfCrop::ContentAll)) {
+        Some(b) => {
+            let m = p.media_box();
+            let to_page = Affine::new(p.initial_transform(true).as_coeffs());
+            recorded_crop(Rect::new(m.x0, m.y0, m.x1, m.y1), to_page, (w, h), b, frac).unwrap_or(frac)
+        }
+        None => frac,
+    };
     let size = ((frac[2] - frac[0]) * w, (frac[3] - frac[1]) * h);
     (frac.iter().all(|v| v.is_finite()) && size.0 > 0.0 && size.1 > 0.0).then_some((frac, size))
 }
 
-/// The part of the page a placed PDF shows ([`designcraft_doc::Asset::shown_box`]). A Bounding
-/// Box crop that import left unmeasured is measured here, once per file, page and crop: that
-/// interprets the page's drawing, which only drawing or exporting the graphic needs.
-pub fn shown_box(asset: &designcraft_doc::Asset) -> Option<[f64; 4]> {
-    if !asset.content_box_pending() {
-        return asset.shown_box();
-    }
-    asset.shown(content_box(&asset.data, asset.page, asset.pdf_crop)?)
+/// The recorded box `b` (x0, y0, x1, y1 in user space) as fractions of the page as rendered
+/// (`size`, reached through `to_page`), when it lies within the `media` box and holds `measured`,
+/// the fractions of what the page draws. A box recorded for another version of the file passes
+/// only while the new drawing still fits in it.
+fn recorded_crop(media: Rect, to_page: Affine, (w, h): (f64, f64), b: [f64; 4], measured: [f64; 4]) -> Option<[f64; 4]> {
+    // Half a point, for a box written to a file rounded.
+    const SLACK: f64 = 0.5;
+    let user = Rect::new(b[0], b[1], b[2], b[3]);
+    let on_page = user.x0 >= media.x0 - SLACK && user.y0 >= media.y0 - SLACK && user.x1 <= media.x1 + SLACK && user.y1 <= media.y1 + SLACK;
+    let r = to_page.transform_rect_bbox(user);
+    let [l, t, right, bottom] = measured;
+    let holds = r.x0 <= l * w + SLACK && r.y0 <= t * h + SLACK && r.x1 >= right * w - SLACK && r.y1 >= bottom * h - SLACK;
+    (on_page && holds && r.is_finite() && r.width() > 0.0 && r.height() > 0.0).then(|| [r.x0 / w, r.y0 / h, r.x1 / w, r.y1 / h])
 }
 
-type ContentBoxes = HashMap<(usize, u32, designcraft_doc::PdfCrop), (std::sync::Weak<Vec<u8>>, Option<[f64; 4]>)>;
-
-/// [`pdf_crop_box`]'s box, cached by the file's allocation. The weak reference keeps that address
-/// from naming another file while the entry lives.
-fn content_box(bytes: &Arc<Vec<u8>>, page: u32, crop: designcraft_doc::PdfCrop) -> Option<[f64; 4]> {
-    static CACHE: std::sync::Mutex<Option<ContentBoxes>> = std::sync::Mutex::new(None);
-    let key = (Arc::as_ptr(bytes) as usize, page, crop);
-    let cached = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(|c| c.get(&key)).and_then(|(file, b)| {
-        let same = file.upgrade().is_some_and(|f| Arc::ptr_eq(&f, bytes));
-        same.then_some(*b)
-    });
-    if let Some(b) = cached {
-        return b;
+/// `frac`, a box as fractions of PDF page `page` as rendered ([`pdf_crop_box`]), in the page's
+/// user space: x0, y0, x1, y1 in points, y up. IDML records a Bounding Box crop's
+/// `GraphicBounds` this way ([`designcraft_doc::Asset::pdf_recorded_box`]).
+pub fn pdf_user_box(bytes: &[u8], page: usize, frac: [f64; 4]) -> Option<[f64; 4]> {
+    let pdf = craft_pdf::open_slice(bytes, None).ok()?;
+    let p = pdf.pages().get(page)?;
+    let (w, h) = p.render_dimensions();
+    let (w, h) = (f64::from(w), f64::from(h));
+    let to_page = Affine::new(p.initial_transform(true).as_coeffs());
+    if !(w > 0.0 && h > 0.0) || to_page.determinant() == 0.0 {
+        return None;
     }
-    // Render outside the lock: other graphics keep drawing meanwhile.
-    let b = pdf_crop_box(bytes, page as usize, crop).map(|(frac, _)| frac);
-    let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let r = to_page.inverse().transform_rect_bbox(Rect::new(frac[0] * w, frac[1] * h, frac[2] * w, frac[3] * h));
+    (r.is_finite() && r.width() > 0.0 && r.height() > 0.0).then_some([r.x0, r.y0, r.x1, r.y1])
+}
+
+/// The part of the page a placed PDF shows ([`designcraft_doc::Asset::shown_box`]). A Bounding
+/// Box crop that import left unmeasured is measured here, once per file, page, crop and recorded
+/// box: that interprets the page's drawing, which only drawing or exporting the graphic needs.
+pub fn shown_box(asset: &designcraft_doc::Asset) -> Option<[f64; 4]> {
+    match shown_box_now(asset, true) {
+        Prepared::Ready(b) => b,
+        Prepared::Pending | Prepared::Failed => None,
+    }
+}
+
+/// [`shown_box`]; without `wait`, a crop still to measure is measured in the background
+/// ([`Prepared::Pending`]).
+pub(crate) fn shown_box_now(asset: &designcraft_doc::Asset, wait: bool) -> Prepared<Option<[f64; 4]>> {
+    if !asset.content_box_pending() {
+        return Prepared::Ready(asset.shown_box());
+    }
+    match content_box(&asset.data, asset.page, asset.pdf_crop, asset.pdf_recorded_box, wait) {
+        Prepared::Ready(b) => Prepared::Ready(asset.shown(b)),
+        Prepared::Pending => Prepared::Pending,
+        Prepared::Failed => Prepared::Ready(None),
+    }
+}
+
+/// A box measured: the file, page and crop, and the box recorded for it (its bits).
+type BoxKey = (designcraft_doc::SourceKey, u32, designcraft_doc::PdfCrop, Option<[u64; 4]>);
+type ContentBoxes = HashMap<BoxKey, Option<[f64; 4]>>;
+
+/// Boxes remembered; all are forgotten beyond this (measuring one again costs a render).
+const MAX_CONTENT_BOXES: usize = 1024;
+static CONTENT_BOXES: std::sync::Mutex<Option<ContentBoxes>> = std::sync::Mutex::new(None);
+
+fn known_content_box(key: &BoxKey) -> Option<Option<[f64; 4]>> {
+    CONTENT_BOXES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(|c| c.get(key).copied())
+}
+
+/// Measure the box `key` names in `bytes` (outside the lock) and remember it.
+fn measure_content_box(key: BoxKey, bytes: &[u8]) -> Option<[f64; 4]> {
+    let b = pdf_crop_box_recorded(bytes, key.1 as usize, key.2, key.3.map(|b| b.map(f64::from_bits))).map(|(frac, _)| frac);
+    let mut cache = CONTENT_BOXES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let cache = cache.get_or_insert_with(HashMap::new);
-    cache.retain(|_, (file, _)| file.strong_count() > 0);
-    cache.insert(key, (Arc::downgrade(bytes), b));
+    if cache.len() >= MAX_CONTENT_BOXES {
+        cache.clear();
+    }
+    cache.insert(key, b);
     b
+}
+
+/// [`pdf_crop_box_recorded`]'s box, cached by the file's key. With `wait` it is measured here
+/// (reading a linked file); without, in the background. A linked file that can't be had isn't
+/// asked for again until the links change ([`crate::images::unavailable`]).
+fn content_box(
+    data: &designcraft_doc::AssetData,
+    page: u32,
+    crop: designcraft_doc::PdfCrop,
+    recorded: Option<[f64; 4]>,
+    wait: bool,
+) -> Prepared<[f64; 4]> {
+    let key = (data.key(), page, crop, recorded.map(|b| b.map(f64::to_bits)));
+    let known = |b: Option<[f64; 4]>| b.map_or(Prepared::Failed, Prepared::Ready);
+    if let Some(b) = known_content_box(&key) {
+        return known(b);
+    }
+    if crate::images::unavailable(data).is_some() {
+        return Prepared::Failed;
+    }
+    if wait {
+        return crate::images::load_bytes(data, false).map_or(Prepared::Failed, |bytes| known(measure_content_box(key, &bytes)));
+    }
+    let source = data.clone();
+    let queued = crate::prepare::later(crate::prepare::job_key(("content box", key)), move || {
+        if let Some(bytes) = crate::images::load_bytes(&source, true) {
+            measure_content_box(key, &bytes);
+        }
+    });
+    match queued {
+        crate::prepare::Queued::Yes => Prepared::Pending,
+        crate::prepare::Queued::Ran => known_content_box(&key).map_or(Prepared::Failed, known),
+    }
 }
 
 /// The part of `pm` inside `frac` (left, top, right, bottom as fractions of it); what lies outside
@@ -303,5 +408,48 @@ mod crop_tests {
         assert!(crop_pixmap(&pm, [-0.5, -0.5, 1.5, 1.5]).is_some_and(|c| (c.width(), c.height()) == (20, 20)));
         // 60,000 × 60,000 pixels: within u16 each way, far past the page raster budget.
         assert!(crop_pixmap(&pm, [-3000.0, -3000.0, 3000.0, 3000.0]).is_none());
+    }
+
+    /// A Bounding Box crop of a linked PDF is measured off the drawing thread, and one whose file
+    /// is missing is read once, not on every frame.
+    #[test]
+    fn a_linked_crop_is_measured_off_the_drawing_thread_and_a_missing_file_is_read_once() {
+        use crate::images::tests::linked;
+        use designcraft_doc::PdfCrop;
+        let generation = designcraft_doc::asset_data::link_generation();
+        let missing = linked::file("mem:/missing-crop.pdf", None, 100);
+        let mut failed = false;
+        for _ in 0..500 {
+            match content_box(&missing, 0, PdfCrop::ContentVisible, None, false) {
+                Prepared::Failed => {
+                    failed = true;
+                    break;
+                }
+                Prepared::Pending => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Prepared::Ready(_) => break,
+            }
+        }
+        assert!(failed);
+        for _ in 0..5 {
+            assert!(matches!(content_box(&missing, 0, PdfCrop::ContentVisible, None, true), Prepared::Failed));
+            assert!(matches!(content_box(&missing, 0, PdfCrop::ContentVisible, None, false), Prepared::Failed));
+        }
+        if designcraft_doc::asset_data::link_generation() == generation {
+            assert_eq!(linked::reads("mem:/missing-crop.pdf"), 1);
+        }
+        let pdf = crate::pdf_layers::tests::two_layer_pdf();
+        let data = linked::file("mem:/crop.pdf", Some(pdf.clone()), pdf.len() as u64);
+        let mut measured = None;
+        for _ in 0..500 {
+            match content_box(&data, 0, PdfCrop::ContentVisible, None, false) {
+                Prepared::Ready(b) => {
+                    measured = Some(b);
+                    break;
+                }
+                Prepared::Pending => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Prepared::Failed => break,
+            }
+        }
+        assert_eq!(measured, pdf_crop_box(&pdf, 0, PdfCrop::ContentVisible).map(|(frac, _)| frac));
     }
 }

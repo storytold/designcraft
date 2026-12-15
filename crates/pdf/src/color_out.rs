@@ -34,12 +34,9 @@ pub(crate) struct CmykConverter {
 }
 
 impl CmykConverter {
-    /// The converter for `output`, `None` without a conversion. An unknown destination is an
-    /// error, not a silent fallback: the PDF would carry other inks than asked for.
-    pub(crate) fn for_output(output: &Output) -> Result<Option<Arc<Self>>, PdfError> {
-        Self::with_source(output, designcraft_color::cms::active())
-    }
-
+    /// The converter for `output` from the working spaces `source`, `None` without a conversion.
+    /// An unknown destination is an error, not a silent fallback: the PDF would carry other inks
+    /// than asked for.
     pub(crate) fn with_source(output: &Output, source: Arc<Cms>) -> Result<Option<Arc<Self>>, PdfError> {
         if output.conversion == ColorConversion::None {
             return Ok(None);
