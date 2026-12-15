@@ -461,6 +461,8 @@ struct ImportContext<'a> {
     default_para: String,
     warned_objects: bool,
     notes_done: HashSet<u32>,
+    /// Footnotes past the budget: their later references are left empty without reading them again.
+    notes_refused: HashSet<u32>,
     note_bytes: usize,
     warnings: Vec<String>,
     numbering: NumberingState,
@@ -506,12 +508,16 @@ fn next_note(ctx: &mut ImportContext<'_>, id: u32) -> Option<Story> {
         );
         return None;
     }
+    if ctx.notes_refused.contains(&id) {
+        return None;
+    }
     // Importing the footnote moves its lists on and notes its number mark's style; a footnote
     // past the budget is left empty, so it must leave none of that behind.
     let before = (ctx.note_numbering.clone(), ctx.note_mark_styles.clone(), ctx.warned_objects, ctx.warnings.clone());
     let note = note_story(ctx, id);
     if ctx.note_bytes.saturating_add(note.text.len()) > MAX_NOTE_BYTES {
         (ctx.note_numbering, ctx.note_mark_styles, ctx.warned_objects, ctx.warnings) = before;
+        ctx.notes_refused.insert(id);
         add_warning(
             &mut ctx.warnings,
             format!("The Word file's footnotes are longer than {} MB: the rest were imported empty.", MAX_NOTE_BYTES / (1 << 20)),
@@ -745,6 +751,7 @@ fn import_document(doc: &craft_wordmodel::Document) -> Imported {
         default_para,
         warned_objects: false,
         notes_done: HashSet::new(),
+        notes_refused: HashSet::new(),
         note_bytes: 0,
         warnings: Vec::new(),
         numbering: NumberingState::default(),
