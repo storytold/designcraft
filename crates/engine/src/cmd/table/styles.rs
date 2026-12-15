@@ -835,6 +835,91 @@ mod style_tests {
         assert_eq!(inner(&s).options.border.weight, 5.0);
     }
 
+    /// A copy of `t` with its cell (0, 0) in cell style `cell` and the table in `table_style`.
+    fn styled_copy(t: &designcraft_doc::Table, cell: &str, table_style: &str) -> std::sync::Arc<designcraft_doc::Table> {
+        let mut copy = t.clone();
+        copy.cells[0].style = cell.to_string();
+        copy.style = table_style.to_string();
+        std::sync::Arc::new(copy)
+    }
+
+    #[test]
+    fn style_renames_edits_and_deletes_reach_tables_in_footnotes_and_endnotes() {
+        let (mut s, sid) = with_table();
+        s.execute("style.cell.create", &json!({"name": "A", "fill": "[Black]"})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Plain", "fill": "[Paper]"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "T", "border": {"weight": 3}})).unwrap();
+        s.execute("style.table.create", &json!({"name": "Other", "border": {"weight": 5}})).unwrap();
+        s.edit(|d, _| {
+            let st = d.story_mut(designcraft_doc::StoryId(sid)).unwrap();
+            let outer = (**st.tables.values().next().unwrap()).clone();
+            let mut note = designcraft_doc::Story::new(st.id);
+            note.tables.insert(1, styled_copy(&outer, "A", "T"));
+            st.notes.push(std::sync::Arc::new(designcraft_doc::Footnote { id: 1, text: note.clone() }));
+            st.endnotes.push(std::sync::Arc::new(designcraft_doc::Footnote { id: 2, text: note }));
+            Ok(())
+        })
+        .unwrap();
+        let in_notes = |s: &Session| -> [designcraft_doc::Table; 2] {
+            let st = s.doc().unwrap().doc.story(designcraft_doc::StoryId(sid)).unwrap();
+            [(*st.notes[0].text.tables[&1]).clone(), (*st.endnotes[0].text.tables[&1]).clone()]
+        };
+        let looks = |s: &Session| in_notes(s).map(|t| (t.cells[0].style.clone(), t.cells[0].fill.clone(), t.style.clone(), t.options.border.weight));
+        let both = |style: &str, fill: &str, table: &str, weight: f64| {
+            std::array::from_fn::<_, 2, _>(|_| (style.to_string(), fill.to_string(), table.to_string(), weight))
+        };
+
+        s.execute("style.cell.edit", &json!({"name": "A", "rename": "B"})).unwrap();
+        s.execute("style.table.edit", &json!({"name": "T", "rename": "U"})).unwrap();
+        assert!(looks(&s).iter().all(|l| (l.0.as_str(), l.2.as_str()) == ("B", "U")), "renames reach footnotes and endnotes");
+
+        s.execute("style.cell.edit", &json!({"name": "B", "fill": "[Paper]"})).unwrap();
+        assert!(looks(&s).iter().all(|l| l.1 == "[Paper]"), "an edit reaches the cells in notes");
+
+        s.execute("style.cell.delete", &json!({"name": "B", "replaceWith": "Plain"})).unwrap();
+        s.execute("style.table.delete", &json!({"name": "U", "replaceWith": "Other"})).unwrap();
+        assert_eq!(looks(&s), both("Plain", "[Paper]", "Other", 5.0), "deletes reach footnotes and endnotes");
+    }
+
+    #[test]
+    fn style_renames_edits_and_deletes_reach_tables_nested_two_levels_deep() {
+        let (mut s, sid) = with_table();
+        s.execute("style.cell.create", &json!({"name": "A", "fill": "[Black]"})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Plain", "fill": "[Paper]"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "T", "border": {"weight": 3}})).unwrap();
+        s.execute("style.table.create", &json!({"name": "Other", "border": {"weight": 5}})).unwrap();
+        // The table in the cell uses neither style; only the one inside it does.
+        let _middle = nest_table(&mut s, sid, "Plain", "");
+        s.edit(|d, _| {
+            let st = d.story_mut(designcraft_doc::StoryId(sid)).unwrap();
+            let outer = std::sync::Arc::make_mut(st.tables.values_mut().next().unwrap());
+            let middle = std::sync::Arc::make_mut(outer.cells.last_mut().unwrap().text.tables.get_mut(&1).unwrap());
+            let deep = styled_copy(middle, "A", "T");
+            middle.cells.last_mut().unwrap().text.tables.insert(1, deep);
+            Ok(())
+        })
+        .unwrap();
+        let deep = |s: &Session| -> designcraft_doc::Table {
+            let middle = table(s, sid).cells.last().unwrap().text.tables[&1].clone();
+            (*middle.cells.last().unwrap().text.tables[&1]).clone()
+        };
+        let look = |s: &Session| {
+            let t = deep(s);
+            (t.cells[0].style.clone(), t.cells[0].fill.clone(), t.style.clone(), t.options.border.weight)
+        };
+
+        s.execute("style.cell.edit", &json!({"name": "A", "rename": "B"})).unwrap();
+        s.execute("style.table.edit", &json!({"name": "T", "rename": "U"})).unwrap();
+        assert_eq!((look(&s).0.as_str(), look(&s).2.as_str()), ("B", "U"));
+
+        s.execute("style.cell.edit", &json!({"name": "B", "fill": "[Paper]"})).unwrap();
+        assert_eq!(look(&s).1, "[Paper]", "an edit reaches the cell two levels down");
+
+        s.execute("style.cell.delete", &json!({"name": "B", "replaceWith": "Plain"})).unwrap();
+        s.execute("style.table.delete", &json!({"name": "U", "replaceWith": "Other"})).unwrap();
+        assert_eq!(look(&s), ("Plain".to_string(), "[Paper]".to_string(), "Other".to_string(), 5.0));
+    }
+
     #[test]
     fn deleting_a_style_leaves_alone_a_second_style_of_a_name_based_on_it() {
         // Of two styles named `Other`, the first is the one cells resolve to; the second, based
@@ -862,8 +947,8 @@ mod style_tests {
     #[test]
     fn deleting_a_style_updates_styles_based_on_it_beyond_the_resolver_depth() {
         let (mut s, sid) = with_table();
-        // Black <- Gone <- M1..M20 <- Keep <- T1..T20: after Gone is deleted and Keep takes its
-        // parent, T20 resolves through Black, which was beyond the resolver's 32 levels before.
+        // Root (fill [Black]) <- Gone <- M1..M20 <- Keep <- T1..T20: after Gone is deleted and Keep
+        // takes its parent, T20 resolves through Root, which was beyond the resolver's 32 levels before.
         s.execute("style.cell.create", &json!({"name": "Root", "fill": "[Black]"})).unwrap();
         s.execute("style.cell.create", &json!({"name": "Gone", "basedOn": "Root"})).unwrap();
         let mut prev = "Gone".to_string();
