@@ -158,6 +158,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ),
     ("app.convertTableToTextDialog", "Convert Table to Text…", None, "{} — Convert Table to Text dialog (column and row separators)"),
     (
+        "app.alternatingFillsDialog",
+        "Alternating Fills…",
+        None,
+        "{} — Table Options › Alternating Fills of the table at the selection: for rows and for columns, the first run's count, colour and tint, the next run's, and how many to skip at the start and end (table.options {altRows, altCols})",
+    ),
+    (
         "app.cellOptionsDialog",
         "Strokes and Fills…",
         None,
