@@ -43,14 +43,20 @@ fn doc(app: &DesignApp) -> Option<u64> {
 pub(crate) fn tick(app: &mut DesignApp, ctx: &egui::Context) {
     let target = target_of(doc(app), app.ui.dialog.as_ref());
     let picks = &mut app.screen_pick;
-    if picks.target.is_some_and(|t| t != target) {
+    let dropped = picks.target.is_some_and(|t| t != target);
+    if dropped {
         picks.pick.cancel();
-        picks.pick = ScreenPick::new();
-        picks.target = None;
     }
+    // The tick settles the cancelled pick, which releases the capture's textures from the context; a pick replaced
+    // without it would leave them allocated.
     match &app.services.screen_capture {
         Some(make) => picks.pick.tick_with(ctx, target, &|| make()),
         None => picks.pick.tick(ctx, target),
+    }
+    if dropped {
+        // A fresh pick also releases a frame a held drag kept.
+        picks.pick = ScreenPick::new();
+        picks.target = None;
     }
 }
 
