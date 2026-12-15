@@ -1936,6 +1936,38 @@ fn apply_pdf_preset(d: &mut Dialog, preset: &str) {
     d.fields.insert("flatten".into(), json!(flatten));
 }
 
+/// Export PDF › Output › Load Profile…: the chosen file becomes the destination of the dialog if it is still open; that
+/// is an edit, so the preset becomes Custom, as when a destination is picked from the menu.
+fn load_pdf_destination(app: &mut DesignApp, path: String) -> Result<Value, String> {
+    if let Some(name) = load_cmyk_profile(app, path)
+        && let Some(d) = app.ui.dialog.as_mut().filter(|d| d.id == "pdfExport")
+    {
+        // The working CMYK by name is the menu's Working CMYK entry.
+        let name = if name == designcraft_color::cms::active_settings().cmyk { String::new() } else { name };
+        if d.s("destination") != name {
+            d.fields.insert("destination".into(), json!(name));
+            d.fields.insert("preset".into(), json!("Custom"));
+        }
+    }
+    Ok(Value::Null)
+}
+
+/// Load the CMYK profile at `path` as Color Settings › Load Profile… does, so it comes back at the next start, and
+/// return its name. A file that can't be read, or isn't a CMYK profile, is reported, and is neither loaded nor
+/// remembered.
+fn load_cmyk_profile(app: &mut DesignApp, path: String) -> Option<String> {
+    let info = match app.session.execute("color.loadProfile", &json!({"path": path, "kind": "cmyk"})) {
+        Ok(info) => info,
+        Err(e) => {
+            app.status_error("Export PDF", e);
+            return None;
+        }
+    };
+    app.ui.color_profiles.retain(|p| p != &path);
+    app.ui.color_profiles.push(path);
+    info["name"].as_str().map(str::to_string)
+}
+
 /// The first frame Text Frame Options changes: the first selected item, the frame that shows the
 /// caret, or the first frame holding selected text.
 fn options_frame(app: &DesignApp) -> Option<designcraft_doc::ItemId> {

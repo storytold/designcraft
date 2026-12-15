@@ -1963,6 +1963,34 @@ fn pdf_export_resolution_outside_the_writers_range_is_refused() {
     }
 }
 
+/// Output › Destination: loading a profile file makes it the destination and remembers it for the
+/// next start; a profile that isn't CMYK is refused, and neither loaded nor remembered, and the
+/// dialog keeps its destination and preset.
+#[test]
+fn pdf_destination_loads_cmyk_profiles_only() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({})).unwrap();
+    crate::dialogs::open_pdf_export(&mut app);
+    let fields = app.ui.dialog.as_ref().unwrap().fields.clone();
+    let profiles = designcraft_color::cms::profiles();
+    let srgb = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/icc/sRGB-v2-magic.icc").to_string();
+    assert_eq!(load_cmyk_profile(&mut app, srgb.clone()), None, "an RGB profile is not a destination");
+    assert!(app.ui.status.contains("not a CMYK profile"), "{}", app.ui.status);
+    load_pdf_destination(&mut app, srgb).unwrap();
+    assert!(app.ui.color_profiles.is_empty(), "not remembered for the next start: {:?}", app.ui.color_profiles);
+    assert_eq!(designcraft_color::cms::profiles(), profiles, "not loaded");
+    assert_eq!(app.ui.dialog.as_ref().unwrap().fields, fields, "the destination and preset stay");
+    assert_eq!(load_cmyk_profile(&mut app, "/no/such/profile.icc".into()), None);
+    assert!(app.ui.color_profiles.is_empty());
+    // A CMYK profile installed with macOS loads and is remembered for the next start.
+    let system = "/System/Library/ColorSync/Profiles/Generic CMYK Profile.icc";
+    if std::path::Path::new(system).exists() {
+        let name = load_cmyk_profile(&mut app, system.into()).unwrap();
+        assert!(designcraft_color::cms::profiles().iter().any(|p| p.name == name));
+        assert!(app.ui.color_profiles.iter().any(|p| p == system));
+    }
+}
+
 #[test]
 fn pdf_export_override_keeps_override() {
     let d = Dialog::new("pdfExport", json!({"bleed": false}));
