@@ -132,7 +132,7 @@ impl Session {
 
     /// Free Transform works on frames (it has no content handles): a selected graphic gives way to
     /// its frame, whose handles then show.
-    fn free_transform_frame(&mut self) {
+    pub(crate) fn free_transform_frame(&mut self) {
         if let Some(st) = self.active_mut() {
             st.selection.content = false;
         }

@@ -2269,6 +2269,15 @@ fn free_transform_scales_with_contents_rotates_reflects_shears_and_moves() {
     drag(&mut s, at(from.x, from.y), at(to.x, to.y), none);
     assert!(spread_graphic_w(&s) > g0 * 1.2, "the picture in a turned frame scales with it: {g0} → {}", spread_graphic_w(&s));
     s.execute("edit.undo", &json!({})).unwrap();
+    // Cmd on its top handle shears along its own axes: the top edge slides, the bottom one stays.
+    let own = |x: f64, y: f64| turned * designcraft_geom::Point::new(x, y);
+    let (grab, drop) = (own(200.0, 100.0), own(300.0, 100.0));
+    drag(&mut s, at(grab.x, grab.y), at(drop.x, drop.y), Mods { cmd: true, ..none });
+    let c = corners(&s);
+    let at_spread = |a: designcraft_geom::Point, b: designcraft_geom::Point| (a - b).hypot() < 1e-6;
+    assert!(at_spread(c[0], own(200.0, 100.0)) && at_spread(c[1], own(400.0, 100.0)), "the top edge slid along its own axis: {c:?}");
+    assert!(at_spread(c[2], own(300.0, 300.0)) && at_spread(c[3], own(100.0, 300.0)), "the bottom edge stayed: {c:?}");
+    s.execute("edit.undo", &json!({})).unwrap();
     s.execute("edit.undo", &json!({})).unwrap();
     // The picture selected (Direct Selection), then Free Transform: the frame's handles work.
     s.set_tool("directSelection");
@@ -2283,6 +2292,21 @@ fn free_transform_scales_with_contents_rotates_reflects_shears_and_moves() {
     s.pointer(&PointerEvent::new(PointerKind::Up, at(200.0, 200.0).x, at(200.0, 200.0).y), v).unwrap();
     s.pointer(&PointerEvent::new(PointerKind::Down, at(200.0, 200.0).x, at(200.0, 200.0).y).with_clicks(2), v).unwrap();
     s.pointer(&PointerEvent::new(PointerKind::Up, at(200.0, 200.0).x, at(200.0, 200.0).y), v).unwrap();
+    assert!(!s.doc().unwrap().selection.content);
+}
+
+#[test]
+fn undo_and_redo_keep_free_transform_on_the_frame() {
+    let mut s = session();
+    let f = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300], "content": "graphic"})).unwrap()["id"].as_u64().unwrap();
+    s.set_tool("directSelection");
+    s.execute("selection.set", &json!({"ids": [f], "content": true})).unwrap();
+    s.execute("transform.move", &json!({"ids": [f], "dx": 10, "dy": 0})).unwrap();
+    s.set_tool("freeTransform");
+    assert!(!s.doc().unwrap().selection.content);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(!s.doc().unwrap().selection.content, "undo restores a selection with the graphic selected");
+    s.execute("edit.redo", &json!({})).unwrap();
     assert!(!s.doc().unwrap().selection.content);
 }
 

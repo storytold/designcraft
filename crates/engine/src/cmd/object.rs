@@ -154,7 +154,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Shear",
             ["Object", "Transform"],
             None,
-            "{angle (degrees), axis?: horizontal|vertical (default horizontal: points slide sideways), ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), origin?: [x, y] (spread coords: the point that stays, overriding ref; the Free Transform tool passes the opposite edge), ids?}",
+            "{angle (degrees), axis?: horizontal|vertical (default horizontal: points slide sideways), ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), origin?: [x, y] (spread coords: the point that stays, overriding ref; the Free Transform tool passes the opposite edge), own?: bool (with origin: the axis and origin are in each object's own space, for a turned object), ids?}",
             has_selection,
             |s, p| {
                 let a = f64_or(p, "angle", 0.0).clamp(-85.0, 85.0).to_radians().tan();
@@ -170,7 +170,8 @@ pub fn specs() -> Vec<CommandSpec> {
                             .ok()
                             .filter(|o| o.iter().all(|v| v.is_finite()))
                             .ok_or_else(|| bad("transform.shear", "origin is [x, y]"))?;
-                        apply_about(s, p, Point::new(o[0], o[1]), m)
+                        let o = Point::new(o[0], o[1]);
+                        if bool_or(p, "own", false) { apply_about_own(s, p, o, m) } else { apply_about(s, p, o, m) }
                     }
                 }
             }
@@ -1979,7 +1980,7 @@ fn apply_about_ref(s: &mut Session, p: &Value, a: Affine) -> Result<Value> {
     })
 }
 
-/// Applies `m` (spread coordinates) to each item, in its parent's space when it sits in a
+/// Applies `m` (spread coordinates) to each unlocked item, in its parent's space when it sits in a
 /// transformed group.
 fn apply_in_spread(d: &mut Document, ids: &[ItemId], m: Affine) {
     for id in ids {
@@ -1987,7 +1988,7 @@ fn apply_in_spread(d: &mut Document, ids: &[ItemId], m: Affine) {
         if parent.determinant().abs() < 1e-12 {
             continue;
         }
-        if let Some(it) = d.item_mut(*id) {
+        if let Some(it) = d.item_mut(*id).filter(|it| !it.locked) {
             it.xf = parent.inverse() * m * parent * it.xf;
         }
     }
@@ -8560,6 +8561,20 @@ fn apply_about(s: &mut Session, p: &Value, origin: Point, a: Affine) -> Result<V
     })
 }
 
+/// `a` about `origin`, a point in each unlocked target's own space, applied before its transform.
+fn apply_about_own(s: &mut Session, p: &Value, origin: Point, a: Affine) -> Result<Value> {
+    let ids = targets(s, p)?;
+    let m = Affine::translate(origin.to_vec2()) * a * Affine::translate(-origin.to_vec2());
+    s.edit(|d, _| {
+        for id in &ids {
+            if let Some(it) = d.item_mut(*id).filter(|it| !it.locked) {
+                it.xf = it.xf * m;
+            }
+        }
+        ok()
+    })
+}
+
 #[cfg(test)]
 mod shear_origin_tests {
     use designcraft_doc::ItemId;
@@ -8592,6 +8607,20 @@ mod shear_origin_tests {
             (moved.y - other.y).abs() < 1e-6 && (moved.x - other.x).abs() > 1.0,
             "a horizontal shear slides points sideways on the spread: {other:?} → {moved:?}"
         );
+    }
+
+    #[test]
+    fn a_shear_about_an_origin_leaves_locked_frames_alone() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 150]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [250, 100, 300, 150]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.lock", &json!({"ids": [b]})).unwrap();
+        let xf = |s: &crate::Session, id: u64| s.doc().unwrap().doc.item(ItemId(id)).unwrap().xf;
+        let before = (xf(&s, a), xf(&s, b));
+        s.execute("transform.shear", &json!({"ids": [a, b], "angle": 20, "origin": [100.0, 150.0]})).unwrap();
+        assert_ne!(xf(&s, a), before.0, "the unlocked frame shears");
+        assert_eq!(xf(&s, b), before.1, "the locked frame stays");
     }
 }
 

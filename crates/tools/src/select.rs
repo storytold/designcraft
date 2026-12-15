@@ -53,6 +53,7 @@ enum Drag {
     ResizeTurned {
         id: ItemId,
         handle: usize,
+        start: Point,
         from: Rect,
         to_inner: Affine,
         spread: SpreadRef,
@@ -1134,7 +1135,7 @@ impl SelectionTool {
             && let (Some(loc), Some(it)) = (cx.doc.find(id), cx.doc.item(id))
         {
             let to_inner = (cx.doc.parent_xf(&loc) * it.xf).inverse();
-            self.drag = Drag::ResizeTurned { id, handle: h, from, to_inner, spread: loc.spread };
+            self.drag = Drag::ResizeTurned { id, handle: h, start: p, from, to_inner, spread: loc.spread };
             return vec![Action::Begin("Resize".into())];
         }
         if let Some(h) = handle_at(cx, p).filter(|_| !self.direct)
@@ -1442,9 +1443,26 @@ impl SelectionTool {
                     json!({"from": rect_json(from), "to": rect_json(to), "content": ev.mods.cmd || self.free, "distribute": distribute}),
                 )]
             }
-            Drag::ResizeTurned { id, handle, from, to_inner, spread } => {
-                let to = resize_rect(from, handle, to_inner * cx.layout.to_spread(spread, p), ev.mods);
+            Drag::ResizeTurned { id, handle, start, from, to_inner, spread } => {
                 self.guides.clear();
+                // Free Transform: Cmd during a side handle's drag shears along the object's own
+                // axes, as for an upright one.
+                if self.free
+                    && ev.mods.cmd
+                    && handle % 2 == 1
+                    && let Some(mut shear) = free_shear(
+                        from,
+                        handle,
+                        to_inner * cx.layout.to_spread(spread, start),
+                        to_inner * cx.layout.to_spread(spread, p),
+                        ev.mods.alt,
+                    )
+                {
+                    shear["own"] = json!(true);
+                    shear["ids"] = json!([id.0]);
+                    return vec![Action::Preview("transform.shear".into(), shear)];
+                }
+                let to = resize_rect(from, handle, to_inner * cx.layout.to_spread(spread, p), ev.mods);
                 vec![Action::Preview(
                     "transform.resize".into(),
                     json!({"ids": [id.0], "from": rect_json(from), "to": rect_json(to), "own": true, "content": ev.mods.cmd || self.free}),
