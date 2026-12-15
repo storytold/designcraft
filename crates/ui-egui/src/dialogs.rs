@@ -1715,20 +1715,30 @@ fn pdf_images_param(d: &Dialog) -> Value {
     Value::Object(compression)
 }
 
-/// Why the Compression fields can't be exported as they are: a class downsampling without a
-/// positive resolution, or with a threshold that isn't one (empty is 1.5 × the resolution).
+/// Why the Compression fields can't be exported as they are: a class downsampling with a
+/// resolution or threshold that isn't a number in the PDF writer's range (an empty threshold is
+/// 1.5 × the resolution). Classes that don't downsample aren't checked.
 fn pdf_images_error(d: &Dialog, lang: &str) -> Option<String> {
-    let positive = |k: &str| d.n(k).is_some_and(|v| v.is_finite() && v > 0.0);
+    // Unreadable is NaN, which no range takes.
+    let value = |k: &str| d.n(k).filter(|v| v.is_finite()).unwrap_or(f64::NAN);
     PDF_IMAGE_CLASSES.iter().find_map(|(class, caption)| {
         if d.s(&format!("{class}Downsample")) == "none" {
             return None;
         }
+        let ppi = value(&format!("{class}Ppi"));
         let above = format!("{class}Above");
-        if !positive(&format!("{class}Ppi")) || !(d.s(&above).trim().is_empty() || positive(&above)) {
-            let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
-            return Some(format!("{}: {}", tr(caption), tr("Downsampling needs resolutions in ppi greater than 0")));
+        // The command doesn't check the threshold it derives, so a blank one stands in as the resolution.
+        let above = if d.s(&above).trim().is_empty() { ppi } else { value(&above) };
+        let mut compression = craft_pdf::settings::CompressionSettings::default();
+        match *class {
+            "color" => (compression.color.ppi, compression.color.above_ppi) = (ppi, above),
+            "gray" => (compression.gray.ppi, compression.gray.above_ppi) = (ppi, above),
+            _ => (compression.mono.ppi, compression.mono.above_ppi) = (ppi, above),
         }
-        None
+        let e = craft_pdf::settings::PdfSettings { compression, ..Default::default() }.check_values().err()?;
+        let range = e.value("range").unwrap_or_default();
+        let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
+        Some(format!("{}: {}", tr(caption), tr("Downsampling needs resolutions of {range}").replace("{range}", range)))
     })
 }
 

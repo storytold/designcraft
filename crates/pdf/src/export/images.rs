@@ -65,12 +65,16 @@ pub(super) const UNCONVERTED_WARNING: &str = "not converted to the Output destin
 pub(super) const UNCONVERTED_VECTORS_WARNING: &str =
     "placed PDF and SVG content isn't converted to the Output destination, so it keeps its own colours";
 
+/// A conversion's identity: the bytes converted and the placed width (as `f64` bits) Compression
+/// sized it for, so an image downsampled for a small placement is never reused for a larger one.
+pub(super) type ImageContentKey = (Arc<Vec<u8>>, Option<u64>);
+
 #[cfg(not(test))]
-pub(super) type ImageContentCache = HashMap<Arc<Vec<u8>>, ConvertedImage>;
+pub(super) type ImageContentCache = HashMap<ImageContentKey, ConvertedImage>;
 
 // Unit tests force collisions through the real cache path; production keeps RandomState.
 #[cfg(test)]
-pub(super) type ImageContentCache = HashMap<Arc<Vec<u8>>, ConvertedImage, std::hash::BuildHasherDefault<ConstantImageHasher>>;
+pub(super) type ImageContentCache = HashMap<ImageContentKey, ConvertedImage, std::hash::BuildHasherDefault<ConstantImageHasher>>;
 
 #[cfg(test)]
 #[derive(Default)]
@@ -533,7 +537,9 @@ impl Compression<'_> {
                 return None;
             }
             let k = to / ppi;
-            let side = |n: u32| (f64::from(n) * k).round().clamp(1.0, f64::from(n)) as u32;
+            // Rounded up, so the image keeps at least the class's resolution. The small margin
+            // keeps a floating-point error from adding a pixel to an exact size.
+            let side = |n: u32| (f64::from(n) * k - 1e-9).ceil().clamp(1.0, f64::from(n)) as u32;
             let (w, h) = (side(px.0), side(px.1));
             (w < px.0 || h < px.1).then_some((w, h))
         })();
@@ -588,10 +594,15 @@ fn passed_jpeg(data: &Arc<Vec<u8>>, mode: RasterMode) -> Option<OrientedImage> {
 }
 
 /// `data` decoded by the shared codecs, upright, to 8-bit grey or RGB samples (with alpha when
-/// the file has it), and its embedded profile.
+/// the file has it), and its embedded profile. CMYK is converted through its profile (or the
+/// working CMYK space) to display sRGB, and comes with no profile.
 fn decode_8bit(data: &[u8]) -> Option<(image::DynamicImage, Option<Vec<u8>>)> {
     use craft_image_codecs::ChannelLayout as L;
     let img = craft_image_codecs::decode(data).ok()?;
+    if img.layout().is_cmyk() {
+        drop(img);
+        return designcraft_images::decode_rgba(data).map(|rgba| (image::DynamicImage::ImageRgba8(rgba), None));
+    }
     let layout = match img.layout() {
         L::Gray => L::Gray,
         L::GrayA => L::GrayA,
@@ -681,7 +692,7 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
         return as_it_is();
     }
     let Some(img) = plan.resample(img) else {
-        return lossless(data, fmt, mode);
+        return unchanged();
     };
     if let Some(conv) = conv.filter(|_| converting) {
         // A converted raster is CMYK JPEG only at its class's own Image Quality: the legacy
@@ -951,8 +962,8 @@ mod image_content_cache_tests {
         }
         assert_eq!(ex.images.len(), 4);
         assert_eq!(ex.images_by_content.len(), 2);
-        let first_key = ex.images_by_content.keys().find(|key| key.as_slice() == d.assets[&a1].data.embedded_bytes().unwrap().as_slice()).unwrap();
-        assert!(Arc::ptr_eq(first_key, d.assets[&a1].data.embedded_bytes().unwrap()), "cache keys share the original encoded payload");
+        let first_key = ex.images_by_content.keys().find(|key| key.0.as_slice() == d.assets[&a1].data.embedded_bytes().unwrap().as_slice()).unwrap();
+        assert!(Arc::ptr_eq(&first_key.0, d.assets[&a1].data.embedded_bytes().unwrap()), "cache keys share the original encoded payload");
         ex.images_by_content.clear();
         assert_eq!(ex.load_image(a1).unwrap().image.size(), (2, 1));
         assert_eq!(ex.image_conversions, 2, "the AssetId cache remains the first lookup");
@@ -1045,6 +1056,56 @@ mod image_content_cache_tests {
         }
     }
 
+    /// The same file placed through two assets at different widths (as two links to copies of it
+    /// are) gets enough pixels for each, whichever is drawn first.
+    #[test]
+    fn equal_bytes_placed_wider_are_not_given_a_smaller_conversion() {
+        let mut d = Document::new(&Default::default());
+        let bytes = png(100, 100, [240, 20, 30, 255]);
+        let small = asset(&mut d, bytes.clone(), "small.png");
+        let large = asset(&mut d, bytes, "large.png");
+        let cache = Cache::new();
+        let color = crate::ImageCompression { downsample: crate::Downsample::Average, ppi: 72.0, above_ppi: 72.0, ..Default::default() };
+        let opts = PdfOptions { compression: crate::CompressionSettings { color, ..Default::default() }, ..Default::default() };
+        let mut ex = exporter(&d, &cache, &opts);
+        // 100 px at 72 ppi: 25 pt needs 25 px, 50 pt 50 px.
+        ex.placed_widths.insert(small, 25.0);
+        ex.placed_widths.insert(large, 50.0);
+        let small_px = ex.load_image(small).unwrap().image.size().0;
+        let large_px = ex.load_image(large).unwrap().image.size().0;
+        assert!(small_px < 100, "downsampled");
+        assert!(large_px >= 50, "{large_px} px for 50 pt at 72 ppi");
+    }
+
+    /// An RGB-only export that downsamples a CMYK TIFF gets the colours the screen shows, as one
+    /// that doesn't downsample it does.
+    #[test]
+    fn rgb_only_downsampled_cmyk_tiff_keeps_its_screen_colours() {
+        let red_ink = [0u8, 255, 255, 0];
+        let mut bytes = Vec::new();
+        tiff::encoder::TiffEncoder::new(std::io::Cursor::new(&mut bytes))
+            .unwrap()
+            .write_image::<tiff::encoder::colortype::CMYK8>(8, 8, &red_ink.repeat(64))
+            .unwrap();
+        let screen = designcraft_images::decode_rgba(&bytes).unwrap().get_pixel(0, 0).0;
+        let mut d = Document::new(&Default::default());
+        let a = asset(&mut d, bytes, "a.tif");
+        let cache = Cache::new();
+        let color = crate::ImageCompression { downsample: crate::Downsample::Average, ppi: 72.0, above_ppi: 72.0, ..Default::default() };
+        let opts =
+            PdfOptions { standard: Standard::PdfA2b, compression: crate::CompressionSettings { color, ..Default::default() }, ..Default::default() };
+        let mut ex = exporter(&d, &cache, &opts);
+        ex.rgb_only = true;
+        // 8 px over 4 pt: 144 ppi, downsampled to 4 px.
+        ex.placed_widths.insert(a, 4.0);
+        let image = ex.load_image(a).unwrap().image;
+        assert!(image.size().0 < 8, "downsampled");
+        let (space, samples) = image_color_samples(image);
+        assert_eq!(space, "DeviceRGB");
+        let near = |p: &[u8; 3]| p.iter().zip(&screen).all(|(a, b)| a.abs_diff(*b) <= 2);
+        assert!(samples.as_chunks::<3>().0.iter().all(near), "{:?} vs {screen:?}", &samples[..3]);
+    }
+
     // Serialize the converted raster without an archival validator so the RGB-only pixel
     // contract stays independent of main's existing PDF/A interpolation validation failure.
     fn image_color_samples(image: Image) -> (String, Vec<u8>) {
@@ -1084,7 +1145,7 @@ mod image_content_cache_tests {
         assert!(ex.load_image(b).is_some());
         assert_eq!(duplicate.strong_count(), 1, "a content hit must not retain the second encoded allocation");
         let key = ex.images_by_content.keys().next().unwrap();
-        assert!(Arc::ptr_eq(key, d.assets[&a].data.embedded_bytes().unwrap()));
+        assert!(Arc::ptr_eq(&key.0, d.assets[&a].data.embedded_bytes().unwrap()));
         drop(ex);
         drop(d);
         assert!(payload.upgrade().is_none(), "no converted image or encoded key outlives this exporter");
@@ -1239,6 +1300,40 @@ mod recompress_tests {
             let (.., inks, alpha) = plan.resample_weighted((8, 8), &cmyk, 4, &alpha).unwrap();
             assert!(inks.as_chunks::<4>().0.iter().zip(&alpha).filter(|(_, a)| **a > 0).all(|(c, _)| *c == [255; 4]), "{downsample:?}");
         }
+    }
+
+    /// A JPEG a class would downsample but whose pixels can't be decoded goes in as it is, as it
+    /// would without Compression, not left out.
+    #[test]
+    fn a_jpeg_that_cant_be_decoded_to_downsample_is_passed_through() {
+        let img = image::RgbImage::from_fn(8, 8, |x, y| image::Rgb([(x * 30) as u8, (y * 30) as u8, 128]));
+        let mut jpg = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg).unwrap();
+        // Cut right after the scan header: the headers read, the pixels don't.
+        let sos = jpg.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+        let sos_len = usize::from(u16::from_be_bytes([jpg[sos + 2], jpg[sos + 3]]));
+        jpg.truncate(sos + 2 + sos_len);
+        assert!(designcraft_images::decode_rgba(&jpg).is_none());
+        let color = crate::ImageCompression { downsample: crate::Downsample::Bicubic, ppi: 72.0, above_ppi: 72.0, ..Default::default() };
+        let settings = crate::CompressionSettings { color, ..Default::default() };
+        let mode = RasterMode { interpolate: false, tag_rgb: false };
+        // 8 px over 4 pt: 144 ppi.
+        let c = Compression { settings: &settings, legacy_jpeg: false, placed: Some(4.0), to_cmyk: None, rgb_only: false, unconverted: Default::default() };
+        assert!(raster(&Arc::new(jpg), Some(craft_image_codecs::Format::Jpeg), mode, &c).is_some());
+    }
+
+    /// A downsampled image keeps at least its class's resolution when the exact size isn't a
+    /// whole number of pixels.
+    #[test]
+    fn downsampling_keeps_at_least_the_target_resolution() {
+        let color = crate::ImageCompression { downsample: crate::Downsample::Bicubic, ppi: 300.0, above_ppi: 450.0, ..Default::default() };
+        let settings = crate::CompressionSettings { color, ..Default::default() };
+        let placed = 72.1;
+        let c = Compression { settings: &settings, legacy_jpeg: false, placed: Some(placed), to_cmyk: None, rgb_only: false, unconverted: Default::default() };
+        let (w, h) = c.plan(Class::Color, (1200, 900), false).size.expect("downsampled");
+        assert!(f64::from(w) / (placed / 72.0) >= 300.0, "{w} px over {placed} pt");
+        assert!(f64::from(h) / (placed * 0.75 / 72.0) >= 300.0, "{h} px over {} pt", placed * 0.75);
+        assert!(w < 1200 && h < 900);
     }
 
     /// A JPEG that no class would re-encode or downsample goes in without being decoded to tell

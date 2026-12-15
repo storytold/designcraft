@@ -108,7 +108,8 @@ impl Exporter<'_> {
             return None;
         };
         // Use the same EPS preview as the renderer, preserving CMYK TIFF inks below. The
-        // content cache is keyed on the bytes actually converted, so equal previews share one.
+        // content cache is keyed on the bytes actually converted (and the placed width they are
+        // sized for), so equal previews share one.
         let data = if designcraft_images::is_eps(&source) {
             let Some((proxy, _)) = designcraft_images::eps_proxy(&source) else {
                 self.warn(format!("image `{}` could not be decoded and was skipped", asset.name));
@@ -119,14 +120,17 @@ impl Exporter<'_> {
         } else {
             source
         };
-        if let Some(converted) = self.images_by_content.get(&data).cloned() {
+        let placed = self.placed_widths.get(&id).copied();
+        let key = (data, placed.map(f64::to_bits));
+        if let Some(converted) = self.images_by_content.get(&key).cloned() {
             if let Some(warning) = converted.warning {
                 self.warn(format!("{}: {warning}", asset.name));
             }
             self.images.insert(id, Some(converted.image.clone()));
             return Some(converted.image);
         }
-        let fmt = craft_image_codecs::detect(&data);
+        let data = &key.0;
+        let fmt = craft_image_codecs::detect(data);
         #[cfg(test)]
         {
             self.image_conversions += 1;
@@ -136,7 +140,7 @@ impl Exporter<'_> {
         let compression = Compression {
             settings: &self.opts.compression,
             legacy_jpeg: self.opts.compress_images,
-            placed: self.placed_widths.get(&id).copied(),
+            placed,
             to_cmyk: if self.rgb_only { None } else { self.to_cmyk.clone() },
             rgb_only: self.rgb_only,
             unconverted: Default::default(),
@@ -144,15 +148,15 @@ impl Exporter<'_> {
         let img = match fmt {
             // A CMYK TIFF keeps its ink values (`image` decodes it to RGB, and 100% K would print
             // as four-colour black). PDF/A exports are RGB only.
-            Some(craft_image_codecs::Format::Tiff) if !self.rgb_only && designcraft_images::is_cmyk_tiff(&data) => {
-                match cmyk_tiff(&data, mode, &compression) {
+            Some(craft_image_codecs::Format::Tiff) if !self.rgb_only && designcraft_images::is_cmyk_tiff(data) => {
+                match cmyk_tiff(data, mode, &compression) {
                     Some(img) => Some(img),
                     None => {
                         // Output conversion takes the RGB on to the destination.
                         let (w, img) = if compression.to_cmyk.is_some() {
-                            (CMYK_FALLBACK_CONVERTED_WARNING, raster(&data, fmt, mode, &compression))
+                            (CMYK_FALLBACK_CONVERTED_WARNING, raster(data, fmt, mode, &compression))
                         } else {
-                            (CMYK_FALLBACK_WARNING, lossless(&data, fmt, mode))
+                            (CMYK_FALLBACK_WARNING, lossless(data, fmt, mode))
                         };
                         warning = Some(w);
                         self.warn(format!("{}: {w}", asset.name));
@@ -161,10 +165,10 @@ impl Exporter<'_> {
                 }
             }
             // A CMYK Photoshop file keeps its inks as a CMYK TIFF does.
-            _ if !self.rgb_only && designcraft_images::is_cmyk_psd(&data) => {
-                cmyk_psd(&data, mode, &compression).or_else(|| raster(&data, fmt, mode, &compression))
+            _ if !self.rgb_only && designcraft_images::is_cmyk_psd(data) => {
+                cmyk_psd(data, mode, &compression).or_else(|| raster(data, fmt, mode, &compression))
             }
-            _ => raster(&data, fmt, mode, &compression),
+            _ => raster(data, fmt, mode, &compression),
         };
         if img.is_some() && compression.unconverted.get() {
             warning = Some(UNCONVERTED_WARNING);
@@ -182,7 +186,7 @@ impl Exporter<'_> {
         if let Some(image) = &img {
             // Share the original encoded payload. HashMap checks exact bytes after hashing,
             // so collisions cannot merge distinct images or their diagnostics.
-            self.images_by_content.insert(data, ConvertedImage { image: image.clone(), warning });
+            self.images_by_content.insert(key, ConvertedImage { image: image.clone(), warning });
         }
         self.images.insert(id, img.clone());
         img
