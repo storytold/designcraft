@@ -5,17 +5,21 @@ order: 50
 verified: 0.22.0
 ---
 
-Write the commands in a text file, one per line, and run the file with `designcraft-cli script`. Every menu item and panel action in DesignCraft is a command, and the [command reference](../reference/commands.md) lists them all.
+Write the commands in a text file, one per line, and run the file with `designcraft-cli script`. Almost everything you can do in DesignCraft's menus and panels is a command, and the [command reference](../reference/commands.md) lists the commands a script can run.
 
 ## What you need
 
 `designcraft-cli` is the command-line program that comes with DesignCraft:
 
-- Windows: `designcraft-cli.exe`, in DesignCraft's install folder next to `designcraft.exe`.
+- Windows: `designcraft-cli.exe`, in DesignCraft's install folder next to `designcraft.exe`, usually `C:\Program Files\ArtCraft\DesignCraft`.
 - macOS: inside the app, at `/Applications/DesignCraft.app/Contents/MacOS/designcraft-cli`.
-- Linux packages: `designcraft-cli`.
+- Linux: `designcraft-cli` in the deb, rpm and tar packages. In the Flatpak, run `flatpak run --command=designcraft-cli ai.storyteller.designcraft` instead.
 
-Run it from a terminal: PowerShell or Terminal on Windows, Terminal on macOS and Linux. This page writes it as `designcraft-cli`. If the terminal can't find it, type its full path instead.
+Run it from a terminal: PowerShell or Terminal on Windows, Terminal on macOS and Linux. This page writes it as `designcraft-cli`. If the terminal can't find it, type its full path instead. In PowerShell, put the path in quotes after `&`:
+
+```powershell
+& "C:\Program Files\ArtCraft\DesignCraft\designcraft-cli.exe" script setup.dcs
+```
 
 ## Write a script
 
@@ -33,9 +37,9 @@ frame.create {"rect": [36, 36, 396, 200], "content": "text", "text": "Hello"}
 
 To find the command you need:
 
-- `designcraft-cli commands parent` lists every command whose id, label or menu mentions "parent".
+- `designcraft-cli commands parent` lists every command whose id, label, menu or parameters mention "parent".
 - `designcraft-cli describe frame.create` shows the parameters of one command.
-- The [command reference](../reference/commands.md) lists every command with its parameters.
+- The [command reference](../reference/commands.md) lists every command a script can run, with its parameters.
 
 ## Run a script
 
@@ -44,8 +48,8 @@ designcraft-cli script setup.dcs --save book.designcraft --export book.pdf
 ```
 
 1. The script runs without opening the DesignCraft window.
-2. When every line has worked, `--save` saves the document and `--export` exports it (PDF, PNG, JPG, IDML, EPUB or PPTX, from the file name). You can give `--export` more than once.
-3. If a line fails, the script stops there. The output names the line (`failedIndex`, counting from 0) and the reason (`error`), and nothing is saved.
+2. When every command has worked, `--save` saves the document and `--export` exports it (PDF, PNG, JPG, IDML, EPUB or PPTX, from the file name). You can give `--export` more than once. PNG and JPG export the first page only.
+3. If a command fails, the script stops there and nothing is saved. The output gives the reason (`error`) and which command failed (`failedIndex`). `failedIndex` counts commands from 0, and comments and blank lines don't count.
 
 To change a document you already have, open it first with `--in`:
 
@@ -53,14 +57,25 @@ To change a document you already have, open it first with `--in`:
 designcraft-cli script more.dcs --in book.designcraft --save book.designcraft
 ```
 
-To watch the script work in the DesignCraft window, start DesignCraft from a terminal with a control port, then run the script with `--connect`:
+To watch the script work in the DesignCraft window:
 
-```sh
-designcraft --control 7979
-designcraft-cli script setup.dcs --connect 7979
-```
+1. Close DesignCraft, then start it from a terminal with a control port:
+   - Windows (PowerShell): `& "C:\Program Files\ArtCraft\DesignCraft\designcraft.exe" --control 7979`
+   - macOS: `/Applications/DesignCraft.app/Contents/MacOS/DesignCraft --control 7979`
+   - Linux: `designcraft --control 7979`
+2. In a second terminal, run the script with `--connect 7979`:
 
-The control port has no password, so start DesignCraft this way only while you use it.
+   ```sh
+   designcraft-cli script setup.dcs --connect 7979
+   ```
+
+In the window:
+
+- A failed command leaves the commands before it done. Use **Edit**, then **Undo**, to take them back.
+- The window reads file paths from its own folder, not the terminal's, so give full paths.
+- The script can also use the window's own commands, such as `app.save`. `designcraft-cli app --port 7979 COMMAND` runs one of them.
+
+Nightly builds don't take `--control`. The control port has no password, so start DesignCraft this way only while you use it.
 
 ## Example: set up 200 pages with parent pages
 
@@ -78,8 +93,8 @@ frame.create {"spread": {"kind": "parent", "index": 0}, "rect": [36, 12, 396, 30
 layout.parents.new {"prefix": "B", "name": "Chapter opener"}
 frame.create {"spread": {"kind": "parent", "index": 1}, "rect": [36, 252, 396, 396], "content": "text", "text": "Chapter title"}
 
-# Page numbers here count from 1, as in the Pages panel.
-layout.pages.applyParent {"pages": "1, 41, 81", "parent": "B"}
+# Pages are numbered from 0 here: 0 is page 1, 40 is page 41.
+layout.pages.applyParent {"pages": [0, 40, 80], "parent": "B"}
 ```
 
 Run it and save the result:
