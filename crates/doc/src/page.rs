@@ -495,6 +495,18 @@ impl Spread {
             Some(if x < self.pages[l].x { l } else { r })
         })
     }
+    /// The page a spread guide at `pos`, stored on page `stored`, lies over: the last page
+    /// starting at or before it (the leftmost, when it is left of all), the storing page when
+    /// positions tie across spreads.
+    pub fn page_under_guide(&self, stored: usize, pos: f64) -> usize {
+        let mut best: Option<usize> = None;
+        for (i, p) in self.pages.iter().enumerate() {
+            if p.x <= pos && best.is_none_or(|b| p.x > self.pages[b].x || (p.x == self.pages[b].x && i == stored)) {
+                best = Some(i);
+            }
+        }
+        best.or_else(|| (0..self.pages.len()).min_by(|&a, &b| self.pages[a].x.total_cmp(&self.pages[b].x))).unwrap_or(stored)
+    }
     /// Lay the pages out with no gaps from x = 0: left to right, or right to left for a
     /// right-to-left bound pair (its first page is the right one). Vertical ruler guides move
     /// with their page ([`Page::move_to`]); a spread guide moves with the page it lay over in the
@@ -513,22 +525,11 @@ impl Spread {
             x += self.pages[i].width;
         }
         let shift: Vec<f64> = new_x.iter().zip(&old_x).map(|(n, o)| n - o).collect();
-        // The page each spread guide lies over: the last one starting at or before it (the first
-        // one, left of all), the storing page when positions tie across spreads.
-        let over = |stored: usize, pos: f64| -> usize {
-            let mut best: Option<usize> = None;
-            for (i, &px) in old_x.iter().enumerate() {
-                if px <= pos && best.is_none_or(|b| px > old_x[b] || (px == old_x[b] && i == stored)) {
-                    best = Some(i);
-                }
-            }
-            best.or_else(|| (0..old_x.len()).min_by(|&a, &b| old_x[a].total_cmp(&old_x[b]))).unwrap_or(stored)
-        };
         let mut carried: Vec<(usize, usize, f64)> = Vec::new();
         for (i, p) in self.pages.iter().enumerate() {
             for (k, g) in p.guides.iter().enumerate() {
                 if g.spread && g.orientation == Orientation::Vertical {
-                    carried.push((i, k, shift[over(i, g.position)]));
+                    carried.push((i, k, shift[self.page_under_guide(i, g.position)]));
                 }
             }
         }
