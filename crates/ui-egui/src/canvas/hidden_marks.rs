@@ -1,0 +1,183 @@
+//! Painting the hidden-character marks ([`compose::hidden`] decides which and where). Each mark
+//! is drawn in its own frame on screen: along its baseline and up from it, in ems of its text,
+//! so it turns with rotated frames and follows type on a path.
+
+use compose::hidden::{BreakKind, FixedSpace, HiddenMark, MarkKind};
+use egui::{Color32, FontFamily, FontId, Pos2, Shape, Stroke, Vec2};
+
+use super::compose;
+
+/// The smallest em a mark is drawn at, in screen pixels, so marks stay visible zoomed out.
+const MIN_EM: f32 = 12.0;
+/// The largest em a mark is drawn at, in screen pixels. The glyph atlas drops a glyph bitmap over
+/// 1024 px, so a bigger mark (zoomed far in on large text) would stop being drawn.
+const MAX_EM: f32 = 200.0;
+/// The hidden-character fonts: the same shapes at four stroke weights, for the mark sizes (px) they
+/// are designed for. A mark uses the weight nearest its size, so strokes stay about 1.75 px wide
+/// (not 1 px) at the sizes the weights are designed for. The font's ascent is 0.8 em.
+const WEIGHT_SIZES: [f32; 4] = [37.0, 26.0, 18.0, 12.0];
+const ASCENT_EM: f32 = 0.8;
+
+/// The egui family of weight `i` (0 is the lightest).
+pub(crate) fn weight_family(i: usize) -> FontFamily {
+    FontFamily::Name(format!("hidden{}", i + 1).into())
+}
+
+/// The font glyph for `kind` and the advance it is designed for, in ems. Marks the font lacks
+/// are drawn by [`paint`].
+fn glyph_for(kind: &MarkKind) -> Option<(char, f32)> {
+    use MarkKind::*;
+    let g = |cp: u32, adv: f32| Some((char::from_u32(cp)?, adv));
+    match kind {
+        Dot => g(0xF100, 0.25),
+        Caret { dot: false } => g(0xF101, 0.25),
+        Caret { dot: true } => g(0xF102, 0.25),
+        FixedSpace(f) => match f {
+            self::FixedSpace::Em => g(0xF103, 1.0),
+            self::FixedSpace::En => g(0xF104, 0.5),
+            self::FixedSpace::Ideographic => g(0xF105, 1.0),
+            self::FixedSpace::Third => g(0xF106, 0.333),
+            self::FixedSpace::Quarter => g(0xF107, 0.25),
+            self::FixedSpace::Sixth => g(0xF108, 0.167),
+            self::FixedSpace::Thin => g(0xF109, 0.125),
+            self::FixedSpace::Hair => g(0xF10A, 0.042),
+            self::FixedSpace::Figure => g(0xF10B, 0.55),
+            self::FixedSpace::Punctuation => g(0xF10C, 0.28),
+            self::FixedSpace::Flush => g(0xF10D, 0.9),
+        },
+        ForcedBreak => g(0xF10E, 0.0),
+        Break(b) => g(
+            match b {
+                BreakKind::Column => 0xF10F,
+                BreakKind::Frame => 0xF110,
+                BreakKind::Page => 0xF111,
+                BreakKind::OddPage => 0xF112,
+                BreakKind::EvenPage => 0xF113,
+            },
+            0.0,
+        ),
+        StoryEnd => g(0xF114, 0.0),
+        Tab => g(0xF115, 0.0),
+        RightIndentTab => g(0xF116, 0.0),
+        IndentHere => g(0xF117, 0.0),
+        DiscretionaryHyphen => g(0xF119, 0.0),
+        NonJoiner => g(0xF11B, 0.0),
+        Index => g(0xF11C, 0.0),
+        Destination => g(0xF11D, 0.0),
+        Anchored => g(0xF11F, 0.0),
+        Hidden => g(0xF120, 0.0),
+        Note => g(0xF121, 0.0),
+        HyphenBar | Pilcrow | DottedLine | TableAnchor | Tint => None,
+    }
+}
+
+/// A mark placed on screen.
+#[derive(Clone, Debug)]
+pub(super) struct ScreenMark {
+    pub kind: MarkKind,
+    pub color: Color32,
+    /// Where its advance starts and ends on the baseline.
+    pub start: Pos2,
+    pub end: Pos2,
+    /// Unit vectors along the baseline and up from it.
+    along: Vec2,
+    up: Vec2,
+    /// The text's em on screen.
+    em: f32,
+}
+
+impl ScreenMark {
+    /// Place `mark` with `to`, which takes a point in its frame (x, y) to the screen.
+    pub fn new(mark: HiddenMark, color: Color32, to: impl Fn(f64, f64) -> Pos2) -> Self {
+        let start = to(mark.x, mark.baseline);
+        let end = to(mark.x + mark.adv, mark.baseline);
+        let up = to(mark.x, mark.baseline - mark.em) - start;
+        let along = to(mark.x + mark.em, mark.baseline) - start;
+        let em = up.length();
+        let unit = |v: Vec2, or: Vec2| if v.length() > 1e-6 { v.normalized() } else { or };
+        Self { kind: mark.kind, color, start, end, along: unit(along, Vec2::X), up: unit(up, -Vec2::Y), em: if em.is_finite() { em } else { 0.0 } }
+    }
+
+    /// The point `u` along and `v` up from `from`, in pixels.
+    fn at(&self, from: Pos2, u: f32, v: f32) -> Pos2 {
+        from + self.along * u + self.up * v
+    }
+
+    /// The midpoint of the advance.
+    fn mid(&self) -> Pos2 {
+        self.start + (self.end - self.start) / 2.0
+    }
+}
+
+/// Draw `m`. Geometry is in ems of the text (from [`MIN_EM`] to [`MAX_EM`] px), along and up from
+/// the baseline.
+pub(super) fn paint(painter: &egui::Painter, m: &ScreenMark) {
+    let col = m.color;
+    let s = m.em.clamp(MIN_EM, MAX_EM);
+    if let Some((ch, design_adv)) = glyph_for(&m.kind) {
+        paint_glyph(painter, m, ch, design_adv, s);
+        return;
+    }
+    let o = m.start;
+    let pt = |from: Pos2, u: f32, v: f32| m.at(from, u * s, v * s);
+    match &m.kind {
+        MarkKind::Pilcrow => {
+            // The font's own pilcrow, 0.8 of the em, with its baseline on the text's.
+            let galley = painter.layout_no_wrap("\u{b6}".to_owned(), FontId::proportional(0.8 * s), col);
+            let angle = m.along.y.atan2(m.along.x);
+            // The baseline is the first glyph's, below the top of the row.
+            let baseline = galley.rows.first().and_then(|r| r.glyphs.first().map(|g| r.pos.y + g.pos.y)).unwrap_or(0.8 * galley.size().y);
+            let top_left = pt(o, 0.03, 0.0) + m.up * baseline;
+            painter.add(egui::epaint::TextShape::new(top_left, galley, col).with_angle(angle));
+        }
+        MarkKind::HyphenBar => {
+            // A heavy bar over the hyphen, as wide as the character.
+            let w = 1.6 * (0.03 * s).max(1.1);
+            let (a, b) = (pt(o, 0.02, 0.26), m.at(m.end, -0.02 * s, 0.26 * s));
+            for p in [a, b] {
+                painter.add(Shape::circle_filled(p, w / 2.0, col));
+            }
+            painter.add(Shape::line_segment([a, b], Stroke::new(w, col)));
+        }
+        MarkKind::DottedLine => {
+            // A dotted vertical line: the zero-width space.
+            let r = (0.034 * s).max(0.85);
+            let mut v = 0.02;
+            while v < 0.50 {
+                painter.add(Shape::circle_filled(pt(o, 0.0, v), r, col));
+                v += 0.12;
+            }
+        }
+        MarkKind::TableAnchor => {
+            let w = (0.03 * s).max(1.1);
+            let square = [(-0.11, 0.10), (0.11, 0.10), (0.11, 0.34), (-0.11, 0.34), (-0.11, 0.10)];
+            painter.add(Shape::line(square.iter().map(|&(u, v)| pt(o, u, v)).collect(), Stroke::new(w, col)));
+        }
+        MarkKind::Tint => {
+            // The text's own size: the tint covers what was generated.
+            let (below, above) = (-0.22 * m.em, 0.75 * m.em);
+            let tint = col.gamma_multiply(0.22);
+            // Generated text with nothing to show (an empty variable) still gets a narrow tint.
+            let end = if (m.end - o).length() < 0.2 * m.em { m.at(o, 0.2 * m.em, 0.0) } else { m.end };
+            painter.add(Shape::convex_polygon(
+                vec![m.at(o, 0.0, below), m.at(end, 0.0, below), m.at(end, 0.0, above), m.at(o, 0.0, above)],
+                tint,
+                Stroke::NONE,
+            ));
+        }
+        _ => {}
+    }
+}
+
+/// Draw glyph `ch` of the weight nearest size `s`. A glyph with an advance is centred on the
+/// mark's advance; the others start at the mark's start.
+fn paint_glyph(painter: &egui::Painter, m: &ScreenMark, ch: char, design_adv: f32, s: f32) {
+    let weight = (0..WEIGHT_SIZES.len()).min_by(|&a, &b| (WEIGHT_SIZES[a] - s).abs().total_cmp(&(WEIGHT_SIZES[b] - s).abs())).unwrap_or(0);
+    let galley = painter.layout_no_wrap(ch.to_string(), FontId::new(s, weight_family(weight)), m.color);
+    let design_px = design_adv * s;
+    let origin = if design_px <= 0.0 { m.start } else { m.mid() - m.along * (design_px / 2.0) };
+    // The galley's top-left is the ascent above the baseline origin.
+    let top_left = origin + m.up * (ASCENT_EM * s);
+    let angle = m.along.y.atan2(m.along.x);
+    painter.add(egui::epaint::TextShape::new(top_left, galley, m.color).with_angle(angle));
+}
