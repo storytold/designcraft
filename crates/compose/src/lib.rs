@@ -7884,6 +7884,12 @@ fn selected_cluster_glyphs(l: &Line, s: usize, e: usize) -> impl Iterator<Item =
     })
 }
 
+/// The visible glyphs of the source range `s..e` on `l`, by index into `l.glyphs`: whole clusters,
+/// marks included, and no generated glyphs (where a spelling mark goes, or where to reveal a word).
+pub fn selected_glyphs(l: &Line, s: usize, e: usize) -> Vec<usize> {
+    selected_cluster_glyphs(l, s, e).filter(|i| l.glyphs.get(*i).is_some_and(|g| g.visible)).collect()
+}
+
 /// Highlight rectangles for bytes `s..e` on `l`. `past_end` extends the line-end caret when the
 /// selection continues onto the next line. Stacked rows (warichu) each get their own band.
 pub fn highlight_quads(l: &Line, s: usize, e: usize, past_end: bool) -> Vec<[Point; 4]> {

@@ -11,6 +11,12 @@ rust-version = "1.95"
 repository = "https://github.com/storytold/designcraft"
 
 [workspace.dependencies]
+# Shared Khmer segmentation and proofreading; data is an explicit, hash-verified build input.
+craft-khmer = { git = "https://github.com/storytold/craft-libs", rev = "9fa35362dc514773a30253a52a88d5b88c1e3c1a", version = "=0.1.0" }
+# Shared proofing: spelling, suggestions and Khmer preferred forms for each language's dictionary.
+craft-proof = { git = "https://github.com/storytold/craft-libs", rev = "9fa35362dc514773a30253a52a88d5b88c1e3c1a", version = "=0.1.0" }
+# The shared spelling review: the Spelling panel and its right-click section.
+craft-proof-ui = { git = "https://github.com/storytold/craft-libs", rev = "2444cc99ca4db03d08cc903b003ce3c275e7a80a", version = "=0.1.0" }
 # Shared RFC 4648 encoding; document decoding policies remain local.
 craft-mime = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c" }
 # Shared JSON-RPC 2.0 / MCP server framing and lifecycle.

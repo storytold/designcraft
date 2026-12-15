@@ -14268,6 +14268,46 @@ fn small_caps_come_from_the_font_or_are_drawn_when_it_has_none() {
     assert_ne!(a_named, a_plain, "and it is not the plain a either");
 }
 
+/// A range's glyphs are its whole clusters, marks included, and never a generated label.
+#[test]
+fn a_selected_cluster_includes_its_marks_and_nothing_generated() {
+    use designcraft_fonts::testing::font_mapping;
+    const FAMILY: &str = "DC Test Selected Clusters";
+    static ADDED: std::sync::Once = std::sync::Once::new();
+    ADDED.call_once(|| {
+        let glyphs = [('ក', 'a'), ('្', 'b'), ('ត', 'c'), ('ី', 'd'), ('ខ', 'e'), (' ', ' '), ('•', 'f'), ('-', '-'), ('x', 'x')];
+        designcraft_fonts::FontDb::global().add_font(font_mapping(FAMILY, &glyphs).unwrap());
+    });
+    let compose = |text: &str, para: ParaAttrs, width: f64| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, width, 400.0), para);
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    // One cluster of several glyphs, then a separate one.
+    let text = "ក្តី ខ";
+    let space = text.find(' ').unwrap();
+    let cs = compose(text, ParaAttrs::default(), 400.0);
+    let line = all_lines(&cs)[0];
+    let cluster: Vec<_> = line.glyphs.iter().enumerate().filter(|(_, g)| g.byte == 0).map(|(i, _)| i).collect();
+    assert!(cluster.len() > 1, "exercise a cluster of several glyphs");
+    assert!(line.glyphs[cluster[1]].len == 0, "its later glyphs carry no length of their own");
+    let word: Vec<_> = line.glyphs.iter().enumerate().filter(|(_, g)| g.byte < space).map(|(i, _)| i).collect();
+    assert_eq!(selected_glyphs(line, 0, space), word, "every glyph of the word");
+    let first_len = line.glyphs[cluster[0]].len;
+    assert_eq!(selected_glyphs(line, 0, first_len), cluster, "the whole cluster, marks included");
+    assert!(selected_glyphs(line, space, text.len()).iter().all(|i| line.glyphs[*i].byte >= space), "another cluster's glyphs stay out");
+    assert!(selected_glyphs(line, space + 1, space + 1).is_empty(), "an empty range selects nothing");
+    assert_eq!(selected_glyphs(line, 0, text.len()).len(), line.glyphs.iter().filter(|g| g.visible).count(), "the whole line");
+    // A list label is generated: it isn't selected with the first letter it sits beside.
+    let bulleted = ParaAttrs { list_type: Some(designcraft_doc::ListType::Bullets), ..Default::default() };
+    let cs = compose("xx", bulleted, 400.0);
+    let line = all_lines(&cs)[0];
+    assert!(line.glyphs.iter().any(|g| g.len == 0), "exercise a generated label");
+    let selected = selected_glyphs(line, 0, 2);
+    assert_eq!(selected.len(), line.glyphs.iter().filter(|g| g.len > 0).count(), "only the text");
+    assert!(selected.iter().all(|i| line.glyphs[*i].len > 0));
+}
+
 /// In right-to-left text a cluster can start with a mark that has no advance: the highlight must
 /// still cover its base, or the selected letters are drawn inverted on the bare page.
 #[test]

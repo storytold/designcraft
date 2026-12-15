@@ -178,7 +178,7 @@ const ICON_GROUPS: &[&[&str]] = &[
     &["characterStyles", "paragraphStyles"],
     &["objectStyles"],
     &["character", "paragraph", "typography"],
-    &["glyphs", "story"],
+    &["glyphs", "story", "spelling"],
     &["table"],
     &["textWrap"],
     &["align", "pathfinder"],
@@ -1416,6 +1416,8 @@ fn floating_size(panel: &str) -> egui::Vec2 {
         "properties" | "pages" | "layers" => egui::vec2(300.0, 420.0),
         "characterStyles" | "paragraphStyles" => egui::vec2(290.0, 340.0),
         "glyphs" | "library" | "links" | "preflight" | "dataMerge" => egui::vec2(320.0, 400.0),
+        // Six suggestions under a one-line sentence; a longer sentence scrolls the list.
+        "spelling" => egui::vec2(320.0, 468.0),
         // The Tabs panel spans a text column: its window moves over the frame at the column's width (`TABS_PLACE`).
         // Tall enough for the panel strip, the controls (on two rows where Leader and Align On wrap) and the whole ruler.
         "tabs" => egui::vec2(560.0, 210.0),
