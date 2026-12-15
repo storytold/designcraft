@@ -1210,6 +1210,9 @@ enum Act {
         page: usize,
         si: usize,
     },
+    SplitSpread {
+        si: usize,
+    },
     PanelOptions,
 }
 
@@ -1279,6 +1282,9 @@ impl Act {
             }
             Act::ToPreviousSpread { page, si } => {
                 let _ = app.run("layout.pages.toSpread", json!({"page": page + 1, "spread": si.saturating_sub(1)}));
+            }
+            Act::SplitSpread { si } => {
+                let _ = app.run("layout.pages.splitSpread", json!({"spread": si}));
             }
             Act::PanelOptions => open_panel_options(app),
         }
@@ -1446,6 +1452,15 @@ fn page_entries(
             check: None,
             hint: Some(tr("Spreads of up to 10 pages")),
             act: Act::ToPreviousSpread { page: abs, si },
+        });
+    }
+    if pages_in_spread > 1 {
+        entries.push(MenuEntry::Item {
+            label: tr("Split Spread into Single Pages"),
+            enabled: true,
+            check: None,
+            hint: Some(tr("Keeps facing pages and each page's side")),
+            act: Act::SplitSpread { si },
         });
     }
     entries.push(MenuEntry::Sep);

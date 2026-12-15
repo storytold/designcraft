@@ -760,6 +760,27 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         cmd!(
+            "layout.pages.splitSpread",
+            "Split Spread into Single Pages",
+            ["Layout", "Pages"],
+            None,
+            "{spread?: 0-based, page?: 1-based page (its spread, instead of `spread`)} → {spreads} — every page of the spread becomes a spread of its own, keeping its side, margins, objects and ruler guides; facing pages stay on, and the new spreads stop shuffling. PDF export of pages then has the bleed on all four sides",
+            has_doc,
+            |s, p| {
+                let page = p.get("page").and_then(Value::as_u64).filter(|n| *n >= 1);
+                let spread = p.get("spread").and_then(Value::as_u64);
+                s.edit(|d, _| {
+                    let si = match (page, spread) {
+                        (Some(n), _) => d.page_loc(n as usize - 1).ok_or_else(|| bad("layout.pages.splitSpread", "no such page"))?.0,
+                        (None, Some(si)) => si as usize,
+                        (None, None) => return Err(bad("layout.pages.splitSpread", "missing spread or page")),
+                    };
+                    d.split_spread(si).map_err(|e| bad("layout.pages.splitSpread", e.to_string()))?;
+                    Ok(json!({"spreads": d.spreads.len()}))
+                })
+            }
+        ),
+        cmd!(
             "layout.spreadShuffle",
             "Allow Selected Spread to Shuffle",
             ["Layout", "Pages"],

@@ -433,6 +433,64 @@ mod spread_tests {
         assert_eq!(d.page_count(), 6);
         d.check().unwrap();
     }
+
+    /// Splitting a facing spread gives each page a spread of its own with its side, margins and
+    /// objects kept, so a print shop's single-page PDF has bleed on all four sides, the spine
+    /// edge included; the split survives page inserts.
+    #[test]
+    fn split_spread_keeps_sides_margins_and_objects() {
+        use designcraft_doc::PageSide::{Left, Right};
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 4})).unwrap();
+        s.execute("layout.documentSetup", &json!({"margins": {"top": 36, "bottom": 36, "inside": 54, "outside": 27}, "bleed": [0, 0, 9, 3]}))
+            .unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        let w = before.settings.page_width;
+        let on_page = |x: f64| json!({"spread": 1, "rect": [x + 60.0, 60, x + 160.0, 160]});
+        let left = s.execute("frame.create", &on_page(0.0)).unwrap()["id"].as_u64().unwrap();
+        let right = s.execute("frame.create", &on_page(w)).unwrap()["id"].as_u64().unwrap();
+        let margin_boxes = |d: &designcraft_doc::Document| {
+            (0..d.page_count())
+                .map(|i| {
+                    let pg = d.page(i).unwrap();
+                    (pg.margin_rect().x0 - pg.x, pg.margin_rect().x1 - pg.x)
+                })
+                .collect::<Vec<_>>()
+        };
+        let boxes = margin_boxes(&s.doc().unwrap().doc);
+
+        let r = s.execute("layout.pages.splitSpread", &json!({"page": 3})).unwrap();
+        assert_eq!(r["spreads"], 4);
+        let d = &s.doc().unwrap().doc;
+        d.check().unwrap();
+        assert!(d.settings.facing_pages, "facing pages stay on");
+        assert_eq!(d.spreads.iter().map(|sp| sp.pages.len()).collect::<Vec<_>>(), [1, 1, 1, 1]);
+        assert_eq!((d.page(1).unwrap().side, d.page(2).unwrap().side), (Left, Right));
+        assert_eq!(margin_boxes(d), boxes, "each page keeps its margins on the same side");
+        assert_eq!((d.page_of_item(designcraft_doc::ItemId(left)), d.page_of_item(designcraft_doc::ItemId(right))), (Some(1), Some(2)));
+        let (l, r) = (&d.spreads[1], &d.spreads[2]);
+        assert_eq!((l.pages[0].x, r.pages[0].x), (0.0, 0.0));
+        assert!(d.item(designcraft_doc::ItemId(right)).unwrap().bounds().x0 < w, "the object moved with its page");
+        // The spine edge has the inside bleed, the outer edge the outside bleed.
+        let bleed = d.settings.bleed;
+        let (bl, br) = (l.bleed_rect(bleed).unwrap(), r.bleed_rect(bleed).unwrap());
+        assert!(bl.x1 - w > -bl.x0, "left page: more bleed at the spine than outside");
+        assert!(-br.x0 > br.x1 - w, "right page: more bleed at the spine than outside");
+
+        // Adding a page before them reshuffles the others but leaves the split pages as they are.
+        s.execute("layout.pages.insert", &json!({"after": 0, "count": 1})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        d.check().unwrap();
+        assert_eq!(d.page_count(), 5);
+        let ids: Vec<_> = d.spreads.iter().filter(|sp| !sp.allow_shuffle).map(|sp| (sp.pages.len(), sp.pages[0].side)).collect();
+        assert_eq!(ids, [(1, Left), (1, Right)]);
+        assert!(s.execute("layout.pages.splitSpread", &json!({"spread": 99})).is_err());
+        assert!(s.execute("layout.pages.splitSpread", &json!({"page": 1})).is_err(), "a single page has nothing to split");
+        // Undo brings the pair back.
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.spreads[1].pages.len(), 2);
+    }
 }
 
 #[cfg(test)]
