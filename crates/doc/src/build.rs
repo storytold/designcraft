@@ -406,8 +406,14 @@ impl Document {
         let mut was_left: BTreeMap<PageId, bool> = BTreeMap::new();
         let mut guide_owners: Vec<GuideOwner> = Vec::new();
         let mut abs = 0;
+        let facing = self.settings.facing_pages;
         for sp in self.spreads.drain(..) {
-            if !sp.allow_shuffle && sp.pages.len() > 1 {
+            // A lone page split off a spread stays too, with its side, also while a move
+            // flattens the document. A lone single-sided page has no side to keep once facing
+            // pages are on (it was locked without them), so it shuffles and takes its side from
+            // its page number.
+            let lone_single = facing && sp.pages.len() == 1 && sp.pages[0].side == PageSide::Single;
+            if !sp.allow_shuffle && !lone_single {
                 abs += sp.pages.len();
                 kept.push((pages.len(), sp));
                 continue;
@@ -443,7 +449,6 @@ impl Document {
                 pages.push((p, items));
             }
         }
-        let facing = self.settings.facing_pages;
         let rtl = facing && self.settings.right_to_left_binding;
         let mut spreads: Vec<Spread> = Vec::new();
         let mut cur: Vec<(Page, Vec<(usize, Arc<Item>)>)> = Vec::new();
@@ -484,7 +489,14 @@ impl Document {
             }
             spreads.push(sp);
         };
+        // A retained spread goes back between two shuffled pages, so the pages around it never
+        // share a spread.
+        let boundaries: HashSet<usize> = kept.iter().map(|(at, _)| *at).collect();
         for (i, (mut p, items)) in pages.into_iter().enumerate() {
+            if facing && boundaries.contains(&i) && !cur.is_empty() {
+                let id = SpreadId(self.alloc());
+                flush(&mut cur, &mut spreads, id);
+            }
             if facing {
                 // A page is a right page when its number is odd (1, 3, 5 …), counting each
                 // section from its start number (Document Setup › Start Page # included).
@@ -894,6 +906,75 @@ impl Document {
             self.spreads.remove(si);
         }
         Ok(())
+    }
+
+    /// Split spread `si` into one spread per page. Each page keeps its side (so its inside and
+    /// outside margins still mirror), its objects and its ruler guides, and each new spread stops
+    /// shuffling, so adding or moving other pages leaves them alone. Returns the index of the
+    /// first new spread. Objects that are off every page go with the nearest one.
+    pub fn split_spread(&mut self, si: usize) -> Result<usize> {
+        let sp = self.spreads.get(si).ok_or_else(|| DocError::Invalid(format!("no spread {si}")))?;
+        if sp.pages.len() < 2 {
+            return Err(DocError::Invalid(format!("spread {si} is a single page")));
+        }
+        // A single-sided page picks its parent page by its place in the spread, so splitting
+        // one would change the parent page it shows.
+        if sp.pages.iter().any(|p| p.side == PageSide::Single) {
+            return Err(DocError::Invalid(format!("spread {si} has single-sided pages: only facing pages can be split")));
+        }
+        let mut sp = Arc::unwrap_or_clone(self.spreads.remove(si));
+        // A spread's transition and view rotation are stored on its first page only: every page
+        // keeps them, as the one of a spread of its own.
+        let (transition, view_rotation) = (sp.pages[0].transition, sp.pages[0].view_rotation);
+        for page in &mut sp.pages {
+            page.transition = transition;
+            page.view_rotation = view_rotation;
+        }
+        let mut per: Vec<Vec<Arc<Item>>> = vec![Vec::new(); sp.pages.len()];
+        for it in std::mem::take(&mut sp.items) {
+            let cx = it.bounds().center().x;
+            // On a page, else the page nearest to it (the pasteboard and the gaps between pages).
+            let gap = |p: &Page| (p.x - cx).max(cx - (p.x + p.width)).max(0.0);
+            let pi = (0..sp.pages.len()).min_by(|a, b| gap(&sp.pages[*a]).total_cmp(&gap(&sp.pages[*b]))).unwrap_or(0);
+            per[pi].push(it);
+        }
+        // A spread guide is stored on the spread's first page whatever it crosses: a vertical one goes
+        // to the page it is over, a horizontal one crosses every page, so each page gets it.
+        let n = sp.pages.len();
+        let mut carried: Vec<Vec<Guide>> = vec![Vec::new(); n];
+        for pi in 0..n {
+            let (spread_guides, own): (Vec<Guide>, Vec<Guide>) = std::mem::take(&mut sp.pages[pi].guides).into_iter().partition(|g| g.spread);
+            sp.pages[pi].guides = own;
+            for g in spread_guides {
+                match g.orientation {
+                    Orientation::Vertical => carried[sp.page_at_x(g.position).unwrap_or(pi)].push(g),
+                    Orientation::Horizontal => carried.iter_mut().for_each(|c| c.push(g.clone())),
+                }
+            }
+        }
+        for (page, more) in sp.pages.iter_mut().zip(carried) {
+            page.guides.extend(more);
+        }
+        let mut singles = Vec::with_capacity(sp.pages.len());
+        for (mut page, items) in sp.pages.into_iter().zip(per) {
+            let dx = -page.x;
+            for g in page.guides.iter_mut().filter(|g| g.orientation == Orientation::Vertical) {
+                g.position += dx;
+            }
+            page.x = 0.0;
+            let items: Vec<Arc<Item>> = items
+                .into_iter()
+                .map(|it| {
+                    let mut it = Arc::unwrap_or_clone(it);
+                    it.xf = Affine::translate((dx, 0.0)) * it.xf;
+                    Arc::new(it)
+                })
+                .collect();
+            let id = SpreadId(self.alloc());
+            singles.push(Arc::new(Spread { id, pages: vec![page], items: items.into(), parent: None, allow_shuffle: false }));
+        }
+        self.spreads.splice(si..si, singles);
+        Ok(si)
     }
 
     /// Apply a parent (None = [None]) to absolute pages.
