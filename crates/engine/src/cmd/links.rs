@@ -49,8 +49,10 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             relink
         ),
+        // A folder relink that loads nothing leaves the document alone: the post-edit passes
+        // (text reflow, captions) run only when a graphic was relinked.
         cmd!(
-            "links.relinkFolder",
+            on_document_change(|_, _| None) "links.relinkFolder",
             "Relink to Folder…",
             ["Window", "Links"],
             None,
