@@ -77,14 +77,59 @@ pub(super) fn export_png(app: &mut DesignApp, p: &Value) -> Result<Value, String
 
 /// File › Export Images…: pages or spreads as image files through `file.exportPng` or
 /// `file.exportJpeg` (`format`: "png" or "jpeg"; the other options are theirs). Without a path it
-/// asks where to save; several images become numbered files beside that name.
+/// asks where to save; several images become numbered files beside that name, and the files of
+/// those that already exist are replaced only once the user has agreed. With a path it writes at
+/// once.
 pub(crate) fn export_images(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document")?;
     let png = p.get("format").and_then(Value::as_str) == Some("png");
-    let Some(path) = p.get("path").and_then(Value::as_str).map(str::to_string) else {
+    if p.get("path").and_then(Value::as_str).is_none() {
         let name = format!("{}.{}", st.doc.title, if png { "png" } else { "jpg" });
-        return ask_then_export(app, &name, p.clone(), export_images);
-    };
+        return ask_then_export(app, &name, p.clone(), export_images_chosen);
+    }
+    write_image_files(app, p)
+}
+
+/// The images of an Export Images with `p`'s options, as the engine would number them, or why it
+/// would refuse them: what the dialog checks before it asks for a file name.
+pub(crate) fn image_labels(app: &DesignApp, p: &Value) -> Result<Vec<String>, String> {
+    use designcraft_engine::EngineError;
+    let png = p.get("format").and_then(Value::as_str) == Some("png");
+    let mut params = if p.is_object() { p.clone() } else { json!({}) };
+    if let Some(o) = params.as_object_mut() {
+        o.remove("format");
+    }
+    designcraft_engine::cmd::image_labels(&app.session, png, &params).map_err(|e| match e {
+        EngineError::BadParams { msg, .. } => msg,
+        e => e.to_string(),
+    })
+}
+
+/// The name is chosen: the numbered files that exist already are replaced only when the user says
+/// so, as the Save panel's own question covers just the name it was given.
+fn export_images_chosen(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    let existing = existing_image_files(app, p);
+    let p = p.clone();
+    app.ask_replace_files(Bound::Document, &existing, move |app, _| write_image_files(app, &p))
+}
+
+/// The files an Export Images of `p` (with its path) would write that exist already.
+fn existing_image_files(app: &DesignApp, p: &Value) -> Vec<String> {
+    let Some(path) = p.get("path").and_then(Value::as_str) else { return Vec::new() };
+    // A browser download has no file to replace. Options the engine refuses are refused again, with their message,
+    // when it writes.
+    if cfg!(target_arch = "wasm32") {
+        return Vec::new();
+    }
+    let Ok(labels) = image_labels(app, p) else { return Vec::new() };
+    let numbered = labels.len() > 1;
+    labels.iter().map(|label| designcraft_engine::cmd::image_file_name(path, label, numbered)).filter(|f| std::path::Path::new(f).exists()).collect()
+}
+
+/// Writes the images of `p` at its `path`.
+fn write_image_files(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    let png = p.get("format").and_then(Value::as_str) == Some("png");
+    let path = p.get("path").and_then(Value::as_str).ok_or("no file name")?.to_string();
     let mut params = if p.is_object() { p.clone() } else { json!({}) };
     if let Some(o) = params.as_object_mut() {
         o.remove("format");

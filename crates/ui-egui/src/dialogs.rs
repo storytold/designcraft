@@ -1666,13 +1666,12 @@ pub fn open_epub_export(app: &mut DesignApp) {
 }
 
 /// File › Export Images…: the dialog, with the pages selected in the Pages panel as the page range
-/// (all pages when one page or none is selected).
+/// (all pages when none is selected).
 pub fn open_image_export(app: &mut DesignApp) {
     let mut d = Dialog::new("exportImages", json!({}));
     if let Some(st) = app.session.active() {
-        let cur = crate::canvas::current_page(app).unwrap_or(0);
-        let selected = crate::panels::pages::selected_pages(app, &st.doc, cur, false);
-        if selected.len() > 1 {
+        let selected = crate::panels::pages::explicit_selection(app, &st.doc).unwrap_or_default();
+        if !selected.is_empty() {
             d.fields.insert("pages".into(), json!(page_range_text(&selected)));
         }
     }
@@ -1682,7 +1681,7 @@ pub fn open_image_export(app: &mut DesignApp) {
 /// The options of an Export Images dialog as `file.exportPng` / `file.exportJpeg` parameters (plus `format`).
 fn image_export_params(d: &Dialog) -> Result<Value, String> {
     let png = d.s("format") == "png";
-    let ppi = d.s("ppi").trim().parse::<f64>().map_err(|_| "Resolution must be a number from 72 to 1200 ppi".to_string())?;
+    let ppi = d.n("ppi").filter(|v| v.is_finite()).ok_or_else(|| "Resolution must be a number from 72 to 1200 ppi".to_string())?;
     let mut params = json!({"format": if png { "png" } else { "jpeg" }, "ppi": ppi, "spreads": d.b("spreads"), "bleed": d.b("bleed"), "colorSpace": d.s("colorSpace")});
     if png {
         params["transparent"] = json!(d.b("transparent"));
@@ -1694,6 +1693,14 @@ fn image_export_params(d: &Dialog) -> Result<Value, String> {
     if !pages.trim().is_empty() && pages.trim() != "all" {
         params["pages"] = json!(pages);
     }
+    Ok(params)
+}
+
+/// The options of an Export Images dialog as parameters, once the export would take them: the
+/// resolution, quality and pages are in their ranges for this document. The message says what to fix.
+fn checked_image_export_params(app: &DesignApp, d: &Dialog) -> Result<Value, String> {
+    let params = image_export_params(d)?;
+    crate::menus::image_labels(app, &params)?;
     Ok(params)
 }
 
@@ -4199,10 +4206,13 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             crate::menus::export_epub(app, &params)
         }
         "exportImages" => {
-            // A number the dialog can't read leaves it open, with what was typed.
-            match image_export_params(&d) {
+            // Settings the export would refuse keep the dialog open to be fixed, before a file is asked for.
+            match checked_image_export_params(app, &d) {
                 Ok(params) => crate::menus::export_images(app, &params),
                 Err(e) => {
+                    let mut d = d;
+                    d.fields.insert("status".into(), json!(e));
+                    d.announce_status = true;
                     app.ui.dialog = Some(d);
                     Err(e)
                 }

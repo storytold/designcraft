@@ -2188,6 +2188,100 @@ fn export_images_dialog_writes_the_pages_asked_for() {
     }
 }
 
+/// Export Images keeps its dialog open, with a message, for settings the export would refuse (a resolution or quality out
+/// of range, a page range the document doesn't have, a number that isn't one), before a file name is asked for.
+#[test]
+fn export_images_dialog_refuses_bad_settings_before_asking_for_a_file() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 2, "facingPages": false, "width": 100, "height": 50})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(dir.path().join("p.jpg").to_string_lossy().into_owned())));
+    app.run("app.exportImages", json!({})).unwrap();
+    for (field, value) in
+        [("ppi", "50"), ("ppi", "5000"), ("ppi", "NaN"), ("ppi", "inf"), ("quality", "0"), ("quality", "101"), ("pages", "9-12"), ("pages", "x")]
+    {
+        let d = app.ui.dialog.as_mut().unwrap();
+        d.fields.insert("ppi".into(), json!("72"));
+        d.fields.insert("quality".into(), json!("85"));
+        d.fields.insert("pages".into(), json!("all"));
+        d.fields.insert(field.into(), json!(value));
+        assert!(confirm(&mut app).is_err(), "{field} {value} is refused");
+        let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+        assert!(!d.s("status").is_empty() && d.announce_status, "{field} {value}: the dialog says why");
+        assert_eq!(app.file_dialogs.queued(), 0, "no file name is asked for");
+    }
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "nothing written");
+}
+
+/// The numbered files an export of several images makes are replaced only when the user agrees; the Save panel only
+/// checked the name it was given.
+#[test]
+fn export_images_asks_before_replacing_numbered_files() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 3, "facingPages": false, "width": 100, "height": 50})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("book.jpg").to_string_lossy().into_owned();
+    let other = dir.path().join("book-2.jpg");
+    std::fs::write(&other, b"other content").unwrap();
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let answer = |yes: bool, asked: std::rc::Rc<std::cell::RefCell<Vec<String>>>, out: String| {
+        move |request: &craft_dialogs::Request| match request {
+            craft_dialogs::Request::File(_) => craft_dialogs::Answer::Saved { path: out.clone().into(), filter: None },
+            craft_dialogs::Request::Message(m) => {
+                asked.borrow_mut().push(m.description.clone());
+                craft_dialogs::Answer::Message(if yes { craft_dialogs::MessageResult::Yes } else { craft_dialogs::MessageResult::No })
+            }
+        }
+    };
+    let export = |app: &mut crate::DesignApp| {
+        app.run("app.exportImages", json!({})).unwrap();
+        let d = app.ui.dialog.as_mut().unwrap();
+        d.fields.insert("ppi".into(), json!("72"));
+        confirm(app).unwrap();
+        app.settle_dialogs();
+    };
+
+    app.answer_dialogs(answer(false, asked.clone(), out.clone()));
+    export(&mut app);
+    assert_eq!(asked.borrow().len(), 1, "asked once for the one file that exists: {:?}", asked.borrow());
+    assert_eq!(std::fs::read(&other).unwrap(), b"other content", "No leaves it");
+    assert!(!dir.path().join("book-1.jpg").exists() && !dir.path().join("book-3.jpg").exists(), "and writes nothing");
+
+    app.answer_dialogs(answer(true, asked.clone(), out));
+    export(&mut app);
+    assert_eq!(asked.borrow().len(), 2);
+    assert!(std::fs::read(&other).unwrap().starts_with(b"\xFF\xD8"), "Yes replaces it");
+    assert!(dir.path().join("book-1.jpg").exists() && dir.path().join("book-3.jpg").exists());
+
+    // A command given a path writes without asking.
+    std::fs::write(&other, b"other content").unwrap();
+    let out = dir.path().join("book.jpg").to_string_lossy().into_owned();
+    app.run("app.exportImages", json!({"path": out, "ppi": 72})).unwrap();
+    assert_eq!(asked.borrow().len(), 2, "no question");
+    assert!(std::fs::read(&other).unwrap().starts_with(b"\xFF\xD8"));
+}
+
+/// The page range starts as the pages selected in the Pages panel, one page included.
+#[test]
+fn export_images_range_starts_as_the_selected_pages() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 3, "facingPages": false, "width": 100, "height": 50})).unwrap();
+    app.run("app.exportImages", json!({})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("pages"), "all", "nothing selected: all pages");
+    let st = app.session.active().unwrap();
+    let id = st.doc.pages().nth(1).map(|(_, _, p)| p.id).unwrap();
+    app.ui.pages_selection = Some(crate::state::PagesSelection {
+        uid: st.uid,
+        identity_epoch: st.identity_epoch,
+        removal_seq: st.page_removal_seq,
+        checked_revision: st.revision,
+        pages: vec![id],
+        anchor: Some(id),
+    });
+    app.run("app.exportImages", json!({})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("pages"), "2");
+}
+
 fn make_checker_png_b64(side: u32) -> String {
     let mut pixels = Vec::with_capacity((side * side * 4) as usize);
     for y in 0..side {

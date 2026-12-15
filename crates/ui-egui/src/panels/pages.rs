@@ -760,7 +760,7 @@ pub(crate) fn reconcile_selection(app: &mut DesignApp) {
 /// - `Some(vec![])` when explicitly cleared (toggling off the last selected page or picking a parent),
 /// - `Some(indices)` (sorted, deduplicated) when at least one selected page still exists,
 /// - `None` when there is no selection for this document or every selected page was deleted.
-pub(super) fn explicit_selection(app: &DesignApp, doc: &designcraft_doc::Document) -> Option<Vec<usize>> {
+pub(crate) fn explicit_selection(app: &DesignApp, doc: &designcraft_doc::Document) -> Option<Vec<usize>> {
     let st = app.session.active()?;
     let sel = app.ui.pages_selection.as_ref().filter(|s| s.uid == st.uid && s.identity_epoch == st.identity_epoch)?;
     if sel.pages.is_empty() {
@@ -777,7 +777,7 @@ pub(super) fn explicit_selection(app: &DesignApp, doc: &designcraft_doc::Documen
 
 /// Selected 0-based page indices in the Pages panel; falls back to `[cur]` when no explicit
 /// selection is active (unless editing parents).
-pub(crate) fn selected_pages(app: &DesignApp, doc: &designcraft_doc::Document, cur: usize, editing_parents: bool) -> Vec<usize> {
+pub(super) fn selected_pages(app: &DesignApp, doc: &designcraft_doc::Document, cur: usize, editing_parents: bool) -> Vec<usize> {
     if let Some(indices) = explicit_selection(app, doc) {
         return indices;
     }

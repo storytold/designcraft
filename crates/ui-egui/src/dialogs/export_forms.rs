@@ -288,6 +288,7 @@ fn image_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
     } else {
         captioned(&lang, &[("rgb", "RGB"), ("cmyk", "CMYK"), ("gray", "Gray")])
     };
+    let before = d.fields.clone();
     Stack::new().id_salt("image_export").fill_width().show(ui, |ui, _| {
         GroupBox::new(tr("General"), None).id_salt("image_export_general").show(ui, |ui, _| {
             FieldGroup::new(tr("General")).id_salt("image_export_general_fields").show(ui, |ui, _| {
@@ -312,7 +313,16 @@ fn image_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
             check(ui, d, "transparent", &tr("Transparent background"), png);
         });
         note(ui, &tr("Several images are saved as numbered files beside the name you choose."));
+        if let Some(st) = d.fields.get("status").and_then(Value::as_str) {
+            Text::new(tr(st)).show(ui);
+        }
     });
+    // A refusal stays until a field is changed.
+    let edited = d.fields.iter().any(|(k, v)| k != "status" && before.get(k) != Some(v));
+    if edited && d.fields.contains_key("status") {
+        d.fields.remove("status");
+        d.announce_status = false;
+    }
     None
 }
 
