@@ -399,7 +399,12 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         "app.exportHtml" => export_bytes(app, p, "html", "file.exportHtml"),
         "app.exportPptx" => export_bytes(app, p, "pptx", "file.exportPptx"),
         "app.exportXml" => export_bytes(app, p, "xml", "file.exportXml"),
-        "app.printBooklet" => export_bytes(app, p, "pdf", "file.printBooklet"),
+        // From the menu, the Print Booklet options first; with a path, straight to the file.
+        "app.printBooklet" if p.get("path").is_some() => export_bytes(app, p, "pdf", "file.printBooklet"),
+        "app.printBooklet" => {
+            crate::dialogs::open_print_booklet(app);
+            Ok(Value::Null)
+        }
         "app.menus" => {
             app.ui.dialog = Some(crate::dialogs::Dialog::new("menus", json!({"query": ""})));
             Ok(Value::Null)

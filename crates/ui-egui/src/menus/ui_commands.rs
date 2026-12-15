@@ -77,7 +77,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "{path?, embedFonts?} — every page as a slide of editable shapes, pictures and text; fonts are embedded only when embedFonts is true (PowerPoint's own save leaves them out)",
     ),
     ("app.exportXml", "Export XML…", None, "{path?} — the tagged content"),
-    ("app.printBooklet", "Print Booklet…", None, "{path?} — saddle-stitched printer spreads as PDF"),
+    (
+        "app.printBooklet",
+        "Print Booklet…",
+        None,
+        "{path?, type?, spaceBetween?, paper?, orientation?} — printer spreads as PDF (file.printBooklet's options); without a path, the Print Booklet options and then the save dialog",
+    ),
     ("app.qrCode", "Generate QR Code…", None, "{} — the QR Code dialog (object.qrCode does the work)"),
     ("app.userDictionary", "User Dictionary…", None, "{} — hyphenation exceptions (hyphenation.* commands)"),
     ("app.fittingOptions", "Frame Fitting Options…", None, "{} — the dialog for object.fittingOptions"),

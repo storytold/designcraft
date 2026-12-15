@@ -125,6 +125,9 @@ impl Dialog {
             "goToPage" => json!({"page": "1"}),
             "applyParent" => json!({"parent": "", "pages": "1"}),
             "epubExport" => json!({"split": false, "mode": "style", "style": designcraft_doc::BASIC_PARAGRAPH, "coverImage": ""}),
+            "printBooklet" => {
+                json!({"type": "saddleStitch", "spaceBetween": "0 pt", "paper": "", "paperWidth": "", "paperHeight": "", "orientation": "landscape"})
+            }
             "qrCode" => json!({"type": "url", "content": "https://", "color": "[Black]"}),
             "insertTable" => json!({"bodyRows": 4, "columns": 4, "headerRows": 0, "footerRows": 0}),
             "convertTextToTable" => json!({"columnSeparator": "tab", "rowSeparator": "paragraph", "columns": 1}),
@@ -1608,6 +1611,11 @@ pub fn open_pdf_export(app: &mut DesignApp) {
     app.ui.dialog = Some(Dialog::new("pdfExport", fields));
 }
 
+/// File › Print Booklet…: the Print Booklet options, then the save dialog.
+pub fn open_print_booklet(app: &mut DesignApp) {
+    app.ui.dialog = Some(Dialog::new("printBooklet", json!({})));
+}
+
 /// File › Export EPUB…: the EPUB Export Options dialog, seeded from the document's Split
 /// Document setting.
 pub fn open_epub_export(app: &mut DesignApp) {
@@ -1619,6 +1627,33 @@ pub fn open_epub_export(app: &mut DesignApp) {
         EpubSplit::ExportTags => json!({"split": true, "mode": "exportTags"}),
     };
     app.ui.dialog = Some(Dialog::new("epubExport", fields));
+}
+
+/// The paper sizes Print Booklet offers besides the printer spread's own size and Custom: page-size
+/// presets (`designcraft_doc::build::PRESETS`) by name, which `file.printBooklet` takes as `paper`.
+const BOOKLET_PAPERS: &[&str] = &["Letter", "Legal", "Tabloid", "A5", "A4", "A3", "B5"];
+
+/// The `file.printBooklet` options Print Booklet's fields stand for, or what is wrong with them.
+fn print_booklet_params(d: &Dialog) -> Result<Value, String> {
+    let gap = match d.s("spaceBetween").trim() {
+        "" => 0.0,
+        _ => d.pt("spaceBetween").filter(|g| g.is_finite() && *g >= 0.0).ok_or("Space Between Pages must be a measure of zero or more.")?,
+    };
+    let mut params = json!({"type": d.s("type"), "spaceBetween": gap});
+    let paper = d.s("paper");
+    if paper == "custom" {
+        let size = |k: &str| d.pt(k).filter(|v| v.is_finite() && *v >= 1.0 && *v <= 14_400.0);
+        let (Some(w), Some(h)) = (size("paperWidth"), size("paperHeight")) else {
+            return Err("Enter the paper's width and height, between 1 pt and 200 in.".into());
+        };
+        params["paper"] = json!([w, h]);
+    } else if !paper.is_empty() {
+        params["paper"] = json!(paper);
+    }
+    if params.get("paper").is_some() {
+        params["orientation"] = json!(d.s("orientation"));
+    }
+    Ok(params)
 }
 
 /// The Split Document setting the EPUB Export Options dialog's fields describe.
@@ -3006,6 +3041,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "pdfImport" => crate::i18n::tr(&app.ui.language, "Place PDF"),
         "pdfExport" => crate::i18n::tr(&app.ui.language, "Export PDF"),
         "epubExport" => crate::i18n::tr(&app.ui.language, "EPUB Export Options"),
+        "printBooklet" => crate::i18n::tr(&app.ui.language, "Print Booklet"),
         "colorSettings" => crate::i18n::tr(&app.ui.language, "Color Settings"),
         "layerOptions" => crate::i18n::tr(&app.ui.language, "Object Layer Options"),
         "colorPicker" => crate::i18n::tr(&app.ui.language, "Color Picker"),
@@ -3906,6 +3942,19 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     .replace("{printer}", printer),
             );
             Ok(r)
+        }
+        "printBooklet" => {
+            let params = match print_booklet_params(&d) {
+                Ok(p) => p,
+                Err(e) => {
+                    // Keep the dialog open, saying why.
+                    let mut d = d;
+                    d.fields.insert("status".into(), json!(e));
+                    app.ui.dialog = Some(d);
+                    return Err(e);
+                }
+            };
+            crate::menus::print_booklet(app, &params)
         }
         "epubExport" => {
             let split = epub_export_split(&d);
