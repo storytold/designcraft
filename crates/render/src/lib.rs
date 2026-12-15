@@ -38,6 +38,7 @@ mod color;
 mod decode;
 mod draw;
 mod driver;
+mod export_image;
 mod pdf_raster;
 mod prepare;
 mod stroke;
@@ -48,6 +49,7 @@ pub use color::{blend_mode, color_of, proof_view};
 pub(crate) use color::{overprints, screen_color};
 use decode::halve;
 pub use decode::{decode_pixmap, decode_pixmap_page, image_mime, image_size, natural_size};
+pub use export_image::ImageColor;
 #[cfg(test)]
 use pdf_raster::PDF_RENDERS;
 pub use pdf_raster::{
