@@ -90,8 +90,12 @@ pub(crate) struct TypingFormat {
 
 impl TypingFormat {
     /// The typing sets or clears the position (superscript, subscript…) itself.
-    pub(super) fn sets_position(&self) -> bool {
-        self.attrs.position.is_some() || self.cleared.iter().any(|k| k == "position")
+    /// Clearing the inherited overrides, or a chosen style that sets a position, counts as a choice.
+    pub(super) fn sets_position(&self, styles: &designcraft_doc::Styles) -> bool {
+        self.attrs.position.is_some()
+            || self.cleared.iter().any(|k| k == "position")
+            || self.clear_inherited
+            || self.style.as_deref().and_then(|n| styles.char_style(n)).is_some_and(|c| c.chars.position.is_some())
     }
 
     /// Its choice of position alone, for the typing going on at the caret `at`.
