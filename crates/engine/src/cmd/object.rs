@@ -1236,6 +1236,8 @@ fn duplicate_placed_with_story_map(
     let mut out = Vec::new();
     let mut story_map: HashMap<StoryId, StoryId> = HashMap::new();
     let mut item_ids = HashMap::new();
+    // The form-field names of `dst`, read once and only when a copy carries a field.
+    let mut field_names: Option<HashSet<String>> = None;
     for &(id, to, off) in entries {
         let Some(it) = src.item(id) else { continue };
         let mut copy = it.clone();
@@ -1243,6 +1245,7 @@ fn duplicate_placed_with_story_map(
         if !renumber_in(dst, src, &mut copy, &mut story_map, 0, true, &mut item_ids) {
             return Err(designcraft_doc::DocError::Invalid(format!("{id} nests groups or tables too deeply to copy")).into());
         }
+        rename_copied_fields(dst, &mut copy, &mut field_names);
         if dst.layer(copy.layer).is_none() {
             copy.layer = dst.default_layer();
         }
@@ -1255,6 +1258,60 @@ fn duplicate_placed_with_story_map(
     // Objects from another document keep their named swatches (#1743).
     dst.adopt_swatches(src, &out);
     Ok((out, story_map))
+}
+
+/// Give each form field in the copy `it` (and in the groups below it) a name no field of `dst` has, so the copy
+/// is a field of its own in the exported PDF: viewers treat fields of one name as one field and fill them together.
+/// `taken` holds `dst`'s names once read and gains the new ones.
+fn rename_copied_fields(dst: &Document, it: &mut Item, taken: &mut Option<HashSet<String>>) {
+    fn has_field(it: &Item) -> bool {
+        let mut found = false;
+        it.walk(&mut |i| found |= i.form_field.is_some());
+        found
+    }
+    fn rename(it: &mut Item, taken: &mut HashSet<String>) {
+        if let Some(f) = it.form_field.as_mut() {
+            f.name = unique_field_name(&f.name, taken);
+            taken.insert(f.name.clone());
+        }
+        for c in it.children_mut().into_iter().flatten() {
+            rename(Arc::make_mut(c), taken);
+        }
+    }
+    if !has_field(it) {
+        return;
+    }
+    let taken = taken.get_or_insert_with(|| {
+        let mut names = HashSet::new();
+        for sp in dst.spreads.iter().chain(dst.parents.iter()) {
+            for item in &sp.items {
+                item.walk(&mut |i| names.extend(i.form_field.as_ref().map(|f| f.name.clone())));
+            }
+        }
+        names
+    });
+    rename(it, taken);
+}
+
+/// `name` when `taken` lacks it, else the next free name that counts on from its trailing number
+/// ("Name" → "Name 2", "text_1" → "text_2").
+pub(super) fn unique_field_name(name: &str, taken: &HashSet<String>) -> String {
+    if !taken.contains(name) {
+        return name.to_string();
+    }
+    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let digits = &name[stem.len()..];
+    let (stem, mut n) = match digits.parse::<u64>() {
+        Ok(n) if !digits.is_empty() => (stem.to_string(), n.saturating_add(1)),
+        _ => (format!("{} ", name.trim_end()), 2),
+    };
+    loop {
+        let candidate = format!("{stem}{n}");
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
 }
 
 /// Groups, and tables and notes in table cells, nesting deeper than this are not copied: [`renumber`] reports them.
