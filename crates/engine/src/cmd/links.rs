@@ -980,6 +980,15 @@ fn link_file_name(link: &str) -> &str {
     link.rsplit(['/', '\\']).next().unwrap_or(link)
 }
 
+/// The file name at the end of a stored link, for finding it in a folder. A link stored as a
+/// Windows path (`C:\Art\fig.eps`, `\\server\share\fig.eps`) names its file after the last `\`
+/// on any platform; elsewhere on Unix a `\` is part of the file name.
+fn stored_file_name(link: &str) -> &str {
+    let b = link.as_bytes();
+    let windows = cfg!(windows) || link.starts_with("\\\\") || matches!(b, [d, b':', ..] if d.is_ascii_alphabetic());
+    if windows { link_file_name(link) } else { link.rsplit('/').next().unwrap_or(link) }
+}
+
 /// `a` with a new file's type, page and pixel size (`px`), its PDF crop found on the new bytes
 /// (`label` names the file in errors). The caller gives it the bytes and its name. `update`: the
 /// bytes are a new version of `a`'s own file (Update), not another file (Relink).
@@ -1092,8 +1101,7 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
         {
             continue;
         }
-        // Either kind of separator: a link stored as a Windows or server path still names its file.
-        let stored = link_file_name(a.link.as_deref().unwrap_or(&a.name));
+        let stored = stored_file_name(a.link.as_deref().unwrap_or(&a.name));
         let mut name: std::ffi::OsString = if stored.is_empty() { a.name.clone().into() } else { stored.into() };
         if let Some(e) = &ext {
             name = std::path::Path::new(&name).with_extension(e).into_os_string();
@@ -1586,6 +1594,26 @@ mod relink_folder_tests {
         let r = s.execute("links.relinkFolder", &json!({"dir": dir.join("new").to_string_lossy()})).unwrap();
         assert_eq!(r["relinked"], 2, "{r}");
         assert!(!is_missing(&mut s, "a.svg") && !is_missing(&mut s, "b.svg"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// On Unix a `\` in a link that isn't a Windows path is part of its file name.
+    #[cfg(unix)]
+    #[test]
+    fn folder_relink_keeps_a_backslash_in_a_unix_file_name() {
+        let (mut s, dir) = two_missing_links("unixbs");
+        {
+            let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            for a in d.assets.values_mut() {
+                let a = Arc::make_mut(a);
+                if a.name == "b.svg" {
+                    a.link = Some(r"/art/x\b.svg".into());
+                }
+            }
+        }
+        let r = s.execute("links.relinkFolder", &json!({"dir": dir.join("new").to_string_lossy(), "missingOnly": false})).unwrap();
+        assert_eq!(r["relinked"], 1, "only a.svg has its file in the folder: {r}");
+        assert!(is_missing(&mut s, "b.svg"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
