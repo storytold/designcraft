@@ -19,23 +19,23 @@
 //! character and object styles (with `BasedOn` and style groups), fonts, document preferences
 //! (page size, facing pages, bleed/slug, margins and columns including dragged column positions,
 //! units, grids), ruler guides, layers, sections,
-//! parent (master) spreads and applied parents, spreads and pages, page items (`TextFrame`,
+//! parent (master) spreads and applied parents, page override pairs linking local copies to parent
+//! items (including grouped copies and deleted overrides), spreads and pages, page items (`TextFrame`,
 //! `Rectangle`, `Oval`, `Polygon`, `GraphicLine`, `Group`) with fill/stroke, corner options, text
 //! frame options (with column rules), text wrap, transparency (opacity, blend mode, drop shadow,
-//! feather, gradient feather, directional feather), images (embedded `Contents` or linked), stories with paragraph/character style ranges and local overrides, special
+//! feather, gradient feather, directional feather, inner shadow, outer glow, inner glow, bevel and
+//! emboss, satin), images (embedded `Contents` or linked), stories with paragraph/character style ranges and local overrides, special
 //! characters and breaks, text threading, ruler and liquid guides, and stored page liquid rules.
 //!
 //! ## TODO (ignored on import / not written on export)
 //! - Tables, footnotes, anchored/inline objects, notes, tracked changes, hyperlinks, index and
 //!   cross-reference markers, text variables, conditions, XML structure (`XML/*` parts).
-//! - Page-item overrides of parent items (only the page's `OverrideList` is read),
-//!   parent-of-parent page mapping beyond `AppliedMaster`, alternate layouts, liquid object constraints.
+//! - Parent-of-parent page mapping beyond `AppliedMaster`, alternate layouts, liquid object constraints.
 //! - Nested/GREP/line styles, bullets & numbering details (number format), OpenType
 //!   feature flags, paragraph borders, grid alignment, custom dashed stroke styles; column rule
 //!   stroke type and overprint.
 //! - Mixed inks, gradient stop opacity, gradient feather stops between the first and last, its
-//!   midpoints and highlight, directional feather angle, noise, choke and shape mode, other effects
-//!   than drop shadow and the feathers, stroke/fill/content transparency, EPS/PDF/AI placed graphics (imported as images when the data is available),
+//!   midpoints and highlight, directional feather angle, noise, choke and shape mode, stroke/fill/content transparency, EPS/PDF/AI placed graphics (imported as images when the data is available),
 //!   clipping paths, compound-path fill rules.
 //! - Placed PDFs: the page (`PageNumber`) and crop choice (`PDFCrop`) round-trip, and
 //!   `GraphicBounds` span the chosen box. Where that box sits on the page needs the PDF parsed,
@@ -65,7 +65,8 @@ pub use craft_idml::is_idml;
 pub use craft_idml::value::{base64_decode, base64_encode};
 pub use export::{ExportOptions, export_idml, export_idml_report, export_idml_with};
 pub use import::{
-    GlyphChar, Imported, import_idml, import_idml_report, import_idml_report_with_fonts, import_idml_report_with_previews, import_idml_with,
+    GlyphChar, Imported, import_idml, import_idml_linked, import_idml_report, import_idml_report_with_fonts, import_idml_report_with_previews,
+    import_idml_with,
 };
 
 /// What an IDML package can't keep of a document (see [`unwritten`]): a save that writes IDML

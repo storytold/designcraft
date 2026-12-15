@@ -2,6 +2,7 @@
 mod book_safety;
 #[cfg(target_arch = "wasm32")]
 mod browser_print;
+mod caret_line_end;
 mod character_style_from_selection;
 mod close_retention;
 #[cfg(not(target_arch = "wasm32"))]

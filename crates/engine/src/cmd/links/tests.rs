@@ -368,7 +368,19 @@ fn a_linked_file_over_the_cap_is_refused_instead_of_read() {
     let msg = err.to_string();
     assert!(msg.contains("big.png") && msg.contains("larger than"), "the error names the file and the limit: {msg}");
 
-    // The real cap is the one packaging uses, so an ordinary graphic still loads.
+    // Size check catches oversized files from metadata before reading the payload.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&path).is_err() {
+            let err = reload_capped(&path, (bytes.len() - 1) as u64).expect_err("metadata check refuses oversized file without reading it");
+            assert!(err.to_string().contains("larger than"), "{err}");
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    // The real cap is the one Storage::Linked uses, so an ordinary graphic still loads.
     assert!(reload(&path).is_ok(), "a normal linked graphic is unaffected");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -965,6 +977,63 @@ fn a_modified_link_is_updated_undoably() {
     let a = asset_of(&s, id);
     assert_eq!((a.data.key(), a.link_hash.clone()), (key, Some(crate::asset_io::content_hash(&first))));
     assert_eq!(row(&mut s, id)["status"], "modified");
+}
+
+/// A linked text file's use carries its page's number too, so the Links panel can order text and graphics by page.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_linked_text_use_carries_its_page_index() {
+    let dir = TempDir::new("text-page-index");
+    let path = dir.0.join("note.txt");
+    std::fs::write(&path, "One").unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.place", &json!({"path": path.to_string_lossy(), "link": true, "rect": [72, 72, 300, 200]})).unwrap();
+    let rows = s.execute("links.list", &json!({})).unwrap();
+    let text = rows.as_array().unwrap().iter().find(|r| r["story"].is_u64()).unwrap();
+    assert_eq!(text["uses"][0]["pageIndex"], 0);
+}
+
+/// Update with no target reloads every modified link and leaves the others, in one undo step.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn updating_all_links_is_one_undo_step() {
+    let dir = TempDir::new("update-all");
+    let png = |v: u8| designcraft_render::Rendered { width: 30, height: 20, pixels: vec![v; 30 * 20 * 4] }.to_png();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let mut ids = Vec::new();
+    // Different bytes each, as equal files would share one asset.
+    for (i, name) in ["a.png", "b.png", "c.png"].into_iter().enumerate() {
+        let path = dir.0.join(name);
+        std::fs::write(&path, png(200 + i as u8)).unwrap();
+        set_age(&path, 60);
+        // Each file goes into a frame of its own, not into the one the last placement selected.
+        s.doc_mut().unwrap().selection = Default::default();
+        ids.push(placed(&mut s, json!({"path": path.to_string_lossy()})));
+    }
+    // Two files change; the third doesn't.
+    for (i, name) in ["a.png", "b.png"].into_iter().enumerate() {
+        let path = dir.0.join(name);
+        std::fs::write(&path, png(100 + i as u8)).unwrap();
+        set_age(&path, 30);
+    }
+    assert_eq!(row(&mut s, ids[0])["uses"][0]["pageIndex"], 0, "a use carries its page's number, for ordering by page");
+    let keys: Vec<_> = ids.iter().map(|id| asset_of(&s, *id).data.key()).collect();
+    let steps = s.doc().unwrap().history.undo.len();
+    assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 2);
+    assert_eq!(s.doc().unwrap().history.undo.len(), steps + 1);
+    let now: Vec<_> = ids.iter().map(|id| asset_of(&s, *id).data.key()).collect();
+    assert_ne!(now[0], keys[0]);
+    assert_ne!(now[1], keys[1]);
+    assert_eq!(now[2], keys[2], "an unchanged link is left alone");
+    assert!(ids.iter().all(|id| row(&mut s, *id)["status"] == "ok"));
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    let back: Vec<_> = ids.iter().map(|id| asset_of(&s, *id).data.key()).collect();
+    assert_eq!(back, keys, "one undo restores both");
+    assert_eq!(row(&mut s, ids[0])["status"], "modified");
+    assert_eq!(row(&mut s, ids[1])["status"], "modified");
 }
 
 #[cfg(not(target_arch = "wasm32"))]

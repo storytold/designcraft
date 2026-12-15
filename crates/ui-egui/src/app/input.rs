@@ -88,6 +88,15 @@ impl DesignApp {
             set_input(ctx, self.frame_input());
         }
 
+        // Windows coming back to the front are seen here, every frame, whether or not the Links panel is drawn: a file
+        // edited meanwhile is then checked as soon as the panel (or a link badge) next asks.
+        #[cfg(not(target_arch = "wasm32"))]
+        for (window, info) in &raw.viewports {
+            if let Some(focused) = info.focused {
+                self.links_worker.note_focus(*window, focused);
+            }
+        }
+
         // An undecorated window gets its caption back when the toolkit changes its flags
         // (maximize, restore, …): take it off again before the frame is laid out (#1295).
         if let Some(window_frame) = self.services.window_frame.as_mut() {

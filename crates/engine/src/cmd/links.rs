@@ -33,7 +33,7 @@ use crate::{EngineError, Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(query "links.list", "Links", [], None, "{} → [{asset, name, path, storage: linked|embedded (where a save keeps the bytes), status: ok|modified|missing|embedded|checking (a linked file still being hashed), refused?: why a missing link isn't followed (a path on another computer, a device), pixels, pdfCrop (placed PDFs: the box shown), uses: [{id, page, ppi, layers?: [{name, visible}] when the placement overrides the file's layer visibility (Object Layer Options)}]}], then linked text files: [{story, name, path, status (also tooLarge: unchanged size, too big to check), edited (the story was changed in the layout), uses: [{id, page}]}]", has_doc, |s, _| {
+        cmd!(query "links.list", "Links", [], None, "{} → [{asset, name, path, storage: linked|embedded (where a save keeps the bytes), status: ok|modified|missing|embedded|checking (a linked file still being hashed), refused?: why a missing link isn't followed (a path on another computer, a device), pixels, pdfCrop (placed PDFs: the box shown), uses: [{id, page, pageIndex (0-based, for ordering by page), ppi, layers?: [{name, visible}] when the placement overrides the file's layer visibility (Object Layer Options)}]}], then linked text files: [{story, name, path, status (also tooLarge: unchanged size, too big to check), edited (the story was changed in the layout), uses: [{id, page, pageIndex}]}]", has_doc, |s, _| {
             // Taken out for the call so the document needn't be cloned on every poll.
             let mut checks = std::mem::take(&mut s.link_checks);
             let links = s.doc().map(|d| list(&d.doc, &s.cache, d.path.as_deref().map(Path::new), Some(&mut checks), None, Some(&d.links)).unwrap_or_default());
@@ -278,9 +278,25 @@ pub(crate) fn give_placed(
 /// time, content hash) and a proxy to draw while the file can't be read (`preview` when there is
 /// one, else made from the bytes). The bytes stay in memory for the first draw.
 pub(crate) fn link_to_file(a: &mut Asset, bytes: Arc<Vec<u8>>, file: FileLink, document: Option<&Path>, preview: Option<designcraft_doc::Proxy>) {
+    let key = designcraft_doc::SourceKey::fresh();
+    let hash = crate::asset_io::content_hash(&bytes);
+    link_to_file_under(a, bytes, file, key, hash, document, preview);
+}
+
+/// [`link_to_file`] reusing an existing [`designcraft_doc::SourceKey`] and content `hash` for
+/// another asset of the same file (for example, another PDF page or crop).
+pub(crate) fn link_to_file_under(
+    a: &mut Asset,
+    bytes: Arc<Vec<u8>>,
+    file: FileLink,
+    key: designcraft_doc::SourceKey,
+    hash: String,
+    document: Option<&Path>,
+    preview: Option<designcraft_doc::Proxy>,
+) {
     record_file(a, &bytes, file, document);
-    a.link_hash = Some(crate::asset_io::content_hash(&bytes));
-    link_recorded(a, bytes, designcraft_doc::SourceKey::fresh(), document, |a, bytes| preview.or_else(|| proxy_of(a, bytes)));
+    a.link_hash = Some(hash);
+    link_recorded(a, bytes, key, document, |a, bytes| preview.or_else(|| proxy_of(a, bytes)));
 }
 
 /// Add to a graphic placed with [`give_placed`] (or opened with a link that has no hash) its
@@ -767,7 +783,7 @@ fn list(
         if stopped() {
             return None;
         }
-        let uses: Vec<Value> = st.frames.iter().map(|id| json!({"id": id.0, "page": d.page_of_item(*id).map(|p| d.page_name(p))})).collect();
+        let uses: Vec<Value> = st.frames.iter().map(|id| json!({"id": id.0, "page": d.page_of_item(*id).map(|p| d.page_name(p)), "pageIndex": d.page_of_item(*id)})).collect();
         let why = refused(&l.path, document).map(|r| r.to_string());
         let status = match checks.as_deref_mut() {
             Some(checks) => text_status(l, checks, document),
@@ -801,7 +817,7 @@ fn list(
                         (shown_w > 0.0).then(|| (pw as f64 / (shown_w / 72.0)).round())
                     })();
                     let page = u.page.map(|p| d.page_name(p));
-                    let mut out = json!({"id": it.id.0, "page": page, "ppi": ppi});
+                    let mut out = json!({"id": it.id.0, "page": page, "pageIndex": u.page, "ppi": ppi});
                     // InDesign's Object Layer Options when this placement overrides the file's
                     // layer visibility: each layer, as listed, and whether the placement shows it.
                     if let Content::Graphic(g) = &it.content
@@ -884,19 +900,22 @@ fn reimport(d: &mut Document, sid: StoryId, path: &str, bytes: &[u8], before: Fi
 
 #[cfg(not(target_arch = "wasm32"))]
 fn reload(path: impl AsRef<Path>) -> Result<(Vec<u8>, (u32, u32))> {
-    reload_capped(path, super::interchange::MAX_LINKED_FILE_BYTES)
+    reload_capped(path, designcraft_doc::asset_data::MAX_LINKED_BYTES)
 }
 
 /// A linked graphic read again from disk, and its pixel size, reading at most `cap` bytes.
 ///
 /// How large a linked file is belongs to whoever wrote the document, not to whoever opens it: the
 /// path comes out of the document, and Update, Relink and Relink Folder all follow it. An
-/// unbounded `read` of a link pointing at a multi-GB file exhausted memory (#1596). The cap is
-/// the one packaging already applies to a linked file, and a file over it is refused by name
-/// rather than read.
+/// unbounded `read` of a link pointing at a multi-GB file exhausted memory (#1596). By default
+/// `cap` matches [`designcraft_doc::asset_data::MAX_LINKED_BYTES`], and a file over it is refused
+/// by name rather than read.
 #[cfg(not(target_arch = "wasm32"))]
 fn reload_capped(path: impl AsRef<Path>, cap: u64) -> Result<(Vec<u8>, (u32, u32))> {
     let path = path.as_ref();
+    if crate::io::file_metadata(path).is_some_and(|m| m.len() > cap) {
+        return Err(bad("links", format!("{}: the linked file is larger than {} MB", path.display(), cap / (1024 * 1024))));
+    }
     let b = crate::io::read_capped(path, cap).map_err(|e| EngineError::Other(format!("{}: {e}", path.display())))?;
     if b.len() as u64 > cap {
         return Err(bad("links", format!("{}: the linked file is larger than {} MB", path.display(), cap / (1024 * 1024))));
