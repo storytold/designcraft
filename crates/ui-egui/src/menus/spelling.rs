@@ -60,7 +60,7 @@ pub(super) fn context_section(ui: &mut egui::Ui, context: &SpellingContext, lang
         SpellingContext::Word { story, start, end, word, suggestions } => {
             for to in suggestions {
                 if MenuItem::new(row_label(to)).show(ui).ran {
-                    pick = Some(Pick::Run("spelling.change".into(), json!({"story": story, "start": start, "end": end, "to": to})));
+                    pick = Some(Pick::Run("spelling.change".into(), json!({"story": story, "start": start, "end": end, "to": to, "word": word})));
                 }
             }
             if suggestions.is_empty() {
@@ -74,7 +74,9 @@ pub(super) fn context_section(ui: &mut egui::Ui, context: &SpellingContext, lang
             }
         }
         SpellingContext::Unchecked(language) => {
-            let label = tr(lang, UNCHECKED).replace("{}", tr(lang, language));
+            // IDML names a language `$ID/French`; the catalogs know `French`.
+            let name = language.strip_prefix("$ID/").unwrap_or(language);
+            let label = tr(lang, UNCHECKED).replace("{}", tr(lang, name));
             let _ = MenuItem::new(row_label(&label)).enabled(false).show(ui);
         }
     }

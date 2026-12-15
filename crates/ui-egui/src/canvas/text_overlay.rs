@@ -501,7 +501,8 @@ pub(super) fn dynamic_misspellings(
 /// Edit › Spelling › Dynamic Spelling: red squiggles under misspelled words, each word checked in
 /// its run's language.
 pub(super) fn draw_dynamic_spelling(app: &DesignApp, ctx: &egui::Context, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
-    for story in doc.stories.values() {
+    // Generated text (contents, index, endnote list) is left out of the check.
+    for story in doc.stories.values().filter(|story| !designcraft_engine::cmd::spelling::generated(doc, story.id)) {
         let bad = dynamic_misspellings(ctx, doc, story);
         if bad.is_empty() {
             continue;
