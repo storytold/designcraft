@@ -235,7 +235,11 @@ fn click<S>(h: &mut egui_kittest::Harness<'_, S>, pos: egui::Pos2) {
 
 /// The menu bar alone in a window of `size`, as the app bar shows it.
 fn bar_harness(app: DesignApp, size: egui::Vec2) -> egui_kittest::Harness<'static, DesignApp> {
-    let mut h = crate::test_window::builder::<DesignApp>().with_size(size).with_step_dt(1.0 / 60.0).build_ui_state(
+    // The window's UI fonts, as `DesignApp::ui` installs them before it draws anything: a Mac's shortcut glyphs (⇧) are in them,
+    // not in egui's own fonts.
+    let ctx = crate::test_window::context();
+    crate::theme::install_fonts(&ctx, &app.ui.language);
+    let mut h = egui_kittest::HarnessBuilder::<DesignApp>::default().with_context(ctx).with_size(size).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut DesignApp| {
             ui.horizontal(|ui| menu_bar(app, ui));
         },
@@ -289,7 +293,8 @@ fn oversized_edit_menu_scrolls_to_preferences() {
     // (and the strips at its ends); it has no scroll bar track, which the egui menu's version of this test pressed.
     let in_view = |h: &egui_kittest::Harness<'_, DesignApp>| {
         let menu = shown_rect(h, Role::Menu, "Edit")?;
-        shown_rect(h, Role::MenuItem, "Preferences…").filter(|row| screen.contains_rect(*row) && menu.contains_rect(*row))
+        // AccessKit clips an off-screen row to an empty rect at the visible edge, which `contains_rect` accepts.
+        shown_rect(h, Role::MenuItem, "Preferences…").filter(|row| row.area() > 0.0 && screen.contains_rect(*row) && menu.contains_rect(*row))
     };
     assert!(in_view(&h).is_none(), "Preferences… starts out of view");
     for _ in 0..20 {
