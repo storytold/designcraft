@@ -109,13 +109,21 @@ impl<'a> Locator<'a> {
 
     /// Whether a list of `cost` entries can be remembered: the lists asked for ([`parent_item_pages`],
     /// [`story_pages`]) share a budget with the host tables, so what a pass holds is bounded.
+    ///
+    /// One budget covers both: the entries of the host tables and those of the lists together never
+    /// pass it. The tables can be rebuilt, so they are dropped to make room for a list.
     fn keep(&self, cost: usize) -> bool {
         let held = self.drawn_held.get();
-        let fits = held + cost <= self.hosts.borrow().budget;
-        if fits {
-            self.drawn_held.set(held + cost);
+        let mut hosts = self.hosts.borrow_mut();
+        if held + cost > hosts.budget {
+            return false;
         }
-        fits
+        if hosts.held + held + cost > hosts.budget {
+            hosts.tables.clear();
+            hosts.held = 0;
+        }
+        self.drawn_held.set(held + cost);
+        true
     }
 
     /// The frame of `owner`'s composition for `page` that holds the anchored item `id` among its
@@ -126,9 +134,10 @@ impl<'a> Locator<'a> {
         let table = table.unwrap_or_else(|| {
             let table = host_table(&cache.get(self.d, owner, page));
             let mut hosts = self.hosts.borrow_mut();
-            // A table that would not fit the budget by itself is used for this question and not kept.
-            if table.len() <= hosts.budget {
-                if hosts.held + table.len() > hosts.budget {
+            // A table that would not fit the budget (with the lists already kept) by itself is used
+            // for this question and not kept.
+            if table.len() + self.drawn_held.get() <= hosts.budget {
+                if hosts.held + table.len() + self.drawn_held.get() > hosts.budget {
                     hosts.tables.clear();
                     hosts.held = 0;
                 }
@@ -712,9 +721,10 @@ fn overset_story(
         return;
     }
     let location = last.and_then(|f| overset_location(locs, cache, f));
-    // A frame the PDF leaves out (nonprinting or hidden, itself or a group around it, or its layer)
-    // has nothing of this text to be missing.
-    if location.as_ref().is_some_and(|(item, _, _)| !doc_frame_drawn(locs, *item)) {
+    // A story none of whose frames the PDF draws (nonprinting or hidden, itself or a group around
+    // it, or its layer) has nothing of this text to be missing. One drawn frame is enough to
+    // report: the text that does not fit is lost, and so is what a hidden frame of the thread held.
+    if !story.frames.iter().any(|f| overset_location(locs, cache, *f).is_none_or(|(item, _, _)| doc_frame_drawn(locs, item))) {
         return;
     }
     let centre = location.as_ref().and_then(|(_, page, _)| *page);
@@ -1273,7 +1283,32 @@ mod host_index_tests {
         let both = Locator::with_budget(d, 26);
         assert_eq!(story_pages(&both, host_story).unwrap(), pages);
         assert_eq!((both.drawn.borrow().len(), both.story_pages.borrow().len(), both.drawn_held.get()), (1, 1, 26));
+        // Tables and lists share the one budget: whatever the order, the entries held, counted from
+        // what is really in the maps, are what the counters say and never more than the budget.
+        let held = |l: &Locator| {
+            l.hosts.borrow().tables.values().map(|t| t.len()).sum::<usize>()
+                + l.drawn.borrow().values().map(|p| p.len() + 1).sum::<usize>()
+                + l.story_pages.borrow().values().map(|p| p.as_ref().map_or(0, |p| p.len()) + 1).sum::<usize>()
+        };
+        for budget in [1, 5, 12, 13, 14, 20, 26, 40] {
+            let l = Locator::with_budget(d, budget);
+            for round in 0..2 {
+                for page in (0..12).map(Some).chain([None]) {
+                    let id = inner[round % inner.len()];
+                    assert_eq!(l.host_in(&s.cache, host_story, page, id), Some(host_frame));
+                    assert_eq!(held(&l), l.hosts.borrow().held + l.drawn_held.get(), "budget {budget}");
+                    assert!(held(&l) <= budget, "budget {budget}: {} entries", held(&l));
+                    if page.is_none() || page == Some(5) {
+                        assert_eq!(parent_item_pages(&l, host_frame).unwrap(), pages);
+                        assert_eq!(story_pages(&l, host_story).unwrap(), pages);
+                        assert_eq!(held(&l), l.hosts.borrow().held + l.drawn_held.get(), "budget {budget}");
+                        assert!(held(&l) <= budget, "budget {budget}: {} entries", held(&l));
+                    }
+                }
+            }
+        }
     }
+
     /// A story that `page_dependent` calls the same on every page is composed once and checked per
     /// page. Show that it is: composed for each page it is the same as composed for none, with a
     /// footnote, an endnote, a table cell or an anchored frame in it. One with a page number, a

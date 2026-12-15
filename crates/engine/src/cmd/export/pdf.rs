@@ -1040,6 +1040,77 @@ mod overset_tests {
         }
     }
 
+    /// A thread of frames on document pages, one to a page, whose text overflows the last one. The
+    /// PDF has what the frames it draws hold, so the text that does not fit is lost wherever a
+    /// frame of the thread is hidden or nonprinting, the last one included (a frame the PDF skips
+    /// takes its share of the text with it). Only a thread none of whose frames is drawn has
+    /// nothing of the story in the file (review of the print warnings). The line names the page of
+    /// the last frame, as it always has.
+    #[test]
+    fn a_thread_on_document_pages_is_reported_while_any_of_its_frames_is_drawn() {
+        let about = |r: &serde_json::Value| -> Vec<String> {
+            r["warnings"]
+                .as_array()
+                .map(|w| {
+                    w.iter()
+                        .filter_map(|w| w.as_str())
+                        .filter(|w| w.contains("not in the export"))
+                        .map(|w| w.split(':').next().unwrap().to_string())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let text = "A sentence that has to go somewhere in the PDF and does not fit the frames it was given. ".repeat(40);
+        // (frames in the thread, which ones are hidden (h) or nonprinting (n), is the story still in the file)
+        let cases: [(usize, &str, bool); 11] = [
+            (2, "..", true),
+            (2, ".h", true),
+            (2, ".n", true),
+            (2, "h.", true),
+            (2, "hh", false),
+            (2, "nn", false),
+            (3, "...", true),
+            (3, "..h", true),
+            (3, "..n", true),
+            (3, ".h.", true),
+            (3, "nnh", false),
+        ];
+        for (n, mask, drawn) in cases {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 3, "facingPages": false, "margins": 0})).unwrap();
+            let mut frames = vec![];
+            for page in 0..n {
+                let mut params = json!({"spread": page, "rect": [20, 20, 280, 50], "content": "text"});
+                if page == 0 {
+                    params["text"] = json!(text);
+                }
+                frames.push(s.execute("frame.create", &params).unwrap()["id"].as_u64().unwrap());
+            }
+            for w in frames.windows(2) {
+                s.execute("text.thread", &json!({"from": w[0], "to": w[1]})).unwrap();
+            }
+            {
+                let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+                for (id, c) in frames.iter().zip(mask.chars()) {
+                    let it = d.item_mut(designcraft_doc::ItemId(*id)).unwrap();
+                    it.hidden = c == 'h';
+                    it.nonprinting = c == 'n';
+                }
+            }
+            let last = format!("page {n}");
+            for (params, dry, want) in [
+                (json!({}), json!({"dryRun": true}), drawn.then(|| last.clone())),
+                (json!({"pages": [n]}), json!({"dryRun": true, "pages": n.to_string()}), drawn.then(|| last.clone())),
+                (json!({"pages": [1]}), json!({"dryRun": true, "pages": "1"}), None),
+            ] {
+                let exported = about(&s.execute("file.exportPdf", &params).unwrap());
+                let printed = about(&s.execute("file.print", &dry).unwrap());
+                assert_eq!(exported, printed, "{n} frames {mask} {params}: Print and Export PDF agree");
+                assert_eq!(exported, want.into_iter().collect::<Vec<_>>(), "{n} frames {mask} {params}");
+            }
+        }
+    }
+
     /// A spread export puts the whole spread on the sheet, so choosing one page of it exports its
     /// partner too -- and that partner's overset is just as absent from the file. Reporting only
     /// the pages that were named left it unmentioned (noted in review of #1465).
