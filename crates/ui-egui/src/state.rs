@@ -145,7 +145,7 @@ pub struct PdfExportSettings {
     pub standard: String,
     /// `file.exportPdf`'s legacy `compressImages` (JPEG quality 90): the dialog's Compression per
     /// image class replaces it, so the dialog clears it (settings that had it on now get the
-    /// classes' Image Quality, maximum JPEG by default).
+    /// classes: JPEG at quality high for colour and grey).
     pub compress_images: bool,
     /// Compression › Color Images: Downsampling (`none`, `average`, `subsample`, `bicubic`) to
     /// `color_ppi` for images above `color_above`; Compression `auto`, `jpeg` or `zip`; Image

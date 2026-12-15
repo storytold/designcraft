@@ -423,4 +423,9 @@ fn export_pdf_compression_of_earlier_settings_is_migrated() {
     assert_eq!((pdf.mono_ppi.as_str(), pdf.mono_above.as_str()), ("300", "450"));
     let pdf = read_pdf_export(json!({ "preset": "Custom" }));
     assert_eq!((pdf.color_ppi.as_str(), pdf.color_compression.as_str(), pdf.mono_ppi.as_str()), ("300", "auto", "1200"));
+    // The legacy `compressImages: true` stays JPEG for colour and grey.
+    let pdf = read_pdf_export(json!({ "preset": "Custom", "compressImages": true }));
+    assert_eq!((pdf.color_compression.as_str(), pdf.color_quality.as_str()), ("jpeg", "high"));
+    assert_eq!((pdf.gray_compression.as_str(), pdf.gray_quality.as_str()), ("jpeg", "high"));
+    assert_eq!(pdf.mono_ppi.as_str(), "1200");
 }

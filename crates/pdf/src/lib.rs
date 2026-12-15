@@ -140,7 +140,7 @@ pub use craft_pdf::settings::{CompressionSettings, Downsample, ImageCodec, Image
 /// The JPEG quality (1–100) an Image Quality choice is written at.
 pub fn jpeg_quality(q: JpegQuality) -> u8 {
     match q {
-        JpegQuality::Maximum => 100,
+        JpegQuality::Maximum => 95,
         JpegQuality::High => 80,
         JpegQuality::Medium => 60,
         JpegQuality::Low => 40,

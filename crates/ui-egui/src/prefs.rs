@@ -148,7 +148,8 @@ fn clear_stale_open_panels(ui: &mut UiState) {
 /// Export PDF settings saved with an earlier Compression shape: a boolean Bicubic Downsampling becomes `bicubic` or
 /// `none`, and Image Quality `lossless` becomes ZIP compression at quality `maximum`. Settings with no Compression fields
 /// at all (saved before the section existed) take them from the preset they name, or from the print values for Custom,
-/// so they don't name a preset while holding other values.
+/// so they don't name a preset while holding other values. With `compressImages` on, colour and grey are JPEG at quality
+/// `high`.
 pub(crate) fn migrate_pdf_compression(saved: &mut Value) {
     let Some(pdf) = saved.get_mut("pdfExport").and_then(Value::as_object_mut) else { return };
     const KEYS: [&str; 3] = ["Downsample", "Ppi", "Above"];
@@ -158,6 +159,13 @@ pub(crate) fn migrate_pdf_compression(saved: &mut Value) {
     if !has_any {
         let preset = pdf.get("preset").and_then(Value::as_str).unwrap_or("Custom").to_owned();
         pdf.extend(crate::dialogs::pdf_preset_compression(&preset));
+        // The legacy flag meant JPEG; keep it for colour and grey rather than the preset's codec.
+        if pdf.get("compressImages").and_then(Value::as_bool) == Some(true) {
+            for class in ["color", "gray"] {
+                pdf.insert(format!("{class}Compression"), json!("jpeg"));
+                pdf.insert(format!("{class}Quality"), json!("high"));
+            }
+        }
         return;
     }
     for class in ["color", "gray", "mono"] {

@@ -308,16 +308,17 @@ impl RasterPlan {
         }
         let (w, h) = (img.width(), img.height());
         let (n, pixels) = if img.color().has_color() { (3, img.into_rgba8().into_raw()) } else { (1, img.into_luma_alpha8().into_raw()) };
-        let (colour, alpha): (Vec<u8>, Vec<u8>) = {
-            let mut colour = Vec::with_capacity(pixels.len() / (n + 1) * n);
-            let mut alpha = Vec::with_capacity(pixels.len() / (n + 1));
-            for p in pixels.chunks_exact(n + 1) {
-                colour.extend_from_slice(&p[..n]);
-                alpha.push(p[n]);
-            }
-            (colour, alpha)
-        };
-        let (nw, nh, colour, alpha) = self.resample_weighted((w, h), &colour, n, &alpha)?;
+        // Straight from the interleaved samples to the 16-bit premultiplied colour and alpha, so
+        // the 8-bit buffer is freed before anything is resized.
+        let mut pre = Vec::with_capacity(pixels.len() / (n + 1) * n);
+        let mut alpha16 = Vec::with_capacity(pixels.len() / (n + 1));
+        for p in pixels.chunks_exact(n + 1) {
+            let a = p[n];
+            pre.extend(p[..n].iter().map(|&v| premultiply(v, a)));
+            alpha16.push(u16::from(a) * 257);
+        }
+        drop(pixels);
+        let (nw, nh, colour, alpha) = self.resample_premultiplied((w, h), n, pre, alpha16)?;
         let mut out = Vec::with_capacity(alpha.len() * (n + 1));
         for (c, a) in colour.chunks_exact(n).zip(&alpha) {
             out.extend_from_slice(c);
@@ -337,21 +338,30 @@ impl RasterPlan {
     pub(super) fn resample_weighted(&self, px: (u32, u32), colour: &[u8], n: usize, alpha: &[u8]) -> Option<(u32, u32, Vec<u8>, Vec<u8>)> {
         self.target()?;
         let pre: Vec<u16> = colour.chunks_exact(n).zip(alpha).flat_map(|(c, &a)| c.iter().map(move |&v| premultiply(v, a))).collect();
+        let alpha16: Vec<u16> = alpha.iter().map(|&a| u16::from(a) * 257).collect();
+        self.resample_premultiplied(px, n, pre, alpha16)
+    }
+
+    /// [`RasterPlan::resample_weighted`] on 16-bit premultiplied colour and 16-bit alpha, each
+    /// buffer freed once it has been resized.
+    fn resample_premultiplied(&self, px: (u32, u32), n: usize, pre: Vec<u16>, alpha16: Vec<u16>) -> Option<(u32, u32, Vec<u8>, Vec<u8>)> {
         let colour = match n {
             1 => image::DynamicImage::ImageLuma16(image::ImageBuffer::from_raw(px.0, px.1, pre)?),
             3 => image::DynamicImage::ImageRgb16(image::ImageBuffer::from_raw(px.0, px.1, pre)?),
             4 => image::DynamicImage::ImageRgba16(image::ImageBuffer::from_raw(px.0, px.1, pre)?),
             _ => return None,
         };
-        let alpha = image::DynamicImage::ImageLuma16(image::ImageBuffer::from_raw(px.0, px.1, alpha.iter().map(|&a| u16::from(a) * 257).collect())?);
-        let (colour, alpha) = (self.resize(&colour), self.resize(&alpha).into_luma16());
-        let (w, h) = alpha.dimensions();
-        let colour: Vec<u16> = match colour {
+        let resized = self.resize(&colour);
+        drop(colour);
+        let colour: Vec<u16> = match resized {
             image::DynamicImage::ImageLuma16(b) => b.into_raw(),
             image::DynamicImage::ImageRgb16(b) => b.into_raw(),
             image::DynamicImage::ImageRgba16(b) => b.into_raw(),
             _ => return None,
         };
+        let alpha = image::DynamicImage::ImageLuma16(image::ImageBuffer::from_raw(px.0, px.1, alpha16)?);
+        let alpha = self.resize(&alpha).into_luma16();
+        let (w, h) = alpha.dimensions();
         let straight = colour.chunks_exact(n).zip(alpha.as_raw()).flat_map(|(c, &a)| c.iter().map(move |&v| unpremultiply(v, a))).collect();
         let alpha = alpha.as_raw().iter().map(|&a| ((u32::from(a) + 128) / 257) as u8).collect();
         Some((w, h, straight, alpha))
@@ -1073,7 +1083,7 @@ mod recompress_tests {
             let cmyk: Vec<u8> = (0..64u32).flat_map(|i| if half(i % 8) { [255; 4] } else { [0; 4] }).collect();
             let alpha: Vec<u8> = (0..64u32).map(|i| if half(i % 8) { 255 } else { 0 }).collect();
             let (.., inks, alpha) = plan.resample_weighted((8, 8), &cmyk, 4, &alpha).unwrap();
-            assert!(inks.chunks_exact(4).zip(&alpha).filter(|(_, a)| **a > 0).all(|(c, _)| c == [255; 4]), "{downsample:?}");
+            assert!(inks.as_chunks::<4>().0.iter().zip(&alpha).filter(|(_, a)| **a > 0).all(|(c, _)| *c == [255; 4]), "{downsample:?}");
         }
     }
 

@@ -123,7 +123,7 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
                     let on = d.s(&downsample) != "none";
                     FieldGroup::new(tr(caption)).id_salt(format!("pdf_export_{class}_fields")).show(ui, |ui, _| {
                         field(ui, &tr("Downsampling:"), &format!("{class}_downsample"), |ui| {
-                            select(ui, d, &downsample, &named("Downsampling:"), &choices::<Downsample>(&lang, &Downsample::IDS), true);
+                            select(ui, d, &downsample, &named("Downsampling:"), &choices::<Downsample>(&lang, Downsample::IDS), true);
                         });
                         field(ui, &tr("Resolution (ppi):"), &format!("{class}_ppi"), |ui| {
                             text_chars_named(ui, d, &format!("{class}Ppi"), &named("Resolution (ppi):"), on, PPI_CHARS, true);

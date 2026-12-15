@@ -3960,6 +3960,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 // Keep the dialog open, saying why, rather than print with the default weight or offset.
                 let mut d = d.clone();
                 d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
                 app.ui.dialog = Some(d);
                 return Err(e);
             }
