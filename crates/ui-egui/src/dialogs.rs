@@ -4800,19 +4800,9 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             let picked_closed = !pass_picked_document(app, &d, &mut p);
             let move_pages_stale = [MOVE_PAGES_TO_DOCUMENT, "layout.pages.move"].contains(&cid)
                 && d.move_pages_source.as_ref().is_some_and(|src| !app.session.active().is_some_and(|st| src.matches(st)));
-            let r = if index_source.is_some() && index_source != index_reference_source(app).as_ref() {
-                Err(crate::i18n::tr(&app.ui.language, "The text selection changed. Reopen New Page Reference to use the current selection.").into())
-            } else if index_source.is_some()
-                && !p.get("topics").is_some_and(Value::is_array)
-                && d.fields.get("topic").and_then(Value::as_str).is_some_and(|topic| topic.trim().is_empty())
-            {
-                Err(crate::i18n::tr(&app.ui.language, "Enter a topic for this page reference.").into())
-            } else if picked_closed {
-                Err(crate::i18n::tr(&app.ui.language, "The document you picked was closed. Choose another.").into())
-            } else if move_pages_stale {
-                Err(crate::i18n::tr(&app.ui.language, "The document or its pages changed. Reopen Move Pages to move the current pages.").into())
-            } else {
-                app.run(cid, Value::Object(p))
+            let r = match command_form_refusal(app, &d, index_source, &p, picked_closed, move_pages_stale) {
+                Some(refusal) => Err(refusal),
+                None => app.run(cid, Value::Object(p)),
             };
             if let Err(e) = &r {
                 // Keep the dialog open with the error, and say it: the focus stays on OK.
@@ -4824,6 +4814,34 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             r
         }
         other => Err(format!("unknown dialog {other}")),
+    }
+}
+
+/// Why a generic command form's OK is refused before the command runs, if it is: the text selection
+/// an index reference was opened on changed, its topic is empty, the document picked has closed, or
+/// the pages of a Move Pages form changed.
+fn command_form_refusal(
+    app: &DesignApp,
+    d: &Dialog,
+    index_source: Option<&Value>,
+    p: &Map<String, Value>,
+    picked_closed: bool,
+    move_pages_stale: bool,
+) -> Option<String> {
+    let tr = |text: &str| crate::i18n::tr(&app.ui.language, text).to_string();
+    if index_source.is_some() && index_source != index_reference_source(app).as_ref() {
+        Some(tr("The text selection changed. Reopen New Page Reference to use the current selection."))
+    } else if index_source.is_some()
+        && !p.get("topics").is_some_and(Value::is_array)
+        && d.fields.get("topic").and_then(Value::as_str).is_some_and(|topic| topic.trim().is_empty())
+    {
+        Some(tr("Enter a topic for this page reference."))
+    } else if picked_closed {
+        Some(tr("The document you picked was closed. Choose another."))
+    } else if move_pages_stale {
+        Some(tr("The document or its pages changed. Reopen Move Pages to move the current pages."))
+    } else {
+        None
     }
 }
 
