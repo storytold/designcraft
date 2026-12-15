@@ -389,6 +389,13 @@ fn data_source_reads_code_page_and_utf16_exports() {
     let bare: Vec<u8> = "Name\nAda\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
     let msg = err(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(&bare), "name": "bare.csv"}));
     assert!(msg.contains("byte order mark"), "{msg}");
+    let stray = exec(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(b"Name\nA\0B\n"), "name": "stray.csv"}));
+    assert_eq!(stray["records"], 1, "a stray NUL in UTF-8 text is not UTF-16");
+
+    let mut cut = utf16.clone();
+    cut.push(b'x');
+    let selected = exec(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(&cut), "name": "export.txt"}));
+    assert!(selected["warnings"][0].as_str().is_some_and(|w| w.contains("UTF-8")), "a cut-off UTF-16 file warns: {}", selected["warnings"]);
 }
 
 #[test]

@@ -376,12 +376,21 @@ fn decode(bytes: &[u8], name: &str) -> Result<(String, Option<String>), String> 
         Ok(text) => (text, false),
         Err(_) => (craft_csv::decode_text(bytes), !utf16),
     };
-    if !utf16 && text.contains('\0') {
+    if !utf16 && bare_utf16(bytes) {
         return Err(format!("{name} looks like UTF-16 without a byte order mark. Save it as UTF-8 CSV."));
     }
-    let warning = (guessed || (utf16 && text.contains('\u{FFFD}')))
-        .then(|| format!("{name} has text that is not UTF-8, so some letters may be wrong. Save it as UTF-8 CSV to keep them."));
+    let damaged = utf16 && (bytes.len() % 2 == 1 || text.contains('\u{FFFD}'));
+    let warning =
+        (guessed || damaged).then(|| format!("{name} has text that is not UTF-8, so some letters may be wrong. Save it as UTF-8 CSV to keep them."));
     Ok((text, warning))
+}
+
+/// UTF-16 text without a byte order mark: at least half of the code units have a zero byte on
+/// the same side, as Latin text does. A stray NUL in UTF-8 text is not enough.
+fn bare_utf16(bytes: &[u8]) -> bool {
+    let units = bytes.len() / 2;
+    let zeros = |side: usize| bytes.chunks_exact(2).filter(|unit| unit.get(side) == Some(&0)).count();
+    units > 0 && (zeros(0) * 2 >= units || zeros(1) * 2 >= units)
 }
 
 fn sniff(name: &str, text: &str) -> Delimiter {
