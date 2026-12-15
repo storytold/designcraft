@@ -12043,6 +12043,28 @@ fn degenerate_frame_outlines_compose_without_panicking() {
 }
 
 #[test]
+fn cache_recomposes_when_conditions_note_options_or_type_settings_change() {
+    let (mut d, sid, _) = doc_with("Hello hidden", Rect::new(0.0, 0.0, 300.0, 300.0), ParaAttrs::default());
+    let cache = Cache::new();
+    let mut prev = cache.get(&d, sid, None);
+    let changed = |cache: &Cache, d: &Document, prev: &mut Arc<ComposedStory>, what: &str| {
+        let next = cache.get(d, sid, None);
+        assert!(!Arc::ptr_eq(prev, &next), "{what} kept the cached composition");
+        *prev = next;
+    };
+    d.conditions.push(designcraft_doc::Condition { name: "C".into(), color: [255, 0, 0], visible: false });
+    changed(&cache, &d, &mut prev, "conditions");
+    d.footnote_options.start_at += 1;
+    changed(&cache, &d, &mut prev, "footnote options");
+    d.endnote_options.start_at += 1;
+    changed(&cache, &d, &mut prev, "endnote options");
+    d.settings.advanced_type.superscript_size += 10.0;
+    changed(&cache, &d, &mut prev, "advanced type");
+    d.settings.glyph_fallback = !d.settings.glyph_fallback;
+    changed(&cache, &d, &mut prev, "glyph fallback");
+}
+
+#[test]
 fn cache_recomposes_when_the_baseline_grid_changes() {
     let para = ParaAttrs { grid_align: Some(GridAlign::AllLines), ..Default::default() };
     let (mut d, sid, _) = doc_with(LOREM, Rect::new(0.0, 0.0, 200.0, 600.0), para);

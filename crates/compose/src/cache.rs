@@ -169,6 +169,20 @@ fn doc_signature(doc: &Document) -> u64 {
     let g = &doc.settings.baseline_grid;
     (doc.font_scope, g.relative_to == designcraft_doc::GridRelative::TopMargin, g.start.to_bits(), g.increment.to_bits()).hash(&mut h);
     outlines_hash(doc).hash(&mut h);
+    composition_inputs_hash(doc).hash(&mut h);
+    h.finish()
+}
+
+/// Document-wide inputs composition reads directly: hidden conditions, note options, and the
+/// advanced type settings.
+fn composition_inputs_hash(doc: &Document) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    format!("{:?}", doc.conditions).hash(&mut h);
+    format!("{:?}", doc.footnote_options).hash(&mut h);
+    format!("{:?}", doc.endnote_options).hash(&mut h);
+    format!("{:?}", doc.settings.advanced_type).hash(&mut h);
+    doc.settings.glyph_fallback.hash(&mut h);
     h.finish()
 }
 
@@ -566,6 +580,7 @@ fn signature(doc: &Document, story: &Arc<Story>) -> (Vec<usize>, Vec<Arc<Item>>)
         usize::from(designcraft_fonts::FontDb::global().system_fonts_cataloged()),
         usize::from(g.relative_to == designcraft_doc::GridRelative::TopMargin),
         outlines_hash(doc) as usize,
+        composition_inputs_hash(doc) as usize,
     ];
     sig.extend([g.start, g.increment].into_iter().flat_map(bits));
     let mut keep = Vec::new();
