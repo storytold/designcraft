@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use crate::DesignApp;
 use crate::app::file_dialogs::Bound;
 use crate::theme::semibold;
+use designcraft_geom::Unit;
 use std::ops::RangeInclusive;
 
 /// The Data Merge panel: the craft framework's controls.
@@ -35,22 +36,24 @@ struct NumberSpec {
     range: Option<RangeInclusive<f64>>,
     integer: bool,
     prefix: bool,
+    /// The ruler unit a length in points is shown in; `None` for a count.
+    length: Option<Unit>,
 }
 
 impl NumberSpec {
     /// A count, a record number or a limit: whole numbers, with the caption before the field.
     fn count(range: RangeInclusive<f64>) -> NumberSpec {
-        NumberSpec { range: Some(range), integer: true, prefix: true }
+        NumberSpec { range: Some(range), integer: true, prefix: true, length: None }
     }
 
     /// The record number in the navigation row: a whole number, with its caption after the field.
     fn record(range: RangeInclusive<f64>) -> NumberSpec {
-        NumberSpec { range: Some(range), integer: true, prefix: false }
+        NumberSpec { range: Some(range), integer: true, prefix: false, length: None }
     }
 
-    /// A measure in points, with the caption before the field: insets and spacing.
-    fn measure() -> NumberSpec {
-        NumberSpec { range: None, integer: false, prefix: true }
+    /// A length in points shown in the ruler unit `unit`, with the caption before the field: insets and spacing.
+    fn measure(unit: Unit) -> NumberSpec {
+        NumberSpec { range: None, integer: false, prefix: true, length: Some(unit) }
     }
 }
 
@@ -147,17 +150,27 @@ impl DataMergeControls {
 
     fn number(&self, ui: &mut egui::Ui, key: &str, name: &str, value: f64, spec: NumberSpec) -> MergeNumber {
         use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-        let NumberSpec { range, integer, prefix } = spec;
+        use craft_ui_widgets::runtime::env::{LengthUnits, UnitKind};
+        use craft_ui_widgets::text::NumberField;
+        let NumberSpec { range, integer, prefix, length } = spec;
         let id = self.id(ui, "number", key);
         let mut shown = None;
         craft_ui_widgets::layout_components::Row::new().id_salt(("datamerge-number", key)).show(ui, |ui, _| {
             if prefix {
                 craft_ui_widgets::display::Text::new(name.to_owned()).show(ui);
             }
-            let mut field = craft_ui_widgets::text::NumberField::new(name.to_owned(), Bind::given(Some(value)))
-                .id(id)
-                .enabled(self.enabled && ui.is_enabled())
-                .step(1.0);
+            let field = match length {
+                // Shown in the ruler unit, and reads mm, cm, in and pt ("5mm"); a ruler unit the framework has no kind for
+                // (picas, Q) shows in points.
+                Some(unit) => {
+                    let shown = crate::framework_transform::unit_kind(unit).unwrap_or(UnitKind::Points);
+                    let field = NumberField::length(name.to_owned(), Bind::given(Some(value)), LengthUnits::new(UnitKind::Points, shown, 72.0));
+                    // Points show up to three decimals, not the one the points kind rounds to.
+                    if shown == UnitKind::Points { field.max_decimals(3) } else { field }
+                }
+                None => NumberField::new(name.to_owned(), Bind::given(Some(value))).step(1.0),
+            };
+            let mut field = field.id(id).enabled(self.enabled && ui.is_enabled());
             if self.narrow_numbers {
                 field = field.sizing(craft_ui_widgets::contract::Sizing::Content);
             }
@@ -255,9 +268,10 @@ mod framework {
                 source.map(|s| s.rows.len()).unwrap_or(0),
                 st.doc.data_merge.options.clone(),
                 st.preview_record.unwrap_or(0),
+                (st.doc.settings.horizontal_units, st.doc.settings.vertical_units),
             )
         });
-        let Some((document, source_name, source_id, record_count, options, preview_record)) = snapshot else {
+        let Some((document, source_name, source_id, record_count, options, preview_record, units)) = snapshot else {
             note(ui, tr(&lang, "No data source"));
             return;
         };
@@ -375,7 +389,8 @@ mod framework {
                 let mut insets = options.insets;
                 let mut insets_changed = false;
                 for (i, label) in ["Top", "Right", "Bottom", "Left"].iter().enumerate() {
-                    if let Some(value) = controls.number(ui, label, tr(&lang, label), insets[i], NumberSpec::measure()).value {
+                    let unit = if i % 2 == 0 { units.1 } else { units.0 };
+                    if let Some(value) = controls.number(ui, label, tr(&lang, label), insets[i], NumberSpec::measure(unit)).value {
                         insets[i] = value;
                         insets_changed = true;
                     }
@@ -384,11 +399,11 @@ mod framework {
                     commands.push(("data.options", json!({"insets": insets})));
                 }
                 if let Some(spacing) =
-                    controls.number(ui, "column-spacing", tr(&lang, "Column spacing"), options.column_spacing, NumberSpec::measure()).value
+                    controls.number(ui, "column-spacing", tr(&lang, "Column spacing"), options.column_spacing, NumberSpec::measure(units.0)).value
                 {
                     commands.push(("data.options", json!({"columnSpacing": spacing})));
                 }
-                let row_spacing = controls.number(ui, "row-spacing", tr(&lang, "Row spacing"), options.row_spacing, NumberSpec::measure());
+                let row_spacing = controls.number(ui, "row-spacing", tr(&lang, "Row spacing"), options.row_spacing, NumberSpec::measure(units.1));
                 if let Some(spacing) = row_spacing.value {
                     commands.push(("data.options", json!({"rowSpacing": spacing})));
                 }

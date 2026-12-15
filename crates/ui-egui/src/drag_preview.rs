@@ -18,6 +18,7 @@ struct Key {
     scale: f64,
     opts: RenderOptions,
     colour: u64,
+    links: u64,
     font_cataloged: bool,
 }
 impl Key {
@@ -28,6 +29,7 @@ impl Key {
             && self.scale == other.scale
             && self.opts == other.opts
             && self.colour == other.colour
+            && self.links == other.links
             && self.font_cataloged == other.font_cataloged
     }
 }
@@ -135,6 +137,7 @@ impl Preview {
                 && self.ready()
                 && self.key.as_ref().is_some_and(|key| {
                     key.colour == designcraft_color::cms::generation()
+                        && key.links == designcraft_doc::asset_data::link_generation()
                         && key.font_cataloged == designcraft_fonts::FontDb::global().system_fonts_cataloged()
                 })
             {
@@ -176,6 +179,7 @@ impl Preview {
                 scale: scale.min(1.0),
                 opts,
                 colour: designcraft_color::cms::generation(),
+                links: designcraft_doc::asset_data::link_generation(),
                 font_cataloged: designcraft_fonts::FontDb::global().system_fonts_cataloged(),
             };
             if self.key.as_ref().is_none_or(|old| !old.same(&key)) {
@@ -404,6 +408,7 @@ mod tests {
                 scale: 1.0,
                 opts: RenderOptions::default(),
                 colour: designcraft_color::cms::generation() ^ (1 << 63),
+                links: designcraft_doc::asset_data::link_generation(),
                 font_cataloged: designcraft_fonts::FontDb::global().system_fonts_cataloged(),
             }),
             ..Default::default()

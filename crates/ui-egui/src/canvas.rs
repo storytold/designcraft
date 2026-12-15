@@ -18,6 +18,7 @@ mod caret;
 mod column_guides;
 mod frames;
 mod guides;
+mod hidden_marks;
 mod ime;
 mod input;
 mod page_decor;
@@ -25,6 +26,7 @@ mod place_cursor;
 mod render;
 mod rulers;
 mod scroll;
+mod swatch_drop;
 mod text_overlay;
 mod tool_overlays;
 mod view;
@@ -63,7 +65,7 @@ use scroll::{mods, navigation_space, scrollbars, spring_zoom_mode};
 pub use text_overlay::selected_text;
 use text_overlay::{draw_dynamic_spelling, draw_hidden_characters};
 #[cfg(test)]
-use text_overlay::{draw_text_selection, frame_hidden_marks, hidden_marks};
+use text_overlay::{draw_text_selection, hidden_character_marks};
 use tool_overlays::draw_tool_overlays;
 pub(crate) use view::page_in_view;
 use view::present_fit;
@@ -275,6 +277,50 @@ fn draw_link_badges(app: &mut DesignApp, ctx: &egui::Context, painter: &egui::Pa
     }
 }
 
+/// Choose retained layers or refresh the canvas texture for this interaction.
+fn update_canvas_texture(app: &mut DesignApp, ctx: &egui::Context, rect: Rect, xf: &Xf, layout: &CanvasLayout, preview: bool) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let interacting = st.interaction.is_some();
+    // A preview transaction retains the source snapshot; cursor/snapping overlays keep reading
+    // the live geometry, while image pixels can move without repainting the whole page.
+    if app.canvas.drag_active && !interacting {
+        app.canvas.defer_full = true;
+    }
+    app.canvas.drag_active = interacting;
+    let viewport = DRect::new(xf.origin.x, xf.origin.y, xf.origin.x + rect.width() as f64 / xf.zoom, xf.origin.y + rect.height() as f64 / xf.zoom);
+    let opts = screen_options(app, layout, preview, ctx.pixels_per_point() as f64);
+    let warm =
+        app.canvas.pending.is_none() && app.canvas.shown_doc.as_ref().is_some_and(|d| std::sync::Arc::ptr_eq(d, &st.doc)) && !app.canvas.defer_full;
+    let retained = app.canvas.drag.update(
+        st,
+        ctx,
+        crate::drag_preview::Update {
+            placed: layout.slots.iter().map(|s| designcraft_render::Placed { spread: s.spread, xf: s.xf }).collect(),
+            viewport,
+            scale: xf.zoom * ctx.pixels_per_point() as f64,
+            opts,
+            cache: app.session.cache.clone(),
+            warm,
+            hold: app.canvas.defer_full,
+            enabled: !app.ui.proof_colors && app.ui.separations.is_none() && !app.ui.document_grid,
+        },
+    );
+    if retained {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(worker) = &app.canvas.worker {
+            worker.cancel();
+        }
+        app.canvas.pending = None;
+        app.canvas.pending_doc = None;
+    }
+    // An immediate click-and-drag may beat background preparation. Keep the image moving
+    // using the draft path until the retained layers are ready, rather than freezing it.
+    if !retained || !app.canvas.drag.ready() {
+        render_texture(app, ctx, rect, xf, layout, preview);
+    }
+    retained
+}
+
 /// Lay out the canvas, scrollbars and rulers, presentation mode, fit/view state, input handling and painting.
 pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
@@ -320,6 +366,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             fit(app, rect, "spread");
         }
         handle_input(app, ui, &resp, rect);
+        swatch_drop::take(app, ui, rect, screen);
         view::follow_caret(app, ui.ctx(), rect);
     }
     if bars {
@@ -359,43 +406,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     if !interacting {
         request_page_previews(&mut app.canvas.previews, app.session.cache.clone(), ui.ctx(), &layout, &xf, screen);
     }
-    // A preview transaction retains the source snapshot; cursor/snapping overlays keep reading
-    // the live geometry, while image pixels can move without repainting the whole page.
-    if app.canvas.drag_active && !interacting {
-        app.canvas.defer_full = true;
-    }
-    app.canvas.drag_active = interacting;
-    let viewport = DRect::new(xf.origin.x, xf.origin.y, xf.origin.x + rect.width() as f64 / xf.zoom, xf.origin.y + rect.height() as f64 / xf.zoom);
-    let opts = screen_options(app, &layout, preview, ui.ctx().pixels_per_point() as f64);
-    let warm =
-        app.canvas.pending.is_none() && app.canvas.shown_doc.as_ref().is_some_and(|d| std::sync::Arc::ptr_eq(d, &st.doc)) && !app.canvas.defer_full;
-    let retained = app.canvas.drag.update(
-        st,
-        ui.ctx(),
-        crate::drag_preview::Update {
-            placed: layout.slots.iter().map(|s| designcraft_render::Placed { spread: s.spread, xf: s.xf }).collect(),
-            viewport,
-            scale: xf.zoom * ui.ctx().pixels_per_point() as f64,
-            opts,
-            cache: app.session.cache.clone(),
-            warm,
-            hold: app.canvas.defer_full,
-            enabled: !app.ui.proof_colors && app.ui.separations.is_none() && !app.ui.document_grid,
-        },
-    );
-    if retained {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(worker) = &app.canvas.worker {
-            worker.cancel();
-        }
-        app.canvas.pending = None;
-        app.canvas.pending_doc = None;
-    }
-    // An immediate click-and-drag may beat background preparation. Keep the image moving
-    // using the draft path until the retained layers are ready, rather than freezing it.
-    if !retained || !app.canvas.drag.ready() {
-        render_texture(app, ui.ctx(), rect, &xf, &layout, preview);
-    }
+    let retained = update_canvas_texture(app, ui.ctx(), rect, &xf, &layout, preview);
     let draw_drag = app.canvas.drag.ready() && (retained || app.canvas.defer_full);
     if draw_drag {
         if preview {

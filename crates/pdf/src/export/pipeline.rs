@@ -145,10 +145,14 @@ pub(crate) fn mark_start(opts: &PdfOptions, bleed: [f64; 4]) -> f64 {
 }
 
 /// Whether an export is CMYK print output: transparency blends in CMYK, in the document's CMYK
-/// working space (which PDF/X also carries as its output intent). True when the document blends
-/// in CMYK, and always in PDF/X; PDF/A exports are RGB.
+/// working space or the Output destination when converting (which PDF/X also carries as its
+/// output intent). True when the document blends in CMYK, in PDF/X, and with an Output colour
+/// conversion; PDF/A exports are RGB.
 pub fn print_color(doc: &Document, opts: &PdfOptions) -> bool {
-    opts.standard != Standard::PdfA2b && (doc.settings.blend_space == designcraft_doc::BlendSpace::Cmyk || opts.standard.is_pdfx())
+    opts.standard != Standard::PdfA2b
+        && (doc.settings.blend_space == designcraft_doc::BlendSpace::Cmyk
+            || opts.standard.is_pdfx()
+            || opts.output.conversion != crate::ColorConversion::None)
 }
 
 /// Like [`export_pdf`], also returning warnings about approximated or dropped features.
@@ -211,6 +215,8 @@ fn export_with_form_fields(
     cms: &designcraft_color::cms::Cms,
     hide_field_text: bool,
 ) -> Result<ExportReport> {
+    crate::check_compression(&opts.compression)?;
+    crate::check_output(&opts.output)?;
     let sheets = sheets(doc, opts)?;
     let (version, archival) = match opts.standard {
         Standard::None => (PdfVersion::Pdf17, None),
@@ -220,13 +226,34 @@ fn export_with_form_fields(
     };
     let configuration = write::configuration(version, archival)?;
     let mut warnings = Vec::new();
+    // Output: colour conversion to a CMYK destination; PDF/A stays RGB.
+    let to_cmyk = match opts.standard {
+        Standard::PdfA2b if opts.output.conversion != crate::ColorConversion::None => {
+            warnings.push("PDF/A: Output colour conversion was left out (PDF/A exports are RGB)".to_string());
+            None
+        }
+        Standard::PdfA2b => None,
+        _ => crate::color_out::CmykConverter::with_source(&opts.output, std::sync::Arc::new(cms.clone()))?,
+    };
     let mut x1a_process = None;
     let (base, cmyk_icc) = if print_color(doc, opts) {
-        // An output intent only for PDF/X, as in InDesign.
-        let (settings, icc, warning) = crate::pdfx::print_settings_and_profile_with(cms, opts.standard.is_pdfx())?;
-        if opts.standard == Standard::PdfX1a {
-            let profile = crate::pdfx::output_profile(cms, warning.is_some());
-            let colors = cms.settings();
+        // An output intent only for PDF/X, as in InDesign; a converting export blends in, and
+        // names as its output intent, the destination.
+        let intent_cms = to_cmyk.as_ref().map_or(cms, |conv| conv.destination());
+        let (settings, icc, warning) = crate::pdfx::print_settings_and_profile_with(intent_cms, opts.standard.is_pdfx())?;
+        // The profile written then no longer names the space the colours were converted for.
+        let warning = match (warning, &to_cmyk) {
+            (Some(_), Some(conv)) => Some(format!(
+                "Output: the profile of the destination `{}` couldn't be written to the PDF, so the file names Coated FOGRA39 while its colours are for the destination",
+                conv.destination().settings().cmyk
+            )),
+            (warning, _) => warning,
+        };
+        // Without an Output conversion only: the converter turns every RGB colour into the
+        // destination's CMYK itself, from the same display RGB, intent and black point compensation.
+        if opts.standard == Standard::PdfX1a && to_cmyk.is_none() {
+            let profile = crate::pdfx::output_profile(intent_cms, warning.is_some());
+            let colors = intent_cms.settings();
             x1a_process = crate::pdfx1a::ProcessConversion::new(&profile, colors.intent, colors.bpc);
         }
         warnings.extend(warning);
@@ -260,6 +287,7 @@ fn export_with_form_fields(
         images: HashMap::new(),
         outputs: HashMap::new(),
         images_by_content: ImageContentCache::default(),
+        placed_widths: HashMap::new(),
         #[cfg(test)]
         image_conversions: 0,
         pdfs: HashMap::new(),
@@ -275,6 +303,7 @@ fn export_with_form_fields(
         fonts: HashMap::new(),
         reverse_cmaps: HashMap::new(),
         rgb_only: archival.is_some(),
+        to_cmyk,
         x1a_process,
         tags: Vec::new(),
         story_tags: HashMap::new(),
@@ -284,6 +313,8 @@ fn export_with_form_fields(
         text_area: None,
         para_tags: HashMap::new(),
     };
+    let views: Vec<(usize, Rect)> = sheets.iter().map(|sh| (sh.spread, sh.bleed)).collect();
+    ex.placed_widths = ex.placed_widths_on(&views);
     if ex.rgb_only {
         ex.warn("PDF/A: CMYK colours were converted to RGB (no CMYK output intent profile is available yet)");
     }

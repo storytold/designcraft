@@ -152,6 +152,14 @@ pub const FOOTNOTE_MARKS_STYLE: &str = "style";
 pub const MAX_FOOTNOTE_MARKS_LABEL: usize =
     1024 + designcraft_doc::MAX_CUSTOM_MARKS * (64 + 6 * (designcraft_doc::MAX_MARK_CHARS + designcraft_doc::MAX_MARK_STYLE_CHARS));
 
+/// The TOC style label (a `KeyValuePair` under the style's `Properties`) that marks a style export
+/// made for one table of contents' own settings rather than from a saved TOC style. Its value is
+/// the saved TOC style that table was made from, or empty.
+pub const GENERATED_TOC_STYLE_LABEL: &str = "designcraft.generatedTocStyle";
+/// The TOC style older exports wrote for the document's one table of contents, unlabelled and
+/// alone in the file: it imports as the default TOC style.
+pub const OLD_GENERATED_TOC_STYLE_ID: &str = "TOCStyle/Table of Contents";
+
 pub const PARA_BUILTINS: &[(&str, &str)] = &[("[No Paragraph Style]", "$ID/[No paragraph style]"), ("[Basic Paragraph]", "$ID/NormalParagraphStyle")];
 pub const CHAR_BUILTINS: &[(&str, &str)] = &[("[None]", "$ID/[No character style]")];
 pub const CELL_BUILTINS: &[(&str, &str)] = &[("[None]", "$ID/[None]")];

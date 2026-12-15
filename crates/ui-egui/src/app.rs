@@ -163,6 +163,7 @@ impl DesignApp {
             integrated_titlebar: false,
             custom_titlebar: false,
             window_maximized: false,
+            window_fitted: false,
             pending_window_commands: vec![],
             native_menu: false,
             native_shortcuts: Default::default(),
@@ -236,6 +237,9 @@ impl DesignApp {
             }
             let _ = designcraft_color::cms::set_active(&known);
         }
+        // Documents opened before the settings were applied (from the command line) have Detect
+        // Edges outlines traced under the defaults.
+        self.session.refresh_colour_outlines();
     }
 
     /// Queue and deadline work, run once per app callback.

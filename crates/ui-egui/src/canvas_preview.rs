@@ -26,6 +26,9 @@ impl Settings {
         // A coarse preview is cached until revision/settings change; its worker must finish
         // image decoding rather than caching a temporary canvas placeholder indefinitely.
         self.options.defer_images = false;
+        // A spread preview is thumbnail-sized. Let the renderer select an adequate
+        // linked proxy and fall back to the original when it cannot be used.
+        self.options.proxies = true;
         if self.options.quality == designcraft_render::DisplayQuality::High {
             self.options.quality = designcraft_render::DisplayQuality::Typical;
         }
@@ -113,6 +116,7 @@ pub(crate) struct Previews {
     clock: u64,
     pending: bool,
     colour: u64,
+    links: u64,
     font_cataloged: bool,
     pub rendered: u64,
     pub reused: u64,
@@ -144,11 +148,13 @@ impl Previews {
 
     pub fn begin(&mut self, uid: u64, revision: u64, doc: Arc<Document>, settings: Settings, ctx: &egui::Context) {
         let colour = designcraft_color::cms::generation();
+        let links = designcraft_doc::asset_data::link_generation();
         let font_cataloged = designcraft_fonts::FontDb::global().system_fonts_cataloged();
         if self.uid != uid
             || self.revision != revision
             || self.doc.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &doc))
             || self.settings.as_ref() != Some(&settings)
+            || self.links != links
             || self.colour != colour
             || self.font_cataloged != font_cataloged
         {
@@ -158,6 +164,7 @@ impl Previews {
             self.doc = Some(doc);
             self.settings = Some(settings);
             self.colour = colour;
+            self.links = links;
             self.font_cataloged = font_cataloged;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -261,6 +268,22 @@ mod tests {
         begin(&mut previews, &app, settings, &ctx);
         previews.accept(done(old, SpreadRef::Doc(0)), &ctx);
         assert!(previews.get(SpreadRef::Doc(0)).is_none(), "profile bytes can change while the selected profile name stays the same");
+    }
+
+    #[test]
+    fn restored_links_drop_cached_spreads_and_late_worker_pixels() {
+        let (app, ctx, settings) = fixture();
+        let mut previews = Previews::default();
+        begin(&mut previews, &app, settings.clone(), &ctx);
+        let old = previews.generation;
+        previews.accept(done(old, SpreadRef::Doc(0)), &ctx);
+        assert!(previews.get(SpreadRef::Doc(0)).is_some());
+        // Model a previous link state without changing the global counter in parallel tests.
+        previews.links = designcraft_doc::asset_data::link_generation() ^ (1 << 63);
+        begin(&mut previews, &app, settings, &ctx);
+        previews.accept(done(old, SpreadRef::Doc(1)), &ctx);
+        assert!(previews.get(SpreadRef::Doc(0)).is_none());
+        assert!(previews.get(SpreadRef::Doc(1)).is_none());
     }
 
     #[test]
