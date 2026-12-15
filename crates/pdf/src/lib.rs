@@ -26,8 +26,8 @@
 //!   colour weighted by alpha) and writes opaque colour and grey ones
 //!   as JPEG at the class's quality when its codec is `jpeg` ([`PdfOptions::compress_images`]:
 //!   quality 90 for `auto`); a JPEG is re-encoded only when downsampled or converted (below). CMYK
-//!   rasters keep their inks (TIFF, Photoshop, JPEG) and go in as CMYK JPEG when the colour
-//!   class's codec is `jpeg` and they are opaque, else lossless; PDF/A takes them as RGB. PDF/X-4 and PDF/A images are written without interpolation.
+//!   rasters keep their inks (TIFF, Photoshop, JPEG) and go in as CMYK JPEG when they are opaque
+//!   and the colour class's codec is `jpeg`, or `auto` with a JPEG source, else lossless; PDF/A takes them as RGB. PDF/X-4 and PDF/A images are written without interpolation.
 //!   In PDF/X-4 an RGB image without a PDF 1.6-compatible profile of its own carries sRGB
 //!   (`assets/icc/sRGB-v2-magic.icc`).
 //! - **Output colour conversion** ([`PdfOptions::output`]): Convert to Destination turns RGB
