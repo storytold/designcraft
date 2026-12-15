@@ -6,6 +6,7 @@ mod font_menu;
 pub use font_menu::{FontMenu, FontPick, SAMPLES as FONT_SAMPLES, font_menu_header, font_menu_list};
 pub mod datamerge;
 pub mod glyphs;
+pub mod hidden_characters;
 pub mod interactive;
 pub mod layers;
 pub mod library;

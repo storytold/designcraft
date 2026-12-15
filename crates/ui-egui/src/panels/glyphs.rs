@@ -17,6 +17,29 @@ struct State {
     style: String,
     query: String,
     recent: Vec<char>,
+    /// The character last clicked: the info line shows its name and code point.
+    selected: Option<char>,
+}
+
+/// The name of `c` in the Unicode character database, in words ("Latin Small Letter A"); empty when it has none.
+pub(crate) fn glyph_name(c: char) -> String {
+    let Some(name) = unicode_names2::name(c) else { return String::new() };
+    name.to_string()
+        .split(' ')
+        .map(|w| {
+            let mut cs = w.chars();
+            cs.next().map(|f| f.to_string() + &cs.as_str().to_lowercase()).unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// "Name — U+0041" for the tooltip and the info line (the code point alone when the character has no name).
+fn glyph_label(c: char) -> String {
+    match glyph_name(c) {
+        n if n.is_empty() => format!("U+{:04X}", u32::from(c)),
+        n => format!("{n} — U+{:04X}", u32::from(c)),
+    }
 }
 
 // Only this panel's style, query and recent action faces. The exported grid and shared family
@@ -60,7 +83,7 @@ fn panel_recent(ui: &mut egui::Ui, language: &str, target: &Option<String>, c: c
 
     Button::new(recent_name(language, c))
         .painted(c.to_string())
-        .tooltip(format!("U+{:04X}", u32::from(c)))
+        .tooltip(glyph_label(c))
         .id_salt(("glyph_recent", target, c))
         .size(ControlSize::Sm)
         .show(ui)
@@ -106,6 +129,7 @@ fn show_contents(app: &mut DesignApp, ui: &mut egui::Ui) {
                 for c in st.recent.clone() {
                     if panel_recent(ui, &lang, &target, c) {
                         insert = Some(c);
+                        st.selected = Some(c);
                     }
                 }
             });
@@ -114,6 +138,13 @@ fn show_contents(app: &mut DesignApp, ui: &mut egui::Ui) {
         let (picked, shown) = framework_grid(ui, &lang, &db, scope, face, 320.0);
         insert = insert.or(picked);
         count = shown;
+        if picked.is_some() {
+            st.selected = picked;
+        }
+        let info = st.selected.map_or_else(|| crate::i18n::tr(&lang, "Click a glyph to see its name and code point").to_owned(), glyph_label);
+        let info = Text::new(info).role(TypeRole::Caption).sizing(Sizing::FillWidth).show(ui);
+        // A change of the selected glyph is announced.
+        ui.ctx().accesskit_node_builder(info.id, |b| b.set_live(egui::accesskit::Live::Polite));
         Text::new(crate::i18n::tr(&lang, "{count} glyphs — click to insert at the text cursor").replace("{count}", &shown.to_string()))
             .role(TypeRole::Caption)
             .shade(Shade::Muted)
@@ -232,7 +263,7 @@ pub fn grid(
             let (cx, cy) = (((p.x - r.min.x) / CELL).floor(), ((p.y - r.min.y) / CELL).floor());
             let cr = egui::Rect::from_min_size(r.min + vec2(cx * CELL, cy * CELL), vec2(CELL, CELL));
             ui.painter().rect_stroke(cr, 0.0, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
-            resp.clone().on_hover_text(format!("U+{:04X}", c as u32));
+            resp.clone().on_hover_text(glyph_label(c));
         }
         if resp.clicked()
             && let Some(c) = resp.interact_pointer_pos().and_then(cell_at)
@@ -270,10 +301,13 @@ pub(crate) fn framework_grid(
     let height = ((count as u32).div_ceil(cols) as f32 * CELL).min(max_height);
     let mut picked = None;
     Stack::new().id_salt(("glyph_scroll", family, style)).fill_width().scroll(Scroll::vertical()).room_height(height).show(ui, |ui, _| {
-        picked = picked.or(glyph_grid::GlyphGrid::new(crate::i18n::tr(language, "Glyphs").to_owned(), chars.clone(), cols, tex.clone())
+        let out = glyph_grid::GlyphGrid::new(crate::i18n::tr(language, "Glyphs").to_owned(), chars.clone(), cols, tex.clone())
             .id_salt("glyph_grid")
-            .show(ui)
-            .picked);
+            .show(ui);
+        if let Some(c) = out.hovered {
+            out.response.clone().on_hover_text(glyph_label(c));
+        }
+        picked = picked.or(out.picked);
     });
     (picked, count)
 }
@@ -307,6 +341,8 @@ pub(crate) mod glyph_grid {
     pub(crate) struct GlyphGridOutput {
         pub(crate) response: egui::Response,
         pub(crate) picked: Option<char>,
+        /// The character under the pointer.
+        pub(crate) hovered: Option<char>,
     }
 
     impl Outcome for GlyphGridOutput {
@@ -405,7 +441,8 @@ pub(crate) mod glyph_grid {
         }
 
         fn finish(self, cx: Cx<'_, Self>) -> GlyphGridOutput {
-            GlyphGridOutput { response: cx.response.clone(), picked: self.picked }
+            let hovered = cx.ctx.input(|i| i.pointer.hover_pos()).and_then(|p| self.cell_at(cx.rect, p));
+            GlyphGridOutput { response: cx.response.clone(), picked: self.picked, hovered }
         }
     }
 }

@@ -633,6 +633,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:window.panel|Character|{\"panel\": \"character\"}",
             "ui:window.panel|Conditional Text|{\"panel\": \"conditions\"}",
             "ui:window.panel|Glyphs|{\"panel\": \"glyphs\"}",
+            "ui:window.panel|Hidden Characters|{\"panel\": \"hiddenCharacters\"}",
             "ui:window.panel|Paragraph|{\"panel\": \"paragraph\"}",
             "ui:window.panel|Story|{\"panel\": \"story\"}",
             "ui:window.panel|Table|{\"panel\": \"table\"}",
