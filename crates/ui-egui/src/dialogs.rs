@@ -42,6 +42,7 @@ mod table_forms;
 pub(crate) mod table_layout_kit;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
+pub(crate) use table_forms::open_alternating_fills;
 
 #[derive(Clone, Debug)]
 pub(crate) struct MovePagesSource {
@@ -130,7 +131,7 @@ impl Dialog {
             "convertTextToTable" => json!({"columnSeparator": "tab", "rowSeparator": "paragraph", "columns": 1}),
             "convertTableToText" => json!({"columnSeparator": "tab", "rowSeparator": "paragraph"}),
             "insertXref" => json!({"linkTo": "paragraph", "style": "", "target": "", "format": ""}),
-            "findChange" => json!({"find": "", "change": "", "grep": false, "caseSensitive": false, "wholeWord": false, "scope": "document"}),
+            "findChange" => json!({"find": "", "change": "", "grep": false, "wholeWord": false, "scope": "document"}),
             "documentSetup" => json!({}),
             "pdfExport" => {
                 json!({
@@ -1709,13 +1710,14 @@ pub(crate) fn print_params(d: &Dialog) -> Value {
             marks[key] = json!(true);
         }
     }
+    let spreads = d.b("spreads");
     json!({
         "printer": if printer.is_empty() { Value::Null } else { json!(printer) },
         "copies": d.n("copies").unwrap_or(1.0).max(1.0) as u64,
         "pages": pages,
-        "sequence": print_choice(d, "sequence", json!("all")),
+        "sequence": if spreads { json!("all") } else { print_choice(d, "sequence", json!("all")) },
         "reverseOrder": d.b("reverseOrder"),
-        "spreads": d.b("spreads"),
+        "spreads": spreads,
         "scaling": print_choice(d, "scaling", json!("shrinkToFit")),
         "bleed": d.b("bleed"),
         "marks": marks,
@@ -2950,6 +2952,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "convertTextToTable" => crate::i18n::tr(&app.ui.language, "Convert Text to Table…").trim_end_matches('…').trim_end(),
         "convertTableToText" => crate::i18n::tr(&app.ui.language, "Convert Table to Text…").trim_end_matches('…').trim_end(),
         "cellOptions" | "diagonalLines" => crate::i18n::tr(&app.ui.language, "Cell Options"),
+        table_forms::ALTERNATING_FILLS_ID => crate::i18n::tr(&app.ui.language, "Table Options"),
         "createGuides" => crate::i18n::tr(&app.ui.language, "Create Guides"),
         "marginsAndColumns" => crate::i18n::tr(&app.ui.language, "Margins and Columns"),
         "textFrameOptions" => crate::i18n::tr(&app.ui.language, "Text Frame Options"),
@@ -3191,14 +3194,16 @@ pub fn diagonal_lines_dialog(app: &mut DesignApp, params: Value) -> Result<Dialo
     Ok(d)
 }
 
-/// Where the document a Diagonal Lines dialog opened in is now.
+/// Where the document a dialog that targets cells or a table opened in is now (Diagonal Lines,
+/// Alternating Fills): the dialog keeps `fields["document"]` (uid and identity epoch) and its
+/// `contents`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum DiagonalLinesDocument {
+pub(super) enum DialogDocument {
     /// Active and unchanged since the dialog opened.
     Ready,
     /// Open, but another document is active.
     Inactive,
-    /// Active, but edited since the dialog opened: the saved cell range may name other cells.
+    /// Active, but edited since the dialog opened: the saved cell range or table may name others.
     Changed,
     /// Closed or reverted.
     Gone,
@@ -3206,32 +3211,32 @@ enum DiagonalLinesDocument {
 
 /// An edit gives the document new contents, and a selection change keeps them. The dialog holds
 /// the contents it opened with, so no new contents can take their address while it is open.
-fn diagonal_lines_document(app: &DesignApp, d: &Dialog) -> DiagonalLinesDocument {
+pub(super) fn dialog_document(app: &DesignApp, d: &Dialog) -> DialogDocument {
     let saved = d.fields.get("document");
     let get = |k: &str| saved.and_then(|s| s.get(k)).and_then(Value::as_u64);
     let (Some(uid), Some(epoch), Some(contents)) = (get("uid"), get("epoch"), d.contents.as_ref()) else {
-        return DiagonalLinesDocument::Gone;
+        return DialogDocument::Gone;
     };
     let Some(i) = app.session.documents().iter().position(|st| st.uid == uid && st.identity_epoch == epoch) else {
-        return DiagonalLinesDocument::Gone;
+        return DialogDocument::Gone;
     };
     if app.session.active_index() != Some(i) {
-        DiagonalLinesDocument::Inactive
+        DialogDocument::Inactive
     } else if !std::sync::Arc::ptr_eq(&app.session.documents()[i].doc, contents) {
-        DiagonalLinesDocument::Changed
+        DialogDocument::Changed
     } else {
-        DiagonalLinesDocument::Ready
+        DialogDocument::Ready
     }
 }
 
 /// Apply the Diagonal Lines fields that differ from the cells' values, as one `table.setCell`
 /// on the cells the dialog opened for, in the document it opened in.
 fn confirm_diagonal_lines(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
-    match diagonal_lines_document(app, d) {
-        DiagonalLinesDocument::Ready => {}
-        DiagonalLinesDocument::Inactive => return Err("Diagonal Lines: the document the dialog opened in is not the active document".into()),
-        DiagonalLinesDocument::Changed => return Err("Diagonal Lines: the document changed while the dialog was open".into()),
-        DiagonalLinesDocument::Gone => return Err("Diagonal Lines: the document the dialog opened in was closed or reverted".into()),
+    match dialog_document(app, d) {
+        DialogDocument::Ready => {}
+        DialogDocument::Inactive => return Err("Diagonal Lines: the document the dialog opened in is not the active document".into()),
+        DialogDocument::Changed => return Err("Diagonal Lines: the document changed while the dialog was open".into()),
+        DialogDocument::Gone => return Err("Diagonal Lines: the document the dialog opened in was closed or reverted".into()),
     }
     let Some(Value::Object(cells)) = d.fields.get("cells") else {
         return Err("Diagonal Lines: the dialog has no target cells".into());
@@ -3303,10 +3308,15 @@ pub fn cancel(app: &mut DesignApp) {
     }
 }
 
+/// Find/Change's Case Sensitive: until it is chosen, on for GREP and off for text.
+fn find_case_sensitive(d: &Dialog) -> bool {
+    d.fields.get("caseSensitive").and_then(Value::as_bool).unwrap_or_else(|| d.b("grep"))
+}
+
 fn find_change_params(d: &Dialog) -> Value {
     let mut p = json!({
         "find": d.s("find"), "change": d.s("change"), "grep": d.b("grep"),
-        "caseSensitive": d.b("caseSensitive"), "wholeWord": d.b("wholeWord"), "scope": d.s("scope"),
+        "caseSensitive": find_case_sensitive(d), "wholeWord": d.b("wholeWord"), "scope": d.s("scope"),
     });
     if let Some(story) = d.fields.get("story") {
         p["story"] = story.clone();
@@ -3559,6 +3569,21 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             r
         }
+        table_forms::ALTERNATING_FILLS_ID => {
+            // On an error the dialog stays open to be corrected, unless the document it opened in was closed, reverted
+            // or edited.
+            let r = table_forms::confirm_alternating_fills(app, &d);
+            if let Err(e) = &r {
+                app.status(e.clone());
+                if matches!(dialog_document(app, &d), DialogDocument::Ready | DialogDocument::Inactive) {
+                    let mut d = d;
+                    d.fields.insert("status".into(), json!(e));
+                    d.announce_status = true;
+                    app.ui.dialog = Some(d);
+                }
+            }
+            r
+        }
         "cellOptions" => {
             // On an error the dialog stays open to be corrected.
             let r = confirm_cell_options(app, &d);
@@ -3574,7 +3599,7 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             let r = confirm_diagonal_lines(app, &d);
             if let Err(e) = &r {
                 app.status(e.clone());
-                if matches!(diagonal_lines_document(app, &d), DiagonalLinesDocument::Ready | DiagonalLinesDocument::Inactive) {
+                if matches!(dialog_document(app, &d), DialogDocument::Ready | DialogDocument::Inactive) {
                     app.ui.dialog = Some(d);
                 }
             }
