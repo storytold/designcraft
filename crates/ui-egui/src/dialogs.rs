@@ -1649,6 +1649,82 @@ pub fn open_pdf_export(app: &mut DesignApp) {
     app.ui.dialog = Some(d);
 }
 
+/// The pages of each of the book's documents, as the Book panel lists them (an unreadable document counts none; the
+/// export names it). None when the book can't be listed.
+fn book_chapter_pages(app: &mut DesignApp) -> Option<Vec<usize>> {
+    let listed = app.session.execute("book.list", &json!({})).ok()?;
+    Some(listed["documents"].as_array().into_iter().flatten().map(|d| d["pages"].as_u64().unwrap_or(0) as usize).collect())
+}
+
+/// The documents' page counts as they are now, for the book export about to ask where to save: the files may have been
+/// saved since the dialog was opened. When they differ, the dialog takes the new counts, and a range that now merges puts
+/// off what a merge can't keep, as editing the range would. A book that can't be listed leaves the counts as they were.
+fn refresh_book_chapter_counts(app: &mut DesignApp, d: &mut Dialog) {
+    let Some(counts) = book_chapter_pages(app) else { return };
+    if counts == book_chapter_counts(d) {
+        return;
+    }
+    d.fields.insert("chapterPages".into(), json!(counts));
+    if book_export_merges(d) {
+        keep_merge_options_off(d);
+    }
+    if let Some(Ok(merges)) = book_export_range(d) {
+        d.fields.insert("merging".into(), json!(merges));
+    }
+}
+
+/// The pages the Export PDF dialog asks for, as `file.exportPdf` and `book.exportPdf` take them (none: all).
+fn pdf_export_pages(d: &Dialog) -> Option<String> {
+    let pages = d.s("pages");
+    (!pages.trim().is_empty() && pages != "all").then_some(pages)
+}
+
+/// What the engine says of this book export's page range, for the documents' page counts the dialog was opened with:
+/// `Ok(true)` when it merges pages of several documents, which `book.exportPdf` can't do with a preset's standard or with
+/// tagging; `Ok(false)` when the pages are one document's own export; the engine's refusal when it rejects the range.
+/// None for a dialog that is not a book export's.
+pub(super) fn book_export_range(d: &Dialog) -> Option<Result<bool, String>> {
+    d.b("book").then(|| {
+        designcraft_engine::cmd::book::export_merges(&book_chapter_counts(d), &json!({"pages": pdf_export_pages(d)})).map_err(|e| e.to_string())
+    })
+}
+
+/// Whether this book export, with the page range typed so far, merges pages of several documents. A range the engine
+/// rejects is not one document's pages and not a merge: see [`book_export_range`].
+pub(super) fn book_export_merges(d: &Dialog) -> bool {
+    matches!(book_export_range(d), Some(Ok(true)))
+}
+
+/// The page counts of the documents the book export dialog was opened with.
+fn book_chapter_counts(d: &Dialog) -> Vec<usize> {
+    d.fields.get("chapterPages").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).map(|n| n as usize).collect()
+}
+
+/// What a merge keeps off: the preset (it sets a standard), the standard and tagging. Whether anything changed.
+pub(super) fn keep_merge_options_off(d: &mut Dialog) -> bool {
+    let before = d.fields.clone();
+    d.fields.insert("preset".into(), json!("Custom"));
+    d.fields.insert("standard".into(), json!("none"));
+    d.fields.insert("tagged".into(), json!(false));
+    d.fields != before
+}
+
+/// Book panel › Export to PDF: the Export PDF dialog, confirming to `book.exportPdf`. A range across several documents
+/// merges them, which keeps no preset, standard or tagging: they start off then, and the form keeps them off while
+/// the range stays so.
+pub fn open_book_pdf_export(app: &mut DesignApp) {
+    open_pdf_export(app);
+    let counts = book_chapter_pages(app).unwrap_or_default();
+    if let Some(d) = app.ui.dialog.as_mut() {
+        d.fields.insert("book".into(), json!(true));
+        d.fields.insert("chapterPages".into(), json!(counts));
+        // What File › Export PDF remembers is not the book's: no preset's standard, no standard, no tagging, whether or
+        // not the range merges. They are chosen again, for a range that takes them.
+        keep_merge_options_off(d);
+        d.fields.insert("merging".into(), json!(book_export_merges(d)));
+    }
+}
+
 /// File › Export EPUB…: the EPUB Export Options dialog, seeded from the document's Split
 /// Document setting.
 pub fn open_epub_export(app: &mut DesignApp) {
@@ -4188,40 +4264,44 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 app.ui.dialog = Some(d);
                 return Err(e);
             }
-            // Remember the last-used options; `pages` and `title` are per-job and not persisted.
-            app.ui.pdf_export.preset = d.s("preset");
-            app.ui.pdf_export.standard = d.s("standard");
-            let pe = &mut app.ui.pdf_export;
-            pe.compress_images = false;
-            pe.color_downsample = d.s("colorDownsample");
-            pe.color_ppi = d.s("colorPpi");
-            pe.color_above = d.s("colorAbove");
-            pe.color_compression = d.s("colorCompression");
-            pe.color_quality = d.s("colorQuality");
-            pe.gray_downsample = d.s("grayDownsample");
-            pe.gray_ppi = d.s("grayPpi");
-            pe.gray_above = d.s("grayAbove");
-            pe.gray_compression = d.s("grayCompression");
-            pe.gray_quality = d.s("grayQuality");
-            pe.mono_downsample = d.s("monoDownsample");
-            pe.mono_ppi = d.s("monoPpi");
-            pe.mono_above = d.s("monoAbove");
-            pe.color_conversion = d.s("colorConversion");
-            pe.destination = d.s("destination");
-            app.ui.pdf_export.flatten = d.s("flatten");
-            app.ui.pdf_export.flatten_chosen = true;
-            app.ui.pdf_export.spreads = d.b("spreads");
-            app.ui.pdf_export.bleed = d.b("bleed");
-            app.ui.pdf_export.marks_crop = d.b("marksCrop");
-            app.ui.pdf_export.marks_bleed = d.b("marksBleed");
-            app.ui.pdf_export.marks_page_info = d.b("marksPageInfo");
-            app.ui.pdf_export.marks_weight = d.s("marksWeight");
-            app.ui.pdf_export.marks_offset = d.s("marksOffset");
-            app.ui.pdf_export.tagged = d.b("tagged");
+            // Remember the last-used options; `pages` and `title` are per-job and not persisted. A book
+            // export has its own dialog values and leaves what File › Export PDF remembers as it was:
+            // the preset and the settings it set belong together.
+            let book = d.b("book");
+            if !book {
+                app.ui.pdf_export.preset = d.s("preset");
+                app.ui.pdf_export.standard = d.s("standard");
+                let pe = &mut app.ui.pdf_export;
+                pe.compress_images = false;
+                pe.color_downsample = d.s("colorDownsample");
+                pe.color_ppi = d.s("colorPpi");
+                pe.color_above = d.s("colorAbove");
+                pe.color_compression = d.s("colorCompression");
+                pe.color_quality = d.s("colorQuality");
+                pe.gray_downsample = d.s("grayDownsample");
+                pe.gray_ppi = d.s("grayPpi");
+                pe.gray_above = d.s("grayAbove");
+                pe.gray_compression = d.s("grayCompression");
+                pe.gray_quality = d.s("grayQuality");
+                pe.mono_downsample = d.s("monoDownsample");
+                pe.mono_ppi = d.s("monoPpi");
+                pe.mono_above = d.s("monoAbove");
+                pe.color_conversion = d.s("colorConversion");
+                pe.destination = d.s("destination");
+                app.ui.pdf_export.flatten = d.s("flatten");
+                app.ui.pdf_export.flatten_chosen = true;
+                app.ui.pdf_export.spreads = d.b("spreads");
+                app.ui.pdf_export.bleed = d.b("bleed");
+                app.ui.pdf_export.marks_crop = d.b("marksCrop");
+                app.ui.pdf_export.marks_bleed = d.b("marksBleed");
+                app.ui.pdf_export.marks_page_info = d.b("marksPageInfo");
+                app.ui.pdf_export.marks_weight = d.s("marksWeight");
+                app.ui.pdf_export.marks_offset = d.s("marksOffset");
+                app.ui.pdf_export.tagged = d.b("tagged");
+            }
 
             let mut params = pdf_export_params(&d);
-            let pages = d.s("pages");
-            if !pages.trim().is_empty() && pages != "all" {
+            if let Some(pages) = pdf_export_pages(&d) {
                 params["pages"] = json!(pages);
             }
             let title = d.s("title");
@@ -4231,6 +4311,46 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             let doc_name = app.session.active().map(|st| st.doc.title.clone()).unwrap_or_default();
             if !title.is_empty() {
                 params["title"] = json!(title);
+            }
+            if book {
+                // The pages are counted as the files are now, not as the dialog found them. The options chosen are what
+                // the export is checked with, so a merge the files now make is refused, not exported without them.
+                let mut d = d;
+                refresh_book_chapter_counts(app, &mut d);
+                // A range the engine rejects is said now, in its words, not after a path is chosen.
+                if let Some(Err(message)) = book_export_range(&d) {
+                    let mut held = d;
+                    held.fields.insert("status".into(), json!(message));
+                    held.announce_status = true;
+                    app.ui.dialog = Some(held);
+                    return Err(message);
+                }
+                // Keep the dialog open, saying why, rather than ask where to save what the export would refuse.
+                // The engine's rule decides; the dialog says it in its own words, not as the key it names.
+                if designcraft_engine::cmd::book::check_export_merge(&book_chapter_counts(&d), &params).is_err() {
+                    let message = crate::i18n::tr(&app.ui.language, export_forms::MERGE_NOTE).to_string();
+                    let mut held = d;
+                    held.fields.insert("status".into(), json!(message));
+                    held.announce_status = true;
+                    app.ui.dialog = Some(held);
+                    return Err(message);
+                }
+                return app.ask_save("Book.pdf", Bound::App, move |app, path| {
+                    app.run("book.exportPdf", with_path(&params, "path", path))
+                        .inspect(|result| {
+                            // As file import: the engine's warnings, as it wrote them, in the status line.
+                            let warnings: Vec<&str> = result["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                            if !warnings.is_empty() {
+                                app.status(format!("{}: {}", crate::i18n::tr(&app.ui.language, "Book"), warnings.join("; ")));
+                            }
+                        })
+                        // As the Book panel's other actions: the status line keeps the "Book" prefix, and the failure is
+                        // reported here rather than returned to be shown again without it.
+                        .or_else(|e| {
+                            app.status_error("Book", e);
+                            Ok(Value::Null)
+                        })
+                });
             }
             let name = if !title.is_empty() {
                 format!("{title}.pdf")
