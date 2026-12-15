@@ -303,7 +303,7 @@ impl krilla::image::CustomImage for CmykImage {
         (self.0.width, self.0.height)
     }
     fn icc_profile(&self) -> Option<&[u8]> {
-        None
+        self.1.as_deref().map(Vec::as_slice)
     }
     fn color_space(&self) -> krilla::image::ImageColorspace {
         krilla::image::ImageColorspace::Cmyk

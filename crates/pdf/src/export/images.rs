@@ -253,12 +253,13 @@ pub(super) struct GreyImage {
     pub(super) icc: Option<Arc<Vec<u8>>>,
 }
 
-/// A CMYK raster as a krilla image: its samples are written unchanged as DeviceCMYK, like a
-/// CMYK JPEG's. An embedded ICC profile is left out, as it is for JPEGs: the inks are meant for
-/// the output intent's press, and tagging them with another CMYK profile would let a RIP
-/// convert 100% K to four-colour black.
+/// A CMYK raster as a krilla image: its samples are written unchanged as DeviceCMYK. A CMYK TIFF's
+/// or PSD's embedded ICC profile is left out: the inks are meant for the output intent's press,
+/// and tagging them with another CMYK profile would let a RIP convert 100% K to four-colour
+/// black. The profile (`.1`) is a CMYK JPEG's own, which its resampled inks keep as the JPEG
+/// passed through does.
 #[derive(Clone, Hash)]
-pub(super) struct CmykImage(pub(super) Arc<designcraft_images::CmykRaster>);
+pub(super) struct CmykImage(pub(super) Arc<designcraft_images::CmykRaster>, pub(super) Option<Arc<Vec<u8>>>);
 
 /// A CMYK TIFF as a DeviceCMYK image (see [`cmyk_inks`]). `None` when it can't be read as CMYK.
 pub(super) fn cmyk_tiff(data: &[u8], mode: RasterMode, c: &Compression) -> Option<OrientedImage> {
@@ -279,12 +280,12 @@ fn cmyk_inks(r: designcraft_images::CmykRaster, mode: RasterMode, c: &Compressio
     let plan = c.plan(Class::Color, (r.width, r.height), false);
     let quality = class_quality(&c.settings.color, false, false);
     let conv = c.to_cmyk.as_deref().filter(|v| v.converts_cmyk());
-    cmyk_image(r, Some(&plan), quality, conv, mode).map(OrientedImage::upright)
+    cmyk_image(r, None, Some(&plan), quality, conv, mode).map(OrientedImage::upright)
 }
 
 /// A CMYK JPEG: passed through (its inks as they are) unless it is downsampled or converted into
 /// another CMYK destination; then decoded and written again, at the colour class's quality or
-/// lossless.
+/// lossless. Inks that aren't converted keep the JPEG's own CMYK profile.
 fn cmyk_jpeg(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compression) -> Option<OrientedImage> {
     let pass = || passed_jpeg(data, mode);
     let conv = c.to_cmyk.as_deref().filter(|v| v.converts_cmyk());
@@ -301,14 +302,16 @@ fn cmyk_jpeg(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compression) -> Option<O
         c.unconverted.set(conv.is_some());
         return pass();
     };
-    cmyk_image(r, Some(&plan), class_quality(&c.settings.color, false, true), conv, mode).map(OrientedImage::upright)
+    let icc = if conv.is_none() { embedded_icc(data).filter(|p| is_cmyk_icc(p)) } else { None };
+    cmyk_image(r, icc, Some(&plan), class_quality(&c.settings.color, false, true), conv, mode).map(OrientedImage::upright)
 }
 
-/// Ink values (working CMYK) as a DeviceCMYK image: resampled per `plan`, through `conv`, then a
-/// CMYK JPEG at `quality` when opaque, else lossless with its alpha. `None` when the channels
-/// don't match the size.
+/// Ink values (working CMYK, or the CMYK profile `icc` when given) as a CMYK image: resampled per
+/// `plan`, through `conv`, then a CMYK JPEG at `quality` when opaque, else lossless with its alpha.
+/// `None` when the channels don't match the size.
 fn cmyk_image(
     mut r: designcraft_images::CmykRaster,
+    icc: Option<Vec<u8>>,
     plan: Option<&RasterPlan>,
     quality: Option<u8>,
     conv: Option<&crate::color_out::CmykConverter>,
@@ -339,11 +342,11 @@ fn cmyk_image(
     if let Some(q) = quality
         && r.alpha.is_none()
         && let Some(buf) = encode_cmyk_jpeg(&r, q)
-        && let Some(img) = jpeg(buf.into(), || None, mode)
+        && let Some(img) = encoded_jpeg(buf, icc.clone(), mode)
     {
         return Some(img);
     }
-    Image::from_custom(CmykImage(Arc::new(r)), mode.interpolate).ok()
+    Image::from_custom(CmykImage(Arc::new(r), icc.map(Arc::new)), mode.interpolate).ok()
 }
 
 /// Inks as a CMYK JPEG at `quality`, through the shared codecs: 4:4:4 (CMYK is never
@@ -698,7 +701,7 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
         // A converted raster is CMYK JPEG only at its class's own Image Quality: the legacy
         // `compressImages` alone never makes a CMYK raster JPEG.
         let quality = class_quality(&c.settings.color, false, is_jpeg);
-        return cmyk_image(conv.rgb_raster(&img.to_rgba8())?, None, quality, None, mode).map(OrientedImage::upright);
+        return cmyk_image(conv.rgb_raster(&img.to_rgba8())?, None, None, quality, None, mode).map(OrientedImage::upright);
     }
     // Neutral pixels go in as grey, unless that would drop the file's RGB profile.
     let grey = class != Class::Color && !own_icc.as_deref().is_some_and(is_rgb_icc);
@@ -1415,5 +1418,68 @@ mod recompress_tests {
         srgb_v44[8] = 4;
         srgb_v44[9] = 0x40;
         assert!(jpeg(bad_scan.into(), || Some(srgb_v44), mode).is_some());
+    }
+
+    /// The colour space `image` is written with: a device space's name, or `ICCBased` with its
+    /// profile's colour space signature (`ICCBased CMYK`).
+    fn written_space(image: Image) -> String {
+        use craft_pdf::syntax::object::{Array, Name, Object, Stream};
+        let mut pdf = krilla::Document::new();
+        let size = Size::from_wh(20.0, 20.0).unwrap();
+        let mut page = pdf.start_page_with(PageSettings::new(size));
+        let mut surface = page.surface();
+        surface.draw_image(image, size);
+        surface.finish();
+        page.finish();
+        let pdf = craft_pdf::syntax::Pdf::new(pdf.finish().unwrap()).unwrap();
+        let stream = pdf
+            .objects()
+            .into_iter()
+            .filter_map(|o| o.into_stream())
+            .filter(|s| s.dict().get::<Name>("Subtype").is_some_and(|n| n.as_str() == "Image"))
+            .max_by_key(|s| s.dict().get::<Stream<'_>>("SMask").is_some())
+            .unwrap();
+        if let Some(name) = stream.dict().get::<Name>("ColorSpace") {
+            return name.as_str().to_owned();
+        }
+        let space = stream.dict().get::<Array<'_>>("ColorSpace").unwrap();
+        let icc = space.iter::<Object<'_>>().nth(1).and_then(Object::into_stream).unwrap().decoded().unwrap().into_owned();
+        format!("ICCBased {}", String::from_utf8_lossy(&icc[16..20]).trim_end())
+    }
+
+    fn compression(settings: &crate::CompressionSettings, placed: f64) -> Compression<'_> {
+        Compression { settings, legacy_jpeg: false, placed: Some(placed), to_cmyk: None, rgb_only: false, unconverted: Default::default() }
+    }
+
+    /// A CMYK JPEG's own profile describes its inks whether they are passed through or
+    /// downsampled, as JPEG or lossless.
+    #[test]
+    fn a_downsampled_cmyk_jpeg_keeps_its_own_profile() {
+        // Marked v2.1, a version every PDF version this export writes takes.
+        let mut icc = designcraft_color::cms::icc_out::generic_cmyk_icc().unwrap().to_vec();
+        icc[8..10].copy_from_slice(&[2, 0x10]);
+        let r = designcraft_images::CmykRaster { width: 64, height: 64, cmyk: [0, 0, 0, 255].repeat(64 * 64), alpha: None };
+        let data = Arc::new(craft_image_codecs::jpeg_inks::jpeg_with_icc(&encode_cmyk_jpeg(&r, 90).unwrap(), &icc).unwrap());
+        let fmt = Some(craft_image_codecs::Format::Jpeg);
+        for tag_rgb in [false, true] {
+            let mode = RasterMode { interpolate: false, tag_rgb };
+            let unchanged = crate::CompressionSettings::default();
+            let kept = written_space(raster(&data, fmt, mode, &compression(&unchanged, 16.0)).unwrap().image);
+            assert_eq!(kept, "ICCBased CMYK", "tag_rgb {tag_rgb}");
+            for codec in [crate::ImageCodec::Jpeg, crate::ImageCodec::Zip] {
+                let color = crate::ImageCompression {
+                    downsample: crate::Downsample::Bicubic,
+                    ppi: 72.0,
+                    above_ppi: 72.0,
+                    compression: codec,
+                    ..Default::default()
+                };
+                let settings = crate::CompressionSettings { color, ..Default::default() };
+                // 64 px over 16 pt: 288 ppi.
+                let image = raster(&data, fmt, mode, &compression(&settings, 16.0)).unwrap().image;
+                assert!(image.size().0 < 64, "{codec:?}: downsampled");
+                assert_eq!(written_space(image), kept, "{codec:?}, tag_rgb {tag_rgb}");
+            }
+        }
     }
 }
