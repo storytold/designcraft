@@ -1,4 +1,4 @@
-//! Framework forms of Export PDF (with its presets), EPUB Export Options (with the cover picker) and Print. They edit the
+//! Framework forms of Export PDF (with its presets), EPUB Export Options (with the cover picker), Print and Print Booklet. They edit the
 //! drafts the native bodies edit; OK and Cancel go through the host's `confirm` and `cancel`, so the files written and the
 //! settings kept are what the native windows produced.
 
@@ -27,6 +27,8 @@ pub(crate) const EPUB_EXPORT: Form = Form::new(epub_export);
 pub(crate) const IMAGE_EXPORT: Form = Form::new(image_export);
 /// Print.
 pub(crate) const PRINT: Form = Form::new(print);
+/// Print Booklet.
+pub(crate) const PRINT_BOOKLET: Form = Form::new(print_booklet);
 
 /// How many characters wide a printer's mark measure (weight, offset) asks to be.
 const MARK_CHARS: u16 = 8;
@@ -457,6 +459,53 @@ fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     None
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Print Booklet
+
+/// Print Booklet: how pages pair up, the gap between them, and the paper each printer spread goes on.
+fn print_booklet(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    // The default orientation follows the Space Between Pages typed so far.
+    super::sync_booklet_orientation(app, d);
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+    let kinds = captioned(&lang, &[("saddleStitch", "2-up Saddle Stitch"), ("twoUpConsecutive", "2-up Consecutive")]);
+    let papers: Vec<(String, String)> = std::iter::once((String::new(), tr("Printer Spread Size")))
+        .chain(super::BOOKLET_PAPERS.iter().map(|p| ((*p).to_owned(), tr(p))))
+        .chain(std::iter::once(("custom".to_owned(), tr("Custom"))))
+        .collect();
+    let orientations = captioned(&lang, &[("portrait", "Portrait"), ("landscape", "Landscape")]);
+    Stack::new().id_salt("print_booklet").fill_width().show(ui, |ui, _| {
+        FieldGroup::new(tr("Print Booklet")).id_salt("print_booklet_fields").show(ui, |ui, _| {
+            field(ui, &tr("Booklet Type:"), "booklet_type", |ui| select(ui, d, "type", &tr("Booklet Type:"), &kinds, true));
+            field(ui, &tr("Space Between Pages:"), "booklet_gap", |ui| {
+                text_chars(ui, d, "spaceBetween", &tr("Space Between Pages:"), true, MARK_CHARS);
+            });
+        });
+        GroupBox::new(tr("Paper"), None).id_salt("print_booklet_paper").show(ui, |ui, _| {
+            FieldGroup::new(tr("Paper")).id_salt("print_booklet_paper_fields").show(ui, |ui, _| {
+                field(ui, &tr("Paper Size:"), "booklet_paper", |ui| select(ui, d, "paper", &tr("Paper Size:"), &papers, true));
+                let custom = d.s("paper") == "custom";
+                field(ui, &tr("Width:"), "booklet_paper_width", |ui| {
+                    text_chars(ui, d, "paperWidth", &tr("Width:"), custom, MARK_CHARS);
+                });
+                field(ui, &tr("Height:"), "booklet_paper_height", |ui| {
+                    text_chars(ui, d, "paperHeight", &tr("Height:"), custom, MARK_CHARS);
+                });
+                let chosen = !d.s("paper").is_empty();
+                field(ui, &tr("Orientation:"), "booklet_orientation", |ui| {
+                    select(ui, d, "orientation", &tr("Orientation:"), &orientations, chosen);
+                });
+            });
+            note(ui, &tr("Printer spreads larger than the paper are scaled down to fit, and each is centred on its sheet."));
+        });
+        let status = d.s("status");
+        if !status.is_empty() {
+            Text::new(tr(&status)).tone(Tone::Bad).sizing(Sizing::FillWidth).show(ui);
+        }
+    });
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::table_layout_kit as kit;
@@ -506,6 +555,30 @@ mod tests {
         drop(got);
         let kept = &h.state().ui.pdf_export;
         assert_eq!((kept.standard.as_str(), kept.tagged), ("x4", false));
+    }
+
+    /// File › Print Booklet… asks for the options first, and OK writes sheets of the paper size and orientation chosen.
+    #[test]
+    fn print_booklet_writes_sheets_of_the_chosen_paper() {
+        let (mut app, writes) = app_with_files("/tmp/designcraft-booklet.pdf");
+        app.run("app.printBooklet", json!({"paper": [500, 400], "type": "twoUpConsecutive"})).unwrap();
+        let d = app.ui.dialog.as_ref().expect("the options come first");
+        assert_eq!((d.s("paper"), d.s("type")), ("custom".to_owned(), "twoUpConsecutive".to_owned()), "a script's options fill the fields");
+        app.ui.dialog = None;
+        app.run("app.printBooklet", json!({"path": null})).unwrap();
+        let mut h = kit::harness(app);
+        let _ = h.get_by_role_and_label(Role::Dialog, "Print Booklet");
+        kit::pick(&mut h, "Paper Size:", "A4");
+        kit::pick(&mut h, "Orientation:", "Portrait");
+        kit::click(&mut h, BUTTON, "OK", 0);
+        h.state_mut().settle_dialogs();
+        let got = writes.lock().unwrap();
+        assert_eq!(got.len(), 1, "one file is written");
+        let sizes = designcraft_render::pdf_page_sizes(&got[0].1).expect("a PDF");
+        let a4 = designcraft_doc::build::PRESETS.iter().find(|p| p.name == "A4").unwrap();
+        for (w, h) in sizes {
+            assert!((w - a4.width).abs() < 0.5 && (h - a4.height).abs() < 0.5, "an A4 portrait sheet: {w} × {h}");
+        }
     }
 
     /// Export PDF › Compression edits each class's fields in the draft: every control is named by its label and its class,

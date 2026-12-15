@@ -691,13 +691,20 @@ fn pdf_reload_rejects_missing_page_without_edit() {
             "links.update" => json!({"asset": aid.0}),
             _ => json!({"asset": aid.0, "path": replacement.to_string_lossy()}),
         };
-        let err = s.execute(command, &params).unwrap_err();
-        assert!(err.to_string().contains("PDF page 2"), "{command}: {err}");
+        if command == "links.relinkFolder" {
+            // A folder relink skips the file it can't load and reports it.
+            let r = s.execute(command, &params).unwrap();
+            assert_eq!(r["relinked"], 0, "{r}");
+            assert!(r["failed"][0]["error"].as_str().is_some_and(|e| e.contains("PDF page 2")), "{r}");
+        } else {
+            let err = s.execute(command, &params).unwrap_err();
+            assert!(err.to_string().contains("PDF page 2"), "{command}: {err}");
+            assert_eq!(s.journal.len(), journal);
+        }
         let st = s.doc().unwrap();
         assert!(Arc::ptr_eq(&st.doc, &before), "{command}");
         assert_eq!(st.revision, revision);
         assert_eq!(st.history.undo.len(), undo);
-        assert_eq!(s.journal.len(), journal);
         assert!(designcraft_render::render_pdf_page(&st.doc.assets[&aid].data.load().unwrap(), 1, 64).is_some());
     }
     let _ = std::fs::remove_dir_all(dir);
