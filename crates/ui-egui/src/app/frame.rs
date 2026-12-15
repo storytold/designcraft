@@ -101,7 +101,7 @@ impl DesignApp {
         if self.window_fitted {
             return;
         }
-        let Some(maximize) = ctx.input(|i| opens_maximized(i.viewport())) else { return };
+        let Some(maximize) = ctx.input(|i| opens_maximized(i.viewport(), i.content_rect().size())) else { return };
         self.window_fitted = true;
         if maximize && !cfg!(any(target_os = "macos", target_arch = "wasm32")) {
             log::info!("the window doesn't fit its monitor, so it opens maximized");
@@ -227,13 +227,18 @@ fn split_panes(rect: egui::Rect) -> Option<(egui::Rect, egui::Rect, egui::Rect)>
     Some((first, line, second))
 }
 
-/// Whether a main window shown as `v` should be maximized because it doesn't fit its monitor less the taskbar: `None`
-/// until egui knows the monitor and the window. A window already maximized or full screen stays as it is.
-fn opens_maximized(v: &egui::ViewportInfo) -> Option<bool> {
+/// Whether a main window shown as `v`, with `content` points of content, should be maximized because it doesn't fit
+/// its monitor less the taskbar: `None` until egui knows the monitor. The window's outer size counts where egui knows
+/// it, else the content's (Wayland hides window positions, so egui reports no window rect there). A window already
+/// maximized or full screen stays as it is.
+fn opens_maximized(v: &egui::ViewportInfo, content: egui::Vec2) -> Option<bool> {
     let monitor = v.monitor_size.filter(|m| m.is_finite() && m.x > 0.0 && m.y > 0.0)?;
-    let window = v.outer_rect.or(v.inner_rect).filter(|r| r.is_finite())?;
+    let window = v.outer_rect.or(v.inner_rect).map_or(content, |r| r.size());
+    if !window.is_finite() || window.x <= 0.0 || window.y <= 0.0 {
+        return None;
+    }
     let plain = !v.maximized.unwrap_or(false) && !v.fullscreen.unwrap_or(false);
-    Some(plain && !craft_window_sdk::desktop::fits(window.size(), monitor))
+    Some(plain && !craft_window_sdk::desktop::fits(window, monitor))
 }
 
 /// The width of the line between the split view's panes, in points.
@@ -272,12 +277,15 @@ mod fit_tests {
     #[test]
     fn a_window_taller_than_its_monitor_opens_maximized() {
         let window = vec2(1440.0, 900.0);
-        // 1920 × 1080 px at 125 %: shorter than the window.
-        assert_eq!(opens_maximized(&shown(window, vec2(1536.0, 864.0))), Some(true));
+        let small = vec2(1536.0, 864.0); // 1920 × 1080 px at 125 %: shorter than the window.
+        assert_eq!(opens_maximized(&shown(window, small), window), Some(true));
         // Room for the window and the taskbar under it.
-        assert_eq!(opens_maximized(&shown(window, window + vec2(200.0, 200.0))), Some(false));
-        let maximized = ViewportInfo { maximized: Some(true), ..shown(window, vec2(1536.0, 864.0)) };
-        assert_eq!(opens_maximized(&maximized), Some(false));
-        assert_eq!(opens_maximized(&ViewportInfo { monitor_size: None, ..shown(window, window) }), None);
+        assert_eq!(opens_maximized(&shown(window, window + vec2(200.0, 200.0)), window), Some(false));
+        let maximized = ViewportInfo { maximized: Some(true), ..shown(window, small) };
+        assert_eq!(opens_maximized(&maximized, window), Some(false));
+        assert_eq!(opens_maximized(&ViewportInfo { monitor_size: None, ..shown(window, window) }, window), None);
+        // Wayland: no window rect, so the content's size decides.
+        let positionless = ViewportInfo { monitor_size: Some(small), ..Default::default() };
+        assert_eq!(opens_maximized(&positionless, window), Some(true));
     }
 }
