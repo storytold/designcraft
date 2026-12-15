@@ -7,7 +7,10 @@ use super::structure::{
     can_convert_rows, convert_from_text, convert_rows, convert_to_text, delete_cols, delete_rows, delete_table, insert, insert_col, insert_row,
     merge, split, unmerge,
 };
-use super::styles::{cell_style_apply, cell_style_create, cell_style_edit, table_style_apply, table_style_create, table_style_edit};
+use super::styles::{
+    cell_style_apply, cell_style_create, cell_style_delete, cell_style_edit, table_style_apply, table_style_create, table_style_delete,
+    table_style_edit,
+};
 use super::target::{edit_table, in_cell, in_table, in_table_or_ids, target};
 use super::{CommandSpec, RowKind, cmd, has_doc, has_text, json, ok};
 
@@ -47,6 +50,15 @@ fn style_specs() -> Vec<CommandSpec> {
             cell_style_edit
         ),
         cmd!(
+            "style.cell.delete",
+            "Delete Cell Style",
+            [],
+            None,
+            "{name, replaceWith?: cell style (default [None], which keeps the cells' look)} — its cells, the table styles naming it and the styles based on it take the replacement",
+            has_doc,
+            cell_style_delete
+        ),
+        cmd!(
             "style.table.create",
             "New Table Style…",
             [],
@@ -72,6 +84,15 @@ fn style_specs() -> Vec<CommandSpec> {
             "{name, …same as style.table.create} — tables using the style follow",
             has_doc,
             table_style_edit
+        ),
+        cmd!(
+            "style.table.delete",
+            "Delete Table Style",
+            [],
+            None,
+            "{name, replaceWith?: table style (default [Basic Table], which keeps the tables' look)} — its tables and the styles based on it take the replacement",
+            has_doc,
+            table_style_delete
         ),
     ]
 }
