@@ -363,7 +363,9 @@ fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
     let mut batch = ChapterBatch::new(b.documents.len(), "book.syncStyles")?;
     let paths = chapters(b)?;
     let src_path = paths.get(b.style_source).ok_or_else(|| bad("book.syncStyles", "the book is empty"))?;
-    let src = load(src_path)?;
+    // An IDML source's glyph bullets are read from its Document Fonts, as opening it reads them.
+    let fonts = super::file::document_fonts(src_path).0;
+    let src = load_in(src_path, fonts.as_ref().map_or(0, |scope| scope.0))?;
     let styles = src.styles.clone();
     let swatches = src.swatches.clone();
     drop(src);
