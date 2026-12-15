@@ -1939,6 +1939,12 @@ mod book_open_tests {
         d.fields.insert("page".into(), json!("2"));
         // OK changes the placement the dialog was opened for, even with the selection gone.
         app.session.doc_mut().unwrap().selection.items.clear();
+        let draft = app.ui.dialog.clone();
+        app.session.doc_mut().unwrap().revision += 1;
+        assert!(dialogs::confirm(&mut app).is_err(), "a document edited since the dialog opened refuses");
+        assert_eq!(page(&app), 0);
+        app.ui.dialog = draft;
+        app.session.doc_mut().unwrap().revision -= 1;
         dialogs::confirm(&mut app).unwrap();
         assert_eq!(page(&app), 1);
         assert!(app.session.journal.iter().any(|(c, p)| c == "object.pdfPage" && p["page"] == 2));

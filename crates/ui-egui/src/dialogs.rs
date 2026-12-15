@@ -3871,7 +3871,14 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 let index = target.map(|uid| app.session.documents().iter().position(|doc| doc.uid == uid));
                 let r = match index {
                     Some(None) => Err("The document this dialog was opened for has closed".to_string()),
-                    Some(Some(index)) => app.run("file.activate", json!({"index": index})).and_then(|_| app.run("object.pdfPage", params)),
+                    Some(Some(index)) => app.run("file.activate", json!({"index": index})).and_then(|_| {
+                        // Undo puts back the document's id counter, so a frame made after it can take a stored id.
+                        let revision = d.fields.get("revision").and_then(Value::as_u64);
+                        if revision.is_some() && revision != app.session.active().map(|doc| doc.revision) {
+                            return Err("The document changed while the dialog was open".to_string());
+                        }
+                        app.run("object.pdfPage", params)
+                    }),
                     None => app.run("object.pdfPage", params),
                 };
                 return match r {
