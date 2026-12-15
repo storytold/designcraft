@@ -5,13 +5,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use craft_pdf::syntax::Pdf;
+use craft_pdf::syntax::object::{Dict, Name, Object};
 use designcraft_color::{Color, ColorType, Swatch, SwatchValue};
 use designcraft_compose::Cache;
 use designcraft_doc::build::NewDocument;
 use designcraft_doc::{Content, Document, Fill, Item, ItemId, ParaFormat, SpreadRef};
 use designcraft_geom::Rect;
-use hayro_syntax::Pdf;
-use hayro_syntax::object::{Dict, Name, Object};
 
 use crate::tests::extract_text;
 use crate::{PdfOptions, ShadowMask, Standard, check_pdfx1a, export_pdf_with_report};
@@ -114,8 +114,8 @@ fn x1a_export_flattens_transparency_into_inks() {
     // The default Coated FOGRA39 is a registered condition: no (ICC v4) profile in the file.
     let pdf = Pdf::new(bytes.to_vec()).unwrap();
     let oi = pdfx_intent(&pdf);
-    assert_eq!(oi.get::<hayro_syntax::object::String<'_>>(b"OutputConditionIdentifier").unwrap().as_bytes(), b"FOGRA39");
-    assert_eq!(oi.get::<hayro_syntax::object::String<'_>>(b"RegistryName").unwrap().as_bytes(), b"http://www.color.org");
+    assert_eq!(oi.get::<craft_pdf::syntax::object::String<'_>>(b"OutputConditionIdentifier").unwrap().as_bytes(), b"FOGRA39");
+    assert_eq!(oi.get::<craft_pdf::syntax::object::String<'_>>(b"RegistryName").unwrap().as_bytes(), b"http://www.color.org");
     assert!(!oi.contains_key(b"DestOutputProfile"), "no destination profile");
     let profiles = pdf.objects().into_iter().filter(|o| matches!(o, Object::Stream(s) if s.dict().get::<i32>(b"N") == Some(4))).count();
     assert_eq!(profiles, 0, "the profile is left out of the file");
@@ -144,7 +144,7 @@ fn x1a_export_flattens_transparency_into_inks() {
 fn pdfx_intent<'a>(pdf: &'a Pdf) -> Dict<'a> {
     let xref = pdf.xref();
     let catalog = xref.get::<Dict<'_>>(xref.root_id()).unwrap();
-    let intents = catalog.get::<hayro_syntax::object::Array<'_>>(b"OutputIntents").unwrap();
+    let intents = catalog.get::<craft_pdf::syntax::object::Array<'_>>(b"OutputIntents").unwrap();
     intents.iter::<Dict<'_>>().find(|oi| oi.get::<Name<'_>>(b"S").is_some_and(|s| s.as_ref() == b"GTS_PDFX")).unwrap()
 }
 
@@ -195,6 +195,26 @@ fn assemble(objects: &[Vec<u8>]) -> Vec<u8> {
     }
     out.extend_from_slice(format!("trailer\n<</Size {}/Root 1 0 R/Info 6 0 R>>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
     out
+}
+
+/// Adding DisplayDocTitle keeps PDF/X-1a findings the same as before the incremental update.
+#[test]
+fn x1a_checks_preserve_findings_after_the_title_preference_update() {
+    let valid = tiny_x1a("/Resources<<>>", "0 0 0 1 k");
+    let mut invalid =
+        tiny_objects("/Resources<<>>", "1 0 0 rg 0 0 10 10 re f", "/OutputConditionIdentifier(Custom)/DestOutputProfile 4 0 R", &icc_header(2));
+    invalid[5] = b"<</GTS_PDFXConformance(PDF/X-3:2003)/Trapped/False>>".to_vec();
+    let valid_findings = craft_prepress::pdfx1a::check_pdfx1a(&valid);
+    assert!(valid_findings.is_empty(), "{valid_findings:?}");
+    let invalid = assemble(&invalid);
+    let invalid_findings = craft_prepress::pdfx1a::check_pdfx1a(&invalid);
+    for diagnostic in ["PDF/X-1:2003", "PDF/X-1a:2003", "DeviceRGB"] {
+        assert!(invalid_findings.iter().any(|finding| finding.contains(diagnostic)), "{invalid_findings:?}");
+    }
+    for (before, expected) in [(valid, valid_findings), (invalid, invalid_findings)] {
+        let updated = crate::transitions::display_document_title(&before).unwrap();
+        assert_eq!(check_pdfx1a(&updated), expected);
+    }
 }
 
 /// The X-1a checks refuse soft masks, constant opacity, blend modes, transparency groups, RGB
@@ -317,6 +337,74 @@ fn x1a_dropped_inks_warning_says_they_wont_print() {
     let warnings = crate::pdfx1a::flatten_warnings(&totals, 300.0);
     assert!(warnings.iter().any(|w| w.contains("3 tint(s)") && w.contains("dropped and won't print")), "{warnings:?}");
     assert!(warnings.iter().all(|w| !w.contains("converted to process")), "{warnings:?}");
+}
+
+/// The `k` (DeviceCMYK fill) operands of the first page's content, in order.
+fn cmyk_fills(bytes: &[u8]) -> Vec<Vec<f32>> {
+    let pdf = Pdf::new(bytes.to_vec()).unwrap();
+    let pages = pdf.pages();
+    let content = pages.iter().next().unwrap().page_stream().unwrap().to_vec();
+    let text = String::from_utf8_lossy(&content);
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    tokens
+        .iter()
+        .enumerate()
+        .filter(|(i, t)| **t == "k" && *i >= 4)
+        .map(|(i, _)| tokens[i - 4..i].iter().map(|s| s.parse().unwrap()).collect())
+        .collect()
+}
+
+/// An RGB fill converts into the output intent's CMYK with black point compensation when the
+/// colour settings ask for it (#2570): the issue's blue and a dark grey print with less ink than
+/// without it.
+#[test]
+fn x1a_converts_rgb_fills_with_black_point_compensation() {
+    use designcraft_color::cms::{Cms, ColorSettings};
+    let mut d = Document::new(&NewDocument::default());
+    d.swatches.push(Swatch::color("Blue", Color::rgb(40.0 / 255.0, 60.0 / 255.0, 180.0 / 255.0)));
+    d.swatches.push(Swatch::color("Shadow", Color::rgb(30.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0)));
+    add(&mut d, Rect::new(72.0, 72.0, 172.0, 172.0), "Blue", |_| {});
+    add(&mut d, Rect::new(272.0, 72.0, 372.0, 172.0), "Shadow", |_| {});
+    let opts = PdfOptions { standard: Standard::PdfX1a, ..PdfOptions::default() };
+    let fills = |bpc: bool| {
+        let cms = Cms::new(&ColorSettings { bpc, ..ColorSettings::default() }).unwrap();
+        let r = crate::export::export_pdf_with_cms(&d, &Cache::new(), &opts, &cms).unwrap();
+        assert_eq!(check_pdfx1a(&r.bytes), Vec::<String>::new(), "bpc {bpc}");
+        let fills = cmyk_fills(&r.bytes);
+        assert_eq!(fills.len(), 2, "bpc {bpc}: {fills:?}");
+        fills
+    };
+    let (with, without) = (fills(true), fills(false));
+    for (with, without) in with.iter().zip(&without) {
+        assert_ne!(with, without, "black point compensation changed nothing");
+        let ink = |c: &Vec<f32>| c.iter().sum::<f32>();
+        assert!(ink(with) < ink(without), "with {with:?}, without {without:?}");
+    }
+}
+
+/// An RGB fill converts into the output intent's CMYK with the rendering intent of the colour
+/// settings (#2579): perceptual and absolute colorimetric don't print relative colorimetric's
+/// numbers.
+#[test]
+fn x1a_converts_rgb_fills_with_the_rendering_intent() {
+    use designcraft_color::cms::{Cms, ColorSettings, Intent};
+    let mut d = Document::new(&NewDocument::default());
+    d.swatches.push(Swatch::color("Blue", Color::rgb(40.0 / 255.0, 60.0 / 255.0, 180.0 / 255.0)));
+    add(&mut d, Rect::new(72.0, 72.0, 172.0, 172.0), "Blue", |_| {});
+    let opts = PdfOptions { standard: Standard::PdfX1a, ..PdfOptions::default() };
+    let fills = |intent: Intent| {
+        let cms = Cms::new(&ColorSettings { intent, bpc: false, ..ColorSettings::default() }).unwrap();
+        let r = crate::export::export_pdf_with_cms(&d, &Cache::new(), &opts, &cms).unwrap();
+        assert_eq!(check_pdfx1a(&r.bytes), Vec::<String>::new(), "{intent:?}");
+        let fills = cmyk_fills(&r.bytes);
+        assert_eq!(fills.len(), 1, "{intent:?}: {fills:?}");
+        fills
+    };
+    let relative = fills(Intent::RelativeColorimetric);
+    let perceptual = fills(Intent::Perceptual);
+    let absolute = fills(Intent::AbsoluteColorimetric);
+    assert_ne!(perceptual, relative, "perceptual");
+    assert_ne!(absolute, relative, "absolute colorimetric");
 }
 
 /// The output intent and the identification are read as objects: whitespace between tokens (as

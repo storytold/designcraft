@@ -95,6 +95,11 @@ pub struct XrefValues {
 
 /// Expand a format definition.
 pub fn expand(definition: &str, v: &XrefValues) -> String {
+    expand_within(definition, v, usize::MAX).unwrap_or_default()
+}
+
+/// [`expand`], giving up (`None`) once the text is over `max` bytes.
+pub fn expand_within(definition: &str, v: &XrefValues, max: usize) -> Option<String> {
     let mut out = String::new();
     let mut rest = definition;
     while let Some(i) = rest.find('<') {
@@ -131,9 +136,12 @@ pub fn expand(definition: &str, v: &XrefValues) -> String {
             _ => out.push_str(&rest[i..i + j + 1]),
         }
         rest = &rest[i + j + 1..];
+        if out.len() > max {
+            return None;
+        }
     }
     out.push_str(rest);
-    typographic_quotes(&out)
+    Some(typographic_quotes(&out)).filter(|s| s.len() <= max)
 }
 
 /// Byte index of the `>` that ends the tag starting at `s`, skipping quoted attribute values.
@@ -280,7 +288,14 @@ impl Story {
             } else if mark == crate::endnotes::NOTE_MARK {
                 self.editorial.drain(k..(k + n).min(self.editorial.len()));
             } else {
+                let removed: std::collections::HashSet<_> = self.objects[k..(k + n).min(self.objects.len())].iter().map(|o| o.item.id).collect();
                 self.objects.drain(k..(k + n).min(self.objects.len()));
+                // A deleted caption cannot remain referenced by an image in this story.
+                for obj in &mut self.objects {
+                    if obj.caption_id.is_some_and(|id| removed.contains(&id)) {
+                        std::sync::Arc::make_mut(obj).caption_id = None;
+                    }
+                }
             }
         }
     }
@@ -403,32 +418,15 @@ impl Document {
 
     /// Values for the paragraph holding anchor `id` (page left empty: it needs composition).
     pub fn xref_values(&self, id: u64) -> Option<XrefValues> {
-        let (sid, pos) = self.find_anchor(id)?;
-        let st = self.story(sid)?;
-        let pi = st.para_at(pos);
-        let ranges = st.para_ranges();
-        let r = ranges[pi].clone();
-        let (pp, _) = self.styles.resolve_para(&st.paras[pi]);
-        let para_num = match pp.list_type {
-            crate::ListType::Numbers if !r.is_empty() => {
-                // Count the run of numbered paragraphs before this one (empty ones have no number).
-                let n = (0..=pi)
-                    .rev()
-                    .take_while(|&k| self.styles.resolve_para(&st.paras[k]).0.list_type == crate::ListType::Numbers)
-                    .filter(|&k| ranges.get(k).is_some_and(|r| !r.is_empty()))
-                    .count();
-                pp.number_label(u32::try_from(n).unwrap_or(u32::MAX)).trim_end().to_string()
-            }
-            _ => String::new(),
-        };
-        Some(XrefValues {
-            para: clean(&st.text[r]),
-            para_num,
-            page: String::new(),
-            anchor_name: self.anchor(id).map(|a| a.name.clone()).unwrap_or_default(),
-            chapter: self.chapter_label(),
-            file_name: self.title.clone(),
-        })
+        let cell = std::cell::OnceCell::new();
+        self.xref_values_with(id, &|| cell.get_or_init(|| self.number_starts()))
+    }
+
+    /// [`Document::xref_values`] with `starts`, where document-wide numbering starts, for a caller
+    /// that holds [`Document::number_starts`] already. It is asked for only when the destination
+    /// is numbered in a list that continues across stories.
+    pub fn xref_values_with<'s>(&self, id: u64, starts: &dyn Fn() -> &'s crate::numbering::NumberStarts) -> Option<XrefValues> {
+        crate::generated::XrefTargets::new(self).values(id, starts)
     }
 
     pub fn xref_format(&self, name: &str) -> Option<&XrefFormat> {
