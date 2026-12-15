@@ -85,6 +85,7 @@ mod framework {
     use craft_ui_widgets::list::ThumbAspect;
     use craft_ui_widgets::menu::{Menu, MenuItem};
     use craft_ui_widgets::primitives::{FacePaint, IconSpec};
+    use craft_ui_widgets::runtime::env::{LengthUnits, UnitKind};
     use craft_ui_widgets::style::Variant;
     use craft_ui_widgets::text::{NumberField, NumberPick};
 
@@ -264,7 +265,8 @@ mod framework {
         let out = NumberField::new(size_label.clone(), Bind::given(c["size"].as_f64()))
             .id_salt("task_bar_size")
             .size(craft_theme::ControlSize::Sm)
-            .unit("pt".to_owned())
+            .lengths(LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0))
+            .max_decimals(3)
             .range(0.1..=1296.0)
             .step(1.0)
             .presets(&presets)
@@ -336,7 +338,8 @@ mod framework {
         let out = NumberField::new(tr("Stroke Weight"), Bind::given(Some(i.stroke_weight)))
             .id_salt("task_bar_stroke_weight")
             .size(craft_theme::ControlSize::Sm)
-            .unit("pt".to_owned())
+            .lengths(LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0))
+            .max_decimals(3)
             .range(0.0..=800.0)
             .step(1.0)
             .presets(&presets)

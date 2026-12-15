@@ -1,7 +1,7 @@
 use super::flatten::{flatten, rasterize_effects, rasterize_layered, shadow_masks, transparent, undecodable_in_effects};
 use super::formats::write_file;
 use super::{EngineError, Marks, PdfOptions, Result, Session, Standard, Value, bad, json, str_param};
-use designcraft_pdf::{CompressionSettings, ImageCodec, ImageCompression, MonoCompression};
+use designcraft_pdf::{CompressionSettings, ImageCodec, ImageCompression, MonoCompression, OutputSettings};
 
 /// The `pages` parameter: a range string ("1-3,5"), a list or a number of 1-based positions.
 pub(super) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Option<Vec<usize>>> {
@@ -102,6 +102,33 @@ fn compression_param(id: &str, p: &Value, legacy_jpeg: bool) -> Result<Compressi
     Ok(settings)
 }
 
+/// The `output` parameter (Output), craft-pdf's settings model: `conversion` and `destination`;
+/// the other keys are refused unless left at their defaults (see `designcraft_pdf::check_output`).
+/// The destination is a CMYK profile the colour settings already know (built in, or loaded with
+/// `color.loadProfile`): reading the options loads nothing.
+fn output_param(id: &str, p: &Value) -> Result<OutputSettings> {
+    let v = match p.get("output") {
+        None | Some(Value::Null) => return Ok(OutputSettings::default()),
+        Some(v @ Value::Object(_)) => without_nulls(v),
+        Some(v) => return Err(bad(id, format!("bad `output`: {v} (an object with conversion and destination)"))),
+    };
+    let mut output: OutputSettings = settings_object(id, "output", &v)?;
+    designcraft_pdf::check_output(&output).map_err(|e| bad(id, e.to_string()))?;
+    let destination = output.destination.trim();
+    if !destination.is_empty() && destination != designcraft_pdf::DOCUMENT_CMYK {
+        let known =
+            designcraft_color::cms::profiles().into_iter().any(|i| i.kind == designcraft_color::cms::ProfileKind::Cmyk && i.name == destination);
+        if !known {
+            return Err(bad(
+                id,
+                format!("`output.destination` `{destination}` is not a CMYK profile the colour settings know (load it with color.loadProfile first)"),
+            ));
+        }
+    }
+    output.destination = destination.to_string();
+    Ok(output)
+}
+
 pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
     const ID: &str = "file.exportPdf";
 
@@ -141,6 +168,7 @@ pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
         compress_images,
         compress: compression.compress_text,
         compression,
+        output: output_param(ID, p)?,
         title: str_param(p, "title").map(str::to_string),
         author: str_param(p, "author").map(str::to_string),
         tagged: p.get("tagged").and_then(Value::as_bool).unwrap_or(false),
@@ -1106,5 +1134,62 @@ mod compression_option_tests {
         assert_eq!((o.compression.gray.compression, o.compression.gray.quality), (ImageCodec::Jpeg, JpegQuality::Low), "a named quality is kept");
         let o = options(&json!({"compression": {"gray": {"quality": "low"}}}), 1).unwrap();
         assert_eq!(o.compression.gray.compression, ImageCodec::Auto, "without compressImages the codec stays auto");
+    }
+}
+
+#[cfg(test)]
+mod output_option_tests {
+    use designcraft_pdf::{ColorConversion, OutputSettings};
+    use serde_json::json;
+
+    use super::options;
+
+    fn output(conversion: ColorConversion, destination: &str) -> OutputSettings {
+        OutputSettings { conversion, destination: destination.into(), ..Default::default() }
+    }
+
+    /// `output`: the conversion by id and a destination the colour settings know; an unknown
+    /// destination is an error and nothing is loaded.
+    #[test]
+    fn output_parameter() {
+        assert_eq!(options(&json!({}), 1).unwrap().output, OutputSettings::default());
+        let generic = designcraft_color::cms::GENERIC_CMYK;
+        let o = options(&json!({"output": {"conversion": "preserveNumbers", "destination": generic}}), 1).unwrap();
+        assert_eq!(o.output, output(ColorConversion::PreserveNumbers, generic));
+        let o = options(&json!({"output": {"conversion": "destination"}}), 1).unwrap();
+        assert_eq!(o.output, output(ColorConversion::Destination, ""));
+        // Spaces around a name are not part of it.
+        let o = options(&json!({"output": {"conversion": "destination", "destination": format!(" {generic} ")}}), 1).unwrap();
+        assert_eq!(o.output.destination, generic);
+        for bad in [
+            json!({"destination": "Some CMYK profile that isn't loaded"}),
+            json!({"conversion": "rgb"}),
+            json!({"conversion": 1}),
+            json!({"colorConversion": "destination"}),
+            json!({"destination": "/tmp/some.icc"}),
+            json!({"destination": designcraft_color::cms::SRGB}),
+            json!("destination"),
+        ] {
+            assert!(options(&json!({"output": bad}), 1).is_err(), "{bad}");
+        }
+    }
+
+    /// Output settings the export doesn't honour are refused, naming the key, unless left at
+    /// their defaults.
+    #[test]
+    fn unhonoured_output_settings_are_refused() {
+        let defaults = json!({"conversion": "destination", "profiles": null, "outputIntent": "", "trapped": false});
+        assert!(options(&json!({"output": defaults}), 1).is_ok());
+        for (key, value) in [
+            ("profiles", json!("destination")),
+            ("outputIntent", json!("Coated FOGRA39")),
+            ("outputCondition", json!("Offset")),
+            ("outputConditionId", json!("FOGRA39")),
+            ("registry", json!("http://www.color.org")),
+            ("trapped", json!(true)),
+        ] {
+            let e = options(&json!({"output": {key: value}}), 1).unwrap_err().to_string();
+            assert!(e.contains(&format!("output.{key}")), "{key}: {e}");
+        }
     }
 }

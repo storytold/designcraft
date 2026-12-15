@@ -153,6 +153,8 @@ impl Dialog {
                     "monoDownsample": "bicubic",
                     "monoPpi": "1200",
                     "monoAbove": "1800",
+                    "colorConversion": "none",
+                    "destination": "",
                     "flatten": "",
                     "spreads": false,
                     "bleed": true,
@@ -166,6 +168,10 @@ impl Dialog {
             }
             _ => json!({}),
         };
+        if id == "pdfExport" {
+            // A draft given without Compression fields (`ui.dialog.open`) reads like saved settings without them.
+            fill_legacy_pdf_compression(&mut fields);
+        }
         if let Value::Object(d) = defaults {
             for (k, v) in d {
                 fields.entry(k).or_insert(v);
@@ -1617,12 +1623,33 @@ pub fn open_print(app: &mut DesignApp) {
 /// document and the PDF takes its title from File Info.
 pub fn open_pdf_export(app: &mut DesignApp) {
     let mut fields = serde_json::to_value(&app.ui.pdf_export).unwrap_or_else(|_| json!({}));
+    let mut announce = false;
     if let Value::Object(m) = &mut fields {
         m.insert("pages".into(), json!("all"));
         let flatten = app.ui.pdf_export.resolved_flatten(&app.ui.flattener);
         m.insert("flatten".into(), json!(flatten));
+        // A remembered destination that is no longer loaded (its file gone, or a profile loaded
+        // in an earlier session) falls back to the working CMYK rather than failing the export;
+        // so does the working CMYK named, which the menu lists once, as the working CMYK.
+        let destination = app.ui.pdf_export.destination.trim();
+        let loaded =
+            || designcraft_color::cms::profiles().iter().any(|p| p.kind == designcraft_color::cms::ProfileKind::Cmyk && p.name == destination);
+        if !destination.is_empty() && (destination == designcraft_color::cms::active_settings().cmyk || !loaded()) {
+            m.insert("destination".into(), json!(""));
+            if destination != designcraft_color::cms::active_settings().cmyk {
+                // The status line says so, and keeps saying it until the dialog closes.
+                let note = crate::i18n::tr(&app.ui.language, "The destination profile “{name}” isn't loaded; the working CMYK is used.")
+                    .replace("{name}", destination);
+                m.insert("status".into(), json!(note));
+                m.insert("destinationNote".into(), json!(note));
+                // The substitution happens away from focus, so it is announced, unless no conversion uses it.
+                announce = !matches!(app.ui.pdf_export.color_conversion.as_str(), "" | "none");
+            }
+        }
     }
-    app.ui.dialog = Some(Dialog::new("pdfExport", fields));
+    let mut d = Dialog::new("pdfExport", fields);
+    d.announce_status = announce;
+    app.ui.dialog = Some(d);
 }
 
 /// File › Export EPUB…: the EPUB Export Options dialog, seeded from the document's Split
@@ -1761,6 +1788,25 @@ fn pdf_images_error(d: &Dialog, lang: &str) -> Option<String> {
     })
 }
 
+/// Export PDF › Output › Color Conversion: the command's value and the caption.
+const PDF_COLOR_CONVERSIONS: [(&str, &str); 3] =
+    [("none", "No Color Conversion"), ("destination", "Convert to Destination"), ("preserveNumbers", "Convert to Destination (Preserve Numbers)")];
+
+/// The `output` option: nothing without a conversion; the destination left out for the working
+/// CMYK.
+fn pdf_output_param(d: &Dialog) -> Option<Value> {
+    let conversion = d.s("colorConversion");
+    if !PDF_COLOR_CONVERSIONS.iter().any(|(v, _)| *v == conversion && *v != "none") {
+        return None;
+    }
+    let destination = d.s("destination");
+    Some(if destination.trim().is_empty() {
+        json!({"conversion": conversion})
+    } else {
+        json!({"conversion": conversion, "destination": destination})
+    })
+}
+
 fn marks_params(d: &Dialog) -> Value {
     json!({
         "crop": d.b("marksCrop"),
@@ -1783,6 +1829,9 @@ fn pdf_export_params(d: &Dialog) -> Value {
     });
     let flatten = d.s("flatten");
     params["flatten"] = if flatten.is_empty() { json!(false) } else { json!(flatten) };
+    if let Some(output) = pdf_output_param(d) {
+        params["output"] = output;
+    }
     params
 }
 
@@ -1872,6 +1921,34 @@ pub(crate) fn pdf_preset_compression(preset: &str) -> Map<String, Value> {
         }
     }
     fields
+}
+
+/// Compression fields for Export PDF settings or a draft without any, from before the section existed: the named
+/// preset's values (the print values for Custom or none), and with the legacy `compressImages` on, colour and grey as
+/// JPEG at quality `high`, as that flag exported them; that differs from every preset's values, so the settings become
+/// Custom and picking the preset again visibly changes them. False, changing nothing, when there are Compression
+/// fields: those stay authoritative.
+pub(crate) fn fill_legacy_pdf_compression(pdf: &mut Map<String, Value>) -> bool {
+    let has_any = PDF_IMAGE_CLASSES
+        .iter()
+        .any(|(class, _)| ["Downsample", "Ppi", "Above", "Compression", "Quality"].iter().any(|k| pdf.contains_key(&format!("{class}{k}"))));
+    if has_any {
+        return false;
+    }
+    let preset = pdf.get("preset").and_then(Value::as_str).unwrap_or("Custom").to_owned();
+    let values = pdf_preset_compression(&preset);
+    pdf.extend(values.clone());
+    if pdf.get("compressImages").and_then(Value::as_bool) == Some(true) {
+        for class in ["color", "gray"] {
+            pdf.insert(format!("{class}Compression"), json!("jpeg"));
+            pdf.insert(format!("{class}Quality"), json!("high"));
+        }
+        // Without a preset the settings name the default one, whose values these aren't either.
+        if (preset != "Custom" || !pdf.contains_key("preset")) && values.iter().any(|(k, v)| pdf.get(k) != Some(v)) {
+            pdf.insert("preset".into(), json!("Custom"));
+        }
+    }
+    true
 }
 
 /// Apply a preset's dependent fields. Every preset keeps live transparency (`flatten = ""`)
@@ -4159,6 +4236,8 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             pe.mono_downsample = d.s("monoDownsample");
             pe.mono_ppi = d.s("monoPpi");
             pe.mono_above = d.s("monoAbove");
+            pe.color_conversion = d.s("colorConversion");
+            pe.destination = d.s("destination");
             app.ui.pdf_export.flatten = d.s("flatten");
             app.ui.pdf_export.flatten_chosen = true;
             app.ui.pdf_export.spreads = d.b("spreads");
