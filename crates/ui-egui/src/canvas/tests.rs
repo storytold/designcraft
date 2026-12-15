@@ -4290,6 +4290,24 @@ fn the_text_highlight_follows_the_display_options() {
     app.run("edit.selectAll", serde_json::json!({})).unwrap();
     let mut h = crate::test_window::open(app, vec2(900.0, 600.0));
     h.run_steps(6);
+    // The canvas's pixels come from the render worker, and the highlight is drawn again whenever new ones arrive (they are in
+    // its cache key): a render that lands between the two samples below is not "a changed display option". Wait for the last.
+    let mut quiet = 0;
+    let mut seen = h.state().app.canvas.pixels_generation;
+    for _ in 0..1000 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+        let canvas = &h.state().app.canvas;
+        // The canvas takes a newer image generation up to 250 ms late, without a render pending in between: only a canvas
+        // that has taken the current one is quiet.
+        let adopted = canvas.images.0 == designcraft_render::images::generation();
+        quiet = if canvas.pixels_generation == seen && canvas.pending.is_none() && adopted { quiet + 1 } else { 0 };
+        seen = canvas.pixels_generation;
+        if quiet == 10 {
+            break;
+        }
+    }
+    assert_eq!(quiet, 10, "the canvas's render settles");
     let cached = |h: &Harness<'_, crate::test_window::Window>| {
         h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(egui::Id::unique("inverse_sel_tex"))).map(|(k, _)| k)
     };
@@ -5087,4 +5105,524 @@ fn type_tool_table_edge_hover_and_click_selects_tracks_with_arrow_cursor() {
     // Clicking top-left corner selects the whole table.
     click_at(&mut h, corner_pos);
     assert_eq!(h.state().app.session.doc().unwrap().selection.cells.unwrap().range, designcraft_doc::CellRange::new(0, 0, 2, 2));
+}
+
+/// A swatch dragged from the Swatches panel onto the canvas, through the installed framework (#3955).
+mod swatch_drop_tests {
+    use egui::accesskit::Role;
+    use egui::{Event, Modifiers, PointerButton};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    use super::*;
+
+    const CYAN: &str = "C=100 M=0 Y=0 K=0";
+
+    /// A document with one empty rectangle frame, nothing selected.
+    fn app() -> (DesignApp, designcraft_doc::ItemId) {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let id = app.run("frame.create", json!({"rect": [72, 72, 300, 300], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        (app, designcraft_doc::ItemId(id))
+    }
+
+    /// The Swatches panel on the left and the canvas on the right, on the installed framework.
+    fn harness(mut app: DesignApp) -> Harness<'static, DesignApp> {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx, "");
+        app.install_framework(&ctx);
+        app.raw_input_hook(&ctx, &mut egui::RawInput::default());
+        let mut h = Harness::builder().with_context(ctx).with_size(vec2(1200.0, 800.0)).with_step_dt(0.05).build_ui_state(
+            |ui, app: &mut DesignApp| {
+                let full = ui.max_rect();
+                let (left, right) = full.split_left_right_at_x(full.left() + 320.0);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| crate::panels::swatches::show(app, ui));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| super::show(app, ui));
+            },
+            app,
+        );
+        h.input_mut().max_texture_side = Some(8192);
+        steps(&mut h, 4);
+        h
+    }
+
+    fn steps(h: &mut Harness<'_, DesignApp>, count: usize) {
+        for _ in 0..count {
+            let mut raw = std::mem::take(h.input_mut());
+            let ctx = h.ctx.clone();
+            h.state_mut().raw_input_hook(&ctx, &mut raw);
+            *h.input_mut() = raw;
+            h.step();
+        }
+    }
+
+    fn event(h: &mut Harness<'_, DesignApp>, event: Event) {
+        h.input_mut().events.push(event);
+        steps(h, 1);
+    }
+
+    /// A press on `name`'s row in the Swatches list, a drag in steps to `to` and the release there.
+    fn drag_swatch(h: &mut Harness<'_, DesignApp>, name: &str, to: Pos2) {
+        let row = h
+            .query_by(|n| n.role() == Role::TreeItem && n.label().is_some_and(|l| crate::panels::swatches::names_swatch(&l, name)))
+            .expect("the swatch's row")
+            .rect();
+        let from = pos2(row.left() + 10.0, row.center().y);
+        event(h, Event::PointerMoved(from));
+        event(h, Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        for i in 1..=12 {
+            event(h, Event::PointerMoved(from + (to - from) * (i as f32 / 12.0)));
+        }
+        event(h, Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        steps(h, 4);
+    }
+
+    /// Where the spread point `p` of the first spread shows.
+    fn on_screen(h: &Harness<'_, DesignApp>, p: Point) -> Pos2 {
+        let app = h.state();
+        let layout = CanvasLayout::new(&app.session.doc().unwrap().doc, false);
+        Xf::new(app.canvas_rect.unwrap(), app.view().unwrap()).to_screen(layout.slots[0].xf * p)
+    }
+
+    fn item(h: &Harness<'_, DesignApp>, id: designcraft_doc::ItemId) -> Item {
+        h.state().session.doc().unwrap().doc.item(id).unwrap().clone()
+    }
+
+    fn undo_len(h: &Harness<'_, DesignApp>) -> usize {
+        h.state().session.active().unwrap().history.undo.len()
+    }
+
+    /// A group's member on a hidden layer is painted through the group, so a drop on it colours it: the preview marks it
+    /// and the committed fill lands on it. The control hides the member itself, which is not painted, so the drop falls
+    /// through to the member behind it.
+    #[test]
+    fn a_swatch_dropped_on_a_group_member_on_a_hidden_layer_colours_it() {
+        // Two frames over the same box in one group, the front one being the group's last child. The steps assert the
+        // group is hittable at all before any layer is hidden, so a failure says which rule broke.
+        let build = |step: &str| {
+            let (mut app, under) = app();
+            // The frame made second is in front; it is the one that goes on the hidden layer, so the group keeps the
+            // document layer (a group takes its backmost member's layer).
+            let over = designcraft_doc::ItemId(
+                app.run("frame.create", json!({"rect": [72, 72, 300, 300], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap(),
+            );
+            app.run("object.fill", json!({"ids": [under.0, over.0], "swatch": "[Black]"})).unwrap();
+            let layer = app.run("layer.new", json!({"name": "Hidden"})).unwrap()["id"].as_u64().unwrap();
+            if step != "visible" {
+                app.run("object.setLayer", json!({"ids": [over.0], "layer": layer})).unwrap();
+                app.run("layer.set", json!({"id": layer, "visible": false})).unwrap();
+            }
+            let group = designcraft_doc::ItemId(app.run("object.group", json!({"ids": [under.0, over.0]})).unwrap()["id"].as_u64().unwrap());
+            let doc = app.session.doc().unwrap().doc.clone();
+            assert!(doc.layer(doc.item(group).unwrap().layer).is_some_and(|l| l.visible), "the group's own layer is visible");
+            let children: Vec<designcraft_doc::ItemId> = doc.item(group).unwrap().children().iter().map(|c| c.id).collect();
+            let front = *children.last().expect("the group holds both frames");
+            assert_eq!(front, over, "the frame made second is the group's front member");
+            if step != "visible" {
+                assert!(doc.layer(doc.item(front).unwrap().layer).is_some_and(|l| !l.visible), "its own layer is hidden");
+            }
+            if step == "member-hidden" {
+                app.run("object.hide", json!({"ids": [front.0]})).unwrap();
+            }
+            app.run("selection.set", json!({"ids": []})).unwrap();
+            (app, front, under)
+        };
+        let land = |h: &Harness<'_, DesignApp>, at: Pos2| {
+            let state = h.state();
+            let rect = state.canvas_rect.unwrap();
+            super::swatch_drop::landing(state, rect, rect, at)
+        };
+        // 1. Both members on the visible layer: the group is a target, and the front member is the one.
+        let (app, front, _back) = build("visible");
+        let h = harness(app);
+        let to = on_screen(&h, Point::new(186.0, 186.0));
+        let landed = land(&h, to).expect("the group is under the pointer");
+        assert_eq!(landed.id, front, "the front member, the group's last child");
+        // 2. The front member's own layer hidden: still the target, because the group paints it.
+        let (app, front, back) = build("layer-hidden");
+        let mut h = harness(app);
+        let to = on_screen(&h, Point::new(186.0, 186.0));
+        let landed = land(&h, to).expect("the member on the hidden layer is under the pointer");
+        assert_eq!(landed.id, front, "the preview marks the member painted through its group");
+        assert!(!landed.stroke, "inside the box, so its fill");
+        assert!(landed.mark.contains(to), "the preview rectangle surrounds the pointer: {landed:?}");
+        // Both frames share the same box, so the mark's geometry cannot say which one it is; the landing's id does,
+        // and the committed fill proves which member took the drop.
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, front).fill.swatch, CYAN, "the member on the hidden layer takes the fill");
+        assert_ne!(item(&h, back).fill.swatch, CYAN, "not the member behind it");
+        // 3. The control: hidden itself, it takes nothing and the drop falls through to the member behind.
+        let (app, front, back) = build("member-hidden");
+        let mut h = harness(app);
+        let to = on_screen(&h, Point::new(186.0, 186.0));
+        let landed = land(&h, to).expect("the member behind is under the pointer");
+        assert_eq!(landed.id, back, "a hidden member is not a target");
+        drag_swatch(&mut h, CYAN, to);
+        assert_ne!(item(&h, front).fill.swatch, CYAN, "a hidden member takes nothing");
+        assert_eq!(item(&h, back).fill.swatch, CYAN, "the drop falls through to the member behind");
+    }
+
+    /// Let go inside an object, the swatch is its fill: one undo step, the stroke and the selection as they were.
+    #[test]
+    fn a_swatch_dropped_inside_an_object_becomes_its_fill() {
+        let (app, id) = app();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let undo = undo_len(&h);
+        let to = on_screen(&h, before.bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.fill.swatch, CYAN, "the fill");
+        assert_eq!(after.stroke, before.stroke, "the stroke stays");
+        assert_eq!(undo_len(&h), undo + 1, "one undo step");
+        assert!(h.state().session.active().unwrap().selection.items.is_empty(), "the selection stays as it was");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(item(&h, id).fill, before.fill, "Undo takes the fill back");
+    }
+
+    /// Let go over an object's edge, the swatch is its stroke; the fill stays.
+    #[test]
+    fn a_swatch_dropped_on_an_objects_edge_becomes_its_stroke() {
+        let (app, id) = app();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let undo = undo_len(&h);
+        let b = before.bounds();
+        let to = on_screen(&h, Point::new(b.x0, b.center().y));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the stroke");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+        assert_eq!(undo_len(&h), undo + 1, "one undo step");
+    }
+
+    /// Let go over a member of a group, the swatch colours that member: a group's own fill never shows.
+    #[test]
+    fn a_swatch_dropped_on_a_grouped_object_colours_that_member() {
+        let (mut app, id) = app();
+        let other = app.run("frame.create", json!({"rect": [400, 72, 500, 172], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let group = app.run("object.group", json!({"ids": [id.0, other]})).unwrap()["id"].as_u64().unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let to = on_screen(&h, before.bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, id).fill.swatch, CYAN, "the member under the pointer");
+        let doc = &h.state().session.doc().unwrap().doc;
+        assert_ne!(doc.item(designcraft_doc::ItemId(other)).unwrap().fill.swatch, CYAN, "not the other member");
+        assert_ne!(doc.item(designcraft_doc::ItemId(group)).unwrap().fill.swatch, CYAN, "not the group's own fill");
+    }
+
+    /// A member of a locked group is locked with it, and a group whose member under the pointer is hidden takes nothing:
+    /// neither drop changes the document.
+    #[test]
+    fn a_swatch_dropped_through_a_locked_group_or_on_a_hidden_member_changes_nothing() {
+        let (mut app, id) = app();
+        let b = app.run("frame.create", json!({"rect": [320, 72, 400, 152], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let c = app.run("frame.create", json!({"rect": [420, 72, 500, 152], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let inner = app.run("object.group", json!({"ids": [id.0, b]})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.group", json!({"ids": [inner, c]})).unwrap();
+        app.run("object.setFlags", json!({"ids": [inner], "locked": true})).unwrap();
+        app.run("object.setFlags", json!({"ids": [c], "hidden": true})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let undo = undo_len(&h);
+        let (a_before, c_before) = (item(&h, id), item(&h, designcraft_doc::ItemId(c)));
+        let to = on_screen(&h, a_before.bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        let to = on_screen(&h, c_before.bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, id).fill, a_before.fill, "the locked group's member stays");
+        assert_eq!(item(&h, designcraft_doc::ItemId(c)).fill, c_before.fill, "the hidden member stays");
+        assert_eq!(undo_len(&h), undo, "no undo step");
+    }
+
+    /// An inside-aligned stroke is drawn inside the outline: a drop on it, well inside the edge, colours the stroke.
+    #[test]
+    fn a_swatch_dropped_on_an_inside_aligned_stroke_becomes_the_stroke() {
+        let (mut app, id) = app();
+        app.run("object.stroke", json!({"ids": [id.0], "swatch": "[Black]", "weight": 40, "align": "inside"})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let b = before.bounds();
+        let to = on_screen(&h, Point::new(b.x0 + 30.0, b.center().y));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the stroke, 30 pt inside a 40 pt inside stroke");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// A group member on a locked layer is locked, even where the group itself sits on an unlocked layer.
+    #[test]
+    fn a_swatch_dropped_on_a_member_of_a_locked_layer_changes_nothing() {
+        let (mut app, id) = app();
+        let b = app.run("frame.create", json!({"rect": [320, 72, 400, 152], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let layer = app.run("layer.new", json!({"name": "Locked"})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.setLayer", json!({"ids": [b], "layer": layer})).unwrap();
+        app.run("object.group", json!({"ids": [id.0, b]})).unwrap();
+        app.run("layer.set", json!({"id": layer, "locked": true})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let undo = undo_len(&h);
+        let before = item(&h, designcraft_doc::ItemId(b));
+        let to = on_screen(&h, before.bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, designcraft_doc::ItemId(b)).fill, before.fill, "the member on the locked layer stays");
+        assert_eq!(undo_len(&h), undo, "no undo step");
+    }
+
+    /// An outside-aligned stroke lies beyond the outline: a drop on it, further out than a click reaches, colours the
+    /// stroke.
+    #[test]
+    fn a_swatch_dropped_on_an_outside_stroke_colours_the_stroke() {
+        let (mut app, id) = app();
+        app.run("object.stroke", json!({"ids": [id.0], "swatch": "[Black]", "weight": 40, "align": "outside"})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let b = before.bounds();
+        let to = on_screen(&h, Point::new(b.x0 - 30.0, b.center().y));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the stroke, 30 pt out in a 40 pt outside stroke");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// A striped stroke is centred whatever its alignment: a drop beyond its bands is the fill, not the stroke.
+    #[test]
+    fn a_swatch_dropped_beyond_a_thin_thin_strokes_bands_is_the_fill() {
+        let (mut app, id) = app();
+        app.run("object.stroke", json!({"ids": [id.0], "swatch": "[Black]", "weight": 40, "align": "inside", "type": {"kind": "thinThin"}})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let b = before.bounds();
+        let to = on_screen(&h, Point::new(b.x0 + 30.0, b.center().y));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.fill.swatch, CYAN, "the fill, 30 pt inside the edge, beyond the stroke's bands");
+        assert_eq!(after.stroke, before.stroke, "the stroke stays");
+    }
+
+    /// A miter join reaches past the corner: a drop on it colours the stroke.
+    #[test]
+    fn a_swatch_dropped_on_a_miter_corner_colours_the_stroke() {
+        let (mut app, id) = app();
+        app.run("object.stroke", json!({"ids": [id.0], "swatch": "[Black]", "weight": 20, "join": "miter"})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let b = before.bounds();
+        let to = on_screen(&h, Point::new(b.x0 - 8.0, b.y0 - 8.0));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the stroke, on a 20 pt miter corner");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// A sharp corner's miter tip reaches well past the stroke's weight beyond the path's box: a drop on the tip colours
+    /// the stroke, and does not fall through to the object behind.
+    #[test]
+    fn a_swatch_dropped_on_a_sharp_miter_tip_colours_the_stroke() {
+        let (mut app, behind) = app();
+        // A triangle pointing up, its apex about 20 degrees wide: a 40 pt stroke's miter tip reaches about 115 pt past it.
+        let anchors = json!([{"p": [200, 100]}, {"p": [235, 300]}, {"p": [165, 300]}]);
+        let id = app.run("path.create", json!({"anchors": anchors, "closed": true})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.stroke", json!({"ids": [id], "swatch": "[Black]", "weight": 40, "join": "miter", "miterLimit": 10})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let b = item(&h, designcraft_doc::ItemId(id)).bounds();
+        let to = on_screen(&h, Point::new(b.center().x, b.y0 - 90.0));
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, designcraft_doc::ItemId(id)).stroke.swatch, CYAN, "the stroke, on the miter tip");
+        assert_ne!(item(&h, behind).fill.swatch, CYAN, "not the object behind it");
+    }
+
+    /// A multi-state object's inactive states aren't drawn: a drop colours the active state, never the one on top.
+    #[test]
+    fn a_swatch_dropped_on_a_multi_state_object_colours_the_active_state() {
+        let (mut app, id) = app();
+        let b = app.run("frame.create", json!({"rect": [72, 72, 300, 300], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        app.run("states.create", json!({"ids": [id.0, b]})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, designcraft_doc::ItemId(b));
+        let to = on_screen(&h, item(&h, id).bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, id).fill.swatch, CYAN, "the active state");
+        assert_eq!(item(&h, designcraft_doc::ItemId(b)).fill, before.fill, "not the inactive state");
+    }
+
+    /// A moved object's transform is applied once: a drop in its middle is its fill.
+    #[test]
+    fn a_swatch_dropped_in_the_middle_of_a_moved_object_is_its_fill() {
+        let (mut app, id) = app();
+        app.run("transform.move", json!({"ids": [id.0], "dx": 400.0, "dy": 0.0})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let to = on_screen(&h, before.bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, id).fill.swatch, CYAN, "the moved object's middle");
+    }
+
+    /// A stroke with a gap colour paints its whole band undashed, so a drop in a gap is still the stroke.
+    #[test]
+    fn a_swatch_dropped_in_a_dashed_strokes_gap_is_the_stroke() {
+        let (mut app, id) = app();
+        app.run(
+            "object.stroke",
+            json!({"ids": [id.0], "swatch": "[Black]", "weight": 40, "gapSwatch": "[Paper]", "type": {"kind": "dashed", "pattern": [4, 4000]}}),
+        )
+        .unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let b = before.bounds();
+        let to = on_screen(&h, Point::new(b.x0 + 15.0, b.center().y));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the gap band, 15 pt inside a 40 pt stroke");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// A dotted stroke is round dots: a drop on a dot at the path's start is the stroke.
+    #[test]
+    fn a_swatch_dropped_on_a_dotted_strokes_dot_is_the_stroke() {
+        let (mut app, id) = app();
+        app.run("object.stroke", json!({"ids": [id.0], "swatch": "[Black]", "weight": 40, "type": {"kind": "dotted"}})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let b = before.bounds();
+        let to = on_screen(&h, Point::new(b.x0 - 12.0, b.y0 - 12.0));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the first dot, 12 pt off the corner, past the edge tolerance");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// A rounded corner's stroke follows the rounded outline: a drop on it is the stroke, not the fill.
+    #[test]
+    fn a_swatch_dropped_on_a_rounded_corners_stroke_is_the_stroke() {
+        let (mut app, id) = app();
+        app.run("object.cornerOptions", json!({"ids": [id.0], "shape": "rounded", "size": 40})).unwrap();
+        app.run("object.stroke", json!({"ids": [id.0], "swatch": "[Black]", "weight": 20})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let to = on_screen(&h, Point::new(84.0, 84.0));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the stroke on the rounded corner");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// A rounded corner's outline is the rounded one, not the rectangle's: a drop on the arc, 12 pt from the square corner's
+    /// outline, is on the edge even where the stroke is none, so it colours the stroke.
+    #[test]
+    fn a_swatch_dropped_on_a_rounded_corners_arc_without_a_stroke_is_the_stroke() {
+        let (mut app, id) = app();
+        app.run("object.cornerOptions", json!({"ids": [id.0], "shape": "rounded", "size": 40})).unwrap();
+        app.run("object.stroke", json!({"ids": [id.0], "swatch": "[None]"})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let to = on_screen(&h, Point::new(84.0, 84.0));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the stroke: the drop is on the rounded outline");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// An arrowhead is painted past the path's end: a drop on it is the stroke.
+    #[test]
+    fn a_swatch_dropped_on_an_arrowhead_is_the_stroke() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let id = app.run("line.create", json!({"a": [72, 186], "b": [300, 186]})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.stroke", json!({"ids": [id], "swatch": "[Black]", "weight": 10, "end": "triangle"})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, designcraft_doc::ItemId(id));
+        let to = on_screen(&h, Point::new(260.0, 201.0));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, designcraft_doc::ItemId(id));
+        assert_eq!(after.stroke.swatch, CYAN, "the stroke, on the arrowhead");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// An open path's fill is painted as if the path were closed, so a drop in it, where the missing side is not a
+    /// horizontal chord, lands on the path and not on the object behind it.
+    #[test]
+    fn a_swatch_dropped_on_the_painted_fill_of_an_open_path_lands_on_the_path() {
+        let (mut app, behind) = app();
+        // A three-sided path (100, 100) -> (250, 100) -> (250, 250) -> (100, 250), open on its left.
+        let anchors = json!([{"p": [100, 100]}, {"p": [250, 100]}, {"p": [250, 250]}, {"p": [100, 250]}]);
+        let id = app.run("path.create", json!({"anchors": anchors})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.fill", json!({"ids": [id], "swatch": "[Black]"})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let to = on_screen(&h, Point::new(175.0, 175.0));
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, designcraft_doc::ItemId(id)).stroke.swatch, CYAN, "the path, an open one, takes it as its stroke");
+        assert_ne!(item(&h, behind).fill.swatch, CYAN, "not the object behind it");
+        assert_ne!(item(&h, behind).stroke.swatch, CYAN, "not the object behind it");
+    }
+
+    /// A grouped object's outside stroke reaches as far as it does alone: a drop on it, past the outline, colours that
+    /// member's stroke.
+    #[test]
+    fn a_swatch_dropped_on_a_grouped_objects_outside_stroke_colours_the_stroke() {
+        let (mut app, id) = app();
+        let other = app.run("frame.create", json!({"rect": [400, 72, 500, 172], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.stroke", json!({"ids": [id.0], "swatch": "[Black]", "weight": 40, "align": "outside"})).unwrap();
+        app.run("object.group", json!({"ids": [id.0, other]})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let b = before.bounds();
+        let to = on_screen(&h, Point::new(b.x0 - 30.0, b.center().y));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the member's stroke, 30 pt out in its 40 pt outside stroke");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// A group's hidden member isn't drawn, so it doesn't stand in front of the object behind the group: that object takes
+    /// the drop.
+    #[test]
+    fn a_swatch_dropped_through_a_groups_hidden_member_colours_the_object_behind() {
+        let (mut app, id) = app();
+        let hidden = app.run("frame.create", json!({"rect": [72, 72, 300, 300], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let shown = app.run("frame.create", json!({"rect": [400, 72, 500, 172], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.group", json!({"ids": [hidden, shown]})).unwrap();
+        app.run("object.setFlags", json!({"ids": [hidden], "hidden": true})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, designcraft_doc::ItemId(hidden));
+        let to = on_screen(&h, item(&h, id).bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, id).fill.swatch, CYAN, "the object behind the group");
+        assert_eq!(item(&h, designcraft_doc::ItemId(hidden)).fill, before.fill, "not the hidden member");
+    }
+
+    /// Let go over the page where there is no object, nothing changes.
+    #[test]
+    fn a_swatch_dropped_on_empty_canvas_changes_nothing() {
+        let (app, id) = app();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let undo = undo_len(&h);
+        let journal = h.state().session.journal.len();
+        let to = on_screen(&h, Point::new(before.bounds().x1 + 100.0, before.bounds().y1 + 100.0));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!((after.fill, after.stroke), (before.fill, before.stroke), "the object is as it was");
+        assert_eq!(undo_len(&h), undo, "no undo step");
+        let ran: Vec<&str> = h.state().session.journal[journal..].iter().map(|(c, _)| c.as_str()).collect();
+        assert!(!ran.iter().any(|c| c.starts_with("object.")), "no object command ran: {ran:?}");
+    }
 }

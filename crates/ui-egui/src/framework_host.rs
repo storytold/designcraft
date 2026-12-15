@@ -31,9 +31,22 @@ pub(crate) fn host(lang: &str) -> Arc<Host> {
         return host.clone();
     }
     let info = AppInfo { id: "designcraft", name: "DesignCraft", version: env!("CARGO_PKG_VERSION") };
-    let host = Arc::new(Host::builder(info).commands(Arc::new(DcCommands { lang: lang.to_owned() })).build());
+    let builder = Host::builder(info).commands(Arc::new(DcCommands { lang: lang.to_owned() }));
+    #[cfg(test)]
+    let builder = builder.i18n(pinned_region());
+    let host = Arc::new(builder.build());
     hosts.push((lang.to_owned(), host.clone()));
     host
+}
+
+/// The catalogs of a test's host: English only, with numbers written as in the US. Without them the framework writes and reads
+/// numbers in the machine's own region (a German one has "42,875 pt", and reads "12.5" as 125), which the suite's
+/// expectations do not follow; CI's is a US one.
+#[cfg(test)]
+fn pinned_region() -> Arc<craft_i18n::I18n> {
+    let (i18n, _) = craft_i18n::I18n::from_owned([], &[]);
+    i18n.set_region(&craft_i18n::Region::from_tag("en-US"), craft_i18n::Digits::Locale);
+    Arc::new(i18n)
 }
 
 /// The words of a framework component in `lang`: each word reads as the app's translation of its English text, and stays

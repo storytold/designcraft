@@ -741,7 +741,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Fitting",
             ["Object", "Fitting"],
             None,
-            "{mode: fillProportionally (preserves aspect ratio, covers frame, clips overflow)|fitProportionally (preserves aspect ratio, shows whole image, may leave empty space)|fitContentToFrame (stretches content to frame)|centerContent (keeps current size, positions at fitting alignment)|fitFrameToContent (resizes frame to content), axis?: both|height|width (frame-local sides Fit Frame to Content moves; default both), ref?: 0..8 (reference point 0..=8, row-major from top-left, kept fixed when fitting text frames; default follows vertical justification), ids?} — locked objects and objects on locked layers are left as they are",
+            "{mode: fillProportionally (preserves aspect ratio, covers frame, clips overflow)|fitProportionally (preserves aspect ratio, shows whole image, may leave empty space)|fitContentToFrame (stretches content to frame)|centerContent (keeps current size, positions at fitting alignment)|fitFrameToContent (resizes frame to content), axis?: both|height|width (frame-local sides Fit Frame to Content moves; default both), ref?: 0..8 (reference point 0..=8, row-major from top-left, kept fixed when fitting text frames; default follows vertical justification and the text's alignment), ids?} — locked objects and objects on locked layers are left as they are",
             has_selection,
             fit
         ),
@@ -1213,7 +1213,7 @@ pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: Sp
 /// Deep-copy items `entries` `(id, target_spread, offset)` from `src` into `dst`, sharing one story-ID map
 /// so threaded stories and cross-references stay connected across spreads.
 pub fn duplicate_from_placed(dst: &mut Document, src: &Document, entries: &[(ItemId, SpreadRef, Vec2)]) -> Result<Vec<ItemId>> {
-    duplicate_placed_with_story_map(dst, src, entries).map(|(items, _)| items)
+    duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default()).map(|(items, _)| items)
 }
 
 /// Copy items and retain the complete story-ID map, including stories in nested groups.
@@ -1225,13 +1225,28 @@ pub(super) fn duplicate_from_with_story_map(
     off: Vec2,
 ) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
     let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
-    duplicate_placed_with_story_map(dst, src, &entries)
+    duplicate_placed_with_story_map(dst, src, &entries, &mut CopiedFieldNames::default())
+}
+
+/// [`duplicate_from`] for one copy operation made of several calls: `names` carries the form-field names
+/// across them, so copied fields that shared a name share their new name in every call.
+pub(super) fn duplicate_from_sharing_names(
+    dst: &mut Document,
+    src: &Document,
+    ids: &[ItemId],
+    to: SpreadRef,
+    off: Vec2,
+    names: &mut CopiedFieldNames,
+) -> Result<Vec<ItemId>> {
+    let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
+    duplicate_placed_with_story_map(dst, src, &entries, names).map(|(items, _)| items)
 }
 
 fn duplicate_placed_with_story_map(
     dst: &mut Document,
     src: &Document,
     entries: &[(ItemId, SpreadRef, Vec2)],
+    field_names: &mut CopiedFieldNames,
 ) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
     let mut out = Vec::new();
     let mut story_map: HashMap<StoryId, StoryId> = HashMap::new();
@@ -1243,6 +1258,7 @@ fn duplicate_placed_with_story_map(
         if !renumber_in(dst, src, &mut copy, &mut story_map, 0, true, &mut item_ids) {
             return Err(designcraft_doc::DocError::Invalid(format!("{id} nests groups or tables too deeply to copy")).into());
         }
+        rename_copied_fields(dst, &mut copy, field_names);
         if dst.layer(copy.layer).is_none() {
             copy.layer = dst.default_layer();
         }
@@ -1255,6 +1271,77 @@ fn duplicate_placed_with_story_map(
     // Objects from another document keep their named swatches (#1743).
     dst.adopt_swatches(src, &out);
     Ok((out, story_map))
+}
+
+/// Give each form field in the copy `it` (and in the groups below it) a name no field of `dst` has, so the copy
+/// is a field of its own in the exported PDF: viewers treat fields of one name as one field and fill them together.
+/// `names` holds `dst`'s names once read and gains the new ones. Copied fields that shared a name keep sharing one:
+/// the new name is chosen once per old name for the whole copy, so fields linked on purpose stay linked.
+fn rename_copied_fields(dst: &Document, it: &mut Item, names: &mut CopiedFieldNames) {
+    fn has_field(it: &Item) -> bool {
+        let mut found = false;
+        it.walk(&mut |i| found |= i.form_field.is_some());
+        found
+    }
+    fn rename(it: &mut Item, taken: &mut HashSet<String>, renamed: &mut HashMap<String, String>) {
+        if let Some(f) = it.form_field.as_mut() {
+            let new = match renamed.get(&f.name) {
+                Some(new) => new.clone(),
+                None => {
+                    let new = unique_field_name(&f.name, taken);
+                    taken.insert(new.clone());
+                    renamed.insert(f.name.clone(), new.clone());
+                    new
+                }
+            };
+            f.name = new;
+        }
+        for c in it.children_mut().into_iter().flatten() {
+            rename(Arc::make_mut(c), taken, renamed);
+        }
+    }
+    if !has_field(it) {
+        return;
+    }
+    let taken = names.taken.get_or_insert_with(|| {
+        let mut names = HashSet::new();
+        for sp in dst.spreads.iter().chain(dst.parents.iter()) {
+            for item in &sp.items {
+                item.walk(&mut |i| names.extend(i.form_field.as_ref().map(|f| f.name.clone())));
+            }
+        }
+        names
+    });
+    rename(it, taken, &mut names.renamed);
+}
+
+/// The form-field names a copy operation works with: `dst`'s own names (read once, when a copy first carries a
+/// field, and gaining each new name) and the new name given to each old name.
+#[derive(Default)]
+pub(super) struct CopiedFieldNames {
+    taken: Option<HashSet<String>>,
+    renamed: HashMap<String, String>,
+}
+
+/// `name` when `taken` lacks it, else the next free name that counts on from its trailing number
+/// ("Name" → "Name 2", "text_1" → "text_2").
+pub(super) fn unique_field_name(name: &str, taken: &HashSet<String>) -> String {
+    if !taken.contains(name) {
+        return name.to_string();
+    }
+    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let digits = &name[stem.len()..];
+    let (stem, mut n) = match digits.parse::<u64>() {
+        Ok(n) if !digits.is_empty() => (stem.to_string(), n.saturating_add(1)),
+        _ => (format!("{} ", name.trim_end()), 2),
+    };
+    loop {
+        let candidate = format!("{stem}{n}");
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
 }
 
 /// Groups, and tables and notes in table cells, nesting deeper than this are not copied: [`renumber`] reports them.
@@ -1559,9 +1646,10 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
         let ids = if copy {
             let src = d.clone();
             let mut new = Vec::new();
+            let mut names = CopiedFieldNames::default();
             for id in &ids {
                 let sr = d.find(*id).map(|l| l.spread).unwrap_or(SpreadRef::Doc(0));
-                new.extend(duplicate_from(d, &src, &[*id], to.unwrap_or(sr), Vec2::ZERO)?);
+                new.extend(duplicate_from_sharing_names(d, &src, &[*id], to.unwrap_or(sr), Vec2::ZERO, &mut names)?);
             }
             *sel = Selection::items(new.clone());
             new
@@ -3043,11 +3131,14 @@ fn set_effects(s: &mut Session, p: &Value, cmd: &'static str, f: impl Fn(&mut Ef
     })
 }
 
+/// Runs `f` on every top-level object of the spreads being edited: the parent spreads while
+/// parents are edited, otherwise the document spreads (as `edit.selectAll` does).
 fn all_flag(s: &mut Session, f: impl Fn(&mut Item)) -> Result<Value> {
+    let parents = s.doc()?.editing_parents;
     s.edit(|d, _| {
-        for i in 0..d.spreads.len() {
-            let sp = Arc::make_mut(&mut d.spreads[i]);
-            for it in &mut sp.items {
+        let spreads = if parents { &mut d.parents } else { &mut d.spreads };
+        for sp in spreads {
+            for it in &mut Arc::make_mut(sp).items {
                 f(Arc::make_mut(it));
             }
         }
@@ -3813,7 +3904,7 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum FitSide {
     Start,
     Center,
@@ -3843,6 +3934,26 @@ fn fit_text_anchors(tf: &TextFrame, ref_pt: Option<usize>) -> FitAnchors {
     FitAnchors { x: FitSide::Start, y }
 }
 
+/// The side a width fit without a reference point keeps fixed: the side every line is set
+/// against, so centred or right-aligned text stays where it is and the frame closes in around it
+/// from both sides or from the left. Mixed or left-aligned text keeps the left edge.
+fn aligned_side(d: &Document, story: &designcraft_doc::Story, lines: &[designcraft_compose::Line]) -> FitSide {
+    use designcraft_doc::Align;
+    let side = |l: &designcraft_compose::Line| {
+        let Some(pf) = story.paras.get(l.para) else { return FitSide::Start };
+        match d.styles.resolve_para(pf).0.align {
+            Align::Center => FitSide::Center,
+            Align::CenterJustified if l.last_in_para => FitSide::Center,
+            Align::Right => FitSide::End,
+            Align::RightJustified if l.last_in_para => FitSide::End,
+            _ => FitSide::Start,
+        }
+    };
+    let mut sides = lines.iter().map(side);
+    let first = sides.next().unwrap_or(FitSide::Start);
+    if sides.all(|s| s == first) { first } else { FitSide::Start }
+}
+
 fn anchored_span(start: f64, end: f64, size: f64, side: FitSide) -> (f64, f64) {
     match side {
         FitSide::Start => (start, start + size),
@@ -3866,20 +3977,21 @@ fn rect_with_height(cur: Rect, height: f64, side: FitSide) -> Rect {
 }
 
 fn line_h_indents(d: &Document, story: &designcraft_doc::Story, para_idx: usize, first_in_para: bool) -> (f64, f64) {
+    let (l, r) = line_h_indents_raw(d, story, para_idx, first_in_para);
+    (l.max(0.0), r.max(0.0))
+}
+
+/// The line's left and right indents as composed, a negative one (a hanging first line) included.
+fn line_h_indents_raw(d: &Document, story: &designcraft_doc::Story, para_idx: usize, first_in_para: bool) -> (f64, f64) {
     let Some(pf) = story.paras.get(para_idx) else {
         return (0.0, 0.0);
     };
     let (pp, _) = d.styles.resolve_para(pf);
-    let left = if pp.left_indent.is_finite() { pp.left_indent } else { 0.0 };
-    let right = if pp.right_indent.is_finite() { pp.right_indent } else { 0.0 };
-    let first = if first_in_para && pp.first_line_indent.is_finite() { pp.first_line_indent } else { 0.0 };
-    if pp.direction == designcraft_doc::TextDirection::RightToLeft {
-        let ind_r = right + first;
-        (left.max(0.0), if ind_r.is_finite() { ind_r.max(0.0) } else { 0.0 })
-    } else {
-        let ind_l = left + first;
-        (if ind_l.is_finite() { ind_l.max(0.0) } else { 0.0 }, right.max(0.0))
-    }
+    let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
+    let left = finite(pp.left_indent);
+    let right = finite(pp.right_indent);
+    let first = if first_in_para { finite(pp.first_line_indent) } else { 0.0 };
+    if pp.direction == designcraft_doc::TextDirection::RightToLeft { (left, finite(right + first)) } else { (finite(left + first), right) }
 }
 
 /// How far an overfull centred line hangs out left of its measure (the slot within the indents
@@ -3901,7 +4013,7 @@ fn centred_overhang(d: &Document, story: &designcraft_doc::Story, l: &designcraf
 
 /// The inner rectangle that fits text frame `id` to its text (Fit Frame to Content): the smallest
 /// fitting height and column width (`width`, one column only), including insets, keeping `ref_pt`
-/// (or, when omitted, the vertical edge implied by vertical justification) fixed. Overset text
+/// (or, when omitted, the edges implied by vertical justification and the text's alignment) fixed. Overset text
 /// grows the frame first. None for frames that aren't horizontal text frames, have no text, or are
 /// threaded on to another frame, and for auto-size frames, which already fit their text around
 /// their reference point.
@@ -3962,7 +4074,8 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
     if width && tf.options.columns <= 1 {
         let cs = compose(out);
         if let Some(ft) = cs.frame(id) {
-            let measure_start = !matches!(anchors.x, FitSide::Start);
+            let side_x = if ref_pt.is_some() { anchors.x } else { aligned_side(d, story, &ft.lines) };
+            let measure_start = !matches!(side_x, FitSide::Start);
             let mut lo = f64::INFINITY;
             let mut hi = f64::NEG_INFINITY;
             for l in &ft.lines {
@@ -3970,11 +4083,20 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
                 // marked first_in_para; applying it here would inflate RTL table widths.
                 let first_in_para = l.first_in_para && story.para_table(l.para).is_none();
                 let (ind_l, ind_r) = line_h_indents(d, story, l.para, first_in_para);
+                // A centred line sits in its slot, which a negative indent moves off the frame's
+                // centre by half the indent. Measuring the indent as if it were as positive keeps
+                // the frame wide enough for the line to stay inside it, in place.
+                let (span_l, span_r) = if side_x == FitSide::Center {
+                    let (raw_l, raw_r) = line_h_indents_raw(d, story, l.para, first_in_para);
+                    (raw_l.abs(), raw_r.abs())
+                } else {
+                    (ind_l, ind_r)
+                };
                 if l.end_x.is_finite() {
                     // Measured from the frame's own edge, an overfull centred line counts what it
                     // hangs out on the left too.
                     let overhang = if measure_start { 0.0 } else { centred_overhang(d, story, l, ind_l, ind_r) };
-                    hi = hi.max(l.end_x + ind_r + overhang);
+                    hi = hi.max(l.end_x + span_r + overhang);
                 }
                 if measure_start {
                     for g in l.glyphs.iter().filter(|g| g.visible || (g.rendered_char == '\t' && g.adv > 0.0)) {
@@ -3982,7 +4104,7 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
                         if pen.is_finite() && g.adv.is_finite() {
                             let edge = pen.min(pen + g.adv);
                             if edge.is_finite() {
-                                lo = lo.min(edge - ind_l);
+                                lo = lo.min(edge - span_l);
                             }
                         }
                     }
@@ -3997,13 +4119,12 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
                     hi = hi.max(t.rect.x1 + ind_r);
                 }
             }
-            // Keep measuring from out.x0 when left-anchored or when `ref` is omitted so menu
-            // Fit Frame to Content does not shift right- or center-aligned text leftward.
+            // Left-anchored, the frame keeps its left edge, so the span starts there.
             let start = if measure_start && lo.is_finite() { lo - inset_l } else { out.x0 };
             if hi.is_finite() && start.is_finite() {
                 let span_w = (hi - start + inset_r + 0.001).max(1.0);
                 if span_w.is_finite() {
-                    out = rect_with_width(out, span_w, anchors.x);
+                    out = rect_with_width(out, span_w, side_x);
                 }
             }
         }
@@ -4658,9 +4779,10 @@ fn step_and_repeat(s: &mut Session, p: &Value) -> Result<Value> {
         let src = d.clone();
         let mut all = ids.clone();
         for off in offsets {
+            let mut names = CopiedFieldNames::default();
             for id in &ids {
                 let sr = src.find(*id).map(|l| l.spread).unwrap_or(SpreadRef::Doc(0));
-                all.extend(duplicate_from(d, &src, &[*id], sr, off)?);
+                all.extend(duplicate_from_sharing_names(d, &src, &[*id], sr, off, &mut names)?);
             }
         }
         *sel = Selection::items(all.clone());
@@ -7717,6 +7839,53 @@ mod fit_text_frame_tests {
     }
 
     #[test]
+    fn fit_frame_to_content_closes_in_on_a_centred_title() {
+        // The menu, shortcut and buttons pass no reference point: a centred title keeps its place
+        // and the frame closes in on it from both sides, so the frame centres the visible text.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "Title");
+        s.execute("type.para", &json!({"attrs": {"align": "center"}})).unwrap();
+        let ink = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let cs = s.cache.get(d, sid, None);
+            let g = &cs.frame(id).unwrap().lines[0].glyphs;
+            (g.first().unwrap().x, g.last().map(|g| g.x + g.adv).unwrap())
+        };
+        let (l0, r0) = ink(&s);
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+        let b = bounds(&s, id);
+        let (l1, r1) = ink(&s);
+        assert!((l1 - l0).abs() < 0.01 && (r1 - r0).abs() < 0.01, "the title moved: {l0}..{r0} -> {l1}..{r1}");
+        assert!(b.x0 > 100.0 && b.x1 < 500.0, "closes in from both sides: {b:?}");
+        assert!(((b.x0 + b.x1) * 0.5 - (l1 + r1) * 0.5).abs() < 0.5, "centred on its text: {b:?} {l1}..{r1}");
+    }
+
+    #[test]
+    fn fit_frame_to_content_keeps_a_centred_line_with_a_negative_first_line_indent_inside() {
+        // The line sits half the indent left of the frame's centre, so the frame has to be wide
+        // enough for it to stay inside, in place.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "Title");
+        s.execute("type.para", &json!({"attrs": {"align": "center", "firstLineIndent": -12.0}})).unwrap();
+        let ink = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let cs = s.cache.get(d, sid, None);
+            let g = &cs.frame(id).unwrap().lines[0].glyphs;
+            (g.first().unwrap().x, g.last().map(|g| g.x + g.adv).unwrap())
+        };
+        let (l0, r0) = ink(&s);
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+        let b = bounds(&s, id);
+        let (l1, r1) = ink(&s);
+        assert!((l1 - l0).abs() < 0.01 && (r1 - r0).abs() < 0.01, "the title moved: {l0}..{r0} -> {l1}..{r1}");
+        assert!(b.x0 <= l1 + 0.01 && r1 <= b.x1 + 0.01, "the title sticks out of {b:?}: {l1}..{r1}");
+    }
+
+    #[test]
     fn fit_frame_to_content_counts_both_sides_of_an_overfull_centred_line() {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
@@ -7727,7 +7896,8 @@ mod fit_text_frame_tests {
         let narrow = frame(&mut s, [100.0, 100.0, 130.0, 300.0], "INDESIGN");
         s.execute("type.para", &json!({"attrs": {"align": "center"}})).unwrap();
         s.execute("type.char", &json!({"attrs": {"noBreak": true}})).unwrap();
-        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [narrow.0]})).unwrap();
+        // Left edge kept (ref 0): the frame grows right by what the word hangs out on both sides.
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ref": 0, "ids": [narrow.0]})).unwrap();
         let b = bounds(&s, narrow);
         assert!(b.x0 == 100.0 && (b.width() - word).abs() < 0.5, "{b:?} {word}");
     }
@@ -7741,7 +7911,7 @@ mod fit_text_frame_tests {
         let fitted = |s: &mut Session, attrs: Value| {
             let id = frame(s, [100.0, 100.0, 500.0, 300.0], "INDESIGN");
             s.execute("type.para", &json!({ "attrs": attrs })).unwrap();
-            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ref": 0, "ids": [id.0]})).unwrap();
             let d = s.doc().unwrap().doc.clone();
             let sid = d.item(id).unwrap().text_frame().unwrap().story;
             let end = s.cache.get(&d, sid, None).frame(id).unwrap().lines[0].end_x;
@@ -7934,7 +8104,7 @@ mod fit_text_frame_tests {
             assert!((fb.y0 - 100.0).abs() < 1e-9 && fb.height() < 100.0, "{vj}: {fb:?}");
         }
 
-        // Right-aligned text fitted without ref keeps its right edge (does not shift left).
+        // Right-aligned text fitted without ref keeps its right edge and place; the frame closes in from the left.
         let right = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "SHORT");
         s.execute("type.para", &json!({"attrs": {"align": "right"}})).unwrap();
         s.execute("object.textFrameOptions", &json!({"ids": [right.0], "verticalJustification": "bottom"})).unwrap();
@@ -7943,7 +8113,10 @@ mod fit_text_frame_tests {
         s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "both", "ids": [right.0]})).unwrap();
         let rb = bounds(&s, right);
         let after_x0 = s.cache.get(&s.doc().unwrap().doc, right_sid, None).frame(right).unwrap().lines[0].glyphs[0].x;
-        assert!((rb.x1 - 500.001).abs() < 1e-6 && (after_x0 - glyph_x0).abs() < 0.002, "right-aligned text moved: {rb:?}, {glyph_x0} -> {after_x0}");
+        assert!(
+            (rb.x1 - 500.0).abs() < 1e-6 && rb.width() < 200.0 && (after_x0 - glyph_x0).abs() < 0.002,
+            "right-aligned text moved: {rb:?}, {glyph_x0} -> {after_x0}"
+        );
 
         // Rotated 90° bottom-aligned frame: fitting keeps its local bottom-center pinned in spread space.
         let rot = frame(&mut s, [200.0, 100.0, 500.0, 300.0], "Rotated bottom");
@@ -8781,5 +8954,54 @@ mod anchored_copy_tests {
             assert_eq!(d.find_anchor(target).map(|(at, _)| at), Some(dest));
         }
         assert_reopens(&d);
+    }
+}
+
+#[cfg(test)]
+mod unlock_on_parent_spread_tests {
+    use designcraft_doc::ItemId;
+    use serde_json::json;
+
+    use crate::Session;
+
+    fn locked_frame(s: &mut Session, spread: serde_json::Value) -> ItemId {
+        let r = s.execute("frame.create", &json!({"spread": spread, "rect": [10, 10, 90, 90]})).unwrap();
+        let id = ItemId(r["id"].as_u64().unwrap());
+        s.execute("object.lock", &json!({"ids": [id.0]})).unwrap();
+        id
+    }
+
+    fn locked(s: &Session, id: ItemId) -> bool {
+        s.doc().unwrap().doc.item(id).unwrap().locked
+    }
+
+    #[test]
+    fn unlock_all_and_show_all_act_on_the_spreads_being_edited() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let on_page = locked_frame(&mut s, json!(0));
+        let on_parent = locked_frame(&mut s, json!({"kind": "parent", "index": 0}));
+        s.execute("object.hide", &json!({"ids": [on_parent.0]})).unwrap();
+
+        s.execute("layout.parents.edit", &json!({"on": true})).unwrap();
+        s.execute("object.unlockAll", &json!({})).unwrap();
+        s.execute("object.showAll", &json!({})).unwrap();
+        assert!(!locked(&s, on_parent), "a parent item unlocks while parents are edited");
+        assert!(!s.doc().unwrap().doc.item(on_parent).unwrap().hidden);
+        assert!(locked(&s, on_page), "the document pages are not the spreads being edited");
+
+        s.execute("layout.parents.edit", &json!({"on": false})).unwrap();
+        s.execute("object.unlockAll", &json!({})).unwrap();
+        assert!(!locked(&s, on_page));
+    }
+
+    #[test]
+    fn a_parent_item_unlocks_by_id() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let on_parent = locked_frame(&mut s, json!({"kind": "parent", "index": 0}));
+        assert!(locked(&s, on_parent));
+        s.execute("object.setFlags", &json!({"ids": [on_parent.0], "locked": false})).unwrap();
+        assert!(!locked(&s, on_parent));
     }
 }
