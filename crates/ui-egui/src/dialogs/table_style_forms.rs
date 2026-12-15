@@ -104,6 +104,19 @@ fn stroke_shown(d: &Dialog, own: Option<&designcraft_doc::CellStroke>, key: &str
     v
 }
 
+/// Whether the style the dialog has chosen as Based On (else its stored one) gives a stroke: a stroke edited over it
+/// would be a whole stroke from the defaults and replace that one.
+fn base_gives_stroke(app: &DesignApp, d: &Dialog, cell: bool, stored_base: Option<&str>) -> bool {
+    let chosen = d.fields.get("basedOn").and_then(Value::as_str).or(stored_base).filter(|b| !b.is_empty());
+    let Some((base, st)) = chosen.zip(app.session.active()) else { return false };
+    if cell {
+        designcraft_doc::resolve_cell_style(&st.doc.styles.cell, base).strokes.iter().any(|e| !e.is_empty())
+    } else {
+        let resolved = st.doc.styles.resolve_table_style(base);
+        resolved.border.is_some() || resolved.borders.iter().any(|e| !e.is_empty())
+    }
+}
+
 /// Why the stroke fields are not offered: the command replaces all edges with one whole stroke from the defaults, which
 /// would drop edges a style sets one by one (an imported one) and the stroke it inherits from Based On.
 fn stroke_lock(per_edge: &[designcraft_doc::CellStrokeAttrs; 4], inherits: bool) -> Option<&'static str> {
@@ -131,16 +144,18 @@ fn stroke_form(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, own: Option<&design
 }
 
 /// The Style Name and Based On fields every options form starts with. `styles` are the names Based On can take.
-fn name_and_based_on(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, base: &Value, styles: &[String], built_in: &str) {
+fn name_and_based_on(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, base: &Value, styles: &[String]) {
     let lang = app.ui.language.clone();
     let (name_label, based_label) = (tr(app, "Style Name:"), tr(app, "Based On:"));
     let plain_base = Value::Null;
     let plain = Attrs::new("", &plain_base);
     field(ui, &name_label, "style_name", |ui| text(ui, d, &plain, "rename", &name_label, true));
-    let entries: Vec<(String, String)> = styles.iter().map(|n| (n.clone(), crate::i18n::style_name(&lang, n).to_string())).collect();
+    // No base is its own choice: the built-in style can hold formatting, so choosing it is not the same.
+    let mut entries: Vec<(String, String)> = vec![(String::new(), tr(app, "No Base Style"))];
+    entries.extend(styles.iter().map(|n| (n.clone(), crate::i18n::style_name(&lang, n).to_string())));
     let current =
         d.fields.get("basedOn").and_then(Value::as_str).map(str::to_owned).or_else(|| base.get("basedOn").and_then(Value::as_str).map(str::to_owned));
-    let current = current.unwrap_or_else(|| built_in.to_owned());
+    let current = current.unwrap_or_default();
     field(ui, &based_label, "style_based_on", |ui| {
         if let Some(picked) = pick(ui, "table_style_based_on", &based_label, &current, &entries, true) {
             d.fields.insert("basedOn".into(), json!(picked));
@@ -196,15 +211,11 @@ fn cell_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Optio
     let (fill_label, tint_label, vj_label, para_label) =
         (tr(app, "Color"), tr(app, "Tint"), tr(app, "Vertical Justification:"), tr(app, "Paragraph Style:"));
     let inset_labels = ["Top", "Left", "Bottom", "Right"].map(|l| tr(app, l));
-    let inherits_stroke = style.stroke.is_none()
-        && app
-            .session
-            .active()
-            .is_some_and(|st| designcraft_doc::resolve_cell_style(&st.doc.styles.cell, &name).strokes.iter().any(|e| !e.is_empty()));
+    let inherits_stroke = style.stroke.is_none() && base_gives_stroke(app, d, true, style.based_on.as_deref());
     let inherited_insets =
         app.session.active().map(|st| designcraft_doc::resolve_cell_style(&st.doc.styles.cell, &name).inset_overrides).unwrap_or_default();
     Stack::new().id_salt("cell_style_options").fill_width().show(ui, |ui, _| {
-        name_and_based_on(app, ui, d, &base, &styles, designcraft_doc::NO_CELL_STYLE);
+        name_and_based_on(app, ui, d, &base, &styles);
         GroupBox::new(tr(app, "Cell Fill"), None).id_salt("cell_style_fill").show(ui, |ui, _| {
             field(ui, &fill_label, "cell_style_fill_color", |ui| {
                 let current = shown(d, &base, "fill", "fill");
@@ -276,14 +287,10 @@ fn table_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
     let styles: Vec<String> = table_style_names(app).into_iter().filter(|n| *n != name).collect();
     let cell_styles: Vec<(String, String)> =
         cell_style_names(app).into_iter().map(|n| (n.clone(), crate::i18n::style_name(&lang, &n).to_string())).collect();
-    let inherits_stroke = style.border.is_none()
-        && app.session.active().is_some_and(|st| {
-            let resolved = st.doc.styles.resolve_table_style(&name);
-            resolved.border.is_some() || resolved.borders.iter().any(|e| !e.is_empty())
-        });
+    let inherits_stroke = style.border.is_none() && base_gives_stroke(app, d, false, style.based_on.as_deref());
     let region_labels = REGIONS.map(|(_, label)| format!("{}:", tr(app, label)));
     Stack::new().id_salt("table_style_options").fill_width().show(ui, |ui, _| {
-        name_and_based_on(app, ui, d, &base, &styles, designcraft_doc::BASIC_TABLE);
+        name_and_based_on(app, ui, d, &base, &styles);
         GroupBox::new(tr(app, "Cell Styles"), None).id_salt("table_style_regions").show(ui, |ui, _| {
             for ((key, _), label) in REGIONS.iter().zip(&region_labels) {
                 field(ui, label, &format!("table_style_{key}"), |ui| {
@@ -394,15 +401,26 @@ pub(crate) fn confirm(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 params[*key] = v.clone();
             }
         }
-        // A Based On of the built-in style is none.
+        // The empty choice is no base; a built-in style is sent by name.
         if let Some(v) = d.fields.get("basedOn") {
-            let built_in = if cell { designcraft_doc::NO_CELL_STYLE } else { designcraft_doc::BASIC_TABLE };
-            params["basedOn"] = if v.as_str() == Some(built_in) { Value::Null } else { v.clone() };
+            params["basedOn"] = if v.as_str() == Some("") { Value::Null } else { v.clone() };
         }
         if let Some(s) = stroke_params(&d, own.as_ref(), stroke_key) {
             params[stroke_param] = s;
         }
-        app.run(if cell { "style.cell.edit" } else { "style.table.edit" }, params)
+        // A stroke typed before the Based On changed to a style that gives one would replace that stroke.
+        let stored_base = app.session.active().and_then(|st| {
+            if cell {
+                st.doc.styles.cell.iter().find(|c| c.name == name).and_then(|c| c.based_on.clone())
+            } else {
+                st.doc.styles.table.iter().find(|t| t.name == name).and_then(|t| t.based_on.clone())
+            }
+        });
+        if params.get(stroke_param).is_some() && own.is_none() && base_gives_stroke(app, &d, cell, stored_base.as_deref()) {
+            Err(tr(app, "This style takes its stroke from the style it is based on. Change it there."))
+        } else {
+            app.run(if cell { "style.cell.edit" } else { "style.table.edit" }, params)
+        }
     };
     if let Err(e) = &result {
         // Keep the dialog open with the reason (a taken name, a based-on loop).
@@ -564,6 +582,19 @@ mod tests {
         assert!(shows(&h, "This style takes its stroke from the style it is based on. Change it there."));
         click(&mut h, Role::Button, "OK");
         assert!(cell_style(&h, "Child").unwrap().stroke.is_none(), "the child keeps inheriting");
+    }
+
+    #[test]
+    fn choosing_a_built_in_base_keeps_its_name_and_no_base_is_its_own_choice() {
+        let mut app = app_of();
+        app.run("style.table.edit", json!({"name": designcraft_doc::BASIC_TABLE, "spaceBefore": 7})).ok();
+        app.run("style.table.create", json!({"name": "Data"})).unwrap();
+        super::open_options(&mut app, false, "Data");
+        let mut h = open(app);
+        choose(&mut h, "Based On:", designcraft_doc::BASIC_TABLE);
+        click(&mut h, Role::Button, "OK");
+        let based = h.state().session.active().unwrap().doc.styles.table.iter().find(|t| t.name == "Data").unwrap().based_on.clone();
+        assert_eq!(based.as_deref(), Some(designcraft_doc::BASIC_TABLE));
     }
 
     #[test]
