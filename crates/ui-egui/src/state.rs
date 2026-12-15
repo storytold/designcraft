@@ -433,13 +433,14 @@ pub struct UiState {
     pub status_noted: String,
     #[serde(skip)]
     pub status_since_ms: f64,
-    /// When the blocked notice asked to be woken (`now_ms`), so it asks once per blocking line.
-    #[serde(skip)]
-    pub history_trim_wake_ms: Option<f64>,
-    /// Repaint requests the blocked notice made, to count them in tests.
+    /// Repaint requests the blocked notice made, and the earliest time they asked for (`now_ms`),
+    /// for tests.
     #[cfg(test)]
     #[serde(skip)]
     pub history_wake_requests: usize,
+    #[cfg(test)]
+    #[serde(skip)]
+    pub history_wake_at_ms: Option<f64>,
     #[serde(skip)]
     pub dialog: Option<dialogs::Dialog>,
     #[serde(skip)]
@@ -563,9 +564,10 @@ impl Default for UiState {
             history_trim_pending: false,
             status_noted: String::new(),
             status_since_ms: 0.0,
-            history_trim_wake_ms: None,
             #[cfg(test)]
             history_wake_requests: 0,
+            #[cfg(test)]
+            history_wake_at_ms: None,
             dialog: None,
             palette: None,
             flyout: None,

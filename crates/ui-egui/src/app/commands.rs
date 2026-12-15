@@ -118,8 +118,8 @@ impl DesignApp {
     /// document's), say so in the status bar, which is a live region. Once per session: typing on
     /// past the budget stays silent. The status bar has no severity, so the notice treats every
     /// line as news for [`STATUS_HOLD_MS`] after it was set (an error above all) and writes only
-    /// over an empty line or one older than that. Until then it stays pending: one flag and one
-    /// wake-up per blocking line, never a queue. Writing the line does not use the notice up: it
+    /// over an empty line or one older than that. Until then it stays pending: one flag, never a
+    /// queue, and a repaint request for the time that remains on every poll while it is blocked. Writing the line does not use the notice up: it
     /// stays pending until the status bar has drawn it ([`Self::history_trim_drawn`]), so a line
     /// that something else wrote over in the meantime is said again once that line has aged.
     /// A status line replaced more often than every [`STATUS_HOLD_MS`] keeps the notice pending for
@@ -144,18 +144,19 @@ impl DesignApp {
         let now = now_ms();
         let deadline = self.ui.status_since_ms + STATUS_HOLD_MS;
         if self.ui.status.is_empty() || now >= deadline {
-            self.ui.history_trim_wake_ms = None;
             self.status(notice);
-        } else if self.ui.history_trim_wake_ms != Some(deadline)
-            && let Some(ctx) = &self.egui_ctx
-        {
-            // Once per blocking line, not per frame: asked again only when another line takes its place.
-            self.ui.history_trim_wake_ms = Some(deadline);
-            // A little late rather than early: a wake just before the deadline would find the line still held.
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64((deadline - now + 50.0) / 1000.0));
+        } else if let Some(ctx) = &self.egui_ctx {
+            // Asked again on every poll while blocked, with the time that remains. The pinned
+            // eframe scheduler replaces a window's scheduled repaint when an input event repaints it
+            // early, and drops a request that is more than one pass old, so a wake-up asked once can
+            // be lost before it is due. A little late rather than early: a wake just before the
+            // deadline would find the line still held.
+            let wake = deadline + 50.0;
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((wake - now) / 1000.0));
             #[cfg(test)]
             {
                 self.ui.history_wake_requests += 1;
+                self.ui.history_wake_at_ms = Some(self.ui.history_wake_at_ms.map_or(wake, |w| w.min(wake)));
             }
         }
     }
@@ -325,10 +326,22 @@ mod history_trim_tests {
         assert_eq!(app.ui.status, "Something else");
     }
 
-    /// A blocked notice asks the framework to wake the app once for the line that blocks it, not
-    /// at every frame, and an app with nothing pending asks for nothing.
+    /// One frame as the pinned eframe scheduler sees it. An input event repaints the window early
+    /// (`RepaintNext`): that replaces the window's scheduled repaint with "now", the paint removes
+    /// it, and only the requests the paint itself makes (`RepaintAt`, merged by earliest) are left.
+    /// Returns the wake-up scheduled after the frame, as an absolute `now_ms` time.
+    fn early_frame(h: &mut egui_kittest::Harness<'static, crate::test_window::Window>) -> Option<f64> {
+        h.state_mut().app.ui.history_wake_at_ms = None;
+        h.run_steps(1);
+        h.state().app.ui.history_wake_at_ms
+    }
+
+    /// While the notice is blocked it asks for a wake-up on every frame, so an early repaint (any
+    /// input before the deadline, which replaces the scheduled wake-up) cannot lose it, and the
+    /// notice shows at the deadline with no further input. With nothing pending, or once it has
+    /// been shown, nothing is asked.
     #[test]
-    fn the_notice_asks_for_a_wake_up_once_per_blocking_line_and_idle_asks_for_none() {
+    fn a_blocked_notice_survives_an_early_repaint_and_shows_at_the_deadline() {
         let (mut app, _) = app_with_story();
         app.session.set_history_budget(1);
         let mut h = crate::test_window::open(app, egui::vec2(1200.0, 700.0));
@@ -340,17 +353,41 @@ mod history_trim_tests {
         for _ in 0..3 {
             h.state_mut().app.session.execute("text.insert", &json!({"text": "x"})).unwrap();
         }
-        h.run_steps(20);
-        assert!(h.state().app.ui.history_trim_pending && h.state().app.ui.status == "Exported 4 files");
-        assert_eq!(h.state().app.ui.history_wake_requests, 1, "one wake-up for the line that blocks it, over 20 frames");
-        h.state_mut().app.status("Another line");
-        h.run_steps(20);
-        assert_eq!(h.state().app.ui.history_wake_requests, 2, "a new blocking line asks once more");
+        let deadline = h.state().app.ui.status_since_ms + STATUS_HOLD_MS;
+        // The first frames after the typing, then more early frames (input before the deadline).
+        for frame in 0..5 {
+            let wake = early_frame(&mut h);
+            assert!(h.state().app.ui.history_trim_pending && h.state().app.ui.status == "Exported 4 files");
+            let wake = wake.unwrap_or_else(|| panic!("frame {frame} left no wake-up scheduled"));
+            assert!((wake - (deadline + 50.0)).abs() < 1.0, "the wake-up is for the deadline, not for now");
+        }
+        // Nothing more happens until the deadline: the time arrives, and the wake-up paints the frame.
         age_status(&mut h.state_mut().app);
-        h.run_steps(5);
-        assert!(h.state().app.ui.history_trim_told, "the notice came once the line had aged and was drawn");
+        h.run_steps(1);
+        assert!(h.state().app.ui.history_trim_told, "the notice showed at the deadline with no further input");
+        // Another line takes the place of the notice: it is said once, nothing is asked any more.
+        h.state_mut().app.status("Another line");
+        let asked = h.state().app.ui.history_wake_requests;
         h.run_steps(20);
-        assert_eq!(h.state().app.ui.history_wake_requests, 2, "told, so idle again");
+        assert_eq!(h.state().app.ui.history_wake_requests, asked, "told, so idle again");
+    }
+
+    /// A new line that blocks the notice moves the wake-up to that line's deadline.
+    #[test]
+    fn a_new_blocking_line_moves_the_wake_up() {
+        let (mut app, _) = app_with_story();
+        app.session.set_history_budget(1);
+        let mut h = crate::test_window::open(app, egui::vec2(1200.0, 700.0));
+        h.run_steps(2);
+        h.state_mut().app.status("Exported 4 files");
+        for _ in 0..3 {
+            h.state_mut().app.session.execute("text.insert", &json!({"text": "x"})).unwrap();
+        }
+        let first = early_frame(&mut h).unwrap();
+        h.state_mut().app.status("Another line");
+        h.state_mut().app.ui.status_since_ms += 1000.0;
+        let second = early_frame(&mut h).unwrap();
+        assert!(second > first, "the wake-up follows the line that blocks the notice now");
     }
 
     #[test]
