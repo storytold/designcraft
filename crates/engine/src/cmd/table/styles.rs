@@ -36,8 +36,13 @@ fn cell_style_fields(cs: &mut designcraft_doc::CellStyle, p: &Value, stroke: Opt
         }
         // Only the sides named change; the others keep their value and what they inherit.
         Some(Value::Object(o)) => {
-            for (slot, side) in cs.inset_overrides.iter_mut().zip(["top", "left", "bottom", "right"]) {
-                if let Some(v) = o.get(side).and_then(Value::as_f64) {
+            const SIDES: [&str; 4] = ["top", "left", "bottom", "right"];
+            if let Some(key) = o.keys().find(|k| !SIDES.contains(&k.as_str())) {
+                return Err(bad(cmd, format!("insets: unknown side `{key}` (top, left, bottom, right)")));
+            }
+            for (slot, side) in cs.inset_overrides.iter_mut().zip(SIDES) {
+                if let Some(v) = o.get(side) {
+                    let v = v.as_f64().ok_or_else(|| bad(cmd, format!("insets: `{side}` must be a number")))?;
                     *slot = Some(v.max(0.0));
                 }
             }
@@ -204,7 +209,9 @@ fn check_based_on<'a>(p: &Value, name: &str, cmd: &str, kind: &str, styles: impl
     if !styles.iter().any(|(n, _)| *n == base) {
         return Err(bad(cmd, format!("no {kind} style `{base}`")));
     }
-    if descends_from(base, name, &styles) {
+    // A base the style already has creates no loop: edits that leave it alone must not be refused for a loop it is in.
+    let unchanged = styles.iter().any(|(n, b)| *n == name && *b == Some(base));
+    if !unchanged && descends_from(base, name, &styles) {
         return Err(bad(cmd, "based-on would create a cycle"));
     }
     Ok(())
@@ -222,6 +229,22 @@ fn loops_back(name: &str, styles: &[(String, Option<String>)]) -> bool {
 /// style's missing base has, or a base that now loops. `styles` is the catalog after the edit.
 fn check_no_loop(cmd: &str, name: &str, styles: &[(String, Option<String>)]) -> Result<()> {
     if loops_back(name, styles) { Err(bad(cmd, "based-on would create a cycle")) } else { Ok(()) }
+}
+
+/// Refuse an edit of the style `name` only for a loop the edit creates: a style already in a loop can still
+/// have its other settings edited.
+fn check_edit_no_loop<'a>(
+    cmd: &str,
+    name: &str,
+    rename: Option<&str>,
+    p: &Value,
+    styles: impl Iterator<Item = (&'a str, Option<&'a str>)> + Clone,
+) -> Result<()> {
+    let before: Vec<(String, Option<String>)> = styles.clone().map(|(n, b)| (n.to_string(), b.map(str::to_string))).collect();
+    if loops_back(name, &before) {
+        return Ok(());
+    }
+    check_no_loop(cmd, rename.unwrap_or(name), &catalog_after_edit(styles, name, rename, p))
 }
 
 /// The catalog `styles` as an edit of `name` leaves it: `rename` and the `basedOn` of `p` applied, and every
@@ -264,11 +287,7 @@ pub(super) fn cell_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, _| {
         let rename = rename_param(&p, &name, ID, "cell", designcraft_doc::NO_CELL_STYLE, |n| d.styles.cell.iter().any(|c| c.name == n))?;
         check_based_on(&p, &name, ID, "cell", d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())))?;
-        check_no_loop(
-            ID,
-            rename.as_deref().unwrap_or(&name),
-            &catalog_after_edit(d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())), &name, rename.as_deref(), &p),
-        )?;
+        check_edit_no_loop(ID, &name, rename.as_deref(), &p, d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())))?;
         let cs = d.styles_mut().cell.iter_mut().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no cell style `{name}`")))?;
         cell_style_fields(cs, &p, stroke, ID)?;
         if sets_attributes(&p) {
@@ -353,15 +372,19 @@ fn table_style_fields(ts: &mut designcraft_doc::TableStyle, p: &Value, border: O
             *f = v.as_str().map(str::to_string);
         }
     }
-    // Naming a cell style for a region takes the region off Same as Body; regions not named keep their flag.
-    for (k, flag) in [
-        ("header", &mut ts.header_same_as_body),
-        ("footer", &mut ts.footer_same_as_body),
-        ("leftColumn", &mut ts.left_column_same_as_body),
-        ("rightColumn", &mut ts.right_column_same_as_body),
+    // Naming a cell style for a region takes the region off Same as Body; regions not named keep their flag. A
+    // `<region>SameAsBody` flag sent with it wins.
+    for (k, same, flag) in [
+        ("header", "headerSameAsBody", &mut ts.header_same_as_body),
+        ("footer", "footerSameAsBody", &mut ts.footer_same_as_body),
+        ("leftColumn", "leftColumnSameAsBody", &mut ts.left_column_same_as_body),
+        ("rightColumn", "rightColumnSameAsBody", &mut ts.right_column_same_as_body),
     ] {
         if p.get(k).is_some_and(Value::is_string) {
             *flag = Some(false);
+        }
+        if let Some(b) = p.get(same).and_then(Value::as_bool) {
+            *flag = Some(b);
         }
     }
     if let Some(b) = border {
@@ -429,11 +452,7 @@ pub(super) fn table_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, _| {
         let rename = rename_param(&p, &name, ID, "table", designcraft_doc::BASIC_TABLE, |n| d.styles.table.iter().any(|t| t.name == n))?;
         check_based_on(&p, &name, ID, "table", d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())))?;
-        check_no_loop(
-            ID,
-            rename.as_deref().unwrap_or(&name),
-            &catalog_after_edit(d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())), &name, rename.as_deref(), &p),
-        )?;
+        check_edit_no_loop(ID, &name, rename.as_deref(), &p, d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())))?;
         let ts = d.styles_mut().table.iter_mut().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no table style `{name}`")))?;
         table_style_fields(ts, &p, border);
         if sets_attributes(&p) {
@@ -1072,6 +1091,52 @@ mod style_tests {
         // The base changing still reaches the sides Roomy does not set.
         s.execute("style.cell.edit", &json!({"name": "Base", "insets": [1, 2, 3, 4]})).unwrap();
         assert_eq!(table(&s, sid).cell(0, 0).unwrap().insets, [4.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn a_style_already_in_a_loop_can_still_have_its_other_settings_edited() {
+        let (mut s, _) = with_table();
+        s.execute("style.cell.create", &json!({"name": "A"})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "B", "basedOn": "A"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "TA"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "TB", "basedOn": "TA"})).unwrap();
+        {
+            // An imported file can hold a loop the commands would refuse.
+            let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            d.styles_mut().cell.iter_mut().find(|c| c.name == "A").unwrap().based_on = Some("B".into());
+            d.styles_mut().table.iter_mut().find(|t| t.name == "TA").unwrap().based_on = Some("TB".into());
+        }
+        s.execute("style.cell.edit", &json!({"name": "A", "fill": "[Black]"})).unwrap();
+        s.execute("style.cell.edit", &json!({"name": "A", "basedOn": "B"})).unwrap();
+        s.execute("style.cell.edit", &json!({"name": "A", "basedOn": null})).unwrap();
+        s.execute("style.table.edit", &json!({"name": "TA", "spaceBefore": 3})).unwrap();
+        s.execute("style.table.edit", &json!({"name": "TA", "basedOn": "TB"})).unwrap();
+        // A loop the edit would make is still refused.
+        assert!(s.execute("style.cell.edit", &json!({"name": "A", "basedOn": "B"})).is_err());
+    }
+
+    #[test]
+    fn an_inset_side_that_is_not_one_or_not_a_number_is_refused() {
+        let (mut s, _) = with_table();
+        s.execute("style.cell.create", &json!({"name": "Roomy"})).unwrap();
+        for bad in [json!({"tpo": 4}), json!({"top": "4"}), json!({"top": 4, "side": 1})] {
+            assert!(s.execute("style.cell.edit", &json!({"name": "Roomy", "insets": bad.clone()})).is_err(), "{bad}");
+        }
+        let roomy = s.doc().unwrap().doc.styles.cell.iter().find(|c| c.name == "Roomy").cloned().unwrap();
+        assert_eq!(roomy.inset_overrides, [None; 4], "nothing changed");
+    }
+
+    #[test]
+    fn a_region_can_be_put_back_on_the_body_style() {
+        let (mut s, _) = with_table();
+        s.execute("style.cell.create", &json!({"name": "Head"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "Data", "header": "Head"})).unwrap();
+        s.execute("style.table.edit", &json!({"name": "Data", "headerSameAsBody": true})).unwrap();
+        let ts = s.doc().unwrap().doc.styles.table.iter().find(|t| t.name == "Data").cloned().unwrap();
+        assert_eq!(ts.header_same_as_body, Some(true));
+        s.execute("style.table.edit", &json!({"name": "Data", "header": "Head"})).unwrap();
+        let ts = s.doc().unwrap().doc.styles.table.iter().find(|t| t.name == "Data").cloned().unwrap();
+        assert_eq!(ts.header_same_as_body, Some(false), "naming a style takes it off again");
     }
 
     #[test]
