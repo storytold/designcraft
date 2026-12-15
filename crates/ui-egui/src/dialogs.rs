@@ -164,6 +164,10 @@ impl Dialog {
             }
             _ => json!({}),
         };
+        if id == "pdfExport" {
+            // A draft given without Compression fields (`ui.dialog.open`) reads like saved settings without them.
+            fill_legacy_pdf_compression(&mut fields);
+        }
         if let Value::Object(d) = defaults {
             for (k, v) in d {
                 fields.entry(k).or_insert(v);
@@ -1879,6 +1883,28 @@ pub(crate) fn pdf_preset_compression(preset: &str) -> Map<String, Value> {
         }
     }
     fields
+}
+
+/// Compression fields for Export PDF settings or a draft without any, from before the section existed: the named
+/// preset's values (the print values for Custom or none), and with the legacy `compressImages` on, colour and grey as
+/// JPEG at quality `high`, as that flag exported them. False, changing nothing, when there are Compression fields:
+/// those stay authoritative.
+pub(crate) fn fill_legacy_pdf_compression(pdf: &mut Map<String, Value>) -> bool {
+    let has_any = PDF_IMAGE_CLASSES
+        .iter()
+        .any(|(class, _)| ["Downsample", "Ppi", "Above", "Compression", "Quality"].iter().any(|k| pdf.contains_key(&format!("{class}{k}"))));
+    if has_any {
+        return false;
+    }
+    let preset = pdf.get("preset").and_then(Value::as_str).unwrap_or("Custom").to_owned();
+    pdf.extend(pdf_preset_compression(&preset));
+    if pdf.get("compressImages").and_then(Value::as_bool) == Some(true) {
+        for class in ["color", "gray"] {
+            pdf.insert(format!("{class}Compression"), json!("jpeg"));
+            pdf.insert(format!("{class}Quality"), json!("high"));
+        }
+    }
+    true
 }
 
 /// Apply a preset's dependent fields. Every preset keeps live transparency (`flatten = ""`)

@@ -1842,6 +1842,21 @@ fn pdf_export_images_param() {
     assert!(e.contains("compression.color.quality"), "{e}");
 }
 
+/// A draft opened with the legacy `compressImages` and no Compression fields exports colour and grey as JPEG, as the
+/// flag did; Compression fields given with it stay as given.
+#[test]
+fn pdf_export_draft_with_legacy_compress_images_exports_jpeg() {
+    let d = Dialog::new("pdfExport", json!({"compressImages": true}));
+    let compression = &pdf_export_params(&d)["compression"];
+    for class in ["color", "gray"] {
+        assert_eq!((&compression[class]["compression"], &compression[class]["quality"]), (&json!("jpeg"), &json!("high")), "{class}");
+    }
+    let d = Dialog::new("pdfExport", json!({"compressImages": true, "colorCompression": "zip"}));
+    let compression = &pdf_export_params(&d)["compression"];
+    assert_eq!(compression["color"]["compression"], "zip");
+    assert_ne!(compression["gray"]["compression"], "jpeg");
+}
+
 /// A class that downsamples without a resolution that reads keeps the dialog open with the
 /// reason, instead of exporting without downsampling; off, its resolutions don't matter.
 #[test]

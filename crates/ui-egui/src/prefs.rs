@@ -152,20 +152,7 @@ fn clear_stale_open_panels(ui: &mut UiState) {
 /// `high`.
 pub(crate) fn migrate_pdf_compression(saved: &mut Value) {
     let Some(pdf) = saved.get_mut("pdfExport").and_then(Value::as_object_mut) else { return };
-    const KEYS: [&str; 3] = ["Downsample", "Ppi", "Above"];
-    let has_any = ["color", "gray", "mono"]
-        .iter()
-        .any(|class| KEYS.iter().chain(&["Compression", "Quality"]).any(|k| pdf.contains_key(&format!("{class}{k}"))));
-    if !has_any {
-        let preset = pdf.get("preset").and_then(Value::as_str).unwrap_or("Custom").to_owned();
-        pdf.extend(crate::dialogs::pdf_preset_compression(&preset));
-        // The legacy flag meant JPEG; keep it for colour and grey rather than the preset's codec.
-        if pdf.get("compressImages").and_then(Value::as_bool) == Some(true) {
-            for class in ["color", "gray"] {
-                pdf.insert(format!("{class}Compression"), json!("jpeg"));
-                pdf.insert(format!("{class}Quality"), json!("high"));
-            }
-        }
+    if crate::dialogs::fill_legacy_pdf_compression(pdf) {
         return;
     }
     for class in ["color", "gray", "mono"] {
