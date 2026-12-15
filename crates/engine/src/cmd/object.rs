@@ -4214,7 +4214,9 @@ fn align_reference(d: &Document, ids: &[ItemId], to: &str, key: Option<ItemId>) 
     let union = bounds.iter().copied().reduce(|a, b| a.union(b))?;
     let first = ids.first().and_then(|i| d.find(*i))?;
     let sp = d.spread(first.spread)?;
-    let page = sp.page_at_x(union.center().x).and_then(|pi| sp.pages.get(pi));
+    // The page under the objects as they sit on the spread, through any groups they are in.
+    let on_spread = ids.iter().filter_map(|i| distribution_bounds(d, *i)).reduce(|a, b| a.union(b)).unwrap_or(union);
+    let page = sp.page_at_x(on_spread.center().x).and_then(|pi| sp.pages.get(pi));
     Some(match to {
         "keyObject" => key.and_then(|k| d.item(k)).map(Item::bounds).unwrap_or(union),
         "margins" => page.map(|p| p.margin_rect()).unwrap_or(union),
@@ -4421,7 +4423,8 @@ fn move_along(s: &mut Session, moves: &[(ItemId, f64)], horizontal: bool) -> Res
     let moves: Vec<_> = moves
         .iter()
         .filter_map(|(id, delta)| {
-            if *delta == 0.0 || path_editable(document, *id, "object.distribute").is_err() {
+            // Rounding leaves tiny moves when the objects are already distributed: no edit for those.
+            if delta.abs() < 1e-9 || path_editable(document, *id, "object.distribute").is_err() {
                 return None;
             }
             let location = document.find(*id)?;
