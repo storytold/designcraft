@@ -2766,17 +2766,22 @@ fn corner_options(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// `object.matchAttributes`: the selected objects (or `ids`) take `from`'s appearance. With text
-/// or table cells selected and no `ids` (the Eyedropper from the Type tool), the text takes
+/// or table cells selected and no `ids` or `id` (the Eyedropper from the Type tool), the text takes
 /// `from`'s fill colour, or its stroke colour with `target: "stroke"`.
 pub(super) fn match_attributes(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "object.matchAttributes";
     let from = super::id_param(p, "from").ok_or_else(|| bad(ID, "missing from"))?;
     let src = s.doc()?.doc.item(from).cloned().ok_or(designcraft_doc::DocError::NoItem(from))?;
     let st = s.doc()?;
-    if p.get("ids").is_none() && st.selection.items.is_empty() && (st.selection.text.is_some() || st.selection.cells.is_some()) {
+    if p.get("ids").is_none()
+        && p.get("id").is_none()
+        && st.selection.items.is_empty()
+        && (st.selection.text.is_some() || st.selection.cells.is_some())
+    {
         let stroke = str_param(p, "target") == Some("stroke");
         let (swatch, tint) = if stroke { (&src.stroke.swatch, src.stroke.tint) } else { (&src.fill.swatch, src.fill.tint) };
-        if swatch.is_empty() || swatch == designcraft_color::swatch::NONE {
+        // A stroke of no weight shows nothing to pick up.
+        if swatch.is_empty() || (if stroke { src.stroke.is_none() } else { src.fill.is_none() }) {
             return Err(bad(ID, if stroke { "the clicked object has no stroke colour" } else { "the clicked object has no fill colour" }));
         }
         let attrs = if stroke { json!({"stroke": swatch, "strokeTint": tint}) } else { json!({"fill": swatch, "fillTint": tint}) };

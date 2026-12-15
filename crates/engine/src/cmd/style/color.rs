@@ -240,7 +240,14 @@ pub(super) fn sample_color(s: &mut Session, p: &Value) -> Result<Value> {
             None => Err(bad(ID, "no placed image under the point")),
         };
     };
-    let color = shown_color_at(&st.doc, &s.cache, sr, at).unwrap_or(file_color);
+    // The objects being coloured are left out, so a selected object over the point doesn't tint
+    // its own sample.
+    let hidden = if p.get("ids").is_some() || p.get("id").is_some() || st.selection.text.is_none() {
+        crate::cmd::targets(s, p).unwrap_or_default()
+    } else {
+        vec![]
+    };
+    let color = shown_color_at(&st.doc, &s.cache, sr, at, hidden).unwrap_or(file_color);
     let hex = color.to_hex();
     let mut params = p.clone();
     params["color"] = json!(hex);
@@ -252,21 +259,27 @@ pub(super) fn sample_color(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The colour the page shows at `at` on spread `sr`, as the canvas draws it over the paper: the
 /// file's pixel changed by what the page does to it (a swatch applied to a greyscale image, its
-/// opacity and effects, text and strokes over it). None when nothing could be rendered.
+/// opacity and effects, text and strokes over it), without the `hidden` objects. Blacks show as
+/// rich black and transparency blends in the document's blend space, as the canvas shows them by
+/// default; Proof Colors is not applied. None where nothing was drawn.
 fn shown_color_at(
     d: &designcraft_doc::Document,
     cache: &designcraft_compose::Cache,
     sr: designcraft_doc::SpreadRef,
     at: designcraft_geom::Point,
+    hidden: Vec<designcraft_doc::ItemId>,
 ) -> Option<designcraft_color::Color> {
     // One pixel an eighth of a point wide: inside a single image pixel up to 576 ppi, so the
     // colour is not averaged with its neighbours.
     const SCALE: f64 = 8.0;
     let placed = [designcraft_render::Placed { spread: sr, xf: designcraft_geom::Affine::IDENTITY }];
     let view = designcraft_geom::Affine::scale(SCALE) * designcraft_geom::Affine::translate((-at.x, -at.y));
-    let opts = designcraft_render::RenderOptions { paper: true, ..Default::default() };
+    let opts = designcraft_render::RenderOptions { paper: true, hidden, rich_black: true, blend_space_view: true, ..Default::default() };
     let img = designcraft_render::Renderer::new().render(d, cache, &placed, (1, 1), view, &opts);
     let [r, g, b, a] = <[u8; 4]>::try_from(img.pixels.get(..4)?).ok()?;
+    if a == 0 {
+        return None;
+    }
     // Premultiplied, over the paper (an image on the pasteboard has no page under it).
     let paper = d.resolve_color(designcraft_color::swatch::PAPER, 1.0).unwrap_or(designcraft_color::Color::WHITE).to_rgba8(1.0);
     let over = |c: u8, p: u8| (u32::from(c) + u32::from(p) * (255 - u32::from(a)) / 255).min(255) as u8;
