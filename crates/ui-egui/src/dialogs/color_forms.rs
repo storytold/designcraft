@@ -31,7 +31,7 @@ use egui::Ui;
 use serde_json::{Value, json};
 
 /// The Color Picker: the colour space view's caption over the area and strip, the new colour over the one it replaces,
-/// every model's channels, the hex field and the eyedropper; Add CMYK Swatch under them. It opens with the focus where
+/// every model's channels, the hex field and the eyedropper; Add CMYK Swatch and Add RGB Swatch under them. It opens with the focus where
 /// the picker puts it, on its hex digits, selected, so a pasted or typed code replaces them at once.
 pub(crate) const COLOR_PICKER: Form = Form::new(color_picker).width(580.0).initial_focus(Initial::Keep);
 /// Swatch Options: the swatch's name and what its kind lets the user change.

@@ -1499,7 +1499,9 @@ mod framework {
         }
         let sw = doc.swatch(&name).cloned();
         let Some(c) = doc.resolve_color(&name, 1.0) else {
-            Text::new(tr(&lang, "[None] — choose a colour on the ramp.").to_owned()).shade(Shade::Muted).show(ui);
+            // The hint names what is on screen: the wheel or the spectrum ramp.
+            let hint = if app.ui.color_panel_wheel { "[None] — choose a colour on the wheel." } else { "[None] — choose a colour on the ramp." };
+            Text::new(tr(&lang, hint).to_owned()).shade(Shade::Muted).show(ui);
             spectrum_or_wheel(app, ui, target, None);
             return;
         };

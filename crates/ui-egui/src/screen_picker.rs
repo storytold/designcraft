@@ -7,6 +7,7 @@ use crate::DesignApp;
 use crate::dialogs::Dialog;
 use craft_color_ui::ui::{ScreenColorPicker, ScreenPick, ScreenPickGesture, ScreenPickerWords};
 use craft_theme::Srgba;
+use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::runtime::env::Env;
 use serde_json::json;
 use std::hash::{Hash, Hasher};
@@ -63,6 +64,11 @@ pub(crate) fn tick(app: &mut DesignApp, ctx: &egui::Context) {
 /// Follows the eyedropper button's press in dialog `d` for `owner`: a click starts a capture, and a drag let go outside
 /// the app's windows takes the colour there.
 pub(crate) fn hold(app: &mut DesignApp, ctx: &egui::Context, d: &mut Dialog, owner: impl Hash, gesture: ScreenPickGesture) {
+    // A held drag would only sample the app's own frame, which nothing uses (a release on the page takes its colour from
+    // the page), yet costs a full-window read-back and a repaint each pass.
+    if matches!(gesture, ScreenPickGesture::Held { .. }) {
+        return;
+    }
     let picks = &mut app.screen_pick;
     if !d.fields.contains_key(INSTANCE) {
         picks.instances += 1;
@@ -90,6 +96,8 @@ pub(crate) fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     ScreenColorPicker::new(&mut app.screen_pick.pick, "DesignCraft").show(ui);
     let words = Env::of(ui).words::<ScreenPickerWords>();
     if let Some(message) = app.screen_pick.pick.take_status(&words) {
+        // Focus stays on the eyedropper, so the failure is also announced through the live region.
+        announce(ui.ctx(), message.text.as_str(), Politeness::Polite);
         app.status(message.text.as_str().to_owned());
     }
 }
