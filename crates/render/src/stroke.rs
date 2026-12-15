@@ -58,7 +58,13 @@ pub(crate) fn image_want(f: &Frame, asset: &designcraft_doc::Asset, g: &designcr
                 pdf_layers::Layered::Failed => return None,
             }
         }
-        None => want(asset.data.clone()),
+        // A proxy with the pixels this size needs stands in for the original, which isn't
+        // decoded. Not under a fill: the proxy is in colour, so it would lose the swatch a
+        // greyscale or 1-bit image is coloured with.
+        None => match asset.proxy.as_ref().filter(|p| f.opts.proxies && g.fill.is_none() && f64::from(p.pixels.0) >= page_w * on_screen) {
+            Some(p) => Source::Want(images::Want { bytes: p.data.clone(), page: 0, width_pt: page_w, on_screen }),
+            None => want(asset.data.clone()),
+        },
     };
     Some((source, page, page_h))
 }
