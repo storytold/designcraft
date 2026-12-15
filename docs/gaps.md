@@ -174,7 +174,7 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
 
 ### 15. Long documents in depth (F)
 - **Missing:** refresh involving other open Book chapters or more than one Entire Book TOC per book;
-  book-wide index; a native format version for Entire Book TOC scope; deeper production workflows.
+  book-wide index; deeper production workflows.
 - **Present:** Current Document / Entire Book TOC scope with Book-ordered style collection,
   a four-pass Book refresh using snapshots and existing numbering/reflow, active Generate/Update, and
   on-demand freshness validation before Book PDF export. Direct TOC edits retain their fixed-layout
