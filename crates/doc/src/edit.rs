@@ -662,7 +662,7 @@ impl Document {
     /// (typing, threading, placing, dropping), where an empty closed shape counts by its area; the
     /// Selection tool reads [`Self::pick_stack`].
     pub fn hit_stack(&self, sr: SpreadRef, p: Point, tol: f64) -> impl Iterator<Item = ItemId> + '_ {
-        self.stack(sr, p, tol, |_| Hit::Content)
+        self.stack(sr, move |it| hit_by(it, p, tol, Hit::Content))
     }
 
     /// The items a selection click at `p` on spread `sr` can pick, frontmost first: the stack a
@@ -671,21 +671,25 @@ impl Document {
     /// [`item_pick`]), so a click inside one reaches the objects behind it. An object in
     /// `selected`, or holding one, counts by its area as in [`Self::hit_stack`]: a selected
     /// object is dragged from anywhere inside it.
-    pub fn pick_stack<'a>(&'a self, sr: SpreadRef, p: Point, tol: f64, selected: &[ItemId]) -> impl Iterator<Item = ItemId> + 'a {
-        let chosen: Vec<ItemId> = selected.iter().map(|id| self.top_level_of(*id).unwrap_or(*id)).collect();
-        self.stack(sr, p, tol, move |it| if chosen.contains(&it.id) { Hit::Content } else { Hit::Select })
+    pub fn pick_stack<'a>(&'a self, sr: SpreadRef, p: Point, tol: f64, selected: &'a [ItemId]) -> impl Iterator<Item = ItemId> + 'a {
+        // Only an object under the pointer that the outline test misses is searched for a
+        // selected member, so a large selection costs nothing on hover.
+        let holds_selected = move |it: &Item| {
+            let mut found = false;
+            it.walk(&mut |c| found |= selected.contains(&c.id));
+            found
+        };
+        self.stack(sr, move |it| hit_by(it, p, tol, Hit::Select) || hit_by(it, p, tol, Hit::Content) && holds_selected(it))
     }
 
-    fn stack<'a>(&'a self, sr: SpreadRef, p: Point, tol: f64, mode: impl Fn(&Item) -> Hit + 'a) -> impl Iterator<Item = ItemId> + 'a {
+    fn stack<'a>(&'a self, sr: SpreadRef, hit: impl Fn(&Item) -> bool + 'a) -> impl Iterator<Item = ItemId> + 'a {
         let parent = matches!(sr, SpreadRef::Parent(_));
         let mut items: Vec<&Arc<Item>> = self.spread(sr).map(|sp| sp.items.iter().collect()).unwrap_or_default();
         items.sort_by_key(|i| self.layer_rank(i.layer));
         items
             .into_iter()
             .rev()
-            .filter(move |it| {
-                !it.hidden && !(parent && it.locked) && !self.layer(it.layer).is_some_and(|l| !l.visible || l.locked) && hit_by(it, p, tol, mode(it))
-            })
+            .filter(move |it| !it.hidden && !(parent && it.locked) && !self.layer(it.layer).is_some_and(|l| !l.visible || l.locked) && hit(it))
             .map(|it| it.id)
     }
 

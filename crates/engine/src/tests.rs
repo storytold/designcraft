@@ -56,6 +56,16 @@ fn unassigned_content_makes_an_empty_graphic_frame_click_through() {
     assert!(!picked(&s));
     s.execute("edit.undo", &json!({})).unwrap();
     assert!(picked(&s));
+
+    // A text frame made unassigned, then graphic, becomes an empty graphic frame too.
+    let text = s.execute("frame.create", &json!({"rect": [36, 300, 300, 460], "content": "text"})).unwrap()["id"].clone();
+    let at = s.doc().unwrap().doc.item(designcraft_doc::ItemId(text.as_u64().unwrap())).unwrap().bounds().center();
+    let picks_text =
+        |s: &Session| s.doc().unwrap().doc.pick_stack(designcraft_doc::SpreadRef::Doc(0), at, 2.0, &[]).next().map(|i| i.0) == text.as_u64();
+    s.execute("object.content", &json!({"ids": [text], "type": "unassigned"})).unwrap();
+    assert!(!picks_text(&s), "an emptied text frame is only lines");
+    s.execute("object.content", &json!({"ids": [text], "type": "graphic"})).unwrap();
+    assert!(picks_text(&s), "and a graphic frame again");
 }
 
 #[test]

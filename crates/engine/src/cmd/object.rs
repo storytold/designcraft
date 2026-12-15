@@ -3176,7 +3176,7 @@ fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
                         it.content = Content::Unassigned;
                         // A text frame made a graphic frame shows the empty graphic frame's X,
                         // unless it carries a style of its own.
-                        if t == "graphic" && it.path.encloses_area() && [NO_OBJECT_STYLE, BASIC_TEXT_FRAME].contains(&it.object_style.as_str()) {
+                        if t == "graphic" && takes_graphic_x(it) {
                             it.object_style = BASIC_GRAPHICS_FRAME.into();
                         }
                     }
@@ -3194,7 +3194,7 @@ fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                 }
                 ("graphic", Some(Content::Unassigned)) => {
-                    if let Some(it) = d.item_mut(*id).filter(|it| it.object_style == NO_OBJECT_STYLE && it.path.encloses_area()) {
+                    if let Some(it) = d.item_mut(*id).filter(|it| takes_graphic_x(it)) {
                         it.object_style = BASIC_GRAPHICS_FRAME.into();
                     }
                 }
@@ -3203,6 +3203,12 @@ fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
         }
         ok()
     })
+}
+
+/// Whether Content › Graphic on an empty frame gives it the empty graphic frame's style (and its X):
+/// a closed path, picked across its area, with no style of its own.
+fn takes_graphic_x(it: &Item) -> bool {
+    it.path.is_closed() && it.path.encloses_area() && [NO_OBJECT_STYLE, BASIC_TEXT_FRAME].contains(&it.object_style.as_str())
 }
 
 /// The most columns a text frame takes.
