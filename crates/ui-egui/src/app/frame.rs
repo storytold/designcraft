@@ -76,6 +76,7 @@ impl DesignApp {
         crate::keys::note_platform(ctx);
         self.sync_keymap();
         self.window_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        self.fit_window_once(ctx);
         self.apply_saved_color_settings();
         let scale = self.ui.ui_scale.clamp(0.5, 3.0);
         if (ctx.zoom_factor() - scale).abs() > 1e-3 {
@@ -89,6 +90,23 @@ impl DesignApp {
         if self.restyle {
             theme::apply(ctx, &theme::Tokens::for_brightness(self.ui.brightness));
             self.restyle = false;
+        }
+    }
+
+    /// Maximize the main window, once its monitor is known, when it doesn't fit the monitor less its taskbar. The start
+    /// size is 1440 × 900 pt, taller than a 1080p screen at 125 % (864 pt), where the window opened running under the
+    /// taskbar instead of filling the screen. Never on macOS, which keeps a new window inside the screen's visible frame
+    /// itself, nor in a browser, where the page sets the size.
+    fn fit_window_once(&mut self, ctx: &egui::Context) {
+        if self.window_fitted {
+            return;
+        }
+        let Some(maximize) = ctx.input(|i| opens_maximized(i.viewport())) else { return };
+        self.window_fitted = true;
+        if maximize && !cfg!(any(target_os = "macos", target_arch = "wasm32")) {
+            log::info!("the window doesn't fit its monitor, so it opens maximized");
+            self.pending_window_commands.push(egui::ViewportCommand::Maximized(true));
+            ctx.request_repaint();
         }
     }
 
@@ -209,6 +227,15 @@ fn split_panes(rect: egui::Rect) -> Option<(egui::Rect, egui::Rect, egui::Rect)>
     Some((first, line, second))
 }
 
+/// Whether a main window shown as `v` should be maximized because it doesn't fit its monitor less the taskbar: `None`
+/// until egui knows the monitor and the window. A window already maximized or full screen stays as it is.
+fn opens_maximized(v: &egui::ViewportInfo) -> Option<bool> {
+    let monitor = v.monitor_size.filter(|m| m.is_finite() && m.x > 0.0 && m.y > 0.0)?;
+    let window = v.outer_rect.or(v.inner_rect).filter(|r| r.is_finite())?;
+    let plain = !v.maximized.unwrap_or(false) && !v.fullscreen.unwrap_or(false);
+    Some(plain && !craft_window_sdk::desktop::fits(window.size(), monitor))
+}
+
 /// The width of the line between the split view's panes, in points.
 const SPLIT_DIVIDER: f32 = 2.0;
 
@@ -229,5 +256,28 @@ mod split_tests {
         let (first, divider, second) = split_panes(Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 5.0))).unwrap();
         assert_eq!((first.width(), divider.width(), second.width()), (0.0, 1.0, 0.0));
         assert!(split_panes(Rect::from_min_max(pos2(5.0, 0.0), pos2(1.0, 5.0))).is_none());
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::opens_maximized;
+    use egui::{Rect, ViewportInfo, pos2, vec2};
+
+    fn shown(window: egui::Vec2, monitor: egui::Vec2) -> ViewportInfo {
+        ViewportInfo { monitor_size: Some(monitor), outer_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), window)), ..Default::default() }
+    }
+
+    /// The start window is maximized on a monitor it runs past and kept as it is on one it fits, or before the monitor is known.
+    #[test]
+    fn a_window_taller_than_its_monitor_opens_maximized() {
+        let window = vec2(1440.0, 900.0);
+        // 1920 × 1080 px at 125 %: shorter than the window.
+        assert_eq!(opens_maximized(&shown(window, vec2(1536.0, 864.0))), Some(true));
+        // Room for the window and the taskbar under it.
+        assert_eq!(opens_maximized(&shown(window, window + vec2(200.0, 200.0))), Some(false));
+        let maximized = ViewportInfo { maximized: Some(true), ..shown(window, vec2(1536.0, 864.0)) };
+        assert_eq!(opens_maximized(&maximized), Some(false));
+        assert_eq!(opens_maximized(&ViewportInfo { monitor_size: None, ..shown(window, window) }), None);
     }
 }
