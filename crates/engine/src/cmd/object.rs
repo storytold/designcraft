@@ -3522,7 +3522,9 @@ fn gap_move(s: &mut Session, p: &Value) -> Result<Value> {
                 } else {
                     let inner = it.xf.inverse() * m * it.xf;
                     bake(it, inner);
-                    refit(it);
+                    if to != b {
+                        refit(it);
+                    }
                 }
                 n += 1;
             }
