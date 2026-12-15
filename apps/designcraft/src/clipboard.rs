@@ -81,7 +81,7 @@ fn svg_text(bytes: &[u8]) -> Option<String> {
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
     if bytes.starts_with(&[0xff, 0xfe]) || bytes.get(1) == Some(&0) {
         let units: Vec<u16> =
-            bytes.strip_prefix(&[0xff, 0xfe]).unwrap_or(bytes).chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+            bytes.strip_prefix(&[0xff, 0xfe]).unwrap_or(bytes).as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
         return String::from_utf16(&units).ok();
     }
     std::str::from_utf8(bytes).ok().map(str::to_owned)
