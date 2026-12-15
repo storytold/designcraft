@@ -62,7 +62,10 @@ mod framework {
                 Act::ObjectNew => {
                     crate::object_style_dialog::open_new(app);
                 }
-                Act::Delete(dialog, name) => app.ui.dialog = Some(crate::dialogs::Dialog::new(dialog, json!({"name": name}))),
+                Act::Delete(dialog, name) => {
+                    let doc = crate::object_style_dialog::document_key(app);
+                    app.ui.dialog = Some(crate::dialogs::Dialog::new(dialog, json!({"name": name, "doc": doc})));
+                }
             }
         }
     }
@@ -283,7 +286,7 @@ mod framework {
         let mut acts: Vec<Act> = Vec::new();
         let (mut create, mut clear, mut trash) = (None, false, None::<String>);
         // The style Delete and Duplicate act on: the selection's, unless it is a built-in one.
-        let deletable = current.as_ref().map(|(n, _)| n.clone()).filter(|n| !n.starts_with('['));
+        let deletable = current.as_ref().map(|(n, _)| n.clone()).filter(|n| !designcraft_doc::is_builtin_object_style(n));
         ui.push_id(("framework-object-styles", identity), |ui| {
             Stack::new().id_salt("object_styles").fill_width().show(ui, |ui, _| {
                 if !summary.is_empty() {
@@ -329,7 +332,7 @@ mod framework {
                             if item(ui, "duplicate", tr("Duplicate Style"), editable) {
                                 acts.push(Act::Run("style.object.duplicate", json!({"name": n})));
                             }
-                            if item(ui, "delete", tr("Delete Style…"), !n.starts_with('[')) {
+                            if item(ui, "delete", tr("Delete Style…"), !designcraft_doc::is_builtin_object_style(n)) {
                                 acts.push(Act::Delete("deleteObjectStyle", n.clone()));
                             }
                         });
@@ -525,6 +528,22 @@ mod tests {
         let doc = &app.session.active().unwrap().doc;
         assert!(doc.styles.object_style("Framed").is_none());
         assert_eq!(doc.item(designcraft_doc::ItemId(id)).unwrap().object_style, "Plain");
+    }
+
+    /// A Delete Object Style dialog opened on one document does nothing once another is active.
+    #[test]
+    fn delete_object_style_dialog_refuses_after_the_document_changed() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("style.object.create", json!({"name": "Framed", "fromSelection": false})).unwrap();
+        let first = app.session.active().unwrap().uid;
+        let doc = crate::object_style_dialog::document_key(&app);
+        app.ui.dialog = Some(crate::dialogs::Dialog::new("deleteObjectStyle", json!({"name": "Framed", "doc": doc})));
+        app.run("file.new", json!({})).unwrap();
+        app.run("style.object.create", json!({"name": "Framed", "fromSelection": false})).unwrap();
+        assert_ne!(app.session.active().unwrap().uid, first);
+        assert!(crate::dialogs::confirm(&mut app).is_err());
+        assert!(app.session.active().unwrap().doc.styles.object_style("Framed").is_some());
     }
 
     /// Clear Overrides is on when any selected frame differs from its style, not only the first;

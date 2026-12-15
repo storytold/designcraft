@@ -822,6 +822,16 @@ fn deleting_an_object_style_moves_every_reference_to_the_replacement() {
     assert_eq!(d.item(ItemId(b)).unwrap().stroke.weight, 4.0);
     assert_eq!(d.styles.default_graphic_frame, BASIC_GRAPHICS_FRAME);
     assert!(d.styles.object.iter().all(|o| o.name != "Heavy"));
+
+    // A custom name in brackets is not a built-in: it duplicates under its own name and deletes.
+    s.execute("style.object.create", &json!({"name": "[Draft] Frame", "fromSelection": false})).unwrap();
+    let r = s.execute("style.object.duplicate", &json!({"name": "[Draft] Frame"})).unwrap();
+    assert_eq!(r["name"], "[Draft] Frame copy");
+    s.execute("style.object.duplicate", &json!({"name": "[Draft] Frame", "to": "[Draft] Other"})).unwrap();
+    assert!(s.execute("style.object.duplicate", &json!({"name": "[Draft] Frame", "to": BASIC_GRAPHICS_FRAME})).is_err());
+    s.execute("style.object.delete", &json!({"name": "[Draft] Frame"})).unwrap();
+    assert!(s.doc().unwrap().doc.styles.object_style("[Draft] Frame").is_none());
+    assert!(s.execute("style.object.delete", &json!({"name": BASIC_GRAPHICS_FRAME})).is_err());
 }
 
 #[test]

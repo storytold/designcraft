@@ -400,8 +400,7 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let rename = str_param(p, "rename").map(str::trim).filter(|r| *r != name).map(str::to_string);
     if let Some(r) = &rename {
-        let builtin = name.starts_with('[') && name.ends_with(']');
-        if builtin || r.is_empty() || (r.starts_with('[') && r.ends_with(']')) {
+        if designcraft_doc::is_builtin_object_style(&name) || r.is_empty() || designcraft_doc::is_builtin_object_style(r) {
             return Err(bad(CMD, format!("`{name}` can't be renamed to `{r}`")));
         }
         if s.doc()?.doc.styles.object_style(r).is_some() {
@@ -525,7 +524,7 @@ pub(super) fn delete_object(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "style.object.delete";
     let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(CMD, "missing name"))?.to_string();
     let repl = str_param(p, "replaceWith").unwrap_or(designcraft_doc::NO_OBJECT_STYLE).to_string();
-    if name.starts_with('[') {
+    if designcraft_doc::is_builtin_object_style(&name) {
         return Err(bad(CMD, "built-in styles can't be deleted"));
     }
     if repl == name {
@@ -581,10 +580,13 @@ pub(super) fn duplicate_object(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, format!("`{name}` can't be duplicated")));
     }
     let to = str_param(p, "to").map(str::trim).filter(|n| !n.is_empty());
-    if to.is_some_and(|n| n.starts_with('[')) {
+    if to.is_some_and(designcraft_doc::is_builtin_object_style) {
         return Err(bad(CMD, "can't copy to a built-in name"));
     }
-    let base = to.map_or_else(|| format!("{} copy", name.trim_matches(['[', ']'])), str::to_string);
+    let base = to.map_or_else(
+        || format!("{} copy", if designcraft_doc::is_builtin_object_style(&name) { name.trim_matches(['[', ']']) } else { name.as_str() }),
+        str::to_string,
+    );
     s.edit(|d, _| {
         let mut copy = d.styles.object_style(&name).cloned().ok_or_else(|| bad(CMD, format!("no object style `{name}`")))?;
         copy.name = Styles::unique_name(|n| d.styles.object_style(n).is_some(), &base);
