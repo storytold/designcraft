@@ -1757,11 +1757,13 @@ fn pdf_export_defaults() {
     let expected = [
         "bleed",
         "colorAbove",
+        "colorCompression",
         "colorDownsample",
         "colorPpi",
         "colorQuality",
         "flatten",
         "grayAbove",
+        "grayCompression",
         "grayDownsample",
         "grayPpi",
         "grayQuality",
@@ -1798,32 +1800,34 @@ fn pdf_export_defaults() {
     assert_eq!(d.fields["tagged"].as_bool(), Some(true));
 }
 
-/// The `compression` option: a class without downsampling sends `none`, ZIP is `zip`, another
-/// quality `jpeg` at it, monochrome is always `zip`, an empty threshold is left to the command's
-/// default, and a value the command can't read is sent as it is, so the export is refused.
+/// The `compression` option: a class without downsampling sends `none` and no resolutions, ZIP sends no quality,
+/// monochrome is always `zip`, an empty threshold is left to the command's default, and a value the command can't read
+/// is sent as it is, so the export is refused.
 #[test]
 fn pdf_export_images_param() {
     let mut d = Dialog::new("pdfExport", json!({}));
     assert_eq!(
         pdf_export_params(&d)["compression"],
         json!({
-            "color": {"downsample": "bicubic", "ppi": 300.0, "abovePpi": 450.0, "compression": "jpeg", "quality": "maximum"},
-            "gray": {"downsample": "bicubic", "ppi": 300.0, "abovePpi": 450.0, "compression": "jpeg", "quality": "maximum"},
+            "color": {"downsample": "bicubic", "ppi": 300.0, "abovePpi": 450.0, "compression": "auto", "quality": "maximum"},
+            "gray": {"downsample": "bicubic", "ppi": 300.0, "abovePpi": 450.0, "compression": "auto", "quality": "maximum"},
             "mono": {"downsample": "bicubic", "ppi": 1200.0, "abovePpi": 1800.0, "compression": "zip"}
         })
     );
     assert!(pdf_export_params(&d).get("compressImages").is_none(), "Compression per class replaces it");
-    d.fields.insert("grayDownsample".into(), json!(false));
-    d.fields.insert("grayQuality".into(), json!("lossless"));
+    d.fields.insert("grayDownsample".into(), json!("none"));
+    d.fields.insert("grayCompression".into(), json!("zip"));
+    d.fields.insert("colorDownsample".into(), json!("average"));
+    d.fields.insert("colorCompression".into(), json!("jpeg"));
     d.fields.insert("colorQuality".into(), json!("medium"));
     d.fields.insert("colorAbove".into(), json!(""));
-    d.fields.insert("monoDownsample".into(), json!(false));
+    d.fields.insert("monoDownsample".into(), json!("subsample"));
     assert_eq!(
         pdf_images_param(&d),
         json!({
-            "color": {"downsample": "bicubic", "ppi": 300.0, "compression": "jpeg", "quality": "medium"},
+            "color": {"downsample": "average", "ppi": 300.0, "compression": "jpeg", "quality": "medium"},
             "gray": {"downsample": "none", "compression": "zip"},
-            "mono": {"downsample": "none", "compression": "zip"}
+            "mono": {"downsample": "subsample", "ppi": 1200.0, "abovePpi": 1800.0, "compression": "zip"}
         })
     );
     // The command reads every option the dialog sends.
@@ -1850,13 +1854,13 @@ fn pdf_export_unreadable_resolution_keeps_the_dialog_open() {
     assert_eq!(d.s("status"), e);
     let mut d = d.clone();
     d.fields.insert("grayAbove".into(), json!("0"));
-    d.fields.insert("grayDownsample".into(), json!(false));
-    assert!(pdf_images_error(&d).is_none(), "off, its resolutions don't count");
-    d.fields.insert("grayDownsample".into(), json!(true));
+    d.fields.insert("grayDownsample".into(), json!("none"));
+    assert!(pdf_images_error(&d, "").is_none(), "off, its resolutions don't count");
+    d.fields.insert("grayDownsample".into(), json!("bicubic"));
     d.fields.insert("grayPpi".into(), json!("300"));
-    assert!(pdf_images_error(&d).is_some(), "a threshold of 0 is refused");
+    assert!(pdf_images_error(&d, "").is_some(), "a threshold of 0 is refused");
     d.fields.insert("grayAbove".into(), json!(""));
-    assert!(pdf_images_error(&d).is_none(), "an empty threshold is 1.5 × the resolution");
+    assert!(pdf_images_error(&d, "").is_none(), "an empty threshold is 1.5 × the resolution");
 }
 
 #[test]
@@ -1873,9 +1877,10 @@ fn pdf_export_preset_desktop_printing_clears_flatten() {
     d.fields.insert("flatten".into(), json!("medium"));
     apply_pdf_preset(&mut d, "Desktop Printing");
     assert_eq!(d.s("standard"), "none");
-    assert!(d.b("colorDownsample") && d.s("colorPpi") == "300" && d.s("colorAbove") == "450");
+    assert!(d.s("colorDownsample") == "bicubic" && d.s("colorPpi") == "300" && d.s("colorAbove") == "450");
     assert_eq!((d.s("colorQuality"), d.s("grayQuality")), ("maximum".to_string(), "maximum".to_string()));
     assert!(d.s("monoPpi") == "1200" && d.s("monoAbove") == "1800" && d.s("monoQuality").is_empty());
+    assert_eq!((d.s("colorCompression"), d.s("grayCompression")), ("auto".to_string(), "auto".to_string()));
     assert!(!d.b("marksCrop"));
     assert!(!d.b("marksBleed"));
     assert!(!d.b("marksPageInfo"));
@@ -1902,6 +1907,7 @@ fn pdf_export_preset_screen_and_email_keeps_transparency_live() {
     apply_pdf_preset(&mut d, "Screen and Email");
     assert_eq!(d.s("standard"), "none");
     assert!(d.s("colorPpi") == "100" && d.s("colorAbove") == "150" && d.s("colorQuality") == "low");
+    assert_eq!((d.s("colorCompression"), d.s("grayCompression")), ("jpeg".to_string(), "jpeg".to_string()));
     assert!(d.s("grayPpi") == "100" && d.s("grayQuality") == "low" && d.s("monoPpi") == "300" && d.s("monoAbove") == "450");
     assert!(!d.b("marksCrop"));
     assert!(!d.b("marksBleed"));
@@ -1965,11 +1971,11 @@ fn open_pdf_export_seeds_fields_from_settings() {
     // Compression comes back as it was last used.
     app.ui.pdf_export.color_ppi = "200".into();
     app.ui.pdf_export.color_quality = "low".into();
-    app.ui.pdf_export.mono_downsample = false;
+    app.ui.pdf_export.mono_downsample = "none".into();
     open_pdf_export(&mut app);
     let d = app.ui.dialog.as_ref().unwrap();
     assert_eq!((d.s("colorPpi"), d.s("colorQuality")), ("200".to_string(), "low".to_string()));
-    assert!(!d.b("monoDownsample"));
+    assert_eq!(d.s("monoDownsample"), "none");
     assert_eq!(d.s("title"), "", "no document → empty title");
 
     // A non-empty persisted flatten is used verbatim, not the global fallback.
@@ -2073,6 +2079,7 @@ fn select_pdf_preset(d: &mut Dialog, preset: &str) {
 fn pdf_export_presets_keep_full_png_resolution_with_effects_and_blending() {
     use std::sync::{Arc, Mutex};
     let b64_blend = make_checker_png_b64(400);
+    // Placed 300 pt wide, the 440 px image is 106 ppi, below every preset's downsampling threshold (150 ppi at lowest).
     let b64_feather = make_checker_png_b64(440);
 
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
@@ -2080,8 +2087,8 @@ fn pdf_export_presets_keep_full_png_resolution_with_effects_and_blending() {
     let blended = app.run("file.place", json!({"base64": &b64_blend, "name": "blend.png", "x": 36, "y": 36, "width": 200})).unwrap()["id"].clone();
     app.run("object.effects", json!({"ids": [blended], "blend": "Multiply"})).unwrap();
     let feathered =
-        app.run("file.place", json!({"base64": &b64_feather, "name": "grad.png", "x": 260, "y": 36, "width": 200})).unwrap()["id"].clone();
-    app.run("object.gradientFeather", json!({"ids": [feathered], "from": [260, 136], "to": [460, 136]})).unwrap();
+        app.run("file.place", json!({"base64": &b64_feather, "name": "grad.png", "x": 260, "y": 36, "width": 300})).unwrap()["id"].clone();
+    app.run("object.gradientFeather", json!({"ids": [feathered], "from": [260, 186], "to": [560, 186]})).unwrap();
 
     let writes: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
     let sink = writes.clone();

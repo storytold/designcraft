@@ -147,19 +147,22 @@ pub struct PdfExportSettings {
     /// image class replaces it, so the dialog clears it (settings that had it on now get the
     /// classes' Image Quality, maximum JPEG by default).
     pub compress_images: bool,
-    /// Compression › Color Images: Bicubic Downsampling to `color_ppi` for images above
-    /// `color_above`; Image Quality `maximum`, `high`, `medium`, `low`, `minimum` or `lossless`.
-    pub color_downsample: bool,
+    /// Compression › Color Images: Downsampling (`none`, `average`, `subsample`, `bicubic`) to
+    /// `color_ppi` for images above `color_above`; Compression `auto`, `jpeg` or `zip`; Image
+    /// Quality `maximum`, `high`, `medium`, `low` or `minimum` (for JPEG).
+    pub color_downsample: String,
     pub color_ppi: String,
     pub color_above: String,
+    pub color_compression: String,
     pub color_quality: String,
     /// Compression › Grayscale Images.
-    pub gray_downsample: bool,
+    pub gray_downsample: String,
     pub gray_ppi: String,
     pub gray_above: String,
+    pub gray_compression: String,
     pub gray_quality: String,
-    /// Compression › Monochrome Images (always lossless).
-    pub mono_downsample: bool,
+    /// Compression › Monochrome Images (always ZIP).
+    pub mono_downsample: String,
     pub mono_ppi: String,
     pub mono_above: String,
     /// Transparency flattener preset (`""` = none, `high`, `medium`, `low`).
@@ -185,17 +188,19 @@ impl Default for PdfExportSettings {
             preset: "Desktop Printing".into(),
             standard: "none".into(),
             compress_images: false,
-            // As the Desktop Printing preset: colour and grey to 300 ppi above 450 at maximum
-            // JPEG quality, monochrome to 1200 ppi above 1800.
-            color_downsample: true,
+            // As the Desktop Printing preset: colour and grey to 300 ppi above 450, automatic
+            // compression at maximum quality, monochrome to 1200 ppi above 1800.
+            color_downsample: "bicubic".into(),
             color_ppi: "300".into(),
             color_above: "450".into(),
+            color_compression: "auto".into(),
             color_quality: "maximum".into(),
-            gray_downsample: true,
+            gray_downsample: "bicubic".into(),
             gray_ppi: "300".into(),
             gray_above: "450".into(),
+            gray_compression: "auto".into(),
             gray_quality: "maximum".into(),
-            mono_downsample: true,
+            mono_downsample: "bicubic".into(),
             mono_ppi: "1200".into(),
             mono_above: "1800".into(),
             flatten: "".into(),

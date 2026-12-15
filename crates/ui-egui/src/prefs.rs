@@ -1,7 +1,7 @@
 //! Compatibility recovery at the saved-preferences boundary. Command deserialization stays strict.
 
 use craft_behavior::dock::{Layout, Location};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{HiddenPanels, SavedWorkspace, UiState, panel_docking};
 
@@ -28,6 +28,7 @@ impl UiState {
         let mut intact = recover_docking(&mut saved);
         // Panels and tools had one command id with their id in its params; each has an id of its own now.
         migrate_shortcut_keys(&mut saved);
+        migrate_pdf_compression(&mut saved);
         // Shortcut sets this version cannot read load as none (`lenient_sets`): keep the file.
         intact &= saved.get("shortcutSets").is_none_or(|v| v.is_null() || serde_json::from_value::<craft_keymap::Profiles>(v.clone()).is_ok());
         if let Some(workspaces) = saved.get_mut("customWorkspaces").and_then(Value::as_array_mut) {
@@ -141,6 +142,37 @@ fn clear_stale_open_panels(ui: &mut UiState) {
     };
     if ui.open_panel.as_deref() != own {
         ui.open_panel = None;
+    }
+}
+
+/// Export PDF settings saved with an earlier Compression shape: a boolean Bicubic Downsampling becomes `bicubic` or
+/// `none`, and Image Quality `lossless` becomes ZIP compression at quality `maximum`. Settings with no Compression fields
+/// at all (saved before the section existed) take them from the preset they name, or from the print values for Custom,
+/// so they don't name a preset while holding other values.
+pub(crate) fn migrate_pdf_compression(saved: &mut Value) {
+    let Some(pdf) = saved.get_mut("pdfExport").and_then(Value::as_object_mut) else { return };
+    const KEYS: [&str; 3] = ["Downsample", "Ppi", "Above"];
+    let has_any = ["color", "gray", "mono"]
+        .iter()
+        .any(|class| KEYS.iter().chain(&["Compression", "Quality"]).any(|k| pdf.contains_key(&format!("{class}{k}"))));
+    if !has_any {
+        let preset = pdf.get("preset").and_then(Value::as_str).unwrap_or("Custom").to_owned();
+        pdf.extend(crate::dialogs::pdf_preset_compression(&preset));
+        return;
+    }
+    for class in ["color", "gray", "mono"] {
+        if let Some(on) = pdf.get(&format!("{class}Downsample")).and_then(Value::as_bool) {
+            pdf.insert(format!("{class}Downsample"), json!(if on { "bicubic" } else { "none" }));
+        }
+        if class == "mono" || pdf.contains_key(&format!("{class}Compression")) {
+            continue;
+        }
+        let quality = pdf.get(&format!("{class}Quality")).and_then(Value::as_str).unwrap_or("maximum").to_owned();
+        let lossless = quality == "lossless";
+        pdf.insert(format!("{class}Compression"), json!(if lossless { "zip" } else { "jpeg" }));
+        if lossless {
+            pdf.insert(format!("{class}Quality"), json!("maximum"));
+        }
     }
 }
 
