@@ -86,7 +86,7 @@ fn apply_list(s: &mut Session, p: &Value, kind: ListType) -> Result<Value> {
         return Err(bad(name, "select text or a text frame"));
     }
     // Off when every selected paragraph already has this list, as the button shows it pressed.
-    let on = on.unwrap_or_else(|| !s.doc().is_ok_and(|st| all_paras(&st.doc, &targets, |p| p.list_type == kind)));
+    let on = on.unwrap_or_else(|| !s.doc().is_ok_and(|st| all_paras(&st.doc, &targets, true, |p| p.list_type == kind)));
     s.edit(|d, _| {
         let styles = d.styles.clone();
         for t in &targets {
@@ -137,11 +137,13 @@ fn para_span(text: &str, range: &std::ops::Range<usize>) -> std::ops::Range<usiz
     if end > range.start && end < text.len() && text.as_bytes().get(end - 1) == Some(&b'\n') { range.start..end - 1 } else { range.start..end }
 }
 
-/// Whether every paragraph of `targets` passes `f`.
-fn all_paras(d: &designcraft_doc::Document, targets: &[super::text::Target], f: impl Fn(&designcraft_doc::ParaProps) -> bool) -> bool {
+/// Whether every paragraph of `targets` passes `f`. `trim`: a range ending where a paragraph starts
+/// leaves that paragraph out (the list buttons); else every paragraph the range touches counts, as
+/// `type.para` writes them.
+fn all_paras(d: &designcraft_doc::Document, targets: &[super::text::Target], trim: bool, f: impl Fn(&designcraft_doc::ParaProps) -> bool) -> bool {
     targets.iter().all(|t| {
         d.text_story(t.story, t.cell).is_some_and(|st| {
-            let span = para_span(&st.text, &t.range);
+            let span = if trim { para_span(&st.text, &t.range) } else { t.range.start..t.range.end.max(t.range.start) };
             let (a, b) = (st.para_at(span.start), st.para_at(span.end));
             st.paras.get(a..=b).is_some_and(|ps| ps.iter().all(|pf| f(&d.styles.resolve_para(pf).0)))
         })
@@ -153,14 +155,16 @@ impl Session {
     /// pressed: every paragraph the list commands apply to has list `kind`, through the selected
     /// text, table cells or text frames.
     pub fn selection_has_list(&self, kind: ListType) -> bool {
-        self.selection_paras_all(|p| p.list_type == kind)
+        let targets = super::text::format_targets_pub(self);
+        !targets.is_empty() && self.doc().is_ok_and(|st| all_paras(&st.doc, &targets, true, |p| p.list_type == kind))
     }
 
-    /// Whether every paragraph the paragraph formatting commands apply to (through the selected
-    /// text, table cells or text frames) passes `f`; false with none.
+    /// Whether every paragraph `type.para` writes (through the selected text, table cells or text
+    /// frames) passes `f`; false with none. A selection that ends where a paragraph starts counts
+    /// that paragraph too, as the command formats it.
     pub fn selection_paras_all(&self, f: impl Fn(&designcraft_doc::ParaProps) -> bool) -> bool {
         let targets = super::text::format_targets_pub(self);
-        !targets.is_empty() && self.doc().is_ok_and(|st| all_paras(&st.doc, &targets, f))
+        !targets.is_empty() && self.doc().is_ok_and(|st| all_paras(&st.doc, &targets, false, f))
     }
 }
 
@@ -185,6 +189,9 @@ mod tests {
         assert!(!none(&s), "the second paragraph has characters");
         s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 2})).unwrap();
         assert!(none(&s));
+        // A selection ending where the second paragraph starts: `type.para` formats that paragraph too.
+        s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 4})).unwrap();
+        assert!(!none(&s), "the paragraph the selection ends at counts");
     }
 
     /// The Bulleted List button, as InDesign's: bullets with the default hanging indent (the

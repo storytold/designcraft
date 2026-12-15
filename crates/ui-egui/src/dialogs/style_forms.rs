@@ -155,7 +155,7 @@ fn paragraph_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> 
                 Divider::vertical().show(ui);
                 Stack::new().id_salt("paragraph_style_page").fill_width().show(ui, |ui, _| match section.as_str() {
                     "export" => export_tagging(app, ui, d, &name),
-                    "nested" => paragraph_forms::nested_styles(lang, ui, d, &attrs, &cnames, &|| true),
+                    "nested" => paragraph_forms::nested_styles(lang, ui, d, &attrs, &cnames),
                     "grep" => paragraph_forms::grep_styles(lang, ui, d, &attrs, &cnames),
                     // The shared character sections (dialogs/char_sections.rs).
                     "chars" => crate::dialogs::char_sections::basic(app, ui, d, &cf),
