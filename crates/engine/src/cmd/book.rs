@@ -114,8 +114,8 @@ fn real_location(path: &std::path::Path) -> std::path::PathBuf {
     path.to_path_buf()
 }
 
-/// The files the chapters outside the book's folder that `command` writes would land in (links
-/// resolved): every one for Update Numbering, all but the style source for Synchronize, which
+/// The files the chapters outside the book's folder that `command` may write would land in (links
+/// resolved): every one for Update Numbering (it writes only those whose numbering changes, which it learns by loading them), all but the style source for Synchronize, which
 /// only reads that one. A chapter that is a link out is listed by its target, not by the name in
 /// the book's folder.
 #[cfg(not(target_arch = "wasm32"))]
@@ -131,7 +131,7 @@ fn written_outside(b: &Book, command: &str) -> Vec<String> {
         .collect()
 }
 
-/// Refuse an update that would rewrite chapters outside the book's folder unless the caller said
+/// Refuse an update that may rewrite chapters outside the book's folder unless the caller said
 /// it may (`allowOutside`), before anything is written (#1597).
 ///
 /// Reporting them afterwards, which is what an update did first, told the caller what had already
@@ -145,7 +145,7 @@ fn allowed_outside(command: &str, outside: &[String], p: &Value) -> Result<()> {
     Err(bad(
         command,
         format!(
-            "{} outside the book's folder would be rewritten: {}; pass {{\"allowOutside\": true}} to update {}",
+            "{} outside the book's folder may be rewritten: {}; pass {{\"allowOutside\": true}} to update {}",
             if outside.len() == 1 { "a chapter" } else { "chapters" },
             outside.join(", "),
             if outside.len() == 1 { "it" } else { "them" }
@@ -323,7 +323,11 @@ fn paginate(s: &Session, p: &Value) -> Result<Value> {
     for path in &self::chapters(b)? {
         writable_chapter(s, path, "book.paginate")?;
         let mut d = load(path)?;
+        let (sections, chapter_number) = (d.sections.clone(), d.settings.chapter_number);
         start_at(&mut d, next);
+        // The new numbers can change which side a page is on. A chapter whose pages are already
+        // where they belong keeps its spreads (and their ids), so a second update leaves it alone.
+        let repaginated = d.repaginate_if_needed();
         let pages = u32::try_from(d.page_count()).map_err(|_| bad("book.paginate", "too many pages for continuous numbering"))?;
         next = next.checked_add(pages).ok_or_else(|| bad("book.paginate", "too many pages for continuous numbering"))?;
         chapter = match d.settings.chapter_source {
@@ -333,7 +337,10 @@ fn paginate(s: &Session, p: &Value) -> Result<Value> {
         };
         d.settings.chapter_number = chapter;
         chapters.push(d.chapter_label());
-        batch.stage(path, &d)?;
+        // Nothing to write for a chapter this update leaves as it is.
+        if repaginated || d.sections != sections || d.settings.chapter_number != chapter_number {
+            batch.stage(path, &d)?;
+        }
     }
     batch.commit()?;
     Ok(json!({"pages": next - 1, "chapters": chapters, "outsideFolder": outside}))
@@ -417,6 +424,10 @@ fn sync_styles(_: &Session, _: &Value) -> Result<Value> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "book/safety_tests.rs"]
 mod safety_tests;
+
+#[cfg(test)]
+#[path = "book/paginate_tests.rs"]
+mod paginate_tests;
 
 /// Make page numbering of `d` start at `n` (the first section).
 #[cfg(not(target_arch = "wasm32"))]
@@ -525,7 +536,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "book.syncStyles", "Synchronize Book", [], None, "{allowOutside?: bool} — paragraph and character styles and swatches of the style source go into every document (by name) (chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {synced, outsideFolder}", has_book, |s, p| {
             sync_styles(s, p)
         }),
-        cmd!(query "book.outsideFolder", "Chapters Outside the Book's Folder", [], None, "{command?: \"book.paginate\"|\"book.syncStyles\"} — the chapters that update would rewrite outside the book's own folder, links resolved, to ask about first (default book.paginate, which writes them all) → {chapters}", has_book, |s, p| {
+        cmd!(query "book.outsideFolder", "Chapters Outside the Book's Folder", [], None, "{command?: \"book.paginate\"|\"book.syncStyles\"} — the chapters outside the book's own folder that update may rewrite, links resolved, to ask about first (default book.paginate, which rewrites only those whose numbering changes) → {chapters}", has_book, |s, p| {
             let b = s.book.as_ref().ok_or_else(no_book)?;
             // Only a missing `command` takes the default; one of another type is an error.
             let command = match p.get("command") {
@@ -737,6 +748,27 @@ mod tests {
         let mut t = Session::new();
         assert_eq!(t.execute("book.open", &json!({"path": p("book.dcbook")})).unwrap()["documents"], 2);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn paginating_puts_even_numbered_pages_on_the_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = |n: &str| dir.path().join(n).to_string_lossy().to_string();
+        let mut s = Session::new();
+        for (name, pages) in [("a.designcraft", 3), ("b.designcraft", 2)] {
+            s.execute("file.new", &json!({"pages": pages, "facingPages": true})).unwrap();
+            s.execute("file.saveAs", &json!({"path": p(name)})).unwrap();
+            s.execute("file.close", &json!({})).unwrap();
+        }
+        s.execute("book.new", &json!({"path": p("book.dcbook")})).unwrap();
+        s.execute("book.add", &json!({"path": p("a.designcraft")})).unwrap();
+        s.execute("book.add", &json!({"path": p("b.designcraft")})).unwrap();
+        s.execute("book.paginate", &json!({})).unwrap();
+        let b = super::load(&p("b.designcraft")).unwrap();
+        let sides: Vec<_> = b.spreads.iter().flat_map(|sp| &sp.pages).map(|page| page.side).collect();
+        assert_eq!(sides, [designcraft_doc::PageSide::Left, designcraft_doc::PageSide::Right], "pages 4 and 5");
+        assert_eq!(b.spreads.len(), 1, "4 and 5 face each other");
     }
 
     #[cfg(not(target_arch = "wasm32"))]
