@@ -170,6 +170,10 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
                     select(ui, d, "destination", &tr("Destination:"), &destinations, converting);
                 });
             });
+            // A remembered destination that isn't loaded: said here, apart from refusals of other fields.
+            if let Some(n) = d.fields.get("destinationNote").and_then(Value::as_str) {
+                Text::new(n.to_owned()).sizing(Sizing::FillWidth).show(ui);
+            }
         });
         GroupBox::new(tr("Advanced"), None).id_salt("pdf_export_advanced").show(ui, |ui, _| {
             FieldGroup::new(tr("Advanced")).id_salt("pdf_export_advanced_fields").show(ui, |ui, _| {
@@ -183,7 +187,7 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
             });
             check(ui, d, "tagged", &tr("Tagged PDF"), true);
         });
-        if let Some(st) = d.fields.get("status").and_then(Value::as_str) {
+        if let Some(st) = d.fields.get("status").filter(|st| Some(*st) != d.fields.get("destinationNote")).and_then(Value::as_str) {
             Text::new(st.to_owned()).show(ui);
         }
     });
@@ -191,8 +195,18 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
     if !preset_clicked && d.fields != before {
         d.fields.insert("preset".into(), json!("Custom"));
     }
-    // A refusal of the Compression fields goes once they can be exported; the note about a
-    // destination that isn't loaded stays.
+    // The note about a destination that isn't loaded goes when another destination is picked or the conversion is
+    // turned off; a refusal of other fields doesn't touch it.
+    let converting = !matches!(d.s("colorConversion").as_str(), "" | "none");
+    let turned_off = !converting && d.fields.get("colorConversion") != before.get("colorConversion");
+    if (turned_off || d.fields.get("destination") != before.get("destination"))
+        && let Some(note) = d.fields.remove("destinationNote")
+        && d.fields.get("status") == Some(&note)
+    {
+        d.fields.remove("status");
+        d.announce_status = false;
+    }
+    // A refusal of the Compression fields goes once they can be exported.
     if d.fields.contains_key("status") && d.fields.get("status") != d.fields.get("destinationNote") && pdf_images_error(d, &lang).is_none() {
         d.fields.remove("status");
         d.announce_status = false;
@@ -488,6 +502,36 @@ mod tests {
         kit::steps(&mut h, 3);
         assert_eq!(kit::draft(&h).s("status"), "");
         assert!(!kit::shows(&h, &reason), "the reason is gone");
+    }
+
+    /// Regression: the note about a remembered destination that isn't loaded is shown beside a refused resolution, stays
+    /// once the resolution is corrected, and goes when the conversion is turned off.
+    #[test]
+    fn pdf_export_destination_note_outlasts_a_corrected_resolution() {
+        let (mut app, writes) = app_with_files("/tmp/designcraft-destination.pdf");
+        app.ui.pdf_export.destination = "Gone CMYK".into();
+        app.ui.pdf_export.color_conversion = "destination".into();
+        crate::dialogs::open_pdf_export(&mut app);
+        let note = app.ui.dialog.as_ref().unwrap().s("destinationNote");
+        assert!(note.contains("Gone CMYK"), "{note}");
+        let mut h = kit::harness_sized(app, egui::vec2(1000.0, 2400.0));
+        let _ = h.get_by_role_and_label(Role::Dialog, "Export PDF");
+        assert!(kit::shows(&h, &note), "the note is shown");
+        kit::type_and_commit(&mut h, "Resolution (ppi): Color Images", 0, "x");
+        kit::click(&mut h, BUTTON, "OK", 0);
+        h.state_mut().settle_dialogs();
+        kit::steps(&mut h, 3);
+        let reason = kit::draft(&h).s("status");
+        assert!(reason.starts_with("Color Images"), "{reason}");
+        assert!(kit::shows(&h, &reason) && kit::shows(&h, &note), "the refusal and the note are both shown");
+        assert!(writes.lock().unwrap().is_empty(), "nothing is written");
+        kit::type_and_commit(&mut h, "Resolution (ppi): Color Images", 0, "300");
+        kit::steps(&mut h, 3);
+        assert!(!kit::shows(&h, &reason), "the reason is gone");
+        assert!(kit::shows(&h, &note), "the note stays while the working CMYK is still used");
+        kit::pick(&mut h, "Color Conversion:", "No Color Conversion");
+        kit::steps(&mut h, 3);
+        assert!(!kit::shows(&h, &note), "without a conversion the note goes");
     }
 
     /// Regression: EPUB Export Options keeps Split Document and its mode in the same fields, Choose… puts the picked image
