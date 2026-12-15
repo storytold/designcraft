@@ -201,6 +201,111 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
+/// The placed PDF `id` shows: its asset, and its bytes when they can be read as a PDF. `None`
+/// when the item shows no graphic or the graphic isn't a PDF.
+fn shown_pdf(d: &designcraft_doc::Document, id: ItemId) -> Option<(std::sync::Arc<Asset>, Option<std::sync::Arc<Vec<u8>>>)> {
+    let (g, _) = shown_graphic(d.item(id)?)?;
+    let a = d.assets.get(&g.asset)?;
+    if a.mime != "application/pdf" {
+        return None;
+    }
+    let bytes = a.data.load().ok().filter(|b| designcraft_render::is_pdf(b));
+    Some((a.clone(), bytes))
+}
+
+/// `object.pdfPageInfo`: the page, page count and crop of a placed PDF.
+pub(crate) fn pdf_page_info(s: &Session, p: &Value) -> Result<Value> {
+    const C: &str = "object.pdfPageInfo";
+    let st = s.doc()?;
+    let d = &st.doc;
+    let id = crate::cmd::id_param(p, "id")
+        .or_else(|| st.selection.items.iter().copied().find(|id| shown_pdf(d, *id).is_some()))
+        .ok_or_else(|| bad(C, "no selection"))?;
+    let (a, bytes) = shown_pdf(d, id).ok_or_else(|| bad(C, "not a placed PDF"))?;
+    let pages = bytes.as_deref().and_then(|b| designcraft_render::pdf_page_count(b)).ok_or_else(|| bad(C, "the placed PDF's file can't be read"))?;
+    let artboards = a.name.rsplit_once('.').is_some_and(|(_, e)| e.eq_ignore_ascii_case("ai"));
+    Ok(json!({"id": id.0, "page": a.page + 1, "pages": pages, "crop": a.pdf_crop.name(), "artboards": artboards}))
+}
+
+/// `object.pdfPage`: show another page (or artboard) of the selected placed PDFs, each in place of
+/// the page it showed. A target that fails any check refuses the whole call.
+pub(crate) fn pdf_page(s: &mut Session, p: &Value) -> Result<Value> {
+    const C: &str = "object.pdfPage";
+    let ids: Vec<ItemId> = {
+        let d = &s.doc()?.doc;
+        crate::cmd::targets(s, p)?.into_iter().filter(|id| shown_pdf(d, *id).is_some()).collect()
+    };
+    if ids.is_empty() {
+        return Err(bad(C, "select a placed PDF"));
+    }
+    let page = p
+        .get("page")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n >= 1)
+        .ok_or_else(|| bad(C, "`page` must be a whole number from 1"))?;
+    let crop = match str_param(p, "crop") {
+        Some(k) => Some(
+            PdfCrop::from_name(k)
+                .ok_or_else(|| bad(C, format!("unknown pdfCrop `{k}` (crop, art, trim, bleed, media, contentVisible, contentAll)")))?,
+        ),
+        None => None,
+    };
+    // Each target's new asset and natural size, built before the edit.
+    let mut next = Vec::new();
+    {
+        let d = &s.doc()?.doc;
+        for id in ids {
+            let Some((old, bytes)) = shown_pdf(d, id) else { continue };
+            let bytes = bytes.ok_or_else(|| bad(C, "the placed PDF's file can't be read"))?;
+            let count = designcraft_render::pdf_page_count(&bytes).ok_or_else(|| bad(C, "the placed PDF's file can't be read"))?;
+            if page > count {
+                return Err(bad(C, format!("the PDF has {count} page(s)")));
+            }
+            let (pw, ph) = designcraft_render::pdf_page_size(&bytes, page - 1).ok_or_else(|| bad(C, "can't read that PDF page"))?;
+            let mut asset = Asset {
+                page: (page - 1) as u32,
+                pixels: Some((pw.round().max(1.0) as u32, ph.round().max(1.0) as u32)),
+                pdf_crop: crop.unwrap_or(old.pdf_crop),
+                pdf_recorded_box: None,
+                proxy: None,
+                ..(*old).clone()
+            };
+            let size = match crop_pdf_from(&mut asset, &bytes) {
+                Some(size) => size,
+                None => {
+                    asset.pdf_crop = PdfCrop::Crop;
+                    designcraft_render::natural_size(&bytes, page - 1).unwrap_or((pw, ph))
+                }
+            };
+            next.push((id, asset, size));
+        }
+    }
+    let ids: Vec<u64> = next.iter().map(|(id, ..)| id.0).collect();
+    let shown_crop = next.first().map(|(_, a, _)| a.pdf_crop.name());
+    // `edit` keeps the document unchanged when the closure fails, so a placement that can't be
+    // validated leaves earlier targets unedited too.
+    s.edit(|d, _| {
+        for (id, asset, size) in next {
+            let fresh = AssetId(d.alloc());
+            let aid = d.add_asset(Asset { id: fresh, ..asset });
+            let it = d.item_mut(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
+            let (bw, bh) = size;
+            let r = it.inner_bounds();
+            let k = (r.width() / bw).max(r.height() / bh);
+            let (gw, gh) = (bw * k, bh * k);
+            let fill = Affine::translate((r.x0 + (r.width() - gw) / 2.0, r.y0 + (r.height() - gh) / 2.0)) * Affine::scale(k);
+            let xf = in_place_of(it, size).unwrap_or(fill);
+            validate_placement(size, r, xf, C)?;
+            // The same file, so its layer options still apply.
+            let layer_options = shown_graphic(it).and_then(|(g, _)| g.layer_options.clone());
+            it.content = Content::Graphic(Graphic { layer_options, ..replacing_graphic(it, aid, size, xf) });
+        }
+        Ok(())
+    })?;
+    Ok(json!({"ids": ids, "page": page, "crop": shown_crop}))
+}
+
 /// Have the hash and proxy of graphics just placed into the active document made in the
 /// background ([`crate::cmd::native_links::prepare`]).
 pub(crate) fn prepare_placed(s: &mut Session, pending: impl IntoIterator<Item = Pending>) {
