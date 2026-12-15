@@ -1209,7 +1209,7 @@ fn app_with_guide(guide: serde_json::Value) -> (DesignApp, u64) {
     (app, layer)
 }
 
-/// What stops the guides found at `at` (page coordinates of spread 0) from being grabbed.
+/// What stops the guides found at `at` (spread coordinates on spread 0) from being grabbed.
 fn blocks_at(app: &DesignApp, at: Point) -> Vec<Option<guides::GuideBlock>> {
     let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
     let layout = CanvasLayout::new(&app.session.active().unwrap().doc, false);

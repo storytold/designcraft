@@ -280,7 +280,7 @@ pub(super) fn guide_at(app: &DesignApp, xf: &Xf, p: Pos2) -> Option<(designcraft
 }
 
 /// Tells the user, in the status bar, why the guide under screen point `p` can't be grabbed: it is
-/// locked, its layer is, or it comes from a parent page. With View › Lock Guides on, any guide
+/// locked, its layer is locked or locks its guides, or it comes from a parent page. With View › Lock Guides on, any guide
 /// there is the reason.
 fn explain_blocked_guide(app: &mut DesignApp, xf: &Xf, p: Pos2) {
     let near = guides_near(app, xf, p);
