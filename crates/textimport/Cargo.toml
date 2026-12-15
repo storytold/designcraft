@@ -12,10 +12,12 @@ workspace = true
 designcraft-doc = { workspace = true }
 craft-rtf = { workspace = true }
 craft-xlsx = { workspace = true }
+craft-xls = { workspace = true }
 craft-docx = { workspace = true }
 craft-wordmodel = { workspace = true }
 craft-idml = { workspace = true }
 craft-file-formats = { workspace = true }
 
 [dev-dependencies]
+craft-xls = { workspace = true, features = ["test-support"] }
 zip = { workspace = true }
