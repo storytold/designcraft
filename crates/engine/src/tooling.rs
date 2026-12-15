@@ -92,8 +92,14 @@ impl Session {
         }
         // Leaving a Type tool keeps the text frame selected; the Eyedropper keeps the text
         // selection so clicking text or an image applies formatting or colour to it.
-        if !matches!(self.tool.id(), "type" | "verticalType" | "eyedropper")
-            && let Some(st) = self.active_mut()
+        if !matches!(self.tool.id(), "type" | "verticalType" | "eyedropper") {
+            self.text_selection_to_frame();
+        }
+    }
+
+    /// A text selection gives way to its frame.
+    fn text_selection_to_frame(&mut self) {
+        if let Some(st) = self.active_mut()
             && let Some(t) = st.selection.text.take()
             && let Some(f) = t.frame.or_else(|| st.doc.story(t.story).and_then(|s| s.frames.first().copied()))
         {
@@ -130,12 +136,13 @@ impl Session {
         }
     }
 
-    /// Free Transform works on frames (it has no content handles): a selected graphic gives way to
-    /// its frame, whose handles then show.
+    /// Free Transform works on frames (it has no content handles): a selected graphic or a text
+    /// selection gives way to its frame, whose handles then show.
     pub(crate) fn free_transform_frame(&mut self) {
         if let Some(st) = self.active_mut() {
             st.selection.content = false;
         }
+        self.text_selection_to_frame();
     }
 
     fn settle_selection_interaction_of(&mut self, uid: u64) {

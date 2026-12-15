@@ -2311,6 +2311,20 @@ fn undo_and_redo_keep_free_transform_on_the_frame() {
 }
 
 #[test]
+fn undo_keeps_a_text_selection_from_leaving_free_transform_without_handles() {
+    let mut s = session();
+    let f = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300], "content": "text", "text": "Hello"})).unwrap();
+    let (id, sid) = (f["id"].as_u64().unwrap(), f["story"].as_u64().unwrap());
+    s.execute("text.select", &json!({"story": sid, "anchor": 1, "focus": 3})).unwrap();
+    s.execute("type.char", &json!({"attrs": {"size": 20}})).unwrap();
+    s.set_tool("freeTransform");
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.redo", &json!({})).unwrap();
+    let sel = &s.doc().unwrap().selection;
+    assert!(sel.text.is_none() && sel.items.iter().any(|i| i.0 == id), "the frame is selected, not the text: {sel:?}");
+}
+
+#[test]
 fn free_transform_moves_path_text_frame_without_editing_its_brackets() {
     use designcraft_tools::{Overlay, PointerEvent, PointerKind, SnapView};
     let mut s = session();
