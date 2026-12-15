@@ -1262,7 +1262,7 @@ fn pressing_a_guide_in_a_preview_mode_explains_nothing() {
     let layout = CanvasLayout::new(&h.state().session.active().unwrap().doc, false);
     let slot = layout.slots.iter().find(|s| s.spread == SpreadRef::Doc(0)).unwrap();
     let p = xf.to_screen(slot.xf * Point::new(100.0, 300.0));
-    let mut press_guide = |h: &mut Harness<'static, DesignApp>, mode| {
+    let press_guide = |h: &mut Harness<'static, DesignApp>, mode| {
         h.state_mut().ui.screen_mode = mode;
         h.state_mut().ui.status.clear();
         h.hover_at(p);
