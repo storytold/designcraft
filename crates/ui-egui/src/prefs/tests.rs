@@ -429,3 +429,16 @@ fn export_pdf_compression_of_earlier_settings_is_migrated() {
     assert_eq!((pdf.gray_compression.as_str(), pdf.gray_quality.as_str()), ("jpeg", "high"));
     assert_eq!(pdf.mono_ppi.as_str(), "1200");
 }
+
+/// A named preset whose values the legacy `compressImages` changes is migrated as Custom, so picking the preset again
+/// visibly changes the settings; without the flag the preset keeps its name.
+#[test]
+fn export_pdf_legacy_compress_images_over_a_preset_is_custom() {
+    let pdf = read_pdf_export(json!({ "preset": "Screen and Email", "compressImages": true }));
+    assert_eq!(pdf.preset, "Custom");
+    assert_eq!((pdf.color_ppi.as_str(), pdf.color_compression.as_str(), pdf.color_quality.as_str()), ("100", "jpeg", "high"));
+    let pdf = read_pdf_export(json!({ "compressImages": true }));
+    assert_eq!(pdf.preset, "Custom", "the default preset's values change too");
+    let pdf = read_pdf_export(json!({ "preset": "Screen and Email", "compressImages": false }));
+    assert_eq!(pdf.preset, "Screen and Email");
+}

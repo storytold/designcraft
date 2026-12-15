@@ -1887,8 +1887,9 @@ pub(crate) fn pdf_preset_compression(preset: &str) -> Map<String, Value> {
 
 /// Compression fields for Export PDF settings or a draft without any, from before the section existed: the named
 /// preset's values (the print values for Custom or none), and with the legacy `compressImages` on, colour and grey as
-/// JPEG at quality `high`, as that flag exported them. False, changing nothing, when there are Compression fields:
-/// those stay authoritative.
+/// JPEG at quality `high`, as that flag exported them; that differs from every preset's values, so the settings become
+/// Custom and picking the preset again visibly changes them. False, changing nothing, when there are Compression
+/// fields: those stay authoritative.
 pub(crate) fn fill_legacy_pdf_compression(pdf: &mut Map<String, Value>) -> bool {
     let has_any = PDF_IMAGE_CLASSES
         .iter()
@@ -1897,11 +1898,16 @@ pub(crate) fn fill_legacy_pdf_compression(pdf: &mut Map<String, Value>) -> bool 
         return false;
     }
     let preset = pdf.get("preset").and_then(Value::as_str).unwrap_or("Custom").to_owned();
-    pdf.extend(pdf_preset_compression(&preset));
+    let values = pdf_preset_compression(&preset);
+    pdf.extend(values.clone());
     if pdf.get("compressImages").and_then(Value::as_bool) == Some(true) {
         for class in ["color", "gray"] {
             pdf.insert(format!("{class}Compression"), json!("jpeg"));
             pdf.insert(format!("{class}Quality"), json!("high"));
+        }
+        // Without a preset the settings name the default one, whose values these aren't either.
+        if (preset != "Custom" || !pdf.contains_key("preset")) && values.iter().any(|(k, v)| pdf.get(k) != Some(v)) {
+            pdf.insert("preset".into(), json!("Custom"));
         }
     }
     true
