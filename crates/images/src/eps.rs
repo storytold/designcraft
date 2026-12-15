@@ -159,16 +159,19 @@ pub fn eps_pdf(bytes: &[u8]) -> Result<Arc<EpsPdf>, String> {
     // Convert outside the lock: other EPS files keep drawing meanwhile.
     let result = slot.get_or_init(|| convert(bytes)).clone();
     let mut c = lock();
-    // Most recent again: other conversions may have finished while this one ran, and the trim
-    // below stops only at this key.
+    // Most recent again: other conversions may have finished while this one ran.
     c.order.retain(|k| *k != key);
     if c.map.contains_key(&key) {
         c.order.push_back(key);
     }
     let held = |slot: &Conversion| slot.get().and_then(|r| r.as_ref().ok()).map_or(0, |p| p.pdf.len());
     let mut bytes_held: usize = c.map.values().map(held).sum();
-    while (c.order.len() > PDF_CACHE_ENTRIES || bytes_held > PDF_CACHE_BYTES) && c.order.front().is_some_and(|k| *k != key) {
-        if let Some(oldest) = c.order.pop_front()
+    // Evict the oldest finished conversions; one still running stays, so a caller for the same
+    // file waits for it rather than converting again.
+    while c.order.len() > PDF_CACHE_ENTRIES || bytes_held > PDF_CACHE_BYTES {
+        let map = &c.map;
+        let Some(i) = c.order.iter().position(|k| *k != key && map.get(k).is_none_or(|slot| slot.get().is_some())) else { break };
+        if let Some(oldest) = c.order.remove(i)
             && let Some(slot) = c.map.remove(&oldest)
         {
             bytes_held = bytes_held.saturating_sub(held(&slot));
