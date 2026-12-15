@@ -6,6 +6,7 @@
 //! here (QR codes written by drawing applications), else a placeholder the size of its bounding
 //! box.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -156,12 +157,7 @@ pub fn eps_pdf(bytes: &[u8]) -> Result<Arc<EpsPdf>, String> {
         c.map.entry(key).or_default().clone()
     };
     // Convert outside the lock: other EPS files keep drawing meanwhile.
-    let result = slot
-        .get_or_init(|| {
-            let limits = craft_ps::read::Limits { fallback_font: Some(stand_in_font), ..craft_ps::read::Limits::default() };
-            craft_ps::read::eps_to_pdf(bytes, limits).map(|c| Arc::new(EpsPdf { pdf: Arc::new(c.pdf), warnings: c.warnings }))
-        })
-        .clone();
+    let result = slot.get_or_init(|| convert(bytes)).clone();
     let mut c = lock();
     let held = |slot: &Conversion| slot.get().and_then(|r| r.as_ref().ok()).map_or(0, |p| p.pdf.len());
     let mut bytes_held: usize = c.map.values().map(held).sum();
@@ -175,10 +171,53 @@ pub fn eps_pdf(bytes: &[u8]) -> Result<Arc<EpsPdf>, String> {
     result
 }
 
+/// Runs the PostScript once, recording the fonts the interpreter asked a stand-in for.
+fn convert(bytes: &[u8]) -> Result<Arc<EpsPdf>, String> {
+    // craft-ps widens a side under 1 pt to 1 pt without scaling the artwork, which would draw it
+    // squeezed.
+    if let Some([x0, y0, x1, y1]) = bounding_box(bytes)
+        && (x1 - x0 < 1.0 || y1 - y0 < 1.0)
+    {
+        return Err("is smaller than 1 pt on a side".to_string());
+    }
+    ASKED_FONTS.with(|f| f.borrow_mut().clear());
+    let limits = craft_ps::read::Limits { fallback_font: Some(stand_in_font), ..craft_ps::read::Limits::default() };
+    let converted = craft_ps::read::eps_to_pdf(bytes, limits);
+    let asked = ASKED_FONTS.with(|f| std::mem::take(&mut *f.borrow_mut()));
+    let converted = converted?;
+    if let Some(symbolic) = asked.iter().find(|n| is_symbolic(n)) {
+        return Err(format!("uses the font {symbolic}, which it doesn't embed and which has no stand-in"));
+    }
+    let mut warnings = converted.warnings;
+    warnings.extend(asked.iter().map(|n| format!("the font {n} isn't in the EPS; a stand-in was used")));
+    Ok(Arc::new(EpsPdf { pdf: Arc::new(converted.pdf), warnings }))
+}
+
+thread_local! {
+    /// Font names `stand_in_font` was asked for during the conversion on this thread.
+    static ASKED_FONTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Fonts whose glyphs aren't Latin letters: the stand-ins' encoding would draw the wrong ones.
+fn is_symbolic(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("symbol") || ["zapfdingbats", "dingbats", "wingdings", "webdings"].contains(&n.as_str())
+}
+
 /// A bundled font for a font the EPS doesn't embed: the serif for serif-looking names, else the
 /// sans, so that text still draws.
 fn stand_in_font(name: &[u8]) -> Option<&'static [u8]> {
-    let name = String::from_utf8_lossy(name).to_ascii_lowercase();
+    let shown = String::from_utf8_lossy(name).into_owned();
+    ASKED_FONTS.with(|f| {
+        let mut f = f.borrow_mut();
+        if !f.contains(&shown) {
+            f.push(shown.clone());
+        }
+    });
+    if is_symbolic(&shown) {
+        return None;
+    }
+    let name = shown.to_ascii_lowercase();
     let serif =
         ["times", "serif", "roman", "georgia", "garamond", "minion", "palatino", "bookman", "century", "caslon", "baskerville", "didot", "bodoni"]
             .iter()
@@ -375,5 +414,31 @@ mod tests {
         assert_eq!(bb("%%BoundingBox: 100 50 0 0"), None);
         // A bad high-resolution box falls back to the plain one.
         assert_eq!(bb("%%HiResBoundingBox: 0 0 inf inf\n%%BoundingBox: 0 0 10 20"), Some([0.0, 0.0, 10.0, 20.0]));
+    }
+
+    /// Symbol text would draw as Latin letters in a stand-in, so such an EPS draws from its proxy;
+    /// other unembedded fonts draw in a stand-in and are reported.
+    #[test]
+    fn unembedded_fonts_are_reported_and_symbolic_ones_refused() {
+        let eps = |font: &str| {
+            format!(
+                "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 40\n%%EndComments\n/{font} findfont 24 scalefont setfont 5 5 moveto (a) show\n%%EOF\n"
+            )
+        };
+        let err = eps_pdf(eps("Symbol").as_bytes()).unwrap_err();
+        assert!(err.contains("Symbol"), "{err}");
+        assert!(eps_pdf(eps("ZapfDingbats").as_bytes()).is_err());
+        let ok = eps_pdf(eps("Helvetica").as_bytes()).unwrap();
+        assert!(ok.warnings.iter().any(|w| w.contains("Helvetica")), "{:?}", ok.warnings);
+    }
+
+    /// craft-ps widens a side under 1 pt without scaling the artwork, so such an EPS draws from its
+    /// proxy instead of squeezed.
+    #[test]
+    fn an_eps_under_one_point_wide_is_not_converted() {
+        let eps =
+            b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 1 100\n%%HiResBoundingBox: 0 0 0.25 100\n%%EndComments\n0 0 0.25 100 rectfill\n%%EOF\n";
+        let err = eps_pdf(eps).unwrap_err();
+        assert!(err.contains("1 pt"), "{err}");
     }
 }

@@ -118,14 +118,14 @@ impl Exporter<'_> {
             };
             // PDF/A-2b forbids embedding a PDF page, so its EPS files always go in as the proxy.
             let converted = designcraft_images::eps_pdf(&source);
+            let instead = match kind {
+                designcraft_images::EpsProxyKind::Preview => "its preview was exported instead",
+                designcraft_images::EpsProxyKind::Rectangles => "its rectangles were exported as an image instead",
+                designcraft_images::EpsProxyKind::Placeholder => "it has no usable preview, so a grey placeholder was exported instead",
+            };
             if self.opts.standard == Standard::PdfA2b && converted.is_ok() {
-                self.warn(format!("{}: PDF/A-2b can't hold the EPS's PostScript drawing as vectors; its preview was exported instead", asset.name));
+                self.warn(format!("{}: PDF/A-2b can't hold the EPS's PostScript drawing as vectors; {instead}", asset.name));
             } else if let Err(why) = converted {
-                let instead = match kind {
-                    designcraft_images::EpsProxyKind::Preview => "its low-resolution preview was exported instead",
-                    designcraft_images::EpsProxyKind::Rectangles => "its rectangles were exported as an image instead",
-                    designcraft_images::EpsProxyKind::Placeholder => "it has no usable preview, so a grey placeholder was exported instead",
-                };
                 self.warn(format!("{}: the EPS's PostScript could not be drawn ({why}); {instead}", asset.name));
             }
             Arc::new(proxy)

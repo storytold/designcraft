@@ -1088,6 +1088,17 @@ mod eps_tests {
             .collect()
     }
 
+    /// PDF/A-2b exports an EPS without a preview as a grey placeholder, and the warning says so.
+    #[test]
+    fn eps_without_preview_in_pdfa_warns_about_the_placeholder() {
+        let ps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 100\n%%EndComments\nnewpath 50 50 40 0 360 arc closepath fill\n%%EOF\n";
+        let doc = placed_eps(ps.to_vec(), (100.0, 100.0));
+        let opts = PdfOptions { standard: Standard::PdfA2b, ..Default::default() };
+        let report = export_pdf_with_report(&doc, &Cache::new(), &opts).unwrap();
+        let ours: Vec<_> = report.warnings.iter().filter(|w| w.starts_with("art.eps:")).collect();
+        assert!(ours.len() == 1 && ours[0].contains("grey placeholder") && !ours[0].contains("preview was"), "{:?}", report.warnings);
+    }
+
     /// An EPS whose PostScript can't be run prints its TIFF preview, CMYK inks kept, and the
     /// export says so.
     #[test]
@@ -1155,8 +1166,9 @@ mod eps_tests {
     #[test]
     fn eps_text_in_an_unembedded_font_is_drawn() {
         let ps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 40\n%%EndComments\n/Helvetica findfont 24 scalefont setfont 10 10 moveto (Hello) show\n%%EOF\n";
-        let pdf = designcraft_images::eps_pdf(ps).unwrap().pdf.clone();
-        let pdf = craft_pdf::syntax::Pdf::new(pdf.to_vec()).unwrap();
+        let converted = designcraft_images::eps_pdf(ps).unwrap();
+        assert!(converted.warnings.iter().any(|w| w.contains("Helvetica")), "{:?}", converted.warnings);
+        let pdf = craft_pdf::syntax::Pdf::new(converted.pdf.to_vec()).unwrap();
         let drawn = pdf.objects().into_iter().filter_map(|o| o.into_stream()).any(|s| {
             s.decoded()
                 .is_ok_and(|c| c.windows(2).any(|w| w == b"Tj" || w == b"TJ") || c.split(|b| b.is_ascii_whitespace()).any(|t| t == b"c" || t == b"f"))
