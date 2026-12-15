@@ -707,7 +707,7 @@ mod framework {
             std::iter::once((String::new(), auto)).chain(i.wrap_image_paths.iter().map(|p| (p.clone(), p.clone()))).collect();
         let held = choices.iter().map(|c| &c.0).find(|p| **p == i.wrap_contour_path).cloned();
         // Keyed by the selection: a keyboard preview in the list ends with the selection it was made for.
-        let owner = app.session.active().map(|st| (st.uid, st.identity_epoch, st.selection.items.clone()));
+        let owner = app.session.active().map(|st| (st.uid, st.identity_epoch, st.selection.items.clone(), st.selection.content));
         let id = cid(ui, ("wrap-image-path", owner));
         let shown = Some(i.wrap_contour_path.as_str()).filter(|p| !p.is_empty());
         if let Some(p) = choice(ui, Some(at), id, &name, held, &choices, shown) {
