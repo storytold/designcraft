@@ -210,6 +210,13 @@ pub(crate) fn export_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, String
     export_pdf_named(app, p, true)
 }
 
+/// File › Export PDF (Interactive)… once its options are chosen: export with `p` as given. Without
+/// a path the save dialog proposes `title`, else the document's name, never the name a regular PDF
+/// export remembered (#2712).
+pub(crate) fn export_interactive_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    export_pdf_named(app, p, false)
+}
+
 /// As [`export_pdf`], but `remember_name` says whether the name this export reads and writes is
 /// the one the document's next *Export PDF…* proposes (#2712). The interactive PDF export keeps
 /// its own naming: it neither reads nor writes that memory.

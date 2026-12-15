@@ -206,6 +206,7 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "pdfExport" => Some(super::export_forms::PDF_EXPORT),
         "epubExport" => Some(super::export_forms::EPUB_EXPORT),
         "print" => Some(super::export_forms::PRINT),
+        super::INTERACTIVE_PDF_EXPORT => Some(super::export_forms::INTERACTIVE_PDF_EXPORT),
         "colorSettings" => Some(super::document_forms::COLOR_SETTINGS),
         "documentSetup" => Some(super::document_forms::DOCUMENT_SETUP),
         "adjustLayout" => Some(super::document_forms::ADJUST_LAYOUT),
