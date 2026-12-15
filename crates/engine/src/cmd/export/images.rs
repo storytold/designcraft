@@ -159,45 +159,50 @@ fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Val
     let mut inline = 0;
     let numbered = targets.len() > 1;
     for t in &targets {
-        let first = t.pages.first().copied().unwrap_or_default();
-        let label = match (t.pages.first(), t.pages.last()) {
-            (Some(a), Some(b)) if a != b => format!("{}-{}", a + 1, b + 1),
-            _ => (first + 1).to_string(),
-        };
-        // The rendered pixels are let go once encoded, before the file is written or turned into
-        // base64, so an image never holds both at once.
-        let (width, height, bytes) = {
-            let img = match t.spread {
-                Some(si) => renderer.render_spread_on(&st.doc, &s.cache, si, scale, bleed, &opts),
-                None => renderer.render_page_on(&st.doc, &s.cache, first, scale, bleed, &opts),
-            }
-            .ok_or_else(|| bad(id, format!("page {label} is too large to render at {ppi} ppi")))?;
-            let bytes = match kind {
-                Kind::Png => img.to_png_as(color, Some(ppi)),
-                Kind::Jpeg => img.to_jpeg_as(quality, color, Some(ppi)),
-            }
-            .map_err(|e| bad(id, format!("page {label}: {e}")))?;
-            (img.width, img.height, bytes)
-        };
-        let pages: Vec<usize> = t.pages.iter().map(|p| p + 1).collect();
-        match &path {
-            Some(path) => {
-                let file = file_name(path, &label, numbered);
-                // Through the helper, which says there is no file system on the web.
-                if let Err(e) = write_file(&file, &bytes) {
-                    let done = out.len();
-                    return Err(if done > 0 { bad(id, format!("{file}: {e}; the {done} file(s) before it were written")) } else { e });
+        let made = (|| -> Result<Value> {
+            let first = t.pages.first().copied().unwrap_or_default();
+            let label = match (t.pages.first(), t.pages.last()) {
+                (Some(a), Some(b)) if a != b => format!("{}-{}", a + 1, b + 1),
+                _ => (first + 1).to_string(),
+            };
+            // The rendered pixels are let go once encoded, before the file is written or turned
+            // into base64, so an image never holds both at once.
+            let (width, height, bytes) = {
+                let img = match t.spread {
+                    Some(si) => renderer.render_spread_on(&st.doc, &s.cache, si, scale, bleed, &opts),
+                    None => renderer.render_page_on(&st.doc, &s.cache, first, scale, bleed, &opts),
                 }
-                out.push(json!({"path": file, "page": first + 1, "pages": pages, "bytes": bytes.len(), "width": width, "height": height}));
+                .ok_or_else(|| bad(id, format!("page {label} is too large to render at {ppi} ppi")))?;
+                let bytes = match kind {
+                    Kind::Png => img.to_png_as(color, Some(ppi)),
+                    Kind::Jpeg => img.to_jpeg_as(quality, color, Some(ppi)),
+                }
+                .map_err(|e| bad(id, format!("page {label}: {e}")))?;
+                (img.width, img.height, bytes)
+            };
+            let pages: Vec<usize> = t.pages.iter().map(|p| p + 1).collect();
+            match &path {
+                Some(path) => {
+                    let file = file_name(path, &label, numbered);
+                    // Through the helper, which says there is no file system on the web.
+                    write_file(&file, &bytes)?;
+                    Ok(json!({"path": file, "page": first + 1, "pages": pages, "bytes": bytes.len(), "width": width, "height": height}))
+                }
+                None => {
+                    // Before keeping it: an export with no path holds every image's base64 at once.
+                    inline = inline_total(id, inline, bytes.len(), MAX_INLINE_BYTES)?;
+                    Ok(json!({
+                        "page": first + 1, "pages": pages, "base64": crate::cmd::file::base64_encode(&bytes),
+                        "bytes": bytes.len(), "width": width, "height": height
+                    }))
+                }
             }
-            None => {
-                // Before keeping it: an export with no path holds every image's base64 at once.
-                inline = inline_total(id, inline, bytes.len(), MAX_INLINE_BYTES)?;
-                out.push(json!({
-                    "page": first + 1, "pages": pages, "base64": crate::cmd::file::base64_encode(&bytes),
-                    "bytes": bytes.len(), "width": width, "height": height
-                }));
-            }
+        })();
+        match made {
+            Ok(entry) => out.push(entry),
+            // The files before it stay on disk.
+            Err(e) if path.is_some() && !out.is_empty() => return Err(bad(id, format!("{e}; the {} file(s) before it were written", out.len()))),
+            Err(e) => return Err(e),
         }
     }
     let key = if path.is_some() { "files" } else { "images" };
@@ -492,6 +497,11 @@ mod tests {
             let r = s.execute("file.exportJpeg", &json!({"ppi": 72, "spreads": true, "pages": pages})).unwrap();
             assert_eq!((r["images"].as_array().unwrap().len(), size(&r, 0)), (1, (200, 50)), "{r}");
         }
+        // The bleed goes around the whole spread, not around each page.
+        s.execute("file.new", &json!({"pages": 4, "facingPages": true, "width": 100, "height": 50, "bleed": 9})).unwrap();
+        let r = s.execute("file.exportJpeg", &json!({"ppi": 72, "spreads": true, "bleed": true})).unwrap();
+        assert_eq!((size(&r, 0), size(&r, 1)), ((118, 68), (218, 68)), "{r}");
+        s.execute("file.new", &json!({"pages": 4, "facingPages": true, "width": 100, "height": 50})).unwrap();
         // Several spreads become files named for the pages they show.
         let out = dir.join("book.jpg").to_string_lossy().into_owned();
         s.execute("file.exportJpeg", &json!({"path": out, "ppi": 72, "spreads": true})).unwrap();

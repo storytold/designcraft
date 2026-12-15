@@ -64,13 +64,20 @@ impl Rendered {
     /// resolution. CMYK carries the working CMYK profile.
     pub fn to_jpeg_as(&self, quality: u8, color: ImageColor, ppi: Option<f64>) -> Result<Vec<u8>, String> {
         let rgb = self.rgb_on_white("JPEG encode").ok_or("the image is empty or too large")?;
+        // The RGB copy is let go as soon as the converted one exists: a page holds at most the
+        // rendered pixels, one copy and the encoder's buffers.
         let (layout, data, icc) = match color {
             ImageColor::Rgb => (ChannelLayout::Rgb, rgb, None),
-            ImageColor::Gray => (ChannelLayout::Gray, rgb.as_chunks::<3>().0.iter().map(|p| luma(*p)).collect(), None),
+            ImageColor::Gray => {
+                let grey = rgb.as_chunks::<3>().0.iter().map(|p| luma(*p)).collect();
+                (ChannelLayout::Gray, grey, None)
+            }
             ImageColor::Cmyk => {
                 let cms = designcraft_color::cms::active();
-                let inks = designcraft_images::colour::srgb_to_cmyk8(&rgb, &cms).ok_or("the CMYK image could not be allocated")?;
-                (ChannelLayout::Cmyk, inks, cms.cmyk_icc_profile().map(|p| p.to_bytes().to_vec()))
+                let (inks, by_profile) = designcraft_images::colour::srgb_to_cmyk8(&rgb, &cms).ok_or("the CMYK image could not be allocated")?;
+                // A profile the conversion did not use does not describe these inks.
+                let icc = if by_profile { cms.cmyk_icc_profile().map(|p| p.to_bytes().to_vec()) } else { None };
+                (ChannelLayout::Cmyk, inks, icc)
             }
         };
         let mut img = Image::from_u8(self.width, self.height, layout, data).map_err(|e| e.to_string())?;

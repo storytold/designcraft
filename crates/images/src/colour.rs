@@ -136,8 +136,9 @@ fn to_srgb(src: &Profile, options: TransformOptions) -> Option<Arc<Transform>> {
 /// 8-bit display-sRGB pixels (three values each) as ink values (four each) in the working CMYK
 /// space, with the colour settings' intent and black point compensation. Device CMYK has no
 /// profile and uses the profile-free formula, as does a profile that yields no transform. `None`
-/// only when `rgb` isn't whole pixels or the output can't be allocated.
-pub fn srgb_to_cmyk8(rgb: &[u8], cms: &Cms) -> Option<Vec<u8>> {
+/// only when `rgb` isn't whole pixels or the output can't be allocated. The flag says whether the
+/// working profile did the conversion, so a caller embeds it only then.
+pub fn srgb_to_cmyk8(rgb: &[u8], cms: &Cms) -> Option<(Vec<u8>, bool)> {
     let (pixels, rest) = (rgb.len() / 3, rgb.len() % 3);
     if rest != 0 {
         return None;
@@ -150,7 +151,7 @@ pub fn srgb_to_cmyk8(rgb: &[u8], cms: &Cms) -> Option<Vec<u8>> {
         match craft_cms::cached(Builtin::Srgb.profile(), profile, display.options) {
             Ok(x) if x.inputs() == 3 && x.outputs() == 4 => {
                 if x.convert_u8(rgb, 3, &mut out, 4, false).is_ok() {
-                    return Some(out);
+                    return Some((out, true));
                 }
                 log::warn!("sRGB to CMYK conversion failed; using the profile-free formula");
             }
@@ -164,7 +165,7 @@ pub fn srgb_to_cmyk8(rgb: &[u8], cms: &Cms) -> Option<Vec<u8>> {
         let [r, g, b] = px.map(|v| f32::from(v) / 255.0);
         *ink = cms.srgb_to_cmyk([r, g, b], intent).map(q);
     }
-    Some(out)
+    Some((out, false))
 }
 
 /// Convert interleaved pixels (`src_stride` / `dst_stride` values per pixel, colour channels
