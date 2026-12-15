@@ -5,7 +5,7 @@ use designcraft_doc::story;
 
 use crate::{FrameText, Line, shape};
 
-/// What a hidden character shows as. Shapes follow InDesign's hidden-character symbols; sizes and
+/// What a hidden character shows as. Shapes are one consistent set of symbols; sizes and
 /// offsets are drawn in ems of the text at the mark.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MarkKind {
