@@ -208,6 +208,24 @@ pub(crate) fn update_book(app: &mut DesignApp, command: &str) {
     }
 }
 
+#[derive(Clone)]
+struct BookDrag {
+    path: String,
+    index: usize,
+}
+
+/// Convert a pointer's insertion gap in the original list to the command's final index.
+fn book_drop_target(rows: &[egui::Rect], pointer: egui::Pos2, from: usize) -> Option<(usize, f32)> {
+    let first = rows.first()?;
+    let last = rows.last()?;
+    if !egui::Rect::from_min_max(first.min, last.max).expand(8.0).contains(pointer) || from >= rows.len() {
+        return None;
+    }
+    let gap = rows.iter().position(|r| pointer.y < r.center().y).unwrap_or(rows.len());
+    let y = rows.get(gap).map_or(last.bottom(), |r| r.top());
+    Some((if gap > from { gap.saturating_sub(1) } else { gap }, y))
+}
+
 /// Book panel: the open book's documents with their page ranges; numbering, synchronising and
 /// exporting the whole book.
 pub fn book(app: &mut DesignApp, ui: &mut egui::Ui) {
@@ -225,8 +243,10 @@ enum BookAction {
     Paginate,
     Sync,
     Export,
+    RefreshToc,
     StyleSource(usize),
-    OpenDocument(String),
+    OpenDocument(usize),
+    Move { from: usize, to: usize },
     Remove(usize),
 }
 
@@ -260,7 +280,16 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
         };
         let source = info["styleSource"].as_u64().unwrap_or(0) as usize;
         Divider::horizontal().show(ui);
-        for (i, d) in info["documents"].as_array().cloned().unwrap_or_default().iter().enumerate() {
+        if info["numberingNeedsUpdate"].as_bool() == Some(true) {
+            Text::new(tr("Book numbering or TOC needs updating: save the TOC, Update Numbering or Refresh Table of Contents."))
+                .role(TypeRole::Caption)
+                .sizing(Sizing::FillWidth)
+                .show(ui);
+        }
+        let book_path = info["path"].as_str().unwrap_or_default();
+        let documents = info["documents"].as_array().cloned().unwrap_or_default();
+        let mut rows = Vec::new();
+        for (i, d) in documents.iter().enumerate() {
             let path = d["path"].as_str().unwrap_or("").to_string();
             let name = std::path::Path::new(&path).file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             let (first, pages) = (d["firstPage"].as_u64().unwrap_or(1), d["pages"].as_u64().unwrap_or(0));
@@ -276,18 +305,45 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 if marked {
                     acts.push(BookAction::StyleSource(i));
                 }
+                // Dragging the handle reorders; Move Up and Move Down do the same from the keyboard.
+                let handle =
+                    ui.add(egui::Label::new("⠿").sense(egui::Sense::drag())).on_hover_text(book_row_name(&lang, "Drag to reorder", &path, i));
+                handle.dnd_set_drag_payload(BookDrag { path: book_path.to_string(), index: i });
                 if book_sdk_button(ui, book_id.with((i, &path, "open")), &book_row_name(&lang, "Open", &path, i), &name, false, None) {
-                    acts.push(BookAction::OpenDocument(path.clone()));
+                    acts.push(BookAction::OpenDocument(i));
                 }
                 Text::new(format!("{first}–{}", first + pages.saturating_sub(1)))
                     .role(TypeRole::Caption)
                     .shade(Shade::Muted)
                     .sizing(Sizing::FillWidth)
                     .show(ui);
+                if i > 0 && book_sdk_button(ui, book_id.with((i, &path, "up")), &book_row_name(&lang, "Move Up", &path, i), "↑", true, None) {
+                    acts.push(BookAction::Move { from: i, to: i - 1 });
+                }
+                if i + 1 < documents.len()
+                    && book_sdk_button(ui, book_id.with((i, &path, "down")), &book_row_name(&lang, "Move Down", &path, i), "↓", true, None)
+                {
+                    acts.push(BookAction::Move { from: i, to: i + 1 });
+                }
                 if book_sdk_button(ui, book_id.with((i, &path, "remove")), &book_row_name(&lang, "Remove", &path, i), &tr("Remove"), true, None) {
                     acts.push(BookAction::Remove(i));
                 }
+                rows.push(ui.min_rect());
             });
+        }
+        // Same payload and insertion-line pattern as the Layers panel; it moves only on release.
+        if let Some(drag) = egui::DragAndDrop::payload::<BookDrag>(ui.ctx())
+            && drag.path == book_path
+            && let Some(pointer) = ui.ctx().pointer_latest_pos()
+            && let Some((to, y)) = book_drop_target(&rows, pointer, drag.index)
+        {
+            let x = ui.max_rect().x_range();
+            ui.painter()
+                .line_segment([egui::pos2(x.min, y), egui::pos2(x.max, y)], egui::Stroke::new(2.0, crate::theme::Tokens::get(ui.ctx()).accent));
+            if ui.input(|i| i.pointer.any_released()) {
+                egui::DragAndDrop::clear_payload(ui.ctx());
+                acts.push(BookAction::Move { from: drag.index, to });
+            }
         }
         Divider::horizontal().show(ui);
         Row::new().id_salt("book_actions").wrap(true).show(ui, |ui, _| {
@@ -296,6 +352,17 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             }
             if book_button(app_ref, ui, "book_paginate", &tr("Update Numbering")) {
                 acts.push(BookAction::Paginate);
+            }
+            let refresh = designcraft_engine::find_command("book.refreshToc").map(|c| c.info(&app_ref.session));
+            let label = tr("Refresh Table of Contents");
+            let target = app_ref.session.book.as_ref().map(|book| (&book.path, &book.documents));
+            let shown = craft_ui_widgets::buttons::Button::new(label.clone())
+                .id(ui.scope_id().with(("book_action", "book_refresh_toc", target)))
+                .enabled(refresh.as_ref().is_some_and(|c| c.enabled))
+                .tooltip(refresh.as_ref().and_then(|c| c.disabled_reason.clone()).unwrap_or(label))
+                .show(ui);
+            if shown.clicked() {
+                acts.push(BookAction::RefreshToc);
             }
             if book_button(app_ref, ui, "book_sync", &tr("Synchronize")) {
                 acts.push(BookAction::Sync);
@@ -330,16 +397,23 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 update_book(app, "book.syncStyles");
             }
             BookAction::Export => {
-                let asked = app.ask_save("Book.pdf", Bound::App, |app, path| {
-                    app.run("book.exportPdf", json!({"path": path})).or_else(|e| report_err(app, "Book", e))
-                });
+                let asked = app.run("app.exportBookPdf", json!({}));
                 report(app, "Book", asked);
+            }
+            BookAction::RefreshToc => match app.run("book.refreshToc", json!({})) {
+                Ok(_) => app.status(crate::i18n::tr(&app.ui.language, "Book Table of Contents refreshed.").to_string()),
+                Err(e) => app.status_error("Book", e),
+            },
+            BookAction::Move { from, to } => {
+                if let Err(e) = app.run("book.move", json!({"from": from, "to": to})) {
+                    app.status_error("Book", e);
+                }
             }
             BookAction::StyleSource(i) => {
                 let _ = app.run("book.styleSource", json!({"index": i}));
             }
-            BookAction::OpenDocument(path) => {
-                let _ = app.run("file.open", json!({"path": path}));
+            BookAction::OpenDocument(i) => {
+                let _ = app.run("book.openDocument", json!({"index": i}));
             }
             BookAction::Remove(i) => {
                 let _ = app.run("book.remove", json!({"index": i}));
@@ -2033,5 +2107,20 @@ mod book_update_tests {
         update_book(&mut app, "book.paginate");
         assert!(app.ui.dialog.is_none(), "nothing to ask about");
         assert_ne!(std::fs::read(&only).unwrap(), before, "and the update ran");
+    }
+}
+
+#[cfg(test)]
+mod book_drag_tests {
+    use super::book_drop_target;
+    #[test]
+    fn insertion_indicator_and_final_index_match_each_gap() {
+        let rows = (0..5).map(|i| egui::Rect::from_min_size(egui::pos2(0.0, i as f32 * 25.0), egui::vec2(200.0, 20.0))).collect::<Vec<_>>();
+        assert_eq!(book_drop_target(&rows, egui::pos2(50.0, 23.0), 4), Some((1, 25.0)));
+        assert_eq!(book_drop_target(&rows, egui::pos2(50.0, 120.0), 0), Some((4, 120.0)));
+        assert_eq!(book_drop_target(&rows, egui::pos2(50.0, 0.0), 4), Some((0, 0.0)));
+        assert_eq!(book_drop_target(&rows, egui::pos2(50.0, 49.0), 2), Some((2, 50.0)));
+        assert!(book_drop_target(&rows, egui::pos2(250.0, 49.0), 2).is_none());
+        assert!(book_drop_target(&[], egui::Pos2::ZERO, 0).is_none());
     }
 }

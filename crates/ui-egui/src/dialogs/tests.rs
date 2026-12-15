@@ -2865,6 +2865,62 @@ fn character_style_options_set_the_digits() {
     assert_eq!(char_style(&app, "Emphasis").unwrap().chars.digits, Some(designcraft_doc::Digits::Farsi));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn toc_dialog_scope_membership_remote_styles_and_saved_preselection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    open_toc(&mut app);
+    let d = app.ui.dialog.as_ref().unwrap();
+    assert_eq!(d.s("scope"), "currentDocument");
+    assert!(!d.b("bookAvailable"));
+    app.ui.dialog = None;
+    app.run("style.paragraph.create", json!({"name": "Remote Only"})).unwrap();
+    app.run("file.saveAs", json!({"path": dir.path().join("remote.designcraft")})).unwrap();
+    app.run("file.close", json!({})).unwrap();
+    app.run("file.new", json!({})).unwrap();
+    app.run("file.saveAs", json!({"path": dir.path().join("toc.designcraft")})).unwrap();
+    app.run("book.new", json!({"path": dir.path().join("test.dcbook")})).unwrap();
+    for name in ["toc.designcraft", "remote.designcraft"] {
+        app.run("book.add", json!({"path": dir.path().join(name)})).unwrap();
+    }
+    app.run("file.close", json!({})).unwrap();
+    app.run("book.paginate", json!({})).unwrap();
+    app.run("file.open", json!({"path": dir.path().join("toc.designcraft")})).unwrap();
+    open_toc(&mut app);
+    let mut d = app.ui.dialog.take().unwrap();
+    assert!(d.b("bookAvailable"));
+    assert!(!d.fields["styles"].as_array().unwrap().contains(&json!("Remote Only")));
+    d.fields.insert("scope".into(), json!("entireBook"));
+    refresh_toc_sources(&mut app, &mut d);
+    assert!(d.fields["styles"].as_array().unwrap().contains(&json!("Remote Only")));
+    assert!(!d.fields["localStyles"].as_array().unwrap().contains(&json!("Remote Only")), "output styles remain local");
+    d.fields.insert("included".into(), json!([{"style":"Remote Only", "level":2, "sort":true}]));
+    let params = toc_params(&app, &d);
+    assert_eq!(params["scope"], "entireBook");
+    assert_eq!(params["createBookmarks"], false, "chapter-local destinations cannot become bookmarks in the TOC document");
+    assert!(params["entries"][0].get("sort").is_none(), "UI cannot request global Book sorting");
+    app.ui.status = "previous failed attempt".into();
+    app.ui.dialog = Some(d);
+    assert_eq!(confirm(&mut app).unwrap()["pendingSave"], true);
+    assert!(app.ui.status.is_empty());
+    assert!(app.session.doc().unwrap().is_dirty());
+    open_toc(&mut app);
+    let mut d = app.ui.dialog.take().unwrap();
+    assert_eq!(d.s("scope"), "entireBook");
+    assert!(d.fields["styles"].as_array().unwrap().contains(&json!("Remote Only")));
+    d.fields.insert("scope".into(), json!("currentDocument"));
+    refresh_toc_sources(&mut app, &mut d);
+    assert!(!d.fields["styles"].as_array().unwrap().contains(&json!("Remote Only")));
+    app.run("book.close", json!({})).unwrap();
+    open_toc(&mut app);
+    let d = app.ui.dialog.as_ref().unwrap();
+    assert_eq!(d.s("scope"), "entireBook", "saved scope is retained even without its Book");
+    assert!(!d.b("bookAvailable"));
+    assert!(d.s("status").contains("Book"));
+}
+
 /// The course's chapter 40: Paragraph Border's four weights are linked as InDesign's, so a
 /// side typed in sets all four; with the link off ("Make all settings the same") a side is set
 /// alone, as the lesson gives the border only a thick left side. The corners link the same way.
@@ -3468,4 +3524,26 @@ fn dialog_number_fields_are_named_from_translated_captions() {
             assert_eq!(h.query_all_by_role_and_label(Role::SpinButton, name).count(), 1, "{section}: the {name} field");
         }
     }
+}
+
+#[test]
+fn imported_book_preference_does_not_select_entire_book_in_the_dialog() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.newSample", json!({})).unwrap();
+    app.run("toc.generate", json!({"styles":["Headline"]})).unwrap();
+    app.session
+        .edit(|d, _| {
+            d.tocs[0].idml_include_book_documents = Some(true);
+            Ok(())
+        })
+        .unwrap();
+    open_toc(&mut app);
+    let dialog = app.ui.dialog.as_ref().unwrap();
+    assert_eq!(dialog.s("scope"), "currentDocument");
+    assert!(!dialog.b("bookAvailable"));
+    assert_eq!(toc_params(&app, dialog)["scope"], "currentDocument");
+    confirm(&mut app).unwrap();
+    let toc = &app.session.doc().unwrap().doc.tocs[0];
+    assert_eq!(toc.scope, designcraft_doc::TocScope::CurrentDocument);
+    assert_eq!(toc.idml_include_book_documents, Some(true));
 }

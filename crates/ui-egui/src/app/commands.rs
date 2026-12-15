@@ -52,6 +52,17 @@ impl DesignApp {
                 self.settle_pdf_export_name();
             }
         }
+        if matches!(id, "toc.generate" | "toc.update") && r.as_ref().is_ok_and(|v| v["pendingSave"] == true) {
+            let page = self.session.active().and_then(|st| {
+                let toc = st.doc.tocs.iter().find(|t| t.scope == designcraft_doc::TocScope::EntireBook)?;
+                let frame = st.doc.story(toc.story)?.frames.first()?;
+                st.doc.page_of_item(*frame)
+            });
+            if let Some(page) = page {
+                canvas::go_to_page(self, page);
+            }
+            self.ui.status.clear();
+        }
         match &r {
             Err(e) => self.status(e.clone()),
             // Copied text goes to the system clipboard too, whichever way Copy was chosen.

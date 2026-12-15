@@ -328,6 +328,8 @@ impl<'r> Importer<'r> {
                 continue;
             }
             tocs.push(designcraft_doc::Toc {
+                scope: designcraft_doc::TocScope::CurrentDocument,
+                idml_include_book_documents: None,
                 story: *story,
                 // A label may name a style the file doesn't keep.
                 style: style.clone().filter(|n| saved.iter().any(|t| t.name == *n)),

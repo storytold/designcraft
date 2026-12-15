@@ -15,6 +15,23 @@ Read/Write: **✓** supported · **~** partial · **✗** missing · **—** InD
 Weight: what share of an InDesign professional's file traffic the format carries (used for the
 score below).
 
+Entire Book TOC scope is saved in the native file but does not yet raise the required reader version: format 5 is taken by linked assets, and the version an Entire Book TOC needs comes from the shared craft-libs codec, which does not know about TOC scope yet. Until it does, an older reader opens such a document as a Current Document TOC. IDML TOC styles, both saved TOC styles and the per-table styles marked `designcraft.generatedTocStyle`, retain `IncludeBookDocuments` as an optional interchange preference while importing with Current Document execution. Explicit Entire Book scope exports true; otherwise the imported preference is preserved, defaulting to false. The preference survives native Save/reopen without raising the native version requirement; Book-wide execution still requires an open Book and bounded stabilization.
+TOC PDF bookmark generation remains available for Current Document scope. Entire Book generation
+rejects that option because chapter-local destinations cannot be represented as bookmarks in the
+TOC document; IDML retains the IncludeBookDocuments preference and bookmark option without
+automatically activating Book execution on import.
+Books retain their existing JSON manifest structure. The optional `numberingNeedsUpdate` boolean
+defaults to false when absent; a reorder sets it until Update Numbering or a saved stable Book TOC
+refresh succeeds. Old documents
+and Books load without migration. A successful Book TOC refresh also saves a bounded,
+versioned semantic `tocState` checkpoint in the `.dcbook` manifest. Freshness is recomputed from
+current sources and a scratch formatting/layout pass; the checkpoint records provenance so even
+identity/configuration changes producing identical text are detected. Missing/unknown checkpoints
+require one explicit Book refresh before exporting a Book containing an Entire Book TOC. Current
+Document TOCs and TOC styles need no migration. Active Generate/Update
+retains confirmation in the session until normal Save validates the saved model and current sources;
+unsaved adoption never publishes disk freshness.
+
 ## Documents and interchange
 
 | Format | Ext | InDesign | DesignCraft read | DesignCraft write | Fidelity / tests | Weight |
