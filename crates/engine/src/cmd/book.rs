@@ -159,6 +159,12 @@ fn chapters(b: &Book) -> Result<Vec<String>> {
 }
 
 fn load(path: &str) -> Result<designcraft_doc::Document> {
+    load_in(path, 0)
+}
+
+/// [`load`], an IDML chapter's glyph bullets looked up in the fonts of `font_scope` too (its
+/// Document Fonts, [`super::file::document_fonts`]).
+fn load_in(path: &str, font_scope: u32) -> Result<designcraft_doc::Document> {
     #[cfg(not(target_arch = "wasm32"))]
     let bytes = crate::io::read_file(path).map_err(EngineError::Other)?;
     #[cfg(target_arch = "wasm32")]
@@ -167,7 +173,7 @@ fn load(path: &str) -> Result<designcraft_doc::Document> {
         vec![]
     };
     if craft_file_formats::detect(path, &bytes) == Some(craft_file_formats::Format::Idml) {
-        return super::interchange::import_idml_confined(&bytes, Some(std::path::Path::new(path)))
+        return super::interchange::import_idml_confined(&bytes, Some(std::path::Path::new(path)), font_scope)
             .map_err(|e| EngineError::Other(format!("{path}: {e}")));
     }
     super::file::from_bytes(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
@@ -553,9 +559,11 @@ pub fn specs() -> Vec<CommandSpec> {
             let mut held = 0usize;
             let mut parts = Vec::new();
             for path in &chapters(&b)? {
-                let mut d = load(path)?;
                 // The chapter's own fonts, for this export (skipped font files are logged).
-                let _fonts = super::file::load_document_fonts(&mut d, path).0;
+                let fonts = super::file::document_fonts(path).0;
+                let font_scope = fonts.as_ref().map_or(0, |scope| scope.0);
+                let mut d = load_in(path, font_scope)?;
+                d.font_scope = font_scope;
                 let cache = designcraft_compose::Cache::new();
                 let r = designcraft_pdf::export_pdf_with_report(&super::interchange::with_pdf_boxes(&d), &cache, &designcraft_pdf::PdfOptions::default()).map_err(|e| EngineError::Other(e.to_string()))?;
                 // Every page's size from one opening of the chapter's PDF (not one per page).
