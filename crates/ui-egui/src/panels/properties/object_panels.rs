@@ -711,7 +711,14 @@ mod framework {
         let id = cid(ui, ("wrap-image-path", owner));
         let shown = Some(i.wrap_contour_path.as_str()).filter(|p| !p.is_empty());
         if let Some(p) = choice(ui, Some(at), id, &name, held, &choices, shown) {
-            let _ = app.run("object.textWrap", json!({ "contourPath": p }));
+            // Another selected image may lack the path: its fallback is reported here, as the
+            // panel shows only the first item's state.
+            if let Ok(r) = app.run("object.textWrap", json!({ "contourPath": p })) {
+                let warnings: Vec<&str> = r.get("warnings").and_then(|w| w.as_array()).into_iter().flatten().filter_map(|w| w.as_str()).collect();
+                if !warnings.is_empty() {
+                    app.status(warnings.join(" "));
+                }
+            }
         }
         if let Some(f) = &i.wrap_path_fallback {
             Text::new(f.fill(crate::i18n::tr(&lang, f.message()))).show(ui);
