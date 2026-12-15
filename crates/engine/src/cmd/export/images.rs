@@ -216,8 +216,14 @@ fn file_name(path: &str, label: &str, numbered: bool) -> String {
     if !numbered {
         return path.to_string();
     }
-    match path.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() && !stem.ends_with(['/', '\\']) && !ext.contains(['/', '\\']) => format!("{stem}-{label}.{ext}"),
+    // The host's path rules: a backslash is a file name character on Unix and a separator on
+    // Windows, and a dot in a folder name is no extension.
+    let file = std::path::Path::new(path);
+    match (file.file_stem(), file.extension()) {
+        (Some(stem), Some(ext)) => {
+            let name = format!("{}-{label}.{}", stem.to_string_lossy(), ext.to_string_lossy());
+            file.with_file_name(name).to_string_lossy().into_owned()
+        }
         _ => format!("{path}-{label}"),
     }
 }
@@ -535,5 +541,7 @@ mod tests {
         assert_eq!(file_name("dir.v2/out", "2", true), "dir.v2/out-2");
         assert_eq!(file_name("out", "2", true), "out-2");
         assert_eq!(file_name("dir/.png", "2", true), "dir/.png-2", "a name that is only an extension has no stem");
+        #[cfg(unix)]
+        assert_eq!(file_name("weird\\.png", "1", true), "weird\\-1.png", "a backslash is part of the name on Unix");
     }
 }
