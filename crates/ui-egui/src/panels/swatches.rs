@@ -1565,15 +1565,15 @@ mod framework {
         }
     }
 
-    /// The colour wheel: a hue ring round a saturation and brightness square over `c` (black for [None]). A pick
-    /// applies an unnamed RGB colour, as the spectrum's does.
+    /// The colour wheel: a hue ring round a saturation and brightness square over `c` (for [None], the full hue at red,
+    /// so a press on the ring gives a colour). A pick applies an unnamed RGB colour, as the spectrum's does.
     fn color_wheel(app: &mut DesignApp, ui: &mut Ui, target: &str, c: Option<designcraft_color::Color>) {
         let lang = app.ui.language.clone();
-        let [r, g, b] = c.map_or([0.0; 3], |c| c.to_rgb().map(|v| v.clamp(0.0, 1.0)));
+        let [r, g, b] = c.map_or([1.0, 0.0, 0.0], |c| c.to_rgb().map(|v| v.clamp(0.0, 1.0)));
         let shown = Srgba::rgb(r, g, b);
         // A grey has no hue and black no saturation: the values the wheel last set are kept while they still give the
         // colour shown, so the ring and the square stay where they were put.
-        let kept_id = egui::Id::unique("color-panel-wheel-hsb");
+        let kept_id = egui::Id::unique(("color-panel-wheel-hsb", target));
         let kept: Option<[f32; 3]> = ui.data(|d| d.get_temp(kept_id));
         let values = kept
             .map(|v| ModelValues::new(HsbModel.id(), &v))
@@ -1584,6 +1584,10 @@ mod framework {
         let Some(next) = out.edit.events.committed().cloned() else { return };
         ui.data_mut(|d| d.insert_temp(kept_id, [next.values[0], next.values[1], next.values[2]]));
         let picked = HsbModel.to_srgb(&next.values);
+        // A hue picked for a grey keeps the grey: the hue is kept for the square, with no undo step for the same colour.
+        if c.is_some() && rgb8(picked) == rgb8(shown) {
+            return;
+        }
         let [r, g, b] = [picked.r, picked.g, picked.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0);
         let text = crate::panels::colors_affect_text(app);
         let _ = app.run("object.color", json!({"color": {"model": "rgb", "r": r, "g": g, "b": b}, "target": target, "text": text}));
