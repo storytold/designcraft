@@ -165,6 +165,10 @@ pub struct PdfExportSettings {
     pub mono_downsample: String,
     pub mono_ppi: String,
     pub mono_above: String,
+    /// Output › Color Conversion: `none`, `destination` or `preserveNumbers`.
+    pub color_conversion: String,
+    /// Output › Destination: a CMYK profile name; empty = the working CMYK.
+    pub destination: String,
     /// Transparency flattener preset (`""` = none, `high`, `medium`, `low`).
     pub flatten: String,
     /// Whether `flatten` was explicitly chosen (so `""` keeps live transparency rather than
@@ -203,6 +207,8 @@ impl Default for PdfExportSettings {
             mono_downsample: "bicubic".into(),
             mono_ppi: "1200".into(),
             mono_above: "1800".into(),
+            color_conversion: "none".into(),
+            destination: String::new(),
             flatten: "".into(),
             flatten_chosen: false,
             spreads: false,
@@ -630,9 +636,15 @@ pub struct Shown {
     pub origin: Point,
     pub zoom: f64,
     pub size: (f32, f32),
-    /// [`designcraft_render::images::generation`] when rendered: images decoded since are
-    /// drawn by rendering again.
+    /// [`designcraft_render::images::generation`] when rendered.
     pub images: u64,
+    /// The render drew images still decoding (or stand-ins for them): it is rendered again once
+    /// the generation moves past [`Shown::images`]. A render with every image drawn is kept, so
+    /// decodes for other views (the Pages panel's thumbnails) don't render the canvas again.
+    pub images_pending: bool,
+    /// [`designcraft_doc::asset_data::link_generation`] when rendered: a linked file found again
+    /// replaces the proxy drawn for it.
+    pub links: u64,
 }
 
 impl CanvasCache {
