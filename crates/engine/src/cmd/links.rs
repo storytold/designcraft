@@ -1101,7 +1101,11 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
         {
             continue;
         }
-        let stored = stored_file_name(a.link.as_deref().unwrap_or(&a.name));
+        // Only a link is a stored path; a graphic without one is looked for by its own name.
+        let stored = match a.link.as_deref() {
+            Some(link) => stored_file_name(link),
+            None => Path::new(&a.name).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(&a.name),
+        };
         let mut name: std::ffi::OsString = if stored.is_empty() { a.name.clone().into() } else { stored.into() };
         if let Some(e) = &ext {
             name = std::path::Path::new(&name).with_extension(e).into_os_string();
@@ -1614,6 +1618,26 @@ mod relink_folder_tests {
         let r = s.execute("links.relinkFolder", &json!({"dir": dir.join("new").to_string_lossy(), "missingOnly": false})).unwrap();
         assert_eq!(r["relinked"], 1, "only a.svg has its file in the folder: {r}");
         assert!(is_missing(&mut s, "b.svg"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A graphic without a link is looked for by its whole name, not one cut at a `\`.
+    #[cfg(unix)]
+    #[test]
+    fn folder_relink_does_not_read_an_unlinked_name_as_a_path() {
+        let (mut s, dir) = two_missing_links("unlinked");
+        {
+            let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            for a in d.assets.values_mut() {
+                let a = Arc::make_mut(a);
+                if a.name == "b.svg" {
+                    a.link = None;
+                    a.name = r"x:art\b.svg".into();
+                }
+            }
+        }
+        let r = s.execute("links.relinkFolder", &json!({"dir": dir.join("new").to_string_lossy(), "missingOnly": false})).unwrap();
+        assert_eq!(r["relinked"], 1, "only a.svg has its file in the folder: {r}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
