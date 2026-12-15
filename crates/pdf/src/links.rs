@@ -560,6 +560,7 @@ pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> T
             name: written.trim().replace('\t', " "),
             source: HyperlinkSource::Text { story: toc.story, start: range.start, end: range.start + written.trim_end_matches('\n').len() },
             dest: HyperlinkDest::Page(page),
+            visible: false,
         });
     }
     out.placed = PlacedFrames::new(doc, cache, toc.story);
