@@ -37,13 +37,32 @@ pub(crate) fn open_options(app: &mut DesignApp, cell: bool, name: &str) {
         return;
     }
     let id = if cell { "cellStyleOptions" } else { "tableStyleOptions" };
-    app.ui.dialog = Some(Dialog::new(id, json!({"name": name, "rename": name})));
+    let mut d = Dialog::new(id, json!({"name": name, "rename": name}));
+    d.document = active_document(app);
+    app.ui.dialog = Some(d);
 }
 
 /// The delete dialog of cell style (`cell`) or table style `name`.
 pub(crate) fn open_delete(app: &mut DesignApp, cell: bool, name: &str) {
     let id = if cell { "deleteCellStyle" } else { "deleteTableStyle" };
-    app.ui.dialog = Some(Dialog::new(id, json!({"name": name})));
+    let mut d = Dialog::new(id, json!({"name": name}));
+    d.document = active_document(app);
+    app.ui.dialog = Some(d);
+}
+
+/// The document a dialog edits: its `(uid, identity_epoch)`. A dialog opened on one document never reads or
+/// changes the styles of another, whichever is active when it is shown or confirmed.
+fn active_document(app: &DesignApp) -> Option<(u64, u64)> {
+    app.session.active().map(|st| (st.uid, st.identity_epoch))
+}
+
+/// Whether the active document is the one `d` opened on; when not, the form says so.
+fn on_opening_document(app: &DesignApp, ui: &mut Ui, d: &Dialog) -> bool {
+    let same = active_document(app) == d.document;
+    if !same {
+        line(ui, &tr(app, "The document this dialog opened on is no longer active."));
+    }
+    same
 }
 
 /// A dialog's title.
@@ -85,8 +104,22 @@ fn stroke_shown(d: &Dialog, own: Option<&designcraft_doc::CellStroke>, key: &str
     v
 }
 
-/// The stroke fields, writing an edit to the draft under `key`.
-fn stroke_form(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, own: Option<&designcraft_doc::CellStroke>, key: &str, salt: &str) {
+/// The stroke fields, writing an edit to the draft under `key`. A style that sets its edges one by one
+/// (an imported one) shows a note instead: the command replaces all edges with one stroke, so an edit here
+/// would drop the differences.
+fn stroke_form(
+    app: &DesignApp,
+    ui: &mut Ui,
+    d: &mut Dialog,
+    own: Option<&designcraft_doc::CellStroke>,
+    per_edge: &[designcraft_doc::CellStrokeAttrs; 4],
+    key: &str,
+    salt: &str,
+) {
+    if per_edge.iter().any(|edge| !edge.is_empty()) {
+        line(ui, &tr(app, "This style sets its edges one by one. They stay as they are."));
+        return;
+    }
     let shown = Value::Object(stroke_shown(d, own, key));
     if let Some((attribute, value)) = stroke::stroke_fields(app, ui, salt, &shown, true) {
         let mut edits = d.fields.get(key).and_then(Value::as_object).cloned().unwrap_or_default();
@@ -133,7 +166,13 @@ fn table_style_names(app: &DesignApp) -> Vec<String> {
 // ---------------------------------------------------------------------------------------------------------------------
 // Cell Style Options
 
+/// The sides of `insets`, in the order of the fields.
+const INSET_SIDES: [&str; 4] = ["top", "left", "bottom", "right"];
+
 fn cell_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    if !on_opening_document(app, ui, d) {
+        return None;
+    }
     let name = d.s("name");
     let style = app.session.active().and_then(|st| st.doc.styles.cell.iter().find(|c| c.name == name).cloned());
     let Some(style) = style else {
@@ -155,6 +194,8 @@ fn cell_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Optio
     let (fill_label, tint_label, vj_label, para_label) =
         (tr(app, "Color"), tr(app, "Tint"), tr(app, "Vertical Justification:"), tr(app, "Paragraph Style:"));
     let inset_labels = ["Top", "Left", "Bottom", "Right"].map(|l| tr(app, l));
+    let inherited_insets =
+        app.session.active().map(|st| designcraft_doc::resolve_cell_style(&st.doc.styles.cell, &name).inset_overrides).unwrap_or_default();
     Stack::new().id_salt("cell_style_options").fill_width().show(ui, |ui, _| {
         name_and_based_on(app, ui, d, &base, &styles, designcraft_doc::NO_CELL_STYLE);
         GroupBox::new(tr(app, "Cell Fill"), None).id_salt("cell_style_fill").show(ui, |ui, _| {
@@ -171,16 +212,17 @@ fn cell_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Optio
                 }
             });
         });
+        // Each side shows the edit over the style's value, inherited ones included, and an edit sends that side
+        // alone: the other sides keep their value and what they inherit.
         GroupBox::new(tr(app, "Cell Insets"), None).id_salt("cell_style_insets").show(ui, |ui, _| {
-            let current = shown(d, &base, "insets", "insets");
-            let values: Vec<Option<f64>> = (0..4).map(|i| current.get(i).and_then(Value::as_f64)).collect();
-            for (i, label) in inset_labels.iter().enumerate() {
+            for (i, (label, side)) in inset_labels.iter().zip(INSET_SIDES).enumerate() {
+                let edited = d.fields.get("insets").and_then(|v| v.get(side)).and_then(Value::as_f64);
                 field(ui, label, &format!("cell_style_inset{i}"), |ui| {
                     let spec = Spec::real(0.0, 1000.0).unit("pt");
-                    if let Some(Some(v)) = number_edit(ui, &format!("cell_style_inset{i}"), label, values[i], &spec, true) {
-                        let mut all: Vec<f64> = values.iter().map(|v| v.unwrap_or(0.0)).collect();
-                        all[i] = v;
-                        d.fields.insert("insets".into(), json!(all));
+                    if let Some(Some(v)) = number_edit(ui, &format!("cell_style_inset{i}"), label, edited.or(inherited_insets[i]), &spec, true) {
+                        let mut sides = d.fields.get("insets").and_then(Value::as_object).cloned().unwrap_or_default();
+                        sides.insert(side.into(), json!(v));
+                        d.fields.insert("insets".into(), Value::Object(sides));
                     }
                 });
             }
@@ -198,7 +240,7 @@ fn cell_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Optio
             }
         });
         GroupBox::new(tr(app, "Cell Stroke"), None).id_salt("cell_style_stroke").show(ui, |ui, _| {
-            stroke_form(app, ui, d, style.stroke.as_ref(), "stroke", "cell_style_stroke");
+            stroke_form(app, ui, d, style.stroke.as_ref(), &style.strokes, "stroke", "cell_style_stroke");
         });
         status_line(app, ui, d);
     });
@@ -213,6 +255,9 @@ const REGIONS: [(&str, &str); 5] =
     [("header", "Header"), ("body", "Body"), ("footer", "Footer"), ("leftColumn", "Left Column"), ("rightColumn", "Right Column")];
 
 fn table_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    if !on_opening_document(app, ui, d) {
+        return None;
+    }
     let name = d.s("name");
     let style = app.session.active().and_then(|st| st.doc.styles.table.iter().find(|t| t.name == name).cloned());
     let Some(style) = style else {
@@ -238,7 +283,7 @@ fn table_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
             }
         });
         GroupBox::new(tr(app, "Table Border"), None).id_salt("table_style_border").show(ui, |ui, _| {
-            stroke_form(app, ui, d, style.border.as_ref(), "border", "table_style_border");
+            stroke_form(app, ui, d, style.border.as_ref(), &style.borders, "border", "table_style_border");
         });
         status_line(app, ui, d);
     });
@@ -249,6 +294,9 @@ fn table_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
 // Delete styles
 
 fn delete_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, cell: bool) -> Option<bool> {
+    if !on_opening_document(app, ui, d) {
+        return None;
+    }
     let name = d.s("name");
     let lang = app.ui.language.clone();
     let question = crate::i18n::tr(&lang, if cell { "Delete the cell style \"{name}\"?" } else { "Delete the table style \"{name}\"?" })
@@ -303,15 +351,18 @@ fn stroke_params(d: &Dialog, own: Option<&designcraft_doc::CellStroke>, key: &st
 pub(crate) fn confirm(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     let cell = matches!(d.id.as_str(), "cellStyleOptions" | "deleteCellStyle");
     let name = d.s("name");
-    let result = if d.id.starts_with("delete") {
+    let result = if active_document(app) != d.document {
+        Err(tr(app, "The document this dialog opened on is no longer active."))
+    } else if d.id.starts_with("delete") {
         let replace = d.s("replaceWith");
         let default = if cell { designcraft_doc::NO_CELL_STYLE } else { designcraft_doc::BASIC_TABLE };
         let params = json!({"name": name, "replaceWith": if replace.is_empty() { default } else { replace.as_str() }});
         app.run(if cell { "style.cell.delete" } else { "style.table.delete" }, params)
     } else {
         let mut params = json!({"name": name});
+        // A cleared name goes to the command, which refuses it, instead of keeping the old name.
         let rename = d.s("rename").trim().to_owned();
-        if !rename.is_empty() && rename != name {
+        if rename != name {
             params["rename"] = json!(rename);
         }
         let own = app.session.active().and_then(|st| {
@@ -345,6 +396,7 @@ pub(crate) fn confirm(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
         // Keep the dialog open with the reason (a taken name, a based-on loop).
         let mut d = d;
         d.fields.insert("status".into(), json!(e));
+        d.announce_status = true;
         app.ui.dialog = Some(d);
     }
     result
@@ -445,6 +497,64 @@ mod tests {
         let styles = &h.state().session.active().unwrap().doc.styles;
         assert!(styles.table.iter().all(|t| t.name != "Ruled"));
         assert_eq!(styles.table.iter().find(|t| t.name == "Boxed").unwrap().based_on.as_deref(), Some("Data"));
+    }
+
+    #[test]
+    fn a_cleared_style_name_is_refused_with_the_dialog_kept_open() {
+        let mut app = app_of();
+        app.run("style.cell.create", json!({"name": "Shaded"})).unwrap();
+        super::open_options(&mut app, true, "Shaded");
+        let mut h = open(app);
+        // The framework's text field cannot be emptied by typing here, so the draft is set as the field would.
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("rename".into(), json!("  "));
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_some(), "the dialog stays");
+        assert!(!dialog(&h).s("status").is_empty(), "and says why");
+        assert!(cell_style(&h, "Shaded").is_some(), "the style keeps its name");
+    }
+
+    #[test]
+    fn editing_one_inset_side_sends_that_side_and_the_inherited_ones_stay() {
+        let mut app = app_of();
+        app.run("style.cell.create", json!({"name": "Base", "insets": [6, 7, 8, 9]})).unwrap();
+        app.run("style.cell.create", json!({"name": "Roomy", "basedOn": "Base"})).unwrap();
+        super::open_options(&mut app, true, "Roomy");
+        let mut h = open(app);
+        type_into(&mut h, Role::SpinButton, "Top", "4");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        let roomy = cell_style(&h, "Roomy").unwrap();
+        assert_eq!(roomy.insets, None, "no full set of four is written");
+        assert_eq!(roomy.inset_overrides, [Some(4.0), None, None, None]);
+    }
+
+    #[test]
+    fn a_style_with_edges_set_one_by_one_keeps_them_when_another_setting_changes() {
+        let mut app = app_of();
+        app.run("style.cell.create", json!({"name": "Edged"})).unwrap();
+        let edge = designcraft_doc::CellStrokeAttrs { weight: Some(3.0), ..Default::default() };
+        let doc = std::sync::Arc::make_mut(&mut app.session.active_mut().unwrap().doc);
+        doc.styles_mut().cell.iter_mut().find(|c| c.name == "Edged").unwrap().strokes[1] = edge.clone();
+        super::open_options(&mut app, true, "Edged");
+        let mut h = open(app);
+        assert!(shows(&h, "This style sets its edges one by one. They stay as they are."));
+        click(&mut h, Role::Button, "OK");
+        assert_eq!(cell_style(&h, "Edged").unwrap().strokes[1], edge);
+    }
+
+    #[test]
+    fn a_dialog_does_not_edit_the_styles_of_another_document() {
+        let mut app = app_of();
+        app.run("style.cell.create", json!({"name": "Shaded"})).unwrap();
+        super::open_options(&mut app, true, "Shaded");
+        app.run("file.new", json!({})).unwrap();
+        app.run("style.cell.create", json!({"name": "Shaded", "fill": "[Black]"})).unwrap();
+        let mut h = open(app);
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("rename".into(), json!("Renamed"));
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_some(), "refused, the dialog stays");
+        assert!(journal(&h, "style.cell.edit").is_empty(), "no command ran");
+        assert!(cell_style(&h, "Shaded").is_some(), "the active document keeps its style");
     }
 
     #[test]
