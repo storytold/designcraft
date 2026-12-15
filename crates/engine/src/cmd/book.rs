@@ -1,6 +1,7 @@
 //! Books (File › New / Open Book): an ordered list of documents with continuous page numbers,
 //! styles synchronised from a style source, and one PDF for the whole book. Saved as `.dcbook`.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -538,7 +539,7 @@ pub fn specs() -> Vec<CommandSpec> {
             #[cfg(not(target_arch = "wasm32"))]
             let chapters = written_outside(b, command);
             #[cfg(target_arch = "wasm32")]
-            let chapters: Vec<String> = { let _ = b; Vec::new() };
+            let chapters: Vec<String> = { let _ = (b, command); Vec::new() };
             Ok(json!({"chapters": chapters}))
         }),
         cmd!(noundo "book.exportPdf", "Export Book to PDF…", [], None, "{path?} — every document in order as one PDF → {path, bytes, pages} (no path: {base64, …})", has_book, |s, p| {

@@ -450,7 +450,9 @@ impl Renderer {
             }
             for &i in &shown {
                 let lg = &fg.lines[i];
-                self.stats.glyphs += lg.glyphs;
+                if !self.bare {
+                    self.stats.glyphs += lg.glyphs;
+                }
                 for (si, bp) in &lg.runs {
                     let st = &cs.styles[*si as usize];
                     let fill = fill_of(*si).map(|c| (c, crate::overprints(f, &st.fill, st.fill_tint, st.overprint_fill)));
@@ -675,7 +677,9 @@ impl Renderer {
             let st = &cs.styles[si as usize];
             let fill = TextPaint::of(doc, &st.fill, st.fill_tint).map(|c| (c, false));
             paint_glyphs(ctx, doc, area, &bp, fill, stroke_of(doc, st).map(|c| (c, false)), st.stroke_weight, st.stroke_behind_fill);
-            self.stats.glyphs += 1;
+            if !self.bare {
+                self.stats.glyphs += 1;
+            }
         }
     }
 }

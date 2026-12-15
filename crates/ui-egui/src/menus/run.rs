@@ -10,6 +10,7 @@ use crate::app::file_dialogs::{Bound, with_path};
 /// already ends in `.idml` or `.designcraft`: "Brochure" and "Issue 3.1" save as "Brochure.idml"
 /// and "Issue 3.1.idml". A name with one of those is kept as typed; its extension decides the
 /// format (see `file.save`).
+#[cfg(any(test, not(target_arch = "wasm32")))]
 pub(crate) fn with_save_extension(path: &str, ext: &str) -> String {
     // Only the two save extensions count as typed: "Issue 3.1" is a name with a dot in it.
     let typed = std::path::Path::new(path)

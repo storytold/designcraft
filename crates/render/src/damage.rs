@@ -223,6 +223,14 @@ fn changed_frame_areas(old: &Document, new: &Document, f: ItemId) -> Option<Vec<
 /// A text frame's area: its spread and bounds with room for glyph overhang.
 fn frame_area(d: &Document, f: ItemId) -> Option<(SpreadRef, Rect)> {
     let loc = d.find(f)?;
+    let mut owner = loc.clone();
+    while !owner.path.is_empty() {
+        let effects = &d.item_at(&owner)?.effects;
+        if effects.drop_shadow.on || effects.outer_glow.on {
+            return None;
+        }
+        owner.path.pop();
+    }
     let it = d.item_at(&loc)?;
     let pxf = d.parent_xf(&loc);
     let b = pxf.transform_rect_bbox(painted_bounds(it)?);
@@ -236,6 +244,37 @@ mod tests {
     use super::*;
     use designcraft_doc::ParaFormat;
     use designcraft_doc::build::NewDocument;
+
+    #[test]
+    fn editing_text_repaints_its_own_and_ancestor_effects() {
+        for grouped in [false, true] {
+            for effect in ["shadow", "glow", "none"] {
+                let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
+                let lid = d.default_layer();
+                let (fid, sid) =
+                    d.add_text_frame(SpreadRef::Doc(0), Rect::new(72.0, 72.0, 300.0, 200.0), lid, "Hello", ParaFormat::default()).unwrap();
+                let owner = if grouped {
+                    let frame = Arc::make_mut(&mut d.spreads[0]).items.remove(0);
+                    let gid = ItemId(d.alloc());
+                    let mut group = Item::new(gid, lid, designcraft_doc::Shape::Group, Default::default());
+                    group.content = designcraft_doc::Content::Group { items: vec![frame] };
+                    d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+                    gid
+                } else {
+                    fid
+                };
+                let effects = &mut d.item_mut(owner).unwrap().effects;
+                effects.drop_shadow.on = effect == "shadow";
+                effects.outer_glow.on = effect == "glow";
+                let cache = designcraft_compose::Cache::new();
+                let _ = cache.get(&d, sid, None);
+                let before = d.clone();
+                d.story_mut(sid).unwrap().insert(5, " world");
+                assert_eq!(damage(&before, &d).is_none(), effect != "none");
+                assert_eq!(damage_with(&before, &d, Some(&cache)).is_none(), effect != "none");
+            }
+        }
+    }
 
     #[test]
     fn typing_damages_only_the_frame() {

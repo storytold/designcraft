@@ -9,9 +9,15 @@ description = "DesignCraft native file format: zip with document.json and embedd
 workspace = true
 
 [dependencies]
+craft-ai-agents.workspace = true
 craft-designcraft-format = { workspace = true }
+craft-document-bundle = { workspace = true }
+serde_json = { workspace = true }
 designcraft-doc = { workspace = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }
 zip = { workspace = true }
+
+[features]
+default = []
+wingman = ["designcraft-doc/wingman"]

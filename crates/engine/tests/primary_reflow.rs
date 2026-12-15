@@ -147,6 +147,49 @@ fn undoing_a_later_removal_keeps_the_earlier_one() {
 }
 
 #[test]
+fn a_one_step_history_keeps_the_removal_reachable_by_undo() {
+    let (mut s, sid, last) = primary_chain();
+    let before = s.doc().unwrap().doc.clone();
+    remove(&mut s, last, Removal::Frame);
+    s.doc_mut().unwrap().history.limit = 1;
+    remove(&mut s, before.story(sid).unwrap().frames[0], Removal::Frame);
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("frame.create", &json!({"rect": [10, 10, 20, 20], "content": "unassigned"})).unwrap();
+    assert_removed(&s, &before, sid, last, before.page_count());
+}
+
+#[test]
+fn a_failed_script_restores_deliberate_removal_holds() {
+    let (mut s, sid, last) = primary_chain();
+    let before = s.doc().unwrap().doc.clone();
+    remove(&mut s, last, Removal::Frame);
+    let first = before.story(sid).unwrap().frames[0];
+    let end = before.story(sid).unwrap().len();
+    let commands = [
+        json!({"command":"edit.undo"}),
+        json!({"command":"text.select", "params":{"story":sid.0,"anchor":end,"focus":end}}),
+        json!({"command":"text.insert", "params":{"text":" Extra text."}}),
+        json!({"command":"edit.clear", "params":{"ids":[first.0]}}),
+        json!({"command":"nope.command"}),
+    ];
+    let error = s.execute("script.run", &json!({"text":serde_json::to_string(&commands).unwrap()})).unwrap_err();
+    assert!(error.to_string().contains("step 4"), "{error}");
+    s.execute("frame.create", &json!({"rect": [10, 10, 20, 20], "content": "unassigned"})).unwrap();
+    assert_removed(&s, &before, sid, last, before.page_count());
+}
+
+#[test]
+fn committing_a_previewed_primary_removal_keeps_the_reduced_layout() {
+    let (mut s, sid, last) = primary_chain();
+    let before = s.doc().unwrap().doc.clone();
+    s.begin_interaction("Remove frame").unwrap();
+    s.preview("edit.clear", json!({"ids":[last.0]})).unwrap();
+    s.commit_interaction().unwrap();
+    s.execute("frame.create", &json!({"rect": [10, 10, 20, 20], "content": "unassigned"})).unwrap();
+    assert_removed(&s, &before, sid, last, before.page_count());
+}
+
+#[test]
 fn overset_left_by_an_interaction_reflows_on_the_next_edit() {
     let (mut s, sid, _) = primary_chain();
     let before = s.doc().unwrap().doc.clone();

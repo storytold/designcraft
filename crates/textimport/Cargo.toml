@@ -21,3 +21,6 @@ craft-file-formats = { workspace = true }
 [dev-dependencies]
 craft-xls = { workspace = true, features = ["test-support"] }
 zip = { workspace = true }
+
+[features]
+wingman = ["designcraft-doc/wingman"]

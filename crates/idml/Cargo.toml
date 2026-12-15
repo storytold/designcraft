@@ -9,6 +9,7 @@ description = "DesignCraft IDML (InDesign Markup Language) import and export"
 workspace = true
 
 [dependencies]
+craft-ai-agents.workspace = true
 designcraft-geom = { workspace = true }
 designcraft-color = { workspace = true }
 designcraft-doc = { workspace = true }
@@ -23,3 +24,7 @@ serde_json = { workspace = true }
 [dev-dependencies]
 designcraft-compose = { workspace = true }
 zip = { workspace = true }
+
+[features]
+default = []
+wingman = ["designcraft-doc/wingman"]
