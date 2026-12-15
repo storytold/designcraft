@@ -4,16 +4,25 @@
 
 use std::f32::consts::PI;
 
-use compose::hidden::{HiddenMark, MarkKind};
-use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, Vec2};
+use compose::hidden::{BreakKind, FixedSpace, HiddenMark, MarkKind};
+use egui::{Color32, Pos2, Shape, Stroke, Vec2};
 
 use super::compose;
 
 /// The smallest em a mark is drawn at, in screen pixels, so marks stay visible zoomed out.
-const MIN_EM: f32 = 9.0;
-/// Box and bracket letters: their size in ems, and the smallest size they are drawn at.
-const LETTER_EM: f32 = 0.30;
-const MIN_LETTER: f32 = 6.0;
+const MIN_EM: f32 = 12.0;
+/// Stroke width, small-dot radius and big-dot radius: as fractions of the em, and the least in
+/// pixels so marks stay legible zoomed out.
+const STROKE_EM: f32 = 0.03;
+const MIN_STROKE: f32 = 1.1;
+const DOT_EM: f32 = 0.034;
+const MIN_DOT: f32 = 0.85;
+const BIG_EM: f32 = 0.10;
+const MIN_BIG: f32 = 1.9;
+/// Heavier strokes, as multiples of the base stroke: hyphens, and the bars and carets that tell
+/// similar marks apart.
+const HYPHEN_WEIGHT: f32 = 1.6;
+const BOLD_WEIGHT: f32 = 1.35;
 
 /// A mark placed on screen.
 #[derive(Clone, Debug)]
@@ -51,117 +60,210 @@ impl ScreenMark {
     fn mid(&self) -> Pos2 {
         self.start + (self.end - self.start) / 2.0
     }
-
-    fn span(&self) -> f32 {
-        (self.end - self.start).length()
-    }
 }
 
-/// Draw `m`; `paper` fills letter boxes so whatever is behind them doesn't show through.
-pub(super) fn paint(painter: &egui::Painter, m: &ScreenMark, paper: Color32) {
+/// Draw `m`. `_paper` is the page colour, for marks that must hide what is behind them. All
+/// geometry is in ems of the text (at least [`MIN_EM`] px), measured along and up from the
+/// baseline, from the start of the advance (point marks) or its middle (spaces).
+pub(super) fn paint(painter: &egui::Painter, m: &ScreenMark, _paper: Color32) {
     let col = m.color;
     let s = m.em.max(MIN_EM);
-    // Letter boxes and their letters, which keep a legible size when the text is small.
-    let font = (LETTER_EM * s).max(MIN_LETTER);
-    let b = font / LETTER_EM;
-    let lw = (0.045 * s).max(1.0);
-    let stroke = Stroke::new(lw, col);
-    let line = |pts: Vec<Pos2>| painter.add(Shape::line(pts, stroke));
-    let fill = |pts: Vec<Pos2>| painter.add(Shape::convex_polygon(pts, col, Stroke::NONE));
-    let tie = |c: Pos2, width: f32| {
-        let h = 0.07 * s;
-        let pts = (0..=12).map(|k| k as f32 / 12.0 * PI).map(|t| m.at(c, -width / 2.0 * t.cos(), -h * t.sin())).collect();
-        line(pts);
-    };
+    let lw = (STROKE_EM * s).max(MIN_STROKE);
+    let r = (DOT_EM * s).max(MIN_DOT);
+    let big = (BIG_EM * s).max(MIN_BIG);
     let o = m.start;
+    let mid = m.mid();
+    let adv = (m.end - m.start).length();
+    let pt = |from: Pos2, u: f32, v: f32| m.at(from, u * s, v * s);
+    let width = |pts: Vec<Pos2>, k: f32| {
+        painter.add(Shape::line(pts, Stroke::new(lw * k, col)));
+    };
+    let line = |pts: Vec<Pos2>| width(pts, 1.0);
+    let fill = |pts: Vec<Pos2>| {
+        painter.add(Shape::convex_polygon(pts, col, Stroke::NONE));
+    };
+    let dot = |c: Pos2| {
+        painter.add(Shape::circle_filled(c, r, col));
+    };
+    let big_dot = |c: Pos2| {
+        painter.add(Shape::circle_filled(c, big, col));
+    };
+    // A capsule as wide as a dot and as tall as two dots.
+    let capsule = |c: Pos2| {
+        let (a, b) = (c + m.up * r, c - m.up * r);
+        painter.add(Shape::line_segment([a, b], Stroke::new(2.0 * r, col)));
+    };
+    // A horizontal bar across `frac` of the advance, `v` up, centred on `mid`.
+    let bar = |frac: f32, v: f32| {
+        let half = frac * adv / 2.0;
+        line(vec![m.at(mid, -half, v * s), m.at(mid, half, v * s)]);
+    };
+    let caret = |c: Pos2, u: f32, v: f32, w: f32, h: f32, k: f32| {
+        width(vec![pt(c, u - w / 2.0, v), pt(c, u, v + h), pt(c, u + w / 2.0, v)], k);
+    };
+    let chev_down = |c: Pos2, u: f32, v: f32, w: f32, h: f32| {
+        line(vec![pt(c, u - w / 2.0, v + h / 2.0), pt(c, u, v - h / 2.0), pt(c, u + w / 2.0, v + h / 2.0)]);
+    };
+    let chev_right = |c: Pos2, u: f32, v: f32, w: f32, h: f32| {
+        line(vec![pt(c, u, v + h / 2.0), pt(c, u + w, v), pt(c, u, v - h / 2.0)]);
+    };
+    // A number sign: two leaning stems from `v0` to `v1`, crossed by bars that follow the lean.
+    let hash = |c: Pos2, u: f32, v0: f32, v1: f32, bars: [f32; 2]| {
+        let (half_gap, lean, half_bar) = (0.085, 0.045, 0.20);
+        let off = |v: f32| lean * (2.0 * (v - v0) / (v1 - v0) - 1.0);
+        for sgn in [-1.0, 1.0] {
+            line(vec![pt(c, u + sgn * half_gap + off(v0), v0), pt(c, u + sgn * half_gap + off(v1), v1)]);
+        }
+        for v in bars {
+            line(vec![pt(c, u - half_bar + off(v), v), pt(c, u + half_bar + off(v), v)]);
+        }
+    };
     match &m.kind {
-        MarkKind::Dot { tie: nobreak } => {
-            painter.add(Shape::circle_filled(m.at(m.mid(), 0.0, 0.22 * s), (0.055 * s).max(1.0), col));
-            if *nobreak {
-                tie(m.at(m.mid(), 0.0, -0.04 * s), m.span().min(0.3 * s));
+        MarkKind::Dot => dot(pt(mid, 0.0, 0.25)),
+        MarkKind::FixedSpace(kind) => match kind {
+            FixedSpace::Em => {
+                bar(0.80, 0.56);
+                dot(pt(mid, 0.0, 0.19));
+            }
+            FixedSpace::En => {
+                bar(0.84, 0.52);
+                dot(pt(mid, 0.0, 0.16));
+            }
+            FixedSpace::Ideographic => {
+                bar(0.90, 0.08);
+                dot(pt(mid, 0.0, 0.32));
+            }
+            FixedSpace::Third => {
+                big_dot(pt(mid, 0.0, 0.60));
+                dot(pt(mid, 0.0, 0.16));
+            }
+            FixedSpace::Quarter => {
+                dot(pt(mid, 0.0, 0.18));
+                big_dot(pt(mid, 0.0, 0.0));
+            }
+            FixedSpace::Sixth => {
+                dot(pt(mid, 0.0, 0.33));
+                capsule(pt(mid, 0.0, 0.09));
+            }
+            FixedSpace::Thin => {
+                chev_down(mid, 0.0, 0.52, 0.17, 0.07);
+                dot(pt(mid, 0.0, 0.21));
+            }
+            FixedSpace::Hair => {
+                dot(pt(mid, -0.045, 0.54));
+                dot(pt(mid, 0.045, 0.54));
+                dot(pt(mid, 0.0, 0.22));
+            }
+            FixedSpace::Figure => {
+                hash(mid, 0.0, -0.10, 0.56, [0.12, 0.35]);
+                dot(pt(mid, 0.0, 0.235));
+            }
+            FixedSpace::Punctuation => {
+                width(vec![pt(mid, 0.0, 0.22), pt(mid, 0.0, 0.58)], BOLD_WEIGHT);
+                dot(pt(mid, 0.0, 0.04));
+            }
+            FixedSpace::Flush => {
+                let wave = (0..=12).map(|k| k as f32 / 12.0).map(|t| pt(mid, (t - 0.5) * 0.30, 0.46 + 0.035 * (t * 2.0 * PI).sin())).collect();
+                line(wave);
+                dot(pt(mid, 0.0, 0.14));
+            }
+        },
+        MarkKind::Caret { dot: fixed } => {
+            if *fixed {
+                caret(mid, 0.0, 0.49, 0.22, 0.24, 1.0);
+                dot(pt(mid, 0.0, 0.24));
+            } else {
+                caret(mid, 0.0, 0.26, 0.28, 0.26, 1.0);
             }
         }
-        MarkKind::Bracket { label, tie: nobreak } => {
-            let inset = (0.033 * s).min(m.span() / 4.0);
-            let (x0, x1) = (m.at(o, inset, 0.0), m.at(m.end, -inset, 0.0));
-            let (up, down) = (0.01 * s, -0.1 * s);
-            line(vec![m.at(x0, 0.0, up), m.at(x0, 0.0, down), m.at(x1, 0.0, down), m.at(x1, 0.0, up)]);
-            if let Some(label) = label {
-                let size = (0.31 * s).max(MIN_LETTER);
-                // The label's baseline sits just above the text baseline.
-                letters(painter, m, m.at(m.mid(), 0.0, 0.08 * s + 0.365 * size), &label.to_string(), size, col);
-            }
-            if *nobreak {
-                tie(m.at(m.mid(), 0.0, -0.22 * s), m.span().min(0.3 * s));
+        MarkKind::HyphenBar => width(vec![pt(o, 0.02, 0.26), m.at(m.end, -0.02 * s, 0.26 * s)], HYPHEN_WEIGHT),
+        MarkKind::DiscretionaryHyphen => width(vec![pt(o, -0.11, 0.26), pt(o, 0.11, 0.26)], HYPHEN_WEIGHT),
+        MarkKind::DottedLine => {
+            let mut v = 0.02;
+            while v < 0.50 {
+                dot(pt(o, 0.0, v));
+                v += 0.12;
             }
         }
-        MarkKind::Tie => tie(m.at(m.mid(), 0.0, -0.06 * s), m.span().max(0.2 * s)),
-        MarkKind::DottedLine { hyphen } => {
-            let r = (0.022 * s).max(0.7);
-            let mut v = 0.02 * s;
-            while v < 0.46 * s + 1e-3 {
-                painter.add(Shape::circle_filled(m.at(o, 0.0, v), r, col));
-                v += (0.085 * s).max(2.5 * r);
-            }
-            if *hyphen {
-                line(vec![m.at(o, -0.08 * s, 0.49 * s), m.at(o, 0.08 * s, 0.49 * s)]);
+        MarkKind::NonJoiner => chev_down(o, 0.0, 0.72, 0.18, 0.08),
+        MarkKind::Tab => {
+            for u in [0.06, 0.18] {
+                chev_right(o, u, 0.30, 0.09, 0.20);
             }
         }
-        MarkKind::BrokenBar => {
-            for (a, z) in [(0.36, 0.62), (-0.02, 0.24)] {
-                line(vec![m.at(o, 0.0, a * s), m.at(o, 0.0, z * s)]);
+        MarkKind::RightIndentTab => {
+            for u in [0.03, 0.14] {
+                chev_right(o, u, 0.30, 0.09, 0.22);
             }
+            line(vec![pt(o, 0.23, -0.08), pt(o, 0.23, 0.68)]);
         }
-        MarkKind::Arrow { bar } => {
-            let v = 0.24 * s;
-            let back = if *bar { 0.12 * s } else { 0.06 * s };
-            let x0 = m.at(o, (0.06 * s).min(m.span() / 4.0), v);
-            let x1 = m.at(m.end, -back.min(m.span() / 4.0), v);
-            line(vec![x0, x1]);
-            let h = 0.09 * s;
-            fill(vec![x1, m.at(x1, -1.4 * h, -h), m.at(x1, -1.4 * h, h)]);
-            if *bar {
-                let x = m.at(x1, 0.05 * s, 0.0);
-                line(vec![m.at(x, 0.0, -0.22 * s), m.at(x, 0.0, 0.22 * s)]);
-            }
+        MarkKind::IndentHere => {
+            line(vec![pt(o, 0.0, -0.10), pt(o, 0.0, 0.66)]);
+            line(vec![pt(o, -0.08, 0.50), pt(o, 0.08, 0.50)]);
         }
-        MarkKind::IndentTick => {
-            let foot = m.at(o, 0.0, -0.22 * s);
-            line(vec![m.at(o, 0.0, 0.46 * s), foot, m.at(foot, 0.14 * s, 0.0)]);
-        }
-        MarkKind::BentArrow => {
-            let (xr, xl, top, bottom) = (0.5 * s, 0.04 * s, 0.66 * s, 0.12 * s);
-            painter.add(Shape::line(vec![m.at(o, xr, top), m.at(o, xr, bottom), m.at(o, xl + 0.08 * s, bottom)], Stroke::new(lw * 1.6, col)));
-            let h = 0.12 * s;
-            let tip = m.at(o, xl, bottom);
-            fill(vec![tip, m.at(tip, 1.5 * h, h), m.at(tip, 1.5 * h, -h)]);
-        }
-        MarkKind::Pilcrow { letter } => {
+        MarkKind::ForcedBreak => line(vec![pt(o, 0.04, 0.40), pt(o, 0.30, 0.40), pt(o, 0.30, 0.18)]),
+        MarkKind::Pilcrow => {
             // A filled bowl on the left of two stems.
-            let (stem, stem2, top, foot) = (0.2 * s, 0.28 * s, 0.44 * s, -0.06 * s);
-            let r = 0.12 * s;
-            let bowl = (0..=12).map(|k| PI / 2.0 + k as f32 / 12.0 * PI).map(|t| m.at(o, stem + r * t.cos(), top - r + r * t.sin())).collect();
+            let (stem, stem2, top, foot) = (0.2, 0.28, 0.44, -0.06);
+            let rr = 0.12;
+            let bowl = (0..=12).map(|k| PI / 2.0 + k as f32 / 12.0 * PI).map(|t| pt(o, stem + rr * t.cos(), top - rr + rr * t.sin())).collect();
             fill(bowl);
-            line(vec![m.at(o, stem, foot), m.at(o, stem, top), m.at(o, stem2, top), m.at(o, stem2, foot)]);
-            if let Some(letter) = letter {
-                boxed(painter, m, m.at(o, (stem + stem2) / 2.0 - 0.02 * s, top + 0.04 * s), &letter.to_string(), b, font, paper);
+            line(vec![pt(o, stem, foot), pt(o, stem, top), pt(o, stem2, top), pt(o, stem2, foot)]);
+        }
+        MarkKind::Break(kind) => {
+            let u = 0.20;
+            match kind {
+                BreakKind::Column => chev_down(o, u, 0.10, 0.20, 0.09),
+                BreakKind::Frame => {
+                    chev_down(o, u, 0.28, 0.20, 0.09);
+                    chev_down(o, u, 0.10, 0.20, 0.09);
+                }
+                BreakKind::Page => {
+                    big_dot(pt(o, u, 0.32));
+                    chev_down(o, u, 0.08, 0.20, 0.09);
+                }
+                BreakKind::OddPage => {
+                    width(vec![pt(o, u, 0.25), pt(o, u, 0.34)], BOLD_WEIGHT);
+                    chev_down(o, u, 0.08, 0.20, 0.09);
+                }
+                BreakKind::EvenPage => {
+                    for x in [0.155, 0.245] {
+                        width(vec![pt(o, x, 0.25), pt(o, x, 0.34)], BOLD_WEIGHT);
+                    }
+                    chev_down(o, u, 0.08, 0.20, 0.09);
+                }
             }
         }
-        MarkKind::StoryEnd => {
-            // A number sign about cap height: two leaning stems crossed by two bars.
-            let (h, lean) = (0.66 * s, 0.06 * s);
-            for x in [0.17 * s, 0.35 * s] {
-                line(vec![m.at(o, x, 0.0), m.at(o, x + lean, h)]);
-            }
-            for (y, x) in [(0.23 * s, 0.07 * s), (0.45 * s, 0.10 * s)] {
-                line(vec![m.at(o, x, y), m.at(o, x + 0.42 * s, y)]);
+        MarkKind::StoryEnd => hash(o, 0.20, 0.0, 0.66, [0.22, 0.45]),
+        MarkKind::Anchored => {
+            // A Y with two bars across its stem.
+            line(vec![pt(o, -0.11, 0.64), pt(o, 0.0, 0.42), pt(o, 0.11, 0.64)]);
+            line(vec![pt(o, 0.0, 0.42), pt(o, 0.0, 0.0)]);
+            for v in [0.30, 0.17] {
+                line(vec![pt(o, -0.09, v), pt(o, 0.09, v)]);
             }
         }
-        MarkKind::Pin { letters } => {
-            let bottom = m.at(o, 0.0, 0.77 * s);
-            line(vec![o, bottom]);
-            boxed(painter, m, bottom, letters, b, font, paper);
+        MarkKind::Index => {
+            caret(o, 0.0, 0.0, 0.30, 0.18, 1.0);
+            for v in [0.38, 0.54] {
+                dot(pt(o, 0.0, v));
+            }
         }
+        MarkKind::Destination => {
+            for v in [0.14, 0.42] {
+                dot(pt(o, 0.0, v));
+            }
+        }
+        MarkKind::Note => {
+            // An hourglass.
+            fill(vec![pt(o, -0.11, 0.64), pt(o, 0.11, 0.64), pt(o, 0.0, 0.33)]);
+            fill(vec![pt(o, -0.11, 0.02), pt(o, 0.11, 0.02), pt(o, 0.0, 0.33)]);
+        }
+        MarkKind::TableAnchor => {
+            let square = [(-0.11, 0.10), (0.11, 0.10), (0.11, 0.34), (-0.11, 0.34), (-0.11, 0.10)];
+            line(square.iter().map(|&(u, v)| pt(o, u, v)).collect());
+        }
+        MarkKind::Hidden => caret(o, 0.0, 0.0, 0.34, 0.22, BOLD_WEIGHT),
         MarkKind::Tint => {
             // The text's own size: the tint covers what was generated.
             let (below, above) = (-0.22 * m.em, 0.75 * m.em);
@@ -173,27 +275,4 @@ pub(super) fn paint(painter: &egui::Painter, m: &ScreenMark, paper: Color32) {
             ));
         }
     }
-}
-
-/// A rounded box whose bottom edge is centred on `bottom`, `b` ems high, with `text` in it.
-fn boxed(painter: &egui::Painter, m: &ScreenMark, bottom: Pos2, text: &str, b: f32, font: f32, paper: Color32) {
-    let galley = painter.layout_no_wrap(text.to_owned(), FontId::monospace(font), m.color);
-    let (w, h) = ((0.42 * b).max(galley.size().x + 0.14 * b), 0.42 * b);
-    let r = 0.09 * b;
-    let mut pts = Vec::new();
-    // Corner centres counterclockwise from bottom right, each with its quarter turn.
-    for (k, (cu, cv)) in [(w / 2.0 - r, r), (w / 2.0 - r, h - r), (-w / 2.0 + r, h - r), (-w / 2.0 + r, r)].into_iter().enumerate() {
-        let a0 = -PI / 2.0 + k as f32 * PI / 2.0;
-        pts.extend((0..=4).map(|j| a0 + j as f32 / 4.0 * PI / 2.0).map(|t| m.at(bottom, cu + r * t.cos(), cv + r * t.sin())));
-    }
-    painter.add(Shape::convex_polygon(pts, paper, Stroke::new((0.045 * b).max(1.0), m.color)));
-    letters(painter, m, m.at(bottom, 0.0, h / 2.0), text, font, m.color);
-}
-
-/// `text` centred on `centre`, turned with the mark's baseline.
-fn letters(painter: &egui::Painter, m: &ScreenMark, centre: Pos2, text: &str, size: f32, col: Color32) {
-    let galley = painter.layout_no_wrap(text.to_owned(), FontId::monospace(size), col);
-    let pos = centre - galley.rect.center().to_vec2();
-    let angle = m.along.y.atan2(m.along.x);
-    painter.add(egui::epaint::TextShape::new(pos, galley, col).with_angle_and_anchor(angle, Align2::CENTER_CENTER));
 }

@@ -1,39 +1,97 @@
 //! Show Hidden Characters: which mark each character of a laid-out line shows, and where. The UI
 //! draws the marks; this module decides them. [`mark_for`] is the one place a symbol is chosen.
 
-use designcraft_doc::story::{self, is_break_char};
+use designcraft_doc::story;
 
 use crate::{FrameText, Line, shape};
 
-/// What a hidden character shows as. Sizes and offsets are drawn in ems of the text at the mark.
+/// What a hidden character shows as. Shapes follow InDesign's hidden-character symbols; sizes and
+/// offsets are drawn in ems of the text at the mark.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MarkKind {
-    /// A middle dot centred in the advance; `tie` adds an arc under it (no break here).
-    Dot { tie: bool },
-    /// A bracket under the whole advance with its label inside; `tie` adds an arc under it.
-    Bracket { label: Option<char>, tie: bool },
-    /// An arc under the glyph, which stays as typed.
-    Tie,
-    /// A dotted vertical line (the line may break here); `hyphen` adds a short hyphen on top.
-    DottedLine { hyphen: bool },
-    /// A broken vertical bar (kept apart, not a break).
-    BrokenBar,
-    /// An arrow across the advance; `bar` ends it in a bar.
-    Arrow { bar: bool },
-    /// A tick from the x-height to below the baseline with a foot to the right.
-    IndentTick,
-    /// An arrow down then left.
-    BentArrow,
-    /// A pilcrow; `letter` puts a box with that letter right above it (the break that ends the
-    /// paragraph).
-    Pilcrow { letter: Option<char> },
+    /// A middle dot centred in the advance (a word space).
+    Dot,
+    /// The fixed-width space `0`, drawn as a pattern of bars and dots.
+    FixedSpace(FixedSpace),
+    /// A caret under the advance (nonbreaking space); `dot` adds a dot below it (fixed width).
+    Caret { dot: bool },
+    /// A heavy dash over the glyph, which stays as typed (nonbreaking hyphen).
+    HyphenBar,
+    /// A short dash at the x-height (discretionary hyphen).
+    DiscretionaryHyphen,
+    /// A dotted vertical line (zero-width space: the line may break here).
+    DottedLine,
+    /// A small chevron above the line (non-joiner).
+    NonJoiner,
+    /// A double chevron (tab).
+    Tab,
+    /// A bar with a chevron pointing at it (right indent tab).
+    RightIndentTab,
+    /// A bar with a crossbar (Indent to Here).
+    IndentHere,
+    /// A corner: a line with a short drop at its right end (forced line break).
+    ForcedBreak,
+    /// A pilcrow (end of paragraph).
+    Pilcrow,
+    /// A break that moves the text on: chevrons and dots tell the kinds apart.
+    Break(BreakKind),
     /// A number sign (#).
     StoryEnd,
-    /// A stem from the baseline to a box above the cap height listing each marker's letter.
-    Pin { letters: String },
+    /// A yen-like sign (anchored object).
+    Anchored,
+    /// A caret on a dotted stem (index marker).
+    Index,
+    /// Two dots (bookmark, hyperlink or cross-reference destination).
+    Destination,
+    /// An hourglass (inline note).
+    Note,
+    /// A small square (table anchor).
+    TableAnchor,
+    /// A dotted caret (hidden conditional text).
+    Hidden,
     /// A tint behind generated text (page numbers, references, variables).
     Tint,
 }
+
+/// The fixed-width spaces. Each has its own mark; the wider the space, the wider the bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FixedSpace {
+    Em,
+    En,
+    Ideographic,
+    Third,
+    Quarter,
+    Sixth,
+    Thin,
+    Hair,
+    Figure,
+    Punctuation,
+    Flush,
+}
+
+/// The characters that break text across columns, frames and pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BreakKind {
+    Column,
+    Frame,
+    Page,
+    OddPage,
+    EvenPage,
+}
+
+impl MarkKind {
+    /// Marks of zero width that sit at one point; several at one place are drawn side by side.
+    pub fn is_point(&self) -> bool {
+        use MarkKind::*;
+        matches!(
+            self,
+            NonJoiner | DiscretionaryHyphen | DottedLine | IndentHere | Break(_) | Anchored | Index | Destination | Note | TableAnchor | Hidden
+        )
+    }
+}
+
+/// The distance between point marks at one place, in ems.
+const POINT_SPACING: f64 = 0.3;
 
 /// One mark in frame inner space.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,44 +110,43 @@ pub struct HiddenMark {
 /// The mark story character `c` shows, if any. Generated text (a glyph with
 /// [`crate::PlacedGlyph::generated_text`]) gets [`MarkKind::Tint`] before this is asked.
 pub fn mark_for(c: char) -> Option<MarkKind> {
+    use self::FixedSpace as F;
     use MarkKind::*;
-    let bracket = |label: char| Some(Bracket { label: Some(label), tie: false });
-    let pilcrow = |letter: char| Some(Pilcrow { letter: Some(letter) });
-    let pin = |letter: char| Some(Pin { letters: letter.to_string() });
+    let fixed = |f: F| Some(MarkKind::FixedSpace(f));
     match c {
-        ' ' => Some(Dot { tie: false }),
-        '\u{2003}' => bracket('M'),
-        '\u{2002}' => bracket('N'),
-        '\u{2004}' => bracket('3'),
-        '\u{2005}' => bracket('4'),
-        '\u{2006}' => bracket('6'),
-        '\u{2009}' => bracket('t'),
-        '\u{200A}' => bracket('h'),
-        '\u{2007}' => bracket('0'),
-        '\u{2008}' => bracket('.'),
-        '\u{2001}' => bracket('F'),
-        '\u{3000}' => bracket('I'),
-        '\u{A0}' => Some(Dot { tie: true }),
-        '\u{202F}' => Some(Bracket { label: None, tie: true }),
-        '\u{2011}' => Some(Tie),
-        '\u{200B}' => Some(DottedLine { hyphen: false }),
-        shape::SOFT_HYPHEN => Some(DottedLine { hyphen: true }),
-        '\u{200C}' => Some(BrokenBar),
-        '\t' => Some(Arrow { bar: false }),
-        story::RIGHT_INDENT_TAB => Some(Arrow { bar: true }),
-        story::INDENT_HERE => Some(IndentTick),
-        story::FORCED_LINE_BREAK => Some(BentArrow),
-        story::COLUMN_BREAK => pilcrow('C'),
-        story::FRAME_BREAK => pilcrow('F'),
-        story::PAGE_BREAK => pilcrow('P'),
-        story::ODD_PAGE_BREAK => pilcrow('O'),
-        story::EVEN_PAGE_BREAK => pilcrow('E'),
-        designcraft_doc::OBJECT_MARK => pin('A'),
-        designcraft_doc::INDEX_MARK => pin('I'),
-        designcraft_doc::ANCHOR_MARK => pin('B'),
-        designcraft_doc::NOTE_MARK => pin('N'),
-        story::TABLE_ANCHOR => pin('T'),
-        shape::HIDDEN => pin('H'),
+        ' ' => Some(Dot),
+        '\u{2003}' => fixed(F::Em),
+        '\u{2002}' => fixed(F::En),
+        '\u{3000}' => fixed(F::Ideographic),
+        '\u{2004}' => fixed(F::Third),
+        '\u{2005}' => fixed(F::Quarter),
+        '\u{2006}' => fixed(F::Sixth),
+        '\u{2009}' => fixed(F::Thin),
+        '\u{200A}' => fixed(F::Hair),
+        '\u{2007}' => fixed(F::Figure),
+        '\u{2008}' => fixed(F::Punctuation),
+        '\u{2001}' => fixed(F::Flush),
+        '\u{A0}' => Some(Caret { dot: false }),
+        '\u{202F}' => Some(Caret { dot: true }),
+        '\u{2011}' => Some(HyphenBar),
+        '\u{200B}' => Some(DottedLine),
+        shape::SOFT_HYPHEN => Some(DiscretionaryHyphen),
+        '\u{200C}' => Some(NonJoiner),
+        '\t' => Some(Tab),
+        story::RIGHT_INDENT_TAB => Some(RightIndentTab),
+        story::INDENT_HERE => Some(IndentHere),
+        story::FORCED_LINE_BREAK => Some(ForcedBreak),
+        story::COLUMN_BREAK => Some(Break(BreakKind::Column)),
+        story::FRAME_BREAK => Some(Break(BreakKind::Frame)),
+        story::PAGE_BREAK => Some(Break(BreakKind::Page)),
+        story::ODD_PAGE_BREAK => Some(Break(BreakKind::OddPage)),
+        story::EVEN_PAGE_BREAK => Some(Break(BreakKind::EvenPage)),
+        designcraft_doc::OBJECT_MARK => Some(Anchored),
+        designcraft_doc::INDEX_MARK => Some(Index),
+        designcraft_doc::ANCHOR_MARK => Some(Destination),
+        designcraft_doc::NOTE_MARK => Some(Note),
+        story::TABLE_ANCHOR => Some(TableAnchor),
+        shape::HIDDEN => Some(Hidden),
         _ => None,
     }
 }
@@ -97,12 +154,8 @@ pub fn mark_for(c: char) -> Option<MarkKind> {
 /// The marks of line `l` of a story with text `text`, in frame inner space.
 pub fn line_marks(text: &str, l: &Line) -> Vec<HiddenMark> {
     let mut out: Vec<HiddenMark> = Vec::new();
-    // A break character ends its paragraph: its letter goes on the paragraph's pilcrow.
-    let ending_break = l
-        .last_in_para
-        .then(|| text.get(..l.range.end).and_then(|t| t.char_indices().next_back()))
-        .flatten()
-        .filter(|&(i, c)| is_break_char(c) && i >= l.range.start);
+    // The point marks at one place sit side by side: the position and how many came before.
+    let mut stack = (f64::NAN, 0u32);
     for g in l.glyphs.iter().filter(|g| !g.list_label) {
         let em = g.sy * g.face.units_per_em();
         let baseline = l.baseline + g.y;
@@ -119,38 +172,18 @@ pub fn line_marks(text: &str, l: &Line) -> Vec<HiddenMark> {
         }
         let ch = if g.rendered_char == shape::HIDDEN { shape::HIDDEN } else { text.get(g.byte..).and_then(|t| t.chars().next()).unwrap_or('\0') };
         let Some(kind) = mark_for(ch) else { continue };
-        if ending_break.is_some_and(|(i, _)| i == g.byte) {
-            continue;
+        let adv = if kind.is_point() { 0.0 } else { g.adv };
+        let mut x = g.x;
+        if kind.is_point() {
+            stack = if (stack.0 - g.x).abs() < 1e-6 { (g.x, stack.1 + 1) } else { (g.x, 0) };
+            x += f64::from(stack.1) * POINT_SPACING * em;
         }
-        if let MarkKind::Pin { letters } = &kind {
-            // Markers at one place share one pin that lists each kind once.
-            if let Some(HiddenMark { kind: MarkKind::Pin { letters: all }, x, .. }) = out.last_mut()
-                && (*x - g.x).abs() < 1e-6
-            {
-                for c in letters.chars() {
-                    if !all.contains(c) {
-                        all.push(c);
-                    }
-                }
-                continue;
-            }
-        }
-        let adv = if matches!(kind, MarkKind::Pin { .. }) { 0.0 } else { g.adv };
-        out.push(HiddenMark { kind, x: g.x, adv, baseline, em, byte: g.byte });
+        out.push(HiddenMark { kind, x, adv, baseline, em, byte: g.byte });
     }
     if l.last_in_para {
         // The spaces trimmed off the line's end sit past `end_x`; the paragraph mark follows them.
         let end = l.glyphs.iter().filter(|g| g.len > 0 && !g.visible && g.x >= l.end_x - 1e-9).map(|g| g.x + g.adv).fold(l.end_x, f64::max);
-        let kind = if l.range.end >= text.len() {
-            MarkKind::StoryEnd
-        } else {
-            MarkKind::Pilcrow {
-                letter: ending_break.and_then(|(_, c)| match mark_for(c) {
-                    Some(MarkKind::Pilcrow { letter }) => letter,
-                    _ => None,
-                }),
-            }
-        };
+        let kind = if l.range.end >= text.len() { MarkKind::StoryEnd } else { MarkKind::Pilcrow };
         let em = l.glyphs.iter().rev().find(|g| g.len > 0 && !g.list_label).map_or(l.ascent, |g| g.sy * g.face.units_per_em());
         out.push(HiddenMark { kind, x: end + 1.0, adv: 0.0, baseline: l.baseline, em, byte: l.range.end });
     }
@@ -176,7 +209,7 @@ pub fn frame_marks(text: &str, ft: &FrameText) -> Vec<HiddenMark> {
         }
         if t.last {
             let byte = text[t.anchor..].find('\n').map_or(text.len(), |i| t.anchor + i);
-            out.push(HiddenMark { kind: MarkKind::Pilcrow { letter: None }, x: t.rect.x1 + 1.0, adv: 0.0, baseline: t.rect.y1, em: 12.0, byte });
+            out.push(HiddenMark { kind: MarkKind::Pilcrow, x: t.rect.x1 + 1.0, adv: 0.0, baseline: t.rect.y1, em: 12.0, byte });
         }
     }
     out
@@ -202,36 +235,29 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_space_bracket_spans_its_advance() {
+    fn a_fixed_space_mark_spans_its_advance() {
         let all = marks("a\u{2003}b\u{2009}c");
-        let em = all.iter().find(|m| m.kind == MarkKind::Bracket { label: Some('M'), tie: false }).expect("em space bracket");
-        let thin = all.iter().find(|m| m.kind == MarkKind::Bracket { label: Some('t'), tie: false }).expect("thin space bracket");
+        let em = all.iter().find(|m| m.kind == MarkKind::FixedSpace(FixedSpace::Em)).expect("em space mark");
+        let thin = all.iter().find(|m| m.kind == MarkKind::FixedSpace(FixedSpace::Thin)).expect("thin space mark");
         assert!(em.adv > 0.0 && thin.adv > 0.0, "{all:?}");
         assert!(em.adv > 4.0 * thin.adv, "an em space is wider than a thin one: {all:?}");
-        assert!(thin.x > em.x + em.adv, "each bracket spans its own space: {all:?}");
+        assert!(thin.x > em.x + em.adv, "each mark spans its own space: {all:?}");
     }
 
     #[test]
-    fn markers_at_one_place_share_one_pin() {
+    fn markers_at_one_place_sit_side_by_side() {
         let text = format!("ab{}{}{}cd", designcraft_doc::OBJECT_MARK, designcraft_doc::INDEX_MARK, designcraft_doc::ANCHOR_MARK);
-        let pins: Vec<String> = marks(&text)
-            .into_iter()
-            .filter_map(|m| match m.kind {
-                MarkKind::Pin { letters } => Some(letters),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(pins.len(), 1, "{pins:?}");
-        assert_eq!(pins[0].chars().count(), 3, "{pins:?}");
+        let points: Vec<HiddenMark> = marks(&text).into_iter().filter(|m| m.kind.is_point()).collect();
+        assert_eq!(points.len(), 3, "{points:?}");
+        assert!(points.windows(2).all(|w| w[1].x > w[0].x + 0.1 * w[0].em), "each marker has its own place: {points:?}");
     }
 
     #[test]
-    fn a_column_break_puts_its_letter_on_the_pilcrow() {
+    fn a_column_break_shows_its_own_mark_and_the_paragraph_end() {
         let text = format!("ab{}\ncd", story::COLUMN_BREAK);
         let all = marks(&text);
-        let ends: Vec<_> = all.iter().filter(|m| matches!(m.kind, MarkKind::Pilcrow { .. })).collect();
-        assert_eq!(ends.len(), 1, "the break shows once, on its paragraph's end: {all:?}");
-        assert_eq!(ends[0].kind, MarkKind::Pilcrow { letter: Some('C') });
+        assert!(all.iter().any(|m| m.kind == MarkKind::Break(BreakKind::Column) && m.byte == 2), "{all:?}");
+        assert_eq!(all.iter().filter(|m| m.kind == MarkKind::Pilcrow).count(), 1, "the paragraph still ends with a pilcrow: {all:?}");
     }
 
     /// Every special character shows something (designcraft#3591: U+202F showed nothing).
@@ -275,7 +301,7 @@ mod tests {
         }
         for c in [story::COLUMN_BREAK, story::FRAME_BREAK, story::PAGE_BREAK, story::ODD_PAGE_BREAK, story::EVEN_PAGE_BREAK] {
             let all = marks(&format!("ab{c}\ncd"));
-            assert!(all.iter().any(|m| matches!(m.kind, MarkKind::Pilcrow { letter: Some(_) })), "U+{:04X} shows no letter: {all:?}", c as u32);
+            assert!(all.iter().any(|m| matches!(m.kind, MarkKind::Break(_)) && m.byte == 2), "U+{:04X} shows no break mark: {all:?}", c as u32);
         }
     }
 }

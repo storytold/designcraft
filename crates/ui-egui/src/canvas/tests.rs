@@ -3926,7 +3926,7 @@ fn trailing_spaces_show_dots_before_the_paragraph_mark() {
     let cs = compose::compose_story(&d, sid, &compose::ComposeOptions::default());
     let lines: Vec<_> = cs.frames.iter().flat_map(|f| &f.lines).collect();
     assert_eq!(lines.len(), 2);
-    for (l, end_mark) in lines.iter().zip([MarkKind::Pilcrow { letter: None }, MarkKind::StoryEnd]) {
+    for (l, end_mark) in lines.iter().zip([MarkKind::Pilcrow, MarkKind::StoryEnd]) {
         let marks = compose::hidden::line_marks(text, l);
         let dots: Vec<f64> = marks.iter().filter(|m| m.kind == DOT).map(|m| m.x + m.adv / 2.0).collect();
         assert_eq!(dots.len(), 2, "a dot for each trailing space: {marks:?}");
@@ -3940,9 +3940,9 @@ fn trailing_spaces_show_dots_before_the_paragraph_mark() {
 }
 
 use compose::hidden::MarkKind;
-const DOT: MarkKind = MarkKind::Dot { tie: false };
-const TAB: MarkKind = MarkKind::Arrow { bar: false };
-const PILCROW: MarkKind = MarkKind::Pilcrow { letter: None };
+const DOT: MarkKind = MarkKind::Dot;
+const TAB: MarkKind = MarkKind::Tab;
+const PILCROW: MarkKind = MarkKind::Pilcrow;
 
 /// The kinds of the marks the hidden-character painter draws on the supplied canvas.
 fn painted_hidden_character_marks(app: &DesignApp, doc: &Document, layout: &CanvasLayout) -> Vec<MarkKind> {
