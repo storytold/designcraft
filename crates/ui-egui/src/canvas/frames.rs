@@ -439,6 +439,7 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
         }
     }
     let mut union: Option<Rect> = None;
+    let mut ports = Vec::new();
     let mut single_center: Option<Pos2> = None;
     let mut color = Color32::from_rgb(79, 153, 255);
     let direct = matches!(app.session.tool_id(), "directSelection" | "pen" | "addAnchor" | "deleteAnchor" | "convertDirection");
@@ -466,12 +467,10 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
             single_center = Some(xf.to_screen((a * it.xf) * it.local_bounds().center()));
         }
         // Text frame ports, also of the frames inside a selected group (so an overset frame in a
-        // group shows its red mark).
+        // group shows its red mark), drawn last so the selection box and threads pass under them.
         let mut frames = Vec::new();
         text_frames_in(it, 0, &mut frames);
-        for (frame, story) in frames {
-            draw_ports(app, painter, xf, doc, layout, frame, story, color);
-        }
+        ports.extend(frames.into_iter().map(|(frame, story)| (frame, story, color)));
         if let Content::Graphic(g) = &it.content
             && sel.content
         {
@@ -558,23 +557,23 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
             painter.rect_stroke(r, 0.0, Stroke::new(hair(painter), color), StrokeKind::Inside);
         }
     }
-    // Threads.
-    if app.ui.text_threads || sel.items.iter().any(|i| doc.item(*i).is_some_and(|x| x.is_text_frame())) {
+    // Threads (View › Show Text Threads): from each selected story's out ports to the in ports
+    // of the frames they thread to, as InDesign draws them.
+    if app.ui.text_threads {
+        let port = |id, out| designcraft_tools::thread::port_center(doc, layout, id, out, xf.zoom).map(|c| xf.to_screen(c));
         for id in &sel.items {
             let Some(sid) = doc.item(*id).and_then(|i| i.text_frame()).map(|t| t.story) else { continue };
             let Some(story) = doc.story(sid) else { continue };
             for w in story.frames.windows(2) {
-                // From the out port square to the in port square, where `draw_ports` draws them.
-                let (Some(a), Some(b)) = (
-                    designcraft_tools::thread::port_center(doc, layout, w[0], true, xf.zoom),
-                    designcraft_tools::thread::port_center(doc, layout, w[1], false, xf.zoom),
-                ) else {
-                    continue;
-                };
+                // From the out port square to the in port square, where draw_ports draws them.
+                let (Some(a), Some(b)) = (port(w[0], true), port(w[1], false)) else { continue };
                 let col = doc.item(w[0]).map(|i| layer_color(doc, i)).unwrap_or(color);
-                painter.line_segment([xf.to_screen(a), xf.to_screen(b)], Stroke::new(1.0, col));
+                painter.line_segment([a, b], Stroke::new(1.0, col));
             }
         }
+    }
+    for (frame, story, color) in ports {
+        draw_ports(app, painter, xf, doc, layout, frame, story, color);
     }
     text_rect.or(union)
 }
@@ -682,7 +681,9 @@ fn draw_ports(
     let overset = is_last && cs.is_overset();
     let s = designcraft_tools::thread::PORT_SIZE_PX as f32;
     // In port on the left edge below the top-left corner; out port on the right edge above the
-    // bottom-right corner. The Selection tool hit-tests the same places.
+    // bottom-right corner (mirrored, with the thread mark pointing left, for a right-to-left
+    // story). The Selection tool hit-tests the same places.
+    let dir = if designcraft_tools::thread::right_to_left_ports(doc, it) { -1.0 } else { 1.0 };
     let port = |out: bool| designcraft_tools::thread::port_center(doc, layout, it.id, out, xf.zoom).map(|c| xf.to_screen(c));
     let (Some(inp), Some(outp)) = (port(false), port(true)) else { return };
     for (c, has_link, is_out) in [(inp, pos > 0, false), (outp, !is_last, true)] {
@@ -694,7 +695,11 @@ fn draw_ports(
             painter.line_segment([c - vec2(2.5, 0.0), c + vec2(2.5, 0.0)], Stroke::new(1.5, red));
             painter.line_segment([c - vec2(0.0, 2.5), c + vec2(0.0, 2.5)], Stroke::new(1.5, red));
         } else if has_link {
-            painter.add(egui::Shape::convex_polygon(vec![c + vec2(-2.0, -2.5), c + vec2(2.5, 0.0), c + vec2(-2.0, 2.5)], color, Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(
+                vec![c + vec2(-2.0 * dir, -2.5), c + vec2(2.5 * dir, 0.0), c + vec2(-2.0 * dir, 2.5)],
+                color,
+                Stroke::NONE,
+            ));
         }
     }
 }
