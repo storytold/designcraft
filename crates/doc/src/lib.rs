@@ -930,12 +930,15 @@ impl PdfCrop {
     }
 }
 
-/// The outline of a raster image's visible pixels (Text Wrap › Contour › Alpha Channel), in the
-/// image's pixel space (0..width, 0..height). Derived from the image, so not saved: the engine
-/// traces it again when a document opens.
+/// The outline of a raster image's visible pixels (Text Wrap › Contour › Alpha Channel) or of its
+/// detected edges (Detect Edges), in the image's pixel space (0..width, 0..height). Derived from
+/// the image, so not saved: the engine traces it again when a document opens.
 #[derive(Clone, Debug)]
 pub struct AlphaOutline {
     pub asset: AssetId,
+    /// Traced from the pixels darker than the threshold over white (Detect Edges) rather than
+    /// the ones more opaque than it (Alpha Channel).
+    pub edges: bool,
     pub threshold: u8,
     pub width: u32,
     pub height: u32,
@@ -966,7 +969,7 @@ impl AlphaOutline {
 
 impl PartialEq for AlphaOutline {
     fn eq(&self, other: &Self) -> bool {
-        (self.asset, self.threshold, self.width, self.height) == (other.asset, other.threshold, other.width, other.height)
+        (self.asset, self.edges, self.threshold, self.width, self.height) == (other.asset, other.edges, other.threshold, other.width, other.height)
             && self.outer == other.outer
             && self.holes == other.holes
             && self.source == other.source
@@ -1361,10 +1364,17 @@ impl Document {
         if sec.include_prefix { format!("{}{}", sec.prefix, num) } else { num }
     }
 
-    /// The Alpha Channel outline of `asset` at `threshold`, once the engine has traced it.
-    pub fn alpha_outline(&self, asset: AssetId, threshold: u8) -> Option<&AlphaOutline> {
-        let i = self.alpha_outlines.binary_search_by_key(&(asset, threshold), |o| (o.asset, o.threshold)).ok()?;
+    /// The outline of `asset` traced at `threshold` (from its edges, or its alpha), once the
+    /// engine has traced it.
+    pub fn alpha_outline(&self, asset: AssetId, edges: bool, threshold: u8) -> Option<&AlphaOutline> {
+        let i = self.alpha_outlines.binary_search_by_key(&(asset, edges, threshold), |o| (o.asset, o.edges, o.threshold)).ok()?;
         self.alpha_outlines.get(i).map(|o| &**o)
+    }
+
+    /// The traced outline a contour `wrap` around a placed `asset` follows (Alpha Channel,
+    /// Detect Edges), once the engine has traced it.
+    pub fn wrap_outline(&self, asset: AssetId, wrap: &TextWrap) -> Option<&AlphaOutline> {
+        wrap.traced().and_then(|edges| self.alpha_outline(asset, edges, wrap.alpha_threshold))
     }
 
     pub fn layer(&self, id: LayerId) -> Option<&Layer> {
