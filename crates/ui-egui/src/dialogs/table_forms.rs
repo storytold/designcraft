@@ -208,10 +208,12 @@ fn default_fill_pattern() -> Value {
 
 /// Table › Table Options › Alternating Fills… for the table at the selection. The draft holds each direction's pattern
 /// (the table's own, or the default pattern while it has none) and whether it is on; `seed` holds the table's values,
-/// so OK changes only what was edited. The draft also names the table and its document, so OK edits that table.
+/// so OK changes only what was edited. The draft also names the table and keeps the document as it opened, so OK edits
+/// that table and refuses once the document has changed.
 pub(crate) fn open_alternating_fills(app: &mut DesignApp) -> Result<Value, String> {
     let table = app.session.execute("table.get", &json!({"cells": false})).map_err(|e| e.to_string())?;
-    let uid = app.session.active().ok_or("no document open")?.uid;
+    let st = app.session.active().ok_or("no document open")?;
+    let (document, contents) = (json!({"uid": st.uid, "epoch": st.identity_epoch}), st.doc.clone());
     let mut fields = Map::new();
     let mut seed = Map::new();
     for axis in &FILL_AXES {
@@ -223,15 +225,21 @@ pub(crate) fn open_alternating_fills(app: &mut DesignApp) -> Result<Value, Strin
     fields.insert("seed".into(), Value::Object(seed));
     fields.insert("story".into(), table["story"].clone());
     fields.insert("table".into(), table["table"].clone());
-    fields.insert("document".into(), json!(uid));
-    app.ui.dialog = Some(super::Dialog::new(ALTERNATING_FILLS_ID, Value::Object(fields)));
+    fields.insert("document".into(), document);
+    let mut d = super::Dialog::new(ALTERNATING_FILLS_ID, Value::Object(fields));
+    d.contents = Some(contents);
+    app.ui.dialog = Some(d);
     Ok(Value::Null)
 }
 
 /// Apply the Alternating Fills directions that differ from the table's, as one `table.options`.
 pub(crate) fn confirm_alternating_fills(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
-    if app.session.active().map(|st| json!(st.uid)).as_ref() != d.fields.get("document") {
-        return Err("the document this dialog opened in is no longer the active one".into());
+    // The saved table id may name another table once the document has changed (undo restores the id counter).
+    match super::dialog_document(app, d) {
+        super::DialogDocument::Ready => {}
+        super::DialogDocument::Inactive => return Err("Alternating Fills: the document the dialog opened in is not the active document".into()),
+        super::DialogDocument::Changed => return Err("Alternating Fills: the document changed while the dialog was open".into()),
+        super::DialogDocument::Gone => return Err("Alternating Fills: the document the dialog opened in was closed or reverted".into()),
     }
     let seed = d.fields.get("seed").cloned().unwrap_or(Value::Null);
     let mut params = Map::new();
@@ -480,5 +488,25 @@ mod tests {
         assert_eq!(options["altRows"]["firstColor"], "[Black]", "untouched fields keep the table's values");
         assert_eq!(options["altCols"]["firstColor"], "[Paper]", "{options}");
         assert_eq!(kit::undo_steps(&h), undo + 1, "one OK is one undo step");
+    }
+
+    /// Alternating Fills names its table by id, and undo can give that id to another table: once the document has
+    /// changed, OK refuses and edits nothing.
+    #[test]
+    fn alternating_fills_refuses_once_the_document_changed() {
+        let mut app = kit::app(1, false);
+        app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "caret": true})).unwrap();
+        app.run("table.insert", json!({"rows": 4, "cols": 2})).unwrap();
+        app.run("app.alternatingFillsDialog", json!({})).unwrap();
+        let mut h = kit::harness_sized(app, egui::vec2(1200.0, 1600.0));
+        kit::steps(&mut h, 3);
+        kit::click(&mut h, &[Role::CheckBox], "Alternating Row Fills", 0);
+        kit::steps(&mut h, 2);
+        h.state_mut().run("table.options", json!({"headerRows": 1})).unwrap();
+        let before = kit::journal(&h, "table.options").len();
+        kit::click(&mut h, &[Role::Button], "OK", 0);
+        assert!(h.state().ui.dialog.is_none(), "a dialog whose document changed closes");
+        assert_eq!(kit::journal(&h, "table.options").len(), before, "nothing is applied");
+        assert!(h.state_mut().run("table.get", json!({"cells": false})).unwrap()["options"]["altRows"].is_null());
     }
 }
