@@ -389,7 +389,7 @@ fn decode(bytes: &[u8], name: &str) -> Result<(String, Option<String>), String> 
 /// the same side, as Latin text does. A stray NUL in UTF-8 text is not enough.
 fn bare_utf16(bytes: &[u8]) -> bool {
     let units = bytes.len() / 2;
-    let zeros = |side: usize| bytes.as_chunks::<2>().0.iter().filter(|unit| unit[side] == 0).count();
+    let zeros = |side: usize| bytes.as_chunks::<2>().0.iter().filter(|unit| unit.get(side) == Some(&0)).count();
     units > 0 && (zeros(0) * 2 >= units || zeros(1) * 2 >= units)
 }
 
