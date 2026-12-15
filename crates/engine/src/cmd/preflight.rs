@@ -1307,6 +1307,28 @@ mod host_index_tests {
         let both = Locator::with_budget(d, 26);
         assert_eq!(story_pages(&both, host_story).unwrap(), pages);
         assert_eq!((both.drawn.borrow().len(), both.story_pages.borrow().len(), both.drawn_held.get()), (1, 1, 26));
+    }
+
+    /// Host tables and page lists share one budget: whatever the order they are asked in, the
+    /// entries held, counted from what is really in the maps, are what the counters say and never
+    /// more than the budget.
+    #[test]
+    fn host_tables_and_page_lists_never_hold_more_than_one_budget() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 12, "facingPages": false, "margins": 0})).unwrap();
+        let text = format!("{} end", designcraft_doc::story::SECTION_MARKER);
+        let host = s
+            .execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [20, 20, 280, 180], "content": "text", "text": text}))
+            .unwrap();
+        let (host_frame, host_story) = (ItemId(host["id"].as_u64().unwrap()), designcraft_doc::StoryId(host["story"].as_u64().unwrap()));
+        let mut inner = vec![];
+        for _ in 0..3 {
+            let id = s.execute("frame.create", &json!({"rect": [0, 0, 20, 20], "content": "text", "text": "a"})).unwrap()["id"].as_u64().unwrap();
+            s.execute("anchored.insert", &json!({"ids": [id], "story": host_story.0, "pos": 4})).unwrap();
+            inner.push(ItemId(id));
+        }
+        let d = &s.doc().unwrap().doc;
+        let pages = parent_item_pages(&Locator::new(d), host_frame).unwrap();
         // Tables and lists share the one budget: whatever the order, the entries held, counted from
         // what is really in the maps, are what the counters say and never more than the budget.
         let held = |l: &Locator| {
