@@ -8,6 +8,7 @@ use designcraft_color::BlendMode;
 use designcraft_doc::{
     AssetId, Content, Document, Effects, Fill, Guide, GuideSel, Item, ItemId, ItemLoc, Orientation, ParaFormat, Selection, Shape, SpreadRef, Story,
     StoryId, Stroke, TextFrame, TextFrameOptions, TextSel,
+    styles::{BASIC_GRAPHICS_FRAME, BASIC_TEXT_FRAME, NO_OBJECT_STYLE},
 };
 use designcraft_geom::{Affine, Point, Rect, Vec2, shapes};
 use serde_json::{Value, json};
@@ -3173,11 +3174,28 @@ fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                     if let Some(it) = d.item_mut(*id) {
                         it.content = Content::Unassigned;
+                        // A text frame made a graphic frame shows the empty graphic frame's X,
+                        // unless it carries a style of its own.
+                        if t == "graphic" && it.path.encloses_area() && [NO_OBJECT_STYLE, BASIC_TEXT_FRAME].contains(&it.object_style.as_str()) {
+                            it.object_style = BASIC_GRAPHICS_FRAME.into();
+                        }
                     }
                 }
                 ("graphic" | "unassigned", Some(Content::Graphic(_))) if t == "unassigned" => {
                     if let Some(it) = d.item_mut(*id) {
                         it.content = Content::Unassigned;
+                    }
+                }
+                // An empty frame's content type lives in its object style: the graphic frame's
+                // style draws the X and takes clicks across the frame, none leaves only its lines.
+                ("unassigned", Some(Content::Unassigned)) => {
+                    if let Some(it) = d.item_mut(*id).filter(|it| it.is_empty_graphic_frame()) {
+                        it.object_style = NO_OBJECT_STYLE.into();
+                    }
+                }
+                ("graphic", Some(Content::Unassigned)) => {
+                    if let Some(it) = d.item_mut(*id).filter(|it| it.object_style == NO_OBJECT_STYLE && it.path.encloses_area()) {
+                        it.object_style = BASIC_GRAPHICS_FRAME.into();
                     }
                 }
                 _ => {}

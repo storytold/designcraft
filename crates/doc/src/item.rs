@@ -282,6 +282,12 @@ impl Item {
         self.shape != Shape::Group && matches!(&self.content, Content::Group { items } if !items.is_empty())
     }
 
+    /// An empty graphic frame: a placeholder for a graphic, drawn with an X across it and picked
+    /// by its whole area.
+    pub fn is_empty_graphic_frame(&self) -> bool {
+        self.object_style == crate::styles::BASIC_GRAPHICS_FRAME && matches!(self.content, Content::Unassigned)
+    }
+
     /// A frame a placed or dropped graphic fills: an empty one, one holding a graphic, or one
     /// holding one graphic pasted into it (as a document from InDesign keeps a frame's image). One
     /// holding several isn't: a single graphic would replace them all.
