@@ -3886,20 +3886,21 @@ fn rect_with_height(cur: Rect, height: f64, side: FitSide) -> Rect {
 }
 
 fn line_h_indents(d: &Document, story: &designcraft_doc::Story, para_idx: usize, first_in_para: bool) -> (f64, f64) {
+    let (l, r) = line_h_indents_raw(d, story, para_idx, first_in_para);
+    (l.max(0.0), r.max(0.0))
+}
+
+/// The line's left and right indents as composed, a negative one (a hanging first line) included.
+fn line_h_indents_raw(d: &Document, story: &designcraft_doc::Story, para_idx: usize, first_in_para: bool) -> (f64, f64) {
     let Some(pf) = story.paras.get(para_idx) else {
         return (0.0, 0.0);
     };
     let (pp, _) = d.styles.resolve_para(pf);
-    let left = if pp.left_indent.is_finite() { pp.left_indent } else { 0.0 };
-    let right = if pp.right_indent.is_finite() { pp.right_indent } else { 0.0 };
-    let first = if first_in_para && pp.first_line_indent.is_finite() { pp.first_line_indent } else { 0.0 };
-    if pp.direction == designcraft_doc::TextDirection::RightToLeft {
-        let ind_r = right + first;
-        (left.max(0.0), if ind_r.is_finite() { ind_r.max(0.0) } else { 0.0 })
-    } else {
-        let ind_l = left + first;
-        (if ind_l.is_finite() { ind_l.max(0.0) } else { 0.0 }, right.max(0.0))
-    }
+    let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
+    let left = finite(pp.left_indent);
+    let right = finite(pp.right_indent);
+    let first = if first_in_para { finite(pp.first_line_indent) } else { 0.0 };
+    if pp.direction == designcraft_doc::TextDirection::RightToLeft { (left, finite(right + first)) } else { (finite(left + first), right) }
 }
 
 /// How far an overfull centred line hangs out left of its measure (the slot within the indents
@@ -3991,11 +3992,20 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
                 // marked first_in_para; applying it here would inflate RTL table widths.
                 let first_in_para = l.first_in_para && story.para_table(l.para).is_none();
                 let (ind_l, ind_r) = line_h_indents(d, story, l.para, first_in_para);
+                // A centred line sits in its slot, which a negative indent moves off the frame's
+                // centre by half the indent. Measuring the indent as if it were as positive keeps
+                // the frame wide enough for the line to stay inside it, in place.
+                let (span_l, span_r) = if side_x == FitSide::Center {
+                    let (raw_l, raw_r) = line_h_indents_raw(d, story, l.para, first_in_para);
+                    (raw_l.abs(), raw_r.abs())
+                } else {
+                    (ind_l, ind_r)
+                };
                 if l.end_x.is_finite() {
                     // Measured from the frame's own edge, an overfull centred line counts what it
                     // hangs out on the left too.
                     let overhang = if measure_start { 0.0 } else { centred_overhang(d, story, l, ind_l, ind_r) };
-                    hi = hi.max(l.end_x + ind_r + overhang);
+                    hi = hi.max(l.end_x + span_r + overhang);
                 }
                 if measure_start {
                     for g in l.glyphs.iter().filter(|g| g.visible || (g.rendered_char == '\t' && g.adv > 0.0)) {
@@ -4003,7 +4013,7 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
                         if pen.is_finite() && g.adv.is_finite() {
                             let edge = pen.min(pen + g.adv);
                             if edge.is_finite() {
-                                lo = lo.min(edge - ind_l);
+                                lo = lo.min(edge - span_l);
                             }
                         }
                     }
@@ -7758,6 +7768,29 @@ mod fit_text_frame_tests {
         assert!((l1 - l0).abs() < 0.01 && (r1 - r0).abs() < 0.01, "the title moved: {l0}..{r0} -> {l1}..{r1}");
         assert!(b.x0 > 100.0 && b.x1 < 500.0, "closes in from both sides: {b:?}");
         assert!(((b.x0 + b.x1) * 0.5 - (l1 + r1) * 0.5).abs() < 0.5, "centred on its text: {b:?} {l1}..{r1}");
+    }
+
+    #[test]
+    fn fit_frame_to_content_keeps_a_centred_line_with_a_negative_first_line_indent_inside() {
+        // The line sits half the indent left of the frame's centre, so the frame has to be wide
+        // enough for it to stay inside, in place.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "Title");
+        s.execute("type.para", &json!({"attrs": {"align": "center", "firstLineIndent": -12.0}})).unwrap();
+        let ink = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let cs = s.cache.get(d, sid, None);
+            let g = &cs.frame(id).unwrap().lines[0].glyphs;
+            (g.first().unwrap().x, g.last().map(|g| g.x + g.adv).unwrap())
+        };
+        let (l0, r0) = ink(&s);
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+        let b = bounds(&s, id);
+        let (l1, r1) = ink(&s);
+        assert!((l1 - l0).abs() < 0.01 && (r1 - r0).abs() < 0.01, "the title moved: {l0}..{r0} -> {l1}..{r1}");
+        assert!(b.x0 <= l1 + 0.01 && r1 <= b.x1 + 0.01, "the title sticks out of {b:?}: {l1}..{r1}");
     }
 
     #[test]
