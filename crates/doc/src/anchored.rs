@@ -679,6 +679,25 @@ mod tests {
     }
 
     #[test]
+    fn a_selected_anchored_text_frame_finds_the_table_of_contents_of_its_story() {
+        let (mut d, host) = doc();
+        let (toc_story, _) = anchor(&mut d, host, "Contents");
+        d.tocs.push(crate::Toc {
+            story: toc_story,
+            style: None,
+            title: String::new(),
+            entries: Vec::new(),
+            page_numbers: true,
+            title_style: None,
+            create_bookmarks: false,
+        });
+        let sel = |story, index| crate::Selection { anchored: Some(crate::AnchoredSel { story, index }), ..Default::default() };
+        assert_eq!(d.toc_at(&sel(host, 0)), Some(0));
+        assert_eq!(d.toc_at(&sel(host, 1)), None);
+        assert_eq!(d.toc_at(&crate::Selection::default()), None);
+    }
+
+    #[test]
     fn invalid_fragment_item_ids_cannot_poison_the_document_allocator() {
         let (mut d, sid) = doc();
         let mut object = AnchoredObject::default();
