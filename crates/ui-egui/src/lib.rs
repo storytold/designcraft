@@ -231,6 +231,8 @@ pub struct DesignApp {
     pub split: bool,
     /// Window › Arrange › New Window: the second view in its own window (pane 1).
     pub second_window: bool,
+    /// Where that window opened: worked out when it opens and kept while it is open, so a later pass never moves it.
+    pub(crate) second_window_place: app::SecondWindowPlace,
     /// The current pane (0 or 1): views, cache and rect refer to it.
     pub pane: u8,
     /// The pane last clicked (menu zoom and scroll go there).
@@ -309,6 +311,8 @@ pub struct DesignApp {
     /// The desktop host uses our caption controls and window drag/resize regions (Windows).
     pub custom_titlebar: bool,
     pub(crate) window_maximized: bool,
+    /// The main window was checked against its monitor (`fit_window_once`).
+    window_fitted: bool,
     pub(crate) pending_window_commands: Vec<egui::ViewportCommand>,
     /// The host installed a native menu bar (macOS): don't draw menus in the window.
     pub native_menu: bool,

@@ -125,6 +125,7 @@ fn shape_mark(face: FaceRef, text: &str, m: &KentenMark, b: &PlacedGlyph) -> Vec
         out.push(PlacedGlyph {
             list_label: false,
             lang: b.lang,
+            hidden_text: false,
             rendered_char: ch,
             face,
             gid: sg.gid,

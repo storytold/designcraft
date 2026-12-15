@@ -87,6 +87,9 @@ pub struct Interaction {
     pub preview: Option<(String, Value)>,
     /// The document's revision when the gesture began: a cancel puts it back.
     pub revision: u64,
+    /// A number no other interaction has had, also one begun later with the same label at the
+    /// same revision.
+    pub id: u64,
     /// A tool's gesture opened it, not a dialog's preview.
     pub tool: bool,
 }
@@ -164,6 +167,12 @@ static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 
 fn next_revision() -> u64 {
     NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+static NEXT_INTERACTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub(crate) fn next_interaction() -> u64 {
+    NEXT_INTERACTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl DocState {
@@ -586,6 +595,10 @@ pub struct Session {
     pub(crate) text_unit: Option<designcraft_doc::TextSel>,
     /// Character formatting chosen at a bare caret, for the text typed there next.
     pub(crate) typing_format: Option<cmd::text::TypingFormat>,
+    /// Where End last put the caret at a soft line break, on the end of the line it was pressed on
+    /// (which is also the start of the next line): the caret, and the document revision after the
+    /// move. Any other move, selection change or edit makes it stale.
+    pub(crate) line_end_caret: Option<(designcraft_doc::TextSel, u64)>,
     /// The open Object Library (File › New / Open Library).
     pub library: Option<cmd::library::Library>,
     /// The open book (File › Open Book).
@@ -649,6 +662,7 @@ impl Session {
             text_drag: false,
             text_unit: None,
             typing_format: None,
+            line_end_caret: None,
             library: None,
             conveyor: Vec::new(),
             book: None,
@@ -691,6 +705,12 @@ impl Session {
 
     pub fn active(&self) -> Option<&DocState> {
         self.active.and_then(|i| self.docs.get(i))
+    }
+    /// Whether the caret `sel` is where End last put it at a soft line break, still on the line End
+    /// was pressed on (nothing has moved or changed since).
+    pub fn line_end_held(&self, sel: designcraft_doc::TextSel) -> bool {
+        let rev = self.active().map(|st| st.revision);
+        self.line_end_caret.is_some_and(|(c, r)| c == sel && Some(r) == rev)
     }
     pub fn active_mut(&mut self) -> Option<&mut DocState> {
         self.active.and_then(|i| self.docs.get_mut(i))
@@ -912,6 +932,9 @@ impl Session {
             self.journal.push((id.to_string(), params.clone()));
         }
         self.discard_stale_find_scope();
+        // Colour settings and loaded profiles change outside any document edit (and an undo
+        // brings back outlines traced under older ones): retrace what they changed.
+        self.refresh_colour_outlines();
         Ok(r)
     }
 
@@ -1072,6 +1095,10 @@ impl Session {
         let mut d = (*st.doc).clone();
         if overset {
             let _ = cmd::place_text_autoflow(&mut d, sid, 500, "Smart Text Reflow", true);
+            // The rest fits on no page: no new revision or undo step for it.
+            if d.page_count() == st.doc.page_count() && d.story(sid).is_some_and(|s| s.frames == story.frames) {
+                return;
+            }
         } else {
             // Drop the last pages while all they hold is empty frames of the story.
             while let Some(story) = d.story(sid) {
@@ -1121,6 +1148,27 @@ impl Session {
 
     pub fn commands(&self) -> Vec<CommandInfo> {
         command_specs().iter().map(|c| c.info(self)).collect()
+    }
+
+    /// Trace again the Detect Edges outlines of every open document that were traced under other
+    /// colour settings. Settings change process-wide, with no document edit (Color Settings, a
+    /// loaded profile), so text wrapping keeps following an outline the image no longer has until
+    /// this runs. It changes no saved content, so a document that was unmodified stays so.
+    pub fn refresh_colour_outlines(&mut self) {
+        let colour = designcraft_color::cms::generation();
+        for st in &mut self.docs {
+            if !st.doc.alpha_outlines.iter().any(|o| o.edges && o.colour != colour) {
+                continue;
+            }
+            let clean = !st.is_dirty();
+            let mut doc = (*st.doc).clone();
+            crate::cmd::alpha_wrap::sync(&mut doc);
+            st.doc = Arc::new(doc);
+            if clean {
+                st.saved_doc = st.doc.clone();
+            }
+            st.bump_revision();
+        }
     }
 
     /// Mutate the active document (copy-on-write) and bump the revision.

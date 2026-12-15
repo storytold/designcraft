@@ -15,7 +15,6 @@ use std::sync::Arc;
 use designcraft_color::BlendMode as DcBlend;
 use designcraft_compose::{Cache, ComposedStory, ShownOn};
 use designcraft_doc::{Content, Document, Item, PageSide, SpreadRef, StoryId, StrokeAlign, StrokeType};
-use designcraft_geom::corners;
 use designcraft_geom::{Affine, BezPath, Rect, Shape, Vec2};
 use vello_cpu::kurbo;
 use vello_cpu::peniko::{self, BlendMode, Compose, Mix};
@@ -38,9 +37,11 @@ mod color;
 mod decode;
 mod draw;
 mod driver;
+mod export_image;
 mod pdf_raster;
 mod prepare;
 mod stroke;
+pub use stroke::{StrokeBand, stroke_bands, stroked_path};
 mod types;
 
 use color::{PLATE, rect_overlaps, set_fill_paint};
@@ -48,11 +49,13 @@ pub use color::{blend_mode, color_of, proof_view};
 pub(crate) use color::{overprints, screen_color};
 use decode::halve;
 pub use decode::{decode_pixmap, decode_pixmap_page, image_mime, image_size, natural_size};
+pub use export_image::ImageColor;
 #[cfg(test)]
 use pdf_raster::PDF_RENDERS;
 pub use pdf_raster::{
-    PdfRasterError, check_pdf_input_size, crop_pixmap, is_pdf, pdf_crop_box, pdf_crop_box_recorded, pdf_page_box, pdf_page_count, pdf_page_png,
-    pdf_page_png_checked, pdf_page_png_options_checked, pdf_page_size, pdf_page_sizes, pdf_user_box, render_pdf_page, shown_box,
+    PASSWORD_PROTECTED, PdfRasterError, check_pdf_input_size, crop_pixmap, is_pdf, pdf_crop_box, pdf_crop_box_recorded, pdf_needs_password,
+    pdf_page_box, pdf_page_count, pdf_page_png, pdf_page_png_checked, pdf_page_png_options_checked, pdf_page_size, pdf_page_sizes, pdf_user_box,
+    render_pdf_page, shown_box, unreadable_reason,
 };
 pub(crate) use types::Frame;
 pub use types::{DisplayQuality, FrameStats, MAX_PAGE_PIXELS, MAX_SIDE, Placed, RenderOptions, Rendered, default_threads, effect_outset};
@@ -166,6 +169,7 @@ impl Default for RenderOptions {
             blend_space_view: false,
             document_grid: vec![],
             defer_images: false,
+            proxies: false,
         }
     }
 }

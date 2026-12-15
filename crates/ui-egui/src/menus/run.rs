@@ -405,6 +405,7 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(Value::Null)
         }
         "app.cellOptionsDialog" => crate::dialogs::open_cell_options(app),
+        "app.alternatingFillsDialog" => crate::dialogs::open_alternating_fills(app),
         "app.diagonalLinesDialog" => crate::dialogs::open_diagonal_lines(app),
         "window.hideMenuItem" => {
             let Some(item) = p.get("item").and_then(Value::as_str) else { return Some(Err("missing item".into())) };
@@ -493,10 +494,7 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Some(path) => app.run("table.placeGraphic", json!({"path": path})),
             None => rerun_with_path(app, "place", id, p, "path"),
         },
-        "effects.dialog" => {
-            crate::effects_dialog::open(app, p.get("page").and_then(Value::as_str).unwrap_or("transparency"));
-            Ok(Value::Null)
-        }
+        "effects.dialog" => crate::effects_dialog::open(app, p.get("page").and_then(Value::as_str).unwrap_or("transparency")).map(|()| Value::Null),
         "objectStyle.dialog" => match p.get("name").and_then(Value::as_str) {
             Some(n) => crate::object_style_dialog::open_edit(app, n).map(|()| Value::Null),
             None => {
@@ -991,6 +989,21 @@ fn run_ui_part3(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             ));
             Ok(Value::Null)
         }
+        "app.pdfPage" => {
+            let info = match app.session.execute("object.pdfPageInfo", &json!({})) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e.to_string())),
+            };
+            let (ids, target, revision) = match app.session.active() {
+                Some(d) => (d.selection.items.iter().map(|id| id.0).collect::<Vec<_>>(), Some(d.uid), Some(d.revision)),
+                None => (Vec::new(), None, None),
+            };
+            app.ui.dialog = Some(crate::dialogs::Dialog::new(
+                "pdfImport",
+                json!({"replace": true, "page": info["page"].as_u64().unwrap_or(1).to_string(), "pages": info["pages"], "crop": info["crop"], "artboards": info["artboards"], "ids": ids, "target": target, "revision": revision}),
+            ));
+            Ok(Value::Null)
+        }
         "view.rotateSpread" => {
             // Turns the spread in the middle of the view (InDesign's Rotate Spread).
             let angle = p.get("angle").and_then(Value::as_i64).unwrap_or(90);
@@ -1087,6 +1100,7 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             run_ui(app, "window.panel", &json!({"panel": panel})).unwrap_or(Ok(Value::Null))
         }
         "app.insertCurrentPageNumber" => app.run("text.insert", json!({"text": "\u{e000}", "raw": true})),
+        "app.insertIndentToHere" => app.run("text.insert", json!({"text": designcraft_doc::INDENT_HERE.to_string(), "raw": true})),
         "app.insertEmSpace" | "app.insertEnSpace" => {
             if !menu_enabled(app, id) {
                 return Some(Err("place the insertion point in text to insert a space".into()));

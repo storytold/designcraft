@@ -583,7 +583,7 @@ fn create_link(doc: &mut designcraft_doc::Document, anchor: PlaceholderAnchor, d
     };
     let id = doc.alloc();
     let name = dest.label();
-    doc.hyperlinks.push(Hyperlink { id, name, source, dest });
+    doc.hyperlinks.push(Hyperlink { id, name, source, dest, visible: false });
     true
 }
 

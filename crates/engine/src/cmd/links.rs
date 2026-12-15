@@ -25,7 +25,7 @@ use designcraft_compose::Cache;
 use designcraft_doc::{
     Asset, AssetData, AssetId, Content, Document, Fingerprint, Item, ItemId, LinkedSource, Selection, Storage, Story, StoryId, TextFileLink,
 };
-use designcraft_geom::Affine;
+use designcraft_geom::{Affine, Point};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, cmd, has_doc, str_param};
@@ -33,7 +33,7 @@ use crate::{EngineError, Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(query "links.list", "Links", [], None, "{} → [{asset, name, path, storage: linked|embedded (where a save keeps the bytes), status: ok|modified|missing|embedded|checking (a linked file still being hashed), refused?: why a missing link isn't followed (a path on another computer, a device), pixels, pdfCrop (placed PDFs: the box shown), uses: [{id, page, ppi, layers?: [{name, visible}] when the placement overrides the file's layer visibility (Object Layer Options)}]}], then linked text files: [{story, name, path, status (also tooLarge: unchanged size, too big to check), edited (the story was changed in the layout), uses: [{id, page}]}]", has_doc, |s, _| {
+        cmd!(query "links.list", "Links", [], None, "{} → [{asset, name, path, storage: linked|embedded (where a save keeps the bytes), status: ok|modified|missing|embedded|checking (a linked file still being hashed), refused?: why a missing link isn't followed (a path on another computer, a device), pixels, pdfCrop (placed PDFs: the box shown), pdfPage (placed PDFs: the page shown, 1-based), uses: [{id, page, pageIndex (0-based, for ordering by page), ppi, layers?: [{name, visible}] when the placement overrides the file's layer visibility (Object Layer Options)}]}], then linked text files: [{story, name, path, status (also tooLarge: unchanged size, too big to check), edited (the story was changed in the layout), uses: [{id, page, pageIndex}]}]", has_doc, |s, _| {
             // Taken out for the call so the document needn't be cloned on every poll.
             let mut checks = std::mem::take(&mut s.link_checks);
             let links = s.doc().map(|d| list(&d.doc, &s.cache, d.path.as_deref().map(Path::new), Some(&mut checks), None, Some(&d.links)).unwrap_or_default());
@@ -278,9 +278,25 @@ pub(crate) fn give_placed(
 /// time, content hash) and a proxy to draw while the file can't be read (`preview` when there is
 /// one, else made from the bytes). The bytes stay in memory for the first draw.
 pub(crate) fn link_to_file(a: &mut Asset, bytes: Arc<Vec<u8>>, file: FileLink, document: Option<&Path>, preview: Option<designcraft_doc::Proxy>) {
+    let key = designcraft_doc::SourceKey::fresh();
+    let hash = crate::asset_io::content_hash(&bytes);
+    link_to_file_under(a, bytes, file, key, hash, document, preview);
+}
+
+/// [`link_to_file`] reusing an existing [`designcraft_doc::SourceKey`] and content `hash` for
+/// another asset of the same file (for example, another PDF page or crop).
+pub(crate) fn link_to_file_under(
+    a: &mut Asset,
+    bytes: Arc<Vec<u8>>,
+    file: FileLink,
+    key: designcraft_doc::SourceKey,
+    hash: String,
+    document: Option<&Path>,
+    preview: Option<designcraft_doc::Proxy>,
+) {
     record_file(a, &bytes, file, document);
-    a.link_hash = Some(crate::asset_io::content_hash(&bytes));
-    link_recorded(a, bytes, designcraft_doc::SourceKey::fresh(), document, |a, bytes| preview.or_else(|| proxy_of(a, bytes)));
+    a.link_hash = Some(hash);
+    link_recorded(a, bytes, key, document, |a, bytes| preview.or_else(|| proxy_of(a, bytes)));
 }
 
 /// Add to a graphic placed with [`give_placed`] (or opened with a link that has no hash) its
@@ -599,6 +615,40 @@ struct Shown<'a> {
     parent_xf: Affine,
 }
 
+/// The frame whose text lays out the anchored object `k` of a composed story, and its origin
+/// there; `None` when the object is overset.
+fn laid_out_in(cs: &designcraft_compose::ComposedStory, k: usize) -> Option<(ItemId, Point)> {
+    cs.frames.iter().find_map(|ft| ft.objects.iter().find(|p| p.index == k).map(|p| (ft.frame, p.origin)))
+}
+
+/// The frame laying out the anchored object (or the object inside one) `id` of a story; `None` for
+/// an item no story holds as an anchored object, and when overset.
+fn anchored_host(d: &Document, cache: &Cache, id: ItemId) -> Option<ItemId> {
+    d.stories.values().find_map(|st| {
+        let k = st.objects.iter().position(|o| {
+            let mut found = false;
+            o.item.walk(&mut |i| found |= i.id == id);
+            found
+        })?;
+        laid_out_in(&cache.get(d, st.id, None), k).map(|(host, _)| host)
+    })
+}
+
+/// The page frame `id` shows on: its spread's page, or for a frame anchored in a story the page
+/// of the frame laying it out, through any number of anchored hosts. `None` when an anchored
+/// host is overset.
+fn page_of_frame(d: &Document, cache: &Cache, id: ItemId) -> Option<usize> {
+    let mut id = id;
+    // Anchoring can't loop; the limit only bounds a damaged document.
+    for _ in 0..64 {
+        if let Some(page) = d.page_of_item(id) {
+            return Some(page);
+        }
+        id = anchored_host(d, cache, id)?;
+    }
+    None
+}
+
 /// Where an asset shows: frames on spreads (see [`uses`]) and anchored or inline objects, whose
 /// page and position come from the frame their story lays them out in.
 fn shown<'a>(d: &'a Document, cache: &Cache, aid: AssetId) -> Vec<Shown<'a>> {
@@ -628,13 +678,13 @@ fn shown<'a>(d: &'a Document, cache: &Cache, aid: AssetId) -> Vec<Shown<'a>> {
                 continue;
             }
             let cs = composed.get_or_insert_with(|| cache.get(d, st.id, None));
-            let placed = cs.frames.iter().find_map(|ft| ft.objects.iter().find(|p| p.index == k).map(|p| (ft.frame, p.origin)));
+            let placed = laid_out_in(cs, k);
             // Overset: no page; the resolution of the object as it would show.
             let (page, xf) = match placed {
                 Some((fid, origin)) => {
                     let frame_xf =
                         d.find(fid).map_or(Affine::IDENTITY, |loc| d.parent_xf(&loc)) * d.item(fid).map_or(Affine::IDENTITY, |i| d.text_xf(i));
-                    (d.page_of_item(fid), frame_xf * Affine::translate(origin.to_vec2()))
+                    (page_of_frame(d, cache, fid), frame_xf * Affine::translate(origin.to_vec2()))
                 }
                 None => (None, Affine::IDENTITY),
             };
@@ -767,7 +817,14 @@ fn list(
         if stopped() {
             return None;
         }
-        let uses: Vec<Value> = st.frames.iter().map(|id| json!({"id": id.0, "page": d.page_of_item(*id).map(|p| d.page_name(p))})).collect();
+        let uses: Vec<Value> = st
+            .frames
+            .iter()
+            .map(|id| {
+                let page = page_of_frame(d, cache, *id);
+                json!({"id": id.0, "page": page.map(|p| d.page_name(p)), "pageIndex": page})
+            })
+            .collect();
         let why = refused(&l.path, document).map(|r| r.to_string());
         let status = match checks.as_deref_mut() {
             Some(checks) => text_status(l, checks, document),
@@ -801,7 +858,7 @@ fn list(
                         (shown_w > 0.0).then(|| (pw as f64 / (shown_w / 72.0)).round())
                     })();
                     let page = u.page.map(|p| d.page_name(p));
-                    let mut out = json!({"id": it.id.0, "page": page, "ppi": ppi});
+                    let mut out = json!({"id": it.id.0, "page": page, "pageIndex": u.page, "ppi": ppi});
                     // InDesign's Object Layer Options when this placement overrides the file's
                     // layer visibility: each layer, as listed, and whether the placement shows it.
                     if let Content::Graphic(g) = &it.content
@@ -821,6 +878,7 @@ fn list(
                 })
                 .collect();
             let pdf_crop = (a.mime == "application/pdf").then(|| a.pdf_crop.name());
+            let pdf_page = (a.mime == "application/pdf").then_some(a.page + 1);
             let why = a.link.as_deref().and_then(|l| refused(l, document)).map(|r| r.to_string());
             let status = match images.as_deref_mut() {
                 Some(images) => {
@@ -838,7 +896,7 @@ fn list(
                 Storage::Linked => "linked",
                 Storage::Embedded => "embedded",
             };
-            Some(json!({"asset": a.id.0, "name": a.name, "path": a.link, "storage": storage, "status": status, "refused": why, "pixels": a.pixels, "pdfCrop": pdf_crop, "uses": uses}))
+            Some(json!({"asset": a.id.0, "name": a.name, "path": a.link, "storage": storage, "status": status, "refused": why, "pixels": a.pixels, "pdfCrop": pdf_crop, "pdfPage": pdf_page, "uses": uses}))
         })
         .chain(texts)
         .collect()
@@ -884,19 +942,22 @@ fn reimport(d: &mut Document, sid: StoryId, path: &str, bytes: &[u8], before: Fi
 
 #[cfg(not(target_arch = "wasm32"))]
 fn reload(path: impl AsRef<Path>) -> Result<(Vec<u8>, (u32, u32))> {
-    reload_capped(path, super::interchange::MAX_LINKED_FILE_BYTES)
+    reload_capped(path, designcraft_doc::asset_data::MAX_LINKED_BYTES)
 }
 
 /// A linked graphic read again from disk, and its pixel size, reading at most `cap` bytes.
 ///
 /// How large a linked file is belongs to whoever wrote the document, not to whoever opens it: the
 /// path comes out of the document, and Update, Relink and Relink Folder all follow it. An
-/// unbounded `read` of a link pointing at a multi-GB file exhausted memory (#1596). The cap is
-/// the one packaging already applies to a linked file, and a file over it is refused by name
-/// rather than read.
+/// unbounded `read` of a link pointing at a multi-GB file exhausted memory (#1596). By default
+/// `cap` matches [`designcraft_doc::asset_data::MAX_LINKED_BYTES`], and a file over it is refused
+/// by name rather than read.
 #[cfg(not(target_arch = "wasm32"))]
 fn reload_capped(path: impl AsRef<Path>, cap: u64) -> Result<(Vec<u8>, (u32, u32))> {
     let path = path.as_ref();
+    if crate::io::file_metadata(path).is_some_and(|m| m.len() > cap) {
+        return Err(bad("links", format!("{}: the linked file is larger than {} MB", path.display(), cap / (1024 * 1024))));
+    }
     let b = crate::io::read_capped(path, cap).map_err(|e| EngineError::Other(format!("{}: {e}", path.display())))?;
     if b.len() as u64 > cap {
         return Err(bad("links", format!("{}: the linked file is larger than {} MB", path.display(), cap / (1024 * 1024))));
@@ -904,7 +965,8 @@ fn reload_capped(path: impl AsRef<Path>, cap: u64) -> Result<(Vec<u8>, (u32, u32
     if designcraft_render::is_pdf(&b) {
         designcraft_render::check_pdf_input_size(b.len()).map_err(|e| bad("links", format!("{}: {e}", path.display())))?;
     }
-    let px = designcraft_render::image_size(&b).ok_or_else(|| bad("links", format!("{}: unsupported or corrupt image", path.display())))?;
+    let px = designcraft_render::image_size(&b)
+        .ok_or_else(|| bad("links", format!("{}: {}", path.display(), designcraft_render::unreadable_reason(&b))))?;
     Ok((b, px))
 }
 
@@ -934,7 +996,8 @@ fn relinked_bytes(a: &designcraft_doc::Asset, name: &str, bytes: Vec<u8>) -> Res
     if designcraft_render::is_pdf(&bytes) {
         designcraft_render::check_pdf_input_size(bytes.len()).map_err(|e| bad("links", format!("{name}: {e}")))?;
     }
-    let px = designcraft_render::image_size(&bytes).ok_or_else(|| bad("links", format!("{name}: unsupported or corrupt image")))?;
+    let px =
+        designcraft_render::image_size(&bytes).ok_or_else(|| bad("links", format!("{name}: {}", designcraft_render::unreadable_reason(&bytes))))?;
     let mut a = relinked_from(a, &bytes, px, name, false)?;
     let same = a.link.as_deref().is_some_and(|old| link_file_name(old).eq_ignore_ascii_case(name));
     if !same {

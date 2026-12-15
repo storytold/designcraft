@@ -463,6 +463,7 @@ fn adjust_text_ranges_tracks_and_prunes_hyperlinks_and_placeholders() {
         name: "Link".into(),
         source: HyperlinkSource::Text { story: sid, start: 10, end: 20 },
         dest: HyperlinkDest::Url("https://example.com".into()),
+        visible: false,
     });
     d.data_merge.placeholders.push(crate::Placeholder {
         id: 20,
@@ -529,6 +530,7 @@ fn adjust_text_ranges_preserves_zero_length_ranges_and_drops_inverted() {
         name: "Inverted".into(),
         source: HyperlinkSource::Text { story: sid, start: 25, end: 15 },
         dest: HyperlinkDest::Url("https://example.com".into()),
+        visible: false,
     });
 
     // 1. Inverted range is pruned on edit
@@ -558,12 +560,14 @@ fn move_text_ranges_tracks_hyperlinks_and_placeholders() {
         name: "Inside".into(),
         source: HyperlinkSource::Text { story: sid, start: 22, end: 28 },
         dest: HyperlinkDest::Url("https://example.com/inside".into()),
+        visible: false,
     });
     d.hyperlinks.push(Hyperlink {
         id: 2,
         name: "Between".into(),
         source: HyperlinkSource::Text { story: sid, start: 5, end: 10 },
         dest: HyperlinkDest::Url("https://example.com/between".into()),
+        visible: false,
     });
 
     // Move block 20..30 to position 0 (before both links).
@@ -592,12 +596,14 @@ fn set_story_text_prunes_story_hyperlinks_and_placeholders() {
         name: "Link1".into(),
         source: HyperlinkSource::Text { story: sid1, start: 0, end: 7 },
         dest: HyperlinkDest::Url("https://example.com/1".into()),
+        visible: false,
     });
     d.hyperlinks.push(Hyperlink {
         id: 2,
         name: "Link2".into(),
         source: HyperlinkSource::Text { story: sid2, start: 0, end: 7 },
         dest: HyperlinkDest::Url("https://example.com/2".into()),
+        visible: false,
     });
     d.data_merge.placeholders.push(crate::Placeholder {
         id: 10,
