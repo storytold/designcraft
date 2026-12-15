@@ -55,7 +55,16 @@ fn configured(s: &Session) -> Result<bool> {
     if open_book_toc(s)? {
         return Ok(true);
     }
+    // Discovery reads whole chapters, so it keeps to the limits of a snapshot; past them the Book can't be verified.
+    if b.documents.len() > MAX_BATCH_CHAPTERS {
+        return Err(bad(REFRESH, "at most 4096 Book documents are supported"));
+    }
+    let mut total = 0u64;
     for path in chapters(b)? {
+        total = total.saturating_add(crate::io::metadata(&path).map_err(|e| bad(REFRESH, e.to_string()))?.len());
+        if total > INPUT_LIMIT {
+            return Err(bad(REFRESH, "Book TOC snapshots support at most 128 MiB of source files"));
+        }
         if book_toc(&load(&path)?).is_some() {
             return Ok(true);
         }
@@ -177,6 +186,10 @@ impl Snapshot {
             }
             // IDML remains read-only for refresh; it can still be a normal Book PDF input.
             let idml = craft_file_formats::detect(&path, &bytes) == Some(craft_file_formats::Format::Idml);
+            // Rewriting an IDML package would replace it with native bytes; it stays a read-only PDF input.
+            if idml && writing && !is_live {
+                return Err(bad(REFRESH, format!("{path} is an IDML file and can't be rewritten. Save it in the native format first.")));
+            }
             let mut doc = if idml { load(&path)? } else { super::super::file::from_bytes(&bytes)? };
             let original = value(&doc)?;
             if is_live {
@@ -578,7 +591,10 @@ pub(super) fn finish_save(s: &mut Session) -> Option<String> {
         if snapshot.signature().map_err(saved_toc_error)? != expected {
             // The saved document is not the confirmed one; that confirmation can never be published.
             s.pending_book_toc = None;
-            return Ok(());
+            return Err(saved_toc_error(bad(
+                "file.save",
+                "the saved Table of Contents no longer matches what was confirmed; update or refresh it again",
+            )));
         }
         publish_saved_toc(s, snapshot, expected)?;
         s.pending_book_toc = None;

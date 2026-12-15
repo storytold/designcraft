@@ -5490,10 +5490,8 @@ fn toc_book_scope_refused(app: &mut DesignApp, d: &mut Dialog, scope: &str) -> b
     if scope != "entireBook" {
         return false;
     }
-    // A Book that was unavailable when the dialog opened may hold the document now.
-    if !d.b("bookAvailable")
-        && let Ok(info) = app.session.execute("toc.sourceStyles", &json!({}))
-    {
+    // The Book may have become available, or stopped holding the document, since the dialog opened.
+    if let Ok(info) = app.session.execute("toc.sourceStyles", &json!({})) {
         d.fields.insert("bookAvailable".into(), info["bookAvailable"].clone());
         d.fields.insert("bookError".into(), info["bookError"].clone());
     }

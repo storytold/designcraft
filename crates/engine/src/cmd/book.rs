@@ -528,7 +528,8 @@ fn toc_freshness(s: &Session) -> Result<Value> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn paginate(s: &Session, p: &Value) -> Result<Value> {
+/// The numbering result and the manifest bytes read just before the chapters were written.
+fn paginate(s: &Session, p: &Value) -> Result<(Value, Vec<u8>)> {
     let b = s.book.as_ref().ok_or_else(no_book)?;
     within_batch_limit(b.documents.len(), "book.paginate")?;
     let outside = written_outside(b, "book.paginate");
@@ -536,7 +537,7 @@ fn paginate(s: &Session, p: &Value) -> Result<Value> {
     if b.documents.is_empty() {
         // The same shape as a book with chapters, so a caller reads one field either way
         // (noted in review).
-        return Ok(json!({"pages": 0, "chapters": [], "outsideFolder": []}));
+        return Ok((json!({"pages": 0, "chapters": [], "outsideFolder": []}), current_manifest(b, "book.paginate")?));
     }
     let mut batch = ChapterBatch::new(b.documents.len(), "book.paginate")?;
     let mut numbering = Numbering::new();
@@ -548,8 +549,11 @@ fn paginate(s: &Session, p: &Value) -> Result<Value> {
         chapters.push(d.chapter_label());
         batch.stage(path, &d)?;
     }
+    // The chapters are numbered in this session's order, so a newer manifest from another session is found before any
+    // chapter is written.
+    let manifest = current_manifest(b, "book.paginate")?;
     batch.commit()?;
-    Ok(json!({"pages": numbering.next.saturating_sub(1), "chapters": chapters, "outsideFolder": outside}))
+    Ok((json!({"pages": numbering.next.saturating_sub(1), "chapters": chapters, "outsideFolder": outside}), manifest))
 }
 
 /// `list` with only the last entry of each name, in the order of those last entries.
@@ -618,7 +622,7 @@ fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn paginate(_: &Session, _: &Value) -> Result<Value> {
+fn paginate(_: &Session, _: &Value) -> Result<(Value, Vec<u8>)> {
     Err(EngineError::Other("books need a file system".into()))
 }
 
@@ -727,6 +731,8 @@ pub fn specs() -> Vec<CommandSpec> {
             // Commit the cloned manifest atomically before publishing any changed session state.
             save_unless_changed(&b, &before)?;
             s.book = Some(b);
+            // A TOC confirmation made for the old order can no longer be published by saving.
+            s.pending_book_toc = None;
             Ok(json!({"moved": true, "numberingNeedsUpdate": true}))
         }),
         cmd!(noundo "book.remove", "Remove Document", [], None, "{index}", has_book, |s, p| {
@@ -771,13 +777,9 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"path": b.path, "styleSource": b.style_source, "numberingNeedsUpdate": b.numbering_needs_update, "documents": docs}))
         }),
         cmd!(noundo "book.paginate", "Update Numbering", [], None, "{allowOutside?: bool} — each document starts numbering where the previous one ended, and takes its chapter number (automatic: one more than the previous document's; same as previous; or its own start) (files are saved; chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {pages, chapters, outsideFolder}", has_book, |s, p| {
-            // The chapters are numbered in this session's order, so a newer manifest from another session is found before
-            // any chapter is written. Clearing the flag rewrites the manifest, which the final write checks again.
+            // Clearing the flag rewrites the manifest, which the final write checks against the bytes read before the chapters.
             let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
-            #[cfg(not(target_arch = "wasm32"))]
-            within_batch_limit(b.documents.len(), "book.paginate")?;
-            let before = current_manifest(&b, "book.paginate")?;
-            let result = paginate(s, p)?;
+            let (result, before) = paginate(s, p)?;
             if b.numbering_needs_update {
                 b.numbering_needs_update = false;
                 save_unless_changed(&b, &before).map_err(|e| {
@@ -818,6 +820,10 @@ pub fn specs() -> Vec<CommandSpec> {
             #[cfg(not(target_arch = "wasm32"))]
             if b.documents.len() > MAX_BATCH_CHAPTERS {
                 return Err(bad("book.exportPdf", format!("a book export supports at most {MAX_BATCH_CHAPTERS} chapters")));
+            }
+            // Chapters numbered in an old order print wrong page numbers, with or without a table of contents.
+            if b.numbering_needs_update {
+                return Err(bad("book.exportPdf", "The Book order changed; run Update Numbering before exporting."));
             }
             // A Book with an Entire Book TOC exports its checked snapshot. Without one, each chapter
             // is read once; the first that turns out to hold one starts the export again from the snapshot.
