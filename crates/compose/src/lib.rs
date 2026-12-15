@@ -6846,23 +6846,30 @@ fn split_drop_cap(
     let is_hebrew = |glyphs: &[Glyph]| glyphs.iter().find(|g| g.ch.is_alphabetic()).is_some_and(|g| g.ch.script() == unicode_script::Script::Hebrew);
     let hebrew = is_hebrew(&dc);
     let body_hebrew = is_hebrew(glyphs);
-    let height = |g: &Glyph, hebrew: bool| {
-        if hebrew {
-            let gid = g.face.glyph_for('ה');
-            if gid != 0 {
-                // Outlines are y-down in font units; cap heights are positive points.
-                let outline = db.outline(g.face.get(), gid);
-                if let Some(measured) = drop_cap_stroke_top(&outline).map(|y| -y * g.sy).filter(|h| h.is_finite() && *h > 0.0) {
-                    return measured;
-                }
-                let ink = designcraft_geom::Shape::bounding_box(&*outline);
-                let measured = -ink.y0 * g.sy;
-                if measured.is_finite() && measured > 0.0 {
-                    return measured;
-                }
-            }
+    // A glyph's Hebrew top-stroke height, if its face has a ה to measure.
+    let stroke = |g: &Glyph| {
+        let gid = g.face.glyph_for('ה');
+        if gid == 0 {
+            return None;
         }
-        g.cap
+        // Outlines are y-down in font units; cap heights are positive points.
+        let outline = db.outline(g.face.get(), gid);
+        if let Some(measured) = drop_cap_stroke_top(&outline).map(|y| -y * g.sy).filter(|h| h.is_finite() && *h > 0.0) {
+            return Some(measured);
+        }
+        let ink = designcraft_geom::Shape::bounding_box(&*outline);
+        let measured = -ink.y0 * g.sy;
+        (measured.is_finite() && measured > 0.0).then_some(measured)
+    };
+    let height = |g: &Glyph, hebrew: bool| if hebrew { stroke(g).unwrap_or(g.cap) } else { g.cap };
+    // The tallest glyph's height and point size. In a Hebrew run, glyphs from a face without ה
+    // (such as a quote from a Latin-only font) don't count while another glyph can be measured.
+    let tallest = |glyphs: &[Glyph], hebrew: bool| {
+        let measured = hebrew && glyphs.iter().any(|g| stroke(g).is_some());
+        glyphs.iter().filter(|g| !measured || stroke(g).is_some()).fold((0.0, 0.0), |(c, s), g| {
+            let h = height(g, hebrew);
+            if h > c { (h, g.size) } else { (c, s) }
+        })
     };
     let body = glyphs.iter().find(|g| g.len > 0 && g.cap > 0.0);
     let reference = if body_hebrew { glyphs.iter().find(|g| g.len > 0 && g.cap > 0.0 && g.ch.is_alphabetic()).or(body) } else { body };
@@ -6874,10 +6881,7 @@ fn split_drop_cap(
     };
     let drop = (lines - 1) as f64 * lead;
     // The cap's tallest glyph sets its height; its point size over the body's scales the fit.
-    let (own, own_size) = dc.iter().fold((0.0, 0.0), |(c, s), g| {
-        let h = height(g, hebrew);
-        if h > c { (h, g.size) } else { (c, s) }
-    });
+    let (own, own_size) = tallest(&dc, hebrew);
     let ratio = match body_size {
         Some(b) if b > 0.0 && own_size > 0.0 && (own_size / b).is_finite() => own_size / b,
         _ => 1.0,
@@ -6924,7 +6928,7 @@ fn split_drop_cap(
     }
     let width = dc.iter().map(|g| g.adv).sum();
     dc.append(&mut after);
-    let cap = dc.iter().map(|g| height(g, hebrew)).fold(0.0, f64::max);
+    let cap = tallest(&dc, hebrew).0;
     Some(DropCap { glyphs: dc, end, lines, width, drop, lsb, cap })
 }
 
