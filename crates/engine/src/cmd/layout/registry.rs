@@ -570,14 +570,18 @@ pub fn specs() -> Vec<CommandSpec> {
                         shift_page_boxes_for_repagination(d, before)
                     });
                     // Pages with a liquid rule re-flow their objects (Adjust Layout aside).
-                    let liquid_before: Vec<(usize, usize, designcraft_geom::Rect)> = if adjust {
+                    // The guides count where they were with the objects, not where they moved with their page.
+                    let liquid_before: Vec<(usize, usize, designcraft_geom::Rect, Vec<f64>)> = if adjust {
                         vec![]
                     } else {
                         d.spreads
                             .iter()
                             .enumerate()
                             .flat_map(|(si, sp)| {
-                                sp.pages.iter().enumerate().filter(|(_, pg)| !pg.liquid.is_off()).map(move |(pi, pg)| (si, pi, pg.bounds()))
+                                sp.pages.iter().enumerate().filter(|(_, pg)| !pg.liquid.is_off()).map(move |(pi, pg)| {
+                                    let guides = pg.guides.iter().filter(|g| g.liquid && g.orientation == designcraft_doc::Orientation::Vertical);
+                                    (si, pi, pg.bounds(), guides.map(|g| g.position).collect())
+                                })
                             })
                             .collect()
                     };
@@ -613,8 +617,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     } else {
                         d.repaginate();
                     }
-                    for (si, pi, old) in liquid_before {
-                        crate::cmd::liquid::apply(d, designcraft_doc::SpreadRef::Doc(si), pi, old);
+                    for (si, pi, old, guides) in liquid_before {
+                        crate::cmd::liquid::apply_judging_guides_at(d, designcraft_doc::SpreadRef::Doc(si), pi, old, Some(guides));
                     }
                     Ok(document_setup(d))
                 })

@@ -172,8 +172,9 @@ struct Drawn {
 
 /// Draw thumbnail `of` at `px` device pixels high.
 fn draw(r: &mut designcraft_render::Renderer, doc: &Document, cache: &designcraft_compose::Cache, of: ThumbOf, px: f64) -> Option<Drawn> {
-    // Thumbnails don't wait for decodes: images still decoding are drawn when they finish.
-    let opts = RenderOptions { printing_only: true, defer_images: true, ..Default::default() };
+    // Thumbnails don't wait for decodes: images still decoding are drawn when they finish. A
+    // linked image is drawn from its proxy, so a page of photos isn't decoded at full size.
+    let opts = RenderOptions { printing_only: true, defer_images: true, proxies: true, ..Default::default() };
     let (img, name) = match of {
         ThumbOf::Page(id) => {
             // The cache follows the page's id; rendering still needs where it is now.

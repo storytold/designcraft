@@ -210,14 +210,14 @@ config works across the suite) keep the agent to the folders you give it:
   reads as a file that isn't there.
 - Every file a command writes must lie inside a **write root**: `save_document`, `export_png`,
   `render_page` with a `path`, `file.save`, `file.saveAs`, `file.saveACopy`, `file.exportPdf`,
-  `file.exportEpub`, `file.exportFixedEpub`, `file.exportHtml`, `file.exportText`, `file.exportXml`,
+  `file.exportPng`, `file.exportJpeg`, `file.exportEpub`, `file.exportFixedEpub`, `file.exportHtml`, `file.exportText`, `file.exportXml`,
   `file.exportIdml`, `file.printBooklet`, `snippet.export`, `swatch.save`, `library.new` and the
   library's saves, `book.new`, `book.add`, `book.paginate`, `book.syncStyles`, `book.exportPdf`,
   `file.package`, `links.copyTo` and `file.recovery.save` / `file.recovery.open` with a `dir`
   (reopening removes the entries it read). `file.package` and `links.copyTo` check their folder
   before they create anything.
 - `book.paginate` and `book.syncStyles` rewrite a book's chapters, so they also refuse, before
-  writing anything, while a chapter they would rewrite lies outside the book's own folder (links
+  writing anything, while a chapter they may rewrite lies outside the book's own folder (links
   resolved), unless given `{"allowOutside": true}`. `book.outsideFolder` lists those chapters to
   ask about first (#1597). Consent only allows chapters outside the book's folder: a chapter outside every write root is
   still refused. The chapters are listed by the file an update would write (links resolved).

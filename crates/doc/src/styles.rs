@@ -14,6 +14,12 @@ pub const BASIC_GRAPHICS_FRAME: &str = "[Basic Graphics Frame]";
 pub const BASIC_TEXT_FRAME: &str = "[Basic Text Frame]";
 pub const NO_OBJECT_STYLE: &str = "[None]";
 
+/// Whether `name` is one of the object styles every document starts with. Other names in
+/// brackets are custom styles.
+pub fn is_builtin_object_style(name: &str) -> bool {
+    matches!(name, NO_OBJECT_STYLE | BASIC_GRAPHICS_FRAME | BASIC_TEXT_FRAME)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParagraphStyle {

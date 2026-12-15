@@ -107,7 +107,12 @@ pub(super) fn resize_spread_page(
     // Relayout resets the origin; retain prior edits and grow left pages away from the spine.
     let offset = origin - if left { dw } else { 0.0 };
     for q in &mut sp.pages {
-        q.x += offset;
+        q.move_to(q.x + offset);
+        // `move_to` leaves spread guides to `relayout`, which has already placed them; they take
+        // the same offset as every page.
+        for g in q.guides.iter_mut().filter(|g| g.spread && g.orientation == designcraft_doc::Orientation::Vertical) {
+            g.position += offset;
+        }
     }
     let new: Vec<f64> = sp.pages.iter().map(|x| x.x).collect();
     // Objects follow their page.
@@ -120,15 +125,6 @@ pub(super) fn resize_spread_page(
         {
             let it = std::sync::Arc::make_mut(it);
             it.xf = designcraft_geom::Affine::translate((*dx, 0.0)) * it.xf;
-        }
-    }
-    // Page guides move with their page.
-    for (k, q) in sp.pages.iter_mut().enumerate() {
-        let dx = new[k] - old[k];
-        if dx != 0.0 {
-            for g in q.guides.iter_mut().filter(|g| g.orientation == designcraft_doc::Orientation::Vertical) {
-                g.position += dx;
-            }
         }
     }
     // Growing away from the anchor: the page's objects and guides keep their place
@@ -374,6 +370,33 @@ mod page_size_tests {
                 d.check().unwrap();
             }
         }
+    }
+
+    #[test]
+    fn resizing_a_left_page_keeps_spread_guides_with_their_page() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": true})).unwrap();
+        s.execute("guide.add", &json!({"spread": 1, "orientation": "vertical", "position": 100, "spreadGuide": true})).unwrap();
+        s.execute("guide.add", &json!({"spread": 1, "orientation": "vertical", "position": 700, "spreadGuide": true})).unwrap();
+        s.execute("guide.add", &json!({"spread": 1, "page": 1, "orientation": "vertical", "position": 700})).unwrap();
+        let positions = |s: &crate::Session, spread_guides: bool| -> Vec<f64> {
+            let mut v: Vec<f64> = s.doc().unwrap().doc.spreads[1]
+                .pages
+                .iter()
+                .flat_map(|p| p.guides.iter())
+                .filter(|g| g.spread == spread_guides)
+                .map(|g| g.position)
+                .collect();
+            v.sort_by(f64::total_cmp);
+            v
+        };
+        assert_eq!(positions(&s, true), vec![100.0, 700.0]);
+        s.execute("layout.pageSize", &json!({"pages": [2], "width": 700})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!((d.spreads[1].pages[0].x, d.spreads[1].pages[1].x), (-88.0, 612.0));
+        // The left guide keeps its offset into the growing page; the right one stays with its page.
+        assert_eq!(positions(&s, true), vec![12.0, 700.0]);
+        assert_eq!(positions(&s, false), vec![700.0]);
     }
 
     #[test]

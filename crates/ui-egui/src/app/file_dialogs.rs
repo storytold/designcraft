@@ -551,6 +551,7 @@ fn open_filters(purpose: &str) -> &'static [OpenFilter] {
                     "docx",
                     "rtf",
                     "md",
+                    "markdown",
                     "xlsx",
                     "xls",
                     "idml",
@@ -566,7 +567,7 @@ fn open_filters(purpose: &str) -> &'static [OpenFilter] {
                 ],
             },
             OpenFilter { name: "Graphics", extensions: GRAPHICS },
-            OpenFilter { name: "Text (Word, RTF, plain, Excel)", extensions: &["docx", "rtf", "txt", "md", "xlsx", "xls"] },
+            OpenFilter { name: "Text (Word, RTF, plain, Excel)", extensions: &["docx", "rtf", "txt", "md", "markdown", "xlsx", "xls"] },
             OpenFilter { name: "Video and sound", extensions: &["mp4", "m4v", "mov", "webm", "mp3", "m4a", "wav", "ogg"] },
         ],
         // A document the Book panel adds, or a document to load styles from: a book is not one.

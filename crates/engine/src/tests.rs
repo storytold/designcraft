@@ -776,6 +776,65 @@ fn object_styles_create_and_apply() {
 }
 
 #[test]
+fn deleting_an_object_style_moves_every_reference_to_the_replacement() {
+    use designcraft_doc::{BASIC_GRAPHICS_FRAME, ItemId, NO_OBJECT_STYLE};
+    let mut s = session();
+    let frame = |s: &mut Session, x: f64| {
+        s.execute("frame.create", &json!({"rect": [x, 36, x + 100.0, 136], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap()
+    };
+    let a = frame(&mut s, 36.0);
+    s.execute("object.stroke", &json!({"weight": 4.0, "ids": [a]})).unwrap();
+    s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+    s.execute("style.object.create", &json!({"name": "Heavy"})).unwrap();
+    s.execute("style.object.duplicate", &json!({"name": "Heavy"})).unwrap();
+    let d = &s.doc().unwrap().doc.styles;
+    let (heavy, copy) = (d.object_style("Heavy").unwrap().clone(), d.object_style("Heavy copy").unwrap().clone());
+    assert_eq!(heavy.stroke, copy.stroke);
+    assert_eq!(heavy.fill, copy.fill);
+
+    s.execute("style.object.create", &json!({"name": "Child", "fromSelection": false})).unwrap();
+    s.edit(|d, _| {
+        d.styles_mut().object.iter_mut().find(|o| o.name == "Child").unwrap().based_on = Some("Heavy copy".into());
+        d.styles_mut().object.iter_mut().find(|o| o.name == "Heavy copy").unwrap().based_on = Some(BASIC_GRAPHICS_FRAME.into());
+        d.styles_mut().default_graphic_frame = "Heavy copy".into();
+        Ok(())
+    })
+    .unwrap();
+    let b = frame(&mut s, 200.0);
+    s.execute("style.object.apply", &json!({"name": "Heavy copy", "ids": [b]})).unwrap();
+
+    assert!(s.execute("style.object.delete", &json!({"name": NO_OBJECT_STYLE})).is_err());
+    assert!(s.execute("style.object.delete", &json!({"name": BASIC_GRAPHICS_FRAME})).is_err());
+    assert!(s.execute("style.object.delete", &json!({"name": "Nope"})).is_err());
+    let r = s.execute("style.object.delete", &json!({"name": "Heavy copy", "replaceWith": "Heavy"})).unwrap();
+    assert_eq!(r["restyled"], 1);
+    let d = &s.doc().unwrap().doc;
+    assert!(d.styles.object_style("Heavy copy").is_none());
+    assert_eq!(d.item(ItemId(b)).unwrap().object_style, "Heavy");
+    assert_eq!(d.item(ItemId(b)).unwrap().stroke.weight, 4.0);
+    assert_eq!(d.styles.object_style("Child").unwrap().based_on.as_deref(), Some(BASIC_GRAPHICS_FRAME));
+    assert_eq!(d.styles.default_graphic_frame, "Heavy");
+
+    // [None] keeps the look and drops the style.
+    s.execute("style.object.delete", &json!({"name": "Heavy"})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.item(ItemId(b)).unwrap().object_style, NO_OBJECT_STYLE);
+    assert_eq!(d.item(ItemId(b)).unwrap().stroke.weight, 4.0);
+    assert_eq!(d.styles.default_graphic_frame, BASIC_GRAPHICS_FRAME);
+    assert!(d.styles.object.iter().all(|o| o.name != "Heavy"));
+
+    // A custom name in brackets is not a built-in: it duplicates under its own name and deletes.
+    s.execute("style.object.create", &json!({"name": "[Draft] Frame", "fromSelection": false})).unwrap();
+    let r = s.execute("style.object.duplicate", &json!({"name": "[Draft] Frame"})).unwrap();
+    assert_eq!(r["name"], "[Draft] Frame copy");
+    s.execute("style.object.duplicate", &json!({"name": "[Draft] Frame", "to": "[Draft] Other"})).unwrap();
+    assert!(s.execute("style.object.duplicate", &json!({"name": "[Draft] Frame", "to": BASIC_GRAPHICS_FRAME})).is_err());
+    s.execute("style.object.delete", &json!({"name": "[Draft] Frame"})).unwrap();
+    assert!(s.doc().unwrap().doc.styles.object_style("[Draft] Frame").is_none());
+    assert!(s.execute("style.object.delete", &json!({"name": BASIC_GRAPHICS_FRAME})).is_err());
+}
+
+#[test]
 fn object_style_effects_follow_the_style_until_overridden() {
     use designcraft_doc::{BASIC_GRAPHICS_FRAME, ItemId};
     let mut s = session();
@@ -1307,7 +1366,7 @@ fn object_set_flags_and_wrap_invert() {
         (w.mode, w.side, w.contour),
         (designcraft_doc::WrapMode::Contour, designcraft_doc::WrapSide::LargestArea, designcraft_doc::ContourType::GraphicFrame)
     );
-    assert!(s.execute("object.textWrap", &json!({"contour": "detectEdges"})).is_err());
+    assert!(s.execute("object.textWrap", &json!({"contour": "photoshopPath"})).is_err());
     assert!(s.execute("object.textWrap", &json!({"side": "middle"})).is_err());
 }
 
@@ -3025,6 +3084,33 @@ fn selection_tool_drag_and_double_click_at_top_keeps_bottom_aligned_text_in_plac
     assert_eq!(s.doc().unwrap().history.undo.len(), undo_before + 1);
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(s.doc().unwrap().doc.item(id).unwrap().bounds(), original);
+}
+
+/// The Eyedropper clicked on a shape while text is selected gives the text the shape's fill colour
+/// (#3497); the text frame keeps its own fill.
+#[test]
+fn the_eyedropper_on_a_shape_colours_the_selected_text() {
+    use designcraft_doc::{ItemId, SpreadRef};
+    use designcraft_geom::Point;
+    use designcraft_tools::{PointerEvent, PointerKind};
+
+    let mut s = session();
+    s.execute("swatch.create", &json!({"name": "Blue", "color": {"c": 100, "m": 60, "y": 0, "k": 0}})).unwrap();
+    let shape = s.execute("frame.create", &json!({"rect": [36, 36, 136, 136]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"swatch": "Blue", "ids": [shape]})).unwrap();
+    let body = s.execute("frame.create", &json!({"rect": [36, 200, 400, 300], "content": "text", "text": "Body copy"})).unwrap();
+    let body_id = ItemId(body["id"].as_u64().unwrap());
+    s.set_tool("type");
+    s.execute("text.select", &json!({"story": body["story"], "anchor": 0, "focus": 4})).unwrap();
+    s.execute("tool.select", &json!({"tool": "eyedropper"})).unwrap();
+
+    let pt = s.layout().to_canvas(SpreadRef::Doc(0), Point::new(80.0, 80.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, pt.x, pt.y), ViewInfo::at_zoom(1.0)).unwrap();
+    let story = s.doc().unwrap().doc.item(body_id).unwrap().text_frame().unwrap().story;
+    let st = s.doc().unwrap().doc.story(story).unwrap().clone();
+    assert_eq!(st.format_after(0).over.fill.as_deref(), Some("Blue"));
+    assert_ne!(st.format_after(5).over.fill.as_deref(), Some("Blue"), "unselected text keeps its colour");
+    assert!(s.doc().unwrap().doc.item(body_id).unwrap().fill.is_none(), "the text frame keeps its fill");
 }
 
 /// Choosing the Eyedropper while text is selected keeps the text selection active so clicking
