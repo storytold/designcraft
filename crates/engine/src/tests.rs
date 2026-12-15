@@ -1347,7 +1347,7 @@ fn object_set_flags_and_wrap_invert() {
         (w.mode, w.side, w.contour),
         (designcraft_doc::WrapMode::Contour, designcraft_doc::WrapSide::LargestArea, designcraft_doc::ContourType::GraphicFrame)
     );
-    assert!(s.execute("object.textWrap", &json!({"contour": "detectEdges"})).is_err());
+    assert!(s.execute("object.textWrap", &json!({"contour": "photoshopPath"})).is_err());
     assert!(s.execute("object.textWrap", &json!({"side": "middle"})).is_err());
 }
 
@@ -2609,8 +2609,17 @@ fn image_grid_and_load_fail_atomically() {
     assert!(s.execute("place.load", &json!({"files": [{"base64": "bad"}]})).is_err());
     assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
     assert_eq!(s.loaded.unwrap().asset, first);
-    for params in [json!({"columns": 0}), json!({"columns": 101}), json!({"rows": 1.5}), json!({"gutter": -1}), json!({"columns": 3, "gutter": 1000})]
-    {
+    for params in [
+        json!({"columns": 0}),
+        json!({"columns": 101}),
+        json!({"rows": 1.5}),
+        json!({"gutter": -1}),
+        json!({"columnGutter": -1}),
+        json!({"rowGutter": "bad"}),
+        json!({"columns": 3, "gutter": 1000}),
+        json!({"columns": 2, "columnGutter": 100}),
+        json!({"rows": 2, "rowGutter": 100}),
+    ] {
         let mut p = params;
         p["rect"] = json!([0, 0, 100, 100]);
         assert!(s.execute("place.grid", &p).is_err());
@@ -2661,6 +2670,38 @@ fn place_drag_arrows_make_three_by_four_grid_and_escape_cancels() {
     assert!(s.loaded.is_some() && s.loaded_queue.is_empty());
     s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap();
     assert!(s.loaded.is_none());
+}
+
+#[test]
+fn place_drag_cmd_and_ctrl_arrows_adjust_grid_spacing() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
+    let mut s = session();
+    load_test_images(&mut s, 4);
+    let v = ViewInfo::at_zoom(1.0);
+    let cmd = Mods { cmd: true, ..Default::default() };
+    let ctrl = Mods { ctrl: true, ..Default::default() };
+    s.pointer(&PointerEvent::new(PointerKind::Down, 100.0, 100.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 300.0, 300.0), v).unwrap();
+    s.tool_key(ToolKey::Right, Mods::default(), v).unwrap();
+    s.tool_key(ToolKey::Up, Mods::default(), v).unwrap();
+    // Widen horizontal gap with Cmd+Right, narrow vertical gap with Ctrl+Down.
+    for _ in 0..4 {
+        assert!(s.tool_key(ToolKey::Right, cmd, v).unwrap());
+    }
+    for _ in 0..2 {
+        assert!(s.tool_key(ToolKey::Down, ctrl, v).unwrap());
+    }
+    s.pointer(&PointerEvent::new(PointerKind::Up, 300.0, 300.0), v).unwrap();
+    let items = &s.doc().unwrap().doc.spreads[0].items;
+    assert_eq!(items.len(), 4);
+    let col_gap = items[1].bounds().x0 - items[0].bounds().x1;
+    let row_gap = items[2].bounds().y0 - items[0].bounds().y1;
+    assert!(col_gap > 6.0, "expected widened column gap, got {col_gap}");
+    assert!((0.0..6.0).contains(&row_gap), "expected narrowed row gap, got {row_gap}");
+    assert!(s.loaded.is_none() && s.loaded_queue.is_empty());
+    assert_eq!(s.tool_id(), "selection");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().doc.spreads[0].items.is_empty(), "grid placement is one undo step");
 }
 
 /// With several images loaded, a release under the drag threshold is still a click: arrows set
@@ -3024,6 +3065,33 @@ fn selection_tool_drag_and_double_click_at_top_keeps_bottom_aligned_text_in_plac
     assert_eq!(s.doc().unwrap().history.undo.len(), undo_before + 1);
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(s.doc().unwrap().doc.item(id).unwrap().bounds(), original);
+}
+
+/// The Eyedropper clicked on a shape while text is selected gives the text the shape's fill colour
+/// (#3497); the text frame keeps its own fill.
+#[test]
+fn the_eyedropper_on_a_shape_colours_the_selected_text() {
+    use designcraft_doc::{ItemId, SpreadRef};
+    use designcraft_geom::Point;
+    use designcraft_tools::{PointerEvent, PointerKind};
+
+    let mut s = session();
+    s.execute("swatch.create", &json!({"name": "Blue", "color": {"c": 100, "m": 60, "y": 0, "k": 0}})).unwrap();
+    let shape = s.execute("frame.create", &json!({"rect": [36, 36, 136, 136]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"swatch": "Blue", "ids": [shape]})).unwrap();
+    let body = s.execute("frame.create", &json!({"rect": [36, 200, 400, 300], "content": "text", "text": "Body copy"})).unwrap();
+    let body_id = ItemId(body["id"].as_u64().unwrap());
+    s.set_tool("type");
+    s.execute("text.select", &json!({"story": body["story"], "anchor": 0, "focus": 4})).unwrap();
+    s.execute("tool.select", &json!({"tool": "eyedropper"})).unwrap();
+
+    let pt = s.layout().to_canvas(SpreadRef::Doc(0), Point::new(80.0, 80.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, pt.x, pt.y), ViewInfo::at_zoom(1.0)).unwrap();
+    let story = s.doc().unwrap().doc.item(body_id).unwrap().text_frame().unwrap().story;
+    let st = s.doc().unwrap().doc.story(story).unwrap().clone();
+    assert_eq!(st.format_after(0).over.fill.as_deref(), Some("Blue"));
+    assert_ne!(st.format_after(5).over.fill.as_deref(), Some("Blue"), "unselected text keeps its colour");
+    assert!(s.doc().unwrap().doc.item(body_id).unwrap().fill.is_none(), "the text frame keeps its fill");
 }
 
 /// Choosing the Eyedropper while text is selected keeps the text selection active so clicking
