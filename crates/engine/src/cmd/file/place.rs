@@ -73,7 +73,7 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // A PDF that opens only with a password says so rather than looking corrupt.
     let unreadable = |fallback: &str| match is_pdf && designcraft_render::pdf_needs_password(&bytes) {
-        true => bad("file.place", "the PDF is password-protected; save a copy without the password and place that"),
+        true => bad("file.place", designcraft_render::PASSWORD_PROTECTED),
         false => bad("file.place", fallback),
     };
     let pdf_page = match p.get("pdfPage").and_then(Value::as_u64) {
@@ -389,7 +389,7 @@ pub(super) fn place_load(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("files").is_none() {
         let source = read_source(p)?;
         let bytes = &source.bytes;
-        let (pw, ph) = designcraft_render::image_size(bytes).ok_or_else(|| bad("place.load", "unsupported or corrupt image"))?;
+        let (pw, ph) = designcraft_render::image_size(bytes).ok_or_else(|| bad("place.load", designcraft_render::unreadable_reason(bytes)))?;
         let natural = eps_size(bytes, "place.load")?.or_else(|| designcraft_render::natural_size(bytes, 0)).unwrap_or((pw as f64, ph as f64));
         let mut asset = Asset {
             name: source.name.clone(),
@@ -413,8 +413,8 @@ pub(super) fn place_load(s: &mut Session, p: &Value) -> Result<Value> {
         let mut source = read_source(source)?;
         source.embed |= embed;
         let bytes = &source.bytes;
-        let (pw, ph) =
-            designcraft_render::image_size(bytes).ok_or_else(|| bad("place.load", format!("unsupported or corrupt image: {}", source.name)))?;
+        let (pw, ph) = designcraft_render::image_size(bytes)
+            .ok_or_else(|| bad("place.load", format!("{}: {}", designcraft_render::unreadable_reason(bytes), source.name)))?;
         let size = eps_size(bytes, "place.load")?.or_else(|| designcraft_render::natural_size(bytes, 0)).unwrap_or((pw as f64, ph as f64));
         validate_placement(size, Rect::new(0.0, 0.0, size.0, size.1), Affine::IDENTITY, "place.load")?;
         let mut asset = Asset {
@@ -1355,6 +1355,9 @@ mod pdf_crop_tests {
             let e = s.execute("file.place", &json!({"base64": protect("secret"), "name": "a.pdf", "pdfPage": page})).unwrap_err().to_string();
             assert!(e.contains("password"), "{e}");
         }
+        // Several files chosen in File › Place load the place cursor through `place.load`.
+        let e = s.execute("place.load", &json!({"files": [{"base64": protect("secret"), "name": "c.pdf"}]})).unwrap_err().to_string();
+        assert!(e.contains("password"), "{e}");
         assert!(s.execute("file.place", &json!({"base64": protect(""), "name": "b.pdf"})).is_ok(), "an owner password alone doesn't stop placing");
     }
 
