@@ -119,6 +119,7 @@ mod framework {
         let page_box = crate::canvas::page_box(app);
         let errors = if has_doc { panels::preflight_errors(app, ui.ctx()) } else { None };
         let status = app.ui.status.clone();
+        app.history_trim_drawn(&status);
         let mut asks: Vec<Ask> = Vec::new();
         let preflight_count = match errors {
             // The active document's first check hasn't ended.

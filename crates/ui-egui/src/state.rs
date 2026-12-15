@@ -419,11 +419,12 @@ pub struct UiState {
     pub pending_urls: Vec<String>,
     #[serde(skip)]
     pub status: String,
-    /// The status bar already told this session that the history budget released older Undo
+    /// The status bar already drew, this session, that the history budget released older Undo
     /// steps; it says so once and never again.
     #[serde(skip)]
     pub history_trim_told: bool,
-    /// The budget released steps and the notice is waiting for a status bar it may use.
+    /// The budget released steps and the notice has not been drawn yet: it waits for a status bar
+    /// it may use, and is written again if its line was replaced before the bar drew it.
     #[serde(skip)]
     pub history_trim_pending: bool,
     #[serde(skip)]

@@ -117,15 +117,23 @@ impl DesignApp {
     /// past the budget stays silent. The notice never takes the place of a status line a command
     /// just set, an error above all: it waits, and `replace` says whether the status bar may be
     /// written over now (a command that succeeded without saying anything). Without it the notice
-    /// waits for an empty status bar.
+    /// waits for an empty status bar. Writing the line does not use the notice up: it stays
+    /// pending until the status bar has drawn it ([`Self::history_trim_drawn`]), so a line that
+    /// something else wrote over in the meantime is said again by the next quiet command.
     pub(crate) fn announce_history_trim(&mut self, replace: bool) {
         if self.session.take_history_trimmed() && !self.ui.history_trim_told {
             self.ui.history_trim_pending = true;
         }
         if self.ui.history_trim_pending && (replace || self.ui.status.is_empty()) {
+            self.status(crate::i18n::tr(&self.ui.language, HISTORY_TRIMMED));
+        }
+    }
+
+    /// The status bar drew `shown`: if that is the pending trim notice, it has been told.
+    pub(crate) fn history_trim_drawn(&mut self, shown: &str) {
+        if self.ui.history_trim_pending && shown == crate::i18n::tr(&self.ui.language, HISTORY_TRIMMED) {
             self.ui.history_trim_pending = false;
             self.ui.history_trim_told = true;
-            self.status(crate::i18n::tr(&self.ui.language, HISTORY_TRIMMED));
         }
     }
 
@@ -204,6 +212,8 @@ mod history_trim_tests {
         assert!(!app.ui.history_trim_told);
         type_keys(&mut app, 10);
         assert_eq!(app.ui.status, HISTORY_TRIMMED, "the first release is said");
+        assert!(!app.ui.history_trim_told, "but not used up before the bar draws it");
+        app.history_trim_drawn(HISTORY_TRIMMED);
         assert!(app.ui.history_trim_told);
         // Other news takes the status bar; the release is not said again on the next keys.
         app.status("Something else");
@@ -225,6 +235,40 @@ mod history_trim_tests {
         assert_eq!(app.ui.status, HISTORY_TRIMMED);
     }
 
+    /// A control-channel edit trims the history and a linked-file check ends in the same tick: the
+    /// link notice takes the status line before the bar draws, so the release was not shown. It is
+    /// not used up: the next trim says it, and the link notice is never written over.
+    #[test]
+    fn a_notice_replaced_before_the_status_bar_drew_it_is_said_by_the_next_trim() {
+        let (mut app, _) = app_with_story();
+        app.session.set_history_budget(1);
+        let mut h = crate::test_window::open(app, egui::vec2(1200.0, 700.0));
+        h.run_steps(2);
+        let link_notice = "1 image will be saved as a link to its file (Links ▸ Embed keeps a copy)";
+        use egui_kittest::kittest::Queryable;
+        let said = |h: &egui_kittest::Harness<'static, crate::test_window::Window>| h.query_all_by_label(HISTORY_TRIMMED).count() > 0;
+        // The same tick: the edit's trim, then `poll_link_checks` replacing the status line.
+        for _ in 0..3 {
+            h.state_mut().app.run("text.insert", json!({"text": "x"})).unwrap();
+        }
+        h.state_mut().app.status(link_notice);
+        h.run_steps(2);
+        assert_eq!(h.state().app.ui.status, link_notice, "the link notice is kept");
+        assert!(!said(&h) && !h.state().app.ui.history_trim_told, "the release was never on screen, so it is not used up");
+        // The next trim, from a command with nothing to say, says it.
+        h.state_mut().app.run("text.insert", json!({"text": "x"})).unwrap();
+        h.run_steps(2);
+        assert!(said(&h), "the status bar shows the release");
+        assert!(h.state().app.ui.history_trim_told);
+        // Once drawn, it is said, and not again.
+        h.state_mut().app.status("Something else");
+        for _ in 0..3 {
+            h.state_mut().app.run("text.insert", json!({"text": "x"})).unwrap();
+        }
+        h.run_steps(2);
+        assert!(!said(&h), "said once");
+    }
+
     #[test]
     fn a_run_that_fails_keeps_its_error_and_the_notice_comes_later_once() {
         let (mut app, _) = app_with_story();
@@ -242,6 +286,7 @@ mod history_trim_tests {
         // The next command that succeeds without a status line of its own says it, once.
         type_keys(&mut app, 1);
         assert_eq!(app.ui.status, HISTORY_TRIMMED);
+        app.history_trim_drawn(HISTORY_TRIMMED);
         app.status("Something else");
         type_keys(&mut app, 5);
         let _ = app.run("no.such.command", json!({}));

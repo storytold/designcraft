@@ -11,7 +11,7 @@ Undo keeps a fixed amount of history, shared by every open document. When you ed
 - The limit is 512 MiB of estimated document history. It is one budget for all open documents together, not one per document.
 - It counts the text each Undo and Redo step keeps alive, which is where long stories use the most memory. Every edit keeps a copy of the story it changed, so in a book-length story each step is large and fewer steps fit.
 - Each document also keeps at most 1000 Undo steps, however small they are.
-- When the history is over the budget, DesignCraft releases the oldest Undo step of the document that holds the most history, and repeats until it fits.
+- When the history is over the budget, DesignCraft releases the oldest Undo step of the document that has the most Undo history and more than one Undo step, and repeats until it fits. Redo steps count toward the budget, but they do not decide which document loses a step.
 - The newest Undo step of a document is never released.
 
 ## What the limit is not
@@ -20,4 +20,4 @@ Undo keeps a fixed amount of history, shared by every open document. When you ed
 
 ## What you can do
 
-Close documents you are not using, to leave more of the budget to the one you are editing.
+1. Close documents you are not using, to leave more of the budget to the one you are editing.
