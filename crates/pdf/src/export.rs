@@ -25,6 +25,7 @@ use krilla::paint::{Fill, FillRule, LinearGradient, RadialGradient, SpreadMethod
 use krilla::surface::Surface;
 use krilla::tagging::{Artifact, ArtifactType, ContentTag, Identifier, Tag, TagGroup, TagTree};
 
+use crate::color_out::ColorOut;
 use crate::{ExportReport, PdfError, PdfOptions, Result, Standard};
 
 mod booklet;
@@ -82,6 +83,8 @@ pub(crate) struct Exporter<'a> {
     images: HashMap<AssetId, Option<OrientedImage>>,
     /// Each asset's output bytes, read once per export (`None`: nothing to export, warned once).
     outputs: HashMap<AssetId, Option<Output>>,
+    /// Each raster asset's widest placed width in points (see [`Exporter::placed_widths_on`]).
+    placed_widths: HashMap<AssetId, f64>,
     // Immutable export options (including rgb_only) make bytes the complete conversion key.
     // PDF-page/SVG/media routing precedes this path. Failures remain per AssetId.
     images_by_content: ImageContentCache,
@@ -107,6 +110,8 @@ pub(crate) struct Exporter<'a> {
     pub reverse_cmaps: HashMap<u32, Arc<HashMap<u32, char>>>,
     /// Convert CMYK to RGB (PDF/A: krilla needs a CMYK output profile we don't ship yet).
     pub rgb_only: bool,
+    /// Output: colours and images go into this destination CMYK.
+    pub(crate) to_cmyk: Option<Arc<crate::color_out::CmykConverter>>,
     /// PDF/X-1a: RGB process colours converted here with the colour settings' rendering intent and
     /// black point compensation.
     pub(crate) x1a_process: Option<crate::pdfx1a::ProcessConversion>,
@@ -146,12 +151,23 @@ impl CoverageImage {
         Some(Self { grey: Arc::new(grey), size })
     }
 
-    /// The coverage as a grey JPEG (quality 90), for exports that compress images.
-    fn jpeg(&self, interpolate: bool) -> Option<Image> {
+    /// The coverage as a grey JPEG at `quality`, for exports that compress images.
+    fn jpeg(&self, quality: u8, interpolate: bool) -> Option<Image> {
         let img = craft_image_codecs::Image::from_u8(self.size.0, self.size.1, craft_image_codecs::ChannelLayout::Gray, self.grey.to_vec()).ok()?;
-        let options = craft_image_codecs::EncodeOptions { jpeg_quality: 90, ..Default::default() };
+        let options = craft_image_codecs::EncodeOptions { jpeg_quality: quality, ..Default::default() };
         let buf = craft_image_codecs::encode(&img, craft_image_codecs::Format::Jpeg, &options).ok()?;
         Image::from_jpeg(buf.into(), interpolate).ok()
+    }
+
+    /// The coverage at `plan`'s size, as the image would be resampled; as it is when the plan
+    /// doesn't resample.
+    fn resampled(self, plan: &images::RasterPlan) -> Option<Self> {
+        if plan.size.is_none() {
+            return Some(self);
+        }
+        let grey = image::GrayImage::from_raw(self.size.0, self.size.1, Arc::unwrap_or_clone(self.grey))?;
+        let out = plan.resample(image::DynamicImage::ImageLuma8(grey))?.into_luma8();
+        Some(Self { size: out.dimensions(), grey: Arc::new(out.into_raw()) })
     }
 
     /// Coverage given directly, one byte per pixel; `None` when the size doesn't match.
@@ -249,6 +265,18 @@ impl GreyImage {
         let icc = embedded_icc(data).filter(|p| is_grey_icc(p)).map(Arc::new);
         Some(Self { grey: Arc::new(grey), alpha, size, icc })
     }
+
+    /// A decoded raster whose every pixel is neutral, as grey (its profile already applied).
+    /// `None` when a pixel has colour or the raster is empty.
+    fn from_neutral(rgba: &image::RgbaImage) -> Option<Self> {
+        let size = rgba.dimensions();
+        if size.0 == 0 || size.1 == 0 || !rgba.pixels().all(|p| p[0] == p[1] && p[1] == p[2]) {
+            return None;
+        }
+        let grey = rgba.pixels().map(|p| p[0]).collect();
+        let alpha = rgba.pixels().any(|p| p[3] < 255).then(|| Arc::new(rgba.pixels().map(|p| p[3]).collect()));
+        Some(Self { grey: Arc::new(grey), alpha, size, icc: None })
+    }
 }
 
 impl krilla::image::CustomImage for GreyImage {
@@ -286,7 +314,7 @@ impl krilla::image::CustomImage for CmykImage {
         (self.0.width, self.0.height)
     }
     fn icc_profile(&self) -> Option<&[u8]> {
-        None
+        self.1.as_deref().map(Vec::as_slice)
     }
     fn color_space(&self) -> krilla::image::ImageColorspace {
         krilla::image::ImageColorspace::Cmyk

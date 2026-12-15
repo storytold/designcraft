@@ -51,6 +51,13 @@ pub(crate) fn install_with(ctx: &egui::Context, chrome: craft_host::target::Wind
     use craft_window_sdk::policy::{CaptionFamily, Captions, Decision, Desktop, DesktopKind, Frame};
     // The running platform's window services, so floating dock panels open OS windows of their own where it allows.
     let shell = ShellInfo::default().backend(backend).window(WindowInfo::new(WindowKind::Main).chrome(chrome));
+    // A test draws the menu bar in the window, as on every OS but macOS: there the framework leaves the bar to the screen's
+    // (the app's `native_menu`), and a window of a test would show none.
+    #[cfg(test)]
+    let shell = {
+        let caps = shell.caps.difference(craft_host::target::Caps::NATIVE_MENU_BAR);
+        shell.caps(caps)
+    };
     #[cfg(not(test))]
     let system = std::sync::Arc::new(craft_window_sdk::system::SystemWindows);
     // Tests press buttons and keys through egui events alone, so the OS's own button and Cmd state says nothing about
@@ -708,7 +715,7 @@ pub(crate) fn menu<K: Clone>(ui: &mut egui::Ui, id: egui::Id, label: &str, opene
 }
 
 /// The framework's unit for a document unit, or `None` when its number field cannot show it as the app does.
-fn unit_kind(unit: Unit) -> Option<UnitKind> {
+pub(crate) fn unit_kind(unit: Unit) -> Option<UnitKind> {
     Some(match unit {
         Unit::Points => UnitKind::Points,
         Unit::Inches | Unit::InchesDecimal => UnitKind::Inches,

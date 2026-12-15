@@ -1151,3 +1151,75 @@ fn an_item_above_its_page_stays_off_a_spread_that_touches_at_the_spine() {
     let on_pasteboard = img.pixel(612 + 100, 792 + 72 - 20);
     assert!(on_pasteboard[0] < 80 && on_pasteboard[2] > 150, "{on_pasteboard:?}");
 }
+
+/// A group paints its members wherever it is drawn: a member whose own layer is hidden still shows, which is why a
+/// swatch dropped on it colours it. The control hides the member itself, which does not paint.
+#[test]
+fn a_group_paints_a_member_whose_own_layer_is_hidden() {
+    let render = |member_hidden: bool| {
+        let mut d = Document::new(&NewDocument::default());
+        let base = d.default_layer();
+        let hidden = designcraft_doc::LayerId(d.alloc());
+        d.layers.push(designcraft_doc::Layer {
+            id: hidden,
+            name: "Hidden".into(),
+            color: [255, 0, 0],
+            visible: false,
+            locked: false,
+            printable: true,
+            show_guides: true,
+            lock_guides: false,
+            suppress_wrap_when_hidden: false,
+        });
+        let path = designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 300.0, 300.0));
+        let mut member = Item::new(designcraft_doc::ItemId(d.alloc()), hidden, designcraft_doc::Shape::Rectangle, path);
+        member.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+        member.hidden = member_hidden;
+        let mut group = Item::new(designcraft_doc::ItemId(d.alloc()), base, designcraft_doc::Shape::Group, designcraft_geom::PathData::default());
+        group.content = designcraft_doc::Content::Group { items: vec![std::sync::Arc::new(member)] };
+        d.insert_item(designcraft_doc::SpreadRef::Doc(0), group, None).unwrap();
+        assert!(d.layer(base).is_some_and(|l| l.visible), "the group's own layer is visible");
+        let cache = Cache::new();
+        let mut r = Renderer::new();
+        r.threads = 0;
+        let img = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+        let w = img.width as usize;
+        let i = (200 * w + 200) * 4;
+        (img.pixels[i], img.pixels[i + 1], img.pixels[i + 2])
+    };
+    let (r, g, b) = render(false);
+    assert!(b > 180 && r < 60 && g > 100, "the member on a hidden layer paints through its group, in its cyan: {r} {g} {b}");
+    let (r, g, b) = render(true);
+    assert!(r > 230 && g > 230 && b > 230, "the control, a hidden member, paints nothing (paper): {r} {g} {b}");
+    // The layer flag itself is what the group ignores: a top-level item on the same hidden layer is not painted.
+    let mut d = Document::new(&NewDocument::default());
+    let base = d.default_layer();
+    let hidden = designcraft_doc::LayerId(d.alloc());
+    d.layers.push(designcraft_doc::Layer {
+        id: hidden,
+        name: "Hidden".into(),
+        color: [255, 0, 0],
+        visible: false,
+        locked: false,
+        printable: true,
+        show_guides: true,
+        lock_guides: false,
+        suppress_wrap_when_hidden: false,
+    });
+    let mut loose = Item::new(
+        designcraft_doc::ItemId(d.alloc()),
+        hidden,
+        designcraft_doc::Shape::Rectangle,
+        designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 300.0, 300.0)),
+    );
+    loose.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+    d.insert_item(designcraft_doc::SpreadRef::Doc(0), loose, None).unwrap();
+    assert!(d.layer(base).is_some_and(|l| l.visible));
+    let cache = Cache::new();
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let img = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+    let i = (200 * img.width as usize + 200) * 4;
+    let (r, g, b) = (img.pixels[i], img.pixels[i + 1], img.pixels[i + 2]);
+    assert!(r > 230 && g > 230 && b > 230, "a top-level item on a hidden layer paints nothing, so the flag works: {r} {g} {b}");
+}
