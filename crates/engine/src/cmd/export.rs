@@ -10,6 +10,7 @@ use crate::{EngineError, Result, Session};
 mod flatten;
 mod formats;
 mod images;
+pub use images::file_name as image_file_name;
 mod pdf;
 mod registry;
 

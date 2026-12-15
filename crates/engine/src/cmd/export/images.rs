@@ -212,7 +212,7 @@ fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Val
 /// `page.jpg` for one image, `page-3.jpg` for page 3 of several (`page-2-3.jpg` for the spread of
 /// pages 2 and 3): the number goes before the extension, as other layout applications name a
 /// range of pages exported as images.
-fn file_name(path: &str, label: &str, numbered: bool) -> String {
+pub fn file_name(path: &str, label: &str, numbered: bool) -> String {
     if !numbered {
         return path.to_string();
     }

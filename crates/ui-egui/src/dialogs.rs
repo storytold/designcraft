@@ -124,6 +124,9 @@ impl Dialog {
             "contactSheet" => json!({"columns": 3, "rows": 4, "gutter": "6pt", "margin": "36pt"}),
             "goToPage" => json!({"page": "1"}),
             "applyParent" => json!({"parent": "", "pages": "1"}),
+            "exportImages" => json!({
+                "format": "jpeg", "pages": "all", "spreads": false, "ppi": "300", "quality": "85", "colorSpace": "rgb", "bleed": false, "transparent": false
+            }),
             "epubExport" => json!({"split": false, "mode": "style", "style": designcraft_doc::BASIC_PARAGRAPH, "coverImage": ""}),
             "qrCode" => json!({"type": "url", "content": "https://", "color": "[Black]"}),
             "insertTable" => json!({"bodyRows": 4, "columns": 4, "headerRows": 0, "footerRows": 0}),
@@ -1621,6 +1624,38 @@ pub fn open_epub_export(app: &mut DesignApp) {
     app.ui.dialog = Some(Dialog::new("epubExport", fields));
 }
 
+/// File › Export Images…: the dialog, with the pages selected in the Pages panel as the page range
+/// (all pages when one page or none is selected).
+pub fn open_image_export(app: &mut DesignApp) {
+    let mut d = Dialog::new("exportImages", json!({}));
+    if let Some(st) = app.session.active() {
+        let cur = crate::canvas::current_page(app).unwrap_or(0);
+        let selected = crate::panels::pages::selected_pages(app, &st.doc, cur, false);
+        if selected.len() > 1 {
+            d.fields.insert("pages".into(), json!(page_range_text(&selected)));
+        }
+    }
+    app.ui.dialog = Some(d);
+}
+
+/// The options of an Export Images dialog as `file.exportPng` / `file.exportJpeg` parameters (plus `format`).
+fn image_export_params(d: &Dialog) -> Result<Value, String> {
+    let png = d.s("format") == "png";
+    let ppi = d.s("ppi").trim().parse::<f64>().map_err(|_| "Resolution must be a number from 72 to 1200 ppi".to_string())?;
+    let mut params = json!({"format": if png { "png" } else { "jpeg" }, "ppi": ppi, "spreads": d.b("spreads"), "bleed": d.b("bleed"), "colorSpace": d.s("colorSpace")});
+    if png {
+        params["transparent"] = json!(d.b("transparent"));
+    } else {
+        let quality = d.s("quality").trim().parse::<u64>().map_err(|_| "Quality must be a whole number from 1 to 100".to_string())?;
+        params["quality"] = json!(quality);
+    }
+    let pages = d.s("pages");
+    if !pages.trim().is_empty() && pages.trim() != "all" {
+        params["pages"] = json!(pages);
+    }
+    Ok(params)
+}
+
 /// The Split Document setting the EPUB Export Options dialog's fields describe.
 fn epub_export_split(d: &Dialog) -> designcraft_doc::EpubSplit {
     use designcraft_doc::EpubSplit;
@@ -3006,6 +3041,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "pdfImport" => crate::i18n::tr(&app.ui.language, "Place PDF"),
         "pdfExport" => crate::i18n::tr(&app.ui.language, "Export PDF"),
         "epubExport" => crate::i18n::tr(&app.ui.language, "EPUB Export Options"),
+        "exportImages" => crate::i18n::tr(&app.ui.language, "Export Images"),
         "colorSettings" => crate::i18n::tr(&app.ui.language, "Color Settings"),
         "layerOptions" => crate::i18n::tr(&app.ui.language, "Object Layer Options"),
         "colorPicker" => crate::i18n::tr(&app.ui.language, "Color Picker"),
@@ -3919,6 +3955,16 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             let cover = cover.trim();
             let params = if cover.is_empty() { json!({}) } else { json!({"coverImage": cover}) };
             crate::menus::export_epub(app, &params)
+        }
+        "exportImages" => {
+            // A number the dialog can't read leaves it open, with what was typed.
+            match image_export_params(&d) {
+                Ok(params) => crate::menus::export_images(app, &params),
+                Err(e) => {
+                    app.ui.dialog = Some(d);
+                    Err(e)
+                }
+            }
         }
         "pdfExport" => {
             // Remember the last-used options; `pages` and `title` are per-job and not persisted.

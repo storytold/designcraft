@@ -776,7 +776,7 @@ pub(super) fn explicit_selection(app: &DesignApp, doc: &designcraft_doc::Documen
 
 /// Selected 0-based page indices in the Pages panel; falls back to `[cur]` when no explicit
 /// selection is active (unless editing parents).
-pub(super) fn selected_pages(app: &DesignApp, doc: &designcraft_doc::Document, cur: usize, editing_parents: bool) -> Vec<usize> {
+pub(crate) fn selected_pages(app: &DesignApp, doc: &designcraft_doc::Document, cur: usize, editing_parents: bool) -> Vec<usize> {
     if let Some(indices) = explicit_selection(app, doc) {
         return indices;
     }

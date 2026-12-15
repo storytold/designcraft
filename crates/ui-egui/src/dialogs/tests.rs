@@ -1965,6 +1965,36 @@ fn confirm_pdf_export_writes_file_and_persists_settings() {
     assert!(!app.ui.pdf_export.tagged);
 }
 
+/// File › Export Images…: the dialog's options reach `file.exportJpeg` (a range of pages, one numbered file each, in the
+/// colour space picked), and a resolution that is not a number is refused before anything is asked or written.
+#[test]
+fn export_images_dialog_writes_the_pages_asked_for() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 3, "facingPages": false, "width": 100, "height": 50})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("book.jpg").to_string_lossy().into_owned();
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(out)));
+
+    app.run("app.exportImages", json!({})).unwrap();
+    let d = app.ui.dialog.as_mut().unwrap();
+    assert_eq!((d.id.as_str(), d.s("format").as_str(), d.s("pages").as_str()), ("exportImages", "jpeg", "all"));
+    d.fields.insert("ppi".into(), json!("lots"));
+    assert!(confirm(&mut app).is_err(), "a resolution that is not a number is refused");
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "nothing written");
+
+    let d = app.ui.dialog.as_mut().unwrap();
+    d.fields.insert("ppi".into(), json!("72"));
+    d.fields.insert("pages".into(), json!("2-3"));
+    d.fields.insert("colorSpace".into(), json!("gray"));
+    confirm(&mut app).unwrap();
+    app.settle_dialogs();
+    assert!(!dir.path().join("book-1.jpg").exists(), "page 1 was not asked for");
+    for n in [2, 3] {
+        let bytes = std::fs::read(dir.path().join(format!("book-{n}.jpg"))).unwrap();
+        assert!(bytes.starts_with(b"\xFF\xD8"), "page {n} is a JPEG");
+    }
+}
+
 fn make_checker_png_b64(side: u32) -> String {
     let mut pixels = Vec::with_capacity((side * side * 4) as usize);
     for y in 0..side {

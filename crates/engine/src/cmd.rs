@@ -16,6 +16,7 @@ mod edit;
 mod editorial;
 mod endnotes;
 mod export;
+pub use export::image_file_name;
 pub(crate) use export::print_pdf;
 pub mod export_batch;
 mod file;

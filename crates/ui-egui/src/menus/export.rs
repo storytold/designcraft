@@ -75,6 +75,60 @@ pub(super) fn export_png(app: &mut DesignApp, p: &Value) -> Result<Value, String
     }
 }
 
+/// File › Export Images…: pages or spreads as image files through `file.exportPng` or
+/// `file.exportJpeg` (`format`: "png" or "jpeg"; the other options are theirs). Without a path it
+/// asks where to save; several images become numbered files beside that name.
+pub(crate) fn export_images(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    let st = app.session.active().ok_or("no document")?;
+    let png = p.get("format").and_then(Value::as_str) == Some("png");
+    let Some(path) = p.get("path").and_then(Value::as_str).map(str::to_string) else {
+        let name = format!("{}.{}", st.doc.title, if png { "png" } else { "jpg" });
+        return ask_then_export(app, &name, p.clone(), export_images);
+    };
+    let mut params = if p.is_object() { p.clone() } else { json!({}) };
+    if let Some(o) = params.as_object_mut() {
+        o.remove("format");
+        o.remove("path");
+    }
+    let cmd = if png { "file.exportPng" } else { "file.exportJpeg" };
+    let r = write_images(app, cmd, params, &path)?;
+    let files = r["files"].as_array().map_or(0, Vec::len);
+    let msg = crate::i18n::tr(&app.ui.language, "Exported {count} image file(s)").replace("{count}", &files.to_string());
+    app.status(msg);
+    show_export_warnings(app, &path, &r);
+    Ok(r)
+}
+
+/// The images `cmd` makes, written at `path` (numbered beside it when there are several). The
+/// engine writes them where there is a file system; on the web they come back as bytes and go
+/// through the download writer.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_images(app: &mut DesignApp, cmd: &str, mut params: Value, path: &str) -> Result<Value, String> {
+    params["path"] = json!(path);
+    app.run(cmd, params)
+}
+#[cfg(target_arch = "wasm32")]
+fn write_images(app: &mut DesignApp, cmd: &str, params: Value, path: &str) -> Result<Value, String> {
+    let r = app.run(cmd, params)?;
+    let images = r["images"].as_array().cloned().unwrap_or_default();
+    let numbered = images.len() > 1;
+    let mut files = Vec::new();
+    for image in &images {
+        let pages: Vec<u64> = image["pages"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
+        let label = match (pages.first(), pages.last()) {
+            (Some(a), Some(b)) if a != b => format!("{a}-{b}"),
+            (Some(a), _) => a.to_string(),
+            _ => String::new(),
+        };
+        let name = designcraft_engine::cmd::image_file_name(path, &label, numbered);
+        let bytes = designcraft_engine::cmd::base64_decode(image["base64"].as_str().unwrap_or_default());
+        let w = app.services.write.as_mut().ok_or("no writer")?;
+        w(&name, &bytes)?;
+        files.push(json!({"path": name, "page": image["page"], "pages": image["pages"], "bytes": bytes.len()}));
+    }
+    Ok(json!({"files": files, "pages": r["pages"], "warnings": r["warnings"]}))
+}
+
 /// Export IDML: native paths go through the engine's checked writer; the web
 /// exports bytes through the platform download writer.
 pub(super) fn export_idml(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
