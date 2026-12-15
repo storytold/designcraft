@@ -611,7 +611,10 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
                     other => {
                         let text = other.plain_text();
                         if text.is_empty() {
-                            ctx.warned_objects = true;
+                            // Bookmarks and other zero-width markers lose nothing.
+                            if !other.is_marker() {
+                                ctx.warned_objects = true;
+                            }
                         } else {
                             st.insert_with(st.len(), text, last_format.clone().unwrap_or_default());
                         }
@@ -655,10 +658,11 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
     }
 }
 
-/// Whether a paragraph in `blocks` (or in a table nested in them) holds an object that has no text.
+/// Whether a paragraph in `blocks` (or in a table nested in them) holds an object that has no text
+/// and is not a zero-width marker.
 fn blocks_lose_objects(blocks: &[std::sync::Arc<Block>]) -> bool {
     blocks.iter().any(|b| match b.as_ref() {
-        Block::Para(p) => p.objects.iter().any(|o| o.plain_text().is_empty()),
+        Block::Para(p) => p.objects.iter().any(|o| !o.is_marker() && o.plain_text().is_empty()),
         Block::Table(t) => t.rows.iter().any(|r| r.cells.iter().any(|c| blocks_lose_objects(&c.blocks))),
     })
 }

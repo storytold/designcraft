@@ -207,6 +207,10 @@ mod tests {
             assert!(i.warnings.iter().any(|w| w.contains("Markdown file") && !w.contains("Word")), "{md}: {:?}", i.warnings);
         }
         assert!(import("plain.md", b"Just text").unwrap().warnings.is_empty());
+        let i = import("link.md", b"See [the site](https://example.com) now").unwrap();
+        assert!(i.warnings.iter().any(|w| w.contains("Link targets")), "{:?}", i.warnings);
+        let i = import("anchor.md", b"<a id=\"top\"></a>\n\nJust text\n\n| A |\n|---|\n| <a name=\"x\"></a>b |\n").unwrap();
+        assert!(i.warnings.is_empty(), "an anchor loses nothing: {:?}", i.warnings);
     }
 
     #[test]

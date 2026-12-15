@@ -35,7 +35,19 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
             craft_markdown::MAX_TABLE_CELLS
         ));
     }
+    // Placed text carries no hyperlinks: [text](url) arrives as "text".
+    if blocks_have_links(&doc.body) {
+        imported.warnings.push("Link targets in the Markdown file were not imported: the linked text is placed without its address.".to_string());
+    }
     Ok(imported)
+}
+
+/// Whether a run in `blocks` (tables' cells included) carries a link target.
+fn blocks_have_links(blocks: &[Arc<Block>]) -> bool {
+    blocks.iter().any(|b| match b.as_ref() {
+        Block::Para(p) => p.runs.iter().any(|r| r.props.link.as_deref().is_some_and(|l| !l.is_empty())),
+        Block::Table(t) => t.rows.iter().any(|r| r.cells.iter().any(|c| blocks_have_links(&c.blocks))),
+    })
 }
 
 /// Whether a table reaches craft-markdown's column or row limit, or the tables hold so many cells
