@@ -156,15 +156,22 @@ pub fn stroked_path(it: &designcraft_doc::Item) -> BezPath {
 }
 
 /// The regions `it`'s stroke paints: its corners applied, its path shortened under any arrowheads, the heads
-/// themselves, and the band its type, gap colour and alignment give. The renderer paints these; a hit test asks for
-/// them, so the two cannot drift apart.
+/// themselves, and the band its type, gap colour and alignment give. A hit test asks for these; they mirror what
+/// `draw_stroke_painted` paints (it has its own code for the gap, alignment and arrowheads), so a change to one needs
+/// the same change in the other.
 pub fn stroke_bands(doc: &designcraft_doc::Document, it: &designcraft_doc::Item) -> Vec<StrokeBand> {
     let st = &it.stroke;
     if st.is_none() || st.weight <= 0.0 {
         return Vec::new();
     }
+    // The renderer paints nothing when the swatch resolves to neither a colour nor a gradient.
+    if doc.resolve_color(&st.swatch, st.tint).is_none() && designcraft_color::swatch::resolve_gradient(&doc.swatches, &st.swatch).is_none() {
+        return Vec::new();
+    }
     let closed = it.path.is_closed();
     let path = stroked_path(it);
+    // The renderer bounds the dash count by the path before arrowheads shorten it.
+    let length = designcraft_doc::path_length_bound(&path);
     let gap = doc.resolve_color(&st.gap_swatch, st.gap_tint).is_some();
     let kind = doc.stroke_kind(&st.kind);
     // Arrowheads shorten the path under them; the heads are painted after it.
@@ -172,7 +179,7 @@ pub fn stroke_bands(doc: &designcraft_doc::Document, it: &designcraft_doc::Item)
         Some((shortened, heads)) => (shortened, heads),
         None => (path, Vec::new()),
     };
-    let mut bands = bands_along(st, &kind, &path, closed, gap);
+    let mut bands = bands_along(st, &kind, &path, length, closed, gap);
     for head in heads {
         let region = match head.outline {
             Some(width) => {
@@ -186,16 +193,23 @@ pub fn stroke_bands(doc: &designcraft_doc::Document, it: &designcraft_doc::Item)
 }
 
 /// The regions `st` paints along `bp`, for a stroke's type, gap and alignment alone.
-fn bands_along(st: &designcraft_doc::Stroke, kind: &designcraft_doc::StrokeType, bp: &BezPath, closed: bool, gap: bool) -> Vec<StrokeBand> {
+fn bands_along(
+    st: &designcraft_doc::Stroke,
+    kind: &designcraft_doc::StrokeType,
+    bp: &BezPath,
+    length: f64,
+    closed: bool,
+    gap: bool,
+) -> Vec<StrokeBand> {
     use designcraft_doc::StrokeAlign;
-    let stroke = stroke_geometry(st, kind, designcraft_doc::path_length_bound(bp));
+    let stroke = stroke_geometry(st, kind, length);
     let outline = |stroke: &kurbo::Stroke| kurbo::stroke(bp.iter(), stroke, &kurbo::StrokeOpts::default(), 0.05);
     let mut bands = Vec::new();
     if gap_band_painted(kind, gap, closed, st.align) {
-        let undashed = kurbo::Stroke { dash_pattern: Default::default(), ..stroke.clone() };
+        let undashed = kurbo::Stroke { dash_pattern: Default::default(), start_cap: kurbo::Cap::Butt, end_cap: kurbo::Cap::Butt, ..stroke.clone() };
         bands.push(StrokeBand { region: outline(&undashed), side: None });
     }
-    if let Some(region) = kind.outline(bp, st.weight, 0.0) {
+    if let Some(region) = kind.outline(bp, st.weight, 0.05) {
         bands.push(StrokeBand { region, side: None });
         return bands;
     }
