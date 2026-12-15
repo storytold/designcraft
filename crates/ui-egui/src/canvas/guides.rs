@@ -238,7 +238,7 @@ pub(super) fn guides_near(app: &DesignApp, xf: &Xf, p: Pos2) -> Vec<GuideNear> {
             // A spread guide, the page's own or a parent page's, is drawn across the pasteboard
             // (horizontal) or a fixed distance beyond the spread (vertical).
             let pasteboard = slot.xf.inverse().transform_rect_bbox(layout.pasteboard);
-            let spread_tall = sp.bounds().inflate(0.0, 36.0);
+            let spread_tall = sp.bounds().inflate(0.0, super::page_decor::SPREAD_GUIDE_OVERHANG);
             let own = pg.guides.len();
             // The page's own guides, then the ones it shows from its parent page (drawn, never grabbed).
             for (gi, g) in pg.guides.iter().cloned().chain(st.doc.parent_guides(pg)).enumerate() {
