@@ -653,10 +653,43 @@ mod tests {
         assert!(overset(&s, story), "opaque everywhere: the alpha outline covers the gap");
         s.execute("object.textWrap", &json!({"ids": [image], "contour": "detectEdges"})).unwrap();
         assert!(!overset(&s, story), "the white between the legs is left to the text");
+        // A caption over the left leg is overset while the leg is wrapped.
+        let over_leg = s.execute("frame.create", &json!({"rect": [118, 120, 138, 170], "content": "text", "text": "Hi"})).unwrap();
+        s.execute("selection.set", &json!({"ids": [over_leg["id"]]})).unwrap();
+        s.execute("type.char", &json!({"size": 8})).unwrap();
+        let leg_story = over_leg["story"].as_u64().unwrap();
+        assert!(overset(&s, leg_story), "the dark leg covers the caption");
         // A threshold so high that only black counts: nothing is dark enough, nothing wraps.
-        let big = s.execute("frame.create", &json!({"rect": [100, 100, 228, 228], "content": "text", "text": "Hi"})).unwrap();
         s.execute("object.textWrap", &json!({"ids": [image], "threshold": 254})).unwrap();
-        assert!(!overset(&s, big["story"].as_u64().unwrap()), "no pixel past the threshold: the text is left alone");
+        let d = &s.doc().unwrap().doc;
+        let asset = d.item(designcraft_doc::ItemId(image.as_u64().unwrap())).and_then(|it| it.graphic()).unwrap().asset;
+        let o = d.alpha_outline(asset, true, 254).expect("traced at the new threshold");
+        assert!(o.width > 0 && o.outer.subpaths.is_empty(), "no pixel past the threshold: the outline is empty");
+        assert!(!overset(&s, leg_story), "no pixel past the threshold: the text over the leg is left alone");
+    }
+
+    /// Detect Edges outlines traced under other colour settings are traced again when the
+    /// settings change, with no document edit in between.
+    #[test]
+    fn a_detect_edges_outline_is_traced_again_when_the_colour_settings_change() {
+        let data = png(|_, _| true);
+        let (mut s, image, _) = page(&data, [150.0, 120.0, 178.0, 170.0]);
+        s.execute("object.textWrap", &json!({"ids": [image], "contour": "detectEdges"})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.alpha_outlines.len(), 1);
+        // The settings are process-wide, so tests don't change them: the outline is made to
+        // look as if traced under others.
+        let st = s.doc_mut().unwrap();
+        let mut d = (*st.doc).clone();
+        let mut stale = (*d.alpha_outlines[0]).clone();
+        stale.colour = u64::MAX;
+        d.alpha_outlines = vec![Arc::new(stale)];
+        st.doc = Arc::new(d);
+        let before = s.doc().unwrap().doc.alpha_outlines.clone();
+        s.refresh_colour_outlines();
+        let after = &s.doc().unwrap().doc.alpha_outlines;
+        assert_eq!(after.len(), 1);
+        assert!(!Arc::ptr_eq(&before[0], &after[0]), "traced again under the new settings");
+        assert_ne!(after[0].colour, u64::MAX);
     }
 
     /// A hole enclosed by the image stays blocked unless Include Inside Edges is on.

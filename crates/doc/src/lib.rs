@@ -936,8 +936,8 @@ impl PdfCrop {
 #[derive(Clone, Debug)]
 pub struct AlphaOutline {
     pub asset: AssetId,
-    /// Traced from the pixels darker than the threshold over white (Detect Edges) rather than
-    /// the ones more opaque than it (Alpha Channel).
+    /// Traced from the pixels darker than 255 minus the threshold over white (Detect Edges)
+    /// rather than the ones more opaque than the threshold (Alpha Channel).
     pub edges: bool,
     pub threshold: u8,
     pub width: u32,
