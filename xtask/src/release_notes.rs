@@ -281,22 +281,24 @@ fn add_contributor(list: &mut Vec<String>, p: &Pr) {
 fn classify(prs: &[Pr]) -> Notes<'_> {
     let reverts = |t: &str| t.strip_prefix("Revert \"").and_then(|r| r.strip_suffix('"')).map(str::to_string);
     // A revert and the change it reverts cancel out. Deepest reverts go first, so for
-    // X, Revert "X" and Revert "Revert "X"" the two reverts cancel and X stays.
-    let mut by_depth: Vec<&str> = prs.iter().map(|p| p.title.as_str()).filter(|t| reverts(t).is_some()).collect();
-    by_depth.sort_by_key(|t| std::cmp::Reverse(t.len()));
-    let mut dropped: Vec<&str> = Vec::new();
+    // X, Revert "X" and Revert "Revert "X"" the two reverts cancel and X stays. PRs are
+    // paired by position, so a later PR that reapplies X is not cancelled with the first.
+    let mut by_depth: Vec<usize> = (0..prs.len()).filter(|&i| reverts(&prs[i].title).is_some()).collect();
+    by_depth.sort_by_key(|&i| std::cmp::Reverse(prs[i].title.len()));
+    let mut dropped = vec![false; prs.len()];
     for r in by_depth {
-        let Some(inner) = reverts(r) else { continue };
-        if dropped.contains(&r) || dropped.contains(&inner.as_str()) {
+        let Some(inner) = reverts(&prs[r].title) else { continue };
+        if dropped[r] {
             continue;
         }
-        if let Some(target) = prs.iter().map(|p| p.title.as_str()).find(|t| *t == inner) {
-            dropped.extend([r, target]);
+        if let Some(target) = (0..r).rev().find(|&i| !dropped[i] && prs[i].title == inner) {
+            dropped[r] = true;
+            dropped[target] = true;
         }
     }
     let mut n = Notes::default();
-    for p in prs {
-        if p.title.starts_with("Integration batch") || dropped.contains(&p.title.as_str()) {
+    for (i, p) in prs.iter().enumerate() {
+        if p.title.starts_with("Integration batch") || dropped[i] {
             continue;
         }
         if is_maintenance(p) {
@@ -441,6 +443,19 @@ mod tests {
         assert!(md.contains("Snap to baseline grid") && !md.contains("Revert"));
         assert!(!md.contains("Draw page shadows"));
         assert!(md.contains("compare/aaa...bbb"));
+    }
+
+    #[test]
+    fn a_reapplied_title_survives_its_revert() {
+        let prs = vec![
+            pr(1, "Draw page shadows", ("User", "ann"), &[], vec![]),
+            pr(2, "Revert \"Draw page shadows\"", ("User", "bob"), &[], vec![]),
+            pr(3, "Draw page shadows", ("User", "cy"), &[], vec![]),
+        ];
+        let notes = classify(&prs);
+        let kept: Vec<u64> = notes.other.iter().map(|p| p.number).collect();
+        assert_eq!(kept, [3]);
+        assert_eq!(notes.contributors, ["cy"]);
     }
 
     #[test]
