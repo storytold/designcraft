@@ -1609,10 +1609,24 @@ pub fn open_pdf_export(app: &mut DesignApp) {
 }
 
 /// The pages of each of the book's documents, as the Book panel lists them (an unreadable document counts none; the
-/// export names it).
-fn book_chapter_pages(app: &mut DesignApp) -> Vec<usize> {
-    let listed = app.session.execute("book.list", &json!({})).unwrap_or_default();
-    listed["documents"].as_array().into_iter().flatten().map(|d| d["pages"].as_u64().unwrap_or(0) as usize).collect()
+/// export names it). None when the book can't be listed.
+fn book_chapter_pages(app: &mut DesignApp) -> Option<Vec<usize>> {
+    let listed = app.session.execute("book.list", &json!({})).ok()?;
+    Some(listed["documents"].as_array().into_iter().flatten().map(|d| d["pages"].as_u64().unwrap_or(0) as usize).collect())
+}
+
+/// The documents' page counts as they are now, for the book export about to ask where to save: the files may have been
+/// saved since the dialog was opened. When they differ, the dialog takes the new counts, and a range that now merges puts
+/// off what a merge can't keep, as editing the range would. A book that can't be listed leaves the counts as they were.
+fn refresh_book_chapter_counts(app: &mut DesignApp, d: &mut Dialog) {
+    let Some(counts) = book_chapter_pages(app) else { return };
+    if counts == book_chapter_counts(d) {
+        return;
+    }
+    d.fields.insert("chapterPages".into(), json!(counts));
+    if book_export_merges(d) {
+        keep_merge_options_off(d);
+    }
 }
 
 /// The pages the Export PDF dialog asks for, as `file.exportPdf` and `book.exportPdf` take them (none: all).
@@ -1648,7 +1662,7 @@ pub(super) fn keep_merge_options_off(d: &mut Dialog) -> bool {
 /// the range stays so.
 pub fn open_book_pdf_export(app: &mut DesignApp) {
     open_pdf_export(app);
-    let counts = book_chapter_pages(app);
+    let counts = book_chapter_pages(app).unwrap_or_default();
     if let Some(d) = app.ui.dialog.as_mut() {
         d.fields.insert("book".into(), json!(true));
         d.fields.insert("chapterPages".into(), json!(counts));
@@ -4004,6 +4018,10 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 params["title"] = json!(title);
             }
             if book {
+                // The pages are counted as the files are now, not as the dialog found them. The options chosen are what
+                // the export is checked with, so a merge the files now make is refused, not exported without them.
+                let mut d = d;
+                refresh_book_chapter_counts(app, &mut d);
                 // Keep the dialog open, saying why, rather than ask where to save what the export would refuse.
                 // The engine's rule decides; the dialog says it in its own words, not as the key it names.
                 if designcraft_engine::cmd::book::check_export_merge(&book_chapter_counts(&d), &params).is_err() {

@@ -652,6 +652,55 @@ mod tests {
         }
     }
 
+    /// The document `i` of the book as another process saves it with `pages` pages, after the dialog was opened.
+    fn resave_chapter(app: &mut DesignApp, dir: &std::path::Path, i: usize, pages: usize) {
+        let path = dir.join(format!("{i}.designcraft")).to_string_lossy().into_owned();
+        let run = |app: &mut DesignApp, id: &str, p: Value| app.session.execute(id, &p).unwrap();
+        run(app, "file.new", json!({"pages": pages}));
+        run(app, "file.saveAs", json!({"path": path}));
+        run(app, "file.close", json!({}));
+    }
+
+    /// The pages are counted as the files are when OK is pressed, not as they were when the dialog opened: a range that
+    /// was inside one document and now crosses two is refused before the Save dialog, and the form shows why.
+    #[test]
+    fn book_export_counts_the_documents_as_they_are_when_ok_is_pressed() {
+        let (dir, mut app, pdf) = app_with_chapters(&[3, 2]);
+        crate::dialogs::open_book_pdf_export(&mut app);
+        let d = app.ui.dialog.as_mut().unwrap();
+        for (k, v) in [("pages", json!("2-3")), ("standard", json!("x4")), ("tagged", json!(true))] {
+            d.fields.insert(k.into(), v);
+        }
+        // The first document is saved with two pages: pages 2-3 of the book are now one in each.
+        resave_chapter(&mut app, dir.path(), 0, 2);
+        let start = app.session.journal.len();
+        let e = crate::dialogs::confirm(&mut app).unwrap_err();
+        assert_eq!(e, MERGE_NOTE);
+        assert_eq!(app.file_dialogs.queued(), 0, "no Save dialog");
+        assert_eq!(app.session.journal.len(), start, "the engine was not asked to export");
+        assert!(!pdf.exists());
+        let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+        assert_eq!((d.s("standard"), d.b("tagged")), ("none".to_owned(), false), "what a merge can't keep is off, as for an edited range");
+        let h = kit::harness(app);
+        let _ = h.get_by_label(MERGE_NOTE);
+        assert!(kit::disabled(&h, COMBO, "Standard:", 0) && kit::disabled(&h, CHECK, "Tagged PDF", 0));
+    }
+
+    /// A book that can't be listed when OK is pressed leaves the counts the dialog has: a merge it knew is still refused
+    /// before the Save dialog, as it was.
+    #[test]
+    fn book_export_keeps_its_counts_when_the_book_cannot_be_listed() {
+        let (_dir, mut app, _pdf) = app_with_chapters(&[2, 2]);
+        crate::dialogs::open_book_pdf_export(&mut app);
+        let d = app.ui.dialog.as_mut().unwrap();
+        for (k, v) in [("pages", json!("2-3")), ("standard", json!("x4"))] {
+            d.fields.insert(k.into(), v);
+        }
+        app.session.book = None;
+        assert_eq!(crate::dialogs::confirm(&mut app).unwrap_err(), MERGE_NOTE);
+        assert_eq!(app.file_dialogs.queued(), 0, "no Save dialog");
+    }
+
     /// Tagging alone is refused the same way.
     #[test]
     fn book_export_across_documents_with_tagging_is_refused_before_the_save_dialog() {
