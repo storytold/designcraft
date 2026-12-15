@@ -129,6 +129,53 @@ fn add_styles(d: &mut Document, imp: &designcraft_textimport::Imported, conflict
     }
 }
 
+/// Does `story` hold a footnote, in its text or in a table cell?
+fn holds_notes(story: &Story) -> bool {
+    !story.notes.is_empty() || story.tables.values().any(|t| t.cells.iter().any(|c| holds_notes(&c.text)))
+}
+
+/// The paragraph styles of `story`'s own text and its table cells' (not its footnotes').
+fn body_styles(story: &Story, into: &mut std::collections::HashSet<String>) {
+    into.extend(story.paras.iter().map(|p| p.style.clone()));
+    for cell in story.tables.values().flat_map(|t| &t.cells) {
+        body_styles(&cell.text, into);
+    }
+}
+
+/// The first footnote paragraph style that is a footnote style, in `story`'s footnotes and then
+/// its table cells': not [Basic Paragraph], not one of `body`'s, not the file's default (`skip`),
+/// and one the document has.
+fn first_note_style(d: &Document, story: &Story, body: &std::collections::HashSet<String>, skip: Option<&str>) -> Option<String> {
+    use designcraft_doc::story::BASIC_PARAGRAPH;
+    story
+        .notes
+        .iter()
+        .flat_map(|n| &n.text.paras)
+        .map(|p| &p.style)
+        .find(|s| *s != BASIC_PARAGRAPH && !body.contains(*s) && skip != Some(s.as_str()) && d.styles.para(s).is_some())
+        .cloned()
+        .or_else(|| story.tables.values().flat_map(|t| &t.cells).find_map(|c| first_note_style(d, &c.text, body, skip)))
+}
+
+/// The first footnote paragraph with a footnote style, when the document has no footnote
+/// paragraph style set yet (it is [Basic Paragraph]): the Footnote Options use it from then on,
+/// so one style controls the book's footnotes. A document that already has one keeps it, and a
+/// style the imported body text uses (a footnote without a style of its own takes the default
+/// one) is not a footnote style. Nor is the file's default paragraph style (`default_para`, as
+/// placed), which a footnote takes when it names none even if no body paragraph is left in it.
+/// A footnote that names that style itself is skipped too: the file doesn't tell them apart.
+fn adopt_note_style(d: &mut Document, text: &Story, default_para: Option<&str>) {
+    use designcraft_doc::story::BASIC_PARAGRAPH;
+    if d.footnote_options.para_style != BASIC_PARAGRAPH {
+        return;
+    }
+    let mut body = Default::default();
+    body_styles(text, &mut body);
+    if let Some(style) = first_note_style(d, text, &body, default_para) {
+        d.footnote_options.para_style = style;
+    }
+}
+
 /// "Remove styles and formatting": every paragraph [Basic Paragraph], no local formatting, in the
 /// footnotes and table cells too.
 fn strip(story: &mut Story) {
@@ -515,7 +562,11 @@ pub(super) fn place_text(
         warnings.push("not linked: the file is too large to keep linked".into());
     }
     s.edit(|d, sel| {
+        let had_notes = d.stories.values().any(|st| holds_notes(st));
         add_styles(d, &imp, conflict);
+        if !had_notes {
+            adopt_note_style(d, &imp.story, imp.default_para.as_ref().map(|n| map.get(n).unwrap_or(n).as_str()));
+        }
         let sid = if let Some(t) = caret {
             // Into the text at the insertion point (replacing the selection).
             let story = d.story_mut(t.story).ok_or(designcraft_doc::DocError::NoStory(t.story))?;

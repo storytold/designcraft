@@ -53,7 +53,10 @@ fn copy_text(s: &mut Session) -> Result<Option<String>> {
     let Some(t) = st.selection.text.filter(|t| !t.is_caret()) else { return Ok(None) };
     let Some(story) = st.doc.text_story(t.story, t.cell) else { return Ok(None) };
     let slice = story.extract(t.range());
-    let text = plain(&slice);
+    // A selection of only markers (a footnote's or endnote's reference, a page number marker) has no plain text. The
+    // system clipboard still needs some, or Paste never comes back to paste this copy: U+FFFC (object replacement
+    // character), as for copied objects with no text.
+    let text = Some(plain(&slice)).filter(|t| !t.is_empty() || slice.text.is_empty()).unwrap_or_else(|| '\u{FFFC}'.to_string());
     // Anchored text frames take their stories along, and graphics their files.
     let source = text_source(&st.doc, &slice);
     s.text_clipboard = Some((Arc::new(slice), text.clone(), Arc::new(source)));
