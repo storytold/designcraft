@@ -405,7 +405,13 @@ pub fn specs() -> Vec<CommandSpec> {
             None,
             "{amount?: points (default 2; negative tightens)} — the leading of the selected text, in points; starting from the resolved value (size × the paragraph's Auto Leading percentage) when it was Auto",
             has_text_or_frames,
-            |s, p| leading_step(s, p.get("amount").and_then(Value::as_f64).unwrap_or(2.0))
+            |s, p| {
+                let amount = match p.get("amount") {
+                    None | Some(Value::Null) => 2.0,
+                    Some(v) => v.as_f64().ok_or_else(|| bad("type.leadingStep", "`amount` must be a number"))?,
+                };
+                leading_step(s, amount)
+            }
         ),
         cmd!(
             "type.changeCase",

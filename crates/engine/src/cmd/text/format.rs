@@ -1748,6 +1748,17 @@ mod leading_step_tests {
     }
 
     #[test]
+    fn a_non_numeric_amount_is_refused_not_defaulted() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": "leading"})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 7})).unwrap();
+        assert!(s.execute("type.leadingStep", &json!({"amount": "-2"})).is_err());
+        let l = s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["leading"].clone();
+        assert_eq!(l, json!({"kind": "auto"}), "nothing changed");
+    }
+
+    #[test]
     fn a_selected_empty_paragraph_and_an_empty_story_step_too() {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
