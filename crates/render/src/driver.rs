@@ -182,8 +182,17 @@ impl Renderer {
         Rendered { width: w as u32, height: h as u32, pixels }
     }
 
-    /// Render one document page (absolute index) at `scale` px/pt, optionally including bleed.
+    /// Render one document page (absolute index) at `scale` px/pt, optionally including bleed, on
+    /// a white canvas.
     pub fn render_page(&mut self, doc: &Document, cache: &Cache, abs: usize, scale: f64, bleed: bool, opts: &RenderOptions) -> Option<Rendered> {
+        self.render_page_on(doc, cache, abs, scale, bleed, &RenderOptions { background: Some([255, 255, 255, 255]), ..opts.clone() })
+    }
+
+    /// [`Self::render_page`] on the canvas `opts.background` says. `None` leaves the page
+    /// transparent wherever nothing is drawn, which is what a PNG export with a transparent
+    /// background needs (#1581); the paper fill is the caller's to turn off through
+    /// [`RenderOptions::paper`], since paper is artwork and the canvas is not.
+    pub fn render_page_on(&mut self, doc: &Document, cache: &Cache, abs: usize, scale: f64, bleed: bool, opts: &RenderOptions) -> Option<Rendered> {
         let (si, pi) = doc.page_loc(abs)?;
         let page = &doc.spreads[si].pages[pi];
         let mut r = page.bounds();
@@ -192,21 +201,46 @@ impl Renderer {
             let (l, rr) = if page.side == PageSide::Left { (b[3], b[2]) } else { (b[2], b[3]) };
             r = Rect::new(r.x0 - l, r.y0 - b[0], r.x1 + rr, r.y1 + b[1]);
         }
+        self.render_area(doc, cache, si, r, scale, opts)
+    }
+
+    /// Render one document spread (0-based spread index) at `scale` px/pt on a white canvas: both
+    /// pages of a facing spread side by side, optionally with the document bleed around the whole
+    /// spread. `None` for a spread without pages or one too large to render.
+    pub fn render_spread(&mut self, doc: &Document, cache: &Cache, si: usize, scale: f64, bleed: bool, opts: &RenderOptions) -> Option<Rendered> {
+        self.render_spread_on(doc, cache, si, scale, bleed, &RenderOptions { background: Some([255, 255, 255, 255]), ..opts.clone() })
+    }
+
+    /// [`Self::render_spread`] on the canvas `opts.background` says, as [`Self::render_page_on`].
+    pub fn render_spread_on(&mut self, doc: &Document, cache: &Cache, si: usize, scale: f64, bleed: bool, opts: &RenderOptions) -> Option<Rendered> {
+        let sp = doc.spreads.get(si)?;
+        let (left, right) = sp.outer_page_indices()?;
+        let mut r = sp.bounds();
+        if bleed {
+            let b = doc.settings.bleed;
+            // The outside edge of each end page gets its outside bleed, as a single page does.
+            let left_bleed = if sp.pages[left].side == PageSide::Left { b[3] } else { b[2] };
+            let right_bleed = if sp.pages[right].side == PageSide::Left { b[2] } else { b[3] };
+            r = Rect::new(r.x0 - left_bleed, r.y0 - b[0], r.x1 + right_bleed, r.y1 + b[1]);
+        }
+        self.render_area(doc, cache, si, r, scale, opts)
+    }
+
+    /// Spread `si` as seen through `r` (document points), at `scale` px/pt rounded to whole pixels.
+    fn render_area(&mut self, doc: &Document, cache: &Cache, si: usize, r: Rect, scale: f64, opts: &RenderOptions) -> Option<Rendered> {
         let w = (r.width() * scale).round().max(1.0) as u32;
         let h = (r.height() * scale).round().max(1.0) as u32;
         if w > MAX_SIDE || h > MAX_SIDE || w as u64 * h as u64 > MAX_PAGE_PIXELS {
-            log::warn!("page {abs} at {scale} px/pt would be {w}×{h} pixels: too large to render");
+            log::warn!("spread {si} at {scale} px/pt would be {w}×{h} pixels: too large to render");
             return None;
         }
-        // Snap X/Y scale independently so the page rectangle lands on integer pixel edges.
+        // Snap X/Y scale independently so the rectangle lands on integer pixel edges.
         // Using `scale` alone after `(width*scale).round()` leaves a sub-pixel gap or overhang;
         // AA then blends the last row/column into the transparent void (a light fringe on export).
         let sx = w as f64 / r.width().max(1e-12);
         let sy = h as f64 / r.height().max(1e-12);
         let view = Affine::scale_non_uniform(sx, sy) * Affine::translate(-r.origin().to_vec2());
-        let mut o = opts.clone();
-        o.background = Some([255, 255, 255, 255]);
-        Some(self.render(doc, cache, &[Placed { spread: SpreadRef::Doc(si), xf: Affine::translate(Vec2::ZERO) }], (w, h), view, &o))
+        Some(self.render(doc, cache, &[Placed { spread: SpreadRef::Doc(si), xf: Affine::translate(Vec2::ZERO) }], (w, h), view, opts))
     }
 }
 

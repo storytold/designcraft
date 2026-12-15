@@ -13,8 +13,8 @@ use designcraft_geom::{Affine, Point, Rect, Vec2, shapes};
 use serde_json::{Value, json};
 
 use super::{
-    CommandSpec, bad, bool_or, cmd, f64_or, has_doc, has_selection, has_selection_or_guides, ok, point_param, rect_param, spread_param, str_param,
-    targets,
+    CommandSpec, bad, bool_or, cmd, f64_or, has_doc, has_selection, has_selection_or_guides, has_text_or_selection, ok, point_param, rect_param,
+    spread_param, str_param, targets,
 };
 use crate::{Result, Session};
 
@@ -166,8 +166,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Apply Attributes (Eyedropper)",
             [],
             None,
-            "{from: id, ids?} — copy fill, stroke, corners, opacity, effects, wrap",
-            has_selection,
+            "{from: id, ids?, target?: fill|stroke} — copy fill, stroke, corners, opacity, effects, wrap; with text selected, no ids or id and no objects selected, the text takes from's fill colour (its stroke colour with target stroke)",
+            has_text_or_selection,
             match_attributes
         ),
         cmd!(
@@ -732,7 +732,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Text Wrap",
             ["Window"],
             Some("Cmd+Alt+W"),
-            "{mode?: none|boundingBox|contour|jumpObject|jumpToNextColumn (boundingBox when absent, unless side, contour, insideEdges or threshold is given; null or those: each object's own, unchanged), offset?: number|[t,l,b,r] (a null side keeps each object's own), invert?: bool, side?: bothSides|leftSide|rightSide|towardsSpine|awayFromSpine|largestArea, contour?: boundingBox|graphicFrame|sameAsClipping|alphaChannel, insideEdges?: bool (alphaChannel: text may enter transparent holes), content?: bool (the placed graphic instead of its frame; default: whether the selection is the frame's content), threshold?: 0..254 (alphaChannel: pixels more opaque count; default 25), ids?}; offset or contour drops an imported custom wrap boundary",
+            "{mode?: none|boundingBox|contour|jumpObject|jumpToNextColumn (boundingBox when absent, unless side, contour, insideEdges or threshold is given; null or those: each object's own, unchanged), offset?: number|[t,l,b,r] (a null side keeps each object's own), invert?: bool, side?: bothSides|leftSide|rightSide|towardsSpine|awayFromSpine|largestArea, contour?: boundingBox|graphicFrame|sameAsClipping|alphaChannel|detectEdges, insideEdges?: bool (alphaChannel, detectEdges: text may enter transparent or light holes), content?: bool (the placed graphic instead of its frame; default: whether the selection is the frame's content), threshold?: 0..254 (alphaChannel: pixels more opaque count; detectEdges: pixels darker than 255 − threshold over white count; default 25), ids?}; offset or contour drops an imported custom wrap boundary",
             has_selection,
             text_wrap
         ),
@@ -1277,7 +1277,7 @@ fn duplicate_placed_with_story_map(
 /// is a field of its own in the exported PDF: viewers treat fields of one name as one field and fill them together.
 /// `names` holds `dst`'s names once read and gains the new ones. Copied fields that shared a name keep sharing one:
 /// the new name is chosen once per old name for the whole copy, so fields linked on purpose stay linked.
-fn rename_copied_fields(dst: &Document, it: &mut Item, names: &mut CopiedFieldNames) {
+pub(in crate::cmd) fn rename_copied_fields(dst: &Document, it: &mut Item, names: &mut CopiedFieldNames) {
     fn has_field(it: &Item) -> bool {
         let mut found = false;
         it.walk(&mut |i| found |= i.form_field.is_some());
@@ -1318,7 +1318,7 @@ fn rename_copied_fields(dst: &Document, it: &mut Item, names: &mut CopiedFieldNa
 /// The form-field names a copy operation works with: `dst`'s own names (read once, when a copy first carries a
 /// field, and gaining each new name) and the new name given to each old name.
 #[derive(Default)]
-pub(super) struct CopiedFieldNames {
+pub(in crate::cmd) struct CopiedFieldNames {
     taken: Option<HashSet<String>>,
     renamed: HashMap<String, String>,
 }
@@ -1331,16 +1331,21 @@ pub(super) fn unique_field_name(name: &str, taken: &HashSet<String>) -> String {
     }
     let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
     let digits = &name[stem.len()..];
-    let (stem, mut n) = match digits.parse::<u64>() {
-        Ok(n) if !digits.is_empty() => (stem.to_string(), n.saturating_add(1)),
-        _ => (format!("{} ", name.trim_end()), 2),
+    let plain = (format!("{} ", name.trim_end()), 2);
+    let (mut stem, mut n) = match digits.parse::<u64>().ok().filter(|_| !digits.is_empty()) {
+        Some(n) => n.checked_add(1).map_or_else(|| plain.clone(), |n| (stem.to_string(), n)),
+        None => plain.clone(),
     };
     loop {
         let candidate = format!("{stem}{n}");
         if !taken.contains(&candidate) {
             return candidate;
         }
-        n += 1;
+        // A counter at u64::MAX continues as "{name} 2", "{name} 3", ...
+        (stem, n) = match n.checked_add(1) {
+            Some(next) => (stem, next),
+            None => plain.clone(),
+        };
     }
 }
 
@@ -1796,16 +1801,22 @@ fn transform_resize(s: &mut Session, p: &Value) -> Result<Value> {
                 // default) unless the frame auto-fits it.
                 let inner = it.xf.inverse() * m * it.xf;
                 bake(it, inner);
-                let r = it.inner_bounds();
-                if let Content::Graphic(g) = &mut it.content
-                    && let Some(xf) = g.fitted(r, g.auto_fit)
-                {
-                    g.xf = xf;
-                }
+                refit(it);
             }
         }
         Ok(json!({"resized": ids.len()}))
     })
+}
+
+/// Fit a frame's placed graphic to the frame again after the frame's path changed, when the frame
+/// has Auto-Fit on.
+fn refit(it: &mut Item) {
+    let r = it.inner_bounds();
+    if let Content::Graphic(g) = &mut it.content
+        && let Some(xf) = g.fitted(r, g.auto_fit)
+    {
+        g.xf = xf;
+    }
 }
 
 /// A Flex Layout container takes the new box (its objects keep their size; the layout places them),
@@ -2201,12 +2212,15 @@ fn transform_set(s: &mut Session, p: &Value) -> Result<Value> {
                 } else {
                     let inner = it.xf.inverse() * m * it.xf;
                     bake(it, inner);
-                    // A pure move carries the placed graphic along; a resize leaves it at its size.
+                    // A pure move carries the placed graphic along; a resize leaves it at its size
+                    // unless the frame auto-fits it.
                     let c = inner.as_coeffs();
                     if let Content::Graphic(g) = &mut it.content
                         && [c[0] - 1.0, c[1], c[2], c[3] - 1.0].iter().all(|v| v.abs() < 1e-9)
                     {
                         g.xf = inner * g.xf;
+                    } else {
+                        refit(it);
                     }
                 }
             }
@@ -2747,9 +2761,16 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| bad("object.textWrap", "unknown side"))?),
         None => None,
     };
-    // Alpha contours use the document's traced image mask; other unsupported contour types are rejected.
+    // Alpha Channel and Detect Edges contours follow an outline the engine traces from the image;
+    // image paths aren't read, so that type is rejected.
     let contour = match p.get("contour").map(|v| serde_json::from_value::<ContourType>(v.clone())) {
-        Some(Ok(c @ (ContourType::BoundingBox | ContourType::GraphicFrame | ContourType::SameAsClipping | ContourType::AlphaChannel))) => Some(c),
+        Some(Ok(
+            c @ (ContourType::BoundingBox
+            | ContourType::GraphicFrame
+            | ContourType::SameAsClipping
+            | ContourType::AlphaChannel
+            | ContourType::DetectEdges),
+        )) => Some(c),
         Some(_) => return Err(bad("object.textWrap", "unsupported contour type")),
         None => None,
     };
@@ -2853,10 +2874,33 @@ fn corner_options(s: &mut Session, p: &Value) -> Result<Value> {
     )
 }
 
-/// `object.matchAttributes`: the selected objects (or `ids`) take `from`'s appearance.
+/// `object.matchAttributes`: the selected objects (or `ids`) take `from`'s appearance. With text
+/// or table cells selected and no `ids` or `id` (the Eyedropper from the Type tool), the text takes
+/// `from`'s fill colour, or its stroke colour with `target: "stroke"`.
 pub(super) fn match_attributes(s: &mut Session, p: &Value) -> Result<Value> {
-    let from = super::id_param(p, "from").ok_or_else(|| bad("object.matchAttributes", "missing from"))?;
+    const ID: &str = "object.matchAttributes";
+    let from = super::id_param(p, "from").ok_or_else(|| bad(ID, "missing from"))?;
     let src = s.doc()?.doc.item(from).cloned().ok_or(designcraft_doc::DocError::NoItem(from))?;
+    let st = s.doc()?;
+    if p.get("ids").is_none()
+        && p.get("id").is_none()
+        && st.selection.items.is_empty()
+        && (st.selection.text.is_some() || st.selection.cells.is_some())
+    {
+        let stroke = str_param(p, "target") == Some("stroke");
+        let (swatch, tint) = if stroke { (&src.stroke.swatch, src.stroke.tint) } else { (&src.fill.swatch, src.fill.tint) };
+        // A stroke of no weight shows nothing to pick up.
+        if swatch.is_empty() || (if stroke { src.stroke.is_none() } else { src.fill.is_none() }) {
+            return Err(bad(ID, if stroke { "the clicked object has no stroke colour" } else { "the clicked object has no fill colour" }));
+        }
+        // A shape can still name a deleted swatch; say so here, not as the text command's error.
+        if st.doc.swatch(swatch).is_none() {
+            let which = if stroke { "stroke" } else { "fill" };
+            return Err(bad(ID, format!("the clicked object's {which} swatch `{swatch}` is no longer in the document")));
+        }
+        let attrs = if stroke { json!({"stroke": swatch, "strokeTint": tint}) } else { json!({"fill": swatch, "fillTint": tint}) };
+        return crate::cmd::text::format_chars(s, &attrs);
+    }
     set_flag(
         s,
         p,
@@ -3601,6 +3645,9 @@ fn gap_move(s: &mut Session, p: &Value) -> Result<Value> {
                 } else {
                     let inner = it.xf.inverse() * m * it.xf;
                     bake(it, inner);
+                    if to != b {
+                        refit(it);
+                    }
                 }
                 n += 1;
             }
@@ -6471,6 +6518,35 @@ mod fitting_tests {
         let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc)).unwrap();
         let g = back.spreads.iter().flat_map(|sp| sp.items.iter()).find_map(|i| i.graphic().cloned()).unwrap();
         assert_eq!(g.auto_fit, designcraft_doc::Fitting::FillProportionally);
+    }
+
+    /// The W and H fields and a moved gap resize a frame as its handles do: with Auto-Fit on, the
+    /// picture follows the frame.
+    #[test]
+    fn auto_fit_follows_the_width_and_height_fields_and_a_moved_gap() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("frame.create", &json!({"rect": [100, 520, 700, 620]})).unwrap();
+        let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+        s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(&png), "name": "p.png", "frame": f})).unwrap();
+        s.execute("object.fittingOptions", &json!({"ids": [f], "autoFit": true, "fitting": "fillProportionally"})).unwrap();
+        // Fill Proportionally: the picture covers the frame and meets it on one axis.
+        let fills = |s: &Session| {
+            let it = s.doc().unwrap().doc.item(ItemId(f)).unwrap().clone();
+            let g = it.graphic().unwrap();
+            let (fr, c) = (it.bounds(), it.xf.transform_rect_bbox(g.xf.transform_rect_bbox(Rect::new(0.0, 0.0, g.size.0, g.size.1))));
+            let covers = c.x0 <= fr.x0 + 1e-6 && c.y0 <= fr.y0 + 1e-6 && c.x1 >= fr.x1 - 1e-6 && c.y1 >= fr.y1 - 1e-6;
+            let meets = (c.width() - fr.width()).abs() < 1e-6 || (c.height() - fr.height()).abs() < 1e-6;
+            covers && meets
+        };
+        assert!(fills(&s));
+        s.execute("transform.set", &json!({"ids": [f], "width": 600, "ref": 0})).unwrap();
+        assert!(fills(&s), "after the W field");
+        s.execute("transform.set", &json!({"ids": [f], "height": 400, "ref": 0})).unwrap();
+        assert!(fills(&s), "after the H field");
+        s.execute("gap.move", &json!({"at": [400, 510], "delta": 60})).unwrap();
+        assert!(fills(&s), "after moving the gap beside it");
     }
 
     /// Turning Auto-Fit off by itself keeps a moved picture where it is.

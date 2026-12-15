@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use serde::de::{SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::item::{AutoSize, ContourType, Item, WrapMode};
+use crate::item::{AutoSize, Item};
 
 /// Maximum items per leaf and maximum children per branch node.
 const BRANCH_FACTOR: usize = 64;
@@ -28,7 +28,8 @@ pub struct ItemFlags;
 impl ItemFlags {
     /// Item is a Flex Layout container or contains one in a group.
     pub const FLEX: u8 = 1 << 0;
-    /// Item (or a descendant) is a graphic with an Alpha Channel contour text wrap.
+    /// Item (or a descendant) is a graphic with a contour text wrap traced from its pixels (Alpha
+    /// Channel, Detect Edges).
     pub const ALPHA_WRAP: u8 = 1 << 1;
     /// Item (or a descendant) is a live caption frame.
     pub const LIVE_CAPTION: u8 = 1 << 2;
@@ -44,8 +45,7 @@ fn item_own_flags(it: &Item) -> u8 {
         f |= ItemFlags::FLEX;
     }
     if let Some(g) = it.graphic()
-        && ((it.wrap.mode == WrapMode::Contour && it.wrap.contour == ContourType::AlphaChannel)
-            || (g.wrap.mode == WrapMode::Contour && g.wrap.contour == ContourType::AlphaChannel))
+        && (it.wrap.traced().is_some() || g.wrap.traced().is_some())
     {
         f |= ItemFlags::ALPHA_WRAP;
     }
@@ -1001,7 +1001,7 @@ mod tests {
     use super::*;
     use crate::flex::FlexLayout;
     use crate::ids::{AssetId, ItemId, LayerId, StoryId};
-    use crate::item::{Content, Graphic, LiveCaption, Shape, TextFrame, TextFrameOptions};
+    use crate::item::{Content, ContourType, Graphic, LiveCaption, Shape, TextFrame, TextFrameOptions, WrapMode};
 
     fn dummy(id: u64) -> Arc<Item> {
         Arc::new(Item::new(ItemId(id), LayerId(1), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0))))
