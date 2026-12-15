@@ -288,6 +288,10 @@ fn fill(d: &mut Document, toc: &Toc, width: Option<f64>) -> Result<usize> {
         let st = d.story_mut(toc.story).ok_or(designcraft_doc::DocError::NoStory(toc.story))?;
         let len = st.len();
         st.replace(0..len, &text);
+        // Include the paragraph break so replacing the entire title text leaves its marker.
+        let title_end = toc.title.len();
+        let has_title_break = title_end != 0 && text.as_bytes().get(title_end) == Some(&b'\n');
+        st.generated_toc_title = Some(0..title_end + usize::from(has_title_break));
         // The text takes the format of the old first character: its character style would spread
         // over the whole table (a page number before the first entry, without a title).
         st.format_chars(0..st.len(), |f| f.style = NO_CHAR_STYLE.into());

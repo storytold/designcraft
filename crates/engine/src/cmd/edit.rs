@@ -172,8 +172,7 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
                 let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
                 let r = t.range();
                 let r = r.start.min(st.len())..r.end.min(st.len());
-                st.delete(r.clone());
-                let end = st.insert_story(r.start, &slice);
+                let end = st.replace_with_story(r.clone(), &slice);
                 (end, r)
             };
             if t.cell.is_none() {

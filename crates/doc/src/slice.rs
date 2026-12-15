@@ -60,6 +60,15 @@ impl Story {
         out
     }
 
+    /// Replace a range with a formatted slice, keeping its formatting and payloads.
+    pub fn replace_with_story(&mut self, range: std::ops::Range<usize>, src: &Story) -> usize {
+        self.replace_preserving_toc_title(range, &src.text, |story, range| {
+            let at = range.start;
+            story.delete(range);
+            at..story.insert_story(at, src)
+        })
+    }
+
     /// Insert a slice made by [`Story::extract`] at `pos`, keeping its formatting: the first
     /// pasted paragraph merges into the paragraph at `pos` (it keeps that paragraph's format, as
     /// in InDesign), later paragraphs keep their own formats. Returns the end of the insertion.

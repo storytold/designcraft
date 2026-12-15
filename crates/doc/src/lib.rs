@@ -1398,7 +1398,14 @@ impl Document {
         self.stories.get(&id).map(|s| &**s)
     }
     pub fn story_mut(&mut self, id: StoryId) -> Option<&mut Story> {
-        self.stories.get_mut(&id).map(Arc::make_mut)
+        let story = Arc::make_mut(self.stories.get_mut(&id)?);
+        if story.generated_toc_title.is_none()
+            && let Some(toc) = self.toc.as_ref().filter(|toc| toc.story == id)
+        {
+            // Pin the doubtful legacy paragraph before an edit can move or replace it.
+            story.generated_toc_title = Some(story.toc_title_range(&toc.title));
+        }
+        Some(story)
     }
 
     pub fn swatch(&self, name: &str) -> Option<&Swatch> {

@@ -97,6 +97,7 @@ fn a_track_deleted_heading_takes_no_link() {
 }
 
 #[test]
+// The explicit link belongs to its row. It does not resolve a different row.
 fn a_line_with_its_own_hyperlink_still_takes_its_heading() {
     let mut s = session();
     s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1, "pageNumbers": false})).unwrap();
@@ -104,7 +105,7 @@ fn a_line_with_its_own_hyperlink_still_takes_its_heading() {
     let at = s.doc().unwrap().doc.story(toc).unwrap().text.find("Summary").unwrap();
     s.execute("text.select", &json!({"story": toc.0, "anchor": at, "focus": at + "Summary".len()})).unwrap();
     s.execute("hyperlink.create", &json!({"page": 1})).unwrap();
-    assert_eq!(destinations(&mut s, json!({})), [0, 2]);
+    assert_eq!(destinations(&mut s, json!({})), [0]);
 }
 
 /// A page 1 table of contents for `count` headings on page 2, all at one point size so that they
@@ -115,7 +116,7 @@ fn long_session(count: usize, heading: &str) -> Session {
     style.chars.size = Some(1.0);
     d.styles_mut().paragraph.push(style);
     let layer = d.default_layer();
-    let text = vec![heading; count].join("\n");
+    let text = (0..count).map(|i| format!("{heading} {i}")).collect::<Vec<_>>().join("\n");
     let format = ParaFormat { style: "Heading".into(), ..Default::default() };
     d.add_text_frame(SpreadRef::Doc(1), Rect::new(0.0, 0.0, 400.0, 14_000.0), layer, &text, format).unwrap();
     let mut s = Session::new();
@@ -444,54 +445,62 @@ fn add_row(s: &mut Session, row: &str) {
     s.execute("story.replaceRange", &json!({"story": toc.0, "start": end, "end": end, "text": format!("\n{row}")})).unwrap();
 }
 
-/// Each heading is the destination of one row of the table: a row beyond them has no link.
+/// Both rows identify the same single heading, so both can link to it.
 #[test]
-fn a_copy_of_the_only_row_takes_no_link() {
+fn a_copy_of_the_only_row_links_to_the_same_heading() {
     let mut s = identical_headings(1, false);
     add_row(&mut s, "Summary");
-    assert_eq!(destinations(&mut s, json!({})), [1]);
+    assert_eq!(destinations(&mut s, json!({})), [1, 1]);
 }
 
 #[test]
-fn a_third_row_for_two_headings_of_one_name_takes_no_link() {
+fn a_third_row_for_two_headings_of_one_name_leaves_all_three_without_a_link() {
     let mut s = identical_headings(2, false);
     add_row(&mut s, "Summary");
     for tagged in [false, true] {
-        assert_eq!(destinations(&mut s, json!({"tagged": tagged})), [1, 2], "tagged: {tagged}");
+        assert_eq!(destinations(&mut s, json!({"tagged": tagged})), Vec::<usize>::new(), "tagged: {tagged}");
     }
 }
 
+/// A displayed page number identifies one heading even if the row is copied.
 #[test]
-fn a_copy_of_a_row_with_its_page_number_takes_no_link() {
+fn a_copy_of_a_row_with_its_page_number_keeps_the_same_destination() {
     let mut s = identical_headings(2, true);
     add_row(&mut s, "Summary\t3");
     add_row(&mut s, "Summary\t4");
-    assert_eq!(destinations(&mut s, json!({})), [1, 2]);
+    assert_eq!(destinations(&mut s, json!({})), [1, 2, 2]);
     // The same row twice for one heading.
     let mut s = identical_headings(1, true);
     add_row(&mut s, "Summary\t2");
-    assert_eq!(destinations(&mut s, json!({})), [1]);
+    assert_eq!(destinations(&mut s, json!({})), [1, 1]);
 }
 
-/// The headings go to the rows in order: with a row added in front, the rows from the first take
-/// them and the last has none. The links are where those two rows are, not just two links.
+/// A row added in front of rows that read the same changes which heading each of them would take:
+/// none of them is linked.
 #[test]
-fn the_headings_go_to_the_rows_in_order() {
-    let rows = links(&mut identical_headings(2, false), json!({}));
-    assert_eq!(rows.len(), 2);
+fn a_row_added_in_front_of_rows_that_read_the_same_links_none_of_them() {
     let mut s = identical_headings(2, false);
     let toc = s.doc().unwrap().doc.toc.as_ref().unwrap().story;
     let at = s.doc().unwrap().doc.story(toc).unwrap().text.find("Summary").unwrap();
     s.execute("story.replaceRange", &json!({"story": toc.0, "start": at, "end": at, "text": "Summary\n"})).unwrap();
-    assert_eq!(links(&mut s, json!({})), rows);
+    assert_eq!(destinations(&mut s, json!({})), Vec::<usize>::new());
 }
 
-/// As many rows as headings, in a table nobody has changed, all link.
+/// The numbers resolve the two rows, whose rectangles follow the table’s order.
 #[test]
-fn as_many_rows_as_headings_all_link() {
+fn the_headings_go_to_the_rows_in_order() {
+    let rows = links(&mut identical_headings(2, true), json!({}));
+    assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), [1, 2]);
+    // The first row is the higher one on the page: the top edge of its rectangle is the greater.
+    assert!(rows[0].1[3] > rows[1].1[3], "{rows:?}");
+}
+
+/// Row count cannot disambiguate identical headings. Displayed page numbers can.
+#[test]
+fn row_count_cannot_disambiguate_headings() {
     for (headings, page_numbers) in [(1, false), (2, false), (3, false), (2, true)] {
         let mut s = identical_headings(headings, page_numbers);
-        let expected: Vec<usize> = (1..=headings).collect();
+        let expected: Vec<usize> = if headings == 1 || page_numbers { (1..=headings).collect() } else { Vec::new() };
         assert_eq!(destinations(&mut s, json!({})), expected, "{headings} headings, page numbers: {page_numbers}");
     }
 }
@@ -515,15 +524,21 @@ fn a_row_with_its_page_number_track_deleted_takes_no_link() {
     assert_eq!(destinations(&mut s, json!({})), [2]);
 }
 
-/// A row that is track-deleted is not drawn: it takes no heading, so a row that reads the same
-/// takes the first one.
+/// Removing a row from view leaves the other row just as ambiguous.
 #[test]
 fn a_track_deleted_row_takes_no_heading() {
     let mut s = identical_headings(2, false);
     let toc = s.doc().unwrap().doc.toc.as_ref().unwrap().story;
     let at = s.doc().unwrap().doc.story(toc).unwrap().text.find("Summary").unwrap();
     track_delete(&mut s, at, at + "Summary\n".len());
-    assert_eq!(destinations(&mut s, json!({})), [1]);
+    for params in [json!({}), json!({"tagged": true}), json!({"tagged": true, "standard": "pdfa2b"})] {
+        assert!(destinations(&mut s, params).is_empty());
+    }
+    let mut s = identical_headings(2, true);
+    let toc = s.doc().unwrap().doc.toc.as_ref().unwrap().story;
+    let at = s.doc().unwrap().doc.story(toc).unwrap().text.find("Summary").unwrap();
+    track_delete(&mut s, at, at + "Summary\t2\n".len());
+    assert_eq!(destinations(&mut s, json!({})), [2]);
 }
 
 /// A hyperlink of the document's own on the table's frame, or on a group around it, covers its
@@ -571,4 +586,305 @@ fn headings_in_threaded_frames_link_to_their_own_pages() {
     s.add_document(DocState::new(d, None));
     s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1})).unwrap();
     assert_eq!(destinations(&mut s, json!({})), [1, 2, 3]);
+}
+
+/// A link of the document's own on the frame that holds an anchored table, or on a group around
+/// that frame, covers the table's lines as it covers those of a table on a spread.
+#[test]
+fn a_link_on_the_host_of_an_anchored_table_wins_over_its_lines() {
+    for in_group in [false, true] {
+        let mut s = anchored_session(
+            SpreadRef::Doc(0),
+            |_| {},
+            |s, h, _| {
+                let target = if in_group {
+                    let r = rectangle(s);
+                    group(s, &[h.0, r]).0
+                } else {
+                    h.0
+                };
+                s.execute("hyperlink.create", &json!({"page": 1, "ids": [target]})).unwrap();
+            },
+        );
+        for tagged in [false, true] {
+            assert_eq!(destinations(&mut s, json!({"tagged": tagged})), [0], "group: {in_group}, tagged: {tagged}");
+        }
+    }
+}
+
+/// The title is skipped when the table still has it, even when it reads like an entry, and not
+/// when it has been deleted: then the first line is an entry.
+#[test]
+fn only_a_title_that_is_still_there_is_skipped() {
+    let mut s = session();
+    let toc = s.doc().unwrap().doc.toc.as_ref().unwrap().story;
+    s.execute("story.replaceRange", &json!({"story": toc.0, "start": 0, "end": "Contents\n".len(), "text": ""})).unwrap();
+    assert_eq!(destinations(&mut s, json!({})), [1, 2]);
+    let mut s = identical_headings(1, false);
+    s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1, "title": "Summary", "pageNumbers": false, "replace": true})).unwrap();
+    assert_eq!(destinations(&mut s, json!({})), [1]);
+}
+
+/// A table of contents on page 1 for two `Summary` headings on pages 2 and 3, optional page numbers and
+/// no title, threaded through a frame for each of its two lines. Returns the frames.
+fn two_frame_session(page_numbers: bool) -> (Session, designcraft_doc::ItemId, designcraft_doc::ItemId) {
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: false, ..NewDocument::default() });
+    let style = ParagraphStyle { name: "Heading".into(), ..d.styles.paragraph[0].clone() };
+    d.styles_mut().paragraph.push(style);
+    let layer = d.default_layer();
+    for spread in [1, 2] {
+        let format = ParaFormat { style: "Heading".into(), ..Default::default() };
+        d.add_text_frame(SpreadRef::Doc(spread), Rect::new(50.0, 50.0, 400.0, 200.0), layer, "Summary", format).unwrap();
+    }
+    let mut s = Session::new();
+    s.add_document(DocState::new(d, None));
+    s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1, "pageNumbers": page_numbers, "title": "", "rect": [30, 30, 330, 46]}))
+        .unwrap();
+    let first = table_frame(&s);
+    let (second, _) =
+        doc_mut(&mut s).add_text_frame(SpreadRef::Doc(0), Rect::new(30.0, 100.0, 330.0, 116.0), layer, "", ParaFormat::default()).unwrap();
+    doc_mut(&mut s).thread(first, second).unwrap();
+    (s, first, second)
+}
+
+/// Hiding the first row does not make the remaining row unambiguous.
+#[test]
+fn a_line_in_a_hidden_frame_takes_no_heading() {
+    let (mut s, first, _) = two_frame_session(false);
+    doc_mut(&mut s).item_mut(first).unwrap().hidden = true;
+    for params in [json!({}), json!({"tagged": true}), json!({"tagged": true, "standard": "pdfa2b"})] {
+        assert!(destinations(&mut s, params).is_empty());
+    }
+    let (mut s, first, _) = two_frame_session(true);
+    assert_eq!(destinations(&mut s, json!({})), [1, 2]);
+    doc_mut(&mut s).item_mut(first).unwrap().hidden = true;
+    assert_eq!(destinations(&mut s, json!({})), [2]);
+}
+
+/// Explicit text links and cross-references find their text where they always did: the stricter
+/// placement of the table's own links (an anchored frame whose host is not drawn has none) does
+/// not apply to them.
+#[test]
+fn an_explicit_link_on_the_table_keeps_its_place_when_a_frame_is_anchored_in_an_unprinted_host() {
+    let (mut s, first, _) = two_frame_session(false);
+    let layer = s.doc().unwrap().doc.default_layer();
+    let (_, host) =
+        doc_mut(&mut s).add_text_frame(SpreadRef::Doc(0), Rect::new(20.0, 300.0, 500.0, 700.0), layer, "Host ", ParaFormat::default()).unwrap();
+    let toc = s.doc().unwrap().doc.toc.as_ref().unwrap().story;
+    s.execute("text.select", &json!({"story": toc.0, "anchor": 0, "focus": 4})).unwrap();
+    s.execute("hyperlink.create", &json!({"page": 1})).unwrap();
+    s.execute("anchored.insert", &json!({"ids": [first.0], "story": host.0})).unwrap();
+    let host_frame = s.doc().unwrap().doc.story(host).unwrap().frames[0];
+    doc_mut(&mut s).item_mut(host_frame).unwrap().nonprinting = true;
+    // The explicit link survives. The other row still matches two headings.
+    assert_eq!(destinations(&mut s, json!({})), [0]);
+}
+
+/// A line whose heading is on a page that is not exported gets no link; the others go to where
+/// their pages are in the file.
+#[test]
+fn a_heading_on_a_page_that_is_not_exported_takes_no_link() {
+    let mut s = session();
+    assert_eq!(destinations(&mut s, json!({"pages": "1,3"})), [1]);
+}
+
+#[test]
+fn deleting_a_title_identical_to_the_first_entry_keeps_the_unique_link() {
+    // Removing the title exposes the first entry. Its text still needs a unique match.
+    for (heading_count, expected) in [(1, vec![1]), (2, Vec::new())] {
+        let mut s = identical_headings(heading_count, false);
+        s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1, "title": "Summary", "pageNumbers": false, "replace": true})).unwrap();
+        let toc = s.doc().unwrap().doc.toc.as_ref().unwrap().story;
+        s.execute("story.replaceRange", &json!({"story": toc.0, "start": 0, "end": "Summary\n".len(), "text": ""})).unwrap();
+        for params in [json!({}), json!({"tagged": true}), json!({"tagged": true, "standard": "pdfa2b"})] {
+            assert_eq!(destinations(&mut s, params), expected);
+        }
+    }
+}
+
+#[test]
+fn a_copy_cannot_take_the_place_of_a_deleted_entry_after_title_removal() {
+    let mut s = identical_headings(3, false);
+    s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1, "title": "Contents", "pageNumbers": false, "replace": true})).unwrap();
+    let toc = s.doc().unwrap().doc.toc.as_ref().unwrap().story;
+    let title_end = "Contents\n".len();
+    s.execute("story.replaceRange", &json!({"story": toc.0, "start": title_end, "end": title_end + "Summary\n".len(), "text": ""})).unwrap();
+    add_row(&mut s, "Summary");
+    s.execute("story.replaceRange", &json!({"story": toc.0, "start": 0, "end": title_end, "text": ""})).unwrap();
+    // The surviving text and the copy all match more than one heading.
+    for params in [json!({}), json!({"tagged": true}), json!({"tagged": true, "standard": "pdfa2b"})] {
+        assert_eq!(destinations(&mut s, params), Vec::<usize>::new());
+    }
+}
+
+#[test]
+fn deleting_the_middle_of_three_same_name_entries_leaves_ambiguous_rows() {
+    let mut s = identical_headings(3, false);
+    let toc = s.doc().unwrap().doc.toc.as_ref().unwrap().story;
+    let start = "Contents\nSummary\n".len();
+    s.execute("story.replaceRange", &json!({"story": toc.0, "start": start, "end": start + "Summary\n".len(), "text": ""})).unwrap();
+    // Deleting the middle row still leaves three matching headings.
+    assert!(destinations(&mut s, json!({})).is_empty());
+}
+
+#[test]
+fn identical_byte_replacement_keeps_generated_links() {
+    // An identical edit preserves the match. Two headings without numbers remain ambiguous.
+    for (page_numbers, expected) in [(true, vec![1, 2]), (false, Vec::new())] {
+        let mut s = identical_headings(2, page_numbers);
+        let toc = s.doc().unwrap().doc.toc.as_ref().unwrap().story;
+        let original = s.doc().unwrap().doc.story(toc).unwrap().text.clone();
+        let at = original.find("Summary").unwrap() + 1;
+        let params = [json!({}), json!({"tagged": true}), json!({"tagged": true, "standard": "pdfa2b"})];
+        for p in &params {
+            assert_eq!(destinations(&mut s, p.clone()), expected);
+        }
+        s.execute("story.replaceRange", &json!({"story": toc.0, "start": at, "end": at + 1, "text": &original[at..at + 1]})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.story(toc).unwrap().text, original);
+        let got: Vec<_> = params.into_iter().map(|p| destinations(&mut s, p)).collect();
+        assert_eq!(got, vec![expected; 3]);
+    }
+}
+
+#[test]
+fn identical_byte_replacement_with_formatted_paste_keeps_its_link() {
+    // An identical edit preserves the match. Two headings without numbers remain ambiguous.
+    for (page_numbers, expected) in [(true, vec![1, 2]), (false, Vec::new())] {
+        let mut s = identical_headings(2, page_numbers);
+        let toc = s.doc().unwrap().doc.toc.as_ref().unwrap().story;
+        let original = s.doc().unwrap().doc.story(toc).unwrap().text.clone();
+        let at = original.find("Summary").unwrap();
+        s.execute("text.select", &json!({"story": toc.0, "anchor": at, "focus": at + "Summary".len()})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        assert_eq!(s.execute("edit.paste", &json!({})).unwrap()["formatted"], true);
+        assert_eq!(s.doc().unwrap().doc.story(toc).unwrap().text, original);
+        assert_eq!(destinations(&mut s, json!({})), expected);
+    }
+}
+
+#[test]
+fn replacing_a_heading_with_a_lookalike_leaves_the_other_heading_unambiguous() {
+    let mut s = identical_headings(2, false);
+    let heading = s.doc().unwrap().doc.stories.iter().filter(|(_, story)| story.text == "Summary").map(|(id, _)| *id).min_by_key(|id| id.0).unwrap();
+    // Cyrillic Dze resembles an ASCII S but is different text. Both existing rows
+    // now identify the sole remaining ASCII heading, on page 3.
+    s.execute("story.replaceRange", &json!({"story": heading.0, "start": 0, "end": 1, "text": "Ѕ"})).unwrap();
+    for params in [json!({}), json!({"tagged": true}), json!({"tagged": true, "standard": "pdfa2b"})] {
+        assert_eq!(destinations(&mut s, params), [2, 2]);
+    }
+}
+
+#[test]
+fn deleting_title_and_first_entry_leaves_the_unique_heading_link() {
+    // The deleted first entry and the copy at the end used to shift the links
+    // for the group of identical headings in seed 466.
+    let mut s = identical_headings(4, false);
+    let distinct = s.doc().unwrap().doc.stories.iter().filter(|(_, story)| story.text == "Summary").map(|(id, _)| *id).max_by_key(|id| id.0).unwrap();
+    s.execute("story.replaceRange", &json!({"story": distinct.0, "start": 0, "end": 7, "text": "Beta"})).unwrap();
+    s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1, "title": "Summary", "pageNumbers": false, "replace": true})).unwrap();
+    let toc = s.doc().unwrap().doc.toc.as_ref().unwrap().story;
+    s.execute("story.replaceRange", &json!({"story": toc.0, "start": 0, "end": "Summary\nSummary\n".len(), "text": ""})).unwrap();
+    add_row(&mut s, "Summary");
+    for params in [json!({}), json!({"tagged": true}), json!({"tagged": true, "standard": "pdfa2b"})] {
+        assert_eq!(destinations(&mut s, params), [4]);
+    }
+}
+
+#[test]
+fn heading_whitespace_cannot_hide_a_second_match() {
+    let mut s = identical_headings(2, false);
+    let heading = s.doc().unwrap().doc.stories.iter().filter(|(_, story)| story.text == "Summary").map(|(id, _)| *id).min_by_key(|id| id.0).unwrap();
+    s.execute("story.replaceRange", &json!({"story": heading.0, "start": 7, "end": 7, "text": " ".repeat(5000)})).unwrap();
+    // TOC generation trims both headings to "Summary". The long source
+    // paragraph still makes the short row ambiguous.
+    assert!(destinations(&mut s, json!({})).is_empty());
+}
+
+#[test]
+fn an_edited_title_matching_an_entry_keeps_only_its_explicit_link() {
+    let mut s = identical_headings(1, false);
+    s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1, "title": "Contents", "pageNumbers": false, "replace": true})).unwrap();
+    let toc = s.doc().unwrap().doc.toc.as_ref().unwrap().story;
+    let modes = [json!({}), json!({"tagged": true}), json!({"tagged": true, "standard": "pdfa2b"})];
+    let entries = modes.each_ref().map(|params| links(&mut s, params.clone()));
+    assert!(entries.iter().all(|annotations| annotations.len() == 1 && annotations[0].0 == 1));
+
+    s.execute("story.replaceRange", &json!({"story": toc.0, "start": 0, "end": "Contents".len(), "text": "Summary"})).unwrap();
+    for (params, entry) in modes.iter().zip(entries) {
+        assert_eq!(links(&mut s, params.clone()), entry);
+    }
+
+    s.execute("text.select", &json!({"story": toc.0, "anchor": 0, "focus": "Summary".len()})).unwrap();
+    s.execute("hyperlink.create", &json!({"page": 1})).unwrap();
+    for params in modes {
+        let mut annotations = links(&mut s, params);
+        annotations.sort_by(|a, b| b.1[1].total_cmp(&a.1[1]));
+        assert_eq!(annotations.iter().map(|(page, _)| *page).collect::<Vec<_>>(), [0, 1]);
+    }
+}
+
+#[test]
+fn freds_inserted_first_row_leaves_only_the_explicit_link() {
+    let mut s = identical_headings(2, false);
+    let toc = s.doc().unwrap().doc.toc.as_ref().unwrap().story;
+    let at = s.doc().unwrap().doc.story(toc).unwrap().text.find("Summary").unwrap();
+    s.execute("story.replaceRange", &json!({"story": toc.0, "start": at, "end": at, "text": "Summary\n"})).unwrap();
+    let last = at + 2 * "Summary\n".len();
+    s.execute("text.select", &json!({"story": toc.0, "anchor": last, "focus": last + "Summary".len()})).unwrap();
+    s.execute("hyperlink.create", &json!({"page": 1})).unwrap();
+    for params in [json!({}), json!({"tagged": true}), json!({"tagged": true, "standard": "pdfa2b"})] {
+        assert_eq!(destinations(&mut s, params), [0]);
+    }
+}
+
+#[test]
+fn legacy_title_edited_to_match_the_first_entry() {
+    check_replaced_title(true, "Contents");
+}
+
+#[test]
+fn replacing_the_title_paragraph_keeps_it_out_of_the_links() {
+    check_replaced_title(false, "Contents\n");
+}
+
+fn check_replaced_title(legacy: bool, removed: &str) {
+    let mut s = identical_headings(1, false);
+    s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1, "title": "Contents", "pageNumbers": false, "replace": true})).unwrap();
+    let toc = s.doc().unwrap().doc.toc.as_ref().unwrap().story;
+    if legacy {
+        let mut serialized = serde_json::to_value(&s.doc().unwrap().doc).unwrap();
+        serialized["stories"][toc.0.to_string()].as_object_mut().unwrap().remove("generatedTocTitle");
+        s = Session::new();
+        s.add_document(DocState::new(serde_json::from_value(serialized).unwrap(), None));
+    }
+    let replacement = if removed.ends_with('\n') { "Summary\n" } else { "Summary" };
+    s.execute("story.replaceRange", &json!({"story": toc.0, "start": 0, "end": removed.len(), "text": replacement})).unwrap();
+
+    check_entry_link_on_edited_table(&mut s, toc);
+}
+
+fn check_entry_link_on_edited_table(s: &mut Session, toc: designcraft_doc::StoryId) {
+    // Render the same edited document with only an explicit link on the entry. This
+    // measures the correct rectangle even if editing the title changed the layout.
+    let mut reference = Session::new();
+    reference.add_document(DocState::new(s.doc().unwrap().doc.as_ref().clone(), None));
+    let entry = reference.doc().unwrap().doc.story(toc).unwrap().para_ranges()[1].clone();
+    reference.execute("text.select", &json!({"story": toc.0, "anchor": entry.start, "focus": entry.end})).unwrap();
+    reference.execute("hyperlink.create", &json!({"page": 2})).unwrap();
+    doc_mut(&mut reference).toc = None;
+    for params in [json!({}), json!({"tagged": true}), json!({"tagged": true, "standard": "pdfa2b"})] {
+        let expected = links(&mut reference, params.clone());
+        assert_eq!(expected.len(), 1);
+        assert_eq!(expected[0].0, 1);
+        assert_eq!(links(s, params), expected);
+    }
+}
+
+#[test]
+fn replacing_a_whole_table_with_its_own_text_keeps_its_entry_links() {
+    let mut s = identical_headings(1, false);
+    let toc = s.doc().unwrap().doc.toc.as_ref().unwrap().story;
+    let original = s.doc().unwrap().doc.story(toc).unwrap().text.clone();
+    s.execute("story.replaceRange", &json!({"story": toc.0, "start": 0, "end": original.len(), "text": original})).unwrap();
+    check_entry_link_on_edited_table(&mut s, toc);
 }

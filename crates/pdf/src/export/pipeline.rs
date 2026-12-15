@@ -294,6 +294,7 @@ fn export_with_form_fields(
     let toc_links = if opts.standard.is_pdfx() { Default::default() } else { crate::links::toc_links(doc, cache) };
     // Link annotations on tagged text by (story, paragraph), for the structure tree.
     let mut link_tags: HashMap<(designcraft_doc::StoryId, usize), Vec<Identifier>> = HashMap::new();
+    let page_sheets = crate::links::PageSheets::new(doc, &sheets);
     for (sheet_idx, sh) in sheets.iter().enumerate() {
         let size = Size::from_wh(sh.media.width().max(1.0) as f32, sh.media.height().max(1.0) as f32).ok_or(PdfError::NoPages)?;
         let local = |r: Rect| {
@@ -325,7 +326,7 @@ fn export_with_form_fields(
         }
         s.pop();
         s.finish();
-        let (plain, linked) = crate::links::annotations(doc, cache, &sheets, sheet_idx, &toc_links);
+        let (plain, linked) = crate::links::annotations(doc, cache, &sheets, sheet_idx, &toc_links, &page_sheets);
         for a in plain {
             page.add_annotation(a);
         }
