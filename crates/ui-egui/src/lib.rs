@@ -229,7 +229,7 @@ pub struct DesignApp {
     pub(crate) preflight: preflight_worker::State,
     pub canvas_rect: Option<egui::Rect>,
     /// The Color Picker eyedropper's screen pick: one at a time, ticked and shown once per pass.
-    pub(crate) screen_pick: craft_color_ui::ui::ScreenPick,
+    pub(crate) screen_pick: screen_picker::Picks,
     /// Window › Arrange › Split Window: two views of the document side by side.
     pub split: bool,
     /// Window › Arrange › New Window: the second view in its own window (pane 1).

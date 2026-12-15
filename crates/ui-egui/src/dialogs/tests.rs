@@ -2618,6 +2618,12 @@ fn the_color_pickers_eyedropper_click_samples_the_screen_into_an_rgb_swatch() {
     for (got, want) in [r, g, b].iter().zip([sample.r, sample.g, sample.b]) {
         assert!((got - want).abs() < 1.0 / 255.0, "{:?} vs {sample:?}", [r, g, b]);
     }
+    // A pick asked for by a picker that another replaces before the capture starts is dropped.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Sample color from the screen").click();
+    h.run_steps(1);
+    h.state_mut().ui.dialog = Some(Dialog::new("colorPicker", json!({"target": "fill", "hex": "#000000", "model": "rgb", "rgb": [0, 0, 0]})));
+    h.run_steps(4);
+    assert_eq!(h.state().ui.dialog.as_ref().expect("the new picker is open").s("hex"), "#000000", "the new picker keeps its colour");
 }
 
 /// The Color Picker laid out as InDesign's: a field and a slider for the component whose radio

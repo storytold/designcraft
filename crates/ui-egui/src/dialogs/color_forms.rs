@@ -230,7 +230,7 @@ fn color_picker(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
     }
     if let Some(gesture) = out.screen_pick {
         // A click, or a release outside the app's windows, starts a screen capture; its colour arrives later.
-        let _ = crate::screen_picker::hold(app, ui.ctx(), SCREEN_PICK_OWNER, gesture);
+        crate::screen_picker::hold(app, ui.ctx(), d, SCREEN_PICK_OWNER, gesture);
         // The eyedropper takes nothing let go over the picker itself, though a page may lie under it.
         if let ScreenPickGesture::Released { at, .. } = gesture
             && !out.response.rect.contains(at)
