@@ -92,8 +92,8 @@ fn move_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     let copied = s.execute(COPY, &json!({"document": from, "pages": pages, "before": at}));
     s.set_active(from);
     let copied = copied?;
-    if delete {
-        s.execute("layout.pages.delete", &json!({"pages": pages}))?;
+    if delete && let Err(e) = s.execute("layout.pages.delete", &json!({"pages": pages})) {
+        return Err(bad(MOVE, format!("the pages were copied to the other document but not deleted here: {e}")));
     }
     Ok(json!({"document": to, "page": copied["page"], "pages": copied["pages"]}))
 }
@@ -118,9 +118,10 @@ pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: 
     if let Some(&gone) = pages.iter().find(|&&p| p >= src.page_count()) {
         return Err(bad(COPY, format!("no page {gone} in that document")));
     }
-    // The copies are made from a version of `src` whose objects name this document's layers.
+    // The copies are made from a version of `src` whose copied objects name this document's layers.
+    let copied_parents = parents_to_copy(d, src, &pages);
     let mut src = src.clone();
-    adopt_layers(d, &mut src);
+    adopt_layers(d, &mut src, &pages, &copied_parents);
     let src = &src;
     let (parents, parent_items) = adopt_parents(d, src, &pages)?;
 
@@ -133,15 +134,17 @@ pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: 
         copies.push((abs, id));
     }
     for &(abs, id) in &copies {
-        let (Some(from), Some((si, pi))) = (src.page(abs), page_loc_by_id(d, id)) else { continue };
-        let sp = Arc::make_mut(&mut d.spreads[si]);
-        let pg = &mut sp.pages[pi];
+        let Some(from) = src.page(abs) else { continue };
+        // The other pages of its spread keep their objects and guides when its width changes.
+        if let Some((si, pi)) = page_loc_by_id(d, id) {
+            super::pages::resize_spread_page(d, SpreadRef::Doc(si), pi, Some(from.width), Some(from.height), 0);
+        }
+        let Some((si, pi)) = page_loc_by_id(d, id) else { continue };
+        let pg = &mut Arc::make_mut(&mut d.spreads[si]).pages[pi];
         let columns = pg.columns_from(from);
-        (pg.width, pg.height, pg.margins, pg.local_margins, pg.columns, pg.liquid) =
-            (from.width, from.height, from.margins, from.local_margins, columns, from.liquid);
+        (pg.margins, pg.local_margins, pg.columns, pg.liquid) = (from.margins, from.local_margins, columns, from.liquid);
         (pg.show_parent_items, pg.transition, pg.view_rotation) = (from.show_parent_items, from.transition.clone(), from.view_rotation);
         pg.overridden = from.overridden.iter().filter_map(|i| parent_items.get(i).copied()).collect();
-        sp.relayout();
     }
     // Guides and objects once every copy has its final place on its spread.
     let mut placed = Vec::new();
@@ -167,7 +170,8 @@ pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: 
         }
     }
     let mut roots = new;
-    roots.extend(parent_items.values().copied());
+    let copies_of_parents: HashSet<SpreadId> = copied_parents.iter().filter_map(|id| parents.get(id).copied()).collect();
+    roots.extend(d.parents.iter().filter(|sp| copies_of_parents.contains(&sp.id)).flat_map(|sp| sp.items.iter().map(|it| it.id)));
     adopt_styles(d, src, &roots)?;
     copies
         .first()
@@ -190,36 +194,86 @@ fn page_loc_by_id(d: &Document, id: PageId) -> Option<(usize, usize)> {
     d.spreads.iter().enumerate().find_map(|(si, sp)| sp.pages.iter().position(|pg| pg.id == id).map(|pi| (si, pi)))
 }
 
-/// Give `d` the layers of `src` it has no layer of the same name for (above its own, in their
-/// order), and point the objects of `src` at the layer of their layer's name in `d`.
-fn adopt_layers(d: &mut Document, src: &mut Document) {
+/// Point the objects of `src` that are copied into `d` (on the spreads of `pages`, on the parents
+/// `parents`, and anchored in their text) at the layer of their layer's name in `d`, adding the
+/// layers they use that `d` has none of that name for (above its own, in `src`'s order).
+fn adopt_layers(d: &mut Document, src: &mut Document, pages: &[usize], parents: &[SpreadId]) {
+    let theirs = src.layers.clone();
     let mut map: HashMap<LayerId, LayerId> = HashMap::new();
-    let mut added = Vec::new();
-    for l in &src.layers {
-        match d.layers.iter().find(|m| m.name == l.name) {
-            Some(m) => {
-                map.insert(l.id, m.id);
-            }
+    let mut added: Vec<(usize, designcraft_doc::Layer)> = Vec::new();
+    let fallback = d.default_layer();
+    let mut layer_of = |l: LayerId, d: &mut Document| -> LayerId {
+        if let Some(m) = map.get(&l) {
+            return *m;
+        }
+        let Some((k, layer)) = theirs.iter().enumerate().find(|(_, x)| x.id == l) else { return fallback };
+        let m = match d.layers.iter().find(|m| m.name == layer.name) {
+            Some(m) => m.id,
             None => {
                 let id = LayerId(d.alloc());
-                map.insert(l.id, id);
-                added.push(designcraft_doc::Layer { id, ..l.clone() });
+                added.push((k, designcraft_doc::Layer { id, ..layer.clone() }));
+                id
             }
+        };
+        map.insert(l, m);
+        m
+    };
+    let mut stories: Vec<StoryId> = Vec::new();
+    let mut remap = |it: &mut Item, d: &mut Document, stories: &mut Vec<StoryId>| {
+        walk_mut(
+            it,
+            &mut |i| {
+                i.layer = layer_of(i.layer, d);
+                if let Content::Text(tf) = &i.content {
+                    stories.push(tf.story);
+                }
+            },
+            0,
+        );
+    };
+    let spreads: BTreeSet<usize> = pages.iter().filter_map(|&p| src.page_loc(p).map(|(si, _)| si)).collect();
+    let parents: Vec<usize> = parents.iter().filter_map(|id| src.parent_index(*id)).collect();
+    let copied = spreads.iter().map(|&si| (false, si)).chain(parents.iter().map(|&k| (true, k)));
+    for (parent, k) in copied {
+        let Some(sp) = (if parent { src.parents.get_mut(k) } else { src.spreads.get_mut(k) }) else { continue };
+        for it in &mut Arc::make_mut(sp).items {
+            remap(Arc::make_mut(it), d, &mut stories);
         }
     }
-    d.layers.splice(0..0, added);
-    let fallback = d.default_layer();
-    for sp in src.spreads.iter_mut().chain(src.parents.iter_mut()) {
-        for it in &mut Arc::make_mut(sp).items {
-            walk_mut(Arc::make_mut(it), &mut |i| i.layer = map.get(&i.layer).copied().unwrap_or(fallback), 0);
+    let mut seen: HashSet<StoryId> = HashSet::new();
+    while let Some(sid) = stories.pop() {
+        if !seen.insert(sid) {
+            continue;
         }
+        let Some(st) = src.story_mut(sid) else { continue };
+        let mut found = Vec::new();
+        story_items_mut(st, &mut |it| remap(it, d, &mut found), 0);
+        stories.extend(found);
+    }
+    added.sort_by_key(|(k, _)| *k);
+    d.layers.splice(0..0, added.into_iter().map(|(_, l)| l));
+}
+
+/// Change the objects anchored in `st`, in its tables and in its notes, down to [`MAX_DEPTH`] levels.
+fn story_items_mut(st: &mut Story, f: &mut impl FnMut(&mut Item), depth: usize) {
+    for o in &mut st.objects {
+        f(&mut Arc::make_mut(o).item);
+    }
+    if depth >= MAX_DEPTH {
+        return;
+    }
+    for t in st.tables.values_mut() {
+        for c in &mut Arc::make_mut(t).cells {
+            story_items_mut(&mut c.text, f, depth + 1);
+        }
+    }
+    for n in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
+        story_items_mut(&mut Arc::make_mut(n).text, f, depth + 1);
     }
 }
 
-/// Give `d` the parents the pages `pages` of `src` use, and the parents those are based on: the
-/// parent of the same name in `d`, or a copy (with its objects) under a free prefix. Returns the
-/// parent each of `src` is in `d`, and the copy of each copied parent object.
-fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize]) -> Result<(HashMap<SpreadId, SpreadId>, HashMap<ItemId, ItemId>)> {
+/// The parents the pages `pages` of `src` use, and the parents those are based on.
+fn needed_parents(src: &Document, pages: &[usize]) -> BTreeSet<SpreadId> {
     let mut todo: Vec<SpreadId> = pages.iter().filter_map(|&abs| src.page(abs).and_then(|pg| pg.parent)).collect();
     let mut needed: BTreeSet<SpreadId> = BTreeSet::new();
     while let Some(id) = todo.pop() {
@@ -230,12 +284,47 @@ fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize]) -> Result<(H
         todo.extend(sp.parent.as_ref().and_then(|info| info.based_on));
         todo.extend(sp.pages.iter().filter_map(|pg| pg.parent));
     }
+    needed
+}
+
+/// The parent of `d` labelled as parent `sp` of another document is.
+fn same_parent<'a>(d: &'a Document, sp: &designcraft_doc::Spread) -> Option<&'a Arc<designcraft_doc::Spread>> {
+    let label = sp.parent.as_ref()?.label();
+    d.parents.iter().find(|p| p.parent.as_ref().is_some_and(|i| i.label() == label))
+}
+
+/// The parents of `src` that pages `pages` need and `d` has none of the same name for.
+fn parents_to_copy(d: &Document, src: &Document, pages: &[usize]) -> Vec<SpreadId> {
+    let needed = needed_parents(src, pages);
+    src.parents.iter().filter(|sp| needed.contains(&sp.id) && sp.parent.is_some() && same_parent(d, sp).is_none()).map(|sp| sp.id).collect()
+}
+
+/// Give `d` the parents the pages `pages` of `src` use, and the parents those are based on: the
+/// parent of the same name in `d`, or a copy (with its objects) under a free prefix. Returns the
+/// parent each of `src` is in `d`, and the copy of each copied parent object.
+fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize]) -> Result<(HashMap<SpreadId, SpreadId>, HashMap<ItemId, ItemId>)> {
+    let needed = needed_parents(src, pages);
     let mut map = HashMap::new();
     let mut copied = Vec::new();
+    let mut items = HashMap::new();
     for sp in src.parents.iter().filter(|sp| needed.contains(&sp.id)) {
         let Some(info) = &sp.parent else { continue };
-        if let Some(same) = d.parents.iter().find(|p| p.parent.as_ref().is_some_and(|i| i.label() == info.label())) {
+        if let Some(same) = same_parent(d, sp) {
             map.insert(sp.id, same.id);
+            // Its objects are the ones of the same kind in the same place, so local overrides
+            // keep hiding theirs.
+            let mut free: Vec<&Arc<Item>> = same.items.iter().collect();
+            for it in &sp.items {
+                let (b, kind) = (it.bounds(), std::mem::discriminant(&it.content));
+                let near = |m: &&Arc<Item>| {
+                    let c = m.bounds();
+                    std::mem::discriminant(&m.content) == kind
+                        && [(c.x0, b.x0), (c.y0, b.y0), (c.x1, b.x1), (c.y1, b.y1)].iter().all(|(p, q)| (p - q).abs() < 0.5)
+                };
+                if let Some(k) = free.iter().position(near) {
+                    items.insert(it.id, free.remove(k).id);
+                }
+            }
             continue;
         }
         let mut copy = designcraft_doc::Spread::clone(sp);
@@ -254,7 +343,6 @@ fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize]) -> Result<(H
         d.parents.push(Arc::new(copy));
     }
     // Bases and parent pages follow the map; overrides of a base that isn't copied are dropped.
-    let mut items = HashMap::new();
     for &(from, at) in &copied {
         let Some(sp) = src.parent_index(from).and_then(|i| src.parents.get(i)) else { continue };
         let ids: Vec<ItemId> = sp.items.iter().map(|it| it.id).collect();

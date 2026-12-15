@@ -25,7 +25,7 @@ fn text_on(d: &Document, page: usize, text: &str) -> Option<designcraft_doc::Ite
         .find(|id| d.item(*id).and_then(|it| it.text_frame()).and_then(|tf| d.story(tf.story)).is_some_and(|st| st.text.starts_with(text)))
 }
 
-/// Two documents of single pages: the first (3 pages) has, on its second page, text in a style
+/// Two documents of single pages, of 3 and 2 pages. The first has, on its second page, text in a style
 /// the second lacks and in one the second defines differently, on a layer and under a parent the
 /// second lacks.
 fn two_documents() -> Session {
@@ -105,4 +105,33 @@ fn moving_every_page_is_refused_but_copying_them_is_not() {
     assert!(s.documents().iter().zip(&before).all(|(st, d)| std::sync::Arc::ptr_eq(&st.doc, d)));
     s.execute("layout.pages.moveToDocument", &json!({"pages": "all", "document": 1, "deleteAfterMoving": false})).unwrap();
     assert_eq!((s.documents()[0].doc.page_count(), s.documents()[1].doc.page_count()), (3, 5));
+}
+
+/// A page wider than the other document's moves in beside one of its pages: that page's objects
+/// stay on it.
+#[test]
+fn a_wider_page_keeps_its_neighbours_objects_on_their_page() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    s.edit(|d, _| {
+        crate::cmd::layout::resize_pages(d, &[2], Some(792.0), None);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.new", &json!({"pages": 3, "facingPages": true})).unwrap();
+    s.edit(|d, _| {
+        let (si, pi) = d.page_loc(1).unwrap();
+        let b = d.spreads[si].pages[pi].bounds();
+        d.add_text_frame(SpreadRef::Doc(si), Rect::new(b.x0 + 72.0, 72.0, b.x0 + 200.0, 200.0), d.default_layer(), "Stays", ParaFormat::default())?;
+        Ok(())
+    })
+    .unwrap();
+    s.set_active(0);
+    s.execute("layout.pages.moveToDocument", &json!({"pages": [1], "document": 1, "before": 1})).unwrap();
+    let d = &s.documents()[1].doc;
+    let moved = d.page(1).unwrap();
+    assert!(moved.width > d.page(2).unwrap().width, "the page kept its width");
+    let stays = text_on(d, 2, "Stays").expect("the neighbour's object is still on the neighbour");
+    let (page, frame) = (d.page(2).unwrap().bounds(), d.item(stays).unwrap().bounds());
+    assert!(frame.x0 >= page.x0 && frame.x1 <= page.x1, "inside its page: {frame:?} in {page:?}");
 }
