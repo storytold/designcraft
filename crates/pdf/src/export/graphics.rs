@@ -376,7 +376,7 @@ impl Exporter<'_> {
         if let Some(warning) = variant.warning {
             self.warn(format!("{}: {warning}", asset.name));
         }
-        self.warn_unconverted_vectors(&asset.name);
+        self.warn_unconverted_vectors(&asset.name, true);
         let key = (g.asset, variant.hidden);
         let placed = match self.pdfs.get(&key) {
             Some(p) => p.clone(),
@@ -412,9 +412,10 @@ impl Exporter<'_> {
     }
 
     /// With an Output conversion, says that a placed PDF or SVG keeps its own colours: its content
-    /// goes in as it is, not converted into the destination.
-    fn warn_unconverted_vectors(&mut self, name: &str) {
-        if self.to_cmyk.is_some() && !self.rgb_only {
+    /// goes in as it is, not converted into the destination. Into sRGB only a placed PDF (`pdf`)
+    /// can bring CMYK, and with it a CMYK profile.
+    fn warn_unconverted_vectors(&mut self, name: &str, pdf: bool) {
+        if (self.to_cmyk.is_some() && !self.rgb_only) || (self.srgb && pdf) {
             self.warn(format!("{name}: {UNCONVERTED_VECTORS_WARNING}"));
         }
     }
@@ -427,7 +428,7 @@ impl Exporter<'_> {
             return false;
         }
         let Some((bytes, _, false)) = self.asset_output(g.asset) else { return false };
-        self.warn_unconverted_vectors(&asset.name);
+        self.warn_unconverted_vectors(&asset.name, false);
         let Some(size) = Size::from_wh(g.size.0.max(1e-3) as f32, g.size.1.max(1e-3) as f32) else { return true };
         let tree = self
             .svgs

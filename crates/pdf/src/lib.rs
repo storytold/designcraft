@@ -184,8 +184,8 @@ pub fn check_compression_values(c: &CompressionSettings) -> Result<()> {
 }
 
 /// Refuse Output settings this export doesn't honour, naming the setting: it converts colours
-/// (`conversion`, `destination`) and names the destination, or the working CMYK, as the PDF/X
-/// output intent; it writes no other profiles, output condition or trapping key.
+/// (`conversion`, `destination`, a CMYK profile or sRGB) and names a CMYK destination, or the
+/// working CMYK, as the PDF/X output intent; it writes no other profiles, output condition or trapping key.
 pub fn check_output(o: &OutputSettings) -> Result<()> {
     let refuse = |key: &str, what: &str| Err(PdfError::Unsupported(format!("output.{key} can't be honoured: {what}")));
     if let Some(p) = o.profiles {
@@ -205,6 +205,18 @@ pub fn check_output(o: &OutputSettings) -> Result<()> {
         return refuse("trapped", "this export doesn't trap, so it doesn't mark the file trapped");
     }
     Ok(())
+}
+
+/// Whether Output converts into sRGB: the destination [`designcraft_color::cms::SRGB`] with
+/// either conversion (an RGB destination has no CMYK numbers to preserve).
+pub fn srgb_destination(o: &OutputSettings) -> bool {
+    o.conversion != ColorConversion::None && o.destination.trim() == designcraft_color::cms::SRGB
+}
+
+/// Whether an export writes RGB only, with no CMYK and no CMYK profile: PDF/A, and an Output
+/// conversion into sRGB outside PDF/X (whose output is CMYK).
+pub fn rgb_output(opts: &PdfOptions) -> bool {
+    opts.standard == Standard::PdfA2b || (srgb_destination(&opts.output) && !opts.standard.is_pdfx())
 }
 
 /// Export options.

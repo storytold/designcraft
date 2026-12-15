@@ -60,9 +60,14 @@ pub(crate) fn device(c: &Color, out: ColorOut<'_>) -> krilla::color::Color {
     }
 }
 
-/// `[Registration]` prints on every plate: `/Separation /All`.
+/// `[Registration]` prints on every plate: `/Separation /All`; into sRGB, which has no plates,
+/// all four inks as RGB.
 pub(crate) fn registration(tint: f32, out: ColorOut<'_>) -> krilla::color::Color {
     use krilla::color::separation::{Color as SepColor, SeparationColorant, SeparationSpace};
+    if out.srgb {
+        let t = if tint.is_finite() { tint.clamp(0.0, 1.0) } else { 1.0 };
+        return device(&Color::cmyk(t, t, t, t), out);
+    }
     // All four inks at 100 % whatever the destination: no conversion.
     let alt = regular(&Color::cmyk(1.0, 1.0, 1.0, 1.0), ColorOut { to_cmyk: None, ..out });
     SepColor::new(q(tint), SeparationSpace::new(SeparationColorant::AllColorants, alt)).into()
@@ -101,7 +106,7 @@ pub(crate) fn solid_fill(c: krilla::color::Color, opacity: f32) -> Fill {
 impl Exporter<'_> {
     /// How this export writes colours (Output conversion, PDF/A's RGB).
     pub(crate) fn color_out(&self) -> ColorOut<'_> {
-        ColorOut { rgb_only: self.rgb_only, to_cmyk: self.to_cmyk.as_deref() }
+        ColorOut { rgb_only: self.rgb_only, srgb: self.srgb, to_cmyk: self.to_cmyk.as_deref() }
     }
 
     /// A print document, or a PDF/X file (whose output intent is CMYK).
@@ -123,7 +128,7 @@ impl Exporter<'_> {
             return false;
         }
         if self.rgb_only {
-            self.warn("PDF/A: overprint was left out");
+            self.warn(if self.srgb { "Output: overprint was left out (sRGB output has no inks)" } else { "PDF/A: overprint was left out" });
             return false;
         }
         s.push_overprint(krilla::blend::Overprint { fill, stroke, nonzero: true });

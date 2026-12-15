@@ -1892,10 +1892,15 @@ fn pdf_export_output_param() {
     assert_eq!(pdf_export_params(&d)["output"], json!({"conversion": "preserveNumbers", "destination": designcraft_color::cms::GENERIC_CMYK}));
     d.fields.insert("colorConversion".into(), json!("bogus"));
     assert!(pdf_export_params(&d).get("output").is_none());
-    // Presets leave the conversion as it is.
+    // Print presets leave a CMYK conversion as it is; Screen and Email converts to sRGB, which the
+    // other presets turn off.
     d.fields.insert("colorConversion".into(), json!("destination"));
     apply_pdf_preset(&mut d, "PDF/X-4");
     assert_eq!(d.s("colorConversion"), "destination");
+    apply_pdf_preset(&mut d, "Screen and Email");
+    assert_eq!(pdf_export_params(&d)["output"], json!({"conversion": "destination", "destination": designcraft_color::cms::SRGB}));
+    apply_pdf_preset(&mut d, "Commercial Printing");
+    assert!(pdf_export_params(&d).get("output").is_none());
 }
 
 /// A remembered destination that isn't loaded any more, or the working CMYK by name, opens as the
