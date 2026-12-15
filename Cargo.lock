@@ -1677,22 +1677,28 @@ name = "craft-platform"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c#586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c"
 dependencies = [
+ "arboard",
  "async-channel",
  "async-io",
  "async-process",
+ "clipboard-win",
  "craft-appkit",
  "craft-atomic",
  "craft-docpath",
  "craft-host",
  "craft-i18n",
+ "craft-png",
  "craft-theme",
+ "craft-win32",
  "futures-lite",
+ "image",
  "js-sys",
  "log",
  "notify",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
  "rfd",
  "serde",
  "serde_json",
@@ -1703,6 +1709,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "windows",
+ "wl-clipboard-rs",
  "x11rb",
  "xcap",
  "zbus",
@@ -1713,6 +1720,15 @@ name = "craft-plist"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c#586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c"
 dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-png"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c#586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c"
+dependencies = [
+ "png 0.18.1",
  "thiserror 2.0.21",
 ]
 
@@ -2326,9 +2342,9 @@ checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 name = "designcraft"
 version = "0.22.0"
 dependencies = [
- "arboard",
  "craft-control",
  "craft-nightly",
+ "craft-platform",
  "craft-update",
  "designcraft-engine",
  "designcraft-mcp",

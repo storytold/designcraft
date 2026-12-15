@@ -147,8 +147,9 @@ web-time = "1"
 rfd = "0.17"
 # Native file and message dialogs that never block the event loop (craft-libs).
 craft-dialogs = { git = "https://github.com/storytold/craft-libs", rev = "586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c" }
+# The system clipboard (SVG, PDF, EPS, bitmaps and copied files on every desktop OS).
+craft-platform = { git = "https://github.com/storytold/craft-libs", rev = "586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c" }
 raw-window-handle = "0.6"
-arboard = { version = "3.6", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -1,17 +1,20 @@
-//! The system clipboard's image for Edit › Paste (`Services::clipboard_image`): a bitmap
-//! (Windows `CF_DIBV5` or `PNG`, the macOS pasteboard's TIFF or PNG, `image/png` on X11), else the
-//! first image file of files copied in a file manager. The read runs on its own thread, and Paste
-//! waits for it at most [`WAIT`], so an application that is slow to hand over the clipboard does
-//! not freeze the window. While a read that timed out is still waiting, Paste starts no other.
+//! The system clipboard for Edit › Paste (`Services::clipboard_text`, `clipboard_art`,
+//! `clipboard_image`), read through craft-platform: vector art under its own type (SVG, PDF, EPS),
+//! text, a bitmap and copied files. The slow part of a read runs on its own thread, and Paste waits
+//! for it at most [`WAIT`], so an application that is slow to hand over the clipboard does not
+//! freeze the window. While a read that timed out is still waiting, Paste starts no other.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use designcraft_ui_egui::ClipboardImage;
+use craft_platform::clipboard::{BITMAP, Clipboard, EPS, PDF, SVG, SystemClipboard};
+use designcraft_ui_egui::{ClipboardArt, ClipboardImage};
 
-/// How long Paste waits for the clipboard's image.
+/// How long Paste waits for the clipboard.
 const WAIT: Duration = Duration::from_millis(1500);
 
 /// The largest image file Paste reads from a copied file list, in bytes.
@@ -20,9 +23,46 @@ const MAX_FILE_BYTES: u64 = 256 << 20;
 /// A clipboard read is running.
 static READING: AtomicBool = AtomicBool::new(false);
 
-/// The clipboard's image, or `None` when it holds none or does not answer within [`WAIT`].
-pub fn read() -> Option<ClipboardImage> {
-    within(&READING, WAIT, read_now)
+/// The window's handle on the system clipboard; clones share it.
+#[derive(Clone)]
+pub struct SystemClip(Rc<RefCell<Clipboard>>);
+
+impl SystemClip {
+    pub fn new() -> Self {
+        Self(Rc::new(RefCell::new(Clipboard::new(SystemClipboard::new()))))
+    }
+
+    /// The clipboard's text, `None` when it holds none.
+    pub fn text(&self) -> Option<String> {
+        self.0.borrow_mut().read_text().ok().flatten()
+    }
+
+    /// Vector art the clipboard holds under its own type: SVG, else PDF, else EPS.
+    pub fn art(&self) -> Option<ClipboardArt> {
+        let read = self.0.borrow_mut().try_read_later(&[SVG, PDF, EPS]).ok().flatten()?;
+        let flavor = within(&READING, WAIT, move || read().map_err(|e| log::warn!("clipboard art: {e}")).ok().flatten())?;
+        match &*flavor.mime {
+            SVG => String::from_utf8(flavor.data).ok().filter(|svg| designcraft_engine::cmd::is_svg_markup(svg)).map(ClipboardArt::Svg),
+            PDF => Some(ClipboardArt::Graphic { name: "Pasted graphic.pdf".into(), bytes: flavor.data }),
+            EPS => Some(ClipboardArt::Graphic { name: "Pasted graphic.eps".into(), bytes: flavor.data }),
+            _ => None,
+        }
+    }
+
+    /// The clipboard's bitmap, else the first image file of files copied in a file manager.
+    pub fn image(&self) -> Option<ClipboardImage> {
+        let bitmap = self.0.borrow_mut().try_read_later(&[BITMAP]).ok().flatten();
+        within(&READING, WAIT, move || {
+            if let Some(read) = bitmap
+                && let Some(image) = read().map_err(|e| log::warn!("clipboard image: {e}")).ok().flatten().and_then(|flavor| flavor.rgba8_image())
+            {
+                return Some(ClipboardImage::Pixels { width: image.width, height: image.height, rgba: image.rgba });
+            }
+            // A second handle: this thread may outlive the wait.
+            let files = Clipboard::new(SystemClipboard::new()).read_files().ok().flatten()?;
+            first_image_file(&files)
+        })
+    }
 }
 
 /// Clears the in-flight flag when the read's thread ends.
@@ -38,23 +78,23 @@ impl Drop for Reading {
 /// thread and is dropped; until it does, `busy` stays set and no other read starts.
 fn within<T: Send + 'static>(busy: &'static AtomicBool, wait: Duration, read: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
     if busy.swap(true, Ordering::AcqRel) {
-        log::warn!("clipboard image: the previous read has not finished");
+        log::warn!("clipboard: the previous read has not finished");
         return None;
     }
     let (tx, rx) = mpsc::channel();
-    let spawned = std::thread::Builder::new().name("clipboard image".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("clipboard read".into()).spawn(move || {
         let _reading = Reading(busy);
         let _ = tx.send(read());
     });
     if let Err(e) = spawned {
         busy.store(false, Ordering::Release);
-        log::warn!("clipboard image: no thread to read it: {e}");
+        log::warn!("clipboard: no thread to read it: {e}");
         return None;
     }
     match rx.recv_timeout(wait) {
-        Ok(image) => image,
+        Ok(found) => found,
         Err(mpsc::RecvTimeoutError::Timeout) => {
-            log::warn!("clipboard image: the clipboard did not answer within {} ms", wait.as_millis());
+            log::warn!("clipboard: the clipboard did not answer within {} ms", wait.as_millis());
             None
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => None,
@@ -65,16 +105,6 @@ fn within<T: Send + 'static>(busy: &'static AtomicBool, wait: Duration, read: im
 #[cfg(target_os = "macos")]
 pub fn change_count() -> Option<i64> {
     i64::try_from(objc2_app_kit::NSPasteboard::generalPasteboard().changeCount()).ok()
-}
-
-fn read_now() -> Option<ClipboardImage> {
-    let mut clipboard = arboard::Clipboard::new().ok()?;
-    if let Ok(image) = clipboard.get_image() {
-        let width = u32::try_from(image.width).ok()?;
-        let height = u32::try_from(image.height).ok()?;
-        return Some(ClipboardImage::Pixels { width, height, rgba: image.bytes.into_owned() });
-    }
-    first_image_file(&clipboard.get().file_list().ok()?)
 }
 
 /// The first of `paths` that is an image file no larger than [`MAX_FILE_BYTES`], with its name.

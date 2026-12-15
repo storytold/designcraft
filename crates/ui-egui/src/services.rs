@@ -34,6 +34,18 @@ impl ClipboardImage {
     }
 }
 
+/// Vector art on the system clipboard under its own type.
+pub enum ClipboardArt {
+    /// SVG markup (`image/svg+xml`: VectorCraft, Inkscape).
+    Svg(String),
+    /// A PDF or EPS file, named for its type, that Paste places as a graphic.
+    Graphic { name: String, bytes: Vec<u8> },
+}
+
+/// The system clipboard's vector art: SVG, else PDF, else EPS. Like [`ClipboardImageFn`] it returns
+/// within a short bound.
+pub type ClipboardArtFn = Box<dyn FnMut() -> Option<ClipboardArt>>;
+
 /// The system clipboard's image, for Paste chosen from a menu. It returns within a short bound
 /// even when the application that owns the clipboard is slow to answer (`None` then).
 pub type ClipboardImageFn = Box<dyn FnMut() -> Option<ClipboardImage>>;
@@ -71,6 +83,9 @@ pub struct Services {
     /// The system clipboard's text, for Paste chosen from a menu (egui only delivers it with the
     /// paste keys, which a native menu bar takes first).
     pub clipboard_text: Option<ClipboardFn>,
+    /// The system clipboard's vector art under its own type, read before its text: Paste prefers it
+    /// to the text another app puts beside it.
+    pub clipboard_art: Option<ClipboardArtFn>,
     /// The system clipboard's image (a bitmap, else the first image file of a copied file list),
     /// for Paste chosen from a menu when the clipboard holds no text or only an image's address.
     pub clipboard_image: Option<ClipboardImageFn>,

@@ -19,7 +19,7 @@ mod apple_events;
 #[cfg(test)]
 mod build_channel;
 mod build_flavor;
-mod clipboard_image;
+mod clipboard;
 mod control_server;
 mod gpu;
 mod gpu_limits;
@@ -250,6 +250,7 @@ fn save_prefs(app: &DesignApp) {
 
 fn services() -> Services {
     use designcraft_engine::file_access::{check_read, check_write};
+    let clip = clipboard::SystemClip::new();
     // An agent's request runs inside its agent folders (`designcraft_ui_egui::agents`): files read
     // and written through these services are checked as the engine's own are. The person's own
     // actions run with no folders in force, so nothing is checked for them.
@@ -262,10 +263,17 @@ fn services() -> Services {
             check_write(p)?;
             designcraft_engine::atomic::write_atomic(std::path::Path::new(p), b).map_err(|e| e.to_string())
         })),
-        clipboard_text: Some(Box::new(|| arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok())),
-        clipboard_image: Some(Box::new(clipboard_image::read)),
+        clipboard_text: Some(Box::new({
+            let clip = clip.clone();
+            move || clip.text()
+        })),
+        clipboard_art: Some(Box::new({
+            let clip = clip.clone();
+            move || clip.art()
+        })),
+        clipboard_image: Some(Box::new(move || clip.image())),
         #[cfg(target_os = "macos")]
-        clipboard_change: Some(Box::new(clipboard_image::change_count)),
+        clipboard_change: Some(Box::new(clipboard::change_count)),
         #[cfg(target_os = "macos")]
         pointer: Some(Box::new(pointer::screen_position)),
         open_in_background: true,

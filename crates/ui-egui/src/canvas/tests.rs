@@ -1401,6 +1401,10 @@ fn edit_paste_from_the_menu_pastes_svg_on_the_system_clipboard_as_paths() {
 struct FakeClip {
     text: Option<String>,
     image: Option<(u32, u32)>,
+    /// SVG markup the clipboard holds under its own type.
+    svg: Option<String>,
+    /// A PDF or EPS the clipboard holds: its name and bytes.
+    graphic: Option<(String, Vec<u8>)>,
     change: i64,
 }
 
@@ -1415,9 +1419,14 @@ fn copy_elsewhere(clip: &FakeClipboard, text: Option<&str>, image: Option<(u32, 
 fn fake_clipboard(text: Option<&str>, image: Option<(u32, u32)>) -> (FakeClipboard, crate::Services) {
     let clip = FakeClipboard::default();
     copy_elsewhere(&clip, text, image);
-    let (t, i, c) = (clip.clone(), clip.clone(), clip.clone());
+    let (t, i, c, a) = (clip.clone(), clip.clone(), clip.clone(), clip.clone());
     let services = crate::Services {
         clipboard_text: Some(Box::new(move || t.borrow().text.clone())),
+        clipboard_art: Some(Box::new(move || {
+            let c = a.borrow();
+            let graphic = c.graphic.clone().map(|(name, bytes)| crate::ClipboardArt::Graphic { name, bytes });
+            c.svg.clone().map(crate::ClipboardArt::Svg).or(graphic)
+        })),
         clipboard_image: Some(Box::new(move || {
             let (width, height) = i.borrow().image?;
             // Sizes past the paste limit are refused before their pixels are read.
@@ -1504,6 +1513,49 @@ fn objects_copied_here_still_paste_as_objects_until_another_image_is_copied() {
     crate::menus::activate(&mut app, "edit.paste", &Value::Null);
     assert_eq!(app.session.doc().unwrap().doc.spreads[0].items.len(), items + 1, "the copied text frame is pasted");
     assert_eq!(pasted_image(&app), None);
+}
+
+/// The path or graphic the last paste selected: its shape and whether it holds a graphic.
+fn selected_shape(app: &DesignApp) -> (designcraft_doc::Shape, bool) {
+    let st = app.session.doc().unwrap();
+    let item = st.doc.item(*st.selection.items.first().expect("something is selected")).unwrap();
+    (item.shape, matches!(item.content, designcraft_doc::Content::Graphic(_)))
+}
+
+#[test]
+fn paste_takes_art_under_its_own_type_before_the_text_and_the_bitmap_beside_it() {
+    let (clip, services) = fake_clipboard(Some("Some words"), Some((40, 30)));
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.native_menu = true;
+    app.run("file.new", json!({})).unwrap();
+    // SVG by type: paths, though other text and a bitmap are on the clipboard too.
+    clip.borrow_mut().svg = Some(ART.to_string());
+    crate::menus::activate(&mut app, "edit.paste", &Value::Null);
+    assert_eq!(selected_shape(&app), (designcraft_doc::Shape::Path, false));
+    assert_eq!(pasted_image(&app), None);
+    // A PDF by type: a placed graphic of the page's size, in place of the SVG's paths, and the SVG wins over it.
+    let pdf = {
+        let mut s = designcraft_engine::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("layout.pageSize", &json!({"pages": [1], "width": 144, "height": 72})).unwrap();
+        designcraft_engine::cmd::base64_decode(s.execute("file.exportPdf", &json!({})).unwrap()["base64"].as_str().unwrap())
+    };
+    clip.borrow_mut().graphic = Some(("Pasted graphic.pdf".into(), pdf));
+    crate::menus::activate(&mut app, "edit.paste", &Value::Null);
+    assert_eq!(selected_shape(&app).0, designcraft_doc::Shape::Path, "SVG comes before PDF");
+    clip.borrow_mut().svg = None;
+    // A selected empty frame would take the graphic.
+    app.run("selection.set", json!({"ids": []})).unwrap();
+    crate::menus::activate(&mut app, "edit.paste", &Value::Null);
+    let st = app.session.doc().unwrap();
+    let b = st.doc.item(*st.selection.items.first().unwrap()).unwrap().bounds();
+    assert!(matches!(selected_shape(&app), (_, true)) && (b.width() - 144.0).abs() < 1e-6 && (b.height() - 72.0).abs() < 1e-6, "{b:?}");
+    // While text is edited the clipboard's art is not pasted: the text is.
+    let story = app.run("frame.create", json!({"rect": [10, 400, 300, 600], "content": "text"})).unwrap()["story"].clone();
+    app.run("text.select", json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
+    let items = app.session.doc().unwrap().doc.spreads[0].items.len();
+    crate::menus::activate(&mut app, "edit.paste", &Value::Null);
+    assert_eq!(app.session.doc().unwrap().doc.spreads[0].items.len(), items, "no graphic added while typing");
 }
 
 #[test]

@@ -34,8 +34,8 @@ craft-control = { workspace = true, features = ["agents"] }
 # Not called here: craft-dialogs shows the dialogs. rfd's default features keep its Wayland
 # support on, so portal dialogs get the window as their parent.
 rfd = { workspace = true }
-# `image-data`: Edit › Paste reads bitmaps from the clipboard (src/clipboard_image.rs).
-arboard = { workspace = true, features = ["image-data"] }
+# Edit › Paste reads SVG, PDF, EPS, bitmaps and copied files from the clipboard (src/clipboard.rs).
+craft-platform = { workspace = true, features = ["clipboard-system"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 # The same winit eframe uses: to pick the X11 backend (file drag-and-drop) in main.rs.

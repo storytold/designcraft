@@ -1,5 +1,5 @@
 use super::{DesignApp, Value, canvas, json};
-use crate::services::ClipboardImage;
+use crate::services::{ClipboardArt, ClipboardImage};
 
 /// What Paste takes from the system clipboard.
 pub(super) enum Pasted {
@@ -52,6 +52,24 @@ impl DesignApp {
         let text = params.get("text").and_then(Value::as_str);
         let copied_here =
             text.is_none() && self.session.clipboard.is_some() && self.object_clip_text.is_none() && self.object_clip_change.is_some() && unchanged;
+        // Vector art under its own type beats the text beside it: SVG pastes as paths (the markup
+        // takes the text's place), PDF and EPS as a placed graphic.
+        if !typing
+            && id == "edit.paste"
+            && !ours
+            && !copied_here
+            && let Some(art) = self.services.clipboard_art.as_mut().and_then(|f| f())
+        {
+            match art {
+                ClipboardArt::Graphic { name, bytes } => return Pasted::Image(ClipboardImage::File { name, bytes }),
+                ClipboardArt::Svg(svg) => {
+                    if let Some(o) = params.as_object_mut() {
+                        o.insert("text".into(), Value::String(svg));
+                    }
+                }
+            }
+        }
+        let text = params.get("text").and_then(Value::as_str);
         if !typing
             && !ours
             && !copied_here
