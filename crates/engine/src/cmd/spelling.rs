@@ -249,8 +249,16 @@ fn paragraph_issues(
     let compound_known = |word: &str, lang: ProofLang| {
         word.contains(['-', '‐']) && word.split(['-', '‐']).all(|part| !part.is_empty() && (known(part) || craft_proof::is_correct_in(part, lang)))
     };
-    craft_proof::check_text_with(text, &local, &craft_proof::Options::default(), false, false)
+    // One check per stretch of one language: craft-proof decides whether a whole text reads as
+    // Vietnamese, and a Vietnamese-tagged run must not turn the English beside it unchecked.
+    language_stretches(&local, text.len())
         .into_iter()
+        .filter_map(|(stretch, lang)| Some((stretch.start, text.get(stretch)?, lang)))
+        .flat_map(|(offset, part, lang)| {
+            craft_proof::check_text_with(part, &[(0..part.len(), lang)], &craft_proof::Options::default(), false, false)
+                .into_iter()
+                .map(move |issue| craft_proof::Issue { start: offset + issue.start, end: offset + issue.end, ..issue })
+        })
         .filter(|issue| issue.kind == IssueKind::Spelling)
         .filter_map(|issue| {
             let word = text.get(issue.start..issue.end).filter(|word| !known(word) && !compound_known(word, issue.lang))?;
@@ -263,6 +271,29 @@ fn paragraph_issues(
             })
         })
         .collect()
+}
+
+/// `spans` (in order, within `0..len`) with neighbours of one language merged, so a word across a
+/// formatting boundary stays whole; text no span covers is English, as craft-proof takes it.
+fn language_stretches(spans: &[(Range<usize>, ProofLang)], len: usize) -> Vec<(Range<usize>, ProofLang)> {
+    let mut out: Vec<(Range<usize>, ProofLang)> = Vec::new();
+    let mut push = |range: Range<usize>, lang: ProofLang| match out.last_mut() {
+        Some((last, l)) if *l == lang && last.end == range.start => last.end = range.end,
+        _ if range.start < range.end => out.push((range, lang)),
+        _ => {}
+    };
+    let mut at = 0;
+    for (range, lang) in spans {
+        if range.start > at {
+            push(at..range.start, ProofLang::En);
+        }
+        push(range.start.max(at)..range.end, *lang);
+        at = at.max(range.end);
+    }
+    if at < len {
+        push(at..len, ProofLang::En);
+    }
+    out
 }
 
 /// Most suggestions offered for one word.
@@ -575,6 +606,17 @@ mod tests {
             let at = s.execute("spelling.at", &json!({"story": story, "at": spanish_at + 4})).unwrap();
             assert_eq!((at["language"].as_str(), at["checked"].as_bool()), (Some("Spanish"), Some(false)));
         }
+    }
+
+    /// craft-proof reads a whole text typed in Vietnamese as Vietnamese; a Vietnamese-tagged run
+    /// must not take the English run beside it along.
+    #[test]
+    fn a_vietnamese_run_leaves_the_english_beside_it_checked() {
+        let english = "The typograpy ";
+        let (mut s, story) = session_with(&format!("{english}Anh ơi, đẹp quá."));
+        s.execute("text.select", &json!({"story": story, "anchor": english.len(), "focus": english.len() + "Anh ơi, đẹp quá.".len()})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"language": "vi_VN"}})).unwrap();
+        assert!(flagged(&mut s).contains(&"typograpy".to_owned()));
     }
 
     #[test]
