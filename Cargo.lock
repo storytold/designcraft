@@ -2415,6 +2415,7 @@ dependencies = [
  "craft-file-formats",
  "craft-indd",
  "craft-mime",
+ "craft-pdf",
  "craft-prepress",
  "craft-print",
  "craft-svg",

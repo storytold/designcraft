@@ -71,13 +71,20 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     if is_pdf {
         designcraft_render::check_pdf_input_size(bytes.len()).map_err(|e| bad("file.place", e.to_string()))?;
     }
+    // A PDF that opens only with a password says so rather than looking corrupt.
+    let unreadable = |fallback: &str| match is_pdf && designcraft_render::pdf_needs_password(&bytes) {
+        true => bad("file.place", "the PDF is password-protected; save a copy without the password and place that"),
+        false => bad("file.place", fallback),
+    };
     let pdf_page = match p.get("pdfPage").and_then(Value::as_u64) {
         Some(n) if is_pdf => {
             // A PDF compatible .ai the reader can't open has no page count to report: say it is
             // unreadable, as before pdfPage applied to .ai files, not "1 page(s)". Real PDFs keep their count of 1.
             let count = match designcraft_render::pdf_page_count(&bytes) {
                 Some(count) => count,
-                None if format == Some(craft_file_formats::Format::Illustrator) => return Err(bad("file.place", "unsupported or corrupt image")),
+                None if format == Some(craft_file_formats::Format::Illustrator) || designcraft_render::pdf_needs_password(&bytes) => {
+                    return Err(unreadable("unsupported or corrupt image"));
+                }
                 None => 1,
             };
             let invalid_page = || bad("file.place", format!("the PDF has {count} page(s)"));
@@ -91,10 +98,10 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
         _ => 0,
     };
     let (pw, ph) = match pdf_page {
-        0 => designcraft_render::image_size(&bytes).ok_or_else(|| bad("file.place", "unsupported or corrupt image"))?,
+        0 => designcraft_render::image_size(&bytes).ok_or_else(|| unreadable("unsupported or corrupt image"))?,
         n => designcraft_render::pdf_page_size(&bytes, n as usize)
             .map(|(w, h)| (w.round().max(1.0) as u32, h.round().max(1.0) as u32))
-            .ok_or_else(|| bad("file.place", "can't read that PDF page"))?,
+            .ok_or_else(|| unreadable("can't read that PDF page"))?,
     };
     // 72 ppi by default unless the file says otherwise; scale so it fits the page when huge. PDF pages
     // and SVGs keep their exact size: rounding it to whole points would stretch them unevenly.
@@ -1321,6 +1328,35 @@ mod pdf_crop_tests {
     use serde_json::json;
 
     use crate::Session;
+
+    /// A PDF that opens only with a password is refused as password-protected, not as a corrupt
+    /// image; one with only an owner password (printing or copying restricted) places.
+    #[test]
+    fn a_password_protected_pdf_says_so() {
+        use craft_pdf::cos::{Document, SaveOptions, write_full};
+        use craft_pdf::crypt::{Algorithm, NewEncryption};
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let plain = crate::cmd::file::base64_decode(s.execute("file.exportPdf", &json!({})).unwrap()["base64"].as_str().unwrap());
+        let protect = |user: &str| {
+            let mut doc = Document::open(std::sync::Arc::new(plain.clone())).unwrap();
+            let params = NewEncryption {
+                algorithm: Algorithm::Aes256,
+                user_password: user,
+                owner_password: "owner",
+                permissions: -4,
+                encrypt_metadata: true,
+                seed: [7; 32],
+            };
+            doc.set_encryption(&params).unwrap();
+            crate::cmd::file::base64_encode(&write_full(&doc, &SaveOptions::default()).unwrap())
+        };
+        for page in [json!(null), json!(1)] {
+            let e = s.execute("file.place", &json!({"base64": protect("secret"), "name": "a.pdf", "pdfPage": page})).unwrap_err().to_string();
+            assert!(e.contains("password"), "{e}");
+        }
+        assert!(s.execute("file.place", &json!({"base64": protect(""), "name": "b.pdf"})).is_ok(), "an owner password alone doesn't stop placing");
+    }
 
     #[test]
     fn place_pdf_cropped_to_its_trim_box() {
