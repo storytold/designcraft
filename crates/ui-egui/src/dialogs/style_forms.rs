@@ -469,47 +469,59 @@ fn character_general(
     });
 }
 
-/// The Shortcut field of both style dialogs, held in the `shortcut` field once changed. With the button focused, a
-/// press with Cmd, Ctrl or Alt, or of a function key, records that chord; Clear leaves the style without one. A chord
-/// an app command or another style holds is refused, naming its holder.
+/// The Shortcut field of both style dialogs, held in the `shortcut` field once changed. A click or Enter on the
+/// recorder starts recording (`shortcutRecording`); the next chord with Cmd or Ctrl held, or a function key, becomes
+/// the shortcut, and Escape stops. Clear leaves the style without one. A chord an app command or another style holds
+/// is refused, naming its holder, and recording goes on.
 fn shortcut_field(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, styles: &designcraft_doc::Styles, own: (bool, &str), stored: &str) {
+    use craft_keymap::{Chord, Key};
     let platform = app.keymap.platform();
     let current = match d.fields.get("shortcut") {
         Some(Value::String(s)) => s.clone(),
         _ => stored.to_owned(),
     };
-    let chord = craft_keymap::Chord::parse(&current).ok();
-    let (face, spoken) = match chord {
-        Some(c) => (c.display(platform), c.spoken(platform)),
-        None if current.is_empty() => (tr(app, "None"), tr(app, "None")),
-        None => (current.clone(), current.clone()),
+    let recording = d.b("shortcutRecording");
+    let shown = if recording {
+        tr(app, "Press keys…")
+    } else {
+        match Chord::parse(&current) {
+            Ok(c) => c.display(platform),
+            Err(_) if current.is_empty() => tr(app, "None"),
+            Err(_) => current.clone(),
+        }
     };
     let label = tr(app, "Shortcut:");
-    let name = format!("{} {spoken}", tr(app, "Shortcut"));
-    let hint = tr(app, "Focus this button and press a key with Cmd, Ctrl or Alt, or a function key");
+    let hint = if platform.is_mac() {
+        tr(app, "Click, then press a key with Command or Control held, or a function key. Escape stops.")
+    } else {
+        tr(app, "Click, then press a key with Ctrl held, or a function key. Escape stops.")
+    };
     field(ui, &label, "shortcut", |ui| {
         Row::new().id_salt("style_shortcut_row").gap(Gap::Tight).show(ui, |ui, _| {
-            let out = craft_ui_widgets::buttons::Button::new(name.clone())
+            let out = craft_menu::shortcuts::ChordRecorder::new(tr(app, "Shortcut"), recording, shown.clone())
                 .id_salt("style_shortcut")
-                .painted(face.clone())
                 .description(hint.clone())
                 .tooltip(hint.clone())
                 .show(ui);
-            if out.clicked() {
-                out.response.request_focus();
+            if out.started {
+                d.fields.insert("shortcutRecording".into(), json!(true));
+            } else if recording && !out.response.has_focus() {
+                // Focus went elsewhere (a click outside, another control): recording ends with nothing recorded.
+                d.fields.remove("shortcutRecording");
             }
-            if out.response.has_focus()
-                && let Some((modifiers, key)) = recorded_press(ui)
-            {
-                let recorded = crate::keys::chord_text(modifiers, key)
-                    .ok_or_else(|| tr(app, "That key can't be a shortcut."))
-                    .and_then(|text| shortcut_refusal(app, styles, own, &text).map_or(Ok(text), Err));
-                match recorded {
-                    Ok(text) => {
-                        d.fields.insert("shortcut".into(), json!(text));
+            for chord in out.chords {
+                if chord == Chord::plain(Key::Escape) {
+                    d.fields.remove("shortcutRecording");
+                    break;
+                }
+                match shortcut_refusal(app, styles, own, chord) {
+                    None => {
+                        d.fields.insert("shortcut".into(), json!(chord.to_string()));
                         d.fields.remove("shortcutRefused");
+                        d.fields.remove("shortcutRecording");
+                        break;
                     }
-                    Err(why) => {
+                    Some(why) => {
                         craft_ui::runtime::access::announce(ui.ctx(), why.clone(), craft_ui::runtime::access::Politeness::Polite);
                         d.fields.insert("shortcutRefused".into(), json!(why));
                     }
@@ -518,6 +530,7 @@ fn shortcut_field(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, styles: &designc
             if push(ui, "style_shortcut_clear", &tr(app, "Clear"), !current.is_empty()) {
                 d.fields.insert("shortcut".into(), json!(""));
                 d.fields.remove("shortcutRefused");
+                d.fields.remove("shortcutRecording");
             }
         });
     });
@@ -527,37 +540,20 @@ fn shortcut_field(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, styles: &designc
     }
 }
 
-/// The press this frame that the Shortcut button records, taken from the input: one with Cmd, Ctrl or Alt held, a
-/// function key, or another plain key (refused later). Tab, Enter, Space, Escape and the arrows without a command
-/// modifier stay with focus moves and the button.
-fn recorded_press(ui: &mut Ui) -> Option<(egui::Modifiers, egui::Key)> {
-    use egui::Key;
-    let press = ui.input(|i| {
-        i.events.iter().find_map(|e| match e {
-            egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } => Some((*modifiers, *key)),
-            _ => None,
-        })
-    })?;
-    let (modifiers, key) = press;
-    let command_held = modifiers.command || modifiers.ctrl || modifiers.mac_cmd || modifiers.alt;
-    let navigation =
-        matches!(key, Key::Tab | Key::Enter | Key::Space | Key::Escape | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight);
-    if navigation && !command_held {
-        return None;
-    }
-    ui.input_mut(|i| i.consume_key(modifiers, key));
-    Some(press)
-}
-
-/// Why `text` (canonical chord text) can't be the style's shortcut: a plain key, a text-editing chord, a chord the
-/// system keeps, or one an app command or another style holds.
-fn shortcut_refusal(app: &DesignApp, styles: &designcraft_doc::Styles, own: (bool, &str), text: &str) -> Option<String> {
+/// Why `chord` can't be the style's shortcut: no Cmd or Ctrl and not a function key (typing keeps those keys), a
+/// text-editing chord, a chord the system keeps, or one an app command or another style holds.
+fn shortcut_refusal(app: &DesignApp, styles: &designcraft_doc::Styles, own: (bool, &str), chord: craft_keymap::Chord) -> Option<String> {
     let keymap = &app.keymap;
     let platform = keymap.platform();
-    let chord = craft_keymap::Chord::parse(text).ok()?.effective(platform);
+    let chord = chord.effective(platform);
     let shown = chord.display(platform);
-    if chord.is_plain() && !chord.is_function_key() {
-        return Some(tr(app, "A style shortcut needs Cmd, Ctrl or Alt, or a function key."));
+    if !(chord.has_command() || chord.is_function_key()) {
+        let needs = if platform.is_mac() {
+            "A style shortcut needs Command or Control held, or a function key."
+        } else {
+            "A style shortcut needs Ctrl held, or a function key."
+        };
+        return Some(tr(app, needs));
     }
     if keymap.is_reserved(&chord) {
         return Some(tr(app, "{chord} is reserved by the system.").replace("{chord}", &shown));

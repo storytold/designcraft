@@ -142,7 +142,7 @@ fn take_keys(app: &mut DesignApp, input: &mut egui::InputState, typing: bool) ->
 }
 
 /// Takes the presses of paragraph and character style shortcuts out of `input`, as (paragraph, name), while the
-/// active document has a text caret or selection. App commands' presses were taken before, so their chords win.
+/// active document has a text caret or selection. A chord an app command holds is never a style's.
 fn style_keys(app: &mut DesignApp, input: &mut egui::InputState, typing: bool) -> Vec<(bool, String)> {
     let platform = app.keymap.platform();
     let Some(st) = app.session.active().filter(|st| st.selection.text.is_some()) else { return Vec::new() };
@@ -156,10 +156,12 @@ fn style_keys(app: &mut DesignApp, input: &mut egui::InputState, typing: bool) -
     if held.is_empty() {
         return Vec::new();
     }
-    let rule = app.keymap.typing_rule();
+    let keymap = &app.keymap;
     app.key_dispatcher.take_chords(input, platform, typing, |chord| {
         let chord = chord.effective(platform);
-        if !rule.fires(&chord, platform) {
+        // A chord an app command holds stays the command's, also where the dispatcher left its press (the native menu
+        // bar's key equivalents, Clear).
+        if !keymap.typing_rule().fires(&chord, platform) || !keymap.holders(&chord).is_empty() {
             return None;
         }
         held.iter().find(|(c, _, _)| *c == chord).map(|(_, para, name)| (*para, name.clone()))
@@ -200,10 +202,10 @@ fn run_keys(app: &mut DesignApp, ctx: &egui::Context, keys: Keys, typing: bool) 
             }
         }
     }
-    // A style shortcut applies the style as its panel row does, one undo step each.
+    // A style shortcut applies the style as a menu item does.
     for (para, name) in keys.styles {
         let id = if para { "style.paragraph.apply" } else { "style.character.apply" };
-        let _ = app.run(id, json!({"name": name}));
+        activate(app, id, &json!({"name": name}));
     }
     // Esc with no shortcut of its own goes back to the Selection tool.
     if keys.escape && !typing && app.session.tool_id() != "selection" && !app.session.tool_busy() && app.ui.flyout.is_none() {

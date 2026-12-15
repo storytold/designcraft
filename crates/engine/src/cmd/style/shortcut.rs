@@ -1,22 +1,16 @@
 //! Keyboard shortcuts of paragraph and character styles: the chord text a style keeps, and the rule that in one
 //! document a chord belongs to at most one of them.
 //!
-//! The text is the keymap's canonical chord text, `Cmd+Ctrl+Alt+Shift+Key` with the modifiers held (`Cmd` is Ctrl off
-//! macOS). The engine reads modifier aliases in any order and case (`ctrl+alt+1`, `Option+Command+K`) and writes them
-//! back in that order; the app's keymap reads the key name.
+//! A style keeps the keymap's canonical chord text (`Cmd+Alt+1`; `Cmd` is Ctrl off macOS), read by craft-keymap's
+//! `Chord::parse`, so modifier and key aliases (`ctrl+opt+esc`) are stored as the app's keymap writes them and a key
+//! it doesn't know is refused. Cmd and Ctrl count as one modifier when chords are compared: off macOS they are the
+//! same key.
 
+use craft_keymap::{Chord, Mods};
 use designcraft_doc::Styles;
 use serde_json::Value;
 
 use super::{Result, bad};
-
-/// Modifier names and aliases, by the canonical name each stands for, in canonical order.
-const MODIFIERS: [(&str, &[&str]); 4] = [
-    ("Cmd", &["cmd", "command", "meta", "super", "mod", "⌘"]),
-    ("Ctrl", &["ctrl", "control", "ctl", "⌃"]),
-    ("Alt", &["alt", "opt", "option", "⌥"]),
-    ("Shift", &["shift", "⇧"]),
-];
 
 /// `p.shortcut`: `None` when absent, `Some("")` to clear, else the chord in canonical text.
 pub(super) fn param(cmd: &str, p: &Value) -> Result<Option<String>> {
@@ -29,56 +23,33 @@ pub(super) fn param(cmd: &str, p: &Value) -> Result<Option<String>> {
     }
 }
 
-/// `text` as canonical chord text. A style shortcut holds Cmd, Ctrl or Alt, or is a function key, so typing never
-/// runs it.
+/// `text` as canonical chord text. A style shortcut holds Cmd or Ctrl, or is a function key: the keys typing keeps
+/// (plain and Alt chords type characters) never apply a style.
 fn canonical(text: &str) -> std::result::Result<String, String> {
-    let text = text.trim();
-    // A trailing `++` is the Plus key after the modifiers.
-    let (mods, key) = match text.strip_suffix("++") {
-        Some(mods) => (mods, "+"),
-        None => text.rsplit_once('+').unwrap_or(("", text)),
-    };
-    let key = key.trim();
-    if key.is_empty() {
-        return Err(format!("shortcut `{text}` has no key"));
+    let chord = Chord::parse(text).map_err(|e| format!("can't read shortcut `{}`: {e}", text.trim()))?;
+    if !(chord.has_command() || chord.is_function_key()) {
+        return Err(format!("shortcut `{chord}` needs Cmd or Ctrl, or a function key, so typing doesn't run it"));
     }
-    let mut held = [false; 4];
-    for word in mods.split('+').map(str::trim).filter(|w| !w.is_empty()) {
-        let Some(i) = MODIFIERS.iter().position(|(_, names)| names.iter().any(|n| n.eq_ignore_ascii_case(word))) else {
-            return Err(format!("shortcut `{text}`: unknown modifier `{word}`"));
-        };
-        if std::mem::replace(&mut held[i], true) {
-            return Err(format!("shortcut `{text}`: modifier `{word}` given twice"));
-        }
-    }
-    let key = if key.chars().count() == 1 || is_function_key(key) { key.to_uppercase() } else { key.to_string() };
-    if !(held[0] || held[1] || held[2] || is_function_key(&key)) {
-        return Err(format!("shortcut `{text}` needs Cmd, Ctrl or Alt, or a function key, so typing doesn't run it"));
-    }
-    let mut out: String = MODIFIERS.iter().zip(held).filter(|(_, on)| *on).map(|((name, _), _)| format!("{name}+")).collect();
-    out.push_str(&key);
-    Ok(out)
+    Ok(chord.to_string())
 }
 
-/// `F1` to `F35`, in any case.
-fn is_function_key(key: &str) -> bool {
-    key.strip_prefix(['F', 'f']).and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=35).contains(&n))
+/// `text`'s chord with Ctrl folded into Cmd, for comparing; `None` for text the keymap can't read.
+fn folded(text: &str) -> Option<Chord> {
+    let c = Chord::parse(text).ok()?;
+    Some(Chord::new(Mods { cmd: c.mods.cmd || c.mods.ctrl, ctrl: false, ..c.mods }, c.key))
 }
 
 /// The style other than `own` (paragraph when its flag is true) whose shortcut is `chord`, as `(paragraph, name)`.
-/// Key names compare without case.
-fn holder<'a>(styles: &'a Styles, chord: &str, own: (bool, &str)) -> Option<(bool, &'a str)> {
+fn holder<'a>(styles: &'a Styles, chord: Chord, own: (bool, &str)) -> Option<(bool, &'a str)> {
     let paragraphs = styles.paragraph.iter().map(|s| (true, s.name.as_str(), s.shortcut.as_str()));
     let characters = styles.character.iter().map(|s| (false, s.name.as_str(), s.shortcut.as_str()));
-    paragraphs.chain(characters).find(|&(para, name, sc)| (para, name) != own && sc.eq_ignore_ascii_case(chord)).map(|(para, name, _)| (para, name))
+    paragraphs.chain(characters).find(|&(para, name, sc)| (para, name) != own && folded(sc) == Some(chord)).map(|(para, name, _)| (para, name))
 }
 
-/// Refuses `chord` when another style holds it, naming that style.
+/// Refuses `chord` (canonical text) when another style holds it, naming that style.
 pub(super) fn check_free(cmd: &str, styles: &Styles, chord: &str, own: (bool, &str)) -> Result<()> {
-    if chord.is_empty() {
-        return Ok(());
-    }
-    match holder(styles, chord, own) {
+    let Some(wanted) = folded(chord) else { return Ok(()) };
+    match holder(styles, wanted, own) {
         Some((para, name)) => {
             let kind = if para { "paragraph" } else { "character" };
             Err(bad(cmd, format!("{chord} is already the shortcut of {kind} style `{name}`")))
@@ -91,24 +62,20 @@ pub(super) fn check_free(cmd: &str, styles: &Styles, chord: &str, own: (bool, &s
 /// keep theirs, and among loaded styles the first keeps it.
 pub(crate) fn drop_taken(styles: &mut Styles, loaded: &[(bool, String)]) {
     let is_loaded = |para: bool, name: &str| loaded.iter().any(|(p, n)| *p == para && n == name);
-    let mut held: Vec<String> = styles
+    let mut held: Vec<Chord> = styles
         .paragraph
         .iter()
         .filter(|s| !is_loaded(true, &s.name))
         .map(|s| &s.shortcut)
         .chain(styles.character.iter().filter(|s| !is_loaded(false, &s.name)).map(|s| &s.shortcut))
-        .filter(|sc| !sc.is_empty())
-        .map(|sc| sc.to_ascii_lowercase())
+        .filter_map(|sc| folded(sc))
         .collect();
     let mut claim = |sc: &mut String| {
-        if sc.is_empty() {
-            return;
-        }
-        let key = sc.to_ascii_lowercase();
-        if held.contains(&key) {
+        let Some(chord) = folded(sc) else { return };
+        if held.contains(&chord) {
             sc.clear();
         } else {
-            held.push(key);
+            held.push(chord);
         }
     };
     for s in styles.paragraph.iter_mut().filter(|s| is_loaded(true, &s.name)) {
@@ -129,6 +96,9 @@ mod tests {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
         s.execute("style.paragraph.create", &json!({"name": "Body Text", "shortcut": "alt+ctrl+1"})).unwrap();
+        // Off macOS Ctrl is Cmd: one chord, so a second style can't have it either way.
+        let err = s.execute("style.character.create", &json!({"name": "Lead", "shortcut": "Cmd+Alt+1"})).unwrap_err().to_string();
+        assert!(err.contains("Body Text"), "{err}");
         s.execute("style.character.create", &json!({"name": "Emphasis"})).unwrap();
         s.execute("style.character.edit", &json!({"name": "Emphasis", "shortcut": "Cmd+Alt+2"})).unwrap();
         let list = s.execute("style.list", &json!({})).unwrap();
@@ -143,8 +113,10 @@ mod tests {
         assert!(err.contains("Emphasis"), "{err}");
         assert_eq!(s.execute("style.list", &json!({})).unwrap()["shortcuts"]["paragraph"]["Body Text"], "Ctrl+Alt+1");
 
-        // A plain key would fire while typing; an empty shortcut clears.
-        assert!(s.execute("style.character.edit", &json!({"name": "Emphasis", "shortcut": "Shift+K"})).is_err());
+        // Keys typing keeps and keys the keymap doesn't know are refused; an empty shortcut clears.
+        for refused in ["Shift+K", "Alt+K", "Cmd+Alt+Banana"] {
+            assert!(s.execute("style.character.edit", &json!({"name": "Emphasis", "shortcut": refused})).is_err(), "{refused}");
+        }
         s.execute("style.character.edit", &json!({"name": "Emphasis", "shortcut": ""})).unwrap();
         assert!(s.execute("style.list", &json!({})).unwrap()["shortcuts"]["character"].get("Emphasis").is_none());
     }
