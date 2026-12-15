@@ -1351,6 +1351,83 @@ fn parent_guides_on_a_page_are_not_picked_there() {
     assert!(matches!(at(h.state()), Some((SpreadRef::Doc(0), 0, 0, _))), "the page's own guide is");
 }
 
+/// A new document with a guide added by `guide` (JSON for `guide.add`) on the base layer.
+fn app_with_guide(guide: serde_json::Value) -> (DesignApp, u64) {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.run("guide.add", guide).unwrap();
+    let layer = app.session.doc().unwrap().doc.layers[0].id.0;
+    (app, layer)
+}
+
+/// What stops the guides found at `at` (spread coordinates on spread 0) from being grabbed.
+fn blocks_at(app: &DesignApp, at: Point) -> Vec<Option<guides::GuideBlock>> {
+    let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+    let layout = CanvasLayout::new(&app.session.active().unwrap().doc, false);
+    let slot = layout.slots.iter().find(|s| s.spread == SpreadRef::Doc(0)).unwrap();
+    guides::guides_near(app, &xf, xf.to_screen(slot.xf * at)).into_iter().map(|g| g.block).collect()
+}
+
+#[test]
+fn a_guide_on_a_layer_that_locks_guides_says_so_apart_from_a_locked_layer() {
+    let (mut app, layer) = app_with_guide(json!({"orientation": "vertical", "position": 100}));
+    app.run("layer.set", json!({"id": layer, "lockGuides": true})).unwrap();
+    let mut h = harness(app);
+    let blocks = blocks_at(h.state(), Point::new(100.0, 300.0));
+    assert_eq!(blocks, vec![Some(guides::GuideBlock::LayerGuides)]);
+    h.state_mut().run("layer.set", json!({"id": layer, "locked": true})).unwrap();
+    h.run_steps(2);
+    assert_eq!(blocks_at(h.state(), Point::new(100.0, 300.0)), vec![Some(guides::GuideBlock::Layer)]);
+    assert_ne!(guides::GuideBlock::Layer.message(), guides::GuideBlock::LayerGuides.message());
+}
+
+#[test]
+fn a_spread_guide_from_a_parent_page_is_found_across_the_pasteboard() {
+    let (app, _) = app_with_guide(
+        json!({"spread": {"kind": "parent", "index": 0}, "page": 1, "orientation": "horizontal", "position": 300, "spreadGuide": true}),
+    );
+    let h = harness(app);
+    let page = h.state().session.active().unwrap().doc.spread(SpreadRef::Doc(0)).unwrap().pages[0].bounds();
+    let beyond_page = Point::new(page.x0 - 30.0, 300.0);
+    let blocks = blocks_at(h.state(), beyond_page);
+    assert_eq!(blocks, vec![Some(guides::GuideBlock::Parent)], "pasteboard part of the inherited guide");
+}
+
+#[test]
+fn a_vertical_spread_guide_is_found_only_where_it_is_drawn() {
+    let (app, _) = app_with_guide(json!({"orientation": "vertical", "position": 100, "spreadGuide": true}));
+    let h = harness(app);
+    let sp = h.state().session.active().unwrap().doc.spread(SpreadRef::Doc(0)).unwrap().bounds();
+    let found = |y: f64| !blocks_at(h.state(), Point::new(100.0, y)).is_empty();
+    assert!(found(sp.y1 + 20.0), "drawn just below the spread");
+    assert!(!found(sp.y1 + 60.0), "blank pasteboard beyond the drawn end");
+    assert!(!found(sp.y0 - 60.0));
+}
+
+#[test]
+fn pressing_a_guide_in_a_preview_mode_explains_nothing() {
+    let (mut app, layer) = app_with_guide(json!({"orientation": "vertical", "position": 100}));
+    app.run("layer.set", json!({"id": layer, "locked": true})).unwrap();
+    let mut h = harness(app);
+    let xf = Xf::new(h.state().canvas_rect.unwrap(), h.state().view().unwrap());
+    let layout = CanvasLayout::new(&h.state().session.active().unwrap().doc, false);
+    let slot = layout.slots.iter().find(|s| s.spread == SpreadRef::Doc(0)).unwrap();
+    let p = xf.to_screen(slot.xf * Point::new(100.0, 300.0));
+    let press_guide = |h: &mut Harness<'static, DesignApp>, mode| {
+        h.state_mut().ui.screen_mode = mode;
+        h.state_mut().ui.status.clear();
+        h.hover_at(p);
+        h.step();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            h.step();
+        }
+        h.state().ui.status.clone()
+    };
+    assert!(!press_guide(&mut h, ScreenMode::Normal).is_empty(), "explained in the normal view");
+    assert!(press_guide(&mut h, ScreenMode::Preview).is_empty(), "guides are not drawn in Preview");
+}
+
 #[test]
 fn mouse_double_clicking_a_frame_handle_fits_with_one_undo_step() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
