@@ -8,7 +8,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use designcraft_doc::{Align, Cell, CellStroke, Document, ItemId, ParaProps, RowHeightMode, Table, TextFrameOptions, VerticalJustification};
+use designcraft_doc::{
+    Align, Cell, CellStroke, Document, ItemId, ParaProps, RowHeightMode, StartParagraph, Table, TextFrameOptions, VerticalJustification,
+};
 use designcraft_geom::{Point, Rect};
 
 use crate::{ComposeOptions, ComposedStory, Cursor, FrameSpec, Line};
@@ -367,6 +369,7 @@ pub(crate) fn place_table(
     out: &mut ComposedStory,
     notes: &mut crate::notes::Notes,
     opts: &ComposeOptions,
+    starts: &[StartParagraph],
 ) -> bool {
     if cur.fi >= frames.len() || table.nrows() == 0 || table.ncols() == 0 {
         return false;
@@ -564,6 +567,17 @@ pub(crate) fn place_table(
         cur.next_column(cols);
         if cur.fi >= frames.len() {
             return false;
+        }
+        // The first fragment didn't fit where the start option (or the break before the table) put
+        // it: apply them again, as the first line of a paragraph does, so a table still starts
+        // on a page of the asked parity.
+        if was_first {
+            for &start in starts {
+                cur.start_at_top(start, frames, doc);
+            }
+            if cur.fi >= frames.len() {
+                return false;
+            }
         }
         col = col_rect(cur);
         reserve = column_reserve(notes, cur, col);

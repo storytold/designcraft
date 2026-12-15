@@ -3010,6 +3010,55 @@ fn table_rows_break_across_frames_with_header_repeat() {
     assert!(cs.is_overset());
 }
 
+/// A table set to start on the next odd page, or sent on by an odd page break character before
+/// it, keeps that parity when its first row doesn't fit the frame the start option chose (#4172).
+#[test]
+fn a_table_starting_on_an_odd_page_keeps_its_parity_when_its_first_row_moves_on() {
+    use designcraft_doc::{StartParagraph, story::ODD_PAGE_BREAK};
+    for via_break in [false, true] {
+        // Six single pages; the frame on page 3 is too short for the table's row.
+        let mut d = Document::new(&NewDocument { pages: 6, facing_pages: false, primary_text_frame: false, ..Default::default() });
+        let lid = d.default_layer();
+        let mut frames = Vec::new();
+        let mut sid = None;
+        for page in 0..6 {
+            let (si, pi) = d.page_loc(page).unwrap();
+            let x = d.spreads[si].pages[pi].x;
+            let bottom = if page == 2 { 100.0 } else { 700.0 };
+            let text = if page == 0 { "Intro" } else { "" };
+            let (fid, s) =
+                d.add_text_frame(SpreadRef::Doc(si), Rect::new(x + 72.0, 72.0, x + 400.0, bottom), lid, text, ParaFormat::default()).unwrap();
+            frames.push(fid);
+            sid.get_or_insert(s);
+        }
+        for pair in frames.windows(2) {
+            d.thread(pair[0], pair[1]).unwrap();
+        }
+        let sid = sid.unwrap();
+        let st = d.story_mut(sid).unwrap();
+        let mut table = designcraft_doc::Table::new(77, 1, 1, 0, 0, 180.0);
+        table.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        table.rows[0].height = 100.0;
+        if via_break {
+            let brk = ODD_PAGE_BREAK.to_string();
+            st.insert(st.len(), &brk);
+            st.insert_table(st.len(), table);
+        } else {
+            let at = st.insert_table(st.len(), table);
+            let pi = st.para_at(at);
+            st.paras[pi].para.start_paragraph = Some(StartParagraph::NextOddPage);
+        }
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let case = format!("via break {via_break}");
+        assert!(!cs.is_overset(), "{case}: overset at {:?}", cs.overset_at);
+        let (fi, _) = cs.frames.iter().enumerate().find(|(_, f)| !f.tables.is_empty()).expect("the table is set");
+        let page = d.page_of_item(frames[fi]).expect("the frame's page");
+        assert_eq!(d.page_number(page) % 2, 1, "{case}: the table is on page {}", page + 1);
+        assert_eq!(page + 1, 5, "{case}: the short page 3 is passed over to page 5");
+    }
+}
+
 #[test]
 fn table_cells_hit_test_and_place_carets() {
     let (d, sid, _) = table_doc(Rect::new(0.0, 0.0, 300.0, 1000.0), filled(2, 3, 0, 300.0));
