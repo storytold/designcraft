@@ -6880,7 +6880,9 @@ fn split_drop_cap(
     };
     let body = glyphs.iter().find(|g| g.len > 0 && g.cap > 0.0);
     let reference = if body_hebrew { glyphs.iter().find(|g| g.len > 0 && g.cap > 0.0 && g.ch.is_alphabetic()).or(body) } else { body };
-    let (lead, body_size) = body.map_or((base_leading, None), |g| (g.leading, Some(g.size)));
+    let lead = body.map_or(base_leading, |g| g.leading);
+    // The size ratio compares the drop cap with the glyph its height is measured on.
+    let body_size = reference.map(|g| g.size);
     let cap = reference.map_or(base_cap, |g| height(g, body_hebrew));
     let lead = match grid.map(|inc| (lead / inc - 1e-6).ceil().max(1.0) * inc) {
         Some(pitch) if pitch.is_finite() && pitch > 0.0 => pitch,
@@ -6934,8 +6936,9 @@ fn split_drop_cap(
         x += dc.get(i).map_or(0.0, |g| g.adv);
     }
     let width = dc.iter().map(|g| g.adv).sum();
-    dc.append(&mut after);
+    // Measured before the spaces join: in a Hebrew run a space whose face has ה would set the height.
     let cap = tallest(&dc, hebrew).0;
+    dc.append(&mut after);
     Some(DropCap { glyphs: dc, end, lines, width, drop, lsb, cap })
 }
 
