@@ -19,9 +19,14 @@ pub(crate) struct CmykConverter {
     dest: Cms,
     /// Display sRGB → destination CMYK.
     rgb: Arc<Transform>,
-    /// Working CMYK → destination CMYK; `None` when CMYK keeps its numbers (see
-    /// [`Self::converts_cmyk`]).
+    /// Working CMYK → destination CMYK; `None` when CMYK keeps its numbers: Preserve Numbers, or
+    /// a destination that is the working CMYK's profile (compared by its ICC bytes).
     cmyk: Option<Arc<Transform>>,
+    /// Convert to Destination: CMYK rasters with a profile of their own convert from it into
+    /// `dest_profile` with `opts`.
+    to_destination: bool,
+    dest_profile: Arc<Profile>,
+    opts: TransformOptions,
 }
 
 /// The ICC profile of `cms`'s CMYK space. Device CMYK has none and is described by the Generic
@@ -66,7 +71,8 @@ impl CmykConverter {
             }
             _ => None,
         };
-        Ok(Some(Arc::new(Self { source, dest, rgb, cmyk })))
+        let to_destination = output.conversion == ColorConversion::Destination;
+        Ok(Some(Arc::new(Self { source, dest, rgb, cmyk, to_destination, dest_profile, opts })))
     }
 
     /// The destination's colour management: its CMYK is the output intent and blending space.
@@ -74,14 +80,8 @@ impl CmykConverter {
         &self.dest
     }
 
-    /// Whether CMYK is converted (Convert to Destination into another profile than the working
-    /// CMYK's, compared by its ICC bytes) rather than keeping its numbers.
-    pub(crate) fn converts_cmyk(&self) -> bool {
-        self.cmyk.is_some()
-    }
-
     /// A vector colour as the destination prints it: RGB through the profiles; CMYK converted
-    /// or kept (see [`Self::converts_cmyk`]); grey keeps its value.
+    /// or kept (see [`Self::cmyk_transform`]); grey keeps its value.
     pub(crate) fn color(&self, c: &Color) -> Color {
         let inks = match (*c, &self.cmyk) {
             (Color::Rgb { .. }, _) => convert_one(&self.rgb, &self.source.display_rgb(c)),
@@ -105,16 +105,30 @@ impl CmykConverter {
         Some(CmykRaster { width, height, cmyk, alpha })
     }
 
-    /// A working-CMYK raster in the destination: converted, or as it is when CMYK keeps its
-    /// numbers. `None` when the transform refuses the buffer.
-    pub(crate) fn cmyk_raster(&self, mut r: CmykRaster) -> Option<CmykRaster> {
-        if let Some(t) = &self.cmyk {
-            let mut out = vec![0u8; r.cmyk.len()];
-            t.convert_u8(&r.cmyk, 4, &mut out, 4, false).ok()?;
-            r.cmyk = out;
+    /// The transform that takes CMYK inks described by `icc` (a raster's own CMYK profile;
+    /// `None` for working CMYK) into the destination. `None` when the inks keep their numbers:
+    /// Preserve Numbers, or a profile that is the destination's. A profile that can't be read as
+    /// CMYK or converted from counts as working CMYK. Transforms come from craft-cms's shared
+    /// cache, so rasters with the same profile don't rebuild its table.
+    pub(crate) fn cmyk_transform(&self, icc: Option<&[u8]>) -> Option<Arc<Transform>> {
+        if !self.to_destination {
+            return None;
         }
-        Some(r)
+        let own = icc.and_then(|b| Profile::parse(b).ok()).filter(|p| p.channels() == 4);
+        match own {
+            Some(p) if p.same_bytes(&self.dest_profile) => None,
+            Some(p) => craft_cms::cached(&p, &self.dest_profile, self.opts).ok().or_else(|| self.cmyk.clone()),
+            None => self.cmyk.clone(),
+        }
     }
+}
+
+/// A CMYK raster's inks through `t`; `None` when the transform refuses the buffer.
+pub(crate) fn convert_inks(t: &Transform, mut r: CmykRaster) -> Option<CmykRaster> {
+    let mut out = vec![0u8; r.cmyk.len()];
+    t.convert_u8(&r.cmyk, 4, &mut out, 4, false).ok()?;
+    r.cmyk = out;
+    Some(r)
 }
 
 /// One colour through `t` into CMYK; `None` when it can't convert.
@@ -162,7 +176,7 @@ mod tests {
     #[test]
     fn rgb_becomes_cmyk_and_cmyk_keeps_its_numbers_in_its_own_space() {
         let conv = converter(ColorConversion::Destination, "");
-        assert!(!conv.converts_cmyk(), "the destination is the working CMYK");
+        assert!(conv.cmyk_transform(None).is_none(), "the destination is the working CMYK");
         // Red prints as magenta and yellow, well above cyan and black.
         let [c, m, y, k] = inks(conv.color(&Color::rgb(1.0, 0.0, 0.0)));
         assert!(m > c + 0.4 && y > c + 0.4 && m > k + 0.4 && y > k + 0.4, "{:?}", [c, m, y, k]);
@@ -196,19 +210,20 @@ mod tests {
         let other = designcraft_color::cms::GENERIC_CMYK;
         let convert = converter(ColorConversion::Destination, other);
         let keep = converter(ColorConversion::PreserveNumbers, other);
-        assert!(convert.converts_cmyk() && !keep.converts_cmyk());
+        assert!(convert.cmyk_transform(None).is_some() && keep.cmyk_transform(None).is_none());
         let ink = Color::cmyk(0.6, 0.3, 0.1, 0.05);
         assert_eq!(keep.color(&ink), ink);
         let moved = convert.color(&ink);
         assert_ne!(moved, ink, "FOGRA39 → generic CMYK moves the numbers");
         // Paper stays paper, and a raster follows the vector colour.
         let raster = |cmyk: Vec<u8>| CmykRaster { width: 1, height: 1, cmyk, alpha: None };
-        assert_eq!(convert.cmyk_raster(raster(vec![0, 0, 0, 0])).unwrap().cmyk, [0, 0, 0, 0]);
-        let px = convert.cmyk_raster(raster(vec![153, 77, 26, 13])).unwrap().cmyk;
+        let t = convert.cmyk_transform(None).unwrap();
+        assert_eq!(convert_inks(&t, raster(vec![0, 0, 0, 0])).unwrap().cmyk, [0, 0, 0, 0]);
+        let px = convert_inks(&t, raster(vec![153, 77, 26, 13])).unwrap().cmyk;
         for (t, e) in px.iter().zip(inks(moved)) {
             assert!((f32::from(*t) - e * 255.0).abs() <= 3.0, "{px:?} vs {moved:?}");
         }
-        assert_eq!(keep.cmyk_raster(raster(vec![153, 77, 26, 13])).unwrap().cmyk, [153, 77, 26, 13]);
+        assert!(keep.cmyk_transform(None).is_none());
     }
 
     /// A working CMYK named after a profile the built-in one stands in for is that profile: the
@@ -219,7 +234,7 @@ mod tests {
         let source = Arc::new(Cms::new(&settings).unwrap());
         let output = output(ColorConversion::Destination, designcraft_color::cms::COATED_FOGRA39);
         let conv = CmykConverter::with_source(&output, source).unwrap().unwrap();
-        assert!(!conv.converts_cmyk());
+        assert!(conv.cmyk_transform(None).is_none());
         assert_eq!(conv.color(&Color::cmyk(0.0, 0.0, 0.0, 1.0)), Color::cmyk(0.0, 0.0, 0.0, 1.0));
     }
 
@@ -231,6 +246,6 @@ mod tests {
         assert!(CmykConverter::with_source(&unknown, source.clone()).is_err());
         // "Document CMYK" is the working CMYK.
         let document = output(ColorConversion::Destination, crate::DOCUMENT_CMYK);
-        assert!(!CmykConverter::with_source(&document, source).unwrap().unwrap().converts_cmyk());
+        assert!(CmykConverter::with_source(&document, source).unwrap().unwrap().cmyk_transform(None).is_none());
     }
 }

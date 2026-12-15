@@ -279,16 +279,18 @@ pub(super) fn cmyk_psd(data: &[u8], mode: RasterMode, c: &Compression) -> Option
 fn cmyk_inks(r: designcraft_images::CmykRaster, mode: RasterMode, c: &Compression) -> Option<OrientedImage> {
     let plan = c.plan(Class::Color, (r.width, r.height), false);
     let quality = class_quality(&c.settings.color, false, false);
-    let conv = c.to_cmyk.as_deref().filter(|v| v.converts_cmyk());
-    cmyk_image(r, None, Some(&plan), quality, conv, mode).map(OrientedImage::upright)
+    let conv = c.to_cmyk.as_deref().and_then(|v| v.cmyk_transform(None));
+    cmyk_image(r, None, Some(&plan), quality, conv.as_deref(), mode).map(OrientedImage::upright)
 }
 
 /// A CMYK JPEG: passed through (its inks as they are) unless it is downsampled or converted into
-/// another CMYK destination; then decoded and written again, at the colour class's quality or
-/// lossless. Inks that aren't converted keep the JPEG's own CMYK profile.
+/// another CMYK destination, from its own CMYK profile or else working CMYK; then decoded and
+/// written again, at the colour class's quality or lossless. Inks that aren't converted keep the
+/// JPEG's own CMYK profile.
 fn cmyk_jpeg(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compression) -> Option<OrientedImage> {
     let pass = || passed_jpeg(data, mode);
-    let conv = c.to_cmyk.as_deref().filter(|v| v.converts_cmyk());
+    let own = embedded_icc(data).filter(|p| is_cmyk_icc(p));
+    let conv = c.to_cmyk.as_deref().and_then(|v| v.cmyk_transform(own.as_deref()));
     let Some(px) = designcraft_images::pixel_size(data) else {
         c.unconverted.set(conv.is_some());
         return pass();
@@ -302,8 +304,8 @@ fn cmyk_jpeg(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compression) -> Option<O
         c.unconverted.set(conv.is_some());
         return pass();
     };
-    let icc = if conv.is_none() { embedded_icc(data).filter(|p| is_cmyk_icc(p)) } else { None };
-    cmyk_image(r, icc, Some(&plan), class_quality(&c.settings.color, false, true), conv, mode).map(OrientedImage::upright)
+    let icc = if conv.is_none() { own } else { None };
+    cmyk_image(r, icc, Some(&plan), class_quality(&c.settings.color, false, true), conv.as_deref(), mode).map(OrientedImage::upright)
 }
 
 /// Ink values (working CMYK, or the CMYK profile `icc` when given) as a CMYK image: resampled per
@@ -314,7 +316,7 @@ fn cmyk_image(
     icc: Option<Vec<u8>>,
     plan: Option<&RasterPlan>,
     quality: Option<u8>,
-    conv: Option<&crate::color_out::CmykConverter>,
+    conv: Option<&craft_cms::Transform>,
     mode: RasterMode,
 ) -> Option<Image> {
     // krilla panics when the channel lengths don't match the size.
@@ -337,7 +339,7 @@ fn cmyk_image(
         };
     }
     if let Some(conv) = conv {
-        r = conv.cmyk_raster(r)?;
+        r = crate::color_out::convert_inks(conv, r)?;
     }
     if let Some(q) = quality
         && r.alpha.is_none()
@@ -1139,7 +1141,7 @@ mod image_content_cache_tests {
 
     // Serialize the converted raster without an archival validator so the RGB-only pixel
     // contract stays independent of main's existing PDF/A interpolation validation failure.
-    fn image_color_samples(image: Image) -> (String, Vec<u8>) {
+    pub(super) fn image_color_samples(image: Image) -> (String, Vec<u8>) {
         use craft_pdf::syntax::object::{Name, Stream};
         let mut pdf = krilla::Document::new();
         let size = Size::from_wh(20.0, 20.0).unwrap();
@@ -1510,6 +1512,31 @@ mod recompress_tests {
                 assert_eq!(written_space(image), kept, "{codec:?}, tag_rgb {tag_rgb}");
             }
         }
+    }
+
+    /// Convert to Destination converts a CMYK JPEG's inks from its own CMYK profile; only an
+    /// untagged one is taken as working CMYK.
+    #[test]
+    fn a_tagged_cmyk_jpeg_converts_from_its_own_profile() {
+        let r = designcraft_images::CmykRaster { width: 8, height: 8, cmyk: [153, 77, 26, 13].repeat(64), alpha: None };
+        let untagged = encode_cmyk_jpeg(&r, 100).unwrap();
+        let tagged = craft_image_codecs::jpeg_inks::jpeg_with_icc(&untagged, craft_cms::builtin::COATED_CMYK_ICC).unwrap();
+        let output = crate::OutputSettings {
+            conversion: crate::ColorConversion::Destination,
+            destination: designcraft_color::cms::GENERIC_CMYK.into(),
+            ..Default::default()
+        };
+        let to_cmyk = crate::color_out::CmykConverter::with_source(&output, Arc::new(designcraft_color::cms::Cms::default())).unwrap();
+        let color = crate::ImageCompression { compression: crate::ImageCodec::Zip, ..Default::default() };
+        let settings = crate::CompressionSettings { color, ..Default::default() };
+        let c = Compression { settings: &settings, legacy_jpeg: false, placed: Some(16.0), to_cmyk, rgb_only: false, unconverted: Default::default() };
+        let mode = RasterMode { interpolate: false, tag_rgb: false };
+        let inks = |data: Vec<u8>| {
+            let image = raster(&Arc::new(data), Some(craft_image_codecs::Format::Jpeg), mode, &c).unwrap().image;
+            super::image_content_cache_tests::image_color_samples(image).1[..4].to_vec()
+        };
+        let (working, own) = (inks(untagged), inks(tagged));
+        assert_ne!(working, own, "the same inks in another profile convert to other inks");
     }
 
     /// A WebP with an RGB profile, recompressed, keeps the profile as other formats the shared

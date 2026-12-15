@@ -32,8 +32,9 @@
 //!   (`assets/icc/sRGB-v2-magic.icc`).
 //! - **Output colour conversion** ([`PdfOptions::output`]): Convert to Destination turns RGB
 //!   colours and rasters into a CMYK destination profile, and working-space CMYK too when the
-//!   destination is another profile (by its ICC data, not its name); Preserve Numbers keeps CMYK
-//!   numbers. The destination is the blending space and, in PDF/X only, the output intent. Grey
+//!   destination is another profile (by its ICC data, not its name); a CMYK JPEG with a CMYK
+//!   profile of its own is converted from that profile unless it is the destination. Preserve
+//!   Numbers keeps CMYK numbers. The destination is the blending space and, in PDF/X only, the output intent. Grey
 //!   stays grey; placed PDF and SVG content and images that can't be decoded keep their own
 //!   colours, with a warning; PDF/A is left RGB with a warning.
 //! - **Text as real text:** the composed glyph runs are emitted with embedded, subsetted fonts and a
