@@ -29,6 +29,8 @@ pub(crate) const CHARACTER_STYLE_OPTIONS: Form = Form::new(character_style_optio
 pub(crate) const DELETE_PARAGRAPH_STYLE: Form = Form::new(delete_paragraph_style).width(380.0);
 /// Delete Character Style: what the text using it is reassigned to.
 pub(crate) const DELETE_CHARACTER_STYLE: Form = Form::new(delete_character_style).width(380.0);
+/// Delete Object Style: what the objects using it are reassigned to.
+pub(crate) const DELETE_OBJECT_STYLE: Form = Form::new(delete_object_style).width(380.0);
 /// The Ruby dialog: the reading over the selected text and the four ruby panes.
 pub(crate) const RUBY: Form = Form::new(cjk_forms::ruby).width(700.0);
 /// Load Styles: which styles of the chosen file to bring in, and what to do on a name conflict.
@@ -518,6 +520,32 @@ fn delete_character_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> O
     delete_style(app, ui, d, false)
 }
 
+/// A plain confirmation when no object uses the style; otherwise also the style they take instead.
+fn delete_object_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let name = d.s("name");
+    let lang = app.ui.language.clone();
+    let question = crate::i18n::tr(&lang, "Delete the object style \"{name}\"?").replace("{name}", crate::i18n::style_name(&lang, &name));
+    let st = app.session.active()?;
+    let in_use = st.doc.placed_items().iter().any(|it| it.object_style == name);
+    let names: Vec<String> = st.doc.styles.object.iter().map(|o| o.name.clone()).filter(|n| *n != name).collect();
+    if !d.fields.contains_key("replaceWith") {
+        d.fields.insert("replaceWith".into(), json!(designcraft_doc::NO_OBJECT_STYLE));
+    }
+    let entries: Vec<(String, String)> = names.iter().map(|n| (n.clone(), crate::i18n::style_name(&lang, n).to_string())).collect();
+    let replace = d.s("replaceWith");
+    let prompt = crate::i18n::tr(&lang, "This style is in use. Objects using it will be reassigned to:").to_string();
+    Stack::new().id_salt("delete_style_object").fill_width().show(ui, |ui, _| {
+        line(ui, &question);
+        if in_use {
+            message(ui, &prompt, false);
+            if let Some(next) = pick(ui, "delete_object_replace", &prompt, &replace, &entries, true) {
+                d.fields.insert("replaceWith".into(), json!(next));
+            }
+        }
+    });
+    None
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Load Styles
 
@@ -770,7 +798,15 @@ mod tests {
 
     #[test]
     fn every_style_dialog_has_a_framework_form() {
-        for id in ["paragraphStyleOptions", "characterStyleOptions", "deleteParagraphStyle", "deleteCharacterStyle", "loadStyles", "ruby"] {
+        for id in [
+            "paragraphStyleOptions",
+            "characterStyleOptions",
+            "deleteParagraphStyle",
+            "deleteCharacterStyle",
+            "deleteObjectStyle",
+            "loadStyles",
+            "ruby",
+        ] {
             assert!(super::super::form(id).is_some(), "{id} is registered with the host");
         }
     }

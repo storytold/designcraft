@@ -3147,6 +3147,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "characterStyleOptions" if d.b("new") => crate::i18n::tr(&app.ui.language, "New Character Style"),
         "characterStyleOptions" => crate::i18n::tr(&app.ui.language, "Character Style Options"),
         "deleteCharacterStyle" => crate::i18n::tr(&app.ui.language, "Delete Character Style"),
+        "deleteObjectStyle" => crate::i18n::tr(&app.ui.language, "Delete Object Style"),
         "footnoteOptions" => crate::i18n::tr(&app.ui.language, "Footnote Options"),
         "paragraphRules" => crate::i18n::tr(&app.ui.language, "Paragraph Rules"),
         "paragraphLocal" => crate::i18n::tr(
@@ -3951,6 +3952,21 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 app.ui.dialog = Some(d);
             }
             r
+        }
+        "deleteObjectStyle" => {
+            if app.session.active().is_none_or(|st| d.fields.get("doc") != Some(&json!([st.uid, st.identity_epoch]))) {
+                let message = "the active document changed after Delete Object Style opened".to_string();
+                let mut d = d;
+                d.fields.insert("status".into(), json!(message));
+                app.ui.dialog = Some(d);
+                return Err(message);
+            }
+            let name = d.s("name");
+            let replace = d.s("replaceWith");
+            app.run(
+                "style.object.delete",
+                json!({"name": name, "replaceWith": if replace.is_empty() { json!(designcraft_doc::NO_OBJECT_STYLE) } else { json!(replace) }}),
+            )
         }
         "deleteCharacterStyle" => {
             let name = d.s("name");

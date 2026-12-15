@@ -265,8 +265,8 @@ fn merge_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         validate(&options).map_err(|e| bad("data.merge", e))?;
         let selected =
             select_records(table.rows.len(), &options.records, options.one, &options.range, options.limit).map_err(|e| bad("data.merge", e))?;
-        if options.per_page == "multiple" && (st.doc.settings.facing_pages || st.doc.page_count() != 1) {
-            return Err(bad("data.merge", "multiple records on a page need one page with facing pages off"));
+        if options.per_page == "multiple" && st.doc.page_count() != 1 {
+            return Err(bad("data.merge", "multiple records on a page need a document with one page"));
         }
         let doc_dir = st.path.as_deref().and_then(parent_dir);
         let src = (*st.doc).clone();
@@ -426,6 +426,9 @@ fn tile_records(dst: &mut Document, src: &Document, table: &Table, selected: &[u
         }
     }
     let starts = spread_starts(dst);
+    // With facing pages a page sits left or right in its spread, so each copy also moves by
+    // where its page is in its spread.
+    let src_x = src.page(0).map(|p| p.x).unwrap_or(0.0);
     for hit in plan.hits {
         let Some(&idx) = selected.get(hit.index) else { continue };
         if hit.index == 0 && hit.page == 0 && hit.col == 0 && hit.row == 0 {
@@ -433,11 +436,12 @@ fn tile_records(dst: &mut Document, src: &Document, table: &Table, selected: &[u
             fill_at(dst, table, idx, sources, &maps, sink);
             continue;
         }
-        let Some((dsi, _)) = loc_of(dst, &starts, hit.page) else { continue };
+        let Some((dsi, dpi)) = loc_of(dst, &starts, hit.page) else { continue };
+        let dst_x = dst.spreads.get(dsi).and_then(|s| s.pages.get(dpi)).map(|p| p.x).unwrap_or(0.0);
         let mut maps = Maps::default();
         for id in &ids {
             let Some(it) = src.item(*id) else { continue };
-            copy_item(dst, src, it, SpreadRef::Doc(dsi), Vec2::new(hit.dx, hit.dy), &mut maps)?;
+            copy_item(dst, src, it, SpreadRef::Doc(dsi), Vec2::new(hit.dx + dst_x - src_x, hit.dy), &mut maps)?;
         }
         fill_at(dst, table, idx, sources, &maps, sink);
     }
