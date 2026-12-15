@@ -169,6 +169,7 @@ impl Default for RenderOptions {
             blend_space_view: false,
             document_grid: vec![],
             defer_images: false,
+            proxies: false,
         }
     }
 }

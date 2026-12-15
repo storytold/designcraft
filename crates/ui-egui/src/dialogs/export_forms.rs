@@ -3,10 +3,11 @@
 //! settings kept are what the native windows produced.
 
 use super::find_forms::picker;
-use super::frame_forms::{captioned, check, field, select, text, text_chars};
+use super::frame_forms::{captioned, check, field, select, text, text_chars, text_chars_named};
 use super::framework::Form;
-use super::{Bound, Dialog, PDF_EXPORT_PRESETS, apply_pdf_preset, set_epub_cover};
+use super::{Bound, Dialog, PDF_EXPORT_PRESETS, PDF_IMAGE_CLASSES, apply_pdf_preset, pdf_images_error, set_epub_cover};
 use crate::DesignApp;
+use craft_pdf::settings::{Choice, Downsample, ImageCodec, JpegQuality};
 use craft_theme::variant::Tone;
 use craft_ui_panels::sections::{GroupBox, HeaderStrength, Section};
 use craft_ui_widgets::buttons::Button;
@@ -29,6 +30,17 @@ pub(crate) const PRINT_BOOKLET: Form = Form::new(print_booklet);
 
 /// How many characters wide a printer's mark measure (weight, offset) asks to be.
 const MARK_CHARS: u16 = 8;
+
+/// How many characters wide a Compression resolution (ppi) asks to be.
+const PPI_CHARS: u16 = 5;
+
+/// The choices of `C` with these ids, as (id, caption in the interface language), in the order given.
+fn choices<C: Choice>(lang: &str, ids: &[&str]) -> Vec<(String, String)> {
+    ids.iter()
+        .filter_map(|id| C::IDS.iter().position(|known| known == id))
+        .map(|at| (C::IDS[at].to_owned(), crate::i18n::tr(lang, C::LABELS[at]).to_string()))
+        .collect()
+}
 
 fn note(ui: &mut Ui, text: &str) {
     Text::new(text.to_owned()).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
@@ -104,7 +116,38 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
             check(ui, d, "spreads", &tr("Spreads"), true);
         });
         GroupBox::new(tr("Compression"), None).id_salt("pdf_export_compression").show(ui, |ui, _| {
-            check(ui, d, "compressImages", &tr("Compress images"), true);
+            for (class, caption) in PDF_IMAGE_CLASSES {
+                GroupBox::new(tr(caption), None).id_salt(format!("pdf_export_{class}_images")).show(ui, |ui, _| {
+                    // Each control's name starts with its visible label and ends with the class, so the three
+                    // classes' controls tell apart.
+                    let named = |label: &str| format!("{} {}", tr(label), tr(caption));
+                    let downsample = format!("{class}Downsample");
+                    let on = d.s(&downsample) != "none";
+                    FieldGroup::new(tr(caption)).id_salt(format!("pdf_export_{class}_fields")).show(ui, |ui, _| {
+                        field(ui, &tr("Downsampling:"), &format!("{class}_downsample"), |ui| {
+                            select(ui, d, &downsample, &named("Downsampling:"), &choices::<Downsample>(&lang, Downsample::IDS), true);
+                        });
+                        field(ui, &tr("Resolution (ppi):"), &format!("{class}_ppi"), |ui| {
+                            text_chars_named(ui, d, &format!("{class}Ppi"), &named("Resolution (ppi):"), on, PPI_CHARS, true);
+                        });
+                        field(ui, &tr("For images above (ppi):"), &format!("{class}_above"), |ui| {
+                            text_chars_named(ui, d, &format!("{class}Above"), &named("For images above (ppi):"), on, PPI_CHARS, true);
+                        });
+                        if class != "mono" {
+                            let compression = format!("{class}Compression");
+                            field(ui, &tr("Compression:"), &format!("{class}_compression"), |ui| {
+                                let codecs = choices::<ImageCodec>(&lang, &["auto", "jpeg", "zip"]);
+                                select(ui, d, &compression, &named("Compression:"), &codecs, true);
+                            });
+                            let jpeg = d.s(&compression) != "zip";
+                            field(ui, &tr("Image Quality:"), &format!("{class}_quality"), |ui| {
+                                let qualities = choices::<JpegQuality>(&lang, &["maximum", "high", "medium", "low", "minimum"]);
+                                select(ui, d, &format!("{class}Quality"), &named("Image Quality:"), &qualities, jpeg);
+                            });
+                        }
+                    });
+                });
+            }
         });
         marks_and_bleeds_group(ui, d, &lang, "pdf_export");
         GroupBox::new(tr("Advanced"), None).id_salt("pdf_export_advanced").show(ui, |ui, _| {
@@ -119,10 +162,17 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
             });
             check(ui, d, "tagged", &tr("Tagged PDF"), true);
         });
+        if let Some(st) = d.fields.get("status").and_then(Value::as_str) {
+            Text::new(st.to_owned()).show(ui);
+        }
     });
     // Any edit other than picking a preset means the settings are no longer that preset.
     if !preset_clicked && d.fields != before {
         d.fields.insert("preset".into(), json!("Custom"));
+    }
+    // A refusal of the Compression fields goes once they can be exported.
+    if d.fields.contains_key("status") && pdf_images_error(d, &lang).is_none() {
+        d.fields.remove("status");
     }
     None
 }
@@ -412,7 +462,7 @@ mod tests {
     fn pdf_export_preset_fills_fields_then_an_edit_makes_it_custom_and_ok_writes_the_file() {
         let (mut app, writes) = app_with_files("/tmp/designcraft-form.pdf");
         crate::dialogs::open_pdf_export(&mut app);
-        let mut h = kit::harness(app);
+        let mut h = kit::harness_sized(app, egui::vec2(1000.0, 2400.0));
         let _ = h.get_by_role_and_label(Role::Dialog, "Export PDF");
         kit::pick(&mut h, "Preset:", "PDF/X-4");
         let d = kit::draft(&h);
@@ -484,6 +534,62 @@ mod tests {
         // The job can't choose the paper, so a chosen paper size says so.
         kit::pick(&mut h, "Paper Size:", "A4");
         let _ = h.get_by_label("The printer uses the paper set for it, not this size: set the same paper in its settings.");
+    }
+
+    /// Export PDF › Compression edits each class's fields in the draft: every control is named by its label and its class,
+    /// ZIP greys the quality out, no downsampling greys the resolutions out, and an unreadable resolution keeps the dialog
+    /// open with the reason shown until it is corrected, writing nothing.
+    #[test]
+    fn pdf_export_compression_classes_edit_the_draft_and_refuse_an_unreadable_resolution() {
+        let (mut app, writes) = app_with_files("/tmp/designcraft-compression.pdf");
+        crate::dialogs::open_pdf_export(&mut app);
+        // Tall enough for every group without scrolling.
+        let mut h = kit::harness_sized(app, egui::vec2(1000.0, 2400.0));
+        let _ = h.get_by_role_and_label(Role::Dialog, "Export PDF");
+        // The accessibility tree names each class's controls; mono has no compression.
+        for class in ["Color Images", "Grayscale Images", "Monochrome Images"] {
+            for label in ["Downsampling:", "Resolution (ppi):", "For images above (ppi):"] {
+                let name = format!("{label} {class}");
+                assert_eq!(h.query_all_by_label(name.as_str()).count(), 1, "{name}");
+            }
+        }
+        for label in ["Compression:", "Image Quality:"] {
+            assert_eq!(h.query_all_by_label(format!("{label} Color Images").as_str()).count(), 1);
+            assert_eq!(h.query_all_by_label(format!("{label} Grayscale Images").as_str()).count(), 1);
+            assert_eq!(h.query_all_by_label(format!("{label} Monochrome Images").as_str()).count(), 0);
+        }
+        // Grayscale: JPEG with its quality, then ZIP, which greys the quality out.
+        kit::pick(&mut h, "Compression: Grayscale Images", "JPEG");
+        assert_eq!(kit::draft(&h).s("grayCompression"), "jpeg");
+        assert_eq!(kit::draft(&h).s("preset"), "Custom", "an edit leaves the preset");
+        kit::pick(&mut h, "Image Quality: Grayscale Images", "Low");
+        assert_eq!(kit::draft(&h).s("grayQuality"), "low");
+        assert!(!kit::disabled(&h, &[Role::ComboBox], "Image Quality: Grayscale Images", 0));
+        kit::pick(&mut h, "Compression: Grayscale Images", "ZIP");
+        assert_eq!(kit::draft(&h).s("grayCompression"), "zip");
+        assert!(kit::disabled(&h, &[Role::ComboBox], "Image Quality: Grayscale Images", 0));
+        assert!(!kit::disabled(&h, &[Role::ComboBox], "Image Quality: Color Images", 0));
+        // Monochrome without downsampling: only its resolutions are greyed out.
+        kit::pick(&mut h, "Downsampling: Monochrome Images", "No downsampling");
+        assert_eq!(kit::draft(&h).s("monoDownsample"), "none");
+        assert!(kit::disabled(&h, kit::FIELD, "Resolution (ppi): Monochrome Images", 0));
+        assert!(kit::disabled(&h, kit::FIELD, "For images above (ppi): Monochrome Images", 0));
+        assert!(!kit::disabled(&h, kit::FIELD, "Resolution (ppi): Color Images", 0));
+        // An unreadable resolution keeps the dialog open.
+        kit::type_and_commit(&mut h, "Resolution (ppi): Color Images", 0, "x");
+        assert_eq!(kit::draft(&h).s("colorPpi"), "x");
+        kit::click(&mut h, BUTTON, "OK", 0);
+        h.state_mut().settle_dialogs();
+        kit::steps(&mut h, 3);
+        let reason = kit::draft(&h).s("status");
+        assert!(reason.starts_with("Color Images"), "{reason}");
+        assert!(kit::shows(&h, &reason), "the reason is shown");
+        assert!(writes.lock().unwrap().is_empty(), "nothing is written");
+        // Corrected, the reason goes.
+        kit::type_and_commit(&mut h, "Resolution (ppi): Color Images", 0, "300");
+        kit::steps(&mut h, 3);
+        assert_eq!(kit::draft(&h).s("status"), "");
+        assert!(!kit::shows(&h, &reason), "the reason is gone");
     }
 
     /// Regression: EPUB Export Options keeps Split Document and its mode in the same fields, Choose… puts the picked image
