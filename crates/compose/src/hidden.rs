@@ -93,6 +93,10 @@ impl MarkKind {
 /// The distance between point marks at one place, in ems.
 const POINT_SPACING: f64 = 0.3;
 
+/// The width a point mark's ink needs from its start, in ems (the break marks' ink runs to
+/// about 0.36 em).
+const POINT_WIDTH: f64 = 0.4;
+
 /// One mark in frame inner space.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HiddenMark {
@@ -198,7 +202,11 @@ pub fn line_marks(text: &str, l: &Line) -> Vec<HiddenMark> {
         let end = l.glyphs.iter().filter(|g| g.len > 0 && !g.visible && g.x >= l.end_x - 1e-9).map(|g| g.x + g.adv).fold(l.end_x, f64::max);
         let kind = if l.range.end >= text.len() { MarkKind::StoryEnd } else { MarkKind::Pilcrow };
         let em = l.glyphs.iter().rev().find(|g| g.len > 0 && !g.list_label).map_or(l.ascent, |g| g.sy * g.face.units_per_em());
-        out.push(HiddenMark { kind, x: end + 1.0, adv: 0.0, baseline: l.baseline, em, byte: l.range.end });
+        // Point marks at the line's end (breaks, markers, anchors) have no advance, so they sit
+        // where the paragraph mark would; it starts after the last of them.
+        let after_points =
+            out.iter().filter(|m| m.kind.is_point() && m.x >= l.end_x - 1e-6).map(|m| m.x + POINT_WIDTH * m.em + 1.0).fold(f64::MIN, f64::max);
+        out.push(HiddenMark { kind, x: (end + 1.0).max(after_points), adv: 0.0, baseline: l.baseline, em, byte: l.range.end });
     }
     out
 }
@@ -271,6 +279,20 @@ mod tests {
         let all = marks(&text);
         assert!(all.iter().any(|m| m.kind == MarkKind::Break(BreakKind::Column) && m.byte == 2), "{all:?}");
         assert_eq!(all.iter().filter(|m| m.kind == MarkKind::Pilcrow).count(), 1, "the paragraph still ends with a pilcrow: {all:?}");
+    }
+
+    #[test]
+    fn the_paragraph_mark_starts_after_the_point_marks_at_the_line_end() {
+        let breaks = [story::COLUMN_BREAK, story::FRAME_BREAK, story::PAGE_BREAK, story::ODD_PAGE_BREAK, story::EVEN_PAGE_BREAK];
+        let markers = [designcraft_doc::INDEX_MARK, designcraft_doc::ANCHOR_MARK, designcraft_doc::OBJECT_MARK];
+        let texts = breaks.iter().chain(&markers).map(|c| format!("ab{c}\ncd")).chain([format!("ab{}{}\ncd", markers[0], markers[1])]);
+        for text in texts {
+            let all = marks(&text);
+            let pilcrow = all.iter().find(|m| m.kind == MarkKind::Pilcrow && m.byte == text.find('\n').unwrap()).expect("pilcrow");
+            for p in all.iter().filter(|m| m.kind.is_point()) {
+                assert!(pilcrow.x >= p.x + 0.36 * p.em, "the pilcrow covers a point mark: {all:?}");
+            }
+        }
     }
 
     #[test]
