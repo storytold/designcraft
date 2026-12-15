@@ -4265,3 +4265,11 @@ fn insert_math_expression_inserts_beside_other_selections() {
     let d = app.ui.dialog.as_ref().expect("the dialog opens");
     assert!(d.fields.get("id").is_none() && d.s("latex").is_empty());
 }
+
+#[test]
+fn the_object_styles_command_opens_the_object_styles_panel() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    run_ui(&mut app, "app.objectStylesPanel", &json!({})).unwrap().unwrap();
+    assert!(crate::panel_docking::showing(&app, "objectStyles"));
+}

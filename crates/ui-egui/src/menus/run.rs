@@ -1074,12 +1074,18 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             }
             Ok(Value::Null)
         }
-        "app.characterPanel" | "app.paragraphPanel" | "app.glyphsPanel" | "app.characterStylesPanel" | "app.paragraphStylesPanel" => {
+        "app.characterPanel"
+        | "app.paragraphPanel"
+        | "app.glyphsPanel"
+        | "app.characterStylesPanel"
+        | "app.objectStylesPanel"
+        | "app.paragraphStylesPanel" => {
             let panel = match id {
                 "app.characterPanel" => "character",
                 "app.paragraphPanel" => "paragraph",
                 "app.glyphsPanel" => "glyphs",
                 "app.characterStylesPanel" => "characterStyles",
+                "app.objectStylesPanel" => "objectStyles",
                 _ => "paragraphStyles",
             };
             run_ui(app, "window.panel", &json!({"panel": panel})).unwrap_or(Ok(Value::Null))

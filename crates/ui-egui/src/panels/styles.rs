@@ -379,7 +379,7 @@ fn overrides_its_style(doc: &designcraft_doc::Document, it: &designcraft_doc::It
 }
 
 /// Whether any selected object differs from its object style (Clear Overrides clears them all).
-fn selection_overrides_styles(app: &DesignApp) -> bool {
+pub(crate) fn selection_overrides_styles(app: &DesignApp) -> bool {
     app.session.active().is_some_and(|st| st.selection.items.iter().filter_map(|i| st.doc.item(*i)).any(|it| overrides_its_style(&st.doc, it)))
 }
 
