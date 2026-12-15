@@ -37,9 +37,12 @@ pub(crate) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Opti
 }
 
 pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
-    const ID: &str = "file.exportPdf";
+    options_for("file.exportPdf", p, page_count)
+}
 
-    let pages = pages_param(ID, p, page_count)?;
+/// [`options`], naming command `id` in what it refuses.
+pub(crate) fn options_for(id: &str, p: &Value, page_count: usize) -> Result<PdfOptions> {
+    let pages = pages_param(id, p, page_count)?;
     let spreads = p.get("spreads").and_then(Value::as_bool).unwrap_or(false);
     let bleed = p.get("bleed").and_then(Value::as_bool).unwrap_or(false);
     let marks = match p.get("marks") {
@@ -57,12 +60,12 @@ pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
         _ => Marks::NONE,
     };
     let standard = match str_param(p, "standard") {
-        Some(s) => Standard::parse(s).ok_or_else(|| bad(ID, format!("unknown standard `{s}` (none, x4, x1a, a2b)")))?,
+        Some(s) => Standard::parse(s).ok_or_else(|| bad(id, format!("unknown standard `{s}` (none, x4, x1a, a2b)")))?,
         None => Standard::None,
     };
     let created = match p.get("created") {
         None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_i64().ok_or_else(|| bad(ID, "`created`: Unix seconds, an integer"))?),
+        Some(v) => Some(v.as_i64().ok_or_else(|| bad(id, "`created`: Unix seconds, an integer"))?),
     };
     Ok(PdfOptions {
         pages,
@@ -304,7 +307,7 @@ pub(crate) fn pdf_export(s: &Session, p: &Value) -> Result<designcraft_pdf::Expo
 pub(crate) fn pdf_report(doc: &designcraft_doc::Document, cache: &designcraft_compose::Cache, p: &Value) -> Result<designcraft_pdf::ExportReport> {
     let opts = options(p, doc.page_count())?;
     let ppi = flatten_ppi("file.exportPdf", p)?;
-    let (cat, dest) = view_options(p)?;
+    let (cat, dest) = view_options("file.exportPdf", p)?;
     let mut r = print_pdf(doc, cache, &opts, ppi)?;
     let spreads = designcraft_pdf::sheet_spreads(doc, &opts);
     let mut cat = cat;
@@ -341,7 +344,7 @@ pub(crate) fn pdf_report(doc: &designcraft_doc::Document, cache: &designcraft_co
 
 /// The catalog entries of the interactive view options in `p` (page mode and layout) and the
 /// destination the first page opens at (`view`); unknown values are refused.
-fn view_options(p: &Value) -> Result<(String, Option<&'static str>)> {
+fn view_options(id: &str, p: &Value) -> Result<(String, Option<&'static str>)> {
     let mut cat = String::new();
     if p.get("fullScreen").and_then(Value::as_bool) == Some(true) {
         cat.push_str("/PageMode/FullScreen");
@@ -354,7 +357,7 @@ fn view_options(p: &Value) -> Result<(String, Option<&'static str>)> {
         Some("twoUp") => cat.push_str("/PageLayout/TwoPageLeft"),
         Some("twoUpCover") => cat.push_str("/PageLayout/TwoPageRight"),
         Some("twoUpContinuous") => cat.push_str("/PageLayout/TwoColumnRight"),
-        Some(o) => return Err(bad("file.exportPdf", format!("unknown pageLayout `{o}`"))),
+        Some(o) => return Err(bad(id, format!("unknown pageLayout `{o}`"))),
         None => {}
     }
     // The first page opens with this view (pages are objects in order, so refer by index 0).
@@ -363,17 +366,17 @@ fn view_options(p: &Value) -> Result<(String, Option<&'static str>)> {
         Some("fitPage") => Some("/Fit"),
         Some("fitWidth") => Some("/FitH null"),
         Some("actual") => Some("/XYZ null null 1"),
-        Some(o) => return Err(bad("file.exportPdf", format!("unknown view `{o}` (fitPage, fitWidth, actual)"))),
+        Some(o) => return Err(bad(id, format!("unknown view `{o}` (fitPage, fitWidth, actual)"))),
     };
     Ok((cat, dest))
 }
 
 /// Refuses PDF options `p` that [`pdf_report`] would refuse for a document of `pages` pages,
-/// without exporting: `file.package` checks them before it writes anything.
-pub(crate) fn check_pdf_options(p: &Value, pages: usize) -> Result<()> {
-    options(p, pages)?;
-    flatten_ppi("file.exportPdf", p)?;
-    view_options(p)?;
+/// without exporting: `file.package` checks them before it writes anything. A refusal names command `id`.
+pub(crate) fn check_pdf_options(id: &str, p: &Value, pages: usize) -> Result<()> {
+    options_for(id, p, pages)?;
+    flatten_ppi(id, p)?;
+    view_options(id, p)?;
     Ok(())
 }
 

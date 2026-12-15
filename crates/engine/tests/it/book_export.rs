@@ -130,6 +130,24 @@ fn options_that_cannot_be_honoured_are_errors() {
     }
 }
 
+/// A refusal of an option names the command that was called, whichever check gives it.
+#[test]
+fn option_errors_name_the_book_command() {
+    let (_d, mut s) = book();
+    for p in [
+        json!({"pages": 0}),
+        json!({"pages": "1-9"}),
+        json!({"view": "zzz"}),
+        json!({"pageLayout": "zzz"}),
+        json!({"flatten": 5}),
+        json!({"standard": "x9"}),
+        json!({"created": "now"}),
+    ] {
+        let e = s.execute("book.exportPdf", &p).unwrap_err().to_string();
+        assert!(e.contains("book.exportPdf") && !e.contains("file.exportPdf"), "{p}: {e}");
+    }
+}
+
 #[test]
 fn outside_callers_are_refused_unknown_keys() {
     for p in [json!({"standart": "x4"}), json!({"bogus": 1}), json!({"crop": true}), json!({"pageInfo": true})] {

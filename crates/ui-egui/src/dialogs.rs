@@ -1627,6 +1627,9 @@ fn refresh_book_chapter_counts(app: &mut DesignApp, d: &mut Dialog) {
     if book_export_merges(d) {
         keep_merge_options_off(d);
     }
+    if let Some(Ok(merges)) = book_export_range(d) {
+        d.fields.insert("merging".into(), json!(merges));
+    }
 }
 
 /// The pages the Export PDF dialog asks for, as `file.exportPdf` and `book.exportPdf` take them (none: all).
@@ -1635,12 +1638,20 @@ fn pdf_export_pages(d: &Dialog) -> Option<String> {
     (!pages.trim().is_empty() && pages != "all").then_some(pages)
 }
 
-/// Whether this book export, with the page range typed so far, merges pages of several documents, which
-/// `book.exportPdf` can't do with a preset's standard or with tagging. The engine's own answer for the documents' page
-/// counts the dialog was opened with: a range inside one document is that document's own export. A range that does not
-/// parse is left to the export to report.
+/// What the engine says of this book export's page range, for the documents' page counts the dialog was opened with:
+/// `Ok(true)` when it merges pages of several documents, which `book.exportPdf` can't do with a preset's standard or with
+/// tagging; `Ok(false)` when the pages are one document's own export; the engine's refusal when it rejects the range.
+/// None for a dialog that is not a book export's.
+pub(super) fn book_export_range(d: &Dialog) -> Option<Result<bool, String>> {
+    d.b("book").then(|| {
+        designcraft_engine::cmd::book::export_merges(&book_chapter_counts(d), &json!({"pages": pdf_export_pages(d)})).map_err(|e| e.to_string())
+    })
+}
+
+/// Whether this book export, with the page range typed so far, merges pages of several documents. A range the engine
+/// rejects is not one document's pages and not a merge: see [`book_export_range`].
 pub(super) fn book_export_merges(d: &Dialog) -> bool {
-    d.b("book") && designcraft_engine::cmd::book::export_merges(&book_chapter_counts(d), &json!({"pages": pdf_export_pages(d)})).unwrap_or(false)
+    matches!(book_export_range(d), Some(Ok(true)))
 }
 
 /// The page counts of the documents the book export dialog was opened with.
@@ -1666,9 +1677,10 @@ pub fn open_book_pdf_export(app: &mut DesignApp) {
     if let Some(d) = app.ui.dialog.as_mut() {
         d.fields.insert("book".into(), json!(true));
         d.fields.insert("chapterPages".into(), json!(counts));
-        if book_export_merges(d) {
-            keep_merge_options_off(d);
-        }
+        // What File › Export PDF remembers is not the book's: no preset's standard, no standard, no tagging, whether or
+        // not the range merges. They are chosen again, for a range that takes them.
+        keep_merge_options_off(d);
+        d.fields.insert("merging".into(), json!(book_export_merges(d)));
     }
 }
 
@@ -4022,6 +4034,14 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 // the export is checked with, so a merge the files now make is refused, not exported without them.
                 let mut d = d;
                 refresh_book_chapter_counts(app, &mut d);
+                // A range the engine rejects is said now, in its words, not after a path is chosen.
+                if let Some(Err(message)) = book_export_range(&d) {
+                    let mut held = d;
+                    held.fields.insert("status".into(), json!(message));
+                    held.announce_status = true;
+                    app.ui.dialog = Some(held);
+                    return Err(message);
+                }
                 // Keep the dialog open, saying why, rather than ask where to save what the export would refuse.
                 // The engine's rule decides; the dialog says it in its own words, not as the key it names.
                 if designcraft_engine::cmd::book::check_export_merge(&book_chapter_counts(&d), &params).is_err() {
@@ -4041,7 +4061,12 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                                 app.status(format!("{}: {}", crate::i18n::tr(&app.ui.language, "Book"), warnings.join("; ")));
                             }
                         })
-                        .inspect_err(|e| app.status_error("Book", e.clone()))
+                        // As the Book panel's other actions: the status line keeps the "Book" prefix, and the failure is
+                        // reported here rather than returned to be shown again without it.
+                        .or_else(|e| {
+                            app.status_error("Book", e);
+                            Ok(Value::Null)
+                        })
                 });
             }
             let name = if !title.is_empty() {

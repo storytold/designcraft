@@ -5,7 +5,7 @@
 use super::find_forms::picker;
 use super::frame_forms::{captioned, check, field, select, text, text_chars};
 use super::framework::Form;
-use super::{Bound, Dialog, PDF_EXPORT_PRESETS, apply_pdf_preset, book_export_merges, keep_merge_options_off, set_epub_cover};
+use super::{Bound, Dialog, PDF_EXPORT_PRESETS, apply_pdf_preset, book_export_range, keep_merge_options_off, set_epub_cover};
 use crate::DesignApp;
 use craft_theme::variant::Tone;
 use craft_ui_panels::sections::{GroupBox, HeaderStrength, Section};
@@ -70,8 +70,11 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
     let layouts = app.session.active().map(|st| st.doc.layouts()).unwrap_or_default();
     let layout_options: Vec<(String, String)> =
         std::iter::once(("all".to_owned(), tr("All"))).chain(layouts.iter().map(|l| (l.name.clone(), l.name.clone()))).collect();
-    // Pages of several documents of a book are merged, which keeps no standard and no tags.
-    let merges = book_export_merges(d);
+    // Pages of several documents of a book are merged, which keeps no standard and no tags. A range the engine rejects
+    // is not known to be one document's pages, so nothing is offered for it either.
+    let range = book_export_range(d);
+    let merges = matches!(range, Some(Ok(true)));
+    let locked = merges || matches!(range, Some(Err(_)));
     // The fields as they were, to see a manual edit after the controls ran.
     let before = d.fields.clone();
     let mut preset_clicked = false;
@@ -83,7 +86,7 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
             FieldGroup::new(tr("General")).id_salt("pdf_export_general_fields").show(ui, |ui, _| {
                 field(ui, &tr("Preset:"), "preset", |ui| {
                     let was = d.s("preset");
-                    select(ui, d, "preset", &tr("Preset:"), &presets, !merges);
+                    select(ui, d, "preset", &tr("Preset:"), &presets, !locked);
                     if d.s("preset") != was {
                         apply_pdf_preset(d, &d.s("preset"));
                         preset_clicked = true;
@@ -115,7 +118,7 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
         marks_and_bleeds_group(ui, d, &lang, "pdf_export");
         GroupBox::new(tr("Advanced"), None).id_salt("pdf_export_advanced").show(ui, |ui, _| {
             FieldGroup::new(tr("Advanced")).id_salt("pdf_export_advanced_fields").show(ui, |ui, _| {
-                field(ui, &tr("Standard:"), "standard", |ui| select(ui, d, "standard", &tr("Standard:"), &standards, !merges));
+                field(ui, &tr("Standard:"), "standard", |ui| select(ui, d, "standard", &tr("Standard:"), &standards, !locked));
             });
         });
         // Spreads with transparency are rasterized at the preset's resolution.
@@ -123,7 +126,7 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
             FieldGroup::new(tr("Transparency Flattener")).id_salt("pdf_export_flattener_fields").show(ui, |ui, _| {
                 field(ui, &tr("Preset:"), "flatten", |ui| select(ui, d, "flatten", &tr("Preset:"), &flatteners, true));
             });
-            check(ui, d, "tagged", &tr("Tagged PDF"), !merges);
+            check(ui, d, "tagged", &tr("Tagged PDF"), !locked);
         });
         // Why OK did not go on to ask where to save (a book export the engine would refuse). The merge note above
         // already says it when that is the reason.
@@ -141,8 +144,11 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
     }
     // The page range may have changed what the export can keep. Say so to a screen reader too, as the change is away
     // from where the focus is; the controls are drawn again to match.
-    let merges_now = book_export_merges(d);
-    if merges_now != merges {
+    // A range the engine rejects changes nothing and is said at OK; the answer for the last range it accepted stands.
+    if let Some(Ok(merges_now)) = book_export_range(d)
+        && merges_now != d.b("merging")
+    {
+        d.fields.insert("merging".into(), json!(merges_now));
         if merges_now {
             keep_merge_options_off(d);
         }
@@ -701,6 +707,37 @@ mod tests {
         assert_eq!(app.file_dialogs.queued(), 0, "no Save dialog");
     }
 
+    /// A range the engine rejects is not one document's pages: nothing is announced or offered for it, and OK says why in the
+    /// dialog before any Save dialog, in the engine's words.
+    #[test]
+    fn book_export_with_a_range_the_engine_rejects_offers_nothing_and_is_refused_at_ok() {
+        for pages in ["1-9", "4,1", "abc"] {
+            let (_dir, mut app, pdf) = app_with_chapters(&[2, 2]);
+            crate::dialogs::open_book_pdf_export(&mut app);
+            let mut h = kit::harness(app);
+            // From the whole book (merging) to a range the engine rejects: the options stay off, nothing is announced.
+            assert!(range_announcements(&mut h, pages).is_empty(), "{pages}: nothing to announce");
+            assert!(h.query_by_label(MERGE_HINT).is_none(), "{pages}: not a merge");
+            assert!(h.query_by_label(MERGE_LIFTED).is_none(), "{pages}: not one document");
+            assert!(kit::disabled(&h, COMBO, "Standard:", 0) && kit::disabled(&h, CHECK, "Tagged PDF", 0), "{pages}");
+            // And back to one document's pages, which is announced as it was before the detour.
+            assert_eq!(range_announcements(&mut h, "3-4"), vec![MERGE_LIFTED.to_owned()], "{pages}");
+            range(&mut h, pages);
+            assert!(kit::disabled(&h, COMBO, "Standard:", 0), "{pages}: a rejected range does not give the options back");
+            let mut app = h.into_state();
+            let start = app.session.journal.len();
+            let e = crate::dialogs::confirm(&mut app).unwrap_err();
+            assert!(e.contains("book.exportPdf"), "{pages}: {e}");
+            assert_eq!(app.file_dialogs.queued(), 0, "{pages}: no Save dialog");
+            assert_eq!(app.session.journal.len(), start, "{pages}: the engine was not asked");
+            assert!(!pdf.exists());
+            let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+            assert_eq!(d.s("status"), e);
+            let h = kit::harness(app);
+            let _ = h.get_by_label(&e);
+        }
+    }
+
     /// Tagging alone is refused the same way.
     #[test]
     fn book_export_across_documents_with_tagging_is_refused_before_the_save_dialog() {
@@ -751,6 +788,28 @@ mod tests {
         assert!(String::from_utf8_lossy(&std::fs::read(pdf).unwrap()).contains("/OutputIntents"));
         let kept = &h.state().ui.pdf_export;
         assert_eq!((kept.preset.clone(), kept.standard.clone()), before);
+    }
+
+    /// The standard File > Export PDF remembers is not carried into a book export, whether or not its range merges: a book
+    /// of one document starts with none, and sends none.
+    #[test]
+    fn book_export_of_one_document_starts_without_the_remembered_standard() {
+        let (_dir, mut app, pdf) = app_with_book(1);
+        app.ui.pdf_export.preset = "PDF/X-4".to_owned();
+        app.ui.pdf_export.standard = "x4".to_owned();
+        app.ui.pdf_export.tagged = true;
+        crate::dialogs::open_book_pdf_export(&mut app);
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert_eq!((d.s("preset"), d.s("standard"), d.b("tagged")), ("Custom".to_owned(), "none".to_owned(), false));
+        let mut h = kit::harness(app);
+        assert!(!kit::disabled(&h, COMBO, "Standard:", 0), "it can still be chosen");
+        kit::click(&mut h, BUTTON, "OK", 0);
+        h.state_mut().settle_dialogs();
+        assert!(pdf.exists());
+        let sent = sent(&h);
+        assert_eq!((sent["standard"].as_str(), sent["tagged"].as_bool()), (Some("none"), Some(false)));
+        let kept = &h.state().ui.pdf_export;
+        assert_eq!((kept.preset.as_str(), kept.standard.as_str()), ("PDF/X-4", "x4"), "the document export keeps its own");
     }
 
     /// A book export keeps its own settings: what the document export remembers, preset and the settings the preset

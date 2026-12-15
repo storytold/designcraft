@@ -475,7 +475,7 @@ fn export_parts(counts: &[usize], p: &Value) -> Result<Vec<Part>> {
 }
 
 /// Whether an export of `parts` merges the PDFs of several chapters, which keeps no standard, tags or
-/// document-level options ([`refuse_unmergeable`]). One chapter is exported as the chapter's own file.
+/// document-level options except the title ([`refuse_unmergeable`]). One chapter is exported as the chapter's own file.
 fn merges(parts: &[Part]) -> bool {
     parts.len() > 1
 }
@@ -512,7 +512,7 @@ fn export_pdf_with(s: &Session, p: &Value, mut read: impl FnMut(&str) -> Result<
     // One chapter's model at a time (#2154): count its pages and drop it, read it again to export.
     let counts = paths.iter().map(|path| read(path).map(|d| d.page_count())).collect::<Result<Vec<_>>>()?;
     let total = counts.iter().sum();
-    super::export::check_pdf_options(p, total)?;
+    super::export::check_pdf_options(ID, p, total)?;
     let parts = export_parts(&counts, p)?;
     let merge = merges(&parts);
     if merge {
@@ -698,7 +698,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let chapters: Vec<String> = { let _ = b; Vec::new() };
             Ok(json!({"chapters": chapters}))
         }),
-        cmd!(noundo "book.exportPdf", "Export Book to PDF…", [], None, "{path?, pages?: \"1-3,5\" or [n] (counted through the book, in book order), …the options of file.exportPdf (bleed, marks, spreads, flatten, compressImages, title; standard, tagged, media, author, created and view options only when the pages come from one chapter)} — every document in order as one PDF → {path, bytes, pages, warnings} (no path: {base64, …})", has_book, |s, p| {
+        cmd!(noundo "book.exportPdf", "Export Book to PDF…", [], None, "{path?, pages?: \"1-3,5\" or [n] (counted through the book, in book order), …the options of file.exportPdf (bleed, marks, spreads, flatten, compressImages, title; standard, tagged, media, author, created, view, pageLayout, fullScreen, bookmarksPanel and advanceSeconds only when the pages come from one chapter)} — every document in order as one PDF → {path, bytes, pages, warnings} (no path: {base64, …})", has_book, |s, p| {
             let (bytes, pages, warnings) = export_pdf(s, p)?;
             match str_param(p, "path") {
                 Some(path) => {

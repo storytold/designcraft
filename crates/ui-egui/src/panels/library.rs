@@ -1084,6 +1084,21 @@ mod book_workflow_tests {
         assert!(status.contains(&f.chapters[1]) && status.contains("transitions"), "{status}");
     }
 
+    /// A chapter that can't be read fails the export in the status line with the Book prefix, not as the bare engine text.
+    #[test]
+    fn installed_book_export_failure_keeps_its_book_prefix() {
+        let (f, mut app) = fixture(false);
+        std::fs::write(&f.chapters[1], b"not a document").unwrap();
+        let pdf = f._dir.path().join("Book.pdf").to_string_lossy().into_owned();
+        app.answer_dialogs(answer_with(Some(pdf.clone())));
+        let mut h = harness(app);
+        export_pdf(&mut h);
+        h.state_mut().app.settle_dialogs();
+        assert!(!std::path::Path::new(&pdf).exists());
+        let status = &h.state().app.ui.status;
+        assert!(status.starts_with("Book: ") && status.contains(&f.chapters[1]), "{status}");
+    }
+
     #[test]
     fn installed_book_export_after_a_pdf_x_export_starts_without_a_standard() {
         let (f, mut app) = fixture(false);
