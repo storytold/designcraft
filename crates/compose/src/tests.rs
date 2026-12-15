@@ -12047,21 +12047,29 @@ fn cache_recomposes_when_conditions_note_options_or_type_settings_change() {
     let (mut d, sid, _) = doc_with("Hello hidden", Rect::new(0.0, 0.0, 300.0, 300.0), ParaAttrs::default());
     let cache = Cache::new();
     let mut prev = cache.get(&d, sid, None);
-    let changed = |cache: &Cache, d: &Document, prev: &mut Arc<ComposedStory>, what: &str| {
+    let mut running = cache.running_index(&d);
+    let mut xrefs = cache.xref_index(&d);
+    let mut changed = |cache: &Cache, d: &Document, what: &str| {
         let next = cache.get(d, sid, None);
-        assert!(!Arc::ptr_eq(prev, &next), "{what} kept the cached composition");
-        *prev = next;
+        assert!(!Arc::ptr_eq(&prev, &next), "{what} kept the cached composition");
+        prev = next;
+        let next_running = cache.running_index(d);
+        let next_xrefs = cache.xref_index(d);
+        assert!(!Arc::ptr_eq(&running, &next_running), "{what} kept the cached running index");
+        assert!(!Arc::ptr_eq(&xrefs, &next_xrefs), "{what} kept the cached cross-reference index");
+        running = next_running;
+        xrefs = next_xrefs;
     };
     d.conditions.push(designcraft_doc::Condition { name: "C".into(), color: [255, 0, 0], visible: false });
-    changed(&cache, &d, &mut prev, "conditions");
+    changed(&cache, &d, "conditions");
     d.footnote_options.start_at += 1;
-    changed(&cache, &d, &mut prev, "footnote options");
+    changed(&cache, &d, "footnote options");
     d.endnote_options.start_at += 1;
-    changed(&cache, &d, &mut prev, "endnote options");
+    changed(&cache, &d, "endnote options");
     d.settings.advanced_type.superscript_size += 10.0;
-    changed(&cache, &d, &mut prev, "advanced type");
+    changed(&cache, &d, "advanced type");
     d.settings.glyph_fallback = !d.settings.glyph_fallback;
-    changed(&cache, &d, &mut prev, "glyph fallback");
+    changed(&cache, &d, "glyph fallback");
 }
 
 #[test]
