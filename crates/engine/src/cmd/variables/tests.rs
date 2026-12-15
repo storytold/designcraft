@@ -70,7 +70,7 @@ fn running_header_on_parent_page_with_repeated_page_numbers() {
     s.execute("layout.section", &json!({"page": 3, "startNumber": 1})).unwrap();
     let names: Vec<String> = (0..4).map(|i| s.doc().unwrap().doc.page_name(i)).collect();
     assert_eq!(names, ["1", "2", "1", "2"]);
-    s.execute("style.paragraph.create", &json!({"name": "Heading"})).ok();
+    s.execute("style.paragraph.create", &json!({"name": "Heading"})).unwrap();
     // The only heading is on the third page (the second section's page 1).
     let sp = s.doc().unwrap().doc.page_loc(2).unwrap().0;
     let r = s.execute("frame.create", &json!({"spread": sp, "rect": [72, 200, 400, 260], "content": "text", "text": "Epsilon"})).unwrap();
@@ -100,7 +100,7 @@ fn running_header_on_parent_page_with_repeated_page_numbers() {
 fn running_heads() -> (Session, designcraft_doc::StoryId, designcraft_doc::StoryId) {
     let mut s = Session::new();
     s.execute("file.new", &json!({"pages": 3, "facingPages": false})).unwrap();
-    s.execute("style.paragraph.create", &json!({"name": "Heading"})).ok();
+    s.execute("style.paragraph.create", &json!({"name": "Heading"})).unwrap();
     let frame = |s: &mut Session, page: usize, y: f64, text: &str| {
         let sp = s.doc().unwrap().doc.page_loc(page).unwrap().0;
         let r = s.execute("frame.create", &json!({"spread": sp, "rect": [72, y, 400, y + 60.0], "content": "text", "text": text})).unwrap();
@@ -342,7 +342,7 @@ fn delete_variable_reaches_notes() {
 fn running_header_on_parent_page_follows_headings() {
     let mut s = Session::new();
     s.execute("file.new", &json!({"pages": 3, "facingPages": false})).unwrap();
-    s.execute("style.paragraph.create", &json!({"name": "Heading"})).ok();
+    s.execute("style.paragraph.create", &json!({"name": "Heading"})).unwrap();
     // Headings on pages 1 and 3 (page 2 carries page 1's).
     for (page, text) in [(0, "Alpha"), (2, "Epsilon")] {
         let sp = s.doc().unwrap().doc.page_loc(page).unwrap().0;
@@ -401,7 +401,7 @@ fn running_header_reads_columns_in_text_order() {
     use designcraft_doc::story::COLUMN_BREAK;
     let mut s = Session::new();
     s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
-    s.execute("style.paragraph.create", &json!({"name": "Heading"})).ok();
+    s.execute("style.paragraph.create", &json!({"name": "Heading"})).unwrap();
     // Left column: a line, Alpha, a line, Beta (low). Right column: Gamma (at the top), a line.
     let text = format!("x\nAlpha\nx\nBeta{COLUMN_BREAK}\nGamma\ny");
     let r = s.execute("frame.create", &json!({"rect": [72, 72, 472, 400], "content": "text", "text": text})).unwrap();
@@ -429,7 +429,7 @@ fn running_header_orders_stories_by_their_first_heading() {
     use designcraft_doc::story::COLUMN_BREAK;
     let mut s = Session::new();
     s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
-    s.execute("style.paragraph.create", &json!({"name": "Heading"})).ok();
+    s.execute("style.paragraph.create", &json!({"name": "Heading"})).unwrap();
     // Story A, two columns: filler, then Alpha low in column 1; Gamma at the top of column 2.
     let a_text = format!("{}Alpha{COLUMN_BREAK}\nGamma\ny", "x\n".repeat(8));
     let a = s.execute("frame.create", &json!({"rect": [72, 72, 300, 400], "content": "text", "text": a_text})).unwrap();

@@ -92,11 +92,11 @@ pub struct FontDb {
     /// when it was read: [`FontDb::reload_fonts`] reads again the files that changed since.
     #[cfg(not(target_arch = "wasm32"))]
     installed_files: Mutex<HashMap<std::path::PathBuf, FileStamp>>,
-    /// The (family, style) pairs, lowercased, looked for in the catalog because the loaded faces
-    /// lack that style: each is looked for once per scan of the font folders (see
-    /// [`FontDb::load_cataloged_style`]).
+    /// Styles already looked for in the catalog, by canonical family name, because the loaded
+    /// faces lack them. Cached misses share read access and compare normalized styles without
+    /// allocating. A rescan clears these attempts (see [`FontDb::load_cataloged_style`]).
     #[cfg(not(target_arch = "wasm32"))]
-    styles_tried: Mutex<std::collections::HashSet<(String, String)>>,
+    styles_tried: RwLock<HashMap<String, Vec<String>>>,
     /// The folders the system font scan reads (the platform's font folders for [`FontDb::global`]).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     font_dirs: Vec<std::path::PathBuf>,

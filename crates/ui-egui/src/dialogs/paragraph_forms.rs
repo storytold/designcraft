@@ -64,8 +64,8 @@ fn paragraph_local(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<b
 // ---------------------------------------------------------------------------------------------------------------------
 // Keep Options
 
-/// Lines kept with the next paragraph, the paragraph's lines kept together (all of them, or its first and last lines), and
-/// where it starts.
+/// Lines kept with the next paragraph, the first line kept with the previous one, the paragraph's lines kept together (all
+/// of them, or its first and last lines), and where it starts.
 pub(super) fn keep_options(lang: &str, ui: &mut Ui, d: &mut Dialog, a: &Attrs) {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     let starts = captioned(
@@ -85,6 +85,7 @@ pub(super) fn keep_options(lang: &str, ui: &mut Ui, d: &mut Dialog, a: &Attrs) {
                 number(ui, d, a, "keepWithNext", &tr("Keep with Next:"), &Spec::whole(0.0, 5.0).unit(tr("lines")), true);
             });
         });
+        check(ui, d, a, "keepWithPrevious", &tr("Keep with Previous"), true);
         check(ui, d, a, "keepLinesTogether", &tr("Keep Lines Together"), true);
         let together = a.get(d, "keepLinesTogether").as_bool().unwrap_or(false);
         let all = a.get(d, "keepAllLines").as_bool().unwrap_or(true);

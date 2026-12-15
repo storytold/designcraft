@@ -20,7 +20,12 @@
 //! - **Overprint:** Overprint Fill, Stroke and Gap, overprinting text and 100% [Black] (when
 //!   Appearance of Black says so) as `/op` and `/OP` with `/OPM 1`; left out of PDF/A.
 //! - **Images:** clipped to their frame; JPEG data is passed through, PNG/GIF/WebP are embedded
-//!   losslessly (or re-encoded as JPEG with [`PdfOptions::compress_images`]). PDF/X-4 and PDF/A
+//!   losslessly. Compression ([`PdfOptions::compression`], craft-pdf's settings model)
+//!   downsamples colour, greyscale and monochrome images (told from their pixels) above a
+//!   resolution (pixel width over the widest placement drawn; bicubic, average or subsample, with
+//!   colour weighted by alpha) and writes opaque colour and grey ones
+//!   as JPEG at the class's quality when its codec is `jpeg` ([`PdfOptions::compress_images`]:
+//!   quality 90 for `auto`); a JPEG is re-encoded only when downsampled. PDF/X-4 and PDF/A
 //!   images are written without interpolation. In PDF/X-4 an RGB image without a PDF 1.6-compatible
 //!   profile of its own carries sRGB (`assets/icc/sRGB-v2-magic.icc`).
 //! - **Text as real text:** the composed glyph runs are emitted with embedded, subsetted fonts and a
@@ -56,7 +61,7 @@ pub use export::{
 };
 pub use pdfx::{check_pdfx4, has_rgb_groups, make_pdfx4, pdfx_version};
 pub use pdfx1a::check_pdfx1a;
-pub use transitions::{add_blend_space, add_catalog_entries, add_page_entries, add_transitions};
+pub use transitions::{add_blend_space, add_catalog_entries, add_page_entries, add_transitions, first_page_ref};
 
 /// PDF standard to target.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -90,6 +95,16 @@ impl Standard {
     pub fn is_pdfx(self) -> bool {
         matches!(self, Self::PdfX4 | Self::PdfX1a)
     }
+
+    /// The standard's name as a warning says it.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::None => "PDF",
+            Self::PdfX4 => "PDF/X-4",
+            Self::PdfX1a => "PDF/X-1a",
+            Self::PdfA2b => "PDF/A-2b",
+        }
+    }
 }
 
 /// Printer's marks (Export PDF › Marks and Bleeds).
@@ -120,6 +135,41 @@ impl Default for Marks {
     }
 }
 
+pub use craft_pdf::settings::{CompressionSettings, Downsample, ImageCodec, ImageCompression, JpegQuality, MonoCodec, MonoCompression};
+
+/// The JPEG quality (1–100) an Image Quality choice is written at.
+pub fn jpeg_quality(q: JpegQuality) -> u8 {
+    match q {
+        JpegQuality::Maximum => 95,
+        JpegQuality::High => 80,
+        JpegQuality::Medium => 60,
+        JpegQuality::Low => 40,
+        JpegQuality::Minimum => 20,
+    }
+}
+
+/// The codecs this writer produces, by class: colour and greyscale images as JPEG or Flate
+/// (`auto`, `zip`, `jpeg`), monochrome images as Flate (`zip`). Anything else is refused, naming
+/// the setting and the values it takes.
+pub fn check_compression(c: &CompressionSettings) -> Result<()> {
+    const IMAGE_CODECS: [ImageCodec; 3] = [ImageCodec::Auto, ImageCodec::Zip, ImageCodec::Jpeg];
+    for (class, codec) in [("color", c.color.compression), ("gray", c.gray.compression)] {
+        if !IMAGE_CODECS.contains(&codec) {
+            return Err(PdfError::Unsupported(format!("compression.{class}.compression `{}` can't be written: use auto, zip or jpeg", codec.id())));
+        }
+    }
+    if c.mono.compression != MonoCodec::Zip {
+        return Err(PdfError::Unsupported(format!("compression.mono.compression `{}` can't be written: use zip", c.mono.compression.id())));
+    }
+    Ok(())
+}
+
+/// Refuse resolutions outside craft-pdf's range for Compression, naming the setting
+/// (`compression.color.ppi must be …`).
+pub fn check_compression_values(c: &CompressionSettings) -> Result<()> {
+    craft_pdf::settings::PdfSettings { compression: c.clone(), ..Default::default() }.check_values().map_err(|e| PdfError::Unsupported(e.message))
+}
+
 /// Export options.
 #[derive(Clone, Debug)]
 pub struct PdfOptions {
@@ -131,9 +181,13 @@ pub struct PdfOptions {
     pub bleed: bool,
     pub marks: Marks,
     pub standard: Standard,
-    /// Re-encode non-JPEG raster images as JPEG (quality 90) when they have no transparency.
-    /// Off = lossless (JPEG data is always passed through unchanged).
+    /// Write colour and greyscale images whose class's codec is `auto` as JPEG quality 90 when
+    /// they have no transparency. A JPEG is passed through unchanged unless it is downsampled.
     pub compress_images: bool,
+    /// Compression: downsampling and codec per image class ([`check_compression`] lists the
+    /// codecs this writer produces). Its `compress_text` is not read here: [`Self::compress`]
+    /// carries it.
+    pub compression: CompressionSettings,
     /// Flate-compress content streams.
     pub compress: bool,
     /// Title for the metadata; `None` = the document title.
@@ -174,6 +228,7 @@ impl Default for PdfOptions {
             marks: Marks::NONE,
             standard: Standard::None,
             compress_images: false,
+            compression: CompressionSettings::default(),
             compress: true,
             title: None,
             author: None,
@@ -204,6 +259,9 @@ pub enum PdfError {
     BadRange(String),
     #[error("PDF writer error: {0}")]
     Write(String),
+    /// A setting this writer can't honour.
+    #[error("{0}")]
+    Unsupported(String),
 }
 
 pub type Result<T> = std::result::Result<T, PdfError>;

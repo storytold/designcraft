@@ -197,6 +197,26 @@ fn assemble(objects: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
+/// Adding DisplayDocTitle keeps PDF/X-1a findings the same as before the incremental update.
+#[test]
+fn x1a_checks_preserve_findings_after_the_title_preference_update() {
+    let valid = tiny_x1a("/Resources<<>>", "0 0 0 1 k");
+    let mut invalid =
+        tiny_objects("/Resources<<>>", "1 0 0 rg 0 0 10 10 re f", "/OutputConditionIdentifier(Custom)/DestOutputProfile 4 0 R", &icc_header(2));
+    invalid[5] = b"<</GTS_PDFXConformance(PDF/X-3:2003)/Trapped/False>>".to_vec();
+    let valid_findings = craft_prepress::pdfx1a::check_pdfx1a(&valid);
+    assert!(valid_findings.is_empty(), "{valid_findings:?}");
+    let invalid = assemble(&invalid);
+    let invalid_findings = craft_prepress::pdfx1a::check_pdfx1a(&invalid);
+    for diagnostic in ["PDF/X-1:2003", "PDF/X-1a:2003", "DeviceRGB"] {
+        assert!(invalid_findings.iter().any(|finding| finding.contains(diagnostic)), "{invalid_findings:?}");
+    }
+    for (before, expected) in [(valid, valid_findings), (invalid, invalid_findings)] {
+        let updated = crate::transitions::display_document_title(&before).unwrap();
+        assert_eq!(check_pdfx1a(&updated), expected);
+    }
+}
+
 /// The X-1a checks refuse soft masks, constant opacity, blend modes, transparency groups, RGB
 /// and ICC-based color; process and spot color pass.
 #[test]
@@ -360,6 +380,31 @@ fn x1a_converts_rgb_fills_with_black_point_compensation() {
         let ink = |c: &Vec<f32>| c.iter().sum::<f32>();
         assert!(ink(with) < ink(without), "with {with:?}, without {without:?}");
     }
+}
+
+/// An RGB fill converts into the output intent's CMYK with the rendering intent of the colour
+/// settings (#2579): perceptual and absolute colorimetric don't print relative colorimetric's
+/// numbers.
+#[test]
+fn x1a_converts_rgb_fills_with_the_rendering_intent() {
+    use designcraft_color::cms::{Cms, ColorSettings, Intent};
+    let mut d = Document::new(&NewDocument::default());
+    d.swatches.push(Swatch::color("Blue", Color::rgb(40.0 / 255.0, 60.0 / 255.0, 180.0 / 255.0)));
+    add(&mut d, Rect::new(72.0, 72.0, 172.0, 172.0), "Blue", |_| {});
+    let opts = PdfOptions { standard: Standard::PdfX1a, ..PdfOptions::default() };
+    let fills = |intent: Intent| {
+        let cms = Cms::new(&ColorSettings { intent, bpc: false, ..ColorSettings::default() }).unwrap();
+        let r = crate::export::export_pdf_with_cms(&d, &Cache::new(), &opts, &cms).unwrap();
+        assert_eq!(check_pdfx1a(&r.bytes), Vec::<String>::new(), "{intent:?}");
+        let fills = cmyk_fills(&r.bytes);
+        assert_eq!(fills.len(), 1, "{intent:?}: {fills:?}");
+        fills
+    };
+    let relative = fills(Intent::RelativeColorimetric);
+    let perceptual = fills(Intent::Perceptual);
+    let absolute = fills(Intent::AbsoluteColorimetric);
+    assert_ne!(perceptual, relative, "perceptual");
+    assert_ne!(absolute, relative, "absolute colorimetric");
 }
 
 /// The output intent and the identification are read as objects: whitespace between tokens (as

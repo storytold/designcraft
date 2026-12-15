@@ -164,8 +164,9 @@ impl Exporter<'_> {
         self.doc.resolve_color(name, tint).map(|c| self.process(&c))
     }
 
-    /// A process colour in its own device space, except RGB in PDF/X-1a with black point
-    /// compensation: converted here into CMYK with it, as the flattener would convert it without.
+    /// A process colour in its own device space, except RGB in PDF/X-1a with a rendering intent
+    /// other than relative colorimetric, or with black point compensation: converted here into
+    /// CMYK with them, as the flattener would convert it relative colorimetric without.
     fn process(&self, c: &Color) -> krilla::color::Color {
         if let (Some(conversion), Color::Rgb { r, g, b }) = (&self.x1a_process, *c)
             && let Some([c, m, y, k]) = conversion.cmyk([q(r), q(g), q(b)])

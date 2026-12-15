@@ -13,7 +13,7 @@ use craft_behavior::{Anchor9, EditEvent, Mixed};
 use craft_ui_panels::sections::GroupBox;
 use craft_ui_widgets::buttons::Button;
 use craft_ui_widgets::choice::Checkbox;
-use craft_ui_widgets::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _};
+use craft_ui_widgets::contract::{Bind, Entry, Gap, LeastHeight, Props as _, Show as _, ShowContainer as _};
 use craft_ui_widgets::display::{Divider, Shade, Text};
 use craft_ui_widgets::form::{Field, FieldGroup};
 use craft_ui_widgets::layout_components::{Row, Stack};
@@ -57,7 +57,22 @@ pub(super) fn text(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str, enabled:
 /// [`text`] asking for the width of `chars` characters instead of the field length (`0` keeps the field length): a
 /// short number takes little, a title or a URL takes a line.
 pub(super) fn text_chars(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str, enabled: bool, chars: u16) -> Option<(Option<String>, String)> {
+    text_chars_named(ui, d, key, label, enabled, chars, false)
+}
+
+/// [`text_chars`] whose `label` is the field's own name when `keeps_name`, instead of the label of the [`field`] around
+/// it: a name that says more than the visible label (which class a field belongs to).
+pub(super) fn text_chars_named(
+    ui: &mut Ui,
+    d: &mut Dialog,
+    key: &str,
+    label: &str,
+    enabled: bool,
+    chars: u16,
+    keeps_name: bool,
+) -> Option<(Option<String>, String)> {
     let out = TextField::new(label.to_owned(), Bind::given(d.s(key)))
+        .keeps_name(keeps_name)
         .width_chars(chars)
         .id_salt(("frame_form_text", key))
         .limit(None::<usize>)
@@ -197,7 +212,7 @@ fn text_frame_body(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let tallest = egui::Id::unique(("text_frame_options_page_height", d.b("_shaped")));
     let held: f32 = ui.data(|data| data.get_temp(tallest)).unwrap_or(0.0);
     let least = if d.b("_shaped") { TEXT_FRAME_PAGE_HEIGHT + 30.0 } else { TEXT_FRAME_PAGE_HEIGHT };
-    Row::new().id_salt("frame_options_layout").fill_width().gap(Gap::Section).least_height(held.max(least)).show(ui, |ui, _| {
+    Row::new().id_salt("frame_options_layout").fill_width().gap(Gap::Section).least_height(LeastHeight::Points(held.max(least))).show(ui, |ui, _| {
         Stack::new().id_salt("frame_options_sections").show(ui, |ui, _| {
             if let Some(next) = super::framework::section_list(ui, "frame_options_sections", tr("Text Frame Options"), &sections, &d.s("section")) {
                 d.fields.insert("section".into(), json!(next));
@@ -229,7 +244,7 @@ fn text_frame_footer(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     Row::new().id_salt("frame_options_footer").show(ui, |ui, _| {
         check(ui, d, "preview", &label, true);
         if let Some(status) = d.fields.get("status").and_then(Value::as_str).map(str::to_owned) {
-            message(ui, &status);
+            message(ui, crate::i18n::tr(&app.ui.language, &status));
         }
     });
 }

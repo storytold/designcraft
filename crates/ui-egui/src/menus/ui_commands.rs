@@ -39,7 +39,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "effects.dialog",
         "Effects…",
         None,
-        "{page?: transparency|dropShadow|innerShadow|outerGlow|innerGlow|bevel|satin|feather|directionalFeather|gradientFeather} — the Effects dialog for the selected objects",
+        "{page?: transparency|dropShadow|innerShadow|outerGlow|innerGlow|bevel|satin|feather|directionalFeather|gradientFeather} — the Effects dialog for the selected objects; an error with no document open, with nothing selected, or while the document has an action in progress",
     ),
     (
         "objectStyle.dialog",
@@ -70,7 +70,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ),
     ("app.exportFixedEpub", "Export EPUB (Fixed Layout)…", None, "{path?} — pre-paginated EPUB 3"),
     ("app.exportHtml", "Export HTML…", None, "{path?} — one self-contained web page"),
-    ("app.exportPptx", "Export PowerPoint…", None, "{path?} — every page as a slide of editable shapes, pictures and text"),
+    (
+        "app.exportPptx",
+        "Export PowerPoint…",
+        None,
+        "{path?, embedFonts?} — every page as a slide of editable shapes, pictures and text; fonts are embedded only when embedFonts is true (PowerPoint's own save leaves them out)",
+    ),
     ("app.exportXml", "Export XML…", None, "{path?} — the tagged content"),
     ("app.printBooklet", "Print Booklet…", None, "{path?} — saddle-stitched printer spreads as PDF"),
     ("app.qrCode", "Generate QR Code…", None, "{} — the QR Code dialog (object.qrCode does the work)"),
@@ -93,7 +98,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ),
     ("app.graphicCell", "Convert Cell to Graphic Cell…", None, "{path?} — pick an image for the target table cell"),
     ("app.placeAndLink", "Place and Link", None, "{} — a linked copy of the selected frame's story, beside it"),
-    ("app.placeWithOptions", "Place with Import Options…", Some("Cmd+Shift+D"), "{path?} — Word/RTF style mapping before placing"),
+    (
+        "app.placeWithOptions",
+        "Place with Import Options…",
+        Some("Cmd+Shift+D"),
+        "{path?} — Word/RTF style mapping before placing; a multi-page PDF opens the page dialog and returns null rather than placing anything",
+    ),
     ("app.exportText", "Export Text…", None, "{path?} — the story being edited, as Text Only (.txt) or Rich Text Format (.rtf)"),
     ("app.exportPdf", "Export PDF…", None, "{path?, …file.exportPdf options} — asks for a path when none is given"),
     (
@@ -104,6 +114,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ),
     ("app.palette", "Quick Apply…", Some("Cmd+Return"), "{} — search styles and commands"),
     ("app.preferences", "Preferences…", Some("Cmd+K"), "{}"),
+    (
+        "app.agentSettings",
+        "Agent Settings",
+        None,
+        "{controlPort?, readRoot?, writeRoot?, whenAppClosed?: launch|headless|error} — the agent settings of Preferences › AI Agents; without params, the settings and where the agents link stands",
+    ),
     ("window.uiScale", "UI Scaling", None, "{scale: 0.5–3 (1 = 100%)} — the size of the whole interface"),
     (
         "app.keyboardShortcuts",
@@ -141,6 +157,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ),
     ("app.convertTableToTextDialog", "Convert Table to Text…", None, "{} — Convert Table to Text dialog (column and row separators)"),
     (
+        "app.alternatingFillsDialog",
+        "Alternating Fills…",
+        None,
+        "{} — Table Options › Alternating Fills of the table at the selection: for rows and for columns, the first run's count, colour and tint, the next run's, and how many to skip at the start and end (table.options {altRows, altCols})",
+    ),
+    (
         "app.cellOptionsDialog",
         "Strokes and Fills…",
         None,
@@ -167,7 +189,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "{tab?: border|shading} — border and shading of the selected paragraphs (type.para)",
     ),
     ("app.spanColumnsDialog", "Span Columns…", None, "{} — span or split columns of the selected paragraphs (type.para)"),
-    ("app.keepOptionsDialog", "Keep Options…", None, "{} — Keep with Next and Keep Lines Together of the selected paragraphs (type.para)"),
+    (
+        "app.keepOptionsDialog",
+        "Keep Options…",
+        None,
+        "{} — Keep with Next, Keep with Previous and Keep Lines Together of the selected paragraphs (type.para)",
+    ),
     (
         "app.nestedStylesDialog",
         "Drop Caps and Nested Styles…",
@@ -210,6 +237,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("app.insertCurrentPageNumber", "Current Page Number", Some("Cmd+Alt+Shift+N"), "{} — the Current Page Number marker at the insertion point"),
     ("app.insertEmSpace", "Em Space", Some("Cmd+Shift+M"), "{} — an em space at the insertion point"),
     ("app.insertEnSpace", "En Space", Some("Cmd+Shift+N"), "{} — an en space at the insertion point"),
+    ("app.insertIndentToHere", "Indent to Here", Some("Cmd+\\"), "{} — an Indent to Here character in the selected text"),
     ("app.storyEditor", "Edit in Story Editor", Some("Cmd+Y"), "{story?}"),
     ("view.zoomIn", "Zoom In", Some("Cmd+="), "{at?: [x, y] window pixels, kept in place when over the canvas}"),
     ("view.zoomOut", "Zoom Out", Some("Cmd+-"), "{at?: [x, y] window pixels, kept in place when over the canvas}"),
@@ -301,6 +329,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("window.nextDocument", "Next Document", Some("Cmd+F6"), "{}"),
     ("window.previousDocument", "Previous Document", Some("Cmd+Shift+F6"), "{}"),
     ("app.layerOptions", "Object Layer Options…", None, "{} — show or hide the layers of the selected placed PDF"),
+    ("app.pdfPage", "Placed PDF Page…", None, "{} — choose which page or artboard the selected placed PDF shows"),
     (
         "app.layerOptionsDialog",
         "Layer Options…",

@@ -224,8 +224,8 @@ mod framework {
                 let command = if para { "style.paragraph.redefine" } else { "style.character.redefine" };
                 acts.push(Act::Run(command, json!({"name": n})));
             }
-            if para && item(ui, "clear", tr("Apply \"{name}\", Clear Overrides").replace("{name}", label), true) {
-                acts.push(Act::Run("style.paragraph.apply", json!({"name": n, "clearOverrides": true})));
+            if item(ui, "clear", tr("Apply \"{name}\", Clear Overrides").replace("{name}", label), true) {
+                acts.push(Act::Run(apply, json!({"name": n, "clearOverrides": true})));
             }
             if is_current && item(ui, "break", tr("Break Link to Style"), true) {
                 acts.push(Act::Run("style.breakLink", json!({"kind": kind})));
@@ -576,6 +576,79 @@ mod tests {
         app.run("text.select", json!({"story": frame["story"], "anchor": 6, "focus": 10})).unwrap();
         app.run("style.character.apply", json!({"name": "Character Style 1"})).unwrap();
         assert_eq!(app.run("type.selectionAttrs", json!({})).unwrap()["chars"]["underline"], true);
+    }
+
+    #[test]
+    fn character_style_override_is_marked_and_cleared_from_the_row_menu() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let f = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "Italic text"})).unwrap();
+        app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 6})).unwrap();
+        app.run("style.paragraph.create", json!({"name": "Body", "para": {"spaceAfter": 6}, "chars": {"size": 12}})).unwrap();
+        app.run("style.paragraph.apply", json!({"name": "Body"})).unwrap();
+        app.run("type.para", json!({"spaceAfter": 14})).unwrap();
+        app.run("style.character.create", json!({"name": "Italic", "chars": {"fontStyle": "Italic"}})).unwrap();
+        app.run("type.char", json!({"fontStyle": "Regular", "size": 18})).unwrap();
+        app.run("style.character.apply", json!({"name": "Italic"})).unwrap();
+        let mut h = panel_harness(app, vec2(460.0, 300.0), true, character);
+        let at = h.get_by_role_and_label(egui::accesskit::Role::Button, "Italic+").rect().center();
+        text_style_event(&mut h, egui::Event::PointerMoved(at));
+        for pressed in [true, false] {
+            text_style_event(
+                &mut h,
+                egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() },
+            );
+            text_style_steps(&mut h, 2);
+        }
+        text_style_click_item(&mut h, "Apply \"Italic\", Clear Overrides");
+        text_style_steps(&mut h, 3);
+        assert!(h.query_by_label("Italic+").is_none());
+        let app = h.state_mut();
+        let a = app.run("type.selectionAttrs", json!({})).unwrap();
+        assert_eq!(a["characterStyle"], "Italic");
+        assert_eq!(a["chars"]["fontStyle"], "Italic");
+        assert_eq!(a["chars"]["size"], 12.0);
+        assert_eq!(a["characterStyleOverrides"], 0);
+        assert_eq!(a["charOverrides"], 0);
+        assert_eq!(a["para"]["spaceAfter"], 14.0);
+        app.run("edit.undo", json!({})).unwrap();
+        let undone = app.run("type.selectionAttrs", json!({})).unwrap();
+        assert_eq!(undone["chars"]["fontStyle"], "Regular");
+        assert_eq!(undone["chars"]["size"], 18.0);
+    }
+
+    #[test]
+    fn character_style_click_and_alt_click_apply_and_clear_overrides() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let f = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "Italic text"})).unwrap();
+        app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 6})).unwrap();
+        app.run("style.character.create", json!({"name": "Italic", "chars": {"fontStyle": "Italic"}})).unwrap();
+        app.run("type.char", json!({"fontStyle": "Regular", "underline": true})).unwrap();
+        let mut h = panel_harness(app, vec2(460.0, 300.0), true, character);
+        text_style_click(&mut h, "Italic");
+        let kept = h.state_mut().run("type.selectionAttrs", json!({})).unwrap();
+        assert_eq!(kept["characterStyle"], "Italic");
+        assert_eq!(kept["chars"]["fontStyle"], "Regular");
+        assert_eq!(kept["chars"]["underline"], true);
+        let at = h.get_by_role_and_label(egui::accesskit::Role::Button, "Italic+").rect().center();
+        text_style_event(&mut h, egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+        text_style_event(&mut h, egui::Event::PointerMoved(at));
+        for pressed in [true, false] {
+            text_style_event(
+                &mut h,
+                egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::ALT },
+            );
+            text_style_steps(&mut h, 2);
+        }
+        text_style_steps(&mut h, 2);
+        assert!(h.query_by_label("Italic+").is_none());
+        let a = h.state_mut().run("type.selectionAttrs", json!({})).unwrap();
+        assert_eq!(a["characterStyle"], "Italic");
+        assert_eq!(a["chars"]["fontStyle"], "Italic");
+        assert_eq!(a["chars"]["underline"], false);
+        assert_eq!(a["characterStyleOverrides"], 0);
+        assert_eq!(a["charOverrides"], 0);
     }
 
     /// `panel` of a size drawn each pass in a context that has the framework's runtime installed.

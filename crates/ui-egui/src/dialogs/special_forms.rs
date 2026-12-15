@@ -29,9 +29,9 @@ pub(crate) const CORNER_OPTIONS: Form = Form::new(corner_options).width(440.0);
 pub(crate) const TOC: Form = Form::new(toc).width(700.0);
 
 /// The status line under a form, when the controller left one in the draft.
-fn status(ui: &mut Ui, d: &Dialog) {
+fn status(ui: &mut Ui, d: &Dialog, lang: &str) {
     if let Some(text) = d.fields.get("status").and_then(Value::as_str) {
-        message(ui, text);
+        message(ui, crate::i18n::tr(lang, text));
     }
 }
 
@@ -78,7 +78,7 @@ fn step_and_repeat(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<b
             });
             check(ui, d, "preview", &tr("Preview"), true);
         });
-        status(ui, d);
+        status(ui, d, &lang);
     });
     super::step_and_repeat_preview(app, d);
     None
@@ -145,7 +145,7 @@ fn corner_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
             });
         });
         check(ui, d, "preview", &tr("Preview"), true);
-        status(ui, d);
+        status(ui, d, &lang);
     });
     super::link_corners(d);
     super::corner_options_preview(app, d);
@@ -283,7 +283,7 @@ fn toc(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         check(ui, d, "createBookmarks", &tr("Create PDF Bookmarks"), true);
         let has_toc = d.b("hasToc");
         check(ui, d, "replace", &tr("Replace Existing Table of Contents"), has_toc);
-        status(ui, d);
+        status(ui, d, &lang);
     });
     d.fields.insert("moreOptions".into(), json!(expanded));
     d.fields.insert("included".into(), json!(rows));

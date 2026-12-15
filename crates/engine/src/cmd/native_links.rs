@@ -556,8 +556,13 @@ impl Session {
     /// saved as a link. Results wait while a gesture or a data-merge preview runs.
     pub fn poll_link_checks(&mut self) -> bool {
         let mut changed = false;
-        for st in &mut self.docs {
-            changed |= apply(st);
+        for i in 0..self.docs.len() {
+            let Some((results, done)) = take_pending_results(&mut self.docs[i]) else { continue };
+            if !results.is_empty() && !self.guard_history.is_empty() {
+                let uid = self.docs[i].uid;
+                self.guard_save_doc_history(uid);
+            }
+            changed |= apply(&mut self.docs[i], results, done);
         }
         if changed {
             designcraft_doc::asset_data::links_changed();
@@ -566,10 +571,10 @@ impl Session {
     }
 }
 
-fn apply(st: &mut DocState) -> bool {
-    let Some(job) = st.links.job.clone() else { return false };
+fn take_pending_results(st: &mut DocState) -> Option<(Vec<Outcome>, bool)> {
+    let job = st.links.job.clone()?;
     if st.interaction.is_some() || st.preview_stash.is_some() {
-        return false;
+        return None;
     }
     let (results, done) = {
         let mut state = lock(&job.0);
@@ -578,6 +583,10 @@ fn apply(st: &mut DocState) -> bool {
     if done {
         st.links.job = None;
     }
+    Some((results, done))
+}
+
+fn apply(st: &mut DocState, results: Vec<Outcome>, done: bool) -> bool {
     let document = st.path.as_deref().map(PathBuf::from);
     let clean = !st.is_dirty();
     let found = !results.is_empty();

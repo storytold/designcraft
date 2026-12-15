@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use crate::DesignApp;
 use crate::app::file_dialogs::Bound;
 use crate::theme::semibold;
+use designcraft_geom::Unit;
 use std::ops::RangeInclusive;
 
 /// The Data Merge panel: the craft framework's controls.
@@ -35,22 +36,24 @@ struct NumberSpec {
     range: Option<RangeInclusive<f64>>,
     integer: bool,
     prefix: bool,
+    /// The ruler unit a length in points is shown in; `None` for a count.
+    length: Option<Unit>,
 }
 
 impl NumberSpec {
     /// A count, a record number or a limit: whole numbers, with the caption before the field.
     fn count(range: RangeInclusive<f64>) -> NumberSpec {
-        NumberSpec { range: Some(range), integer: true, prefix: true }
+        NumberSpec { range: Some(range), integer: true, prefix: true, length: None }
     }
 
     /// The record number in the navigation row: a whole number, with its caption after the field.
     fn record(range: RangeInclusive<f64>) -> NumberSpec {
-        NumberSpec { range: Some(range), integer: true, prefix: false }
+        NumberSpec { range: Some(range), integer: true, prefix: false, length: None }
     }
 
-    /// A measure in points, with the caption before the field: insets and spacing.
-    fn measure() -> NumberSpec {
-        NumberSpec { range: None, integer: false, prefix: true }
+    /// A length in points shown in the ruler unit `unit`, with the caption before the field: insets and spacing.
+    fn measure(unit: Unit) -> NumberSpec {
+        NumberSpec { range: None, integer: false, prefix: true, length: Some(unit) }
     }
 }
 
@@ -147,17 +150,27 @@ impl DataMergeControls {
 
     fn number(&self, ui: &mut egui::Ui, key: &str, name: &str, value: f64, spec: NumberSpec) -> MergeNumber {
         use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-        let NumberSpec { range, integer, prefix } = spec;
+        use craft_ui_widgets::runtime::env::{LengthUnits, UnitKind};
+        use craft_ui_widgets::text::NumberField;
+        let NumberSpec { range, integer, prefix, length } = spec;
         let id = self.id(ui, "number", key);
         let mut shown = None;
         craft_ui_widgets::layout_components::Row::new().id_salt(("datamerge-number", key)).show(ui, |ui, _| {
             if prefix {
                 craft_ui_widgets::display::Text::new(name.to_owned()).show(ui);
             }
-            let mut field = craft_ui_widgets::text::NumberField::new(name.to_owned(), Bind::given(Some(value)))
-                .id(id)
-                .enabled(self.enabled && ui.is_enabled())
-                .step(1.0);
+            let field = match length {
+                // Shown in the ruler unit, and reads mm, cm, in and pt ("5mm"); a ruler unit the framework has no kind for
+                // (picas, Q) shows in points.
+                Some(unit) => {
+                    let shown = crate::framework_transform::unit_kind(unit).unwrap_or(UnitKind::Points);
+                    let field = NumberField::length(name.to_owned(), Bind::given(Some(value)), LengthUnits::new(UnitKind::Points, shown, 72.0));
+                    // Points show up to three decimals, not the one the points kind rounds to.
+                    if shown == UnitKind::Points { field.max_decimals(3) } else { field }
+                }
+                None => NumberField::new(name.to_owned(), Bind::given(Some(value))).step(1.0),
+            };
+            let mut field = field.id(id).enabled(self.enabled && ui.is_enabled());
             if self.narrow_numbers {
                 field = field.sizing(craft_ui_widgets::contract::Sizing::Content);
             }
@@ -229,7 +242,7 @@ mod framework {
     use crate::DesignApp;
     use crate::theme::Tokens;
     use craft_ui_widgets::contract::{Props as _, Show as _, ShowContainer as _, Sizing};
-    use craft_ui_widgets::display::{Divider, Picture, Shade, Text};
+    use craft_ui_widgets::display::{Divider, Elide, Picture, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
     use craft_ui_widgets::list::ThumbAspect;
     use craft_ui_widgets::style::TypeRole;
@@ -255,9 +268,10 @@ mod framework {
                 source.map(|s| s.rows.len()).unwrap_or(0),
                 st.doc.data_merge.options.clone(),
                 st.preview_record.unwrap_or(0),
+                (st.doc.settings.horizontal_units, st.doc.settings.vertical_units),
             )
         });
-        let Some((document, source_name, source_id, record_count, options, preview_record)) = snapshot else {
+        let Some((document, source_name, source_id, record_count, options, preview_record, units)) = snapshot else {
             note(ui, tr(&lang, "No data source"));
             return;
         };
@@ -270,7 +284,7 @@ mod framework {
         let (mut select, mut jump) = (false, None);
         Stack::new().id_salt(("datamerge", document)).fill_width().show(ui, |ui, _| {
             match &source_name {
-                Some(name) => Text::new(name.clone()).role(TypeRole::BodyStrong).show(ui),
+                Some(name) => Text::new(name.clone()).role(TypeRole::BodyStrong).elide(Elide::Middle).sizing(Sizing::FillWidth).show(ui),
                 None => Text::new(tr(&lang, "No data source").to_owned()).shade(Shade::Muted).show(ui),
             };
             // Small buttons keep the three source actions on one row; it only wraps where even they do not fit.
@@ -301,8 +315,8 @@ mod framework {
                     })
                     .id_salt("kind")
                     .show(ui);
-                    Text::new(name.clone()).show(ui);
-                    Text::new(uses.to_string()).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+                    Text::new(name.clone()).elide(Elide::End).sizing(Sizing::FillWidth).show(ui);
+                    Text::new(uses.to_string()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                     let bind = kind == "image" || kind == "qr";
                     // The short caption shows; the action is named with the untouched field name.
                     let caption = tr(&lang, if bind { "Bind to frame" } else { "Insert field" });
@@ -375,7 +389,8 @@ mod framework {
                 let mut insets = options.insets;
                 let mut insets_changed = false;
                 for (i, label) in ["Top", "Right", "Bottom", "Left"].iter().enumerate() {
-                    if let Some(value) = controls.number(ui, label, tr(&lang, label), insets[i], NumberSpec::measure()).value {
+                    let unit = if i % 2 == 0 { units.1 } else { units.0 };
+                    if let Some(value) = controls.number(ui, label, tr(&lang, label), insets[i], NumberSpec::measure(unit)).value {
                         insets[i] = value;
                         insets_changed = true;
                     }
@@ -384,11 +399,11 @@ mod framework {
                     commands.push(("data.options", json!({"insets": insets})));
                 }
                 if let Some(spacing) =
-                    controls.number(ui, "column-spacing", tr(&lang, "Column spacing"), options.column_spacing, NumberSpec::measure()).value
+                    controls.number(ui, "column-spacing", tr(&lang, "Column spacing"), options.column_spacing, NumberSpec::measure(units.0)).value
                 {
                     commands.push(("data.options", json!({"columnSpacing": spacing})));
                 }
-                let row_spacing = controls.number(ui, "row-spacing", tr(&lang, "Row spacing"), options.row_spacing, NumberSpec::measure());
+                let row_spacing = controls.number(ui, "row-spacing", tr(&lang, "Row spacing"), options.row_spacing, NumberSpec::measure(units.1));
                 if let Some(spacing) = row_spacing.value {
                     commands.push(("data.options", json!({"rowSpacing": spacing})));
                 }
@@ -1106,6 +1121,63 @@ mod ui223_datamerge_workflow_tests {
             assert_eq!(effects(&h), before, "querying inline rows/csv does not silently replace the linked source");
         }
         no_idle_replay(&mut h);
+    }
+
+    #[test]
+    fn tab_csv_and_long_field_names_keep_insert_buttons_inside_narrow_panel() {
+        use egui_kittest::kittest::NodeT;
+
+        let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+        app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(None));
+        app.run("file.new", json!({"pages": 1, "facingPages": false})).unwrap();
+        let csv = b"Name\tPosition\tVeryLongColumnHeaderNameForNarrowPanel\nAda\tLead\tValue\n";
+        app.run("data.source.select", json!({"bytes": designcraft_engine::cmd::base64_encode(csv), "name": "CSV-Visitenkarten.csv"})).unwrap();
+        let mut h = fixture_width(app, 240.0);
+        let story = text_target(&mut h);
+
+        for name in ["Insert field: Name", "Insert field: Position", "Insert field: VeryLongColumnHeaderNameForNarrowPanel"] {
+            let btn = control(&h, "Button", name, 0);
+            assert!(btn.rect.left() >= 0.0 && btn.rect.right() <= 240.0, "{name} must stay inside narrow panel: {:?}", btn.rect);
+        }
+        assert!(control(&h, "Button", "Remove", 0).rect.right() <= 240.0, "Remove button must wrap inside narrow panel");
+        assert!(control(&h, "IconButton", "Next", 0).rect.right() <= 240.0, "Next button must wrap inside narrow panel");
+        assert!(control(&h, "IconButton", "Last", 0).rect.right() <= 240.0, "Last button must wrap inside narrow panel");
+
+        // Accessibility order keeps each field name ahead of its action button.
+        let ordered_labels: Vec<String> = h
+            .query_all(egui_kittest::kittest::By::new())
+            .filter_map(|n| {
+                let ak = n.accesskit_node();
+                ak.label().or_else(|| ak.value())
+            })
+            .filter(|l| {
+                matches!(
+                    l.as_str(),
+                    "Name"
+                        | "Position"
+                        | "VeryLongColumnHeaderNameForNarrowPanel"
+                        | "Insert field: Name"
+                        | "Insert field: Position"
+                        | "Insert field: VeryLongColumnHeaderNameForNarrowPanel"
+                )
+            })
+            .collect();
+        assert_eq!(
+            ordered_labels,
+            vec![
+                "Name",
+                "Insert field: Name",
+                "Position",
+                "Insert field: Position",
+                "VeryLongColumnHeaderNameForNarrowPanel",
+                "Insert field: VeryLongColumnHeaderNameForNarrowPanel",
+            ]
+        );
+
+        click(&mut h, "Button", "Insert field: Name");
+        let text = h.state().app.session.active().unwrap().doc.story(designcraft_doc::StoryId(story)).unwrap().text.clone();
+        assert_eq!(text, "<<Name>>");
+        h.check_accessibility();
     }
 }
 

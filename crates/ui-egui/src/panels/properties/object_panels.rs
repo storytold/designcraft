@@ -71,11 +71,16 @@ const WRAP_SIDES: [(&str, &str); 6] = [
     ("awayFromSpine", "Side Away from Spine"),
     ("largestArea", "Largest Area"),
 ];
-/// The contour types offered. Detected edges and image paths aren't: they need the image's own analysis or paths. An
-/// imported one shows by name ([`CONTOUR_SHOWN_ONLY`]) and wraps around the frame.
-const CONTOUR_TYPES: [(&str, &str); 4] =
-    [("boundingBox", "Bounding Box"), ("alphaChannel", "Alpha Channel"), ("graphicFrame", "Graphic Frame"), ("sameAsClipping", "Same as Clipping")];
-const CONTOUR_SHOWN_ONLY: [(&str, &str); 2] = [("detectEdges", "Detect Edges"), ("photoshopPath", "Photoshop Path")];
+/// The contour types offered. Image paths aren't: the image's own paths aren't read. An imported one shows by name
+/// ([`CONTOUR_SHOWN_ONLY`]) and wraps around the frame.
+const CONTOUR_TYPES: [(&str, &str); 5] = [
+    ("boundingBox", "Bounding Box"),
+    ("detectEdges", "Detect Edges"),
+    ("alphaChannel", "Alpha Channel"),
+    ("graphicFrame", "Graphic Frame"),
+    ("sameAsClipping", "Same as Clipping"),
+];
+const CONTOUR_SHOWN_ONLY: [(&str, &str); 1] = [("photoshopPath", "Photoshop Path")];
 
 /// The Attributes panel's rows: attribute and label, with the selected object's value.
 fn attribute_rows(it: &designcraft_doc::Item) -> [(&'static str, &'static str, bool); 4] {
@@ -675,7 +680,7 @@ mod framework {
         wrap_choice(app, ui, "Wrap To", &WRAP_SIDES, &[], &i.wrap_side, "side");
         if i.wrap == "contour" && i.is_graphic {
             wrap_choice(app, ui, "Contour Type", &CONTOUR_TYPES, &CONTOUR_SHOWN_ONLY, &i.wrap_contour, "contour");
-            if i.wrap_contour == "alphaChannel" {
+            if i.wrap_contour == "alphaChannel" || i.wrap_contour == "detectEdges" {
                 let id = cid(ui, "inside-edges");
                 if let Some(on) = check(ui, None, id, &tr("Include Inside Edges"), i.wrap_inside_edges, true) {
                     let _ = app.run("object.textWrap", json!({"insideEdges": on}));
@@ -899,7 +904,8 @@ mod framework {
             labels.iter().enumerate().map(|(k, label)| MenuRow { key: k, label, checked: None, enabled: true, shortcut: None }).collect();
         let id = cid(ui, "fx-menu");
         if let Some(k) = menu(ui, id, &tip, &opener, &[rows]) {
-            crate::effects_dialog::open(app, crate::effects_dialog::PAGES[k].0);
+            // A refusal is on the status line, except with no document open.
+            let _ = crate::effects_dialog::open(app, crate::effects_dialog::PAGES[k].0);
         }
     }
 }

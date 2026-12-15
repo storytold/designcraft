@@ -43,7 +43,7 @@ use graphics::CoverageImage;
 #[cfg(test)]
 use images::ConstantImageHasher;
 pub(crate) use images::SRGB_ICC;
-use images::{CmykImage, GreyImage, ImageContentCache, RasterMode, SrgbImage, embedded_icc, is_grey, is_grey_icc};
+use images::{CmykImage, GreyImage, ImageContentCache, OrientedImage, RasterMode, SrgbImage, embedded_icc, is_grey, is_grey_icc};
 pub(crate) use metadata::civil;
 #[cfg(test)]
 pub(crate) use pipeline::export_pdf_with_cms;
@@ -72,13 +72,18 @@ pub(crate) struct Exporter<'a> {
     /// change while it runs, and asking the cache checks every frame of the story again.
     composed: HashMap<(designcraft_doc::StoryId, Option<usize>), Arc<designcraft_compose::ComposedStory>>,
     pub opts: &'a PdfOptions,
+    /// The frames that get a form-field widget: their text isn't drawn as well (#2810). Empty for
+    /// an export that adds no fields, such as a booklet.
+    pub(crate) field_items: std::collections::HashSet<designcraft_doc::ItemId>,
     /// Current sheet's visible area (spread space) for culling.
     pub clip: Rect,
     pub warnings: Vec<String>,
     drawing_items: Vec<designcraft_doc::ItemId>,
-    images: HashMap<AssetId, Option<Image>>,
+    images: HashMap<AssetId, Option<OrientedImage>>,
     /// Each asset's output bytes, read once per export (`None`: nothing to export, warned once).
     outputs: HashMap<AssetId, Option<Output>>,
+    /// Each raster asset's widest placed width in points (see [`Exporter::placed_widths_on`]).
+    placed_widths: HashMap<AssetId, f64>,
     // Immutable export options (including rgb_only) make bytes the complete conversion key.
     // PDF-page/SVG/media routing precedes this path. Failures remain per AssetId.
     images_by_content: ImageContentCache,
@@ -87,6 +92,9 @@ pub(crate) struct Exporter<'a> {
     /// Placed PDFs (embedded as vector pages) and their page counts.
     pdfs: HashMap<(AssetId, Vec<craft_pdf::syntax::object::ObjectIdentifier>), Option<(krilla::pdf::PdfDocument, usize)>>,
     variants: HashMap<(AssetId, Option<Vec<String>>), crate::optional_content::Variant>,
+    /// Whether a placed PDF takes the layer choice a placement kept from import, by asset, hidden
+    /// layers and named layers: refusals are remembered too, so they aren't prepared again.
+    kept_layers: HashMap<(AssetId, Vec<String>, Vec<String>), bool>,
     has_optional_content: bool,
     #[cfg(test)]
     pdf_preparations: usize,
@@ -97,11 +105,12 @@ pub(crate) struct Exporter<'a> {
     too_new: Vec<String>,
     /// Parsed placed SVGs.
     svgs: HashMap<AssetId, Option<Arc<craft_pdf::write::svg::Document>>>,
-    pub fonts: HashMap<u32, Option<krilla::text::Font>>,
+    pub fonts: HashMap<(u32, bool), Option<krilla::text::Font>>,
     pub reverse_cmaps: HashMap<u32, Arc<HashMap<u32, char>>>,
     /// Convert CMYK to RGB (PDF/A: krilla needs a CMYK output profile we don't ship yet).
     pub rgb_only: bool,
-    /// PDF/X-1a: RGB process colours converted here with black point compensation.
+    /// PDF/X-1a: RGB process colours converted here with the colour settings' rendering intent and
+    /// black point compensation.
     pub(crate) x1a_process: Option<crate::pdfx1a::ProcessConversion>,
     /// Tagged PDF: the structure in reading order (stories gather their frames' content).
     tags: Vec<TagEntry>,
@@ -109,11 +118,24 @@ pub(crate) struct Exporter<'a> {
     /// While drawing a story's frame for the structure tree: the story (text runs are tagged
     /// per paragraph, everything else in the frame is an artifact).
     pub(crate) tag_story: Option<designcraft_doc::StoryId>,
+    /// While drawing an object anchored in a story's text (not in a footnote or a cell): that
+    /// story and the byte of the object's mark.
+    tag_anchor: Option<(designcraft_doc::StoryId, usize)>,
+    /// The stories of anchored text frames, by the story they are anchored in, with the byte of
+    /// their anchor: the structure tree reads them there.
+    anchored_tags: std::collections::BTreeMap<designcraft_doc::StoryId, Vec<(usize, designcraft_doc::StoryId)>>,
     /// While drawing a frame's text: the frame's box in text space, which a gradient on the text
     /// spans (as InDesign lays it across the frame).
     pub(crate) text_area: Option<Rect>,
-    /// Marked content of each (story, paragraph index).
-    pub(crate) para_tags: HashMap<(designcraft_doc::StoryId, usize), Vec<Identifier>>,
+    /// Marked content of each (story, paragraph index), with the first byte each one shows.
+    pub(crate) para_tags: HashMap<(designcraft_doc::StoryId, usize), Vec<ParaTag>>,
+}
+
+/// One marked-content run of a paragraph, its first story byte and whether it is a list label.
+pub(crate) struct ParaTag {
+    pub(crate) first: usize,
+    pub(crate) id: Identifier,
+    pub(crate) list_label: bool,
 }
 
 impl CoverageImage {
@@ -126,10 +148,10 @@ impl CoverageImage {
         Some(Self { grey: Arc::new(grey), size })
     }
 
-    /// The coverage as a grey JPEG (quality 90), for exports that compress images.
-    fn jpeg(&self, interpolate: bool) -> Option<Image> {
+    /// The coverage as a grey JPEG at `quality`, for exports that compress images.
+    fn jpeg(&self, quality: u8, interpolate: bool) -> Option<Image> {
         let img = craft_image_codecs::Image::from_u8(self.size.0, self.size.1, craft_image_codecs::ChannelLayout::Gray, self.grey.to_vec()).ok()?;
-        let options = craft_image_codecs::EncodeOptions { jpeg_quality: 90, ..Default::default() };
+        let options = craft_image_codecs::EncodeOptions { jpeg_quality: quality, ..Default::default() };
         let buf = craft_image_codecs::encode(&img, craft_image_codecs::Format::Jpeg, &options).ok()?;
         Image::from_jpeg(buf.into(), interpolate).ok()
     }

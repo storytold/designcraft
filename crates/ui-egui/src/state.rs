@@ -82,6 +82,18 @@ pub enum ScreenMode {
     Presentation,
 }
 
+/// Pages selected in the Pages panel for one document (session-only; never carries over to
+/// another document).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PagesSelection {
+    pub uid: u64,
+    pub identity_epoch: u64,
+    pub removal_seq: u64,
+    pub checked_revision: u64,
+    pub pages: Vec<designcraft_doc::PageId>,
+    pub anchor: Option<designcraft_doc::PageId>,
+}
+
 /// A saved workspace: which bars show and where the panels are.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -131,8 +143,28 @@ pub struct PdfExportSettings {
     pub preset: String,
     /// PDF standard (`none`, `x1a`, `x4`, `a2b`).
     pub standard: String,
-    /// Compression › Compress images (JPEG).
+    /// `file.exportPdf`'s legacy `compressImages` (JPEG quality 90): the dialog's Compression per
+    /// image class replaces it, so the dialog clears it (settings that had it on now get the
+    /// classes: JPEG at quality high for colour and grey).
     pub compress_images: bool,
+    /// Compression › Color Images: Downsampling (`none`, `average`, `subsample`, `bicubic`) to
+    /// `color_ppi` for images above `color_above`; Compression `auto`, `jpeg` or `zip`; Image
+    /// Quality `maximum`, `high`, `medium`, `low` or `minimum` (for JPEG).
+    pub color_downsample: String,
+    pub color_ppi: String,
+    pub color_above: String,
+    pub color_compression: String,
+    pub color_quality: String,
+    /// Compression › Grayscale Images.
+    pub gray_downsample: String,
+    pub gray_ppi: String,
+    pub gray_above: String,
+    pub gray_compression: String,
+    pub gray_quality: String,
+    /// Compression › Monochrome Images (always ZIP).
+    pub mono_downsample: String,
+    pub mono_ppi: String,
+    pub mono_above: String,
     /// Transparency flattener preset (`""` = none, `high`, `medium`, `low`).
     pub flatten: String,
     /// Whether `flatten` was explicitly chosen (so `""` keeps live transparency rather than
@@ -156,6 +188,21 @@ impl Default for PdfExportSettings {
             preset: "Desktop Printing".into(),
             standard: "none".into(),
             compress_images: false,
+            // As the Desktop Printing preset: colour and grey to 300 ppi above 450, automatic
+            // compression at maximum quality, monochrome to 1200 ppi above 1800.
+            color_downsample: "bicubic".into(),
+            color_ppi: "300".into(),
+            color_above: "450".into(),
+            color_compression: "auto".into(),
+            color_quality: "maximum".into(),
+            gray_downsample: "bicubic".into(),
+            gray_ppi: "300".into(),
+            gray_above: "450".into(),
+            gray_compression: "auto".into(),
+            gray_quality: "maximum".into(),
+            mono_downsample: "bicubic".into(),
+            mono_ppi: "1200".into(),
+            mono_above: "1800".into(),
             flatten: "".into(),
             flatten_chosen: false,
             spreads: false,
@@ -244,6 +291,10 @@ pub struct UiState {
     /// document it belongs to (a selection never carries over to another document or session).
     #[serde(skip)]
     pub pages_selected_parent: Option<(u64, designcraft_doc::SpreadId)>,
+    /// Pages selected in the Pages panel for one document (session-only; never carries over to
+    /// another document or session).
+    #[serde(skip)]
+    pub pages_selection: Option<PagesSelection>,
     /// The Pages panel's Panel Options.
     pub pages_panel: panels::pages::PanelOptions,
     /// Edit › Color Settings (re-applied at start).
@@ -460,6 +511,7 @@ impl Default for UiState {
             skip_delete_pages_warning: false,
             pages_parents_height: None,
             pages_selected_parent: None,
+            pages_selection: None,
             pages_panel: Default::default(),
             color_settings: None,
             color_profiles: Vec::new(),
@@ -578,9 +630,15 @@ pub struct Shown {
     pub origin: Point,
     pub zoom: f64,
     pub size: (f32, f32),
-    /// [`designcraft_render::images::generation`] when rendered: images decoded since are
-    /// drawn by rendering again.
+    /// [`designcraft_render::images::generation`] when rendered.
     pub images: u64,
+    /// The render drew images still decoding (or stand-ins for them): it is rendered again once
+    /// the generation moves past [`Shown::images`]. A render with every image drawn is kept, so
+    /// decodes for other views (the Pages panel's thumbnails) don't render the canvas again.
+    pub images_pending: bool,
+    /// [`designcraft_doc::asset_data::link_generation`] when rendered: a linked file found again
+    /// replaces the proxy drawn for it.
+    pub links: u64,
 }
 
 impl CanvasCache {

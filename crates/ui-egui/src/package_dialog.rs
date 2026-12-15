@@ -44,6 +44,8 @@ pub fn open(app: &mut DesignApp) -> Result<(), String> {
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default()
         .iter()
+        // Fonts only unused styles name are not in the document's text.
+        .filter(|f| f["inStylesOnly"] != true)
         .map(|f| {
             let status = font_status(f);
             let name = format!("{} {}", f["family"].as_str().unwrap_or(""), f["style"].as_str().unwrap_or("")).trim().to_string();

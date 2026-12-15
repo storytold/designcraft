@@ -341,10 +341,15 @@ fn document_setup_keeps_resized_pages_unless_the_size_is_edited() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"pages": 3})).unwrap();
     app.run("layout.pageSize", json!({"pages": [2], "width": 300, "height": 400})).unwrap();
-    let sizes =
-        |app: &DesignApp| app.session.active().unwrap().doc.spreads.iter().flat_map(|s| &s.pages).map(|p| (p.width, p.height)).collect::<Vec<_>>();
+    let parent = app.session.active().unwrap().doc.parents[0].id.0;
+    app.run("layout.parentPageSize", json!({"parent": parent, "page": 0, "width": 320, "height": 420})).unwrap();
+    let sizes = |app: &DesignApp| {
+        let doc = &app.session.active().unwrap().doc;
+        doc.spreads.iter().chain(&doc.parents).flat_map(|s| &s.pages).map(|p| (p.width, p.height)).collect::<Vec<_>>()
+    };
     let before = sizes(&app);
     assert_eq!(before[1], (300.0, 400.0));
+    assert_eq!(before[3], (320.0, 420.0));
     // Bleed only, then margins only: no page changes size.
     for edit in [json!({"bleedTop": "9 pt", "bleedBottom": "9 pt", "bleedInside": "9 pt", "bleedOutside": "9 pt"}), json!({"marginTop": "1p0"})] {
         crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
@@ -352,11 +357,30 @@ fn document_setup_keeps_resized_pages_unless_the_size_is_edited() {
         confirm(&mut app).unwrap();
         assert_eq!(sizes(&app), before, "{edit}");
     }
-    // An edited width still goes to every page.
+    // Edit the height while page 2 still has its own width.
+    assert_ne!(before[0].0, before[1].0);
+    crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
+    setup_fields(&mut app, json!({"height": "600 pt"}));
+    confirm(&mut app).unwrap();
+    let expected: Vec<_> = before.iter().map(|&(width, _)| (width, 600.0)).collect();
+    assert_eq!(sizes(&app), expected);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(sizes(&app), before);
+    app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(sizes(&app), expected);
+    app.run("edit.undo", json!({})).unwrap();
+
+    // A width-only edit starts with the original, different heights.
     crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
     setup_fields(&mut app, json!({"width": "500 pt"}));
     confirm(&mut app).unwrap();
-    assert!(sizes(&app).iter().all(|s| s.0 == 500.0));
+    let expected: Vec<_> = before.iter().map(|&(_, height)| (500.0, height)).collect();
+    assert_eq!(sizes(&app), expected);
+
+    crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
+    setup_fields(&mut app, json!({"width": "520 pt", "height": "620 pt"}));
+    confirm(&mut app).unwrap();
+    assert_eq!(sizes(&app), vec![(520.0, 620.0); before.len()]);
 }
 
 #[test]
@@ -708,10 +732,11 @@ fn style_section_edit(sections: &[&str], fields: Value) -> Value {
 fn paragraph_style_options_keep_and_border_sections_reach_the_styled_paragraph() {
     let para = style_section_edit(
         &["keep", "border"],
-        json!({"p.keepWithNext": 2, "p.keepLinesTogether": true, "p.keepAllLines": false, "p.keepFirst": 3,
+        json!({"p.keepWithNext": 2, "p.keepWithPrevious": true, "p.keepLinesTogether": true, "p.keepAllLines": false, "p.keepFirst": 3,
             "p.startParagraph": "nextPage", "p.borderOn": true, "p.borderWeights": [2.0, 0.0, 2.0, 0.0]}),
     );
     assert_eq!(para["keepWithNext"], 2);
+    assert_eq!(para["keepWithPrevious"], true);
     assert_eq!(para["keepLinesTogether"], true);
     assert_eq!(para["keepAllLines"], false);
     assert_eq!(para["keepFirst"], 3);
@@ -1572,6 +1597,26 @@ fn character_style_options_dialog_saves_edits() {
     assert_eq!(st.doc.styles.char_style(&name).unwrap().chars.tracking, Some(20.0));
 }
 
+/// The reason OK is refused shows in every Character Style Options section, not only General.
+#[test]
+fn character_style_options_show_why_ok_waits_in_every_section() {
+    use super::table_layout_kit as kit;
+    use egui_kittest::kittest::Queryable;
+    for section in ["general", "advanced", "openType"] {
+        let mut app = kit::app(1, false);
+        let name = app.session.execute("style.character.create", &json!({"name": "Key Term"})).unwrap()["name"].as_str().unwrap().to_string();
+        app.ui.dialog = Some(Dialog::new("characterStyleOptions", json!({"name": name, "section": section, "c.tracking": 20.0})));
+        app.session.begin_interaction("Move").unwrap();
+        assert_eq!(confirm(&mut app).unwrap_err(), FINISH_OPEN_INTERACTION, "{section}");
+        let mut h = kit::harness_sized(app, egui::vec2(1400.0, 900.0));
+        kit::steps(&mut h, 3);
+        assert_eq!(kit::draft(&h).s("section"), section);
+        assert!(h.query_by_label(FINISH_OPEN_INTERACTION).is_some(), "{section}: the reason shows");
+        h.state_mut().session.cancel_interaction();
+        cancel(h.state_mut());
+    }
+}
+
 #[test]
 fn delete_character_style_dialog_removes_the_style_and_reassigns_text() {
     let mut app = test_app();
@@ -1711,13 +1756,25 @@ fn pdf_export_defaults() {
     // serde_json::Map keeps keys sorted.
     let expected = [
         "bleed",
-        "compressImages",
+        "colorAbove",
+        "colorCompression",
+        "colorDownsample",
+        "colorPpi",
+        "colorQuality",
         "flatten",
+        "grayAbove",
+        "grayCompression",
+        "grayDownsample",
+        "grayPpi",
+        "grayQuality",
         "marksBleed",
         "marksCrop",
         "marksOffset",
         "marksPageInfo",
         "marksWeight",
+        "monoAbove",
+        "monoDownsample",
+        "monoPpi",
         "preset",
         "spreads",
         "standard",
@@ -1726,7 +1783,12 @@ fn pdf_export_defaults() {
     assert_eq!(keys, expected);
     assert_eq!(d.fields["preset"].as_str(), Some("Desktop Printing"));
     assert_eq!(d.fields["standard"].as_str(), Some("none"));
-    assert_eq!(d.fields["compressImages"].as_bool(), Some(false));
+    // The defaults are the Desktop Printing preset's.
+    let mut preset = d.clone();
+    apply_pdf_preset(&mut preset, "Desktop Printing");
+    assert_eq!(preset.fields, d.fields);
+    assert_eq!(d.fields["colorPpi"].as_str(), Some("300"));
+    assert_eq!(d.fields["monoAbove"].as_str(), Some("1800"));
     assert_eq!(d.fields["flatten"].as_str(), Some(""));
     assert_eq!(d.fields["spreads"].as_bool(), Some(false));
     assert_eq!(d.fields["bleed"].as_bool(), Some(true));
@@ -1736,6 +1798,98 @@ fn pdf_export_defaults() {
     assert_eq!(d.fields["marksWeight"].as_str(), Some("0.25"));
     assert_eq!(d.fields["marksOffset"].as_str(), Some("6"));
     assert_eq!(d.fields["tagged"].as_bool(), Some(true));
+}
+
+/// The `compression` option: a class without downsampling sends `none` and no resolutions, ZIP sends no quality,
+/// monochrome is always `zip`, an empty threshold is left to the command's default, and a value the command can't read
+/// is sent as it is, so the export is refused.
+#[test]
+fn pdf_export_images_param() {
+    let mut d = Dialog::new("pdfExport", json!({}));
+    assert_eq!(
+        pdf_export_params(&d)["compression"],
+        json!({
+            "color": {"downsample": "bicubic", "ppi": 300.0, "abovePpi": 450.0, "compression": "auto", "quality": "maximum"},
+            "gray": {"downsample": "bicubic", "ppi": 300.0, "abovePpi": 450.0, "compression": "auto", "quality": "maximum"},
+            "mono": {"downsample": "bicubic", "ppi": 1200.0, "abovePpi": 1800.0, "compression": "zip"}
+        })
+    );
+    assert!(pdf_export_params(&d).get("compressImages").is_none(), "Compression per class replaces it");
+    d.fields.insert("grayDownsample".into(), json!("none"));
+    d.fields.insert("grayCompression".into(), json!("zip"));
+    d.fields.insert("colorDownsample".into(), json!("average"));
+    d.fields.insert("colorCompression".into(), json!("jpeg"));
+    d.fields.insert("colorQuality".into(), json!("medium"));
+    d.fields.insert("colorAbove".into(), json!(""));
+    d.fields.insert("monoDownsample".into(), json!("subsample"));
+    assert_eq!(
+        pdf_images_param(&d),
+        json!({
+            "color": {"downsample": "average", "ppi": 300.0, "compression": "jpeg", "quality": "medium"},
+            "gray": {"downsample": "none", "compression": "zip"},
+            "mono": {"downsample": "subsample", "ppi": 1200.0, "abovePpi": 1800.0, "compression": "zip"}
+        })
+    );
+    // The command reads every option the dialog sends.
+    let mut s = designcraft_engine::Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.exportPdf", &json!({"compression": pdf_images_param(&d)})).unwrap();
+    // A quality that is not a menu key is refused, not exported as ZIP.
+    d.fields.insert("colorQuality".into(), json!("High"));
+    let e = s.execute("file.exportPdf", &json!({"compression": pdf_images_param(&d)})).unwrap_err().to_string();
+    assert!(e.contains("compression.color.quality"), "{e}");
+}
+
+/// A class that downsamples without a resolution that reads keeps the dialog open with the
+/// reason, instead of exporting without downsampling; off, its resolutions don't matter.
+#[test]
+fn pdf_export_unreadable_resolution_keeps_the_dialog_open() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({})).unwrap();
+    open_pdf_export(&mut app);
+    app.ui.dialog.as_mut().unwrap().fields.insert("grayPpi".into(), json!("x"));
+    let e = confirm(&mut app).unwrap_err();
+    assert!(e.starts_with("Grayscale Images"), "{e}");
+    let d = app.ui.dialog.as_ref().expect("still open");
+    assert_eq!(d.s("status"), e);
+    assert!(d.announce_status, "the reason is announced");
+    let mut d = d.clone();
+    d.fields.insert("grayAbove".into(), json!("0"));
+    d.fields.insert("grayDownsample".into(), json!("none"));
+    assert!(pdf_images_error(&d, "").is_none(), "off, its resolutions don't count");
+    d.fields.insert("grayDownsample".into(), json!("bicubic"));
+    d.fields.insert("grayPpi".into(), json!("300"));
+    assert!(pdf_images_error(&d, "").is_some(), "a threshold of 0 is refused");
+    d.fields.insert("grayAbove".into(), json!(""));
+    assert!(pdf_images_error(&d, "").is_none(), "an empty threshold is 1.5 × the resolution");
+}
+
+/// A resolution or threshold the PDF writer refuses is caught before the dialog closes, for every
+/// class; a blank threshold is never refused, nor are the fields of a class that doesn't downsample.
+#[test]
+fn pdf_export_resolution_outside_the_writers_range_is_refused() {
+    let mut d = Dialog::new("pdfExport", json!({}));
+    for (class, _) in PDF_IMAGE_CLASSES {
+        for (k, v) in [("Downsample", "bicubic"), ("Ppi", "300"), ("Above", "")] {
+            d.fields.insert(format!("{class}{k}"), json!(v));
+        }
+    }
+    assert!(pdf_images_error(&d, "").is_none());
+    for (class, caption) in PDF_IMAGE_CLASSES {
+        let (ppi, above) = (format!("{class}Ppi"), format!("{class}Above"));
+        d.fields.insert(ppi.clone(), json!("2401"));
+        let e = pdf_images_error(&d, "").expect("a resolution past the range");
+        assert!(e.starts_with(caption), "{e}");
+        d.fields.insert(ppi.clone(), json!("2000"));
+        assert!(pdf_images_error(&d, "").is_none(), "{class}: a blank threshold isn't checked");
+        d.fields.insert(above.clone(), json!("2401"));
+        assert!(pdf_images_error(&d, "").is_some(), "{class}: a threshold past the range");
+        d.fields.insert(format!("{class}Downsample"), json!("none"));
+        assert!(pdf_images_error(&d, "").is_none(), "{class}: off, its fields don't count");
+        d.fields.insert(format!("{class}Downsample"), json!("bicubic"));
+        d.fields.insert(ppi, json!("300"));
+        d.fields.insert(above, json!(""));
+    }
 }
 
 #[test]
@@ -1752,7 +1906,10 @@ fn pdf_export_preset_desktop_printing_clears_flatten() {
     d.fields.insert("flatten".into(), json!("medium"));
     apply_pdf_preset(&mut d, "Desktop Printing");
     assert_eq!(d.s("standard"), "none");
-    assert!(!d.b("compressImages"));
+    assert!(d.s("colorDownsample") == "bicubic" && d.s("colorPpi") == "300" && d.s("colorAbove") == "450");
+    assert_eq!((d.s("colorQuality"), d.s("grayQuality")), ("maximum".to_string(), "maximum".to_string()));
+    assert!(d.s("monoPpi") == "1200" && d.s("monoAbove") == "1800" && d.s("monoQuality").is_empty());
+    assert_eq!((d.s("colorCompression"), d.s("grayCompression")), ("auto".to_string(), "auto".to_string()));
     assert!(!d.b("marksCrop"));
     assert!(!d.b("marksBleed"));
     assert!(!d.b("marksPageInfo"));
@@ -1765,7 +1922,7 @@ fn pdf_export_preset_commercial_printing_clears_flatten() {
     d.fields.insert("flatten".into(), json!("high"));
     apply_pdf_preset(&mut d, "Commercial Printing");
     assert_eq!(d.s("standard"), "none");
-    assert!(d.b("compressImages"));
+    assert!(d.s("colorPpi") == "300" && d.s("colorQuality") == "maximum");
     assert!(d.b("marksCrop"));
     assert!(d.b("marksBleed"));
     assert!(!d.b("marksPageInfo"));
@@ -1778,7 +1935,9 @@ fn pdf_export_preset_screen_and_email_keeps_transparency_live() {
     d.fields.insert("flatten".into(), json!("low"));
     apply_pdf_preset(&mut d, "Screen and Email");
     assert_eq!(d.s("standard"), "none");
-    assert!(d.b("compressImages"));
+    assert!(d.s("colorPpi") == "100" && d.s("colorAbove") == "150" && d.s("colorQuality") == "low");
+    assert_eq!((d.s("colorCompression"), d.s("grayCompression")), ("jpeg".to_string(), "jpeg".to_string()));
+    assert!(d.s("grayPpi") == "100" && d.s("grayQuality") == "low" && d.s("monoPpi") == "300" && d.s("monoAbove") == "450");
     assert!(!d.b("marksCrop"));
     assert!(!d.b("marksBleed"));
     assert!(!d.b("marksPageInfo"));
@@ -1802,7 +1961,7 @@ fn pdf_export_preset_pdf_x4_clears_flatten() {
     d.fields.insert("flatten".into(), json!("medium"));
     apply_pdf_preset(&mut d, "PDF/X-4");
     assert_eq!(d.s("standard"), "x4");
-    assert!(!d.b("compressImages"));
+    assert!(d.s("colorPpi") == "300" && d.s("colorQuality") == "maximum");
     assert!(d.b("marksCrop"));
     assert!(d.b("marksBleed"));
     assert!(!d.b("marksPageInfo"));
@@ -1815,7 +1974,7 @@ fn pdf_export_preset_pdf_a2b_clears_flatten() {
     d.fields.insert("flatten".into(), json!("low"));
     apply_pdf_preset(&mut d, "PDF/A-2b");
     assert_eq!(d.s("standard"), "a2b");
-    assert!(!d.b("compressImages"));
+    assert!(d.s("colorPpi") == "300" && d.s("colorQuality") == "maximum");
     assert!(!d.b("marksCrop"));
     assert!(!d.b("marksBleed"));
     assert!(!d.b("marksPageInfo"));
@@ -1838,6 +1997,14 @@ fn open_pdf_export_seeds_fields_from_settings() {
     assert!(d.b("marksCrop"));
     assert_eq!(d.s("pages"), "all");
     assert_eq!(d.s("flatten"), "medium", "empty flatten falls back to the global flattener");
+    // Compression comes back as it was last used.
+    app.ui.pdf_export.color_ppi = "200".into();
+    app.ui.pdf_export.color_quality = "low".into();
+    app.ui.pdf_export.mono_downsample = "none".into();
+    open_pdf_export(&mut app);
+    let d = app.ui.dialog.as_ref().unwrap();
+    assert_eq!((d.s("colorPpi"), d.s("colorQuality")), ("200".to_string(), "low".to_string()));
+    assert_eq!(d.s("monoDownsample"), "none");
     assert_eq!(d.s("title"), "", "no document → empty title");
 
     // A non-empty persisted flatten is used verbatim, not the global fallback.
@@ -1873,7 +2040,7 @@ fn open_pdf_export_seeds_fields_from_settings() {
 fn pdf_export_preset_custom_changes_nothing() {
     let mut d = Dialog::new("pdfExport", json!({}));
     d.fields.insert("standard".into(), json!("x4"));
-    d.fields.insert("compressImages".into(), json!(true));
+    d.fields.insert("colorQuality".into(), json!("low"));
     d.fields.insert("marksCrop".into(), json!(true));
     d.fields.insert("marksBleed".into(), json!(true));
     d.fields.insert("marksPageInfo".into(), json!(true));
@@ -1941,6 +2108,7 @@ fn select_pdf_preset(d: &mut Dialog, preset: &str) {
 fn pdf_export_presets_keep_full_png_resolution_with_effects_and_blending() {
     use std::sync::{Arc, Mutex};
     let b64_blend = make_checker_png_b64(400);
+    // Placed 300 pt wide, the 440 px image is 106 ppi, below every preset's downsampling threshold (150 ppi at lowest).
     let b64_feather = make_checker_png_b64(440);
 
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
@@ -1948,8 +2116,8 @@ fn pdf_export_presets_keep_full_png_resolution_with_effects_and_blending() {
     let blended = app.run("file.place", json!({"base64": &b64_blend, "name": "blend.png", "x": 36, "y": 36, "width": 200})).unwrap()["id"].clone();
     app.run("object.effects", json!({"ids": [blended], "blend": "Multiply"})).unwrap();
     let feathered =
-        app.run("file.place", json!({"base64": &b64_feather, "name": "grad.png", "x": 260, "y": 36, "width": 200})).unwrap()["id"].clone();
-    app.run("object.gradientFeather", json!({"ids": [feathered], "from": [260, 136], "to": [460, 136]})).unwrap();
+        app.run("file.place", json!({"base64": &b64_feather, "name": "grad.png", "x": 260, "y": 36, "width": 300})).unwrap()["id"].clone();
+    app.run("object.gradientFeather", json!({"ids": [feathered], "from": [260, 186], "to": [560, 186]})).unwrap();
 
     let writes: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
     let sink = writes.clone();
@@ -3054,6 +3222,33 @@ fn a_change_format_goes_with_change_all() {
     assert_eq!(find_change_params(&d)["findFormat"], json!({"paraStyle": "Method"}));
 }
 
+/// The marks preview starts where the footnotes do: at Start At.
+#[test]
+fn footnote_options_preview_starts_at_start_at() {
+    let d = Dialog::new("footnoteOptions", json!({"customMarks": {"marks": [{"text": "*"}, {"text": "\u{2020}"}], "after": "repeat"}, "startAt": 2}));
+    assert_eq!(marks_preview(&d)[..3], ["\u{2020}", "*", "\u{2020}"]);
+}
+
+/// A mark whose character style was deleted saves with none of its own when the marks change,
+/// instead of the command refusing the style after the dialog has closed.
+#[test]
+fn footnote_options_dialog_drops_a_deleted_mark_style() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.run("style.character.create", json!({"name": "Music"})).unwrap();
+    app.run("footnote.options", json!({"customMarks": {"marks": [{"text": "\u{266B}", "charStyle": "Music"}]}})).unwrap();
+    app.run("style.character.delete", json!({"name": "Music", "replaceWith": designcraft_doc::NO_CHAR_STYLE})).unwrap();
+    app.run("app.footnoteOptionsDialog", json!({})).unwrap();
+    let d = app.ui.dialog.as_mut().unwrap();
+    d.fields.insert("markCount".into(), json!(2));
+    d.fields.insert("mark.1.text".into(), json!("\u{266A}"));
+    d.fields.insert("mark.1.charStyle".into(), json!(designcraft_doc::NO_CHAR_STYLE));
+    confirm(&mut app).unwrap();
+    let marks = app.session.doc().unwrap().doc.footnote_options.custom_marks.clone().unwrap().marks;
+    let got: Vec<(&str, &str)> = marks.iter().map(|m| (m.text.as_str(), m.char_style.as_str())).collect();
+    assert_eq!(got, [("\u{266B}", designcraft_doc::NO_CHAR_STYLE), ("\u{266A}", designcraft_doc::NO_CHAR_STYLE)]);
+}
+
 /// Insert Table: the dimensions as typed, and the Table Style chosen is applied to the new
 /// table; [Basic Table] (the default) leaves it unstyled.
 #[test]
@@ -3225,6 +3420,34 @@ fn frame_size_dialog_keeps_its_units_while_open() {
     assert_eq!(added.len(), 1, "one frame");
     let b = added[0].bounds();
     assert!((b.width() - 144.0).abs() < 0.01 && (b.height() - 216.0).abs() < 0.01, "{b:?}");
+}
+
+/// A size that does not read as a measure is refused rather than replaced by a 72 pt default: the click makes no frame,
+/// the dialog says why and stays open to be fixed. The framework's OK waits on the same draft while it is typed
+/// (`rectangle_ok_waits_while_a_size_does_not_parse`, simple_forms); this is the path the control channel takes.
+#[test]
+fn frame_size_confirm_refuses_a_size_that_does_not_parse() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let before = app.session.doc().unwrap().doc.clone();
+    for (field, value) in [("width", "abc"), ("height", "12+")] {
+        let mut d = frame_size_dialog(&app, json!({"width": 72.0, "height": 72.0}));
+        d.fields.insert(field.into(), json!(value));
+        app.ui.dialog = Some(d);
+        assert!(confirm(&mut app).is_err(), "{value:?} is no {field}");
+        let d = app.ui.dialog.as_ref().expect("the dialog stays open to be fixed");
+        assert_eq!(d.id, "frameSize");
+        assert!(d.s("status").contains("valid width and height"), "the status says what to enter: {:?}", d.s("status"));
+        assert_eq!(app.session.doc().unwrap().doc, before, "no frame is made for {value:?}");
+    }
+    // A size that does read as a measure still makes the frame, in the unit the dialog showed.
+    app.ui.dialog = Some(frame_size_dialog(&app, json!({"width": 72.0, "height": 72.0})));
+    confirm(&mut app).unwrap();
+    let after = &app.session.doc().unwrap().doc;
+    let added: Vec<_> = after.spreads[0].items.iter().filter(|i| !before.spreads[0].items.iter().any(|b| b.id == i.id)).collect();
+    assert_eq!(added.len(), 1, "one frame");
+    let b = added[0].bounds();
+    assert!((b.width() - 72.0).abs() < 0.01 && (b.height() - 72.0).abs() < 0.01, "{b:?}");
 }
 
 /// A layout the generic layout form picks reaches the command by its name, even a name that reads as a number: a layout
