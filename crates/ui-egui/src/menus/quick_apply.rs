@@ -284,6 +284,9 @@ pub fn quick_apply_items(session: &designcraft_engine::Session, query: &str, cjk
 const NOT_SEARCHED: &[&str] = &[
     // The agent settings, which Preferences › AI Agents shows.
     "app.agentSettings",
+    // Job polling is for control clients; Cancel is offered by the export progress modal.
+    "app.pdfExportStatus",
+    "app.cancelPdfExport",
     // The workspace to switch to or delete.
     "window.workspace",
     "window.deleteWorkspace",

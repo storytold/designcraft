@@ -24,6 +24,21 @@ impl DesignApp {
 
     /// Work whose identity is a consumed queue item, revision or deadline.
     pub(super) fn logic_tick(&mut self, ctx: &egui::Context) {
+        if let Some(result) = self.poll_pdf_export() {
+            let message = match result {
+                Ok(v) => format!("PDF exported: {} ({} pages)", v["path"].as_str().unwrap_or(""), v["pages"]),
+                Err(e) => format!("PDF export failed: {e}"),
+            };
+            use craft_ui::runtime::access::{Politeness, announce};
+            announce(ctx, &message, Politeness::Polite);
+            self.status(message);
+            if std::mem::take(&mut self.quit_after_export) {
+                self.request_quit();
+            }
+        }
+        if self.pdf_export.cancelled() {
+            self.quit_after_export = false;
+        }
         self.update_screenshot_epoch(ctx);
         self.drain_control(ctx);
         updates_ui::tick(self, ctx);
@@ -39,13 +54,15 @@ impl DesignApp {
         } else if self.host_order_frame == Some(frame) {
             ctx.request_repaint();
         }
-        if self.fonts_ready && !self.host_order_pending() && self.host_order_frame != Some(frame) {
+        if self.fonts_ready && !self.host_order_pending() && self.host_order_frame != Some(frame) && !self.pdf_export.busy() {
             #[cfg(not(target_arch = "wasm32"))]
             self.handle_file_dialog_answers();
-            self.drain_inbox();
-            self.open_os_documents();
-            #[cfg(not(target_arch = "wasm32"))]
-            self.poll_opening(ctx);
+            if !self.pdf_export.busy() {
+                self.drain_inbox();
+                self.open_os_documents();
+                #[cfg(not(target_arch = "wasm32"))]
+                self.poll_opening(ctx);
+            }
             self.poll_link_checks(ctx);
         }
         if self.host_order_pending() {
@@ -119,7 +136,10 @@ impl DesignApp {
         // on the interface thread the window stopped answering for all of it.
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if self.session.recovery_dir.is_some() && now - self.last_recovery > (self.session.prefs.recovery_minutes * 60.0).max(5.0) {
+            if !self.pdf_export.busy()
+                && self.session.recovery_dir.is_some()
+                && now - self.last_recovery > (self.session.prefs.recovery_minutes * 60.0).max(5.0)
+            {
                 self.last_recovery = now;
                 if self.session.documents().iter().any(|d| d.is_dirty()) {
                     match self.session.execute("file.recovery.save", &json!({"background": true})) {

@@ -41,6 +41,7 @@ pub mod package_dialog;
 mod page_history;
 mod panel_docking;
 pub mod panels;
+mod pdf_export;
 mod preflight_worker;
 mod prefs;
 pub mod render_worker;
@@ -96,8 +97,8 @@ pub use app::opens_as_document;
 pub use clock::now_ms;
 pub use key_names::{drop_key_name_text, is_key_name};
 pub use services::{
-    ClipboardChangeFn, ClipboardFn, ClipboardImage, ClipboardImageFn, DownloadFn, Inbox, OpenAsyncFn, PointerFn, ReadFn, Services, WindowFrameFn,
-    WriteFn,
+    BackgroundWriteFn, ClipboardChangeFn, ClipboardFn, ClipboardImage, ClipboardImageFn, DownloadFn, Inbox, OpenAsyncFn, PointerFn, ReadFn, Services,
+    WindowFrameFn, WriteFn,
 };
 pub(crate) use state::second_window_viewport;
 pub use state::{CanvasCache, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, SavedWorkspace, ScreenMode, Shown, UiState, View};
@@ -187,6 +188,7 @@ pub struct DesignApp {
     pending_pdf: Option<ImportedFile>,
     /// The files of the batch after `pending_pdf`, which wait for its Import Options.
     pending_pdf_rest: Vec<ImportedFile>,
+    pdf_export: pdf_export::Export,
     /// File and message dialogs: asked for during a frame, shown by the host at its end, answered
     /// on a later frame (see `app/file_dialogs.rs`).
     #[cfg(not(target_arch = "wasm32"))]
@@ -371,6 +373,8 @@ pub struct DesignApp {
     pub(crate) ime_canvas: Option<canvas::CanvasIme>,
     /// Quit was chosen: close the window on the next frame, as its close button does.
     quit_requested: bool,
+    /// Replay normal Quit after the active PDF export reaches a terminal result.
+    quit_after_export: bool,
     /// An OS close event deferred while a synthetic gesture or native action is pending.
     close_requested_pending: bool,
     /// Close the window without asking about unsaved changes (the control channel's `app.quit`).

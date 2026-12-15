@@ -91,6 +91,15 @@ fn save_dialogs_start_beside_the_document_or_in_the_last_folder() {
         app.ui.dialog.as_mut().unwrap().fields.insert("title".into(), json!("Report"));
         dialogs::confirm(app).unwrap();
         app.settle_dialogs();
+        // Native export completes on a worker; finish it before starting the next dialog.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.pdf_export.busy() && std::time::Instant::now() < deadline {
+            if let Some(result) = app.pdf_export.poll(&mut app.services.write) {
+                result.unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!app.pdf_export.busy(), "the export must finish before another document is created");
     };
     let save_dialog = |app: &mut DesignApp| {
         app.run("app.saveDialog", json!({})).unwrap();
@@ -119,6 +128,18 @@ fn save_dialogs_start_beside_the_document_or_in_the_last_folder() {
     assert_eq!(last(&asked), elsewhere.path().join(untitled).to_string_lossy(), "a new document starts in the last folder used");
 }
 
+fn wait_for_pdf_write(app: &mut DesignApp) -> Option<Result<serde_json::Value, String>> {
+    let start = std::time::Instant::now();
+    while app.pdf_export.worker_active() {
+        if let Some(result) = app.poll_pdf_export() {
+            return Some(result);
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "PDF export did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    None
+}
+
 /// The name a PDF export was saved under is proposed again for the document's next export
 /// (#2712): a supplied title names the file ahead of it, a failed export does not change it, a
 /// name written without the proposed extension is proposed unchanged, the interactive export stays
@@ -140,6 +161,7 @@ fn pdf_export_proposes_the_name_it_was_last_saved_under() {
         dialogs::open_pdf_export(app);
         dialogs::confirm(app).unwrap();
         app.settle_dialogs();
+        wait_for_pdf_write(app).transpose().unwrap();
     };
     let last = || asked.borrow().last().cloned().unwrap_or_default();
 
@@ -151,14 +173,17 @@ fn pdf_export_proposes_the_name_it_was_last_saved_under() {
     assert_eq!(last(), "Proof.pdf", "the next export proposes the name the last one saved under");
 
     // The scripted route takes its name from the same precedence the dialog does.
+    *answer.borrow_mut() = None;
     app.run("app.exportPdf", json!({"title": "Requested"})).unwrap();
     app.settle_dialogs();
     assert_eq!(last(), "Requested.pdf", "a supplied title names the file ahead of the remembered name");
 
     // Only a write that succeeded names the next export.
     app.services.write = Some(Box::new(|_: &str, _: &[u8]| Err("read-only".into())));
-    assert!(menus::export_pdf(&mut app, &json!({"path": "/tmp/Failed.pdf"})).is_err(), "the writer fails");
+    menus::export_pdf(&mut app, &json!({"path": "/tmp/Failed.pdf"})).unwrap();
+    assert!(wait_for_pdf_write(&mut app).unwrap().is_err(), "the writer fails");
     app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    *answer.borrow_mut() = Some("/tmp/Proof.pdf".to_string());
     export(&mut app);
     assert_eq!(last(), "Proof.pdf", "a failed export leaves the name the last success used");
 
@@ -172,10 +197,11 @@ fn pdf_export_proposes_the_name_it_was_last_saved_under() {
     // The interactive PDF export keeps its own naming: it neither reads nor writes this memory.
     app.run("app.exportInteractivePdf", json!({})).unwrap();
     app.settle_dialogs();
+    wait_for_pdf_write(&mut app).transpose().unwrap();
     assert_eq!(last(), "flyer.pdf", "the interactive export proposes the document's name");
     *answer.borrow_mut() = Some("/tmp/Interactive.pdf".to_string());
     app.run("app.exportInteractivePdf", json!({"path": "/tmp/Interactive.pdf"})).unwrap();
-    app.settle_dialogs();
+    wait_for_pdf_write(&mut app).unwrap().unwrap();
     export(&mut app);
     assert_eq!(last(), "Proof.v1", "a successful interactive write leaves the regular proposal in place");
 
@@ -204,6 +230,7 @@ fn pdf_export_name_survives_closing_and_reopening_the_file() {
         dialogs::open_pdf_export(app);
         dialogs::confirm(app).unwrap();
         app.settle_dialogs();
+        wait_for_pdf_write(app).transpose().unwrap();
     };
     let last = || asked.borrow().last().cloned().unwrap_or_default();
 
@@ -243,6 +270,7 @@ fn pdf_export_name_moves_to_the_file_when_the_document_is_first_saved() {
         dialogs::open_pdf_export(app);
         dialogs::confirm(app).unwrap();
         app.settle_dialogs();
+        wait_for_pdf_write(app).transpose().unwrap();
     };
     let last = || asked.borrow().last().cloned().unwrap_or_default();
 
@@ -296,11 +324,13 @@ fn pdf_export_names_of_documents_saved_by_download_stay_apart() {
     app.run("file.new", json!({"title": title.clone()})).unwrap();
     app.run("app.save", json!({})).unwrap();
     menus::export_pdf(&mut app, &json!({"path": dir.path().join("Proof.pdf").to_string_lossy()})).unwrap();
+    wait_for_pdf_write(&mut app).unwrap().unwrap();
     assert_eq!(last(), dir.path().join("Proof.pdf").to_string_lossy(), "the first document exports as asked");
 
     app.run("file.new", json!({"title": title.clone()})).unwrap();
     app.run("app.save", json!({})).unwrap();
     menus::export_pdf(&mut app, &json!({})).unwrap();
+    wait_for_pdf_write(&mut app).transpose().unwrap();
     assert!(last().ends_with("flyer.pdf"), "the second document names its own export, not the first's: {}", last());
 }
 
@@ -327,6 +357,7 @@ fn pdf_export_name_proposal_never_resolves_the_file_system() {
         dialogs::open_pdf_export(app);
         dialogs::confirm(app).unwrap();
         app.settle_dialogs();
+        wait_for_pdf_write(app).transpose().unwrap();
     };
     let last = || asked.borrow().last().cloned().unwrap_or_default();
 
@@ -370,6 +401,7 @@ fn pdf_export_name_is_keyed_by_the_file_not_by_the_path_spelling() {
         dialogs::open_pdf_export(app);
         dialogs::confirm(app).unwrap();
         app.settle_dialogs();
+        wait_for_pdf_write(app).transpose().unwrap();
     };
     let last = || asked.borrow().last().cloned().unwrap_or_default();
 
@@ -1295,7 +1327,7 @@ fn a_graphic_dropped_on_a_frame_fills_it() {
 
 /// The raw input of a drop without pointer events, with the window's content at `inner`.
 #[cfg(not(target_arch = "wasm32"))]
-fn pointerless_drop(path: &std::path::Path, inner: egui::Rect) -> egui::RawInput {
+pub(super) fn pointerless_drop(path: &std::path::Path, inner: egui::Rect) -> egui::RawInput {
     let mut raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, inner.size())), ..Default::default() };
     raw.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { inner_rect: Some(inner), ..Default::default() });
     raw.dropped_files.push(dropped_file(path));

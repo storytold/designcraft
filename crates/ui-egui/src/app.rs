@@ -29,6 +29,11 @@ pub(crate) use files::browser_import_tests;
 pub use files::opens_as_document;
 
 impl DesignApp {
+    /// Whether a native PDF worker is still alive, including a cancelled decoder draining.
+    pub fn pdf_export_active(&self) -> bool {
+        self.pdf_export.worker_active()
+    }
+
     /// Installs the craft UI framework's runtime on `ctx`, on every target: the whole UI is the framework's.
     ///
     /// The runtime's pass hooks are what give the framework's components an env, a pointer snapshot and
@@ -90,6 +95,7 @@ impl DesignApp {
         DesignApp {
             pending_pdf: None,
             pending_pdf_rest: Vec::new(),
+            pdf_export: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             file_dialogs: file_dialogs::new_dialogs(dialog_wake.clone()),
             #[cfg(not(target_arch = "wasm32"))]
@@ -189,6 +195,7 @@ impl DesignApp {
             ime_interrupt: false,
             ime_canvas: None,
             quit_requested: false,
+            quit_after_export: false,
             close_requested_pending: false,
             quit_without_asking: false,
             quitting: None,
@@ -408,6 +415,7 @@ impl DesignApp {
         canvas::take_key_focus(self, &ctx);
         // The Escape the runtime's key stage kept from egui and nothing in this pass took.
         menus::window_escape(self, &ctx);
+        self.pdf_export.show(&ctx);
         // The IME is observed once, here: after the canvas, the floating panels, the story editor,
         // dialogs and Quick Apply have all applied this pass's commands and focus changes.
         canvas::ime_observe(self, &ctx);

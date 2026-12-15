@@ -1356,7 +1356,7 @@ fn open_window_drops(app: &mut DesignApp, files: &[craft_ui::runtime::drag::OsFi
         .map(|p| (p, None))
         .collect();
     if !drops.is_empty() {
-        app.open_dropped_batch(drops);
+        app.deliver_window_drops(drops);
     }
 }
 

@@ -234,16 +234,32 @@ pub(super) fn export_pdf_named(app: &mut DesignApp, p: &Value, remember_name: bo
             o.entry("flatten").or_insert(json!(app.ui.flattener));
         }
     }
-    let r = app.run("file.exportPdf", params)?;
-    let bytes = designcraft_engine::cmd::base64_decode(r["base64"].as_str().unwrap_or_default());
-    let w = app.services.write.as_mut().ok_or("no writer")?;
-    w(&path, &bytes)?;
-    // The name this export wrote under is the one the document's next export proposes (#2712); a
-    // write that failed leaves the previous name in place.
-    if remember_name {
-        app.remember_pdf_export_name(&path);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if app.services.write.is_none() && app.services.background_write.is_none() {
+            return Err("no writer".into());
+        }
+        let st = app.session.active().ok_or("no document")?;
+        let ctx = app.egui_ctx.clone().unwrap_or_default();
+        let name_key = if remember_name { app.pdf_export_name_key() } else { None };
+        app.pdf_export.start(st, app.session.cache.clone(), path.clone(), params, ctx, app.services.background_write.clone())?;
+        app.pdf_export.name_key = name_key;
+        app.status("Exporting PDF…");
+        Ok(app.pdf_export.queued())
     }
-    let out = json!({"path": path, "bytes": bytes.len(), "pages": r["pages"], "warnings": r["warnings"]});
-    show_export_warnings(app, &path, &out);
-    Ok(out)
+    #[cfg(target_arch = "wasm32")]
+    {
+        let r = app.run("file.exportPdf", params)?;
+        let bytes = designcraft_engine::cmd::base64_decode(r["base64"].as_str().unwrap_or_default());
+        let w = app.services.write.as_mut().ok_or("no writer")?;
+        w(&path, &bytes)?;
+        // The name this export wrote under is the one the document's next export proposes (#2712); a
+        // write that failed leaves the previous name in place.
+        if remember_name {
+            app.remember_pdf_export_name(&path);
+        }
+        let out = json!({"path": path, "bytes": bytes.len(), "pages": r["pages"], "warnings": r["warnings"]});
+        show_export_warnings(app, &path, &out);
+        Ok(out)
+    }
 }

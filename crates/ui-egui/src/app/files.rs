@@ -398,6 +398,35 @@ impl DesignApp {
         self.open_dropped_at(path, None)
     }
 
+    /// Open or place each file dropped on a floating panel's own window. `pointer` is in the main
+    /// window's coordinates.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn open_dropped_files(&mut self, files: &[egui::DroppedFileHandle], pointer: Option<egui::Pos2>) {
+        let drops: Vec<_> = files.iter().map(|f| f.path().to_string_lossy().to_string()).filter(|p| !p.is_empty()).map(|p| (p, pointer)).collect();
+        self.deliver_window_drops(drops);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn deliver_window_drops(&mut self, drops: Vec<(String, Option<egui::Pos2>)>) {
+        if self.pdf_export.busy() {
+            let generation = self.input_generation();
+            let batch = self.pending_drops.last().map_or(0, |d| d.batch.wrapping_add(1));
+            self.pending_drops.extend(drops.into_iter().map(|(path, pointer)| crate::PendingDrop {
+                path,
+                pointer,
+                system: None,
+                batch,
+                viewport: egui::ViewportId::from_hash_of("floating-panel-drop"),
+                generation,
+            }));
+            if let Some(ctx) = &self.egui_ctx {
+                ctx.request_repaint();
+            }
+        } else {
+            self.open_dropped_batch(drops);
+        }
+    }
+
     /// Files dropped on the window together, each with the pointer it was dropped at, handled in
     /// the order they came. Each that isn't an image opens or is placed as
     /// [`Self::open_dropped_at`] does at its own pointer. One image is dropped as that does too
