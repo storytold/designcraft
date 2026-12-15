@@ -1106,6 +1106,52 @@ fn pen_click_snaps_to_a_guide() {
     assert!((x - 100.0).abs() < 1e-6, "anchor x {x}");
 }
 
+/// A group holding a rectangle (0–50) and a text frame (100–200).
+fn grouped_rect_and_text() -> (Document, ItemId, ItemId, ItemId) {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (fid, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 200.0, 200.0), lid, "x", ParaFormat::default()).unwrap();
+    let rid = add_rect(&mut d, Rect::new(0.0, 0.0, 50.0, 50.0));
+    let gid = ItemId(d.alloc());
+    let sp = d.spread_mut(SpreadRef::Doc(0)).unwrap();
+    let kids: Vec<Arc<Item>> = std::mem::take(&mut sp.items).iter().cloned().collect();
+    let mut g = Item::new(gid, lid, Shape::Group, designcraft_geom::PathData::default());
+    g.content = designcraft_doc::Content::Group { items: kids };
+    sp.items.push(Arc::new(g));
+    (d, gid, rid, fid)
+}
+
+#[test]
+fn clicks_reach_into_groups() {
+    let (d, gid, rid, fid) = grouped_rect_and_text();
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let select = |ids: Vec<ItemId>| Action::Exec("selection.set".into(), serde_json::json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}));
+    let none = Selection::default();
+    let cx = ctx(&d, &none, &c, &l);
+    let mut t = create("selection");
+    // A click selects the group; Direct Selection and the Type tool reach inside.
+    let a = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, 25.0, 25.0));
+    assert_eq!(a, vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [gid.0], "content": false}))]);
+    let a = create("directSelection").pointer(&cx, &PointerEvent::new(PointerKind::Down, 25.0, 25.0));
+    assert_eq!(a, vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [rid.0], "content": true}))]);
+    let a = create("type").pointer(&cx, &PointerEvent::new(PointerKind::Down, 150.0, 150.0));
+    assert!(matches!(&a[..], [Action::Exec(c, p)] if c == "text.placeCaret" && p["frame"] == fid.0), "{a:?}");
+    // Double-click: a grouped text frame takes the caret; anything else is selected inside the group.
+    let a = create("selection").pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, 150.0, 150.0));
+    assert_eq!(a.first(), Some(&Action::SwitchTool("type".into())));
+    assert!(matches!(a.get(1), Some(Action::Exec(c, p)) if c == "text.placeCaret" && p["frame"] == fid.0), "{a:?}");
+    let group = Selection::items(vec![gid]);
+    let cx = ctx(&d, &group, &c, &l);
+    assert_eq!(create("selection").pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, 25.0, 25.0)), vec![select(vec![rid])]);
+    // Inside the group, a click on another of its objects stays at that level.
+    let inside = Selection::items(vec![rid]);
+    let cx = ctx(&d, &inside, &c, &l);
+    let a = create("selection").pointer(&cx, &PointerEvent::new(PointerKind::Down, 150.0, 150.0));
+    assert_eq!(a, vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [fid.0], "content": false}))]);
+    // A click on the selected object keeps it (to drag it).
+    assert!(create("selection").pointer(&cx, &PointerEvent::new(PointerKind::Down, 25.0, 25.0)).is_empty());
+}
+
 /// #1438: dragging a smooth point shows the segment it shapes under the pointer (from the
 /// previous anchor's out handle to the new anchor's in handle), and after a smooth point the
 /// rubber band to the pointer curves out of its direction line; a corner keeps the straight one.
@@ -2836,6 +2882,176 @@ fn loaded_text_cursor_threads_into_a_frame_inside_a_group() {
     let q = td2.at(650.0, 350.0);
     assert_eq!(cx2.hit_text_frame(q).map(|(_, i)| i), None, "no text frame in that group");
     assert_eq!(t2.cursor(&cx2, q, Mods::default()), Cursor::NotAllowed);
+}
+
+/// `id` (on the first document spread) wrapped in a new group.
+fn group_alone(d: &mut Document, sr: SpreadRef, id: ItemId) -> ItemId {
+    let gid = ItemId(d.alloc());
+    let lid = d.default_layer();
+    let sp = d.spread_mut(sr).unwrap();
+    let kids: Vec<Arc<Item>> = sp.items.iter().filter(|i| i.id == id).cloned().collect();
+    sp.items.retain(|i| i.id != id);
+    let mut g = Item::new(gid, lid, Shape::Group, designcraft_geom::PathData::default());
+    g.content = designcraft_doc::Content::Group { items: kids };
+    sp.items.push(Arc::new(g));
+    gid
+}
+
+#[test]
+fn objects_in_groups_on_hidden_or_locked_layers_are_not_hit() {
+    let (mut d, gid, rid, _) = grouped_rect_and_text();
+    // The rectangle on a layer of its own, locked.
+    let mut locked = d.layers[0].clone();
+    locked.id = designcraft_doc::LayerId(d.alloc());
+    locked.locked = true;
+    let lock_id = locked.id;
+    d.layers.push(locked);
+    d.item_mut(rid).unwrap().layer = lock_id;
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    assert_eq!(cx.hit_chain(Point::new(25.0, 25.0)).map(|(_, chain)| chain), Some(vec![gid]), "the group, not the locked rectangle in it");
+    let a = create("directSelection").pointer(&cx, &PointerEvent::new(PointerKind::Down, 25.0, 25.0));
+    assert!(!a.iter().any(|a| matches!(a, Action::Exec(_, p) if p["ids"] == serde_json::json!([rid.0]))), "{a:?}");
+}
+
+#[test]
+fn groups_on_parent_spreads_open_too() {
+    let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..Default::default() });
+    let lid = d.default_layer();
+    let (fid, _) = d.add_text_frame(SpreadRef::Parent(0), Rect::new(100.0, 100.0, 200.0, 200.0), lid, "folio", ParaFormat::default()).unwrap();
+    let gid = group_alone(&mut d, SpreadRef::Parent(0), fid);
+    // Editing the parent spread itself.
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, true));
+    let cx = ctx(&d, &s, &c, &l);
+    let off = l.xf(SpreadRef::Parent(0)).translation();
+    let p = Point::new(150.0 + off.x, 150.0 + off.y);
+    assert_eq!(cx.hit_chain(p).map(|(_, chain)| chain), Some(vec![gid, fid]));
+    assert_eq!(cx.hit_leaf(p).map(|(_, id)| id), Some(fid), "the Type tool and a double-click reach the frame");
+}
+
+/// A multi-state object is entered through the state it shows, not the topmost of its states.
+#[test]
+fn groups_open_through_the_state_they_show() {
+    let mut d = Document::new(&NewDocument::default());
+    let first = add_rect(&mut d, Rect::new(0.0, 0.0, 50.0, 50.0));
+    let second = add_rect(&mut d, Rect::new(0.0, 0.0, 50.0, 50.0));
+    let gid = ItemId(d.alloc());
+    let lid = d.default_layer();
+    let sp = d.spread_mut(SpreadRef::Doc(0)).unwrap();
+    let kids: Vec<Arc<Item>> = std::mem::take(&mut sp.items).iter().cloned().collect();
+    let mut g = Item::new(gid, lid, Shape::Group, designcraft_geom::PathData::default());
+    g.content = designcraft_doc::Content::Group { items: kids };
+    g.states = vec!["One".into(), "Two".into()];
+    sp.items.push(Arc::new(g));
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    assert_eq!(cx.hit_chain(Point::new(25.0, 25.0)).map(|(_, chain)| chain), Some(vec![gid, first]));
+    let _ = second;
+}
+
+/// On a parent spread locked objects can't be picked, inside a group either: the Type tool
+/// doesn't place its caret in a locked frame there.
+#[test]
+fn locked_objects_in_groups_on_parent_spreads_are_not_hit() {
+    let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..Default::default() });
+    let lid = d.default_layer();
+    let (fid, _) = d.add_text_frame(SpreadRef::Parent(0), Rect::new(100.0, 100.0, 200.0, 200.0), lid, "folio", ParaFormat::default()).unwrap();
+    let gid = group_alone(&mut d, SpreadRef::Parent(0), fid);
+    d.item_mut(fid).unwrap().locked = true;
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, true));
+    let cx = ctx(&d, &s, &c, &l);
+    let off = l.xf(SpreadRef::Parent(0)).translation();
+    let p = Point::new(150.0 + off.x, 150.0 + off.y);
+    assert_eq!(cx.hit_chain(p).map(|(_, chain)| chain), Some(vec![gid]));
+    let a = create("type").pointer(&cx, &PointerEvent::new(PointerKind::Down, p.x, p.y));
+    assert!(!a.iter().any(|a| matches!(a, Action::Exec(c, _) if c == "text.placeCaret")), "{a:?}");
+}
+
+/// A table inside a locked group keeps its borders: the group's lock holds what is in it.
+#[test]
+fn table_borders_inside_locked_groups_stay_put() {
+    let (mut d, id) = table_frame(0.0);
+    let gid = group_alone(&mut d, SpreadRef::Doc(0), id);
+    d.item_mut(gid).unwrap().locked = true;
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let it = d.item(id).unwrap();
+    let cs = c.get(&d, it.text_frame().unwrap().story, None);
+    let cell = cs.frames[0].tables[0].cell(1, 0).unwrap();
+    let xf = cx.item_canvas_xf(id).unwrap() * d.text_xf(it);
+    let on_border = xf * Point::new(cell.rect.x1 + 1.0, (cell.rect.y0 + cell.rect.y1) / 2.0);
+    let dragged = xf * Point::new(cell.rect.x1 + 21.0, (cell.rect.y0 + cell.rect.y1) / 2.0);
+    let mut t = create("type");
+    assert_ne!(t.cursor(&cx, on_border, Mods::default()), Cursor::ResizeH);
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Down, on_border.x, on_border.y));
+    let a = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, dragged.x, dragged.y));
+    assert_ne!(a.first(), Some(&Action::Begin("Resize Column".into())), "{a:?}");
+}
+
+/// A Cmd double click on a selected group steps behind it, as a Cmd-click does: it doesn't
+/// enter the group.
+#[test]
+fn a_cmd_double_click_steps_behind_instead_of_entering_the_group() {
+    let (d, gid, rid, _) = grouped_rect_and_text();
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let group = Selection::items(vec![gid]);
+    let cx = ctx(&d, &group, &c, &l);
+    let cmd = Mods { cmd: true, ..Default::default() };
+    let a = create("selection").pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, 25.0, 25.0).with_mods(cmd));
+    assert!(!a.iter().any(|a| matches!(a, Action::Exec(_, p) if p["ids"] == serde_json::json!([rid.0]))), "{a:?}");
+}
+
+/// A frame with items pasted into it is no group: a double click on it, selected, selects its
+/// content (the frame, content on), not the pasted item.
+#[test]
+fn a_double_click_on_a_frame_with_pasted_items_selects_its_content() {
+    let mut d = Document::new(&NewDocument::default());
+    let frame = add_rect(&mut d, Rect::new(100.0, 100.0, 200.0, 200.0));
+    let lid = d.default_layer();
+    let inner = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(110.0, 110.0, 160.0, 160.0)));
+    let pasted = inner.id;
+    d.item_mut(frame).unwrap().content = designcraft_doc::Content::Group { items: vec![Arc::new(inner)] };
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let at = spread_pt(&l, 130.0, 130.0);
+    let sel = Selection::items(vec![frame]);
+    let a = create("selection").pointer(&ctx(&d, &sel, &c, &l), &PointerEvent::new(PointerKind::DoubleClick, at.x, at.y));
+    assert_eq!(a, vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [frame.0], "content": true}))], "not {}", pasted.0);
+}
+
+/// With the content of a frame inside a group selected, a drag on it moves the content, as for
+/// a frame on its own.
+#[test]
+fn selected_content_of_a_grouped_frame_moves_on_its_own() {
+    let mut d = Document::new(&NewDocument::default());
+    let f = graphic_frame(&mut d);
+    group_alone(&mut d, SpreadRef::Doc(0), f);
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let content = Selection { content: true, ..Selection::items(vec![f]) };
+    let edge = spread_pt(&l, 115.0, 185.0);
+    let mut t = create("selection");
+    assert!(t.pointer(&ctx(&d, &content, &c, &l), &PointerEvent::new(PointerKind::Down, edge.x, edge.y)).is_empty());
+    let a = t.pointer(&ctx(&d, &content, &c, &l), &PointerEvent::new(PointerKind::Drag, edge.x + 30.0, edge.y));
+    assert_eq!(a[0], Action::Begin("Move Content".into()));
+    assert_eq!(preview_params(&a)["content"], serde_json::json!(true));
+}
+
+#[test]
+fn table_borders_inside_groups_can_be_dragged() {
+    let (mut d, id) = table_frame(0.0);
+    group_alone(&mut d, SpreadRef::Doc(0), id);
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let it = d.item(id).unwrap();
+    let cs = c.get(&d, it.text_frame().unwrap().story, None);
+    let cell = cs.frames[0].tables[0].cell(1, 0).unwrap();
+    let xf = cx.item_canvas_xf(id).unwrap() * d.text_xf(it);
+    let on_border = xf * Point::new(cell.rect.x1 + 1.0, (cell.rect.y0 + cell.rect.y1) / 2.0);
+    let dragged = xf * Point::new(cell.rect.x1 + 21.0, (cell.rect.y0 + cell.rect.y1) / 2.0);
+    let mut t = create("type");
+    assert_eq!(t.cursor(&cx, on_border, Mods::default()), Cursor::ResizeH);
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, on_border.x, on_border.y)).is_empty());
+    let a = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, dragged.x, dragged.y));
+    assert_eq!(a.first(), Some(&Action::Begin("Resize Column".into())), "{a:?}");
 }
 
 /// A text frame holding a 24 × 40 inline box after "Before": (document, story, the box's canvas rect).

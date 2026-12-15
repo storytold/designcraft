@@ -235,9 +235,10 @@ struct BorderDrag {
 
 /// The row or column border of a table near canvas point `pos`, in an unlocked text frame.
 fn border_at(cx: &ToolContext, pos: Point) -> Option<BorderDrag> {
-    let (_, id) = cx.hit(pos)?;
+    // A table frame inside a group too, as the caret reaches it.
+    let (_, id) = cx.hit_leaf(pos)?;
     let it = cx.doc.item(id)?;
-    if it.locked {
+    if it.locked || cx.doc.locked_by_ancestor(id) {
         return None;
     }
     let sid = it.text_frame()?.story;
@@ -447,9 +448,10 @@ impl TypeTool {
             });
             return vec![Action::Begin("Select Table".into()), edge_select_preview(e.story, e.hit.table, e.frame, axis, range)];
         }
-        // Text frames take the caret (locked ones too, as in InDesign); an empty frame
-        // becomes one, unless it's locked: then the press draws a new text frame over it.
-        if let Some((_, id)) = cx.hit(ev.pos)
+        // Text frames, also inside groups, take the caret (locked ones too, as in InDesign); an
+        // empty frame becomes one, unless it's locked: then the press draws a new text frame over
+        // it.
+        if let Some((_, id)) = cx.hit_leaf(ev.pos)
             && let Some(it) = cx.doc.item(id)
             && !matches!(it.content, designcraft_doc::Content::Graphic(_) | designcraft_doc::Content::Group { .. })
             && (it.is_text_frame() || !it.locked)

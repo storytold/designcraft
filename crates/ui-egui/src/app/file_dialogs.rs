@@ -577,11 +577,15 @@ fn open_filters(purpose: &str) -> &'static [OpenFilter] {
             OpenFilter { name: "All files", extensions: &[ALL_FILES] },
         ],
         _ => &[
-            OpenFilter { name: "DesignCraft, Book, IDML or InDesign", extensions: &["designcraft", "dcbook", "idml", "indd", "indt"] },
+            OpenFilter {
+                name: "DesignCraft, Book, IDML, InDesign or Affinity",
+                extensions: &["designcraft", "dcbook", "idml", "indd", "indt", "afpub", "af", "afdesign", "afphoto"],
+            },
             OpenFilter { name: "DesignCraft", extensions: &["designcraft"] },
             OpenFilter { name: "Book", extensions: &["dcbook"] },
             OpenFilter { name: "InDesign Markup (IDML)", extensions: &["idml"] },
             OpenFilter { name: "InDesign document or template (INDD, INDT)", extensions: &["indd", "indt"] },
+            OpenFilter { name: "Affinity", extensions: &["afpub", "af", "afdesign", "afphoto"] },
             // Files saved without an extension; `file.open` tells the formats apart by content.
             OpenFilter { name: "All files", extensions: &[ALL_FILES] },
         ],
@@ -712,7 +716,7 @@ mod tests {
         assert!(place.len() > 1, "the place dialog keeps a filter for each kind of file");
         assert!(place.iter().any(|filter| filter.extensions.contains(&"png")));
         let documents = open_filters("");
-        for ext in ["designcraft", "idml", "indd", "indt"] {
+        for ext in ["designcraft", "idml", "indd", "indt", "afpub", "af", "afdesign", "afphoto"] {
             assert!(documents.first().is_some_and(|filter| filter.extensions.contains(&ext)), "{ext} is missing from the first Open filter");
         }
         assert!(documents.last().is_some_and(|filter| filter.extensions == [ALL_FILES]), "files without an extension can be picked");

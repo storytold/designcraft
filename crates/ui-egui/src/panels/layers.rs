@@ -1,7 +1,7 @@
 //! Layers panel: expandable layer rows listing the current spread's objects topmost first
-//! (`<rectangle>`, `<first words…>` for text frames; groups expand to their members), with eye /
-//! lock columns per layer and per object and a selection square in the layer colour. Drag a
-//! layer row to reorder layers, an object row to restack it or move it to another layer (group
+//! (`<rectangle>`, `<first words…>` for text frames, `<table>` for the frame a story of just a table starts in;
+//! groups expand to their members), with eye / lock columns per layer and per object and a
+//! selection square in the layer colour. Drag a layer row to reorder layers, an object row to restack it or move it to another layer (group
 //! members can also be dragged out to the layer), and a filled selection square onto another layer to move
 //! the selection there. A selected row drags the selected objects that share its parent (for a
 //! top-level row, those on its layer). Locked and hidden layers take drops only with Cmd/Ctrl
@@ -43,6 +43,11 @@ pub fn item_label(doc: &Document, it: &Item) -> String {
             let short: String = short.chars().take(24).collect();
             let ell = if short.chars().count() < words.chars().count() { "…" } else { "" };
             return format!("<{short}{ell}>");
+        }
+        // A story of just a table starts it in its first frame; frames threaded after it keep
+        // their kind, as they may show none of it.
+        if !story.tables.is_empty() && story.frames.first().is_none_or(|f| *f == it.id) {
+            return "<table>".to_string();
         }
     }
     if let Some(name) = it.graphic().and_then(|g| doc.assets.get(&g.asset)).map(|a| a.name.trim()).filter(|n| !n.is_empty()) {
@@ -1232,6 +1237,30 @@ mod tests {
         assert_eq!(item_label(doc, tf), "<Every page begins as an…>");
         let rr = doc.item(ItemId(rect["id"].as_u64().unwrap())).unwrap();
         assert_eq!(item_label(doc, rr), "<rectangle>");
+    }
+
+    #[test]
+    fn a_frame_holding_just_a_table_is_labelled_table() {
+        let mut s = designcraft_engine::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [36, 36, 300, 200], "content": "text"})).unwrap();
+        s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+        let doc = &s.doc().unwrap().doc;
+        assert_eq!(item_label(doc, doc.item(ItemId(r["id"].as_u64().unwrap())).unwrap()), "<table>");
+    }
+
+    /// Of threaded frames, only the one the table starts in is labelled with it.
+    #[test]
+    fn only_the_frame_a_table_starts_in_is_labelled_table() {
+        let mut s = designcraft_engine::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let first = s.execute("frame.create", &json!({"rect": [36, 36, 300, 200], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+        let next = s.execute("frame.create", &json!({"rect": [36, 300, 300, 500], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("text.thread", &json!({"from": first, "to": next})).unwrap();
+        let doc = &s.doc().unwrap().doc;
+        let label = |id: u64| item_label(doc, doc.item(ItemId(id)).unwrap());
+        assert_eq!((label(first), label(next)), ("<table>".to_owned(), "<text frame>".to_owned()));
     }
 }
 

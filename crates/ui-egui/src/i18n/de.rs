@@ -715,6 +715,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Object Liquid Settings", "Flüssig-Einstellungen des Objekts"),
     ("Open Book", "Buch öffnen"),
     ("Open Bytes", "Bytes öffnen"),
+    ("Open Affinity Document", "Affinity-Dokument öffnen"),
     ("Open IDML", "IDML öffnen"),
     ("Open Library", "Bibliothek öffnen"),
     ("Outer Glow", "Schein nach außen"),

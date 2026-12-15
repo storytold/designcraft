@@ -2586,6 +2586,16 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ),
     ("Open Book", ["Open Book", "Ouvrir le livre", "Open Book", "Open Book", "打开书籍"]),
     ("Open Bytes", ["Open Bytes", "Ouvrir les octets", "Open Bytes", "Open Bytes", "打开字节"]),
+    (
+        "Open Affinity Document",
+        [
+            "Affinity-Dokument öffnen",
+            "Ouvrir un document Affinity",
+            "Abrir documento de Affinity",
+            "Affinity ドキュメントを開く",
+            "打开 Affinity 文档",
+        ],
+    ),
     ("Open IDML", ["Open IDML", "Ouvrir un fichier IDML", "Open IDML", "Open IDML", "打开 IDML"]),
     ("Open Library", ["Open Library", "Ouvrir la bibliothèque", "Open Library", "Open Library", "打开库"]),
     ("Outer Glow", ["Outer Glow", "Lueur externe", "Outer Glow", "Outer Glow", "外发光"]),

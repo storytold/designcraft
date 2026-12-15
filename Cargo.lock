@@ -2338,6 +2338,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "designcraft-affinity"
+version = "0.22.0"
+dependencies = [
+ "crc32fast",
+ "designcraft-affinity",
+ "designcraft-color",
+ "designcraft-doc",
+ "designcraft-fonts",
+ "designcraft-geom",
+ "designcraft-images",
+ "flate2",
+ "image",
+ "proptest",
+ "ruzstd",
+]
+
+[[package]]
 name = "designcraft-cli"
 version = "0.22.0"
 dependencies = [
@@ -2419,6 +2436,7 @@ dependencies = [
  "craft-print",
  "craft-svg",
  "craft-xml",
+ "designcraft-affinity",
  "designcraft-color",
  "designcraft-compose",
  "designcraft-doc",
@@ -2438,6 +2456,7 @@ dependencies = [
  "hayro-syntax",
  "kurbo",
  "log",
+ "proptest",
  "same-file",
  "serde",
  "serde_json",
@@ -2670,6 +2689,7 @@ dependencies = [
  "craft-ui-widgets",
  "craft-update",
  "craft-window",
+ "designcraft-affinity",
  "designcraft-color",
  "designcraft-compose",
  "designcraft-doc",
@@ -6803,6 +6823,12 @@ dependencies = [
  "unicode-properties",
  "unicode-script",
 ]
+
+[[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
 
 [[package]]
 name = "ryu"

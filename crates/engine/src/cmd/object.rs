@@ -1580,8 +1580,10 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
             }
             // A nested item moves in its container's space.
             let v = d.find(*id).map_or(Vec2::new(dx, dy), |l| linear_inverse(d.parent_xf(&l), Vec2::new(dx, dy)));
+            // A locked group keeps what is in it in place too.
+            let held = d.locked_by_ancestor(*id);
             let it = d.item_mut(*id).ok_or(designcraft_doc::DocError::NoItem(*id))?;
-            if it.locked {
+            if it.locked || held {
                 continue;
             }
             it.xf = Affine::translate(v) * it.xf;
@@ -5831,6 +5833,25 @@ mod transform_values_tests {
         s.execute("transform.set", &json!({"scaleX": 200, "ids": [b]})).unwrap();
         assert_eq!(info(&mut s, b)["scaleX"], 100.0);
     }
+
+    #[test]
+    fn moving_an_object_inside_a_turned_group_follows_the_pointer() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 150]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [300, 100, 350, 150]})).unwrap()["id"].as_u64().unwrap();
+        let g = s.execute("object.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("transform.rotate", &json!({"angle": 90, "ids": [g]})).unwrap();
+        let centre = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            let loc = d.find(ItemId(a)).unwrap();
+            d.parent_xf(&loc) * d.item(ItemId(a)).unwrap().bounds().center()
+        };
+        let c0 = centre(&s);
+        s.execute("transform.move", &json!({"dx": 10, "dy": 0, "ids": [a]})).unwrap();
+        let c1 = centre(&s);
+        assert!((c1.x - c0.x - 10.0).abs() < 1e-9 && (c1.y - c0.y).abs() < 1e-9, "{c0:?} -> {c1:?}");
+    }
 }
 
 #[cfg(test)]
@@ -8354,6 +8375,25 @@ mod path_edit_tests {
         s.execute("object.lock", &json!({"ids": [group]})).unwrap();
         assert!(!s.doc().unwrap().doc.item(ItemId(id)).unwrap().locked, "only the group is locked");
         assert_no_path_edit(&mut s, id, "in a locked group");
+    }
+
+    /// An object picked inside a locked group (a click can reach it) stays in place, as the group
+    /// does: the group's lock holds what is in it, whatever their own lock says.
+    #[test]
+    fn moves_leave_an_object_in_a_locked_group_in_place() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 150, 150]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [200, 100, 250, 150]})).unwrap()["id"].as_u64().unwrap();
+        let group = s.execute("object.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+        let at = |s: &crate::Session| s.doc().unwrap().doc.item(ItemId(a)).unwrap().bounds();
+        let before = at(&s);
+        s.execute("object.lock", &json!({"ids": [group]})).unwrap();
+        s.execute("transform.move", &json!({"dx": 20, "dy": 0, "ids": [a]})).unwrap();
+        assert_eq!(at(&s), before, "in a locked group");
+        s.execute("object.setFlags", &json!({"ids": [group], "locked": false})).unwrap();
+        s.execute("transform.move", &json!({"dx": 20, "dy": 0, "ids": [a]})).unwrap();
+        assert!((at(&s).x0 - before.x0 - 20.0).abs() < 1e-9, "unlocked, it moves");
     }
 }
 

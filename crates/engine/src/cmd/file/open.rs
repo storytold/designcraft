@@ -103,6 +103,8 @@ enum ReadContent {
     Native { doc: Box<Document>, warnings: Vec<String>, links: crate::cmd::native_links::Opened },
     /// An IDML or InDesign file's bytes, imported when installed.
     Interchange(Vec<u8>),
+    /// An Affinity document's bytes, imported when installed.
+    Affinity(Vec<u8>),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -134,6 +136,11 @@ pub fn read_document(path: &str, cancel: &std::sync::atomic::AtomicBool) -> Resu
     if format == Some(craft_file_formats::Format::Idml) || (!native && format == Some(craft_file_formats::Format::Indd) && legacy.is_none()) {
         return Ok(ReadDocument { path: path.to_string(), disk_version, content: ReadContent::Interchange(bytes) });
     }
+    // Affinity documents by their signature, or by their name when it isn't there (the reader
+    // then says what is wrong with the file).
+    if designcraft_affinity::is_affinity(&bytes) || (!native && crate::cmd::interchange::is_affinity_path(path)) {
+        return Ok(ReadDocument { path: path.to_string(), disk_version, content: ReadContent::Affinity(bytes) });
+    }
     if !native && legacy.is_none() {
         return Err(bad("file.open", format!("{path}: not a DesignCraft or IDML file")));
     }
@@ -163,6 +170,10 @@ fn install_document(s: &mut Session, read: ReadDocument) -> Result<Value> {
     let ReadDocument { path, disk_version, content } = read;
     let r = match content {
         ReadContent::Interchange(bytes) => crate::cmd::interchange::open_idml_file(s, bytes, &path)?,
+        ReadContent::Affinity(bytes) => {
+            let title = std::path::Path::new(&path).file_stem().map(|n| n.to_string_lossy().to_string());
+            crate::cmd::interchange::open_affinity_bytes(s, &bytes, title)?
+        }
         ReadContent::Native { doc, mut warnings, links } => {
             let mut d = *doc;
             let (fonts, faces, font_warnings) = load_document_fonts(&mut d, &path);
@@ -235,6 +246,9 @@ pub(super) fn file_open_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let legacy = (format == Some(craft_file_formats::Format::Indd) && !native).then(|| load_bytes(&b).ok()).flatten();
     if format == Some(craft_file_formats::Format::Idml) || (!native && format == Some(craft_file_formats::Format::Indd) && legacy.is_none()) {
         return crate::cmd::interchange::open_idml(s, p);
+    }
+    if designcraft_affinity::is_affinity(&b) {
+        return crate::cmd::interchange::open_affinity(s, p);
     }
     let (mut d, warnings) = match legacy {
         Some(loaded) => loaded,

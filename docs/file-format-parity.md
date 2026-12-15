@@ -1,6 +1,6 @@
 # File format parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-08 · **Change:** minor (IDML parent/copy override import and review fixes; IDML object styles retain anchored-object settings, #2920; IDML import shows the bitmap inside an embedded WMF and warns about what it cannot show, #2829; IDML reads and writes alt text and decorative images from Object Export Options, #2974; native format 5 stores linked placed images as records with proxies; package PDF soft effects, hyperlinks and export warnings; PDF/X-4 visible unembedded font detection, #909; IDML liquid guide types, #872; .indd and .indt open through indd-utils; XLSX cached values preserve numeric precision and text; shared print spooler; Windows CI passes; content-indexed asset deduplication, #727) · **Target:** Adobe InDesign 2026 (21.6)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-13 · **Change:** minor (Affinity `.afpub`, `.af`, `.afdesign` and `.afphoto` open read-only (designcraft-affinity); IDML parent/copy override import and review fixes; IDML object styles retain anchored-object settings, #2920; IDML import shows the bitmap inside an embedded WMF and warns about what it cannot show, #2829; IDML reads and writes alt text and decorative images from Object Export Options, #2974; native format 5 stores linked placed images as records with proxies; package PDF soft effects, hyperlinks and export warnings; PDF/X-4 visible unembedded font detection, #909; IDML liquid guide types, #872; .indd and .indt open through indd-utils; XLSX cached values preserve numeric precision and text; shared print spooler; Windows CI passes; content-indexed asset deduplication, #727) · **Target:** Adobe InDesign 2026 (21.6)
 
 Every format InDesign 2026 reads or writes, with DesignCraft's support, fidelity and tests. The
 InDesign list comes from its bundle's `Info.plist` (`CFBundleDocumentTypes`,
@@ -30,6 +30,7 @@ score below).
 | InDesign Interchange (legacy) | `.inx` | read | ✗ | — | | <1% |
 | PageMaker | `.pmd`, `.p65`, `.t65`, `.pmt` | read | ✗ | — | | <1% |
 | QuarkXPress | `.qxd`, `.qxt` | read (old versions) | ✗ (#73) | — | | <1% |
+| Affinity document (Publisher, Designer, Photo) | `.afpub`, `.af`, `.afdesign`, `.afphoto` | — | ✓ (read-only; `designcraft-affinity`; a new unsaved document, everything not imported listed in the open warnings) | ✗ | Synthetic fixtures (`crates/affinity/tests`), limit tests and an import fuzzer through open, render and PDF export; checked by hand against an Affinity PDF export of a 56-artboard document (6.1 % RMSE). Not InDesign's format, so it carries no InDesign weight | — |
 
 IDML imports page `OverrideList` parent/copy pairs, including copies inside groups and `n` for
 deleted overrides. Legacy parent-only lists keep their original parent order and duplicates

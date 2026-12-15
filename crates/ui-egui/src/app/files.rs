@@ -343,11 +343,13 @@ impl DesignApp {
             }
             return self.run("style.load", params);
         }
+        // By name, or by content: an Affinity document named without its extension opens too.
         let layout = opens_as_document(&file.name)
             || matches!(
                 format,
                 Some(craft_file_formats::Format::DesignCraft | craft_file_formats::Format::DesignCraftJson | craft_file_formats::Format::Idml)
-            );
+            )
+            || designcraft_engine::cmd::interchange::is_affinity(&file.bytes);
         let place = file.request.purpose == "place"
             || (matches!(file.request.purpose.as_str(), "drop" | "open") && !layout && format != Some(craft_file_formats::Format::Ase));
         if place || format == Some(craft_file_formats::Format::Ase) || file.request.purpose == "swatches" {
@@ -710,12 +712,12 @@ pub(crate) fn is_cursor_image(name: &str) -> bool {
 }
 
 /// Files that open as documents (when dropped or picked) rather than being placed: DesignCraft,
-/// IDML, and InDesign documents and templates (converted to IDML on open).
+/// IDML, InDesign documents and templates (converted to IDML on open) and Affinity documents.
 pub fn opens_as_document(name: &str) -> bool {
     matches!(
         craft_file_formats::detect(name, &[]),
         Some(craft_file_formats::Format::DesignCraft | craft_file_formats::Format::Idml | craft_file_formats::Format::Indd)
-    )
+    ) || designcraft_engine::cmd::interchange::is_affinity_path(name)
 }
 
 #[cfg(test)]
@@ -787,6 +789,33 @@ mod import_warning_tests {
         std::fs::remove_dir(path.parent().unwrap()).unwrap();
         assert_eq!(result.unwrap()["warnings"].as_array().unwrap().len(), 2);
         assert_partial_import_warning(&mut app, "partial.idml");
+    }
+
+    /// An Affinity document dropped without its extension is known by its content and opens as
+    /// a document, as with the extension; it isn't placed (which, with nothing open, fails).
+    #[test]
+    fn an_affinity_document_dropped_without_its_extension_opens() {
+        use designcraft_affinity::synth::{self, F, Method, tag};
+        let page = F::Def(4, vec![tag(b"PagR")], vec![(tag(b"rctp"), F::F64s(vec![0.0, 0.0, 300.0, 400.0]))]);
+        let rect = F::Def(
+            10,
+            vec![tag(b"ShpN")],
+            vec![(tag(b"ShpB"), F::F64s(vec![0.0, 0.0, 100.0, 50.0])), (tag(b"Shpe"), F::Def(11, vec![tag(b"ShNR")], vec![]))],
+        );
+        let spread = F::Def(
+            2,
+            vec![tag(b"Sprd")],
+            vec![(tag(b"SpMd"), F::Obj(tag(b"SpMd"), vec![(tag(b"PagR"), F::Shared(vec![page]))])), (tag(b"Chld"), F::Shared(vec![rect]))],
+        );
+        let data = synth::stream(&[(tag(b"DocR"), F::Def(1, vec![tag(b"DocN")], vec![(tag(b"Chld"), F::Shared(vec![spread]))]))]);
+        let bytes = synth::container(&[("doc.dat", &data, Method::Zlib)], None);
+
+        let mut app = DesignApp::new(Session::new(), Services { inbox: Some(Inbox::default()), ..Default::default() });
+        let request = app.import_request("drop");
+        app.services.inbox.as_ref().unwrap().lock().unwrap().push(ImportedFile { request, name: "Sample".into(), bytes });
+        app.drain_inbox();
+        assert_eq!(app.session.documents().len(), 1, "{}", app.ui.status);
+        assert_eq!(app.session.doc().unwrap().doc.spreads[0].items.len(), 1);
     }
 
     #[test]

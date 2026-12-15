@@ -60,6 +60,8 @@ egui-wgpu = { version = "0.37", default-features = false }
 pollster = "1.0"
 designcraft-fonts = { workspace = true, features = ["testing"] }
 designcraft-engine = { workspace = true, features = ["testing"] }
+# Synthetic Affinity documents for the open tests.
+designcraft-affinity = { workspace = true, features = ["synth"] }
 
 [build-dependencies]
 serde_json = { workspace = true }
