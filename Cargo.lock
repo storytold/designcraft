@@ -2479,6 +2479,7 @@ name = "designcraft-fonts"
 version = "0.22.0"
 dependencies = [
  "core-text",
+ "craft-font-catalog",
  "harfrust 0.13.3",
  "kurbo",
  "log",

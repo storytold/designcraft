@@ -149,8 +149,8 @@ use outline::FlipPen;
 pub use scoped::ScopedFonts;
 #[cfg(all(not(target_arch = "wasm32"), test))]
 use system::file_face_names;
-#[cfg(all(test, not(any(target_os = "macos", windows))))]
-use system::unix_font_dirs;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use system::font_dirs_in;
 #[cfg(not(target_arch = "wasm32"))]
 use system::{CatalogEntry, FileStamp};
 pub use system::{ReloadedFonts, system_font_dirs};

@@ -210,56 +210,33 @@ pub(super) fn file_face_names(path: &std::path::Path) -> Vec<ScannedFace> {
         .collect()
 }
 
-/// The platform's font folders (the system's and the user's), scanned by [`FontDb::global`].
-/// Empty on wasm.
+/// The platform's font folders (the system's and the user's) and the suite's font store, scanned
+/// by [`FontDb::global`]: the same folders every Craft app reads (craft-font-catalog's
+/// `font_dirs`), which on Linux include the Flatpak host folders and fontconfig's. Empty on wasm.
 pub fn system_font_dirs() -> Vec<std::path::PathBuf> {
-    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-    if cfg!(target_arch = "wasm32") {
-        return dirs;
+    #[cfg(target_arch = "wasm32")]
+    return Vec::new();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut dirs = font_dirs_in(&craft_font_catalog::FontEnv::from_process());
+        // Microsoft Office bundles its fonts (Calibri, Cambria, …) inside each app on macOS; read
+        // them in place from the first installed one (they share the same set).
+        if cfg!(target_os = "macos") {
+            let office = ["Microsoft Word", "Microsoft Excel", "Microsoft PowerPoint", "Microsoft Outlook"]
+                .iter()
+                .map(|app| std::path::PathBuf::from(format!("/Applications/{app}.app/Contents/Resources/DFonts")))
+                .find(|p| p.is_dir());
+            dirs.extend(office);
+        }
+        dirs
     }
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    if cfg!(target_os = "macos") {
-        dirs.extend(["/System/Library/Fonts", "/Library/Fonts"].map(Into::into));
-        if let Some(h) = &home {
-            dirs.push(h.join("Library/Fonts"));
-        }
-        // Fonts macOS ships as assets (PingFang, Yu Mincho, …): com_apple_MobileAsset_Font<N>.
-        for parent in ["/System/Library/AssetsV2", "/System/Library/AssetsV2/PreinstalledAssetsV2/InstallWithOs"] {
-            let Ok(entries) = std::fs::read_dir(parent) else { continue };
-            for e in entries.flatten() {
-                if e.file_name().to_string_lossy().starts_with("com_apple_MobileAsset_Font") {
-                    dirs.push(e.path());
-                }
-            }
-        }
-        // Microsoft Office bundles its fonts (Calibri, Cambria, …) inside each app; read them in
-        // place from the first installed one (they share the same set).
-        let office = ["Microsoft Word", "Microsoft Excel", "Microsoft PowerPoint", "Microsoft Outlook"]
-            .iter()
-            .map(|app| std::path::PathBuf::from(format!("/Applications/{app}.app/Contents/Resources/DFonts")))
-            .find(|p| p.is_dir());
-        dirs.extend(office);
-    } else if cfg!(windows) {
-        let root = std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into());
-        dirs.push(root.join("Fonts"));
-        if let Some(l) = std::env::var_os("LOCALAPPDATA") {
-            dirs.push(std::path::PathBuf::from(l).join("Microsoft\\Windows\\Fonts"));
-        }
-    } else {
-        let xdg_data_home = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from);
-        dirs.extend(unix_font_dirs(home.as_deref(), xdg_data_home.as_deref()));
-    }
-    dirs
 }
 
-pub(super) fn unix_font_dirs(home: Option<&std::path::Path>, xdg_data_home: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
-    let mut dirs: Vec<std::path::PathBuf> = ["/usr/share/fonts", "/usr/local/share/fonts"].map(Into::into).into();
-    if let Some(home) = home {
-        dirs.push(home.join(".fonts"));
-    }
-    let data_home =
-        xdg_data_home.filter(|path| path.is_absolute()).map(std::path::Path::to_path_buf).or_else(|| home.map(|path| path.join(".local/share")));
-    dirs.extend(data_home.map(|path| path.join("fonts")));
+/// The font folders and the font store of the system `env` describes.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn font_dirs_in(env: &craft_font_catalog::FontEnv) -> Vec<std::path::PathBuf> {
+    let mut dirs = craft_font_catalog::font_dirs(env);
+    dirs.extend(craft_font_catalog::font_store_dir(env));
     dirs
 }
 
