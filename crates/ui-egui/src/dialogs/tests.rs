@@ -2898,6 +2898,52 @@ fn the_color_pickers_eyedropper_takes_a_colour_off_the_page() {
     assert_eq!(h.state().ui.dialog.as_ref().unwrap().s("hex"), hex, "the picker isn't sampled");
 }
 
+/// A click on the Color Picker's eyedropper samples the screen, outside the app too, and Add RGB Swatch keeps the
+/// sampled colour as an RGB swatch, its values unconverted.
+#[test]
+fn the_color_pickers_eyedropper_click_samples_the_screen_into_an_rgb_swatch() {
+    use egui_kittest::kittest::Queryable;
+    let sample = craft_theme::Srgba::rgb(0.2, 0.4, 0.8);
+    let services =
+        crate::Services { screen_capture: Some(Box::new(move || Box::new(craft_color_ui::ui::StillCapture::color(sample)))), ..Default::default() };
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.run("file.new", json!({})).unwrap();
+    app.ui.dialog = Some(Dialog::new("colorPicker", json!({"target": "fill", "hex": "#000000", "model": "rgb", "rgb": [0, 0, 0]})));
+    let mut h = crate::test_window::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+        |ui, app: &mut DesignApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(6);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Sample color from the screen").click();
+    h.run_steps(4);
+    let picked = picked_of(h.state().ui.dialog.as_ref().expect("the picker stays open"));
+    for (got, want) in picked.rgb.iter().zip([sample.r, sample.g, sample.b]) {
+        assert!((got - want).abs() < 1.0 / 255.0, "{:?} vs {sample:?}", picked.rgb);
+    }
+    let before = h.state().session.active().unwrap().doc.swatches.len();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Add RGB Swatch").click();
+    h.run_steps(2);
+    let doc = &h.state().session.active().unwrap().doc;
+    assert_eq!(doc.swatches.len(), before + 1);
+    let designcraft_color::swatch::SwatchValue::Color { color: designcraft_color::Color::Rgb { r, g, b }, .. } = doc.swatches.last().unwrap().value
+    else {
+        panic!("an RGB swatch: {:?}", doc.swatches.last())
+    };
+    for (got, want) in [r, g, b].iter().zip([sample.r, sample.g, sample.b]) {
+        assert!((got - want).abs() < 1.0 / 255.0, "{:?} vs {sample:?}", [r, g, b]);
+    }
+    // A pick asked for by a picker that another replaces before the capture starts is dropped.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Sample color from the screen").click();
+    h.run_steps(1);
+    h.state_mut().ui.dialog = Some(Dialog::new("colorPicker", json!({"target": "fill", "hex": "#000000", "model": "rgb", "rgb": [0, 0, 0]})));
+    h.run_steps(4);
+    assert_eq!(h.state().ui.dialog.as_ref().expect("the new picker is open").s("hex"), "#000000", "the new picker keeps its colour");
+}
+
 /// The Color Picker laid out as InDesign's: a field and a slider for the component whose radio
 /// is on, the new colour over the old one, and the values in every space.
 #[test]

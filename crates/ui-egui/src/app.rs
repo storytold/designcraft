@@ -6,7 +6,8 @@ use super::state::{CanvasCache, ImportRequest, ImportedFile, Perf, ScreenMode, U
 use super::{
     ControlRequest, ControlResponse, DesignApp, HashMap, InputGeneration, LivePreview, QuitState, Receiver, SCREENSHOT_MAX_AGGREGATE_BYTES,
     SCREENSHOT_MAX_IMAGE_BYTES, SCREENSHOT_MAX_REQUESTS, ScreenshotGeometry, Sender, Session, ShotRequest, UiRequest, Value, ViewInfo, about, canvas,
-    chrome, cursors, dialogs, json, menus, new_document, page_history, panel_docking, shortcut_import, story_editor, theme, toolbar, updates_ui,
+    chrome, cursors, dialogs, json, menus, new_document, page_history, panel_docking, screen_picker, shortcut_import, story_editor, theme, toolbar,
+    updates_ui,
 };
 
 mod clipboard;
@@ -110,6 +111,7 @@ impl DesignApp {
             links_worker: crate::links_worker::State::default(),
             preflight: crate::preflight_worker::State::default(),
             canvas_rect: None,
+            screen_pick: Default::default(),
             split: false,
             second_window: false,
             second_window_place: SecondWindowPlace::default(),
@@ -298,10 +300,14 @@ impl DesignApp {
         self.settle_live_preview();
         // Input consumers run once, in the live first UI pass, before layout. Hidden logic ticks
         // must not replay shortcuts or dropped files from stale input.
+        screen_picker::tick(self, &ctx);
         if ctx.current_pass_index() == 0 {
             #[cfg(not(target_arch = "wasm32"))]
             self.take_pending_drops();
-            menus::shortcuts(self, &ctx);
+            // A screen pick takes the keys while it runs: Escape cancels it in its capture windows.
+            if !screen_picker::busy(self) {
+                menus::shortcuts(self, &ctx);
+            }
         }
         let t0 = now_ms();
         let t = theme::Tokens::get(&ctx);
@@ -402,6 +408,7 @@ impl DesignApp {
         }
         story_editor::show(self, &ctx);
         dialogs::show_in(self, &ctx, ui.is_enabled());
+        screen_picker::show(self, ui);
         about::show(self, &ctx);
         updates_ui::show(self, ui);
         menus::palette(self, &ctx);
