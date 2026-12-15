@@ -413,6 +413,7 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(Value::Null)
         }
         "app.cellOptionsDialog" => crate::dialogs::open_cell_options(app),
+        "app.alternatingFillsDialog" => crate::dialogs::open_alternating_fills(app),
         "app.diagonalLinesDialog" => crate::dialogs::open_diagonal_lines(app),
         "window.hideMenuItem" => {
             let Some(item) = p.get("item").and_then(Value::as_str) else { return Some(Err("missing item".into())) };
@@ -1092,6 +1093,7 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             run_ui(app, "window.panel", &json!({"panel": panel})).unwrap_or(Ok(Value::Null))
         }
         "app.insertCurrentPageNumber" => app.run("text.insert", json!({"text": "\u{e000}", "raw": true})),
+        "app.insertIndentToHere" => app.run("text.insert", json!({"text": designcraft_doc::INDENT_HERE.to_string(), "raw": true})),
         "app.insertEmSpace" | "app.insertEnSpace" => {
             if !menu_enabled(app, id) {
                 return Some(Err("place the insertion point in text to insert a space".into()));
