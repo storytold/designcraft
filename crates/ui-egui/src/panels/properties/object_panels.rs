@@ -2301,6 +2301,18 @@ mod framework_panel_tests {
     }
 
     #[test]
+    fn the_align_panels_buttons_move_one_object_with_a_stored_key_object_target() {
+        let mut app = document();
+        let a = rectangle(&mut app);
+        app.run("selection.set", serde_json::json!({"ids": [a]})).expect("the frame is selected");
+        app.ui.align_to = "keyObject".into();
+        let mut h = open(app, crate::panels::properties::align_panel);
+        let before = item(&h, a).bounds();
+        click(&mut h, Role::Button, "Align left edges");
+        assert_ne!(item(&h, a).bounds(), before, "the object moved to the page's edge");
+    }
+
+    #[test]
     fn the_align_panel_offers_align_to_with_nothing_selected() {
         let h = open(document(), crate::panels::properties::align_panel);
         assert!(h.query_all_by_label("Align To: Selection").next().is_some(), "the Align To control is shown");

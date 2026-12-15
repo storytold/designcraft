@@ -4281,7 +4281,10 @@ fn blend_param(p: &Value, cmd: &str) -> Result<Option<BlendMode>> {
 
 fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "object.distribute";
-    let ids = targets(s, p)?;
+    let mut ids = targets(s, p)?;
+    // An object listed twice is placed once.
+    let mut seen = std::collections::HashSet::new();
+    ids.retain(|i| seen.insert(*i));
     // `spacing` is a number of points for both modes; anything else is an error, not "even".
     let spacing = match p.get("spacing") {
         None | Some(Value::Null) => None,
@@ -4306,25 +4309,31 @@ fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // As with align: a key object among several objects is the default target.
     let key = s.doc()?.selection.key.filter(|k| ids.len() > 1 && ids.contains(k));
-    let to = match str_param(p, "to") {
-        Some(to @ ("selection" | "keyObject" | "margins" | "page" | "spread")) => to,
-        Some(other) => return Err(bad(ID, format!("unknown target `{other}`"))),
-        None if key.is_some() => "keyObject",
-        None => "selection",
+    let to = match p.get("to") {
+        None | Some(Value::Null) if key.is_some() => "keyObject",
+        None | Some(Value::Null) => "selection",
+        Some(Value::String(to)) => match to.as_str() {
+            to @ ("selection" | "keyObject" | "margins" | "page" | "spread") => to,
+            other => return Err(bad(ID, format!("unknown target `{other}`"))),
+        },
+        Some(v) => return Err(bad(ID, format!("to must be selection, keyObject, margins, page or spread, not {v}"))),
     };
+    let d = &s.doc()?.doc;
+    if let Some(missing) = ids.iter().find(|i| d.find(**i).is_none()) {
+        return Err(bad(ID, format!("no object {}", missing.0)));
+    }
     // Margins, page or spread: without a spacing, the objects fill that range.
-    let range = match to {
-        "margins" | "page" | "spread" if spacing.is_none() => {
-            let r = distribution_area(&s.doc()?.doc, &ids, to)
-                .ok_or_else(|| bad(ID, "the objects must be on one spread to distribute across its margins, page or spread"))?;
-            Some(if horizontal { (r.x0, r.x1) } else { (r.y0, r.y1) })
-        }
-        _ => None,
-    };
-    if ids.len() < 2 || (ids.len() < 3 && spacing.is_none() && range.is_none()) {
+    let across = matches!(to, "margins" | "page" | "spread") && spacing.is_none();
+    if ids.len() < 2 || (ids.len() < 3 && spacing.is_none() && !across) {
         return Err(bad(ID, "select at least three objects, or two with a spacing or a margins, page or spread target"));
     }
-    let d = &s.doc()?.doc;
+    let range = if across {
+        let r = distribution_area(d, &ids, to)
+            .ok_or_else(|| bad(ID, "the objects must be on one spread to distribute across its margins, page or spread"))?;
+        Some(if horizontal { (r.x0, r.x1) } else { (r.y0, r.y1) })
+    } else {
+        None
+    };
     // A group moves its members with it, so a group and one of its members can't both be placed.
     let locs: Vec<_> = ids.iter().filter_map(|i| d.find(*i)).collect();
     if locs.iter().any(|a| locs.iter().any(|b| a.spread == b.spread && a.path.len() < b.path.len() && b.path.starts_with(&a.path))) {
@@ -4344,8 +4353,9 @@ fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
     let spans: Vec<Span> = items.iter().map(|(_, sp)| *sp).collect();
     let deltas = plan_distribution(&spans, how, spacing, range, anchor);
     let moves: Vec<(ItemId, f64)> = items.iter().map(|(id, _)| *id).zip(deltas).collect();
-    // Locked objects count in the spacing but stay where they are, as with align. Between the outermost objects
-    // that leaves even spacing; across a range or around the key object it wouldn't, so say so instead.
+    // Locked objects count in the spacing but stay where they are, as with align, so a locked object between the
+    // outermost ones keeps its place and the gaps around it are uneven. Across a range or around the key object a
+    // locked object that would have to move is refused instead.
     if (range.is_some() || anchor.is_some()) && moves.iter().any(|(id, delta)| delta.abs() > 1e-9 && path_editable(d, *id, ID).is_err()) {
         return Err(bad(ID, "a locked object would have to move: unlock it, or distribute within the selection"));
     }
@@ -5260,6 +5270,19 @@ mod step_repeat_tests {
         b.sort_by(|p, q| p.x0.total_cmp(&q.x0));
         assert!(b.windows(2).all(|w| near(w[1].x0 - w[0].x1, 12.0)), "12 pt gaps, spaced from the key: {b:?}");
         assert!(s.execute("object.distribute", &json!({"axis": "horizontal", "to": "column"})).is_err(), "an unknown target is refused");
+
+        // Bad parameters are refused, not defaulted: a `to` that is no string, an unknown id, a repeated id, no ids.
+        let before = s.doc().unwrap().doc.clone();
+        for params in [
+            json!({"ids": ids, "axis": "horizontal", "to": 5}),
+            json!({"ids": [ids[0], 99999], "edge": "left", "to": "page"}),
+            json!({"ids": [ids[0], ids[0]], "edge": "left", "to": "page"}),
+            json!({"ids": [], "edge": "left", "to": "page"}),
+            json!({"ids": [99999, ids[0]], "edge": "left", "to": "page"}),
+        ] {
+            assert!(s.execute("object.distribute", &params).is_err(), "{params} is refused");
+        }
+        assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "nothing moved");
 
         // A locked object that would have to move to the margins: refused, nothing moves.
         s.execute("object.lock", &json!({"ids": [ids[0]]})).unwrap();

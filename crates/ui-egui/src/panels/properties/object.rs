@@ -1054,7 +1054,9 @@ pub(super) mod framework {
         let blocked = align_blocker(app).map(|why| crate::i18n::tr(&lang, why).to_owned());
         for (k, (edge, artwork, tip)) in ALIGN_EDGES.into_iter().enumerate() {
             if strip_button(ui, strip, strip.at(b, k), id.with(edge), artwork, crate::i18n::tr(&lang, tip), blocked.as_deref()) {
-                let (to, _, _) = align_target(app);
+                let (to, key, _) = align_target(app);
+                // A stored Key Object with no key object among the selection aligns to the selection.
+                let to = if to == "keyObject" && key.is_none() { "selection".to_string() } else { to };
                 // One object aligned to the selection would stay put: the command's default, the page, applies.
                 let params = if to == "selection" && selected_count(app) == 1 { json!({"edge": edge}) } else { json!({"edge": edge, "to": to}) };
                 let _ = app.run("object.align", params);

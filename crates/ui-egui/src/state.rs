@@ -381,9 +381,10 @@ pub struct UiState {
     pub ref_point: u8,
     /// Align To target (`selection`, `keyObject`, `margins`, `page`, `spread`).
     pub align_to: String,
-    /// Align › Use Spacing: Distribute Objects and Distribute Spacing set the gap to `spacing`.
+    /// Align › Use Spacing: Distribute Spacing sets the gap between objects to `spacing`; Distribute Objects sets the
+    /// distance between the chosen edges or centres to it.
     pub use_spacing: bool,
-    /// Align › Use Spacing's gap, in points.
+    /// Align › Use Spacing's value, in points: a gap or a distance between lines, as above.
     pub spacing: f64,
     /// Properties > Text Style tab: 0 = Paragraph Styles, 1 = Character Styles.
     pub text_style_tab: u8,
