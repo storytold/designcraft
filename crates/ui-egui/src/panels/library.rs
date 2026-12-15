@@ -1062,7 +1062,12 @@ mod book_workflow_tests {
         // The dialog's untouched options, then the file it was saved to.
         assert_eq!(
             ran[2].1,
-            json!({"standard": "none", "compressImages": false, "spreads": false, "bleed": true, "tagged": false,
+            json!({"standard": "none", "spreads": false, "bleed": true, "tagged": false,
+                "compression": {
+                    "color": {"downsample": "bicubic", "ppi": 300.0, "abovePpi": 450.0, "compression": "auto", "quality": "maximum"},
+                    "gray": {"downsample": "bicubic", "ppi": 300.0, "abovePpi": 450.0, "compression": "auto", "quality": "maximum"},
+                    "mono": {"downsample": "bicubic", "ppi": 1200.0, "abovePpi": 1800.0, "compression": "zip"},
+                },
                 "marks": {"crop": false, "bleed": false, "pageInfo": false, "weight": 0.25, "offset": 6.0}, "flatten": false, "path": pdf})
         );
         unchanged(&h, &before);
