@@ -156,10 +156,10 @@ fn dependent_styles<'a>(name: &str, styles: impl Iterator<Item = (&'a str, Optio
 }
 
 /// The `rename` of a style edit: the new name when it differs, checked. Built-in styles
-/// (`[None]`, `[Basic Table]`) keep their names, and no style takes a built-in's.
-fn rename_param(p: &Value, name: &str, cmd: &str, kind: &str, taken: impl Fn(&str) -> bool) -> Result<Option<String>> {
+/// (`built_in`) keep their name, and no style takes a name in brackets.
+fn rename_param(p: &Value, name: &str, cmd: &str, kind: &str, built_in: &str, taken: impl Fn(&str) -> bool) -> Result<Option<String>> {
     let Some(new) = str_param(p, "rename").map(str::trim).filter(|n| *n != name) else { return Ok(None) };
-    if name.starts_with('[') {
+    if name == built_in {
         return Err(bad(cmd, "built-in styles can't be renamed"));
     }
     if new.is_empty() || new.starts_with('[') {
@@ -216,7 +216,7 @@ pub(super) fn cell_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
     let stroke = stroke_param(s, p.get("stroke"), ID)?;
     let p = p.clone();
     s.edit(|d, _| {
-        let rename = rename_param(&p, &name, ID, "cell", |n| d.styles.cell.iter().any(|c| c.name == n))?;
+        let rename = rename_param(&p, &name, ID, "cell", designcraft_doc::NO_CELL_STYLE, |n| d.styles.cell.iter().any(|c| c.name == n))?;
         check_based_on(&p, &name, ID, "cell", d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())))?;
         let cs = d.styles_mut().cell.iter_mut().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no cell style `{name}`")))?;
         cell_style_fields(cs, &p, stroke, ID)?;
@@ -362,7 +362,7 @@ pub(super) fn table_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
     let border = stroke_param(s, p.get("border"), ID)?;
     let p = p.clone();
     s.edit(|d, _| {
-        let rename = rename_param(&p, &name, ID, "table", |n| d.styles.table.iter().any(|t| t.name == n))?;
+        let rename = rename_param(&p, &name, ID, "table", designcraft_doc::BASIC_TABLE, |n| d.styles.table.iter().any(|t| t.name == n))?;
         check_based_on(&p, &name, ID, "table", d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())))?;
         let ts = d.styles_mut().table.iter_mut().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no table style `{name}`")))?;
         table_style_fields(ts, &p, border);
@@ -434,7 +434,7 @@ pub(super) fn table_style_duplicate(s: &mut Session, p: &Value) -> Result<Value>
 fn delete_params(p: &Value, cmd: &str, default: &str) -> Result<(String, String)> {
     let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "missing name"))?.to_string();
     let repl = str_param(p, "replaceWith").unwrap_or(default).to_string();
-    if name.starts_with('[') {
+    if name == default {
         return Err(bad(cmd, "built-in styles can't be deleted"));
     }
     if repl == name {
@@ -747,6 +747,21 @@ mod style_tests {
             assert!(s.execute(id, &bad).is_err(), "{bad}");
         }
         assert!(s.execute("style.cell.edit", &json!({"name": "B", "basedOn": "[None]"})).is_ok());
+    }
+
+    #[test]
+    fn only_the_built_in_styles_are_protected_not_every_name_in_brackets() {
+        let (mut s, _) = with_table();
+        s.execute("style.cell.create", &json!({"name": "[Custom]"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "[Custom]"})).unwrap();
+        s.execute("style.cell.edit", &json!({"name": "[Custom]", "rename": "Custom"})).unwrap();
+        s.execute("style.table.edit", &json!({"name": "[Custom]", "rename": "Custom"})).unwrap();
+        s.execute("style.cell.delete", &json!({"name": "Custom"})).unwrap();
+        s.execute("style.table.delete", &json!({"name": "Custom"})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "[Again]"})).unwrap();
+        s.execute("style.cell.delete", &json!({"name": "[Again]"})).unwrap();
+        assert!(s.execute("style.cell.delete", &json!({"name": "[None]"})).is_err());
+        assert!(s.execute("style.table.edit", &json!({"name": "[Basic Table]", "rename": "Plain"})).is_err());
     }
 
     #[test]

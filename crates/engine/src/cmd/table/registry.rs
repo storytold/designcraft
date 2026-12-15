@@ -45,7 +45,7 @@ fn style_specs() -> Vec<CommandSpec> {
             "Cell Style Options…",
             [],
             None,
-            "{name, rename?: new name (every use follows), …same as style.cell.create; basedOn must be a cell style that doesn't descend from this one} → {name} — cells using the style follow",
+            "{name, rename?: new name (every use follows), basedOn?: a cell style that doesn't descend from this one, fill?, tint?, insets?: n|[t,l,b,r], vj?: top|center|bottom|justify, firstBaseline?, firstBaselineMin?, stroke?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, paragraphStyle?} → {name} — cells using the style follow (a rename alone leaves their overrides)",
             has_doc,
             cell_style_edit
         ),
@@ -90,7 +90,7 @@ fn style_specs() -> Vec<CommandSpec> {
             "Table Style Options…",
             [],
             None,
-            "{name, rename?: new name (every use follows), …same as style.table.create; basedOn must be a table style that doesn't descend from this one} → {name} — tables using the style follow",
+            "{name, rename?: new name (every use follows), basedOn?: a table style that doesn't descend from this one, header?, body?, footer?, leftColumn?, rightColumn?: cell style names, border?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, altRows?: {first, firstColor, next, nextColor}, spaceBefore?, spaceAfter?} → {name} — tables using the style follow (a rename alone leaves their overrides)",
             has_doc,
             table_style_edit
         ),
