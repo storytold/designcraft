@@ -1355,11 +1355,14 @@ fn character_style_options_form_malformed_numeric_edit_after_valid_prefix_keeps_
     kit::key(&mut h, Key::A, Modifiers::COMMAND);
     kit::type_text(&mut h, "12");
     kit::type_text(&mut h, "+");
-    // `Dialog::footer` disables OK while an unparseable draft (`12+`) is open; clicking the
-    // disabled button rejects the draft on blur without closing, re-enabling OK for confirm.
+    // `Dialog::footer` disables OK while an unparseable draft (`12+`) is open. Clicking the
+    // disabled button neither closes the dialog nor takes the focus, so the draft stays until
+    // Tab leaves the field, which rejects it and re-enables OK for confirm.
     assert!(kit::disabled(&h, &[Role::Button], "OK", 0), "OK waits while `12+` does not parse");
     kit::click(&mut h, &[Role::Button], "OK", 0);
     assert!(h.state().ui.dialog.is_some(), "clicking disabled OK keeps the dialog open");
+    assert!(kit::disabled(&h, &[Role::Button], "OK", 0), "OK still waits while `12+` stays in Tracking");
+    kit::key(&mut h, Key::Tab, Modifiers::NONE);
     assert!(!kit::disabled(&h, &[Role::Button], "OK", 0), "rejecting `12+` on blur re-enables OK");
     kit::click(&mut h, &[Role::Button], "OK", 0);
     assert!(h.state().ui.dialog.is_none());
@@ -1386,6 +1389,8 @@ fn character_style_options_form_malformed_numeric_edit_after_valid_prefix_keeps_
     assert!(kit::disabled(&h, &[Role::Button], "OK", 0), "OK waits while `18+` does not parse");
     kit::click(&mut h, &[Role::Button], "OK", 0);
     assert!(h.state().ui.dialog.is_some(), "clicking disabled OK keeps the dialog open");
+    assert!(kit::disabled(&h, &[Role::Button], "OK", 0), "OK still waits while `18+` stays in Leading");
+    kit::key(&mut h, Key::Tab, Modifiers::NONE);
     assert!(!kit::disabled(&h, &[Role::Button], "OK", 0), "rejecting `18+` on blur re-enables OK");
     kit::click(&mut h, &[Role::Button], "OK", 0);
     assert!(h.state().ui.dialog.is_none());
