@@ -4468,6 +4468,13 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                             p.insert(f.key, json!(v));
                         }
                     }
+                    Some(Value::String(v)) if cid == INDEX_REFERENCE && f.key == "sort" && !v.trim().is_empty() => {
+                        // Sort-as keys are text: `null`, `true` or `1984` typed there are keys, not JSON values. A
+                        // JSON array stays a list of keys.
+                        let v = v.trim();
+                        let list = serde_json::from_str::<Value>(v).ok().filter(Value::is_array);
+                        p.insert(f.key, list.unwrap_or_else(|| json!(v)));
+                    }
                     Some(Value::String(v)) if f.key == "layout" && layout_names.iter().any(|name| name == v) => {
                         p.insert(f.key, json!(v));
                     }
