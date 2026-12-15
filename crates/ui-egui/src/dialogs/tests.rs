@@ -3485,7 +3485,7 @@ fn print_booklet_orientation_starts_as_the_printer_spreads() {
     assert_eq!(a4(&mut app, json!({"orientation": "landscape"})), json!("landscape"), "a chosen orientation stays");
 }
 
-/// A `paper` the dialog can't show is refused, not dropped for the printer spread's size.
+/// A `paper`, `type` or `orientation` the dialog can't show is refused, not dropped for its default.
 #[test]
 fn print_booklet_dialog_refuses_a_malformed_paper() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
@@ -3494,6 +3494,15 @@ fn print_booklet_dialog_refuses_a_malformed_paper() {
         let e = app.run("app.printBooklet", json!({"path": null, "paper": paper})).unwrap_err();
         assert!(e.contains("paper") && app.ui.dialog.is_none(), "{paper}: {e}");
     }
+    for bad in [json!({"type": false}), json!({"type": "perfectBound"}), json!({"orientation": 1}), json!({"orientation": "sideways"})] {
+        let key = bad.as_object().unwrap().keys().next().unwrap().clone();
+        let mut p = bad.clone();
+        p["path"] = Value::Null;
+        let e = app.run("app.printBooklet", p).unwrap_err();
+        assert!(e.contains(&key) && app.ui.dialog.is_none(), "{bad}: {e}");
+    }
+    app.run("app.printBooklet", json!({"path": null, "type": "twoUp", "orientation": null})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("type"), "twoUpConsecutive");
     app.run("app.printBooklet", json!({"path": null, "paper": [500, 400]})).unwrap();
     assert_eq!(app.ui.dialog.as_ref().unwrap().s("paper"), "custom");
 }

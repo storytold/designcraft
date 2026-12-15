@@ -1617,10 +1617,21 @@ pub fn open_pdf_export(app: &mut DesignApp) {
 /// other kind is refused, so it isn't dropped for the printer spread's size.
 pub fn open_print_booklet(app: &mut DesignApp, p: &Value) -> Result<(), String> {
     let mut fields = json!({});
-    for key in ["type", "orientation"] {
-        if let Some(v) = p.get(key).and_then(Value::as_str) {
-            fields[key] = json!(v);
-        }
+    // The choices `file.printBooklet` takes, each with the dialog value it selects.
+    let choices: [(&str, &[(&str, &str)]); 2] = [
+        ("type", &[("saddleStitch", "saddleStitch"), ("twoUpConsecutive", "twoUpConsecutive"), ("twoUp", "twoUpConsecutive")]),
+        ("orientation", &[("portrait", "portrait"), ("landscape", "landscape")]),
+    ];
+    for (key, values) in choices {
+        let v = match p.get(key) {
+            None | Some(Value::Null) => continue,
+            Some(v) => v,
+        };
+        let Some(&(_, shown)) = v.as_str().and_then(|v| values.iter().find(|(given, _)| *given == v)) else {
+            let names: Vec<&str> = values.iter().map(|(given, _)| *given).collect();
+            return Err(format!("`{key}`: one of {}, not {v}", names.join(", ")));
+        };
+        fields[key] = json!(shown);
     }
     if let Some(gap) = p.get("spaceBetween").and_then(Value::as_f64) {
         fields["spaceBetween"] = json!(format!("{gap} pt"));
