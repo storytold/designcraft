@@ -3950,26 +3950,130 @@ fn painted_hidden_character_marks(app: &DesignApp, doc: &Document, layout: &Canv
     hidden_character_marks(app, &xf, doc, layout).into_iter().map(|m| m.kind).collect()
 }
 
-/// Every mark kind paints finite shapes, zoomed far out (the size floor) and far in.
+/// Every mark kind paints finite shapes, zoomed far out (the size floor) and far in, and the
+/// marks that come from the mark fonts lay out a real glyph of them.
 #[test]
 fn hidden_marks_paint_at_any_zoom() {
+    use designcraft_doc::story;
     let app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     let mut doc = Document::new(&designcraft_doc::build::NewDocument::default());
     let layer = doc.default_layer();
-    let text = "a b\u{A0}c\u{2003}d\u{202F}e\u{2011}f\u{200B}g\u{AD}h\u{200C}i\tj\u{E006}k\u{E005}l\u{2028}m\u{E00E}\u{E00D}n\u{E000}o\u{E002}\np";
-    doc.add_text_frame(SpreadRef::Doc(0), DRect::new(36.0, 36.0, 336.0, 336.0), layer, text, Default::default()).unwrap();
+    let mut text = String::new();
+    for c in [
+        ' ',
+        '\u{2003}',
+        '\u{2002}',
+        '\u{3000}',
+        '\u{2004}',
+        '\u{2005}',
+        '\u{2006}',
+        '\u{2009}',
+        '\u{200A}',
+        '\u{2007}',
+        '\u{2008}',
+        '\u{2001}',
+        '\u{A0}',
+        '\u{202F}',
+        '\u{2011}',
+        '\u{200B}',
+        '\u{AD}',
+        '\u{200C}',
+        '\t',
+        story::RIGHT_INDENT_TAB,
+        story::INDENT_HERE,
+        story::FORCED_LINE_BREAK,
+        designcraft_doc::OBJECT_MARK,
+        designcraft_doc::INDEX_MARK,
+        designcraft_doc::ANCHOR_MARK,
+        designcraft_doc::NOTE_MARK,
+        story::TABLE_ANCHOR,
+        story::PAGE_NUMBER,
+    ] {
+        text.push('a');
+        text.push(c);
+    }
+    text.push_str("\npqr");
+    let (_, sid) = doc.add_text_frame(SpreadRef::Doc(0), DRect::new(36.0, 36.0, 336.0, 336.0), layer, &text, Default::default()).unwrap();
+    // Tracked-deleted text is drawn as hidden text.
+    let q = text.find("pqr").unwrap() + 1;
+    doc.story_mut(sid).unwrap().format_chars(q..q + 2, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+    for (i, c) in [story::COLUMN_BREAK, story::FRAME_BREAK, story::PAGE_BREAK, story::ODD_PAGE_BREAK, story::EVEN_PAGE_BREAK].into_iter().enumerate()
+    {
+        let rect = DRect::new(380.0, 36.0 + 60.0 * i as f64, 530.0, 86.0 + 60.0 * i as f64);
+        doc.add_text_frame(SpreadRef::Doc(0), rect, layer, &format!("a{c}\nb"), Default::default()).unwrap();
+    }
     let layout = CanvasLayout::new(&doc, false);
+
+    // Every kind is drawn.
+    let xf = Xf::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)), &View::default());
+    let kinds: Vec<MarkKind> = hidden_character_marks(&app, &xf, &doc, &layout).into_iter().map(|m| m.kind).collect();
+    use compose::hidden::{BreakKind, FixedSpace};
+    let mut wanted = vec![
+        MarkKind::Dot,
+        MarkKind::Caret { dot: false },
+        MarkKind::Caret { dot: true },
+        MarkKind::HyphenBar,
+        MarkKind::DiscretionaryHyphen,
+        MarkKind::DottedLine,
+        MarkKind::NonJoiner,
+        MarkKind::Tab,
+        MarkKind::RightIndentTab,
+        MarkKind::IndentHere,
+        MarkKind::ForcedBreak,
+        MarkKind::Pilcrow,
+        MarkKind::StoryEnd,
+        MarkKind::Anchored,
+        MarkKind::Index,
+        MarkKind::Destination,
+        MarkKind::Note,
+        MarkKind::TableAnchor,
+        MarkKind::Hidden,
+        MarkKind::Tint,
+    ];
+    wanted.extend(
+        [
+            FixedSpace::Em,
+            FixedSpace::En,
+            FixedSpace::Ideographic,
+            FixedSpace::Third,
+            FixedSpace::Quarter,
+            FixedSpace::Sixth,
+            FixedSpace::Thin,
+            FixedSpace::Hair,
+            FixedSpace::Figure,
+            FixedSpace::Punctuation,
+            FixedSpace::Flush,
+        ]
+        .map(MarkKind::FixedSpace),
+    );
+    wanted.extend([BreakKind::Column, BreakKind::Frame, BreakKind::Page, BreakKind::OddPage, BreakKind::EvenPage].map(MarkKind::Break));
+    for k in &wanted {
+        assert!(kinds.contains(k), "{k:?} is not drawn: {kinds:?}");
+    }
+
+    // The mark fonts are loaded, as in the app, so the glyphs are laid out for real.
     let ctx = egui::Context::default();
+    ctx.set_fonts(crate::theme::font_definitions(&[], "en"));
+    // Marks drawn in code, not from a font glyph.
+    let in_code = |k: &MarkKind| matches!(k, MarkKind::HyphenBar | MarkKind::Pilcrow | MarkKind::DottedLine | MarkKind::TableAnchor | MarkKind::Tint);
     for zoom in [0.02, 1.0, 16.0] {
         let xf = Xf::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)), &View { zoom, ..View::default() });
-        let kinds = hidden_character_marks(&app, &xf, &doc, &layout).len();
+        let from_font = hidden_character_marks(&app, &xf, &doc, &layout).iter().filter(|m| !in_code(&m.kind)).count();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| draw_hidden_characters(&app, ui.painter(), &xf, &doc, &layout));
         out.textures_delta.clear();
-        assert!(out.shapes.len() > kinds, "{kinds} marks drew {} shapes", out.shapes.len());
+        let mut glyphs = 0;
         for s in &out.shapes {
             let r = s.shape.visual_bounding_rect();
             assert!(r.min.is_finite() && r.max.is_finite(), "{:?}", s.shape);
+            if let egui::Shape::Text(t) = &s.shape {
+                let g = t.galley.rows.first().and_then(|r| r.glyphs.first());
+                if g.is_some_and(|g| ('\u{F100}'..='\u{F1FF}').contains(&g.chr)) {
+                    assert!(g.is_some_and(|g| !g.uv_rect.is_nothing()), "a mark glyph without a shape: {:?}", t.galley.job.text);
+                    glyphs += 1;
+                }
+            }
         }
+        assert_eq!(glyphs, from_font, "zoom {zoom}: every font mark lays out a glyph of its own");
     }
 }
 

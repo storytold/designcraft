@@ -9,9 +9,12 @@ use super::compose;
 
 /// The smallest em a mark is drawn at, in screen pixels, so marks stay visible zoomed out.
 const MIN_EM: f32 = 12.0;
+/// The largest em a mark is drawn at, in screen pixels. The glyph atlas drops a glyph bitmap over
+/// 1024 px, so a bigger mark (zoomed far in on large text) would stop being drawn.
+const MAX_EM: f32 = 200.0;
 /// The hidden-character fonts: the same shapes at four stroke weights, for the mark sizes (px) they
-/// are designed for. A mark uses the weight nearest its size, so strokes stay about 1 px wide at
-/// small sizes and light at large ones. The font's ascent is 0.8 em.
+/// are designed for. A mark uses the weight nearest its size, so strokes stay about 1.75 px wide
+/// (not 1 px) at the sizes the weights are designed for. The font's ascent is 0.8 em.
 const WEIGHT_SIZES: [f32; 4] = [37.0, 26.0, 18.0, 12.0];
 const ASCENT_EM: f32 = 0.8;
 
@@ -106,11 +109,11 @@ impl ScreenMark {
     }
 }
 
-/// Draw `m`. `_paper` is the page colour, for marks that must hide what is behind them. Geometry
-/// is in ems of the text (at least [`MIN_EM`] px), along and up from the baseline.
-pub(super) fn paint(painter: &egui::Painter, m: &ScreenMark, _paper: Color32) {
+/// Draw `m`. Geometry is in ems of the text (from [`MIN_EM`] to [`MAX_EM`] px), along and up from
+/// the baseline.
+pub(super) fn paint(painter: &egui::Painter, m: &ScreenMark) {
     let col = m.color;
-    let s = m.em.max(MIN_EM);
+    let s = m.em.clamp(MIN_EM, MAX_EM);
     if let Some((ch, design_adv)) = glyph_for(&m.kind) {
         paint_glyph(painter, m, ch, design_adv, s);
         return;
@@ -122,7 +125,9 @@ pub(super) fn paint(painter: &egui::Painter, m: &ScreenMark, _paper: Color32) {
             // The font's own pilcrow, 0.8 of the em, with its baseline on the text's.
             let galley = painter.layout_no_wrap("\u{b6}".to_owned(), FontId::proportional(0.8 * s), col);
             let angle = m.along.y.atan2(m.along.x);
-            let top_left = pt(o, 0.03, 0.0) + m.up * (0.8 * galley.size().y);
+            // The baseline is the first glyph's, below the top of the row.
+            let baseline = galley.rows.first().and_then(|r| r.glyphs.first().map(|g| r.pos.y + g.pos.y)).unwrap_or(0.8 * galley.size().y);
+            let top_left = pt(o, 0.03, 0.0) + m.up * baseline;
             painter.add(egui::epaint::TextShape::new(top_left, galley, col).with_angle(angle));
         }
         MarkKind::HyphenBar => {
@@ -152,8 +157,10 @@ pub(super) fn paint(painter: &egui::Painter, m: &ScreenMark, _paper: Color32) {
             // The text's own size: the tint covers what was generated.
             let (below, above) = (-0.22 * m.em, 0.75 * m.em);
             let tint = col.gamma_multiply(0.22);
+            // Generated text with nothing to show (an empty variable) still gets a narrow tint.
+            let end = if (m.end - o).length() < 0.2 * m.em { m.at(o, 0.2 * m.em, 0.0) } else { m.end };
             painter.add(Shape::convex_polygon(
-                vec![m.at(o, 0.0, below), m.at(m.end, 0.0, below), m.at(m.end, 0.0, above), m.at(o, 0.0, above)],
+                vec![m.at(o, 0.0, below), m.at(end, 0.0, below), m.at(end, 0.0, above), m.at(o, 0.0, above)],
                 tint,
                 Stroke::NONE,
             ));

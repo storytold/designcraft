@@ -11,7 +11,7 @@ use crate::{FrameText, Line, shape};
 pub enum MarkKind {
     /// A middle dot centred in the advance (a word space).
     Dot,
-    /// The fixed-width space `0`, drawn as a pattern of bars and dots.
+    /// One of the fixed-width spaces, drawn as a pattern of bars and dots.
     FixedSpace(FixedSpace),
     /// A caret under the advance (nonbreaking space); `dot` adds a dot below it (fixed width).
     Caret { dot: bool },
@@ -108,7 +108,9 @@ pub struct HiddenMark {
 }
 
 /// The mark story character `c` shows, if any. Generated text (a glyph with
-/// [`crate::PlacedGlyph::generated_text`]) gets [`MarkKind::Tint`] before this is asked.
+/// [`crate::PlacedGlyph::generated_text`]) gets [`MarkKind::Tint`] before this is asked. Hidden
+/// text ([`crate::PlacedGlyph::hidden_text`]) has no character of its own and is decided by
+/// [`line_marks`].
 pub fn mark_for(c: char) -> Option<MarkKind> {
     use self::FixedSpace as F;
     use MarkKind::*;
@@ -146,7 +148,10 @@ pub fn mark_for(c: char) -> Option<MarkKind> {
         designcraft_doc::ANCHOR_MARK => Some(Destination),
         designcraft_doc::NOTE_MARK => Some(Note),
         story::TABLE_ANCHOR => Some(TableAnchor),
-        shape::HIDDEN => Some(Hidden),
+        // Generated text with nothing to show (an empty or undefined variable, a cross-reference
+        // without a target, a section marker without text): a tint a little wider than nothing.
+        story::SECTION_MARKER | designcraft_doc::XREF_MARK => Some(Tint),
+        c if designcraft_doc::vars::var_index(c).is_some() => Some(Tint),
         _ => None,
     }
 }
@@ -156,6 +161,8 @@ pub fn line_marks(text: &str, l: &Line) -> Vec<HiddenMark> {
     let mut out: Vec<HiddenMark> = Vec::new();
     // The point marks at one place sit side by side: the position and how many came before.
     let mut stack = (f64::NAN, 0u32);
+    // Whether the glyph before was a stand-in of hidden text: a run of them is one mark.
+    let mut in_hidden = false;
     for g in l.glyphs.iter().filter(|g| !g.list_label) {
         let em = g.sy * g.face.units_per_em();
         let baseline = l.baseline + g.y;
@@ -165,13 +172,19 @@ pub fn line_marks(text: &str, l: &Line) -> Vec<HiddenMark> {
                 Some(last) if last.kind == MarkKind::Tint && last.byte == g.byte => last.adv = (g.x + g.adv - last.x).max(last.adv),
                 _ => out.push(HiddenMark { kind: MarkKind::Tint, x: g.x, adv: g.adv, baseline, em, byte: g.byte }),
             }
+            in_hidden = false;
             continue;
         }
         if g.len == 0 {
+            in_hidden = false;
             continue;
         }
-        let ch = if g.rendered_char == shape::HIDDEN { shape::HIDDEN } else { text.get(g.byte..).and_then(|t| t.chars().next()).unwrap_or('\0') };
-        let Some(kind) = mark_for(ch) else { continue };
+        let was_hidden = std::mem::replace(&mut in_hidden, g.hidden_text);
+        if g.hidden_text && was_hidden {
+            continue;
+        }
+        let kind = if g.hidden_text { Some(MarkKind::Hidden) } else { mark_for(text.get(g.byte..).and_then(|t| t.chars().next()).unwrap_or('\0')) };
+        let Some(kind) = kind else { continue };
         let adv = if kind.is_point() { 0.0 } else { g.adv };
         let mut x = g.x;
         if kind.is_point() {
@@ -260,6 +273,26 @@ mod tests {
         assert_eq!(all.iter().filter(|m| m.kind == MarkKind::Pilcrow).count(), 1, "the paragraph still ends with a pilcrow: {all:?}");
     }
 
+    #[test]
+    fn hidden_text_shows_one_mark_for_the_whole_run() {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 400.0, 400.0), lid, "ab cdefg hi", Default::default()).unwrap();
+        d.story_mut(sid).unwrap().format_chars(3..8, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let text = d.story(sid).unwrap().text.clone();
+        let all: Vec<HiddenMark> = cs.frames.iter().flat_map(|ft| frame_marks(&text, ft)).collect();
+        let hidden: Vec<_> = all.iter().filter(|m| m.kind == MarkKind::Hidden).collect();
+        assert_eq!(hidden.len(), 1, "{all:?}");
+        assert_eq!(hidden[0].byte, 3, "{all:?}");
+    }
+
+    #[test]
+    fn a_typed_word_joiner_is_not_hidden_text() {
+        let all = marks("ab\u{2060}cd");
+        assert!(all.iter().all(|m| m.kind != MarkKind::Hidden), "{all:?}");
+    }
+
     /// Every special character shows something (designcraft#3591: U+202F showed nothing).
     #[test]
     fn every_special_character_shows_a_mark() {
@@ -293,6 +326,10 @@ mod tests {
             story::TABLE_ANCHOR,
             story::PAGE_NUMBER,
             designcraft_doc::FOOTNOTE_REF,
+            // Generated text that is empty: no variable defined, no cross-reference target.
+            designcraft_doc::vars::var_char(0).unwrap(),
+            designcraft_doc::XREF_MARK,
+            story::SECTION_MARKER,
         ];
         for c in specials {
             let text = format!("ab{c}cd");

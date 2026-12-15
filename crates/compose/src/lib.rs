@@ -175,6 +175,9 @@ pub struct PlacedGlyph {
     /// It carries the first character's offset and no length, so anything selecting glyphs by
     /// byte range has to leave it out or it reaches text outside the range.
     pub list_label: bool,
+    /// The stand-in of one character of hidden conditional text or a tracked deletion (see
+    /// [`shape::Glyph::hidden_text`]); a typed U+2060 is not one.
+    pub hidden_text: bool,
 }
 
 impl PlacedGlyph {
@@ -6534,6 +6537,7 @@ fn tab_leader(tab: &Glyph, leader: &str, x: f64, w: f64, origin: f64, out: &mut 
                 // starting at the first text character swept the leader positions into its
                 // rectangle (noted in review).
                 list_label: tab.list_label,
+                hidden_text: false,
                 rendered_char: '\t',
                 face: tab.face,
                 gid,
@@ -6711,6 +6715,7 @@ fn place(g: &Glyph, x: f64) -> PlacedGlyph {
         generated_text: g.generated_text.clone(),
         visible,
         list_label: g.list_label,
+        hidden_text: g.hidden_text,
         upright: g.upright,
         tcy: g.tcy,
         rtl: false,

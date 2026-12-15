@@ -357,10 +357,8 @@ pub(super) fn inverse_under(mask: &[u8], under: &[u8], back: [u8; 3]) -> Vec<u8>
 /// View → Show Hidden Characters (the marks: [`compose::hidden`]). As InDesign, every table cell
 /// shows its own marks, and a table's paragraph end sits after the table's bottom right corner.
 pub(super) fn draw_hidden_characters(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
-    let paper = doc.resolve_color(designcraft_color::swatch::PAPER, 1.0).unwrap_or(designcraft_color::Color::WHITE).to_rgba8(1.0);
-    let paper = Color32::from_rgb(paper[0], paper[1], paper[2]);
     for m in hidden_character_marks(app, xf, doc, layout) {
-        super::hidden_marks::paint(painter, &m, paper);
+        super::hidden_marks::paint(painter, &m);
     }
 }
 
