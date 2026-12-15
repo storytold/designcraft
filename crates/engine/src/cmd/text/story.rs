@@ -122,7 +122,7 @@ pub(super) fn selection_attrs(s: &mut Session, p: &Value) -> Result<Value> {
             story
                 .paras_touching(t.range.clone())
                 .into_iter()
-                .any(|(_, pr)| story.text.get(pr).unwrap_or_default().chars().any(designcraft_fonts::is_rtl))
+                .any(|(_, pr)| story.text.get(pr).unwrap_or_default().chars().any(|c| c.is_alphabetic() && designcraft_fonts::is_rtl(c)))
         })
     });
     let mut out = json!({"story": sid.0, "paragraphStyle": pf.style, "characterStyle": cf.style, "para": pp, "chars": cp, "ownChars": own,
@@ -323,9 +323,10 @@ mod story_options_tests {
         s.execute("file.new", &json!({})).unwrap();
         let a = s.execute("frame.create", &json!({"rect": [0, 0, 300, 200], "content": "text", "text": "Latin"})).unwrap();
         let b = s.execute("frame.create", &json!({"rect": [0, 300, 300, 500], "content": "text", "text": "שלום"})).unwrap();
+        let mark = s.execute("frame.create", &json!({"rect": [0, 600, 300, 700], "content": "text", "text": "Latin\u{200f}"})).unwrap();
         let rtl = |s: &mut Session| s.execute("type.selectionAttrs", &json!({})).unwrap()["rightToLeftText"].clone();
-        s.execute("selection.set", &json!({"ids": [a["id"]]})).unwrap();
-        assert_eq!(rtl(&mut s), false);
+        s.execute("selection.set", &json!({"ids": [a["id"], mark["id"]]})).unwrap();
+        assert_eq!(rtl(&mut s), false, "a Right-to-Left Mark is no right-to-left letter");
         s.execute("selection.set", &json!({"ids": [a["id"], b["id"]]})).unwrap();
         assert_eq!(rtl(&mut s), true, "the Hebrew frame counts though the Latin one comes first");
     }
