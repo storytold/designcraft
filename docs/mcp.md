@@ -217,7 +217,7 @@ config works across the suite) keep the agent to the folders you give it:
   (reopening removes the entries it read). `file.package` and `links.copyTo` check their folder
   before they create anything.
 - `book.paginate` and `book.syncStyles` rewrite a book's chapters, so they also refuse, before
-  writing anything, while a chapter they would rewrite lies outside the book's own folder (links
+  writing anything, while a chapter they may rewrite lies outside the book's own folder (links
   resolved), unless given `{"allowOutside": true}`. `book.outsideFolder` lists those chapters to
   ask about first (#1597). Consent only allows chapters outside the book's folder: a chapter outside every write root is
   still refused. The chapters are listed by the file an update would write (links resolved).

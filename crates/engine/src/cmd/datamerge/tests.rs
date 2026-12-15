@@ -2298,18 +2298,28 @@ fn merge_copies_guides_of_a_right_to_left_template_with_mixed_page_widths() {
         Ok(())
     })
     .unwrap();
-    // The right page of the second spread (page 2, 500 wide) starts at 400.
-    let page = s.doc().unwrap().doc.page(1).map(|p| (p.side, p.x, p.width)).unwrap();
-    assert_eq!((page.0, page.1, page.2), (designcraft_doc::PageSide::Right, 400.0, 500.0), "{page:?}");
-    exec(&mut s, "guide.add", json!({"spread": 1, "page": 0, "orientation": "vertical", "position": 450}));
+    // The right page of the second spread starts where the narrower left page next to it ends.
+    let (page, left) = {
+        let d = &s.doc().unwrap().doc;
+        (d.page(1).map(|p| (p.side, p.x, p.width)).unwrap(), d.page(2).map(|p| (p.x, p.width)).unwrap())
+    };
+    assert_eq!(page.0, designcraft_doc::PageSide::Right);
+    assert_eq!(page.1, left.0 + left.1, "{page:?} next to {left:?}");
+    assert!(left.1 < page.2, "the pages differ in width");
+    let offset = 50.0;
+    let guide = page.1 + offset;
+    exec(&mut s, "guide.add", json!({"spread": 1, "page": 0, "orientation": "vertical", "position": guide}));
+    let pages = s.doc().unwrap().doc.page_count();
     select_csv(&mut s, "Title\nOne\nTwo\n");
     text_frame(&mut s, [20.0, 20.0, 200.0, 100.0], "<<Title>>", None);
     assert_eq!(exec(&mut s, "data.merge", json!({}))["records"], 2);
     let d = &s.doc().unwrap().doc;
-    assert_eq!(d.page_count(), 8);
-    let offsets: Vec<(usize, f64)> =
-        (0..8).filter_map(|i| d.page(i).map(|p| (i, p))).flat_map(|(i, p)| p.guides.iter().map(move |g| (i, g.position - p.x))).collect();
-    assert_eq!(offsets, [(1, 50.0), (5, 50.0)], "the guide stays 50 pt into its page in both records");
+    assert_eq!(d.page_count(), 2 * pages);
+    let offsets: Vec<(usize, f64)> = (0..d.page_count())
+        .filter_map(|i| d.page(i).map(|p| (i, p)))
+        .flat_map(|(i, p)| p.guides.iter().map(move |g| (i, g.position - p.x)))
+        .collect();
+    assert_eq!(offsets, [(1, offset), (1 + pages, offset)], "the guide stays {offset} pt into its page in both records");
 }
 
 /// A record's copy can share a spread with the next record's first page; that page settling to its

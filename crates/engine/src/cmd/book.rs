@@ -114,8 +114,8 @@ fn real_location(path: &std::path::Path) -> std::path::PathBuf {
     path.to_path_buf()
 }
 
-/// The files the chapters outside the book's folder that `command` writes would land in (links
-/// resolved): every one for Update Numbering, all but the style source for Synchronize, which
+/// The files the chapters outside the book's folder that `command` may write would land in (links
+/// resolved): every one for Update Numbering (it writes only those whose numbering changes, which it learns by loading them), all but the style source for Synchronize, which
 /// only reads that one. A chapter that is a link out is listed by its target, not by the name in
 /// the book's folder.
 #[cfg(not(target_arch = "wasm32"))]
@@ -131,7 +131,7 @@ fn written_outside(b: &Book, command: &str) -> Vec<String> {
         .collect()
 }
 
-/// Refuse an update that would rewrite chapters outside the book's folder unless the caller said
+/// Refuse an update that may rewrite chapters outside the book's folder unless the caller said
 /// it may (`allowOutside`), before anything is written (#1597).
 ///
 /// Reporting them afterwards, which is what an update did first, told the caller what had already
@@ -145,7 +145,7 @@ fn allowed_outside(command: &str, outside: &[String], p: &Value) -> Result<()> {
     Err(bad(
         command,
         format!(
-            "{} outside the book's folder would be rewritten: {}; pass {{\"allowOutside\": true}} to update {}",
+            "{} outside the book's folder may be rewritten: {}; pass {{\"allowOutside\": true}} to update {}",
             if outside.len() == 1 { "a chapter" } else { "chapters" },
             outside.join(", "),
             if outside.len() == 1 { "it" } else { "them" }
@@ -536,7 +536,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "book.syncStyles", "Synchronize Book", [], None, "{allowOutside?: bool} — paragraph and character styles and swatches of the style source go into every document (by name) (chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {synced, outsideFolder}", has_book, |s, p| {
             sync_styles(s, p)
         }),
-        cmd!(query "book.outsideFolder", "Chapters Outside the Book's Folder", [], None, "{command?: \"book.paginate\"|\"book.syncStyles\"} — the chapters that update would rewrite outside the book's own folder, links resolved, to ask about first (default book.paginate, which writes them all) → {chapters}", has_book, |s, p| {
+        cmd!(query "book.outsideFolder", "Chapters Outside the Book's Folder", [], None, "{command?: \"book.paginate\"|\"book.syncStyles\"} — the chapters outside the book's own folder that update may rewrite, links resolved, to ask about first (default book.paginate, which rewrites only those whose numbering changes) → {chapters}", has_book, |s, p| {
             let b = s.book.as_ref().ok_or_else(no_book)?;
             // Only a missing `command` takes the default; one of another type is an error.
             let command = match p.get("command") {

@@ -136,8 +136,8 @@ pub(super) fn adjust_layout_assigned(
 }
 
 /// Layout Adjustment after `Document::repaginate()`, using repagination-shifted boxes for items
-/// (already translated to their new page origins) and unshifted boxes for guides (still in old
-/// spread coordinates).
+/// (already translated to their new page origins) and unshifted boxes for guides (which
+/// `adjust_guides` takes back to where they were before their page moved).
 pub(super) fn adjust_layout_repaginated(
     d: &mut designcraft_doc::Document,
     item_before: &[PageBox],
@@ -283,15 +283,32 @@ fn adjust_guides(
     let spread_refs: Vec<designcraft_doc::SpreadRef> = d.spread_refs().collect();
     for r in spread_refs {
         let Some(sp) = d.spread_mut(r) else { continue };
+        let sibling_ids: Vec<designcraft_doc::PageId> = sp.pages.iter().map(|p| p.id).collect();
         for pg in &mut sp.pages {
             let pg_pair = valid_pair(pg.id);
             let old_pages = before_by_id.get(&pg.id).and_then(|old| by_spread.get(&old.spread));
-            // Relayout and repagination already carried the page's vertical guides along with it
-            // (`Page::move_to`); the rules below start from where they were in `before`.
+            // Relayout and repagination already carried the vertical guides along (`Page::move_to`,
+            // `Spread::relayout`); the rules below start from where they were in `before`. A page
+            // guide went with its own page, a spread guide with the page it lay over.
             let carried = before_by_id.get(&pg.id).map_or(0.0, |old| pg.x - old.bounds.x0);
             for g in &mut pg.guides {
                 let vertical = g.orientation == designcraft_doc::Orientation::Vertical;
-                let was = if vertical { g.position - carried } else { g.position };
+                let was = if !vertical {
+                    g.position
+                } else if g.spread {
+                    // The page it lay over is the one (this spread's pages, the storing page first)
+                    // that, taken back by its own shift, still has the guide over it.
+                    std::iter::once(pg.id)
+                        .chain(sibling_ids.iter().copied().filter(|id| *id != pg.id))
+                        .find_map(|id| {
+                            let (o, n) = (before_by_id.get(&id)?, after_by_id.get(&id)?);
+                            let w = g.position - (n.bounds.x0 - o.bounds.x0);
+                            (page_for_x(old_pages?, w)?.id == id).then_some(w)
+                        })
+                        .unwrap_or(g.position - carried)
+                } else {
+                    g.position - carried
+                };
                 if !was.is_finite() {
                     continue;
                 }

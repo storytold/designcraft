@@ -57,12 +57,13 @@ fn sides(path: &Path) -> Vec<PageSide> {
 #[test]
 fn a_second_update_rewrites_no_chapter_and_keeps_spread_ids() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut s, paths) = book_of(dir.path(), &[3, 2, 4]);
+    let chapter_pages = [3, 2, 4];
+    let (mut s, paths) = book_of(dir.path(), &chapter_pages);
     s.execute("book.paginate", &json!({})).unwrap();
     let first = state(&paths);
     let old = age(&paths);
     let answer = s.execute("book.paginate", &json!({})).unwrap();
-    assert_eq!(answer["pages"], 9);
+    assert_eq!(answer["pages"], chapter_pages.iter().sum::<u32>());
     assert!(state(&paths) == first, "bytes or spread ids changed by the second update");
     for p in &paths {
         assert_eq!(std::fs::metadata(p).unwrap().modified().unwrap(), old, "{} was rewritten", p.display());

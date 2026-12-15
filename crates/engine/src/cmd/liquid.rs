@@ -501,11 +501,12 @@ mod tests {
         s.execute("guide.add", &json!({"spread": 1, "page": 1, "orientation": "vertical", "position": 800})).unwrap();
         s.execute("guide.liquid", &json!({"spread": 1, "page": 1, "index": 0})).unwrap();
         s.execute("liquid.pageRule", &json!({"rule": "guideBased", "pages": [3]})).unwrap();
+        let before = s.doc().unwrap().doc.page(2).map(|p| p.guides[0].position - p.x).unwrap();
         s.execute("layout.documentSetup", &json!({"width": 700})).unwrap();
         let b = bounds(&s, frame);
         assert!((b.width() - 100.0 * 700.0 / 612.0).abs() < 1e-6, "the guide crossed the frame, so it stretches: {b:?}");
-        let page = s.doc().unwrap().doc.page(2).map(|p| (p.x, p.guides[0].position)).unwrap();
-        assert_eq!(page, (700.0, 888.0), "the guide itself follows its page");
+        let after = s.doc().unwrap().doc.page(2).map(|p| p.guides[0].position - p.x).unwrap();
+        assert!((after - before).abs() < 1e-6, "the guide itself follows its page: {before} pt into it, then {after}");
     }
 
     #[test]
