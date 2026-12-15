@@ -8,8 +8,8 @@ use super::structure::{
     merge, split, unmerge,
 };
 use super::styles::{
-    cell_style_apply, cell_style_create, cell_style_delete, cell_style_edit, table_style_apply, table_style_create, table_style_delete,
-    table_style_edit,
+    cell_style_apply, cell_style_create, cell_style_delete, cell_style_duplicate, cell_style_edit, table_style_apply, table_style_create,
+    table_style_delete, table_style_duplicate, table_style_edit,
 };
 use super::target::{edit_table, in_cell, in_table, in_table_or_ids, target};
 use super::{CommandSpec, RowKind, cmd, has_doc, has_text, json, ok};
@@ -45,9 +45,18 @@ fn style_specs() -> Vec<CommandSpec> {
             "Cell Style Options…",
             [],
             None,
-            "{name, …same as style.cell.create} — cells using the style follow",
+            "{name, rename?: new name (every use follows), …same as style.cell.create; basedOn must be a cell style that doesn't descend from this one} → {name} — cells using the style follow",
             has_doc,
             cell_style_edit
+        ),
+        cmd!(
+            "style.cell.duplicate",
+            "Duplicate Cell Style",
+            [],
+            None,
+            "{name, to?: name of the copy (default \"<name> copy\"; made unique)} → {name}",
+            has_doc,
+            cell_style_duplicate
         ),
         cmd!(
             "style.cell.delete",
@@ -81,9 +90,18 @@ fn style_specs() -> Vec<CommandSpec> {
             "Table Style Options…",
             [],
             None,
-            "{name, …same as style.table.create} — tables using the style follow",
+            "{name, rename?: new name (every use follows), …same as style.table.create; basedOn must be a table style that doesn't descend from this one} → {name} — tables using the style follow",
             has_doc,
             table_style_edit
+        ),
+        cmd!(
+            "style.table.duplicate",
+            "Duplicate Table Style",
+            [],
+            None,
+            "{name, to?: name of the copy (default \"<name> copy\"; made unique)} → {name}",
+            has_doc,
+            table_style_duplicate
         ),
         cmd!(
             "style.table.delete",

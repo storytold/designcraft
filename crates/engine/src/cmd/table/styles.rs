@@ -155,16 +155,105 @@ fn dependent_styles<'a>(name: &str, styles: impl Iterator<Item = (&'a str, Optio
         .collect()
 }
 
+/// The `rename` of a style edit: the new name when it differs, checked. Built-in styles
+/// (`[None]`, `[Basic Table]`) keep their names, and no style takes a built-in's.
+fn rename_param(p: &Value, name: &str, cmd: &str, kind: &str, taken: impl Fn(&str) -> bool) -> Result<Option<String>> {
+    let Some(new) = str_param(p, "rename").map(str::trim).filter(|n| *n != name) else { return Ok(None) };
+    if name.starts_with('[') {
+        return Err(bad(cmd, "built-in styles can't be renamed"));
+    }
+    if new.is_empty() || new.starts_with('[') {
+        return Err(bad(cmd, format!("can't rename to `{new}`")));
+    }
+    if taken(new) {
+        return Err(bad(cmd, format!("a {kind} style named `{new}` already exists")));
+    }
+    Ok(Some(new.to_string()))
+}
+
+/// A new `basedOn` for the style `name`: an existing style that isn't `name` or based on it.
+fn check_based_on<'a>(p: &Value, name: &str, cmd: &str, kind: &str, styles: impl Iterator<Item = (&'a str, Option<&'a str>)> + Clone) -> Result<()> {
+    let Some(base) = p.get("basedOn").and_then(Value::as_str) else { return Ok(()) };
+    if !styles.clone().any(|(n, _)| n == base) {
+        return Err(bad(cmd, format!("no {kind} style `{base}`")));
+    }
+    if dependent_styles(name, styles).iter().any(|n| n == base) {
+        return Err(bad(cmd, "based-on would create a cycle"));
+    }
+    Ok(())
+}
+
+/// `style.cell.edit`: change a cell style's attributes, based-on or name; a rename follows the
+/// style into every use.
 pub(super) fn cell_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
-    let name = str_param(p, "name").ok_or_else(|| bad("style.cell.edit", "missing name"))?.to_string();
-    let stroke = stroke_param(s, p.get("stroke"), "style.cell.edit")?;
+    const ID: &str = "style.cell.edit";
+    let name = str_param(p, "name").ok_or_else(|| bad(ID, "missing name"))?.to_string();
+    let stroke = stroke_param(s, p.get("stroke"), ID)?;
     let p = p.clone();
     s.edit(|d, _| {
-        let cs = d.styles_mut().cell.iter_mut().find(|c| c.name == name).ok_or_else(|| bad("style.cell.edit", format!("no cell style `{name}`")))?;
-        cell_style_fields(cs, &p, stroke, "style.cell.edit")?;
+        let rename = rename_param(&p, &name, ID, "cell", |n| d.styles.cell.iter().any(|c| c.name == n))?;
+        check_based_on(&p, &name, ID, "cell", d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())))?;
+        let cs = d.styles_mut().cell.iter_mut().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no cell style `{name}`")))?;
+        cell_style_fields(cs, &p, stroke, ID)?;
         let names = dependent_styles(&name, d.styles.cell.iter().map(|cs| (cs.name.as_str(), cs.based_on.as_deref())));
         reapply_cell_styles(d, &names);
-        ok()
+        // Last: the cells just re-applied carry the old name.
+        if let Some(new) = &rename {
+            rename_cell_style(d, &name, new);
+        }
+        Ok(json!({"name": rename.unwrap_or(name)}))
+    })
+}
+
+/// Every use of the cell style `from` takes the name `to`: the style itself, the styles based
+/// on it, the table styles naming it in a region and the cells using it.
+fn rename_cell_style(d: &mut Document, from: &str, to: &str) {
+    let st = d.styles_mut();
+    for c in &mut st.cell {
+        if c.name == from {
+            c.name = to.to_string();
+        }
+        if c.based_on.as_deref() == Some(from) {
+            c.based_on = Some(to.to_string());
+        }
+    }
+    for t in &mut st.table {
+        for region in [&mut t.header, &mut t.body, &mut t.footer, &mut t.left_column, &mut t.right_column] {
+            if region.as_deref() == Some(from) {
+                *region = Some(to.to_string());
+            }
+        }
+    }
+    for sid in d.stories.keys().copied().collect::<Vec<_>>() {
+        let Some(st) = d.story_mut(sid) else { continue };
+        let mut changed = false;
+        for t in st.tables.values_mut().filter(|t| t.cells.iter().any(|c| c.style == from)) {
+            for cell in std::sync::Arc::make_mut(t).cells.iter_mut().filter(|c| c.style == from) {
+                cell.style = to.to_string();
+            }
+            changed = true;
+        }
+        if changed {
+            st.rev = st.rev.wrapping_add(1);
+        }
+    }
+}
+
+/// `style.cell.duplicate`: a copy of a cell style, under `to` or "<name> copy" (made unique).
+pub(super) fn cell_style_duplicate(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "style.cell.duplicate";
+    let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(ID, "missing name"))?.to_string();
+    let to = str_param(p, "to").map(str::trim).filter(|n| !n.is_empty());
+    if to.is_some_and(|n| n.starts_with('[')) {
+        return Err(bad(ID, "can't copy to a built-in name"));
+    }
+    let base = to.map_or_else(|| format!("{} copy", name.trim_matches(['[', ']'])), str::to_string);
+    s.edit(|d, _| {
+        let mut copy = d.styles.cell.iter().find(|c| c.name == name).cloned().ok_or_else(|| bad(ID, format!("no cell style `{name}`")))?;
+        copy.name = designcraft_doc::Styles::unique_name(|n| d.styles.cell.iter().any(|c| c.name == n), &base);
+        let made = copy.name.clone();
+        d.styles_mut().cell.push(copy);
+        Ok(json!({"name": made}))
     })
 }
 
@@ -238,13 +327,17 @@ pub(super) fn table_style_apply(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// `style.table.edit`: change a table style's attributes, based-on or name; a rename follows
+/// the style into every use.
 pub(super) fn table_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
-    let name = str_param(p, "name").ok_or_else(|| bad("style.table.edit", "missing name"))?.to_string();
-    let border = stroke_param(s, p.get("border"), "style.table.edit")?;
+    const ID: &str = "style.table.edit";
+    let name = str_param(p, "name").ok_or_else(|| bad(ID, "missing name"))?.to_string();
+    let border = stroke_param(s, p.get("border"), ID)?;
     let p = p.clone();
     s.edit(|d, _| {
-        let ts =
-            d.styles_mut().table.iter_mut().find(|c| c.name == name).ok_or_else(|| bad("style.table.edit", format!("no table style `{name}`")))?;
+        let rename = rename_param(&p, &name, ID, "table", |n| d.styles.table.iter().any(|t| t.name == n))?;
+        check_based_on(&p, &name, ID, "table", d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())))?;
+        let ts = d.styles_mut().table.iter_mut().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no table style `{name}`")))?;
         table_style_fields(ts, &p, border);
         let names = dependent_styles(&name, d.styles.table.iter().map(|ts| (ts.name.as_str(), ts.based_on.as_deref())));
         let styles: Vec<_> = names.iter().map(|name| d.styles.resolve_table_style(name)).collect();
@@ -258,7 +351,53 @@ pub(super) fn table_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
             }
             st.rev = st.rev.wrapping_add(1);
         }
-        ok()
+        // Last: the tables just re-applied carry the old name.
+        if let Some(new) = &rename {
+            rename_table_style(d, &name, new);
+        }
+        Ok(json!({"name": rename.unwrap_or(name)}))
+    })
+}
+
+/// Every use of the table style `from` takes the name `to`: the style itself, the styles based
+/// on it and the tables using it.
+fn rename_table_style(d: &mut Document, from: &str, to: &str) {
+    for t in &mut d.styles_mut().table {
+        if t.name == from {
+            t.name = to.to_string();
+        }
+        if t.based_on.as_deref() == Some(from) {
+            t.based_on = Some(to.to_string());
+        }
+    }
+    for sid in d.stories.keys().copied().collect::<Vec<_>>() {
+        let Some(st) = d.story_mut(sid) else { continue };
+        let mut changed = false;
+        for t in st.tables.values_mut().filter(|t| t.style == from) {
+            std::sync::Arc::make_mut(t).style = to.to_string();
+            changed = true;
+        }
+        if changed {
+            st.rev = st.rev.wrapping_add(1);
+        }
+    }
+}
+
+/// `style.table.duplicate`: a copy of a table style, under `to` or "<name> copy" (made unique).
+pub(super) fn table_style_duplicate(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "style.table.duplicate";
+    let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(ID, "missing name"))?.to_string();
+    let to = str_param(p, "to").map(str::trim).filter(|n| !n.is_empty());
+    if to.is_some_and(|n| n.starts_with('[')) {
+        return Err(bad(ID, "can't copy to a built-in name"));
+    }
+    let base = to.map_or_else(|| format!("{} copy", name.trim_matches(['[', ']'])), str::to_string);
+    s.edit(|d, _| {
+        let mut copy = d.styles.table.iter().find(|t| t.name == name).cloned().ok_or_else(|| bad(ID, format!("no table style `{name}`")))?;
+        copy.name = designcraft_doc::Styles::unique_name(|n| d.styles.table.iter().any(|t| t.name == n), &base);
+        let made = copy.name.clone();
+        d.styles_mut().table.push(copy);
+        Ok(json!({"name": made}))
     })
 }
 
@@ -499,6 +638,98 @@ mod style_tests {
 
     fn table(s: &Session, sid: u64) -> designcraft_doc::Table {
         (**s.doc().unwrap().doc.story(designcraft_doc::StoryId(sid)).unwrap().tables.values().next().unwrap()).clone()
+    }
+
+    #[test]
+    fn renaming_a_cell_or_table_style_updates_every_use() {
+        let (mut s, sid) = with_table();
+        s.execute("style.cell.create", &json!({"name": "Shaded", "fill": "[Black]"})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Shaded Note", "basedOn": "Shaded"})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Plain"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "Data", "body": "Shaded"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "Data Wide", "basedOn": "Data"})).unwrap();
+        s.execute("style.table.apply", &json!({"name": "Data Wide"})).unwrap();
+        s.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 0]})).unwrap();
+        s.execute("style.cell.apply", &json!({"name": "Shaded"})).unwrap();
+
+        let made = s.execute("style.cell.edit", &json!({"name": "Shaded", "rename": " Dark ", "fill": "[Paper]"})).unwrap();
+        assert_eq!(made["name"], "Dark");
+        let styles = s.doc().unwrap().doc.styles.clone();
+        assert!(styles.cell.iter().all(|c| c.name != "Shaded"));
+        assert_eq!(styles.cell.iter().find(|c| c.name == "Shaded Note").unwrap().based_on.as_deref(), Some("Dark"));
+        assert_eq!(styles.table.iter().find(|t| t.name == "Data").unwrap().body.as_deref(), Some("Dark"));
+        assert_eq!(table(&s, sid).cell(0, 0).unwrap().style, "Dark");
+        assert_eq!(table(&s, sid).cell(0, 0).unwrap().fill, "[Paper]", "the edit that came with the rename applied");
+
+        s.execute("style.table.edit", &json!({"name": "Data", "rename": "Report"})).unwrap();
+        let styles = s.doc().unwrap().doc.styles.clone();
+        assert!(styles.table.iter().all(|t| t.name != "Data"));
+        assert_eq!(styles.table.iter().find(|t| t.name == "Data Wide").unwrap().based_on.as_deref(), Some("Report"));
+        assert_eq!(table(&s, sid).style, "Data Wide");
+        s.execute("style.table.edit", &json!({"name": "Data Wide", "rename": "Report Wide"})).unwrap();
+        assert_eq!(table(&s, sid).style, "Report Wide");
+
+        // One undo step per rename.
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(table(&s, sid).style, "Data Wide");
+
+        for (id, bad) in [
+            ("style.cell.edit", json!({"name": "Dark", "rename": "Plain"})),
+            ("style.cell.edit", json!({"name": "Dark", "rename": ""})),
+            ("style.cell.edit", json!({"name": "Dark", "rename": "[None]"})),
+            ("style.cell.edit", json!({"name": "[None]", "rename": "Blank"})),
+            ("style.table.edit", json!({"name": "Report", "rename": "Data Wide"})),
+            ("style.table.edit", json!({"name": "[Basic Table]", "rename": "Blank"})),
+        ] {
+            assert!(s.execute(id, &bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_style_cannot_be_based_on_itself_or_a_descendant() {
+        let (mut s, _) = with_table();
+        s.execute("style.cell.create", &json!({"name": "A"})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "B", "basedOn": "A"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "TA"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "TB", "basedOn": "TA"})).unwrap();
+        for (id, bad) in [
+            ("style.cell.edit", json!({"name": "A", "basedOn": "B"})),
+            ("style.cell.edit", json!({"name": "A", "basedOn": "A"})),
+            ("style.cell.edit", json!({"name": "A", "basedOn": "Nope"})),
+            ("style.table.edit", json!({"name": "TA", "basedOn": "TB"})),
+            ("style.table.edit", json!({"name": "TA", "basedOn": "Nope"})),
+        ] {
+            assert!(s.execute(id, &bad).is_err(), "{bad}");
+        }
+        assert!(s.execute("style.cell.edit", &json!({"name": "B", "basedOn": "[None]"})).is_ok());
+    }
+
+    #[test]
+    fn duplicating_a_cell_or_table_style_copies_its_settings_under_a_new_name() {
+        let (mut s, _) = with_table();
+        s.execute("style.cell.create", &json!({"name": "Shaded", "fill": "[Black]", "insets": 6})).unwrap();
+        let first = s.execute("style.cell.duplicate", &json!({"name": "Shaded"})).unwrap()["name"].as_str().unwrap().to_string();
+        let second = s.execute("style.cell.duplicate", &json!({"name": "Shaded"})).unwrap()["name"].as_str().unwrap().to_string();
+        let named = s.execute("style.cell.duplicate", &json!({"name": "Shaded", "to": "Dark"})).unwrap()["name"].as_str().unwrap().to_string();
+        assert!(first != second && first != "Shaded" && second != "Shaded", "{first} {second}");
+        assert_eq!(named, "Dark");
+        let cells = s.doc().unwrap().doc.styles.cell.clone();
+        for n in [&first, &second, &named] {
+            let c = cells.iter().find(|c| c.name == *n).unwrap();
+            assert_eq!((c.fill.as_deref(), c.insets), (Some("[Black]"), Some([6.0; 4])), "{n}");
+        }
+        s.execute("style.table.create", &json!({"name": "Ruled", "border": {"weight": 2, "color": "[Black]"}})).unwrap();
+        let copy = s.execute("style.table.duplicate", &json!({"name": "Ruled"})).unwrap()["name"].as_str().unwrap().to_string();
+        let tables = s.doc().unwrap().doc.styles.table.clone();
+        assert_eq!(tables.iter().find(|t| t.name == copy).unwrap().border, tables.iter().find(|t| t.name == "Ruled").unwrap().border);
+        for (id, bad) in [
+            ("style.cell.duplicate", json!({"name": "Nope"})),
+            ("style.cell.duplicate", json!({})),
+            ("style.cell.duplicate", json!({"name": "Shaded", "to": "[None]"})),
+            ("style.table.duplicate", json!({"name": "Nope"})),
+        ] {
+            assert!(s.execute(id, &bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
