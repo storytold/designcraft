@@ -6742,6 +6742,21 @@ fn toc_style_of_older_exports_is_not_a_saved_style() {
     assert_eq!(d.tocs.iter().map(|t| t.style.as_deref()).collect::<Vec<_>>(), [None]);
 }
 
+/// A TOC style another program saved under the name "Table of Contents" has the id older exports
+/// used, but with the default style beside it it is a saved style the table was made from.
+#[test]
+fn toc_style_named_table_of_contents_beside_the_default_is_a_saved_style() {
+    let own = TOC_STYLES
+        .replace("TOCStyle/$ID/DefaultTOCStyleName", "TOCStyle/Table of Contents")
+        .replace(r#"Name="$ID/DefaultTOCStyleName""#, r#"Name="Table of Contents""#);
+    let own = own.split_once("<TOCStyle ").unwrap().1.replace("</idPkg:Styles>", "");
+    let styles = TOC_STYLES.replace("</idPkg:Styles>", &format!("<TOCStyle {own}</idPkg:Styles>"));
+    let story = TOC_STORY.replace("TOCStyle/$ID/DefaultTOCStyleName", "TOCStyle/Table of Contents");
+    let d = import_idml(&fixture_with_table_styles(&styles, &story)).unwrap();
+    assert_eq!(d.toc_styles.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Table of Contents"]);
+    assert_eq!(d.tocs.iter().map(|t| t.style.as_deref()).collect::<Vec<_>>(), [Some("Table of Contents")]);
+}
+
 #[test]
 fn toc_style_entries_fall_back_on_malformed_and_unsupported_values() {
     let long = "x".repeat(65);

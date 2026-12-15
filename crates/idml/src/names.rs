@@ -156,8 +156,8 @@ pub const MAX_FOOTNOTE_MARKS_LABEL: usize =
 /// made for one table of contents' own settings rather than from a saved TOC style. Its value is
 /// the saved TOC style that table was made from, or empty.
 pub const GENERATED_TOC_STYLE_LABEL: &str = "designcraft.generatedTocStyle";
-/// The TOC style older exports wrote for the document's one table of contents, unlabelled: it
-/// imports as the default TOC style.
+/// The TOC style older exports wrote for the document's one table of contents, unlabelled and
+/// alone in the file: it imports as the default TOC style.
 pub const OLD_GENERATED_TOC_STYLE_ID: &str = "TOCStyle/Table of Contents";
 
 pub const PARA_BUILTINS: &[(&str, &str)] = &[("[No Paragraph Style]", "$ID/[No paragraph style]"), ("[Basic Paragraph]", "$ID/NormalParagraphStyle")];

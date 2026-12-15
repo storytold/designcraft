@@ -611,6 +611,40 @@ pub(crate) fn default_tiff_page(bytes: &[u8]) -> Option<craft_image_codecs::Tiff
     (page < info.pages.len()).then(|| info.pages.swap_remove(page))
 }
 
+/// A Photoshop document in CMYK mode: [`decode_cmyk_psd`] keeps its inks, which [`decode_rgba`]
+/// converts to RGB.
+pub fn is_cmyk_psd(bytes: &[u8]) -> bool {
+    psd::is_cmyk(bytes)
+}
+
+/// The ink values (0 = no ink) of a CMYK Photoshop document's composite, with straight alpha;
+/// `None` for other modes or a damaged file.
+pub fn decode_cmyk_psd(bytes: &[u8]) -> Option<CmykRaster> {
+    psd::decode_cmyk(bytes)
+}
+
+/// A grey or duotone Photoshop document's composite with its own grey values (its profile not
+/// applied, unlike [`decode_rgba`]) and the embedded profile; `None` for other modes or a
+/// document without a profile.
+pub fn decode_grey_psd_with_profile(bytes: &[u8]) -> Option<(image::RgbaImage, Vec<u8>)> {
+    psd::decode_grey_with_profile(bytes)
+}
+
+/// The ink values (0 = no ink) of a CMYK or YCCK JPEG; `None` for other JPEGs and anything that
+/// doesn't decode.
+pub fn decode_cmyk_jpeg(bytes: &[u8]) -> Option<CmykRaster> {
+    if !is_cmyk_jpeg(bytes) || too_large_to_decode(bytes) {
+        return None;
+    }
+    let image = craft_image_codecs::decode_with(bytes, &decode_options()).ok()?;
+    image.layout().is_cmyk().then(|| cmyk_raster(&image)).flatten()
+}
+
+/// A JPEG whose pixels are CMYK (or YCCK): four inks, which the `image` crate turns into RGB.
+pub fn is_cmyk_jpeg(bytes: &[u8]) -> bool {
+    jpeg::is_cmyk(bytes)
+}
+
 /// A TIFF whose pixels are CMYK (PhotometricInterpretation Separated, four inks).
 pub fn is_cmyk_tiff(bytes: &[u8]) -> bool {
     default_tiff_page(bytes).is_some_and(|page| page.photometric == Some(5) && matches!(page.samples_per_pixel, 4 | 5))
