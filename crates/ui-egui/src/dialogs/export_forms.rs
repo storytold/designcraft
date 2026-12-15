@@ -363,6 +363,10 @@ fn print_booklet(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
                 });
             });
             note(ui, &tr("Printer spreads larger than the paper are scaled down to fit, and each is centred on its sheet."));
+            // craft-print can't ask for a paper size per job yet (storytold/craft-libs#4859).
+            if !d.s("destination").is_empty() && !d.s("paper").is_empty() {
+                note(ui, &tr("The printer uses the paper set for it, not this size: set the same paper in its settings."));
+            }
         });
         let status = d.s("status");
         if !status.is_empty() {
@@ -474,6 +478,9 @@ mod tests {
         assert!(command.iter().any(|a| a.ends_with("two-sided-short-edge") || a.ends_with("short-edge")), "{command:?}");
         kit::type_and_commit(&mut h, "Copies:", 0, "0");
         assert!(crate::dialogs::print_booklet_params(kit::draft(&h)).is_err(), "copies must be 1 or more");
+        // The job can't choose the paper, so a chosen paper size says so.
+        kit::pick(&mut h, "Paper Size:", "A4");
+        let _ = h.get_by_label("The printer uses the paper set for it, not this size: set the same paper in its settings.");
     }
 
     /// Regression: EPUB Export Options keeps Split Document and its mode in the same fields, Choose… puts the picked image

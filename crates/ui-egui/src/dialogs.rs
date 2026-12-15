@@ -4037,7 +4037,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 }
             };
             if params["print"] != json!(true) {
-                return crate::menus::print_booklet(app, &params);
+                return crate::menus::print_booklet(app, &params, d);
             }
             let r = match app.run("file.printBooklet", params) {
                 Ok(r) => r,

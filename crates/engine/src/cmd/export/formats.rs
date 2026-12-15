@@ -24,7 +24,12 @@ fn booklet_print_requested(p: &Value) -> Result<bool> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(bad(ID, "`print` must be a boolean")),
     };
-    if print && str_param(p, "path").is_some() {
+    let path = match p.get("path") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(_)) => true,
+        Some(_) => return Err(bad(ID, "`path` must be a string")),
+    };
+    if print && path {
         return Err(bad(ID, "`path` and `print` can't be combined"));
     }
     Ok(print)
@@ -72,6 +77,10 @@ fn print_booklet_impl(s: &mut Session, p: &Value, #[cfg(not(target_arch = "wasm3
     };
     let st = s.doc()?;
     let space_between = p.get("spaceBetween").and_then(Value::as_f64).unwrap_or(0.0);
+    // Past the largest sheet a gap can only collapse the pages to nothing when fitted to a paper.
+    if space_between > 14_400.0 {
+        return Err(bad(ID, "`spaceBetween` is at most 14400 pt"));
+    }
     let paper = booklet_paper(p, &st.doc)?;
     #[cfg(not(target_arch = "wasm32"))]
     let job = if print {
@@ -674,6 +683,10 @@ mod booklet_tests {
         assert!(jobs.is_empty() && r.unwrap()["command"].is_array(), "a dry run submits nothing");
         let (r, jobs) = print(&mut s, json!({"print": true, "path": "/tmp/x.pdf"}));
         assert!(r.is_err() && jobs.is_empty(), "print and path don't combine");
+        let (r, jobs) = print(&mut s, json!({"print": true, "path": 42}));
+        assert!(r.is_err() && jobs.is_empty(), "a path that isn't a string is refused, not ignored");
+        let (r, _) = print(&mut s, json!({"paper": "A4", "spaceBetween": 1e308}));
+        assert!(r.is_err(), "a gap wider than any sheet is refused, not written as empty sheets");
         let (r, jobs) = print(&mut s, json!({}));
         assert!(r.unwrap()["base64"].is_string() && jobs.is_empty(), "without print the booklet is returned");
     }
