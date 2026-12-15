@@ -376,6 +376,42 @@ fn a_pdf_compatible_illustrator_file_places_the_page_asked_for() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Placed PDF Page swaps the page of the selected placement alone, in the same frame and one undo
+/// step; a page the file lacks is refused and changes nothing.
+#[test]
+fn placed_pdf_page_changes_one_placement_in_place_and_refuses_a_missing_page() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    let b64 = s.execute("file.exportPdf", &json!({})).unwrap()["base64"].as_str().unwrap().to_string();
+    let mut t = Session::new();
+    t.execute("file.new", &json!({})).unwrap();
+    let place =
+        |t: &mut Session, x: u32| t.execute("file.place", &json!({"base64": b64, "name": "a.pdf", "x": x, "y": 30})).unwrap()["id"].as_u64().unwrap();
+    let (first, second) = (place(&mut t, 20), place(&mut t, 300));
+    let shown = |t: &Session, id: u64| {
+        let d = &t.doc().unwrap().doc;
+        d.assets[&d.item(ItemId(id)).unwrap().graphic().unwrap().asset].page
+    };
+    let bounds = t.doc().unwrap().doc.item(ItemId(first)).unwrap().bounds();
+    let info = t.execute("object.pdfPageInfo", &json!({"id": first})).unwrap();
+    assert_eq!((info["page"].as_u64(), info["pages"].as_u64()), (Some(1), Some(2)));
+
+    let before = (t.doc().unwrap().revision, t.doc().unwrap().history.undo.len());
+    for page in [0, 3] {
+        assert!(t.execute("object.pdfPage", &json!({"ids": [first], "page": page})).is_err());
+    }
+    assert!(t.execute("object.pdfPage", &json!({"ids": [first], "page": 2, "crop": "nope"})).is_err());
+    assert_eq!((t.doc().unwrap().revision, t.doc().unwrap().history.undo.len()), before, "a refusal changes nothing");
+
+    t.execute("object.pdfPage", &json!({"ids": [first], "page": 2})).unwrap();
+    assert_eq!((shown(&t, first), shown(&t, second)), (1, 0));
+    assert_eq!(t.doc().unwrap().doc.item(ItemId(first)).unwrap().bounds(), bounds);
+    let links = t.execute("links.list", &json!({})).unwrap();
+    assert!(links.as_array().unwrap().iter().any(|l| l["pdfPage"] == 2), "links.list reports the page shown");
+    t.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(shown(&t, first), 0);
+}
+
 /// IDML says which page of a placed PDF shows and which box its graphic spans, so InDesign opens
 /// it at the same size and position; importing it back gives the same page, crop and geometry.
 #[test]
