@@ -979,6 +979,21 @@ fn a_modified_link_is_updated_undoably() {
     assert_eq!(row(&mut s, id)["status"], "modified");
 }
 
+/// A linked text file's use carries its page's number too, so the Links panel can order text and graphics by page.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_linked_text_use_carries_its_page_index() {
+    let dir = TempDir::new("text-page-index");
+    let path = dir.0.join("note.txt");
+    std::fs::write(&path, "One").unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.place", &json!({"path": path.to_string_lossy(), "link": true, "rect": [72, 72, 300, 200]})).unwrap();
+    let rows = s.execute("links.list", &json!({})).unwrap();
+    let text = rows.as_array().unwrap().iter().find(|r| r["story"].is_u64()).unwrap();
+    assert_eq!(text["uses"][0]["pageIndex"], 0);
+}
+
 /// Update with no target reloads every modified link and leaves the others, in one undo step.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
