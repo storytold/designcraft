@@ -15,6 +15,7 @@ pub mod breaker;
 mod cache;
 pub mod grep;
 mod grid;
+pub mod hidden;
 pub mod hyphen;
 pub mod kenten;
 mod mojikumi;
@@ -45,6 +46,7 @@ use designcraft_doc::{
 };
 use designcraft_fonts::{FontDb, ScopedFonts};
 use designcraft_geom::{Affine, Point, Rect};
+use unicode_script::UnicodeScript;
 
 use crate::breaker::{Break, Spacing};
 pub use crate::cache::{Cache, ShownOn};
@@ -174,6 +176,9 @@ pub struct PlacedGlyph {
     /// It carries the first character's offset and no length, so anything selecting glyphs by
     /// byte range has to leave it out or it reaches text outside the range.
     pub list_label: bool,
+    /// The stand-in of one character of hidden conditional text or a tracked deletion (see
+    /// [`shape::Glyph::hidden_text`]); a typed U+2060 is not one.
+    pub hidden_text: bool,
 }
 
 impl PlacedGlyph {
@@ -312,6 +317,9 @@ pub struct Line {
     /// The drop cap a paragraph's first line starts with (its first glyphs, set down to a later
     /// line's baseline).
     pub drop_cap: Option<DropCapBox>,
+    /// How far the line's text is moved in for a drop cap beside it, the drop cap's own line
+    /// included; 0 for every other line.
+    pub cap_indent: f64,
 }
 
 /// Where a drop cap sits (frame inner space).
@@ -1110,16 +1118,11 @@ fn rect_ring(r: Rect) -> Vec<Vec<Point>> {
     vec![vec![Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1), Point::new(r.x0, r.y0)]]
 }
 
-/// An Alpha Channel contour around an image with no pixel more opaque than the threshold leaves
-/// the text alone (the exclusion's mode becomes None).
+/// An Alpha Channel or Detect Edges contour around an image with no pixel past the threshold
+/// leaves the text alone (the exclusion's mode becomes None).
 fn is_empty_alpha_wrap(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap) -> bool {
-    wrap.mode == WrapMode::Contour
-        && wrap.contour == designcraft_doc::ContourType::AlphaChannel
-        && wrap.path.is_none()
-        && it
-            .graphic()
-            .and_then(|g| doc.alpha_outline(g.asset, wrap.alpha_threshold))
-            .is_some_and(|o| o.width > 0 && o.height > 0 && o.outer.subpaths.is_empty())
+    wrap.path.is_none()
+        && it.graphic().and_then(|g| doc.wrap_outline(g.asset, wrap)).is_some_and(|o| o.width > 0 && o.height > 0 && o.outer.subpaths.is_empty())
 }
 
 fn nothing_visible_wraps_nothing(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap, mut e: Exclusion) -> Exclusion {
@@ -1261,15 +1264,14 @@ impl Outline {
 
 /// The outline a contour wrap of `kind` around frame `it` follows. Bounding Box follows the part
 /// of the placed graphic the frame shows; Same As Clipping follows the graphic's clipping path
-/// when it has one; Alpha Channel follows the image's traced outline when the engine has traced
-/// one, within the graphic's clipping path too; detected edges and image paths follow the frame's
+/// when it has one; Alpha Channel and Detect Edges follow the image's traced outline when the
+/// engine has traced one, within the graphic's clipping path too; image paths follow the frame's
 /// path (as other frames do).
 fn contour_path(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap) -> Outline {
     let frame = designcraft_geom::corners::apply(&it.path, &it.corners);
     let kind = wrap.contour;
-    if kind == designcraft_doc::ContourType::AlphaChannel
-        && let Some(g) = it.graphic()
-        && let Some(o) = doc.alpha_outline(g.asset, wrap.alpha_threshold)
+    if let Some(g) = it.graphic()
+        && let Some(o) = doc.wrap_outline(g.asset, wrap)
         && o.width > 0
         && o.height > 0
     {
@@ -3300,6 +3302,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 hj: hj_severity(ratio, pp.word_space_min, pp.word_space_max),
                 keep_violation: false,
                 drop_cap: drop_box,
+                cap_indent: beside.unwrap_or(0.0),
             });
             let placed_notes = !line_notes.is_empty();
             for k in line_notes {
@@ -6625,6 +6628,7 @@ fn tab_leader(tab: &Glyph, leader: &str, x: f64, w: f64, origin: f64, out: &mut 
                 // starting at the first text character swept the leader positions into its
                 // rectangle (noted in review).
                 list_label: tab.list_label,
+                hidden_text: false,
                 rendered_char: '\t',
                 face: tab.face,
                 gid,
@@ -6787,7 +6791,8 @@ fn place(g: &Glyph, x: f64) -> PlacedGlyph {
         || g.ch == shape::SOFT_HYPHEN
         || g.ch == shape::HIDDEN);
     PlacedGlyph {
-        rendered_char: g.rendered_char,
+        // Hidden conditional text keeps its characters' bytes; its stand-in says it is hidden.
+        rendered_char: if g.ch == shape::HIDDEN { shape::HIDDEN } else { g.rendered_char },
         face: g.face,
         gid: g.gid,
         x: x + g.dx,
@@ -6801,6 +6806,7 @@ fn place(g: &Glyph, x: f64) -> PlacedGlyph {
         generated_text: g.generated_text.clone(),
         visible,
         list_label: g.list_label,
+        hidden_text: g.hidden_text,
         upright: g.upright,
         tcy: g.tcy,
         rtl: false,
@@ -6856,6 +6862,20 @@ struct DropCap {
     cap: f64,
 }
 
+/// Measure the top of the horizontal stroke at the glyph's centre so that serifs don't count.
+fn drop_cap_stroke_top(outline: &designcraft_geom::kurbo::BezPath) -> Option<f64> {
+    use designcraft_geom::kurbo::{Line, ParamCurve as _};
+
+    let ink = designcraft_geom::Shape::bounding_box(outline);
+    let x = (ink.x0 + ink.x1) / 2.0;
+    let column = Line::new((x, ink.y0 - 1.0), (x, ink.y1 + 1.0));
+    outline
+        .segments()
+        .flat_map(|seg| seg.intersect_line(column).into_iter().map(move |hit| seg.eval(hit.segment_t).y))
+        .filter(|y| y.is_finite())
+        .min_by(f64::total_cmp)
+}
+
 /// Take the drop cap (the glyphs before byte `end`) off the front of a paragraph's glyphs and scale
 /// it so its cap height reaches from the first line's cap height down to line `lines`' baseline,
 /// measured in the leading and cap height of the text after it: the size of a cap set at that text's
@@ -6887,15 +6907,47 @@ fn split_drop_cap(
     let spaces = glyphs.iter().take_while(|g| g.is_space()).count();
     let mut after: Vec<Glyph> = glyphs.drain(..spaces).collect();
     let end = after.last().map_or(end, |g| g.byte.saturating_add(g.len).max(end));
+    let is_hebrew = |glyphs: &[Glyph]| glyphs.iter().find(|g| g.ch.is_alphabetic()).is_some_and(|g| g.ch.script() == unicode_script::Script::Hebrew);
+    let hebrew = is_hebrew(&dc);
+    let body_hebrew = is_hebrew(glyphs);
+    // A glyph's Hebrew top-stroke height, if its face has a ה to measure.
+    let stroke = |g: &Glyph| {
+        let gid = g.face.glyph_for('ה');
+        if gid == 0 {
+            return None;
+        }
+        // Outlines are y-down in font units; cap heights are positive points.
+        let outline = db.outline(g.face.get(), gid);
+        if let Some(measured) = drop_cap_stroke_top(&outline).map(|y| -y * g.sy).filter(|h| h.is_finite() && *h > 0.0) {
+            return Some(measured);
+        }
+        let ink = designcraft_geom::Shape::bounding_box(&*outline);
+        let measured = -ink.y0 * g.sy;
+        (measured.is_finite() && measured > 0.0).then_some(measured)
+    };
+    let height = |g: &Glyph, hebrew: bool| if hebrew { stroke(g).unwrap_or(g.cap) } else { g.cap };
+    // The tallest glyph's height and point size. In a Hebrew run, glyphs from a face without ה
+    // (such as a quote from a Latin-only font) don't count while another glyph can be measured.
+    let tallest = |glyphs: &[Glyph], hebrew: bool| {
+        let measured = hebrew && glyphs.iter().any(|g| stroke(g).is_some());
+        glyphs.iter().filter(|g| !measured || stroke(g).is_some()).fold((0.0, 0.0), |(c, s), g| {
+            let h = height(g, hebrew);
+            if h > c { (h, g.size) } else { (c, s) }
+        })
+    };
     let body = glyphs.iter().find(|g| g.len > 0 && g.cap > 0.0);
-    let (lead, cap, body_size) = body.map_or((base_leading, base_cap, None), |g| (g.leading, g.cap, Some(g.size)));
+    let reference = if body_hebrew { glyphs.iter().find(|g| g.len > 0 && g.cap > 0.0 && g.ch.is_alphabetic()).or(body) } else { body };
+    let lead = body.map_or(base_leading, |g| g.leading);
+    // The size ratio compares the drop cap with the glyph its height is measured on.
+    let body_size = reference.map(|g| g.size);
+    let cap = reference.map_or(base_cap, |g| height(g, body_hebrew));
     let lead = match grid.map(|inc| (lead / inc - 1e-6).ceil().max(1.0) * inc) {
         Some(pitch) if pitch.is_finite() && pitch > 0.0 => pitch,
         _ => lead,
     };
     let drop = (lines - 1) as f64 * lead;
     // The cap's tallest glyph sets its height; its point size over the body's scales the fit.
-    let (own, own_size) = dc.iter().fold((0.0, 0.0), |(c, s), g| if g.cap > c { (g.cap, g.size) } else { (c, s) });
+    let (own, own_size) = tallest(&dc, hebrew);
     let ratio = match body_size {
         Some(b) if b > 0.0 && own_size > 0.0 && (own_size / b).is_finite() => own_size / b,
         _ => 1.0,
@@ -6941,8 +6993,9 @@ fn split_drop_cap(
         x += dc.get(i).map_or(0.0, |g| g.adv);
     }
     let width = dc.iter().map(|g| g.adv).sum();
+    // Measured before the spaces join: in a Hebrew run a space whose face has ה would set the height.
+    let cap = tallest(&dc, hebrew).0;
     dc.append(&mut after);
-    let cap = dc.iter().map(|g| g.cap).fold(0.0, f64::max);
     Some(DropCap { glyphs: dc, end, lines, width, drop, lsb, cap })
 }
 
@@ -6953,7 +7006,7 @@ impl DropCap {
     }
 }
 
-/// The drop cap's glyphs set from `at` (right to left: mirrored, its first character on the right).
+/// The drop cap's glyphs set from `at` (right to left: mirrored cluster by cluster, its first character on the right).
 fn place_drop_cap(dc: &DropCap, at: f64, rtl: bool) -> Vec<PlacedGlyph> {
     let mut x = at;
     // Right to left, the edge the next letter ends at and the tracking of the letter before it in
@@ -6961,21 +7014,29 @@ fn place_drop_cap(dc: &DropCap, at: f64, rtl: bool) -> Vec<PlacedGlyph> {
     let mut right = at + dc.width;
     let mut carried = 0.0;
     let mut out = Vec::with_capacity(dc.glyphs.len());
-    for g in &dc.glyphs {
-        let (pen, adv) = if rtl {
-            let adv = g.adv - g.track + carried;
-            carried = g.track;
+    for cluster in dc.glyphs.chunk_by(|a, b| a.byte == b.byte && a.bidi_offset == b.bidi_offset) {
+        let w: f64 = cluster.iter().map(|g| g.adv).sum();
+        let track: f64 = cluster.iter().map(|g| g.track).sum();
+        let (mut pen, adv) = if rtl {
+            let adv = w - track + carried;
+            carried = track;
             right -= adv;
             (right, adv)
         } else {
-            (x, g.adv)
+            (x, w)
         };
-        let mut p = place(g, pen);
-        p.adv = adv;
-        p.y += dc.drop;
-        p.rtl = rtl;
-        out.push(p);
-        x += g.adv;
+        for (i, g) in cluster.iter().enumerate() {
+            let mut p = place(g, pen);
+            // The cluster's first glyph takes the tracking moved to the left of the cluster.
+            if i == 0 {
+                p.adv = g.adv + adv - w;
+            }
+            p.y += dc.drop;
+            p.rtl = rtl;
+            out.push(p);
+            pen += g.adv;
+        }
+        x += w;
     }
     out
 }
