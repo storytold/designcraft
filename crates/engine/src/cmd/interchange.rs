@@ -879,7 +879,7 @@ mod tests {
     fn a_glyph_bullet_opens_as_the_character_of_that_glyph() {
         let gid = designcraft_fonts::FontDb::global().face("Source Serif 4", "Regular").glyph_for('§');
         assert_ne!(gid, 0);
-        let (d, warnings) = import_report(&with_glyph_bullet("Source Serif 4", gid), None).unwrap();
+        let (d, warnings) = import_report(&with_glyph_bullet("Source Serif 4", gid).unwrap(), None).unwrap();
         let (p, _) = d.styles.resolve_para_style("Arrow");
         assert_eq!((p.bullet_char.as_str(), p.bullet_font.as_str()), ("§", "Source Serif 4"));
         assert!(!warnings.iter().any(|w| w.contains("bullet glyph")), "{warnings:?}");
@@ -897,7 +897,7 @@ mod tests {
         std::fs::create_dir_all(dir.join(designcraft_fonts::DOCUMENT_FONTS_FOLDER)).unwrap();
         std::fs::write(dir.join(designcraft_fonts::DOCUMENT_FONTS_FOLDER).join("arrows.ttf"), font).unwrap();
         let package = dir.join("x.idml");
-        std::fs::write(&package, with_glyph_bullet(family, gid)).unwrap();
+        std::fs::write(&package, with_glyph_bullet(family, gid).unwrap()).unwrap();
 
         let mut s = Session::new();
         s.execute("file.openIdml", &json!({"path": package.to_string_lossy()})).unwrap();
@@ -908,28 +908,29 @@ mod tests {
 
     /// A new document's IDML with a paragraph style "Arrow" whose bullet is glyph `gid` of
     /// `family` (Regular), as InDesign stores a bullet from a symbol font.
-    fn with_glyph_bullet(family: &str, gid: u32) -> Vec<u8> {
+    fn with_glyph_bullet(family: &str, gid: u32) -> std::result::Result<Vec<u8>, Box<dyn std::error::Error>> {
         use std::io::{Read, Write};
         let mut session = Session::new();
-        session.execute("file.new", &json!({})).unwrap();
-        let idml = designcraft_idml::export_idml(&session.doc().unwrap().doc);
+        session.execute("file.new", &json!({}))?;
+        let idml = designcraft_idml::export_idml(&session.doc()?.doc);
         let style = format!(
             r#"<ParagraphStyle Self="ParagraphStyle/Arrow" Name="Arrow" BulletsAndNumberingListType="BulletList"><Properties><BulletChar BulletCharacterType="GlyphWithFont" BulletCharacterValue="{gid}"/><BulletsFont type="string">{family}</BulletsFont><BulletsFontStyle type="string">Regular</BulletsFontStyle></Properties></ParagraphStyle></RootParagraphStyleGroup>"#
         );
-        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(idml)).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(idml))?;
         let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         for i in 0..zip.len() {
-            let mut f = zip.by_index(i).unwrap();
+            let mut f = zip.by_index(i)?;
             let mut part = String::new();
-            f.read_to_string(&mut part).unwrap();
-            if f.name().unwrap() == "Resources/Styles.xml" {
+            f.read_to_string(&mut part)?;
+            let name = f.name()?.to_string();
+            if name == "Resources/Styles.xml" {
                 assert!(part.contains("</RootParagraphStyleGroup>"));
                 part = part.replace("</RootParagraphStyleGroup>", &style);
             }
-            out.start_file(f.name().unwrap(), zip::write::SimpleFileOptions::default()).unwrap();
-            out.write_all(part.as_bytes()).unwrap();
+            out.start_file(name, zip::write::SimpleFileOptions::default())?;
+            out.write_all(part.as_bytes())?;
         }
-        out.finish().unwrap().into_inner()
+        Ok(out.finish()?.into_inner())
     }
 
     #[test]
