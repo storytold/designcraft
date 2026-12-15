@@ -338,8 +338,10 @@ fn export_with_form_fields(
         }
         page.finish();
     }
+    let mut catalog_language = None;
     if let Some(info) = info {
         let language = ex.languages.document(doc);
+        catalog_language = language;
         if let Some(language) = language {
             pdf.set_metadata(with_language(&info, language));
         }
@@ -375,6 +377,13 @@ fn export_with_form_fields(
     }
     if opts.standard == Standard::PdfX1a {
         bytes = crate::pdfx1a::flatten_x1a(&bytes, opts.flatten_dpi, &page_graphics(doc, &sheets), &mut warnings)?;
+        if let Some(language) = catalog_language {
+            // The flattener writes a new catalog, without the language set above.
+            match crate::transitions::catalog_language(&bytes, language) {
+                Some(b) => bytes = b,
+                None => warnings.push("the PDF document language couldn't be set".into()),
+            }
+        }
     }
     if display_doc_title {
         // Apply after standard conversion too: PDF/X-1a writes a new catalog when flattening.

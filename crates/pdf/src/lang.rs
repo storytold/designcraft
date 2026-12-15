@@ -55,8 +55,10 @@ fn finish(paras: &mut Vec<Option<&'static str>>, para: Option<usize>, counts: &m
     counts.clear();
 }
 
+/// The language with the most characters. One with none (a list label's, say) is no language of
+/// the text: it must not stand in for the fallback.
 fn most(counts: &BTreeMap<&'static str, usize>) -> Option<&'static str> {
-    counts.iter().max_by_key(|(_, n)| **n).map(|(tag, _)| *tag)
+    counts.iter().filter(|(_, n)| **n > 0).max_by_key(|(_, n)| **n).map(|(tag, _)| *tag)
 }
 
 /// How many characters of `text` the glyph stands for. A list label stands for none: its glyphs

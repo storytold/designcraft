@@ -127,3 +127,59 @@ fn a_grep_style_over_a_whole_paragraph_sets_that_paragraphs_language() {
     assert!(!pdf.contains("/Lang(fr-FR)>>BDC"), "its runs inherit from it");
     assert!(!pdf.contains("/Lang(en-US)"), "nothing is English");
 }
+
+/// A tagged export of `d` as `standard`, as bytes.
+fn tagged_as(d: &Document, standard: designcraft_pdf::Standard) -> Vec<u8> {
+    export_pdf(d, &Cache::new(), &PdfOptions { tagged: true, compress: false, standard, ..PdfOptions::default() }).unwrap()
+}
+
+/// The `/Lang` the catalog of `bytes` has.
+fn catalog_language(bytes: &[u8]) -> Option<String> {
+    let squeezed: String = String::from_utf8_lossy(bytes).chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    // An incremental update repeats the catalog: the last one counts.
+    let catalog = squeezed.split("endobj").filter(|object| object.contains("/Type/Catalog")).last()?;
+    let at = catalog.find("/Lang(")? + "/Lang(".len();
+    Some(catalog[at..].split(')').next()?.to_string())
+}
+
+#[test]
+fn the_catalog_keeps_its_language_through_pdfx1a_and_the_other_standards() {
+    let (d, _) = english("Das ist ein deutscher Absatz, lang genug für eine Sprache.");
+    let mut d = d;
+    let sid = *d.stories.keys().next().unwrap();
+    let len = d.story_mut(sid).unwrap().len();
+    d.story_mut(sid).unwrap().format_chars(0..len, |f| f.over.language = Some("de-DE".into()));
+    for standard in
+        [designcraft_pdf::Standard::None, designcraft_pdf::Standard::PdfA2b, designcraft_pdf::Standard::PdfX4, designcraft_pdf::Standard::PdfX1a]
+    {
+        let bytes = tagged_as(&d, standard);
+        assert_eq!(catalog_language(&bytes).as_deref(), Some("de-DE"), "{standard:?}");
+        if standard == designcraft_pdf::Standard::PdfX1a {
+            assert_eq!(designcraft_pdf::check_pdfx1a(&bytes), Vec::<String>::new(), "still PDF/X-1a with the language put back");
+        }
+    }
+}
+
+#[test]
+fn a_list_label_in_another_language_does_not_outvote_untagged_text() {
+    // German by default; the numbered paragraph style is English, and its text is [No Language].
+    let text = "Ein Absatz ohne Sprache, nur die Nummer davor ist englisch.";
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(50.0, 50.0, 500.0, 400.0), lid, text, ParaFormat::default()).unwrap();
+    let styles = d.styles_mut();
+    styles.paragraph.iter_mut().find(|s| s.name == designcraft_doc::story::BASIC_PARAGRAPH).unwrap().chars.language = Some("de-DE".into());
+    styles.paragraph.push(designcraft_doc::ParagraphStyle {
+        name: "Numbered".into(),
+        based_on: None,
+        next_style: None,
+        para: designcraft_doc::ParaAttrs { list_type: Some(designcraft_doc::ListType::Numbers), ..Default::default() },
+        chars: designcraft_doc::CharAttrs { language: Some("en-US".into()), ..Default::default() },
+        shortcut: String::new(),
+    });
+    let story = d.story_mut(sid).unwrap();
+    story.paras[0].style = "Numbered".into();
+    story.format_chars(0..text.len(), |f| f.over.language = Some("[No Language]".into()));
+    let bytes = tagged_as(&d, designcraft_pdf::Standard::None);
+    assert_eq!(catalog_language(&bytes).as_deref(), Some("de-DE"));
+}
