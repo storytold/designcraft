@@ -254,7 +254,12 @@ fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, host
     let mut spec = FrameSpec {
         id: ItemId(0),
         area: Rect::new(0.0, 0.0, w.max(1.0), 1.0e6),
-        opts: TextFrameOptions { first_baseline: cell.first_baseline, first_baseline_min: cell.first_baseline_min, ..TextFrameOptions::default() },
+        opts: TextFrameOptions {
+            first_baseline: cell.first_baseline,
+            first_baseline_min: cell.first_baseline_min,
+            legacy_first_baseline: host.opts.legacy_first_baseline,
+            ..TextFrameOptions::default()
+        },
         vertical: false,
         exclusions: vec![],
         outline: None,
@@ -399,25 +404,66 @@ pub(crate) fn place_table(
         let cs = (cell.col_span.max(1) as usize).min(nc - c);
         colx[c + cs] - colx[c] - cell.insets[1] - cell.insets[3]
     };
-    // Compose every owner cell.
-    let mut layouts: Vec<Option<CellLayout>> = Vec::with_capacity(nr * nc);
-    for r in 0..nr {
-        for c in 0..nc {
-            if !is_owner(r, c) {
-                layouts.push(None);
-                continue;
+    let measure = |host: &FrameSpec| {
+        // Compose every owner cell.
+        let mut layouts: Vec<Option<CellLayout>> = Vec::with_capacity(nr * nc);
+        for r in 0..nr {
+            for c in 0..nc {
+                if !is_owner(r, c) {
+                    layouts.push(None);
+                    continue;
+                }
+                layouts.push(Some(compose_cell(doc, &table.cells[r * nc + c], cell_w(r, c), &cell_opts, host)));
             }
-            layouts.push(Some(compose_cell(doc, &table.cells[r * nc + c], cell_w(r, c), &cell_opts, host)));
         }
-    }
-    // A fragment set on another page than the host's (the table moved on, or broke across a page)
-    // sets its cells that show their page again, in the frame it is set in, unless the story is
-    // composed for a page. The rows keep the heights measured in the host.
-    let paged: Vec<bool> = (0..nr * nc).map(|i| layouts[i].is_some() && shows_its_page(&table.cells[i].text)).collect();
+        // Row heights.
+        let need = |r: usize, c: usize| -> f64 {
+            let cell = &table.cells[r * nc + c];
+            layouts[r * nc + c].as_ref().map_or(0.0, |l| l.content_h) + cell.insets[0] + cell.insets[2]
+        };
+        let mut heights: Vec<f64> = table
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(r, row)| match row.mode {
+                RowHeightMode::Exactly => row.height.max(0.0),
+                RowHeightMode::AtLeast => {
+                    let content =
+                        (0..nc).filter(|&c| is_owner(r, c) && table.cells[r * nc + c].row_span <= 1).map(|c| need(r, c)).fold(0.0, f64::max);
+                    content.max(row.height)
+                }
+            })
+            .collect();
+        // Row-spanning cells grow the last row they span (unless it is fixed).
+        for r in 0..nr {
+            for c in 0..nc {
+                let cell = &table.cells[r * nc + c];
+                if !is_owner(r, c) || cell.row_span <= 1 {
+                    continue;
+                }
+                let end = (r + cell.row_span as usize).min(nr);
+                let have: f64 = heights[r..end].iter().sum();
+                let n = need(r, c);
+                if n > have
+                    && let Some(i) = (r..end).rev().find(|&i| table.rows[i].mode == RowHeightMode::AtLeast)
+                {
+                    heights[i] += n - have;
+                }
+            }
+        }
+        (layouts, heights)
+    };
+    // Measure once per baseline mode and page side. Page tokens are composed separately below.
+    let context = |frame: &FrameSpec| (frame.opts.legacy_first_baseline, frame.left_page, frame.right_page);
+    let mut measured_at = host;
+    let mut measured = HashMap::new();
+    let mut layout = Arc::new(measure(host));
+    measured.insert(context(host), (host, layout.clone()));
+    let paged: Vec<bool> = (0..nr * nc).map(|i| owners[i] == (i / nc, i % nc) && shows_its_page(&table.cells[i].text)).collect();
     let any_paged = opts.page.is_none() && paged.contains(&true);
-    let relaid_for = |cur: &Cursor, rows: &[(usize, f64, bool)]| -> HashMap<usize, CellLayout> {
+    let relaid_for = |measured_at: &FrameSpec, cur: &Cursor, rows: &[(usize, f64, bool)]| -> HashMap<usize, CellLayout> {
         let frame = &frames[cur.fi];
-        if !any_paged || same_page(host, frame) {
+        if !any_paged || same_page(measured_at, frame) {
             return HashMap::new();
         }
         let mut out = HashMap::new();
@@ -428,40 +474,6 @@ pub(crate) fn place_table(
         }
         out
     };
-    // Row heights.
-    let need = |r: usize, c: usize| -> f64 {
-        let cell = &table.cells[r * nc + c];
-        layouts[r * nc + c].as_ref().map_or(0.0, |l| l.content_h) + cell.insets[0] + cell.insets[2]
-    };
-    let mut heights: Vec<f64> = table
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(r, row)| match row.mode {
-            RowHeightMode::Exactly => row.height.max(0.0),
-            RowHeightMode::AtLeast => {
-                let content = (0..nc).filter(|&c| is_owner(r, c) && table.cells[r * nc + c].row_span <= 1).map(|c| need(r, c)).fold(0.0, f64::max);
-                content.max(row.height)
-            }
-        })
-        .collect();
-    // Row-spanning cells grow the last row they span (unless it is fixed).
-    for r in 0..nr {
-        for c in 0..nc {
-            let cell = &table.cells[r * nc + c];
-            if !is_owner(r, c) || cell.row_span <= 1 {
-                continue;
-            }
-            let end = (r + cell.row_span as usize).min(nr);
-            let have: f64 = heights[r..end].iter().sum();
-            let n = need(r, c);
-            if n > have
-                && let Some(i) = (r..end).rev().find(|&i| table.rows[i].mode == RowHeightMode::AtLeast)
-            {
-                heights[i] += n - have;
-            }
-        }
-    }
     // Row groups that must stay together: end (exclusive) of the group starting at each row.
     let mut group_end: Vec<usize> = (0..nr).map(|r| r + 1).collect();
     {
@@ -486,8 +498,6 @@ pub(crate) fn place_table(
     let header = table.header_rows();
     let footer = table.footer_rows();
     let body_end = nr - footer;
-    let sum = |a: usize, b: usize| heights[a..b].iter().sum::<f64>();
-    let footer_h = sum(body_end, nr);
     let o = &table.options;
     // InDesign measures Space Before from the previous line's baseline (the descenders may hang
     // into it), as it measures text after the table from the table's bottom.
@@ -499,13 +509,13 @@ pub(crate) fn place_table(
     let mut first_frag = true;
     let mut body_placed = 0usize;
     let mut top = y;
-    let place_rows = |rows: std::ops::Range<usize>, y: &mut f64, repeated: bool, frag_rows: &mut Vec<(usize, f64, bool)>| {
+    let place_rows = |heights: &[f64], rows: std::ops::Range<usize>, y: &mut f64, repeated: bool, frag_rows: &mut Vec<(usize, f64, bool)>| {
         for r in rows {
             frag_rows.push((r, *y, repeated));
             *y += heights[r];
         }
     };
-    place_rows(0..header, &mut y, false, &mut frag_rows);
+    place_rows(&layout.1, 0..header, &mut y, false, &mut frag_rows);
     // Table rows do not add story footnotes; cell-local notes are composed separately.
     let column_reserve = |notes: &mut crate::notes::Notes, cur: &Cursor, col: Rect| {
         let note_w = notes.area(&cols[cur.fi], cur.col).map_or(col.width(), |a| a.width());
@@ -515,6 +525,7 @@ pub(crate) fn place_table(
     let mut reserve = column_reserve(notes, cur, col);
     let mut r = header;
     loop {
+        let footer_h: f64 = layout.1[body_end..nr].iter().sum();
         let bottom = col.y1 - reserve;
         if r >= body_end {
             // A table with no body rows still has to fit its header and footer rows inside the column.
@@ -523,12 +534,12 @@ pub(crate) fn place_table(
             }
         } else {
             let ge = group_end[r].min(body_end).max(r + 1);
-            let gh = sum(r, ge);
+            let gh: f64 = layout.1[r..ge].iter().sum();
             // A non-final fragment without repeating footers does not emit the footer rows;
             // every other fragment must keep its footer rows inside the column too.
             let need_footer = if o.repeat_footer || ge == body_end { footer_h } else { 0.0 };
             if y + gh + need_footer <= bottom + 0.01 {
-                place_rows(r..ge, &mut y, false, &mut frag_rows);
+                place_rows(&layout.1, r..ge, &mut y, false, &mut frag_rows);
                 body_placed += 1;
                 r = ge;
                 continue;
@@ -537,22 +548,22 @@ pub(crate) fn place_table(
         // Continue in the next column / frame.
         if body_placed > 0 {
             if o.repeat_footer {
-                place_rows(body_end..nr, &mut y, true, &mut frag_rows);
+                place_rows(&layout.1, body_end..nr, &mut y, true, &mut frag_rows);
             }
-            let relaid = relaid_for(cur, &frag_rows);
+            let relaid = relaid_for(measured_at, cur, &frag_rows);
             emit(
                 table,
                 anchor,
                 pi,
                 &frag_rows,
-                &heights,
+                &layout.1,
                 &colx,
                 col.x0 + x_off,
                 top,
                 y,
                 first_frag,
                 false,
-                (&layouts, &relaid),
+                (&layout.0, &relaid),
                 &owners,
                 cur,
                 col,
@@ -566,6 +577,12 @@ pub(crate) fn place_table(
             return false;
         }
         col = col_rect(cur);
+        let destination = &frames[cur.fi];
+        if context(measured_at) != context(destination) {
+            let (frame, rows) = measured.entry(context(destination)).or_insert_with(|| (destination, Arc::new(measure(destination))));
+            measured_at = *frame;
+            layout = rows.clone();
+        }
         reserve = column_reserve(notes, cur, col);
         y = col.y0;
         top = y;
@@ -573,14 +590,14 @@ pub(crate) fn place_table(
         body_placed = 0;
         // Headers: the first fragment's header moves along; later ones repeat it.
         if was_first {
-            place_rows(0..header, &mut y, false, &mut frag_rows);
+            place_rows(&layout.1, 0..header, &mut y, false, &mut frag_rows);
         } else if o.repeat_header {
-            place_rows(0..header, &mut y, true, &mut frag_rows);
+            place_rows(&layout.1, 0..header, &mut y, true, &mut frag_rows);
         }
     }
-    place_rows(body_end..nr, &mut y, false, &mut frag_rows);
-    let relaid = relaid_for(cur, &frag_rows);
-    emit(table, anchor, pi, &frag_rows, &heights, &colx, col.x0 + x_off, top, y, first_frag, true, (&layouts, &relaid), &owners, cur, col, out);
+    place_rows(&layout.1, body_end..nr, &mut y, false, &mut frag_rows);
+    let relaid = relaid_for(measured_at, cur, &frag_rows);
+    emit(table, anchor, pi, &frag_rows, &layout.1, &colx, col.x0 + x_off, top, y, first_frag, true, (&layout.0, &relaid), &owners, cur, col, out);
     cur.last_baseline = Some(y);
     cur.last_descent = 0.0;
     cur.pending = o.space_after;

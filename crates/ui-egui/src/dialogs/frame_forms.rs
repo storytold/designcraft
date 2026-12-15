@@ -406,6 +406,7 @@ fn baseline_page(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
         GroupBox::new(tr("First Baseline"), None).id_salt("frame_baseline_first_box").show(ui, |ui, _| {
             FieldGroup::new(tr("First Baseline")).id_salt("frame_baseline_first").show(ui, |ui, _| {
                 field(ui, &tr("Offset:"), "offset", |ui| select(ui, d, "firstBaseline", &tr("Offset:"), &offsets, true));
+                check(ui, d, "legacyFirstBaseline", &tr("Use legacy first-baseline metrics"), true);
                 field(ui, &tr("Min:"), "minimum", |ui| {
                     text(ui, d, "firstBaselineMin", &tr("Min:"), true);
                 });
@@ -750,6 +751,8 @@ mod tests {
         assert!(dialog(&h).b("columnRule"));
 
         click(&mut h, Role::ListItem, "Baseline Options");
+        click(&mut h, Role::CheckBox, "Use legacy first-baseline metrics");
+        assert!(dialog(&h).b("legacyFirstBaseline"));
         click(&mut h, Role::CheckBox, "Use Custom Baseline Grid");
         type_in(&mut h, Role::TextInput, "Increment Every:", "14 pt");
         assert!(dialog(&h).b("customGrid"));
@@ -771,12 +774,15 @@ mod tests {
         assert_eq!(p["inset"], json!([6.0, 6.0, 6.0, 6.0]));
         assert_eq!(p["columnRule"], true);
         assert_eq!(p["baselineGrid"]["increment"], 14.0);
+        assert_eq!(p["legacyFirstBaseline"], true);
         assert_eq!((&p["autoSize"], &p["autoSizeReference"], &p["useMinimumHeight"]), (&json!("heightOnly"), &json!("bottomRight"), &json!(true)));
         let o = frame_options(&h, id);
+        assert!(o.legacy_first_baseline);
         assert_eq!((o.column_width, o.inset, o.column_rule), (100.0, [6.0; 4], true));
         assert_eq!(undo_steps(&h), undo + 1, "one undo step");
         h.state_mut().run("edit.undo", json!({})).unwrap();
         let o = frame_options(&h, id);
+        assert!(!o.legacy_first_baseline);
         assert_eq!((o.column_rule, o.inset), (false, [0.0; 4]), "Undo takes the whole dialog back");
     }
 

@@ -1281,10 +1281,10 @@ dependencies = [
 [[package]]
 name = "craft-designcraft-format"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c#586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c"
+source = "git+https://github.com/ForestParks/craft-libs?rev=a688b16be6912257228127cb4bf7c8bd5f0f6178#a688b16be6912257228127cb4bf7c8bd5f0f6178"
 dependencies = [
  "craft-document-bundle",
- "craft-eps",
+ "craft-eps 0.1.0 (git+https://github.com/ForestParks/craft-libs?rev=a688b16be6912257228127cb4bf7c8bd5f0f6178)",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1322,9 +1322,9 @@ dependencies = [
 [[package]]
 name = "craft-document-bundle"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c#586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c"
+source = "git+https://github.com/ForestParks/craft-libs?rev=a688b16be6912257228127cb4bf7c8bd5f0f6178#a688b16be6912257228127cb4bf7c8bd5f0f6178"
 dependencies = [
- "craft-zip",
+ "craft-zip 0.1.0 (git+https://github.com/ForestParks/craft-libs?rev=a688b16be6912257228127cb4bf7c8bd5f0f6178)",
  "serde_json",
  "thiserror 2.0.21",
  "zip",
@@ -1368,12 +1368,17 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c#586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c"
 
 [[package]]
+name = "craft-eps"
+version = "0.1.0"
+source = "git+https://github.com/ForestParks/craft-libs?rev=a688b16be6912257228127cb4bf7c8bd5f0f6178#a688b16be6912257228127cb4bf7c8bd5f0f6178"
+
+[[package]]
 name = "craft-epub"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c#586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c"
 dependencies = [
  "craft-xml",
- "craft-zip",
+ "craft-zip 0.1.0 (git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c)",
  "thiserror 2.0.21",
 ]
 
@@ -1382,10 +1387,10 @@ name = "craft-file-formats"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c#586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c"
 dependencies = [
- "craft-eps",
+ "craft-eps 0.1.0 (git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c)",
  "craft-idml",
  "craft-svg",
- "craft-zip",
+ "craft-zip 0.1.0 (git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c)",
  "serde",
  "serde_json",
 ]
@@ -1492,7 +1497,7 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c#586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c"
 dependencies = [
  "craft-xml",
- "craft-zip",
+ "craft-zip 0.1.0 (git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c)",
  "thiserror 2.0.21",
 ]
 
@@ -1654,7 +1659,7 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c#586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c"
 dependencies = [
  "craft-xml",
- "craft-zip",
+ "craft-zip 0.1.0 (git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c)",
  "log",
  "thiserror 2.0.21",
 ]
@@ -1798,7 +1803,7 @@ name = "craft-ps"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c#586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c"
 dependencies = [
- "craft-eps",
+ "craft-eps 0.1.0 (git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c)",
  "kurbo",
  "miniz_oxide 0.8.9",
  "pdf-writer",
@@ -2215,6 +2220,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-zip"
+version = "0.1.0"
+source = "git+https://github.com/ForestParks/craft-libs?rev=a688b16be6912257228127cb4bf7c8bd5f0f6178#a688b16be6912257228127cb4bf7c8bd5f0f6178"
+dependencies = [
+ "flate2",
+ "thiserror 2.0.21",
+ "zip",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2560,7 +2575,7 @@ name = "designcraft-images"
 version = "0.22.0"
 dependencies = [
  "craft-cms",
- "craft-eps",
+ "craft-eps 0.1.0 (git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c)",
  "craft-file-formats",
  "craft-image-codecs",
  "craft-jpeg",
