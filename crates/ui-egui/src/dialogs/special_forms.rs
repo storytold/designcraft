@@ -181,7 +181,28 @@ fn toc(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let page_numbers: Vec<(String, String)> = choices.iter().map(|(v, l)| ((*v).to_owned(), tr(l))).collect();
     let levels: Vec<(String, String)> = (1..=9u8).map(|l| (l.to_string(), l.to_string())).collect();
     let specials = [("Tab Character", "^t"), ("Right Indent Tab", "^y"), ("Em Space", "^m"), ("En Space", "^>")];
+    let mut saved_styles = vec![(String::new(), tr("[Default]"))];
+    saved_styles.extend(super::toc_style_names(app).into_iter().map(|n| (n.clone(), n)));
+    let mut toc_style = d.s("tocStyle");
+    // A style deleted since it was picked (over the control channel, say) is [Default] again.
+    if !toc_style.is_empty() && !saved_styles.iter().any(|(n, _)| *n == toc_style) {
+        toc_style.clear();
+        d.fields.insert("tocStyle".into(), json!(""));
+    }
+    // Applied after the form's fields are written back, so they see and replace what is on screen.
+    let (mut picked, mut save, mut delete) = (None, false, false);
+    let mut numbers_edited = false;
     Stack::new().id_salt("toc").fill_width().show(ui, |ui, _| {
+        Row::new().id_salt("toc_saved_style").fill_width().show(ui, |ui, _| {
+            field(ui, &tr("TOC Style:"), "toc_saved_style", |ui| {
+                picked = pick(ui, "toc_saved_style", &tr("TOC Style:"), &toc_style, &saved_styles, true).filter(|n| *n != toc_style);
+            });
+            delete = push(ui, "toc_delete_style", &tr("Delete Style"), !toc_style.is_empty());
+            field(ui, &tr("Style Name:"), "toc_style_name", |ui| {
+                text(ui, d, "styleName", &tr("Style Name:"), true);
+            });
+            save = push(ui, "toc_save_style", &tr("Save Style"), !d.s("styleName").trim().is_empty());
+        });
         Row::new().id_salt("toc_title").fill_width().show(ui, |ui, _| {
             field(ui, &tr("Title:"), "title", |ui| {
                 text(ui, d, "title", &tr("Title:"), true);
@@ -240,6 +261,7 @@ fn toc(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
                 field(ui, &tr("Page Number:"), "toc_page_number", |ui| {
                     if let Some(next) = pick(ui, "toc_page_number", &tr("Page Number:"), &r.page_number, &page_numbers, true) {
                         r.page_number = next;
+                        numbers_edited = true;
                     }
                 });
                 field(ui, &tr("Style:"), "toc_page_number_style", |ui| {
@@ -290,6 +312,41 @@ fn toc(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     d.fields.insert("selected".into(), json!(sel));
     d.fields.insert("other".into(), json!(other));
     d.fields.insert("titleStyle".into(), json!(title_style));
+    if numbers_edited {
+        // Choosing a position asks for page numbers, even in a table or style made without.
+        d.fields.insert("pageNumbers".into(), json!(true));
+    }
+    if let Some(name) = picked {
+        super::toc_pick_style(app, d, &name);
+    }
+    if save {
+        let name = d.s("styleName").trim().to_string();
+        let mut p = super::toc_settings_params(d);
+        p["name"] = json!(name);
+        match app.run("toc.style.save", p) {
+            Ok(_) => {
+                d.fields.insert("tocStyle".into(), json!(name));
+                d.fields.insert("styleName".into(), json!(""));
+                d.fields.remove("status");
+            }
+            Err(e) => {
+                d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
+            }
+        }
+    }
+    if delete {
+        match app.run("toc.style.delete", json!({"name": toc_style})) {
+            Ok(_) => {
+                d.fields.insert("tocStyle".into(), json!(""));
+                d.fields.remove("status");
+            }
+            Err(e) => {
+                d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
+            }
+        }
+    }
     None
 }
 

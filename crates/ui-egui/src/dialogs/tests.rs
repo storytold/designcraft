@@ -1502,7 +1502,7 @@ fn toc_dialog_keeps_the_character_styles_and_sorting_of_its_entries() {
     app.session.execute("layout.pages.insert", &json!({"count": 1})).unwrap();
     let entries = json!([{"style": "Head", "pageNumberStyle": "Number", "separatorStyle": "Dots", "sort": true}]);
     app.session.execute("toc.generate", &json!({"page": 2, "entries": entries})).unwrap();
-    let before = app.session.active().unwrap().doc.toc.clone().unwrap();
+    let before = app.session.active().unwrap().doc.tocs[0].clone();
     // The dialog shows the options, and OK (Replace Existing) writes them back unchanged.
     open_toc(&mut app);
     let d = app.ui.dialog.as_ref().unwrap();
@@ -1517,7 +1517,7 @@ fn toc_dialog_keeps_the_character_styles_and_sorting_of_its_entries() {
     );
     confirm(&mut app).expect("OK regenerates the table of contents");
     let st = app.session.active().unwrap();
-    assert_eq!(st.doc.toc.as_ref().unwrap().entries, before.entries);
+    assert_eq!(st.doc.tocs[0].entries, before.entries);
     // [None] and unsorted are left out of the params.
     let mut d = Dialog::new(TOC, json!({"included": [{"style": "Head", "level": 1, "separator": "^t"}]}));
     d.fields.insert("replace".into(), json!(true));
