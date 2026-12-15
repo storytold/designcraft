@@ -512,11 +512,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     });
                     if let Some(f) = p.get("facingPages").and_then(Value::as_bool) {
                         d.settings.facing_pages = f;
-                        // Split pages only mean something with facing pages; without them every page shuffles again.
                         if !f {
-                            for sp in d.spreads.iter_mut().filter(|sp| !sp.allow_shuffle && sp.pages.len() == 1) {
-                                std::sync::Arc::make_mut(sp).allow_shuffle = true;
-                            }
+                            unlock_single_pages(d);
                         }
                     }
                     if let Some(b) = p.get("binding").and_then(Value::as_str) {
@@ -560,6 +557,10 @@ pub fn specs() -> Vec<CommandSpec> {
                         } else if n < have {
                             d.delete_pages(&(n..have).collect::<Vec<_>>())?;
                         }
+                    }
+                    // A spread that lost pages to the new count may be single now.
+                    if p.get("facingPages").and_then(Value::as_bool) == Some(false) {
+                        unlock_single_pages(d);
                     }
                     // Adjust Layout repaginates first so it can move objects from their repaginated
                     // pages; otherwise the pages are resized first and repaginated last, which keeps
@@ -773,11 +774,16 @@ pub fn specs() -> Vec<CommandSpec> {
             "{spread?: 0-based, page?: 1-based page (its spread, instead of `spread`)} → {spreads} — every page of the spread becomes a spread of its own, keeping its side, margins, objects and ruler guides; facing pages stay on, and the new spreads stop shuffling. PDF export of pages then has the bleed on all four sides",
             has_doc,
             |s, p| {
+                // Absent or null is no selector; a value that isn't a whole number is refused, not ignored.
                 let index = |key: &str| -> Result<Option<usize>> {
-                    p.get(key)
-                        .and_then(Value::as_u64)
-                        .map(|n| usize::try_from(n).map_err(|_| bad("layout.pages.splitSpread", format!("{key} is out of range"))))
-                        .transpose()
+                    match p.get(key) {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(v) => v
+                            .as_u64()
+                            .and_then(|n| usize::try_from(n).ok())
+                            .map(Some)
+                            .ok_or_else(|| bad("layout.pages.splitSpread", format!("{key} must be a whole number in range"))),
+                    }
                 };
                 let page = index("page")?;
                 if page == Some(0) {
@@ -1539,5 +1545,12 @@ mod page_index_tests {
         let after: Vec<_> = (0..6).map(|i| s.doc().unwrap().doc.page(i).unwrap().parent).collect();
         assert_eq!(before, after, "no page changed parent");
         assert_eq!(s.doc().unwrap().history.undo.len(), undo_before, "no undo step recorded");
+    }
+}
+
+/// Split pages only mean something with facing pages; without them every single-page spread shuffles again.
+fn unlock_single_pages(d: &mut designcraft_doc::Document) {
+    for sp in d.spreads.iter_mut().filter(|sp| !sp.allow_shuffle && sp.pages.len() == 1) {
+        std::sync::Arc::make_mut(sp).allow_shuffle = true;
     }
 }

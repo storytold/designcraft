@@ -514,6 +514,33 @@ mod spread_tests {
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(s.doc().unwrap().doc.spreads[1].pages.len(), 2);
     }
+
+    /// Facing pages off with fewer pages in one call: a spread left with one page shuffles again.
+    #[test]
+    fn facing_pages_off_unlocks_a_spread_the_page_count_leaves_single() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 4})).unwrap();
+        s.execute("layout.spreadShuffle", &json!({"spread": 1, "allow": false})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.spreads[1].pages.len(), 2);
+        s.execute("layout.documentSetup", &json!({"facingPages": false, "pages": 2})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert!(d.spreads.iter().all(|sp| sp.allow_shuffle), "no single page stays locked");
+    }
+
+    /// A selector that is present but not a whole number is refused rather than ignored in favour of the other.
+    #[test]
+    fn split_spread_refuses_a_malformed_selector() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 4})).unwrap();
+        let before = s.doc().unwrap().doc.spreads.len();
+        for bad in [json!({"page": -1, "spread": 1}), json!({"page": "3"}), json!({"spread": 1.5}), json!({"page": 2.5, "spread": 1})] {
+            assert!(s.execute("layout.pages.splitSpread", &bad).is_err(), "{bad}");
+        }
+        assert_eq!(s.doc().unwrap().doc.spreads.len(), before, "nothing was split");
+        // Null is as good as absent.
+        s.execute("layout.pages.splitSpread", &json!({"page": null, "spread": 1})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.spreads.len(), before + 1);
+    }
 }
 
 #[cfg(test)]
