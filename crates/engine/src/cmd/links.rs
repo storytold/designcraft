@@ -621,18 +621,32 @@ fn laid_out_in(cs: &designcraft_compose::ComposedStory, k: usize) -> Option<(Ite
     cs.frames.iter().find_map(|ft| ft.objects.iter().find(|p| p.index == k).map(|p| (ft.frame, p.origin)))
 }
 
-/// The page of a frame that sits in a story as an anchored object (or inside one): the page of
-/// the frame laying the object out. `None` for a frame no story holds, and when overset.
-fn anchored_page(d: &Document, cache: &Cache, id: ItemId) -> Option<usize> {
+/// The frame laying out the anchored object (or the object inside one) `id` of a story; `None` for
+/// an item no story holds as an anchored object, and when overset.
+fn anchored_host(d: &Document, cache: &Cache, id: ItemId) -> Option<ItemId> {
     d.stories.values().find_map(|st| {
         let k = st.objects.iter().position(|o| {
             let mut found = false;
             o.item.walk(&mut |i| found |= i.id == id);
             found
         })?;
-        let (host, _) = laid_out_in(&cache.get(d, st.id, None), k)?;
-        d.page_of_item(host)
+        laid_out_in(&cache.get(d, st.id, None), k).map(|(host, _)| host)
     })
+}
+
+/// The page frame `id` shows on: its spread's page, or for a frame anchored in a story the page
+/// of the frame laying it out, through any number of anchored hosts. `None` when an anchored
+/// host is overset.
+fn page_of_frame(d: &Document, cache: &Cache, id: ItemId) -> Option<usize> {
+    let mut id = id;
+    // Anchoring can't loop; the limit only bounds a damaged document.
+    for _ in 0..64 {
+        if let Some(page) = d.page_of_item(id) {
+            return Some(page);
+        }
+        id = anchored_host(d, cache, id)?;
+    }
+    None
 }
 
 /// Where an asset shows: frames on spreads (see [`uses`]) and anchored or inline objects, whose
@@ -670,7 +684,7 @@ fn shown<'a>(d: &'a Document, cache: &Cache, aid: AssetId) -> Vec<Shown<'a>> {
                 Some((fid, origin)) => {
                     let frame_xf =
                         d.find(fid).map_or(Affine::IDENTITY, |loc| d.parent_xf(&loc)) * d.item(fid).map_or(Affine::IDENTITY, |i| d.text_xf(i));
-                    (d.page_of_item(fid), frame_xf * Affine::translate(origin.to_vec2()))
+                    (page_of_frame(d, cache, fid), frame_xf * Affine::translate(origin.to_vec2()))
                 }
                 None => (None, Affine::IDENTITY),
             };
@@ -807,7 +821,7 @@ fn list(
             .frames
             .iter()
             .map(|id| {
-                let page = d.page_of_item(*id).or_else(|| anchored_page(d, cache, *id));
+                let page = page_of_frame(d, cache, *id);
                 json!({"id": id.0, "page": page.map(|p| d.page_name(p)), "pageIndex": page})
             })
             .collect();
