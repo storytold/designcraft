@@ -381,6 +381,10 @@ pub struct UiState {
     pub ref_point: u8,
     /// Align To target (`selection`, `keyObject`, `margins`, `page`, `spread`).
     pub align_to: String,
+    /// Align › Use Spacing: Distribute Objects and Distribute Spacing set the gap to `spacing`.
+    pub use_spacing: bool,
+    /// Align › Use Spacing's gap, in points.
+    pub spacing: f64,
     /// Properties > Text Style tab: 0 = Paragraph Styles, 1 = Character Styles.
     pub text_style_tab: u8,
     /// View › Grids & Guides › Lock Guides: ruler guides can't be dragged.
@@ -520,6 +524,8 @@ impl Default for UiState {
             new_document_preview: false,
             ref_point: 0,
             align_to: "selection".into(),
+            use_spacing: false,
+            spacing: 0.0,
             text_style_tab: 0,
             guides_locked: false,
             smart_guides: true,
