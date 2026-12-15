@@ -23,8 +23,8 @@ available is not checked either: its words get no marks, which doesn't mean they
 
 | Language | Source |
 |---|---|
-| English | The Language data when a build embeds it (`CRAFT_I18N_DIR`), else an installed Hunspell dictionary, else the Moby word list built into `craft-proof` |
-| French and others | A Hunspell dictionary (`.aff` and `.dic`) or a Language pack, found as below |
+| English | A Hunspell pair for that English in the `dictionaries` folder (below), else the Language data when a build embeds it (`CRAFT_I18N_DIR`), else an installed system Hunspell dictionary, else the Moby word list built into `craft-proof` |
+| French and others | A Hunspell dictionary (`.aff` and `.dic`), found as below |
 
 Hunspell dictionaries are looked for in this order:
 
@@ -48,8 +48,8 @@ there. Hyphenation doesn't use these dictionaries; it keeps its own patterns.
 
 | Command | Does |
 |---|---|
-| `spelling.check {story?, suggestions?}` | Lists misspelled words with their language and suggestions |
-| `spelling.at {story, at}` | The language of the run at a byte offset, whether it is checked, and the misspelling there, if any |
+| `spelling.check {story?, suggestions?}` | Lists misspelled words with suggestions, their proofing language (`language`: `en`, `fr`) and the run's BCP-47 `tag`, the same `tag` the other two queries give |
+| `spelling.at {story, at}` | The language of the word at a byte offset (else of the character there), whether it is checked, and the misspelling there, if any |
 | `spelling.status {}` | The languages the document's text uses and whether each is checked |
 | `spelling.change {story, start, end, to, word?}` | Replaces a word; a selection on it follows the new text. With `word`, refused when the text there differs |
 | `spelling.addWord {word}` | Adds to the document's user dictionary |

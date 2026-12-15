@@ -2,7 +2,7 @@ use designcraft_geom::Unit;
 use egui_kittest::{Harness, kittest::Queryable};
 
 use super::rulers::{RULER_UNITS, ruler_units};
-use super::text_overlay::{dynamic_misspellings, inverse_under};
+use super::text_overlay::{ProofScope, dynamic_misspellings, inverse_under};
 use super::*;
 
 /// H (歯) joins the ruler menus with Show CJK Features only, as in InDesign's Japanese ruler
@@ -4234,7 +4234,7 @@ fn dynamic_spelling_reproofs_only_after_a_relevant_change() {
         doc.add_text_frame(designcraft_doc::SpreadRef::Doc(0), rect, layer, text, Default::default()).unwrap().1
     };
     let (edited, other) = (add(&mut doc, "jumpd"), add(&mut doc, "lazzy zqcached"));
-    let marks = |doc: &designcraft_doc::Document, id| dynamic_misspellings(&ctx, doc, doc.stories.get(&id).unwrap());
+    let marks = |doc: &designcraft_doc::Document, id| dynamic_misspellings(&ctx, ProofScope::new(1, doc), doc, doc.stories.get(&id).unwrap());
     let (first, unrelated) = (marks(&doc, edited), marks(&doc, other));
     assert!(!first.is_empty());
     assert!(std::sync::Arc::ptr_eq(&first, &marks(&doc, edited)), "unchanged: cached");

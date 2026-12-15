@@ -22,13 +22,13 @@ pub(crate) const UNCHECKED: &str = "Spelling not checked: no dictionary for {}";
 /// The disabled row shown for a misspelled word nothing close to is known.
 pub(crate) const NO_SUGGESTIONS: &str = "No Suggestions";
 
-/// On a right-click in text: the spelling section for the caret, or for a selection that is
-/// exactly one misspelled word. A cell's offsets are into its own story, which isn't checked.
 /// A document state's identity: its uid, and the epoch that changes when File › Revert replaces it.
 fn document_of(st: &designcraft_engine::DocState) -> (u64, u64) {
     (st.uid, st.identity_epoch)
 }
 
+/// On a right-click in text: the spelling section for the caret, or for a selection that is
+/// exactly one misspelled word. A cell's offsets are into its own story, which isn't checked.
 pub(crate) fn prepare_context(app: &mut DesignApp) {
     app.spelling_context = None;
     let Some((document, text)) = app.session.active().and_then(|st| Some((document_of(st), st.selection.text?))) else { return };

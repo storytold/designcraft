@@ -18,9 +18,9 @@ use crate::{Result, Session};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "spelling.check", "Check Spelling…", ["Edit", "Spelling"], Some("Cmd+I"),
-            "{story?, suggestions?: true} → [{story, start, end, word, suggestions, kind, message, language}]", has_doc, check),
+            "{story?, suggestions?: true} → [{story, start, end, word, suggestions, kind, message, language, tag}]: `language` is the proofing language's code (`en`, `fr`: no dialect); `tag` is the run's BCP-47 tag, as `spelling.at` and `spelling.status` give it (null for English with no tag)", has_doc, check),
         cmd!(query "spelling.at", "Spelling at Caret", [], None,
-            "{story, at} → {language, tag, checked, issue}: the language of the run at byte offset `at`, whether it has a dictionary, and the misspelling around `at` with its suggestions, or null; null for generated text", has_doc, issue_at),
+            "{story, at} → {language, tag, checked, issue}: the language of the word at byte offset `at` (else of the character at `at`, else before it), whether it has a dictionary, and the misspelling around `at` with its suggestions, or null; null for generated text", has_doc, issue_at),
         cmd!(query "spelling.status", "Spelling Dictionaries", [], None,
             "{} → {languages: [{language, tag, checked}]} for the languages the document's text uses; text in an unchecked language has no marks, which doesn't mean it is correct", has_doc, status),
         cmd!(
@@ -152,6 +152,9 @@ pub struct ProofIssue {
     pub message: String,
     /// The language's tag (`en`, `fr-fr`, …): suggestions come from its dictionary.
     pub language: String,
+    /// The BCP-47 tag of the run's document language (`designcraft_doc::language_tag`): the same
+    /// tag `spelling.at` and `spelling.status` report. `None` for English with no tag.
+    pub tag: Option<&'static str>,
     lang: ProofLang,
     pub suggestions: Vec<String>,
 }
@@ -173,7 +176,10 @@ fn proof_language(language: &str) -> ProofLang {
 /// code but no Hunspell file accepts every word, so it isn't checked either.
 pub fn language_checked(language: &str) -> bool {
     let lang = proof_language(language);
-    lang != ProofLang::Other && lang.is_proofed() && (lang.is_english() || craft_proof::missing_dictionary(Some(&lang.tag())).is_none())
+    // The document's own tag, not `lang.tag()`: the proofing tag of every Spanish is `es`, which
+    // would look up Spain's dictionary for Mexico or Latin America.
+    let tag = designcraft_doc::language_tag(language);
+    lang != ProofLang::Other && lang.is_proofed() && (lang.is_english() || craft_proof::missing_dictionary(tag).is_none())
 }
 
 /// Character runs intersected with paragraphs (one run can span paragraphs with different base
@@ -266,11 +272,21 @@ fn paragraph_issues(
                 range: paragraph.start + issue.start..paragraph.start + issue.end,
                 message: issue.message,
                 language: issue.lang.tag().into_owned(),
+                tag: None,
                 lang: issue.lang,
                 suggestions: if suggestions { craft_proof::suggest_in(word, MAX_SUGGESTIONS, issue.lang) } else { Vec::new() },
             })
         })
         .collect()
+}
+
+/// Sets each issue's `tag` from the document language of the run it starts in. `tags` are in story
+/// order, as `language_spans_with` gives them.
+fn tag_issues(issues: &mut [ProofIssue], tags: &[(Range<usize>, Option<&'static str>)]) {
+    for issue in issues {
+        let at = tags.partition_point(|(r, _)| r.end <= issue.range.start);
+        issue.tag = tags.get(at).filter(|(r, _)| r.start <= issue.range.start).and_then(|(_, tag)| *tag);
+    }
 }
 
 /// `spans` (in order, within `0..len`) with neighbours of one language merged, so a word across a
@@ -314,6 +330,7 @@ pub fn proof_issues(doc: &designcraft_doc::Document, story: &designcraft_doc::St
             paragraph_issues(story, &user, suggestions, paragraph, spans.get(from..to).unwrap_or_default())
         })
         .collect();
+    tag_issues(&mut out, &language_spans_with(doc, story, story.para_ranges().into_iter().enumerate(), designcraft_doc::language_tag));
     out.sort_by_key(|issue| (issue.range.start, issue.range.end));
     out
 }
@@ -329,7 +346,7 @@ fn issue_value(sid: StoryId, text: &str, issue: ProofIssue) -> Option<Value> {
     Some(json!({
         "story": sid.0, "start": issue.range.start, "end": issue.range.end,
         "word": word, "suggestions": issue.suggestions, "kind": "spelling",
-        "message": issue.message, "language": issue.language,
+        "message": issue.message, "language": issue.language, "tag": issue.tag,
     }))
 }
 
@@ -350,24 +367,33 @@ fn issue_at(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let paragraph = paragraph_around(story, at).ok_or_else(|| bad(command, "at must be on a UTF-8 character boundary inside the story"))?;
     let pi = story.para_at(paragraph.start);
-    // The run the caret is in: the one holding the character before it, else the one after.
+    // The run of the word at `at` (the one it ends at counts, as for the issue below); outside a
+    // word, the run holding the character at `at`, else the one holding the character before it.
     let names = language_spans_with(doc, story, std::iter::once((pi, paragraph.clone())), str::to_owned);
+    let local = at - paragraph.start;
+    let words = craft_proof::words(story.text.get(paragraph.clone()).unwrap_or_default());
+    let probe = words
+        .iter()
+        .find(|&&(start, end)| start <= local && local < end)
+        .or_else(|| words.iter().find(|&&(_, end)| end == local))
+        .map_or(at, |&(start, _)| paragraph.start + start);
     let language = names
         .iter()
-        .find(|(r, _)| r.start < at && at <= r.end)
+        .find(|(r, _)| r.start <= probe && probe < r.end)
+        .or_else(|| names.iter().find(|(r, _)| r.end == probe))
         .or_else(|| names.first())
         .map(|(_, name)| name.clone())
         .or_else(|| story.paras.get(pi).map(|format| doc.styles.resolve_para(format).1.language))
         .unwrap_or_default();
     let spans = language_spans(doc, story, std::iter::once((pi, paragraph.clone())));
     // Suggestions for the word at `at` only.
-    let issue = paragraph_issues(story, &user_dictionary(&doc.user_words), false, paragraph, &spans)
-        .into_iter()
-        .find(|i| i.range.contains(&at) || i.range.end == at)
-        .and_then(|mut issue| {
-            issue.suggestions = craft_proof::suggest_in(story.text.get(issue.range.clone())?, MAX_SUGGESTIONS, issue.lang);
-            issue_value(sid, &story.text, issue)
-        });
+    let mut issues = paragraph_issues(story, &user_dictionary(&doc.user_words), false, paragraph.clone(), &spans);
+    let tags = language_spans_with(doc, story, std::iter::once((pi, paragraph)), designcraft_doc::language_tag);
+    tag_issues(&mut issues, &tags);
+    let issue = issues.into_iter().find(|i| i.range.contains(&at) || i.range.end == at).and_then(|mut issue| {
+        issue.suggestions = craft_proof::suggest_in(story.text.get(issue.range.clone())?, MAX_SUGGESTIONS, issue.lang);
+        issue_value(sid, &story.text, issue)
+    });
     Ok(json!({
         "language": language,
         "tag": designcraft_doc::language_tag(&language),

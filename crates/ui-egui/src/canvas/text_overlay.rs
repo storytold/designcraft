@@ -460,10 +460,30 @@ pub(super) fn hidden_marks(text: &str, l: &compose::Line) -> Vec<(f64, &'static 
 struct DynamicSpelling {
     story: std::sync::Weak<designcraft_doc::Story>,
     styles: std::sync::Weak<designcraft_doc::styles::Styles>,
-    user_words: Vec<String>,
+    /// [`ProofScope::user_words`] when the marks were computed.
+    user_words: u64,
     /// `craft_proof::dictionary_generation`: Ignore All, the dictionaries folder or a new dictionary.
     generation: u64,
     bad: std::sync::Arc<Vec<std::ops::Range<usize>>>,
+}
+
+/// What dynamic spelling's cache is keyed and checked by, besides the story: the document it is in
+/// (story ids repeat across open documents) and a digest of its user dictionary, taken once per
+/// frame rather than compared word by word for every story.
+#[derive(Clone, Copy)]
+pub(super) struct ProofScope {
+    document: u64,
+    user_words: u64,
+}
+
+impl ProofScope {
+    /// `document`: the identity of the document state `doc` belongs to.
+    pub(super) fn new(document: u64, doc: &Document) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        doc.user_words.hash(&mut hasher);
+        ProofScope { document, user_words: hasher.finish() }
+    }
 }
 
 /// A story's marks, proofed again only when its text and formatting, the styles that give it a
@@ -471,17 +491,18 @@ struct DynamicSpelling {
 /// the rest of a book alone.
 pub(super) fn dynamic_misspellings(
     ctx: &egui::Context,
+    scope: ProofScope,
     doc: &Document,
     story: &std::sync::Arc<designcraft_doc::Story>,
 ) -> std::sync::Arc<Vec<std::ops::Range<usize>>> {
-    let key = egui::Id::unique(("dyn_spell", story.id));
+    let key = egui::Id::unique(("dyn_spell", scope.document, story.id));
     let generation = designcraft_engine::cmd::spelling::dictionary_generation();
     // Shared, so a cache hit on every frame copies nothing.
     let cached: Option<std::sync::Arc<DynamicSpelling>> = ctx.data(|d| d.get_temp(key));
     if let Some(c) = cached
         && c.story.as_ptr() == std::sync::Arc::as_ptr(story)
         && c.styles.as_ptr() == std::sync::Arc::as_ptr(&doc.styles)
-        && c.user_words == doc.user_words
+        && c.user_words == scope.user_words
         && c.generation == generation
     {
         return c.bad.clone();
@@ -490,7 +511,7 @@ pub(super) fn dynamic_misspellings(
     let entry = std::sync::Arc::new(DynamicSpelling {
         story: std::sync::Arc::downgrade(story),
         styles: std::sync::Arc::downgrade(&doc.styles),
-        user_words: doc.user_words.clone(),
+        user_words: scope.user_words,
         generation,
         bad: bad.clone(),
     });
@@ -502,8 +523,9 @@ pub(super) fn dynamic_misspellings(
 /// its run's language.
 pub(super) fn draw_dynamic_spelling(app: &DesignApp, ctx: &egui::Context, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
     // Generated text (contents, index, endnote list) is left out of the check.
+    let scope = ProofScope::new(app.session.active().map_or(0, |st| st.uid), doc);
     for story in doc.stories.values().filter(|story| !designcraft_engine::cmd::spelling::generated(doc, story.id)) {
-        let bad = dynamic_misspellings(ctx, doc, story);
+        let bad = dynamic_misspellings(ctx, scope, doc, story);
         if bad.is_empty() {
             continue;
         }
