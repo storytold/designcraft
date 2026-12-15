@@ -706,27 +706,41 @@ fn only_decodes_the_canvas_drew_as_pending_render_it_again() {
     assert!(seen_pending, "the first render drew the image still decoding");
     assert!(settled(&h), "the canvas renders the placed image again once it has decoded");
 
-    let token = h.state().app.canvas.token;
-    let links = h.state().app.canvas.shown.map(|s| s.links);
-    let before = designcraft_render::images::generation();
-    let elsewhere = designcraft_doc::AssetData::embedded(png(97));
-    let _ = designcraft_render::images::mip_now(&elsewhere, 0, 100.0, 1.0);
-    for _ in 0..1000 {
-        if designcraft_render::images::generation() != before {
-            break;
+    // A link check in a test running beside this one renders the canvas again, rightly (the link
+    // generation is process-wide). Measure again, with the canvas settled, until the link
+    // generation held still over the whole window.
+    for attempt in 0..20u8 {
+        for _ in 0..1000 {
+            if settled(&h) {
+                break;
+            }
+            h.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(settled(&h), "the canvas settles before the measurement");
+        let token = h.state().app.canvas.token;
+        let links = h.state().app.canvas.shown.map(|s| s.links);
+        let before = designcraft_render::images::generation();
+        let elsewhere = designcraft_doc::AssetData::embedded(png(97 + attempt));
+        let _ = designcraft_render::images::mip_now(&elsewhere, 0, 100.0, 1.0);
+        for _ in 0..1000 {
+            if designcraft_render::images::generation() != before {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_ne!(designcraft_render::images::generation(), before, "the other image decoded");
+        // Past the batching delay, so a canvas following every decode would have rendered by now.
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(render::IMAGE_BATCH_MS as u64 / 5));
+            h.run_steps(1);
+        }
+        if Some(designcraft_doc::asset_data::link_generation()) == links {
+            assert_eq!(h.state().app.canvas.token, token, "no render for an image the canvas doesn't show");
+            return;
+        }
     }
-    assert_ne!(designcraft_render::images::generation(), before, "the other image decoded");
-    // Past the batching delay, so a canvas following every decode would have rendered by now.
-    for _ in 0..10 {
-        std::thread::sleep(std::time::Duration::from_millis(render::IMAGE_BATCH_MS as u64 / 5));
-        h.run_steps(1);
-    }
-    // A link check in a test running beside this one renders the canvas again, rightly.
-    if Some(designcraft_doc::asset_data::link_generation()) == links {
-        assert_eq!(h.state().app.canvas.token, token, "no render for an image the canvas doesn't show");
-    }
+    panic!("the link generation kept moving, so the canvas was never measured");
 }
 
 #[test]

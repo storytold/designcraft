@@ -300,7 +300,16 @@ impl Renderer {
         let page_w = want.width_pt;
         // A layer variant has no proxy: the asset's shows the file's default layers.
         let proxy = asset.proxy.as_ref().map(|p| &p.data).filter(|_| want.bytes.key() == asset.data.key());
-        let (pm, data, bitmap) = match pixels(f, &want, proxy) {
+        let mut drawn = pixels(f, &want, proxy);
+        // A proxy that can't be decoded (or was never stored) isn't the end of it: the file may be.
+        let original = images::Want { bytes: asset.data.clone(), page: asset.page, width_pt: want.width_pt, on_screen: want.on_screen };
+        if matches!(drawn, Drawn::Nothing)
+            && want.bytes.key() != asset.data.key()
+            && asset.proxy.as_ref().is_some_and(|p| want.bytes.key() == p.data.key())
+        {
+            drawn = pixels(f, &original, None);
+        }
+        let (pm, data, bitmap) = match drawn {
             Drawn::Pixels(pm, data, bitmap) => (pm, data, bitmap),
             Drawn::Loading => return loading(ctx),
             Drawn::Nothing => return,
