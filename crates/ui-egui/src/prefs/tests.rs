@@ -397,3 +397,58 @@ fn read_preferences_migrates_named_pdf_preset_flatten_and_keeps_custom() {
     assert_eq!(crate::menus::checked(&app, "app.flattener", &json!({"preset": "low"})), Some(true));
     assert_eq!(crate::menus::checked(&app, "app.flattener", &json!({"preset": ""})), Some(false));
 }
+
+fn read_pdf_export(pdf_export: serde_json::Value) -> crate::PdfExportSettings {
+    let bytes = serde_json::to_vec(&json!({ "pdfExport": pdf_export })).unwrap();
+    UiState::from_preferences_json(&bytes).unwrap().pdf_export
+}
+
+#[test]
+fn export_pdf_compression_of_earlier_settings_is_migrated() {
+    // The boolean shape: Bicubic Downsampling on or off, and Image Quality `lossless` as ZIP.
+    let pdf = read_pdf_export(json!({
+        "preset": "Custom",
+        "colorDownsample": true, "colorPpi": "200", "colorAbove": "", "colorQuality": "lossless",
+        "grayDownsample": false, "grayPpi": "150", "grayAbove": "225", "grayQuality": "low",
+        "monoDownsample": false, "monoPpi": "600", "monoAbove": "900",
+    }));
+    assert_eq!((pdf.color_downsample.as_str(), pdf.color_compression.as_str(), pdf.color_quality.as_str()), ("bicubic", "zip", "maximum"));
+    assert_eq!((pdf.color_ppi.as_str(), pdf.color_above.as_str()), ("200", ""));
+    assert_eq!((pdf.gray_downsample.as_str(), pdf.gray_compression.as_str(), pdf.gray_quality.as_str()), ("none", "jpeg", "low"));
+    assert_eq!((pdf.mono_downsample.as_str(), pdf.mono_ppi.as_str()), ("none", "600"));
+
+    // Saved before Compression existed: the named preset's values, not the defaults.
+    let pdf = read_pdf_export(json!({ "preset": "Screen and Email", "standard": "none" }));
+    assert_eq!((pdf.color_ppi.as_str(), pdf.color_compression.as_str(), pdf.gray_quality.as_str()), ("100", "jpeg", "low"));
+    assert_eq!((pdf.mono_ppi.as_str(), pdf.mono_above.as_str()), ("300", "450"));
+    let pdf = read_pdf_export(json!({ "preset": "Custom" }));
+    assert_eq!((pdf.color_ppi.as_str(), pdf.color_compression.as_str(), pdf.mono_ppi.as_str()), ("300", "auto", "1200"));
+    // The legacy `compressImages: true` stays JPEG for colour and grey.
+    let pdf = read_pdf_export(json!({ "preset": "Custom", "compressImages": true }));
+    assert_eq!((pdf.color_compression.as_str(), pdf.color_quality.as_str()), ("jpeg", "high"));
+    assert_eq!((pdf.gray_compression.as_str(), pdf.gray_quality.as_str()), ("jpeg", "high"));
+    assert_eq!(pdf.mono_ppi.as_str(), "1200");
+}
+
+/// A named preset whose values the legacy `compressImages` changes is migrated as Custom, so picking the preset again
+/// visibly changes the settings; without the flag the preset keeps its name.
+#[test]
+fn export_pdf_legacy_compress_images_over_a_preset_is_custom() {
+    let pdf = read_pdf_export(json!({ "preset": "Screen and Email", "compressImages": true }));
+    assert_eq!(pdf.preset, "Custom");
+    assert_eq!((pdf.color_ppi.as_str(), pdf.color_compression.as_str(), pdf.color_quality.as_str()), ("100", "jpeg", "high"));
+    let pdf = read_pdf_export(json!({ "compressImages": true }));
+    assert_eq!(pdf.preset, "Custom", "the default preset's values change too");
+    let pdf = read_pdf_export(json!({ "preset": "Screen and Email", "compressImages": false }));
+    assert_eq!(pdf.preset, "Screen and Email");
+}
+
+/// The legacy `compressImages` marks a named preset Custom, but the flattener migration still goes
+/// by the preset the file named: Screen and Email keeps live transparency under a global flattener.
+#[test]
+fn a_compress_images_preset_keeps_its_flattener_migration() {
+    let saved = json!({ "flattener": "low", "pdfExport": { "preset": "Screen and Email", "compressImages": true, "flatten": "" } });
+    let ui = UiState::read_preferences(&serde_json::to_vec(&saved).unwrap()).unwrap().ui;
+    assert_eq!(ui.pdf_export.preset, "Custom");
+    assert_eq!(ui.pdf_export.resolved_flatten(&ui.flattener), "", "live transparency, not the global flattener");
+}

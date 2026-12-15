@@ -85,13 +85,24 @@ impl DesignApp {
     /// With `append`, an image that loads the cursor queues after the ones already loaded rather
     /// than replacing them.
     pub(crate) fn place_path(&mut self, path: &str, append: bool) -> Result<Value, String> {
-        // Image Import Options: a multi-page PDF asks which page.
-        if path.to_ascii_lowercase().ends_with(".pdf") {
+        // Image Import Options: a multi-page PDF asks which page, a multi-artboard .ai which artboard.
+        let lower = path.to_ascii_lowercase();
+        let artboards = lower.ends_with(".ai");
+        if artboards || lower.ends_with(".pdf") {
             let target = self.session.active().map(|d| d.uid);
-            let pages = self.services.read.as_mut().and_then(|r| r(path).ok()).and_then(|b| designcraft_render::pdf_page_count(&b)).unwrap_or(1);
+            let pages = self
+                .services
+                .read
+                .as_mut()
+                .and_then(|r| r(path).ok())
+                .filter(|b| !artboards || designcraft_render::is_pdf(b))
+                .and_then(|b| designcraft_render::pdf_page_count(&b))
+                .unwrap_or(1);
             if pages > 1 {
-                self.ui.dialog =
-                    Some(dialogs::Dialog::new("pdfImport", json!({"path": path, "page": "1", "pages": pages, "target": target, "append": append})));
+                self.ui.dialog = Some(dialogs::Dialog::new(
+                    "pdfImport",
+                    json!({"path": path, "page": "1", "pages": pages, "target": target, "append": append, "artboards": artboards}),
+                ));
                 return Ok(Value::Null);
             }
         }
@@ -353,12 +364,14 @@ impl DesignApp {
         if place || format == Some(craft_file_formats::Format::Ase) || file.request.purpose == "swatches" {
             self.activate_import_target(&file.request)?;
         }
-        if place && craft_file_formats::detect(&file.name, &file.bytes) == Some(craft_file_formats::Format::Pdf) {
+        let detected = craft_file_formats::detect(&file.name, &file.bytes);
+        let artboards = detected == Some(craft_file_formats::Format::Illustrator) && designcraft_render::is_pdf(&file.bytes);
+        if place && (detected == Some(craft_file_formats::Format::Pdf) || artboards) {
             let pages = designcraft_render::pdf_page_count(&file.bytes).unwrap_or(1);
             if pages > 1 {
                 self.ui.dialog = Some(dialogs::Dialog::new(
                     "pdfImport",
-                    json!({"async": true, "name": file.name.clone(), "page": "1", "pages": pages, "append": append}),
+                    json!({"async": true, "name": file.name.clone(), "page": "1", "pages": pages, "append": append, "artboards": artboards}),
                 ));
                 self.pending_pdf = Some(file);
                 return Ok(Value::Null);
@@ -1891,5 +1904,50 @@ mod book_open_tests {
             assert!(app.session.documents().is_empty(), "{way}: no document opened");
             assert!(app.ui.docking.as_ref().is_some_and(|l| l.contains(&"book".into())), "{way}: the Book panel shows");
         }
+    }
+
+    /// A multi-artboard .ai asks which artboard before placing, and Object > Placed PDF Page
+    /// shows another one of the placed file in the same frame.
+    #[test]
+    fn a_multi_artboard_illustrator_file_asks_which_artboard_and_a_placed_one_can_change() {
+        let dir = std::env::temp_dir().join(format!("designcraft-artboards-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (pdf, ai) = (dir.join("two.pdf"), dir.join("two.ai"));
+        let mut app = DesignApp::new(Session::new(), Services::default());
+        app.services.read = Some(Box::new(|p| std::fs::read(p).map_err(|e| e.to_string())));
+        app.run("file.new", json!({"pages": 2, "facingPages": false})).unwrap();
+        app.run("file.exportPdf", json!({"path": pdf.to_string_lossy()})).unwrap();
+        let mut bytes = std::fs::read(&pdf).unwrap();
+        bytes.extend_from_slice(b"\n% /AIPrivateData1\n");
+        std::fs::write(&ai, bytes).unwrap();
+
+        app.place_path(&ai.to_string_lossy(), false).unwrap();
+        let d = app.ui.dialog.as_ref().expect("the dialog asks which artboard");
+        assert_eq!((d.id.as_str(), d.b("artboards")), ("pdfImport", true));
+        app.ui.dialog = None;
+
+        app.place_file(json!({"path": ai.to_string_lossy(), "x": 20, "y": 30})).unwrap();
+        let id = app.session.doc().unwrap().selection.items[0];
+        let page = |app: &DesignApp| {
+            let d = &app.session.doc().unwrap().doc;
+            d.assets[&d.item(id).unwrap().graphic().unwrap().asset].page
+        };
+        assert_eq!(page(&app), 0);
+        app.run("app.pdfPage", json!({})).unwrap();
+        let d = app.ui.dialog.as_mut().expect("the dialog offers the placed file's pages");
+        assert_eq!((d.b("replace"), d.b("artboards"), d.s("page")), (true, true, "1".to_string()));
+        d.fields.insert("page".into(), json!("2"));
+        // OK changes the placement the dialog was opened for, even with the selection gone.
+        app.session.doc_mut().unwrap().selection.items.clear();
+        let draft = app.ui.dialog.clone();
+        app.session.doc_mut().unwrap().revision += 1;
+        assert!(dialogs::confirm(&mut app).is_err(), "a document edited since the dialog opened refuses");
+        assert_eq!(page(&app), 0);
+        app.ui.dialog = draft;
+        app.session.doc_mut().unwrap().revision -= 1;
+        dialogs::confirm(&mut app).unwrap();
+        assert_eq!(page(&app), 1);
+        assert!(app.session.journal.iter().any(|(c, p)| c == "object.pdfPage" && p["page"] == 2));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
