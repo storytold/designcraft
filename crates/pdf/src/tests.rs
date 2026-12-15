@@ -2753,6 +2753,18 @@ fn cmyk_psd_keeps_its_inks() {
     assert_eq!(image_xobjects(&r.bytes), [("DeviceCMYK".to_string(), vec![0, 0, 0, 255, 255, 0, 0, 0])]);
     let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfA2b, ..Default::default() }).unwrap();
     assert_ne!(image_xobjects(&r.bytes)[0].0, "DeviceCMYK");
+    // A header with no height is skipped with a warning, converted, downsampled or not.
+    let mut empty = tiny_cmyk_psd();
+    empty[14..18].copy_from_slice(&0u32.to_be_bytes());
+    let mut d = doc_with_text("x");
+    place(&mut d, empty, (2, 1));
+    let opts = PdfOptions {
+        compression: colour(class(0.72, 1.2, Some(JpegQuality::Medium))),
+        output: convert(ColorConversion::Destination, Some(designcraft_color::cms::GENERIC_CMYK)),
+        ..Default::default()
+    };
+    let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
+    assert!(image_xobjects(&r.bytes).is_empty() && r.warnings.iter().any(|w| w.contains("could not be decoded")), "{:?}", r.warnings);
 }
 
 fn convert(conversion: ColorConversion, destination: Option<&str>) -> OutputSettings {
@@ -2873,4 +2885,101 @@ fn pdf_a_writes_a_cmyk_jpeg_as_rgb() {
         let s = uncompressed(&k, PdfOptions { standard: Standard::PdfA2b, compression: compression.clone(), ..Default::default() });
         assert!(s.contains("/Subtype/Image") && !s.contains("DeviceCMYK"), "{compression:?}: {}", &s[..s.len().min(3000)]);
     }
+}
+
+/// A gradient's stops are converted into the destination once, as a solid fill of the same
+/// colour is: converting the converted stop again would read destination CMYK as working CMYK.
+#[test]
+fn gradient_stops_convert_into_the_destination_once() {
+    let ink = Color::cmyk(0.6, 0.3, 0.1, 0.05);
+    let mut gradient = designcraft_color::Gradient::default();
+    gradient.stops[0].color = ink;
+    gradient.stops[1].color = Color::cmyk(0.0, 0.0, 0.0, 1.0);
+    let mut d = Document::new(&NewDocument::default());
+    d.swatches.push(Swatch::color("Ink", ink));
+    d.swatches.push(Swatch { name: "Blend".into(), value: SwatchValue::Gradient { gradient }, locked: false, named: true, hidden: false });
+    add_box(&mut d, Rect::new(36.0, 36.0, 136.0, 136.0), "Ink");
+    add_box(&mut d, Rect::new(36.0, 200.0, 136.0, 300.0), "Blend");
+    let output = convert(ColorConversion::Destination, Some(designcraft_color::cms::GENERIC_CMYK));
+    let s = uncompressed(&d, PdfOptions { output, ..Default::default() });
+    let numbers = |t: &str| t.split_ascii_whitespace().filter_map(|v| v.parse::<f32>().ok()).collect::<Vec<_>>();
+    // The operands of the first `k` (DeviceCMYK fill) operator.
+    let tokens: Vec<&str> = s.split_ascii_whitespace().collect();
+    let k = tokens.iter().position(|t| *t == "k").expect("a CMYK fill");
+    let solid = numbers(&tokens[k.saturating_sub(4)..k].join(" "));
+    let stop = s.find("/C0[").and_then(|i| s[i + 4..].split(']').next()).map(numbers).expect("the gradient's first stop");
+    assert_eq!((solid.len(), stop.len()), (4, 4), "{solid:?} {stop:?}");
+    assert!(solid.iter().zip([0.6, 0.3, 0.1, 0.05]).any(|(a, b)| (a - b).abs() > 0.02), "converted: {solid:?}");
+    assert!(solid.iter().zip(&stop).all(|(a, b)| (a - b).abs() < 0.01), "solid {solid:?} vs stop {stop:?}");
+}
+
+/// A JPEG that can't be decoded for the Output conversion goes in as it is, with a warning,
+/// rather than being left out.
+#[test]
+fn an_undecodable_jpeg_goes_in_unconverted_with_a_warning() {
+    // Its scan names Huffman tables the file doesn't have: the header still reads, the pixels don't.
+    let mut jpeg = raster(image::ImageFormat::Jpeg, false);
+    let sos = jpeg.windows(2).position(|w| w == [0xFF, 0xDA]).expect("start of scan");
+    for i in 0..usize::from(jpeg[sos + 4]) {
+        jpeg[sos + 6 + 2 * i] = 0x33;
+    }
+    assert!(designcraft_images::decode_rgba(&jpeg).is_none());
+    let mut d = doc_with_text("x");
+    place(&mut d, jpeg, (8, 8));
+    let opts = PdfOptions { output: convert(ColorConversion::Destination, None), ..Default::default() };
+    let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
+    assert_eq!(image_dicts(&r.bytes).len(), 1, "{:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| w.contains("not converted to the Output destination")), "{:?}", r.warnings);
+}
+
+/// A grey Photoshop file, which only `designcraft_images` reads, stays grey in a converting
+/// export instead of being separated into four inks.
+#[test]
+fn a_grey_psd_stays_grey_when_converting() {
+    let mut b = Vec::new();
+    b.extend(b"8BPS");
+    b.extend(1u16.to_be_bytes());
+    b.extend([0u8; 6]);
+    b.extend(1u16.to_be_bytes()); // channels
+    b.extend(1u32.to_be_bytes()); // height
+    b.extend(2u32.to_be_bytes()); // width
+    b.extend(8u16.to_be_bytes());
+    b.extend(1u16.to_be_bytes()); // grayscale
+    b.extend([0u8; 12]);
+    b.extend(0u16.to_be_bytes());
+    b.extend([40, 200]);
+    let mut d = doc_with_text("x");
+    place(&mut d, b, (2, 1));
+    let opts = PdfOptions { output: convert(ColorConversion::Destination, None), ..Default::default() };
+    let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
+    assert_eq!(image_xobjects(&r.bytes).iter().map(|(cs, _)| cs.as_str()).collect::<Vec<_>>(), ["DeviceGray"], "{:?}", r.warnings);
+}
+
+/// Placed PDF and SVG content keeps its own colours in a converting export, and says so; the
+/// media placeholder is drawn in the destination's CMYK.
+#[test]
+fn converting_exports_warn_about_placed_vectors_and_convert_the_media_placeholder() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>"#.to_vec();
+    let pdf = export_pdf(&doc_with_text("x"), &Cache::new(), &PdfOptions::default()).unwrap();
+    let to_dest = convert(ColorConversion::Destination, None);
+    for data in [svg, pdf] {
+        let mut d = doc_with_text("x");
+        place(&mut d, data, (10, 10));
+        let warned = |output: OutputSettings| {
+            let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { output, ..Default::default() }).unwrap();
+            r.warnings.iter().any(|w| w.contains("isn't converted to the Output destination"))
+        };
+        assert!(warned(to_dest.clone()));
+        assert!(!warned(OutputSettings::default()));
+    }
+
+    let mut d = doc_with_text("x");
+    place(&mut d, b"not a video".to_vec(), (10, 10));
+    for asset in d.assets.values_mut() {
+        std::sync::Arc::make_mut(asset).mime = "video/mp4".into();
+    }
+    let rgb = |s: &str| s.split_ascii_whitespace().any(|t| t == "rg");
+    assert!(rgb(&uncompressed(&d, PdfOptions::default())), "the placeholder is RGB without a conversion");
+    let s = uncompressed(&d, PdfOptions { output: to_dest, ..Default::default() });
+    assert!(!rgb(&s), "no RGB left:\n{}", &s[..s.len().min(2500)]);
 }

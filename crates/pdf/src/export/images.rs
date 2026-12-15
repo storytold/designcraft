@@ -52,9 +52,18 @@ pub(super) fn upright_placement(o: u16, (w, h): (f64, f64)) -> ((f64, f64), Affi
 
 pub(super) const CMYK_FALLBACK_WARNING: &str = "converted to RGB (a CMYK TIFF that uses other inks or is over 256 MiB)";
 
+/// [`CMYK_FALLBACK_WARNING`] in an export that converts to an Output destination: the RGB goes
+/// on to the destination's CMYK, so the file's own ink values are lost all the same.
+pub(super) const CMYK_FALLBACK_CONVERTED_WARNING: &str =
+    "its inks couldn't be kept (a CMYK TIFF that uses other inks or is over 256 MiB), so it went through RGB into the Output destination";
+
 /// An image Output colour conversion couldn't decode (or one past the decoding budget) goes in
 /// as it is.
 pub(super) const UNCONVERTED_WARNING: &str = "not converted to the Output destination (it couldn't be decoded for it), so it keeps its own colours";
+
+/// A placed PDF or SVG in an export with an Output conversion: drawn as it is.
+pub(super) const UNCONVERTED_VECTORS_WARNING: &str =
+    "placed PDF and SVG content isn't converted to the Output destination, so it keeps its own colours";
 
 #[cfg(not(test))]
 pub(super) type ImageContentCache = HashMap<Arc<Vec<u8>>, ConvertedImage>;
@@ -198,8 +207,9 @@ pub(super) fn lossless(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Form
 /// [`lossless`] for a file krilla doesn't take as it is: its decoded, upright pixels.
 fn decoded(data: &[u8], rgba: image::RgbaImage, mode: RasterMode, own_icc: Option<&[u8]>) -> Option<Image> {
     let i = mode.interpolate;
-    // A grey TIFF, BMP… stays DeviceGray, as a grey PNG or JPEG does (#1426).
-    if let Some(grey) = GreyImage::new(data) {
+    // A grey TIFF, BMP… stays DeviceGray, as a grey PNG or JPEG does (#1426); so does a grey or
+    // bitmap file only `designcraft_images` reads (a PSD), from its neutral composite.
+    if let Some(grey) = GreyImage::new(data).or_else(|| is_grey(data).then(|| GreyImage::from_neutral(&rgba)).flatten()) {
         return Image::from_custom(grey, i).ok();
     }
     // TIFF, BMP, PSD composites… and, with `tag_rgb`, untagged RGB.
@@ -266,9 +276,12 @@ fn cmyk_inks(r: designcraft_images::CmykRaster, mode: RasterMode, c: &Compressio
 /// lossless.
 fn cmyk_jpeg(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compression) -> Option<OrientedImage> {
     let pass = || passed_jpeg(data, mode);
-    let Some(px) = designcraft_images::pixel_size(data) else { return pass() };
-    let plan = c.plan(Class::Color, px, true);
     let conv = c.to_cmyk.as_deref().filter(|v| v.converts_cmyk());
+    let Some(px) = designcraft_images::pixel_size(data) else {
+        c.unconverted.set(conv.is_some());
+        return pass();
+    };
+    let plan = c.plan(Class::Color, px, true);
     if plan.target().is_none() && conv.is_none() {
         return pass();
     }
@@ -605,15 +618,17 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
     }
     let conv = c.to_cmyk.as_deref();
     // Formats the shared codecs read are probed from their header. A PSD, which only
-    // `designcraft_images` reads, may hold any pixels.
-    let probe = craft_image_codecs::inspect_raster(data).ok().flatten().filter(|_| !designcraft_images::is_psd(data)).map(|info| {
-        let grey = matches!(info.color_type, T::Gray | T::GrayAlpha | T::Bitmap);
+    // `designcraft_images` reads, is sized and told grey or bitmap from its own header.
+    let info = craft_image_codecs::inspect_raster(data).ok().flatten();
+    let is_grey_type = |t: T| matches!(t, T::Gray | T::GrayAlpha | T::Bitmap);
+    let probe = info.as_ref().filter(|_| !designcraft_images::is_psd(data)).map(|info| {
         // The header gives the stored size; decoding turns the pixels upright.
         let px = if (5..=8).contains(&designcraft_images::orientation(data)) { (info.height, info.width) } else { (info.width, info.height) };
-        (px, grey)
+        (px, is_grey_type(info.color_type))
     });
     let readable = probe.is_some();
-    let Some((px, header_grey)) = probe.or_else(|| designcraft_images::pixel_size(data).map(|px| (px, false))) else {
+    let other_grey = || info.as_ref().is_some_and(|info| is_grey_type(info.color_type));
+    let Some((px, header_grey)) = probe.or_else(|| designcraft_images::pixel_size(data).map(|px| (px, other_grey()))) else {
         return lossless(data, fmt, mode);
     };
     // Output conversion: a colour image goes into the destination CMYK; grey stays grey.
@@ -627,10 +642,16 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
     if !classes.iter().any(|&class| changes(&c.plan(class, px, is_jpeg))) {
         return as_it_is();
     }
-    // Past the RGBA budget nothing is decoded here; `lossless` refuses it too (#1586).
+    // What isn't decoded here goes in as it is, as it would without Compression or Output: a
+    // JPEG passed through (not a CMYK one into PDF/A), anything else through `lossless`, which
+    // refuses what is past the RGBA budget too (#1586).
+    let unchanged = || {
+        let img = if cmyk_to_rgb { lossless(data, fmt, mode) } else { as_it_is() };
+        c.unconverted.set(converting && img.is_some());
+        img
+    };
     if designcraft_images::too_large_to_decode(data) {
-        c.unconverted.set(converting);
-        return lossless(data, fmt, mode);
+        return unchanged();
     }
     #[cfg(test)]
     {
@@ -644,10 +665,8 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
     } else {
         designcraft_images::decode_rgba(data).map(|rgba| (image::DynamicImage::ImageRgba8(rgba), None))
     };
-    // What can't be decoded here goes in as it is, as it would without Compression.
     let Some((img, own_icc)) = decoded else {
-        c.unconverted.set(converting);
-        return lossless(data, fmt, mode);
+        return unchanged();
     };
     let class = if converting { Class::Color } else { classify(&img) };
     let plan = c.plan(class, px, is_jpeg);

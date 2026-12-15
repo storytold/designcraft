@@ -57,8 +57,15 @@ impl CmykConverter {
         };
         let dest_profile = cmyk_profile(&dest)?;
         let rgb = build(craft_cms::builtin::srgb(), &dest_profile)?;
-        let converts = output.conversion == ColorConversion::Destination && name != settings.cmyk;
-        let cmyk = if converts { Some(build(&*cmyk_profile(&source)?, &dest_profile)?) } else { None };
+        // By the profile itself, not its name: a name the built-in profile stands in for is that
+        // profile, and converting it into itself would still move K-only values.
+        let cmyk = match output.conversion {
+            ColorConversion::Destination => {
+                let working = cmyk_profile(&source)?;
+                if working.same_bytes(&dest_profile) { None } else { Some(build(&working, &dest_profile)?) }
+            }
+            _ => None,
+        };
         Ok(Some(Arc::new(Self { source, dest, rgb, cmyk })))
     }
 
@@ -68,7 +75,7 @@ impl CmykConverter {
     }
 
     /// Whether CMYK is converted (Convert to Destination into another profile than the working
-    /// CMYK) rather than keeping its numbers.
+    /// CMYK's, compared by its ICC bytes) rather than keeping its numbers.
     pub(crate) fn converts_cmyk(&self) -> bool {
         self.cmyk.is_some()
     }
@@ -202,6 +209,18 @@ mod tests {
             assert!((f32::from(*t) - e * 255.0).abs() <= 3.0, "{px:?} vs {moved:?}");
         }
         assert_eq!(keep.cmyk_raster(raster(vec![153, 77, 26, 13])).unwrap().cmyk, [153, 77, 26, 13]);
+    }
+
+    /// A working CMYK named after a profile the built-in one stands in for is that profile: the
+    /// built-in as destination keeps CMYK numbers instead of converting them into themselves.
+    #[test]
+    fn a_stand_in_name_is_the_same_destination() {
+        let settings = ColorSettings { cmyk: "ISO Coated v2 (ECI)".into(), ..Cms::default().settings().clone() };
+        let source = Arc::new(Cms::new(&settings).unwrap());
+        let output = output(ColorConversion::Destination, designcraft_color::cms::COATED_FOGRA39);
+        let conv = CmykConverter::with_source(&output, source).unwrap().unwrap();
+        assert!(!conv.converts_cmyk());
+        assert_eq!(conv.color(&Color::cmyk(0.0, 0.0, 0.0, 1.0)), Color::cmyk(0.0, 0.0, 0.0, 1.0));
     }
 
     #[test]

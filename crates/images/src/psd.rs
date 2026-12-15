@@ -41,12 +41,13 @@ pub(crate) fn is_cmyk(bytes: &[u8]) -> bool {
     bytes.starts_with(b"8BPS") && bytes.get(24..26) == Some(&[0, 4])
 }
 
-/// The parsed file and its pixel count, `None` when it is damaged or past the RGBA budget.
+/// The parsed file and its pixel count, `None` when it is damaged, has no pixels or is past the
+/// RGBA budget.
 fn open(bytes: &[u8]) -> Option<(craft_psd::PsdFile, usize)> {
     let (file, _) = craft_psd::PsdFile::from_bytes_salvaging(bytes).ok()?;
     let header = &file.header;
     let pixels = usize::try_from(header.width).ok()?.checked_mul(usize::try_from(header.height).ok()?)?;
-    if u64::try_from(pixels).ok()?.checked_mul(4)? > MAX_RGBA_BYTES {
+    if pixels == 0 || u64::try_from(pixels).ok()?.checked_mul(4)? > MAX_RGBA_BYTES {
         return None;
     }
     Some((file, pixels))

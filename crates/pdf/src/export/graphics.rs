@@ -1,7 +1,7 @@
 use super::common::{device, tf, to_path};
 use super::images::{
-    CMYK_FALLBACK_WARNING, Compression, ConvertedImage, OrientedImage, RasterMode, UNCONVERTED_WARNING, class_quality, cmyk_psd, cmyk_tiff, lossless,
-    raster, upright_placement,
+    CMYK_FALLBACK_CONVERTED_WARNING, CMYK_FALLBACK_WARNING, Compression, ConvertedImage, OrientedImage, RasterMode, UNCONVERTED_VECTORS_WARNING,
+    UNCONVERTED_WARNING, class_quality, cmyk_psd, cmyk_tiff, lossless, raster, upright_placement,
 };
 use super::pipeline::{relabel_catalog_version, relabel_pdf_header};
 use super::*;
@@ -148,10 +148,15 @@ impl Exporter<'_> {
                 match cmyk_tiff(&data, mode, &compression) {
                     Some(img) => Some(img),
                     None => {
-                        warning = Some(CMYK_FALLBACK_WARNING);
-                        self.warn(format!("{}: {CMYK_FALLBACK_WARNING}", asset.name));
                         // Output conversion takes the RGB on to the destination.
-                        if compression.to_cmyk.is_some() { raster(&data, fmt, mode, &compression) } else { lossless(&data, fmt, mode) }
+                        let (w, img) = if compression.to_cmyk.is_some() {
+                            (CMYK_FALLBACK_CONVERTED_WARNING, raster(&data, fmt, mode, &compression))
+                        } else {
+                            (CMYK_FALLBACK_WARNING, lossless(&data, fmt, mode))
+                        };
+                        warning = Some(w);
+                        self.warn(format!("{}: {w}", asset.name));
+                        img
                     }
                 }
             }
@@ -299,7 +304,9 @@ impl Exporter<'_> {
         tri.close_path();
         s.push_transform(&tf(g.xf));
         s.set_stroke(None);
-        for (bp, c) in [(Rect::new(0.0, 0.0, w, h).to_path(0.1), rgb::Color::new(48, 48, 52)), (tri, rgb::Color::new(235, 235, 235))] {
+        // In the export's colours, so an Output conversion leaves no RGB behind.
+        let fills = [(Rect::new(0.0, 0.0, w, h).to_path(0.1), Color::rgb8(48, 48, 52)), (tri, Color::rgb8(235, 235, 235))];
+        for (bp, c) in fills.map(|(bp, c)| (bp, device(&c, self.color_out()))) {
             if let Some(p) = to_path(&bp) {
                 s.set_fill(Some(Fill { paint: c.into(), ..Default::default() }));
                 s.draw_path(&p);
@@ -360,6 +367,7 @@ impl Exporter<'_> {
         if let Some(warning) = variant.warning {
             self.warn(format!("{}: {warning}", asset.name));
         }
+        self.warn_unconverted_vectors(&asset.name);
         let key = (g.asset, variant.hidden);
         let placed = match self.pdfs.get(&key) {
             Some(p) => p.clone(),
@@ -394,6 +402,14 @@ impl Exporter<'_> {
         true
     }
 
+    /// With an Output conversion, says that a placed PDF or SVG keeps its own colours: its content
+    /// goes in as it is, not converted into the destination.
+    fn warn_unconverted_vectors(&mut self, name: &str) {
+        if self.to_cmyk.is_some() && !self.rgb_only {
+            self.warn(format!("{name}: {UNCONVERTED_VECTORS_WARNING}"));
+        }
+    }
+
     /// A placed SVG goes in as vectors too. `false` when `g` is not one.
     fn graphic_placed_svg(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic) -> bool {
         let doc = self.doc;
@@ -402,6 +418,7 @@ impl Exporter<'_> {
             return false;
         }
         let Some((bytes, _, false)) = self.asset_output(g.asset) else { return false };
+        self.warn_unconverted_vectors(&asset.name);
         let Some(size) = Size::from_wh(g.size.0.max(1e-3) as f32, g.size.1.max(1e-3) as f32) else { return true };
         let tree = self
             .svgs

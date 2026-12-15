@@ -112,8 +112,10 @@ impl Exporter<'_> {
                 rgb::Color::new(q(r), q(g), q(b)).into()
             } else {
                 // Preserve RGB values, including already-interpolated display RGB, and
-                // leave every homogeneous gradient on its existing device-space path.
-                device(&c, self.color_out())
+                // leave every homogeneous gradient on its existing device-space path. The stops
+                // are already in the Output destination: converting them again would read
+                // destination CMYK as working CMYK.
+                device(&c, ColorOut { to_cmyk: None, ..self.color_out() })
             };
             stops.push(Stop { offset: norm(o), color, opacity: norm(a) });
         }

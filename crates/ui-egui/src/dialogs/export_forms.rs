@@ -194,6 +194,7 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
     // A refusal of the Compression fields goes once they can be exported.
     if d.fields.contains_key("status") && pdf_images_error(d, &lang).is_none() {
         d.fields.remove("status");
+        d.announce_status = false;
     }
     None
 }

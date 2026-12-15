@@ -4048,6 +4048,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             if let Some(e) = pdf_images_error(&d, &app.ui.language) {
                 let mut d = d;
                 d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
                 app.ui.dialog = Some(d);
                 return Err(e);
             }

@@ -241,6 +241,14 @@ fn export_with_form_fields(
         // names as its output intent, the destination.
         let intent_cms = to_cmyk.as_ref().map_or(cms, |conv| conv.destination());
         let (settings, icc, warning) = crate::pdfx::print_settings_and_profile_with(intent_cms, opts.standard.is_pdfx())?;
+        // The profile written then no longer names the space the colours were converted for.
+        let warning = match (warning, &to_cmyk) {
+            (Some(_), Some(conv)) => Some(format!(
+                "Output: the profile of the destination `{}` couldn't be written to the PDF, so the file names Coated FOGRA39 while its colours are for the destination",
+                conv.destination().settings().cmyk
+            )),
+            (warning, _) => warning,
+        };
         if opts.standard == Standard::PdfX1a {
             let profile = crate::pdfx::output_profile(intent_cms, warning.is_some());
             let colors = intent_cms.settings();

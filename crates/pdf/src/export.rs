@@ -254,6 +254,18 @@ impl GreyImage {
         let icc = embedded_icc(data).filter(|p| is_grey_icc(p)).map(Arc::new);
         Some(Self { grey: Arc::new(grey), alpha, size, icc })
     }
+
+    /// A decoded raster whose every pixel is neutral, as grey (its profile already applied).
+    /// `None` when a pixel has colour or the raster is empty.
+    fn from_neutral(rgba: &image::RgbaImage) -> Option<Self> {
+        let size = rgba.dimensions();
+        if size.0 == 0 || size.1 == 0 || !rgba.pixels().all(|p| p[0] == p[1] && p[1] == p[2]) {
+            return None;
+        }
+        let grey = rgba.pixels().map(|p| p[0]).collect();
+        let alpha = rgba.pixels().any(|p| p[3] < 255).then(|| Arc::new(rgba.pixels().map(|p| p[3]).collect()));
+        Some(Self { grey: Arc::new(grey), alpha, size, icc: None })
+    }
 }
 
 impl krilla::image::CustomImage for GreyImage {
