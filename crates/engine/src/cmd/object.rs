@@ -1213,7 +1213,7 @@ pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: Sp
 /// Deep-copy items `entries` `(id, target_spread, offset)` from `src` into `dst`, sharing one story-ID map
 /// so threaded stories and cross-references stay connected across spreads.
 pub fn duplicate_from_placed(dst: &mut Document, src: &Document, entries: &[(ItemId, SpreadRef, Vec2)]) -> Result<Vec<ItemId>> {
-    duplicate_placed_with_story_map(dst, src, entries).map(|(items, _)| items)
+    duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default()).map(|(items, _)| items)
 }
 
 /// Copy items and retain the complete story-ID map, including stories in nested groups.
@@ -1225,13 +1225,28 @@ pub(super) fn duplicate_from_with_story_map(
     off: Vec2,
 ) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
     let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
-    duplicate_placed_with_story_map(dst, src, &entries)
+    duplicate_placed_with_story_map(dst, src, &entries, &mut CopiedFieldNames::default())
+}
+
+/// [`duplicate_from`] for one copy operation made of several calls: `names` carries the form-field names
+/// across them, so copied fields that shared a name share their new name in every call.
+pub(super) fn duplicate_from_sharing_names(
+    dst: &mut Document,
+    src: &Document,
+    ids: &[ItemId],
+    to: SpreadRef,
+    off: Vec2,
+    names: &mut CopiedFieldNames,
+) -> Result<Vec<ItemId>> {
+    let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
+    duplicate_placed_with_story_map(dst, src, &entries, names).map(|(items, _)| items)
 }
 
 fn duplicate_placed_with_story_map(
     dst: &mut Document,
     src: &Document,
     entries: &[(ItemId, SpreadRef, Vec2)],
+    field_names: &mut CopiedFieldNames,
 ) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
     let mut out = Vec::new();
     let mut story_map: HashMap<StoryId, StoryId> = HashMap::new();
@@ -1243,6 +1258,7 @@ fn duplicate_placed_with_story_map(
         if !renumber_in(dst, src, &mut copy, &mut story_map, 0, true, &mut item_ids) {
             return Err(designcraft_doc::DocError::Invalid(format!("{id} nests groups or tables too deeply to copy")).into());
         }
+        rename_copied_fields(dst, &mut copy, field_names);
         if dst.layer(copy.layer).is_none() {
             copy.layer = dst.default_layer();
         }
@@ -1255,6 +1271,77 @@ fn duplicate_placed_with_story_map(
     // Objects from another document keep their named swatches (#1743).
     dst.adopt_swatches(src, &out);
     Ok((out, story_map))
+}
+
+/// Give each form field in the copy `it` (and in the groups below it) a name no field of `dst` has, so the copy
+/// is a field of its own in the exported PDF: viewers treat fields of one name as one field and fill them together.
+/// `names` holds `dst`'s names once read and gains the new ones. Copied fields that shared a name keep sharing one:
+/// the new name is chosen once per old name for the whole copy, so fields linked on purpose stay linked.
+fn rename_copied_fields(dst: &Document, it: &mut Item, names: &mut CopiedFieldNames) {
+    fn has_field(it: &Item) -> bool {
+        let mut found = false;
+        it.walk(&mut |i| found |= i.form_field.is_some());
+        found
+    }
+    fn rename(it: &mut Item, taken: &mut HashSet<String>, renamed: &mut HashMap<String, String>) {
+        if let Some(f) = it.form_field.as_mut() {
+            let new = match renamed.get(&f.name) {
+                Some(new) => new.clone(),
+                None => {
+                    let new = unique_field_name(&f.name, taken);
+                    taken.insert(new.clone());
+                    renamed.insert(f.name.clone(), new.clone());
+                    new
+                }
+            };
+            f.name = new;
+        }
+        for c in it.children_mut().into_iter().flatten() {
+            rename(Arc::make_mut(c), taken, renamed);
+        }
+    }
+    if !has_field(it) {
+        return;
+    }
+    let taken = names.taken.get_or_insert_with(|| {
+        let mut names = HashSet::new();
+        for sp in dst.spreads.iter().chain(dst.parents.iter()) {
+            for item in &sp.items {
+                item.walk(&mut |i| names.extend(i.form_field.as_ref().map(|f| f.name.clone())));
+            }
+        }
+        names
+    });
+    rename(it, taken, &mut names.renamed);
+}
+
+/// The form-field names a copy operation works with: `dst`'s own names (read once, when a copy first carries a
+/// field, and gaining each new name) and the new name given to each old name.
+#[derive(Default)]
+pub(super) struct CopiedFieldNames {
+    taken: Option<HashSet<String>>,
+    renamed: HashMap<String, String>,
+}
+
+/// `name` when `taken` lacks it, else the next free name that counts on from its trailing number
+/// ("Name" → "Name 2", "text_1" → "text_2").
+pub(super) fn unique_field_name(name: &str, taken: &HashSet<String>) -> String {
+    if !taken.contains(name) {
+        return name.to_string();
+    }
+    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let digits = &name[stem.len()..];
+    let (stem, mut n) = match digits.parse::<u64>() {
+        Ok(n) if !digits.is_empty() => (stem.to_string(), n.saturating_add(1)),
+        _ => (format!("{} ", name.trim_end()), 2),
+    };
+    loop {
+        let candidate = format!("{stem}{n}");
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
 }
 
 /// Groups, and tables and notes in table cells, nesting deeper than this are not copied: [`renumber`] reports them.
@@ -1559,9 +1646,10 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
         let ids = if copy {
             let src = d.clone();
             let mut new = Vec::new();
+            let mut names = CopiedFieldNames::default();
             for id in &ids {
                 let sr = d.find(*id).map(|l| l.spread).unwrap_or(SpreadRef::Doc(0));
-                new.extend(duplicate_from(d, &src, &[*id], to.unwrap_or(sr), Vec2::ZERO)?);
+                new.extend(duplicate_from_sharing_names(d, &src, &[*id], to.unwrap_or(sr), Vec2::ZERO, &mut names)?);
             }
             *sel = Selection::items(new.clone());
             new
@@ -4661,9 +4749,10 @@ fn step_and_repeat(s: &mut Session, p: &Value) -> Result<Value> {
         let src = d.clone();
         let mut all = ids.clone();
         for off in offsets {
+            let mut names = CopiedFieldNames::default();
             for id in &ids {
                 let sr = src.find(*id).map(|l| l.spread).unwrap_or(SpreadRef::Doc(0));
-                all.extend(duplicate_from(d, &src, &[*id], sr, off)?);
+                all.extend(duplicate_from_sharing_names(d, &src, &[*id], sr, off, &mut names)?);
             }
         }
         *sel = Selection::items(all.clone());
