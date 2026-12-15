@@ -642,7 +642,7 @@ impl Document {
     }
 
     /// Hit test: the frontmost visible, unlocked-layer item on spread `si` containing `p` (spread space).
-    /// Frames hit by area if they have a fill or are text/graphic frames; otherwise near the outline.
+    /// Which parts of an item count is [`item_hit`]'s rule.
     pub fn hit_item(&self, si: usize, p: Point, tol: f64) -> Option<ItemId> {
         self.hit_items(si, p, tol).next()
     }
@@ -655,18 +655,41 @@ impl Document {
 
     /// Every top-level item under `p` on spread `sr` (spread space), frontmost first as drawn: by
     /// layer, then stacking order. Hidden items and items on hidden or locked layers are skipped,
-    /// and on parent spreads locked items too. The one stack every pick reads: a click takes the
-    /// first, a Cmd-click steps through the rest.
+    /// and on parent spreads locked items too. The stack for putting something into an object
+    /// (typing, threading, placing, dropping), where an empty closed shape counts by its area; the
+    /// Selection tool reads [`Self::pick_stack`].
     pub fn hit_stack(&self, sr: SpreadRef, p: Point, tol: f64) -> impl Iterator<Item = ItemId> + '_ {
+        self.stack(sr, move |it| hit_by(it, p, tol, Hit::Content))
+    }
+
+    /// The items a selection click at `p` on spread `sr` can pick, frontmost first: the stack a
+    /// click takes the first of and a Cmd-click steps through. Like [`Self::hit_stack`], but an
+    /// empty unfilled shape with no content type is picked only near its outline (see
+    /// [`item_pick`]), so a click inside one reaches the objects behind it. An object in
+    /// `selected`, or holding one, counts by its area as in [`Self::hit_stack`]: a selected
+    /// object is dragged from anywhere inside it.
+    pub fn pick_stack<'a>(&'a self, sr: SpreadRef, p: Point, tol: f64, selected: &'a [ItemId]) -> impl Iterator<Item = ItemId> + 'a {
+        // Only an object under the pointer that the outline test misses is searched for a
+        // selected member, so a large selection costs nothing on hover.
+        let holds_selected = move |it: &Item| {
+            let mut found = false;
+            it.walk(&mut |c| found |= selected.contains(&c.id));
+            found
+        };
+        self.stack(sr, move |it| {
+            let (select, content) = hit_modes(it, p, tol);
+            select || content && holds_selected(it)
+        })
+    }
+
+    fn stack<'a>(&'a self, sr: SpreadRef, hit: impl Fn(&Item) -> bool + 'a) -> impl Iterator<Item = ItemId> + 'a {
         let parent = matches!(sr, SpreadRef::Parent(_));
         let mut items: Vec<&Arc<Item>> = self.spread(sr).map(|sp| sp.items.iter().collect()).unwrap_or_default();
         items.sort_by_key(|i| self.layer_rank(i.layer));
         items
             .into_iter()
             .rev()
-            .filter(move |it| {
-                !it.hidden && !(parent && it.locked) && !self.layer(it.layer).is_some_and(|l| !l.visible || l.locked) && item_hit(it, p, tol)
-            })
+            .filter(move |it| !it.hidden && !(parent && it.locked) && !self.layer(it.layer).is_some_and(|l| !l.visible || l.locked) && hit(it))
             .map(|it| it.id)
     }
 
@@ -1055,28 +1078,67 @@ fn story_has_hit(st: &Story, depth: usize, hit: &impl Fn(&Item) -> bool) -> bool
             || st.notes.iter().chain(&st.endnotes).any(|n| story_has_hit(&n.text, depth + 1, hit)))
 }
 
-/// Does `p` (in the item's parent space) hit `it`?
+/// What a hit test is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hit {
+    /// Putting something into the object: an empty closed shape takes text or a graphic anywhere
+    /// inside it.
+    Content,
+    /// Selecting it: an empty unfilled shape with no content type is only lines, so a click
+    /// inside one passes through to what lies behind.
+    Select,
+}
+
+/// Does `p` (in the item's parent space) hit `it`? Filled objects, frames with content, empty
+/// graphic frames and closed rectangles, ellipses and polygons are hit by their whole area, as a
+/// click that types, threads or places into an empty frame needs; other paths near the outline.
+/// A selection click reads [`item_pick`].
 pub fn item_hit(it: &Item, p: Point, tol: f64) -> bool {
+    hit_by(it, p, tol, Hit::Content)
+}
+
+/// Does a selection click at `p` (in the item's parent space) pick `it`? As [`item_hit`], except
+/// that a shape with no fill, no content and content type unassigned is picked only near its
+/// outline. An empty graphic frame (the placeholder drawn with an X) still counts by its area.
+pub fn item_pick(it: &Item, p: Point, tol: f64) -> bool {
+    hit_by(it, p, tol, Hit::Select)
+}
+
+fn hit_by(it: &Item, p: Point, tol: f64, mode: Hit) -> bool {
+    let (select, content) = hit_modes(it, p, tol);
+    if mode == Hit::Select { select } else { content }
+}
+
+/// What [`hit_by`] answers for [`Hit::Select`] and for [`Hit::Content`], from one outline test.
+fn hit_modes(it: &Item, p: Point, tol: f64) -> (bool, bool) {
     // A group is hit through its children. A frame with items pasted into it shows them clipped
     // to its path, so it is hit by its own area: not where a nested image runs past the frame.
     if let Content::Group { items } = &it.content
         && !it.has_nested_items()
     {
         let inner = it.xf.inverse() * p;
-        return items.iter().any(|c| item_hit(c, inner, tol));
+        return items.iter().fold((false, false), |(s, c), child| {
+            let (cs, cc) = hit_modes(child, inner, tol);
+            (s || cs, c || cc)
+        });
     }
     let inner = it.xf.inverse() * p;
     let bp = it.path.to_bezpath();
     let area = !it.fill.is_none()
         || matches!(it.content, Content::Text(_) | Content::Graphic(_))
         || it.has_nested_items()
-        || it.path.is_closed() && it.shape != Shape::Path;
-    if area && it.path.is_closed() && designcraft_geom::hit::fill_contains(&bp, designcraft_geom::FillRule::NonZero, inner) {
-        return true;
+        || it.is_empty_graphic_frame()
+        || it.graphic_type && matches!(it.content, Content::Unassigned);
+    let closed = it.path.is_closed();
+    let area_content = area || closed && it.shape != Shape::Path;
+    let inside = area_content && closed && designcraft_geom::hit::fill_contains(&bp, designcraft_geom::FillRule::NonZero, inner);
+    if inside && area {
+        return (true, true);
     }
     // Type on a path: the letters stand over the path, so a click on them hits it too.
     let reach = if it.text_frame().is_some_and(|t| t.options.path.is_some()) { PATH_TYPE_REACH } else { 0.0 };
-    designcraft_geom::hit::stroke_contains(&bp, it.stroke.weight.max(1.0), tol + reach, inner)
+    let near = designcraft_geom::hit::stroke_contains(&bp, it.stroke.weight.max(1.0), tol + reach, inner);
+    (near, near || inside)
 }
 
 /// The frontmost descendant of `it` under `p` that `want` accepts, looking inside nested groups;

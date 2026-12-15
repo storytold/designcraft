@@ -235,6 +235,42 @@ fn hit_testing_respects_layers() {
     assert_eq!(d.hit_item(0, designcraft_geom::Point::new(50.0, 50.0), 2.0), None);
 }
 
+/// Two stacked rectangles with no fill and no content type draw a double border: a selection
+/// click inside the front one reaches the one behind, while typing or placing into it still finds
+/// it by its area. A filled shape and an empty graphic frame stay picked across their area.
+#[test]
+fn a_selection_click_passes_through_an_empty_unfilled_frame() {
+    use designcraft_geom::Point;
+    let mut d = doc();
+    let lid = d.default_layer();
+    let rect = |d: &mut Document, r: Rect| {
+        let id = ItemId(d.alloc());
+        d.insert_item(SpreadRef::Doc(0), Item::new(id, lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(r)), None).unwrap()
+    };
+    let back = rect(&mut d, Rect::new(10.0, 10.0, 200.0, 200.0));
+    let front = rect(&mut d, Rect::new(30.0, 30.0, 180.0, 180.0));
+    let sr = SpreadRef::Doc(0);
+    let pick = |d: &Document, p| d.pick_stack(sr, p, 2.0, &[]).next();
+    let inside = Point::new(100.0, 100.0);
+    assert_eq!(pick(&d, inside), None, "inside both, away from their edges, nothing is picked");
+    assert_eq!(pick(&d, Point::new(11.0, 100.0)), Some(back), "near the back one's edge");
+    assert_eq!(pick(&d, Point::new(31.0, 100.0)), Some(front), "near the front one's edge");
+    assert_eq!(d.hit_stack(sr, inside, 2.0).next(), Some(front), "putting something in finds the front one");
+    assert_eq!(d.pick_stack(sr, inside, 2.0, &[front]).next(), Some(front), "a selected one is picked by its area");
+
+    d.item_mut(back).unwrap().fill = Fill::swatch("[Black]");
+    assert_eq!(pick(&d, inside), Some(back), "through the front one to the filled one behind");
+    d.item_mut(front).unwrap().object_style = BASIC_GRAPHICS_FRAME.into();
+    assert!(d.item(front).unwrap().is_empty_graphic_frame());
+    assert_eq!(pick(&d, inside), Some(front), "an empty graphic frame is picked by its area");
+
+    // A frame the file typed as a graphic frame is one, whatever its object style.
+    d.item_mut(front).unwrap().object_style = NO_OBJECT_STYLE.into();
+    assert_eq!(pick(&d, inside), Some(back));
+    d.item_mut(front).unwrap().graphic_type = true;
+    assert_eq!(pick(&d, inside), Some(front), "an empty frame typed as graphic is picked by its area");
+}
+
 #[test]
 fn parent_hit_testing_respects_layers() {
     let mut d = doc();
