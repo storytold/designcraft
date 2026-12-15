@@ -335,6 +335,8 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "cmd:object.hide",
             "cmd:object.showAll",
             "-",
+            "ui:app.objectStylesPanel",
+            "-",
             "ui:app.qrCode",
             "-",
             "cmd:object.textFrameOptions",
