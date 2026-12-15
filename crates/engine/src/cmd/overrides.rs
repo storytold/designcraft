@@ -83,9 +83,8 @@ fn override_items(s: &mut Session, p: &Value) -> Result<Value> {
         let src = d.clone();
         // Copies on the document spread (stories and images come along), base parents' first.
         let mut new = Vec::new();
-        let mut names = super::object::CopiedFieldNames::default();
         for (id, off) in &picked {
-            let copy = super::object::duplicate_from_sharing_names(d, &src, &[*id], SpreadRef::Doc(si), *off, &mut names)?;
+            let copy = super::object::duplicate_from_keeping_field_names(d, &src, &[*id], SpreadRef::Doc(si), *off)?;
             if let Some(nid) = copy.first() {
                 if let Some(it) = d.item_mut(*nid) {
                     it.overrides = Some(*id);
@@ -195,6 +194,26 @@ mod tests {
         std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut st.doc).parents[1]).pages[0].overridden.push(a_item);
         let r = s.execute("layout.overrideParentItems", &json!({"page": 1})).unwrap();
         assert_eq!(r["ids"], json!([]), "nothing on the page to override");
+    }
+
+    /// The parent item is hidden on a page that overrides it and the override is exported as the
+    /// page's own item, so its form field keeps its name.
+    #[test]
+    fn overriding_a_parent_form_field_keeps_its_name() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+        let r = s
+            .execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [72.0, 72.0, 200.0, 120.0], "content": "unassigned"}))
+            .unwrap();
+        let parent = ItemId(r["id"].as_u64().unwrap());
+        s.execute("form.set", &json!({"ids": [parent.0], "kind": "textField", "name": "Email"})).unwrap();
+        let r = s.execute("layout.overrideParentItems", &json!({"page": 1})).unwrap();
+        let copy = ItemId(r["ids"][0].as_u64().unwrap());
+        let d = s.doc().unwrap().doc.clone();
+        let name = |id| d.item(id).and_then(|it| it.form_field.as_ref()).map(|f| f.name.as_str());
+        assert_eq!(name(parent), Some("Email"));
+        assert_eq!(name(copy), Some("Email"), "the override keeps the field name");
+        d.check().unwrap();
     }
 
     /// On a page whose parent B is based on A, A's items can be overridden too.
