@@ -160,7 +160,10 @@ impl Snapshot {
             }
             one_book_toc(&doc, REFRESH)?;
             if book_toc(&doc).is_some() && toc_identity.replace(id.clone()).is_some() {
-                return Err(bad(REFRESH, "a book has at most one Entire Book table of contents; change the scope of the others to Current Document"));
+                return Err(bad(
+                    REFRESH,
+                    "multiple Entire Book tables of contents in one book are not supported; change the scope of the others to Current Document",
+                ));
             }
             chapters_out.push(Chapter { path, identity: id, bytes, original, doc, _fonts: fonts });
         }

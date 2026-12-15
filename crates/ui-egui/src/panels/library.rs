@@ -245,7 +245,7 @@ enum BookAction {
     Export,
     RefreshToc,
     StyleSource(usize),
-    OpenDocument(usize),
+    OpenDocument(String),
     Move { from: usize, to: usize },
     Remove(usize),
 }
@@ -310,7 +310,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                     ui.add(egui::Label::new("⠿").sense(egui::Sense::drag())).on_hover_text(book_row_name(&lang, "Drag to reorder", &path, i));
                 handle.dnd_set_drag_payload(BookDrag { path: book_path.to_string(), index: i });
                 if book_sdk_button(ui, book_id.with((i, &path, "open")), &book_row_name(&lang, "Open", &path, i), &name, false, None) {
-                    acts.push(BookAction::OpenDocument(i));
+                    acts.push(BookAction::OpenDocument(path.clone()));
                 }
                 Text::new(format!("{first}–{}", first + pages.saturating_sub(1)))
                     .role(TypeRole::Caption)
@@ -412,8 +412,8 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             BookAction::StyleSource(i) => {
                 let _ = app.run("book.styleSource", json!({"index": i}));
             }
-            BookAction::OpenDocument(i) => {
-                let _ = app.run("book.openDocument", json!({"index": i}));
+            BookAction::OpenDocument(path) => {
+                let _ = app.run("file.open", json!({"path": path}));
             }
             BookAction::Remove(i) => {
                 let _ = app.run("book.remove", json!({"index": i}));

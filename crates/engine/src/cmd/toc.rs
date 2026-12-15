@@ -110,7 +110,10 @@ pub(crate) fn book_toc(d: &Document) -> Option<&Toc> {
 /// A book has one Entire Book table of contents, so a document has at most one.
 pub(crate) fn one_book_toc(d: &Document, cmd: &str) -> Result<()> {
     if d.tocs.iter().filter(|t| t.scope == TocScope::EntireBook).count() > 1 {
-        return Err(bad(cmd, "a book has at most one Entire Book table of contents; change the scope of the others to Current Document"));
+        return Err(bad(
+            cmd,
+            "multiple Entire Book tables of contents in one book are not supported; change the scope of the others to Current Document",
+        ));
     }
     Ok(())
 }

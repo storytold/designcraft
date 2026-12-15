@@ -510,8 +510,14 @@ pub(super) fn toc_styles_out(d: &designcraft_doc::Document) -> Vec<TocOut> {
             scope: toc.scope,
             idml_include_book_documents: toc.idml_include_book_documents,
         };
+        // Only a `true` preference is written differently from none.
+        let book = |t: &designcraft_doc::TocStyle| designcraft_doc::TocStyle {
+            idml_include_book_documents: t.idml_include_book_documents.filter(|b| *b),
+            ..t.clone()
+        };
         let same = |o: &TocOut| {
-            toc.style.as_deref() == Some(o.name.as_str()) && o.settings == designcraft_doc::TocStyle { name: o.name.clone(), ..settings.clone() }
+            toc.style.as_deref() == Some(o.name.as_str())
+                && book(&o.settings) == book(&designcraft_doc::TocStyle { name: o.name.clone(), ..settings.clone() })
         };
         if let Some(o) = out.iter_mut().find(|o| same(o)) {
             o.stories.push(toc.story);
