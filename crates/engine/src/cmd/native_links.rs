@@ -148,6 +148,8 @@ enum Outcome {
     },
     /// The file isn't (or can't be shown to be) the embedded bytes: they stay embedded.
     Unconfirmed,
+    /// The bytes of a [`Work::Prepare`] could no longer be loaded: its graphics keep no proxy.
+    Unreadable,
     /// The content hash of placed graphics' bytes, and the proxy of their page `page`
     /// ([`Work::Prepare`]).
     Prepared { key: SourceKey, hash: String, proxy: Option<designcraft_render::proxy::ProxyImage>, page: u32 },
@@ -495,7 +497,11 @@ fn check(work: Work, cancel: &AtomicBool) -> Option<Outcome> {
         Work::Prepare { key, bytes, hash, page, proxy } => {
             let bytes = match bytes {
                 PendingBytes::Held(bytes) => bytes,
-                PendingBytes::Load(data) => data.load().ok()?,
+                // Only this graphic goes without: `None` would end the job.
+                PendingBytes::Load(data) => match data.load() {
+                    Ok(bytes) => bytes,
+                    Err(_) => return Some(Outcome::Unreadable),
+                },
             };
             let hash = hash.or_else(|| hash_bytes(&bytes, cancel))?;
             if cancel.load(Ordering::Relaxed) {
@@ -670,7 +676,7 @@ fn apply_one(st: &mut DocState, outcome: Outcome, document: Option<&Path>) -> bo
             st.links.migrated = st.links.migrated.saturating_add(1);
             true
         }
-        Outcome::Unconfirmed => false,
+        Outcome::Unconfirmed | Outcome::Unreadable => false,
         Outcome::Prepared { key, hash, proxy, page } => {
             let proxy = proxy.map(doc_proxy);
             add_everywhere(st, key, &hash, proxy.as_ref().map(|proxy| (proxy, page)))
