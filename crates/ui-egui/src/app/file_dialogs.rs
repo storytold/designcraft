@@ -551,7 +551,9 @@ fn open_filters(purpose: &str) -> &'static [OpenFilter] {
                     "docx",
                     "rtf",
                     "md",
+                    "markdown",
                     "xlsx",
+                    "xls",
                     "ods",
                     "idml",
                     "designcraft",
@@ -566,7 +568,7 @@ fn open_filters(purpose: &str) -> &'static [OpenFilter] {
                 ],
             },
             OpenFilter { name: "Graphics", extensions: GRAPHICS },
-            OpenFilter { name: "Text (Word, RTF, plain, Excel, ODS)", extensions: &["docx", "rtf", "txt", "md", "xlsx", "ods"] },
+            OpenFilter { name: "Text (Word, RTF, plain, Excel, ODS)", extensions: &["docx", "rtf", "txt", "md", "markdown", "xlsx", "xls", "ods"] },
             OpenFilter { name: "Video and sound", extensions: &["mp4", "m4v", "mov", "webm", "mp3", "m4a", "wav", "ogg"] },
         ],
         // A document the Book panel adds, or a document to load styles from: a book is not one.
@@ -717,6 +719,8 @@ mod tests {
             place.iter().find(|filter| filter.name.starts_with("Text")).is_some_and(|filter| filter.extensions.contains(&"ods")),
             "ods is missing from the Text Place filter"
         );
+        assert!(place.first().is_some_and(|filter| filter.extensions.contains(&"xls")));
+        assert!(place.iter().any(|filter| filter.name.contains("Excel") && filter.extensions.contains(&"xls")));
         let documents = open_filters("");
         for ext in ["designcraft", "idml", "indd", "indt"] {
             assert!(documents.first().is_some_and(|filter| filter.extensions.contains(&ext)), "{ext} is missing from the first Open filter");

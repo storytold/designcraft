@@ -1,6 +1,6 @@
 //! Live preflight (the Preflight panel and the status-bar indicator): overset text, missing
 //! fonts and glyphs, missing or low-resolution graphics, RGB content in print documents, empty
-//! text frames, white or [Paper] set to overprint; and, when asked for, total ink over a limit.
+//! text frames, white or [Paper] set to overprint, ruby and kenten that some exports leave out; and, when asked for, total ink over a limit.
 
 use designcraft_compose::{Cache, ComposedStory};
 use designcraft_doc::{Content, Document, Intent, Item, SpreadRef};
@@ -395,6 +395,25 @@ fn modified_link(d: &Document, it: &Item, page: Option<usize>, document: Option<
     })
 }
 
+/// The warning that the exports without ruby or kenten leave out the ones the document uses.
+fn ruby_kenten_issue(ruby: bool, kenten: bool) -> Option<Issue> {
+    let (what, it) = match (ruby, kenten) {
+        (true, true) => ("Ruby and kenten are", "them"),
+        (true, false) => ("Ruby is", "it"),
+        (false, true) => ("Kenten is", "it"),
+        (false, false) => return None,
+    };
+    Some(Issue {
+        severity: "warning",
+        kind: "rubyKentenExport",
+        message: format!(
+            "{what} left out of EPUB (reflowable), HTML, RTF and text exports; PowerPoint export may lose or alter {it}; PDF export draws {it}"
+        ),
+        item: None,
+        page: None,
+    })
+}
+
 pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::Path>, min_ppi: f64, links: &mut LinkListChecks) -> Vec<Issue> {
     let mut out = Vec::new();
     // Stories: overset and fonts.
@@ -404,6 +423,8 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
     // Ruby and kenten set to overprint in white, by the frame that shows them (`None`: a note's,
     // a cell's or an unplaced story, which has no frame of its own).
     let mut white_text: std::collections::BTreeMap<Option<designcraft_doc::ItemId>, Vec<&'static str>> = std::collections::BTreeMap::new();
+    // Ruby and kenten in any text: the reflowable EPUB, HTML, RTF and text exports write neither, and PowerPoint may lose or alter them.
+    let (mut has_ruby, mut has_kenten) = (false, false);
     for story in d.stories.values() {
         let cs = cache.get(d, story.id, None);
         missing_glyphs(&cs, None, 0, &mut missing);
@@ -465,6 +486,8 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
             }
             for (run, f) in story.runs().filter(|(run, _)| run.start < range.end && run.end > range.start) {
                 let props = d.styles.resolve_char(&base, f);
+                has_ruby |= !props.ruby.is_empty();
+                has_kenten |= props.kenten;
                 let white = white_overprint::adornments(d, &props);
                 if !white.is_empty() {
                     let shown = shown.get_or_insert_with(|| white_overprint::frame_ranges(cache, d, story));
@@ -494,6 +517,7 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
             }
         }
     });
+    out.extend(ruby_kenten_issue(has_ruby, has_kenten));
     // Use the same effective character-to-font mapping as Find Font, including
     // anonymous note/cell stories. Unused composite entries are not missing text.
     for font in super::fonts::used_fonts(d) {
@@ -830,5 +854,56 @@ mod overset_page_tests {
         assert_eq!(overset_page(&mut s), 1);
         s.execute("transform.move", &json!({"dx": 612, "dy": 0, "ids": [g]})).unwrap();
         assert_eq!(overset_page(&mut s), 2);
+    }
+}
+
+#[cfg(test)]
+mod ruby_kenten_export_tests {
+    use super::*;
+
+    fn kinds(s: &mut Session) -> Vec<String> {
+        check(s, 150.0).into_iter().filter(|i| i.kind == "rubyKentenExport").map(|i| i.message).collect()
+    }
+
+    fn doc_with(text: &str, attrs: Value) -> Session {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [0, 0, 300, 200], "content": "text", "text": text})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": text.len()})).unwrap();
+        s.execute("type.char", &json!({"attrs": attrs})).unwrap();
+        s
+    }
+
+    /// The HTML, reflowable EPUB, RTF and text exports write no ruby or kenten, and PowerPoint writes their characters as text
+    /// where it can (a mark in mid-line, out of place); preflight said nothing.
+    #[test]
+    fn ruby_and_kenten_the_other_exports_drop_are_reported() {
+        let mut s = doc_with("漢字です", json!({}));
+        assert!(kinds(&mut s).is_empty());
+        let mut s = doc_with("漢字です", json!({"ruby": "かんじ"}));
+        assert_eq!(
+            kinds(&mut s),
+            ["Ruby is left out of EPUB (reflowable), HTML, RTF and text exports; PowerPoint export may lose or alter it; PDF export draws it"]
+        );
+        let mut s = doc_with("漢字です", json!({"kenten": true}));
+        assert_eq!(
+            kinds(&mut s),
+            ["Kenten is left out of EPUB (reflowable), HTML, RTF and text exports; PowerPoint export may lose or alter it; PDF export draws it"]
+        );
+        let mut s = doc_with("漢字です", json!({"ruby": "かんじ", "kenten": true}));
+        assert_eq!(
+            kinds(&mut s),
+            [
+                "Ruby and kenten are left out of EPUB (reflowable), HTML, RTF and text exports; PowerPoint export may lose or alter them; PDF export draws them"
+            ]
+        );
+    }
+
+    /// Ruby on paragraphs is one finding, and the check grows with the text, not with its square.
+    #[test]
+    fn many_paragraphs_with_ruby_give_one_finding() {
+        let text = "漢字\n".repeat(2000);
+        let mut s = doc_with(&text, json!({"ruby": "かんじ"}));
+        assert_eq!(kinds(&mut s).len(), 1);
     }
 }

@@ -164,7 +164,7 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
         }
     }
     story.insert_table(0, table);
-    Ok(Imported { story, para_styles: vec![], char_styles: vec![], warnings })
+    Ok(Imported { story, para_styles: vec![], char_styles: vec![], default_para: None, warnings })
 }
 
 #[cfg(test)]
