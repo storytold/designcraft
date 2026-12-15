@@ -185,3 +185,105 @@ fn a_wider_page_keeps_its_neighbours_objects_on_their_page() {
     let (page, frame) = (d.page(2).unwrap().bounds(), d.item(stays).unwrap().bounds());
     assert!(frame.x0 >= page.x0 && frame.x1 <= page.x1, "inside its page: {frame:?} in {page:?}");
 }
+
+/// The text of the objects of the parent of page `page`.
+fn parent_texts(d: &Document, page: usize) -> Vec<String> {
+    let parent = d.page(page).and_then(|pg| pg.parent).and_then(|id| d.parent_index(id)).map(|i| &d.parents[i]).expect("the page has a parent");
+    parent.items.iter().filter_map(|it| it.text_frame()).filter_map(|tf| d.story(tf.story)).map(|st| st.text.clone()).collect()
+}
+
+/// A parent copied under a new prefix is not taken for a parent of the other document that is
+/// still to come: each page ends up under a parent with its own objects.
+#[test]
+fn a_parent_copied_under_a_new_prefix_is_not_mistaken_for_another_one() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    s.edit(|d, _| {
+        let layer = d.default_layer();
+        for (k, (prefix, text)) in [("B", "Bee"), ("C", "See")].into_iter().enumerate() {
+            let parent = d.add_parent(prefix, "Parent", 1, 12.0, Margins::uniform(36.0));
+            let at = d.parent_index(parent).unwrap();
+            d.add_text_frame(SpreadRef::Parent(at), Rect::new(36.0, 700.0, 200.0, 740.0), layer, text, ParaFormat::default())?;
+            d.apply_parent(&[k], Some(parent))?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+    s.edit(|d, _| {
+        d.add_parent("B", "Cover", 1, 12.0, Margins::uniform(36.0));
+        Ok(())
+    })
+    .unwrap();
+    s.set_active(0);
+    s.execute("layout.pages.moveToDocument", &json!({"pages": "all", "document": 1, "deleteAfterMoving": false})).unwrap();
+    let d = &s.documents()[1].doc;
+    d.check().unwrap();
+    assert_eq!(parent_texts(d, 1), ["Bee"]);
+    assert_eq!(parent_texts(d, 2), ["See"]);
+    let labels: Vec<String> = d.parents.iter().filter_map(|p| p.parent.as_ref().map(|i| i.label())).collect();
+    let unique: std::collections::HashSet<_> = labels.iter().collect();
+    assert_eq!(unique.len(), labels.len(), "no two parents share a label: {labels:?}");
+}
+
+/// A parent both documents have, based on a parent both have: a page's override of the base's
+/// object keeps hiding it after the move.
+#[test]
+fn an_override_of_a_base_parents_object_keeps_hiding_it_when_the_parent_is_reused() {
+    let template = |d: &mut Document| {
+        let layer = d.default_layer();
+        let a = d.parents[0].id;
+        d.add_text_frame(SpreadRef::Parent(0), Rect::new(36.0, 20.0, 200.0, 40.0), layer, "Header", ParaFormat::default()).unwrap();
+        let b = d.add_parent("B", "Parent", 1, 12.0, Margins::uniform(36.0));
+        let at = d.parent_index(b).unwrap();
+        Arc::make_mut(&mut d.parents[at]).parent.as_mut().unwrap().based_on = Some(a);
+        b
+    };
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    s.edit(|d, _| {
+        let b = template(d);
+        d.apply_parent(&[0], Some(b))?;
+        let header = d.parents[0].items[0].id;
+        let (local, _) =
+            d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 20.0, 200.0, 40.0), d.default_layer(), "Local", ParaFormat::default())?;
+        d.item_mut(local).unwrap().overrides = Some(header);
+        let (si, pi) = d.page_loc(0).unwrap();
+        Arc::make_mut(&mut d.spreads[si]).pages[pi].overridden.push(header);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+    s.edit(|d, _| {
+        template(d);
+        Ok(())
+    })
+    .unwrap();
+    s.set_active(0);
+    s.execute("layout.pages.moveToDocument", &json!({"pages": "1", "document": 1})).unwrap();
+    let d = &s.documents()[1].doc;
+    d.check().unwrap();
+    let (si, pi) = d.page_loc(1).unwrap();
+    let hidden = &d.spreads[si].pages[pi].overridden;
+    assert_eq!(hidden.as_slice(), [d.parents[0].items[0].id], "the base's header stays hidden on the moved page");
+    let local = text_on(d, 1, "Local").and_then(|id| d.item(id)).unwrap();
+    assert_eq!(local.overrides, hidden.first().copied());
+}
+
+/// Text under a hidden condition stays hidden in the other document.
+#[test]
+fn text_under_a_hidden_condition_stays_hidden_after_the_move() {
+    let mut s = two_documents();
+    s.edit(|d, _| {
+        d.conditions.push(designcraft_doc::Condition { name: "Answers".into(), color: [200, 0, 0], visible: false });
+        let id = text_on(d, 1, "Moved caption").unwrap();
+        let sid = d.item(id).and_then(|it| it.text_frame()).unwrap().story;
+        d.story_mut(sid).unwrap().format_chars(0..5, |f| f.over.conditions = Some(vec!["Answers".into()]));
+        Ok(())
+    })
+    .unwrap();
+    assert!(s.documents()[1].doc.conditions.is_empty());
+    s.execute("layout.pages.moveToDocument", &json!({"pages": "2", "document": 1, "before": 1})).unwrap();
+    let d = &s.documents()[1].doc;
+    assert!(d.conditions_hide(&["Answers".to_string()]), "the condition came along, hidden");
+}

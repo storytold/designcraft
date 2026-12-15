@@ -357,25 +357,52 @@ fn needed_parents(d: &Document, src: &Document, pages: &[usize]) -> BTreeSet<Spr
             continue;
         }
         let Some(sp) = src.parent_index(id).and_then(|i| src.parents.get(i)) else { continue };
-        if same_parent(d, sp).is_some() {
+        if same_parent(&d.parents, sp).is_some() {
             continue;
         }
-        todo.extend(sp.parent.as_ref().and_then(|info| info.based_on));
-        todo.extend(sp.pages.iter().filter_map(|pg| pg.parent));
+        todo.extend(bases_of(sp));
     }
     needed
 }
 
-/// The parent of `d` labelled as parent `sp` of another document is.
-fn same_parent<'a>(d: &'a Document, sp: &designcraft_doc::Spread) -> Option<&'a Arc<designcraft_doc::Spread>> {
+/// The parents `sp` is based on and the ones its pages use.
+fn bases_of(sp: &designcraft_doc::Spread) -> impl Iterator<Item = SpreadId> + '_ {
+    sp.parent.as_ref().and_then(|info| info.based_on).into_iter().chain(sp.pages.iter().filter_map(|pg| pg.parent))
+}
+
+/// The parent among `parents` labelled as parent `sp` of another document is.
+fn same_parent<'a>(parents: &'a [Arc<designcraft_doc::Spread>], sp: &designcraft_doc::Spread) -> Option<&'a Arc<designcraft_doc::Spread>> {
     let label = sp.parent.as_ref()?.label();
-    d.parents.iter().find(|p| p.parent.as_ref().is_some_and(|i| i.label() == label))
+    parents.iter().find(|p| p.parent.as_ref().is_some_and(|i| i.label() == label))
+}
+
+/// A parent prefix that `d` has no parent for and none of the `avoid` has: A, B, C…, then P1, P2….
+fn free_prefix(d: &Document, avoid: &HashSet<String>) -> String {
+    let free = |s: &str| !avoid.contains(s) && !d.parents.iter().any(|p| p.parent.as_ref().is_some_and(|i| i.prefix == s));
+    ('A'..='Z').map(|c| c.to_string()).chain((d.parents.len() + 1..).map(|n| format!("P{n}"))).find(|s| free(s)).unwrap_or_default()
 }
 
 /// The parents of `src` that pages `pages` need and `d` has none of the same name for.
 fn parents_to_copy(d: &Document, src: &Document, pages: &[usize]) -> Vec<SpreadId> {
     let needed = needed_parents(d, src, pages);
-    src.parents.iter().filter(|sp| needed.contains(&sp.id) && sp.parent.is_some() && same_parent(d, sp).is_none()).map(|sp| sp.id).collect()
+    src.parents.iter().filter(|sp| needed.contains(&sp.id) && sp.parent.is_some() && same_parent(&d.parents, sp).is_none()).map(|sp| sp.id).collect()
+}
+
+/// Match the objects of parent `sp` to the ones of the same kind in the same place on `same` (its
+/// namesake), so local overrides keep hiding theirs.
+fn map_parent_items(sp: &designcraft_doc::Spread, same: &designcraft_doc::Spread, items: &mut HashMap<ItemId, ItemId>) {
+    let mut free: Vec<&Arc<Item>> = same.items.iter().collect();
+    for it in &sp.items {
+        let (b, kind) = (it.bounds(), std::mem::discriminant(&it.content));
+        let near = |m: &&Arc<Item>| {
+            let c = m.bounds();
+            std::mem::discriminant(&m.content) == kind
+                && [(c.x0, b.x0), (c.y0, b.y0), (c.x1, b.x1), (c.y1, b.y1)].iter().all(|(p, q)| (p - q).abs() < 0.5)
+        };
+        if let Some(k) = free.iter().position(near) {
+            items.insert(it.id, free.remove(k).id);
+        }
+    }
 }
 
 /// Give `d` the parents the pages `pages` of `src` use, and the parents those are based on: the
@@ -389,24 +416,16 @@ fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize]) -> Result<Ad
     let mut map = HashMap::new();
     let mut copied = Vec::new();
     let mut items = HashMap::new();
+    // Parents match the ones `d` had before, not the copies made here, and a new prefix is none a
+    // parent of `src` that is needed has.
+    let before = d.parents.clone();
+    let needed_prefixes: HashSet<String> =
+        src.parents.iter().filter(|sp| needed.contains(&sp.id)).filter_map(|sp| sp.parent.as_ref().map(|i| i.prefix.clone())).collect();
     for sp in src.parents.iter().filter(|sp| needed.contains(&sp.id)) {
         let Some(info) = &sp.parent else { continue };
-        if let Some(same) = same_parent(d, sp) {
+        if let Some(same) = same_parent(&before, sp) {
             map.insert(sp.id, same.id);
-            // Its objects are the ones of the same kind in the same place, so local overrides
-            // keep hiding theirs.
-            let mut free: Vec<&Arc<Item>> = same.items.iter().collect();
-            for it in &sp.items {
-                let (b, kind) = (it.bounds(), std::mem::discriminant(&it.content));
-                let near = |m: &&Arc<Item>| {
-                    let c = m.bounds();
-                    std::mem::discriminant(&m.content) == kind
-                        && [(c.x0, b.x0), (c.y0, b.y0), (c.x1, b.x1), (c.y1, b.y1)].iter().all(|(p, q)| (p - q).abs() < 0.5)
-                };
-                if let Some(k) = free.iter().position(near) {
-                    items.insert(it.id, free.remove(k).id);
-                }
-            }
+            map_parent_items(sp, same, &mut items);
             continue;
         }
         let mut copy = designcraft_doc::Spread::clone(sp);
@@ -416,13 +435,28 @@ fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize]) -> Result<Ad
             pg.id = PageId(d.alloc());
         }
         let taken = d.parents.iter().any(|p| p.parent.as_ref().is_some_and(|i| i.prefix == info.prefix));
-        let prefix = if taken { d.next_parent_prefix() } else { info.prefix.clone() };
+        let prefix = if taken { free_prefix(d, &needed_prefixes) } else { info.prefix.clone() };
         if let Some(i) = copy.parent.as_mut() {
             i.prefix = prefix;
         }
         map.insert(sp.id, copy.id);
         copied.push((sp.id, d.parents.len()));
         d.parents.push(Arc::new(copy));
+    }
+    // The bases of a parent `d` has are not copied, but an override of their objects still hides
+    // the ones of their namesakes.
+    let mut seen = needed.clone();
+    let mut todo: Vec<SpreadId> =
+        src.parents.iter().filter(|sp| needed.contains(&sp.id) && same_parent(&before, sp).is_some()).flat_map(|sp| bases_of(sp)).collect();
+    while let Some(id) = todo.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(sp) = src.parent_index(id).and_then(|i| src.parents.get(i)) else { continue };
+        if let Some(same) = same_parent(&before, sp) {
+            map_parent_items(sp, same, &mut items);
+            todo.extend(bases_of(sp));
+        }
     }
     // Bases and parent pages follow the map; overrides of a base that isn't copied are dropped.
     for &(from, at) in &copied {
@@ -512,7 +546,24 @@ fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId]) -> Result<()
     let character: Vec<String> = used.character.into_iter().collect();
     crate::cmd::load_styles::adopt_used(d, src, &paragraph, &character, COPY)?;
     d.adopt_style_swatches(src, &mine);
+    // The conditions of the text, and of the paragraph and character styles that came with it.
+    let mut conditions = used.conditions;
+    let new_paragraph = d.styles.paragraph.iter().filter(|s| mine.para(&s.name).is_none());
+    let new_character = d.styles.character.iter().filter(|s| mine.char_style(&s.name).is_none());
+    conditions.extend(new_paragraph.flat_map(|s| s.chars.conditions.iter().flatten().cloned()));
+    conditions.extend(new_character.flat_map(|s| s.chars.conditions.iter().flatten().cloned()));
+    adopt_conditions(d, src, &conditions);
     Ok(())
+}
+
+/// The conditions `names` that `src` defines and `d` does not, with their visibility: text under
+/// them stays hidden where it is hidden in `src`.
+fn adopt_conditions(d: &mut Document, src: &Document, names: &BTreeSet<String>) {
+    for c in &src.conditions {
+        if names.contains(&c.name) && !d.conditions.iter().any(|x| x.name == c.name) {
+            d.conditions.push(c.clone());
+        }
+    }
 }
 
 /// Names of the styles copied objects use.
@@ -523,6 +574,7 @@ struct UsedStyles {
     object: HashSet<String>,
     table: HashSet<String>,
     cell: HashSet<String>,
+    conditions: BTreeSet<String>,
 }
 
 /// How deep into tables in cells and notes [`UsedStyles::story`] goes.
@@ -545,6 +597,8 @@ impl UsedStyles {
     fn story(&mut self, st: &Story, stories: &mut Vec<StoryId>, depth: usize) {
         self.paragraph.extend(st.paras.iter().map(|p| p.style.clone()));
         self.character.extend(st.chars.iter().map(|c| c.format.style.clone()));
+        self.conditions.extend(st.chars.iter().flat_map(|c| c.format.over.conditions.iter().flatten().cloned()));
+        self.conditions.extend(st.paras.iter().flat_map(|p| p.chars.conditions.iter().flatten().cloned()));
         // The character styles a paragraph's own settings name.
         self.character.extend(st.paras.iter().flat_map(|p| crate::cmd::load_styles::para_char_styles(&p.para)).cloned());
         for o in &st.objects {
