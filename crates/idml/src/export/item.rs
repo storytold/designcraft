@@ -506,7 +506,7 @@ fn object_export_option(it: &Item) -> Option<El> {
 
 /// `TextWrapPreference` of a page item or a placed graphic.
 fn text_wrap_pref(w: &designcraft_doc::TextWrap) -> El {
-    let paths: Vec<_> = w.path.iter().filter(|p| !p.is_empty()).map(path_geometry_value).collect();
+    let paths: Vec<_> = w.path.as_deref().filter(|p| !p.is_empty()).map(path_geometry_value).into_iter().collect();
     let mut el = crate::xml::from_craft(craft_idml::model::TextWrapPreference::to_el(
         names::wrap_mode_out(w.mode),
         w.invert,

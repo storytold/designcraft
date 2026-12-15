@@ -2830,7 +2830,7 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
                 w.alpha_threshold = v;
             }
             if let Some(v) = &contour_path {
-                w.contour_path.clone_from(v);
+                w.contour_path = v.as_str().into();
             }
             // A custom boundary has the offsets built in and replaces the contour, so setting
             // either one rebuilds the wrap from the frame.

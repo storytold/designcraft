@@ -355,9 +355,11 @@ pub struct TextWrap {
     pub contour: ContourType,
     /// A custom wrap boundary in the item's inner space, offsets already included. Bounding-box
     /// and contour wraps follow it instead of the frame; other modes use its bounds. Resizing the
-    /// item transforms it with the path; other path edits keep it as it is.
+    /// item transforms it with the path; other path edits keep it as it is. Boxed, with
+    /// `contour_path`, to keep the wrap (two in every graphic frame) small: items are built on the
+    /// stack as nested imports recurse.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub path: Option<PathData>,
+    pub path: Option<Box<PathData>>,
     /// Contour Options › Include Inside Edges: an Alpha Channel or Detect Edges contour also lets
     /// text into the transparent (or light) holes it encloses (off: holes are blocked with the
     /// shape around them).
@@ -369,12 +371,20 @@ pub struct TextWrap {
     pub alpha_threshold: u8,
     /// Image Path contour: the name of the path saved in the image it follows; empty for the
     /// image's clipping path, or its first path when it has none.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub contour_path: String,
+    #[serde(skip_serializing_if = "is_empty_name")]
+    pub contour_path: Box<str>,
 }
 
 /// DesignCraft's default alpha threshold for Alpha Channel contour wraps.
 pub const DEFAULT_ALPHA_THRESHOLD: u8 = 25;
+
+// Two wraps sit in every graphic frame item: a larger wrap makes each item, and the stack of a
+// nested import, larger.
+const _: () = assert!(std::mem::size_of::<TextWrap>() <= 64);
+
+fn is_empty_name<T: AsRef<str> + ?Sized>(s: &T) -> bool {
+    s.as_ref().is_empty()
+}
 
 fn is_default_alpha_threshold(t: &u8) -> bool {
     *t == DEFAULT_ALPHA_THRESHOLD
@@ -391,7 +401,7 @@ impl Default for TextWrap {
             path: None,
             inside_edges: false,
             alpha_threshold: DEFAULT_ALPHA_THRESHOLD,
-            contour_path: String::new(),
+            contour_path: Box::default(),
         }
     }
 }
@@ -409,7 +419,7 @@ impl TextWrap {
         match (self.mode, self.contour) {
             (WrapMode::Contour, ContourType::AlphaChannel) => Some((OutlineKind::Alpha, self.alpha_threshold)),
             (WrapMode::Contour, ContourType::DetectEdges) => Some((OutlineKind::Edges, self.alpha_threshold)),
-            (WrapMode::Contour, ContourType::PhotoshopPath) => Some((OutlineKind::Path(self.contour_path.clone()), 0)),
+            (WrapMode::Contour, ContourType::PhotoshopPath) => Some((OutlineKind::Path(self.contour_path.to_string()), 0)),
             _ => None,
         }
     }

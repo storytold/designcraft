@@ -946,7 +946,7 @@ pub fn graphic_exclusion(doc: &Document, it: &Item, xf: Affine, inv: Affine, lef
     // A custom boundary of a graphic is in the graphic's own space (InDesign stores it there).
     let mut wrap = std::borrow::Cow::Borrowed(&g.wrap);
     if let Some(path) = &g.wrap.path {
-        wrap.to_mut().path = Some(path.transformed(g.xf));
+        wrap.to_mut().path = Some(Box::new(path.transformed(g.xf)));
     }
     let e = wrap_exclusion(&wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &wrap)), xf, inv, left_page);
     Some(nothing_visible_wraps_nothing(doc, it, &wrap, e))

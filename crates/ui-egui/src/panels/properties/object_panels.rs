@@ -1730,7 +1730,7 @@ mod ui223_text_wrap_mode_invert_tests {
         session
             .edit(|doc, _| {
                 let it = doc.item_mut(ItemId(ids[0])).ok_or(DocError::NoItem(ItemId(ids[0])))?;
-                it.wrap.path = Some(it.path.clone());
+                it.wrap.path = Some(Box::new(it.path.clone()));
                 Ok(())
             })
             .unwrap();

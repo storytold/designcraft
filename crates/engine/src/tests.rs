@@ -1346,12 +1346,12 @@ fn custom_wrap_path_follows_resize_and_yields_to_offsets() {
     ));
     s.edit(|d, _| {
         if let Some(it) = d.item_mut(id) {
-            it.wrap.path = Some(custom.clone());
+            it.wrap.path = Some(Box::new(custom.clone()));
         }
         Ok(())
     })
     .unwrap();
-    let wrap_path = |s: &Session| s.doc().unwrap().doc.item(id).unwrap().wrap.path.clone();
+    let wrap_path = |s: &Session| s.doc().unwrap().doc.item(id).unwrap().wrap.path.as_deref().cloned();
     // Side and mode keep the boundary.
     s.execute("object.textWrap", &json!({"side": "rightSide"})).unwrap();
     s.execute("object.textWrap", &json!({"mode": "contour"})).unwrap();

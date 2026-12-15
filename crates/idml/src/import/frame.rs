@@ -11,7 +11,7 @@ pub(super) fn text_wrap(w: &El) -> TextWrap {
         side: names::wrap_side_in(model.side().unwrap_or("BothSides")),
         contour: names::contour_type_in(model.contour_type().unwrap_or("SameAsClipping")),
         inside_edges: w.find("ContourOption").and_then(|c| c.get("IncludeInsideEdges")) == Some("true"),
-        contour_path: w.find("ContourOption").and_then(|c| c.get("ContourPathName")).unwrap_or_default().to_owned(),
+        contour_path: w.find("ContourOption").and_then(|c| c.get("ContourPathName")).unwrap_or_default().into(),
         ..TextWrap::default()
     };
     if let Some(offsets) = model.offsets() {

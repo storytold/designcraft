@@ -276,7 +276,7 @@ pub fn sel_info(app: &DesignApp) -> Option<SelInfo> {
         wrap_contour: serde_json::to_value(tw.contour).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
         wrap_offsets: tw.offsets,
         wrap_inside_edges: tw.inside_edges,
-        wrap_contour_path: tw.contour_path.clone(),
+        wrap_contour_path: tw.contour_path.to_string(),
         wrap_auto_path,
         wrap_image_paths,
         wrap_path_fallback,
