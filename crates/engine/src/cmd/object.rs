@@ -8738,7 +8738,7 @@ fn apply_about_own(s: &mut Session, p: &Value, origin: Point, a: Affine) -> Resu
     s.edit(|d, _| {
         for id in &ids {
             if let Some(it) = d.item_mut(*id).filter(|it| !it.locked) {
-                it.xf = it.xf * m;
+                it.xf *= m;
             }
         }
         ok()
