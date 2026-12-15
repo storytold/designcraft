@@ -429,7 +429,9 @@ impl Compression<'_> {
                 return None;
             }
             let k = to / ppi;
-            let side = |n: u32| (f64::from(n) * k).round().clamp(1.0, f64::from(n)) as u32;
+            // Rounded up, so the image keeps at least the class's resolution. The small margin
+            // keeps a floating-point error from adding a pixel to an exact size.
+            let side = |n: u32| (f64::from(n) * k - 1e-9).ceil().clamp(1.0, f64::from(n)) as u32;
             let (w, h) = (side(px.0), side(px.1));
             (w < px.0 || h < px.1).then_some((w, h))
         })();
@@ -1085,6 +1087,20 @@ mod recompress_tests {
             let (.., inks, alpha) = plan.resample_weighted((8, 8), &cmyk, 4, &alpha).unwrap();
             assert!(inks.as_chunks::<4>().0.iter().zip(&alpha).filter(|(_, a)| **a > 0).all(|(c, _)| *c == [255; 4]), "{downsample:?}");
         }
+    }
+
+    /// A downsampled image keeps at least its class's resolution when the exact size isn't a
+    /// whole number of pixels.
+    #[test]
+    fn downsampling_keeps_at_least_the_target_resolution() {
+        let color = crate::ImageCompression { downsample: crate::Downsample::Bicubic, ppi: 300.0, above_ppi: 450.0, ..Default::default() };
+        let settings = crate::CompressionSettings { color, ..Default::default() };
+        let placed = 72.1;
+        let c = Compression { settings: &settings, legacy_jpeg: false, placed: Some(placed) };
+        let (w, h) = c.plan(Class::Color, (1200, 900), false).size.expect("downsampled");
+        assert!(f64::from(w) / (placed / 72.0) >= 300.0, "{w} px over {placed} pt");
+        assert!(f64::from(h) / (placed * 0.75 / 72.0) >= 300.0, "{h} px over {} pt", placed * 0.75);
+        assert!(w < 1200 && h < 900);
     }
 
     /// A JPEG that no class would re-encode or downsample goes in without being decoded to tell
