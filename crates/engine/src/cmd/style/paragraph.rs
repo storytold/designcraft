@@ -953,7 +953,7 @@ pub(super) fn group_styles(s: &mut Session, p: &Value) -> Result<Value> {
     let names: Vec<String> =
         p.get("names").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
     let group = str_param(p, "group").unwrap_or("").trim_matches('/').to_string();
-    s.edit(|d, _| {
+    let result = s.edit(|d, _| {
         let mut renamed = serde_json::Map::new();
         for n in &names {
             if n.starts_with('[') {
@@ -975,7 +975,16 @@ pub(super) fn group_styles(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         Ok(json!({"renamed": renamed}))
-    })
+    })?;
+    // A character style chosen at the caret follows its rename.
+    if !para && let Some(renamed) = result["renamed"].as_object() {
+        for (from, to) in renamed {
+            if let Some(to) = to.as_str() {
+                crate::cmd::text::rename_typing_char_style(s, from, to);
+            }
+        }
+    }
+    Ok(result)
 }
 
 pub(super) fn delete_para(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1040,7 +1049,12 @@ fn delete_style(s: &mut Session, p: &Value, para: bool) -> Result<Value> {
         ok()
     })?;
     if !para {
-        crate::cmd::text::drop_typing_char_style(s, &name);
+        // A style chosen at the caret moves to the replacement, as every stored use does; [None] leaves the caret without one.
+        if repl == designcraft_doc::NO_CHAR_STYLE {
+            crate::cmd::text::drop_typing_char_style(s, &name);
+        } else {
+            crate::cmd::text::rename_typing_char_style(s, &name, &repl);
+        }
     }
     Ok(deleted)
 }

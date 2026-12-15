@@ -6,7 +6,7 @@
 //! it doesn't know is refused. Cmd and Ctrl count as one modifier when chords are compared: off macOS they are the
 //! same key.
 
-use craft_keymap::{Chord, Mods, Platform, text_editing_chords};
+use craft_keymap::{Chord, Key, Mods, Platform, text_editing_chords};
 use designcraft_doc::Styles;
 use serde_json::Value;
 
@@ -18,14 +18,14 @@ pub(super) fn param(cmd: &str, p: &Value) -> Result<Option<String>> {
         None => Ok(None),
         Some(Value::Null) => Ok(Some(String::new())),
         Some(Value::String(s)) if s.trim().is_empty() => Ok(Some(String::new())),
-        Some(Value::String(s)) => canonical(s).map(Some).map_err(|e| bad(cmd, e)),
+        Some(Value::String(s)) => checked(s).map(|c| Some(c.to_string())).map_err(|e| bad(cmd, e)),
         Some(_) => Err(bad(cmd, "`shortcut` is chord text such as \"Cmd+Alt+1\", or \"\" for none")),
     }
 }
 
-/// `text` as canonical chord text. A style shortcut holds Cmd or Ctrl, or is a function key: the keys typing keeps
+/// `text` as a chord a style may hold. A style shortcut holds Cmd or Ctrl, or is a function key: the keys typing keeps
 /// (plain and Alt chords type characters) never apply a style.
-fn canonical(text: &str) -> std::result::Result<String, String> {
+fn checked(text: &str) -> std::result::Result<Chord, String> {
     let chord = Chord::parse(text).map_err(|e| format!("can't read shortcut `{}`: {e}", text.trim()))?;
     if !(chord.has_command() || chord.is_function_key()) {
         return Err(format!("shortcut `{chord}` needs Cmd or Ctrl, or a function key, so typing doesn't run it"));
@@ -35,13 +35,22 @@ fn canonical(text: &str) -> std::result::Result<String, String> {
     if [Platform::Mac, Platform::Windows, Platform::Linux].into_iter().any(|p| text_editing_chords(p).contains(&chord.effective(p))) {
         return Err(format!("shortcut `{chord}` edits text, so it can't apply a style"));
     }
-    Ok(chord.to_string())
+    // Windows turns Shift+Delete and Shift+Insert into cut and paste events, with or without Ctrl, and sends no key
+    // press for them, so a style could never fire from them.
+    if chord.mods.shift && matches!(chord.key, Key::Delete | Key::Insert) {
+        return Err(format!("shortcut `{chord}` cuts or pastes text on Windows, so it can't apply a style"));
+    }
+    Ok(chord)
+}
+
+/// `chord` with Ctrl folded into Cmd, for comparing.
+fn fold(c: Chord) -> Chord {
+    Chord::new(Mods { cmd: c.mods.cmd || c.mods.ctrl, ctrl: false, ..c.mods }, c.key)
 }
 
 /// `text`'s chord with Ctrl folded into Cmd, for comparing; `None` for text the keymap can't read.
 fn folded(text: &str) -> Option<Chord> {
-    let c = Chord::parse(text).ok()?;
-    Some(Chord::new(Mods { cmd: c.mods.cmd || c.mods.ctrl, ctrl: false, ..c.mods }, c.key))
+    Chord::parse(text).ok().map(fold)
 }
 
 /// The style other than `own` (paragraph when its flag is true) whose shortcut is `chord`, as `(paragraph, name)`.
@@ -63,18 +72,20 @@ pub(super) fn check_free(cmd: &str, styles: &Styles, chord: &str, own: (bool, &s
     }
 }
 
-/// Clears the shortcut of each style in `loaded` whose chord another style already holds: styles the document had
-/// keep theirs, and loaded styles claim chords in load order, the first keeping it.
-pub(crate) fn drop_taken(styles: &mut Styles, loaded: &[(bool, String)]) {
+/// Clears the shortcut of each style in `loaded` that a style may not hold: one the keymap can't read or that
+/// `checked` refuses, or one another style already holds. Styles the document had keep theirs, and loaded styles
+/// claim chords in load order, the first keeping it. Returns a sentence for each shortcut cleared.
+pub(crate) fn drop_taken(styles: &mut Styles, loaded: &[(bool, String)]) -> Vec<String> {
     let is_loaded = |para: bool, name: &str| loaded.iter().any(|(p, n)| *p == para && n == name);
-    let mut held: Vec<Chord> = styles
-        .paragraph
-        .iter()
-        .filter(|s| !is_loaded(true, &s.name))
-        .map(|s| &s.shortcut)
-        .chain(styles.character.iter().filter(|s| !is_loaded(false, &s.name)).map(|s| &s.shortcut))
-        .filter_map(|sc| folded(sc))
+    let kind = |para: bool| if para { "paragraph" } else { "character" };
+    let paragraphs = styles.paragraph.iter().map(|s| (true, &s.name, &s.shortcut));
+    let characters = styles.character.iter().map(|s| (false, &s.name, &s.shortcut));
+    let mut held: Vec<(Chord, bool, String)> = paragraphs
+        .chain(characters)
+        .filter(|(para, name, _)| !is_loaded(*para, name))
+        .filter_map(|(para, name, sc)| folded(sc).map(|c| (c, para, name.clone())))
         .collect();
+    let mut dropped = Vec::new();
     for (para, name) in loaded {
         let shortcut = if *para {
             styles.paragraph.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut)
@@ -82,13 +93,29 @@ pub(crate) fn drop_taken(styles: &mut Styles, loaded: &[(bool, String)]) {
             styles.character.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut)
         };
         let Some(sc) = shortcut else { continue };
-        let Some(chord) = folded(sc) else { continue };
-        if held.contains(&chord) {
+        if sc.trim().is_empty() {
+            continue;
+        }
+        let chord = match checked(sc) {
+            Ok(c) => fold(c),
+            Err(e) => {
+                dropped.push(format!("{} style `{name}`: {e}; its shortcut was not loaded", kind(*para)));
+                sc.clear();
+                continue;
+            }
+        };
+        if let Some((_, other_para, other)) = held.iter().find(|(c, ..)| *c == chord) {
+            dropped.push(format!(
+                "{} style `{name}`: shortcut `{chord}` is already the shortcut of {} style `{other}`; its shortcut was not loaded",
+                kind(*para),
+                kind(*other_para)
+            ));
             sc.clear();
         } else {
-            held.push(chord);
+            held.push((chord, *para, name.clone()));
         }
     }
+    dropped
 }
 
 #[cfg(test)]

@@ -489,7 +489,7 @@ fn shortcut_field(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, styles: &designc
         let focused = ui.memory(|m| m.focused());
         if focused.is_some() && focused != recorder {
             recording = false;
-            d.fields.remove("shortcutRecording");
+            stop_recording(d);
         }
     }
     let shown = if recording {
@@ -518,13 +518,18 @@ fn shortcut_field(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, styles: &designc
             if out.started {
                 out.response.request_focus();
                 d.fields.insert("shortcutRecording".into(), json!(true));
-            } else if recording && !out.response.has_focus() {
+            } else if recording
+                && (!out.response.has_focus()
+                    // A click on a part that takes no focus (a label, blank space) clears focus, and the recorder takes it
+                    // back while it records, so the press itself ends the recording.
+                    || ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !out.response.rect.contains(p))))
+            {
                 // Focus went elsewhere (a click outside, another control): recording ends with nothing recorded.
-                d.fields.remove("shortcutRecording");
+                stop_recording(d);
             }
             for chord in out.chords {
                 if chord == Chord::plain(Key::Escape) {
-                    d.fields.remove("shortcutRecording");
+                    stop_recording(d);
                     break;
                 }
                 match shortcut_refusal(app, styles, own, chord) {
@@ -551,6 +556,12 @@ fn shortcut_field(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, styles: &designc
     if !refused.is_empty() {
         message(ui, &refused, true);
     }
+}
+
+/// Recording ends without a chord taken: the refusal of an earlier try no longer applies to anything shown.
+fn stop_recording(d: &mut Dialog) {
+    d.fields.remove("shortcutRecording");
+    d.fields.remove("shortcutRefused");
 }
 
 /// `chord` with Ctrl counted as Cmd, as the engine compares style shortcuts: a document's shortcuts must differ on

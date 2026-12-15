@@ -4688,9 +4688,9 @@ fn confirm_paragraph_style_options(app: &mut DesignApp, d: &mut Dialog) -> Resul
         if let Some(sc) = shortcut {
             params["shortcut"] = sc;
         }
-        let r = app.run("style.paragraph.create", params).inspect_err(|_| {
-            // A refused shortcut is shown next to its field.
-            if given {
+        let r = app.run("style.paragraph.create", params).inspect_err(|e| {
+            // A refused shortcut is shown next to its field; any other refusal leaves the page alone.
+            if given && e.contains("shortcut") {
                 d.fields.insert("section".into(), json!("general"));
             }
         })?;
@@ -4715,9 +4715,9 @@ fn confirm_paragraph_style_options(app: &mut DesignApp, d: &mut Dialog) -> Resul
         if let Some(sc) = shortcut {
             params["shortcut"] = sc;
         }
-        let r = app.run("style.paragraph.edit", params).inspect_err(|_| {
-            // A refused name or shortcut is shown next to its field.
-            if renaming || given {
+        let r = app.run("style.paragraph.edit", params).inspect_err(|e| {
+            // A refused name or shortcut is shown next to its field; any other refusal leaves the page alone.
+            if renaming || (given && e.contains("shortcut")) {
                 d.fields.insert("section".into(), json!("general"));
             }
         })?;

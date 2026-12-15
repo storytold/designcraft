@@ -90,12 +90,13 @@ pub(crate) struct TypingFormat {
 
 impl TypingFormat {
     /// The typing sets or clears the position (superscript, subscript…) itself.
-    /// Clearing the inherited overrides, or a chosen style that sets a position, counts as a choice.
+    /// Clearing the inherited overrides, or a chosen style that sets a position (itself or through its Based On),
+    /// counts as a choice.
     pub(super) fn sets_position(&self, styles: &designcraft_doc::Styles) -> bool {
         self.attrs.position.is_some()
             || self.cleared.iter().any(|k| k == "position")
             || self.clear_inherited
-            || self.style.as_deref().and_then(|n| styles.char_style(n)).is_some_and(|c| c.chars.position.is_some())
+            || self.style.as_deref().is_some_and(|n| styles.char_style_attrs(n).position.is_some())
     }
 
     /// Its choice of position alone, for the typing going on at the caret `at`.
@@ -133,7 +134,6 @@ pub(crate) fn set_typing_char_style(s: &mut Session, name: &str, clear: bool) ->
     Ok(true)
 }
 
-/// The typing format for the active document's caret, if it was chosen at this caret.
 /// [`typing_format`] without a character style the document no longer has (deleted since it was chosen), so typing
 /// never writes a run naming a missing style.
 pub(super) fn live_typing_format(s: &Session) -> Option<TypingFormat> {
@@ -145,6 +145,7 @@ pub(super) fn live_typing_format(s: &Session) -> Option<TypingFormat> {
     Some(f)
 }
 
+/// The typing format for the active document's caret, if it was chosen at this caret.
 pub(super) fn typing_format(s: &Session) -> Option<&TypingFormat> {
     let st = s.active()?;
     let t = st.selection.text?;
@@ -720,7 +721,6 @@ pub(crate) fn effective_char_format(s: &Session, target: &Target) -> Result<desi
     Ok(format)
 }
 
-/// A swatch promoted to a named color keeps any not-yet-inserted text pointing at it.
 /// A character style renamed while it waits at the caret: the next typing takes it under its new name.
 pub(crate) fn rename_typing_char_style(s: &mut Session, from: &str, to: &str) {
     let Some(uid) = s.active().map(|st| st.uid) else { return };
@@ -743,6 +743,7 @@ pub(crate) fn drop_typing_char_style(s: &mut Session, name: &str) {
     }
 }
 
+/// A swatch promoted to a named color keeps any not-yet-inserted text pointing at it.
 pub(crate) fn rename_typing_swatch(s: &mut Session, from: &str, to: &str) {
     let Some(uid) = s.active().map(|st| st.uid) else { return };
     if let Some(pending) = &mut s.typing_format
