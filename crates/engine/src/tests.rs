@@ -34,6 +34,40 @@ fn create_frame_type_and_undo() {
     assert!(s.doc().unwrap().doc.stories.is_empty());
 }
 
+/// Content › Unassigned on an empty graphic frame leaves only its lines: a selection click inside
+/// it passes through, while placing into it still finds it. Content › Graphic makes it a
+/// placeholder picked across its area again. Each is one undo step.
+#[test]
+fn unassigned_content_makes_an_empty_graphic_frame_click_through() {
+    let mut s = session();
+    let id = designcraft_doc::ItemId(
+        s.execute("frame.create", &json!({"rect": [36, 36, 300, 200], "content": "graphic"})).unwrap()["id"].as_u64().unwrap(),
+    );
+    let inside = s.doc().unwrap().doc.item(id).unwrap().bounds().center();
+    let picked = |s: &Session| s.doc().unwrap().doc.pick_stack(designcraft_doc::SpreadRef::Doc(0), inside, 2.0, &[]).next() == Some(id);
+    let hit = |s: &Session| s.doc().unwrap().doc.hit_stack(designcraft_doc::SpreadRef::Doc(0), inside, 2.0).next() == Some(id);
+    assert!(picked(&s) && hit(&s));
+    s.execute("object.content", &json!({"type": "unassigned"})).unwrap();
+    assert!(!picked(&s), "a click inside passes through");
+    assert!(hit(&s), "placing into it still finds it");
+    s.execute("object.content", &json!({"type": "graphic"})).unwrap();
+    assert!(picked(&s));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(!picked(&s));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(picked(&s));
+
+    // A text frame made unassigned, then graphic, becomes an empty graphic frame too.
+    let text = s.execute("frame.create", &json!({"rect": [36, 300, 300, 460], "content": "text"})).unwrap()["id"].clone();
+    let at = s.doc().unwrap().doc.item(designcraft_doc::ItemId(text.as_u64().unwrap())).unwrap().bounds().center();
+    let picks_text =
+        |s: &Session| s.doc().unwrap().doc.pick_stack(designcraft_doc::SpreadRef::Doc(0), at, 2.0, &[]).next().map(|i| i.0) == text.as_u64();
+    s.execute("object.content", &json!({"ids": [text], "type": "unassigned"})).unwrap();
+    assert!(!picks_text(&s), "an emptied text frame is only lines");
+    s.execute("object.content", &json!({"ids": [text], "type": "graphic"})).unwrap();
+    assert!(picks_text(&s), "and a graphic frame again");
+}
+
 #[test]
 fn undo_restores_the_selection_from_before_the_command() {
     let mut s = session();
@@ -359,6 +393,8 @@ fn shift_move_does_not_take_the_other_axis() {
     use designcraft_tools::{PointerEvent, PointerKind};
     let mut s = session();
     s.execute("frame.create", &json!({"rect": [80.0, 100.0, 140.0, 140.0], "content": "unassigned"})).unwrap();
+    // Filled, so the press inside the unselected frame picks it.
+    s.execute("object.fill", &json!({"swatch": "[Black]"})).unwrap();
     s.execute("guide.add", &json!({"orientation": "horizontal", "position": 102.0, "page": 0})).unwrap();
     s.set_tool("selection");
     let v = ViewInfo::at_zoom(1.0);
@@ -376,6 +412,8 @@ fn cmd_move_does_not_snap() {
     use designcraft_tools::{PointerEvent, PointerKind};
     let mut s = session();
     s.execute("frame.create", &json!({"rect": [80.0, 100.0, 140.0, 140.0], "content": "unassigned"})).unwrap();
+    // Filled, so the press inside the unselected frame picks it.
+    s.execute("object.fill", &json!({"swatch": "[Black]"})).unwrap();
     s.execute("guide.add", &json!({"orientation": "horizontal", "position": 102.0, "page": 0})).unwrap();
     s.set_tool("selection");
     let v = ViewInfo::at_zoom(1.0);
@@ -416,6 +454,8 @@ fn shift_move_on_a_turned_spread_stays_on_the_line() {
     use designcraft_tools::{PointerEvent, PointerKind};
     let mut s = session();
     s.execute("frame.create", &json!({"rect": [80.0, 100.0, 140.0, 140.0], "content": "unassigned"})).unwrap();
+    // Filled, so the press inside the unselected frame picks it.
+    s.execute("object.fill", &json!({"swatch": "[Black]"})).unwrap();
     s.execute("layout.rotateSpreadView", &json!({"angle": 90})).unwrap();
     // Vertical guide sits on the spread axis that a screen-horizontal Shift lock must not offer.
     s.execute("guide.add", &json!({"orientation": "vertical", "position": 82.0, "page": 0})).unwrap();

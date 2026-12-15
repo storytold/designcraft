@@ -8,6 +8,7 @@ use designcraft_color::BlendMode;
 use designcraft_doc::{
     AssetId, Content, Document, Effects, Fill, Guide, GuideSel, Item, ItemId, ItemLoc, Orientation, ParaFormat, Selection, Shape, SpreadRef, Story,
     StoryId, Stroke, TextFrame, TextFrameOptions, TextSel,
+    styles::{BASIC_GRAPHICS_FRAME, BASIC_TEXT_FRAME, NO_OBJECT_STYLE},
 };
 use designcraft_geom::{Affine, Point, Rect, Vec2, shapes};
 use serde_json::{Value, json};
@@ -3217,11 +3218,42 @@ fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                     if let Some(it) = d.item_mut(*id) {
                         it.content = Content::Unassigned;
+                        // A text frame made a graphic frame shows the empty graphic frame's X,
+                        // unless it carries a style of its own.
+                        if t == "graphic" && takes_graphic_x(it) {
+                            it.object_style = BASIC_GRAPHICS_FRAME.into();
+                        }
+                        // Unassigned leaves the frame with no X, picked by its outline.
+                        if t == "unassigned" {
+                            it.graphic_type = false;
+                            if it.is_empty_graphic_frame() {
+                                it.object_style = NO_OBJECT_STYLE.into();
+                            }
+                        }
                     }
                 }
                 ("graphic" | "unassigned", Some(Content::Graphic(_))) if t == "unassigned" => {
                     if let Some(it) = d.item_mut(*id) {
                         it.content = Content::Unassigned;
+                        it.graphic_type = false;
+                        if it.is_empty_graphic_frame() {
+                            it.object_style = NO_OBJECT_STYLE.into();
+                        }
+                    }
+                }
+                // An empty frame's content type lives in its object style: the graphic frame's
+                // style draws the X and takes clicks across the frame, none leaves only its lines.
+                ("unassigned", Some(Content::Unassigned)) => {
+                    if let Some(it) = d.item_mut(*id) {
+                        it.graphic_type = false;
+                        if it.is_empty_graphic_frame() {
+                            it.object_style = NO_OBJECT_STYLE.into();
+                        }
+                    }
+                }
+                ("graphic", Some(Content::Unassigned)) => {
+                    if let Some(it) = d.item_mut(*id).filter(|it| takes_graphic_x(it)) {
+                        it.object_style = BASIC_GRAPHICS_FRAME.into();
                     }
                 }
                 _ => {}
@@ -3229,6 +3261,12 @@ fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
         }
         ok()
     })
+}
+
+/// Whether Content › Graphic on an empty frame gives it the empty graphic frame's style (and its X):
+/// a closed path, picked across its area, with no style of its own.
+fn takes_graphic_x(it: &Item) -> bool {
+    it.path.is_closed() && it.path.encloses_area() && [NO_OBJECT_STYLE, BASIC_TEXT_FRAME].contains(&it.object_style.as_str())
 }
 
 /// The most columns a text frame takes.
