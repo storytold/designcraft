@@ -100,6 +100,20 @@ fn width_only_counts_the_paragraph_indents() {
     assert!(bounds(&s, id).width() >= ink + 50.0 - 1e-6, "{:?} vs ink {ink}", bounds(&s, id));
 }
 
+/// The lines beside a drop cap are indented by it, so a Width Only frame fitted to a line set
+/// beside the cap must leave room for the cap too.
+#[test]
+fn width_only_counts_the_drop_cap_beside_a_later_line() {
+    let mut s = session();
+    let (_, sid) = frame(&mut s, [36.0, 36.0, 56.0, 120.0], json!({"autoSize": "widthOnly", "autoSizeReference": "topLeft", "noLineBreaks": true}));
+    s.execute("type.para", &json!({"attrs": {"dropCapLines": 3, "dropCapChars": 1}})).unwrap();
+    s.execute("text.insert", &json!({"text": "Ab\u{2028}the much longer second line"})).unwrap();
+    let cs = designcraft_compose::compose_story(&s.doc().unwrap().doc, sid, &Default::default());
+    assert!(cs.frames[0].lines[0].drop_cap.is_some(), "the paragraph has its drop cap");
+    assert_eq!(cs.line_count(), 2, "the line beside the drop cap it was fitted to stays one line");
+    assert!(!cs.is_overset());
+}
+
 #[test]
 fn minimum_height_is_respected() {
     let mut s = session();

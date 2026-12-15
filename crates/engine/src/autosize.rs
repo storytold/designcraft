@@ -135,10 +135,27 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
         s.area = area;
         let cs: ComposedStory = compose(d, story, &specs, &ComposeOptions::default());
         let ft = cs.frame(fid)?;
+        // The drop cap the lines being measured are set beside: (paragraph, column, lines left, its indent).
+        let mut cap: Option<(usize, u32, usize, f64)> = None;
         let width = ft
             .lines
             .iter()
             .map(|l| {
+                // The first line's ink holds the drop cap; the lines below it beside the cap are indented by it.
+                let beside = match (&l.drop_cap, cap) {
+                    (Some(dc), _) => {
+                        cap = Some((l.para, l.column, dc.lines.saturating_sub(1), dc.indent));
+                        0.0
+                    }
+                    (None, Some((para, column, left, indent))) if left > 0 && para == l.para && column == l.column => {
+                        cap = Some((para, column, left - 1, indent));
+                        indent.max(0.0)
+                    }
+                    _ => {
+                        cap = None;
+                        0.0
+                    }
+                };
                 let col = ft.columns.get(l.column as usize).copied().unwrap_or(area);
                 let (lo, hi) = l.glyphs.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), g| (lo.min(g.x), hi.max(g.x + g.adv)));
                 let ink = if hi >= lo { hi - lo } else { 0.0 };
@@ -148,7 +165,7 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
                     let first = if l.first_in_para && l.drop_cap.is_none() { pp.first_line_indent } else { 0.0 };
                     (pp.left_indent + first, pp.right_indent)
                 });
-                ink + (l.x0 - col.x0).max(0.0) + (col.x1 - l.x1).max(0.0) + start.max(0.0) + end.max(0.0)
+                ink + beside + (l.x0 - col.x0).max(0.0) + (col.x1 - l.x1).max(0.0) + start.max(0.0) + end.max(0.0)
             })
             .fold(0.0, f64::max);
         let width = columns as f64 * width + (columns - 1) as f64 * gutter;

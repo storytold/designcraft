@@ -266,6 +266,10 @@ pub struct DropCapBox {
     pub baseline: f64,
     /// The area it covers: from its line's top down to the text below its baseline.
     pub rect: Rect,
+    /// How many of the paragraph's lines, its own first, are set beside it in its column.
+    pub lines: usize,
+    /// How far those lines are indented for it.
+    pub indent: f64,
 }
 
 /// A paragraph rule, border or shading in frame inner space: `rect` filled, or `path` (non-zero
@@ -3199,6 +3203,8 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                     baseline: baseline + dc.drop,
                     // From its line's top, or its own top when it rises above that line.
                     rect: Rect::new(at, (baseline - asc).min(baseline + dc.drop - dc.cap), at + dc.width, baseline + dc.drop + desc),
+                    lines: dc.lines,
+                    indent: dc.indent(),
                 });
             }
             ruby::annotate(db, styles_tab, &story.text, &mut placed, doc.settings.glyph_fallback, f.vertical);
