@@ -440,14 +440,22 @@ pub(crate) mod framework {
                         ui,
                         at,
                         "columns",
-                        Number::new(&columns_label, Some(columns as f64), Quantity::Plain { decimals: 0 }).range(1.0, 40.0).step(1.0),
+                        Number::new(&columns_label, Some(columns as f64), Quantity::Plain { decimals: 0 })
+                            .range(1.0, 40.0)
+                            .step(1.0)
+                            .edit_target(object_target),
                     )
                 }) {
                     let _ = app.run("object.textFrameOptions", json!({"columns": v.max(1.0) as u64}));
                 }
                 cell(ui, rect, 0.0, 1, 16.0, true, |ui, at| kit::icon_tip(ui, at, "text-gutter", &gutter_label, true));
                 if let Some(v) = cell(ui, rect, 20.0, 1, 60.0, true, |ui, at| {
-                    number(ui, at, "gutter", Number::new(&gutter_label, gutter, Quantity::Length(units)).range(0.0, 1440.0))
+                    number(
+                        ui,
+                        at,
+                        "gutter",
+                        Number::new(&gutter_label, gutter, Quantity::Length(units)).range(0.0, 1440.0).edit_target(object_target),
+                    )
                 }) {
                     let _ = app.run("object.textFrameOptions", json!({"gutter": v}));
                 }
@@ -484,7 +492,7 @@ pub(crate) mod framework {
             group(ui, "frame_inset", 146.0, |ui, rect| {
                 cell(ui, rect, 0.0, 0, 16.0, true, |ui, at| kit::icon_tip(ui, at, "text-inset", &inset_label, true));
                 if let Some(v) = cell(ui, rect, 20.0, 0, 76.0, true, |ui, at| {
-                    number(ui, at, "inset", Number::new(&inset_label, even, Quantity::Length(units)).range(0.0, 15552.0))
+                    number(ui, at, "inset", Number::new(&inset_label, even, Quantity::Length(units)).range(0.0, 15552.0).edit_target(object_target))
                 }) {
                     let _ = app.run("object.textFrameOptions", json!({"inset": v}));
                 }
