@@ -183,9 +183,15 @@ fn toc(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let specials = [("Tab Character", "^t"), ("Right Indent Tab", "^y"), ("Em Space", "^m"), ("En Space", "^>")];
     let mut saved_styles = vec![(String::new(), tr("[Default]"))];
     saved_styles.extend(super::toc_style_names(app).into_iter().map(|n| (n.clone(), n)));
-    let toc_style = d.s("tocStyle");
+    let mut toc_style = d.s("tocStyle");
+    // A style deleted since it was picked (over the control channel, say) is [Default] again.
+    if !toc_style.is_empty() && !saved_styles.iter().any(|(n, _)| *n == toc_style) {
+        toc_style.clear();
+        d.fields.insert("tocStyle".into(), json!(""));
+    }
     // Applied after the form's fields are written back, so they see and replace what is on screen.
     let (mut picked, mut save, mut delete) = (None, false, false);
+    let mut numbers_edited = false;
     Stack::new().id_salt("toc").fill_width().show(ui, |ui, _| {
         Row::new().id_salt("toc_saved_style").fill_width().show(ui, |ui, _| {
             field(ui, &tr("TOC Style:"), "toc_saved_style", |ui| {
@@ -255,6 +261,7 @@ fn toc(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
                 field(ui, &tr("Page Number:"), "toc_page_number", |ui| {
                     if let Some(next) = pick(ui, "toc_page_number", &tr("Page Number:"), &r.page_number, &page_numbers, true) {
                         r.page_number = next;
+                        numbers_edited = true;
                     }
                 });
                 field(ui, &tr("Style:"), "toc_page_number_style", |ui| {
@@ -305,6 +312,10 @@ fn toc(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     d.fields.insert("selected".into(), json!(sel));
     d.fields.insert("other".into(), json!(other));
     d.fields.insert("titleStyle".into(), json!(title_style));
+    if numbers_edited {
+        // Choosing a position asks for page numbers, even in a table or style made without.
+        d.fields.insert("pageNumbers".into(), json!(true));
+    }
     if let Some(name) = picked {
         super::toc_pick_style(app, d, &name);
     }

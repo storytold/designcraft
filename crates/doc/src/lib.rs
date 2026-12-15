@@ -1275,7 +1275,7 @@ pub struct Bookmark {
     pub page: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Bookmark>,
-    /// Owned by the document's generated TOC, so updating it preserves manual bookmarks.
+    /// Owned by the generated TOCs, so updating them preserves manual bookmarks.
     ///
     /// Stored only in native files. Bookmarks (and so this flag) are not written to or read
     /// from IDML yet, so after an IDML round trip the next TOC update builds the outline fresh.
