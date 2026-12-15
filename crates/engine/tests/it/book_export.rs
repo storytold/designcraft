@@ -86,6 +86,35 @@ fn a_standard_is_kept_for_one_chapter_and_refused_for_a_merge() {
     assert!(String::from_utf8_lossy(&pdf).contains("/OutputIntents"));
 }
 
+/// The dialog asks the engine's own rule, before anything is exported, so what it offers is what the export takes:
+/// for every range and option set here, the answer agrees with `book.exportPdf` itself.
+#[test]
+fn what_the_export_dialog_is_told_is_what_the_export_does() {
+    use designcraft_engine::cmd::book::{check_export_merge, export_merges};
+    let (_d, mut s) = book();
+    let counts = [3, 2];
+    for (pages, merges) in
+        [(None, true), (Some("1-3"), false), (Some("4-5"), false), (Some("3-4"), true), (Some("2,5"), true), (Some("1,2,3"), false)]
+    {
+        for option in [json!({}), json!({"standard": "x4"}), json!({"tagged": true})] {
+            let mut p = option.clone();
+            if let Some(pages) = pages {
+                p["pages"] = json!(pages);
+            }
+            assert_eq!(export_merges(&counts, &p).unwrap(), merges, "{p}");
+            let asked = check_export_merge(&counts, &p);
+            let exported = s.execute("book.exportPdf", &p);
+            assert_eq!(asked.is_ok(), exported.is_ok(), "{p}: {asked:?} / {exported:?}");
+            if let (Err(a), Err(e)) = (asked, exported) {
+                assert_eq!(a.to_string(), e.to_string(), "the dialog says what the export would");
+            }
+        }
+    }
+    // A range that does not parse is the export's to report.
+    assert!(export_merges(&counts, &json!({"pages": "9"})).is_err());
+    assert!(check_export_merge(&counts, &json!({"pages": "9", "standard": "x4"})).is_ok());
+}
+
 #[test]
 fn options_that_cannot_be_honoured_are_errors() {
     let (_d, mut s) = book();

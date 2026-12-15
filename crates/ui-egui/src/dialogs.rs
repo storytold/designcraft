@@ -1608,23 +1608,52 @@ pub fn open_pdf_export(app: &mut DesignApp) {
     app.ui.dialog = Some(Dialog::new("pdfExport", fields));
 }
 
-/// Whether exporting the open book merges several documents, which `book.exportPdf` can't do
-/// with a standard or tagging.
-fn book_export_merges(app: &DesignApp) -> bool {
-    app.session.book.as_ref().is_some_and(|b| b.documents.len() > 1)
+/// The pages of each of the book's documents, as the Book panel lists them (an unreadable document counts none; the
+/// export names it).
+fn book_chapter_pages(app: &mut DesignApp) -> Vec<usize> {
+    let listed = app.session.execute("book.list", &json!({})).unwrap_or_default();
+    listed["documents"].as_array().into_iter().flatten().map(|d| d["pages"].as_u64().unwrap_or(0) as usize).collect()
 }
 
-/// Book panel › Export to PDF: the Export PDF dialog, confirming to `book.exportPdf`. For
-/// several documents the preset, standard and tagging start off, and the form keeps them off.
+/// The pages the Export PDF dialog asks for, as `file.exportPdf` and `book.exportPdf` take them (none: all).
+fn pdf_export_pages(d: &Dialog) -> Option<String> {
+    let pages = d.s("pages");
+    (!pages.trim().is_empty() && pages != "all").then_some(pages)
+}
+
+/// Whether this book export, with the page range typed so far, merges pages of several documents, which
+/// `book.exportPdf` can't do with a preset's standard or with tagging. The engine's own answer for the documents' page
+/// counts the dialog was opened with: a range inside one document is that document's own export. A range that does not
+/// parse is left to the export to report.
+pub(super) fn book_export_merges(d: &Dialog) -> bool {
+    d.b("book") && designcraft_engine::cmd::book::export_merges(&book_chapter_counts(d), &json!({"pages": pdf_export_pages(d)})).unwrap_or(false)
+}
+
+/// The page counts of the documents the book export dialog was opened with.
+fn book_chapter_counts(d: &Dialog) -> Vec<usize> {
+    d.fields.get("chapterPages").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).map(|n| n as usize).collect()
+}
+
+/// What a merge keeps off: the preset (it sets a standard), the standard and tagging. Whether anything changed.
+pub(super) fn keep_merge_options_off(d: &mut Dialog) -> bool {
+    let before = d.fields.clone();
+    d.fields.insert("preset".into(), json!("Custom"));
+    d.fields.insert("standard".into(), json!("none"));
+    d.fields.insert("tagged".into(), json!(false));
+    d.fields != before
+}
+
+/// Book panel › Export to PDF: the Export PDF dialog, confirming to `book.exportPdf`. A range across several documents
+/// merges them, which keeps no preset, standard or tagging: they start off then, and the form keeps them off while
+/// the range stays so.
 pub fn open_book_pdf_export(app: &mut DesignApp) {
     open_pdf_export(app);
-    let merges = book_export_merges(app);
+    let counts = book_chapter_pages(app);
     if let Some(d) = app.ui.dialog.as_mut() {
         d.fields.insert("book".into(), json!(true));
-        if merges {
-            d.fields.insert("preset".into(), json!("Custom"));
-            d.fields.insert("standard".into(), json!("none"));
-            d.fields.insert("tagged".into(), json!(false));
+        d.fields.insert("chapterPages".into(), json!(counts));
+        if book_export_merges(d) {
+            keep_merge_options_off(d);
         }
     }
 }
@@ -3963,8 +3992,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
 
             let mut params = pdf_export_params(&d);
-            let pages = d.s("pages");
-            if !pages.trim().is_empty() && pages != "all" {
+            if let Some(pages) = pdf_export_pages(&d) {
                 params["pages"] = json!(pages);
             }
             let title = d.s("title");
@@ -3976,6 +4004,16 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 params["title"] = json!(title);
             }
             if book {
+                // Keep the dialog open, saying why, rather than ask where to save what the export would refuse.
+                // The engine's rule decides; the dialog says it in its own words, not as the key it names.
+                if designcraft_engine::cmd::book::check_export_merge(&book_chapter_counts(&d), &params).is_err() {
+                    let message = crate::i18n::tr(&app.ui.language, export_forms::MERGE_NOTE).to_string();
+                    let mut held = d;
+                    held.fields.insert("status".into(), json!(message));
+                    held.announce_status = true;
+                    app.ui.dialog = Some(held);
+                    return Err(message);
+                }
                 return app.ask_save("Book.pdf", Bound::App, move |app, path| {
                     app.run("book.exportPdf", with_path(&params, "path", path))
                         .inspect(|result| {

@@ -5,7 +5,7 @@
 use super::find_forms::picker;
 use super::frame_forms::{captioned, check, field, select, text, text_chars};
 use super::framework::Form;
-use super::{Bound, Dialog, PDF_EXPORT_PRESETS, apply_pdf_preset, book_export_merges, set_epub_cover};
+use super::{Bound, Dialog, PDF_EXPORT_PRESETS, apply_pdf_preset, book_export_merges, keep_merge_options_off, set_epub_cover};
 use crate::DesignApp;
 use craft_theme::variant::Tone;
 use craft_ui_panels::sections::{GroupBox, HeaderStrength, Section};
@@ -70,15 +70,15 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
     let layouts = app.session.active().map(|st| st.doc.layouts()).unwrap_or_default();
     let layout_options: Vec<(String, String)> =
         std::iter::once(("all".to_owned(), tr("All"))).chain(layouts.iter().map(|l| (l.name.clone(), l.name.clone()))).collect();
-    // Several documents of a book are merged, which keeps no standard and no tags.
-    let merges = d.b("book") && book_export_merges(app);
+    // Pages of several documents of a book are merged, which keeps no standard and no tags.
+    let merges = book_export_merges(d);
     // The fields as they were, to see a manual edit after the controls ran.
     let before = d.fields.clone();
     let mut preset_clicked = false;
     Stack::new().id_salt("pdf_export").fill_width().show(ui, |ui, _| {
         GroupBox::new(tr("General"), None).id_salt("pdf_export_general").show(ui, |ui, _| {
             if merges {
-                note(ui, &tr("A book with several documents can't be exported with a preset, a PDF standard or tagging."));
+                note(ui, &tr(MERGE_NOTE));
             }
             FieldGroup::new(tr("General")).id_salt("pdf_export_general_fields").show(ui, |ui, _| {
                 field(ui, &tr("Preset:"), "preset", |ui| {
@@ -125,13 +125,38 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
             });
             check(ui, d, "tagged", &tr("Tagged PDF"), !merges);
         });
+        // Why OK did not go on to ask where to save (a book export the engine would refuse). The merge note above
+        // already says it when that is the reason.
+        let status = d.s("status");
+        if !status.is_empty() && !(merges && status == tr(MERGE_NOTE)) {
+            Text::new(tr(&status)).tone(Tone::Bad).sizing(Sizing::FillWidth).show(ui);
+        }
     });
     // Any edit other than picking a preset means the settings are no longer that preset.
     if !preset_clicked && d.fields != before {
         d.fields.insert("preset".into(), json!("Custom"));
     }
+    if d.fields != before {
+        d.fields.remove("status");
+    }
+    // The page range may have changed what the export can keep. Say so to a screen reader too, as the change is away
+    // from where the focus is; the controls are drawn again to match.
+    let merges_now = book_export_merges(d);
+    if merges_now != merges {
+        if merges_now {
+            keep_merge_options_off(d);
+        }
+        let said = if merges_now { MERGE_NOTE } else { MERGE_LIFTED };
+        announce(ui.ctx(), tr(said), Politeness::Polite);
+        ui.ctx().request_repaint();
+    }
     None
 }
+
+/// Why a merge of documents is exported without a preset, a standard or tagging.
+pub(super) const MERGE_NOTE: &str = "Pages of several documents are merged, which can't be exported with a preset, a PDF standard or tagging.";
+/// The range is inside one document again.
+const MERGE_LIFTED: &str = "The pages come from one document: the preset, PDF standard and tagging can be chosen again.";
 
 // ---------------------------------------------------------------------------------------------------------------------
 // EPUB Export Options
@@ -454,13 +479,18 @@ mod tests {
 
     /// A book of `documents` one-page documents open over a document; the save dialog answers `Book.pdf` beside it.
     fn app_with_book(documents: usize) -> (tempfile::TempDir, DesignApp, std::path::PathBuf) {
+        app_with_chapters(&vec![1; documents])
+    }
+
+    /// A book of documents of `pages` pages each, as `app_with_book`.
+    fn app_with_chapters(pages: &[usize]) -> (tempfile::TempDir, DesignApp, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let mut app = kit::app(1, false);
         let run = |app: &mut DesignApp, id: &str, p: Value| app.session.execute(id, &p).unwrap();
         run(&mut app, "book.new", json!({"path": dir.path().join("b.dcbook").to_string_lossy()}));
-        for i in 0..documents {
+        for (i, n) in pages.iter().enumerate() {
             let path = dir.path().join(format!("{i}.designcraft")).to_string_lossy().into_owned();
-            run(&mut app, "file.new", json!({}));
+            run(&mut app, "file.new", json!({"pages": n}));
             run(&mut app, "file.saveAs", json!({"path": path}));
             run(&mut app, "file.close", json!({}));
             run(&mut app, "book.add", json!({"path": path}));
@@ -470,7 +500,7 @@ mod tests {
         (dir, app, pdf)
     }
 
-    const MERGE_HINT: &str = "A book with several documents can't be exported with a preset, a PDF standard or tagging.";
+    const MERGE_HINT: &str = MERGE_NOTE;
 
     /// The options a merge of documents can't keep are off and say why, and the book export leaves the document
     /// export's preset and standard as they were.
@@ -482,7 +512,6 @@ mod tests {
         crate::dialogs::open_book_pdf_export(&mut app);
         let mut h = kit::harness(app);
         let _ = h.get_by_label(MERGE_HINT);
-        const COMBO: &[Role] = &[Role::ComboBox];
         assert!(kit::disabled(&h, COMBO, "Preset:", 0), "the export preset");
         assert!(kit::disabled(&h, COMBO, "Standard:", 0));
         assert!(kit::disabled(&h, CHECK, "Tagged PDF", 0));
@@ -492,6 +521,168 @@ mod tests {
         assert!(std::fs::read(pdf).unwrap().starts_with(b"%PDF"));
         let kept = &h.state().ui.pdf_export;
         assert_eq!((kept.preset.as_str(), kept.standard.as_str()), ("PDF/X-4", "x4"));
+    }
+
+    const COMBO: &[Role] = &[Role::ComboBox];
+
+    /// Types `pages` into the dialog's page range, leaves the field, and collects what the live region announced
+    /// meanwhile (taken after every step, as `click_announcements` does).
+    fn range_announcements(h: &mut egui_kittest::Harness<'_, DesignApp>, pages: &str) -> Vec<String> {
+        let _ = craft_ui::runtime::frame::take_output(&h.ctx);
+        let mut out = Vec::new();
+        let mut collect = |h: &egui_kittest::Harness<'_, DesignApp>| out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+        let at = h.get_by_role_and_label(Role::TextInput, "Page Range:").rect().center();
+        for pressed in [true, false] {
+            kit::event(h, egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            collect(h);
+        }
+        kit::key(h, egui::Key::A, egui::Modifiers::COMMAND);
+        collect(h);
+        kit::event(h, egui::Event::Text(pages.to_owned()));
+        collect(h);
+        kit::key(h, egui::Key::Tab, egui::Modifiers::NONE);
+        collect(h);
+        for _ in 0..3 {
+            kit::steps(h, 1);
+            collect(h);
+        }
+        out
+    }
+
+    /// A change of the range that switches the options a merge can't keep off or on is announced, once, away from where
+    /// the focus is; a change that leaves the answer as it was is not.
+    #[test]
+    fn book_export_announces_when_the_range_changes_what_can_be_kept() {
+        let (_dir, mut app, _pdf) = app_with_chapters(&[2, 2]);
+        crate::dialogs::open_book_pdf_export(&mut app);
+        let mut h = kit::harness(app);
+        let merged = vec![MERGE_NOTE.to_owned()];
+        let lifted = vec![MERGE_LIFTED.to_owned()];
+        // The dialog opens on the whole book, already merging: nothing to announce yet.
+        assert!(range_announcements(&mut h, "all").is_empty(), "no change, no announcement");
+        assert_eq!(range_announcements(&mut h, "3-4"), lifted, "one document's pages: the options are back");
+        assert!(range_announcements(&mut h, "1-2").is_empty(), "still one document");
+        assert_eq!(range_announcements(&mut h, "2-3"), merged, "across documents: the options go off");
+        assert!(range_announcements(&mut h, "1-4").is_empty(), "still across documents");
+        assert_eq!(range_announcements(&mut h, ""), Vec::<String>::new(), "the whole book is still a merge");
+        assert_eq!(range_announcements(&mut h, "1-2"), lifted);
+    }
+
+    /// Types `pages` into the dialog's page range and leaves the field.
+    fn range(h: &mut egui_kittest::Harness<'_, DesignApp>, pages: &str) {
+        kit::type_and_commit(h, "Page Range:", 0, pages);
+    }
+
+    /// What the engine took for the last book export, as the dialog sent it.
+    fn sent(h: &egui_kittest::Harness<'_, DesignApp>) -> Value {
+        h.state().session.journal.iter().rev().find(|c| c.0 == "book.exportPdf").expect("the export ran").1.clone()
+    }
+
+    /// The reviewed case: a two-document book exported over pages of only one document is that document's own export,
+    /// so the standard and tagging the engine takes for it are choosable, and are sent. Before, the dialog counted the
+    /// book's documents, not the pages asked for, and had both off before a range could be typed.
+    #[test]
+    fn book_export_of_a_range_inside_one_document_takes_a_standard_and_tagging() {
+        let (_dir, mut app, pdf) = app_with_chapters(&[2, 2]);
+        crate::dialogs::open_book_pdf_export(&mut app);
+        let mut h = kit::harness(app);
+        // The whole book merges: off, with the reason.
+        let _ = h.get_by_label(MERGE_HINT);
+        assert!(kit::disabled(&h, COMBO, "Standard:", 0) && kit::disabled(&h, CHECK, "Tagged PDF", 0));
+        range(&mut h, "3-4");
+        assert!(h.query_by_label(MERGE_HINT).is_none(), "the range is one document's");
+        assert!(!kit::disabled(&h, COMBO, "Preset:", 0) && !kit::disabled(&h, COMBO, "Standard:", 0) && !kit::disabled(&h, CHECK, "Tagged PDF", 0));
+        kit::pick(&mut h, "Standard:", "PDF/X-4");
+        kit::click(&mut h, CHECK, "Tagged PDF", 0);
+        kit::click(&mut h, BUTTON, "OK", 0);
+        h.state_mut().settle_dialogs();
+        let sent = sent(&h);
+        assert_eq!((sent["standard"].as_str(), sent["tagged"].as_bool(), sent["pages"].as_str()), (Some("x4"), Some(true), Some("3-4")));
+        assert!(String::from_utf8_lossy(&std::fs::read(pdf).unwrap()).contains("/OutputIntents"));
+    }
+
+    /// The choice follows the range as it is edited, in both directions: a range across documents puts the options off
+    /// and says so, and one inside a document gives them back.
+    #[test]
+    fn book_export_follows_the_page_range_as_it_is_edited() {
+        let (_dir, mut app, _pdf) = app_with_chapters(&[2, 2]);
+        crate::dialogs::open_book_pdf_export(&mut app);
+        let mut h = kit::harness(app);
+        range(&mut h, "1-2");
+        kit::pick(&mut h, "Standard:", "PDF/A-2b");
+        kit::click(&mut h, CHECK, "Tagged PDF", 0);
+        assert_eq!((kit::draft(&h).s("standard"), kit::draft(&h).b("tagged")), ("a2b".to_owned(), true));
+        range(&mut h, "2-3");
+        let _ = h.get_by_label(MERGE_HINT);
+        let d = kit::draft(&h);
+        assert_eq!((d.s("standard"), d.b("tagged"), d.s("preset")), ("none".to_owned(), false, "Custom".to_owned()), "a merge keeps neither");
+        assert!(kit::disabled(&h, COMBO, "Preset:", 0) && kit::disabled(&h, COMBO, "Standard:", 0) && kit::disabled(&h, CHECK, "Tagged PDF", 0));
+        for merging in ["1-4", "all", "", "1,3"] {
+            range(&mut h, merging);
+            assert!(kit::disabled(&h, COMBO, "Standard:", 0), "{merging:?} spans both documents");
+        }
+        range(&mut h, "3-4");
+        assert!(h.query_by_label(MERGE_HINT).is_none());
+        assert!(!kit::disabled(&h, COMBO, "Standard:", 0) && !kit::disabled(&h, CHECK, "Tagged PDF", 0));
+    }
+
+    /// A range across documents is refused before the Save dialog, with the engine's reason in the dialog, not after
+    /// the path is chosen; so is the whole book. Nothing is asked of the engine and no file dialog is queued.
+    #[test]
+    fn book_export_across_documents_with_a_standard_is_refused_before_the_save_dialog() {
+        for pages in ["2-3", "all", "1-4"] {
+            let (_dir, mut app, pdf) = app_with_chapters(&[2, 2]);
+            crate::dialogs::open_book_pdf_export(&mut app);
+            // As a draft the form never offers: the chosen options kept while the range merges.
+            let d = app.ui.dialog.as_mut().unwrap();
+            for (k, v) in [("pages", json!(pages)), ("standard", json!("x4")), ("tagged", json!(true))] {
+                d.fields.insert(k.into(), v);
+            }
+            let start = app.session.journal.len();
+            let e = crate::dialogs::confirm(&mut app).unwrap_err();
+            assert_eq!(e, MERGE_NOTE, "{pages}: the dialog's own words");
+            assert_eq!(app.file_dialogs.queued(), 0, "{pages}: no Save dialog");
+            assert_eq!(app.session.journal.len(), start, "{pages}: the engine was not asked");
+            assert!(!pdf.exists());
+            let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+            assert_eq!(d.s("status"), e);
+            // And it is shown, so the user sees why.
+            let h = kit::harness(app);
+            let _ = h.get_by_label(MERGE_NOTE);
+        }
+    }
+
+    /// Tagging alone is refused the same way.
+    #[test]
+    fn book_export_across_documents_with_tagging_is_refused_before_the_save_dialog() {
+        let (_dir, mut app, _pdf) = app_with_chapters(&[2, 2]);
+        crate::dialogs::open_book_pdf_export(&mut app);
+        app.ui.dialog.as_mut().unwrap().fields.insert("tagged".into(), json!(true));
+        let e = crate::dialogs::confirm(&mut app).unwrap_err();
+        assert_eq!(e, MERGE_NOTE);
+        assert_eq!(app.file_dialogs.queued(), 0);
+    }
+
+    /// File > Export PDF is its own: with a book open, its dialog keeps what it remembered, offers every option and has no
+    /// book note.
+    #[test]
+    fn document_export_defaults_do_not_follow_the_open_book() {
+        let (_dir, mut app, _pdf) = app_with_chapters(&[2, 2]);
+        app.ui.pdf_export.preset = "PDF/X-4".to_owned();
+        app.ui.pdf_export.standard = "x4".to_owned();
+        app.ui.pdf_export.tagged = true;
+        crate::dialogs::open_pdf_export(&mut app);
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert_eq!(
+            (d.s("preset"), d.s("standard"), d.b("tagged"), d.s("pages"), d.b("book")),
+            ("PDF/X-4".to_owned(), "x4".to_owned(), true, "all".to_owned(), false)
+        );
+        let mut h = kit::harness(app);
+        assert!(h.query_by_label(MERGE_HINT).is_none());
+        assert!(!kit::disabled(&h, COMBO, "Preset:", 0) && !kit::disabled(&h, COMBO, "Standard:", 0) && !kit::disabled(&h, CHECK, "Tagged PDF", 0));
+        range(&mut h, "1-4");
+        assert!(!kit::disabled(&h, COMBO, "Standard:", 0), "a document's own page range is not a book's");
+        assert_eq!(kit::draft(&h).s("standard"), "x4");
     }
 
     /// The engine takes a preset and a standard for a book of one document, so the dialog does too, without keeping

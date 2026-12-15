@@ -419,7 +419,6 @@ fn sync_styles(_: &Session, _: &Value) -> Result<Value> {
 mod safety_tests;
 
 /// `book.exportPdf` options a merge of several chapters would silently lose.
-#[cfg(not(target_arch = "wasm32"))]
 fn refuse_unmergeable(p: &Value) -> Result<()> {
     let on = |k: &str| p.get(k).and_then(Value::as_bool) == Some(true);
     let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
@@ -440,6 +439,57 @@ fn refuse_unmergeable(p: &Value) -> Result<()> {
         Some((name, _)) => Err(bad("book.exportPdf", format!("`{name}` isn't supported when pages of several chapters are merged"))),
         None => Ok(()),
     }
+}
+
+/// A chapter that contributes to an export, with its own 1-based pages (`None`: all of them).
+type Part = (usize, Option<Vec<usize>>);
+
+/// The chapters the pages `p` asks for (all of them without `pages`) come from, given each chapter's page count.
+fn export_parts(counts: &[usize], p: &Value) -> Result<Vec<Part>> {
+    const ID: &str = "book.exportPdf";
+    let total = counts.iter().sum();
+    Ok(match super::export::pages_param(ID, p, total)? {
+        None => (0..counts.len()).map(|i| (i, None)).collect(),
+        Some(pages) => {
+            let mut parts: Vec<Part> = Vec::new();
+            for page in pages {
+                let mut local = page;
+                let Some(chapter) = counts.iter().position(|n| {
+                    let here = local < *n;
+                    if !here {
+                        local -= n;
+                    }
+                    here
+                }) else {
+                    return Err(bad(ID, format!("bad page {}", page + 1)));
+                };
+                match parts.last_mut() {
+                    Some((last, Some(v))) if *last == chapter => v.push(local + 1),
+                    Some((last, _)) if *last > chapter => return Err(bad(ID, "`pages`: chapters can't be exported out of book order")),
+                    _ => parts.push((chapter, Some(vec![local + 1]))),
+                }
+            }
+            parts
+        }
+    })
+}
+
+/// Whether an export of `parts` merges the PDFs of several chapters, which keeps no standard, tags or
+/// document-level options ([`refuse_unmergeable`]). One chapter is exported as the chapter's own file.
+fn merges(parts: &[Part]) -> bool {
+    parts.len() > 1
+}
+
+/// Whether `book.exportPdf` with the pages of `p` merges several chapters, for chapters of `counts` pages. The Export
+/// PDF dialog asks this as the page range is typed, so it offers what the export will accept.
+pub fn export_merges(counts: &[usize], p: &Value) -> Result<bool> {
+    export_parts(counts, p).map(|parts| merges(&parts))
+}
+
+/// The refusal `book.exportPdf` would give `p` for chapters of `counts` pages because it merges chapters, before any
+/// chapter is read. A range that does not parse is not this check's to report: the export itself says so.
+pub fn check_export_merge(counts: &[usize], p: &Value) -> Result<()> {
+    if export_merges(counts, p).unwrap_or(false) { refuse_unmergeable(p) } else { Ok(()) }
 }
 
 /// Every chapter's PDF, written with `file.exportPdf`'s options, as one file. `pages` counts
@@ -463,32 +513,8 @@ fn export_pdf_with(s: &Session, p: &Value, mut read: impl FnMut(&str) -> Result<
     let counts = paths.iter().map(|path| read(path).map(|d| d.page_count())).collect::<Result<Vec<_>>>()?;
     let total = counts.iter().sum();
     super::export::check_pdf_options(p, total)?;
-    // Each contributing chapter, with its own 1-based pages (`None`: all of them).
-    let parts: Vec<(usize, Option<Vec<usize>>)> = match super::export::pages_param(ID, p, total)? {
-        None => (0..paths.len()).map(|i| (i, None)).collect(),
-        Some(pages) => {
-            let mut parts: Vec<(usize, Option<Vec<usize>>)> = Vec::new();
-            for page in pages {
-                let mut local = page;
-                let Some(chapter) = counts.iter().position(|n| {
-                    let here = local < *n;
-                    if !here {
-                        local -= n;
-                    }
-                    here
-                }) else {
-                    return Err(bad(ID, format!("bad page {}", page + 1)));
-                };
-                match parts.last_mut() {
-                    Some((last, Some(v))) if *last == chapter => v.push(local + 1),
-                    Some((last, _)) if *last > chapter => return Err(bad(ID, "`pages`: chapters can't be exported out of book order")),
-                    _ => parts.push((chapter, Some(vec![local + 1]))),
-                }
-            }
-            parts
-        }
-    };
-    let merge = parts.len() > 1;
+    let parts = export_parts(&counts, p)?;
+    let merge = merges(&parts);
     if merge {
         refuse_unmergeable(p)?;
     }
