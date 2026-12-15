@@ -69,7 +69,7 @@ pub fn run(root: &Path, args: &[&str]) -> Result<(), String> {
     let highlights = highlights(&git(root, &["diff", &from_main, &to_main, "--", "ROADMAP.md"])?);
 
     let notes = classify(&prs);
-    let md = render(&notes, &highlights, &from, &to, &repo);
+    let md = render(&notes, &highlights, (&from, &to), (&from_main, &to_main), &repo);
     eprintln!(
         "release-notes: {} PR numbers found, {} listed: {} features, {} fixes, {} other, {} maintenance, {} fixed issues",
         numbers.len(),
@@ -122,12 +122,12 @@ fn digits_after(s: &str, prefix: &str) -> Option<u64> {
     rest[..end].parse().ok()
 }
 
-/// PR (or issue) numbers named by `Merge pull request #N from ...` and `... (#N)` subjects,
+/// PR (or issue) numbers named by `Merge pull request #N from ...`, `Merge PR #N: ...` and `... (#N)` subjects,
 /// in first-seen order without duplicates.
 fn pr_numbers<'a>(subjects: impl Iterator<Item = &'a str>) -> Vec<u64> {
     let mut out: Vec<u64> = Vec::new();
     for s in subjects {
-        let n = digits_after(s, "Merge pull request #").or_else(|| {
+        let n = digits_after(s, "Merge pull request #").or_else(|| digits_after(s, "Merge PR #")).or_else(|| {
             let inner = s.trim_end().strip_suffix(')')?;
             let pos = inner.rfind("(#")?;
             let digits = &inner[pos + 2..];
@@ -256,12 +256,12 @@ fn conventional(title: &str) -> Option<(String, String)> {
 fn is_maintenance(p: &Pr) -> bool {
     const KINDS: [&str; 13] =
         ["ci", "build", "chore", "deps", "packaging", "nightly", "release", "contributors", "docs", "test", "tests", "revert", "refactor"];
-    const SCOPES: [&str; 7] = ["ci", "build", "deps", "packaging", "nightly", "release", "release-bump"];
+    const SCOPES: [&str; 6] = ["ci", "build", "deps", "packaging", "nightly", "release"];
     let conv = conventional(&p.title);
     has_label(&p.labels, &["infra", "dependencies", "github_actions"])
         // AutoCraft's bot account opens real fixes and features, so only its titles count.
         || (p.author_type == "Bot" && !p.author_login.contains("autocraft"))
-        || conv.is_some_and(|(kind, scope)| KINDS.contains(&kind.as_str()) || SCOPES.iter().any(|x| scope.starts_with(x)))
+        || conv.is_some_and(|(kind, scope)| KINDS.contains(&kind.as_str()) || SCOPES.contains(&scope.as_str()))
 }
 
 fn conventional_kind(p: &Pr, kind: &str) -> bool {
@@ -279,17 +279,24 @@ fn add_contributor(list: &mut Vec<String>, p: &Pr) {
 }
 
 fn classify(prs: &[Pr]) -> Notes<'_> {
-    let titles: Vec<&str> = prs.iter().map(|p| p.title.as_str()).collect();
-    let reverted = |p: &Pr| {
-        let t = p.title.as_str();
-        if let Some(inner) = t.strip_prefix("Revert \"").and_then(|r| r.strip_suffix('"')) {
-            return titles.contains(&inner);
+    let reverts = |t: &str| t.strip_prefix("Revert \"").and_then(|r| r.strip_suffix('"')).map(str::to_string);
+    // A revert and the change it reverts cancel out. Deepest reverts go first, so for
+    // X, Revert "X" and Revert "Revert "X"" the two reverts cancel and X stays.
+    let mut by_depth: Vec<&str> = prs.iter().map(|p| p.title.as_str()).filter(|t| reverts(t).is_some()).collect();
+    by_depth.sort_by_key(|t| std::cmp::Reverse(t.len()));
+    let mut dropped: Vec<&str> = Vec::new();
+    for r in by_depth {
+        let Some(inner) = reverts(r) else { continue };
+        if dropped.contains(&r) || dropped.contains(&inner.as_str()) {
+            continue;
         }
-        titles.iter().any(|o| o.strip_prefix("Revert \"").and_then(|r| r.strip_suffix('"')) == Some(t))
-    };
+        if let Some(target) = prs.iter().map(|p| p.title.as_str()).find(|t| *t == inner) {
+            dropped.extend([r, target]);
+        }
+    }
     let mut n = Notes::default();
     for p in prs {
-        if p.title.starts_with("Integration batch") || reverted(p) {
+        if p.title.starts_with("Integration batch") || dropped.contains(&p.title.as_str()) {
             continue;
         }
         if is_maintenance(p) {
@@ -312,7 +319,7 @@ fn classify(prs: &[Pr]) -> Notes<'_> {
         }
         add_contributor(&mut n.contributors, p);
         for i in &p.issues {
-            if !n.fixed_issues.iter().any(|x| x.number == i.number) {
+            if !n.fixed_issues.iter().any(|x| x.url == i.url) {
                 n.fixed_issues.push(i.clone());
             }
         }
@@ -334,7 +341,8 @@ fn pr_line(p: &Pr, with_issues: bool) -> String {
     l
 }
 
-fn render(n: &Notes, highlights: &[String], from: &str, to: &str, repo: &str) -> String {
+/// `from` and `to` are the refs as given (for the header); `compare` holds the resolved main commits.
+fn render(n: &Notes, highlights: &[String], (from, to): (&str, &str), compare: (&str, &str), repo: &str) -> String {
     let mut o = format!("<!-- Draft from cargo xtask release-notes {from}..{to}: review and edit before publishing. -->\n\n");
     if !highlights.is_empty() {
         o.push_str("## Highlights\n\n");
@@ -372,7 +380,7 @@ fn render(n: &Notes, highlights: &[String], from: &str, to: &str, repo: &str) ->
         let list: Vec<String> = n.contributors.iter().map(|c| format!("@{c}")).collect();
         o.push_str(&format!("## Contributors\n\n{}\n\n", list.join(", ")));
     }
-    o.push_str(&format!("**Full Changelog**: https://github.com/{repo}/compare/{from}...{to}\n"));
+    o.push_str(&format!("**Full Changelog**: https://github.com/{repo}/compare/{}...{}\n", compare.0, compare.1));
     o
 }
 
@@ -404,9 +412,15 @@ mod tests {
             pr(6, "fix(ui): draw thumbnails off the interface thread", ("User", "dee"), &[], vec![]),
             pr(7, "fix(nightly): sign Flatpak packages", ("User", "eve"), &[], vec![]),
             pr(8, "CID fonts: embed every glyph used", ("User", "fay"), &[], vec![]),
+            pr(9, "fix(circle): close the path", ("User", "gus"), &[], vec![]),
+            pr(10, "Snap to baseline grid", ("User", "hal"), &[], vec![]),
+            pr(11, "Revert \"Snap to baseline grid\"", ("User", "hal"), &[], vec![]),
+            pr(12, "Revert \"Revert \"Snap to baseline grid\"\"", ("User", "hal"), &[], vec![]),
+            pr(13, "Draw page shadows", ("User", "ivy"), &[], vec![]),
+            pr(14, "Revert \"Draw page shadows\"", ("User", "ivy"), &[], vec![]),
         ];
         let notes = classify(&prs);
-        let md = render(&notes, &[], "v1", "v2", "o/r");
+        let md = render(&notes, &[], ("v1", "v2"), ("aaa", "bbb"), "o/r");
         assert!(!md.contains("Integration batch"));
         assert!(md.contains("Add snapping to guides"));
         let fixes = md.find("## Fixes").unwrap();
@@ -422,11 +436,16 @@ mod tests {
         assert!(fixes < ui_fix && ui_fix < fixed);
         assert!(md.find("sign Flatpak packages").unwrap() > maint);
         assert!(md.find("CID fonts").unwrap() < maint);
+        let circle = md.find("fix(circle)").unwrap();
+        assert!(fixes < circle && circle < fixed);
+        assert!(md.contains("Snap to baseline grid") && !md.contains("Revert"));
+        assert!(!md.contains("Draw page shadows"));
+        assert!(md.contains("compare/aaa...bbb"));
     }
 
     #[test]
     fn finds_pr_numbers() {
-        let s = ["Merge pull request #12 from a/b", "Fix thing (#7)", "Fix again (#7)", "plain"];
-        assert_eq!(pr_numbers(s.into_iter()), vec![12, 7]);
+        let s = ["Merge pull request #12 from a/b", "Fix thing (#7)", "Fix again (#7)", "Merge PR #30: Table menu", "plain"];
+        assert_eq!(pr_numbers(s.into_iter()), vec![12, 7, 30]);
     }
 }
