@@ -953,6 +953,8 @@ pub enum PathFallback {
     NoPathNamed(String),
     /// The path of this name has no closed shape to wrap around.
     NotClosed(String),
+    /// The path of this name has more elements than a contour can follow.
+    TooComplex(String),
 }
 
 impl PathFallback {
@@ -964,6 +966,7 @@ impl PathFallback {
             PathFallback::NoPaths => "The image has no saved paths. Text wraps around the frame.",
             PathFallback::NoPathNamed(_) => "The image has no path named “{name}”. Text wraps around the frame.",
             PathFallback::NotClosed(_) => "The path “{name}” has no closed shape. Text wraps around the frame.",
+            PathFallback::TooComplex(_) => "The path “{name}” is too complex to follow. Text wraps around the frame.",
         }
     }
 
@@ -972,7 +975,7 @@ impl PathFallback {
         match self {
             PathFallback::Unreadable(reason) => text.replace("{reason}", reason),
             PathFallback::NoPaths => text.to_owned(),
-            PathFallback::NoPathNamed(name) | PathFallback::NotClosed(name) => text.replace("{name}", name),
+            PathFallback::NoPathNamed(name) | PathFallback::NotClosed(name) | PathFallback::TooComplex(name) => text.replace("{name}", name),
         }
     }
 }

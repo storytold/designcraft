@@ -203,6 +203,10 @@ fn path_outline(bytes: &[u8], source: designcraft_doc::SourceKey, key: &Key, nam
         o.fallback = Some(PathFallback::NotClosed(path.name.clone()));
         return o;
     }
+    if p.elements().len() > designcraft_geom::offset::MAX_INPUT_ELEMENTS {
+        o.fallback = Some(PathFallback::TooComplex(path.name.clone()));
+        return o;
+    }
     o.width = w;
     o.height = h;
     o.outer = PathData::from_bezpath(&p);
