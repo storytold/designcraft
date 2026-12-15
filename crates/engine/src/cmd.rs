@@ -58,6 +58,7 @@ mod prefs;
 mod prepress;
 mod print;
 mod qr;
+pub mod reference;
 mod rulers;
 mod scripts;
 mod select;

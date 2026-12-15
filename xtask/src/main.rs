@@ -29,6 +29,7 @@ commands:
   corpus [--download]
                   show where test corpora live; --download fetches PngSuite into corpus/pngsuite
   stats [--exact] count tests and lines per crate (--exact: ask the test harness via `-- --list`)
+  commands        rewrite the command reference (docs/user/reference/commands.md) from the registry
   parity          recompute the InDesign feature-parity summary in docs/parity-checklist.md
   ico <out.ico> <in.png>...
                   pack square PNGs (<= 256 px) into a Windows .ico (see packaging/icons.sh)
@@ -47,6 +48,7 @@ fn main() -> ExitCode {
         Some("ci") => cmd_ci(),
         Some("corpus") => cmd_corpus(rest.contains(&"--download")),
         Some("stats") => stats::run(&root(), rest.contains(&"--exact")),
+        Some("commands") => cmd_commands(),
         Some("parity") => parity::run(&root()),
         Some("ico") => ico::run(&rest),
         Some("version") => version::run(&root(), &rest),
@@ -199,6 +201,15 @@ fn cmd_doctest() -> Result<(), String> {
     let mut c = cargo();
     c.args(["test", "--workspace", "--doc"]);
     run(c, "cargo test --workspace --doc")
+}
+
+/// The engine's command-reference test writes the page when the variable is set; without it the
+/// same test, run by `cargo xtask test`, fails while the page is out of date.
+fn cmd_commands() -> Result<(), String> {
+    let mut c = cargo();
+    c.args(["test", "-p", "designcraft-engine", "--test", "it", "--", "command_reference::", "--quiet"]);
+    c.env("DESIGNCRAFT_WRITE_COMMAND_REFERENCE", "1");
+    run(c, "DESIGNCRAFT_WRITE_COMMAND_REFERENCE=1 cargo test -p designcraft-engine --test it -- command_reference::")
 }
 
 fn cmd_ci() -> Result<(), String> {
