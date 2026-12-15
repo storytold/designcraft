@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use designcraft_doc::{Story, Table};
@@ -160,8 +161,12 @@ fn change_tables(story: &mut Story, pred: &impl Fn(&Table) -> bool, change: &mut
 /// [`change_tables`] over every story of the document, bumping the `rev` of each story with a change.
 fn change_document_tables(d: &mut Document, pred: impl Fn(&Table) -> bool, mut change: impl FnMut(&mut Table)) {
     for sid in d.stories.keys().copied().collect::<Vec<_>>() {
+        // Checked before `story_mut`, which copies a story still shared with the undo history.
+        if !d.story(sid).is_some_and(|st| story_has_table(st, &pred)) {
+            continue;
+        }
         let Some(st) = d.story_mut(sid) else { continue };
-        if story_has_table(st, &pred) && change_tables(st, &pred, &mut change) {
+        if change_tables(st, &pred, &mut change) {
             st.rev = st.rev.wrapping_add(1);
         }
     }
@@ -171,16 +176,24 @@ fn change_document_tables(d: &mut Document, pred: impl Fn(&Table) -> bool, mut c
 /// chain ends the walk. Deleting a style changes what every one of these resolves to, however deep.
 fn all_descendants<'a>(name: &str, styles: impl Iterator<Item = (&'a str, Option<&'a str>)>) -> Vec<String> {
     let styles: Vec<_> = styles.collect();
-    let mut family: Vec<&str> = vec![name];
-    loop {
-        let before = family.len();
-        for (n, base) in &styles {
-            if !family.contains(n) && base.is_some_and(|b| family.contains(&b)) {
-                family.push(n);
-            }
+    // The first style of a name is the one, as the resolver's lookup finds it.
+    let mut based_on: HashMap<&str, Option<&str>> = HashMap::new();
+    for (n, base) in &styles {
+        based_on.entry(n).or_insert(*base);
+    }
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (n, base) in &based_on {
+        if let Some(b) = base {
+            children.entry(b).or_default().push(n);
         }
-        if family.len() == before {
-            break;
+    }
+    let mut family: HashSet<&str> = HashSet::from([name]);
+    let mut pending = vec![name];
+    while let Some(parent) = pending.pop() {
+        for child in children.get(parent).into_iter().flatten() {
+            if family.insert(child) {
+                pending.push(child);
+            }
         }
     }
     styles.iter().map(|(n, _)| *n).filter(|n| family.contains(n)).map(str::to_string).collect()
@@ -208,7 +221,7 @@ fn reapply_cell_styles(d: &mut Document, names: &[String]) {
 fn dependent_styles<'a>(name: &str, styles: impl Iterator<Item = (&'a str, Option<&'a str>)>) -> Vec<String> {
     let styles: Vec<_> = styles.collect();
     // The first style of a name is the one, as the resolver's lookup finds it.
-    let mut based_on: std::collections::HashMap<&str, Option<&str>> = std::collections::HashMap::new();
+    let mut based_on: HashMap<&str, Option<&str>> = HashMap::new();
     for (n, base) in &styles {
         based_on.entry(n).or_insert(*base);
     }
@@ -820,6 +833,30 @@ mod style_tests {
         s.execute("style.table.delete", &json!({"name": "U", "replaceWith": "Other"})).unwrap();
         assert_eq!((inner(&s).cells[0].style.as_str(), inner(&s).style.as_str()), ("Plain", "Other"));
         assert_eq!(inner(&s).options.border.weight, 5.0);
+    }
+
+    #[test]
+    fn deleting_a_style_leaves_alone_a_second_style_of_a_name_based_on_it() {
+        // Of two styles named `Other`, the first is the one cells resolve to; the second, based
+        // on the deleted style, doesn't make the cells using `Other` take a new look.
+        let (mut s, sid) = with_table();
+        s.execute("style.cell.create", &json!({"name": "Gone"})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Plain"})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Other", "fill": "[Paper]"})).unwrap();
+        s.edit(|d, _| {
+            let styles = d.styles_mut();
+            let mut second = styles.cell.iter().find(|c| c.name == "Other").unwrap().clone();
+            second.based_on = Some("Gone".into());
+            styles.cell.push(second);
+            let st = d.story_mut(designcraft_doc::StoryId(sid)).unwrap();
+            let t = std::sync::Arc::make_mut(st.tables.values_mut().next().unwrap());
+            t.cells[0].style = "Other".into();
+            t.cells[0].fill = "[Black]".into();
+            Ok(())
+        })
+        .unwrap();
+        s.execute("style.cell.delete", &json!({"name": "Gone", "replaceWith": "Plain"})).unwrap();
+        assert_eq!(table(&s, sid).cells[0].fill, "[Black]", "the cell keeps its own fill");
     }
 
     #[test]
