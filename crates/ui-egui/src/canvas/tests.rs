@@ -5536,6 +5536,24 @@ mod swatch_drop_tests {
         assert_eq!(after.fill, before.fill, "the fill stays");
     }
 
+    /// An open path's fill is painted as if the path were closed, so a drop in it, where the missing side is not a
+    /// horizontal chord, lands on the path and not on the object behind it.
+    #[test]
+    fn a_swatch_dropped_on_the_painted_fill_of_an_open_path_lands_on_the_path() {
+        let (mut app, behind) = app();
+        // A three-sided path (100, 100) -> (250, 100) -> (250, 250) -> (100, 250), open on its left.
+        let anchors = json!([{"p": [100, 100]}, {"p": [250, 100]}, {"p": [250, 250]}, {"p": [100, 250]}]);
+        let id = app.run("path.create", json!({"anchors": anchors})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.fill", json!({"ids": [id], "swatch": "[Black]"})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let to = on_screen(&h, Point::new(175.0, 175.0));
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, designcraft_doc::ItemId(id)).stroke.swatch, CYAN, "the path, an open one, takes it as its stroke");
+        assert_ne!(item(&h, behind).fill.swatch, CYAN, "not the object behind it");
+        assert_ne!(item(&h, behind).stroke.swatch, CYAN, "not the object behind it");
+    }
+
     /// A grouped object's outside stroke reaches as far as it does alone: a drop on it, past the outline, colours that
     /// member's stroke.
     #[test]

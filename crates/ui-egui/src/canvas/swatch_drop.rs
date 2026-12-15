@@ -123,9 +123,34 @@ fn hits(probe: &Probe, it: &Item, to_spread: designcraft_geom::Affine) -> bool {
     let path = designcraft_render::stroked_path(it);
     let q = to_spread.inverse() * p;
     let area = it.path.is_closed() || !it.fill.is_none() && fill_painted(doc, it);
-    area && fill_contains(&path, designcraft_geom::FillRule::NonZero, q)
+    area && fill_contains(&closed_subpaths(&path), designcraft_geom::FillRule::NonZero, q)
         || on_stroke(doc, it, &path, to_spread, p, tol)
         || distance_to_outline(&(to_spread * path), p) <= tol
+}
+
+/// `path` with every open subpath closed, as the renderer fills it: the winding rule adds a closing segment only for an
+/// explicit close.
+fn closed_subpaths(path: &designcraft_geom::BezPath) -> designcraft_geom::BezPath {
+    use designcraft_geom::PathEl;
+    let mut out = designcraft_geom::BezPath::new();
+    let mut open = false;
+    for el in path.elements() {
+        match el {
+            PathEl::MoveTo(_) => {
+                if open {
+                    out.close_path();
+                }
+                open = false;
+            }
+            PathEl::ClosePath => open = false,
+            _ => open = true,
+        }
+        out.push(*el);
+    }
+    if open {
+        out.close_path();
+    }
+    out
 }
 
 /// Whether the renderer paints `it`'s fill: its swatch resolves to a colour or a gradient.
