@@ -3936,22 +3936,47 @@ fn fit_text_anchors(tf: &TextFrame, ref_pt: Option<usize>) -> FitAnchors {
 
 /// The side a width fit without a reference point keeps fixed: the side every line is set
 /// against, so centred or right-aligned text stays where it is and the frame closes in around it
-/// from both sides or from the left. Mixed or left-aligned text keeps the left edge.
-fn aligned_side(d: &Document, story: &designcraft_doc::Story, lines: &[designcraft_compose::Line]) -> FitSide {
+/// from both sides or from the left. Mixed or left-aligned text keeps the left edge, and so does a
+/// line the compositor set from the left edge of its measure because it doesn't fit there.
+fn aligned_side(d: &Document, story: &designcraft_doc::Story, ft: &designcraft_compose::FrameText) -> FitSide {
     use designcraft_doc::Align;
-    let side = |l: &designcraft_compose::Line| {
+    let side = |(i, l): (usize, &designcraft_compose::Line)| {
         let Some(pf) = story.paras.get(l.para) else { return FitSide::Start };
-        match d.styles.resolve_para(pf).0.align {
+        let side = match d.styles.resolve_para(pf).0.align {
             Align::Center => FitSide::Center,
             Align::CenterJustified if l.last_in_para => FitSide::Center,
             Align::Right => FitSide::End,
             Align::RightJustified if l.last_in_para => FitSide::End,
             _ => FitSide::Start,
-        }
+        };
+        if side != FitSide::Start && pinned_to_start(d, story, ft, i, l) { FitSide::Start } else { side }
     };
-    let mut sides = lines.iter().map(side);
+    let mut sides = ft.lines.iter().enumerate().map(side);
     let first = sides.next().unwrap_or(FitSide::Start);
     if sides.all(|s| s == first) { first } else { FitSide::Start }
+}
+
+/// Whether line `i` runs past the end of its measure further than past its start: an overfull
+/// line or table the compositor kept from hanging out on the left (right-aligned text, a table,
+/// centred text beside a drop cap or wrap). Its alignment doesn't place it, its left edge does.
+fn pinned_to_start(
+    d: &Document,
+    story: &designcraft_doc::Story,
+    ft: &designcraft_compose::FrameText,
+    i: usize,
+    l: &designcraft_compose::Line,
+) -> bool {
+    let table = ft.tables.iter().find(|t| t.line == i);
+    // Tables ignore the first-line indent in composition.
+    let (ind_l, ind_r) = line_h_indents_raw(d, story, l.para, l.first_in_para && table.is_none());
+    let (start, end) = match table {
+        Some(t) => (t.rect.x0, t.rect.x1),
+        None => (l.glyphs.iter().filter(|g| g.visible).map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min), l.end_x),
+    };
+    let over_start = l.x0 + ind_l - start;
+    let over_end = end - (l.x1 - ind_r);
+    const EPS: f64 = 0.01;
+    over_end > EPS && over_end > over_start + EPS
 }
 
 fn anchored_span(start: f64, end: f64, size: f64, side: FitSide) -> (f64, f64) {
@@ -4074,7 +4099,7 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
     if width && tf.options.columns <= 1 {
         let cs = compose(out);
         if let Some(ft) = cs.frame(id) {
-            let side_x = if ref_pt.is_some() { anchors.x } else { aligned_side(d, story, &ft.lines) };
+            let side_x = if ref_pt.is_some() { anchors.x } else { aligned_side(d, story, ft) };
             let measure_start = !matches!(side_x, FitSide::Start);
             let mut lo = f64::INFINITY;
             let mut hi = f64::NEG_INFINITY;
@@ -4085,8 +4110,10 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
                 let (ind_l, ind_r) = line_h_indents(d, story, l.para, first_in_para);
                 // A centred line sits in its slot, which a negative indent moves off the frame's
                 // centre by half the indent. Measuring the indent as if it were as positive keeps
-                // the frame wide enough for the line to stay inside it, in place.
-                let (span_l, span_r) = if side_x == FitSide::Center {
+                // the frame wide enough for the line to stay inside it, in place. An explicit centre
+                // reference point keeps the frame's centre whatever the alignment, so it measures
+                // the indents as set.
+                let (span_l, span_r) = if ref_pt.is_none() && side_x == FitSide::Center {
                     let (raw_l, raw_r) = line_h_indents_raw(d, story, l.para, first_in_para);
                     (raw_l.abs(), raw_r.abs())
                 } else {
@@ -8264,6 +8291,53 @@ mod fit_text_frame_tests {
         for (a, b) in before.iter().zip(after.iter()) {
             assert!((a - b).abs() < 1e-6, "baseline-grid line shifted: {before:?} -> {after:?}");
         }
+    }
+
+    #[test]
+    fn fit_frame_to_content_keeps_overfull_centred_and_right_aligned_content_in_place() {
+        // A table or unbreakable word wider than its frame starts at the frame's left edge
+        // whatever the alignment, so the fit keeps that edge instead of the aligned side.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let left_edge = |s: &Session, id: ItemId| {
+            let d = &s.doc().unwrap().doc;
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let cs = s.cache.get(d, sid, None);
+            let ft = cs.frame(id).unwrap();
+            ft.tables.first().map_or_else(|| ft.lines[0].glyphs.iter().map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min), |t| t.rect.x0)
+        };
+        for (align, table) in [("center", true), ("right", true), ("right", false)] {
+            let id = frame(&mut s, [100.0, 100.0, 130.0, 300.0], if table { "" } else { "INDESIGN" });
+            s.execute("type.para", &json!({"attrs": {"align": align}})).unwrap();
+            if table {
+                let sid = s.doc().unwrap().doc.item(id).unwrap().text_frame().unwrap().story;
+                s.execute("text.select", &json!({"story": sid.0, "anchor": 0})).unwrap();
+                s.execute("table.insert", &json!({"rows": 1, "cols": 2, "width": 100.0})).unwrap();
+            } else {
+                s.execute("type.char", &json!({"attrs": {"noBreak": true}})).unwrap();
+            }
+            let before = left_edge(&s, id);
+            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+            let after = left_edge(&s, id);
+            assert!((after - before).abs() < 0.01, "{align} table={table}: moved from {before} to {after}, frame {:?}", bounds(&s, id));
+        }
+    }
+
+    #[test]
+    fn fit_frame_to_content_about_the_centre_measures_a_hanging_indent_as_set() {
+        // Left-aligned text with an explicit centre reference point: a negative first-line indent
+        // hangs the line out of the frame and adds no width.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let fitted = |s: &mut Session, attrs: Value| {
+            let id = frame(s, [100.0, 100.0, 500.0, 300.0], "INDESIGN");
+            s.execute("type.para", &json!({ "attrs": attrs })).unwrap();
+            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "width", "ref": 4, "ids": [id.0]})).unwrap();
+            bounds(s, id)
+        };
+        let plain = fitted(&mut s, json!({}));
+        let hanging = fitted(&mut s, json!({"firstLineIndent": -12.0}));
+        assert!(hanging.width() < plain.width() + 0.5, "{hanging:?} {plain:?}");
     }
 
     #[test]
