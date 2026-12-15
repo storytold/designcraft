@@ -59,6 +59,7 @@ designcraft-fonts = { workspace = true, features = ["testing"] }
 # Writes password-protected PDFs for the placing tests.
 craft-pdf = { workspace = true, features = ["cos"] }
 zip = { workspace = true }
+image = { workspace = true, features = ["png"] }
 hayro-syntax = "0.7.2"
 hayro-interpret = { version = "0.7.0", default-features = false, features = ["embed-fonts"] }
 hayro-cmap = "0.1"
