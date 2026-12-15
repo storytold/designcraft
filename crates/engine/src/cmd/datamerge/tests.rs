@@ -389,6 +389,13 @@ fn data_source_reads_code_page_and_utf16_exports() {
     let bare: Vec<u8> = "Name\nAda\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
     let msg = err(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(&bare), "name": "bare.csv"}));
     assert!(msg.contains("byte order mark"), "{msg}");
+    let cyrillic: Vec<u8> =
+        "\u{418}\u{43c}\u{44f};\u{413}\u{43e}\u{440}\u{43e}\u{434}\n\u{410}\u{43d}\u{44f};\u{41c}\u{43e}\u{441}\u{43a}\u{432}\u{430}\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+    let msg = err(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(&cyrillic), "name": "cyr.csv"}));
+    assert!(msg.contains("byte order mark"), "{msg}");
     let stray = exec(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(b"Name\nA\0B\n"), "name": "stray.csv"}));
     assert_eq!(stray["records"], 1, "a stray NUL in UTF-8 text is not UTF-16");
 
