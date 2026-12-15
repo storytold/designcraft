@@ -442,3 +442,13 @@ fn export_pdf_legacy_compress_images_over_a_preset_is_custom() {
     let pdf = read_pdf_export(json!({ "preset": "Screen and Email", "compressImages": false }));
     assert_eq!(pdf.preset, "Screen and Email");
 }
+
+/// The legacy `compressImages` marks a named preset Custom, but the flattener migration still goes
+/// by the preset the file named: Screen and Email keeps live transparency under a global flattener.
+#[test]
+fn a_compress_images_preset_keeps_its_flattener_migration() {
+    let saved = json!({ "flattener": "low", "pdfExport": { "preset": "Screen and Email", "compressImages": true, "flatten": "" } });
+    let ui = UiState::read_preferences(&serde_json::to_vec(&saved).unwrap()).unwrap().ui;
+    assert_eq!(ui.pdf_export.preset, "Custom");
+    assert_eq!(ui.pdf_export.resolved_flatten(&ui.flattener), "", "live transparency, not the global flattener");
+}
