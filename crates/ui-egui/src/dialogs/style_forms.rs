@@ -903,6 +903,21 @@ mod tests {
         assert!(styles.char_style("Term").is_some() && styles.char_style("Key Term").is_none());
     }
 
+    /// A points field reads a length typed in another unit: 5 mm in the Size field is 5 mm of type, not 5 pt.
+    #[test]
+    fn character_size_converts_a_typed_millimetre_length() {
+        let mut app = app_of();
+        app.run("style.character.create", json!({"name": "Key Term"})).unwrap();
+        crate::dialogs::open_style_options(&mut app, false, "Key Term");
+        let mut h = open(app);
+        click_section(&mut h, "Basic Character Formats");
+        type_into(&mut h, Role::SpinButton, "Size:", "5mm");
+        click(&mut h, Role::Button, "OK");
+        let size = h.state().session.active().unwrap().doc.styles.char_style("Key Term").unwrap().chars.size;
+        let five_mm = 5.0 * 72.0 / 25.4;
+        assert!(size.is_some_and(|pt| (pt - five_mm).abs() < 0.01), "5mm is {five_mm} pt, the style got {size:?}");
+    }
+
     fn load_dialog() -> DesignApp {
         let mut app = app_of();
         app.ui.dialog = Some(Dialog::new(

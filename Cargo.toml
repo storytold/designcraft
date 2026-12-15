@@ -31,6 +31,7 @@ craft-rtf = { git = "https://github.com/storytold/craft-libs", rev = "586aec6c0f
 craft-xlsx = { git = "https://github.com/storytold/craft-libs", rev = "586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c", version = "=0.1.0" }
 craft-xls = { git = "https://github.com/storytold/craft-libs", rev = "586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c", version = "=0.1.0" }
 craft-docx = { git = "https://github.com/storytold/craft-libs", rev = "586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c", version = "=0.1.0" }
+craft-markdown = { git = "https://github.com/storytold/craft-libs", rev = "586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c", version = "=0.1.0" }
 craft-wordmodel = { git = "https://github.com/storytold/craft-libs", rev = "586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c", version = "=0.1.0" }
 craft-csv = { git = "https://github.com/storytold/craft-libs", rev = "586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c", version = "=0.1.0" }
 craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c", version = "=0.1.0" }
