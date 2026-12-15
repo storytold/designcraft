@@ -14,7 +14,7 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub(super) struct ConvertedImage {
     pub(super) image: OrientedImage,
-    pub(super) warning: Option<&'static str>,
+    pub(super) warnings: Vec<&'static str>,
 }
 
 /// An image as written to the PDF, with the EXIF/TIFF orientation (1–8) of its pixels there: a
@@ -59,6 +59,7 @@ pub(super) const CMYK_FALLBACK_CONVERTED_WARNING: &str =
 
 /// An image Output colour conversion couldn't decode (or one past the decoding budget) goes in
 /// as it is.
+pub(super) const DOWNSAMPLE_SKIPPED_WARNING: &str = "not downsampled: resampling an image this large needs more memory than an export may use";
 pub(super) const UNCONVERTED_WARNING: &str = "not converted to the Output destination (it couldn't be decoded for it), so it keeps its own colours";
 
 /// A placed PDF or SVG in an export with an Output conversion: drawn as it is.
@@ -388,6 +389,24 @@ pub(super) struct Compression<'a> {
     /// Set when an image to convert into `to_cmyk` went in unconverted (it couldn't be decoded,
     /// or is past the decoding budget), for the export's warning.
     pub(super) unconverted: std::cell::Cell<bool>,
+    /// Set when a plan left an image at its size because resampling it would pass
+    /// [`MAX_RESIZE_SCRATCH`], for the export's warning.
+    pub(super) downsample_skipped: std::cell::Cell<bool>,
+}
+
+/// The most scratch memory resampling one image may take. Decoding has its own budget; this
+/// one covers the resampler's working buffer on top of the decoded pixels.
+pub(super) const MAX_RESIZE_SCRATCH: u64 = 1 << 30;
+
+/// The scratch bytes resampling a `px` image to `target` takes: bicubic and subsample (`image`'s
+/// `resize_exact`) filter rows first into a 32-bit float, four-channel buffer of the source width
+/// by the target height, whatever the image's channels; average (`thumbnail_exact`) writes the
+/// target directly.
+pub(super) fn resize_scratch(px: (u32, u32), target: (u32, u32), downsample: crate::Downsample) -> u64 {
+    match downsample {
+        crate::Downsample::Bicubic | crate::Downsample::Subsample => u64::from(px.0) * u64::from(target.1) * 16,
+        crate::Downsample::Average | crate::Downsample::None => 0,
+    }
 }
 
 /// The Compression class an image falls in.
@@ -524,8 +543,19 @@ pub(super) fn class_quality(class: &crate::ImageCompression, legacy_jpeg: bool, 
 
 impl Compression<'_> {
     /// The plan for a raster of `px` pixels in `class`; `source_jpeg`: the file is a JPEG.
-    /// Monochrome images are always lossless.
+    /// Monochrome images are always lossless. An image whose resampling would take more than
+    /// [`MAX_RESIZE_SCRATCH`] keeps its size, noted in `downsample_skipped`.
     pub(super) fn plan(&self, class: Class, px: (u32, u32), source_jpeg: bool) -> RasterPlan {
+        let (plan, skipped) = self.sized_plan(class, px, source_jpeg);
+        if skipped {
+            self.downsample_skipped.set(true);
+        }
+        plan
+    }
+
+    /// [`Self::plan`], noting nothing: the plan, and whether it keeps the image's size only
+    /// because resampling it would pass [`MAX_RESIZE_SCRATCH`].
+    pub(super) fn sized_plan(&self, class: Class, px: (u32, u32), source_jpeg: bool) -> (RasterPlan, bool) {
         let s = self.settings;
         let (downsample, to, above, quality) = match class {
             Class::Color => (s.color.downsample, s.color.ppi, s.color.above_ppi, class_quality(&s.color, self.legacy_jpeg, source_jpeg)),
@@ -548,7 +578,8 @@ impl Compression<'_> {
             let (w, h) = (side(px.0), side(px.1));
             (w < px.0 || h < px.1).then_some((w, h))
         })();
-        RasterPlan { size, downsample, quality }
+        let skipped = size.is_some_and(|t| resize_scratch(px, t, downsample) > MAX_RESIZE_SCRATCH);
+        (RasterPlan { size: size.filter(|_| !skipped), downsample, quality }, skipped)
     }
 }
 
@@ -661,7 +692,13 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
     let as_it_is = || if is_jpeg { passed_jpeg(data, mode) } else { lossless(data, fmt, mode) };
     // The pixels are decoded only when a class they may fall in changes the file.
     let classes: &[Class] = if header_grey { &[Class::Gray, Class::Mono] } else { &[Class::Color, Class::Gray, Class::Mono] };
-    if !classes.iter().any(|&class| changes(&c.plan(class, px, is_jpeg))) {
+    // A class whose downsampling is skipped for its size still decodes, so the class the pixels
+    // fall in decides whether that is warned about.
+    let probe = |class: Class| {
+        let (plan, skipped) = c.sized_plan(class, px, is_jpeg);
+        skipped || changes(&plan)
+    };
+    if !classes.iter().any(|&class| probe(class)) {
         return as_it_is();
     }
     // What isn't decoded here goes in as it is, as it would without Compression or Output: a
@@ -1302,8 +1339,15 @@ mod recompress_tests {
     fn a_raster_past_the_budget_is_not_decoded() {
         let mode = RasterMode { interpolate: false, tag_rgb: false };
         let settings = crate::CompressionSettings::default();
-        let jpeg =
-            Compression { settings: &settings, legacy_jpeg: true, placed: None, to_cmyk: None, rgb_only: false, unconverted: Default::default() };
+        let jpeg = Compression {
+            settings: &settings,
+            legacy_jpeg: true,
+            placed: None,
+            to_cmyk: None,
+            rgb_only: false,
+            unconverted: Default::default(),
+            downsample_skipped: Default::default(),
+        };
         let decodes = || RASTER_DECODES.with(std::cell::Cell::get);
         let start = decodes();
         let fmt = Some(craft_image_codecs::Format::Png);
@@ -1396,7 +1440,8 @@ mod recompress_tests {
                     placed: Some(400.0),
                     to_cmyk: None,
                     rgb_only: false,
-                    unconverted: Default::default()
+                    unconverted: Default::default(),
+                    downsample_skipped: Default::default(),
                 }
             )
             .is_some()
@@ -1414,7 +1459,8 @@ mod recompress_tests {
                     placed: Some(400.0),
                     to_cmyk: None,
                     rgb_only: false,
-                    unconverted: Default::default()
+                    unconverted: Default::default(),
+                    downsample_skipped: Default::default(),
                 }
             )
             .is_some()
@@ -1479,7 +1525,15 @@ mod recompress_tests {
     }
 
     fn compression(settings: &crate::CompressionSettings, placed: f64) -> Compression<'_> {
-        Compression { settings, legacy_jpeg: false, placed: Some(placed), to_cmyk: None, rgb_only: false, unconverted: Default::default() }
+        Compression {
+            settings,
+            legacy_jpeg: false,
+            placed: Some(placed),
+            to_cmyk: None,
+            rgb_only: false,
+            unconverted: Default::default(),
+            downsample_skipped: Default::default(),
+        }
     }
 
     /// A CMYK JPEG's own profile describes its inks whether they are passed through or
@@ -1514,6 +1568,33 @@ mod recompress_tests {
         }
     }
 
+    /// Downsampling leaves an image at its size, and notes it for a warning, when resampling it
+    /// would need more scratch memory than the limit; ordinary images are still resampled.
+    #[test]
+    fn downsampling_skips_an_image_whose_resampling_scratch_is_too_large() {
+        use crate::Downsample as D;
+        // The same target from a wider source takes more scratch and crosses the limit first.
+        let target = (6_000, 6_000);
+        assert!(resize_scratch((8_000, 8_000), target, D::Bicubic) <= MAX_RESIZE_SCRATCH);
+        assert!(resize_scratch((16_000, 8_000), target, D::Bicubic) > MAX_RESIZE_SCRATCH);
+        let settings = |downsample| crate::CompressionSettings {
+            color: crate::ImageCompression { downsample, ppi: 300.0, above_ppi: 300.0, ..Default::default() },
+            ..Default::default()
+        };
+        let bicubic = settings(D::Bicubic);
+        // A camera image placed 240 pt wide (1 800 ppi) is downsampled.
+        let c = compression(&bicubic, 240.0);
+        assert!(c.plan(Class::Color, (6_000, 4_000), false).size.is_some());
+        assert!(!c.downsample_skipped.get());
+        // A 16 000 px square placed 2 400 pt wide (480 ppi, to 10 000 px) keeps its size.
+        let c = compression(&bicubic, 2_400.0);
+        assert_eq!(c.plan(Class::Color, (16_000, 16_000), false).size, None);
+        assert!(c.downsample_skipped.get());
+        // Average downsampling writes the target directly, with no scratch buffer.
+        let average = settings(D::Average);
+        assert!(compression(&average, 2_400.0).plan(Class::Color, (16_000, 16_000), false).size.is_some());
+    }
+
     /// Convert to Destination converts a CMYK JPEG's inks from its own CMYK profile; only an
     /// untagged one is taken as working CMYK.
     #[test]
@@ -1529,7 +1610,15 @@ mod recompress_tests {
         let to_cmyk = crate::color_out::CmykConverter::with_source(&output, Arc::new(designcraft_color::cms::Cms::default())).unwrap();
         let color = crate::ImageCompression { compression: crate::ImageCodec::Zip, ..Default::default() };
         let settings = crate::CompressionSettings { color, ..Default::default() };
-        let c = Compression { settings: &settings, legacy_jpeg: false, placed: Some(16.0), to_cmyk, rgb_only: false, unconverted: Default::default() };
+        let c = Compression {
+            settings: &settings,
+            legacy_jpeg: false,
+            placed: Some(16.0),
+            to_cmyk,
+            rgb_only: false,
+            unconverted: Default::default(),
+            downsample_skipped: Default::default(),
+        };
         let mode = RasterMode { interpolate: false, tag_rgb: false };
         let inks = |data: Vec<u8>| {
             let image = raster(&Arc::new(data), Some(craft_image_codecs::Format::Jpeg), mode, &c).unwrap().image;

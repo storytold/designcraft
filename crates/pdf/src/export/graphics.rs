@@ -1,7 +1,7 @@
 use super::common::{device, tf, to_path};
 use super::images::{
-    CMYK_FALLBACK_CONVERTED_WARNING, CMYK_FALLBACK_WARNING, Class, Compression, ConvertedImage, OrientedImage, RasterMode,
-    UNCONVERTED_VECTORS_WARNING, UNCONVERTED_WARNING, cmyk_psd, cmyk_tiff, lossless, raster, upright_placement,
+    CMYK_FALLBACK_CONVERTED_WARNING, CMYK_FALLBACK_WARNING, Class, Compression, ConvertedImage, DOWNSAMPLE_SKIPPED_WARNING, OrientedImage,
+    RasterMode, UNCONVERTED_VECTORS_WARNING, UNCONVERTED_WARNING, cmyk_psd, cmyk_tiff, lossless, raster, upright_placement,
 };
 use super::pipeline::{relabel_catalog_version, relabel_pdf_header};
 use super::*;
@@ -123,7 +123,7 @@ impl Exporter<'_> {
         let placed = self.placed_widths.get(&id).copied();
         let key = (data, placed.map(f64::to_bits));
         if let Some(converted) = self.images_by_content.get(&key).cloned() {
-            if let Some(warning) = converted.warning {
+            for warning in converted.warnings {
                 self.warn(format!("{}: {warning}", asset.name));
             }
             self.images.insert(id, Some(converted.image.clone()));
@@ -135,7 +135,7 @@ impl Exporter<'_> {
         {
             self.image_conversions += 1;
         }
-        let mut warning = None;
+        let mut warnings = Vec::new();
         let mode = RasterMode::for_standard(self.opts.standard);
         let compression = Compression {
             settings: &self.opts.compression,
@@ -144,6 +144,7 @@ impl Exporter<'_> {
             to_cmyk: if self.rgb_only { None } else { self.to_cmyk.clone() },
             rgb_only: self.rgb_only,
             unconverted: Default::default(),
+            downsample_skipped: Default::default(),
         };
         let img = match fmt {
             // A CMYK TIFF keeps its ink values (`image` decodes it to RGB, and 100% K would print
@@ -158,7 +159,7 @@ impl Exporter<'_> {
                         } else {
                             (CMYK_FALLBACK_WARNING, lossless(data, fmt, mode))
                         };
-                        warning = Some(w);
+                        warnings.push(w);
                         self.warn(format!("{}: {w}", asset.name));
                         img
                     }
@@ -171,8 +172,12 @@ impl Exporter<'_> {
             _ => raster(data, fmt, mode, &compression),
         };
         if img.is_some() && compression.unconverted.get() {
-            warning = Some(UNCONVERTED_WARNING);
+            warnings.push(UNCONVERTED_WARNING);
             self.warn(format!("{}: {UNCONVERTED_WARNING}", asset.name));
+        }
+        if img.is_some() && compression.downsample_skipped.get() {
+            warnings.push(DOWNSAMPLE_SKIPPED_WARNING);
+            self.warn(format!("{}: {DOWNSAMPLE_SKIPPED_WARNING}", asset.name));
         }
         if img.is_none() {
             if data.is_empty() {
@@ -186,7 +191,7 @@ impl Exporter<'_> {
         if let Some(image) = &img {
             // Share the original encoded payload. HashMap checks exact bytes after hashing,
             // so collisions cannot merge distinct images or their diagnostics.
-            self.images_by_content.insert(key, ConvertedImage { image: image.clone(), warning });
+            self.images_by_content.insert(key, ConvertedImage { image: image.clone(), warnings });
         }
         self.images.insert(id, img.clone());
         img
@@ -481,9 +486,16 @@ impl Exporter<'_> {
             to_cmyk: None,
             rgb_only: false,
             unconverted: Default::default(),
+            downsample_skipped: Default::default(),
         };
         let class = if tone == designcraft_images::Tone::Bitmap { Class::Mono } else { Class::Gray };
         let plan = compression.plan(class, rgba.dimensions(), false);
+        if compression.downsample_skipped.get()
+            && let Some(asset) = self.doc.assets.get(&g.asset)
+        {
+            let w = format!("{}: {DOWNSAMPLE_SKIPPED_WARNING}", asset.name);
+            self.warn(w);
+        }
         let Some(coverage) = CoverageImage::new(&rgba).and_then(|c| c.resampled(&plan)) else { return false };
         drop(rgba);
         let interpolate = RasterMode::for_standard(self.opts.standard).interpolate;
