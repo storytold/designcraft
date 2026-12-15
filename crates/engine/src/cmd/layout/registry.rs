@@ -512,6 +512,12 @@ pub fn specs() -> Vec<CommandSpec> {
                     });
                     if let Some(f) = p.get("facingPages").and_then(Value::as_bool) {
                         d.settings.facing_pages = f;
+                        // Split pages only mean something with facing pages; without them every page shuffles again.
+                        if !f {
+                            for sp in d.spreads.iter_mut().filter(|sp| !sp.allow_shuffle && sp.pages.len() == 1) {
+                                std::sync::Arc::make_mut(sp).allow_shuffle = true;
+                            }
+                        }
                     }
                     if let Some(b) = p.get("binding").and_then(Value::as_str) {
                         d.settings.right_to_left_binding = b == "rightToLeft";
@@ -773,7 +779,10 @@ pub fn specs() -> Vec<CommandSpec> {
                         .map(|n| usize::try_from(n).map_err(|_| bad("layout.pages.splitSpread", format!("{key} is out of range"))))
                         .transpose()
                 };
-                let page = index("page")?.filter(|n| *n >= 1);
+                let page = index("page")?;
+                if page == Some(0) {
+                    return Err(bad("layout.pages.splitSpread", "page is 1-based"));
+                }
                 let spread = index("spread")?;
                 s.edit(|d, _| {
                     let si = match (page, spread) {

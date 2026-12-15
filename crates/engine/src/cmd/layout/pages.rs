@@ -488,9 +488,22 @@ mod spread_tests {
         assert_eq!(still, old_ids, "the pages after the split pages stay after them");
         let ids: Vec<_> = d.spreads.iter().filter(|sp| !sp.allow_shuffle).map(|sp| (sp.pages.len(), sp.pages[0].side)).collect();
         assert_eq!(ids, [(1, Left), (1, Right)]);
+        let split_ids: Vec<_> = d.spreads.iter().filter(|sp| !sp.allow_shuffle).map(|sp| (sp.pages[0].id, sp.pages[0].side)).collect();
         assert!(s.execute("layout.pages.splitSpread", &json!({"spread": 99})).is_err());
         assert!(s.execute("layout.pages.splitSpread", &json!({"spread": 4_294_967_297u64})).is_err(), "no wrapping to another spread");
         assert!(s.execute("layout.pages.splitSpread", &json!({"page": 1})).is_err(), "a single page has nothing to split");
+        assert!(s.execute("layout.pages.splitSpread", &json!({"page": 0, "spread": 1})).is_err(), "page 0 is refused, not ignored");
+        // Moving a page leaves the split pages as they are.
+        s.execute("layout.pages.move", &json!({"from": 4, "to": 0})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        d.check().unwrap();
+        let after: Vec<_> = d.spreads.iter().filter(|sp| !sp.allow_shuffle).map(|sp| (sp.pages[0].id, sp.pages[0].side)).collect();
+        assert_eq!(after, split_ids, "a page move keeps the split pages and their sides");
+        s.execute("edit.undo", &json!({})).unwrap();
+        // Facing pages off: every page shuffles again.
+        s.execute("layout.documentSetup", &json!({"facingPages": false})).unwrap();
+        assert!(s.doc().unwrap().doc.spreads.iter().all(|sp| sp.allow_shuffle), "no split pages without facing pages");
+        s.execute("edit.undo", &json!({})).unwrap();
         // Undo brings the pair back.
         s.execute("edit.undo", &json!({})).unwrap();
         s.execute("edit.undo", &json!({})).unwrap();

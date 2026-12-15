@@ -403,8 +403,9 @@ impl Document {
         let mut was_left: BTreeMap<PageId, bool> = BTreeMap::new();
         let mut abs = 0;
         for sp in self.spreads.drain(..) {
-            // A facing document also keeps a lone page that was split off a spread (it keeps its side).
-            if !sp.allow_shuffle && (sp.pages.len() > 1 || self.settings.facing_pages) {
+            // A lone page split off a spread stays too, with its side, also while a move
+            // flattens the document.
+            if !sp.allow_shuffle {
                 abs += sp.pages.len();
                 kept.push((pages.len(), sp));
                 continue;
