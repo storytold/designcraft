@@ -5460,7 +5460,7 @@ fn toc_settings_params(d: &Dialog) -> Value {
             e
         })
         .collect();
-    let mut p = json!({"title": d.s("title"), "entries": entries, "createBookmarks": d.b("createBookmarks")});
+    let mut p = json!({"title": d.s("title"), "entries": entries, "pageNumbers": true, "createBookmarks": d.b("createBookmarks")});
     let title_style = d.s("titleStyle");
     if !title_style.is_empty() {
         p["titleStyle"] = json!(title_style);

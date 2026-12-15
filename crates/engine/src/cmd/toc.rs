@@ -461,6 +461,11 @@ fn save_style(s: &mut Session, p: &Value) -> Result<Value> {
     let style = TocStyle { name: name.clone(), ..settings_param(p, None, "toc.style.save")? };
     s.edit(|d, _| {
         styles_exist(d, &style, "toc.style.save")?;
+        // The generated styles it falls back to exist from now on, as `toc.generate` makes them.
+        let generated = style.entries.iter().filter(|e| e.entry_style.is_none()).map(|e| e.level).max();
+        if style.title_style.is_none() || generated.is_some() {
+            ensure_styles(d, generated.unwrap_or(1), 300.0);
+        }
         match d.toc_styles.iter().position(|t| t.name == name) {
             Some(i) => d.toc_styles[i] = style,
             None if d.toc_styles.len() >= MAX_STYLES => return Err(bad("toc.style.save", format!("at most {MAX_STYLES} TOC styles"))),
@@ -868,8 +873,12 @@ mod tests {
     #[test]
     fn two_tables_from_two_saved_styles_coexist_and_update_together() {
         let (mut s, page) = doc_with(&[("Apples", "Head"), ("Figure: a pear", "Caption"), ("Pears", "Head")]);
+        assert!(s.doc().unwrap().doc.styles.para("TOC Title").is_none());
         s.execute("toc.style.save", &json!({"name": "Contents", "styles": ["Head"]})).unwrap();
         s.execute("toc.style.save", &json!({"name": "Figures", "title": "Figures", "styles": ["Caption"], "pageNumbers": false})).unwrap();
+        // Saving makes the generated styles the saved styles refer to, before any table exists.
+        let st = &s.doc().unwrap().doc.styles;
+        assert!(st.para("TOC Title").is_some() && st.para("TOC Level 1").is_some());
         let styles = s.execute("toc.styles", &json!({})).unwrap();
         assert_eq!(styles.as_array().unwrap().len(), 2, "{styles}");
         let contents = s.execute("toc.generate", &json!({"style": "Contents", "page": page})).unwrap()["story"].as_u64().unwrap();

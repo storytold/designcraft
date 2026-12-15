@@ -1297,7 +1297,8 @@ impl Document {
     /// one of its frames. Tables whose story was deleted are never found.
     pub fn toc_at(&self, sel: &Selection) -> Option<usize> {
         let frames = sel.items.iter().filter_map(|id| self.item(*id).and_then(|i| i.text_frame()).map(|t| t.story));
-        let mut stories = sel.text.as_ref().map(|t| t.story).into_iter().chain(frames);
+        let anchored = sel.anchored.and_then(|a| self.story(a.story)?.objects.get(a.index)).and_then(|o| o.item.text_frame()).map(|t| t.story);
+        let mut stories = sel.text.as_ref().map(|t| t.story).into_iter().chain(frames).chain(anchored);
         stories.find_map(|sid| self.tocs.iter().position(|t| t.story == sid && self.story(sid).is_some()))
     }
 
