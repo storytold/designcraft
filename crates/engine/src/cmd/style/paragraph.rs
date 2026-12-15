@@ -305,6 +305,28 @@ mod application_inheritance_tests {
         assert_eq!(attrs(&mut s)["chars"]["size"], 24.0, "unselected text keeps the paragraph's size");
     }
 
+    /// A partial Clear Overrides keeps explicit character overrides on the unselected text even
+    /// when their value matches the resolved style, so a later character style edit does not
+    /// change that text.
+    #[test]
+    fn partial_clear_overrides_keeps_explicit_character_overrides_on_unselected_text() {
+        let (mut s, story) = setup("First Second");
+        s.execute("style.paragraph.create", &json!({"name": "Head", "para": {"spaceAfter": 6}, "chars": {"size": 24}})).unwrap();
+        select(&mut s, &story, 0, 12);
+        s.execute("style.paragraph.apply", &json!({"name": "Head"})).unwrap();
+        s.execute("style.breakLink", &json!({"kind": "paragraph"})).unwrap();
+        s.execute("style.character.create", &json!({"name": "Em", "chars": {"size": 12}})).unwrap();
+        select(&mut s, &story, 6, 12);
+        s.execute("style.character.apply", &json!({"name": "Em"})).unwrap();
+        s.execute("type.char", &json!({"size": 12})).unwrap();
+
+        select(&mut s, &story, 0, 5);
+        s.execute("style.paragraph.clearOverrides", &json!({})).unwrap();
+        s.execute("style.character.edit", &json!({"name": "Em", "chars": {"size": 20}})).unwrap();
+        select(&mut s, &story, 6, 12);
+        assert_eq!(attrs(&mut s)["chars"]["size"], 12.0, "the unselected text keeps its explicit override");
+    }
+
     /// Clearing overrides in a final empty paragraph still increments the story revision, so a
     /// linked copy becomes out of date.
     #[test]
@@ -589,7 +611,9 @@ pub(super) fn clear_para_overrides(s: &mut Session, _p: &Value) -> Result<Value>
                     let inherited =
                         styles.resolve_char(&new_base, &designcraft_doc::CharFormat { style: f.style.clone(), over: CharAttrs::default() });
                     let old = styles.resolve_char(&old_base, f);
-                    f.over = inherited.delta(&old);
+                    let mut over = inherited.delta(&old);
+                    over.merge(&f.over);
+                    f.over = over;
                 });
             }
             st.format_paras(para_ranges[first].start..para_ranges[last].end, |pf| {
