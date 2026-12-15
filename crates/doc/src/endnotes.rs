@@ -177,6 +177,35 @@ impl crate::Document {
         (out, spans)
     }
 
+    /// The endnote frame shows the endnotes' inline objects: `fresh`, the frame's text built from the endnotes, holds a
+    /// placeholder for each, and takes a copy of the endnote's own instead. Every item of a copy, and each placeholder
+    /// left, gets an id of its own, as items must. An object holding a text frame stays a placeholder: its story's
+    /// thread can show it only once, and the frame is rebuilt at each endnote edit.
+    fn show_endnote_objects(&mut self, fresh: &mut Story) {
+        fn walk_mut(it: &mut crate::Item, f: &mut impl FnMut(&mut crate::Item)) {
+            f(it);
+            for c in it.children_mut().into_iter().flatten() {
+                walk_mut(Arc::make_mut(c), f);
+            }
+        }
+        let originals: Vec<Arc<crate::anchored::AnchoredObject>> =
+            self.stories_in_page_order().iter().flat_map(|st| st.endnotes.iter().flat_map(|n| n.text.objects.iter().cloned())).collect();
+        if originals.len() == fresh.objects.len() {
+            for (slot, o) in fresh.objects.iter_mut().zip(originals) {
+                let mut frames = false;
+                o.item.walk(&mut |i| frames |= i.text_frame().is_some());
+                if !frames {
+                    *slot = o;
+                }
+            }
+        }
+        for o in &mut fresh.objects {
+            let o = Arc::make_mut(o);
+            o.caption_id = None;
+            walk_mut(&mut o.item, &mut |i| i.id = crate::ItemId(self.alloc()));
+        }
+    }
+
     /// Character formatting applied to endnote text in the endnote frame since `before` goes
     /// into the endnotes, so rebuilding the frame ([`Self::sync_endnote_story`]) keeps it (#1398).
     /// The endnotes stay the source: only an endnote whose formatting changed in the frame takes
@@ -233,10 +262,11 @@ impl crate::Document {
             self.endnote_story = None;
             return;
         };
-        let fresh = self.endnote_text(sid);
+        let mut fresh = self.endnote_text(sid);
         if cur.text == fresh.text && cur.paras == fresh.paras && cur.chars == fresh.chars {
             return;
         }
+        self.show_endnote_objects(&mut fresh);
         let Some(st) = self.stories.get_mut(&sid) else { return };
         let st = Arc::make_mut(st);
         let (frames, rev) = (std::mem::take(&mut st.frames), st.rev);

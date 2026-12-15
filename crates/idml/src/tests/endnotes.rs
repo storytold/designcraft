@@ -9,6 +9,11 @@ const PKG: &str = r#"xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/pac
 /// A body story whose paragraph holds `refs` (`Endnote` elements) between sentences, an endnote story holding `ranges`
 /// (`EndnoteRange` elements, separated by returns), and `option` in `designmap.xml`.
 fn package(refs: &[&str], ranges: &[&str], option: &str) -> Vec<u8> {
+    package_parts(refs, ranges, option, |_, s| s)
+}
+
+/// [`package`] with each part changed by `part` (given the part's name and its text).
+fn package_parts(refs: &[&str], ranges: &[&str], option: &str, part: impl Fn(&str, String) -> String) -> Vec<u8> {
     let mut body = String::new();
     for (k, r) in refs.iter().enumerate() {
         body.push_str(&format!(
@@ -31,16 +36,20 @@ fn package(refs: &[&str], ranges: &[&str], option: &str) -> Vec<u8> {
         r#"<TextFrame Self="t2""#,
         r#"<EndnoteTextFrame Self="ef" ParentStory="e1" PreviousTextFrame="n" NextTextFrame="n" ItemLayer="L1" ItemTransform="1 0 0 1 50 0"><Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray><PathPointType Anchor="0 0"/><PathPointType Anchor="0 100"/><PathPointType Anchor="200 100"/><PathPointType Anchor="200 0"/></PathPointArray></GeometryPathType></PathGeometry></Properties></EndnoteTextFrame><TextFrame Self="t2""#,
     );
-    zip_files(&[
-        ("designmap.xml", &map),
-        ("Resources/Graphic.xml", GRAPHIC),
-        ("Resources/Styles.xml", STYLES),
-        ("Resources/Preferences.xml", PREFS),
-        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
-        ("Spreads/Spread_sp1.xml", &spread),
-        ("Stories/Story_s1.xml", &story),
-        ("Stories/Story_e1.xml", &endnotes),
-    ])
+    let parts: Vec<(&str, String)> = [
+        ("designmap.xml", map),
+        ("Resources/Graphic.xml", GRAPHIC.to_string()),
+        ("Resources/Styles.xml", STYLES.to_string()),
+        ("Resources/Preferences.xml", PREFS.to_string()),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER.to_string()),
+        ("Spreads/Spread_sp1.xml", spread),
+        ("Stories/Story_s1.xml", story),
+        ("Stories/Story_e1.xml", endnotes),
+    ]
+    .into_iter()
+    .map(|(name, text)| (name, part(name, text)))
+    .collect();
+    zip_files(&parts.iter().map(|(n, t)| (*n, t.as_str())).collect::<Vec<_>>())
 }
 
 /// An `EndnoteRange` with `text` after the generated number (an ACE marker) and a tab, the default separator.
@@ -149,4 +158,94 @@ fn endnotes_round_trip() {
     let esid = d.endnote_story.expect("the endnote story");
     assert_eq!(d.stories[&esid].frames.len(), 1, "its frame");
     assert!(crate::unwritten(&first).endnotes == 0, "endnotes are written, not lost");
+}
+
+/// An inline rectangle in IDML, `id` its `Self`.
+fn inline_rect(id: &str) -> String {
+    format!(
+        r#"<Rectangle Self="{id}" ItemTransform="1 0 0 1 0 0"><Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray><PathPointType Anchor="0 0"/><PathPointType Anchor="0 10"/><PathPointType Anchor="10 10"/><PathPointType Anchor="10 0"/></PathPointArray></GeometryPathType></PathGeometry></Properties><AnchoredObjectSetting AnchoredPosition="InlinePosition"/></Rectangle>"#
+    )
+}
+
+/// An endnote holding inline objects comes in with them, and the endnote frame shows them: the import doesn't fail, and
+/// each object stays in its endnote.
+#[test]
+fn imports_an_endnote_holding_inline_objects() {
+    for n in [1, 2] {
+        let objects: String = (0..n).map(|k| format!("{}<Content> and </Content>", inline_rect(&format!("i{k}")))).collect();
+        let note = format!(
+            r#"<EndnoteRange Self="r1" SourceEndnote="n1"><CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content><?ACE 4?>	See </Content>{objects}<Content>more.</Content></CharacterStyleRange></EndnoteRange>"#
+        );
+        let bytes = package(&[r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#], &[&note], "");
+        let r = import_idml_report(&bytes, &|_| None);
+        let d = r.unwrap_or_else(|e| panic!("{n} object(s): the import failed: {e}")).document;
+        d.check().unwrap_or_else(|e| panic!("{n} object(s): {e}"));
+        let notes = &body(&d).endnotes;
+        assert_eq!(notes.len(), 1, "{n} object(s)");
+        assert_eq!(notes[0].text.objects.len(), n, "{n} object(s) in the endnote: {:?}", notes[0].text.text);
+        assert!(notes[0].text.text.starts_with("See "), "{n} object(s): {:?}", notes[0].text.text);
+        let frame = &d.stories[&d.endnote_story.expect("the endnote story")];
+        assert_eq!(frame.objects.len(), n, "{n} object(s) shown in the endnote frame");
+    }
+}
+
+/// An endnote that starts with an inline object goes out with the number marker and separator before the object, so
+/// it comes back with the same text: no separator left after the object.
+#[test]
+fn an_endnote_starting_with_an_inline_object_round_trips() {
+    let note = format!(
+        r#"<EndnoteRange Self="r1" SourceEndnote="n1"><CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content><?ACE 4?>	</Content>{}<Content> after.</Content></CharacterStyleRange></EndnoteRange>"#,
+        inline_rect("i0")
+    );
+    let bytes = package(&[r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#], &[&note], "");
+    let d = import_idml(&bytes).unwrap();
+    let first = body(&d).endnotes[0].text.text.clone();
+    assert!(first.starts_with(designcraft_doc::anchored::OBJECT_MARK), "{first:?}");
+    let back = import_idml(&export_idml(&d)).unwrap();
+    back.check().unwrap();
+    assert_eq!(body(&back).endnotes[0].text.text, first, "the same text after a round trip");
+}
+
+/// An endnote frame in a group (export writes it so when the frame is grouped) comes in as the endnote story's frame,
+/// as it does on its own.
+#[test]
+fn imports_a_grouped_endnote_frame() {
+    let group = |name: &str, s: String| {
+        if !name.starts_with("Spreads/") {
+            return s;
+        }
+        s.replace(r#"<EndnoteTextFrame Self="ef""#, r#"<Group Self="g1" ItemLayer="L1" ItemTransform="1 0 0 1 0 0"><EndnoteTextFrame Self="ef""#)
+            .replace("</EndnoteTextFrame>", &format!("</EndnoteTextFrame>{}</Group>", inline_rect("g2")))
+    };
+    let bytes = package_parts(&[r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#], &[&range("r1", "n1", "Grouped.")], "", group);
+    assert!(zip_text(&bytes, "Spreads/").contains(r#"<Group Self="g1""#), "the frame is grouped in the package");
+    let d = import_idml(&bytes).unwrap();
+    d.check().unwrap();
+    let story = d.endnote_story.expect("the endnote story");
+    assert_eq!(d.stories[&story].frames.len(), 1, "the grouped endnote frame came in as the endnote story's frame");
+}
+
+/// An endnote's text takes the formatting of the paragraph range around its `EndnoteRange` (here a size), as the
+/// story's other text does; the range's own character ranges still override it.
+#[test]
+fn an_endnote_keeps_the_formatting_around_its_range() {
+    let sized = |name: &str, s: String| {
+        if name != "Stories/Story_e1.xml" {
+            return s;
+        }
+        s.replacen(
+            r#"<ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">"#,
+            r#"<ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle" PointSize="18">"#,
+            1,
+        )
+    };
+    let own = r#"<EndnoteRange Self="r2" SourceEndnote="n2"><CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]" PointSize="9"><Content><?ACE 4?>	Small.</Content></CharacterStyleRange></EndnoteRange>"#;
+    let refs = [r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#, r#"<Endnote Self="n2" EndnoteTextRange="r2"/>"#];
+    let bytes = package_parts(&refs, &[&range("r1", "n1", "Large."), own], "", sized);
+    let d = import_idml(&bytes).unwrap();
+    let notes = &body(&d).endnotes;
+    let size = |k: usize| notes[k].text.runs().next().and_then(|(_, f)| f.over.size);
+    assert_eq!(notes[0].text.text, "Large.");
+    assert_eq!(size(0), Some(18.0), "the size of the paragraph range around it");
+    assert_eq!(size(1), Some(9.0), "its own character range's size wins");
 }

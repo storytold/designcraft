@@ -9,10 +9,21 @@ impl<'r> Importer<'r> {
 
     pub(super) fn story_with_para(&mut self, id: StoryId, e: &El, default_para: ParaFormat) -> Story {
         let source = craft_idml::model::Story::from_el(&crate::xml::to_craft(e));
-        self.story_from_model(id, source, default_para)
+        self.story_from_model(id, source, default_para, &CharAttrs::default(), &CharFormat::default())
     }
 
-    pub(super) fn story_from_model(&mut self, id: StoryId, source: craft_idml::model::Story, default_para: ParaFormat) -> Story {
+    /// The story `source`. Text read inside another story's ranges (an endnote's `EndnoteRange`) starts from their
+    /// paragraph format and character attributes (`default_para`, `pchars`, `cf`), which its own ranges override; any
+    /// other starts from the defaults. One function, not a wrapper: every story, cell and note goes through it, and a
+    /// deeply nested package has no stack to spare for another frame per level.
+    pub(super) fn story_from_model(
+        &mut self,
+        id: StoryId,
+        source: craft_idml::model::Story,
+        default_para: ParaFormat,
+        pchars: &CharAttrs,
+        cf: &CharFormat,
+    ) -> Story {
         let mut b = StoryBuilder {
             text: String::new(),
             paras: vec![default_para.clone()],
@@ -30,7 +41,7 @@ impl<'r> Importer<'r> {
             endnote_refs: Vec::new(),
             literal_marks: 0,
         };
-        self.walk_story_nodes(&source.children, &mut b, &default_para, &CharAttrs::default(), &CharFormat::default(), None);
+        self.walk_story_nodes(&source.children, &mut b, &default_para, pchars, cf, None);
         let StoryBuilder {
             text,
             mut paras,
@@ -263,7 +274,7 @@ impl<'r> Importer<'r> {
             craft_idml::model::ContainerKind::Change => self.change_node(container, b, pf, pchars, cf, brk),
             craft_idml::model::ContainerKind::XMLElement => self.walk_story_nodes(&container.children, b, pf, pchars, cf, brk),
             craft_idml::model::ContainerKind::CrossReferenceSource => self.cross_reference_node(container, b, pchars, cf),
-            craft_idml::model::ContainerKind::EndnoteRange => self.endnote_range_node(container),
+            craft_idml::model::ContainerKind::EndnoteRange => self.endnote_range_node(container, pf, pchars, cf),
             craft_idml::model::ContainerKind::Note => {}
         }
     }
@@ -284,9 +295,11 @@ impl<'r> Importer<'r> {
     /// An endnote's text in the endnote story, kept for its reference (`attach_endnotes`); the endnote frame's text is
     /// generated from the endnotes, so nothing goes into this story. The number InDesign generates at its start (an ACE
     /// marker, dropped on reading) and the separator after it are left out, as for a footnote.
-    fn endnote_range_node(&mut self, container: &craft_idml::model::Container) {
+    /// An endnote's text, read in the formatting of the ranges around its `EndnoteRange`.
+    fn endnote_range_node(&mut self, container: &craft_idml::model::Container, pf: &ParaFormat, pchars: &CharAttrs, cf: &CharFormat) {
         let container_el = crate::xml::from_craft(container.to_el());
-        let mut note = self.story(StoryId(0), &container_el);
+        let source = craft_idml::model::Story::from_el(&crate::xml::to_craft(&container_el));
+        let mut note = self.story_from_model(StoryId(0), source, pf.clone(), pchars, cf);
         let sep = self.endnote_options.separator.clone();
         if !sep.is_empty() && note.text.starts_with(&sep) {
             note.delete(0..sep.len());

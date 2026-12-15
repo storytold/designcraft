@@ -680,7 +680,9 @@ pub(super) fn endnote_ids(sid: u64, id: u64) -> (String, String) {
 fn number_lead(nodes: &mut [Node], separator: &str) {
     let lead = vec![Node::Pi("ACE".into(), "4".into()), Node::Text(separator.to_string())];
     let Some(Node::El(csr)) = nodes.iter_mut().find(|n| matches!(n, Node::El(e) if e.name == "CharacterStyleRange")) else { return };
-    match csr.children.iter_mut().find_map(|n| match n {
+    // Into the range's first child when that is text; a note starting with an inline object gets a `Content` of its own
+    // before it, so the number and separator still come first.
+    match csr.children.first_mut().and_then(|n| match n {
         Node::El(c) if c.name == "Content" => Some(c),
         _ => None,
     }) {

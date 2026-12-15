@@ -157,12 +157,7 @@ impl<'r> Importer<'r> {
         for child in &model_spread.children {
             let item_el = match child {
                 craft_idml::model::SpreadChild::Item(item) => crate::xml::from_craft(item.to_el()),
-                // The endnote frame: a text frame of the endnote story, with a text frame's attributes.
-                craft_idml::model::SpreadChild::Other(e) if e.name == "EndnoteTextFrame" => {
-                    let mut e = crate::xml::from_craft(e.clone());
-                    e.name = "TextFrame".into();
-                    e
-                }
+                craft_idml::model::SpreadChild::Other(e) if e.name == "EndnoteTextFrame" => super::item::endnote_frame(e),
                 _ => continue,
             };
             if let Some(it) = self.item(&item_el, shift) {

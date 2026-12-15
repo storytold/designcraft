@@ -684,7 +684,7 @@ impl<'r> Importer<'r> {
             pending_stories.push((id, source.clone()));
         }
         for (id, source) in pending_stories {
-            let story = self.story_from_model(id, source, ParaFormat::default());
+            let story = self.story_from_model(id, source, ParaFormat::default(), &CharAttrs::default(), &CharFormat::default());
             self.stories.insert(id, story);
         }
         self.attach_endnotes();
