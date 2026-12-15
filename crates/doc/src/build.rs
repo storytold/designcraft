@@ -402,10 +402,14 @@ impl Document {
         // Whether each shuffled page was a left page, to mirror its dragged columns if it moves.
         let mut was_left: BTreeMap<PageId, bool> = BTreeMap::new();
         let mut abs = 0;
+        let facing = self.settings.facing_pages;
         for sp in self.spreads.drain(..) {
             // A lone page split off a spread stays too, with its side, also while a move
-            // flattens the document.
-            if !sp.allow_shuffle {
+            // flattens the document. A lone single-sided page has no side to keep once facing
+            // pages are on (it was locked without them), so it shuffles and takes its side from
+            // its page number.
+            let lone_single = facing && sp.pages.len() == 1 && sp.pages[0].side == PageSide::Single;
+            if !sp.allow_shuffle && !lone_single {
                 abs += sp.pages.len();
                 kept.push((pages.len(), sp));
                 continue;
@@ -430,7 +434,6 @@ impl Document {
                 pages.push((p, items));
             }
         }
-        let facing = self.settings.facing_pages;
         let rtl = facing && self.settings.right_to_left_binding;
         let mut spreads: Vec<Spread> = Vec::new();
         let mut cur: Vec<(Page, Vec<Arc<Item>>)> = Vec::new();
@@ -861,13 +864,19 @@ impl Document {
             return Err(DocError::Invalid(format!("spread {si} has single-sided pages: only facing pages can be split")));
         }
         let mut sp = Arc::unwrap_or_clone(self.spreads.remove(si));
+        // A spread's transition and view rotation are stored on its first page only: every page
+        // keeps them, as the one of a spread of its own.
+        let (transition, view_rotation) = (sp.pages[0].transition, sp.pages[0].view_rotation);
+        for page in &mut sp.pages {
+            page.transition = transition;
+            page.view_rotation = view_rotation;
+        }
         let mut per: Vec<Vec<Arc<Item>>> = vec![Vec::new(); sp.pages.len()];
         for it in std::mem::take(&mut sp.items) {
             let cx = it.bounds().center().x;
-            let pi = sp.page_at_x(cx).unwrap_or_else(|| {
-                let gap = |p: &Page| (p.x - cx).max(cx - (p.x + p.width)).max(0.0);
-                (0..sp.pages.len()).min_by(|a, b| gap(&sp.pages[*a]).total_cmp(&gap(&sp.pages[*b]))).unwrap_or(0)
-            });
+            // On a page, else the page nearest to it (the pasteboard and the gaps between pages).
+            let gap = |p: &Page| (p.x - cx).max(cx - (p.x + p.width)).max(0.0);
+            let pi = (0..sp.pages.len()).min_by(|a, b| gap(&sp.pages[*a]).total_cmp(&gap(&sp.pages[*b]))).unwrap_or(0);
             per[pi].push(it);
         }
         // A spread guide is stored on the spread's first page whatever it crosses: a vertical one goes

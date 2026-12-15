@@ -545,6 +545,54 @@ mod spread_tests {
         assert!(d.spreads.iter().all(|sp| sp.allow_shuffle), "no single page stays locked");
     }
 
+    /// Every page of a split spread keeps the spread's transition and view rotation, which are stored on its first page.
+    #[test]
+    fn split_spread_gives_every_page_the_spreads_transition_and_rotation() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 4})).unwrap();
+        s.execute("page.transition", &json!({"spread": 1, "kind": "wipe"})).unwrap();
+        s.execute("layout.rotateSpreadView", &json!({"spread": 1, "angle": 90})).unwrap();
+        s.execute("layout.pages.splitSpread", &json!({"spread": 1})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        for si in [1, 2] {
+            let pg = &d.spreads[si].pages[0];
+            assert!(pg.transition.is_some(), "spread {si} keeps the transition");
+            assert_eq!(pg.view_rotation, 1, "spread {si} keeps the rotation");
+        }
+    }
+
+    /// An object in the gap between two pages goes with the nearer page.
+    #[test]
+    fn split_spread_puts_an_object_in_a_gap_on_the_nearest_page() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 4})).unwrap();
+        let w = s.doc().unwrap().doc.settings.page_width;
+        let id = s.execute("frame.create", &json!({"spread": 1, "rect": [w + 20.0, 60, w + 60.0, 160]})).unwrap()["id"].as_u64().unwrap();
+        s.edit(|d, _| {
+            let sp = std::sync::Arc::make_mut(&mut d.spreads[1]);
+            sp.pages[1].x += 200.0;
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layout.pages.splitSpread", &json!({"spread": 1})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.page_of_item(designcraft_doc::ItemId(id)), Some(1), "20 pt from the left page, 180 from the right");
+    }
+
+    /// Facing pages on: a lone single-sided page that was locked takes its side from its number and shuffles again.
+    #[test]
+    fn facing_pages_on_lets_a_locked_single_sided_page_shuffle() {
+        use designcraft_doc::PageSide::Single;
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 4, "facingPages": false})).unwrap();
+        s.execute("layout.spreadShuffle", &json!({"spread": 1, "allow": false})).unwrap();
+        s.execute("layout.documentSetup", &json!({"facingPages": true})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        d.check().unwrap();
+        assert!((0..4).all(|i| d.page(i).unwrap().side != Single), "every page has a side");
+        assert!(d.spreads.iter().all(|sp| sp.allow_shuffle), "the lone page shuffles again");
+    }
+
     /// A selector that is present but not a whole number is refused rather than ignored in favour of the other.
     #[test]
     fn split_spread_refuses_a_malformed_selector() {
