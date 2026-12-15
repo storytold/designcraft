@@ -1863,6 +1863,34 @@ fn pdf_export_unreadable_resolution_keeps_the_dialog_open() {
     assert!(pdf_images_error(&d, "").is_none(), "an empty threshold is 1.5 × the resolution");
 }
 
+/// A resolution or threshold the PDF writer refuses is caught before the dialog closes, for every
+/// class; a blank threshold is never refused, nor are the fields of a class that doesn't downsample.
+#[test]
+fn pdf_export_resolution_outside_the_writers_range_is_refused() {
+    let mut d = Dialog::new("pdfExport", json!({}));
+    for (class, _) in PDF_IMAGE_CLASSES {
+        for (k, v) in [("Downsample", "bicubic"), ("Ppi", "300"), ("Above", "")] {
+            d.fields.insert(format!("{class}{k}"), json!(v));
+        }
+    }
+    assert!(pdf_images_error(&d, "").is_none());
+    for (class, caption) in PDF_IMAGE_CLASSES {
+        let (ppi, above) = (format!("{class}Ppi"), format!("{class}Above"));
+        d.fields.insert(ppi.clone(), json!("2401"));
+        let e = pdf_images_error(&d, "").expect("a resolution past the range");
+        assert!(e.starts_with(caption), "{e}");
+        d.fields.insert(ppi.clone(), json!("2000"));
+        assert!(pdf_images_error(&d, "").is_none(), "{class}: a blank threshold isn't checked");
+        d.fields.insert(above.clone(), json!("2401"));
+        assert!(pdf_images_error(&d, "").is_some(), "{class}: a threshold past the range");
+        d.fields.insert(format!("{class}Downsample"), json!("none"));
+        assert!(pdf_images_error(&d, "").is_none(), "{class}: off, its fields don't count");
+        d.fields.insert(format!("{class}Downsample"), json!("bicubic"));
+        d.fields.insert(ppi, json!("300"));
+        d.fields.insert(above, json!(""));
+    }
+}
+
 #[test]
 fn pdf_export_override_keeps_override() {
     let d = Dialog::new("pdfExport", json!({"bleed": false}));
