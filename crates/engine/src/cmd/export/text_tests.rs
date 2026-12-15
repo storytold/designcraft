@@ -343,6 +343,32 @@ fn flattener_rasterises_spreads_with_transparency() {
     assert_eq!(text.matches("/S/Transparency/CS/DeviceCMYK").count(), 1, "only the page with transparency");
 }
 
+/// The flattener rasterises a spread for the parent items that show on it: parent A's
+/// transparent item makes page 1 (using A) an image, but not page 2, whose parent B is based
+/// on A with Show Parent Items off on B's page.
+#[test]
+fn flattener_judges_the_parent_items_that_show() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    s.execute("layout.parents.new", &json!({"prefix": "B"})).unwrap();
+    let id = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [100, 100, 300, 300]})).unwrap()["id"].clone();
+    s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [id]})).unwrap();
+    s.execute("object.opacity", &json!({"ids": [id], "opacity": 0.5})).unwrap();
+    s.execute("layout.parents.options", &json!({"parent": "B", "basedOn": "A"})).unwrap();
+    s.execute("layout.pages.applyParent", &json!({"pages": [1], "parent": "B"})).unwrap();
+    let flattened = |s: &mut Session| -> Vec<String> {
+        let r = s.execute("file.exportPdf", &json!({"flatten": "low"})).unwrap();
+        r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("flattened")).map(str::to_string).collect()
+    };
+    assert!(flattened(&mut s).iter().any(|w| w.contains("flattened: 2 ")), "both pages show A's item: {:?}", flattened(&mut s));
+    s.edit(|d, _| {
+        std::sync::Arc::make_mut(&mut d.parents[1]).pages[0].show_parent_items = false;
+        Ok(())
+    })
+    .unwrap();
+    assert!(flattened(&mut s).iter().any(|w| w.contains("flattened: 1 ")), "{:?}", flattened(&mut s));
+}
+
 #[test]
 fn objects_with_soft_effects_keep_their_text_wrap_in_pdf() {
     let mut s = Session::new();
@@ -374,6 +400,253 @@ fn objects_with_soft_effects_keep_their_text_wrap_in_pdf() {
     let sp = &fx.spreads[0];
     assert_eq!(sp.items.iter().filter(|it| it.nonprinting).count(), 2);
     assert_eq!(sp.items.iter().filter(|it| !it.nonprinting && it.graphic().is_some()).count(), 2);
+}
+
+/// An object too big for a 300 ppi image keeps its soft shadow: it becomes an image at a lower
+/// resolution, its shadow following the picture's transparency, not the frame's outline.
+#[test]
+fn an_oversized_shadowed_picture_is_an_image_shadowed_by_its_transparency() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 2400, "height": 2400})).unwrap();
+    let mut pixels = Vec::new();
+    for _ in 0..40 {
+        for x in 0..40 {
+            pixels.extend(if x < 20 { [0, 0, 0, 0] } else { [200, 40, 40, 255] });
+        }
+    }
+    let png = designcraft_render::Rendered { width: 40, height: 40, pixels }.to_png();
+    let f = s.execute("frame.create", &json!({"rect": [200, 200, 2200, 2200]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("file.place", &json!({"base64": super::super::file::base64_encode(&png), "name": "cut.png", "frame": f})).unwrap();
+    s.execute("object.fit", &json!({"mode": "fillProportionally", "ids": [f]})).unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [f], "on": true, "distance": 0, "size": 20, "opacity": 1})).unwrap();
+
+    let d = &s.doc().unwrap().doc;
+    let frame = d.item(designcraft_doc::ItemId(f)).unwrap().bounds();
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    assert_eq!(n, 1, "the shadowed picture is an image");
+    let fx = fx.unwrap();
+    let it = fx.spreads[0].items.iter().find(|it| it.graphic().is_some()).unwrap();
+    let g = it.graphic().unwrap();
+    let to_px = (it.xf * g.xf).inverse();
+    let bytes = fx.assets[&g.asset].data.embedded_bytes().unwrap().clone();
+    let img = designcraft_images::decode_rgba(&bytes).unwrap();
+    let covered = (it.xf * g.xf).transform_rect_bbox(designcraft_geom::Rect::new(0.0, 0.0, f64::from(img.width()), f64::from(img.height())));
+    assert_eq!(covered.union(frame), covered, "the image covers the frame");
+    let alpha = |x: f64, y: f64| {
+        let p = to_px * designcraft_geom::Point::new(x, y);
+        img.get_pixel(p.x as u32, p.y as u32)[3]
+    };
+    assert_eq!(alpha(600.0, 1200.0), 0, "no shadow under the picture's transparent half");
+    assert_eq!(alpha(1800.0, 1200.0), 255, "the picture's opaque half");
+}
+
+/// A long, thin object is an image no wider than the renderer draws, so the PDF doesn't stretch
+/// a cropped image across it.
+#[test]
+fn a_long_shadowed_strip_is_an_image_the_renderer_draws_whole() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let f = s.execute("frame.create", &json!({"rect": [0, 0, 20000, 4]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"ids": [f], "swatch": "[Black]"})).unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [f], "on": true, "distance": 2, "size": 2})).unwrap();
+
+    let d = &s.doc().unwrap().doc;
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    assert_eq!(n, 1, "the shadowed strip is an image");
+    let fx = fx.unwrap();
+    let it = fx.spreads[0].items.iter().find(|it| it.graphic().is_some()).unwrap();
+    let asset = &fx.assets[&it.graphic().unwrap().asset];
+    let img = designcraft_images::decode_rgba(asset.data.embedded_bytes().unwrap()).unwrap();
+    assert_eq!(Some((img.width(), img.height())), asset.pixels, "the image is the size its frame says");
+}
+
+/// A picture too large to decode, in an object drawn as an effects image, is reported as the PDF
+/// reports it elsewhere, not dropped in silence.
+#[test]
+fn an_undecodable_picture_in_a_shadowed_frame_is_reported() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![255; 64] }.to_png();
+    let f = s.execute("frame.create", &json!({"rect": [72, 72, 272, 272]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("file.place", &json!({"base64": super::super::file::base64_encode(&png), "name": "huge.png", "frame": f})).unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [f], "on": true, "distance": 8, "size": 6})).unwrap();
+    let side = 17_000u32.to_be_bytes();
+    let huge = [b"\x89PNG\r\n\x1a\n".as_slice(), &[0, 0, 0, 13], b"IHDR", &side, &side, &[8, 6, 0, 0, 0], &[0; 4]].concat();
+    assert!(designcraft_images::too_large_to_decode(&huge));
+    let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    let aid = d.item(designcraft_doc::ItemId(f)).unwrap().graphic().unwrap().asset;
+    std::sync::Arc::make_mut(d.assets.get_mut(&aid).unwrap()).data = designcraft_doc::AssetData::embedded(huge);
+
+    let r = s.execute("file.exportPdf", &json!({})).unwrap();
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains("soft effects"), "{warnings}");
+    assert!(warnings.contains("image `huge.png` could not be decoded"), "{warnings}");
+}
+
+/// A 65,536 × 4,097 RGBA PackBits TIFF in 64-row strips: too large to decode in full, yet read at
+/// a reduced size (about 16 MiB).
+fn oversized_tiff() -> Vec<u8> {
+    let (w, h, rows) = (65_536u32, 4_097u32, 64u32);
+    // A row of 4 * 65,536 bytes of 200: PackBits runs of 128.
+    let row = [129u8, 200].repeat(w as usize * 4 / 128);
+    let strips: Vec<Vec<u8>> = (0..h.div_ceil(rows)).map(|i| row.repeat((h - i * rows).min(rows) as usize)).collect();
+    let n = strips.len() as u32;
+    let mut entries = vec![(256u16, 4u16, 1u32, w), (257, 4, 1, h), (258, 3, 4, 0), (259, 3, 1, 32773), (262, 3, 1, 2), (273, 4, n, 0)];
+    entries.extend([(277, 3, 1, 4), (278, 4, 1, rows), (279, 4, n, 0), (338, 3, 1, 2)]);
+    let tables = 8 + 2 + entries.len() * 12 + 4;
+    let (offsets_at, counts_at) = (tables + 8, tables + 8 + 4 * n as usize);
+    let mut next = counts_at + 4 * n as usize;
+    let (mut offsets, mut counts) = (Vec::new(), Vec::new());
+    for s in &strips {
+        offsets.push(next as u32);
+        counts.push(s.len() as u32);
+        next += s.len();
+    }
+    for e in &mut entries {
+        match e.0 {
+            258 => e.3 = tables as u32,
+            273 => e.3 = offsets_at as u32,
+            279 => e.3 = counts_at as u32,
+            _ => {}
+        }
+    }
+    let mut out = b"II*\0".to_vec();
+    out.extend(8u32.to_le_bytes());
+    out.extend((entries.len() as u16).to_le_bytes());
+    for (tag, kind, count, value) in entries {
+        out.extend(tag.to_le_bytes());
+        out.extend(kind.to_le_bytes());
+        out.extend(count.to_le_bytes());
+        out.extend(value.to_le_bytes());
+    }
+    out.extend(0u32.to_le_bytes());
+    out.extend([8u16; 4].iter().flat_map(|b| b.to_le_bytes()));
+    out.extend(offsets.iter().flat_map(|o| o.to_le_bytes()));
+    out.extend(counts.iter().flat_map(|c| c.to_le_bytes()));
+    out.extend(strips.concat());
+    out
+}
+
+/// A picture too large to decode in full, but drawn by the renderer from a reduced decode, is in
+/// the effects image: it is not reported as skipped.
+#[test]
+fn an_oversized_tiff_in_a_shadowed_frame_is_not_reported_as_skipped() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![255; 64] }.to_png();
+    let f = s.execute("frame.create", &json!({"rect": [72, 72, 272, 272]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("file.place", &json!({"base64": super::super::file::base64_encode(&png), "name": "scan.tif", "frame": f})).unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [f], "on": true, "distance": 8, "size": 6})).unwrap();
+    let tiff = oversized_tiff();
+    assert!(designcraft_images::too_large_to_decode(&tiff));
+    assert!(designcraft_images::decode_rgba_reduced(&tiff, 3).is_some());
+    let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    let aid = d.item(designcraft_doc::ItemId(f)).unwrap().graphic().unwrap().asset;
+    std::sync::Arc::make_mut(d.assets.get_mut(&aid).unwrap()).data = designcraft_doc::AssetData::embedded(tiff);
+
+    let r = s.execute("file.exportPdf", &json!({})).unwrap();
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains("soft effects"), "{warnings}");
+    assert!(!warnings.contains("scan.tif"), "{warnings}");
+}
+
+/// A picture the effects image doesn't draw, hidden or nonprinting inside a shadowed group, is
+/// not reported as skipped.
+#[test]
+fn an_undrawn_picture_in_a_shadowed_group_is_not_reported() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![255; 64] }.to_png();
+    let side = 17_000u32.to_be_bytes();
+    let huge = [b"\x89PNG\r\n\x1a\n".as_slice(), &[0, 0, 0, 13], b"IHDR", &side, &side, &[8, 6, 0, 0, 0], &[0; 4]].concat();
+    let mut frames = Vec::new();
+    for (i, name) in ["hidden.png", "nonprinting.png"].into_iter().enumerate() {
+        let x = 72 + 120 * i as u64;
+        let f = s.execute("frame.create", &json!({"rect": [x, 72, x + 100, 172]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("file.place", &json!({"base64": super::super::file::base64_encode(&png), "name": name, "frame": f})).unwrap();
+        frames.push(f);
+    }
+    let shape = s.execute("frame.create", &json!({"rect": [72, 200, 172, 300]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"ids": [shape], "swatch": "[Black]"})).unwrap();
+    let group = s.execute("object.group", &json!({"ids": [frames[0], frames[1], shape]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [group], "on": true, "distance": 8, "size": 6})).unwrap();
+    let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    for (k, f) in frames.into_iter().enumerate() {
+        let kid = d.item_mut(designcraft_doc::ItemId(f)).unwrap();
+        if k == 0 {
+            kid.hidden = true;
+        } else {
+            kid.nonprinting = true;
+        }
+        let aid = kid.graphic().unwrap().asset;
+        std::sync::Arc::make_mut(d.assets.get_mut(&aid).unwrap()).data = designcraft_doc::AssetData::embedded(huge.clone());
+    }
+
+    let r = s.execute("file.exportPdf", &json!({})).unwrap();
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains("soft effects"), "{warnings}");
+    assert!(!warnings.contains("hidden.png") && !warnings.contains("nonprinting.png"), "{warnings}");
+}
+
+/// A placed PNG that only declares a size too large to decode.
+fn undecodable_png() -> Vec<u8> {
+    let side = 17_000u32.to_be_bytes();
+    [b"\x89PNG\r\n\x1a\n".as_slice(), &[0, 0, 0, 13], b"IHDR", &side, &side, &[8, 6, 0, 0, 0], &[0; 4]].concat()
+}
+
+/// A shadowed frame placed with distinct pixels, whose file is then swapped for `bytes`.
+fn shadowed_picture(s: &mut Session, x: u64, shade: u8, name: &str) -> u64 {
+    let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![shade; 64] }.to_png();
+    let f = s.execute("frame.create", &json!({"rect": [x, 72, x + 100, 172]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("file.place", &json!({"base64": super::super::file::base64_encode(&png), "name": name, "frame": f})).unwrap();
+    f
+}
+
+fn set_file(s: &mut Session, frame: u64, bytes: Vec<u8>) {
+    let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    let aid = d.item(designcraft_doc::ItemId(frame)).unwrap().graphic().unwrap().asset;
+    std::sync::Arc::make_mut(d.assets.get_mut(&aid).unwrap()).data = designcraft_doc::AssetData::embedded(bytes);
+}
+
+/// A shadowed object on a layer that doesn't print reports nothing about its pictures.
+#[test]
+fn a_shadowed_picture_on_a_nonprinting_layer_is_not_reported() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let shown = shadowed_picture(&mut s, 72, 40, "shown.png");
+    let off = shadowed_picture(&mut s, 200, 80, "off.png");
+    s.execute("object.dropShadow", &json!({"ids": [shown, off], "on": true, "distance": 8, "size": 6})).unwrap();
+    s.execute("layer.new", &json!({"name": "Notes"})).unwrap();
+    let notes = s.doc().unwrap().doc.layers[0].id;
+    s.execute("layer.set", &json!({"id": notes.0, "printable": false})).unwrap();
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).item_mut(designcraft_doc::ItemId(off)).unwrap().layer = notes;
+    set_file(&mut s, off, undecodable_png());
+
+    let r = s.execute("file.exportPdf", &json!({})).unwrap();
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains("soft effects"), "{warnings}");
+    assert!(!warnings.contains("off.png"), "{warnings}");
+}
+
+/// A frame keeps a multi-state group's states when converted, yet draws every object in it, so
+/// each inactive state's picture is reported too.
+#[test]
+fn every_picture_in_a_shadowed_frame_with_states_is_reported() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let a = shadowed_picture(&mut s, 72, 40, "active.png");
+    let b = shadowed_picture(&mut s, 200, 80, "inactive.png");
+    let ms = s.execute("states.create", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+    let at = s.doc().unwrap().doc.item(designcraft_doc::ItemId(ms)).unwrap().children().iter().position(|c| c.id.0 == a).unwrap();
+    s.execute("states.show", &json!({"id": ms, "index": at})).unwrap();
+    s.execute("flex.convert", &json!({"ids": [ms]})).unwrap();
+    assert!(!s.doc().unwrap().doc.item(designcraft_doc::ItemId(ms)).unwrap().states.is_empty(), "the frame keeps its states");
+    s.execute("object.dropShadow", &json!({"ids": [ms], "on": true, "distance": 8, "size": 6})).unwrap();
+    set_file(&mut s, b, undecodable_png());
+
+    let r = s.execute("file.exportPdf", &json!({})).unwrap();
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains("image `inactive.png` could not be decoded"), "{warnings}");
 }
 
 #[test]
@@ -500,6 +773,42 @@ fn rasterized_link_stand_ins_add_only_the_link_to_tagged_pdf() {
     assert!(linked.contains("/Subtype/Link") && !plain.contains("/Subtype/Link"));
 }
 
+/// A stand-in is never drawn, so its graphic's imported layer choice must not make the export
+/// think the placement still applies it: the document then counts one placement less.
+#[test]
+fn stand_ins_carry_no_layer_choice_of_their_placed_graphic() {
+    for linked in [false, true] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 200, "height": 200})).unwrap();
+        let png = designcraft_render::Rendered { width: 40, height: 40, pixels: vec![90; 40 * 40 * 4] }.to_png();
+        let b = s.execute("frame.create", &json!({"rect": [20, 20, 120, 120]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("file.place", &json!({"base64": super::super::file::base64_encode(&png), "name": "a.png", "frame": b})).unwrap();
+        s.execute("object.textWrap", &json!({"ids": [b], "content": true, "mode": "boundingBox", "offset": 6})).unwrap();
+        if linked {
+            s.execute("hyperlink.create", &json!({"url": "https://example.com", "ids": [b]})).unwrap();
+        }
+        s.execute("object.feather", &json!({"ids": [b], "width": 14})).unwrap();
+        let layer = |name: &str, original: &str, current: &str| {
+            [("Name", name), ("OriginalVisibility", original), ("CurrentVisibility", current)]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let id = designcraft_doc::ItemId(b);
+        let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let item = d.item_mut(id).unwrap();
+        let designcraft_doc::Content::Graphic(g) = &mut item.content else { panic!("a placed graphic") };
+        g.layer_options = Some(designcraft_doc::GraphicLayerOptions { layers: vec![layer("A", "true", "false")], ..Default::default() });
+        let d = &s.doc().unwrap().doc;
+        let (copy, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+        assert_eq!(n, 1);
+        let copy = copy.unwrap();
+        let stand_in = copy.item(id).unwrap();
+        assert!(stand_in.nonprinting, "linked={linked}");
+        assert!(stand_in.graphic().is_some_and(|g| g.layer_options.is_none()), "linked={linked}");
+    }
+}
+
 #[test]
 fn rasterized_links_keep_exactly_one_wrapping_stand_in() {
     let (mut s, id) = linked_effect_frame();
@@ -512,4 +821,112 @@ fn rasterized_links_keep_exactly_one_wrapping_stand_in() {
     assert_eq!(copy.spreads[0].items.iter().filter(|it| it.nonprinting).count(), 1);
     assert_eq!(copy.item(id).unwrap().wrap, before);
     assert_ne!(before.mode, designcraft_doc::WrapMode::None);
+}
+
+/// HTML, EPUB and Text Only carry the text composition generates: cross-references (with their
+/// page), list numbers and bullets.
+#[test]
+fn exports_keep_cross_references_and_list_labels() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Kap", "para": {"listType": "numbers", "numberExpression": "Kapitel ^#: "}})).unwrap();
+    s.execute("style.exportTag", &json!({"style": "Kap", "tag": "h1"})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Punkt", "para": {"listType": "bullets"}})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Schritt", "para": {"listType": "numbers"}})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [36, 36, 380, 500], "content": "text", "caret": true})).unwrap();
+    let sid = r["story"].as_u64().unwrap();
+    s.execute("text.insert", &json!({"text": "Anfang\nSiehe ", "raw": true})).unwrap();
+    s.execute("xref.insert", &json!({"paragraph": "Anfang"})).unwrap();
+    s.execute("text.insert", &json!({"text": ".\nApfel\nBirne\nEins\nDazwischen\nZwei", "raw": true})).unwrap();
+    let text = s.doc().unwrap().doc.story(designcraft_doc::StoryId(sid)).unwrap().text.clone();
+    for (word, style) in [("Anfang", "Kap"), ("Apfel", "Punkt"), ("Birne", "Punkt"), ("Eins", "Schritt"), ("Zwei", "Schritt")] {
+        let at = text.find(word).unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": at, "focus": at})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": style})).unwrap();
+    }
+    let mut z = unzip(s.execute("file.exportEpub", &json!({})).unwrap()["base64"].as_str().unwrap());
+    let epub = read(&mut z, "OEBPS/content.xhtml");
+    let nav = read(&mut z, "OEBPS/nav.xhtml");
+    let css = read(&mut z, "OEBPS/style.css");
+    let html = s.execute("file.exportHtml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+    for out in [&epub, &html] {
+        assert!(out.contains(">Kapitel 1: Anfang</h1>"), "{out}");
+        assert!(out.contains("Siehe \u{201c}Kapitel 1: Anfang\u{201d} on page 1."), "{out}");
+        assert!(out.contains("<ul>\n<li class=\"punkt\">Apfel</li>\n<li class=\"punkt\">Birne</li>\n</ul>"), "{out}");
+        // The default list carries on from the heading, and past the paragraph between the items.
+        assert!(out.contains("<ol>\n<li class=\"schritt\" value=\"2\">Eins</li>\n</ol>"), "{out}");
+        assert!(out.contains("<ol>\n<li class=\"schritt\" value=\"3\">Zwei</li>\n</ol>"), "{out}");
+    }
+    assert!(nav.contains("Kapitel 1: Anfang"), "{nav}");
+    assert!(css.contains("li.punkt"), "{css}");
+    let txt = s.execute("file.exportText", &json!({"story": sid})).unwrap()["text"].as_str().unwrap().to_string();
+    assert!(txt.starts_with("Kapitel 1: Anfang\r\nSiehe \u{201c}Kapitel 1: Anfang\u{201d} on page 1.\r\n\u{2022}\tApfel"), "{txt:?}");
+    assert!(txt.contains("2.\tEins\r\nDazwischen\r\n3.\tZwei"), "{txt:?}");
+}
+
+/// The destination's page is read before rasterizing replaces its text frame with a picture.
+#[test]
+fn epub_keeps_the_page_of_a_rasterized_destination() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let a = s.execute("frame.create", &json!({"rect": [36, 36, 380, 200], "content": "text", "text": "Anfang"})).unwrap();
+    s.execute("frame.create", &json!({"rect": [36, 220, 380, 400], "content": "text", "caret": true})).unwrap();
+    s.execute("text.insert", &json!({"text": "Siehe ", "raw": true})).unwrap();
+    s.execute("xref.insert", &json!({"paragraph": "Anfang"})).unwrap();
+    s.execute("object.exportOptions", &json!({"ids": [a["id"]], "rasterize": true})).unwrap();
+    let mut z = unzip(s.execute("file.exportEpub", &json!({})).unwrap()["base64"].as_str().unwrap());
+    let epub = read(&mut z, "OEBPS/content.xhtml");
+    assert!(epub.contains("on page 1"), "{epub}");
+}
+
+/// A number the browser would write differently ("01." as "1.") stays text.
+#[test]
+fn html_keeps_a_leading_zero_number() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Nr", "para": {"listType": "numbers", "numberStyle": "arabicLeadingZero"}})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [36, 36, 380, 500], "content": "text", "text": "Eins"})).unwrap();
+    s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 0})).unwrap();
+    s.execute("style.paragraph.apply", &json!({"name": "Nr"})).unwrap();
+    let html = s.execute("file.exportHtml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+    assert!(html.contains(">01.\tEins</li>") && html.contains("<ol style=\"list-style:none\">"), "{html}");
+}
+
+/// A list paragraph whose text is all hidden by a condition keeps its bullet or number on the
+/// page, so every text export writes the label and the following items count on from it.
+#[test]
+fn exports_keep_the_label_of_an_all_hidden_list_paragraph() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [36, 36, 380, 500], "content": "text", "text": "Eins\nGeheim\nDrei"})).unwrap();
+    let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+    s.execute("style.paragraph.create", &json!({"name": "Schritt", "para": {"listType": "numbers"}})).unwrap();
+    let all = s.doc().unwrap().doc.story(sid).unwrap().text.len();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": all})).unwrap();
+    s.execute("style.paragraph.apply", &json!({"name": "Schritt"})).unwrap();
+    s.execute("condition.new", &json!({"name": "Secret", "visible": false})).unwrap();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 11})).unwrap();
+    s.execute("condition.apply", &json!({"name": "Secret"})).unwrap();
+
+    let page: Vec<String> = designcraft_compose::compose_story(&s.doc().unwrap().doc, sid, &Default::default())
+        .frames
+        .iter()
+        .flat_map(|f| &f.lines)
+        // Hidden text stays in the line as zero-width place-holders.
+        .map(|l| l.glyphs.iter().filter(|g| g.adv > 0.0).map(|g| g.rendered_char).collect())
+        .collect();
+    assert!(page.len() == 3 && page[1].starts_with("2.") && !page[1].contains('G') && page[2].starts_with("3."), "{page:?}");
+
+    let mut export = |id: &str, p: serde_json::Value| s.execute(id, &p).unwrap()["text"].as_str().unwrap().to_string();
+    let text = export("file.exportText", json!({"story": sid.0}));
+    let rtf = export("file.exportText", json!({"story": sid.0, "format": "rtf"}));
+    let html = export("file.exportHtml", json!({}));
+    for out in [&text, &rtf] {
+        assert!(out.contains("2.") && out.contains("3.") && !out.contains("Geheim"), "{out}");
+    }
+    // The browser draws the numbers: three items, none left out.
+    assert!(html.matches("<li ").count() == 3 && !html.contains("Geheim"), "{html}");
+    let mut z = unzip(s.execute("file.exportEpub", &json!({})).unwrap()["base64"].as_str().unwrap());
+    let epub = read(&mut z, "OEBPS/content.xhtml");
+    assert!(epub.matches("<li ").count() == 3 && !epub.contains("Geheim"), "{epub}");
 }

@@ -29,7 +29,7 @@ pub(super) fn set_layer(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => v.as_bool().map(Some).ok_or_else(|| bad(ID, format!("`{k}` is true or false"))),
     };
     let (visible, locked, printable) = (flag("visible")?, flag("locked")?, flag("printable")?);
-    let (guides, wrap) = (flag("showGuides")?, flag("suppressWrapWhenHidden")?);
+    let (guides, lock_guides, wrap) = (flag("showGuides")?, flag("lockGuides")?, flag("suppressWrapWhenHidden")?);
     s.edit(|d, _| {
         if let Some(n) = &name
             && d.layers.iter().any(|l| l.id != id && l.name == *n)
@@ -48,6 +48,7 @@ pub(super) fn set_layer(s: &mut Session, p: &Value) -> Result<Value> {
             (&mut l.locked, locked),
             (&mut l.printable, printable),
             (&mut l.show_guides, guides),
+            (&mut l.lock_guides, lock_guides),
             (&mut l.suppress_wrap_when_hidden, wrap),
         ] {
             if let Some(v) = v {
@@ -82,6 +83,7 @@ pub(super) fn duplicate_layer(s: &mut Session, p: &Value) -> Result<Value> {
         let mut ids = HashMap::new();
         let refs = (0..src.parents.len()).map(SpreadRef::Parent).chain((0..src.spreads.len()).map(SpreadRef::Doc));
         let mut copies = Vec::new();
+        let mut field_names = super::super::object::CopiedFieldNames::default();
         for r in refs {
             let Some(sp) = src.spread(r) else { continue };
             for it in sp.items.iter().filter(|it| it.layer == id) {
@@ -89,6 +91,7 @@ pub(super) fn duplicate_layer(s: &mut Session, p: &Value) -> Result<Value> {
                 if !super::super::object::renumber(d, &src, &mut copy, &mut stories) {
                     return Err(bad(ID, "the layer's objects are nested too deeply to copy"));
                 }
+                super::super::object::rename_copied_fields(d, &mut copy, &mut field_names);
                 map_ids(it, &copy, &mut ids);
                 copies.push((r, copy));
             }

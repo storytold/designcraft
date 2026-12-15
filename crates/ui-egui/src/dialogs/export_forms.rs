@@ -1,0 +1,769 @@
+//! Framework forms of Export PDF (with its presets), EPUB Export Options (with the cover picker) and Print. They edit the
+//! drafts the native bodies edit; OK and Cancel go through the host's `confirm` and `cancel`, so the files written and the
+//! settings kept are what the native windows produced.
+
+use super::find_forms::picker;
+use super::frame_forms::{captioned, check, field, select, text, text_chars, text_chars_named};
+use super::framework::Form;
+use super::{
+    Bound, Dialog, PDF_BLEED_FIELDS, PDF_COLOR_CONVERSIONS, PDF_EXPORT_PRESETS, PDF_IMAGE_CLASSES, apply_pdf_preset, pdf_images_error, set_epub_cover,
+};
+use crate::DesignApp;
+use craft_pdf::settings::{Choice, Downsample, ImageCodec, JpegQuality};
+use craft_theme::variant::Tone;
+use craft_ui_panels::sections::{GroupBox, HeaderStrength, Section};
+use craft_ui_widgets::buttons::Button;
+use craft_ui_widgets::choice::{Checkbox, Radio, RadioGroup};
+use craft_ui_widgets::contract::{Bind, Politeness, Props as _, Show as _, ShowContainer as _, Sizing, announce};
+use craft_ui_widgets::display::{Shade, Text};
+use craft_ui_widgets::form::FieldGroup;
+use craft_ui_widgets::layout_components::{Row, Stack};
+use egui::Ui;
+use serde_json::{Value, json};
+
+/// Export PDF.
+pub(crate) const PDF_EXPORT: Form = Form::new(pdf_export);
+/// EPUB Export Options.
+pub(crate) const EPUB_EXPORT: Form = Form::new(epub_export);
+/// Print.
+pub(crate) const PRINT: Form = Form::new(print);
+
+/// How many characters wide a printer's mark measure (weight, offset) asks to be.
+const MARK_CHARS: u16 = 8;
+
+/// How many characters wide a Compression resolution (ppi) asks to be.
+const PPI_CHARS: u16 = 5;
+
+/// The choices of `C` with these ids, as (id, caption in the interface language), in the order given.
+fn choices<C: Choice>(lang: &str, ids: &[&str]) -> Vec<(String, String)> {
+    ids.iter()
+        .filter_map(|id| C::IDS.iter().position(|known| known == id))
+        .map(|at| (C::IDS[at].to_owned(), crate::i18n::tr(lang, C::LABELS[at]).to_string()))
+        .collect()
+}
+
+fn note(ui: &mut Ui, text: &str) {
+    Text::new(text.to_owned()).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+}
+
+/// Shared "Marks and Bleeds" group used by both Export PDF and Print. Export PDF passes `own_bleed` (whether the
+/// document has facing pages): Use Document Bleed Settings, with the export's own top, bottom, inside and outside bleed
+/// greyed out while it is on (left and right without facing pages, as in Document Setup), and Include Slug Area.
+fn marks_and_bleeds_group(ui: &mut Ui, d: &mut Dialog, lang: &str, id_prefix: &str, own_bleed: Option<bool>) {
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
+    GroupBox::new(tr("Marks and Bleeds"), None).id_salt(format!("{id_prefix}_marks")).show(ui, |ui, _| {
+        match own_bleed {
+            None => check(ui, d, "bleed", &tr("Include document bleed"), true),
+            Some(facing) => {
+                check(ui, d, "bleed", &tr("Use Document Bleed Settings"), true);
+                let own = !d.b("bleed");
+                let (inside, outside) = if facing { ("Inside:", "Outside:") } else { ("Left:", "Right:") };
+                Row::new().id_salt(format!("{id_prefix}_bleed_fields")).show(ui, |ui, _| {
+                    for (key, label) in PDF_BLEED_FIELDS.into_iter().zip(["Top:", "Bottom:", inside, outside]) {
+                        FieldGroup::new(tr("Marks and Bleeds")).id_salt(format!("{id_prefix}_{key}")).show(ui, |ui, _| {
+                            field(ui, &tr(label), key, |ui| {
+                                text_chars(ui, d, key, &tr(label), own, MARK_CHARS);
+                            });
+                        });
+                    }
+                });
+                check(ui, d, "slug", &tr("Include Slug Area"), true);
+            }
+        }
+        check(ui, d, "marksCrop", &tr("Crop Marks"), true);
+        check(ui, d, "marksBleed", &tr("Bleed Marks"), true);
+        check(ui, d, "marksPageInfo", &tr("Page Information"), true);
+        // Weight and Offset side by side, each a short measure.
+        Row::new().id_salt(format!("{id_prefix}_marks_fields")).show(ui, |ui, _| {
+            FieldGroup::new(tr("Marks and Bleeds")).id_salt(format!("{id_prefix}_marks_weight")).show(ui, |ui, _| {
+                field(ui, &tr("Weight:"), "marks_weight", |ui| {
+                    text_chars(ui, d, "marksWeight", &tr("Weight:"), true, MARK_CHARS);
+                });
+            });
+            FieldGroup::new(tr("Marks and Bleeds")).id_salt(format!("{id_prefix}_marks_offset")).show(ui, |ui, _| {
+                field(ui, &tr("Offset:"), "marks_offset", |ui| {
+                    text_chars(ui, d, "marksOffset", &tr("Offset:"), true, MARK_CHARS);
+                });
+            });
+        });
+    });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Export PDF
+
+/// Export PDF: General, Compression, Marks and Bleeds, Output, Advanced and Transparency Flattener. Picking a preset fills the
+/// dependent fields; editing any other control flips the preset back to Custom.
+fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+    let presets: Vec<(String, String)> = PDF_EXPORT_PRESETS.iter().map(|p| ((*p).to_owned(), tr(p))).collect();
+    let standards = captioned(&lang, &[("none", "None"), ("x1a", "PDF/X-1a:2003"), ("x4", "PDF/X-4"), ("a2b", "PDF/A-2b")]);
+    let flatteners = captioned(&lang, &[("", "None"), ("high", "High Resolution"), ("medium", "Medium Resolution"), ("low", "Low Resolution")]);
+    let layouts = app.session.active().map(|st| st.doc.layouts()).unwrap_or_default();
+    let facing = app.session.active().is_none_or(|st| st.doc.settings.facing_pages);
+    let layout_options: Vec<(String, String)> =
+        std::iter::once(("all".to_owned(), tr("All"))).chain(layouts.iter().map(|l| (l.name.clone(), l.name.clone()))).collect();
+    // The fields as they were, to see a manual edit after the controls ran.
+    let before = d.fields.clone();
+    let mut preset_clicked = false;
+    Stack::new().id_salt("pdf_export").fill_width().show(ui, |ui, _| {
+        GroupBox::new(tr("General"), None).id_salt("pdf_export_general").show(ui, |ui, _| {
+            FieldGroup::new(tr("General")).id_salt("pdf_export_general_fields").show(ui, |ui, _| {
+                field(ui, &tr("Preset:"), "preset", |ui| {
+                    if let Some(next) = picker(ui, "preset", &tr("Preset:"), &d.s("preset"), &presets, false) {
+                        d.fields.insert("preset".into(), json!(next));
+                        apply_pdf_preset(d, &next);
+                        preset_clicked = true;
+                    }
+                });
+                field(ui, &tr("Page Range:"), "pages", |ui| {
+                    Row::new().id_salt("pdf_export_pages_row").fill_width().show(ui, |ui, _| {
+                        text(ui, d, "pages", &tr("Page Range:"), true);
+                        // Alternate layouts: one pick puts a layout's pages in the range.
+                        if layouts.len() > 1
+                            && let Some(next) = picker(ui, "layout", &tr("Layout\u{2026}"), &tr("Layout\u{2026}"), &layout_options, false)
+                        {
+                            let pages = match layouts.iter().find(|l| l.name == next) {
+                                Some(l) => format!("{}-{}", l.start.saturating_add(1), l.end),
+                                None => "all".to_owned(),
+                            };
+                            d.fields.insert("pages".into(), json!(pages));
+                        }
+                    });
+                });
+            });
+            check(ui, d, "spreads", &tr("Spreads"), true);
+        });
+        GroupBox::new(tr("Compression"), None).id_salt("pdf_export_compression").show(ui, |ui, _| {
+            for (class, caption) in PDF_IMAGE_CLASSES {
+                GroupBox::new(tr(caption), None).id_salt(format!("pdf_export_{class}_images")).show(ui, |ui, _| {
+                    // Each control's name starts with its visible label and ends with the class, so the three
+                    // classes' controls tell apart.
+                    let named = |label: &str| format!("{} {}", tr(label), tr(caption));
+                    let downsample = format!("{class}Downsample");
+                    let on = d.s(&downsample) != "none";
+                    FieldGroup::new(tr(caption)).id_salt(format!("pdf_export_{class}_fields")).show(ui, |ui, _| {
+                        field(ui, &tr("Downsampling:"), &format!("{class}_downsample"), |ui| {
+                            select(ui, d, &downsample, &named("Downsampling:"), &choices::<Downsample>(&lang, Downsample::IDS), true);
+                        });
+                        field(ui, &tr("Resolution (ppi):"), &format!("{class}_ppi"), |ui| {
+                            text_chars_named(ui, d, &format!("{class}Ppi"), &named("Resolution (ppi):"), on, PPI_CHARS, true);
+                        });
+                        field(ui, &tr("For images above (ppi):"), &format!("{class}_above"), |ui| {
+                            text_chars_named(ui, d, &format!("{class}Above"), &named("For images above (ppi):"), on, PPI_CHARS, true);
+                        });
+                        if class != "mono" {
+                            let compression = format!("{class}Compression");
+                            field(ui, &tr("Compression:"), &format!("{class}_compression"), |ui| {
+                                let codecs = choices::<ImageCodec>(&lang, &["auto", "jpeg", "zip"]);
+                                select(ui, d, &compression, &named("Compression:"), &codecs, true);
+                            });
+                            let jpeg = d.s(&compression) != "zip";
+                            field(ui, &tr("Image Quality:"), &format!("{class}_quality"), |ui| {
+                                let qualities = choices::<JpegQuality>(&lang, &["maximum", "high", "medium", "low", "minimum"]);
+                                select(ui, d, &format!("{class}Quality"), &named("Image Quality:"), &qualities, jpeg);
+                            });
+                        }
+                    });
+                });
+            }
+        });
+        marks_and_bleeds_group(ui, d, &lang, "pdf_export", Some(facing));
+        GroupBox::new(tr("Output"), None).id_salt("pdf_export_output").show(ui, |ui, _| {
+            FieldGroup::new(tr("Output")).id_salt("pdf_export_output_fields").show(ui, |ui, _| {
+                field(ui, &tr("Color Conversion:"), "color_conversion", |ui| {
+                    select(ui, d, "colorConversion", &tr("Color Conversion:"), &captioned(&lang, &PDF_COLOR_CONVERSIONS), true);
+                });
+                // The destination is greyed out without a conversion.
+                let converting = d.s("colorConversion") != "none" && !d.s("colorConversion").is_empty();
+                field(ui, &tr("Destination:"), "destination", |ui| {
+                    // The working CMYK once, first; then the other CMYK profiles the colour settings know.
+                    let working_cmyk = designcraft_color::cms::active_settings().cmyk;
+                    let working = format!("{} ({working_cmyk})", tr("Working CMYK"));
+                    let destinations: Vec<(String, String)> = std::iter::once((String::new(), working))
+                        .chain(
+                            designcraft_color::cms::profiles()
+                                .into_iter()
+                                .filter(|p| p.kind == designcraft_color::cms::ProfileKind::Cmyk && p.name != working_cmyk)
+                                .map(|p| (p.name.clone(), p.name)),
+                        )
+                        .collect();
+                    select(ui, d, "destination", &tr("Destination:"), &destinations, converting);
+                });
+            });
+            // A remembered destination that isn't loaded: said here, apart from refusals of other fields.
+            if let Some(n) = d.fields.get("destinationNote").and_then(Value::as_str) {
+                Text::new(n.to_owned()).sizing(Sizing::FillWidth).show(ui);
+            }
+        });
+        GroupBox::new(tr("Advanced"), None).id_salt("pdf_export_advanced").show(ui, |ui, _| {
+            FieldGroup::new(tr("Advanced")).id_salt("pdf_export_advanced_fields").show(ui, |ui, _| {
+                field(ui, &tr("Standard:"), "standard", |ui| select(ui, d, "standard", &tr("Standard:"), &standards, true));
+            });
+        });
+        // Spreads with transparency are rasterized at the preset's resolution.
+        GroupBox::new(tr("Transparency Flattener"), None).id_salt("pdf_export_flattener").show(ui, |ui, _| {
+            FieldGroup::new(tr("Transparency Flattener")).id_salt("pdf_export_flattener_fields").show(ui, |ui, _| {
+                field(ui, &tr("Preset:"), "flatten", |ui| select(ui, d, "flatten", &tr("Preset:"), &flatteners, true));
+            });
+            check(ui, d, "tagged", &tr("Tagged PDF"), true);
+        });
+        if let Some(st) = d.fields.get("status").filter(|st| Some(*st) != d.fields.get("destinationNote")).and_then(Value::as_str) {
+            Text::new(st.to_owned()).show(ui);
+        }
+    });
+    // Any edit other than picking a preset means the settings are no longer that preset.
+    if !preset_clicked && d.fields != before {
+        d.fields.insert("preset".into(), json!("Custom"));
+    }
+    // The note about a destination that isn't loaded goes when another destination is picked or the conversion is
+    // turned off; a refusal of other fields doesn't touch it.
+    let converting = !matches!(d.s("colorConversion").as_str(), "" | "none");
+    let turned_off = !converting && d.fields.get("colorConversion") != before.get("colorConversion");
+    if (turned_off || d.fields.get("destination") != before.get("destination"))
+        && let Some(note) = d.fields.remove("destinationNote")
+        && d.fields.get("status") == Some(&note)
+    {
+        d.fields.remove("status");
+        d.announce_status = false;
+    }
+    // A refusal of the Compression fields goes once they can be exported.
+    if d.fields.contains_key("status") && d.fields.get("status") != d.fields.get("destinationNote") && pdf_images_error(d, &lang).is_none() {
+        d.fields.remove("status");
+        d.announce_status = false;
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// EPUB Export Options
+
+fn epub_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+    let styles: Vec<(String, String)> = app
+        .session
+        .active()
+        .map(|st| {
+            st.doc.styles.paragraph.iter().map(|s| s.name.clone()).filter(|n| n != designcraft_doc::NO_PARA_STYLE).map(|n| (n.clone(), n)).collect()
+        })
+        .unwrap_or_default();
+    let mut choose = false;
+    Stack::new().id_salt("epub_export").fill_width().show(ui, |ui, _| {
+        check(ui, d, "split", &tr("Split Document"), true);
+        let split = d.b("split");
+        let mode = if d.s("mode") == "exportTags" { "exportTags" } else { "style" };
+        let style_before = d.s("style");
+        // The options sit under Split Document, and the paragraph style menu beside the first, dimmed with it.
+        let shown = RadioGroup::new(tr("Split Document"), Bind::given(mode.to_owned())).id_salt("epub_split_mode").show(ui, |ui, _| {
+            Stack::new().id_salt("epub_split_modes").indent(1).show(ui, |ui, _| {
+                Row::new().id_salt("epub_split_style_row").show(ui, |ui, _| {
+                    Radio::new("style".to_owned()).label(tr("Single Paragraph Style")).id_salt("epub_split_style_radio").enabled(split).show(ui);
+                    select(ui, d, "style", &tr("Paragraph Style:"), &styles, split);
+                });
+                Radio::new("exportTags".to_owned())
+                    .label(tr("Based on Paragraph Style Export Tags"))
+                    .id_salt("epub_split_tags_radio")
+                    .enabled(split)
+                    .show(ui);
+            });
+        });
+        if let Some(next) = shown.output.events.landed().filter(|next| *next != mode).cloned() {
+            d.fields.insert("mode".into(), json!(next));
+        }
+        // Picking a style splits at that style.
+        if d.s("style") != style_before {
+            d.fields.insert("mode".into(), json!("style"));
+        }
+        // The cover: the first page rendered, or an image file (PNG or JPEG) named here.
+        field(ui, &tr("Cover Image:"), "cover", |ui| {
+            Row::new().id_salt("epub_cover_row").fill_width().show(ui, |ui, _| {
+                text(ui, d, "coverImage", &tr("Cover Image:"), true);
+                choose |= Button::new(tr("Choose\u{2026}")).id_salt("epub_cover_choose").show(ui).clicked();
+            });
+        });
+        note(ui, &tr("A PNG or JPEG file; left empty, the first page is the cover."));
+    });
+    if choose && let Err(e) = app.ask_open("coverImage", Bound::Document, set_epub_cover) {
+        app.status_error("EPUB Export Options", e);
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Print
+
+fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+    let sequences = captioned(&lang, &[("all", "All"), ("odd", "Odd Pages"), ("even", "Even Pages")]);
+    let scalings = captioned(&lang, &[("shrinkToFit", "Shrink to Fit"), ("exact", "Actual Size")]);
+    // The shared print panel's words (craft-print `PrintWords`), so moving onto it changes no caption.
+    let sides = captioned(&lang, &[("default", "Printer default"), ("off", "One-sided"), ("longEdge", "Long edge"), ("shortEdge", "Short edge")]);
+    let standards = captioned(&lang, &[("none", "None"), ("x1a", "PDF/X-1a:2003"), ("x4", "PDF/X-4")]);
+    let flatteners = captioned(&lang, &[("", "None"), ("high", "High Resolution"), ("medium", "Medium Resolution"), ("low", "Low Resolution")]);
+    let printers: Vec<(String, String)> = d
+        .fields
+        .get("printers")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(|p| (p.to_owned(), p.to_owned()))).collect())
+        .unwrap_or_default();
+    let layouts: Vec<String> = app.session.active().map(|st| st.doc.layouts().into_iter().map(|l| l.name).collect()).unwrap_or_default();
+    let ranges: Vec<(&str, &str)> =
+        [("all", "All"), ("range", "Range:")].into_iter().chain((layouts.len() > 1).then_some(("layouts", "Layouts:"))).collect();
+    // Alternate layouts: the ones to print, all unless chosen.
+    let chosen: Vec<String> = d.fields.get("layouts").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_else(|| layouts.clone());
+    let mut next_chosen = chosen.clone();
+    Stack::new().id_salt("print").fill_width().show(ui, |ui, _| {
+        FieldGroup::new(tr("Print")).id_salt("print_fields").show(ui, |ui, _| {
+            field(ui, &tr("Printer:"), "printer", |ui| {
+                if printers.is_empty() {
+                    Text::new(tr("System default")).show(ui);
+                } else if let Some(next) = picker(ui, "printer", &tr("Printer:"), &d.s("printer"), &printers, false) {
+                    d.fields.insert("printer".into(), json!(next));
+                }
+            });
+            field(ui, &tr("Copies:"), "copies", |ui| {
+                text_chars(ui, d, "copies", &tr("Copies:"), true, 6);
+            });
+        });
+        let before = d.s("range");
+        // The page range is a group of its own: its name over the options, with the range typed beside Range.
+        Section::fixed(tr("Pages:")).strength(HeaderStrength::Caption).id_salt("print_pages_section").show(ui, |ui, _| {
+            let shown = RadioGroup::new(tr("Pages:"), Bind::given(before.clone())).id_salt("print_range").show(ui, |ui, _| {
+                Stack::new().id_salt("print_ranges").show(ui, |ui, _| {
+                    for (value, caption) in &ranges {
+                        if *value == "range" {
+                            Row::new().id_salt("print_range_row").show(ui, |ui, _| {
+                                Radio::new((*value).to_owned()).label(tr(caption)).id_salt(("print_range_radio", *value)).show(ui);
+                                text_chars(ui, d, "pages", &tr("Pages:"), true, 12);
+                            });
+                        } else {
+                            Radio::new((*value).to_owned()).label(tr(caption)).id_salt(("print_range_radio", *value)).show(ui);
+                        }
+                    }
+                });
+            });
+            if let Some(next) = shown.output.events.landed().filter(|next| **next != before).cloned() {
+                d.fields.insert("range".into(), json!(next));
+            }
+        });
+        if layouts.len() > 1 {
+            let on = d.s("range") == "layouts";
+            Row::new().id_salt("print_layouts").wrap(true).show(ui, |ui, _| {
+                for name in &layouts {
+                    let checked = chosen.contains(name);
+                    let out = Checkbox::new(Bind::given(checked)).label(name.clone()).id_salt(("print_layout", name.clone())).enabled(on).show(ui);
+                    if let Some(now) = out.events.committed().copied().filter(|now| *now != checked) {
+                        if now {
+                            next_chosen.push(name.clone());
+                        } else {
+                            next_chosen.retain(|x| x != name);
+                        }
+                    }
+                }
+            });
+            d.fields.insert("layouts".into(), json!(layouts.iter().filter(|n| next_chosen.contains(n)).collect::<Vec<_>>()));
+            check(ui, d, "separateJobs", &tr("Print each layout separately"), on);
+        }
+        let spreads = d.b("spreads");
+        if spreads && d.s("sequence") != "all" {
+            d.fields.insert("sequence".into(), json!("all"));
+        }
+        FieldGroup::new(tr("Page Order")).id_salt("print_page_order").show(ui, |ui, _| {
+            field(ui, &tr("Sequence:"), "sequence", |ui| select(ui, d, "sequence", &tr("Sequence:"), &sequences, !spreads));
+        });
+        check(ui, d, "reverseOrder", &tr("Reverse Order"), true);
+        check(ui, d, "spreads", &tr("Spreads"), true);
+        if d.b("spreads") != spreads {
+            if d.b("spreads") {
+                let prev_sequence = d.s("sequence");
+                if prev_sequence != "all" {
+                    d.fields.insert("sequence".into(), json!("all"));
+                    if !prev_sequence.is_empty() {
+                        announce(ui.ctx(), tr("Sequence reset to All for spreads"), Politeness::Polite);
+                    }
+                }
+            }
+            ui.ctx().request_repaint();
+        }
+        GroupBox::new(tr("Setup"), None).id_salt("print_setup").show(ui, |ui, _| {
+            FieldGroup::new(tr("Setup")).id_salt("print_setup_fields").show(ui, |ui, _| {
+                field(ui, &tr("Scaling:"), "scaling", |ui| select(ui, d, "scaling", &tr("Scaling:"), &scalings, true));
+                field(ui, &tr("Two-sided:"), "duplex", |ui| select(ui, d, "duplex", &tr("Two-sided:"), &sides, true));
+            });
+        });
+        // Expand legacy `marks: true` into the individual checkboxes so the UI matches what
+        // confirms and unchecking them cannot resurrect the hidden flag.
+        if d.b("marks") {
+            if !(d.b("marksCrop") || d.b("marksBleed") || d.b("marksPageInfo")) {
+                for key in ["marksCrop", "marksBleed", "marksPageInfo"] {
+                    d.fields.insert(key.into(), json!(true));
+                }
+            }
+            d.fields.remove("marks");
+        }
+        marks_and_bleeds_group(ui, d, &lang, "print", None);
+        GroupBox::new(tr("Output"), None).id_salt("print_output").show(ui, |ui, _| {
+            FieldGroup::new(tr("Output")).id_salt("print_output_fields").show(ui, |ui, _| {
+                field(ui, &tr("Standard:"), "standard", |ui| select(ui, d, "standard", &tr("Standard:"), &standards, true));
+                field(ui, &tr("Transparency Flattener:"), "flatten", |ui| {
+                    select(ui, d, "flatten", &tr("Transparency Flattener:"), &flatteners, true);
+                });
+            });
+            check(ui, d, "compressImages", &tr("Compress images"), true);
+        });
+        let status = d.s("status");
+        if !status.is_empty() {
+            Text::new(tr(&status)).tone(Tone::Bad).sizing(Sizing::FillWidth).show(ui);
+        }
+    });
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::table_layout_kit as kit;
+    use super::*;
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    use std::sync::{Arc, Mutex};
+
+    const BUTTON: &[Role] = &[Role::Button];
+    const CHECK: &[Role] = &[Role::CheckBox];
+    const RADIO: &[Role] = &[Role::RadioButton];
+
+    type Writes = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
+    /// An app whose file writes are collected and whose save and open dialogs answer `path`.
+    fn app_with_files(path: &str) -> (DesignApp, Writes) {
+        let mut app = kit::app(1, false);
+        let writes: Writes = Arc::new(Mutex::new(Vec::new()));
+        let sink = writes.clone();
+        app.services.write = Some(Box::new(move |path: &str, bytes: &[u8]| {
+            sink.lock().unwrap().push((path.to_owned(), bytes.to_vec()));
+            Ok(())
+        }));
+        app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(path.to_owned())));
+        (app, writes)
+    }
+
+    /// Regression: picking a preset fills its dependent fields without turning the preset to Custom, editing any other
+    /// field does, and OK writes the PDF with the settings kept for next time.
+    #[test]
+    fn pdf_export_preset_fills_fields_then_an_edit_makes_it_custom_and_ok_writes_the_file() {
+        let (mut app, writes) = app_with_files("/tmp/designcraft-form.pdf");
+        crate::dialogs::open_pdf_export(&mut app);
+        let mut h = kit::harness_sized(app, egui::vec2(1000.0, 2400.0));
+        let _ = h.get_by_role_and_label(Role::Dialog, "Export PDF");
+        kit::pick(&mut h, "Preset:", "PDF/X-4");
+        let d = kit::draft(&h);
+        assert_eq!((d.s("preset"), d.s("standard"), d.b("marksCrop")), ("PDF/X-4".to_owned(), "x4".to_owned(), true));
+        kit::click(&mut h, CHECK, "Tagged PDF", 0);
+        assert_eq!(kit::draft(&h).s("preset"), "Custom", "an edit leaves the preset");
+        assert_eq!(kit::draft(&h).s("standard"), "x4");
+        kit::click(&mut h, BUTTON, "OK", 0);
+        h.state_mut().settle_dialogs();
+        let got = writes.lock().unwrap();
+        assert_eq!(got.len(), 1, "one file is written");
+        assert!(got[0].1.starts_with(b"%PDF"));
+        drop(got);
+        let kept = &h.state().ui.pdf_export;
+        assert_eq!((kept.standard.as_str(), kept.tagged), ("x4", false));
+    }
+
+    /// Export PDF › Compression edits each class's fields in the draft: every control is named by its label and its class,
+    /// ZIP greys the quality out, no downsampling greys the resolutions out, and an unreadable resolution keeps the dialog
+    /// open with the reason shown until it is corrected, writing nothing.
+    #[test]
+    fn pdf_export_compression_classes_edit_the_draft_and_refuse_an_unreadable_resolution() {
+        let (mut app, writes) = app_with_files("/tmp/designcraft-compression.pdf");
+        crate::dialogs::open_pdf_export(&mut app);
+        // Tall enough for every group without scrolling.
+        let mut h = kit::harness_sized(app, egui::vec2(1000.0, 2400.0));
+        let _ = h.get_by_role_and_label(Role::Dialog, "Export PDF");
+        // The accessibility tree names each class's controls; mono has no compression.
+        for class in ["Color Images", "Grayscale Images", "Monochrome Images"] {
+            for label in ["Downsampling:", "Resolution (ppi):", "For images above (ppi):"] {
+                let name = format!("{label} {class}");
+                assert_eq!(h.query_all_by_label(name.as_str()).count(), 1, "{name}");
+            }
+        }
+        for label in ["Compression:", "Image Quality:"] {
+            assert_eq!(h.query_all_by_label(format!("{label} Color Images").as_str()).count(), 1);
+            assert_eq!(h.query_all_by_label(format!("{label} Grayscale Images").as_str()).count(), 1);
+            assert_eq!(h.query_all_by_label(format!("{label} Monochrome Images").as_str()).count(), 0);
+        }
+        // Grayscale: JPEG with its quality, then ZIP, which greys the quality out.
+        kit::pick(&mut h, "Compression: Grayscale Images", "JPEG");
+        assert_eq!(kit::draft(&h).s("grayCompression"), "jpeg");
+        assert_eq!(kit::draft(&h).s("preset"), "Custom", "an edit leaves the preset");
+        kit::pick(&mut h, "Image Quality: Grayscale Images", "Low");
+        assert_eq!(kit::draft(&h).s("grayQuality"), "low");
+        assert!(!kit::disabled(&h, &[Role::ComboBox], "Image Quality: Grayscale Images", 0));
+        kit::pick(&mut h, "Compression: Grayscale Images", "ZIP");
+        assert_eq!(kit::draft(&h).s("grayCompression"), "zip");
+        assert!(kit::disabled(&h, &[Role::ComboBox], "Image Quality: Grayscale Images", 0));
+        assert!(!kit::disabled(&h, &[Role::ComboBox], "Image Quality: Color Images", 0));
+        // Monochrome without downsampling: only its resolutions are greyed out.
+        kit::pick(&mut h, "Downsampling: Monochrome Images", "No downsampling");
+        assert_eq!(kit::draft(&h).s("monoDownsample"), "none");
+        assert!(kit::disabled(&h, kit::FIELD, "Resolution (ppi): Monochrome Images", 0));
+        assert!(kit::disabled(&h, kit::FIELD, "For images above (ppi): Monochrome Images", 0));
+        assert!(!kit::disabled(&h, kit::FIELD, "Resolution (ppi): Color Images", 0));
+        // An unreadable resolution keeps the dialog open.
+        kit::type_and_commit(&mut h, "Resolution (ppi): Color Images", 0, "x");
+        assert_eq!(kit::draft(&h).s("colorPpi"), "x");
+        kit::click(&mut h, BUTTON, "OK", 0);
+        h.state_mut().settle_dialogs();
+        kit::steps(&mut h, 3);
+        let reason = kit::draft(&h).s("status");
+        assert!(reason.starts_with("Color Images"), "{reason}");
+        assert!(kit::shows(&h, &reason), "the reason is shown");
+        assert!(writes.lock().unwrap().is_empty(), "nothing is written");
+        // Corrected, the reason goes.
+        kit::type_and_commit(&mut h, "Resolution (ppi): Color Images", 0, "300");
+        kit::steps(&mut h, 3);
+        assert_eq!(kit::draft(&h).s("status"), "");
+        assert!(!kit::shows(&h, &reason), "the reason is gone");
+    }
+
+    /// Regression: the note about a remembered destination that isn't loaded is shown beside a refused resolution, stays
+    /// once the resolution is corrected, and goes when the conversion is turned off.
+    #[test]
+    fn pdf_export_destination_note_outlasts_a_corrected_resolution() {
+        let (mut app, writes) = app_with_files("/tmp/designcraft-destination.pdf");
+        app.ui.pdf_export.destination = "Gone CMYK".into();
+        app.ui.pdf_export.color_conversion = "destination".into();
+        crate::dialogs::open_pdf_export(&mut app);
+        let note = app.ui.dialog.as_ref().unwrap().s("destinationNote");
+        assert!(note.contains("Gone CMYK"), "{note}");
+        let mut h = kit::harness_sized(app, egui::vec2(1000.0, 2400.0));
+        let _ = h.get_by_role_and_label(Role::Dialog, "Export PDF");
+        assert!(kit::shows(&h, &note), "the note is shown");
+        kit::type_and_commit(&mut h, "Resolution (ppi): Color Images", 0, "x");
+        kit::click(&mut h, BUTTON, "OK", 0);
+        h.state_mut().settle_dialogs();
+        kit::steps(&mut h, 3);
+        let reason = kit::draft(&h).s("status");
+        assert!(reason.starts_with("Color Images"), "{reason}");
+        assert!(kit::shows(&h, &reason) && kit::shows(&h, &note), "the refusal and the note are both shown");
+        assert!(writes.lock().unwrap().is_empty(), "nothing is written");
+        kit::type_and_commit(&mut h, "Resolution (ppi): Color Images", 0, "300");
+        kit::steps(&mut h, 3);
+        assert!(!kit::shows(&h, &reason), "the reason is gone");
+        assert!(kit::shows(&h, &note), "the note stays while the working CMYK is still used");
+        kit::pick(&mut h, "Color Conversion:", "No Color Conversion");
+        kit::steps(&mut h, 3);
+        assert!(!kit::shows(&h, &note), "without a conversion the note goes");
+    }
+
+    /// Regression: EPUB Export Options keeps Split Document and its mode in the same fields, Choose… puts the picked image
+    /// into Cover Image, and OK stores the split as one undo step.
+    #[test]
+    fn epub_export_split_and_cover_picker() {
+        let (mut app, _writes) = app_with_files("/tmp/designcraft-cover.png");
+        app.session.execute("style.paragraph.create", &json!({"name": "Chapter"})).unwrap();
+        crate::menus::activate(&mut app, "app.exportEpub", &Value::Null);
+        let mut h = kit::harness(app);
+        let _ = h.get_by_role_and_label(Role::Dialog, "EPUB Export Options");
+        kit::click(&mut h, CHECK, "Split Document", 0);
+        kit::pick(&mut h, "Paragraph Style:", "Chapter");
+        assert_eq!((kit::draft(&h).b("split"), kit::draft(&h).s("style")), (true, "Chapter".to_owned()));
+        kit::click(&mut h, RADIO, "Based on Paragraph Style Export Tags", 0);
+        assert_eq!(kit::draft(&h).s("mode"), "exportTags");
+        kit::click(&mut h, BUTTON, "Choose\u{2026}", 0);
+        h.state_mut().settle_dialogs();
+        assert_eq!(kit::draft(&h).s("coverImage"), "/tmp/designcraft-cover.png", "the picked file is the cover");
+        kit::type_and_commit(&mut h, "Cover Image:", 0, "cover.png");
+        assert_eq!(kit::draft(&h).s("coverImage"), "cover.png", "the field can be typed over");
+    }
+
+    /// Regression: Print keeps the printer, copies, page range, sequence, scaling, marks, bleed and output flags in the
+    /// draft, forwards them to `file.print`, and shows why a print failed.
+    #[test]
+    fn print_edits_the_draft_and_shows_a_refusal() {
+        let mut app = kit::app(4, false);
+        crate::dialogs::open_print(&mut app);
+        let mut h = kit::harness(app);
+        let _ = h.get_by_role_and_label(Role::Dialog, "Print");
+        kit::type_and_commit(&mut h, "Copies:", 0, "2");
+        kit::click(&mut h, RADIO, "Range:", 0);
+        kit::type_and_commit(&mut h, "Pages:", 0, "1-3");
+        kit::pick(&mut h, "Sequence:", "Odd Pages");
+        kit::click(&mut h, CHECK, "Reverse Order", 0);
+        kit::pick(&mut h, "Scaling:", "Actual Size");
+        kit::click(&mut h, CHECK, "Include document bleed", 0);
+        kit::click(&mut h, CHECK, "Crop Marks", 0);
+        kit::click(&mut h, CHECK, "Page Information", 0);
+        kit::type_and_commit(&mut h, "Weight:", 0, "0.5 pt");
+        kit::type_and_commit(&mut h, "Offset:", 0, "8 pt");
+        kit::pick(&mut h, "Two-sided:", "Short edge");
+        kit::pick(&mut h, "Standard:", "PDF/X-4");
+        kit::pick(&mut h, "Transparency Flattener:", "Medium Resolution");
+        kit::click(&mut h, CHECK, "Compress images", 0);
+
+        let d = kit::draft(&h);
+        assert_eq!(
+            (d.s("copies"), d.s("range"), d.s("pages"), d.s("sequence"), d.b("reverseOrder"), d.s("scaling")),
+            ("2".to_owned(), "range".to_owned(), "1-3".to_owned(), "odd".to_owned(), true, "exact".to_owned())
+        );
+        assert_eq!(
+            (d.b("bleed"), d.b("marksCrop"), d.b("marksBleed"), d.b("marksPageInfo"), d.s("standard"), d.s("flatten"), d.b("compressImages")),
+            (true, true, false, true, "x4".to_owned(), "medium".to_owned(), true)
+        );
+
+        let params = crate::dialogs::print_params(d);
+        assert_eq!(params["sequence"], "odd");
+        assert_eq!(params["reverseOrder"], true);
+        assert_eq!(params["scaling"], "exact");
+        assert_eq!(params["duplex"], "shortEdge");
+        assert_eq!(params["marks"], json!({"crop": true, "bleed": false, "pageInfo": true, "weight": 0.5, "offset": 8.0}));
+        assert_eq!(params["bleed"], true);
+        assert_eq!(params["standard"], "x4");
+        assert_eq!(params["flatten"], "medium");
+        assert_eq!(params["compressImages"], true);
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut dry_params = params;
+            dry_params["dryRun"] = json!(true);
+            let res = h.state_mut().session.execute("file.print", &dry_params).unwrap();
+            assert_eq!(res["pages"], 2, "odd pages in 1-3 are pages 1 and 3");
+            assert!(res["bytes"].as_u64().unwrap() > 500);
+            let command: Vec<&str> = res["command"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+            assert!(
+                command.contains(&"fit-to-page=false") || command.contains(&"scaling=exact"),
+                "Actual Size scaling must reach craft-print: {command:?}"
+            );
+            assert!(command.iter().any(|c| c.ends_with("two-sided-short-edge")), "the Two-sided choice must reach craft-print: {command:?}");
+        }
+
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("status".into(), json!("No printer is available"));
+        kit::steps(&mut h, 3);
+        let _ = h.get_by_label("No printer is available");
+        kit::click(&mut h, BUTTON, "Cancel", 0);
+        assert!(h.state().ui.dialog.is_none());
+    }
+
+    /// Regression: legacy `marks: true` still works on untouched automation drafts, and once shown
+    /// in the Print dialog it expands into the individual checkboxes so unchecking them sticks.
+    #[test]
+    fn print_legacy_marks_normalizes_in_ui_and_keeps_untouched_fallback() {
+        let mut app = kit::app(1, false);
+        crate::dialogs::open_print(&mut app);
+        app.ui.dialog.as_mut().unwrap().fields.insert("marks".into(), json!(true));
+        assert_eq!(
+            crate::dialogs::print_params(app.ui.dialog.as_ref().unwrap())["marks"],
+            json!({"crop": true, "bleed": true, "pageInfo": true, "weight": 0.25, "offset": 6.0})
+        );
+
+        let mut h = kit::harness(app);
+        let _ = h.get_by_role_and_label(Role::Dialog, "Print");
+        let d = kit::draft(&h);
+        assert_eq!((d.b("marksCrop"), d.b("marksBleed"), d.b("marksPageInfo"), d.b("marks")), (true, true, true, false));
+
+        kit::click(&mut h, CHECK, "Crop Marks", 0);
+        kit::click(&mut h, CHECK, "Bleed Marks", 0);
+        kit::click(&mut h, CHECK, "Page Information", 0);
+        let marks = crate::dialogs::print_params(kit::draft(&h))["marks"].clone();
+        assert_eq!(marks["crop"], false);
+        assert_eq!(marks["bleed"], false);
+        assert_eq!(marks["pageInfo"], false);
+    }
+
+    /// A draft's boolean or number reaches `file.print` as it is, and null or empty choices take the defaults.
+    #[test]
+    fn print_params_pass_non_string_choices_through() {
+        let mut app = kit::app(1, false);
+        crate::dialogs::open_print(&mut app);
+        let d = app.ui.dialog.as_mut().unwrap();
+        d.fields.insert("flatten".into(), json!(150));
+        d.fields.insert("standard".into(), Value::Null);
+        d.fields.insert("sequence".into(), json!(""));
+        let params = crate::dialogs::print_params(app.ui.dialog.as_ref().unwrap());
+        assert_eq!((&params["flatten"], &params["standard"], &params["sequence"]), (&json!(150), &json!("none"), &json!("all")));
+        app.ui.dialog.as_mut().unwrap().fields.insert("flatten".into(), json!(false));
+        assert_eq!(crate::dialogs::print_params(app.ui.dialog.as_ref().unwrap())["flatten"], json!(false));
+    }
+
+    /// Mark weight or offset text that is no measure keeps the Print dialog open with the reason.
+    #[test]
+    fn print_refuses_a_mark_weight_that_is_not_a_measure() {
+        let mut app = kit::app(1, false);
+        crate::dialogs::open_print(&mut app);
+        let d = app.ui.dialog.as_mut().unwrap();
+        d.fields.insert("marksCrop".into(), json!(true));
+        d.fields.insert("marksWeight".into(), json!("abc"));
+        assert!(crate::dialogs::confirm(&mut app).is_err());
+        let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+        assert!(!d.s("status").is_empty());
+    }
+
+    /// Clicks the control named `label` of `role` and collects all live-region announcements emitted during the click
+    /// and its settle frames.
+    fn click_announcements(h: &mut egui_kittest::Harness<'_, DesignApp>, role: Role, label: &str) -> Vec<String> {
+        let _ = craft_ui::runtime::frame::take_output(&h.ctx);
+        let at = h.get_by_role_and_label(role, label).rect().center();
+        let mut out = Vec::new();
+        kit::event(h, egui::Event::PointerMoved(at));
+        out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+        for pressed in [true, false] {
+            kit::event(h, egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+        }
+        for _ in 0..3 {
+            kit::steps(h, 1);
+            out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+        }
+        out
+    }
+
+    /// Regression (#4097): enabling Spreads disables Sequence, resets it to All with a live-region
+    /// announcement, and reports the printed sheet count rather than the underlying single-page count.
+    #[test]
+    fn print_spreads_disables_sequence_and_reports_sheet_count() {
+        let mut app = kit::app(4, true);
+        crate::dialogs::open_print(&mut app);
+        // Even before the first UI pass, print_params keeps spreads consistent with sequence="all".
+        {
+            let d = app.ui.dialog.as_mut().unwrap();
+            d.fields.insert("spreads".into(), json!(true));
+            d.fields.insert("sequence".into(), json!("odd"));
+            assert_eq!(crate::dialogs::print_params(d)["sequence"], "all");
+            d.fields.insert("spreads".into(), json!(false));
+            d.fields.insert("sequence".into(), json!("all"));
+        }
+
+        let mut h = kit::harness(app);
+        let _ = h.get_by_role_and_label(Role::Dialog, "Print");
+        assert!(!kit::disabled(&h, &[Role::ComboBox], "Sequence:", 0));
+        kit::pick(&mut h, "Sequence:", "Odd Pages");
+        assert_eq!(kit::draft(&h).s("sequence"), "odd");
+
+        let announced = click_announcements(&mut h, Role::CheckBox, "Spreads");
+        assert_eq!(announced, vec!["Sequence reset to All for spreads".to_owned()], "resetting Sequence away from focus must be announced once");
+        kit::steps(&mut h, 1);
+        assert!(craft_ui::runtime::frame::take_output(&h.ctx).announcements.is_empty(), "later renders must not re-announce");
+        assert!(kit::disabled(&h, &[Role::ComboBox], "Sequence:", 0), "Sequence must be disabled while Spreads is on");
+        assert_eq!(kit::draft(&h).s("sequence"), "all");
+        let params = crate::dialogs::print_params(kit::draft(&h));
+        assert_eq!((&params["spreads"], &params["sequence"]), (&json!(true), &json!("all")));
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut dry_params = params;
+            dry_params["dryRun"] = json!(true);
+            let res = h.state_mut().session.execute("file.print", &dry_params).unwrap();
+            assert_eq!(res["pages"], 3, "4 facing pages print as 3 spreads");
+        }
+
+        let uncheck_announced = click_announcements(&mut h, Role::CheckBox, "Spreads");
+        assert!(uncheck_announced.is_empty(), "unchecking Spreads must not announce a reset");
+        assert!(!kit::disabled(&h, &[Role::ComboBox], "Sequence:", 0), "Sequence is active again when Spreads is off");
+
+        let noop_announced = click_announcements(&mut h, Role::CheckBox, "Spreads");
+        assert!(noop_announced.is_empty(), "enabling Spreads when Sequence is already All must not announce a reset");
+    }
+}

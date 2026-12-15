@@ -28,7 +28,7 @@ use krilla::surface::Surface;
 use krilla::tagging::{Artifact, ArtifactType, ContentTag, SpanTag};
 use krilla::text::{Font, GlyphId, KrillaGlyph};
 
-use crate::export::{Exporter, solid_fill, tf, to_path};
+use crate::export::{Exporter, ParaTag, solid_fill, tf, to_path};
 
 impl Exporter<'_> {
     /// A text run's paint: solid, or a gradient spanning the frame's box (`area`, text space),
@@ -87,6 +87,19 @@ fn run_end(ft: &FrameText, gs: &[PlacedGlyph], i: usize) -> usize {
         j += 1;
     }
     j
+}
+
+/// End of the run `i..j` of `gs` (glyphs of `text`) while tagging: list labels stay in runs of
+/// their own (for `Lbl`), and an anchored object's mark is a run of its own so the story of a
+/// text frame anchored there can go between the text before and after it in the structure tree.
+fn tagged_run_end(gs: &[PlacedGlyph], i: usize, j: usize, text: &str) -> usize {
+    let Some(first) = gs.get(i) else { return j };
+    if first.list_label {
+        return (i + 1..j).find(|&k| gs.get(k).is_some_and(|g| !g.list_label)).unwrap_or(j);
+    }
+    let mark =
+        |k: usize| gs.get(k).filter(|g| !g.list_label).and_then(|g| text.get(g.byte..)).is_some_and(|t| t.starts_with(designcraft_doc::OBJECT_MARK));
+    if mark(i) { i + 1 } else { (i + 1..j).find(|&k| gs.get(k).is_some_and(|g| g.list_label) || mark(k)).unwrap_or(j) }
 }
 
 /// Clusters of several glyphs (a base and its marks, as in pointed Hebrew) map glyph by glyph
@@ -180,13 +193,24 @@ fn text_rules(cs: &ComposedStory, ft: &FrameText, underline: bool) -> Vec<(desig
 }
 
 impl Exporter<'_> {
-    pub(crate) fn font(&mut self, face: &FontFace) -> Option<Font> {
+    /// The subset for one spelling mode. All Caps can map a lowercase source to the same glyph
+    /// an ordinary run maps to lowercase; separate subsets keep each ToUnicode map unambiguous.
+    pub(crate) fn font(&mut self, face: &FontFace, all_caps: bool) -> Option<Font> {
         self.fonts
-            .entry(face.id())
+            .entry((face.id(), all_caps))
             .or_insert_with(|| {
                 // Keep the existing outline fallback and warning when embedding fails.
                 let variations = face.is_variable().then_some(face.coords.as_slice());
-                craft_pdf::write::font(face.data(), face.index(), variations)
+                // Krilla deduplicates Font handles by SFNT metadata, including data length.
+                // Legal zero padding after the tables gives All Caps a distinct subset identity
+                // without changing a glyph, metric or name.
+                let padded = all_caps.then(|| {
+                    let mut data = face.data().to_vec();
+                    data.extend_from_slice(&[0; 4]);
+                    data
+                });
+                let data = padded.as_deref().unwrap_or_else(|| face.data());
+                craft_pdf::write::font(data, face.index(), variations)
                     .inspect_err(|error| log::warn!("PDF font `{} {}` could not be embedded: {error}", face.family, face.style))
                     .ok()
             })
@@ -222,13 +246,15 @@ impl Exporter<'_> {
 
     /// A glyph run, tagged under its paragraph while a story is being tagged.
     fn tagged_run(&mut self, s: &mut Surface, cs: &ComposedStory, gs: &[PlacedGlyph], baseline: f64, story: &str) {
+        let Some(g0) = gs.first() else { return };
         match self.tag_story {
             Some(sid) => {
-                let pi = self.doc.story(sid).map_or(0, |st| st.para_at(gs[0].byte.min(st.len())));
+                let pi = self.doc.story(sid).map_or(0, |st| st.para_at(g0.byte.min(st.len())));
+                let first = gs.iter().map(|g| g.byte).min().unwrap_or(0);
                 let id = s.start_tagged(ContentTag::Span(SpanTag::empty()));
                 self.run(s, cs, gs, baseline, story);
                 s.end_tagged();
-                self.para_tags.entry((sid, pi)).or_default().push(id);
+                self.para_tags.entry((sid, pi)).or_default().push(ParaTag { first, id, list_label: g0.list_label });
             }
             None => self.run(s, cs, gs, baseline, story),
         }
@@ -257,21 +283,22 @@ impl Exporter<'_> {
                 continue;
             }
             let j = run_end(ft, gs, i);
+            let j = if self.tag_story.is_some() { tagged_run_end(gs, i, j, story) } else { j };
             self.tagged_run(s, cs, &gs[i..j], l.baseline, story);
             i = j;
         }
     }
 
-    /// The frame's text. With `objects` (the frame text space → page transform and the page),
-    /// the frame's anchored objects are drawn too, over its paragraph shading and under its text;
-    /// returns whether they were.
+    /// The frame's text. With `objects` (the frame text space → page transform, the page and the
+    /// frame's story), the frame's anchored objects are drawn too, over its paragraph shading and
+    /// under its text; returns whether they were.
     pub(crate) fn frame_text(
         &mut self,
         s: &mut Surface,
         cs: &ComposedStory,
         ft: &FrameText,
         story: &str,
-        objects: Option<(Affine, Option<usize>)>,
+        objects: Option<(Affine, Option<usize>, designcraft_doc::StoryId)>,
     ) -> bool {
         // Paragraph shading and rules under the text.
         self.as_artifact(s, |me, s| {
@@ -293,9 +320,9 @@ impl Exporter<'_> {
         // Anchored objects under the text (as InDesign draws them): a picture whose frame reaches
         // into the next line doesn't hide that line. Objects keep their page-space transforms.
         let drawn = match objects {
-            Some((xf, page)) if xf.determinant().abs() > 1e-12 => {
+            Some((xf, page, sid)) if xf.determinant().abs() > 1e-12 => {
                 s.push_transform(&tf(xf.inverse()));
-                self.frame_objects(s, ft, xf, page);
+                self.frame_objects(s, ft, sid, xf, page);
                 s.pop();
                 true
             }
@@ -370,70 +397,92 @@ impl Exporter<'_> {
                 }
             }
             for c in &t.cells {
+                if !c.diagonals_in_front {
+                    self.cell_diagonals(s, c);
+                }
                 self.table_cell(s, c);
+                if c.diagonals_in_front {
+                    self.cell_diagonals(s, c);
+                }
             }
             for seg in &t.strokes {
-                let st = &seg.stroke;
-                let Some(col) = self.swatch_color(&st.color, st.tint) else { continue };
-                let kind = self.doc.stroke_kind(&st.kind);
-                let mut bp = BezPath::new();
-                bp.move_to(seg.a);
-                bp.line_to(seg.b);
-                let Some(p) = to_path(&bp) else { continue };
-                // Butt-ended fills close the table's corners the way square caps do.
-                let (ca, cb) = t.corner_capped(seg);
-                let mut capped = BezPath::new();
-                capped.move_to(ca);
-                capped.line_to(cb);
-                let Some(cp) = to_path(&capped) else { continue };
-                // Gap colour under dashes, dots and stripes: the whole edge, solid.
-                if !matches!(kind, designcraft_doc::StrokeType::Solid)
-                    && st.gap_color != designcraft_color::swatch::NONE
-                    && let Some(gap) = self.swatch_color(&st.gap_color, st.gap_tint)
-                {
-                    s.set_fill(None);
-                    s.set_stroke(Some(Stroke {
-                        paint: gap.into(),
-                        width: st.weight as f32,
-                        line_cap: krilla::paint::LineCap::Butt,
-                        ..Default::default()
-                    }));
-                    s.draw_path(&cp);
-                    s.set_stroke(None);
-                }
-                // Stripes, wavy and hash types are fills along the edge.
-                if let Some(o) = kind.outline(&capped, st.weight, 0.05)
-                    && let Some(op) = to_path(&o)
-                {
-                    s.set_stroke(None);
-                    s.set_fill(Some(solid_fill(col, 1.0)));
-                    s.draw_path(&op);
-                    s.set_fill(None);
-                    continue;
-                }
-                let (cap, dash) = match &kind {
-                    designcraft_doc::StrokeType::Dashed { pattern }
-                        if designcraft_doc::StrokeType::expandable_dashes(pattern, seg.a.distance(seg.b)) =>
-                    {
-                        let mut pat: Vec<f32> = pattern.iter().map(|v| v.max(0.0) as f32).collect();
-                        if pat.len() % 2 == 1 {
-                            pat.extend(pat.clone());
-                        }
-                        (krilla::paint::LineCap::Butt, Some(krilla::paint::StrokeDash { array: pat, offset: 0.0 }))
-                    }
-                    designcraft_doc::StrokeType::Dotted
-                        if designcraft_doc::StrokeType::expandable_dashes(&[0.0, st.weight * 2.0], seg.a.distance(seg.b)) =>
-                    {
-                        (krilla::paint::LineCap::Round, Some(krilla::paint::StrokeDash { array: vec![0.0, (st.weight * 2.0) as f32], offset: 0.0 }))
-                    }
-                    _ => (krilla::paint::LineCap::Square, None),
-                };
-                s.set_fill(None);
-                s.set_stroke(Some(Stroke { paint: col.into(), width: st.weight as f32, line_cap: cap, dash, ..Default::default() }));
-                s.draw_path(&p);
-                s.set_stroke(None);
+                self.cell_stroke(s, seg, t.corner_capped(seg));
             }
         }
+    }
+
+    /// A cell's diagonal lines, clipped to the cell so their caps stay inside it.
+    fn cell_diagonals(&mut self, s: &mut Surface, c: &designcraft_compose::PlacedCell) {
+        if c.diagonals.is_empty() {
+            return;
+        }
+        let Some(clip) = to_path(&c.rect.to_path(0.1)) else { return };
+        s.push_clip_path(&clip, &krilla::paint::FillRule::NonZero);
+        for seg in &c.diagonals {
+            self.cell_stroke(s, seg, (seg.a, seg.b));
+        }
+        s.pop();
+    }
+
+    /// One cell edge or diagonal: the gap color, then the stroke type. `capped` holds the ends the
+    /// butt-ended fills (stripes, wavy, hash, the gap color) run between.
+    fn cell_stroke(&mut self, s: &mut Surface, seg: &designcraft_compose::StrokeSeg, capped: (designcraft_geom::Point, designcraft_geom::Point)) {
+        let st = &seg.stroke;
+        let Some(col) = self.swatch_color(&st.color, st.tint) else { return };
+        let kind = self.doc.stroke_kind(&st.kind);
+        let mut bp = BezPath::new();
+        bp.move_to(seg.a);
+        bp.line_to(seg.b);
+        let Some(p) = to_path(&bp) else { return };
+        // Butt-ended fills close the table's corners the way square caps do.
+        let (ca, cb) = capped;
+        let mut capped = BezPath::new();
+        capped.move_to(ca);
+        capped.line_to(cb);
+        let Some(cp) = to_path(&capped) else { return };
+        // Gap colour under dashes, dots and stripes: the whole edge, solid.
+        if !matches!(kind, designcraft_doc::StrokeType::Solid)
+            && st.gap_color != designcraft_color::swatch::NONE
+            && let Some(gap) = self.swatch_color(&st.gap_color, st.gap_tint)
+        {
+            s.set_fill(None);
+            s.set_stroke(Some(Stroke { paint: gap.into(), width: st.weight as f32, line_cap: krilla::paint::LineCap::Butt, ..Default::default() }));
+            s.draw_path(&cp);
+            s.set_stroke(None);
+        }
+        // Stripes, wavy and hash types are fills along the edge.
+        if let Some(o) = kind.outline(&capped, st.weight, 0.05)
+            && let Some(op) = to_path(&o)
+        {
+            s.set_stroke(None);
+            s.set_fill(Some(solid_fill(col, 1.0)));
+            s.draw_path(&op);
+            s.set_fill(None);
+            return;
+        }
+        let len = seg.a.distance(seg.b);
+        let expandable = |p: &[f64]| designcraft_doc::StrokeType::expandable_dashes(p, len);
+        // Through the resolved pattern, so a `Dashed` with none of its own dashes by its
+        // weight here as well. Matching the raw pattern left a table edge exporting solid
+        // while the renderer and the item stroke dashed it (noted in review).
+        let dashed = kind.dashes(st.weight).filter(|p| expandable(p)).map(|pattern| {
+            let mut pat: Vec<f32> = pattern.iter().map(|v| v.max(0.0) as f32).collect();
+            if pat.len() % 2 == 1 {
+                pat.extend(pat.clone());
+            }
+            (krilla::paint::LineCap::Butt, krilla::paint::StrokeDash { array: pat, offset: 0.0 })
+        });
+        let (cap, dash) = match dashed {
+            Some((cap, d)) => (cap, Some(d)),
+            None if matches!(kind, designcraft_doc::StrokeType::Dotted) && expandable(&[0.0, st.weight * 2.0]) => {
+                (krilla::paint::LineCap::Round, Some(krilla::paint::StrokeDash { array: vec![0.0, (st.weight * 2.0) as f32], offset: 0.0 }))
+            }
+            None => (krilla::paint::LineCap::Square, None),
+        };
+        s.set_fill(None);
+        s.set_stroke(Some(Stroke { paint: col.into(), width: st.weight as f32, line_cap: cap, dash, ..Default::default() }));
+        s.draw_path(&p);
+        s.set_stroke(None);
     }
 
     fn fill_rect(&self, s: &mut Surface, r: Rect, c: krilla::color::Color) {
@@ -450,7 +499,7 @@ impl Exporter<'_> {
     }
 
     /// Unicode text for a run's glyphs: (text, per-glyph byte range into it).
-    fn run_text(&mut self, glyphs: &[PlacedGlyph], story: &str) -> (String, Vec<Range<usize>>) {
+    fn run_text(&mut self, glyphs: &[PlacedGlyph], story: &str, all_caps: bool) -> (String, Vec<Range<usize>>) {
         let cmap = self.reverse_cmap(&glyphs[0].face);
         let mut text = String::new();
         let mut ranges: Vec<Range<usize>> = Vec::with_capacity(glyphs.len());
@@ -461,7 +510,25 @@ impl Exporter<'_> {
             let range = if let Some(t) = src {
                 prev_src = Some(g.byte);
                 let a = text.len();
-                text.push_str(t);
+                // All Caps uppercases the source before shaping, including before OpenType
+                // substitutions. Use that displayed spelling even when a feature replaces the
+                // cmap-default uppercase glyph; otherwise the alternate gets ActualText nested
+                // in the structure span, which tag-aware readers such as poppler truncate.
+                let mut chars = t.chars();
+                let single = chars.next().filter(|_| chars.next().is_none());
+                match single {
+                    Some(c) => {
+                        let mut ups = c.to_uppercase();
+                        let upper = ups.next().unwrap_or(c);
+                        let one = ups.next().is_none();
+                        if all_caps && one && upper != c {
+                            text.push(upper);
+                        } else {
+                            text.push_str(t);
+                        }
+                    }
+                    None => text.push_str(t),
+                }
                 a..text.len()
             } else if g.len == 0 && prev_src == Some(g.byte) && !ranges.is_empty() {
                 // Second glyph of a multi-glyph cluster: share the cluster's text.
@@ -546,11 +613,12 @@ impl Exporter<'_> {
         } else {
             stroke
         };
-        // A missing glyph is drawn as its box: PDF/A and PDF/UA forbid showing .notdef as text.
+        // A missing glyph is drawn as the font's .notdef outline: PDF/A and PDF/UA forbid showing
+        // .notdef as text.
         if g0.gid == 0 {
             self.paint_outlines(s, &glyph_outlines(glyphs, size, tan), origin, fill, stroke, weight);
-        } else if let Some(font) = self.font(&face) {
-            self.text_run(s, glyphs, story, font, origin, size, hs, tan, fill, stroke, weight);
+        } else if let Some(font) = self.font(&face, st.all_caps) {
+            self.text_run(s, glyphs, story, st.all_caps, font, origin, size, hs, tan, fill, stroke, weight);
         } else {
             self.warn(format!("font `{} {}` could not be embedded; its text was drawn as outlines", face.family, face.style));
             self.paint_outlines(s, &glyph_outlines(glyphs, size, tan), origin, fill, stroke, weight);
@@ -570,6 +638,7 @@ impl Exporter<'_> {
         s: &mut Surface,
         glyphs: &[PlacedGlyph],
         story: &str,
+        all_caps: bool,
         font: Font,
         origin: Affine,
         size: f64,
@@ -580,7 +649,7 @@ impl Exporter<'_> {
         stroke_weight: f64,
     ) {
         let Some(g0) = glyphs.first() else { return };
-        let (text, mut ranges) = self.run_text(glyphs, story);
+        let (text, mut ranges) = self.run_text(glyphs, story, all_caps);
         let order = split_clusters(glyphs, &text, &mut ranges);
         let k = 1.0 / (hs * size);
         // Glyphs are placed absolutely: each advance reaches the next glyph drawn, a vertical offset
@@ -599,7 +668,12 @@ impl Exporter<'_> {
         let start = order.first().and_then(|&i| glyphs.get(i)).map_or(0.0, |g| (g.x - g0.x) / hs);
         s.push_transform(&tf(origin));
         s.set_fill(fill.map(paint_fill));
-        s.set_stroke(stroke.map(|paint| Stroke { paint, width: stroke_weight as f32, ..Default::default() }));
+        s.set_stroke(stroke.map(|paint| Stroke {
+            paint,
+            width: stroke_weight as f32,
+            line_join: krilla::paint::LineJoin::Round,
+            ..Default::default()
+        }));
         s.draw_glyphs(Point::from_xy(start as f32, 0.0), &kg, font, &text, size as f32, false);
         s.set_fill(None);
         s.set_stroke(None);
@@ -619,7 +693,12 @@ impl Exporter<'_> {
         let Some(p) = to_path(outlines) else { return };
         s.push_transform(&tf(origin));
         s.set_fill(fill.map(paint_fill));
-        s.set_stroke(stroke.map(|paint| Stroke { paint, width: stroke_weight as f32, ..Default::default() }));
+        s.set_stroke(stroke.map(|paint| Stroke {
+            paint,
+            width: stroke_weight as f32,
+            line_join: krilla::paint::LineJoin::Round,
+            ..Default::default()
+        }));
         s.draw_path(&p);
         s.set_fill(None);
         s.set_stroke(None);
@@ -640,7 +719,7 @@ impl Exporter<'_> {
     /// One line of plain text in the bundled UI face (page information mark).
     pub(crate) fn plain_text(&mut self, s: &mut Surface, text: &str, at: (f64, f64), size: f64, color: krilla::color::Color) {
         let face = FontDb::global().face(designcraft_fonts::FALLBACK_FAMILY, "Regular");
-        let Some(font) = self.font(&face) else { return };
+        let Some(font) = self.font(&face, false) else { return };
         let shaped = designcraft_fonts::shape(&face, text, &[], |c| c);
         let upem = face.upem as f32;
         let glyphs: Vec<KrillaGlyph> = shaped
@@ -675,6 +754,14 @@ fn glyph_outlines(glyphs: &[PlacedGlyph], size: f64, tan: f64) -> BezPath {
     let Some(g0) = glyphs.first() else { return bp };
     let k = size / g0.face.upem;
     for g in glyphs {
+        // A .notdef the font leaves empty prints as nothing, as InDesign exports it (the screen
+        // shows a box, and Preflight lists the character). `missing_box` is `Some` exactly when
+        // the font's .notdef is empty. Only PDF text painting calls this function: outline
+        // conversion and the screen still get the box from `FontDb::outline`. The glyphs after it
+        // keep their places: each is placed from its own position.
+        if g.gid == 0 && db.missing_box(&g.face).is_some() {
+            continue;
+        }
         let dy = g.y - g0.y;
         let a = Affine::translate(((g.x - g0.x + tan * dy) / (g0.sx / g0.sy), dy)) * Affine::scale(k);
         let mut o = (*db.outline(&g.face, g.gid)).clone();
