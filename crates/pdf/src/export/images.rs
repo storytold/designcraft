@@ -1261,9 +1261,10 @@ mod recompress_tests {
         for (a, b) in back.cmyk.iter().zip(&cmyk) {
             assert!(a.abs_diff(*b) <= 3, "{:?} vs {:?}", &back.cmyk[..16], &cmyk[..16]);
         }
-        // Past JPEG's size limit: no JPEG (the caller keeps it lossless).
-        let wide = designcraft_images::CmykRaster { width: 70_000, height: 1, cmyk: Vec::new(), alpha: None };
-        assert!(encode_cmyk_jpeg(&wide, 80).is_none());
+        // Past JPEG's size limit: no JPEG (the caller keeps it lossless). At the limit it encodes.
+        let wide = |width: u32| designcraft_images::CmykRaster { width, height: 1, cmyk: vec![0; width as usize * 4], alpha: None };
+        assert!(encode_cmyk_jpeg(&wide(65_535), 80).is_some());
+        assert!(encode_cmyk_jpeg(&wide(70_000), 80).is_none());
     }
 
     /// A raster past the RGBA budget is refused before `raster` decodes it to recompress (#1586).
