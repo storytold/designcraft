@@ -154,14 +154,16 @@ pub fn specs() -> Vec<CommandSpec> {
             "Shear",
             ["Object", "Transform"],
             None,
-            "{angle (degrees), axis?: horizontal|vertical (default horizontal: points slide sideways), ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), origin?: [x, y] (spread coords: the point that stays, overriding ref; the Free Transform tool passes the opposite edge), own?: bool (with origin: the axis and origin are in each object's own space, for a turned object), ids?}",
+            "{angle (degrees), axis?: horizontal|vertical (default horizontal: points slide sideways), ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), origin?: [x, y] (spread coords: the point that stays, overriding ref; the Free Transform tool passes the middle of the edge across from the dragged handle, or the selection's centre with Alt held), own?: bool (with origin: the axis and origin are in each object's own space, for a turned object), ids?}",
             has_selection,
             |s, p| {
                 let a = f64_or(p, "angle", 0.0).clamp(-85.0, 85.0).to_radians().tan();
-                let m = match p.get("axis").and_then(Value::as_str) {
-                    None | Some("horizontal") => Affine::new([1.0, 0.0, a, 1.0, 0.0, 0.0]),
-                    Some("vertical") => Affine::new([1.0, a, 0.0, 1.0, 0.0, 0.0]),
-                    Some(other) => return Err(bad("transform.shear", format!("unknown axis `{other}`"))),
+                let m = match p.get("axis") {
+                    None | Some(Value::Null) => Affine::new([1.0, 0.0, a, 1.0, 0.0, 0.0]),
+                    Some(Value::String(v)) if v == "horizontal" => Affine::new([1.0, 0.0, a, 1.0, 0.0, 0.0]),
+                    Some(Value::String(v)) if v == "vertical" => Affine::new([1.0, a, 0.0, 1.0, 0.0, 0.0]),
+                    Some(Value::String(other)) => return Err(bad("transform.shear", format!("unknown axis `{other}`"))),
+                    Some(_) => return Err(bad("transform.shear", "axis is horizontal or vertical")),
                 };
                 match p.get("origin") {
                     None | Some(Value::Null) => apply_about_ref(s, p, m),

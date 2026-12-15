@@ -2183,7 +2183,7 @@ fn free_transform_scales_with_contents_rotates_reflects_shears_and_moves() {
     // The Free Transform tool as InDesign documents it (and Chris Nielsen's "The Adobe InDesign
     // Toolbox", 13:23–13:48): inside the box it moves, a handle scales (contents too; Shift keeps
     // proportions, Alt from the centre), past the opposite edge it reflects, outside the box it
-    // rotates (Shift: 45° steps), and Cmd during a handle's drag shears (Alt+Cmd: from the centre).
+    // rotates (Shift: 45° steps), and Cmd during a side handle's drag shears (Alt+Cmd: from the centre; a corner handle scales).
     use designcraft_tools::{Mods, PointerEvent, PointerKind, SnapView};
     let mut s = session();
     let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
@@ -2293,6 +2293,49 @@ fn free_transform_scales_with_contents_rotates_reflects_shears_and_moves() {
     s.pointer(&PointerEvent::new(PointerKind::Down, at(200.0, 200.0).x, at(200.0, 200.0).y).with_clicks(2), v).unwrap();
     s.pointer(&PointerEvent::new(PointerKind::Up, at(200.0, 200.0).x, at(200.0, 200.0).y), v).unwrap();
     assert!(!s.doc().unwrap().selection.content);
+}
+
+#[test]
+fn free_transform_shear_repeats_about_the_reference_point_and_is_named_for_what_it_commits() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, SnapView};
+    let mut s = session();
+    let a = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [500, 400, 700, 600]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+    s.set_tool("freeTransform");
+    let v = ViewInfo { snap: SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    let layout = s.layout();
+    let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+    let cmd = Mods { cmd: true, ..Mods::default() };
+    let (top, moved) = (at(200.0, 100.0), at(300.0, 100.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, top.x, top.y).with_mods(cmd), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, moved.x, moved.y).with_mods(cmd), v).unwrap();
+    // Cmd released mid-drag: the gesture ends as a resize, not a shear.
+    let (x, y) = (moved.x, moved.y - 20.0);
+    s.pointer(&PointerEvent::new(PointerKind::Drag, x, y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, x, y), v).unwrap();
+    s.execute("selection.set", &json!({"ids": [b]})).unwrap();
+    assert!(s.execute("transform.again", &json!({})).is_err(), "a resize is not a transform to repeat");
+    s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+    assert_eq!(s.execute("edit.undo", &json!({})).unwrap()["undone"], "Resize");
+
+    // A shear drag: undo is named for it, and Transform Again shears the next selection about its
+    // own bottom middle, not about the point the drag used.
+    s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Down, top.x, top.y).with_mods(cmd), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, moved.x, moved.y).with_mods(cmd), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, moved.x, moved.y).with_mods(cmd), v).unwrap();
+    s.execute("selection.set", &json!({"ids": [b]})).unwrap();
+    let before = s.doc().unwrap().doc.item(designcraft_doc::ItemId(b)).unwrap().bounds();
+    s.execute("transform.again", &json!({})).unwrap();
+    let after = s.doc().unwrap().doc.item(designcraft_doc::ItemId(b)).unwrap().bounds();
+    assert!((after.y1 - before.y1).abs() < 1e-6 && (after.y0 - before.y0).abs() < 1e-6, "the shear keeps its height");
+    // The bottom edge stays where it was (the shear is about this frame's own bottom middle) and
+    // the top edge slides right.
+    assert!((after.x0 - before.x0).abs() < 1e-6, "the bottom edge stayed: {before:?} → {after:?}");
+    assert!(after.x1 > before.x1 + 1.0, "the top edge slid: {before:?} → {after:?}");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.execute("edit.undo", &json!({})).unwrap()["undone"], "Shear");
 }
 
 #[test]

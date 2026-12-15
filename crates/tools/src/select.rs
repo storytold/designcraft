@@ -856,19 +856,21 @@ fn resize_edges_rect(from: Rect, handle: usize, p: Point) -> Rect {
 fn free_shear(from: Rect, handle: usize, start: Point, p: Point, centre: bool) -> Option<Value> {
     let c = from.center();
     // The edge dragged, the point that stays, and how far the edge has slid.
-    let (horizontal, edge, origin, slide) = match handle {
-        1 => (true, from.y0, Point::new(c.x, if centre { c.y } else { from.y1 }), p.x - start.x),
-        5 => (true, from.y1, Point::new(c.x, if centre { c.y } else { from.y0 }), p.x - start.x),
-        3 => (false, from.x1, Point::new(if centre { c.x } else { from.x0 }, c.y), p.y - start.y),
-        7 => (false, from.x0, Point::new(if centre { c.x } else { from.x1 }, c.y), p.y - start.y),
+    // `rf` is the same point as a reference point of the selection, which Transform Again replays.
+    let (horizontal, edge, origin, slide, rf) = match handle {
+        1 => (true, from.y0, Point::new(c.x, if centre { c.y } else { from.y1 }), p.x - start.x, 7),
+        5 => (true, from.y1, Point::new(c.x, if centre { c.y } else { from.y0 }), p.x - start.x, 1),
+        3 => (false, from.x1, Point::new(if centre { c.x } else { from.x0 }, c.y), p.y - start.y, 3),
+        7 => (false, from.x0, Point::new(if centre { c.x } else { from.x1 }, c.y), p.y - start.y, 5),
         _ => return None,
     };
+    let rf = if centre { 4 } else { rf };
     let span = edge - if horizontal { origin.y } else { origin.x };
     if span.abs() < 1e-9 || !slide.is_finite() {
         return None;
     }
     let angle = (slide / span).atan().to_degrees().clamp(-85.0, 85.0);
-    Some(json!({"angle": angle, "axis": if horizontal { "horizontal" } else { "vertical" }, "origin": [origin.x, origin.y]}))
+    Some(json!({"angle": angle, "axis": if horizontal { "horizontal" } else { "vertical" }, "origin": [origin.x, origin.y], "ref": rf}))
 }
 
 fn finish_resize(from: Rect, handle: usize, rect: Rect, m: Mods) -> Rect {
@@ -1390,13 +1392,14 @@ impl SelectionTool {
                 let pointer = cx.layout.to_spread(spread, p);
                 // Free Transform: Cmd during a side handle's drag shears, the opposite edge
                 // staying put (Alt: the centre, so both sides move), as in InDesign.
-                if self.free
-                    && ev.mods.cmd
-                    && handle % 2 == 1
-                    && let Some(shear) = free_shear(from, handle, cx.layout.to_spread(spread, start), pointer, ev.mods.alt)
-                {
+                if self.free && ev.mods.cmd && handle % 2 == 1 {
                     self.guides.clear();
-                    return vec![Action::Preview("transform.shear".into(), shear)];
+                    // A selection with no extent across the handle cannot shear: it stays as it is
+                    // rather than scaling.
+                    return match free_shear(from, handle, cx.layout.to_spread(spread, start), pointer, ev.mods.alt) {
+                        Some(shear) => vec![Action::Preview("transform.shear".into(), shear)],
+                        None => vec![Action::Handled],
+                    };
                 }
                 let raw = resize_edges_rect(from, handle, pointer);
                 let mut to = resize_rect(from, handle, pointer, ev.mods);
@@ -1447,20 +1450,21 @@ impl SelectionTool {
                 self.guides.clear();
                 // Free Transform: Cmd during a side handle's drag shears along the object's own
                 // axes, as for an upright one.
-                if self.free
-                    && ev.mods.cmd
-                    && handle % 2 == 1
-                    && let Some(mut shear) = free_shear(
+                if self.free && ev.mods.cmd && handle % 2 == 1 {
+                    return match free_shear(
                         from,
                         handle,
                         to_inner * cx.layout.to_spread(spread, start),
                         to_inner * cx.layout.to_spread(spread, p),
                         ev.mods.alt,
-                    )
-                {
-                    shear["own"] = json!(true);
-                    shear["ids"] = json!([id.0]);
-                    return vec![Action::Preview("transform.shear".into(), shear)];
+                    ) {
+                        Some(mut shear) => {
+                            shear["own"] = json!(true);
+                            shear["ids"] = json!([id.0]);
+                            vec![Action::Preview("transform.shear".into(), shear)]
+                        }
+                        None => vec![Action::Handled],
+                    };
                 }
                 let to = resize_rect(from, handle, to_inner * cx.layout.to_spread(spread, p), ev.mods);
                 vec![Action::Preview(
@@ -1641,6 +1645,7 @@ impl Tool for SelectionTool {
         // Alt edits image content from its body; Cmd+Alt scales it. Native handles
         // always keep their frame resize, including Alt from the centre.
         if !self.direct
+            && !self.free
             && matches!(ev.kind, PointerKind::Down)
             && ev.click_count() < 2
             && ev.mods.alt
