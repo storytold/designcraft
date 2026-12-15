@@ -84,6 +84,8 @@ pub(crate) struct TypingFormat {
     cleared: Vec<String>,
     /// The character style chosen at the caret (`style.character.apply`), under `attrs`.
     style: Option<String>,
+    /// `clearOverrides` at the caret: typing drops the overrides it would copy from the surrounding run.
+    clear_inherited: bool,
 }
 
 impl TypingFormat {
@@ -96,7 +98,7 @@ impl TypingFormat {
     pub(super) fn position_at(&self, at: TextSel) -> Self {
         let attrs = CharAttrs { position: self.attrs.position, ..CharAttrs::default() };
         let cleared = self.cleared.iter().filter(|k| *k == "position").cloned().collect();
-        Self { doc: self.doc, at, attrs, cleared, style: None }
+        Self { doc: self.doc, at, attrs, cleared, style: None, clear_inherited: false }
     }
 }
 
@@ -109,10 +111,18 @@ pub(crate) fn set_typing_char_style(s: &mut Session, name: &str, clear: bool) ->
         return Ok(false);
     }
     let doc = s.doc()?.uid;
-    let mut f = typing_format(s).cloned().unwrap_or(TypingFormat { doc, at, attrs: CharAttrs::default(), cleared: vec![], style: None });
+    let mut f = typing_format(s).cloned().unwrap_or(TypingFormat {
+        doc,
+        at,
+        attrs: CharAttrs::default(),
+        cleared: vec![],
+        style: None,
+        clear_inherited: false,
+    });
     if clear {
         f.attrs = CharAttrs::default();
         f.cleared.clear();
+        f.clear_inherited = true;
     }
     f.style = Some(name.to_string());
     s.typing_format = Some(f);
@@ -347,7 +357,14 @@ pub(crate) fn format_chars(s: &mut Session, attrs: &Value) -> Result<Value> {
         && let Some(on_mark) = s.doc()?.doc.text_story(t.story, t.cell).filter(|st| !st.is_empty()).map(|st| empty_para_mark(st, t.range.start))
     {
         let doc = s.doc()?.uid;
-        let mut f = typing_format(s).cloned().unwrap_or(TypingFormat { doc, at, attrs: CharAttrs::default(), cleared: vec![], style: None });
+        let mut f = typing_format(s).cloned().unwrap_or(TypingFormat {
+            doc,
+            at,
+            attrs: CharAttrs::default(),
+            cleared: vec![],
+            style: None,
+            clear_inherited: false,
+        });
         f.attrs.merge(&a);
         f.cleared.retain(|k| attrs.get(k).is_none_or(|v| v.is_null()) && !cleared.contains(k));
         f.cleared.extend(cleared.iter().cloned());
@@ -711,6 +728,17 @@ pub(crate) fn rename_typing_char_style(s: &mut Session, from: &str, to: &str) {
     }
 }
 
+/// A character style deleted while it waits at the caret: recreating the name must not revive the choice.
+pub(crate) fn drop_typing_char_style(s: &mut Session, name: &str) {
+    let Some(uid) = s.active().map(|st| st.uid) else { return };
+    if let Some(pending) = &mut s.typing_format
+        && pending.doc == uid
+        && pending.style.as_deref() == Some(name)
+    {
+        pending.style = None;
+    }
+}
+
 pub(crate) fn rename_typing_swatch(s: &mut Session, from: &str, to: &str) {
     let Some(uid) = s.active().map(|st| st.uid) else { return };
     if let Some(pending) = &mut s.typing_format
@@ -802,6 +830,9 @@ pub(super) fn swap_fill_stroke(s: &mut Session, _p: &Value) -> Result<Value> {
 pub(super) fn apply_typing_format(cf: &mut designcraft_doc::CharFormat, f: &TypingFormat) {
     if let Some(style) = &f.style {
         cf.style.clone_from(style);
+    }
+    if f.clear_inherited {
+        cf.over = CharAttrs::default();
     }
     cf.over.merge(&f.attrs);
     for k in &f.cleared {

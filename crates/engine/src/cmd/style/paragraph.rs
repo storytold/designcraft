@@ -140,6 +140,28 @@ mod application_inheritance_tests {
         select(&mut s, &story, 3, 4);
         let typed = attrs(&mut s)["characterStyle"].clone();
         assert!(typed != "Bold Lead" && typed != "Strong", "{typed}");
+
+        // A deleted style stays dropped when its name is created again before typing.
+        s.execute("style.character.create", &json!({"name": "Again"})).unwrap();
+        select(&mut s, &story, 4, 4);
+        s.execute("style.character.apply", &json!({"name": "Again"})).unwrap();
+        s.execute("style.character.delete", &json!({"name": "Again"})).unwrap();
+        s.execute("style.character.create", &json!({"name": "Again"})).unwrap();
+        s.execute("text.insert", &json!({"text": "z"})).unwrap();
+        select(&mut s, &story, 4, 5);
+        assert_ne!(attrs(&mut s)["characterStyle"], "Again");
+
+        // clearOverrides at a caret also drops the overrides typing would copy from the surrounding run.
+        s.execute("style.character.create", &json!({"name": "Big", "chars": {"size": 40}})).unwrap();
+        select(&mut s, &story, 0, 5);
+        s.execute("type.char", &json!({"size": 18})).unwrap();
+        select(&mut s, &story, 2, 2);
+        assert_eq!(attrs(&mut s)["chars"]["size"], 18.0);
+        s.execute("style.character.apply", &json!({"name": "Big", "clearOverrides": true})).unwrap();
+        assert_eq!(attrs(&mut s)["chars"]["size"], 40.0);
+        s.execute("text.insert", &json!({"text": "w"})).unwrap();
+        select(&mut s, &story, 2, 3);
+        assert_eq!(attrs(&mut s)["chars"]["size"], 40.0);
     }
 
     #[test]
@@ -967,7 +989,7 @@ fn delete_style(s: &mut Session, p: &Value, para: bool) -> Result<Value> {
     if repl == name {
         return Err(bad(id, "`replaceWith` can't be the deleted style"));
     }
-    s.edit(|d, _| {
+    let deleted = s.edit(|d, _| {
         let st = &d.styles;
         let exists = |n: &str| if para { st.para(n).is_some() } else { n == designcraft_doc::NO_CHAR_STYLE || st.char_style(n).is_some() };
         if !exists(&name) {
@@ -1006,7 +1028,11 @@ fn delete_style(s: &mut Session, p: &Value, para: bool) -> Result<Value> {
         // Every other use: styles, stories, table cells, nested and GREP styles, notes, defaults, list labels, running headers.
         redirect_style_refs(d, para, &name, &repl);
         ok()
-    })
+    })?;
+    if !para {
+        crate::cmd::text::drop_typing_char_style(s, &name);
+    }
+    Ok(deleted)
 }
 
 pub(super) fn create_char(s: &mut Session, p: &Value) -> Result<Value> {
