@@ -870,6 +870,23 @@ impl Document {
             });
             per[pi].push(it);
         }
+        // A spread guide is stored on the spread's first page whatever it crosses: a vertical one goes
+        // to the page it is over, a horizontal one crosses every page, so each page gets it.
+        let n = sp.pages.len();
+        let mut carried: Vec<Vec<Guide>> = vec![Vec::new(); n];
+        for pi in 0..n {
+            let (spread_guides, own): (Vec<Guide>, Vec<Guide>) = std::mem::take(&mut sp.pages[pi].guides).into_iter().partition(|g| g.spread);
+            sp.pages[pi].guides = own;
+            for g in spread_guides {
+                match g.orientation {
+                    Orientation::Vertical => carried[sp.page_at_x(g.position).unwrap_or(pi)].push(g),
+                    Orientation::Horizontal => carried.iter_mut().for_each(|c| c.push(g.clone())),
+                }
+            }
+        }
+        for (page, more) in sp.pages.iter_mut().zip(carried) {
+            page.guides.extend(more);
+        }
         let mut singles = Vec::with_capacity(sp.pages.len());
         for (mut page, items) in sp.pages.into_iter().zip(per) {
             let dx = -page.x;

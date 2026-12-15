@@ -515,6 +515,24 @@ mod spread_tests {
         assert_eq!(s.doc().unwrap().doc.spreads[1].pages.len(), 2);
     }
 
+    /// A spread guide is stored on the spread's first page; after the split a vertical one is on the page it was
+    /// over, and a horizontal one crosses every page.
+    #[test]
+    fn split_spread_puts_spread_guides_on_the_pages_they_cross() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 4})).unwrap();
+        let w = s.doc().unwrap().doc.settings.page_width;
+        let add = |s: &mut crate::Session, v: serde_json::Value| s.execute("guide.add", &v).unwrap();
+        add(&mut s, json!({"spread": 1, "orientation": "vertical", "position": w + 100.0, "spreadGuide": true}));
+        add(&mut s, json!({"spread": 1, "orientation": "horizontal", "position": 200.0, "spreadGuide": true}));
+        s.execute("layout.pages.splitSpread", &json!({"spread": 1})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let guides = |si: usize| d.spreads[si].pages[0].guides.iter().map(|g| (g.orientation, g.position)).collect::<Vec<_>>();
+        use designcraft_doc::Orientation::{Horizontal, Vertical};
+        assert_eq!(guides(1), [(Horizontal, 200.0)], "the vertical guide left the first page");
+        assert_eq!(guides(2), [(Vertical, 100.0), (Horizontal, 200.0)], "it is over the second page, in that page's own coordinates");
+    }
+
     /// Facing pages off with fewer pages in one call: a spread left with one page shuffles again.
     #[test]
     fn facing_pages_off_unlocks_a_spread_the_page_count_leaves_single() {
