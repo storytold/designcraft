@@ -3576,6 +3576,9 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             if let Err(e) = &r {
                 app.status(e.clone());
                 if matches!(dialog_document(app, &d), DialogDocument::Ready | DialogDocument::Inactive) {
+                    let mut d = d;
+                    d.fields.insert("status".into(), json!(e));
+                    d.announce_status = true;
                     app.ui.dialog = Some(d);
                 }
             }
