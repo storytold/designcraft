@@ -4325,6 +4325,11 @@ fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(ID, "select at least three objects, or two with a spacing or a margins, page or spread target"));
     }
     let d = &s.doc()?.doc;
+    // A group moves its members with it, so a group and one of its members can't both be placed.
+    let locs: Vec<_> = ids.iter().filter_map(|i| d.find(*i)).collect();
+    if locs.iter().any(|a| locs.iter().any(|b| a.spread == b.spread && a.path.len() < b.path.len() && b.path.starts_with(&a.path))) {
+        return Err(bad(ID, "a group and an object inside it can't be distributed together"));
+    }
     let mut items: Vec<(ItemId, Span)> = ids
         .iter()
         .filter_map(|i| distribution_bounds(d, *i).map(|r| (*i, if horizontal { Span { lo: r.x0, hi: r.x1 } } else { Span { lo: r.y0, hi: r.y1 } })))
@@ -4445,9 +4450,15 @@ fn move_along(s: &mut Session, moves: &[(ItemId, f64)], horizontal: bool) -> Res
             }
             let location = document.find(*id)?;
             let delta = if horizontal { Vec2::new(*delta, 0.0) } else { Vec2::new(0.0, *delta) };
-            Some((*id, linear_inverse(document.parent_xf(&location), delta)))
+            let parent = document.parent_xf(&location);
+            // `linear_inverse` leaves a displacement as it is in a group scaled to nothing: that would
+            // move the object by almost none of what was asked.
+            if parent.determinant().abs() < 1e-12 {
+                return Some(Err(bad("object.distribute", "an object in a group scaled to nothing can't be moved")));
+            }
+            Some(Ok((*id, linear_inverse(parent, delta))))
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     if moves.is_empty() {
         return ok();
     }
@@ -5145,6 +5156,28 @@ mod step_repeat_tests {
         assert_eq!(s.doc().unwrap().history.undo.len(), undo, "already distributed: no undo step");
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(s.doc().unwrap().doc.spreads, before.spreads);
+    }
+
+    #[test]
+    fn distribute_refuses_what_it_cannot_place() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let mut frame = |x: f64| s.execute("frame.create", &json!({"rect": [x, 0, x + 10.0, 10]})).unwrap()["id"].as_u64().unwrap();
+        let (a, b, c, d) = (frame(0.0), frame(60.0), frame(300.0), frame(80.0));
+        let group = s.execute("object.group", &json!({"ids": [b, d]})).unwrap()["id"].as_u64().unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        let e = s.execute("object.distribute", &json!({"ids": [a, group, b, c], "edge": "left", "spacing": 40})).expect_err("both").to_string();
+        assert!(e.contains("inside it"), "{e}");
+        // A group scaled to nothing can't carry a child to a place on the spread.
+        s.edit(|dd, _| {
+            dd.item_mut(ItemId(group)).unwrap().xf = Affine::scale(1e-9);
+            Ok(())
+        })
+        .unwrap();
+        let squashed = s.doc().unwrap().doc.clone();
+        assert!(s.execute("object.distribute", &json!({"ids": [a, b, c], "edge": "left", "spacing": 40})).is_err());
+        assert_eq!(s.doc().unwrap().doc.spreads, squashed.spreads, "nothing moved");
+        assert_ne!(before.spreads, squashed.spreads);
     }
 
     /// Distribute Objects by an edge: the tops evenly between the outermost ones, or a set
