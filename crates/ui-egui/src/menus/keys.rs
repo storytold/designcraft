@@ -103,6 +103,8 @@ struct Keys {
     /// Presentation keys in order: `None` leaves Presentation, `Some(step)` moves through the spreads.
     presentation: Vec<Option<isize>>,
     hits: Vec<craft_keymap::Hit>,
+    /// The text styles whose shortcuts were pressed, as (paragraph, name).
+    styles: Vec<(bool, String)>,
     /// An Esc press that nothing took.
     escape: bool,
 }
@@ -132,10 +134,36 @@ fn take_keys(app: &mut DesignApp, input: &mut egui::InputState, typing: bool) ->
         !leave
     };
     let hits = app.key_dispatcher.dispatch_filtered(input, &app.keymap, &active, accept);
+    let styles = style_keys(app, input, typing);
     let escape = input.events.iter().any(
         |e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, modifiers, .. } if !modifiers.command && !modifiers.alt),
     );
-    Keys { presentation, hits, escape }
+    Keys { presentation, hits, styles, escape }
+}
+
+/// Takes the presses of paragraph and character style shortcuts out of `input`, as (paragraph, name), while the
+/// active document has a text caret or selection. App commands' presses were taken before, so their chords win.
+fn style_keys(app: &mut DesignApp, input: &mut egui::InputState, typing: bool) -> Vec<(bool, String)> {
+    let platform = app.keymap.platform();
+    let Some(st) = app.session.active().filter(|st| st.selection.text.is_some()) else { return Vec::new() };
+    let styles = &st.doc.styles;
+    let paragraphs = styles.paragraph.iter().map(|s| (true, &s.name, &s.shortcut));
+    let held: Vec<(craft_keymap::Chord, bool, String)> = paragraphs
+        .chain(styles.character.iter().map(|s| (false, &s.name, &s.shortcut)))
+        .filter(|(_, _, sc)| !sc.is_empty())
+        .filter_map(|(para, name, sc)| Some((craft_keymap::Chord::parse(sc).ok()?.effective(platform), para, name.clone())))
+        .collect();
+    if held.is_empty() {
+        return Vec::new();
+    }
+    let rule = app.keymap.typing_rule();
+    app.key_dispatcher.take_chords(input, platform, typing, |chord| {
+        let chord = chord.effective(platform);
+        if !rule.fires(&chord, platform) {
+            return None;
+        }
+        held.iter().find(|(c, _, _)| *c == chord).map(|(_, para, name)| (*para, name.clone()))
+    })
 }
 
 /// Runs what [`take_keys`] took, then Esc's return to the Selection tool.
@@ -171,6 +199,11 @@ fn run_keys(app: &mut DesignApp, ctx: &egui::Context, keys: Keys, typing: bool) 
                 None => activate(app, &id, &params),
             }
         }
+    }
+    // A style shortcut applies the style as its panel row does, one undo step each.
+    for (para, name) in keys.styles {
+        let id = if para { "style.paragraph.apply" } else { "style.character.apply" };
+        let _ = app.run(id, json!({"name": name}));
     }
     // Esc with no shortcut of its own goes back to the Selection tool.
     if keys.escape && !typing && app.session.tool_id() != "selection" && !app.session.tool_busy() && app.ui.flyout.is_none() {

@@ -3032,6 +3032,26 @@ fn story_text(app: &crate::DesignApp, story: &Value) -> String {
     d.story(designcraft_doc::StoryId(story.as_u64().unwrap())).unwrap().text.clone()
 }
 
+/// With the caret in a paragraph, a paragraph style's shortcut applies that style to it and types nothing.
+#[test]
+fn a_paragraph_style_shortcut_applies_the_style_at_the_caret() {
+    use egui::{Key, Modifiers};
+    let ctx = egui::Context::default();
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let frame = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "ab"})).unwrap();
+    let story = frame["story"].clone();
+    app.run("style.paragraph.create", json!({"name": "Caption", "shortcut": "Cmd+Alt+Shift+7"})).unwrap();
+    app.run("text.select", json!({"story": story, "anchor": 1, "focus": 1})).unwrap();
+    let style = |app: &mut crate::DesignApp| app.run("type.selectionAttrs", json!({})).unwrap()["paragraphStyle"].clone();
+    assert_ne!(style(&mut app), "Caption");
+    // The first frame installs the fonts and reads no keys.
+    native_frame(&mut app, &ctx, Vec::new(), None);
+    press(&mut app, &ctx, Key::Num7, Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT);
+    assert_eq!(style(&mut app), "Caption", "the shortcut applied the style");
+    assert_eq!(story_text(&app, &story), "ab", "the press typed nothing");
+}
+
 #[test]
 fn type_shortcuts_insert_spaces_justify_all_lines_and_open_paragraph_rules() {
     use egui::{Key, Modifiers};

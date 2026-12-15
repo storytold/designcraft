@@ -244,6 +244,7 @@ fn paragraph_general(
                     d.fields.insert("nextStyle".into(), if picked.is_empty() { Value::Null } else { json!(picked) });
                 }
             });
+            shortcut_field(app, ui, d, &doc.styles, (true, name.as_str()), &style.shortcut);
         });
         // Reset To Base: the style keeps nothing of its own (the edits made here stay).
         if !new && push(ui, "reset_to_base", &tr(app, "Reset To Base"), !based_name.is_empty() && based_name != designcraft_doc::NO_PARA_STYLE) {
@@ -461,10 +462,121 @@ fn character_general(
                     d.fields.insert("basedOn".into(), json!(picked));
                 }
             });
+            shortcut_field(app, ui, d, styles, (false, name.as_str()), &style.shortcut);
         });
         heading(ui, &tr(app, "Style Settings:"));
         message(ui, &parts.join(" + "), false);
     });
+}
+
+/// The Shortcut field of both style dialogs, held in the `shortcut` field once changed. With the button focused, a
+/// press with Cmd, Ctrl or Alt, or of a function key, records that chord; Clear leaves the style without one. A chord
+/// an app command or another style holds is refused, naming its holder.
+fn shortcut_field(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, styles: &designcraft_doc::Styles, own: (bool, &str), stored: &str) {
+    let platform = app.keymap.platform();
+    let current = match d.fields.get("shortcut") {
+        Some(Value::String(s)) => s.clone(),
+        _ => stored.to_owned(),
+    };
+    let chord = craft_keymap::Chord::parse(&current).ok();
+    let (face, spoken) = match chord {
+        Some(c) => (c.display(platform), c.spoken(platform)),
+        None if current.is_empty() => (tr(app, "None"), tr(app, "None")),
+        None => (current.clone(), current.clone()),
+    };
+    let label = tr(app, "Shortcut:");
+    let name = format!("{} {spoken}", tr(app, "Shortcut"));
+    let hint = tr(app, "Focus this button and press a key with Cmd, Ctrl or Alt, or a function key");
+    field(ui, &label, "shortcut", |ui| {
+        Row::new().id_salt("style_shortcut_row").gap(Gap::Tight).show(ui, |ui, _| {
+            let out = craft_ui_widgets::buttons::Button::new(name.clone())
+                .id_salt("style_shortcut")
+                .painted(face.clone())
+                .description(hint.clone())
+                .tooltip(hint.clone())
+                .show(ui);
+            if out.clicked() {
+                out.response.request_focus();
+            }
+            if out.response.has_focus()
+                && let Some((modifiers, key)) = recorded_press(ui)
+            {
+                let recorded = crate::keys::chord_text(modifiers, key)
+                    .ok_or_else(|| tr(app, "That key can't be a shortcut."))
+                    .and_then(|text| shortcut_refusal(app, styles, own, &text).map_or(Ok(text), Err));
+                match recorded {
+                    Ok(text) => {
+                        d.fields.insert("shortcut".into(), json!(text));
+                        d.fields.remove("shortcutRefused");
+                    }
+                    Err(why) => {
+                        craft_ui::runtime::access::announce(ui.ctx(), why.clone(), craft_ui::runtime::access::Politeness::Polite);
+                        d.fields.insert("shortcutRefused".into(), json!(why));
+                    }
+                }
+            }
+            if push(ui, "style_shortcut_clear", &tr(app, "Clear"), !current.is_empty()) {
+                d.fields.insert("shortcut".into(), json!(""));
+                d.fields.remove("shortcutRefused");
+            }
+        });
+    });
+    let refused = d.s("shortcutRefused");
+    if !refused.is_empty() {
+        message(ui, &refused, true);
+    }
+}
+
+/// The press this frame that the Shortcut button records, taken from the input: one with Cmd, Ctrl or Alt held, a
+/// function key, or another plain key (refused later). Tab, Enter, Space, Escape and the arrows without a command
+/// modifier stay with focus moves and the button.
+fn recorded_press(ui: &mut Ui) -> Option<(egui::Modifiers, egui::Key)> {
+    use egui::Key;
+    let press = ui.input(|i| {
+        i.events.iter().find_map(|e| match e {
+            egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } => Some((*modifiers, *key)),
+            _ => None,
+        })
+    })?;
+    let (modifiers, key) = press;
+    let command_held = modifiers.command || modifiers.ctrl || modifiers.mac_cmd || modifiers.alt;
+    let navigation =
+        matches!(key, Key::Tab | Key::Enter | Key::Space | Key::Escape | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight);
+    if navigation && !command_held {
+        return None;
+    }
+    ui.input_mut(|i| i.consume_key(modifiers, key));
+    Some(press)
+}
+
+/// Why `text` (canonical chord text) can't be the style's shortcut: a plain key, a text-editing chord, a chord the
+/// system keeps, or one an app command or another style holds.
+fn shortcut_refusal(app: &DesignApp, styles: &designcraft_doc::Styles, own: (bool, &str), text: &str) -> Option<String> {
+    let keymap = &app.keymap;
+    let platform = keymap.platform();
+    let chord = craft_keymap::Chord::parse(text).ok()?.effective(platform);
+    let shown = chord.display(platform);
+    if chord.is_plain() && !chord.is_function_key() {
+        return Some(tr(app, "A style shortcut needs Cmd, Ctrl or Alt, or a function key."));
+    }
+    if keymap.is_reserved(&chord) {
+        return Some(tr(app, "{chord} is reserved by the system.").replace("{chord}", &shown));
+    }
+    if !keymap.typing_rule().fires(&chord, platform) {
+        return Some(tr(app, "{chord} edits text, so it can't apply a style.").replace("{chord}", &shown));
+    }
+    if let Some(command) = keymap.holders(&chord).first() {
+        let label = keymap.bindable(command).map_or_else(|| command.id.to_string(), |c| tr(app, &c.label));
+        return Some(tr(app, "{chord} is the shortcut of {command}.").replace("{chord}", &shown).replace("{command}", &label));
+    }
+    let paragraphs = styles.paragraph.iter().map(|s| (true, &s.name, &s.shortcut));
+    let holder = paragraphs
+        .chain(styles.character.iter().map(|s| (false, &s.name, &s.shortcut)))
+        .find(|(para, name, sc)| (*para, name.as_str()) != own && craft_keymap::Chord::parse(sc).is_ok_and(|c| c.effective(platform) == chord));
+    holder.map(|(para, name, _)| {
+        let message = if para { "{chord} is the shortcut of paragraph style {name}." } else { "{chord} is the shortcut of character style {name}." };
+        tr(app, message).replace("{chord}", &shown).replace("{name}", crate::i18n::style_name(&app.ui.language, name))
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

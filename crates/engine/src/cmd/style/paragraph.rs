@@ -551,6 +551,7 @@ pub(super) fn create_para(s: &mut Session, p: &Value) -> Result<Value> {
     let base = str_param(p, "name").unwrap_or("Paragraph Style 1").to_string();
     let based_on = style_name_param("style.paragraph.create", p, "basedOn")?;
     let next = style_name_param("style.paragraph.create", p, "nextStyle")?;
+    let shortcut = super::shortcut::param("style.paragraph.create", p)?.unwrap_or_default();
     let mut para: ParaAttrs =
         attrs("style.paragraph.create", "para", p, |a: &mut ParaAttrs, k, v| a.set_json_over(k, v, &designcraft_doc::ParaProps::default()))?;
     continue_numbering(p.get("para"), &mut para);
@@ -592,7 +593,8 @@ pub(super) fn create_para(s: &mut Session, p: &Value) -> Result<Value> {
         {
             return Err(bad("style.paragraph.create", format!("no style `{n}`")));
         }
-        d.styles_mut().paragraph.push(ParagraphStyle { name: name.clone(), based_on, next_style: next, para, chars, shortcut: String::new() });
+        super::shortcut::check_free("style.paragraph.create", &d.styles, &shortcut, (true, &name))?;
+        d.styles_mut().paragraph.push(ParagraphStyle { name: name.clone(), based_on, next_style: next, para, chars, shortcut });
         // Minimum ≤ Desired ≤ Maximum holds over what the style resolves to.
         let (resolved, _) = d.styles.resolve_para_style(&name);
         crate::cmd::text::validate_justification_order(&resolved, rows, "style.paragraph.create")?;
@@ -661,6 +663,7 @@ pub(super) fn edit_para(s: &mut Session, p: &Value) -> Result<Value> {
     let based = p.get("basedOn").cloned();
     let next = p.get("nextStyle").cloned();
     let reset = p.get("resetToBase").and_then(Value::as_bool).unwrap_or(false);
+    let shortcut = super::shortcut::param("style.paragraph.edit", p)?;
     for (key, v) in [("basedOn", &based), ("nextStyle", &next)] {
         if v.as_ref().is_some_and(|v| !v.is_string() && !v.is_null()) {
             return Err(bad("style.paragraph.edit", format!("`{key}` must be a style name or null")));
@@ -679,6 +682,9 @@ pub(super) fn edit_para(s: &mut Session, p: &Value) -> Result<Value> {
             && d.styles.para(n).is_none()
         {
             return Err(bad("style.paragraph.edit", format!("no style `{n}`")));
+        }
+        if let Some(sc) = &shortcut {
+            super::shortcut::check_free("style.paragraph.edit", &d.styles, sc, (true, &name))?;
         }
         // Reset To Base: what the style set of its own goes before the edits apply.
         if reset {
@@ -722,6 +728,9 @@ pub(super) fn edit_para(s: &mut Session, p: &Value) -> Result<Value> {
             Some(Value::String(n)) => st.next_style = Some(n),
             Some(Value::Null) => st.next_style = None,
             _ => {}
+        }
+        if let Some(sc) = shortcut {
+            st.shortcut = sc;
         }
         if let Some(n) = rename.clone() {
             // Every use: other styles, stories, table cells, footnotes, object styles, running headers.
@@ -994,6 +1003,7 @@ pub(super) fn create_char(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Based on [None] is based on nothing.
     let based_on = style_name_param("style.character.create", p, "basedOn")?.filter(|b| b != designcraft_doc::NO_CHAR_STYLE);
+    let shortcut = super::shortcut::param("style.character.create", p)?.unwrap_or_default();
     s.edit(|d, _| {
         if let Some(b) = &based_on
             && d.styles.char_style(b).is_none()
@@ -1001,7 +1011,8 @@ pub(super) fn create_char(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad("style.character.create", format!("no character style `{b}`")));
         }
         let name = Styles::unique_name(|n| d.styles.char_style(n).is_some(), &base);
-        d.styles_mut().character.push(CharacterStyle { name: name.clone(), based_on, chars, shortcut: String::new() });
+        super::shortcut::check_free("style.character.create", &d.styles, &shortcut, (false, &name))?;
+        d.styles_mut().character.push(CharacterStyle { name: name.clone(), based_on, chars, shortcut });
         Ok(json!({"name": name}))
     })
 }
@@ -1029,6 +1040,7 @@ pub(super) fn edit_char(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(b)) => Some(Some(b.clone())),
         Some(_) => return Err(bad("style.character.edit", "`basedOn` is a style name or null")),
     };
+    let shortcut = super::shortcut::param("style.character.edit", p)?;
     s.edit(|d, _| {
         if let Some(Some(b)) = &based {
             if d.styles.char_style(b).is_none() {
@@ -1046,8 +1058,14 @@ pub(super) fn edit_char(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad("style.character.edit", format!("a character style named `{n}` already exists")));
             }
         }
+        if let Some(sc) = &shortcut {
+            super::shortcut::check_free("style.character.edit", &d.styles, sc, (false, &name))?;
+        }
         let st = d.styles_mut().char_style_mut(&name).ok_or_else(|| bad("style.character.edit", format!("no character style `{name}`")))?;
         st.chars.merge(&chars);
+        if let Some(sc) = shortcut {
+            st.shortcut = sc;
+        }
         for k in &unset {
             st.chars.set_json(k, &Value::Null).map_err(|e| bad("style.character.edit", e))?;
         }

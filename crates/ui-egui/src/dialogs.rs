@@ -3734,12 +3734,16 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             let rename = d.s("rename").trim().to_string();
             let based = d.fields.get("basedOn").and_then(Value::as_str).map(str::to_string);
+            let shortcut = d.fields.get("shortcut").filter(|v| v.is_string()).cloned();
             let r = if d.b("new") {
                 // A new style sets only what was filled in.
                 chars.retain(|_, v| !v.is_null());
                 let mut params = json!({"name": if rename.is_empty() { "Character Style 1" } else { rename.as_str() }, "chars": chars});
                 if let Some(b) = based.filter(|b| b != designcraft_doc::NO_CHAR_STYLE) {
                     params["basedOn"] = json!(b);
+                }
+                if let Some(sc) = shortcut {
+                    params["shortcut"] = sc;
                 }
                 // Apply Style to Selection.
                 app.run("style.character.create", params).and_then(|r| {
@@ -3755,6 +3759,9 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 }
                 if !rename.is_empty() && rename != name {
                     params["rename"] = json!(rename);
+                }
+                if let Some(sc) = shortcut {
+                    params["shortcut"] = sc;
                 }
                 app.run("style.character.edit", params)
             };
@@ -4614,6 +4621,7 @@ fn confirm_paragraph_style_options(app: &mut DesignApp, d: &mut Dialog) -> Resul
     let based = d.s("basedOn");
     let rename = d.s("rename").trim().to_string();
     let next = d.fields.get("nextStyle").cloned();
+    let shortcut = d.fields.get("shortcut").filter(|v| v.is_string()).cloned();
     let (r, style) = if d.b("new") {
         let mut params = json!({"name": if rename.is_empty() { "Paragraph Style 1" } else { rename.as_str() }, "para": para, "chars": chars});
         if !based.is_empty() && based != designcraft_doc::NO_PARA_STYLE {
@@ -4622,7 +4630,16 @@ fn confirm_paragraph_style_options(app: &mut DesignApp, d: &mut Dialog) -> Resul
         if let Some(Value::String(n)) = &next {
             params["nextStyle"] = json!(n);
         }
-        let r = app.run("style.paragraph.create", params)?;
+        let given = shortcut.is_some();
+        if let Some(sc) = shortcut {
+            params["shortcut"] = sc;
+        }
+        let r = app.run("style.paragraph.create", params).inspect_err(|_| {
+            // A refused shortcut is shown next to its field.
+            if given {
+                d.fields.insert("section".into(), json!("general"));
+            }
+        })?;
         let style = r["name"].as_str().unwrap_or_default().to_string();
         (r, style)
     } else {
@@ -4640,9 +4657,13 @@ fn confirm_paragraph_style_options(app: &mut DesignApp, d: &mut Dialog) -> Resul
         if renaming {
             params["rename"] = json!(rename);
         }
+        let given = shortcut.is_some();
+        if let Some(sc) = shortcut {
+            params["shortcut"] = sc;
+        }
         let r = app.run("style.paragraph.edit", params).inspect_err(|_| {
-            // A refused name is shown next to the name field.
-            if renaming {
+            // A refused name or shortcut is shown next to its field.
+            if renaming || given {
                 d.fields.insert("section".into(), json!("general"));
             }
         })?;

@@ -308,6 +308,8 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     check_based_on_cycles(&styles, &loaded)?;
+    // A loaded style keeps its shortcut only while no other style holds the chord.
+    super::style::drop_taken_shortcuts(&mut styles, &loaded);
 
     let swatches = missing_swatches(&doc, &src, swatches);
     let lists: Vec<NumberedList> = {
