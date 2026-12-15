@@ -2246,3 +2246,33 @@ fn photos_with_an_exif_orientation_export_upright() {
         }
     }
 }
+
+/// A tagged run ends where the language changes, and the font's end is not looked for beyond
+/// that: text that changes language every few characters on a long line used to be searched
+/// to the end of the line for every run, so the work grew with the square of the line.
+#[test]
+fn tagged_runs_look_for_their_end_no_further_than_the_language_change() {
+    let words = ["der", "die", "und", "Haus", "the", "of", "and", "house"];
+    let (mut text, mut ranges) = (String::new(), Vec::new());
+    for i in 0..1500 {
+        let start = text.len();
+        text.push_str(words[i * 7 % words.len()]);
+        text.push(' ');
+        ranges.push((start..text.len(), if i / 2 % 2 == 0 { "de-DE" } else { "en-US" }));
+    }
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 10.0, 590.0, 700.0), lid, &text, ParaFormat::default()).unwrap();
+    let story = d.story_mut(sid).unwrap();
+    story.format_chars(0..text.len(), |f| f.over.size = Some(1.0));
+    for (range, language) in ranges {
+        story.format_chars(range, |f| f.over.language = Some(language.into()));
+    }
+    let glyphs = text.len();
+    crate::text::COMPARED.with(|c| c.set(0));
+    let pdf = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, compress: false, ..PdfOptions::default() }).unwrap();
+    assert!(String::from_utf8_lossy(&pdf).contains("/Lang"));
+    let tagged = crate::text::COMPARED.with(|c| c.get());
+    assert!(tagged >= glyphs / 2, "the count works: {tagged} comparisons for {glyphs} glyphs");
+    assert!(tagged <= 2 * glyphs, "{tagged} comparisons for {glyphs} glyphs in about 750 runs");
+}

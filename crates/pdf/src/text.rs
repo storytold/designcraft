@@ -70,8 +70,15 @@ fn is_marker(c: char) -> bool {
     ('\u{E000}'..='\u{E1FF}').contains(&c)
 }
 
+// The glyph pairs `same_run` has compared on this thread: what a test reads to see how far
+// the end of a run is looked for.
+#[cfg(test)]
+thread_local!(pub(crate) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
 /// Can `b` join the run `a` is in? A missing glyph (.notdef) is a run of its own.
 fn same_run(a: &PlacedGlyph, b: &PlacedGlyph) -> bool {
+    #[cfg(test)]
+    COMPARED.with(|c| c.set(c.get() + 1));
     b.visible
         && a.gid != 0
         && b.gid != 0
@@ -108,6 +115,14 @@ fn language_end(gs: &[PlacedGlyph], i: usize, j: usize) -> usize {
     let language = |k: usize| gs.get(k).and_then(|g| g.lang);
     let first = language(i);
     (i + 1..j).find(|&k| language(k) != first).unwrap_or(j)
+}
+
+/// End of the tagged run of `gs` that starts at `i`. The language boundary comes first, so that
+/// the other scans stop there: text that changes language often would otherwise have each run
+/// look through the rest of its line for where the font changes.
+fn tagged_end(ft: &FrameText, gs: &[PlacedGlyph], i: usize, text: &str) -> usize {
+    let end = language_end(gs, i, gs.len());
+    tagged_run_end(gs, i, run_end(ft, &gs[..end], i), text)
 }
 
 /// Clusters of several glyphs (a base and its marks, as in pointed Hebrew) map glyph by glyph
@@ -264,11 +279,10 @@ impl Exporter<'_> {
     }
 
     /// A glyph run, tagged under its paragraph while a story is being tagged.
-    fn tagged_run(&mut self, s: &mut Surface, cs: &ComposedStory, gs: &[PlacedGlyph], baseline: f64, story: &str) {
+    fn tagged_run(&mut self, s: &mut Surface, cs: &ComposedStory, gs: &[PlacedGlyph], pi: usize, baseline: f64, story: &str) {
         let Some(g0) = gs.first() else { return };
         match self.tag_story {
             Some(sid) => {
-                let pi = self.doc.story(sid).map_or(0, |st| st.para_at(g0.byte.min(st.len())));
                 let first = gs.iter().map(|g| g.byte).min().unwrap_or(0);
                 let languages = self.story_languages(sid, cs);
                 // A run in another language than its paragraph says so. A list label does not:
@@ -303,17 +317,16 @@ impl Exporter<'_> {
             if turn.is_some() || shatai.is_some() {
                 let m = turn.unwrap_or(Affine::IDENTITY) * shatai.unwrap_or(Affine::IDENTITY);
                 s.push_transform(&crate::export::tf(m));
-                self.tagged_run(s, cs, &gs[i..i + 1], l.baseline, story);
+                self.tagged_run(s, cs, &gs[i..i + 1], l.para, l.baseline, story);
                 s.pop();
                 i += 1;
                 continue;
             }
-            let j = run_end(ft, gs, i);
             let j = match self.tag_story {
-                Some(_) => language_end(gs, i, tagged_run_end(gs, i, j, story)),
-                None => j,
+                Some(_) => tagged_end(ft, gs, i, story),
+                None => run_end(ft, gs, i),
             };
-            self.tagged_run(s, cs, &gs[i..j], l.baseline, story);
+            self.tagged_run(s, cs, &gs[i..j], l.para, l.baseline, story);
             i = j;
         }
     }
