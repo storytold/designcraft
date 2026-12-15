@@ -713,10 +713,19 @@ mod framework {
         if let Some(p) = choice(ui, Some(at), id, &name, held, &choices, shown) {
             // Another selected image may lack the path: its fallback is reported here, as the
             // panel shows only the first item's state.
+            // The warning this list last put in the status bar goes once a path edit has none.
+            let said_id = egui::Id::unique("wrap-image-path-warning");
             if let Ok(r) = app.run("object.textWrap", json!({ "contourPath": p })) {
                 let warnings: Vec<&str> = r.get("warnings").and_then(|w| w.as_array()).into_iter().flatten().filter_map(|w| w.as_str()).collect();
-                if !warnings.is_empty() {
-                    app.status(warnings.join(" "));
+                if warnings.is_empty() {
+                    let said = ui.data_mut(|d| d.remove_temp::<String>(said_id));
+                    if said.is_some_and(|s| s == app.ui.status) {
+                        app.status("");
+                    }
+                } else {
+                    let text = warnings.join(" ");
+                    ui.data_mut(|d| d.insert_temp(said_id, text.clone()));
+                    app.status(text);
                 }
             }
         }
