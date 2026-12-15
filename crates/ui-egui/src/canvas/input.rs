@@ -148,9 +148,10 @@ pub(super) fn context_menu(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
 /// - On nothing: the selection stays.
 fn context_target(app: &mut DesignApp, p: Point, zoom: f64) -> crate::menus::ContextMenu {
     use crate::menus::ContextMenu;
-    let hit = item_at(app, p, zoom);
     if app.session.wants_text() {
-        let text_frame = hit.filter(|(id, _)| app.session.active().and_then(|st| st.doc.item(*id)).is_some_and(Item::is_text_frame));
+        // As the Type tool's click finds the frame: an empty unfilled frame counts by its area.
+        let text_frame =
+            hit_point_at(app, p, zoom).filter(|(id, _)| app.session.active().and_then(|st| st.doc.item(*id)).is_some_and(Item::is_text_frame));
         if let Some((id, sp)) = text_frame {
             // A press in the selected text keeps it for dragging; end that press without a move.
             if app.run("text.placeCaret", json!({"frame": id.0, "point": [sp.x, sp.y]})).is_ok_and(|r| r["dragging"] == json!(true)) {
@@ -159,7 +160,7 @@ fn context_target(app: &mut DesignApp, p: Point, zoom: f64) -> crate::menus::Con
         }
         return ContextMenu::Text;
     }
-    let Some((id, _)) = hit else { return ContextMenu::Canvas };
+    let Some((id, _)) = pick_at(app, p, zoom) else { return ContextMenu::Canvas };
     let direct = app.session.tool_id() == "directSelection";
     let Some((target, selected)) = app.session.active().map(|st| {
         let target = if direct { id } else { st.doc.top_level_of(id).unwrap_or(id) };
@@ -173,13 +174,27 @@ fn context_target(app: &mut DesignApp, p: Point, zoom: f64) -> crate::menus::Con
     ContextMenu::Object
 }
 
-/// The frontmost item under canvas point `p` and that point in its spread, hit as the tools do.
-fn item_at(app: &DesignApp, p: Point, zoom: f64) -> Option<(designcraft_doc::ItemId, Point)> {
+/// The frontmost item a selection click at canvas point `p` picks, as the Selection tool does,
+/// and that point in its spread.
+fn pick_at(app: &DesignApp, p: Point, zoom: f64) -> Option<(designcraft_doc::ItemId, Point)> {
     let st = app.session.active()?;
     let (sr, sp) = CanvasLayout::new(&st.doc, st.editing_parents).spread_at(p)?;
-    let tol = 4.0 / zoom.max(1e-6);
-    let id = st.doc.hit_stack(sr, sp, tol).next()?;
+    let id = st.doc.pick_stack(sr, sp, 4.0 / zoom.max(1e-6), &st.selection.items).next()?;
     Some((id, sp))
+}
+
+/// [`item_at`] with the point in spread space.
+fn hit_point_at(app: &DesignApp, p: Point, zoom: f64) -> Option<(designcraft_doc::ItemId, Point)> {
+    let st = app.session.active()?;
+    let (sr, sp) = CanvasLayout::new(&st.doc, st.editing_parents).spread_at(p)?;
+    let id = st.doc.hit_stack(sr, sp, 4.0 / zoom.max(1e-6)).next()?;
+    Some((id, sp))
+}
+
+/// The frontmost item under canvas point `p` for putting something into it, hit as the tools do
+/// for that: an empty closed shape counts by its whole area.
+fn item_at(app: &DesignApp, p: Point, zoom: f64) -> Option<designcraft_doc::ItemId> {
+    hit_point_at(app, p, zoom).map(|(id, _)| id)
 }
 
 /// The frame under a pointer over the canvas that takes a graphic (empty, holding a graphic, or
@@ -191,7 +206,7 @@ pub fn drop_frame(app: &DesignApp, screen: Option<Pos2>) -> Option<designcraft_d
     let rect = app.canvas_rect?;
     let pos = screen.filter(|p| rect.contains(*p))?;
     let v = app.view()?;
-    let (id, _) = item_at(app, Xf::new(rect, v).to_canvas(pos), v.zoom)?;
+    let id = item_at(app, Xf::new(rect, v).to_canvas(pos), v.zoom)?;
     let it = app.session.active()?.doc.item(id)?;
     (!it.locked && it.path.encloses_area() && it.takes_graphic()).then_some(id)
 }

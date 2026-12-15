@@ -137,7 +137,21 @@ impl Dialog {
                 json!({
                     "preset": "Desktop Printing",
                     "standard": "none",
-                    "compressImages": false,
+                    "colorDownsample": "bicubic",
+                    "colorPpi": "300",
+                    "colorAbove": "450",
+                    "colorCompression": "auto",
+                    "colorQuality": "maximum",
+                    "grayDownsample": "bicubic",
+                    "grayPpi": "300",
+                    "grayAbove": "450",
+                    "grayCompression": "auto",
+                    "grayQuality": "maximum",
+                    "monoDownsample": "bicubic",
+                    "monoPpi": "1200",
+                    "monoAbove": "1800",
+                    "colorConversion": "none",
+                    "destination": "",
                     "flatten": "",
                     "spreads": false,
                     "bleed": true,
@@ -151,6 +165,10 @@ impl Dialog {
             }
             _ => json!({}),
         };
+        if id == "pdfExport" {
+            // A draft given without Compression fields (`ui.dialog.open`) reads like saved settings without them.
+            fill_legacy_pdf_compression(&mut fields);
+        }
         if let Value::Object(d) = defaults {
             for (k, v) in d {
                 fields.entry(k).or_insert(v);
@@ -1524,7 +1542,7 @@ mod color_theme_tests {
         }
         let separator = format!(" {} ", designcraft_doc::story::RIGHT_INDENT_TAB);
         let d = &app.session.doc().unwrap().doc;
-        let toc = d.toc.as_ref().unwrap();
+        let toc = &d.tocs[0];
         assert_eq!(toc.entries[0].separator.as_deref(), Some(separator.as_str()));
         assert!(d.story(toc.story).unwrap().text.contains(&separator));
         app.run("toc.update", json!({})).unwrap();
@@ -1602,12 +1620,33 @@ pub fn open_print(app: &mut DesignApp) {
 /// document and the PDF takes its title from File Info.
 pub fn open_pdf_export(app: &mut DesignApp) {
     let mut fields = serde_json::to_value(&app.ui.pdf_export).unwrap_or_else(|_| json!({}));
+    let mut announce = false;
     if let Value::Object(m) = &mut fields {
         m.insert("pages".into(), json!("all"));
         let flatten = app.ui.pdf_export.resolved_flatten(&app.ui.flattener);
         m.insert("flatten".into(), json!(flatten));
+        // A remembered destination that is no longer loaded (its file gone, or a profile loaded
+        // in an earlier session) falls back to the working CMYK rather than failing the export;
+        // so does the working CMYK named, which the menu lists once, as the working CMYK.
+        let destination = app.ui.pdf_export.destination.trim();
+        let loaded =
+            || designcraft_color::cms::profiles().iter().any(|p| p.kind == designcraft_color::cms::ProfileKind::Cmyk && p.name == destination);
+        if !destination.is_empty() && (destination == designcraft_color::cms::active_settings().cmyk || !loaded()) {
+            m.insert("destination".into(), json!(""));
+            if destination != designcraft_color::cms::active_settings().cmyk {
+                // The status line says so, and keeps saying it until the dialog closes.
+                let note = crate::i18n::tr(&app.ui.language, "The destination profile “{name}” isn't loaded; the working CMYK is used.")
+                    .replace("{name}", destination);
+                m.insert("status".into(), json!(note));
+                m.insert("destinationNote".into(), json!(note));
+                // The substitution happens away from focus, so it is announced, unless no conversion uses it.
+                announce = !matches!(app.ui.pdf_export.color_conversion.as_str(), "" | "none");
+            }
+        }
     }
-    app.ui.dialog = Some(Dialog::new("pdfExport", fields));
+    let mut d = Dialog::new("pdfExport", fields);
+    d.announce_status = announce;
+    app.ui.dialog = Some(d);
 }
 
 /// File › Export EPUB…: the EPUB Export Options dialog, seeded from the document's Split
@@ -1649,6 +1688,90 @@ fn set_epub_cover(app: &mut DesignApp, path: String) -> Result<Value, String> {
 const PDF_EXPORT_PRESETS: &[&str] =
     &["Desktop Printing", "Commercial Printing", "Screen and Email", "PDF/X-1a:2003", "PDF/X-4", "PDF/A-2b", "Custom"];
 
+/// The image classes of Export PDF › Compression: field prefix and caption.
+const PDF_IMAGE_CLASSES: [(&str, &str); 3] = [("color", "Color Images"), ("gray", "Grayscale Images"), ("mono", "Monochrome Images")];
+
+/// The `compression` option from the Compression fields. Downsampling `none` sends no resolutions; any other sends
+/// `ppi` and, when given, `abovePpi` (an empty threshold is left to the command's 1.5 × the resolution). Colour and
+/// grey send their compression and, unless it is ZIP, their quality; monochrome is always ZIP. A value the command can't
+/// read goes as it is, so the command refuses it instead of exporting something else.
+fn pdf_images_param(d: &Dialog) -> Value {
+    let field = |k: &str| match d.n(k).filter(|v| v.is_finite()) {
+        Some(v) => json!(v),
+        None => json!(d.s(k)),
+    };
+    let mut compression = Map::new();
+    for (class, _) in PDF_IMAGE_CLASSES {
+        let mut c = Map::new();
+        let downsample = d.s(&format!("{class}Downsample"));
+        if downsample != "none" {
+            c.insert("ppi".into(), field(&format!("{class}Ppi")));
+            let above = format!("{class}Above");
+            if !d.s(&above).trim().is_empty() {
+                c.insert("abovePpi".into(), field(&above));
+            }
+        }
+        c.insert("downsample".into(), json!(downsample));
+        if class == "mono" {
+            c.insert("compression".into(), json!("zip"));
+        } else {
+            let codec = d.s(&format!("{class}Compression"));
+            if codec != "zip" {
+                c.insert("quality".into(), json!(d.s(&format!("{class}Quality"))));
+            }
+            c.insert("compression".into(), json!(codec));
+        }
+        compression.insert(class.into(), Value::Object(c));
+    }
+    Value::Object(compression)
+}
+
+/// Why the Compression fields can't be exported as they are: a class downsampling with a
+/// resolution or threshold that isn't a number in the PDF writer's range (an empty threshold is
+/// 1.5 × the resolution). Classes that don't downsample aren't checked.
+fn pdf_images_error(d: &Dialog, lang: &str) -> Option<String> {
+    // Unreadable is NaN, which no range takes.
+    let value = |k: &str| d.n(k).filter(|v| v.is_finite()).unwrap_or(f64::NAN);
+    PDF_IMAGE_CLASSES.iter().find_map(|(class, caption)| {
+        if d.s(&format!("{class}Downsample")) == "none" {
+            return None;
+        }
+        let ppi = value(&format!("{class}Ppi"));
+        let above = format!("{class}Above");
+        // The command doesn't check the threshold it derives, so a blank one stands in as the resolution.
+        let above = if d.s(&above).trim().is_empty() { ppi } else { value(&above) };
+        let mut compression = craft_pdf::settings::CompressionSettings::default();
+        match *class {
+            "color" => (compression.color.ppi, compression.color.above_ppi) = (ppi, above),
+            "gray" => (compression.gray.ppi, compression.gray.above_ppi) = (ppi, above),
+            _ => (compression.mono.ppi, compression.mono.above_ppi) = (ppi, above),
+        }
+        let e = craft_pdf::settings::PdfSettings { compression, ..Default::default() }.check_values().err()?;
+        let range = e.value("range").unwrap_or_default();
+        let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
+        Some(format!("{}: {}", tr(caption), tr("Downsampling needs resolutions of {range}").replace("{range}", range)))
+    })
+}
+
+/// Export PDF › Output › Color Conversion: the command's value and the caption.
+const PDF_COLOR_CONVERSIONS: [(&str, &str); 3] =
+    [("none", "No Color Conversion"), ("destination", "Convert to Destination"), ("preserveNumbers", "Convert to Destination (Preserve Numbers)")];
+
+/// The `output` option: nothing without a conversion; the destination left out for the working
+/// CMYK.
+fn pdf_output_param(d: &Dialog) -> Option<Value> {
+    let conversion = d.s("colorConversion");
+    if !PDF_COLOR_CONVERSIONS.iter().any(|(v, _)| *v == conversion && *v != "none") {
+        return None;
+    }
+    let destination = d.s("destination");
+    Some(if destination.trim().is_empty() {
+        json!({"conversion": conversion})
+    } else {
+        json!({"conversion": conversion, "destination": destination})
+    })
+}
+
 fn marks_params(d: &Dialog) -> Value {
     json!({
         "crop": d.b("marksCrop"),
@@ -1663,7 +1786,7 @@ fn marks_params(d: &Dialog) -> Value {
 fn pdf_export_params(d: &Dialog) -> Value {
     let mut params = json!({
         "standard": d.s("standard"),
-        "compressImages": d.b("compressImages"),
+        "compression": pdf_images_param(d),
         "spreads": d.b("spreads"),
         "bleed": d.b("bleed"),
         "tagged": d.b("tagged"),
@@ -1671,6 +1794,9 @@ fn pdf_export_params(d: &Dialog) -> Value {
     });
     let flatten = d.s("flatten");
     params["flatten"] = if flatten.is_empty() { json!(false) } else { json!(flatten) };
+    if let Some(output) = pdf_output_param(d) {
+        params["output"] = output;
+    }
     params
 }
 
@@ -1741,20 +1867,69 @@ pub(crate) fn pdf_preset_params(preset: &str) -> Value {
     pdf_export_params(&d)
 }
 
+/// The Compression fields of a preset, as the reference app's presets have them: the print presets (and Custom, which
+/// has no values of its own) downsample colour and grey images to 300 ppi above 450 with automatic compression at
+/// maximum quality and monochrome to 1200 ppi above 1800; Screen and Email downsample to 100 ppi above 150 with JPEG at
+/// low quality, monochrome to 300 above 450.
+pub(crate) fn pdf_preset_compression(preset: &str) -> Map<String, Value> {
+    let screen = preset == "Screen and Email";
+    let (ppi, mono_ppi, codec, quality) = if screen { (100, 300, "jpeg", "low") } else { (300, 1200, "auto", "maximum") };
+    let mut fields = Map::new();
+    for (class, _) in PDF_IMAGE_CLASSES {
+        let target: u32 = if class == "mono" { mono_ppi } else { ppi };
+        fields.insert(format!("{class}Downsample"), json!("bicubic"));
+        fields.insert(format!("{class}Ppi"), json!(target.to_string()));
+        fields.insert(format!("{class}Above"), json!((target * 3 / 2).to_string()));
+        if class != "mono" {
+            fields.insert(format!("{class}Compression"), json!(codec));
+            fields.insert(format!("{class}Quality"), json!(quality));
+        }
+    }
+    fields
+}
+
+/// Compression fields for Export PDF settings or a draft without any, from before the section existed: the named
+/// preset's values (the print values for Custom or none), and with the legacy `compressImages` on, colour and grey as
+/// JPEG at quality `high`, as that flag exported them; that differs from every preset's values, so the settings become
+/// Custom and picking the preset again visibly changes them. False, changing nothing, when there are Compression
+/// fields: those stay authoritative.
+pub(crate) fn fill_legacy_pdf_compression(pdf: &mut Map<String, Value>) -> bool {
+    let has_any = PDF_IMAGE_CLASSES
+        .iter()
+        .any(|(class, _)| ["Downsample", "Ppi", "Above", "Compression", "Quality"].iter().any(|k| pdf.contains_key(&format!("{class}{k}"))));
+    if has_any {
+        return false;
+    }
+    let preset = pdf.get("preset").and_then(Value::as_str).unwrap_or("Custom").to_owned();
+    let values = pdf_preset_compression(&preset);
+    pdf.extend(values.clone());
+    if pdf.get("compressImages").and_then(Value::as_bool) == Some(true) {
+        for class in ["color", "gray"] {
+            pdf.insert(format!("{class}Compression"), json!("jpeg"));
+            pdf.insert(format!("{class}Quality"), json!("high"));
+        }
+        // Without a preset the settings name the default one, whose values these aren't either.
+        if (preset != "Custom" || !pdf.contains_key("preset")) && values.iter().any(|(k, v)| pdf.get(k) != Some(v)) {
+            pdf.insert("preset".into(), json!("Custom"));
+        }
+    }
+    true
+}
+
 /// Apply a preset's dependent fields. Every preset keeps live transparency (`flatten = ""`)
 /// except `"PDF/X-1a:2003"` (High Resolution); `"Custom"` (and any unknown value) changes nothing.
 fn apply_pdf_preset(d: &mut Dialog, preset: &str) {
-    let (standard, compress, crop, bleed, page_info, flatten) = match preset {
-        "Desktop Printing" => ("none", false, false, false, false, ""),
-        "Commercial Printing" => ("none", true, true, true, false, ""),
-        "Screen and Email" => ("none", true, false, false, false, ""),
-        "PDF/X-1a:2003" => ("x1a", false, true, true, false, "high"),
-        "PDF/X-4" => ("x4", false, true, true, false, ""),
-        "PDF/A-2b" => ("a2b", false, false, false, false, ""),
+    let (standard, crop, bleed, page_info, flatten) = match preset {
+        "Desktop Printing" => ("none", false, false, false, ""),
+        "Commercial Printing" => ("none", true, true, false, ""),
+        "Screen and Email" => ("none", false, false, false, ""),
+        "PDF/X-1a:2003" => ("x1a", true, true, false, "high"),
+        "PDF/X-4" => ("x4", true, true, false, ""),
+        "PDF/A-2b" => ("a2b", false, false, false, ""),
         _ => return,
     };
+    d.fields.extend(pdf_preset_compression(preset));
     d.fields.insert("standard".into(), json!(standard));
-    d.fields.insert("compressImages".into(), json!(compress));
     d.fields.insert("marksCrop".into(), json!(crop));
     d.fields.insert("marksBleed".into(), json!(bleed));
     d.fields.insert("marksPageInfo".into(), json!(page_info));
@@ -2972,6 +3147,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "characterStyleOptions" if d.b("new") => crate::i18n::tr(&app.ui.language, "New Character Style"),
         "characterStyleOptions" => crate::i18n::tr(&app.ui.language, "Character Style Options"),
         "deleteCharacterStyle" => crate::i18n::tr(&app.ui.language, "Delete Character Style"),
+        "deleteObjectStyle" => crate::i18n::tr(&app.ui.language, "Delete Object Style"),
         "footnoteOptions" => crate::i18n::tr(&app.ui.language, "Footnote Options"),
         "paragraphRules" => crate::i18n::tr(&app.ui.language, "Paragraph Rules"),
         "paragraphLocal" => crate::i18n::tr(
@@ -3777,6 +3953,21 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             r
         }
+        "deleteObjectStyle" => {
+            if app.session.active().is_none_or(|st| d.fields.get("doc") != Some(&json!([st.uid, st.identity_epoch]))) {
+                let message = "the active document changed after Delete Object Style opened".to_string();
+                let mut d = d;
+                d.fields.insert("status".into(), json!(message));
+                app.ui.dialog = Some(d);
+                return Err(message);
+            }
+            let name = d.s("name");
+            let replace = d.s("replaceWith");
+            app.run(
+                "style.object.delete",
+                json!({"name": name, "replaceWith": if replace.is_empty() { json!(designcraft_doc::NO_OBJECT_STYLE) } else { json!(replace) }}),
+            )
+        }
         "deleteCharacterStyle" => {
             let name = d.s("name");
             let replace = d.s("replaceWith");
@@ -3938,6 +4129,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 // Keep the dialog open, saying why, rather than print with the default weight or offset.
                 let mut d = d.clone();
                 d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
                 app.ui.dialog = Some(d);
                 return Err(e);
             }
@@ -3987,10 +4179,35 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             crate::menus::export_epub(app, &params)
         }
         "pdfExport" => {
+            // Resolutions that don't read keep the dialog open to be fixed, rather than silently
+            // not downsampling.
+            if let Some(e) = pdf_images_error(&d, &app.ui.language) {
+                let mut d = d;
+                d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
+                app.ui.dialog = Some(d);
+                return Err(e);
+            }
             // Remember the last-used options; `pages` and `title` are per-job and not persisted.
             app.ui.pdf_export.preset = d.s("preset");
             app.ui.pdf_export.standard = d.s("standard");
-            app.ui.pdf_export.compress_images = d.b("compressImages");
+            let pe = &mut app.ui.pdf_export;
+            pe.compress_images = false;
+            pe.color_downsample = d.s("colorDownsample");
+            pe.color_ppi = d.s("colorPpi");
+            pe.color_above = d.s("colorAbove");
+            pe.color_compression = d.s("colorCompression");
+            pe.color_quality = d.s("colorQuality");
+            pe.gray_downsample = d.s("grayDownsample");
+            pe.gray_ppi = d.s("grayPpi");
+            pe.gray_above = d.s("grayAbove");
+            pe.gray_compression = d.s("grayCompression");
+            pe.gray_quality = d.s("grayQuality");
+            pe.mono_downsample = d.s("monoDownsample");
+            pe.mono_ppi = d.s("monoPpi");
+            pe.mono_above = d.s("monoAbove");
+            pe.color_conversion = d.s("colorConversion");
+            pe.destination = d.s("destination");
             app.ui.pdf_export.flatten = d.s("flatten");
             app.ui.pdf_export.flatten_chosen = true;
             app.ui.pdf_export.spreads = d.b("spreads");
@@ -5438,35 +5655,43 @@ fn toc_rows(d: &Dialog) -> Vec<TocRow> {
     d.fields.get("included").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
 }
 
-/// Layout › Table of Contents…: prefilled from the document's table of contents when it has one.
+/// The dialog's rows for TOC `entries`, each with its own page number position.
+fn toc_rows_of(entries: &[designcraft_doc::TocEntry]) -> Vec<TocRow> {
+    entries
+        .iter()
+        .map(|e| TocRow {
+            style: e.style.clone(),
+            level: e.level,
+            entry_style: e.entry_style.clone().unwrap_or_default(),
+            page_number: match e.page_number {
+                designcraft_doc::TocPageNumber::None => "none",
+                designcraft_doc::TocPageNumber::Before => "before",
+                _ => "after",
+            }
+            .into(),
+            separator: toc_separator_shown(e.separator.as_deref().unwrap_or("\t")),
+            page_number_style: e.page_number_style.clone().unwrap_or_default(),
+            separator_style: e.separator_style.clone().unwrap_or_default(),
+            sort: e.sort,
+        })
+        .collect()
+}
+
+/// The table of contents the selection is in, else the document's first one.
+fn toc_in_view(st: &designcraft_engine::DocState) -> Option<&designcraft_doc::Toc> {
+    let d = &st.doc;
+    d.toc_at(&st.selection).and_then(|i| d.tocs.get(i)).or_else(|| d.tocs.iter().find(|t| d.story(t.story).is_some()))
+}
+
+/// Layout › Table of Contents…: prefilled from the table of contents the selection is in, else the document's first one.
 pub fn open_toc(app: &mut DesignApp) {
     let Some(st) = app.session.active() else { return };
     let d = &st.doc;
     let styles: Vec<&str> = d.styles.paragraph.iter().map(|p| p.name.as_str()).filter(|n| *n != designcraft_doc::NO_PARA_STYLE).collect();
     let char_styles: Vec<&str> = d.styles.character.iter().map(|c| c.name.as_str()).filter(|n| *n != designcraft_doc::NO_CHAR_STYLE).collect();
-    let toc = d.toc.as_ref().filter(|t| d.story(t.story).is_some());
-    let rows: Vec<TocRow> = toc
-        .map(|t| {
-            t.entries
-                .iter()
-                .map(|e| TocRow {
-                    style: e.style.clone(),
-                    level: e.level,
-                    entry_style: e.entry_style.clone().unwrap_or_default(),
-                    page_number: match (t.page_numbers, e.page_number) {
-                        (false, _) | (_, designcraft_doc::TocPageNumber::None) => "none",
-                        (_, designcraft_doc::TocPageNumber::Before) => "before",
-                        _ => "after",
-                    }
-                    .into(),
-                    separator: toc_separator_shown(e.separator.as_deref().unwrap_or("\t")),
-                    page_number_style: e.page_number_style.clone().unwrap_or_default(),
-                    separator_style: e.separator_style.clone().unwrap_or_default(),
-                    sort: e.sort,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let toc = toc_in_view(st);
+    let rows: Vec<TocRow> = toc.map(|t| toc_rows_of(&t.entries)).unwrap_or_default();
+    let saved = toc.and_then(|t| t.style.clone()).filter(|n| d.toc_styles.iter().any(|s| s.name == *n));
     let fields = json!({
         "title": toc.map_or("Contents", |t| t.title.as_str()),
         "titleStyle": toc.and_then(|t| t.title_style.clone()).unwrap_or_default(),
@@ -5477,12 +5702,34 @@ pub fn open_toc(app: &mut DesignApp) {
         "hasToc": toc.is_some(),
         "replace": toc.is_some(),
         "createBookmarks": toc.is_none_or(|t| t.create_bookmarks),
+        "pageNumbers": toc.is_none_or(|t| t.page_numbers),
+        "tocStyle": saved.unwrap_or_default(),
+        "styleName": "",
     });
     app.ui.dialog = Some(Dialog::new(TOC, fields));
 }
 
-/// The dialog's fields as `toc.generate` params. A new frame goes on the page in view.
-fn toc_params(app: &DesignApp, d: &Dialog) -> Value {
+/// The saved TOC styles' names.
+fn toc_style_names(app: &DesignApp) -> Vec<String> {
+    app.session.active().map(|st| st.doc.toc_styles.iter().map(|t| t.name.clone()).collect()).unwrap_or_default()
+}
+
+/// Pick the saved TOC style `name` ("" is [Default]) in the dialog: a saved style's settings fill the form.
+fn toc_pick_style(app: &DesignApp, d: &mut Dialog, name: &str) {
+    let Some(st) = app.session.active() else { return };
+    if let Some(t) = st.doc.toc_styles.iter().find(|t| t.name == name) {
+        d.fields.insert("title".into(), json!(t.title));
+        d.fields.insert("titleStyle".into(), json!(t.title_style.clone().unwrap_or_default()));
+        d.fields.insert("included".into(), json!(toc_rows_of(&t.entries)));
+        d.fields.insert("selected".into(), json!(0));
+        d.fields.insert("createBookmarks".into(), json!(t.create_bookmarks));
+        d.fields.insert("pageNumbers".into(), json!(t.page_numbers));
+    }
+    d.fields.insert("tocStyle".into(), json!(name));
+}
+
+/// The dialog's TOC settings as `toc.style.save` takes them (without the name).
+fn toc_settings_params(d: &Dialog) -> Value {
     let entries: Vec<Value> = toc_rows(d)
         .iter()
         .map(|r| {
@@ -5505,10 +5752,21 @@ fn toc_params(app: &DesignApp, d: &Dialog) -> Value {
             e
         })
         .collect();
-    let mut p = json!({"title": d.s("title"), "entries": entries, "replace": d.b("replace"), "createBookmarks": d.b("createBookmarks")});
-    let title_style = d.s("titleStyle");
-    if !title_style.is_empty() {
-        p["titleStyle"] = json!(title_style);
+    // The table's or style's own setting, which the dialog has no control for; a form without it (a dialog confirmed over
+    // the control channel) has page numbers.
+    let page_numbers = d.fields.get("pageNumbers").and_then(Value::as_bool).unwrap_or(true);
+    // An empty title style is sent too: it is the default, and must not fall back to a picked style's.
+    json!({"title": d.s("title"), "entries": entries, "pageNumbers": page_numbers, "createBookmarks": d.b("createBookmarks"), "titleStyle": d.s("titleStyle")})
+}
+
+/// The dialog's fields as `toc.generate` params. A new frame goes on the page in view.
+fn toc_params(app: &DesignApp, d: &Dialog) -> Value {
+    let mut p = toc_settings_params(d);
+    p["replace"] = json!(d.b("replace"));
+    let style = d.s("tocStyle");
+    // A style deleted since it was picked is no longer one.
+    if !style.is_empty() && toc_style_names(app).contains(&style) {
+        p["style"] = json!(style);
     }
     if let Some(page) = crate::canvas::current_page(app) {
         p["page"] = json!(page + 1);

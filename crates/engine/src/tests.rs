@@ -34,6 +34,40 @@ fn create_frame_type_and_undo() {
     assert!(s.doc().unwrap().doc.stories.is_empty());
 }
 
+/// Content › Unassigned on an empty graphic frame leaves only its lines: a selection click inside
+/// it passes through, while placing into it still finds it. Content › Graphic makes it a
+/// placeholder picked across its area again. Each is one undo step.
+#[test]
+fn unassigned_content_makes_an_empty_graphic_frame_click_through() {
+    let mut s = session();
+    let id = designcraft_doc::ItemId(
+        s.execute("frame.create", &json!({"rect": [36, 36, 300, 200], "content": "graphic"})).unwrap()["id"].as_u64().unwrap(),
+    );
+    let inside = s.doc().unwrap().doc.item(id).unwrap().bounds().center();
+    let picked = |s: &Session| s.doc().unwrap().doc.pick_stack(designcraft_doc::SpreadRef::Doc(0), inside, 2.0, &[]).next() == Some(id);
+    let hit = |s: &Session| s.doc().unwrap().doc.hit_stack(designcraft_doc::SpreadRef::Doc(0), inside, 2.0).next() == Some(id);
+    assert!(picked(&s) && hit(&s));
+    s.execute("object.content", &json!({"type": "unassigned"})).unwrap();
+    assert!(!picked(&s), "a click inside passes through");
+    assert!(hit(&s), "placing into it still finds it");
+    s.execute("object.content", &json!({"type": "graphic"})).unwrap();
+    assert!(picked(&s));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(!picked(&s));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(picked(&s));
+
+    // A text frame made unassigned, then graphic, becomes an empty graphic frame too.
+    let text = s.execute("frame.create", &json!({"rect": [36, 300, 300, 460], "content": "text"})).unwrap()["id"].clone();
+    let at = s.doc().unwrap().doc.item(designcraft_doc::ItemId(text.as_u64().unwrap())).unwrap().bounds().center();
+    let picks_text =
+        |s: &Session| s.doc().unwrap().doc.pick_stack(designcraft_doc::SpreadRef::Doc(0), at, 2.0, &[]).next().map(|i| i.0) == text.as_u64();
+    s.execute("object.content", &json!({"ids": [text], "type": "unassigned"})).unwrap();
+    assert!(!picks_text(&s), "an emptied text frame is only lines");
+    s.execute("object.content", &json!({"ids": [text], "type": "graphic"})).unwrap();
+    assert!(picks_text(&s), "and a graphic frame again");
+}
+
 #[test]
 fn undo_restores_the_selection_from_before_the_command() {
     let mut s = session();
@@ -359,6 +393,8 @@ fn shift_move_does_not_take_the_other_axis() {
     use designcraft_tools::{PointerEvent, PointerKind};
     let mut s = session();
     s.execute("frame.create", &json!({"rect": [80.0, 100.0, 140.0, 140.0], "content": "unassigned"})).unwrap();
+    // Filled, so the press inside the unselected frame picks it.
+    s.execute("object.fill", &json!({"swatch": "[Black]"})).unwrap();
     s.execute("guide.add", &json!({"orientation": "horizontal", "position": 102.0, "page": 0})).unwrap();
     s.set_tool("selection");
     let v = ViewInfo::at_zoom(1.0);
@@ -376,6 +412,8 @@ fn cmd_move_does_not_snap() {
     use designcraft_tools::{PointerEvent, PointerKind};
     let mut s = session();
     s.execute("frame.create", &json!({"rect": [80.0, 100.0, 140.0, 140.0], "content": "unassigned"})).unwrap();
+    // Filled, so the press inside the unselected frame picks it.
+    s.execute("object.fill", &json!({"swatch": "[Black]"})).unwrap();
     s.execute("guide.add", &json!({"orientation": "horizontal", "position": 102.0, "page": 0})).unwrap();
     s.set_tool("selection");
     let v = ViewInfo::at_zoom(1.0);
@@ -416,6 +454,8 @@ fn shift_move_on_a_turned_spread_stays_on_the_line() {
     use designcraft_tools::{PointerEvent, PointerKind};
     let mut s = session();
     s.execute("frame.create", &json!({"rect": [80.0, 100.0, 140.0, 140.0], "content": "unassigned"})).unwrap();
+    // Filled, so the press inside the unselected frame picks it.
+    s.execute("object.fill", &json!({"swatch": "[Black]"})).unwrap();
     s.execute("layout.rotateSpreadView", &json!({"angle": 90})).unwrap();
     // Vertical guide sits on the spread axis that a screen-horizontal Shift lock must not offer.
     s.execute("guide.add", &json!({"orientation": "vertical", "position": 82.0, "page": 0})).unwrap();
@@ -773,6 +813,65 @@ fn object_styles_create_and_apply() {
     assert_eq!(ia.fill, ib.fill);
     assert_eq!(ib.stroke.weight, 4.0);
     assert_eq!(ib.object_style, "Magenta Box");
+}
+
+#[test]
+fn deleting_an_object_style_moves_every_reference_to_the_replacement() {
+    use designcraft_doc::{BASIC_GRAPHICS_FRAME, ItemId, NO_OBJECT_STYLE};
+    let mut s = session();
+    let frame = |s: &mut Session, x: f64| {
+        s.execute("frame.create", &json!({"rect": [x, 36, x + 100.0, 136], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap()
+    };
+    let a = frame(&mut s, 36.0);
+    s.execute("object.stroke", &json!({"weight": 4.0, "ids": [a]})).unwrap();
+    s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+    s.execute("style.object.create", &json!({"name": "Heavy"})).unwrap();
+    s.execute("style.object.duplicate", &json!({"name": "Heavy"})).unwrap();
+    let d = &s.doc().unwrap().doc.styles;
+    let (heavy, copy) = (d.object_style("Heavy").unwrap().clone(), d.object_style("Heavy copy").unwrap().clone());
+    assert_eq!(heavy.stroke, copy.stroke);
+    assert_eq!(heavy.fill, copy.fill);
+
+    s.execute("style.object.create", &json!({"name": "Child", "fromSelection": false})).unwrap();
+    s.edit(|d, _| {
+        d.styles_mut().object.iter_mut().find(|o| o.name == "Child").unwrap().based_on = Some("Heavy copy".into());
+        d.styles_mut().object.iter_mut().find(|o| o.name == "Heavy copy").unwrap().based_on = Some(BASIC_GRAPHICS_FRAME.into());
+        d.styles_mut().default_graphic_frame = "Heavy copy".into();
+        Ok(())
+    })
+    .unwrap();
+    let b = frame(&mut s, 200.0);
+    s.execute("style.object.apply", &json!({"name": "Heavy copy", "ids": [b]})).unwrap();
+
+    assert!(s.execute("style.object.delete", &json!({"name": NO_OBJECT_STYLE})).is_err());
+    assert!(s.execute("style.object.delete", &json!({"name": BASIC_GRAPHICS_FRAME})).is_err());
+    assert!(s.execute("style.object.delete", &json!({"name": "Nope"})).is_err());
+    let r = s.execute("style.object.delete", &json!({"name": "Heavy copy", "replaceWith": "Heavy"})).unwrap();
+    assert_eq!(r["restyled"], 1);
+    let d = &s.doc().unwrap().doc;
+    assert!(d.styles.object_style("Heavy copy").is_none());
+    assert_eq!(d.item(ItemId(b)).unwrap().object_style, "Heavy");
+    assert_eq!(d.item(ItemId(b)).unwrap().stroke.weight, 4.0);
+    assert_eq!(d.styles.object_style("Child").unwrap().based_on.as_deref(), Some(BASIC_GRAPHICS_FRAME));
+    assert_eq!(d.styles.default_graphic_frame, "Heavy");
+
+    // [None] keeps the look and drops the style.
+    s.execute("style.object.delete", &json!({"name": "Heavy"})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.item(ItemId(b)).unwrap().object_style, NO_OBJECT_STYLE);
+    assert_eq!(d.item(ItemId(b)).unwrap().stroke.weight, 4.0);
+    assert_eq!(d.styles.default_graphic_frame, BASIC_GRAPHICS_FRAME);
+    assert!(d.styles.object.iter().all(|o| o.name != "Heavy"));
+
+    // A custom name in brackets is not a built-in: it duplicates under its own name and deletes.
+    s.execute("style.object.create", &json!({"name": "[Draft] Frame", "fromSelection": false})).unwrap();
+    let r = s.execute("style.object.duplicate", &json!({"name": "[Draft] Frame"})).unwrap();
+    assert_eq!(r["name"], "[Draft] Frame copy");
+    s.execute("style.object.duplicate", &json!({"name": "[Draft] Frame", "to": "[Draft] Other"})).unwrap();
+    assert!(s.execute("style.object.duplicate", &json!({"name": "[Draft] Frame", "to": BASIC_GRAPHICS_FRAME})).is_err());
+    s.execute("style.object.delete", &json!({"name": "[Draft] Frame"})).unwrap();
+    assert!(s.doc().unwrap().doc.styles.object_style("[Draft] Frame").is_none());
+    assert!(s.execute("style.object.delete", &json!({"name": BASIC_GRAPHICS_FRAME})).is_err());
 }
 
 #[test]
@@ -2176,6 +2275,269 @@ fn object_style_clear_overrides_restores_the_paragraph_style_and_choke_is_clampe
         .unwrap();
     let fx = s.doc().unwrap().doc.styles.object_style("Soft").unwrap().effects.clone().unwrap();
     assert_eq!(fx.feather_options.choke, 100.0);
+}
+
+#[test]
+fn free_transform_scales_with_contents_rotates_reflects_shears_and_moves() {
+    // The Free Transform tool as InDesign documents it (and Chris Nielsen's "The Adobe InDesign
+    // Toolbox", 13:23–13:48): inside the box it moves, a handle scales (contents too; Shift keeps
+    // proportions, Alt from the centre), past the opposite edge it reflects, outside the box it
+    // rotates (Shift: 45° steps), and Cmd during a side handle's drag shears (Alt+Cmd: from the centre; a corner handle scales).
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, SnapView};
+    let mut s = session();
+    let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+    let f = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300], "content": "graphic"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("place.load", &json!({"base64": cmd::base64_encode(&png)})).unwrap();
+    s.execute("place.drop", &json!({"frame": f})).unwrap();
+    s.execute("selection.set", &json!({"ids": [f]})).unwrap();
+    let item = |s: &Session| s.doc().unwrap().doc.item(designcraft_doc::ItemId(f)).unwrap().clone();
+    // The frame's corners on the spread, and the picture's width there.
+    let corners = |s: &Session| {
+        let it = item(s);
+        it.path.subpaths[0].anchors.iter().map(|a| it.xf * a.p).collect::<Vec<_>>()
+    };
+    let graphic_w = |it: &designcraft_doc::Item| (it.xf * it.graphic().unwrap().xf).as_coeffs()[0];
+    let w0 = graphic_w(&item(&s));
+    s.set_tool("freeTransform");
+    assert_eq!(s.tool_id(), "freeTransform");
+    let v = ViewInfo { snap: SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    let layout = s.layout();
+    let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+    let drag = |s: &mut Session, a: designcraft_geom::Point, b: designcraft_geom::Point, mods: Mods| {
+        s.pointer(&PointerEvent::new(PointerKind::Down, a.x, a.y).with_mods(mods), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Drag, (a.x + b.x) / 2.0, (a.y + b.y) / 2.0).with_mods(mods), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Drag, b.x, b.y).with_mods(mods), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Up, b.x, b.y).with_mods(mods), v).unwrap();
+    };
+    let none = Mods::default();
+    let near = |a: designcraft_geom::Point, x: f64, y: f64| (a.x - x).abs() < 1e-6 && (a.y - y).abs() < 1e-6;
+    // Scale: the right handle to x = 400, half as wide again, the picture with it.
+    drag(&mut s, at(300.0, 200.0), at(400.0, 200.0), none);
+    let it = item(&s);
+    assert!((it.bounds().width() - 300.0).abs() < 1e-6, "{:?}", it.bounds());
+    assert!((graphic_w(&it) / w0 - 1.5).abs() < 1e-6, "the graphic scales with its frame: {w0} → {}", graphic_w(&it));
+    s.execute("edit.undo", &json!({})).unwrap();
+    // Reflect: the right handle dragged past the left edge, to x = 0.
+    drag(&mut s, at(300.0, 200.0), at(0.0, 200.0), none);
+    let it = item(&s);
+    assert!((it.bounds().x0 - 0.0).abs() < 1e-6 && (it.bounds().x1 - 100.0).abs() < 1e-6, "{:?}", it.bounds());
+    assert!(corners(&s)[0].x > corners(&s)[1].x, "the frame reflects: {:?}", corners(&s));
+    assert!(graphic_w(&it) < 0.0, "the graphic reflects: {:?}", it.xf);
+    s.execute("edit.undo", &json!({})).unwrap();
+    // Rotate: just outside the top-right corner; Shift keeps to 45° steps.
+    drag(&mut s, at(308.0, 92.0), at(330.0, 160.0), none);
+    assert!(item(&s).xf.as_coeffs()[1].abs() > 1e-3, "rotated: {:?}", item(&s).xf);
+    s.execute("edit.undo", &json!({})).unwrap();
+    drag(&mut s, at(308.0, 92.0), at(330.0, 160.0), Mods { shift: true, ..none });
+    let [a, b, ..] = item(&s).xf.as_coeffs();
+    let angle = b.atan2(a).to_degrees().abs();
+    assert!(angle > 1e-3 && (angle % 45.0) < 1e-6, "a nonzero 45° step: {:?}", item(&s).xf);
+    s.execute("edit.undo", &json!({})).unwrap();
+    // Shear: Cmd on the top handle slides the top edge, the bottom one stays.
+    drag(&mut s, at(200.0, 100.0), at(300.0, 100.0), Mods { cmd: true, ..none });
+    let c = corners(&s);
+    assert!(near(c[0], 200.0, 100.0) && near(c[1], 400.0, 100.0), "the top edge moved 100: {c:?}");
+    assert!(near(c[2], 300.0, 300.0) && near(c[3], 100.0, 300.0), "the bottom edge stayed: {c:?}");
+    s.execute("edit.undo", &json!({})).unwrap();
+    // A press off the handle's centre must not add that offset to the shear.
+    drag(&mut s, at(203.0, 100.0), at(303.0, 100.0), Mods { cmd: true, ..none });
+    let c = corners(&s);
+    assert!(near(c[0], 200.0, 100.0) && near(c[1], 400.0, 100.0), "the pointer moved 100, not 103: {c:?}");
+    assert!(near(c[2], 300.0, 300.0) && near(c[3], 100.0, 300.0), "the bottom edge stayed: {c:?}");
+    s.execute("edit.undo", &json!({})).unwrap();
+    // Alt+Cmd on the right handle: from the centre, both sides slide.
+    drag(&mut s, at(300.0, 200.0), at(300.0, 250.0), Mods { cmd: true, alt: true, ..none });
+    let c = corners(&s);
+    assert!(near(c[1], 300.0, 150.0) && near(c[0], 100.0, 50.0), "right side down 50, left side up 50: {c:?}");
+    s.execute("edit.undo", &json!({})).unwrap();
+    // Move: inside the box.
+    drag(&mut s, at(200.0, 200.0), at(200.0, 250.0), none);
+    assert!(near(corners(&s)[0], 100.0, 150.0), "{:?}", corners(&s));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(near(corners(&s)[0], 100.0, 100.0) && (item(&s).bounds().width() - 200.0).abs() < 1e-6, "every gesture undoes in one step");
+    // A turned frame scales along its own axes, the picture with it.
+    s.execute("transform.rotate", &json!({"ids": [f], "angle": 30})).unwrap();
+    let spread_graphic_w = |s: &Session| {
+        let it = item(s);
+        let [a, b, ..] = (it.xf * it.graphic().unwrap().xf).as_coeffs();
+        a.hypot(b)
+    };
+    let (turned, g0) = (item(&s).xf, spread_graphic_w(&s));
+    let from = turned * designcraft_geom::Point::new(300.0, 200.0);
+    let to = turned * designcraft_geom::Point::new(400.0, 200.0);
+    drag(&mut s, at(from.x, from.y), at(to.x, to.y), none);
+    assert!(spread_graphic_w(&s) > g0 * 1.2, "the picture in a turned frame scales with it: {g0} → {}", spread_graphic_w(&s));
+    s.execute("edit.undo", &json!({})).unwrap();
+    // Cmd on its top handle shears along its own axes: the top edge slides, the bottom one stays.
+    let own = |x: f64, y: f64| turned * designcraft_geom::Point::new(x, y);
+    let (grab, drop) = (own(200.0, 100.0), own(300.0, 100.0));
+    drag(&mut s, at(grab.x, grab.y), at(drop.x, drop.y), Mods { cmd: true, ..none });
+    let c = corners(&s);
+    let at_spread = |a: designcraft_geom::Point, b: designcraft_geom::Point| (a - b).hypot() < 1e-6;
+    assert!(at_spread(c[0], own(200.0, 100.0)) && at_spread(c[1], own(400.0, 100.0)), "the top edge slid along its own axis: {c:?}");
+    assert!(at_spread(c[2], own(300.0, 300.0)) && at_spread(c[3], own(100.0, 300.0)), "the bottom edge stayed: {c:?}");
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    // The picture selected (Direct Selection), then Free Transform: the frame's handles work.
+    s.set_tool("directSelection");
+    s.execute("selection.set", &json!({"ids": [f], "content": true})).unwrap();
+    s.set_tool("freeTransform");
+    assert!(!s.doc().unwrap().selection.content, "Free Transform works on the frame");
+    drag(&mut s, at(300.0, 200.0), at(400.0, 200.0), none);
+    assert!((item(&s).bounds().width() - 300.0).abs() < 1e-6, "{:?}", item(&s).bounds());
+    s.execute("edit.undo", &json!({})).unwrap();
+    // A double click on the frame keeps the frame selected.
+    s.pointer(&PointerEvent::new(PointerKind::Down, at(200.0, 200.0).x, at(200.0, 200.0).y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, at(200.0, 200.0).x, at(200.0, 200.0).y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Down, at(200.0, 200.0).x, at(200.0, 200.0).y).with_clicks(2), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, at(200.0, 200.0).x, at(200.0, 200.0).y), v).unwrap();
+    assert!(!s.doc().unwrap().selection.content);
+}
+
+#[test]
+fn free_transform_shear_repeats_about_the_reference_point_and_is_named_for_what_it_commits() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, SnapView};
+    let mut s = session();
+    let a = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [500, 400, 700, 600]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+    s.set_tool("freeTransform");
+    let v = ViewInfo { snap: SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    let layout = s.layout();
+    let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+    let cmd = Mods { cmd: true, ..Mods::default() };
+    let (top, moved) = (at(200.0, 100.0), at(300.0, 100.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, top.x, top.y).with_mods(cmd), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, moved.x, moved.y).with_mods(cmd), v).unwrap();
+    // Cmd released mid-drag: the gesture ends as a resize, not a shear.
+    let (x, y) = (moved.x, moved.y - 20.0);
+    s.pointer(&PointerEvent::new(PointerKind::Drag, x, y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, x, y), v).unwrap();
+    s.execute("selection.set", &json!({"ids": [b]})).unwrap();
+    assert!(s.execute("transform.again", &json!({})).is_err(), "a resize is not a transform to repeat");
+    s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+    assert_eq!(s.execute("edit.undo", &json!({})).unwrap()["undone"], "Resize");
+
+    // A shear drag: undo is named for it, and Transform Again shears the next selection about its
+    // own bottom middle, not about the point the drag used.
+    s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Down, top.x, top.y).with_mods(cmd), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, moved.x, moved.y).with_mods(cmd), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, moved.x, moved.y).with_mods(cmd), v).unwrap();
+    s.execute("selection.set", &json!({"ids": [b]})).unwrap();
+    let before = s.doc().unwrap().doc.item(designcraft_doc::ItemId(b)).unwrap().bounds();
+    s.execute("transform.again", &json!({})).unwrap();
+    let after = s.doc().unwrap().doc.item(designcraft_doc::ItemId(b)).unwrap().bounds();
+    assert!((after.y1 - before.y1).abs() < 1e-6 && (after.y0 - before.y0).abs() < 1e-6, "the shear keeps its height");
+    // The bottom edge stays where it was (the shear is about this frame's own bottom middle) and
+    // the top edge slides right.
+    assert!((after.x0 - before.x0).abs() < 1e-6, "the bottom edge stayed: {before:?} → {after:?}");
+    assert!(after.x1 > before.x1 + 1.0, "the top edge slid: {before:?} → {after:?}");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.execute("edit.undo", &json!({})).unwrap()["undone"], "Shear");
+}
+
+#[test]
+fn transform_again_repeats_an_own_axis_shear_along_the_turned_frames_own_axes() {
+    let mut s = session();
+    let a = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300]})).unwrap()["id"].as_u64().unwrap();
+    for id in [a, b] {
+        s.execute("transform.rotate", &json!({"ids": [id], "angle": 30})).unwrap();
+    }
+    let xf = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().xf.as_coeffs();
+    assert_eq!(xf(&s, a), xf(&s, b));
+    let inner = s.doc().unwrap().doc.item(designcraft_doc::ItemId(a)).unwrap().inner_bounds();
+    // The drag: a turned frame's top handle, shearing along its own axes about its bottom middle.
+    s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+    s.execute(
+        "transform.shear",
+        &json!({"ids": [a], "angle": 14.0, "axis": "horizontal", "origin": [inner.center().x, inner.y1], "ref": 7, "own": true}),
+    )
+    .unwrap();
+    s.execute("selection.set", &json!({"ids": [b]})).unwrap();
+    s.execute("transform.again", &json!({})).unwrap();
+    let (xa, xb) = (xf(&s, a), xf(&s, b));
+    assert!(xa.iter().zip(xb).all(|(p, q)| (p - q).abs() < 1e-9), "the repeat shears as the drag did: {xa:?} vs {xb:?}");
+}
+
+#[test]
+fn undo_and_redo_keep_free_transform_on_the_frame() {
+    let mut s = session();
+    let f = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300], "content": "graphic"})).unwrap()["id"].as_u64().unwrap();
+    s.set_tool("directSelection");
+    s.execute("selection.set", &json!({"ids": [f], "content": true})).unwrap();
+    s.execute("transform.move", &json!({"ids": [f], "dx": 10, "dy": 0})).unwrap();
+    s.set_tool("freeTransform");
+    assert!(!s.doc().unwrap().selection.content);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(!s.doc().unwrap().selection.content, "undo restores a selection with the graphic selected");
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert!(!s.doc().unwrap().selection.content);
+}
+
+#[test]
+fn undo_keeps_a_text_selection_from_leaving_free_transform_without_handles() {
+    let mut s = session();
+    let f = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300], "content": "text", "text": "Hello"})).unwrap();
+    let (id, sid) = (f["id"].as_u64().unwrap(), f["story"].as_u64().unwrap());
+    s.execute("text.select", &json!({"story": sid, "anchor": 1, "focus": 3})).unwrap();
+    s.execute("type.char", &json!({"attrs": {"size": 20}})).unwrap();
+    s.set_tool("freeTransform");
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.redo", &json!({})).unwrap();
+    let sel = &s.doc().unwrap().selection;
+    assert!(sel.text.is_none() && sel.items.iter().any(|i| i.0 == id), "the frame is selected, not the text: {sel:?}");
+}
+
+#[test]
+fn free_transform_moves_path_text_frame_without_editing_its_brackets() {
+    use designcraft_tools::{Overlay, PointerEvent, PointerKind, SnapView};
+    let mut s = session();
+    let f = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("type.onPath", &json!({"id": f, "text": "Path text", "start": 50})).unwrap();
+    s.execute("selection.set", &json!({"ids": [f]})).unwrap();
+    let v = ViewInfo { snap: SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    s.set_tool("selection");
+    assert!(s.overlays(v).iter().any(|o| matches!(o, Overlay::Line { .. })), "Selection exposes path brackets");
+    s.set_tool("freeTransform");
+    assert!(!s.overlays(v).iter().any(|o| matches!(o, Overlay::Line { .. })), "Free Transform hides path brackets");
+    let layout = s.layout();
+    let at = |x| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, 100.0));
+    let a = at(150.0);
+    let b = at(180.0);
+    let undo = s.doc().unwrap().history.undo.len();
+    for (kind, p) in [(PointerKind::Down, a), (PointerKind::Drag, b), (PointerKind::Up, b)] {
+        s.pointer(&PointerEvent::new(kind, p.x, p.y), v).unwrap();
+    }
+    let item = s.doc().unwrap().doc.item(designcraft_doc::ItemId(f)).unwrap();
+    assert!((item.bounds().x0 - 130.0).abs() < 1e-6, "the frame moved: {:?}", item.bounds());
+    let designcraft_doc::Content::Text(tf) = &item.content else { panic!("text frame") };
+    assert_eq!(tf.options.path.as_ref().unwrap().start, 50.0, "the text start stays unchanged");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.item(designcraft_doc::ItemId(f)).unwrap().bounds().x0, 100.0);
+}
+
+#[test]
+fn free_transform_moves_at_the_selection_corner_widget_without_editing_corners() {
+    use designcraft_tools::{Overlay, PointerEvent, PointerKind, SnapView};
+    let mut s = session();
+    let f = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300], "content": "graphic"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("selection.set", &json!({"ids": [f]})).unwrap();
+    let v = ViewInfo { snap: SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    s.set_tool("selection");
+    let widget = s.overlays(v).into_iter().find_map(|o| if let Overlay::LiveCornerWidget(p) = o { Some(p) } else { None }).unwrap();
+    s.set_tool("freeTransform");
+    assert!(!s.overlays(v).iter().any(|o| matches!(o, Overlay::LiveCornerWidget(_) | Overlay::LiveCornerDiamond(_))));
+    let before = s.doc().unwrap().doc.item(designcraft_doc::ItemId(f)).unwrap().clone();
+    let end = widget + designcraft_geom::Vec2::new(20.0, 20.0);
+    for (kind, p) in [(PointerKind::Down, widget), (PointerKind::Drag, end), (PointerKind::Up, end)] {
+        s.pointer(&PointerEvent::new(kind, p.x, p.y), v).unwrap();
+    }
+    let item = s.doc().unwrap().doc.item(designcraft_doc::ItemId(f)).unwrap();
+    assert_eq!(item.corners, before.corners);
+    assert_eq!(item.bounds().origin(), before.bounds().origin() + designcraft_geom::Vec2::new(20.0, 20.0));
 }
 
 #[test]
