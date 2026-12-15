@@ -145,7 +145,7 @@ impl PageOrder {
     }
 }
 
-fn build_job(p: &Value, title: String, backend: Option<craft_print::Backend>) -> Result<craft_print::Job> {
+pub(super) fn build_job(p: &Value, title: String, backend: Option<craft_print::Backend>) -> Result<craft_print::Job> {
     let copies = p.get("copies").and_then(Value::as_u64).unwrap_or(1).clamp(1, 999) as u32;
     let collate = bool_opt(p, "collate", true)?;
     let duplex = match p.get("duplex") {

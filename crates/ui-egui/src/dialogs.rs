@@ -127,7 +127,7 @@ impl Dialog {
             "applyParent" => json!({"parent": "", "pages": "1"}),
             "epubExport" => json!({"split": false, "mode": "style", "style": designcraft_doc::BASIC_PARAGRAPH, "coverImage": ""}),
             "printBooklet" => {
-                json!({"type": "saddleStitch", "spaceBetween": "0 pt", "paper": "", "paperWidth": "", "paperHeight": "", "orientation": "landscape"})
+                json!({"type": "saddleStitch", "spaceBetween": "0 pt", "paper": "", "paperWidth": "", "paperHeight": "", "orientation": "landscape", "destination": "", "copies": 1, "duplex": "auto"})
             }
             "qrCode" => json!({"type": "url", "content": "https://", "color": "[Black]"}),
             "insertTable" => json!({"bodyRows": 4, "columns": 4, "headerRows": 0, "footerRows": 0}),
@@ -1655,10 +1655,13 @@ pub fn open_print_booklet(app: &mut DesignApp, p: &Value) -> Result<(), String> 
 /// The Print Booklet dialog with `fields`, their bare numbers in the document's ruler unit, for the
 /// menu and for `ui.dialog.open` alike. Without an `orientation`, the paper takes the printer
 /// spread's, as `file.printBooklet` does without one.
-pub fn print_booklet_dialog(app: &DesignApp, fields: Value) -> Dialog {
+pub fn print_booklet_dialog(app: &mut DesignApp, fields: Value) -> Dialog {
     let chosen = fields.get("orientation").and_then(Value::as_str).is_some();
     let mut d = Dialog::new("printBooklet", fields);
     d.unit = doc_unit(app);
+    // The printers the system knows, for Print To (the PDF file is the default destination).
+    let printers = app.session.execute("file.printers", &json!({})).unwrap_or_default();
+    d.fields.insert("printers".into(), printers["printers"].clone());
     if !chosen && let Some(st) = app.session.active() {
         let gap = d.m("spaceBetween").filter(|g| g.is_finite()).unwrap_or(0.0);
         let landscape = designcraft_engine::cmd::booklet_spread_is_landscape(&st.doc, gap);
@@ -1703,6 +1706,15 @@ fn print_booklet_params(d: &Dialog) -> Result<Value, String> {
     }
     if params.get("paper").is_some() {
         params["orientation"] = json!(d.s("orientation"));
+    }
+    let printer = d.s("destination");
+    if !printer.is_empty() {
+        let copies =
+            d.n("copies").filter(|n| n.fract() == 0.0 && (1.0..=999.0).contains(n)).ok_or("Copies must be a whole number of 1 or more.")? as u32;
+        params["print"] = json!(true);
+        params["printer"] = json!(printer);
+        params["copies"] = json!(copies);
+        params["duplex"] = json!(d.s("duplex"));
     }
     Ok(params)
 }
@@ -4024,7 +4036,27 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     return Err(e);
                 }
             };
-            crate::menus::print_booklet(app, &params)
+            if params["print"] != json!(true) {
+                return crate::menus::print_booklet(app, &params);
+            }
+            let r = match app.run("file.printBooklet", params) {
+                Ok(r) => r,
+                Err(e) => {
+                    // Keep the dialog open, saying why.
+                    let mut d = d;
+                    d.fields.insert("status".into(), json!(e));
+                    d.announce_status = true;
+                    app.ui.dialog = Some(d);
+                    return Err(e);
+                }
+            };
+            let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));
+            app.status(
+                crate::i18n::tr(&app.ui.language, "Sent {count} sheet(s) to {printer}")
+                    .replace("{count}", &r["sheets"].to_string())
+                    .replace("{printer}", printer),
+            );
+            Ok(r)
         }
         "epubExport" => {
             let split = epub_export_split(&d);

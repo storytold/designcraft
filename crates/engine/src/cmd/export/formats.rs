@@ -3,7 +3,64 @@ use super::pdf::pages_param;
 use super::{Arc, Cow, EngineError, Result, Session, Value, bad, json, str_param};
 
 pub(super) fn print_booklet(s: &mut Session, p: &Value) -> Result<Value> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if booklet_print_requested(p)? {
+            let title = s.doc()?.doc.title.clone();
+            crate::cmd::print::build_job(&booklet_job_params(p, false), title, craft_print::backend())?;
+            return Err(bad("file.printBooklet", "printing isn't available on the web: export a PDF and print it"));
+        }
+        print_booklet_with(s, p)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    print_booklet_with(s, p, craft_print::submit)
+}
+
+/// Whether `p` asks for the booklet to be printed; `print` with a `path` is refused.
+fn booklet_print_requested(p: &Value) -> Result<bool> {
     const ID: &str = "file.printBooklet";
+    let print = match p.get("print") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad(ID, "`print` must be a boolean")),
+    };
+    if print && str_param(p, "path").is_some() {
+        return Err(bad(ID, "`path` and `print` can't be combined"));
+    }
+    Ok(print)
+}
+
+/// `p` with `duplex` set to a concrete value: "auto" (or none) is two-sided, flipping on the short
+/// edge of a landscape sheet and the long edge of a portrait one.
+fn booklet_job_params(p: &Value, landscape_sheet: bool) -> Value {
+    match p.get("duplex") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(d)) if d == "auto" => {}
+        Some(_) => return p.clone(),
+    }
+    crate::cmd::with_param(p, "duplex", json!(if landscape_sheet { "shortEdge" } else { "longEdge" }))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn print_booklet_with(
+    s: &mut Session,
+    p: &Value,
+    mut submit: impl FnMut(&[u8], &craft_print::Job) -> std::result::Result<String, craft_print::Error>,
+) -> Result<Value> {
+    print_booklet_impl(s, p, Some(&mut submit))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn print_booklet_with(s: &mut Session, p: &Value) -> Result<Value> {
+    print_booklet_impl(s, p)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+type Submit<'a> = Option<&'a mut dyn FnMut(&[u8], &craft_print::Job) -> std::result::Result<String, craft_print::Error>>;
+
+fn print_booklet_impl(s: &mut Session, p: &Value, #[cfg(not(target_arch = "wasm32"))] submit: Submit<'_>) -> Result<Value> {
+    const ID: &str = "file.printBooklet";
+    let print = booklet_print_requested(p)?;
     let kind = match str_param(p, "type").unwrap_or("saddleStitch") {
         "saddleStitch" => designcraft_pdf::BookletKind::SaddleStitch,
         "twoUpConsecutive" | "twoUp" => designcraft_pdf::BookletKind::TwoUpConsecutive,
@@ -12,11 +69,30 @@ pub(super) fn print_booklet(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     let st = s.doc()?;
+    let space_between = p.get("spaceBetween").and_then(Value::as_f64).unwrap_or(0.0);
     let paper = booklet_paper(p, &st.doc)?;
-    let opts =
-        designcraft_pdf::BookletOptions { kind, space_between: p.get("spaceBetween").and_then(Value::as_f64).unwrap_or(0.0), title: None, paper };
+    #[cfg(not(target_arch = "wasm32"))]
+    let job = if print {
+        let landscape = paper.map_or_else(|| booklet_spread_is_landscape(&st.doc, space_between), |(w, h)| w > h);
+        Some(crate::cmd::print::build_job(&booklet_job_params(p, landscape), st.doc.title.clone(), craft_print::backend())?)
+    } else {
+        None
+    };
+    let opts = designcraft_pdf::BookletOptions { kind, space_between, title: None, paper };
     let r = designcraft_pdf::export_booklet(&crate::cmd::interchange::with_pdf_boxes(&st.doc), &s.cache, &opts)
         .map_err(|e| EngineError::Other(e.to_string()))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(job) = job {
+        let command = craft_print::command_preview(&job).map_err(|e| bad(ID, e.to_string()))?;
+        if !p.get("dryRun").and_then(Value::as_bool).unwrap_or(false)
+            && let Some(submit) = submit
+        {
+            submit(&r.bytes, &job).map_err(|e| bad(ID, e.to_string()))?;
+        }
+        return Ok(
+            json!({"printer": job.printer, "copies": job.copies, "sheets": r.pages, "bytes": r.bytes.len(), "command": command, "warnings": r.warnings}),
+        );
+    }
     match str_param(p, "path") {
         Some(path) => {
             #[cfg(not(target_arch = "wasm32"))]
@@ -563,6 +639,41 @@ mod booklet_tests {
         let tight = sheet(&mut s, json!({"paper": "A4", "spaceBetween": 0}));
         assert!(gapped.0 > gapped.1, "a 630 pt wide spread takes landscape paper: {gapped:?}");
         assert!(tight.0 < tight.1, "a 600 pt wide spread under 620 pt pages takes portrait paper: {tight:?}");
+    }
+
+    /// Printing sends the booklet's PDF to one job; Automatic two-sided flips on the short edge of a
+    /// landscape sheet and the long edge of a portrait one, and an explicit choice wins.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn booklet_prints_as_one_two_sided_job() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 4})).unwrap();
+        let print = |s: &mut Session, p: serde_json::Value| {
+            let mut jobs = Vec::new();
+            let r = super::print_booklet_with(s, &p, |pdf, job| {
+                jobs.push((pdf.to_vec(), job.clone()));
+                Ok("ok".into())
+            });
+            (r, jobs)
+        };
+        let (r, jobs) = print(&mut s, json!({"print": true, "printer": "Office", "copies": 2}));
+        let r = r.unwrap();
+        assert_eq!(jobs.len(), 1);
+        let (pdf, job) = &jobs[0];
+        assert_eq!(designcraft_render::pdf_page_sizes(pdf).unwrap().len() as u64, r["sheets"].as_u64().unwrap());
+        assert_eq!((job.printer.as_deref(), job.copies), (Some("Office"), 2));
+        assert_eq!(job.duplex, Some(craft_print::Duplex::ShortEdge), "two portrait pages side by side make a landscape sheet");
+        assert!(r["command"].is_array() && r["bytes"].as_u64() == Some(pdf.len() as u64));
+        let (_, jobs) = print(&mut s, json!({"print": true, "paper": "A4", "orientation": "portrait", "duplex": "auto"}));
+        assert_eq!(jobs[0].1.duplex, Some(craft_print::Duplex::LongEdge));
+        let (_, jobs) = print(&mut s, json!({"print": true, "duplex": "off"}));
+        assert_eq!(jobs[0].1.duplex, Some(craft_print::Duplex::Off));
+        let (r, jobs) = print(&mut s, json!({"print": true, "dryRun": true}));
+        assert!(jobs.is_empty() && r.unwrap()["command"].is_array(), "a dry run submits nothing");
+        let (r, jobs) = print(&mut s, json!({"print": true, "path": "/tmp/x.pdf"}));
+        assert!(r.is_err() && jobs.is_empty(), "print and path don't combine");
+        let (r, jobs) = print(&mut s, json!({}));
+        assert!(r.unwrap()["base64"].is_string() && jobs.is_empty(), "without print the booklet is returned");
     }
 }
 

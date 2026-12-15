@@ -323,7 +323,24 @@ fn print_booklet(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
         .chain(std::iter::once(("custom".to_owned(), tr("Custom"))))
         .collect();
     let orientations = captioned(&lang, &[("portrait", "Portrait"), ("landscape", "Landscape")]);
+    let duplexes = captioned(
+        &lang,
+        &[("auto", "Automatic"), ("default", "Printer default"), ("off", "One-sided"), ("longEdge", "Long edge"), ("shortEdge", "Short edge")],
+    );
+    let destinations: Vec<(String, String)> = std::iter::once((String::new(), tr("PDF File")))
+        .chain(
+            d.fields.get("printers").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(|p| (p.to_owned(), p.to_owned()))),
+        )
+        .collect();
     Stack::new().id_salt("print_booklet").fill_width().show(ui, |ui, _| {
+        FieldGroup::new(tr("Destination")).id_salt("print_booklet_destination").show(ui, |ui, _| {
+            field(ui, &tr("Print To:"), "booklet_destination", |ui| select(ui, d, "destination", &tr("Print To:"), &destinations, true));
+            let printing = !d.s("destination").is_empty();
+            field(ui, &tr("Copies:"), "booklet_copies", |ui| {
+                text_chars(ui, d, "copies", &tr("Copies:"), printing, 6);
+            });
+            field(ui, &tr("Two-sided:"), "booklet_duplex", |ui| select(ui, d, "duplex", &tr("Two-sided:"), &duplexes, printing));
+        });
         FieldGroup::new(tr("Print Booklet")).id_salt("print_booklet_fields").show(ui, |ui, _| {
             field(ui, &tr("Booklet Type:"), "booklet_type", |ui| select(ui, d, "type", &tr("Booklet Type:"), &kinds, true));
             field(ui, &tr("Space Between Pages:"), "booklet_gap", |ui| {
@@ -428,6 +445,35 @@ mod tests {
         for (w, h) in sizes {
             assert!((w - a4.width).abs() < 0.5 && (h - a4.height).abs() < 0.5, "an A4 portrait sheet: {w} × {h}");
         }
+    }
+
+    /// Print Booklet's Print To picks a printer, with Copies and Two-sided, and the options it gives `file.printBooklet` name
+    /// that printer and the chosen duplex. (OK isn't pressed: it would submit the job.)
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn print_booklet_prints_to_the_chosen_printer() {
+        let mut app = kit::app(4, false);
+        crate::dialogs::open_print_booklet(&mut app, &json!({})).unwrap();
+        app.ui.dialog.as_mut().unwrap().fields.insert("printers".into(), json!(["Office"]));
+        let mut h = kit::harness(app);
+        let _ = h.get_by_role_and_label(Role::Dialog, "Print Booklet");
+        assert_eq!(crate::dialogs::print_booklet_params(kit::draft(&h)).unwrap().get("print"), None, "a PDF file is the default");
+        kit::pick(&mut h, "Print To:", "Office");
+        kit::pick(&mut h, "Two-sided:", "Short edge");
+        kit::type_and_commit(&mut h, "Copies:", 0, "2");
+        let params = crate::dialogs::print_booklet_params(kit::draft(&h)).unwrap();
+        assert_eq!(
+            (&params["print"], &params["printer"], &params["copies"], &params["duplex"]),
+            (&json!(true), &json!("Office"), &json!(2), &json!("shortEdge"))
+        );
+        let mut dry = params;
+        dry["dryRun"] = json!(true);
+        let r = h.state_mut().session.execute("file.printBooklet", &dry).unwrap();
+        let command: Vec<&str> = r["command"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(command.iter().any(|a| a.contains("Office")), "{command:?}");
+        assert!(command.iter().any(|a| a.ends_with("two-sided-short-edge") || a.ends_with("short-edge")), "{command:?}");
+        kit::type_and_commit(&mut h, "Copies:", 0, "0");
+        assert!(crate::dialogs::print_booklet_params(kit::draft(&h)).is_err(), "copies must be 1 or more");
     }
 
     /// Regression: EPUB Export Options keeps Split Document and its mode in the same fields, Choose… puts the picked image
