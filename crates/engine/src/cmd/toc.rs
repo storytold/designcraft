@@ -464,7 +464,9 @@ fn save_style(s: &mut Session, p: &Value) -> Result<Value> {
         // The generated styles it falls back to exist from now on, as `toc.generate` makes them.
         let generated = style.entries.iter().filter(|e| e.entry_style.is_none()).map(|e| e.level).max();
         if style.title_style.is_none() || generated.is_some() {
-            ensure_styles(d, generated.unwrap_or(1), 300.0);
+            // No frame exists yet: the tab goes where a new table of contents on the first page puts it, its margins.
+            let width = d.page_loc(0).map_or(300.0, |(si, pi)| d.spreads[si].pages[pi].margin_rect().width());
+            ensure_styles(d, generated.unwrap_or(1), width);
         }
         match d.toc_styles.iter().position(|t| t.name == name) {
             Some(i) => d.toc_styles[i] = style,
@@ -879,6 +881,11 @@ mod tests {
         // Saving makes the generated styles the saved styles refer to, before any table exists.
         let st = &s.doc().unwrap().doc.styles;
         assert!(st.para("TOC Title").is_some() && st.para("TOC Level 1").is_some());
+        // Its page-number tab sits at the right margin of the first page, where a new table's frame ends.
+        let d = &s.doc().unwrap().doc;
+        let (si, pi) = d.page_loc(0).unwrap();
+        let tab = st.para("TOC Level 1").and_then(|p| p.para.tabs.as_ref()).and_then(|t| t.first()).map(|t| t.position);
+        assert_eq!(tab, Some(d.spreads[si].pages[pi].margin_rect().width()));
         let styles = s.execute("toc.styles", &json!({})).unwrap();
         assert_eq!(styles.as_array().unwrap().len(), 2, "{styles}");
         let contents = s.execute("toc.generate", &json!({"style": "Contents", "page": page})).unwrap()["story"].as_u64().unwrap();
