@@ -828,7 +828,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Distribute",
             ["Window", "Object & Layout", "Align"],
             None,
-            "{axis: horizontal|vertical, by?: centers|spacing, edge?: top|vcenter|bottom|left|hcenter|right (Distribute Objects: that line of each object, evenly between the outermost ones or `spacing` apart from the first; `axis` follows from it), spacing?: points, ids?}",
+            "{axis: horizontal|vertical, by?: centers|spacing, edge?: top|vcenter|bottom|left|hcenter|right (Distribute Objects: that line of each object; `axis` follows from it), spacing?: points (with edge, the lines this far apart; without edge, the gaps between objects), to?: selection|keyObject|margins|page|spread (default: keyObject while a key object is set), ids?} → without spacing, evenly between the outermost objects (they stay put, the key object included), or across the margins, page or spread (two objects are enough then); with spacing, from the key object (to: keyObject), which stays put, else from the first object (margins, page and spread then play no part). Locked objects count but stay put; an error when one would have to move to the margins, page or spread, or around the key object",
             has_selection,
             distribute
         ),
@@ -4280,53 +4280,129 @@ fn blend_param(p: &Value, cmd: &str) -> Result<Option<BlendMode>> {
 }
 
 fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "object.distribute";
     let ids = targets(s, p)?;
     // `spacing` is a number of points for both modes; anything else is an error, not "even".
-    let fixed = match p.get("spacing") {
+    let spacing = match p.get("spacing") {
         None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_f64().filter(|v| v.is_finite()).ok_or_else(|| bad("object.distribute", "spacing must be a finite number"))?),
+        Some(v) => Some(v.as_f64().filter(|v| v.is_finite()).ok_or_else(|| bad(ID, "spacing must be a finite number"))?),
     };
-    if ids.len() < 3 && fixed.is_none() {
-        return Err(bad("object.distribute", "select at least three objects"));
+    let (horizontal, how) = match p.get("edge") {
+        None | Some(Value::Null) => {
+            let horizontal = str_param(p, "axis") != Some("vertical");
+            let gaps = str_param(p, "by") == Some("spacing") || spacing.is_some();
+            (horizontal, if gaps { Spread::Gaps } else { Spread::Lines(0.5) })
+        }
+        Some(Value::String(edge)) => match edge.as_str() {
+            "left" => (true, Spread::Lines(0.0)),
+            "hcenter" => (true, Spread::Lines(0.5)),
+            "right" => (true, Spread::Lines(1.0)),
+            "top" => (false, Spread::Lines(0.0)),
+            "vcenter" => (false, Spread::Lines(0.5)),
+            "bottom" => (false, Spread::Lines(1.0)),
+            other => return Err(bad(ID, format!("unknown edge `{other}`"))),
+        },
+        Some(v) => return Err(bad(ID, format!("edge must be left, hcenter, right, top, vcenter or bottom, not {v}"))),
+    };
+    // As with align: a key object among several objects is the default target.
+    let key = s.doc()?.selection.key.filter(|k| ids.len() > 1 && ids.contains(k));
+    let to = match str_param(p, "to") {
+        Some(to @ ("selection" | "keyObject" | "margins" | "page" | "spread")) => to,
+        Some(other) => return Err(bad(ID, format!("unknown target `{other}`"))),
+        None if key.is_some() => "keyObject",
+        None => "selection",
+    };
+    // Margins, page or spread: without a spacing, the objects fill that range.
+    let range = match to {
+        "margins" | "page" | "spread" if spacing.is_none() => {
+            let r = align_reference(&s.doc()?.doc, &ids, to, key).ok_or_else(|| bad(ID, "nothing to distribute"))?;
+            Some(if horizontal { (r.x0, r.x1) } else { (r.y0, r.y1) })
+        }
+        _ => None,
+    };
+    if ids.len() < 2 || (ids.len() < 3 && spacing.is_none() && range.is_none()) {
+        return Err(bad(ID, "select at least three objects, or two with a spacing or a margins, page or spread target"));
     }
-    match p.get("edge") {
-        None | Some(Value::Null) => {}
-        Some(Value::String(edge)) => return distribute_by_edge(s, &ids, edge, fixed),
-        Some(v) => return Err(bad("object.distribute", format!("edge must be left, hcenter, right, top, vcenter or bottom, not {v}"))),
-    }
-    let horizontal = str_param(p, "axis") != Some("vertical");
-    let by_spacing = str_param(p, "by") == Some("spacing") || fixed.is_some();
     let d = &s.doc()?.doc;
-    let mut items: Vec<(ItemId, Rect)> = ids.iter().filter_map(|i| distribution_bounds(d, *i).map(|bounds| (*i, bounds))).collect();
-    let key = |r: &Rect| if horizontal { r.x0 } else { r.y0 };
-    items.sort_by(|a, b| key(&a.1).total_cmp(&key(&b.1)));
-    let n = items.len();
-    if n < 2 {
-        return ok();
+    let mut items: Vec<(ItemId, Span)> = ids
+        .iter()
+        .filter_map(|i| distribution_bounds(d, *i).map(|r| (*i, if horizontal { Span { lo: r.x0, hi: r.x1 } } else { Span { lo: r.y0, hi: r.y1 } })))
+        .collect();
+    let order = |sp: &Span| match how {
+        Spread::Lines(at) => sp.line(at),
+        Spread::Gaps => sp.lo,
+    };
+    items.sort_by(|a, b| order(&a.1).total_cmp(&order(&b.1)));
+    // With a spacing and Align to Key Object, the key object stays where it is.
+    let anchor = key.filter(|_| to == "keyObject" && spacing.is_some()).and_then(|k| items.iter().position(|(id, _)| *id == k));
+    let spans: Vec<Span> = items.iter().map(|(_, sp)| *sp).collect();
+    let deltas = plan_distribution(&spans, how, spacing, range, anchor);
+    let moves: Vec<(ItemId, f64)> = items.iter().map(|(id, _)| *id).zip(deltas).collect();
+    // Locked objects count in the spacing but stay where they are, as with align. Between the outermost objects
+    // that leaves even spacing; across a range or around the key object it wouldn't, so say so instead.
+    if (range.is_some() || anchor.is_some()) && moves.iter().any(|(id, delta)| delta.abs() > 1e-9 && path_editable(d, *id, ID).is_err()) {
+        return Err(bad(ID, "a locked object would have to move: unlock it, or distribute within the selection"));
     }
-    let (first, last) = (items[0].1, items[n - 1].1);
-    let lo = |r: &Rect| if horizontal { r.x0 } else { r.y0 };
-    let hi = |r: &Rect| if horizontal { r.x1 } else { r.y1 };
-    let size = |r: &Rect| hi(r) - lo(r);
-    let mut targets: Vec<f64> = Vec::with_capacity(n);
-    if by_spacing {
-        let total: f64 = items.iter().map(|(_, r)| size(r)).sum();
-        let gap = fixed.unwrap_or_else(|| (hi(&last) - lo(&first) - total) / (n - 1) as f64);
-        let mut pos = lo(&first);
-        for (_, r) in &items {
-            targets.push(pos);
-            pos += size(r) + gap;
-        }
-    } else {
-        let c0 = (lo(&first) + hi(&first)) / 2.0;
-        let c1 = (lo(&last) + hi(&last)) / 2.0;
-        for (k, (_, r)) in items.iter().enumerate() {
-            targets.push(c0 + (c1 - c0) * k as f64 / (n - 1) as f64 - size(r) / 2.0);
-        }
-    }
-    let moves: Vec<(ItemId, f64)> = items.iter().zip(targets).map(|((id, r), t)| (*id, t - lo(r))).collect();
-    // Keep locked items in the spacing calculation, as align does for its reference.
     move_along(s, &moves, horizontal)
+}
+
+/// An object's extent along the distribution axis.
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    lo: f64,
+    hi: f64,
+}
+
+impl Span {
+    /// The line `at` of the way across: 0 the leading edge, 0.5 the centre, 1 the trailing edge.
+    fn line(&self, at: f64) -> f64 {
+        self.lo + (self.hi - self.lo) * at
+    }
+}
+
+/// What Distribute spaces evenly: a line of each object (Distribute Objects) or the gaps between
+/// them (Distribute Spacing).
+#[derive(Clone, Copy, Debug)]
+enum Spread {
+    Lines(f64),
+    Gaps,
+}
+
+/// The displacement of each of `spans`, which are in order along the axis.
+/// - With `spacing`, the lines (or gaps) are that far apart, measured from the `anchor` span,
+///   which stays put, or else from the first.
+/// - Without one, they are even: across `range`, where the first span's leading edge and the last
+///   one's trailing edge land on its ends, or else between the first and last spans, which stay.
+fn plan_distribution(spans: &[Span], how: Spread, spacing: Option<f64>, range: Option<(f64, f64)>, anchor: Option<usize>) -> Vec<f64> {
+    let (Some(first), Some(last)) = (spans.first(), spans.last()) else { return Vec::new() };
+    let steps = (spans.len() - 1).max(1) as f64;
+    let (lo, hi) = range.unwrap_or((first.lo, last.hi));
+    let mut deltas: Vec<f64> = match how {
+        Spread::Lines(at) => {
+            let (a, b) = (first.line(at) + lo - first.lo, last.line(at) + hi - last.hi);
+            let step = spacing.unwrap_or((b - a) / steps);
+            spans.iter().enumerate().map(|(k, sp)| a + step * k as f64 - sp.line(at)).collect()
+        }
+        Spread::Gaps => {
+            let total: f64 = spans.iter().map(|sp| sp.hi - sp.lo).sum();
+            let gap = spacing.unwrap_or((hi - lo - total) / steps);
+            let mut at = lo;
+            spans
+                .iter()
+                .map(|sp| {
+                    let delta = at - sp.lo;
+                    at += sp.hi - sp.lo + gap;
+                    delta
+                })
+                .collect()
+        }
+    };
+    if let Some(fixed) = anchor.and_then(|k| deltas.get(k).copied()) {
+        for d in &mut deltas {
+            *d -= fixed;
+        }
+    }
+    deltas
 }
 
 /// Selected children are measured in spread space, including their container transforms.
@@ -4364,44 +4440,6 @@ fn move_along(s: &mut Session, moves: &[(ItemId, f64)], horizontal: bool) -> Res
         }
         ok()
     })
-}
-
-/// Distribute Objects by a line of each object, as InDesign's six buttons: its top, vertical
-/// centre or bottom (or left, horizontal centre, right), evenly between the outermost objects'
-/// lines, or `spacing` apart from the first one's.
-fn distribute_by_edge(s: &mut Session, ids: &[ItemId], edge: &str, spacing: Option<f64>) -> Result<Value> {
-    const ID: &str = "object.distribute";
-    let (horizontal, at) = match edge {
-        "left" => (true, 0.0),
-        "hcenter" => (true, 0.5),
-        "right" => (true, 1.0),
-        "top" => (false, 0.0),
-        "vcenter" => (false, 0.5),
-        "bottom" => (false, 1.0),
-        other => return Err(bad(ID, format!("unknown edge `{other}`"))),
-    };
-    let d = &s.doc()?.doc;
-    let line = |r: &Rect| if horizontal { r.x0 + (r.x1 - r.x0) * at } else { r.y0 + (r.y1 - r.y0) * at };
-    let mut items: Vec<(ItemId, f64)> = ids.iter().filter_map(|i| distribution_bounds(d, *i).map(|bounds| (*i, line(&bounds)))).collect();
-    items.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let n = items.len();
-    let (Some(&(_, first)), Some(&(_, last))) = (items.first(), items.last()) else { return ok() };
-    if n < 2 {
-        return ok();
-    }
-    let moves: Vec<(ItemId, f64)> = items
-        .iter()
-        .enumerate()
-        .map(|(k, (id, cur))| {
-            let target = match spacing {
-                Some(gap) => first + gap * k as f64,
-                None => first + (last - first) * k as f64 / (n - 1) as f64,
-            };
-            (*id, target - cur)
-        })
-        .collect();
-    // Locked items count as references but stay where they are, as with align.
-    move_along(s, &moves, horizontal)
 }
 
 fn anchor_from(v: &Value) -> Option<designcraft_geom::Anchor> {
@@ -5127,6 +5165,54 @@ mod step_repeat_tests {
         for edge in [json!("top"), Value::Null] {
             assert!(s.execute("object.distribute", &json!({"edge": edge, "spacing": f64::MAX, "ids": ids})).is_err(), "{edge}");
         }
+        assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "nothing moved");
+    }
+
+    /// Distribute with Align To set to the margins: the objects fill the margin box, two are
+    /// enough, and a key object with a spacing stays put while the others are spaced from it.
+    #[test]
+    fn distribute_follows_align_to() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let ids: Vec<u64> = [(100.0, 40.0), (180.0, 20.0), (300.0, 60.0)]
+            .iter()
+            .map(|(x, w)| s.execute("frame.create", &json!({"rect": [x, 100.0, x + w, 140.0]})).unwrap()["id"].as_u64().unwrap())
+            .collect();
+        let bounds = |s: &Session, id: u64| s.doc().unwrap().doc.item(ItemId(id)).unwrap().bounds();
+        let margins = {
+            let d = &s.doc().unwrap().doc;
+            d.spreads[0].pages[0].margin_rect()
+        };
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+
+        // Distribute Spacing across the margins: the outer objects touch them, the gaps are equal.
+        s.execute("object.distribute", &json!({"ids": ids, "axis": "horizontal", "by": "spacing", "to": "margins"})).unwrap();
+        let b: Vec<_> = ids.iter().map(|id| bounds(&s, *id)).collect();
+        assert!(near(b[0].x0, margins.x0) && near(b[2].x1, margins.x1), "the objects span the margins: {b:?} in {margins:?}");
+        assert!(near(b[1].x0 - b[0].x1, b[2].x0 - b[1].x1), "equal gaps: {b:?}");
+
+        // Distribute Objects by left edges, two objects, to the page: no third object needed.
+        let page = s.doc().unwrap().doc.spreads[0].pages[0].bounds();
+        s.execute("object.distribute", &json!({"ids": [ids[0], ids[1]], "edge": "left", "to": "page"})).unwrap();
+        assert!(near(bounds(&s, ids[0]).x0, page.x0) && near(bounds(&s, ids[1]).x1, page.x1), "two objects span the page");
+        assert!(s.execute("object.distribute", &json!({"ids": [ids[0], ids[1]], "edge": "left"})).is_err(), "two objects need a target or spacing");
+
+        // The middle object is the key: with a 12 pt spacing it keeps its place and the gaps on
+        // both sides are 12 pt.
+        s.execute("selection.set", &json!({"ids": ids})).unwrap();
+        s.execute("selection.key", &json!({"id": ids[1]})).unwrap();
+        let key_before = bounds(&s, ids[1]);
+        s.execute("object.distribute", &json!({"axis": "horizontal", "by": "spacing", "spacing": 12})).unwrap();
+        assert_eq!(bounds(&s, ids[1]), key_before, "the key object stays put");
+        let mut b: Vec<_> = ids.iter().map(|id| bounds(&s, *id)).collect();
+        b.sort_by(|p, q| p.x0.total_cmp(&q.x0));
+        assert!(b.windows(2).all(|w| near(w[1].x0 - w[0].x1, 12.0)), "12 pt gaps, spaced from the key: {b:?}");
+        assert!(s.execute("object.distribute", &json!({"axis": "horizontal", "to": "column"})).is_err(), "an unknown target is refused");
+
+        // A locked object that would have to move to the margins: refused, nothing moves.
+        s.execute("object.lock", &json!({"ids": [ids[0]]})).unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        assert!(s.execute("object.distribute", &json!({"ids": ids, "axis": "horizontal", "by": "spacing", "to": "page"})).is_err());
         assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "nothing moved");
     }
 
