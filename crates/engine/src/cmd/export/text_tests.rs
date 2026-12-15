@@ -711,7 +711,7 @@ fn an_oversized_png_in_a_shadowed_frame_is_drawn_from_a_reduced_copy() {
 
     let r = s.execute("file.exportPdf", &json!({})).unwrap();
     let warnings = r["warnings"].to_string();
-    assert!(warnings.contains("huge.png") && warnings.contains("8200 x 8200 px") && warnings.contains("ppi"), "{warnings}");
+    assert!(warnings.contains("huge.png") && warnings.contains("1025 x 1025 px copy (369 ppi)"), "{warnings}");
     assert!(!warnings.contains("could not be decoded"), "{warnings}");
 }
 

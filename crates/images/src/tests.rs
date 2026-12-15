@@ -1035,6 +1035,17 @@ fn a_reduced_png_past_the_32_bit_limit_is_estimated_and_decoded() {
     assert_eq!(half.get_pixel(8_000, 4_000).0, [255, 255, 255, 255]);
 }
 
+/// The reduced output is reserved once at its size, the figure the estimate counts, not grown by
+/// doubling past it.
+#[test]
+fn the_reduced_png_holds_no_more_than_its_estimated_output() {
+    let png = png_from_rgba(100, 100, vec![255; 100 * 100 * 4]).unwrap();
+    let half = png_reduced::reduce(&png, 1).unwrap();
+    let bytes = half.into_raw();
+    assert_eq!(bytes.len(), 50 * 50 * 4);
+    assert_eq!(bytes.capacity(), bytes.len());
+}
+
 /// A GIF whose logical screen is `side` x `side`, holding one black 1x1 frame.
 fn gif_screen(side: u16) -> Vec<u8> {
     let mut gif = b"GIF89a".to_vec();

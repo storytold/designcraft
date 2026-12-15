@@ -107,7 +107,9 @@ pub(crate) fn reduce_within(bytes: &[u8], shrink: u8, limits: &Limits) -> Option
     }
     let h = dec.header();
     let mut sums: Vec<[u64; 4]> = Vec::new();
+    let (rw, rh) = (h.width.div_ceil(step as u32), h.height.div_ceil(step as u32));
     let mut out: Vec<u8> = Vec::new();
+    out.try_reserve_exact((rw as usize).checked_mul(rh as usize)?.checked_mul(4)?).ok()?;
     let mut rows = |_y0: u32, data: &[u8]| -> Result<(), CodecError> {
         let width = h.width as usize;
         let wide = h.sample == SampleType::U16;
@@ -139,7 +141,7 @@ pub(crate) fn reduce_within(bytes: &[u8], shrink: u8, limits: &Limits) -> Option
     if extras.orientation != 1 {
         return None;
     }
-    let rgba = RgbaImage::from_raw(h.width.div_ceil(step as u32), h.height.div_ceil(step as u32), out)?;
+    let rgba = RgbaImage::from_raw(rw, rh, out)?;
     let Some(icc) = extras.icc.as_deref() else { return Some(rgba) };
     let px = if h.layout.is_gray() { Pixels::Gray(rgba) } else { Pixels::Rgb(rgba) };
     to_display_rgba(px, Some(icc), &DisplayColour::active())

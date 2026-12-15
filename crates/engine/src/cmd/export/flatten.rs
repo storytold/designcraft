@@ -167,7 +167,7 @@ pub(super) fn rasterize_effects(
     cache: &designcraft_compose::Cache,
     skip: &std::collections::HashMap<designcraft_doc::ItemId, designcraft_pdf::ShadowMask>,
 ) -> (Option<designcraft_doc::Document>, usize) {
-    rasterize_where_with_links(d, cache, 300.0, true, true, |it| effects_image(d, skip, it))
+    rasterize_where_with_links(d, cache, EFFECTS_PPI, true, true, |it| effects_image(d, skip, it))
 }
 
 fn effects_image(
@@ -176,6 +176,23 @@ fn effects_image(
     it: &designcraft_doc::Item,
 ) -> bool {
     raster_effects(it) && !threaded(d, it) && !skip.contains_key(&it.id)
+}
+
+/// The resolution of an effects image, before an object too big for it is scaled down.
+const EFFECTS_PPI: f64 = 300.0;
+
+/// The size of the reduced copy the renderer draws `bytes` from when `g`, placed by `xf`, is in an
+/// effects image of `k` pixels per point; `None` when it can't be drawn from one.
+fn drawn_copy(bytes: &[u8], g: &designcraft_doc::Graphic, xf: designcraft_geom::Affine, k: f64) -> Option<(u32, u32)> {
+    let size = designcraft_render::image_size(bytes)?;
+    let on_screen = k * (xf * g.xf).determinant().abs().sqrt();
+    let ((w, h), level) = designcraft_render::images::drawn_size(size, g.size.0, on_screen);
+    let shrink = level.min(designcraft_images::MAX_REDUCED_SHRINK);
+    let png = bytes.starts_with(b"\x89PNG");
+    (level >= 1
+        && designcraft_images::reduced_estimate(bytes, shrink).is_some()
+        && (!png || designcraft_images::decode_rgba_reduced(bytes, shrink).is_some()))
+    .then_some((w, h))
 }
 
 /// Warnings for placed images too large to decode in full in the objects [`rasterize_effects`]
@@ -189,6 +206,7 @@ pub(super) fn effects_image_warnings(
         d: &designcraft_doc::Document,
         it: &designcraft_doc::Item,
         parent: designcraft_geom::Affine,
+        k: f64,
         out: &mut std::collections::BTreeMap<designcraft_doc::AssetId, String>,
     ) {
         if it.hidden || it.nonprinting {
@@ -200,13 +218,7 @@ pub(super) fn effects_image_warnings(
             && !out.contains_key(&a.id)
             && let Ok(bytes) = a.data.load()
             && designcraft_images::too_large_to_decode(&bytes)
-            && let copy =
-                (1..=designcraft_images::MAX_REDUCED_SHRINK).find(|&s| designcraft_images::reduced_estimate(&bytes, s).is_some()).and_then(|s| {
-                    let png = bytes.starts_with(b"\x89PNG");
-                    (!png || designcraft_images::decode_rgba_reduced(&bytes, s).is_some())
-                        .then(|| designcraft_images::reduced_estimate(&bytes, s))
-                        .flatten()
-                })
+            && let copy = drawn_copy(&bytes, g, xf, k)
             && (if copy.is_some() {
                 bytes.starts_with(b"\x89PNG")
             } else {
@@ -216,12 +228,12 @@ pub(super) fn effects_image_warnings(
             let m = xf * g.xf;
             let shown = (m * designcraft_geom::Point::new(g.size.0, 0.0) - m * designcraft_geom::Point::ZERO).hypot();
             let line = match copy {
-                Some((w, h, _)) if shown > 0.0 => format!(
+                Some((w, h)) if shown > 0.0 => format!(
                     "image `{}` is too large to decode in full and was drawn from a {w} x {h} px copy ({:.0} ppi)",
                     a.name,
                     f64::from(w) / (shown / 72.0)
                 ),
-                Some((w, h, _)) => format!("image `{}` is too large to decode in full and was drawn from a {w} x {h} px copy", a.name),
+                Some((w, h)) => format!("image `{}` is too large to decode in full and was drawn from a {w} x {h} px copy", a.name),
                 None => format!("image `{}` could not be decoded and was skipped", a.name),
             };
             out.insert(a.id, line);
@@ -229,7 +241,7 @@ pub(super) fn effects_image_warnings(
         let kids: Box<dyn Iterator<Item = &std::sync::Arc<designcraft_doc::Item>>> =
             if it.has_nested_items() { Box::new(it.children().iter()) } else { Box::new(it.shown_children()) };
         for c in kids {
-            visit(d, c, xf, out);
+            visit(d, c, xf, k, out);
         }
     }
     let mut out = std::collections::BTreeMap::new();
@@ -239,7 +251,9 @@ pub(super) fn effects_image_warnings(
         .flat_map(|sp| sp.items.iter())
         .filter(|it| !it.hidden && d.layer(it.layer).is_some_and(designcraft_pdf::layer_exported) && effects_image(d, skip, it))
     {
-        visit(d, it, designcraft_geom::Affine::IDENTITY, &mut out);
+        if let Some((_, k, _, _)) = effect_image_size(it, EFFECTS_PPI / 72.0) {
+            visit(d, it, designcraft_geom::Affine::IDENTITY, k, &mut out);
+        }
     }
     out.into_values().collect()
 }
@@ -354,6 +368,30 @@ pub(super) fn rasterize_where(
 /// The most pixels in one object's image.
 const MAX_EFFECT_PIXELS: f64 = 60_000_000.0;
 
+/// The image of `it`'s whole appearance: its reach, its scale (lowered for an object too big for
+/// `k` pixels per point) and its size in pixels. `None` when no image of it can be made.
+fn effect_image_size(it: &designcraft_doc::Item, k: f64) -> Option<(designcraft_geom::Rect, f64, u32, u32)> {
+    let reach = it
+        .bounds()
+        .inflate(designcraft_render::effect_outset(it) + it.stroke.extent() + 2.0, designcraft_render::effect_outset(it) + it.stroke.extent() + 2.0);
+    // Skipped, the PDF would draw a soft shadow as the frame's hard outline: too big an
+    // object is an image at a lower resolution instead.
+    let side = f64::from(designcraft_render::MAX_SIDE);
+    let fit = (MAX_EFFECT_PIXELS / (reach.width() * reach.height() * k * k)).sqrt().min(side / (reach.width() * k)).min(side / (reach.height() * k));
+    let k = if fit >= 1.0 {
+        k
+    } else if fit > 0.0 {
+        k * fit * 0.99
+    } else {
+        return None;
+    };
+    let (w, h) = ((reach.width() * k).ceil().max(1.0) as u32, (reach.height() * k).ceil().max(1.0) as u32);
+    if w > designcraft_render::MAX_SIDE || h > designcraft_render::MAX_SIDE || w as u64 * h as u64 > MAX_EFFECT_PIXELS as u64 {
+        return None;
+    }
+    Some((reach, k, w, h))
+}
+
 fn rasterize_where_with_links(
     d: &designcraft_doc::Document,
     cache: &designcraft_compose::Cache,
@@ -375,32 +413,13 @@ fn rasterize_where_with_links(
     let mut n = 0;
     for (si, id) in todo {
         let Some(it) = d.item(id) else { continue };
-        let reach = it.bounds().inflate(
-            designcraft_render::effect_outset(it) + it.stroke.extent() + 2.0,
-            designcraft_render::effect_outset(it) + it.stroke.extent() + 2.0,
-        );
+        let Some((reach, k, w, h)) = effect_image_size(it, k) else { continue };
         // Just this object on its spread, no paper.
         let mut solo = d.clone();
         let sp = std::sync::Arc::make_mut(&mut solo.spreads[si]);
         sp.items.retain(|x| x.id == id);
         for pg in &mut sp.pages {
             pg.show_parent_items = false;
-        }
-        // Skipped, the PDF would draw a soft shadow as the frame's hard outline: too big an
-        // object is an image at a lower resolution instead.
-        let side = f64::from(designcraft_render::MAX_SIDE);
-        let fit =
-            (MAX_EFFECT_PIXELS / (reach.width() * reach.height() * k * k)).sqrt().min(side / (reach.width() * k)).min(side / (reach.height() * k));
-        let k = if fit >= 1.0 {
-            k
-        } else if fit > 0.0 {
-            k * fit * 0.99
-        } else {
-            continue;
-        };
-        let (w, h) = ((reach.width() * k).ceil().max(1.0) as u32, (reach.height() * k).ceil().max(1.0) as u32);
-        if w > designcraft_render::MAX_SIDE || h > designcraft_render::MAX_SIDE || w as u64 * h as u64 > MAX_EFFECT_PIXELS as u64 {
-            continue;
         }
         let view = designcraft_geom::Affine::scale(k) * designcraft_geom::Affine::translate((-reach.x0, -reach.y0));
         let opts = designcraft_render::RenderOptions { paper: false, background: None, printing_only: true, ..Default::default() };
