@@ -2,7 +2,7 @@
 //! its own language, with that language's dictionary, plus the document's user dictionary.
 //! All findings address the original story bytes, including across formatting runs.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 /// Changes whenever Ignore All or the session's dictionaries change what is misspelled, so cached
@@ -241,6 +241,7 @@ fn paragraph_issues(
     story: &designcraft_doc::Story,
     user: &HashSet<String>,
     suggestions: bool,
+    cache: &mut SuggestionCache,
     paragraph: Range<usize>,
     spans: &[(Range<usize>, ProofLang)],
 ) -> Vec<ProofIssue> {
@@ -267,17 +268,42 @@ fn paragraph_issues(
         })
         .filter(|issue| issue.kind == IssueKind::Spelling)
         .filter_map(|issue| {
-            let word = text.get(issue.start..issue.end).filter(|word| !known(word) && !compound_known(word, issue.lang))?;
+            let word = text
+                .get(issue.start..issue.end)
+                .filter(|word| !known(word) && !compound_known(word, issue.lang) && !(issue.lang.is_english() && accented_english_known(word)))?;
+            let language = issue.lang.tag().into_owned();
+            let suggestions = if suggestions {
+                cache.entry((word.to_owned(), language.clone())).or_insert_with(|| craft_proof::suggest_in(word, MAX_SUGGESTIONS, issue.lang)).clone()
+            } else {
+                Vec::new()
+            };
             Some(ProofIssue {
                 range: paragraph.start + issue.start..paragraph.start + issue.end,
                 message: issue.message,
-                language: issue.lang.tag().into_owned(),
+                language,
                 tag: None,
                 lang: issue.lang,
-                suggestions: if suggestions { craft_proof::suggest_in(word, MAX_SUGGESTIONS, issue.lang) } else { Vec::new() },
+                suggestions,
             })
         })
         .collect()
+}
+
+/// Suggestions found within one check, per word and language: a word flagged many times is
+/// searched once.
+type SuggestionCache = HashMap<(String, String), Vec<String>>;
+
+/// Is `word`, English with a non-ASCII letter (café, résumé, naïve), in the bundled English word
+/// list, as itself or with a plural or possessive `s`? The embedded dictionaries of craft-proof
+/// hold only the unaccented spelling (cafe, naive), so without this such words would be flagged.
+fn accented_english_known(word: &str) -> bool {
+    if word.is_ascii() {
+        return false;
+    }
+    let lower = word.to_lowercase().replace('’', "'");
+    let dictionary = designcraft_compose::hyphen::Dictionary::en_us();
+    let stem = lower.strip_suffix("'s").or_else(|| lower.strip_suffix('s'));
+    dictionary.get(&lower).is_some() || stem.is_some_and(|stem| dictionary.get(stem).is_some())
 }
 
 /// Sets each issue's `tag` from the document language of the run it starts in. `tags` are in story
@@ -321,13 +347,14 @@ pub fn proof_issues(doc: &designcraft_doc::Document, story: &designcraft_doc::St
     let paragraphs = story.para_ranges();
     let spans = language_spans(doc, story, paragraphs.iter().cloned().enumerate());
     let user = user_dictionary(user);
+    let mut cache = SuggestionCache::new();
     // Spans run in story order: each paragraph gets its own slice.
     let mut out: Vec<_> = paragraphs
         .into_iter()
         .flat_map(|paragraph| {
             let from = spans.partition_point(|(r, _)| r.end <= paragraph.start);
             let to = from + spans.get(from..).unwrap_or_default().partition_point(|(r, _)| r.start < paragraph.end);
-            paragraph_issues(story, &user, suggestions, paragraph, spans.get(from..to).unwrap_or_default())
+            paragraph_issues(story, &user, suggestions, &mut cache, paragraph, spans.get(from..to).unwrap_or_default())
         })
         .collect();
     tag_issues(&mut out, &language_spans_with(doc, story, story.para_ranges().into_iter().enumerate(), designcraft_doc::language_tag));
@@ -387,7 +414,7 @@ fn issue_at(s: &mut Session, p: &Value) -> Result<Value> {
         .unwrap_or_default();
     let spans = language_spans(doc, story, std::iter::once((pi, paragraph.clone())));
     // Suggestions for the word at `at` only.
-    let mut issues = paragraph_issues(story, &user_dictionary(&doc.user_words), false, paragraph.clone(), &spans);
+    let mut issues = paragraph_issues(story, &user_dictionary(&doc.user_words), false, &mut SuggestionCache::new(), paragraph.clone(), &spans);
     let tags = language_spans_with(doc, story, std::iter::once((pi, paragraph)), designcraft_doc::language_tag);
     tag_issues(&mut issues, &tags);
     let issue = issues.into_iter().find(|i| i.range.contains(&at) || i.range.end == at).and_then(|mut issue| {
@@ -643,6 +670,26 @@ mod tests {
         s.execute("text.select", &json!({"story": story, "anchor": english.len(), "focus": english.len() + "Anh ơi, đẹp quá.".len()})).unwrap();
         s.execute("type.char", &json!({"attrs": {"language": "vi_VN"}})).unwrap();
         assert!(flagged(&mut s).contains(&"typograpy".to_owned()));
+    }
+
+    /// The embedded English dictionaries hold only the unaccented spelling; accented words the
+    /// bundled English list knows aren't misspelled, with a plural or possessive `s` either.
+    #[test]
+    fn accented_english_words_are_not_misspelled() {
+        let (mut s, _) = session_with("A café, two cafés, the résumé and a naïve façade; Café’s décor. A zqcafé.");
+        let found = flagged(&mut s);
+        assert_eq!(found, vec!["zqcafé".to_owned()], "only the made-up word is flagged");
+    }
+
+    /// A word flagged many times gets the same suggestions each time.
+    #[test]
+    fn a_repeated_word_gets_the_same_suggestions() {
+        let (mut s, _) = session_with("typograpy and typograpy.\ntypograpy again.");
+        let r = s.execute("spelling.check", &json!({})).unwrap();
+        let found: Vec<&Value> = r.as_array().unwrap().iter().filter(|m| m["word"] == "typograpy").collect();
+        assert_eq!(found.len(), 3);
+        assert!(!found[0]["suggestions"].as_array().unwrap().is_empty());
+        assert!(found.iter().all(|m| m["suggestions"] == found[0]["suggestions"]));
     }
 
     #[test]
