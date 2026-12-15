@@ -42,6 +42,7 @@ mod table_forms;
 pub(crate) mod table_layout_kit;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
+pub(crate) use table_forms::open_alternating_fills;
 
 #[derive(Clone, Debug)]
 pub(crate) struct MovePagesSource {
@@ -2951,6 +2952,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "convertTextToTable" => crate::i18n::tr(&app.ui.language, "Convert Text to Table…").trim_end_matches('…').trim_end(),
         "convertTableToText" => crate::i18n::tr(&app.ui.language, "Convert Table to Text…").trim_end_matches('…').trim_end(),
         "cellOptions" | "diagonalLines" => crate::i18n::tr(&app.ui.language, "Cell Options"),
+        table_forms::ALTERNATING_FILLS_ID => crate::i18n::tr(&app.ui.language, "Table Options"),
         "createGuides" => crate::i18n::tr(&app.ui.language, "Create Guides"),
         "marginsAndColumns" => crate::i18n::tr(&app.ui.language, "Margins and Columns"),
         "textFrameOptions" => crate::i18n::tr(&app.ui.language, "Text Frame Options"),
@@ -3559,6 +3561,15 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
         "numberingSection" => {
             // On an error the dialog stays open to be corrected.
             let r = crate::section_options::confirm(app, &d);
+            if let Err(e) = &r {
+                app.status(e.clone());
+                app.ui.dialog = Some(d);
+            }
+            r
+        }
+        table_forms::ALTERNATING_FILLS_ID => {
+            // On an error the dialog stays open to be corrected.
+            let r = table_forms::confirm_alternating_fills(app, &d);
             if let Err(e) = &r {
                 app.status(e.clone());
                 app.ui.dialog = Some(d);
