@@ -375,6 +375,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "cmd:object.cornerOptions",
             "-",
             "ui:app.layerOptions",
+            "ui:app.pdfPage",
             "cmd:object.exportOptions",
             ">Captions",
             "cmd:object.caption",

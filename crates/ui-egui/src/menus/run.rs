@@ -988,6 +988,17 @@ fn run_ui_part3(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             ));
             Ok(Value::Null)
         }
+        "app.pdfPage" => {
+            let info = match app.session.execute("object.pdfPageInfo", &json!({})) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e.to_string())),
+            };
+            app.ui.dialog = Some(crate::dialogs::Dialog::new(
+                "pdfImport",
+                json!({"replace": true, "page": info["page"].as_u64().unwrap_or(1).to_string(), "pages": info["pages"], "crop": info["crop"], "artboards": info["artboards"]}),
+            ));
+            Ok(Value::Null)
+        }
         "view.rotateSpread" => {
             // Turns the spread in the middle of the view (InDesign's Rotate Spread).
             let angle = p.get("angle").and_then(Value::as_i64).unwrap_or(90);

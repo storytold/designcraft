@@ -59,6 +59,7 @@ fn the_object_menu_is_in_indesigns_order() {
             "object.cornerOptions",
             "-",
             "app.layerOptions",
+            "app.pdfPage",
             "object.exportOptions",
             "Captions",
             "Clipping Path",

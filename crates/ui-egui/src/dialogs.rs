@@ -3003,7 +3003,15 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "preferences" => crate::i18n::tr(&app.ui.language, "Preferences"),
         "print" => crate::i18n::tr(&app.ui.language, "Print"),
         "contactSheet" => crate::i18n::tr(&app.ui.language, "Place Contact Sheet"),
-        "pdfImport" => crate::i18n::tr(&app.ui.language, "Place PDF"),
+        "pdfImport" => crate::i18n::tr(
+            &app.ui.language,
+            match (d.b("replace"), d.b("artboards")) {
+                (true, true) => "Placed Artboard",
+                (true, false) => "Placed PDF Page",
+                (false, true) => "Place Artboard",
+                (false, false) => "Place PDF",
+            },
+        ),
         "pdfExport" => crate::i18n::tr(&app.ui.language, "Export PDF"),
         "epubExport" => crate::i18n::tr(&app.ui.language, "EPUB Export Options"),
         "colorSettings" => crate::i18n::tr(&app.ui.language, "Color Settings"),
@@ -3840,7 +3848,12 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 t => match t.parse::<u64>() {
                     Ok(n) if n >= 1 => n,
                     _ => {
-                        let e = "Enter a single page number; one page is placed at a time".to_string();
+                        let e = if d.b("artboards") {
+                            "Enter a single artboard number; one artboard is placed at a time"
+                        } else {
+                            "Enter a single page number; one page is placed at a time"
+                        }
+                        .to_string();
                         let mut d = d;
                         d.fields.insert("status".into(), json!(e));
                         app.ui.dialog = Some(d);
@@ -3848,6 +3861,17 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     }
                 },
             };
+            if d.b("replace") {
+                return match app.run("object.pdfPage", json!({"page": page, "crop": if crop.is_empty() { Value::Null } else { json!(crop) }})) {
+                    Ok(v) => Ok(v),
+                    Err(e) => {
+                        let mut d = d;
+                        d.fields.insert("status".into(), json!(e));
+                        app.ui.dialog = Some(d);
+                        Err(e)
+                    }
+                };
+            }
             if d.b("async") {
                 return app.confirm_pdf_import(page, if crop.is_empty() { "crop".into() } else { crop }, d.b("append"));
             }
