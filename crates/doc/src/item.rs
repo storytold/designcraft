@@ -341,6 +341,12 @@ impl Item {
 
     /// [`Self::visible_bounds`] with the item's container transform `outer` applied, to the
     /// stroke too: a scaled group draws its members' strokes scaled.
+    ///
+    /// The stroke is padded by a circle-like offset (the weight times the row norms of the
+    /// transform), not measured from the drawn outline, so mitred corners are not counted. Where
+    /// the member's outline is turned against a non-uniformly scaled group, the result is a little
+    /// smaller than the drawn stroke (about 3% of the size in a 2:1 group with a 45 degree turn and
+    /// a 10 pt stroke). Axis-aligned members, and uniform scales, match.
     pub fn visible_bounds_under(&self, outer: Affine) -> Rect {
         let b = self.bounds_under(outer).unwrap_or(Rect::ZERO);
         if self.stroke.is_none() {

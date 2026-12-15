@@ -46,7 +46,7 @@ are not checked; the package it writes is), as is input it queues that would, an
 |---|---|---|
 | `engine.execute` / `ui.menu.invoke` | `{command, params}` | Run any engine or UI command (see `engine.commands`). `ui.menu.invoke` without `params` acts like choosing the menu item: a command labelled "…" that takes parameters opens its dialog. A key the command's params description doesn't name is an error (`unknown parameter …`), not ignored |
 | `engine.commands` | — | Every command: id, label, menu path, shortcut, params doc, enabled |
-| `document.inspect` | — | Pages, spreads, items, stories (overset), styles, swatches, selection |
+| `document.inspect` | — | Pages, spreads, items, stories (overset), styles, swatches, selection. A group member's `bounds` are its outline on the spread, not in its group's space; a client that applied the group's transform to them itself must stop doing so (top-level bounds are unchanged) |
 | `ui.inspect` | — | Tool, UI state, view (zoom/origin), canvas rect, panel layout (`docking`), perf, Separations Preview (`separations`: plate, ink limit, each separated spread's plates) |
 | `ui.docking` | — | The panel layout in use, the focused panel and the docking hit rects (see Shared panel docking) |
 | `ui.menu.list` / `ui.tool.list` | — | Menu tree / Tools panel groups |
