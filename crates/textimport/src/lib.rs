@@ -43,6 +43,8 @@ pub struct Imported {
     pub story: Story,
     pub para_styles: Vec<ImportedStyle>,
     pub char_styles: Vec<ImportedStyle>,
+    /// The paragraph style the file gives a paragraph that names none, when it has one of its own.
+    pub default_para: Option<String>,
     /// Anything the import couldn't keep (images, fields, …).
     pub warnings: Vec<String>,
 }
@@ -97,7 +99,7 @@ pub fn plain(text: &str) -> Imported {
     let t = text.trim_start_matches('\u{FEFF}').replace("\r\n", "\n").replace('\r', "\n");
     let t: String = t.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect();
     let story = Story::with_text(designcraft_doc::StoryId(0), &t, Default::default());
-    Imported { story, para_styles: vec![], char_styles: vec![], warnings: vec![] }
+    Imported { story, para_styles: vec![], char_styles: vec![], default_para: None, warnings: vec![] }
 }
 
 #[cfg(test)]
