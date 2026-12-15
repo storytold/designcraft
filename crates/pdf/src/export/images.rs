@@ -486,10 +486,15 @@ fn passed_jpeg(data: &Arc<Vec<u8>>, mode: RasterMode) -> Option<OrientedImage> {
 }
 
 /// `data` decoded by the shared codecs, upright, to 8-bit grey or RGB samples (with alpha when
-/// the file has it), and its embedded profile.
+/// the file has it), and its embedded profile. CMYK is converted through its profile (or the
+/// working CMYK space) to display sRGB, and comes with no profile.
 fn decode_8bit(data: &[u8]) -> Option<(image::DynamicImage, Option<Vec<u8>>)> {
     use craft_image_codecs::ChannelLayout as L;
     let img = craft_image_codecs::decode(data).ok()?;
+    if img.layout().is_cmyk() {
+        drop(img);
+        return designcraft_images::decode_rgba(data).map(|rgba| (image::DynamicImage::ImageRgba8(rgba), None));
+    }
     let layout = match img.layout() {
         L::Gray => L::Gray,
         L::GrayA => L::GrayA,
@@ -546,8 +551,8 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
     {
         RASTER_DECODES.with(|n| n.set(n.get() + 1));
     }
-    // Files the shared codecs read keep their own samples (their profile goes along); the others
-    // are decoded to display sRGB.
+    // Files the shared codecs read keep their own samples (their profile goes along), except CMYK;
+    // the others are decoded to display sRGB.
     let decoded =
         if readable { decode_8bit(data) } else { designcraft_images::decode_rgba(data).map(|rgba| (image::DynamicImage::ImageRgba8(rgba), None)) };
     // What can't be decoded here goes in as it is, as it would without Compression.
@@ -911,6 +916,35 @@ mod image_content_cache_tests {
                 assert!(ex.warnings.is_empty());
             }
         }
+    }
+
+    /// An RGB-only export that downsamples a CMYK TIFF gets the colours the screen shows, as one
+    /// that doesn't downsample it does.
+    #[test]
+    fn rgb_only_downsampled_cmyk_tiff_keeps_its_screen_colours() {
+        let red_ink = [0u8, 255, 255, 0];
+        let mut bytes = Vec::new();
+        tiff::encoder::TiffEncoder::new(std::io::Cursor::new(&mut bytes))
+            .unwrap()
+            .write_image::<tiff::encoder::colortype::CMYK8>(8, 8, &red_ink.repeat(64))
+            .unwrap();
+        let screen = designcraft_images::decode_rgba(&bytes).unwrap().get_pixel(0, 0).0;
+        let mut d = Document::new(&Default::default());
+        let a = asset(&mut d, bytes, "a.tif");
+        let cache = Cache::new();
+        let color = crate::ImageCompression { downsample: crate::Downsample::Average, ppi: 72.0, above_ppi: 72.0, ..Default::default() };
+        let opts =
+            PdfOptions { standard: Standard::PdfA2b, compression: crate::CompressionSettings { color, ..Default::default() }, ..Default::default() };
+        let mut ex = exporter(&d, &cache, &opts);
+        ex.rgb_only = true;
+        // 8 px over 4 pt: 144 ppi, downsampled to 4 px.
+        ex.placed_widths.insert(a, 4.0);
+        let image = ex.load_image(a).unwrap().image;
+        assert!(image.size().0 < 8, "downsampled");
+        let (space, samples) = image_color_samples(image);
+        assert_eq!(space, "DeviceRGB");
+        let near = |p: &[u8; 3]| p.iter().zip(&screen).all(|(a, b)| a.abs_diff(*b) <= 2);
+        assert!(samples.as_chunks::<3>().0.iter().all(near), "{:?} vs {screen:?}", &samples[..3]);
     }
 
     // Serialize the converted raster without an archival validator so the RGB-only pixel
