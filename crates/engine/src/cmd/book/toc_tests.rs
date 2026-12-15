@@ -1,3 +1,4 @@
+use super::super::save;
 use super::*;
 use crate::cmd::toc::book_tests::fixtures::{
     BookFixture, TestResult, chapter, exact_headings, moving_heading_document, set_moving_text, toc_document,
@@ -684,6 +685,25 @@ fn update_numbering_keeps_a_manifest_another_session_saved() -> TestResult {
     assert_eq!(bytes(&f)?[1..], chapters[1..], "no chapter was written");
     let on_disk: Value = serde_json::from_slice(&std::fs::read(&manifest)?)?;
     assert_eq!(on_disk["styleSource"], other);
+    Ok(())
+}
+
+#[test]
+fn a_move_or_numbering_run_on_an_older_manifest_is_refused_even_without_the_numbering_flag() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let mut f =
+        BookFixture::new(root.path(), "stale-order", vec![("toc", toc_document(160.0, 140.0, true, "\t")), ("head", chapter("Head", 2, 1)?)])?;
+    close(&mut f)?;
+    // Another session reorders the Book and saves it; this session still shows the old order and no pending flag.
+    let manifest = f.dir.join("test.dcbook");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&manifest)?)?;
+    saved["documents"].as_array_mut().ok_or("documents")?.reverse();
+    saved["numberingNeedsUpdate"] = json!(true);
+    std::fs::write(&manifest, serde_json::to_vec_pretty(&saved)?)?;
+    let before = bytes(&f)?;
+    assert!(f.s.execute("book.move", &json!({"from":0,"to":1})).is_err(), "a move by the old indices");
+    assert!(f.s.execute("book.paginate", &json!({})).is_err(), "numbering in the old order");
+    assert_eq!(bytes(&f)?, before, "nothing was written");
     Ok(())
 }
 

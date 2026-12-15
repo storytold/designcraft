@@ -759,7 +759,8 @@ fn generate_impl(s: &mut Session, p: &Value, configure_only: bool) -> Result<Val
             }
         };
         let create_bookmarks = match target {
-            Some(i) if keep_bookmarks => d.tocs[i].create_bookmarks,
+            // Bookmarks are a Current Document setting; an Entire Book table never inherits them.
+            Some(i) if keep_bookmarks && scope == TocScope::CurrentDocument => d.tocs[i].create_bookmarks,
             _ => settings.create_bookmarks,
         };
         let toc = Toc {

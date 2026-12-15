@@ -715,6 +715,8 @@ pub fn specs() -> Vec<CommandSpec> {
             if from == to {
                 return Ok(json!({"moved": false, "numberingNeedsUpdate": b.numbering_needs_update}));
             }
+            // The indices are the ones this session shows, so a manifest another session changed is refused first.
+            let before = current_manifest(&b, "book.move")?;
             let document = b.documents.remove(from);
             b.documents.insert(to, document);
             b.style_source = if b.style_source == from { to }
@@ -723,7 +725,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 else { b.style_source };
             b.numbering_needs_update = true;
             // Commit the cloned manifest atomically before publishing any changed session state.
-            save(&b)?;
+            save_unless_changed(&b, &before)?;
             s.book = Some(b);
             Ok(json!({"moved": true, "numberingNeedsUpdate": true}))
         }),
@@ -769,12 +771,14 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"path": b.path, "styleSource": b.style_source, "numberingNeedsUpdate": b.numbering_needs_update, "documents": docs}))
         }),
         cmd!(noundo "book.paginate", "Update Numbering", [], None, "{allowOutside?: bool} — each document starts numbering where the previous one ended, and takes its chapter number (automatic: one more than the previous document's; same as previous; or its own start) (files are saved; chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {pages, chapters, outsideFolder}", has_book, |s, p| {
-            // Clearing the flag rewrites the manifest, so a newer one from another session is found before any chapter
-            // is written, and the final write checks it again.
+            // The chapters are numbered in this session's order, so a newer manifest from another session is found before
+            // any chapter is written. Clearing the flag rewrites the manifest, which the final write checks again.
             let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
-            let before = if b.numbering_needs_update { Some(current_manifest(&b, "book.paginate")?) } else { None };
+            #[cfg(not(target_arch = "wasm32"))]
+            within_batch_limit(b.documents.len(), "book.paginate")?;
+            let before = current_manifest(&b, "book.paginate")?;
             let result = paginate(s, p)?;
-            if let Some(before) = before {
+            if b.numbering_needs_update {
                 b.numbering_needs_update = false;
                 save_unless_changed(&b, &before).map_err(|e| {
                     bad("book.paginate", format!("the chapters were saved but the numbering flag was not cleared, so run Update Numbering again: {e}"))

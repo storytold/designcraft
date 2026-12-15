@@ -5468,6 +5468,7 @@ fn refresh_toc_sources(app: &mut DesignApp, d: &mut Dialog) {
         Err(e) => {
             d.fields.insert("styles".into(), json!([]));
             d.fields.insert("status".into(), json!(e.to_string()));
+            d.announce_status = true;
         }
     }
 }
@@ -5475,7 +5476,7 @@ fn refresh_toc_sources(app: &mut DesignApp, d: &mut Dialog) {
 /// Change the dialog's scope. Entire Book needs the active document to be in the open Book; when
 /// it isn't, the scope stays and the status says why.
 fn toc_set_scope(app: &mut DesignApp, d: &mut Dialog, scope: &str) {
-    if toc_book_scope_refused(d, scope) {
+    if toc_book_scope_refused(app, d, scope) {
         return;
     }
     d.fields.insert("scope".into(), json!(scope));
@@ -5485,13 +5486,24 @@ fn toc_set_scope(app: &mut DesignApp, d: &mut Dialog, scope: &str) {
 
 /// Whether `scope` is Entire Book while no open Book holds the document; the status then says why and nothing else
 /// of the dialog changes.
-fn toc_book_scope_refused(d: &mut Dialog, scope: &str) -> bool {
-    if scope != "entireBook" || d.b("bookAvailable") {
+fn toc_book_scope_refused(app: &mut DesignApp, d: &mut Dialog, scope: &str) -> bool {
+    if scope != "entireBook" {
+        return false;
+    }
+    // A Book that was unavailable when the dialog opened may hold the document now.
+    if !d.b("bookAvailable")
+        && let Ok(info) = app.session.execute("toc.sourceStyles", &json!({}))
+    {
+        d.fields.insert("bookAvailable".into(), info["bookAvailable"].clone());
+        d.fields.insert("bookError".into(), info["bookError"].clone());
+    }
+    if d.b("bookAvailable") {
         return false;
     }
     let why = d.s("bookError");
-    d.fields
-        .insert("status".into(), json!(if why.is_empty() { "Entire Book needs an open Book that holds this document.".to_string() } else { why }));
+    let why = if why.is_empty() { "Entire Book needs an open Book that holds this document.".to_string() } else { why };
+    d.fields.insert("status".into(), json!(why));
+    d.announce_status = true;
     true
 }
 
@@ -5507,7 +5519,7 @@ fn toc_pick_style(app: &mut DesignApp, d: &mut Dialog, name: &str) {
     // A style of the Entire Book scope that can't be used here changes nothing: its settings and name would otherwise
     // make a Current Document table or be saved as a local copy.
     if let Some(t) = &style
-        && toc_book_scope_refused(d, if t.scope == designcraft_doc::TocScope::EntireBook { "entireBook" } else { "currentDocument" })
+        && toc_book_scope_refused(app, d, if t.scope == designcraft_doc::TocScope::EntireBook { "entireBook" } else { "currentDocument" })
     {
         return;
     }

@@ -2,8 +2,8 @@
 use super::super::bad;
 use super::super::toc::{book_toc, one_book_toc};
 use super::{
-    Book, ChapterBatch, MAX_BATCH_CHAPTERS, Numbering, allowed_outside, chapters, identity, load, no_book, save, save_unless_changed,
-    within_batch_limit, writable_chapter, written_outside,
+    Book, ChapterBatch, MAX_BATCH_CHAPTERS, Numbering, allowed_outside, chapters, identity, load, no_book, save_unless_changed, within_batch_limit,
+    writable_chapter, written_outside,
 };
 use crate::{EngineError, Result, Session};
 use designcraft_doc::{Document, Toc, TocScope};
@@ -176,7 +176,8 @@ impl Snapshot {
                 return Err(bad(REFRESH, "Book source changed during loading; retry"));
             }
             // IDML remains read-only for refresh; it can still be a normal Book PDF input.
-            let mut doc = if path.to_lowercase().ends_with(".idml") { load(&path)? } else { super::super::file::from_bytes(&bytes)? };
+            let idml = craft_file_formats::detect(&path, &bytes) == Some(craft_file_formats::Format::Idml);
+            let mut doc = if idml { load(&path)? } else { super::super::file::from_bytes(&bytes)? };
             let original = value(&doc)?;
             if is_live {
                 doc = candidate.as_ref().ok_or_else(|| bad(REFRESH, "live TOC candidate missing"))?.0.clone();
@@ -361,6 +362,17 @@ fn saved_file_unchanged(st: &crate::DocState) -> Result<()> {
     version.check_unchanged(path)
 }
 
+/// Whether the saved file, read back, still holds the Entire Book table of contents: a format that can't (IDML) would
+/// have its table reloaded as a Current Document one.
+fn saved_file_holds_book_toc(st: &crate::DocState) -> Result<()> {
+    let path = st.path.as_deref().ok_or_else(|| bad(REFRESH, "Save this document first"))?;
+    let bytes = crate::io::read_file(path).map_err(EngineError::Other)?;
+    if book_toc(&super::super::file::from_bytes(&bytes)?).is_none() {
+        return Err(bad(REFRESH, "the saved file does not hold the Entire Book Table of Contents"));
+    }
+    Ok(())
+}
+
 fn value(v: &impl Serialize) -> Result<Value> {
     serde_json::to_value(v).map_err(|e| bad(REFRESH, e.to_string()))
 }
@@ -430,7 +442,8 @@ impl Prepared {
         snapshot.verify(s)?;
         let mut book = snapshot.book.clone();
         book.toc_state = None;
-        let invalidated = save(&book)?;
+        // Against the manifest this snapshot verified, so a style source another session saved since is kept.
+        let invalidated = save_unless_changed(&book, &snapshot.book_bytes)?;
         s.book = Some(book.clone());
         batch.commit_with(|path, staged| {
             let chapter = snapshot
@@ -512,6 +525,10 @@ pub(super) fn active(s: &mut Session, params: Option<&Value>, consent: &Value, a
     if st.path.as_ref().is_none_or(|p| identity(p).is_err()) {
         return Err(bad(REFRESH, "Save this document before creating an Entire Book Table of Contents."));
     }
+    // An IDML file reloads its table as a Current Document one, so freshness could never describe it.
+    if st.path.as_deref().is_some_and(|p| p.to_lowercase().ends_with(".idml")) {
+        return Err(bad(REFRESH, "An IDML chapter can't hold the Entire Book Table of Contents. Save the chapter in the native format first."));
+    }
     let mut worker = Session::new();
     worker.add_document(crate::DocState::new((*st.doc).clone(), None));
     worker.doc_mut()?.selection = st.selection.clone();
@@ -546,8 +563,12 @@ pub(super) fn finish_save(s: &mut Session) -> Option<String> {
     let st = s.active()?;
     // What Save wrote is what the freshness describes: the file must hold the bytes Save recorded. The editor's model
     // can differ from the saved file in what Save leaves out (an unused image), so the two are not compared.
-    let saved = saved_file_unchanged(st);
-    let Ok(snapshot) = Snapshot::load_with(s, false, Some(((*st.doc).clone(), st.selection.clone()))) else { return None };
+    let saved = saved_file_unchanged(st).and_then(|()| saved_file_holds_book_toc(st));
+    let snapshot = match Snapshot::load_with(s, false, Some(((*st.doc).clone(), st.selection.clone()))) {
+        Ok(snapshot) => snapshot,
+        // The pending confirmation stays, so closing what blocks the snapshot and saving again can publish it.
+        Err(e) => return Some(saved_toc_error(e).to_string()),
+    };
     let published = (|| -> Result<()> {
         // Undo, later edits or changed sources must not publish the old pending confirmation.
         let index = snapshot.toc_index().map_err(saved_toc_error)?;
@@ -573,10 +594,11 @@ fn saved_toc_error(error: EngineError) -> EngineError {
 /// Recheck the saved snapshot immediately before publishing its freshness checkpoint.
 fn publish_saved_toc(s: &mut Session, snapshot: Snapshot, expected: Value) -> Result<()> {
     snapshot.verify(s).map_err(saved_toc_error)?;
+    let manifest = snapshot.book_bytes;
     let mut book = snapshot.book;
     book.numbering_needs_update = false;
     book.toc_state = Some(expected);
-    save(&book).map_err(saved_toc_error)?;
+    save_unless_changed(&book, &manifest).map_err(saved_toc_error)?;
     s.book = Some(book);
     Ok(())
 }
@@ -608,6 +630,10 @@ pub(super) fn export_snapshot(s: &Session) -> Result<Snapshot> {
 /// when that is all that is left, else `None`.
 pub(super) fn pending_save(s: &Session) -> Option<String> {
     let pending = s.pending_book_toc.as_ref()?;
+    // Saving that document can't clear the numbering of another Book.
+    if s.book.as_ref().and_then(|b| identity(&b.path).ok()).is_none_or(|id| id != pending.book_identity) {
+        return None;
+    }
     let st = s.docs.iter().find(|st| st.uid == pending.uid)?;
     let name = st.path.as_deref().map_or_else(|| st.doc.title.clone(), |p| p.to_string());
     Some(format!("Save {name}, which holds the Entire Book table of contents; the Book records its numbering when that document is saved"))
