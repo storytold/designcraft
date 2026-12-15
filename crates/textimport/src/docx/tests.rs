@@ -846,3 +846,21 @@ fn a_reference_inside_a_footnote_is_left_out_quietly() {
         assert!(!i.warnings.iter().any(|w| w.contains("referenced more than once")), "{order:?}: {:?}", i.warnings);
     }
 }
+
+/// A footnote referenced in a table cell comes in as that cell's footnote, where its reference is:
+/// it used to be left out without a word.
+#[test]
+fn a_footnote_in_a_table_cell_is_kept() {
+    let bytes = docx(
+        &format!(
+            r#"<w:document {W}><w:body><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Be</w:t></w:r><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="2"/></w:r><w:r><w:t>fore</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"#
+        ),
+        "",
+        &format!(r#"<w:footnotes {W}><w:footnote w:id="2"><w:p><w:r><w:t>Cell note</w:t></w:r></w:p></w:footnote></w:footnotes>"#),
+    );
+    let i = import(&bytes).unwrap();
+    let cell = &i.story.tables.values().next().unwrap().cell(0, 0).unwrap().text;
+    assert_eq!(cell.text.trim_end(), format!("Be{}fore", designcraft_doc::FOOTNOTE_REF));
+    assert_eq!(cell.notes.iter().map(|n| n.text.text.trim()).collect::<Vec<_>>(), ["Cell note"]);
+    assert!(i.warnings.is_empty(), "{:?}", i.warnings);
+}
