@@ -466,7 +466,7 @@ impl SelectionTool {
 /// the pointer, or with `in_front` (Option+Cmd-click) the one over it; the frontmost when the
 /// selection is not one object in that stack.
 fn next_behind(cx: &ToolContext, p: Point, in_front: bool) -> Option<ItemId> {
-    let stack = cx.hits(p);
+    let stack = cx.picks(p);
     let selected = match cx.selection.items.as_slice() {
         [id] => Some(cx.doc.top_level_of(*id).unwrap_or(*id)),
         _ => None,
@@ -486,7 +486,7 @@ fn next_behind(cx: &ToolContext, p: Point, in_front: bool) -> Option<ItemId> {
 ///   and text ports, path-type brackets, content and corner handles, the rotate zone and the
 ///   resize handles (a Cmd-drag there scales the content).
 /// - Anywhere else on an object it steps behind, through the stack a plain click takes the first
-///   of ([`ToolContext::hits`]), on document and parent spreads alike, even over the content
+///   of ([`ToolContext::picks`]), on document and parent spreads alike, even over the content
 ///   grabber.
 /// - A second press in quick succession, or a double click sent as such, steps again instead of
 ///   editing text or entering content.
@@ -524,7 +524,7 @@ pub fn grabbers(cx: &ToolContext, hover: Option<Point>) -> Vec<(ItemId, Point)> 
     {
         ids.push(*one);
     }
-    if let Some((_, id)) = hover.and_then(|p| cx.hit(p)) {
+    if let Some((_, id)) = hover.and_then(|p| cx.pick(p)) {
         let id = cx.doc.top_level_of(id).unwrap_or(id);
         if !ids.contains(&id) {
             ids.push(id);
@@ -544,7 +544,7 @@ pub fn grabber_at(cx: &ToolContext, p: Point) -> Option<ItemId> {
 /// hand over it.
 fn on_selected_content(cx: &ToolContext, p: Point) -> bool {
     cx.selection.content
-        && cx.hit(p).is_some_and(|(_, id)| {
+        && cx.pick(p).is_some_and(|(_, id)| {
             let id = cx.doc.top_level_of(id).unwrap_or(id);
             cx.selection.contains(id) && cx.doc.item(id).is_some_and(holds_content)
         })
@@ -629,7 +629,7 @@ fn anchored_handle_at(cx: &ToolContext, p: Point) -> Option<(crate::anchored::Pl
 }
 
 fn anchored_content_is_frontmost(cx: &ToolContext, placed: &crate::anchored::Placed, p: Point) -> bool {
-    cx.hit(p).is_none_or(|(_, id)| cx.doc.top_level_of(id).unwrap_or(id) == cx.doc.top_level_of(placed.frame).unwrap_or(placed.frame))
+    cx.pick(p).is_none_or(|(_, id)| cx.doc.top_level_of(id).unwrap_or(id) == cx.doc.top_level_of(placed.frame).unwrap_or(placed.frame))
         && crate::anchored::at(cx.doc, cx.cache, cx.layout, p).is_some_and(|front| front.sel == placed.sel && front.frame == placed.frame)
 }
 
@@ -1109,7 +1109,7 @@ impl SelectionTool {
         // InDesign Toolbox", 10:10: click outside, then pull a frame's corner).
         if self.direct
             && !ev.mods.shift
-            && let Some((_, hit)) = cx.hit(p)
+            && let Some((_, hit)) = cx.pick(p)
             && !cx.selection.contains(hit)
             && let Some((id, si, ai, None)) = anchor_at_in(cx, &[hit], p)
         {
@@ -1180,7 +1180,7 @@ impl SelectionTool {
             self.drag = Drag::Pending { start: p, hit: true, content: false };
             // On one of several selected objects, step on release, so that a Cmd-drag still
             // moves them all.
-            if cx.selection.items.len() > 1 && cx.hit(p).is_some_and(|(_, h)| cx.selection.contains(cx.doc.top_level_of(h).unwrap_or(h))) {
+            if cx.selection.items.len() > 1 && cx.pick(p).is_some_and(|(_, h)| cx.selection.contains(cx.doc.top_level_of(h).unwrap_or(h))) {
                 self.behind_release = Some(id.0);
                 return vec![];
             }
@@ -1204,13 +1204,13 @@ impl SelectionTool {
         // Cmd+Shift-click a parent item on a page: override it there and select the copy.
         if ev.mods.cmd
             && ev.mods.shift
-            && cx.hit(p).is_none()
+            && cx.pick(p).is_none()
             && let Some((page, id)) = cx.hit_parent_on_page(p)
         {
             self.drag = Drag::Pending { start: p, hit: true, content: false };
             return vec![Action::Exec("layout.overrideParentItems".into(), json!({"page": page, "ids": [id.0]}))];
         }
-        match cx.hit(p) {
+        match cx.pick(p) {
             Some((sr, id)) => {
                 let id = if self.direct { id } else { cx.doc.top_level_of(id).unwrap_or(id) };
                 let mut out = vec![];
@@ -1685,7 +1685,7 @@ impl Tool for SelectionTool {
             if !ev.mods.shift
                 && handle_at(cx, p).is_none()
                 && let Some(pl) = crate::anchored::at(cx.doc, cx.cache, cx.layout, p)
-                && cx.hit(p).is_none_or(|(_, id)| {
+                && cx.pick(p).is_none_or(|(_, id)| {
                     let top = |id| cx.doc.top_level_of(id).unwrap_or(id);
                     top(id) == top(pl.frame)
                 })
@@ -1732,7 +1732,7 @@ impl Tool for SelectionTool {
             && !self.free
             && matches!(ev.kind, PointerKind::Down | PointerKind::DoubleClick)
             && ev.click_count() == 2
-            && let Some(id) = cx.hit(p).map(|(_, id)| cx.doc.top_level_of(id).unwrap_or(id))
+            && let Some(id) = cx.pick(p).map(|(_, id)| cx.doc.top_level_of(id).unwrap_or(id))
             && cx.doc.item(id).is_some_and(holds_content)
         {
             self.drag = Drag::None;
@@ -2022,7 +2022,7 @@ impl Tool for SelectionTool {
         if self.direct {
             let over_content = matches!(self.drag, Drag::None)
                 && anchor_at(cx, p).is_none()
-                && cx.hit(p).is_some_and(|(_, id)| cx.doc.item(id).is_some_and(holds_content));
+                && cx.pick(p).is_some_and(|(_, id)| cx.doc.item(id).is_some_and(holds_content));
             return if over_content { Cursor::Hand } else { Cursor::ArrowHollow };
         }
         if let Some(l) = self.loaded.and_then(|l| l.resolve(cx.doc)) {
@@ -2109,7 +2109,7 @@ fn turned_handle_cursor(cx: &ToolContext, h: usize) -> Cursor {
 
 /// Switch to the Type tool with the caret at `p` when it is over a text frame.
 fn edit_text_at(cx: &ToolContext, p: Point) -> Option<Vec<Action>> {
-    let (_, id) = cx.hit(p)?;
+    let (_, id) = cx.pick(p)?;
     if !cx.doc.item(id).is_some_and(|i| i.is_text_frame()) {
         return None;
     }
