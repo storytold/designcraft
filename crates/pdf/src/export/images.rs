@@ -565,7 +565,9 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
         return as_it_is();
     };
     let class = classify(&img);
-    let plan = c.plan(class, px, is_jpeg);
+    // The size the pixels really have: the header's size can differ (a BigTIFF's Orientation tag
+    // isn't read from it, yet the decoder applies it).
+    let plan = c.plan(class, (img.width(), img.height()), is_jpeg);
     if !changes(&plan) {
         return as_it_is();
     }
