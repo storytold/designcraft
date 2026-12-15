@@ -15,6 +15,7 @@ pub mod breaker;
 mod cache;
 pub mod grep;
 mod grid;
+pub mod hidden;
 pub mod hyphen;
 pub mod kenten;
 mod mojikumi;
@@ -175,6 +176,9 @@ pub struct PlacedGlyph {
     /// It carries the first character's offset and no length, so anything selecting glyphs by
     /// byte range has to leave it out or it reaches text outside the range.
     pub list_label: bool,
+    /// The stand-in of one character of hidden conditional text or a tracked deletion (see
+    /// [`shape::Glyph::hidden_text`]); a typed U+2060 is not one.
+    pub hidden_text: bool,
 }
 
 impl PlacedGlyph {
@@ -256,6 +260,9 @@ pub struct Line {
     /// The drop cap a paragraph's first line starts with (its first glyphs, set down to a later
     /// line's baseline).
     pub drop_cap: Option<DropCapBox>,
+    /// How far the line's text is moved in for a drop cap beside it, the drop cap's own line
+    /// included; 0 for every other line.
+    pub cap_indent: f64,
 }
 
 /// Where a drop cap sits (frame inner space).
@@ -3244,6 +3251,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 hj: hj_severity(ratio, pp.word_space_min, pp.word_space_max),
                 keep_violation: false,
                 drop_cap: drop_box,
+                cap_indent: beside.unwrap_or(0.0),
             });
             let placed_notes = !line_notes.is_empty();
             for k in line_notes {
@@ -6567,6 +6575,7 @@ fn tab_leader(tab: &Glyph, leader: &str, x: f64, w: f64, origin: f64, out: &mut 
                 // starting at the first text character swept the leader positions into its
                 // rectangle (noted in review).
                 list_label: tab.list_label,
+                hidden_text: false,
                 rendered_char: '\t',
                 face: tab.face,
                 gid,
@@ -6729,7 +6738,8 @@ fn place(g: &Glyph, x: f64) -> PlacedGlyph {
         || g.ch == shape::SOFT_HYPHEN
         || g.ch == shape::HIDDEN);
     PlacedGlyph {
-        rendered_char: g.rendered_char,
+        // Hidden conditional text keeps its characters' bytes; its stand-in says it is hidden.
+        rendered_char: if g.ch == shape::HIDDEN { shape::HIDDEN } else { g.rendered_char },
         face: g.face,
         gid: g.gid,
         x: x + g.dx,
@@ -6743,6 +6753,7 @@ fn place(g: &Glyph, x: f64) -> PlacedGlyph {
         generated_text: g.generated_text.clone(),
         visible,
         list_label: g.list_label,
+        hidden_text: g.hidden_text,
         upright: g.upright,
         tcy: g.tcy,
         rtl: false,
@@ -6873,7 +6884,9 @@ fn split_drop_cap(
     };
     let body = glyphs.iter().find(|g| g.len > 0 && g.cap > 0.0);
     let reference = if body_hebrew { glyphs.iter().find(|g| g.len > 0 && g.cap > 0.0 && g.ch.is_alphabetic()).or(body) } else { body };
-    let (lead, body_size) = body.map_or((base_leading, None), |g| (g.leading, Some(g.size)));
+    let lead = body.map_or(base_leading, |g| g.leading);
+    // The size ratio compares the drop cap with the glyph its height is measured on.
+    let body_size = reference.map(|g| g.size);
     let cap = reference.map_or(base_cap, |g| height(g, body_hebrew));
     let lead = match grid.map(|inc| (lead / inc - 1e-6).ceil().max(1.0) * inc) {
         Some(pitch) if pitch.is_finite() && pitch > 0.0 => pitch,
@@ -6927,8 +6940,9 @@ fn split_drop_cap(
         x += dc.get(i).map_or(0.0, |g| g.adv);
     }
     let width = dc.iter().map(|g| g.adv).sum();
-    dc.append(&mut after);
+    // Measured before the spaces join: in a Hebrew run a space whose face has ה would set the height.
     let cap = tallest(&dc, hebrew).0;
+    dc.append(&mut after);
     Some(DropCap { glyphs: dc, end, lines, width, drop, lsb, cap })
 }
 
