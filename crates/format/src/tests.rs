@@ -828,11 +828,8 @@ fn toc_scope_legacy_defaults_native_roundtrip_and_required_version() {
         for preference in [None, Some(false), Some(true)] {
             d.tocs[0].idml_include_book_documents = preference;
             let version = required_version(&d);
-            if scope == TocScope::EntireBook {
-                assert!(version > local, "an older reader would regenerate an Entire Book TOC from its own document");
-            } else {
-                assert_eq!(version, local, "the IDML preference alone needs no newer reader");
-            }
+            // Readers without `tocs` see no table at all, so scope needs no newer reader.
+            assert_eq!(version, local, "a TOC's scope and IDML preference need no newer reader");
             let bytes = save(&d).unwrap();
             let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
             let mut meta = String::new();
@@ -1089,9 +1086,6 @@ fn entire_book_toc_survives_duplicate_frame_ids_on_load() {
         let back = load(&bytes).unwrap();
         back.check().unwrap();
         assert_eq!(back.tocs, d.tocs);
-        let mut local = back.clone();
-        local.tocs[0].scope = TocScope::CurrentDocument;
-        assert!(required_version(&back) > required_version(&local), "an Entire Book TOC needs a newer reader");
         assert_eq!(back.stories[&source].frames, vec![first]);
         let repaired = back.stories[&toc_story].frames[0];
         assert_ne!(repaired, first);
