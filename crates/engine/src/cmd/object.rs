@@ -4214,9 +4214,7 @@ fn align_reference(d: &Document, ids: &[ItemId], to: &str, key: Option<ItemId>) 
     let union = bounds.iter().copied().reduce(|a, b| a.union(b))?;
     let first = ids.first().and_then(|i| d.find(*i))?;
     let sp = d.spread(first.spread)?;
-    // The page under the objects as they sit on the spread, through any groups they are in.
-    let on_spread = ids.iter().filter_map(|i| distribution_bounds(d, *i)).reduce(|a, b| a.union(b)).unwrap_or(union);
-    let page = sp.page_at_x(on_spread.center().x).and_then(|pi| sp.pages.get(pi));
+    let page = sp.page_at_x(union.center().x).and_then(|pi| sp.pages.get(pi));
     Some(match to {
         "keyObject" => key.and_then(|k| d.item(k)).map(Item::bounds).unwrap_or(union),
         "margins" => page.map(|p| p.margin_rect()).unwrap_or(union),
@@ -4317,7 +4315,7 @@ fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
     // Margins, page or spread: without a spacing, the objects fill that range.
     let range = match to {
         "margins" | "page" | "spread" if spacing.is_none() => {
-            let r = align_reference(&s.doc()?.doc, &ids, to, key).ok_or_else(|| bad(ID, "nothing to distribute"))?;
+            let r = distribution_area(&s.doc()?.doc, &ids, to).ok_or_else(|| bad(ID, "nothing to distribute"))?;
             Some(if horizontal { (r.x0, r.x1) } else { (r.y0, r.y1) })
         }
         _ => None,
@@ -4405,6 +4403,18 @@ fn plan_distribution(spans: &[Span], how: Spread, spacing: Option<f64>, range: O
         }
     }
     deltas
+}
+
+/// The margins, page or spread (`to`) under the objects as they sit on the spread, through any groups they are in.
+fn distribution_area(d: &Document, ids: &[ItemId], to: &str) -> Option<Rect> {
+    let union = ids.iter().filter_map(|i| distribution_bounds(d, *i)).reduce(|a, b| a.union(b))?;
+    let sp = d.spread(d.find(*ids.first()?)?.spread)?;
+    let page = sp.page_at_x(union.center().x).and_then(|pi| sp.pages.get(pi));
+    match to {
+        "margins" => page.map(|p| p.margin_rect()),
+        "page" => page.map(|p| p.bounds()),
+        _ => Some(sp.bounds()),
+    }
 }
 
 /// Selected children are measured in spread space, including their container transforms.
