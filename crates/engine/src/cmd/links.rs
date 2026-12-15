@@ -25,7 +25,7 @@ use designcraft_compose::Cache;
 use designcraft_doc::{
     Asset, AssetData, AssetId, Content, Document, Fingerprint, Item, ItemId, LinkedSource, Selection, Storage, Story, StoryId, TextFileLink,
 };
-use designcraft_geom::Affine;
+use designcraft_geom::{Affine, Point};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, cmd, has_doc, str_param};
@@ -615,6 +615,26 @@ struct Shown<'a> {
     parent_xf: Affine,
 }
 
+/// The frame whose text lays out the anchored object `k` of a composed story, and its origin
+/// there; `None` when the object is overset.
+fn laid_out_in(cs: &designcraft_compose::ComposedStory, k: usize) -> Option<(ItemId, Point)> {
+    cs.frames.iter().find_map(|ft| ft.objects.iter().find(|p| p.index == k).map(|p| (ft.frame, p.origin)))
+}
+
+/// The page of a frame that sits in a story as an anchored object (or inside one): the page of
+/// the frame laying the object out. `None` for a frame no story holds, and when overset.
+fn anchored_page(d: &Document, cache: &Cache, id: ItemId) -> Option<usize> {
+    d.stories.values().find_map(|st| {
+        let k = st.objects.iter().position(|o| {
+            let mut found = false;
+            o.item.walk(&mut |i| found |= i.id == id);
+            found
+        })?;
+        let (host, _) = laid_out_in(&cache.get(d, st.id, None), k)?;
+        d.page_of_item(host)
+    })
+}
+
 /// Where an asset shows: frames on spreads (see [`uses`]) and anchored or inline objects, whose
 /// page and position come from the frame their story lays them out in.
 fn shown<'a>(d: &'a Document, cache: &Cache, aid: AssetId) -> Vec<Shown<'a>> {
@@ -644,7 +664,7 @@ fn shown<'a>(d: &'a Document, cache: &Cache, aid: AssetId) -> Vec<Shown<'a>> {
                 continue;
             }
             let cs = composed.get_or_insert_with(|| cache.get(d, st.id, None));
-            let placed = cs.frames.iter().find_map(|ft| ft.objects.iter().find(|p| p.index == k).map(|p| (ft.frame, p.origin)));
+            let placed = laid_out_in(cs, k);
             // Overset: no page; the resolution of the object as it would show.
             let (page, xf) = match placed {
                 Some((fid, origin)) => {
@@ -783,7 +803,14 @@ fn list(
         if stopped() {
             return None;
         }
-        let uses: Vec<Value> = st.frames.iter().map(|id| json!({"id": id.0, "page": d.page_of_item(*id).map(|p| d.page_name(p)), "pageIndex": d.page_of_item(*id)})).collect();
+        let uses: Vec<Value> = st
+            .frames
+            .iter()
+            .map(|id| {
+                let page = d.page_of_item(*id).or_else(|| anchored_page(d, cache, *id));
+                json!({"id": id.0, "page": page.map(|p| d.page_name(p)), "pageIndex": page})
+            })
+            .collect();
         let why = refused(&l.path, document).map(|r| r.to_string());
         let status = match checks.as_deref_mut() {
             Some(checks) => text_status(l, checks, document),
