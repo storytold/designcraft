@@ -256,6 +256,8 @@ pub struct DesignApp {
     clipboard_guard_installed: bool,
     /// Story open in the Story Editor.
     pub story_editor: Option<story_editor::Target>,
+    /// The spelling section of the text context menu, worked out at the right-click.
+    pub spelling_context: Option<menus::SpellingContext>,
     control_rx: Option<Receiver<ControlRequest>>,
     /// Agents in the open window through the ArtCraft Launcher's switch ([`agents::Agents`]).
     #[cfg(not(target_arch = "wasm32"))]

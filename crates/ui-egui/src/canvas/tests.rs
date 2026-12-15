@@ -2,7 +2,7 @@ use designcraft_geom::Unit;
 use egui_kittest::{Harness, kittest::Queryable};
 
 use super::rulers::{RULER_UNITS, ruler_units};
-use super::text_overlay::inverse_under;
+use super::text_overlay::{dynamic_misspellings, inverse_under};
 use super::*;
 
 /// H (歯) joins the ruler menus with Show CJK Features only, as in InDesign's Japanese ruler
@@ -4219,6 +4219,36 @@ fn space_follows_the_selected_input_source() {
     source(&mut app, None, vec![space.clone()]);
     source(&mut app, japanese, vec![egui::Event::Text("a".into()), space]);
     assert_eq!(story_text(&mut app, &sid), "\u{3000}     a\u{3000}");
+}
+
+/// Typing in one story must not re-proof the others; a language or dictionary change must.
+#[test]
+fn dynamic_spelling_reproofs_only_after_a_relevant_change() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let ctx = egui::Context::default();
+    let mut doc = (*app.session.active().unwrap().doc).clone();
+    let layer = doc.default_layer();
+    let rect = designcraft_geom::Rect::new(0.0, 0.0, 200.0, 100.0);
+    let add = |doc: &mut designcraft_doc::Document, text: &str| {
+        doc.add_text_frame(designcraft_doc::SpreadRef::Doc(0), rect, layer, text, Default::default()).unwrap().1
+    };
+    let (edited, other) = (add(&mut doc, "jumpd"), add(&mut doc, "lazzy zqcached"));
+    let marks = |doc: &designcraft_doc::Document, id| dynamic_misspellings(&ctx, doc, doc.stories.get(&id).unwrap());
+    let (first, unrelated) = (marks(&doc, edited), marks(&doc, other));
+    assert_eq!(first.len(), 1);
+    assert!(std::sync::Arc::ptr_eq(&first, &marks(&doc, edited)), "unchanged: cached");
+    doc.story_mut(edited).unwrap().replace(0..0, "wrng ");
+    assert_eq!(marks(&doc, edited).len(), 2, "the edited story is checked again");
+    assert!(std::sync::Arc::ptr_eq(&unrelated, &marks(&doc, other)), "the other story stays cached");
+    doc.user_words.push("lazzy".into());
+    assert_eq!(marks(&doc, other).len(), 1, "the user dictionary counts at once");
+    app.run("spelling.ignoreWord", json!({"word": "zqcached"})).unwrap();
+    assert!(marks(&doc, other).is_empty(), "Ignore All counts at once");
+    for style in &mut std::sync::Arc::make_mut(&mut doc.styles).paragraph {
+        style.chars.language = Some("[No Language]".into());
+    }
+    assert!(marks(&doc, edited).is_empty(), "a style's language counts at once");
 }
 
 /// Selected text shows what lies under it inverted: paper turns black, black turns white,
