@@ -1377,6 +1377,13 @@ fn duplicate_spreads(d: &mut designcraft_doc::Document, requested_spreads: &[usi
     Ok(json!({"page": page}))
 }
 
+/// Split pages only mean something with facing pages; without them every single-page spread shuffles again.
+fn unlock_single_pages(d: &mut designcraft_doc::Document) {
+    for sp in d.spreads.iter_mut().filter(|sp| !sp.allow_shuffle && sp.pages.len() == 1) {
+        std::sync::Arc::make_mut(sp).allow_shuffle = true;
+    }
+}
+
 #[cfg(test)]
 mod page_index_tests {
     use serde_json::json;
@@ -1545,12 +1552,5 @@ mod page_index_tests {
         let after: Vec<_> = (0..6).map(|i| s.doc().unwrap().doc.page(i).unwrap().parent).collect();
         assert_eq!(before, after, "no page changed parent");
         assert_eq!(s.doc().unwrap().history.undo.len(), undo_before, "no undo step recorded");
-    }
-}
-
-/// Split pages only mean something with facing pages; without them every single-page spread shuffles again.
-fn unlock_single_pages(d: &mut designcraft_doc::Document) {
-    for sp in d.spreads.iter_mut().filter(|sp| !sp.allow_shuffle && sp.pages.len() == 1) {
-        std::sync::Arc::make_mut(sp).allow_shuffle = true;
     }
 }
