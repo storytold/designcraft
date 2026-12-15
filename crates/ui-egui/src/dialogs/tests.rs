@@ -3469,3 +3469,18 @@ fn dialog_number_fields_are_named_from_translated_captions() {
         }
     }
 }
+
+/// The booklet paper's orientation starts as the printer spread's (two tall pages stay portrait),
+/// unless the dialog was opened with one.
+#[test]
+fn print_booklet_orientation_starts_as_the_printer_spreads() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 100, "height": 300, "pages": 4})).unwrap();
+    let a4 = |app: &mut DesignApp, p: Value| {
+        open_print_booklet(app, &p);
+        setup_fields(app, json!({"paper": "A4"}));
+        print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap()["orientation"].clone()
+    };
+    assert_eq!(a4(&mut app, json!({})), json!("portrait"), "a 200 x 300 pt spread is portrait");
+    assert_eq!(a4(&mut app, json!({"orientation": "landscape"})), json!("landscape"), "a chosen orientation stays");
+}

@@ -499,6 +499,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                     Err(e) => return err(e),
                 },
                 "contactSheet" => crate::dialogs::contact_sheet_dialog(app, fields),
+                "printBooklet" => crate::dialogs::print_booklet_dialog(app, fields),
                 "applyParent" => crate::dialogs::apply_parent_dialog(app, fields),
                 "fittingOptions" => {
                     let mut d = crate::dialogs::Dialog::new(id, fields);

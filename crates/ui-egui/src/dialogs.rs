@@ -1633,7 +1633,20 @@ pub fn open_print_booklet(app: &mut DesignApp, p: &Value) {
         }
         _ => {}
     }
-    app.ui.dialog = Some(Dialog::new("printBooklet", fields));
+    app.ui.dialog = Some(print_booklet_dialog(app, fields));
+}
+
+/// The Print Booklet dialog with `fields`, for the menu and for `ui.dialog.open` alike. Without an
+/// `orientation`, the paper takes the printer spread's, as `file.printBooklet` does without one.
+pub fn print_booklet_dialog(app: &DesignApp, fields: Value) -> Dialog {
+    let chosen = fields.get("orientation").and_then(Value::as_str).is_some();
+    let mut d = Dialog::new("printBooklet", fields);
+    if !chosen && let Some(st) = app.session.active() {
+        let gap = d.pt("spaceBetween").filter(|g| g.is_finite()).unwrap_or(0.0);
+        let landscape = designcraft_engine::cmd::booklet_spread_is_landscape(&st.doc, gap);
+        d.fields.insert("orientation".into(), json!(if landscape { "landscape" } else { "portrait" }));
+    }
+    d
 }
 
 /// File › Export EPUB…: the EPUB Export Options dialog, seeded from the document's Split

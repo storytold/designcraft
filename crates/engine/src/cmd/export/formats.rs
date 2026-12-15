@@ -55,18 +55,22 @@ fn booklet_paper(p: &Value, doc: &designcraft_doc::Document) -> Result<Option<(f
     };
     let landscape = match orientation {
         Some(o) => o == "landscape",
-        None => {
-            let (mut pw, mut ph) = (0.0f64, 0.0f64);
-            for page in doc.spreads.iter().flat_map(|s| &s.pages) {
-                pw = pw.max(page.width);
-                ph = ph.max(page.height);
-            }
-            let gap = p.get("spaceBetween").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
-            2.0 * pw + gap > ph
-        }
+        None => booklet_spread_is_landscape(doc, p.get("spaceBetween").and_then(Value::as_f64).unwrap_or(0.0)),
     };
     let (short, long) = (w.min(h), w.max(h));
     Ok(Some(if landscape { (long, short) } else { (short, long) }))
+}
+
+/// Whether Print Booklet's printer spread, two of the largest page side by side with
+/// `space_between` (a negative gap is none) between them as the writer lays it out, is wider than
+/// tall: the paper orientation it takes by default.
+pub fn booklet_spread_is_landscape(doc: &designcraft_doc::Document, space_between: f64) -> bool {
+    let (mut pw, mut ph) = (0.0f64, 0.0f64);
+    for page in doc.spreads.iter().flat_map(|s| &s.pages) {
+        pw = pw.max(page.width);
+        ph = ph.max(page.height);
+    }
+    2.0 * pw + space_between.max(0.0) > ph
 }
 
 /// Calls `f` with `st` and every story inside it (table cells and notes, which can hold their
