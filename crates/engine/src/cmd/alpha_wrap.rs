@@ -869,6 +869,34 @@ mod tests {
         assert!(r["warnings"].to_string().contains("Gone"), "{r}");
     }
 
+    /// A path name edits only the Image Path wraps of the selection: another object's custom
+    /// boundary stays.
+    #[test]
+    fn a_path_name_keeps_the_custom_boundary_of_a_wrap_that_is_not_an_image_path() {
+        let data = psd_with_paths(&[("Wide", &[[0.0, 0.0, 1.0, 1.0]])], None);
+        let (mut s, image, _) = page(&data, [150.0, 120.0, 178.0, 170.0]);
+        s.execute("object.textWrap", &json!({"ids": [image], "contour": "photoshopPath"})).unwrap();
+        let other = s.execute("frame.create", &json!({"rect": [0, 0, 50, 50]})).unwrap()["id"].clone();
+        let other_id = designcraft_doc::ItemId(other.as_u64().unwrap());
+        let custom = designcraft_geom::PathData::single(designcraft_geom::SubPath::polyline(
+            &[Point::new(0.0, 0.0), Point::new(40.0, 0.0), Point::new(0.0, 50.0)],
+            true,
+        ));
+        s.edit(|d, _| {
+            if let Some(it) = d.item_mut(other_id) {
+                it.wrap.mode = designcraft_doc::WrapMode::Contour;
+                it.wrap.path = Some(Box::new(custom.clone()));
+            }
+            Ok(())
+        })
+        .unwrap();
+        s.execute("object.textWrap", &json!({"ids": [image, other], "contourPath": "Wide"})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert!(d.item(other_id).unwrap().wrap.path.is_some(), "the other frame keeps its boundary");
+        let img = d.item(designcraft_doc::ItemId(image.as_u64().unwrap())).unwrap();
+        assert_eq!(&*img.wrap.contour_path, "Wide");
+    }
+
     /// Detect Edges outlines traced under other colour settings are traced again when the
     /// settings change, with no document edit in between.
     #[test]

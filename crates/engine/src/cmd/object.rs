@@ -2796,7 +2796,6 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
         Some(c) => c,
         None => p.get("ids").is_none() && p.get("id").is_none() && s.doc()?.selection.content,
     };
-    let changes_contour = contour.is_some() || contour_path.is_some();
     let mut r = set_flag(
         s,
         p,
@@ -2830,12 +2829,16 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(v) = threshold {
                 w.alpha_threshold = v;
             }
-            if let Some(v) = &contour_path {
+            // A path name concerns only Image Path wraps: the others keep their contour and boundary.
+            let image_path = w.contour == ContourType::PhotoshopPath;
+            if let Some(v) = &contour_path
+                && image_path
+            {
                 w.contour_path = v.as_str().into();
             }
             // A custom boundary has the offsets built in and replaces the contour, so setting
             // either one rebuilds the wrap from the frame.
-            if off.is_some() || changes_contour {
+            if off.is_some() || contour.is_some() || (contour_path.is_some() && image_path) {
                 w.path = None;
             }
         },
