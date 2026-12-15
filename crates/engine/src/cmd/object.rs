@@ -1216,6 +1216,15 @@ pub fn duplicate_from_placed(dst: &mut Document, src: &Document, entries: &[(Ite
     duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default()).map(|(items, _)| items)
 }
 
+/// [`duplicate_from_placed`] that also returns the map from each copied story of `src` to its copy.
+pub(super) fn duplicate_from_placed_with_story_map(
+    dst: &mut Document,
+    src: &Document,
+    entries: &[(ItemId, SpreadRef, Vec2)],
+) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
+    duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default())
+}
+
 /// Copy items and retain the complete story-ID map, including stories in nested groups.
 pub(super) fn duplicate_from_with_story_map(
     dst: &mut Document,

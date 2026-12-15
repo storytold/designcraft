@@ -379,14 +379,19 @@ fn merge(
 }
 
 /// The swatches of the file that the loaded styles name and the document lacks, in the file's
-/// order; a tint brings its base colour.
+/// order; a tint brings its base colour, a gradient its stops' swatches.
 fn missing_swatches(doc: &Document, src: &Document, mut used: HashSet<String>) -> Vec<Swatch> {
     let mut todo: Vec<String> = used.iter().cloned().collect();
     while let Some(name) = todo.pop() {
-        if let Some(Swatch { value: SwatchValue::Tint { base, .. }, .. }) = src.swatch(&name)
-            && used.insert(base.clone())
-        {
-            todo.push(base.clone());
+        let built_from: Vec<&String> = match src.swatch(&name).map(|w| &w.value) {
+            Some(SwatchValue::Tint { base, .. }) => vec![base],
+            Some(SwatchValue::Gradient { gradient }) => gradient.stops.iter().filter_map(|s| s.swatch.as_ref()).collect(),
+            _ => vec![],
+        };
+        for n in built_from {
+            if used.insert(n.clone()) {
+                todo.push(n.clone());
+            }
         }
     }
     let mut seen = HashSet::new();

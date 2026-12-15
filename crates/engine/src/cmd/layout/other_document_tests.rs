@@ -47,6 +47,11 @@ fn two_documents() -> Session {
         let para = |name: &str| ParaFormat { style: name.into(), ..Default::default() };
         d.add_text_frame(SpreadRef::Doc(1), Rect::new(72.0, 72.0, 300.0, 200.0), notes.id, "Moved caption", para("Caption"))?;
         d.add_text_frame(SpreadRef::Doc(1), Rect::new(72.0, 300.0, 300.0, 400.0), d.default_layer(), "Moved heading", para("Heading"))?;
+        // A layer only the page that stays uses.
+        let mut stays = d.layers[0].clone();
+        (stays.id, stays.name) = (LayerId(d.alloc()), "Stays here".into());
+        d.layers.insert(0, stays.clone());
+        d.add_text_frame(SpreadRef::Doc(2), Rect::new(72.0, 72.0, 300.0, 200.0), stays.id, "Left behind", ParaFormat::default())?;
         Ok(())
     })
     .unwrap();
@@ -83,6 +88,7 @@ fn moved_pages_bring_what_they_use_into_the_other_document() {
     assert_eq!(d.styles.para("Heading").cloned(), heading_there, "a style of the same name there keeps its definition");
     let layer = d.item(caption).unwrap().layer;
     assert_eq!(d.layer(layer).map(|l| l.name.as_str()), Some("Notes"), "the caption stays on its layer");
+    assert!(d.layers.iter().all(|l| l.name != "Stays here"), "a layer no moved object uses stays behind");
     let parent = d.page(1).and_then(|pg| pg.parent).and_then(|id| d.parent_index(id)).map(|i| &d.parents[i]).expect("the page keeps a parent");
     assert_eq!(parent.parent.as_ref().map(|i| i.label()).as_deref(), Some("C-Chapter"));
     assert!(!parent.items.is_empty(), "the parent came with its objects");
@@ -95,13 +101,14 @@ fn moved_pages_bring_what_they_use_into_the_other_document() {
     assert_eq!(s.doc().unwrap().doc.page_count(), 2, "undo there takes the copy away");
 }
 
-/// Moving every page would leave the document without one: refused, with neither document changed;
-/// copying them is allowed.
+/// Moving every page would leave the document without one, and a delete flag that is not true or
+/// false is no answer: both are refused, with neither document changed; copying every page is allowed.
 #[test]
 fn moving_every_page_is_refused_but_copying_them_is_not() {
     let mut s = two_documents();
     let before: Vec<_> = s.documents().iter().map(|st| st.doc.clone()).collect();
     assert!(s.execute("layout.pages.moveToDocument", &json!({"pages": "all", "document": 1})).is_err());
+    assert!(s.execute("layout.pages.moveToDocument", &json!({"pages": "2", "document": 1, "deleteAfterMoving": "false"})).is_err());
     assert!(s.documents().iter().zip(&before).all(|(st, d)| std::sync::Arc::ptr_eq(&st.doc, d)));
     s.execute("layout.pages.moveToDocument", &json!({"pages": "all", "document": 1, "deleteAfterMoving": false})).unwrap();
     assert_eq!((s.documents()[0].doc.page_count(), s.documents()[1].doc.page_count()), (3, 5));
