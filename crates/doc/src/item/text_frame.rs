@@ -334,7 +334,7 @@ pub enum ContourType {
     DetectEdges,
     /// The image's alpha channel. Composition follows the outline of the image's visible pixels.
     AlphaChannel,
-    /// A path saved in the image. Composition follows the frame path.
+    /// A path saved in the image (Image Path): [`TextWrap::contour_path`] names it.
     PhotoshopPath,
     /// The frame's path.
     GraphicFrame,
@@ -367,6 +367,10 @@ pub struct TextWrap {
     /// Edges: pixels darker than 255 minus this, over white.
     #[serde(skip_serializing_if = "is_default_alpha_threshold")]
     pub alpha_threshold: u8,
+    /// Image Path contour: the name of the path saved in the image it follows; empty for the
+    /// image's clipping path, or its first path when it has none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub contour_path: String,
 }
 
 /// DesignCraft's default alpha threshold for Alpha Channel contour wraps.
@@ -387,6 +391,7 @@ impl Default for TextWrap {
             path: None,
             inside_edges: false,
             alpha_threshold: DEFAULT_ALPHA_THRESHOLD,
+            contour_path: String::new(),
         }
     }
 }
@@ -396,13 +401,15 @@ impl TextWrap {
         *self == TextWrap::default()
     }
 
-    /// For a contour wrap that follows an outline traced from a raster's pixels: whether it is
-    /// traced from the image's edges (Detect Edges) rather than its alpha (Alpha Channel). None
-    /// for other wraps.
-    pub fn traced(&self) -> Option<bool> {
+    /// For a contour wrap that follows an outline the engine reads from a raster (Alpha Channel,
+    /// Detect Edges, Image Path): what the outline follows and the threshold it is traced at (0
+    /// for a path). None for other wraps.
+    pub fn traced(&self) -> Option<(crate::OutlineKind, u8)> {
+        use crate::OutlineKind;
         match (self.mode, self.contour) {
-            (WrapMode::Contour, ContourType::AlphaChannel) => Some(false),
-            (WrapMode::Contour, ContourType::DetectEdges) => Some(true),
+            (WrapMode::Contour, ContourType::AlphaChannel) => Some((OutlineKind::Alpha, self.alpha_threshold)),
+            (WrapMode::Contour, ContourType::DetectEdges) => Some((OutlineKind::Edges, self.alpha_threshold)),
+            (WrapMode::Contour, ContourType::PhotoshopPath) => Some((OutlineKind::Path(self.contour_path.clone()), 0)),
             _ => None,
         }
     }

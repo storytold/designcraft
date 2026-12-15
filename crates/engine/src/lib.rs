@@ -1157,7 +1157,7 @@ impl Session {
     pub fn refresh_colour_outlines(&mut self) {
         let colour = designcraft_color::cms::generation();
         for st in &mut self.docs {
-            if !st.doc.alpha_outlines.iter().any(|o| o.edges && o.colour != colour) {
+            if !st.doc.alpha_outlines.iter().any(|o| o.kind == designcraft_doc::OutlineKind::Edges && o.colour != colour) {
                 continue;
             }
             let clean = !st.is_dirty();

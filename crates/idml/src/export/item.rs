@@ -517,6 +517,9 @@ fn text_wrap_pref(w: &designcraft_doc::TextWrap) -> El {
     ));
     if let Some(c) = el.find_mut("ContourOption") {
         c.set("IncludeInsideEdges", bool_s(w.inside_edges));
+        if !w.contour_path.is_empty() {
+            c.set("ContourPathName", &w.contour_path);
+        }
     }
     el
 }

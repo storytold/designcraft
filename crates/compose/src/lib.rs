@@ -1204,9 +1204,9 @@ impl Outline {
 
 /// The outline a contour wrap of `kind` around frame `it` follows. Bounding Box follows the part
 /// of the placed graphic the frame shows; Same As Clipping follows the graphic's clipping path
-/// when it has one; Alpha Channel and Detect Edges follow the image's traced outline when the
-/// engine has traced one, within the graphic's clipping path too; image paths follow the frame's
-/// path (as other frames do).
+/// when it has one; Alpha Channel, Detect Edges and Image Path follow the outline the engine
+/// read from the image when it has read one, within the graphic's clipping path too; otherwise
+/// the frame's path (as other frames do).
 fn contour_path(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap) -> Outline {
     let frame = designcraft_geom::corners::apply(&it.path, &it.corners);
     let kind = wrap.contour;

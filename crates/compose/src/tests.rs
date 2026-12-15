@@ -1110,8 +1110,11 @@ fn an_alpha_channel_contour_stops_at_the_clipping_path() {
         d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
         d.alpha_outlines.push(std::sync::Arc::new(designcraft_doc::AlphaOutline {
             asset,
-            edges: false,
+            kind: designcraft_doc::OutlineKind::Alpha,
             colour: 0,
+            paths: Vec::new(),
+            clipping: None,
+            fallback: None,
             threshold: designcraft_doc::DEFAULT_ALPHA_THRESHOLD,
             width: 150,
             height: 200,
@@ -15120,8 +15123,11 @@ fn wrap_outline_matches_exclusions_and_preserves_contours_and_clips() {
 
     d.alpha_outlines.push(std::sync::Arc::new(AlphaOutline {
         asset,
-        edges: false,
+        kind: designcraft_doc::OutlineKind::Alpha,
         colour: 0,
+        paths: Vec::new(),
+        clipping: None,
+        fallback: None,
         threshold: designcraft_doc::DEFAULT_ALPHA_THRESHOLD,
         width: 100,
         height: 100,
