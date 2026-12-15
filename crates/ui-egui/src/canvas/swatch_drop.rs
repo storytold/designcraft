@@ -115,7 +115,16 @@ fn hits(probe: &Probe, it: &Item, to_spread: designcraft_geom::Affine) -> bool {
     // with (the path's box grown by the stroke's reach).
     let [a, b, c, d, ..] = to_spread.as_coeffs();
     let stretch = (a * a + b * b + c * c + d * d).sqrt();
-    let reach = it.stroke.extent() * stretch + tol;
+    // A miter join's tip reaches half the weight times the miter limit past a corner, and an inside or outside stroke on
+    // a closed path is painted from a band twice as wide.
+    let st = &it.stroke;
+    let band = if it.path.is_closed() && matches!(st.align, designcraft_doc::StrokeAlign::Inside | designcraft_doc::StrokeAlign::Outside) {
+        2.0
+    } else {
+        1.0
+    };
+    let miter = if st.join == designcraft_doc::Join::Miter { st.weight.max(0.0) * st.miter_limit.max(1.0) / 2.0 * band } else { 0.0 };
+    let reach = st.extent().max(miter) * stretch + tol;
     let bounds = to_spread.transform_rect_bbox(it.inner_bounds()).inflate(reach, reach);
     if p.x < bounds.x0 || p.x > bounds.x1 || p.y < bounds.y0 || p.y > bounds.y1 {
         return false;

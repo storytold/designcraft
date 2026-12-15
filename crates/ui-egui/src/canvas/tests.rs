@@ -5422,6 +5422,24 @@ mod swatch_drop_tests {
         assert_eq!(after.fill, before.fill, "the fill stays");
     }
 
+    /// A sharp corner's miter tip reaches well past the stroke's weight beyond the path's box: a drop on the tip colours
+    /// the stroke, and does not fall through to the object behind.
+    #[test]
+    fn a_swatch_dropped_on_a_sharp_miter_tip_colours_the_stroke() {
+        let (mut app, behind) = app();
+        // A triangle pointing up, its apex about 20 degrees wide: a 40 pt stroke's miter tip reaches about 115 pt past it.
+        let anchors = json!([{"p": [200, 100]}, {"p": [235, 300]}, {"p": [165, 300]}]);
+        let id = app.run("path.create", json!({"anchors": anchors, "closed": true})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.stroke", json!({"ids": [id], "swatch": "[Black]", "weight": 40, "join": "miter", "miterLimit": 10})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let b = item(&h, designcraft_doc::ItemId(id)).bounds();
+        let to = on_screen(&h, Point::new(b.center().x, b.y0 - 90.0));
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, designcraft_doc::ItemId(id)).stroke.swatch, CYAN, "the stroke, on the miter tip");
+        assert_ne!(item(&h, behind).fill.swatch, CYAN, "not the object behind it");
+    }
+
     /// A multi-state object's inactive states aren't drawn: a drop colours the active state, never the one on top.
     #[test]
     fn a_swatch_dropped_on_a_multi_state_object_colours_the_active_state() {
