@@ -416,6 +416,18 @@ mod tests {
         assert_eq!(flagged(&mut s).len(), 3);
     }
 
+    /// A "word" longer than any in a dictionary is flagged once and gets no candidates: searching
+    /// edits of it would cost thousands of lookups per character.
+    #[test]
+    fn very_long_words_get_no_suggestions() {
+        let long = "a".repeat(5000);
+        let (mut s, _) = session_with(&format!("The {long} word."));
+        let r = s.execute("spelling.check", &json!({})).unwrap();
+        let found: Vec<_> = r.as_array().unwrap().iter().filter(|m| m["word"] == long.as_str()).collect();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["suggestions"], json!([]));
+    }
+
     #[test]
     fn check_finds_misspellings() {
         let (mut s, _) = session_with("Thw quick brown fox jumpd over the NASA dog.");
