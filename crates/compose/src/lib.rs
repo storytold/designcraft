@@ -6199,7 +6199,20 @@ fn word_space_ratio(line: &[Glyph], add: &[f64], spaces: &[usize]) -> f64 {
     if ratio_n > 0 { ratio_sum / ratio_n as f64 } else { 1.0 }
 }
 
-/// Position glyphs `s..e` within `[x0, x1]`; returns (glyphs, end x, word-space ratio).
+/// Where a squeezed last line of `width` sits in a measure that may still be too narrow: the
+/// offset from the measure's start and whether it is set from that start though its alignment
+/// would put it elsewhere. A centred line hangs out on both sides like one with nothing to
+/// squeeze; a right-aligned one, or a centred one that can't hang left, starts at the measure's
+/// start.
+fn squeezed_placement(measure: f64, width: f64, last_align: Align, hang_left: bool) -> (f64, bool) {
+    if last_align == Align::Center && hang_left {
+        return (((measure - width) / 2.0).min(0.0), false);
+    }
+    (0.0, width > measure && matches!(last_align, Align::Center | Align::Right))
+}
+
+/// Position glyphs `s..e` within `[x0, x1]`; returns (glyphs, end x, word-space ratio, whether the
+/// line is set from the start of its measure though its alignment would put it elsewhere).
 ///
 /// Justified lines distribute the difference to the measure in priority order: word spaces up to
 /// their limit, then letter spacing, then glyph scaling, and anything left over to the word spaces
@@ -6291,11 +6304,9 @@ fn layout_line(
         let (seg_line, seg_add, seg_scale) =
             (line.get(seg..).unwrap_or(&[]), add.get_mut(seg..).unwrap_or(&mut []), scale.get_mut(seg..).unwrap_or(&mut []));
         distribute(seg_line, &rebased, extra, sp, seg_add, seg_scale);
-        // A squeezed centred line still wider than the measure is centred on it too, hanging out
-        // on both sides like one with nothing to squeeze.
-        if squeeze_last && last_align == Align::Center && hang_left {
+        if squeeze_last {
             let width: f64 = line.iter().zip(&add).zip(&scale).map(|((g, a), k)| g.adv * k + a).sum();
-            offset = ((measure - width) / 2.0).min(0.0);
+            (offset, pinned) = squeezed_placement(measure, width, last_align, hang_left);
         }
     } else if justify_this && spaces.is_empty() && line.len() > seg + 1 && !last && extra < 0.0 {
         // An overfull single word shrinks only as far as the minimum letter spacing and glyph scaling allow.

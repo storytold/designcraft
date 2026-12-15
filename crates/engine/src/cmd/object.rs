@@ -3995,15 +3995,20 @@ fn line_h_indents_raw(d: &Document, story: &designcraft_doc::Story, para_idx: us
     if pp.direction == designcraft_doc::TextDirection::RightToLeft { (left, finite(right + first)) } else { (finite(left + first), right) }
 }
 
+/// Whether the paragraph's alignment centres this line.
+fn line_is_centred(d: &Document, story: &designcraft_doc::Story, l: &designcraft_compose::Line) -> bool {
+    use designcraft_doc::Align;
+    let Some(pf) = story.paras.get(l.para) else { return false };
+    let (pp, _) = d.styles.resolve_para(pf);
+    pp.align == Align::Center || pp.align == Align::CenterJustified && l.last_in_para
+}
+
 /// How far an overfull centred line hangs out left of its measure (the slot within the indents
 /// `ind_l` and `ind_r`): as far as it hangs out on the right. Zero for any other line, also one
 /// whose glyphs sit left of the slot for another reason (a negative first-line indent, optical
-/// margin alignment).
+/// margin alignment) and one set from the start of its measure.
 fn centred_overhang(d: &Document, story: &designcraft_doc::Story, l: &designcraft_compose::Line, ind_l: f64, ind_r: f64) -> f64 {
-    use designcraft_doc::Align;
-    let Some(pf) = story.paras.get(l.para) else { return 0.0 };
-    let (pp, _) = d.styles.resolve_para(pf);
-    if !(pp.align == Align::Center || pp.align == Align::CenterJustified && l.last_in_para) {
+    if l.pinned_to_start || !line_is_centred(d, story, l) {
         return 0.0;
     }
     let left = l.x0 + ind_l - l.glyphs.iter().filter(|g| g.visible).map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min);
@@ -4087,9 +4092,9 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
                 // A centred line sits in its slot, which a negative indent moves off the frame's
                 // centre by half the indent. Measuring the indent as if it were as positive keeps
                 // the frame wide enough for the line to stay inside it, in place. An explicit centre
-                // reference point keeps the frame's centre whatever the alignment, so it measures
-                // the indents as set.
-                let (span_l, span_r) = if ref_pt.is_none() && side_x == FitSide::Center {
+                // reference point keeps the frame's centre whatever the alignment, so a line that
+                // isn't centred measures the indents as set.
+                let (span_l, span_r) = if side_x == FitSide::Center && (ref_pt.is_none() || line_is_centred(d, story, l)) {
                     let (raw_l, raw_r) = line_h_indents_raw(d, story, l.para, first_in_para);
                     (raw_l.abs(), raw_r.abs())
                 } else {
@@ -8271,8 +8276,8 @@ mod fit_text_frame_tests {
 
     #[test]
     fn fit_frame_to_content_keeps_overfull_centred_and_right_aligned_content_in_place() {
-        // A table or unbreakable word wider than its frame starts at the frame's left edge
-        // whatever the alignment, so the fit keeps that edge instead of the aligned side.
+        // An overfull table at any alignment, and an overfull right-aligned word, start at the
+        // frame's left edge, so the fit keeps that edge instead of the aligned side.
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
         let left_edge = |s: &Session, id: ItemId| {
@@ -8282,8 +8287,10 @@ mod fit_text_frame_tests {
             let ft = cs.frame(id).unwrap();
             ft.tables.first().map_or_else(|| ft.lines[0].glyphs.iter().map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min), |t| t.rect.x0)
         };
-        for (align, table) in [("center", true), ("right", true), ("right", false)] {
-            let id = frame(&mut s, [100.0, 100.0, 130.0, 300.0], if table { "" } else { "PAGELAYOUT" });
+        for (align, table, text) in
+            [("center", true, ""), ("right", true, ""), ("right", false, "PAGELAYOUT"), ("rightJustified", false, "PAGE LAYOUT")]
+        {
+            let id = frame(&mut s, [100.0, 100.0, 130.0, 300.0], text);
             s.execute("type.para", &json!({"attrs": {"align": align}})).unwrap();
             if table {
                 let sid = s.doc().unwrap().doc.item(id).unwrap().text_frame().unwrap().story;
@@ -8335,6 +8342,43 @@ mod fit_text_frame_tests {
         let second = fit(&mut s);
         assert!(first.x1 == 500.0 && first.width() < 400.0, "{first:?}");
         assert!(second.width() <= first.width() + 0.01, "{first:?} -> {second:?}");
+    }
+
+    #[test]
+    fn fit_frame_to_content_keeps_the_right_edge_of_short_right_aligned_text_with_a_hanging_mark() {
+        // The full stop hangs out past the right edge on purpose; the line fits, so the frame
+        // closes in on its text and the glyphs stay where they are.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "SHORT.");
+        s.execute("type.para", &json!({"attrs": {"align": "right", "opticalMargin": true}})).unwrap();
+        let ink = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let cs = s.cache.get(d, sid, None);
+            let g = &cs.frame(id).unwrap().lines[0].glyphs;
+            g.iter().filter(|g| g.visible).map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min)
+        };
+        let before = ink(&s);
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "width", "ids": [id.0]})).unwrap();
+        let b = bounds(&s, id);
+        assert!(b.width() < 300.0, "{b:?}");
+        assert!((ink(&s) - before).abs() < 0.01, "moved from {before} to {}, frame {b:?}", ink(&s));
+    }
+
+    #[test]
+    fn fit_frame_to_content_about_the_centre_keeps_a_centred_line_with_a_hanging_indent_inside() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "PAGELAYOUT");
+        s.execute("type.para", &json!({"attrs": {"align": "center", "firstLineIndent": -12.0}})).unwrap();
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "width", "ref": 4, "ids": [id.0]})).unwrap();
+        let b = bounds(&s, id);
+        let d = &s.doc().unwrap().doc;
+        let sid = d.item(id).unwrap().text_frame().unwrap().story;
+        let cs = s.cache.get(d, sid, None);
+        let left = cs.frame(id).unwrap().lines[0].glyphs.iter().filter(|g| g.visible).map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min);
+        assert!(left >= b.x0 - 0.01, "line starts at {left}, frame {b:?}");
     }
 
     #[test]
