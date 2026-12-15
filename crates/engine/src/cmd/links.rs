@@ -54,7 +54,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Relink to Folder…",
             ["Window", "Links"],
             None,
-            "{dir?: folder to look in (default: each link's own folder), extension?: e.g. \"tif\" (Relink File Extension), assets?: [ids], missingOnly?: bool (default true with `dir`)} → {relinked, notFound: [names]}; like links.relink, layer options of graphics relinked to a flat raster are cleared, and the whole relink fails when a placement can't be reached",
+            "{dir?: folder to look in (default: each link's own folder), extension?: e.g. \"tif\" (Relink File Extension), assets?: [ids], missingOnly?: bool (default true with `dir`)} → {relinked, notFound: [names], failed: [{name, error}: found files that couldn't be loaded, their graphics left as they were]}; like links.relink, layer options of graphics relinked to a flat raster are cleared, and the whole relink fails when a placement can't be reached",
             has_doc,
             relink_folder
         ),
@@ -1090,8 +1090,9 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
         {
             continue;
         }
-        let old = std::path::PathBuf::from(a.link.clone().unwrap_or_else(|| a.name.clone()));
-        let mut name = old.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_else(|| a.name.clone().into());
+        // Either kind of separator: a link stored as a Windows or server path still names its file.
+        let stored = link_file_name(a.link.as_deref().unwrap_or(&a.name));
+        let mut name: std::ffi::OsString = if stored.is_empty() { a.name.clone().into() } else { stored.into() };
         if let Some(e) = &ext {
             name = std::path::Path::new(&name).with_extension(e).into_os_string();
         }
@@ -1121,10 +1122,18 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
     }
     // Load every replacement before committing any of them: a bad file must not leave an
     // unrecorded partial edit. Successful batches commit once and have one undo step.
+    // A file that can't be loaded is skipped and reported; the others still relink.
     let mut fresh = Vec::new();
+    let mut failed = Vec::new();
     for (aid, path) in todo {
         let a = d.assets.get(&aid).ok_or_else(|| bad("links.relinkFolder", "no such graphic"))?;
-        fresh.push((aid, relinked_asset(a, &path, document, false)?));
+        match relinked_asset(a, &path, document, false) {
+            Ok(asset) => fresh.push((aid, asset)),
+            Err(e) => {
+                let name = path.file_name().map_or_else(|| a.name.clone(), |n| n.to_string_lossy().to_string());
+                failed.push(json!({"name": name, "error": e.to_string()}));
+            }
+        }
     }
     let n = fresh.len();
     if n > 0 {
@@ -1146,7 +1155,7 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
         images.clear();
         designcraft_doc::asset_data::links_changed();
     }
-    Ok(json!({"relinked": n, "notFound": not_found}))
+    Ok(json!({"relinked": n, "notFound": not_found, "failed": failed}))
 }
 
 /// The most files one `links.relinkFiles` takes (a Links folder is rarely more than a few hundred).
@@ -1536,20 +1545,58 @@ mod relink_folder_tests {
     #[test]
     fn folder_relink_failure_keeps_document_and_history() {
         let (mut s, dir) = two_missing_links("atomic");
+        std::fs::write(dir.join("new/a.svg"), b"not an image").unwrap();
         std::fs::write(dir.join("new/b.svg"), b"not an image").unwrap();
         let st = s.doc().unwrap();
         let before = st.doc.clone();
         let revision = st.revision;
         let undo = st.history.undo.len();
-        let journal = s.journal.len();
-        let err = s.execute("links.relinkFolder", &json!({"dir": dir.join("new").to_string_lossy()})).unwrap_err();
-        assert!(err.to_string().contains("unsupported or corrupt image"), "{err}");
+        let r = s.execute("links.relinkFolder", &json!({"dir": dir.join("new").to_string_lossy()})).unwrap();
+        assert_eq!(r["relinked"], 0);
+        assert_eq!(r["failed"].as_array().unwrap().len(), 2);
         let st = s.doc().unwrap();
-        assert!(Arc::ptr_eq(&st.doc, &before), "a failed batch must not leave its first link changed");
+        assert!(Arc::ptr_eq(&st.doc, &before), "a batch that loads nothing must not edit the document");
         assert_eq!(st.revision, revision);
         assert_eq!(st.history.undo.len(), undo);
-        assert_eq!(s.journal.len(), journal);
         s.execute("frame.create", &json!({"rect": [0, 0, 20, 20]})).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Whether graphic `name` is still missing after a relink.
+    fn is_missing(s: &mut Session, name: &str) -> bool {
+        let st = s.doc().unwrap();
+        let a = st.doc.assets.values().find(|a| a.name == name).unwrap().clone();
+        let document = st.path.as_deref().map(std::path::Path::new);
+        super::image_status(&a, document, &mut super::ImageChecks::new(), None).0 == "missing"
+    }
+
+    #[test]
+    fn folder_relink_finds_files_for_windows_and_server_paths() {
+        let (mut s, dir) = two_missing_links("winpath");
+        {
+            let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            for a in d.assets.values_mut() {
+                let a = Arc::make_mut(a);
+                a.link = Some(if a.name == "a.svg" { r"C:\Art\a.svg".into() } else { r"\\srv\share\Art\b.svg".into() });
+            }
+        }
+        assert!(is_missing(&mut s, "a.svg") && is_missing(&mut s, "b.svg"));
+        let r = s.execute("links.relinkFolder", &json!({"dir": dir.join("new").to_string_lossy()})).unwrap();
+        assert_eq!(r["relinked"], 2, "{r}");
+        assert!(!is_missing(&mut s, "a.svg") && !is_missing(&mut s, "b.svg"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn folder_relink_skips_a_file_that_cannot_be_loaded() {
+        let (mut s, dir) = two_missing_links("skipbad");
+        std::fs::write(dir.join("new/b.svg"), b"not an image").unwrap();
+        let r = s.execute("links.relinkFolder", &json!({"dir": dir.join("new").to_string_lossy()})).unwrap();
+        assert_eq!(r["relinked"], 1, "{r}");
+        let failed: Vec<&str> = r["failed"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
+        assert_eq!(failed, ["b.svg"]);
+        assert!(!is_missing(&mut s, "a.svg"));
+        assert!(is_missing(&mut s, "b.svg"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
