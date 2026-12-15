@@ -155,11 +155,29 @@ pub fn specs() -> Vec<CommandSpec> {
             "Shear",
             ["Object", "Transform"],
             None,
-            "{angle (degrees), ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), ids?}",
+            "{angle (degrees), axis?: horizontal|vertical (default horizontal: points slide sideways), ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), origin?: [x, y] (spread coords: the point that stays, overriding ref; the Free Transform tool passes the middle of the edge across from the dragged handle, or the selection's centre with Alt held), own?: bool (the axis and origin are in each object's own space, for a turned object; without origin, ref is a point of each object's own box), ids?}",
             has_selection,
             |s, p| {
                 let a = f64_or(p, "angle", 0.0).clamp(-85.0, 85.0).to_radians().tan();
-                apply_about_ref(s, p, Affine::new([1.0, 0.0, a, 1.0, 0.0, 0.0]))
+                let m = match p.get("axis") {
+                    None | Some(Value::Null) => Affine::new([1.0, 0.0, a, 1.0, 0.0, 0.0]),
+                    Some(Value::String(v)) if v == "horizontal" => Affine::new([1.0, 0.0, a, 1.0, 0.0, 0.0]),
+                    Some(Value::String(v)) if v == "vertical" => Affine::new([1.0, a, 0.0, 1.0, 0.0, 0.0]),
+                    Some(Value::String(other)) => return Err(bad("transform.shear", format!("unknown axis `{other}`"))),
+                    Some(_) => return Err(bad("transform.shear", "axis is horizontal or vertical")),
+                };
+                match p.get("origin") {
+                    None | Some(Value::Null) if bool_or(p, "own", false) => apply_about_own_ref(s, p, m),
+                    None | Some(Value::Null) => apply_about_ref(s, p, m),
+                    Some(o) => {
+                        let o = serde_json::from_value::<[f64; 2]>(o.clone())
+                            .ok()
+                            .filter(|o| o.iter().all(|v| v.is_finite()))
+                            .ok_or_else(|| bad("transform.shear", "origin is [x, y]"))?;
+                        let o = Point::new(o[0], o[1]);
+                        if bool_or(p, "own", false) { apply_about_own(s, p, o, m) } else { apply_about(s, p, o, m) }
+                    }
+                }
             }
         ),
         cmd!(
@@ -1912,11 +1930,15 @@ fn scale_object(d: &mut Document, id: ItemId, m: Affine, k: f64, strokes: bool) 
 /// leading, baseline shift, text stroke and underline weights follow the vertical scale, the
 /// horizontal scale takes the difference between the two axes, and the indents and paragraph
 /// spacing follow their own axes. False (the frame is then transformed as a whole) for a story that
-/// runs through other frames, vertical text, and a scale that flips or isn't along the frame's own
-/// axes.
+/// runs through other frames, vertical text, text on a path, and a scale that flips or isn't along
+/// the frame's own axes.
 fn scale_text_frame(d: &mut Document, id: ItemId, m: Affine, k: f64, strokes: bool) -> bool {
     let Some(it) = d.item(id) else { return false };
     let Content::Text(tf) = &it.content else { return false };
+    // Path text's start and end are offsets along the path, which a scaled path would leave behind.
+    if tf.options.path.is_some() {
+        return false;
+    }
     let story = tf.story;
     let inner = it.xf.inverse() * m * it.xf;
     let [sx, b, c, sy, _, _] = inner.as_coeffs();
@@ -2059,6 +2081,20 @@ fn apply_about_ref(s: &mut Session, p: &Value, a: Affine) -> Result<Value> {
         }
         ok()
     })
+}
+
+/// Applies `m` (spread coordinates) to each unlocked item, in its parent's space when it sits in a
+/// transformed group.
+fn apply_in_spread(d: &mut Document, ids: &[ItemId], m: Affine) {
+    for id in ids {
+        let parent = d.find(*id).map_or(Affine::IDENTITY, |l| d.parent_xf(&l));
+        if parent.determinant().abs() < 1e-12 {
+            continue;
+        }
+        if let Some(it) = d.item_mut(*id).filter(|it| !it.locked) {
+            it.xf = parent.inverse() * m * parent * it.xf;
+        }
+    }
 }
 
 fn transform_rotate(s: &mut Session, p: &Value) -> Result<Value> {
@@ -8931,6 +8967,95 @@ mod fill_tint_tests {
         let stroke_of = |s: &Session, id: u64| s.doc().unwrap().doc.item(ItemId(id)).unwrap().stroke.clone();
         assert_eq!((stroke_of(&s, a).swatch.as_str(), stroke_of(&s, a).tint, stroke_of(&s, a).weight), ("C=100 M=0 Y=0 K=0", 0.5, 2.0));
         assert!(stroke_of(&s, b).is_none());
+    }
+}
+
+/// `a` about `origin` (spread coordinates) on every target.
+fn apply_about(s: &mut Session, p: &Value, origin: Point, a: Affine) -> Result<Value> {
+    let ids = targets(s, p)?;
+    let m = Affine::translate(origin.to_vec2()) * a * Affine::translate(-origin.to_vec2());
+    s.edit(|d, _| {
+        apply_in_spread(d, &ids, m);
+        ok()
+    })
+}
+
+/// `a` about `origin`, a point in each unlocked target's own space, applied before its transform.
+fn apply_about_own(s: &mut Session, p: &Value, origin: Point, a: Affine) -> Result<Value> {
+    let ids = targets(s, p)?;
+    let m = Affine::translate(origin.to_vec2()) * a * Affine::translate(-origin.to_vec2());
+    s.edit(|d, _| {
+        for id in &ids {
+            if let Some(it) = d.item_mut(*id).filter(|it| !it.locked) {
+                it.xf *= m;
+            }
+        }
+        ok()
+    })
+}
+
+/// `a` along each unlocked target's own axes, about the `ref` point (0..8, default the centre) of
+/// its own box, applied before its transform.
+fn apply_about_own_ref(s: &mut Session, p: &Value, a: Affine) -> Result<Value> {
+    let ids = targets(s, p)?;
+    let rf = p.get("ref").and_then(Value::as_u64).unwrap_or(4).min(8) as usize;
+    s.edit(|d, _| {
+        for id in &ids {
+            if let Some(it) = d.item_mut(*id).filter(|it| !it.locked) {
+                let c = designcraft_geom::reference_point(it.local_bounds(), rf);
+                it.xf *= Affine::translate(c.to_vec2()) * a * Affine::translate(-c.to_vec2());
+            }
+        }
+        ok()
+    })
+}
+
+#[cfg(test)]
+mod shear_origin_tests {
+    use designcraft_doc::ItemId;
+    use designcraft_geom::{Affine, Point};
+    use serde_json::json;
+
+    #[test]
+    fn a_shear_about_an_origin_holds_that_point_inside_a_rotated_group() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 150]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [250, 100, 300, 150]})).unwrap()["id"].as_u64().unwrap();
+        let g = s.execute("object.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("transform.rotate", &json!({"ids": [g], "angle": 90})).unwrap();
+        let full = |s: &crate::Session| {
+            let d = &s.doc().unwrap().doc;
+            d.parent_xf(&d.find(ItemId(a)).unwrap()) * d.item(ItemId(a)).unwrap().xf
+        };
+        let before = full(&s);
+        assert!(before.as_coeffs()[1].abs() > 0.5, "the group turns the frame: {before:?}");
+        // The point that stays, and another, in spread coordinates.
+        let origin = before * Point::new(100.0, 150.0);
+        let other = before * Point::new(200.0, 100.0);
+        s.execute("transform.shear", &json!({"ids": [a], "angle": 20, "origin": [origin.x, origin.y]})).unwrap();
+        let after = full(&s);
+        let local = |xf: Affine, p: Point| xf.inverse() * p;
+        assert!((after * local(before, origin) - origin).hypot() < 1e-6, "the origin stays where it was");
+        let moved = after * local(before, other);
+        assert!(
+            (moved.y - other.y).abs() < 1e-6 && (moved.x - other.x).abs() > 1.0,
+            "a horizontal shear slides points sideways on the spread: {other:?} → {moved:?}"
+        );
+    }
+
+    #[test]
+    fn a_shear_about_an_origin_leaves_locked_frames_alone() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 150]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [250, 100, 300, 150]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.lock", &json!({"ids": [b]})).unwrap();
+        let xf = |s: &crate::Session, id: u64| s.doc().unwrap().doc.item(ItemId(id)).unwrap().xf;
+        let before = (xf(&s, a), xf(&s, b));
+        s.execute("transform.shear", &json!({"ids": [a, b], "angle": 20, "origin": [100.0, 150.0]})).unwrap();
+        assert_ne!(xf(&s, a), before.0, "the unlocked frame shears");
+        assert_eq!(xf(&s, b), before.1, "the locked frame stays");
     }
 }
 
