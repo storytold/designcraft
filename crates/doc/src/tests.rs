@@ -263,6 +263,12 @@ fn a_selection_click_passes_through_an_empty_unfilled_frame() {
     d.item_mut(front).unwrap().object_style = BASIC_GRAPHICS_FRAME.into();
     assert!(d.item(front).unwrap().is_empty_graphic_frame());
     assert_eq!(pick(&d, inside), Some(front), "an empty graphic frame is picked by its area");
+
+    // A frame the file typed as a graphic frame is one, whatever its object style.
+    d.item_mut(front).unwrap().object_style = NO_OBJECT_STYLE.into();
+    assert_eq!(pick(&d, inside), Some(back));
+    d.item_mut(front).unwrap().graphic_type = true;
+    assert_eq!(pick(&d, inside), Some(front), "an empty frame typed as graphic is picked by its area");
 }
 
 #[test]

@@ -3224,14 +3224,18 @@ fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
                             it.object_style = BASIC_GRAPHICS_FRAME.into();
                         }
                         // Unassigned leaves the frame with no X, picked by its outline.
-                        if t == "unassigned" && it.is_empty_graphic_frame() {
-                            it.object_style = NO_OBJECT_STYLE.into();
+                        if t == "unassigned" {
+                            it.graphic_type = false;
+                            if it.is_empty_graphic_frame() {
+                                it.object_style = NO_OBJECT_STYLE.into();
+                            }
                         }
                     }
                 }
                 ("graphic" | "unassigned", Some(Content::Graphic(_))) if t == "unassigned" => {
                     if let Some(it) = d.item_mut(*id) {
                         it.content = Content::Unassigned;
+                        it.graphic_type = false;
                         if it.is_empty_graphic_frame() {
                             it.object_style = NO_OBJECT_STYLE.into();
                         }
@@ -3240,8 +3244,11 @@ fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
                 // An empty frame's content type lives in its object style: the graphic frame's
                 // style draws the X and takes clicks across the frame, none leaves only its lines.
                 ("unassigned", Some(Content::Unassigned)) => {
-                    if let Some(it) = d.item_mut(*id).filter(|it| it.is_empty_graphic_frame()) {
-                        it.object_style = NO_OBJECT_STYLE.into();
+                    if let Some(it) = d.item_mut(*id) {
+                        it.graphic_type = false;
+                        if it.is_empty_graphic_frame() {
+                            it.object_style = NO_OBJECT_STYLE.into();
+                        }
                     }
                 }
                 ("graphic", Some(Content::Unassigned)) => {

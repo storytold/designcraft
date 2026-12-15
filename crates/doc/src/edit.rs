@@ -1127,8 +1127,11 @@ fn hit_modes(it: &Item, p: Point, tol: f64) -> (bool, bool) {
     }
     let inner = it.xf.inverse() * p;
     let bp = it.path.to_bezpath();
-    let area =
-        !it.fill.is_none() || matches!(it.content, Content::Text(_) | Content::Graphic(_)) || it.has_nested_items() || it.is_empty_graphic_frame();
+    let area = !it.fill.is_none()
+        || matches!(it.content, Content::Text(_) | Content::Graphic(_))
+        || it.has_nested_items()
+        || it.is_empty_graphic_frame()
+        || it.graphic_type && matches!(it.content, Content::Unassigned);
     let closed = it.path.is_closed();
     let area_content = area || closed && it.shape != Shape::Path;
     let inside = area_content && closed && designcraft_geom::hit::fill_contains(&bp, designcraft_geom::FillRule::NonZero, inner);
