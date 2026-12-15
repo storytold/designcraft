@@ -2888,6 +2888,7 @@ fn the_table_menu_follows_indesigns_order() {
         "Convert Text to Table…",
         "Convert Table to Text…",
         "-",
+        "Table Options >",
         "Cell Options >",
         "-",
         "Insert >",
