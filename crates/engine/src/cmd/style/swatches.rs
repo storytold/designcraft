@@ -680,6 +680,34 @@ mod sample_color_tests {
         assert_eq!(again["swatch"], r["swatch"]);
     }
 
+    /// The page's colour, not the file's pixel: a black-and-white image coloured with a blue
+    /// swatch shows blue, and the Eyedropper takes that blue.
+    #[test]
+    fn the_eyedropper_takes_a_coloured_greyscale_image_as_the_page_shows_it() {
+        use image::ImageEncoder;
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png).write_image(&[0, 0], 2, 1, image::ExtendedColorType::L8).unwrap();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("swatch.create", &json!({"name": "Blue", "color": {"c": 100, "m": 60, "y": 0, "k": 0}})).unwrap();
+        let b64 = crate::cmd::file::base64_encode(&png);
+        let image =
+            s.execute("file.place", &json!({"base64": b64, "name": "ink.png", "x": 72, "y": 72, "width": 144})).unwrap()["id"].as_u64().unwrap();
+        s.edit(|d, _| {
+            let it = d.item_mut(ItemId(image)).ok_or(crate::EngineError::NoDocument)?;
+            let designcraft_doc::Content::Graphic(g) = &mut it.content else { return Err(crate::EngineError::NoDocument) };
+            g.fill.swatch = "Blue".into();
+            g.fill.tint = 1.0;
+            Ok(())
+        })
+        .unwrap();
+        let rect = s.execute("frame.create", &json!({"rect": [300, 300, 400, 400]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [rect]})).unwrap();
+        let r = s.execute("color.sample", &json!({"at": [100, 100]})).unwrap();
+        let [red, green, blue, _] = Color::from_hex(r["color"].as_str().unwrap()).unwrap().to_rgba8(1.0);
+        assert!(blue > red.saturating_add(60) && blue > green.saturating_add(20), "blue, not the file's black: {r}");
+    }
+
     #[test]
     fn a_caret_takes_the_sample_for_typing_and_nothing_to_sample_is_refused() {
         let (mut s, _) = session_with_image();
