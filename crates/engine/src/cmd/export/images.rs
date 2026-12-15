@@ -117,7 +117,8 @@ fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Val
     let (transparent, bleed, spreads) = (flag(id, p, "transparent")?, flag(id, p, "bleed")?, flag(id, p, "spreads")?);
     let path = match p.get("path") {
         None | Some(Value::Null) => None,
-        Some(Value::String(v)) if !v.trim().is_empty() => Some(v.clone()),
+        // A trailing separator names a folder: `Path` ignores it, so the files would land beside it.
+        Some(Value::String(v)) if !v.trim().is_empty() && !v.ends_with(std::path::is_separator) => Some(v.clone()),
         Some(v) => return Err(bad(id, format!("path must be a file name, not {v}"))),
     };
 
@@ -363,6 +364,7 @@ mod tests {
         }
         refused(&mut s, "file.exportPng", json!({"path": 5}), "path must be a file name");
         refused(&mut s, "file.exportPng", json!({"path": ""}), "path must be a file name");
+        refused(&mut s, "file.exportPng", json!({"path": format!("{path}/")}), "path must be a file name");
         refused(&mut s, "file.exportPng", json!({"colorSpace": "cmyk"}), "PNG has no CMYK");
         // Each command takes only the options its format has.
         refused(&mut s, "file.exportPng", json!({"quality": 50}), "unknown parameter `quality`");
