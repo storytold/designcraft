@@ -200,13 +200,8 @@ pub fn activate_native(app: &mut DesignApp, ctx: &egui::Context, id: &str, param
 }
 
 /// Menu items that type a character at the canvas insertion point.
-const TEXT_INSERTS: [&str; 5] = [
-    "app.insertCurrentPageNumber",
-    "app.insertEmSpace",
-    "app.insertEnSpace",
-    "app.insertIndentToHere",
-    "app.insertPageBreak",
-];
+const TEXT_INSERTS: [&str; 5] =
+    ["app.insertCurrentPageNumber", "app.insertEmSpace", "app.insertEnSpace", "app.insertIndentToHere", "app.insertPageBreak"];
 
 /// Zoom In/Out from a key: the pointer's position (`at`), so the zoom keeps the point under it
 /// when it is over the canvas. `None` for other commands or with no pointer in the window.
