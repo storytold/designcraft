@@ -2569,8 +2569,17 @@ fn image_grid_and_load_fail_atomically() {
     assert!(s.execute("place.load", &json!({"files": [{"base64": "bad"}]})).is_err());
     assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
     assert_eq!(s.loaded.unwrap().asset, first);
-    for params in [json!({"columns": 0}), json!({"columns": 101}), json!({"rows": 1.5}), json!({"gutter": -1}), json!({"columns": 3, "gutter": 1000})]
-    {
+    for params in [
+        json!({"columns": 0}),
+        json!({"columns": 101}),
+        json!({"rows": 1.5}),
+        json!({"gutter": -1}),
+        json!({"columnGutter": -1}),
+        json!({"rowGutter": "bad"}),
+        json!({"columns": 3, "gutter": 1000}),
+        json!({"columns": 2, "columnGutter": 100}),
+        json!({"rows": 2, "rowGutter": 100}),
+    ] {
         let mut p = params;
         p["rect"] = json!([0, 0, 100, 100]);
         assert!(s.execute("place.grid", &p).is_err());
@@ -2621,6 +2630,38 @@ fn place_drag_arrows_make_three_by_four_grid_and_escape_cancels() {
     assert!(s.loaded.is_some() && s.loaded_queue.is_empty());
     s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap();
     assert!(s.loaded.is_none());
+}
+
+#[test]
+fn place_drag_cmd_and_ctrl_arrows_adjust_grid_spacing() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
+    let mut s = session();
+    load_test_images(&mut s, 4);
+    let v = ViewInfo::at_zoom(1.0);
+    let cmd = Mods { cmd: true, ..Default::default() };
+    let ctrl = Mods { ctrl: true, ..Default::default() };
+    s.pointer(&PointerEvent::new(PointerKind::Down, 100.0, 100.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 300.0, 300.0), v).unwrap();
+    s.tool_key(ToolKey::Right, Mods::default(), v).unwrap();
+    s.tool_key(ToolKey::Up, Mods::default(), v).unwrap();
+    // Widen horizontal gap with Cmd+Right, narrow vertical gap with Ctrl+Down.
+    for _ in 0..4 {
+        assert!(s.tool_key(ToolKey::Right, cmd, v).unwrap());
+    }
+    for _ in 0..2 {
+        assert!(s.tool_key(ToolKey::Down, ctrl, v).unwrap());
+    }
+    s.pointer(&PointerEvent::new(PointerKind::Up, 300.0, 300.0), v).unwrap();
+    let items = &s.doc().unwrap().doc.spreads[0].items;
+    assert_eq!(items.len(), 4);
+    let col_gap = items[1].bounds().x0 - items[0].bounds().x1;
+    let row_gap = items[2].bounds().y0 - items[0].bounds().y1;
+    assert!(col_gap > 6.0, "expected widened column gap, got {col_gap}");
+    assert!((0.0..6.0).contains(&row_gap), "expected narrowed row gap, got {row_gap}");
+    assert!(s.loaded.is_none() && s.loaded_queue.is_empty());
+    assert_eq!(s.tool_id(), "selection");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().doc.spreads[0].items.is_empty(), "grid placement is one undo step");
 }
 
 /// With several images loaded, a release under the drag threshold is still a click: arrows set

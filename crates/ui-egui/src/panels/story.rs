@@ -1,4 +1,4 @@
-//! Window › Type & Tables › Story: the story-wide options.
+//! Type › Story and Window › Type & Tables › Story: the story-wide options.
 
 use serde_json::{Value, json};
 

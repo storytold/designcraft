@@ -6701,6 +6701,62 @@ fn hebrew_drop_cap_height_skips_a_quote_in_a_latin_only_face() {
 }
 
 #[test]
+fn hebrew_drop_cap_scale_ignores_a_larger_quote_after_it() {
+    const FAMILY: &str = "DC Test Hebrew Drop Big Quote";
+    designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_with_glyph(FAMILY, &['ה', 'ד', ' ', '"'], 'z').unwrap());
+    let compose = |quote: Option<f64>| {
+        let text = format!("הדה{}{}", if quote.is_some() { "\"" } else { "" }, "הדה הדה הדה ".repeat(30));
+        let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, 3) };
+        let (mut d, sid, _) = drop_doc(&text, para);
+        let story = d.story_mut(sid).unwrap();
+        story.format_chars(0..text.len(), |f| {
+            f.over.font_family = Some(FAMILY.into());
+            f.over.size = Some(10.0);
+        });
+        if let Some(size) = quote {
+            let at = "הדה".len();
+            story.format_chars(at..at + 1, |f| f.over.size = Some(size));
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs)[0].glyphs.iter().find(|g| g.byte == 0).map(|g| g.sy).unwrap()
+    };
+    let same = compose(None);
+    let with_quote = compose(Some(20.0));
+    assert!((same - with_quote).abs() < 1e-6 * same.abs().max(1.0), "plain scale {same}, with larger quote {with_quote}");
+}
+
+#[test]
+fn hebrew_drop_cap_box_ignores_the_spaces_after_it() {
+    const FAMILY: &str = "DC Test Hebrew Drop Spaced";
+    const OTHER: &str = "DC Test Hebrew Drop Spaced Tall";
+    let db = designcraft_fonts::FontDb::global();
+    db.add_font(designcraft_fonts::testing::font_with_glyph(FAMILY, &['ה', 'ד', ' '], 'z').unwrap());
+    db.add_font(designcraft_fonts::testing::font_with_glyph(OTHER, &['ה', ' '], 'H').unwrap());
+    let compose = |spaced: bool| {
+        let text = format!("הדה{}{}", if spaced { " " } else { "" }, "הדה הדה הדה ".repeat(30));
+        let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, 3) };
+        let (mut d, sid, _) = drop_doc(&text, para);
+        let story = d.story_mut(sid).unwrap();
+        story.format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+        if spaced {
+            let at = "הדה".len();
+            story.format_chars(at..at + 1, |f| {
+                f.over.font_family = Some(OTHER.into());
+                f.over.size = Some(40.0);
+            });
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let line = &all_lines(&cs)[0];
+        let rect = line.drop_cap.unwrap().rect;
+        (line.baseline - rect.y0, line.glyphs.iter().find(|g| g.byte == 0).map(|g| g.sy).unwrap())
+    };
+    let (plain_top, plain_scale) = compose(false);
+    let (spaced_top, spaced_scale) = compose(true);
+    assert!((plain_scale - spaced_scale).abs() < 1e-6, "{plain_scale} vs {spaced_scale}");
+    assert!((plain_top - spaced_top).abs() < 0.01, "box rises {plain_top} without the space, {spaced_top} with it");
+}
+
+#[test]
 fn right_to_left_drop_cap_keeps_marks_on_their_letters() {
     const FAMILY: &str = "DC Test Hebrew Drop Marks";
     designcraft_fonts::FontDb::global().add_font(
