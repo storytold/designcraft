@@ -471,6 +471,7 @@ struct ImportContext<'a> {
 fn note_story(ctx: &mut ImportContext<'_>, id: u32) -> Story {
     let Some(part) = ctx.doc.parts.get(&id) else { return Story::with_text(StoryId(0), "", ParaFormat::default()) };
     if part.blocks.iter().any(|b| matches!(b.as_ref(), Block::Table(_))) {
+        note_cell_links(ctx, &part.blocks);
         return Story::with_text(StoryId(0), &plain_blocks(&part.blocks), ParaFormat::default());
     }
     let mut note = Story::new(StoryId(0));
@@ -492,7 +493,7 @@ fn note_links(ctx: &mut ImportContext<'_>, p: &Paragraph) {
         p.runs.iter().any(|r| r.len > 0 && r.props.del.is_none() && r.props.link.as_deref().is_some_and(|l| !l.is_empty() && !l.starts_with('#')));
 }
 
-/// [`note_links`] for every paragraph of `blocks`, which table cells hold.
+/// [`note_links`] for every paragraph of `blocks`, which come in as plain text.
 fn note_cell_links(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>]) {
     for block in blocks {
         match block.as_ref() {
