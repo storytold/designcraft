@@ -198,13 +198,23 @@ pub(crate) struct Notice {
     refused: bool,
 }
 
+/// How many of a command's warnings the panel shows and announces before counting the rest.
+const MAX_NOTICE_LINES: usize = 3;
+
 /// Runs a panel command and keeps what it reported for the panel, announced so a screen reader
 /// hears it too. A command that reports nothing clears the last notice.
 fn run_reporting(app: &mut DesignApp, id: &str, params: Value) {
-    let (lines, refused) = match app.run(id, params) {
+    let (mut lines, refused) = match app.run(id, params) {
         Err(e) => (vec![e], true),
-        Ok(v) => (v["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(), false),
+        Ok(v) => (v["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>(), false),
     };
+    // A source of many rows can warn once per row; a few lines and a count keep the controls in
+    // view and the announcement short.
+    if lines.len() > MAX_NOTICE_LINES {
+        let more = lines.len() - MAX_NOTICE_LINES;
+        lines.truncate(MAX_NOTICE_LINES);
+        lines.push(format!("and {more} more {}.", if more == 1 { "warning" } else { "warnings" }));
+    }
     let document = app.session.active().map(|st| ((st.uid, st.identity_epoch), st.revision));
     app.data_merge_notice = document.filter(|_| !lines.is_empty()).map(|(document, revision)| Notice { document, revision, lines, refused });
     if let (Some(notice), Some(ctx)) = (&app.data_merge_notice, &app.egui_ctx) {
