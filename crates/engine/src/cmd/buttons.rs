@@ -206,6 +206,24 @@ mod tests {
         assert!(names.contains(&"Email".to_string()), "the original keeps its name: {names:?}");
     }
 
+    /// Fields linked on purpose by one name are copied as a linked pair: the copies share one new name.
+    #[test]
+    fn copies_of_fields_that_share_a_name_share_a_new_name() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 200, 120]})).unwrap()["id"].clone();
+        let b = s.execute("frame.create", &json!({"rect": [72, 150, 200, 198]})).unwrap()["id"].clone();
+        for id in [&a, &b] {
+            s.execute("form.set", &json!({"ids": [id], "kind": "textField", "name": "Email"})).unwrap();
+        }
+        s.execute("selection.set", &json!({"ids": [a, b]})).unwrap();
+        s.execute("edit.duplicate", &json!({})).unwrap();
+        let mut names: Vec<String> =
+            s.execute("form.list", &json!({})).unwrap().as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect();
+        names.sort();
+        assert_eq!(names, ["Email", "Email", "Email 2", "Email 2"]);
+    }
+
     #[test]
     fn a_copied_field_name_counts_on_from_its_number() {
         let taken: std::collections::HashSet<String> = ["text_1", "text_2", "Name"].map(String::from).into();
