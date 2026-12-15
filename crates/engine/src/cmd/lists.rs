@@ -86,7 +86,7 @@ fn apply_list(s: &mut Session, p: &Value, kind: ListType) -> Result<Value> {
         return Err(bad(name, "select text or a text frame"));
     }
     // Off when every selected paragraph already has this list, as the button shows it pressed.
-    let on = on.unwrap_or_else(|| !s.doc().is_ok_and(|st| all_have(&st.doc, &targets, kind)));
+    let on = on.unwrap_or_else(|| !s.doc().is_ok_and(|st| all_paras(&st.doc, &targets, |p| p.list_type == kind)));
     s.edit(|d, _| {
         let styles = d.styles.clone();
         for t in &targets {
@@ -137,13 +137,13 @@ fn para_span(text: &str, range: &std::ops::Range<usize>) -> std::ops::Range<usiz
     if end > range.start && end < text.len() && text.as_bytes().get(end - 1) == Some(&b'\n') { range.start..end - 1 } else { range.start..end }
 }
 
-/// Whether every paragraph of `targets` has list `kind`.
-fn all_have(d: &designcraft_doc::Document, targets: &[super::text::Target], kind: ListType) -> bool {
+/// Whether every paragraph of `targets` passes `f`.
+fn all_paras(d: &designcraft_doc::Document, targets: &[super::text::Target], f: impl Fn(&designcraft_doc::ParaProps) -> bool) -> bool {
     targets.iter().all(|t| {
         d.text_story(t.story, t.cell).is_some_and(|st| {
             let span = para_span(&st.text, &t.range);
             let (a, b) = (st.para_at(span.start), st.para_at(span.end));
-            st.paras.get(a..=b).is_some_and(|ps| ps.iter().all(|pf| d.styles.resolve_para(pf).0.list_type == kind))
+            st.paras.get(a..=b).is_some_and(|ps| ps.iter().all(|pf| f(&d.styles.resolve_para(pf).0)))
         })
     })
 }
@@ -153,8 +153,14 @@ impl Session {
     /// pressed: every paragraph the list commands apply to has list `kind`, through the selected
     /// text, table cells or text frames.
     pub fn selection_has_list(&self, kind: ListType) -> bool {
+        self.selection_paras_all(|p| p.list_type == kind)
+    }
+
+    /// Whether every paragraph the paragraph formatting commands apply to (through the selected
+    /// text, table cells or text frames) passes `f`; false with none.
+    pub fn selection_paras_all(&self, f: impl Fn(&designcraft_doc::ParaProps) -> bool) -> bool {
         let targets = super::text::format_targets_pub(self);
-        !targets.is_empty() && self.doc().is_ok_and(|st| all_have(&st.doc, &targets, kind))
+        !targets.is_empty() && self.doc().is_ok_and(|st| all_paras(&st.doc, &targets, f))
     }
 }
 
@@ -163,6 +169,23 @@ mod tests {
     use serde_json::json;
 
     use crate::Session;
+
+    /// The drop cap fields add a character only when no selected paragraph has one: the check sees
+    /// every selected paragraph, not only the first.
+    #[test]
+    fn selection_paras_all_sees_every_selected_paragraph() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "One\nTwo"})).unwrap();
+        let sid = f["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": 5, "focus": 5})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"dropCapChars": 2}})).unwrap();
+        let none = |s: &Session| s.selection_paras_all(|p| p.drop_cap_chars == 0);
+        s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 7})).unwrap();
+        assert!(!none(&s), "the second paragraph has characters");
+        s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 2})).unwrap();
+        assert!(none(&s));
+    }
 
     /// The Bulleted List button, as InDesign's: bullets with the default hanging indent (the
     /// bullet at the margin, the text 18 pt in); again, bullets and that indent go, back to the

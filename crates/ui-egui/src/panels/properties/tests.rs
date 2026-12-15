@@ -71,9 +71,9 @@ fn last_line_indent_may_be_negative() {
 /// characters already set alone.
 #[test]
 fn drop_cap_lines_bring_a_character_only_when_there_is_none() {
-    assert_eq!(super::drop_cap_attrs("dropCapLines", 3, Some(0.0))["dropCapChars"], 1);
-    assert!(super::drop_cap_attrs("dropCapLines", 3, Some(2.0)).get("dropCapChars").is_none());
-    assert!(super::drop_cap_attrs("dropCapLines", 0, Some(0.0)).get("dropCapChars").is_none());
+    assert_eq!(super::drop_cap_attrs("dropCapLines", 3, true)["dropCapChars"], 1);
+    assert!(super::drop_cap_attrs("dropCapLines", 3, false).get("dropCapChars").is_none());
+    assert!(super::drop_cap_attrs("dropCapLines", 0, true).get("dropCapChars").is_none());
 }
 
 /// As InDesign's: Edit Page takes the Page tool to the page in view, and Properties sets that
