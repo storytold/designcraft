@@ -91,32 +91,27 @@ fn same_run(a: &PlacedGlyph, b: &PlacedGlyph, by_language: bool) -> bool {
 }
 
 /// End of the run of `gs` that starts at `i`: one scan, which stops at the first change of font,
-/// style or scale (or of language, with `by_language`), so each glyph is looked at about once
-/// however often the run boundaries come.
-fn run_end(ft: &FrameText, gs: &[PlacedGlyph], i: usize, by_language: bool) -> usize {
+/// style or scale (or of language, with `by_language`), or at the first glyph `stop` names, so
+/// each glyph is looked at about once however often the run boundaries come.
+fn run_end(ft: &FrameText, gs: &[PlacedGlyph], i: usize, by_language: bool, stop: impl Fn(&PlacedGlyph) -> bool) -> usize {
     let mut j = i + 1;
-    while j < gs.len() && same_run(&gs[i], &gs[j], by_language) && !(ft.vertical && (gs[j].upright || gs[j].tcy.is_some())) {
+    while j < gs.len() && same_run(&gs[i], &gs[j], by_language) && !(ft.vertical && (gs[j].upright || gs[j].tcy.is_some())) && !stop(&gs[j]) {
         j += 1;
     }
     j
 }
 
-/// End of the run `i..j` of `gs` (glyphs of `text`) while tagging: list labels stay in runs of
-/// their own (for `Lbl`), and an anchored object's mark is a run of its own so the story of a
-/// text frame anchored there can go between the text before and after it in the structure tree.
-fn tagged_run_end(gs: &[PlacedGlyph], i: usize, j: usize, text: &str) -> usize {
-    let Some(first) = gs.get(i) else { return j };
-    if first.list_label {
-        return (i + 1..j).find(|&k| gs.get(k).is_some_and(|g| !g.list_label)).unwrap_or(j);
-    }
-    let mark =
-        |k: usize| gs.get(k).filter(|g| !g.list_label).and_then(|g| text.get(g.byte..)).is_some_and(|t| t.starts_with(designcraft_doc::OBJECT_MARK));
-    if mark(i) { i + 1 } else { (i + 1..j).find(|&k| gs.get(k).is_some_and(|g| g.list_label) || mark(k)).unwrap_or(j) }
-}
-
-/// End of the tagged run of `gs` that starts at `i`.
+/// End of the tagged run of `gs` (glyphs of `text`) that starts at `i`: a run also ends where the
+/// language changes, list labels stay in runs of their own (for `Lbl`), and an anchored object's
+/// mark is a run of its own so the story of a text frame anchored there can go between the text
+/// before and after it in the structure tree.
 fn tagged_end(ft: &FrameText, gs: &[PlacedGlyph], i: usize, text: &str) -> usize {
-    tagged_run_end(gs, i, run_end(ft, gs, i, true), text)
+    let mark = |g: &PlacedGlyph| !g.list_label && text.get(g.byte..).is_some_and(|t| t.starts_with(designcraft_doc::OBJECT_MARK));
+    if mark(&gs[i]) {
+        return i + 1;
+    }
+    let label = gs[i].list_label;
+    run_end(ft, gs, i, true, |g| if label { !g.list_label } else { g.list_label || mark(g) })
 }
 
 /// Clusters of several glyphs (a base and its marks, as in pointed Hebrew) map glyph by glyph
@@ -321,7 +316,7 @@ impl Exporter<'_> {
             }
             let j = match self.tag_story {
                 Some(_) => tagged_end(ft, gs, i, story),
-                None => run_end(ft, gs, i, false),
+                None => run_end(ft, gs, i, false, |_| false),
             };
             self.tagged_run(s, cs, &gs[i..j], l.para, l.baseline, story);
             i = j;
