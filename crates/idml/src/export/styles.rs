@@ -480,10 +480,20 @@ pub(super) struct TocOut {
 /// labelled [`names::GENERATED_TOC_STYLE_LABEL`] so an import doesn't take it for a saved style.
 pub(super) fn toc_styles_out(d: &designcraft_doc::Document) -> Vec<TocOut> {
     let self_of = |name: &str| names::style_self("TOCStyle", &[], name);
+    // The id older exports gave the one generated style is read as the default style, so a saved
+    // style of that id gets another one (its Name is kept); no id repeats a saved style's own.
+    let saved_ids: Vec<String> = d.toc_styles.iter().map(|t| self_of(&t.name)).collect();
+    let id_of = |name: &str| {
+        let id = self_of(name);
+        if id != names::OLD_GENERATED_TOC_STYLE_ID {
+            return id;
+        }
+        (1..).map(|n| format!("{id} saved {n}")).find(|c| !saved_ids.contains(c)).unwrap_or(id)
+    };
     let mut out: Vec<TocOut> = d
         .toc_styles
         .iter()
-        .map(|t| TocOut { self_id: self_of(&t.name), name: t.name.clone(), settings: t.clone(), stories: Vec::new(), generated: None })
+        .map(|t| TocOut { self_id: id_of(&t.name), name: t.name.clone(), settings: t.clone(), stories: Vec::new(), generated: None })
         .collect();
     let mut n = 0;
     for toc in d.tocs.iter().filter(|t| d.story(t.story).is_some()) {

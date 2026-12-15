@@ -340,6 +340,7 @@ fn toc(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
             }
             Err(e) => {
                 d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
             }
         }
     }
@@ -351,6 +352,7 @@ fn toc(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
             }
             Err(e) => {
                 d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
             }
         }
     }

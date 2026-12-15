@@ -5508,8 +5508,13 @@ fn toc_settings_params(d: &Dialog) -> Value {
         })
         .collect();
     let scope = if d.s("scope") == "entireBook" { "entireBook" } else { "currentDocument" };
-    let mut p =
-        json!({"scope": scope, "title": d.s("title"), "entries": entries, "createBookmarks": scope == "currentDocument" && d.b("createBookmarks")});
+    let mut p = json!({
+        "scope": scope,
+        "title": d.s("title"),
+        "entries": entries,
+        "pageNumbers": true,
+        "createBookmarks": scope == "currentDocument" && d.b("createBookmarks"),
+    });
     let title_style = d.s("titleStyle");
     if !title_style.is_empty() {
         p["titleStyle"] = json!(title_style);

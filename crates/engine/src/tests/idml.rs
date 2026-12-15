@@ -893,7 +893,10 @@ fn tables_of_contents_and_their_toc_styles_round_trip_through_idml() {
     )
     .unwrap();
     s.execute("toc.style.save", &json!({"name": "Bare", "styles": ["Headline"], "pageNumbers": false})).unwrap();
+    // A saved style named as the style older exports wrote for their one table must stay a saved style.
+    s.execute("toc.style.save", &json!({"name": "Table of Contents", "title": "Mine", "styles": ["Cover Title"]})).unwrap();
     for mut p in [
+        json!({"style": "Table of Contents"}),
         json!({"style": "Contents"}),
         json!({"style": "Covers"}),
         json!({"style": "Bare"}),
@@ -912,11 +915,13 @@ fn tables_of_contents_and_their_toc_styles_round_trip_through_idml() {
     };
     let before = s.doc().unwrap().doc.clone();
     let text = texts(&s);
-    assert_eq!(text.len(), 6);
+    assert_eq!(text.len(), 7);
     let b64 = s.execute("file.exportIdml", &json!({})).unwrap()["base64"].as_str().unwrap().to_string();
     s.execute("file.openIdml", &json!({"base64": b64, "name": "tocs.idml"})).unwrap();
     let after = s.doc().unwrap().doc.clone();
     assert_eq!(after.toc_styles, before.toc_styles);
+    assert!(after.toc_styles.iter().any(|t| t.name == "Table of Contents" && t.title == "Mine"));
+    assert!(after.tocs.iter().any(|t| t.style.as_deref() == Some("Table of Contents")));
     let settings = |d: &designcraft_doc::Document| {
         d.tocs.iter().map(|t| (t.style.clone(), t.title.clone(), t.entries.clone(), t.page_numbers, t.create_bookmarks)).collect::<Vec<_>>()
     };
