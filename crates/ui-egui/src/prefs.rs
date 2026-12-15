@@ -28,6 +28,9 @@ impl UiState {
         let mut intact = recover_docking(&mut saved);
         // Panels and tools had one command id with their id in its params; each has an id of its own now.
         migrate_shortcut_keys(&mut saved);
+        // The preset as saved: the compression migration may mark it Custom, but the flattener
+        // migration goes by the preset the file was saved with.
+        let saved_preset = saved.pointer("/pdfExport/preset").and_then(Value::as_str).map(str::to_owned);
         migrate_pdf_compression(&mut saved);
         // Shortcut sets this version cannot read load as none (`lenient_sets`): keep the file.
         intact &= saved.get("shortcutSets").is_none_or(|v| v.is_null() || serde_json::from_value::<craft_keymap::Profiles>(v.clone()).is_ok());
@@ -39,7 +42,8 @@ impl UiState {
         let mut ui: UiState = serde_json::from_value(saved)?;
         ui.story_editor_style_width = crate::story_editor::style_column_width(ui.story_editor_style_width);
         clear_stale_open_panels(&mut ui);
-        migrate_pdf_export(&mut ui.pdf_export, &ui.flattener);
+        let saved_preset = saved_preset.unwrap_or_else(|| crate::PdfExportSettings::default().preset);
+        migrate_pdf_export(&mut ui.pdf_export, &saved_preset, &ui.flattener);
         intact &= migrate(&mut ui.docking, &mut ui.floating, &ui.docking_hidden, ui.dock_expanded, ui.icon_groups.as_deref());
         for workspace in &mut ui.custom_workspaces {
             let SavedWorkspace { docking, floating, docking_hidden, dock_expanded, icon_groups, .. } = workspace;
@@ -152,20 +156,7 @@ fn clear_stale_open_panels(ui: &mut UiState) {
 /// `high`.
 pub(crate) fn migrate_pdf_compression(saved: &mut Value) {
     let Some(pdf) = saved.get_mut("pdfExport").and_then(Value::as_object_mut) else { return };
-    const KEYS: [&str; 3] = ["Downsample", "Ppi", "Above"];
-    let has_any = ["color", "gray", "mono"]
-        .iter()
-        .any(|class| KEYS.iter().chain(&["Compression", "Quality"]).any(|k| pdf.contains_key(&format!("{class}{k}"))));
-    if !has_any {
-        let preset = pdf.get("preset").and_then(Value::as_str).unwrap_or("Custom").to_owned();
-        pdf.extend(crate::dialogs::pdf_preset_compression(&preset));
-        // The legacy flag meant JPEG; keep it for colour and grey rather than the preset's codec.
-        if pdf.get("compressImages").and_then(Value::as_bool) == Some(true) {
-            for class in ["color", "gray"] {
-                pdf.insert(format!("{class}Compression"), json!("jpeg"));
-                pdf.insert(format!("{class}Quality"), json!("high"));
-            }
-        }
+    if crate::dialogs::fill_legacy_pdf_compression(pdf) {
         return;
     }
     for class in ["color", "gray", "mono"] {
@@ -189,9 +180,10 @@ pub(crate) fn migrate_pdf_compression(saved: &mut Value) {
 /// a flattener active at the time was saved alongside those preset names. Align saved named
 /// presets with their preset flattener on load and mark it chosen while leaving `"Custom"`
 /// untouched (and keeping an explicit matching non-empty global flattener, such as `"high"` with
-/// `"PDF/X-1a:2003"`, active for scripted `app.exportPdf`).
-fn migrate_pdf_export(pdf: &mut crate::PdfExportSettings, global_flattener: &str) {
-    let flatten = match pdf.preset.as_str() {
+/// `"PDF/X-1a:2003"`, active for scripted `app.exportPdf`). `saved_preset` is the preset the
+/// file names, which `pdf.preset` may no longer be.
+fn migrate_pdf_export(pdf: &mut crate::PdfExportSettings, saved_preset: &str, global_flattener: &str) {
+    let flatten = match saved_preset {
         "Desktop Printing" | "Commercial Printing" | "Screen and Email" | "PDF/X-4" | "PDF/A-2b" => "",
         "PDF/X-1a:2003" => "high",
         _ => return,

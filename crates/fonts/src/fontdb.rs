@@ -97,7 +97,8 @@ pub struct FontDb {
     /// allocating. A rescan clears these attempts (see [`FontDb::load_cataloged_style`]).
     #[cfg(not(target_arch = "wasm32"))]
     styles_tried: RwLock<HashMap<String, Vec<String>>>,
-    /// The folders the system font scan reads (the platform's font folders for [`FontDb::global`]).
+    /// The folders the system font scan reads ([`system_font_dirs`] for [`FontDb::global`]: the
+    /// platform's font folders, the suite's font store and, on macOS, the Office fonts folder).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     font_dirs: Vec<std::path::PathBuf>,
     /// Lists the font files outside `font_dirs` that the system font scan reads too, asked again by

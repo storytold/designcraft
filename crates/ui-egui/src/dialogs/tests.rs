@@ -1502,7 +1502,7 @@ fn toc_dialog_keeps_the_character_styles_and_sorting_of_its_entries() {
     app.session.execute("layout.pages.insert", &json!({"count": 1})).unwrap();
     let entries = json!([{"style": "Head", "pageNumberStyle": "Number", "separatorStyle": "Dots", "sort": true}]);
     app.session.execute("toc.generate", &json!({"page": 2, "entries": entries})).unwrap();
-    let before = app.session.active().unwrap().doc.toc.clone().unwrap();
+    let before = app.session.active().unwrap().doc.tocs[0].clone();
     // The dialog shows the options, and OK (Replace Existing) writes them back unchanged.
     open_toc(&mut app);
     let d = app.ui.dialog.as_ref().unwrap();
@@ -1517,7 +1517,7 @@ fn toc_dialog_keeps_the_character_styles_and_sorting_of_its_entries() {
     );
     confirm(&mut app).expect("OK regenerates the table of contents");
     let st = app.session.active().unwrap();
-    assert_eq!(st.doc.toc.as_ref().unwrap().entries, before.entries);
+    assert_eq!(st.doc.tocs[0].entries, before.entries);
     // [None] and unsorted are left out of the params.
     let mut d = Dialog::new(TOC, json!({"included": [{"style": "Head", "level": 1, "separator": "^t"}]}));
     d.fields.insert("replace".into(), json!(true));
@@ -1758,9 +1758,11 @@ fn pdf_export_defaults() {
         "bleed",
         "colorAbove",
         "colorCompression",
+        "colorConversion",
         "colorDownsample",
         "colorPpi",
         "colorQuality",
+        "destination",
         "flatten",
         "grayAbove",
         "grayCompression",
@@ -1840,6 +1842,21 @@ fn pdf_export_images_param() {
     assert!(e.contains("compression.color.quality"), "{e}");
 }
 
+/// A draft opened with the legacy `compressImages` and no Compression fields exports colour and grey as JPEG, as the
+/// flag did; Compression fields given with it stay as given.
+#[test]
+fn pdf_export_draft_with_legacy_compress_images_exports_jpeg() {
+    let d = Dialog::new("pdfExport", json!({"compressImages": true}));
+    let compression = &pdf_export_params(&d)["compression"];
+    for class in ["color", "gray"] {
+        assert_eq!((&compression[class]["compression"], &compression[class]["quality"]), (&json!("jpeg"), &json!("high")), "{class}");
+    }
+    let d = Dialog::new("pdfExport", json!({"compressImages": true, "colorCompression": "zip"}));
+    let compression = &pdf_export_params(&d)["compression"];
+    assert_eq!(compression["color"]["compression"], "zip");
+    assert_ne!(compression["gray"]["compression"], "jpeg");
+}
+
 /// A class that downsamples without a resolution that reads keeps the dialog open with the
 /// reason, instead of exporting without downsampling; off, its resolutions don't matter.
 #[test]
@@ -1852,7 +1869,7 @@ fn pdf_export_unreadable_resolution_keeps_the_dialog_open() {
     assert!(e.starts_with("Grayscale Images"), "{e}");
     let d = app.ui.dialog.as_ref().expect("still open");
     assert_eq!(d.s("status"), e);
-    assert!(d.announce_status, "the reason is announced");
+    assert!(d.announce_status, "the refusal is announced");
     let mut d = d.clone();
     d.fields.insert("grayAbove".into(), json!("0"));
     d.fields.insert("grayDownsample".into(), json!("none"));
@@ -1862,6 +1879,60 @@ fn pdf_export_unreadable_resolution_keeps_the_dialog_open() {
     assert!(pdf_images_error(&d, "").is_some(), "a threshold of 0 is refused");
     d.fields.insert("grayAbove".into(), json!(""));
     assert!(pdf_images_error(&d, "").is_none(), "an empty threshold is 1.5 × the resolution");
+}
+
+/// Output: no `output` option without a conversion; the destination only when one is picked.
+#[test]
+fn pdf_export_output_param() {
+    let mut d = Dialog::new("pdfExport", json!({}));
+    assert!(pdf_export_params(&d).get("output").is_none());
+    d.fields.insert("colorConversion".into(), json!("preserveNumbers"));
+    assert_eq!(pdf_export_params(&d)["output"], json!({"conversion": "preserveNumbers"}));
+    d.fields.insert("destination".into(), json!(designcraft_color::cms::GENERIC_CMYK));
+    assert_eq!(pdf_export_params(&d)["output"], json!({"conversion": "preserveNumbers", "destination": designcraft_color::cms::GENERIC_CMYK}));
+    d.fields.insert("colorConversion".into(), json!("bogus"));
+    assert!(pdf_export_params(&d).get("output").is_none());
+    // Presets leave the conversion as it is.
+    d.fields.insert("colorConversion".into(), json!("destination"));
+    apply_pdf_preset(&mut d, "PDF/X-4");
+    assert_eq!(d.s("colorConversion"), "destination");
+}
+
+/// A remembered destination that isn't loaded any more, or the working CMYK by name, opens as the
+/// working CMYK; a loaded one stays.
+#[test]
+fn pdf_export_destination_falls_back_to_the_working_cmyk() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let working = designcraft_color::cms::active_settings().cmyk;
+    let other = designcraft_color::cms::profiles()
+        .into_iter()
+        .find(|p| p.kind == designcraft_color::cms::ProfileKind::Cmyk && p.name != working)
+        .map(|p| p.name);
+    for (remembered, opens) in
+        [("Gone CMYK".to_string(), String::new()), (working.clone(), String::new())].into_iter().chain(other.map(|o| (o.clone(), o)))
+    {
+        app.ui.pdf_export.destination = remembered.clone();
+        open_pdf_export(&mut app);
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert_eq!(d.s("destination"), opens, "{remembered}");
+        // Only a profile that isn't loaded is reported; the working CMYK by name isn't a fallback.
+        assert_eq!(d.s("status").contains(&remembered), remembered == "Gone CMYK", "{remembered}: {:?}", d.s("status"));
+    }
+}
+
+/// The fallback from a destination that isn't loaded is announced when the dialog opens with a conversion that uses
+/// it, and not when no conversion does.
+#[test]
+fn pdf_export_destination_fallback_is_announced_only_when_converting() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.pdf_export.destination = "Gone CMYK".into();
+    for (conversion, announced) in [("destination", true), ("preserveNumbers", true), ("none", false)] {
+        app.ui.pdf_export.color_conversion = conversion.into();
+        open_pdf_export(&mut app);
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert!(d.s("status").contains("Gone CMYK"), "{conversion}");
+        assert_eq!(d.announce_status, announced, "{conversion}");
+    }
 }
 
 /// A resolution or threshold the PDF writer refuses is caught before the dialog closes, for every
