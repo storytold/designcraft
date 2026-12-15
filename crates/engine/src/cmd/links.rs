@@ -271,7 +271,15 @@ pub(crate) fn give_placed(
     record_file(a, &bytes, file, document);
     a.link_hash = a.link_fingerprint.is_none().then(|| crate::asset_io::content_hash(&bytes));
     link_recorded(a, Arc::clone(&bytes), designcraft_doc::SourceKey::fresh(), document, |_, _| None);
-    Some(super::native_links::Pending::of(a, bytes))
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Some(super::native_links::Pending::of(a, bytes))
+    }
+    // No threads on the web: `file` is always `None` or embedded there, so this is never reached.
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
 }
 
 /// Link `a` to `file`, whose bytes (`bytes`) were just read: the file's record (paths, size and
@@ -301,7 +309,7 @@ pub(crate) fn link_to_file_under(
 
 /// [`link_to_file_under`] with the proxy left for the links worker
 /// ([`super::native_links::prepare`]), which loads the bytes again when it comes to them: → its
-/// work, none when `preview` stands in or `a` ends up embedded.
+/// work, none when `preview` stands in, `a` ends up embedded, or `a` is video or sound.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn link_to_file_deferred(
     a: &mut Asset,
