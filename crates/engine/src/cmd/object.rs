@@ -1331,16 +1331,21 @@ pub(super) fn unique_field_name(name: &str, taken: &HashSet<String>) -> String {
     }
     let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
     let digits = &name[stem.len()..];
-    let (stem, mut n) = match digits.parse::<u64>() {
-        Ok(n) if !digits.is_empty() => (stem.to_string(), n.saturating_add(1)),
-        _ => (format!("{} ", name.trim_end()), 2),
+    let plain = (format!("{} ", name.trim_end()), 2);
+    let (mut stem, mut n) = match digits.parse::<u64>().ok().filter(|_| !digits.is_empty()) {
+        Some(n) => n.checked_add(1).map_or_else(|| plain.clone(), |n| (stem.to_string(), n)),
+        None => plain.clone(),
     };
     loop {
         let candidate = format!("{stem}{n}");
         if !taken.contains(&candidate) {
             return candidate;
         }
-        n += 1;
+        // A counter at u64::MAX continues as "{name} 2", "{name} 3", ...
+        (stem, n) = match n.checked_add(1) {
+            Some(next) => (stem, next),
+            None => plain.clone(),
+        };
     }
 }
 
