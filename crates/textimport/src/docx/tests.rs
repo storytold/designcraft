@@ -846,3 +846,36 @@ fn a_reference_inside_a_footnote_is_left_out_quietly() {
         assert!(!i.warnings.iter().any(|w| w.contains("referenced more than once")), "{order:?}: {:?}", i.warnings);
     }
 }
+
+/// Stories have no place for a link's address yet, so the import says once that it left some out,
+/// wherever they were (#77). A link inside the file, as in a table of contents, is not reported.
+#[test]
+fn link_addresses_left_out_are_reported() {
+    const RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/" TargetMode="External"/></Relationships>"#;
+    let warnings = |body: &str| {
+        let document = format!(
+            r#"<w:document {W} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body}</w:body></w:document>"#
+        );
+        let i = import(&docx_parts(&[("word/document.xml", &document), ("word/_rels/document.xml.rels", RELS)])).unwrap();
+        i.warnings
+    };
+    let link = r#"<w:p><w:hyperlink r:id="rId9"><w:r><w:t>the site</w:t></w:r></w:hyperlink></w:p>"#;
+    let said = warnings(&link.repeat(3));
+    assert!(said.len() == 1 && said[0].contains("addresses were not imported"), "{said:?}");
+    assert_eq!(warnings(&format!("<w:tbl><w:tr><w:tc>{link}</w:tc></w:tr></w:tbl>")), said);
+    // A footnote holding a table comes in as plain text.
+    let document =
+        format!(r#"<w:document {W}><w:body><w:p><w:r><w:t>Text</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p></w:body></w:document>"#);
+    let notes = format!(
+        r#"<w:footnotes {W} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:footnote w:id="2">{link}<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:footnote></w:footnotes>"#
+    );
+    let i =
+        import(&docx_parts(&[("word/document.xml", &document), ("word/footnotes.xml", &notes), ("word/_rels/footnotes.xml.rels", RELS)])).unwrap();
+    assert!(i.story.notes[0].text.text.contains("the site"), "{:?}", i.story.notes);
+    assert_eq!(i.warnings, said);
+    let inside = r#"<w:p><w:hyperlink w:anchor="_Toc1"><w:r><w:t>Chapter 1</w:t></w:r></w:hyperlink></w:p>"#;
+    assert!(warnings(inside).is_empty(), "{:?}", warnings(inside));
+    // Markdown has a warning of its own, and gets no second one.
+    let markdown = crate::import("a.md", b"[the site](https://example.com/)").unwrap();
+    assert_eq!(markdown.warnings.len(), 1, "{:?}", markdown.warnings);
+}

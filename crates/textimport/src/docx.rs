@@ -454,6 +454,8 @@ struct ImportContext<'a> {
     names: &'a HashMap<String, String>,
     default_para: String,
     warned_objects: bool,
+    /// A link's address was left out.
+    lost_links: bool,
     source: Source,
     notes_done: HashSet<u32>,
     note_bytes: usize,
@@ -477,6 +479,7 @@ struct ImportContext<'a> {
 fn note_story(ctx: &mut ImportContext<'_>, id: u32) -> Story {
     let Some(part) = ctx.doc.parts.get(&id) else { return Story::with_text(StoryId(0), "", ParaFormat::default()) };
     if part.blocks.iter().any(|b| matches!(b.as_ref(), Block::Table(_))) {
+        note_cell_links(ctx, &part.blocks);
         return Story::with_text(StoryId(0), &plain_blocks(&part.blocks), ParaFormat::default());
     }
     let mut note = Story::new(StoryId(0));
@@ -491,8 +494,26 @@ fn note_story(ctx: &mut ImportContext<'_>, id: u32) -> Story {
     note
 }
 
+/// Note the link targets in `p`: its text comes in, but stories have no place for them yet. A
+/// link inside the file itself (a table of contents) is not one to report.
+fn note_links(ctx: &mut ImportContext<'_>, p: &Paragraph) {
+    ctx.lost_links |=
+        p.runs.iter().any(|r| r.len > 0 && r.props.del.is_none() && r.props.link.as_deref().is_some_and(|l| !l.is_empty() && !l.starts_with('#')));
+}
+
+/// [`note_links`] for every paragraph of `blocks`, which come in as plain text.
+fn note_cell_links(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>]) {
+    for block in blocks {
+        match block.as_ref() {
+            Block::Para(p) => note_links(ctx, p),
+            Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| note_cell_links(ctx, &c.blocks)),
+        }
+    }
+}
+
 fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) {
     let para_at = st.len();
+    note_links(ctx, p);
     let style = p.props.style.as_ref().and_then(|id| ctx.names.get(id)).cloned().unwrap_or_else(|| ctx.default_para.clone());
 
     let mut attrs = para_attrs(&p.props);
@@ -570,10 +591,15 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
                             // Importing the footnote moves its lists on and notes its number
                             // mark's style; a footnote past the budget is left empty, so it
                             // must leave none of that behind.
-                            let before = (ctx.note_numbering.clone(), ctx.note_mark_styles.clone(), ctx.warned_objects, ctx.warnings.clone());
+                            let before = (
+                                ctx.note_numbering.clone(),
+                                ctx.note_mark_styles.clone(),
+                                (ctx.warned_objects, ctx.lost_links),
+                                ctx.warnings.clone(),
+                            );
                             let note = note_story(ctx, *id);
                             if ctx.note_bytes.saturating_add(note.text.len()) > MAX_NOTE_BYTES {
-                                (ctx.note_numbering, ctx.note_mark_styles, ctx.warned_objects, ctx.warnings) = before;
+                                (ctx.note_numbering, ctx.note_mark_styles, (ctx.warned_objects, ctx.lost_links), ctx.warnings) = before;
                                 add_warning(
                                     &mut ctx.warnings,
                                     format!(
@@ -697,6 +723,7 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
                         for (c, cell) in row.cells.iter().enumerate() {
                             let mut pieces = CellPieces::new();
                             plain_pieces(&cell.blocks, ctx.names, &mut pieces);
+                            note_cell_links(ctx, &cell.blocks);
                             if let Some(target) = t.cell_mut(r, c) {
                                 format_cell(&mut target.text, &pieces);
                             }
@@ -752,6 +779,7 @@ pub(crate) fn import_document_from(doc: &craft_wordmodel::Document, source: Sour
         names: &names,
         default_para,
         warned_objects: false,
+        lost_links: false,
         source,
         notes_done: HashSet::new(),
         note_bytes: 0,
@@ -769,6 +797,10 @@ pub(crate) fn import_document_from(doc: &craft_wordmodel::Document, source: Sour
             Source::Markdown => "Embedded images in the Markdown file were not imported (place them separately).",
         };
         add_warning(&mut ctx.warnings, message.into());
+    }
+    // Markdown reports its links itself (`markdown::import`).
+    if ctx.lost_links && ctx.source == Source::Word {
+        add_warning(&mut ctx.warnings, "Links came in as their text: their addresses were not imported.".into());
     }
     // Styles used in the body and in its footnotes, and on the footnotes' number marks.
     let stories = || std::iter::once(&story).chain(story.notes.iter().map(|n| &n.text));
