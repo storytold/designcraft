@@ -260,6 +260,9 @@ pub struct Line {
     /// The drop cap a paragraph's first line starts with (its first glyphs, set down to a later
     /// line's baseline).
     pub drop_cap: Option<DropCapBox>,
+    /// How far the line's text is moved in for a drop cap beside it, the drop cap's own line
+    /// included; 0 for every other line.
+    pub cap_indent: f64,
 }
 
 /// Where a drop cap sits (frame inner space).
@@ -1058,16 +1061,11 @@ fn rect_ring(r: Rect) -> Vec<Vec<Point>> {
     vec![vec![Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1), Point::new(r.x0, r.y0)]]
 }
 
-/// An Alpha Channel contour around an image with no pixel more opaque than the threshold leaves
-/// the text alone (the exclusion's mode becomes None).
+/// An Alpha Channel or Detect Edges contour around an image with no pixel past the threshold
+/// leaves the text alone (the exclusion's mode becomes None).
 fn is_empty_alpha_wrap(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap) -> bool {
-    wrap.mode == WrapMode::Contour
-        && wrap.contour == designcraft_doc::ContourType::AlphaChannel
-        && wrap.path.is_none()
-        && it
-            .graphic()
-            .and_then(|g| doc.alpha_outline(g.asset, wrap.alpha_threshold))
-            .is_some_and(|o| o.width > 0 && o.height > 0 && o.outer.subpaths.is_empty())
+    wrap.path.is_none()
+        && it.graphic().and_then(|g| doc.wrap_outline(g.asset, wrap)).is_some_and(|o| o.width > 0 && o.height > 0 && o.outer.subpaths.is_empty())
 }
 
 fn nothing_visible_wraps_nothing(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap, mut e: Exclusion) -> Exclusion {
@@ -1209,15 +1207,14 @@ impl Outline {
 
 /// The outline a contour wrap of `kind` around frame `it` follows. Bounding Box follows the part
 /// of the placed graphic the frame shows; Same As Clipping follows the graphic's clipping path
-/// when it has one; Alpha Channel follows the image's traced outline when the engine has traced
-/// one, within the graphic's clipping path too; detected edges and image paths follow the frame's
+/// when it has one; Alpha Channel and Detect Edges follow the image's traced outline when the
+/// engine has traced one, within the graphic's clipping path too; image paths follow the frame's
 /// path (as other frames do).
 fn contour_path(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap) -> Outline {
     let frame = designcraft_geom::corners::apply(&it.path, &it.corners);
     let kind = wrap.contour;
-    if kind == designcraft_doc::ContourType::AlphaChannel
-        && let Some(g) = it.graphic()
-        && let Some(o) = doc.alpha_outline(g.asset, wrap.alpha_threshold)
+    if let Some(g) = it.graphic()
+        && let Some(o) = doc.wrap_outline(g.asset, wrap)
         && o.width > 0
         && o.height > 0
     {
@@ -3248,6 +3245,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 hj: hj_severity(ratio, pp.word_space_min, pp.word_space_max),
                 keep_violation: false,
                 drop_cap: drop_box,
+                cap_indent: beside.unwrap_or(0.0),
             });
             let placed_notes = !line_notes.is_empty();
             for k in line_notes {
@@ -6880,7 +6878,9 @@ fn split_drop_cap(
     };
     let body = glyphs.iter().find(|g| g.len > 0 && g.cap > 0.0);
     let reference = if body_hebrew { glyphs.iter().find(|g| g.len > 0 && g.cap > 0.0 && g.ch.is_alphabetic()).or(body) } else { body };
-    let (lead, body_size) = body.map_or((base_leading, None), |g| (g.leading, Some(g.size)));
+    let lead = body.map_or(base_leading, |g| g.leading);
+    // The size ratio compares the drop cap with the glyph its height is measured on.
+    let body_size = reference.map(|g| g.size);
     let cap = reference.map_or(base_cap, |g| height(g, body_hebrew));
     let lead = match grid.map(|inc| (lead / inc - 1e-6).ceil().max(1.0) * inc) {
         Some(pitch) if pitch.is_finite() && pitch > 0.0 => pitch,
@@ -6934,8 +6934,9 @@ fn split_drop_cap(
         x += dc.get(i).map_or(0.0, |g| g.adv);
     }
     let width = dc.iter().map(|g| g.adv).sum();
-    dc.append(&mut after);
+    // Measured before the spaces join: in a Hebrew run a space whose face has ה would set the height.
     let cap = tallest(&dc, hebrew).0;
+    dc.append(&mut after);
     Some(DropCap { glyphs: dc, end, lines, width, drop, lsb, cap })
 }
 
