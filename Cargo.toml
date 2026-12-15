@@ -11,6 +11,8 @@ rust-version = "1.95"
 repository = "https://github.com/storytold/designcraft"
 
 [workspace.dependencies]
+# Shared proofing: spelling and suggestions from each language's dictionary.
+craft-proof = { git = "https://github.com/storytold/craft-libs", rev = "586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c", version = "=0.1.0" }
 # Shared RFC 4648 encoding; document decoding policies remain local.
 craft-mime = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264" }
 # Shared JSON-RPC 2.0 / MCP server framing and lifecycle.

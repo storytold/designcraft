@@ -504,7 +504,7 @@ fn with_selection_ctx<T>(app: &DesignApp, xf: &Xf, f: impl FnOnce(&designcraft_t
 /// spread's, or a parent spread's while editing parents): it takes the press before the guides
 /// behind it.
 pub(super) fn over_item(app: &DesignApp, xf: &Xf, p: Pos2) -> bool {
-    with_selection_ctx(app, xf, |cx| cx.hit(xf.to_canvas(p)).is_some()).unwrap_or(false)
+    with_selection_ctx(app, xf, |cx| cx.pick(xf.to_canvas(p)).is_some()).unwrap_or(false)
 }
 
 /// A resize or reshape handle of the current selection is under screen point `p`: it takes the

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
-use designcraft_doc::{Document, PageId, SpreadId, SpreadRef};
+use designcraft_doc::{Document, PageId, PageSide, SpreadId, SpreadRef};
 use designcraft_render::{RenderOptions, Rendered};
 use egui::Color32;
 use serde_json::json;
@@ -1211,6 +1211,9 @@ enum Act {
         page: usize,
         si: usize,
     },
+    SplitSpread {
+        si: usize,
+    },
     PanelOptions,
 }
 
@@ -1280,6 +1283,9 @@ impl Act {
             }
             Act::ToPreviousSpread { page, si } => {
                 let _ = app.run("layout.pages.toSpread", json!({"page": page + 1, "spread": si.saturating_sub(1)}));
+            }
+            Act::SplitSpread { si } => {
+                let _ = app.run("layout.pages.splitSpread", json!({"spread": si}));
             }
             Act::PanelOptions => open_panel_options(app),
         }
@@ -1447,6 +1453,17 @@ fn page_entries(
             check: None,
             hint: Some(tr("Spreads of up to 10 pages")),
             act: Act::ToPreviousSpread { page: abs, si },
+        });
+    }
+    if pages_in_spread > 1 {
+        // The command refuses a spread with a single-sided page: only facing pages can be split.
+        let splittable = doc.spreads.get(si).is_some_and(|sp| sp.pages.iter().all(|p| p.side != PageSide::Single));
+        entries.push(MenuEntry::Item {
+            label: tr("Split Spread into Single Pages"),
+            enabled: splittable,
+            check: None,
+            hint: Some(tr("Keeps facing pages and each page's side")),
+            act: Act::SplitSpread { si },
         });
     }
     entries.push(MenuEntry::Sep);
