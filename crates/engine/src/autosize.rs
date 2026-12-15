@@ -60,19 +60,22 @@ pub fn fit(d: &mut Document, mut todo: Vec<(ItemId, StoryId)>) -> bool {
 /// Auto-size frames (id, story) whose story, styles or item changed since `before` (all of them
 /// without it).
 pub fn candidates(d: &Document, before: Option<&Document>) -> Vec<(ItemId, StoryId)> {
-    fn walk(items: &[Arc<Item>], out: &mut Vec<(ItemId, StoryId)>) {
-        for it in items {
-            if let Some(tf) = it.text_frame()
-                && tf.options.auto_size != AutoSize::Off
-            {
-                out.push((it.id, tf.story));
-            }
-            walk(it.children(), out);
+    fn walk_item(it: &Item, out: &mut Vec<(ItemId, StoryId)>) {
+        if let Some(tf) = it.text_frame()
+            && tf.options.auto_size != AutoSize::Off
+        {
+            out.push((it.id, tf.story));
+        }
+        for child in it.children() {
+            walk_item(child, out);
         }
     }
     let mut all = Vec::new();
     for sp in d.spreads.iter().chain(d.parents.iter()) {
-        walk(&sp.items, &mut all);
+        sp.items.for_each_with_flag(designcraft_doc::ItemFlags::AUTO_SIZE, |it| walk_item(it, &mut all));
+    }
+    if all.is_empty() {
+        return all;
     }
     let Some(b) = before else { return all };
     let styles_same = Arc::ptr_eq(&d.styles, &b.styles);
@@ -139,8 +142,13 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
                 let col = ft.columns.get(l.column as usize).copied().unwrap_or(area);
                 let (lo, hi) = l.glyphs.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), g| (lo.min(g.x), hi.max(g.x + g.adv)));
                 let ink = if hi >= lo { hi - lo } else { 0.0 };
-                // Indents: the line slot is the column minus them.
-                ink + (l.x0 - col.x0).max(0.0) + (col.x1 - l.x1).max(0.0)
+                // The line slot is the column minus wrap; the paragraph's indents are inside it (a drop cap replaces the first-line indent).
+                let (start, end) = story.paras.get(l.para).map_or((0.0, 0.0), |pf| {
+                    let (pp, _) = d.styles.resolve_para(pf);
+                    let first = if l.first_in_para && l.drop_cap.is_none() { pp.first_line_indent } else { 0.0 };
+                    (pp.left_indent + first, pp.right_indent)
+                });
+                ink + (l.x0 - col.x0).max(0.0) + (col.x1 - l.x1).max(0.0) + start.max(0.0) + end.max(0.0)
             })
             .fold(0.0, f64::max);
         let width = columns as f64 * width + (columns - 1) as f64 * gutter;

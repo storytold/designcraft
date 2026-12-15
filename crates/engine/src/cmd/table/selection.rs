@@ -23,11 +23,28 @@ pub(super) fn select(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => {}
     }
+    let explicit_frame = match p.get("frame") {
+        None => None,
+        Some(v) => {
+            let fid = designcraft_doc::ItemId(v.as_u64().ok_or_else(|| bad("table.select", "`frame` must be a nonnegative integer"))?);
+            let st = s.doc()?;
+            let in_story = st.doc.story(g.story).is_some_and(|story| story.frames.contains(&fid));
+            if !in_story {
+                return Err(bad("table.select", format!("frame {} is not in story {}", fid.0, g.story.0)));
+            }
+            let cs = s.cache.get(&st.doc, g.story, None);
+            let shows_table = cs.frame(fid).is_some_and(|ft| ft.tables.iter().any(|t| t.table == g.table));
+            if !shows_table {
+                return Err(bad("table.select", format!("frame {} does not show table {}", fid.0, g.table)));
+            }
+            Some(fid)
+        }
+    };
     let st = s.doc_mut()?;
     // The caret goes in the cell that covers the range's first position, a merged one included.
     let (row, col) = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).map_or((r.r0, r.c0), |t| t.owner(r.r0, r.c0));
     // The caret's frame is kept only within the same story.
-    let frame = st.selection.text.filter(|t| t.story == g.story).and_then(|t| t.frame);
+    let frame = explicit_frame.or_else(|| st.selection.text.filter(|t| t.story == g.story).and_then(|t| t.frame));
     st.selection = Selection {
         cells: Some(TableSel { story: g.story, table: g.table, range: r }),
         text: Some(TextSel { story: g.story, anchor: 0, focus: 0, frame, cell: Some(CellAddr { table: g.table, row, col }) }),

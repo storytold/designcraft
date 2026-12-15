@@ -368,7 +368,19 @@ fn a_linked_file_over_the_cap_is_refused_instead_of_read() {
     let msg = err.to_string();
     assert!(msg.contains("big.png") && msg.contains("larger than"), "the error names the file and the limit: {msg}");
 
-    // The real cap is the one packaging uses, so an ordinary graphic still loads.
+    // Size check catches oversized files from metadata before reading the payload.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&path).is_err() {
+            let err = reload_capped(&path, (bytes.len() - 1) as u64).expect_err("metadata check refuses oversized file without reading it");
+            assert!(err.to_string().contains("larger than"), "{err}");
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    // The real cap is the one Storage::Linked uses, so an ordinary graphic still loads.
     assert!(reload(&path).is_ok(), "a normal linked graphic is unaffected");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -777,7 +789,7 @@ fn row(s: &mut Session, id: AssetId) -> Value {
 fn bundle_version(bytes: &[u8]) -> (u64, Vec<String>) {
     use std::io::Read;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let names: Vec<String> = zip.file_names().map(str::to_string).collect();
+    let names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
     let mut version = 0;
     for name in names.iter().filter(|n| n.ends_with(".json")) {
         let mut text = String::new();
