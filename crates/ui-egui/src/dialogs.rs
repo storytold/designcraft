@@ -3862,7 +3862,19 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 },
             };
             if d.b("replace") {
-                return match app.run("object.pdfPage", json!({"page": page, "crop": if crop.is_empty() { Value::Null } else { json!(crop) }})) {
+                // The placements and document the dialog was opened for, not whatever is selected or active now.
+                let mut params = json!({"page": page, "crop": if crop.is_empty() { Value::Null } else { json!(crop) }});
+                if let Some(ids) = d.fields.get("ids").filter(|v| v.is_array()) {
+                    params["ids"] = ids.clone();
+                }
+                let target = d.fields.get("target").and_then(Value::as_u64);
+                let index = target.map(|uid| app.session.documents().iter().position(|doc| doc.uid == uid));
+                let r = match index {
+                    Some(None) => Err("The document this dialog was opened for has closed".to_string()),
+                    Some(Some(index)) => app.run("file.activate", json!({"index": index})).and_then(|_| app.run("object.pdfPage", params)),
+                    None => app.run("object.pdfPage", params),
+                };
+                return match r {
                     Ok(v) => Ok(v),
                     Err(e) => {
                         let mut d = d;

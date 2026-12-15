@@ -1937,6 +1937,8 @@ mod book_open_tests {
         let d = app.ui.dialog.as_mut().expect("the dialog offers the placed file's pages");
         assert_eq!((d.b("replace"), d.b("artboards"), d.s("page")), (true, true, "1".to_string()));
         d.fields.insert("page".into(), json!("2"));
+        // OK changes the placement the dialog was opened for, even with the selection gone.
+        app.session.doc_mut().unwrap().selection.items.clear();
         dialogs::confirm(&mut app).unwrap();
         assert_eq!(page(&app), 1);
         assert!(app.session.journal.iter().any(|(c, p)| c == "object.pdfPage" && p["page"] == 2));

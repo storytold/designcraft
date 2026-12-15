@@ -993,9 +993,13 @@ fn run_ui_part3(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                 Ok(v) => v,
                 Err(e) => return Some(Err(e.to_string())),
             };
+            let (ids, target) = match app.session.active() {
+                Some(d) => (d.selection.items.iter().map(|id| id.0).collect::<Vec<_>>(), Some(d.uid)),
+                None => (Vec::new(), None),
+            };
             app.ui.dialog = Some(crate::dialogs::Dialog::new(
                 "pdfImport",
-                json!({"replace": true, "page": info["page"].as_u64().unwrap_or(1).to_string(), "pages": info["pages"], "crop": info["crop"], "artboards": info["artboards"]}),
+                json!({"replace": true, "page": info["page"].as_u64().unwrap_or(1).to_string(), "pages": info["pages"], "crop": info["crop"], "artboards": info["artboards"], "ids": ids, "target": target}),
             ));
             Ok(Value::Null)
         }
