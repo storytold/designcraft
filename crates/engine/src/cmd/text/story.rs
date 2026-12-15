@@ -115,12 +115,14 @@ pub(super) fn selection_attrs(s: &mut Session, p: &Value) -> Result<Value> {
     own.merge(&cf.over);
     // The selected text (its start, on one line), for previews such as the font menu's.
     let selected = selected_text_preview(story.text.get(r.start..r.end).unwrap_or_default().chars());
-    // Whether the selected paragraphs, in any target, hold right-to-left letters, so the interface
-    // can offer paragraph direction where it hides it otherwise.
+    // Whether the paragraph at the start of the selection, in any target, holds right-to-left
+    // letters, so the interface can offer paragraph direction where it hides it otherwise. Only that
+    // paragraph is read, as the paragraph controls do, so a whole selected story costs no more than a
+    // caret: the panels ask for these attributes many times per repaint.
     let rtl_text = targets.iter().any(|t| {
         st.doc.text_story(t.story, t.cell).is_some_and(|story| {
             story
-                .paras_touching(t.range.clone())
+                .paras_touching(t.range.start..t.range.start)
                 .into_iter()
                 .any(|(_, pr)| story.text.get(pr).unwrap_or_default().chars().any(|c| c.is_alphabetic() && designcraft_fonts::is_rtl(c)))
         })
