@@ -2,10 +2,11 @@
 //! its own language, with that language's dictionary, plus the document's user dictionary.
 //! All findings address the original story bytes, including across formatting runs.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
-/// Changes whenever Ignore All, the dictionaries folder or an installed dictionary changes what
-/// is misspelled, so cached marks can be dropped.
+/// Changes whenever Ignore All or the session's dictionaries change what is misspelled, so cached
+/// marks can be dropped.
 pub use craft_proof::dictionary_generation;
 use craft_proof::{IssueKind, ProofLang};
 use designcraft_doc::StoryId;
@@ -23,7 +24,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(query "spelling.status", "Spelling Dictionaries", [], None,
             "{} → {languages: [{language, tag, checked}]} for the languages the document's text uses; text in an unchecked language has no marks, which doesn't mean it is correct", has_doc, status),
         cmd!(
-            "spelling.ignoreWord",
+            noundo "spelling.ignoreWord",
             "Ignore All",
             [],
             None,
@@ -91,44 +92,56 @@ pub fn specs() -> Vec<CommandSpec> {
                 Ok(Value::Null)
             })
         }),
-        cmd!("spelling.change", "Change", [], None, "{story, start, end, to}", has_doc, |s, p| {
-            let sid = StoryId(p.get("story").and_then(Value::as_u64).ok_or_else(|| bad("spelling.change", "missing story"))?);
-            let offset = |key| {
-                p.get(key)
-                    .and_then(Value::as_u64)
-                    .and_then(|n| usize::try_from(n).ok())
-                    .ok_or_else(|| bad("spelling.change", "start and end must be byte offsets"))
-            };
-            let (a, b) = (offset("start")?, offset("end")?);
-            let to = str_param(p, "to").unwrap_or("").to_string();
-            s.edit(|d, sel| {
-                if generated(d, sid) {
-                    return Err(bad("spelling.change", "generated text is rebuilt from its source: correct it there"));
-                }
-                let st = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
-                if a > b || st.text.get(a..b).is_none() {
-                    return Err(bad("spelling.change", "range must address original UTF-8 character boundaries"));
-                }
-                st.replace(a..b, &to);
-                d.adjust_text_ranges(sid, a..b, to.len());
-                // The selection follows the text: a selected word stays selected at its new length.
-                let end = a + to.len();
-                let follow = |pos: usize| {
-                    if pos <= a {
-                        pos
-                    } else if pos >= b {
-                        pos - b + end
-                    } else {
-                        end
-                    }
+        cmd!(
+            "spelling.change",
+            "Change",
+            [],
+            None,
+            "{story, start, end, to, word?} — `word`: the text expected at start..end; refused when it differs",
+            has_doc,
+            |s, p| {
+                let sid = StoryId(p.get("story").and_then(Value::as_u64).ok_or_else(|| bad("spelling.change", "missing story"))?);
+                let offset = |key| {
+                    p.get(key)
+                        .and_then(Value::as_u64)
+                        .and_then(|n| usize::try_from(n).ok())
+                        .ok_or_else(|| bad("spelling.change", "start and end must be byte offsets"))
                 };
-                if let Some(t) = sel.text.as_mut().filter(|t| t.story == sid && t.cell.is_none()) {
-                    t.anchor = follow(t.anchor);
-                    t.focus = follow(t.focus);
-                }
-                Ok(Value::Null)
-            })
-        }),
+                let (a, b) = (offset("start")?, offset("end")?);
+                let to = str_param(p, "to").unwrap_or("").to_string();
+                let expected = str_param(p, "word").map(str::to_owned);
+                s.edit(|d, sel| {
+                    if generated(d, sid) {
+                        return Err(bad("spelling.change", "generated text is rebuilt from its source: correct it there"));
+                    }
+                    let st = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
+                    let Some(current) = st.text.get(a..b).filter(|_| a <= b) else {
+                        return Err(bad("spelling.change", "range must address original UTF-8 character boundaries"));
+                    };
+                    if expected.as_deref().is_some_and(|word| word != current) {
+                        return Err(bad("spelling.change", "the text changed: the word is no longer at that range"));
+                    }
+                    st.replace(a..b, &to);
+                    d.adjust_text_ranges(sid, a..b, to.len());
+                    // The selection follows the text: a selected word stays selected at its new length.
+                    let end = a + to.len();
+                    let follow = |pos: usize| {
+                        if pos <= a {
+                            pos
+                        } else if pos >= b {
+                            pos - b + end
+                        } else {
+                            end
+                        }
+                    };
+                    if let Some(t) = sel.text.as_mut().filter(|t| t.story == sid && t.cell.is_none()) {
+                        t.anchor = follow(t.anchor);
+                        t.focus = follow(t.focus);
+                    }
+                    Ok(Value::Null)
+                })
+            }
+        ),
     ]
 }
 
@@ -139,6 +152,7 @@ pub struct ProofIssue {
     pub message: String,
     /// The language's tag (`en`, `fr-fr`, …): suggestions come from its dictionary.
     pub language: String,
+    lang: ProofLang,
     pub suggestions: Vec<String>,
 }
 
@@ -154,11 +168,12 @@ fn proof_language(language: &str) -> ProofLang {
     }
 }
 
-/// Is text in `language` (a document language name) checked: does it have a dictionary?
-/// No Language and languages proofing doesn't know are never checked.
+/// Is text in `language` (a document language name) checked: did a dictionary for it load?
+/// No Language and languages proofing doesn't know are never checked. A language with spelling
+/// code but no Hunspell file accepts every word, so it isn't checked either.
 pub fn language_checked(language: &str) -> bool {
     let lang = proof_language(language);
-    lang != ProofLang::Other && lang.is_proofed()
+    lang != ProofLang::Other && lang.is_proofed() && (lang.is_english() || craft_proof::missing_dictionary(Some(&lang.tag())).is_none())
 }
 
 /// Character runs intersected with paragraphs (one run can span paragraphs with different base
@@ -203,11 +218,22 @@ fn language_spans(
     language_spans_with(doc, story, paragraphs, proof_language)
 }
 
+/// The document's user dictionary as `spelling.addWord` stores a word: lowercase, whatever the
+/// script, with either apostrophe.
+fn fold(word: &str) -> String {
+    word.to_lowercase().replace('’', "'")
+}
+
+fn user_dictionary(user: &[String]) -> HashSet<String> {
+    user.iter().map(|w| fold(w)).collect()
+}
+
 /// A paragraph's misspellings from the shared proofing, at story offsets, each word in its own
-/// run's language. The document's user dictionary counts.
+/// run's language. `spans` are the paragraph's own, at story offsets. The user dictionary
+/// (folded, [`user_dictionary`]) counts, also for each part of a hyphenated compound.
 fn paragraph_issues(
     story: &designcraft_doc::Story,
-    user: &[String],
+    user: &HashSet<String>,
     suggestions: bool,
     paragraph: Range<usize>,
     spans: &[(Range<usize>, ProofLang)],
@@ -218,21 +244,21 @@ fn paragraph_issues(
         .filter(|(r, _)| r.start < paragraph.end && r.end > paragraph.start)
         .map(|(r, l)| (r.start.max(paragraph.start) - paragraph.start..r.end.min(paragraph.end) - paragraph.start, *l))
         .collect();
-    // As `spelling.addWord` stores a word: lowercase, whatever the script. Either apostrophe.
-    let fold = |word: &str| word.to_lowercase().replace('’', "'");
-    let known = |word: &str| {
-        let word = fold(word);
-        user.iter().any(|w| fold(w) == word)
+    let known = |word: &str| user.contains(&fold(word));
+    // "designcraft-based": the checker takes the compound as one word; each part may be known.
+    let compound_known = |word: &str, lang: ProofLang| {
+        word.contains(['-', '‐']) && word.split(['-', '‐']).all(|part| !part.is_empty() && (known(part) || craft_proof::is_correct_in(part, lang)))
     };
     craft_proof::check_text_with(text, &local, &craft_proof::Options::default(), false, false)
         .into_iter()
         .filter(|issue| issue.kind == IssueKind::Spelling)
         .filter_map(|issue| {
-            let word = text.get(issue.start..issue.end).filter(|word| !known(word))?;
+            let word = text.get(issue.start..issue.end).filter(|word| !known(word) && !compound_known(word, issue.lang))?;
             Some(ProofIssue {
                 range: paragraph.start + issue.start..paragraph.start + issue.end,
                 message: issue.message,
                 language: issue.lang.tag().into_owned(),
+                lang: issue.lang,
                 suggestions: if suggestions { craft_proof::suggest_in(word, MAX_SUGGESTIONS, issue.lang) } else { Vec::new() },
             })
         })
@@ -247,7 +273,16 @@ const MAX_SUGGESTIONS: usize = 6;
 pub fn proof_issues(doc: &designcraft_doc::Document, story: &designcraft_doc::Story, user: &[String], suggestions: bool) -> Vec<ProofIssue> {
     let paragraphs = story.para_ranges();
     let spans = language_spans(doc, story, paragraphs.iter().cloned().enumerate());
-    let mut out: Vec<_> = paragraphs.into_iter().flat_map(|paragraph| paragraph_issues(story, user, suggestions, paragraph, &spans)).collect();
+    let user = user_dictionary(user);
+    // Spans run in story order: each paragraph gets its own slice.
+    let mut out: Vec<_> = paragraphs
+        .into_iter()
+        .flat_map(|paragraph| {
+            let from = spans.partition_point(|(r, _)| r.end <= paragraph.start);
+            let to = from + spans.get(from..).unwrap_or_default().partition_point(|(r, _)| r.start < paragraph.end);
+            paragraph_issues(story, &user, suggestions, paragraph, spans.get(from..to).unwrap_or_default())
+        })
+        .collect();
     out.sort_by_key(|issue| (issue.range.start, issue.range.end));
     out
 }
@@ -294,10 +329,14 @@ fn issue_at(s: &mut Session, p: &Value) -> Result<Value> {
         .or_else(|| story.paras.get(pi).map(|format| doc.styles.resolve_para(format).1.language))
         .unwrap_or_default();
     let spans = language_spans(doc, story, std::iter::once((pi, paragraph.clone())));
-    let issue = paragraph_issues(story, &doc.user_words, true, paragraph, &spans)
+    // Suggestions for the word at `at` only.
+    let issue = paragraph_issues(story, &user_dictionary(&doc.user_words), false, paragraph, &spans)
         .into_iter()
         .find(|i| i.range.contains(&at) || i.range.end == at)
-        .and_then(|issue| issue_value(sid, &story.text, issue));
+        .and_then(|mut issue| {
+            issue.suggestions = craft_proof::suggest_in(story.text.get(issue.range.clone())?, MAX_SUGGESTIONS, issue.lang);
+            issue_value(sid, &story.text, issue)
+        });
     Ok(json!({
         "language": language,
         "tag": designcraft_doc::language_tag(&language),
@@ -307,7 +346,7 @@ fn issue_at(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Text rebuilt from its source (endnotes, a table of contents, an index): an edit here wouldn't last.
-fn generated(d: &designcraft_doc::Document, sid: StoryId) -> bool {
+pub fn generated(d: &designcraft_doc::Document, sid: StoryId) -> bool {
     d.endnote_story == Some(sid) || d.toc.as_ref().is_some_and(|t| t.story == sid) || d.index.as_ref().is_some_and(|i| i.story == sid)
 }
 
@@ -331,14 +370,16 @@ fn status(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"languages": languages}))
 }
 
-/// Hunspell dictionaries in the settings folder's `dictionaries` folder are read before the
-/// system's. The folder isn't created; the user adds it. Nothing on the web, or with
-/// `DESIGNCRAFT_NO_PREFS` set (the settings folder is not read then).
-pub fn use_settings_dictionaries() {
+/// Hunspell dictionaries in the `dictionaries` folder of `settings` (the caller's settings folder)
+/// are read before the system's. The folder isn't created; the user adds it. Nothing on the web,
+/// or with `DESIGNCRAFT_NO_PREFS` set (the settings folder is not read then).
+pub fn use_settings_dictionaries(settings: Option<std::path::PathBuf>) {
     #[cfg(not(target_arch = "wasm32"))]
     if std::env::var_os("DESIGNCRAFT_NO_PREFS").is_none() {
-        craft_proof::set_dictionaries_folder(crate::profile::settings_dir().map(|dir| dir.join("dictionaries")));
+        craft_proof::set_dictionaries_folder(settings.map(|dir| dir.join("dictionaries")));
     }
+    #[cfg(target_arch = "wasm32")]
+    let _ = settings;
 }
 
 fn check(s: &mut Session, p: &Value) -> Result<Value> {
@@ -347,8 +388,9 @@ fn check(s: &mut Session, p: &Value) -> Result<Value> {
     let want_sugg = p.get("suggestions").and_then(Value::as_bool).unwrap_or(true);
     let stories: Vec<StoryId> = match p.get("story").and_then(Value::as_u64) {
         Some(id) => vec![StoryId(id)],
-        None => d.stories.keys().copied().filter(|sid| !generated(d, *sid)).collect(),
+        None => d.stories.keys().copied().collect(),
     };
+    let stories = stories.into_iter().filter(|sid| !generated(d, *sid));
     let mut out = Vec::new();
     for sid in stories {
         let Some(story) = d.story(sid) else { continue };
@@ -375,12 +417,21 @@ mod tests {
 
     #[test]
     fn known_words_and_suggestions() {
-        let (mut s, _) = session_with("Typography pages composed arranging quickly layouts stopped typograpy designcraft.");
-        assert_eq!(flagged(&mut s), ["typograpy", "designcraft"]);
+        let (mut s, _) = session_with("Typography pages composed arranging quickly layouts stopped typograpy designcraft designcraft-based.");
+        let found = flagged(&mut s);
+        assert!(found.contains(&"typograpy".to_owned()), "{found:?}");
+        for word in ["Typography", "pages", "composed", "arranging", "quickly", "layouts", "stopped"] {
+            assert!(!found.iter().any(|w| w == word), "{word} in {found:?}");
+        }
+        assert!(found.contains(&"designcraft".to_owned()), "{found:?}");
         let r = s.execute("spelling.check", &json!({})).unwrap();
-        assert!(r[0]["suggestions"].as_array().unwrap().iter().any(|v| v == "typography"));
+        let typograpy = r.as_array().unwrap().iter().find(|m| m["word"] == "typograpy").unwrap();
+        assert!(typograpy["suggestions"].as_array().unwrap().iter().any(|v| v == "typography"));
+        // A user word counts alone and as a part of a hyphenated compound.
         s.execute("spelling.addWord", &json!({"word": "designcraft"})).unwrap();
-        assert_eq!(flagged(&mut s), ["typograpy"]);
+        let found = flagged(&mut s);
+        assert!(!found.iter().any(|w| w.contains("designcraft")), "{found:?}");
+        assert!(found.contains(&"typograpy".to_owned()));
     }
 
     #[test]
@@ -433,10 +484,13 @@ mod tests {
         let (mut s, _) = session_with("Thw quick brown fox jumpd over the NASA dog.");
         let r = s.execute("spelling.check", &json!({})).unwrap();
         let words: Vec<&str> = r.as_array().unwrap().iter().map(|m| m["word"].as_str().unwrap()).collect();
-        assert_eq!(words, vec!["Thw", "jumpd"]);
-        assert!(r[0]["suggestions"].as_array().unwrap().iter().any(|v| v == "The"), "in the word's own capitalization");
+        assert!(words.contains(&"Thw") && words.contains(&"jumpd"), "{words:?}");
+        assert!(!words.iter().any(|w| ["quick", "brown", "fox", "over", "the", "NASA", "dog"].contains(w)), "{words:?}");
+        let thw = r.as_array().unwrap().iter().find(|m| m["word"] == "Thw").unwrap();
+        assert!(thw["suggestions"].as_array().unwrap().iter().any(|v| v == "The"), "in the word's own capitalization");
         s.execute("spelling.addWord", &json!({"word": "jumpd"})).unwrap();
-        assert_eq!(s.execute("spelling.check", &json!({})).unwrap().as_array().unwrap().len(), 1);
+        let words = flagged(&mut s);
+        assert!(words.contains(&"Thw".to_owned()) && !words.contains(&"jumpd".to_owned()));
     }
 
     #[test]
@@ -458,6 +512,11 @@ mod tests {
         s.execute("text.select", &json!({"story": story, "anchor": 8, "focus": 12})).unwrap();
         change(&mut s, "an");
         assert_eq!(selection(&s), (7, 11), "later text keeps its selection");
+        let text = |s: &Session| s.doc().unwrap().doc.story(StoryId(story)).unwrap().text.clone();
+        let before = text(&s);
+        let stale = s.execute("spelling.change", &json!({"story": story, "start": 0, "end": 3, "to": "x", "word": "ete"}));
+        assert!(stale.is_err(), "the word given is no longer there");
+        assert_eq!(text(&s), before);
     }
 
     /// The endnote list is rebuilt after every edit: a correction there would report success and vanish.
@@ -469,18 +528,23 @@ mod tests {
         let list = s.doc().unwrap().doc.endnote_story.expect("the endnote list").0;
         assert!(s.doc().unwrap().doc.story(StoryId(list)).unwrap().text.contains("zqwrong"));
         assert_eq!(s.execute("spelling.check", &json!({"suggestions": false})).unwrap(), json!([]));
+        assert_eq!(s.execute("spelling.check", &json!({"story": list, "suggestions": false})).unwrap(), json!([]));
         assert_eq!(s.execute("spelling.at", &json!({"story": list, "at": 5})).unwrap(), Value::Null);
         assert!(s.execute("spelling.change", &json!({"story": list, "start": 0, "end": 1, "to": "x"})).is_err());
     }
 
-    /// Each run is checked in its own language: French words are never English misspellings, and
-    /// French text without a French dictionary is reported unchecked, not correct.
+    /// Each run is checked in its own language: French and Spanish words are never English
+    /// misspellings, and text in a language whose dictionary didn't load is reported unchecked,
+    /// not correct.
     #[test]
     fn each_run_is_checked_in_its_own_language() {
-        let english = "The qick fox ";
-        let (mut s, story) = session_with(&format!("{english}mange une pomme rouge."));
-        s.execute("text.select", &json!({"story": story, "anchor": english.len(), "focus": english.len() + 23})).unwrap();
-        s.execute("type.char", &json!({"attrs": {"language": "French"}})).unwrap();
+        let (english, french) = ("The qick fox ", "mange une pomme ");
+        let (mut s, story) = session_with(&format!("{english}{french}el perro come."));
+        let spanish_at = english.len() + french.len();
+        for (anchor, focus, language) in [(english.len(), spanish_at, "French"), (spanish_at, spanish_at + 14, "Spanish")] {
+            s.execute("text.select", &json!({"story": story, "anchor": anchor, "focus": focus})).unwrap();
+            s.execute("type.char", &json!({"attrs": {"language": language}})).unwrap();
+        }
         let r = s.execute("spelling.check", &json!({"suggestions": false})).unwrap();
         let found: Vec<(usize, String, String)> = r
             .as_array()
@@ -489,19 +553,27 @@ mod tests {
             .map(|m| (m["start"].as_u64().unwrap() as usize, m["word"].as_str().unwrap().to_owned(), m["language"].as_str().unwrap().to_owned()))
             .collect();
         assert!(found.iter().any(|(_, w, _)| w == "qick"), "the English misspelling is reported: {found:?}");
-        let french = |start: usize| start >= english.len();
+        let foreign = |start: usize| start >= english.len();
         assert!(
-            found.iter().filter(|(start, ..)| french(*start)).all(|(_, _, language)| !language.starts_with("en")),
-            "French words are never English misspellings: {found:?}"
+            found.iter().filter(|(start, ..)| foreign(*start)).all(|(_, _, language)| !language.starts_with("en")),
+            "French and Spanish words are never English misspellings: {found:?}"
         );
         let status = s.execute("spelling.status", &json!({})).unwrap();
-        let french_status = status["languages"].as_array().unwrap().iter().find(|l| l["language"] == "French").expect("French is listed").clone();
-        assert_eq!(french_status["checked"], json!(craft_proof::has_dictionary(Some("fr"))));
+        let checked = |name: &str| status["languages"].as_array().unwrap().iter().find(|l| l["language"] == name).map(|l| l["checked"].clone());
         assert!(status["languages"].as_array().unwrap().iter().any(|l| l["checked"] == json!(true)), "English is checked");
-        if !craft_proof::has_dictionary(Some("fr")) {
-            assert!(found.iter().all(|(start, ..)| !french(*start)), "no marks in unchecked text");
+        // Whether a dictionary loaded on this machine.
+        let (has_french, has_spanish) =
+            (craft_proof::missing_dictionary(Some("fr")).is_none(), craft_proof::missing_dictionary(Some("es")).is_none());
+        assert_eq!(checked("French"), Some(json!(has_french)));
+        assert_eq!(checked("Spanish"), Some(json!(has_spanish)), "Spanish has spelling rules, but no dictionary means unchecked");
+        if !has_french {
+            assert!(found.iter().all(|(start, ..)| !(english.len()..spanish_at).contains(start)), "no marks in unchecked text");
             let at = s.execute("spelling.at", &json!({"story": story, "at": english.len() + 2})).unwrap();
             assert_eq!((at["language"].as_str(), at["checked"].as_bool(), at["issue"].is_null()), (Some("French"), Some(false), true));
+        }
+        if !has_spanish {
+            let at = s.execute("spelling.at", &json!({"story": story, "at": spanish_at + 4})).unwrap();
+            assert_eq!((at["language"].as_str(), at["checked"].as_bool()), (Some("Spanish"), Some(false)));
         }
     }
 

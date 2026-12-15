@@ -201,7 +201,7 @@ fn main() -> ExitCode {
         outln!("{}", usage_for(sub));
         return ExitCode::SUCCESS;
     }
-    designcraft_engine::cmd::spelling::use_settings_dictionaries();
+    designcraft_engine::cmd::spelling::use_settings_dictionaries(designcraft_engine::profile::settings_dir());
     match args.first().map(String::as_str) {
         Some("--version" | "-V" | "version") => {
             outln!("designcraft-cli {}", env!("CARGO_PKG_VERSION"));
