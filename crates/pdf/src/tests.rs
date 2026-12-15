@@ -2981,5 +2981,5 @@ fn converting_exports_warn_about_placed_vectors_and_convert_the_media_placeholde
     let rgb = |s: &str| s.split_ascii_whitespace().any(|t| t == "rg");
     assert!(rgb(&uncompressed(&d, PdfOptions::default())), "the placeholder is RGB without a conversion");
     let s = uncompressed(&d, PdfOptions { output: to_dest, ..Default::default() });
-    assert!(!rgb(&s), "no RGB left:\n{}", &s[..s.len().min(2500)]);
+    assert!(!rgb(&s), "no RGB left:\n{}", s.chars().take(2500).collect::<String>());
 }
