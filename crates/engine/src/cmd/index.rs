@@ -101,13 +101,15 @@ fn add_reference(s: &mut Session, p: &Value) -> Result<Value> {
 fn sort_levels(sort: Option<&Value>) -> Vec<String> {
     let key = |v: &Value| match v {
         Value::String(s) => s.trim().to_string(),
+        // The form turns typed `1984` or `true` into a number or boolean; the key is the text typed.
         Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
         _ => String::new(),
     };
     match sort {
         Some(Value::Array(a)) => a.iter().map(key).collect(),
         Some(Value::String(s)) => s.split('>').map(|k| k.trim().to_string()).collect(),
-        Some(v @ Value::Number(_)) => vec![key(v)],
+        Some(v @ (Value::Number(_) | Value::Bool(_))) => vec![key(v)],
         _ => Vec::new(),
     }
 }
@@ -304,6 +306,8 @@ mod tests {
             json!({"topic": "Isabel Allende", "sort": ["Allende"]}),
             json!({"topic": "Writers > Zoe Adams > Ana Brown", "sort": " > Adams > Brown"}),
             json!({"topic": "Writers > Ana Zed", "sort": "> Zed"}),
+            // The form sends typed `true` as a boolean; it is still the key.
+            json!({"topic": "Beta", "sort": true}),
         ];
         for p in &refs {
             s.execute("index.addReference", p).unwrap();
@@ -316,5 +320,6 @@ mod tests {
         let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle} in {text}"));
         assert!(at("Isabel Allende") < at("Gabriel García Márquez"), "{text}");
         assert!(at("Zoe Adams") < at("Ana Zed"), "{text}");
+        assert_eq!(listed[4]["sort"], json!(["true"]));
     }
 }
