@@ -211,9 +211,10 @@ fn default_fill_pattern() -> Value {
 /// so OK changes only what was edited. The draft also names the table and keeps the document as it opened, so OK edits
 /// that table and refuses once the document has changed.
 pub(crate) fn open_alternating_fills(app: &mut DesignApp) -> Result<Value, String> {
+    // Read the table first: when there is none, the open dialog keeps its preview.
+    let table = app.session.execute("table.get", &json!({"cells": false})).map_err(|e| e.to_string())?;
     // A previewing dialog's interaction would otherwise stay open, and OK's edit would get no undo step.
     super::end_open_dialog_preview(app);
-    let table = app.session.execute("table.get", &json!({"cells": false})).map_err(|e| e.to_string())?;
     let st = app.session.active().ok_or("no document open")?;
     let (document, contents) = (json!({"uid": st.uid, "epoch": st.identity_epoch}), st.doc.clone());
     let mut fields = Map::new();
