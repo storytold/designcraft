@@ -630,9 +630,15 @@ pub struct Shown {
     pub origin: Point,
     pub zoom: f64,
     pub size: (f32, f32),
-    /// [`designcraft_render::images::generation`] when rendered: images decoded since are
-    /// drawn by rendering again.
+    /// [`designcraft_render::images::generation`] when rendered.
     pub images: u64,
+    /// The render drew images still decoding (or stand-ins for them): it is rendered again once
+    /// the generation moves past [`Shown::images`]. A render with every image drawn is kept, so
+    /// decodes for other views (the Pages panel's thumbnails) don't render the canvas again.
+    pub images_pending: bool,
+    /// [`designcraft_doc::asset_data::link_generation`] when rendered: a linked file found again
+    /// replaces the proxy drawn for it.
+    pub links: u64,
 }
 
 impl CanvasCache {
