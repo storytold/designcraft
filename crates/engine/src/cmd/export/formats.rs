@@ -60,6 +60,8 @@ type Submit<'a> = Option<&'a mut dyn FnMut(&[u8], &craft_print::Job) -> std::res
 
 fn print_booklet_impl(s: &mut Session, p: &Value, #[cfg(not(target_arch = "wasm32"))] submit: Submit<'_>) -> Result<Value> {
     const ID: &str = "file.printBooklet";
+    // On the web `print_booklet` has already refused a print.
+    #[cfg(not(target_arch = "wasm32"))]
     let print = booklet_print_requested(p)?;
     let kind = match str_param(p, "type").unwrap_or("saddleStitch") {
         "saddleStitch" => designcraft_pdf::BookletKind::SaddleStitch,
