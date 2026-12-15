@@ -41,9 +41,9 @@ use text::{
     text_style_section,
 };
 pub use typography::{DIGIT_OPTIONS, character_panel, digit_label, paragraph_panel, show_typography_panel};
+pub(crate) use typography::{DROP_CAP_CHARS_SET, composer_entries, drop_cap_attrs, no_drop_cap_chars, para_field_min, set_drop_cap};
 #[cfg(test)]
 use typography::{axis_step, usable_axes, variable_font_style};
-pub(crate) use typography::{composer_entries, para_field_min};
 /// The framework versions of the kerning field, the language select, the reference-point picker and the stroke type and
 /// corner shape pickers, for the Control
 /// bar as well as this panel.
