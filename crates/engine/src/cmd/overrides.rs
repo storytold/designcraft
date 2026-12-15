@@ -83,8 +83,9 @@ fn override_items(s: &mut Session, p: &Value) -> Result<Value> {
         let src = d.clone();
         // Copies on the document spread (stories and images come along), base parents' first.
         let mut new = Vec::new();
+        let mut names = super::object::CopiedFieldNames::default();
         for (id, off) in &picked {
-            let copy = super::object::duplicate_from(d, &src, &[*id], SpreadRef::Doc(si), *off)?;
+            let copy = super::object::duplicate_from_sharing_names(d, &src, &[*id], SpreadRef::Doc(si), *off, &mut names)?;
             if let Some(nid) = copy.first() {
                 if let Some(it) = d.item_mut(*nid) {
                     it.overrides = Some(*id);
