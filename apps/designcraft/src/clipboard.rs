@@ -49,8 +49,12 @@ impl SystemClip {
         }
         within(&READING, wait, || {
             let mut clipboard = Clipboard::new(SystemClipboard::new());
-            let read = clipboard.try_read_later(&[PDF, EPS, BITMAP]).map_err(|e| log::warn!("clipboard image: {e}")).ok().flatten();
-            if let Some(flavor) = read.and_then(|read| read().map_err(|e| log::warn!("clipboard image: {e}")).ok().flatten()) {
+            // A PDF or EPS that can't be read leaves the bitmap beside it to paste.
+            let flavor = [&[PDF, EPS, BITMAP][..], &[BITMAP]].into_iter().find_map(|mimes| {
+                let read = clipboard.try_read_later(mimes).map_err(|e| log::warn!("clipboard image: {e}")).ok().flatten()?;
+                read().map_err(|e| log::warn!("clipboard image: {e}")).ok().flatten()
+            });
+            if let Some(flavor) = flavor {
                 match &*flavor.mime {
                     PDF => return Some(ClipboardImage::File { name: "Pasted graphic.pdf".into(), bytes: flavor.data }),
                     EPS => return Some(ClipboardImage::File { name: "Pasted graphic.eps".into(), bytes: flavor.data }),
@@ -105,8 +109,11 @@ fn within<T: Send + 'static>(busy: &'static AtomicBool, wait: Duration, read: im
     }
     let (tx, rx) = mpsc::channel();
     let spawned = std::thread::Builder::new().name("clipboard read".into()).spawn(move || {
-        let _reading = Reading(busy);
-        let _ = tx.send(read());
+        let reading = Reading(busy);
+        let found = read();
+        // The flag is clear before the answer arrives, so the next read of the same Paste can start.
+        drop(reading);
+        let _ = tx.send(found);
     });
     if let Err(e) = spawned {
         busy.store(false, Ordering::Release);
@@ -165,6 +172,14 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(within(&BUSY, Duration::from_secs(60), || Some(3)), Some(3), "an answer is taken as soon as it comes");
+    }
+
+    #[test]
+    fn a_read_can_start_as_soon_as_the_one_before_it_answered() {
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        for n in 0..200 {
+            assert_eq!(within(&BUSY, Duration::from_secs(60), move || Some(n)), Some(n));
+        }
     }
 
     #[test]
