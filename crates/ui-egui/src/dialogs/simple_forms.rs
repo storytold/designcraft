@@ -736,6 +736,12 @@ mod tests {
         let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
         app.ui.language = "en".to_owned();
         app.run("book.new", json!({"path": inside.join("Book.dcbook").to_string_lossy()})).unwrap();
+        // A chapter before it, so the outside one has to move from page 1 to page 3: an update that changes nothing writes nothing.
+        let first = inside.join("first.designcraft");
+        app.run("file.new", json!({"pages": 2})).unwrap();
+        app.run("file.saveAs", json!({"path": first.to_string_lossy()})).unwrap();
+        app.run("book.add", json!({"path": first.to_string_lossy()})).unwrap();
+        app.run("file.close", json!({})).unwrap();
         app.run("file.new", json!({})).unwrap();
         app.run("file.saveAs", json!({"path": chapter.to_string_lossy()})).unwrap();
         app.run("book.add", json!({"path": chapter.to_string_lossy()})).unwrap();
