@@ -4531,9 +4531,10 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 app.run(cid, Value::Object(p))
             };
             if let Err(e) = &r {
-                // Keep the dialog open with the error.
+                // Keep the dialog open with the error, and say it: the focus stays on OK.
                 let mut d = d.clone();
                 d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
                 app.ui.dialog = Some(d);
             }
             r

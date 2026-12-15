@@ -88,6 +88,9 @@ fn move_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     if delete && distinct_pages(&pages) >= count {
         return Err(bad(MOVE, "a document keeps at least one page: leave one here, or copy the pages (deleteAfterMoving: false)"));
     }
+    if delete && s.doc()?.interaction.is_some() {
+        return Err(bad(MOVE, "this document has a change in progress: finish or cancel it first"));
+    }
     if s.documents().get(to).is_some_and(|st| st.interaction.is_some()) {
         return Err(bad(MOVE, "the other document has a change in progress: finish or cancel it first"));
     }
