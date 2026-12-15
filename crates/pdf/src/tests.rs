@@ -367,6 +367,11 @@ pub(crate) fn blank_png(side: u32) -> Vec<u8> {
 }
 
 fn place(d: &mut Document, data: Vec<u8>, px: (u32, u32)) {
+    place_at(d, data, px, designcraft_geom::Affine::translate((72.0, 72.0)) * designcraft_geom::Affine::scale(50.0));
+}
+
+/// `place` with the graphic's transform in its frame.
+fn place_at(d: &mut Document, data: Vec<u8>, px: (u32, u32), xf: designcraft_geom::Affine) {
     let asset = designcraft_doc::AssetId(d.alloc());
     let mime = designcraft_images::mime(&data).into();
     d.assets.insert(
@@ -387,7 +392,7 @@ fn place(d: &mut Document, data: Vec<u8>, px: (u32, u32)) {
         layer_options: None,
         asset,
         size: (px.0 as f64, px.1 as f64),
-        xf: designcraft_geom::Affine::translate((72.0, 72.0)) * designcraft_geom::Affine::scale(50.0),
+        xf,
         clip: None,
         auto_fit: designcraft_doc::Fitting::FillProportionally,
         fit_align: 4,
@@ -2104,9 +2109,459 @@ fn an_item_a_parent_overrode_and_deleted_is_not_exported() {
     assert!(!has_box(&d), "removed on B, so the page using B exports no box");
 }
 
+/// Width, height and filter of each image XObject (soft masks aside).
+fn image_dicts(bytes: &[u8]) -> Vec<(i32, i32, String)> {
+    use craft_pdf::syntax::object::Name;
+    let pdf = craft_pdf::syntax::Pdf::new(bytes.to_vec()).expect("parse");
+    let mut out: Vec<(i32, i32, String)> = pdf
+        .objects()
+        .into_iter()
+        .filter_map(|o| o.into_stream())
+        .filter(|s| s.dict().get::<Name>("Subtype").is_some_and(|n| n.as_str() == "Image") && s.dict().get::<Name>("SMask").is_none())
+        .map(|s| {
+            let d = s.dict();
+            (
+                d.get::<i32>("Width").unwrap_or(-1),
+                d.get::<i32>("Height").unwrap_or(-1),
+                d.get::<Name>("Filter").map_or("none".into(), |n| n.as_str().to_string()),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn compressed(d: &Document, compression: CompressionSettings) -> Vec<(i32, i32, String)> {
+    image_dicts(&export_pdf(d, &Cache::new(), &PdfOptions { compression, ..Default::default() }).unwrap())
+}
+
+fn colour(c: ImageCompression) -> CompressionSettings {
+    CompressionSettings { color: c, ..Default::default() }
+}
+
+/// Bicubic downsampling to `to` ppi above `above`, then JPEG at `quality` or ZIP.
+fn class(to: f64, above: f64, quality: Option<JpegQuality>) -> ImageCompression {
+    ImageCompression { downsample: Downsample::Bicubic, ppi: to, above_ppi: above, ..quality.map_or_else(lossless, jpeg) }
+}
+
+/// Every pixel, ZIP.
+fn lossless() -> ImageCompression {
+    ImageCompression { compression: ImageCodec::Zip, ..Default::default() }
+}
+
+/// Every pixel, JPEG at `quality`.
+fn jpeg(quality: JpegQuality) -> ImageCompression {
+    ImageCompression { compression: ImageCodec::Jpeg, quality, ..Default::default() }
+}
+
+fn mono(to: f64, above: f64) -> MonoCompression {
+    MonoCompression { downsample: Downsample::Bicubic, ppi: to, above_ppi: above, ..Default::default() }
+}
+
+fn grey_png(f: impl Fn(u32) -> u8) -> Vec<u8> {
+    let img = image::GrayImage::from_fn(8, 8, |x, _| image::Luma([f(x)]));
+    let mut b = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut b), image::ImageFormat::Png).unwrap();
+    b
+}
+
+/// An 8×8 baseline JPEG of four channels, each one flat `values` (as stored), with Adobe's
+/// APP14 marker when `adobe` is a transform (0 = CMYK stored inverted).
+fn cmyk_jpeg(values: [u8; 4], adobe: Option<u8>) -> Vec<u8> {
+    fn seg(j: &mut Vec<u8>, marker: u8, body: &[u8]) {
+        j.extend([0xFF, marker]);
+        j.extend(u16::try_from(body.len() + 2).unwrap().to_be_bytes());
+        j.extend(body);
+    }
+    const DC_BITS: [u8; 16] = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0];
+    let mut j = vec![0xFF, 0xD8];
+    if let Some(t) = adobe {
+        seg(&mut j, 0xEE, &[b"Adobe".as_slice(), &[0, 100, 0, 0, 0, 0, t]].concat());
+    }
+    seg(&mut j, 0xDB, &[[0u8].as_slice(), &[1u8; 64]].concat());
+    seg(&mut j, 0xC0, &[8, 0, 8, 0, 8, 4, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, 4, 0x11, 0]);
+    seg(&mut j, 0xC4, &[[0x00u8].as_slice(), &DC_BITS, &(0u8..12).collect::<Vec<_>>()].concat());
+    let mut ac_bits = [0u8; 16];
+    ac_bits[0] = 1; // one code, "0": end of block
+    seg(&mut j, 0xC4, &[[0x10u8].as_slice(), &ac_bits, &[0x00]].concat());
+    seg(&mut j, 0xDA, &[4, 1, 0, 2, 0, 3, 0, 4, 0, 0, 63, 0]);
+    // Canonical DC codes for categories 0..11.
+    let mut codes = Vec::new();
+    let mut code = 0u32;
+    for (len, &n) in (1..=16u32).zip(&DC_BITS) {
+        for _ in 0..n {
+            codes.push((code, len));
+            code += 1;
+        }
+        code <<= 1;
+    }
+    let mut bits: Vec<bool> = Vec::new();
+    let mut put = |v: u32, n: u32| bits.extend((0..n).rev().map(|i| v >> i & 1 == 1));
+    for v in values {
+        // DC of a flat block is 8 × the level-shifted sample (quantiser 1).
+        let diff = (i32::from(v) - 128) * 8;
+        let cat = 32 - diff.unsigned_abs().leading_zeros();
+        let (c, len) = codes[cat as usize];
+        put(c, len);
+        let extra = if diff >= 0 { diff } else { diff - 1 } & ((1 << cat) - 1);
+        put(extra as u32, cat);
+        put(0, 1);
+    }
+    while !bits.len().is_multiple_of(8) {
+        bits.push(true);
+    }
+    for byte in bits.chunks(8).map(|b| b.iter().fold(0u8, |acc, &x| acc << 1 | u8::from(x))) {
+        j.push(byte);
+        if byte == 0xFF {
+            j.push(0);
+        }
+    }
+    j.extend([0xFF, 0xD9]);
+    j
+}
+
+/// Compression: an image above its class's threshold is bicubic-downsampled to the class's
+/// resolution; a JPEG quality makes DCT streams; a JPEG that isn't downsampled is passed through.
+#[test]
+fn compression_downsamples_per_class_and_sets_jpeg_quality() {
+    // `place` scales 50×: 8 px over 400 pt = 1.44 ppi.
+    let mut d = doc_with_text("x");
+    place(&mut d, raster(image::ImageFormat::Png, false), (8, 8));
+    // Above 1.2 ppi → down to 0.72 ppi = 4×4, lossless.
+    assert_eq!(compressed(&d, colour(class(0.72, 1.2, None))), [(4, 4, "FlateDecode".into())]);
+    // Under the threshold every pixel stays.
+    assert_eq!(compressed(&d, colour(class(0.72, 2.0, None))), [(8, 8, "FlateDecode".into())]);
+    // Average and subsample shrink it as bicubic does; no downsampling keeps every pixel.
+    for downsample in [Downsample::Average, Downsample::Subsample] {
+        assert_eq!(compressed(&d, colour(ImageCompression { downsample, ..class(0.72, 1.2, None) })), [(4, 4, "FlateDecode".into())]);
+    }
+    assert_eq!(compressed(&d, colour(ImageCompression { downsample: Downsample::None, ..class(0.72, 1.2, None) })), [(8, 8, "FlateDecode".into())]);
+    // A quality makes a JPEG, downsampled or not.
+    assert_eq!(compressed(&d, colour(class(0.72, 1.2, Some(JpegQuality::Medium)))), [(4, 4, "DCTDecode".into())]);
+    assert_eq!(compressed(&d, colour(jpeg(JpegQuality::Medium))), [(8, 8, "DCTDecode".into())]);
+    assert_eq!(compressed(&d, CompressionSettings::default()), [(8, 8, "FlateDecode".into())]);
+
+    // A placed JPEG is passed through unless downsampled.
+    let mut j = doc_with_text("x");
+    let bytes = raster(image::ImageFormat::Jpeg, false);
+    place(&mut j, bytes.clone(), (8, 8));
+    let pdf = export_pdf(&j, &Cache::new(), &PdfOptions { compression: colour(jpeg(JpegQuality::Minimum)), ..Default::default() }).unwrap();
+    assert!(pdf.windows(bytes.len()).any(|w| w == bytes.as_slice()), "the JPEG's own bytes");
+    assert_eq!(compressed(&j, colour(class(0.72, 1.2, Some(JpegQuality::Medium)))), [(4, 4, "DCTDecode".into())]);
+
+    // A CMYK TIFF is downsampled too, lossless and still CMYK.
+    let (tif, _) = cmyk_tiff();
+    let mut c = doc_with_text("x");
+    place(&mut c, tif, (4, 2));
+    let pdf = export_pdf(&c, &Cache::new(), &PdfOptions { compression: colour(class(0.72, 1.2, Some(JpegQuality::Medium))), ..Default::default() })
+        .unwrap();
+    assert_eq!(image_dicts(&pdf), [(2, 1, "FlateDecode".into())]);
+    assert_eq!(image_xobjects(&pdf)[0].0, "DeviceCMYK");
+
+    // A CMYK JPEG keeps its inks: passed through even when its class would downsample it.
+    let cmyk = cmyk_jpeg([0, 255, 255, 255], Some(0));
+    let mut k = doc_with_text("x");
+    place(&mut k, cmyk.clone(), (8, 8));
+    let pdf = export_pdf(&k, &Cache::new(), &PdfOptions { compression: colour(class(0.72, 1.2, Some(JpegQuality::Medium))), ..Default::default() })
+        .unwrap();
+    assert!(pdf.windows(cmyk.len()).any(|w| w == cmyk.as_slice()), "the CMYK JPEG's own bytes");
+}
+
+/// The grey class governs grey images; monochrome ones take the monochrome class and are never
+/// JPEG.
+#[test]
+fn compression_grey_and_monochrome_classes() {
+    let mut g = doc_with_text("x");
+    place(&mut g, grey_png(|x| if x < 4 { 40 } else { 200 }), (8, 8));
+    let images = CompressionSettings { gray: class(0.72, 1.2, Some(JpegQuality::Medium)), ..Default::default() };
+    assert_eq!(compressed(&g, images), [(4, 4, "DCTDecode".into())]);
+    // The colour class leaves it alone.
+    assert_eq!(compressed(&g, colour(class(0.72, 1.2, Some(JpegQuality::Medium)))), [(8, 8, "FlateDecode".into())]);
+
+    let mut m = doc_with_text("x");
+    place(&mut m, grey_png(|x| if x < 4 { 0 } else { 255 }), (8, 8));
+    let images = CompressionSettings { gray: class(0.72, 1.2, Some(JpegQuality::Medium)), mono: mono(0.36, 1.2), ..Default::default() };
+    assert_eq!(compressed(&m, images), [(2, 2, "FlateDecode".into())]);
+    // Monochrome follows its own class even when the grey one would downsample it.
+    let images = CompressionSettings { gray: class(0.72, 1.2, Some(JpegQuality::Medium)), mono: MonoCompression::default(), ..Default::default() };
+    assert_eq!(compressed(&m, images), [(8, 8, "FlateDecode".into())]);
+
+    // A grey JPEG the grey class doesn't downsample is decoded only to tell whether it is
+    // monochrome (the monochrome class would downsample it); it is not, so it goes in as it is,
+    // never a second lossy generation.
+    let img = image::GrayImage::from_fn(8, 8, |x, y| image::Luma([(x * 30 + y * 3) as u8]));
+    let mut jpg = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg).unwrap();
+    let mut j = doc_with_text("x");
+    place(&mut j, jpg.clone(), (8, 8));
+    let compression = CompressionSettings { gray: jpeg(JpegQuality::Minimum), mono: mono(0.36, 1.2), ..Default::default() };
+    let pdf = export_pdf(&j, &Cache::new(), &PdfOptions { compression, ..Default::default() }).unwrap();
+    assert!(pdf.windows(jpg.len()).any(|w| w == jpg.as_slice()), "the grey JPEG's own bytes");
+}
+
+/// The effective resolution follows the placed width: a graphic squeezed vertically only is not
+/// downsampled more than its width says (the geometric mean of the scales would).
+#[test]
+fn compression_effective_resolution_follows_the_placed_width() {
+    let mut d = doc_with_text("x");
+    // 50× wide (1.44 ppi), 5× high: the mean scale (~15.8×) would make it 4.6 ppi.
+    let xf = designcraft_geom::Affine::translate((72.0, 72.0)) * designcraft_geom::Affine::scale_non_uniform(50.0, 5.0);
+    place_at(&mut d, raster(image::ImageFormat::Png, false), (8, 8), xf);
+    assert_eq!(compressed(&d, colour(class(0.72, 2.0, None))), [(8, 8, "FlateDecode".into())]);
+    assert_eq!(compressed(&d, colour(class(0.72, 1.2, None))), [(4, 4, "FlateDecode".into())]);
+}
+
+/// Two placements of one file share one embedded image, downsampled for the wider one, so
+/// neither placement falls below the class's resolution.
+#[test]
+fn compression_shared_file_keeps_its_widest_placement_above_the_target() {
+    use designcraft_geom::Affine;
+    let bytes = raster(image::ImageFormat::Png, false);
+    let images = colour(class(0.72, 1.2, None));
+    // 1.44 ppi (downsampled on its own) and 4× wider, 0.36 ppi (never downsampled on its own).
+    let narrow = Affine::translate((72.0, 72.0)) * Affine::scale(50.0);
+    let wide = Affine::translate((72.0, 72.0)) * Affine::scale(200.0);
+    let only = |xf: Affine| {
+        let mut d = doc_with_text("x");
+        place_at(&mut d, bytes.clone(), (8, 8), xf);
+        compressed(&d, images.clone())
+    };
+    let (narrow_alone, wide_alone) = (only(narrow), only(wide));
+    assert!(narrow_alone[0].0 < wide_alone[0].0, "the narrow placement alone is downsampled: {narrow_alone:?} {wide_alone:?}");
+    for wide_first in [true, false] {
+        let mut d = doc_with_text("x");
+        let order = if wide_first { [wide, narrow] } else { [narrow, wide] };
+        for xf in order {
+            place_at(&mut d, bytes.clone(), (8, 8), xf);
+        }
+        assert_eq!(compressed(&d, images.clone()), wide_alone, "wide first: {wide_first}");
+    }
+}
+
+/// Only the placements the export draws decide the downsampling. A drawn copy at 1.44 ppi is
+/// downsampled on its own; a 4× wider copy keeps the shared image at full size where it is drawn,
+/// and leaves the drawn copy as it is alone where it isn't: hidden, nonprinting, on a hidden or
+/// nonprinting layer, in an inactive state, overridden on the pages that show its parent page, or
+/// on a page the export leaves out.
+#[test]
+fn compression_counts_only_the_placements_drawn() {
+    use designcraft_doc::{Content, Shape};
+    use designcraft_geom::Affine;
+    let bytes = raster(image::ImageFormat::Png, false);
+    let images = colour(class(0.72, 1.2, None));
+    let export = |d: &Document, pages: Option<Vec<usize>>| {
+        image_dicts(&export_pdf(d, &Cache::new(), &PdfOptions { compression: images.clone(), pages, ..Default::default() }).unwrap())
+    };
+    let base = || {
+        let mut d = Document::new(&NewDocument { pages: 2, facing_pages: false, ..NewDocument::default() });
+        place_at(&mut d, bytes.clone(), (8, 8), Affine::translate((72.0, 72.0)) * Affine::scale(50.0));
+        d
+    };
+    // The base with the wide copy, changed by `change`.
+    let with_wide = |change: &dyn Fn(&mut Document, ItemId)| {
+        let mut d = base();
+        place_at(&mut d, bytes.clone(), (8, 8), Affine::translate((72.0, 72.0)) * Affine::scale(200.0));
+        let id = d.spreads[0].items.last().unwrap().id;
+        change(&mut d, id);
+        d
+    };
+    let take = |d: &mut Document, id: ItemId| {
+        let it = d.item(id).unwrap().clone();
+        d.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != id);
+        it
+    };
+    let layer = |d: &mut Document, id: ItemId, visible: bool, printable: bool| {
+        let mut l = d.layers[0].clone();
+        l.id = designcraft_doc::LayerId(d.alloc());
+        (l.visible, l.printable) = (visible, printable);
+        let lid = l.id;
+        d.layers.push(l);
+        d.item_mut(id).unwrap().layer = lid;
+    };
+    let in_state = |d: &mut Document, id: ItemId, active: usize| {
+        let it = take(d, id);
+        let lid = d.default_layer();
+        let other = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(72.0, 72.0, 172.0, 172.0)));
+        let mut group = Item::new(ItemId(d.alloc()), lid, Shape::Group, designcraft_geom::PathData::default());
+        group.content = Content::Group { items: vec![std::sync::Arc::new(it), std::sync::Arc::new(other)] };
+        group.states = vec!["A".into(), "B".into()];
+        group.active_state = active;
+        d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+    };
+    let on_parent = |d: &mut Document, id: ItemId, overridden: bool| {
+        let it = take(d, id);
+        d.insert_item(SpreadRef::Parent(0), it, None).unwrap();
+        if overridden {
+            for sp in &mut d.spreads {
+                std::sync::Arc::make_mut(sp).pages[0].overridden.push(id);
+            }
+        }
+    };
+    let on_page_two = |d: &mut Document, id: ItemId| {
+        let it = take(d, id);
+        d.insert_item(SpreadRef::Doc(1), it, None).unwrap();
+    };
+
+    let alone = export(&base(), None);
+    let drawn = export(&with_wide(&|_, _| {}), None);
+    assert!(drawn[0].0 > alone[0].0, "a drawn wide copy keeps it larger: {drawn:?} {alone:?}");
+    // Each setup draws the wide copy when it is shown.
+    assert_eq!(export(&with_wide(&|d, id| in_state(d, id, 0)), None), drawn, "active state");
+    assert_eq!(export(&with_wide(&|d, id| on_parent(d, id, false)), None), drawn, "parent page item");
+    assert_eq!(export(&with_wide(&on_page_two), None), drawn, "page 2 exported");
+    let hidden: [(&str, &dyn Fn(&mut Document, ItemId)); 6] = [
+        ("hidden", &|d, id| d.item_mut(id).unwrap().hidden = true),
+        ("nonprinting", &|d, id| d.item_mut(id).unwrap().nonprinting = true),
+        ("hidden layer", &|d, id| layer(d, id, false, true)),
+        ("nonprinting layer", &|d, id| layer(d, id, true, false)),
+        ("inactive state", &|d, id| in_state(d, id, 1)),
+        ("overridden parent item", &|d, id| on_parent(d, id, true)),
+    ];
+    for (name, change) in hidden {
+        assert_eq!(export(&with_wide(change), None), alone, "{name}");
+    }
+    assert_eq!(export(&with_wide(&on_page_two), Some(vec![0])), alone, "page 2 left out");
+}
+
+/// An object anchored in text is measured under its host frame's transform, as it is drawn: in a
+/// host shrunk to half its size, the image's effective resolution doubles and passes the class's
+/// threshold.
+#[test]
+fn compression_measures_anchored_objects_under_their_host() {
+    use designcraft_geom::Affine;
+    let mut d = doc_with_text("x");
+    // 8 px over 100 pt: 5.76 ppi.
+    place_at(&mut d, raster(image::ImageFormat::Png, false), (8, 8), Affine::scale(12.5));
+    let it = d.spreads[0].items.last().unwrap().clone();
+    d.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != it.id);
+    let host = d.spreads[0].items[0].id;
+    let story = d.item(host).unwrap().text_frame().unwrap().story;
+    let above = designcraft_doc::AnchorPosition::AboveLine { align: Default::default(), space_before: 0.0, space_after: 0.0 };
+    d.story_mut(story).unwrap().insert_object(0, designcraft_doc::AnchoredObject::new((*it).clone(), above));
+    let images = colour(class(2.0, 6.0, None));
+    let full = compressed(&d, images.clone());
+    assert_eq!(full.len(), 1, "the anchored image is drawn: {full:?}");
+    d.item_mut(host).unwrap().xf = Affine::translate((36.0, 36.0)) * Affine::scale(0.5) * Affine::translate((-36.0, -36.0));
+    let shrunk = compressed(&d, images);
+    assert!(shrunk[0].0 < full[0].0, "{shrunk:?} narrower than {full:?}");
+}
+
+/// The grey and monochrome classes follow the pixels, whatever the file's colour type: RGB,
+/// GIF and PSD files whose pixels are all neutral take the grey class, and pure black and white
+/// the monochrome one, which is never JPEG.
+#[test]
+fn compression_classes_follow_the_pixels() {
+    let encoded = |img: image::DynamicImage, fmt: image::ImageFormat| {
+        let mut b = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut b, fmt).unwrap();
+        b.into_inner()
+    };
+    let rgb = |f: fn(u32) -> u8| image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(8, 8, |x, _| image::Rgb([f(x); 3])));
+    let grey_psd = |values: [u8; 2]| {
+        let mut b = Vec::new();
+        b.extend(b"8BPS");
+        b.extend(1u16.to_be_bytes());
+        b.extend([0u8; 6]);
+        b.extend(1u16.to_be_bytes()); // channels
+        b.extend(1u32.to_be_bytes()); // height
+        b.extend(2u32.to_be_bytes()); // width
+        b.extend(8u16.to_be_bytes());
+        b.extend(1u16.to_be_bytes()); // grayscale
+        b.extend([0u8; 12]);
+        b.extend(0u16.to_be_bytes());
+        b.extend(values);
+        b
+    };
+    let ramp = |x: u32| (x * 30) as u8;
+    let black_white = |x: u32| if x < 4 { 0 } else { 255 };
+    // Colour JPEG; the grey class lossless.
+    let colour_jpeg = CompressionSettings { color: jpeg(JpegQuality::Medium), gray: lossless(), ..Default::default() };
+    // Colour and grey JPEG.
+    let both_jpeg = CompressionSettings { color: jpeg(JpegQuality::Medium), gray: jpeg(JpegQuality::Medium), ..Default::default() };
+    let filters = |data: Vec<u8>, px: (u32, u32), images: CompressionSettings| {
+        let mut d = doc_with_text("x");
+        place(&mut d, data, px);
+        compressed(&d, images).into_iter().map(|(.., f)| f).collect::<Vec<_>>()
+    };
+    let neutral = [(encoded(rgb(ramp), image::ImageFormat::Png), (8, 8)), (grey_psd([40, 200]), (2, 1))];
+    for (data, px) in neutral {
+        assert_eq!(filters(data.clone(), px, colour_jpeg.clone()), ["FlateDecode"], "neutral pixels: the grey class, lossless");
+        assert_eq!(filters(data, px, both_jpeg.clone()), ["DCTDecode"], "neutral pixels: the grey class, JPEG");
+    }
+    let mono = [
+        (encoded(rgb(black_white), image::ImageFormat::Png), (8, 8)),
+        (encoded(rgb(black_white), image::ImageFormat::Gif), (8, 8)),
+        (encoded(rgb(black_white), image::ImageFormat::Bmp), (8, 8)),
+        (grey_psd([0, 255]), (2, 1)),
+    ];
+    for (data, px) in mono {
+        assert_eq!(filters(data, px, both_jpeg.clone()), ["FlateDecode"], "black and white: the monochrome class, never JPEG");
+    }
+    // Colour pixels still take the colour class.
+    assert_eq!(filters(raster(image::ImageFormat::Png, false), (8, 8), colour_jpeg), ["DCTDecode"]);
+}
+
+/// A raster whose header gives it no height exports (skipped with a warning) under a class that
+/// downsamples, instead of failing the export.
+#[test]
+fn compression_survives_a_raster_with_no_height() {
+    let psd = {
+        let mut b = Vec::new();
+        b.extend(b"8BPS");
+        b.extend(1u16.to_be_bytes());
+        b.extend([0u8; 6]);
+        b.extend(3u16.to_be_bytes());
+        b.extend(0u32.to_be_bytes()); // height
+        b.extend(2u32.to_be_bytes()); // width
+        b.extend(8u16.to_be_bytes());
+        b.extend(3u16.to_be_bytes());
+        b.extend([0u8; 12]);
+        b.extend(0u16.to_be_bytes());
+        b
+    };
+    let mut d = doc_with_text("x");
+    place(&mut d, psd, (2, 1));
+    let opts = PdfOptions { compression: colour(class(0.72, 1.2, None)), ..Default::default() };
+    assert!(export_pdf_with_report(&d, &Cache::new(), &opts).is_ok());
+}
+
+/// A placed PSD (read by `designcraft_images`, not by `image`) exports under Compression: as it
+/// is, as JPEG, or downsampled, without warnings.
+#[test]
+fn psd_exports_through_compression() {
+    let psd = {
+        let mut b = Vec::new();
+        b.extend(b"8BPS");
+        b.extend(1u16.to_be_bytes());
+        b.extend([0u8; 6]);
+        b.extend(3u16.to_be_bytes()); // channels
+        b.extend(1u32.to_be_bytes()); // height
+        b.extend(2u32.to_be_bytes()); // width
+        b.extend(8u16.to_be_bytes());
+        b.extend(3u16.to_be_bytes()); // RGB
+        b.extend([0u8; 12]); // colour mode data, image resources, layers
+        b.extend(0u16.to_be_bytes()); // raw
+        b.extend([255, 0, 0, 255, 0, 0]);
+        b
+    };
+    let mut d = doc_with_text("x");
+    place(&mut d, psd, (2, 1));
+    let export = |color: ImageCompression| {
+        let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { compression: colour(color), ..Default::default() }).unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        image_dicts(&r.bytes)
+    };
+    assert_eq!(export(lossless()), [(2, 1, "FlateDecode".into())]);
+    assert_eq!(export(jpeg(JpegQuality::Medium)), [(2, 1, "DCTDecode".into())]);
+    // 2 px over 100 pt = 1.44 ppi; above 1.2 → down to 0.72 ppi = 1×1.
+    assert_eq!(export(class(0.72, 1.2, None)), [(1, 1, "FlateDecode".into())]);
+}
+
 /// Compress Images left a greyscale photo coloured by a swatch, as catalogues place them, at full
 /// size and lossless: the swatch is painted through the photo's coverage, which went in as a
-/// Flate image of every pixel whatever the option said.
+/// Flate image of every pixel whatever the option said. The coverage follows the grey class's
+/// codec as the photo would: JPEG for `jpeg`, and for `auto` with Compress Images; `zip` stays
+/// lossless.
 #[test]
 fn compressed_images_include_greyscale_tiffs_coloured_by_a_swatch() {
     let px: Vec<u8> = (0..32u32).flat_map(|y| (0..64u32).map(move |x| ((x * 7 + y * 3) % 256) as u8)).collect();
@@ -2116,7 +2571,13 @@ fn compressed_images_include_greyscale_tiffs_coloured_by_a_swatch() {
         .with_compression(tiff::encoder::Compression::Lzw)
         .write_image::<tiff::encoder::colortype::Gray8>(64, 32, &px)
         .unwrap();
-    for compress_images in [true, false] {
+    let gray = |compression| CompressionSettings { gray: ImageCompression { compression, ..Default::default() }, ..Default::default() };
+    for (compress_images, compression, dct) in [
+        (true, gray(ImageCodec::Auto), true),
+        (false, gray(ImageCodec::Auto), false),
+        (false, gray(ImageCodec::Jpeg), true),
+        (true, gray(ImageCodec::Zip), false),
+    ] {
         let mut d = doc_with_text("x");
         d.swatches.push(Swatch {
             name: "PANTONE Test".into(),
@@ -2130,11 +2591,12 @@ fn compressed_images_include_greyscale_tiffs_coloured_by_a_swatch() {
         if let designcraft_doc::Content::Graphic(g) = &mut d.item_mut(id).unwrap().content {
             g.fill = Fill::swatch("PANTONE Test");
         }
-        let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { compress_images, compress: false, ..Default::default() }).unwrap();
+        let opts = PdfOptions { compress_images, compression, compress: false, ..Default::default() };
+        let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
         assert!(r.warnings.is_empty(), "{:?}", r.warnings);
         let s = String::from_utf8_lossy(&r.bytes);
         assert!(s.contains("/PANTONE#20Test"), "still on the spot plate");
-        assert_eq!(s.contains("/DCTDecode"), compress_images, "the coverage is a JPEG only when images are compressed");
+        assert_eq!(s.contains("/DCTDecode"), dct, "compress_images {compress_images}, {:?}", opts.compression.gray.compression);
     }
 }
 

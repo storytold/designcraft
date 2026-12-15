@@ -1,6 +1,7 @@
 use super::flatten::{flatten, rasterize_effects, rasterize_layered, shadow_masks, transparent, undecodable_in_effects};
 use super::formats::write_file;
 use super::{EngineError, Marks, PdfOptions, Result, Session, Standard, Value, bad, json, str_param};
+use designcraft_pdf::{CompressionSettings, ImageCodec, ImageCompression, MonoCompression};
 
 /// The `pages` parameter: a range string ("1-3,5"), a list or a number of 1-based positions.
 pub(super) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Option<Vec<usize>>> {
@@ -36,6 +37,71 @@ pub(super) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Opti
     })
 }
 
+/// `v` without its null members, at any depth: a null setting is one left out.
+fn without_nulls(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => Value::Object(m.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), without_nulls(v))).collect()),
+        v => v.clone(),
+    }
+}
+
+/// `v` (at `path`) deserialized as craft-pdf settings type `T`; an unknown key, an unknown choice
+/// id or a value of the wrong type is an error naming its key.
+fn settings_object<T: Default + serde::Serialize + serde::de::DeserializeOwned>(id: &str, path: &str, v: &Value) -> Result<T> {
+    let Value::Object(m) = v else { return Err(bad(id, format!("`{path}` must be an object"))) };
+    let known = match serde_json::to_value(T::default()) {
+        Ok(Value::Object(known)) => known,
+        _ => serde_json::Map::new(),
+    };
+    for (k, v) in m {
+        if !known.contains_key(k) {
+            let keys: Vec<&str> = known.keys().map(String::as_str).collect();
+            return Err(bad(id, format!("unknown `{path}.{k}` (one of {})", keys.join(", "))));
+        }
+        if let Err(e) = serde_json::from_value::<T>(json!({ k: v })) {
+            return Err(bad(id, format!("bad `{path}.{k}`: {e}")));
+        }
+    }
+    serde_json::from_value(v.clone()).map_err(|e| bad(id, format!("bad `{path}`: {e}")))
+}
+
+/// The `compression` parameter (Compression), craft-pdf's settings model. A class that gives
+/// `ppi` but no `abovePpi` downsamples above 1.5 × `ppi`. With the legacy `compressImages`, a
+/// colour or grey class whose codec is `auto` and which names a quality is JPEG at it (one that
+/// names none is JPEG quality 90; see `PdfOptions::compress_images`).
+fn compression_param(id: &str, p: &Value, legacy_jpeg: bool) -> Result<CompressionSettings> {
+    let v = match p.get("compression") {
+        None | Some(Value::Null) => return Ok(CompressionSettings::default()),
+        Some(v @ Value::Object(_)) => without_nulls(v),
+        Some(v) => return Err(bad(id, format!("bad `compression`: {v} (an object with color, gray and mono classes)"))),
+    };
+    for (class, c) in v.as_object().into_iter().flatten() {
+        let path = format!("compression.{class}");
+        match class.as_str() {
+            "color" | "gray" => settings_object::<ImageCompression>(id, &path, c).map(drop)?,
+            "mono" => settings_object::<MonoCompression>(id, &path, c).map(drop)?,
+            _ => {}
+        }
+    }
+    let mut settings: CompressionSettings = settings_object(id, "compression", &v)?;
+    designcraft_pdf::check_compression(&settings).map_err(|e| bad(id, e.to_string()))?;
+    designcraft_pdf::check_compression_values(&settings).map_err(|e| bad(id, e.to_string()))?;
+    let given = |class: &str, key: &str| v.get(class).and_then(|c| c.get(key)).is_some();
+    let derived_above = |class: &str, ppi: f64| (given(class, "ppi") && !given(class, "abovePpi")).then_some(ppi * 1.5);
+    for (class, c) in [("color", &mut settings.color), ("gray", &mut settings.gray)] {
+        if let Some(above) = derived_above(class, c.ppi) {
+            c.above_ppi = above;
+        }
+        if legacy_jpeg && c.compression == ImageCodec::Auto && given(class, "quality") {
+            c.compression = ImageCodec::Jpeg;
+        }
+    }
+    if let Some(above) = derived_above("mono", settings.mono.ppi) {
+        settings.mono.above_ppi = above;
+    }
+    Ok(settings)
+}
+
 pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
     const ID: &str = "file.exportPdf";
 
@@ -64,13 +130,17 @@ pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_i64().ok_or_else(|| bad(ID, "`created`: Unix seconds, an integer"))?),
     };
+    let compress_images = p.get("compressImages").and_then(Value::as_bool).unwrap_or(false);
+    let compression = compression_param(ID, p, compress_images)?;
     Ok(PdfOptions {
         pages,
         spreads,
         bleed,
         marks,
         standard,
-        compress_images: p.get("compressImages").and_then(Value::as_bool).unwrap_or(false),
+        compress_images,
+        compress: compression.compress_text,
+        compression,
         title: str_param(p, "title").map(str::to_string),
         author: str_param(p, "author").map(str::to_string),
         tagged: p.get("tagged").and_then(Value::as_bool).unwrap_or(false),
@@ -951,5 +1021,90 @@ mod missing_glyph_tests {
         let w = boxes(&mut s, json!({}));
         assert_eq!(w.len(), 1, "{w:?}");
         assert!(w[0].contains("pages 1, 2") && w[0].contains(&format!("frame {inner}")), "{}", w[0]);
+    }
+}
+
+#[cfg(test)]
+mod compression_option_tests {
+    use designcraft_pdf::{CompressionSettings, Downsample, ImageCodec, JpegQuality, MonoCodec};
+    use serde_json::json;
+
+    use super::options;
+
+    /// `compression` per class through craft-pdf's model: a threshold of 1.5 × the target when
+    /// only the target is given; bad values are errors that name their key.
+    #[test]
+    fn compression_parameter() {
+        let o = options(&json!({}), 1).unwrap();
+        assert_eq!(o.compression, CompressionSettings::default());
+        assert!(o.compress, "content streams are compressed by default");
+        let o = options(
+            &json!({"compression": {
+                "color": {"downsample": "bicubic", "ppi": 300, "abovePpi": 450, "compression": "jpeg", "quality": "high"},
+                "gray": {"downsample": "average", "ppi": 150, "compression": "jpeg", "quality": "medium"},
+                "mono": {"downsample": "subsample", "ppi": 1200, "abovePpi": 1800, "compression": "zip"},
+                "compressText": false
+            }}),
+            1,
+        )
+        .unwrap();
+        let c = &o.compression;
+        assert_eq!((c.color.downsample, c.color.compression, c.color.quality), (Downsample::Bicubic, ImageCodec::Jpeg, JpegQuality::High));
+        assert!(c.color.above_ppi > c.color.ppi);
+        assert_eq!((c.gray.downsample, c.gray.quality), (Downsample::Average, JpegQuality::Medium));
+        assert_eq!(c.gray.above_ppi, c.gray.ppi * 1.5, "no threshold: 1.5 × the target");
+        assert_eq!((c.mono.downsample, c.mono.compression), (Downsample::Subsample, MonoCodec::Zip));
+        assert!(!o.compress, "compressText: false leaves content streams uncompressed");
+        // A null is a setting left out.
+        let o = options(&json!({"compression": {"color": {"quality": null}, "gray": null}}), 1).unwrap();
+        assert_eq!(o.compression, CompressionSettings::default());
+        for (bad, key) in [
+            (json!({"color": {"quality": "best"}}), "compression.color.quality"),
+            (json!({"color": {"quality": 90}}), "compression.color.quality"),
+            (json!({"color": {"downsample": "lanczos"}}), "compression.color.downsample"),
+            (json!({"color": {"ppi": -300}}), "compression.color.ppi"),
+            (json!({"gray": {"abovePpi": "450"}}), "compression.gray.abovePpi"),
+            (json!({"mono": {"quality": "high"}}), "compression.mono.quality"),
+            (json!({"color": {"qualty": "high"}}), "compression.color.qualty"),
+            (json!({"color": 300}), "compression.color"),
+            (json!({"compressText": "yes"}), "compression.compressText"),
+            (json!([]), "compression"),
+        ] {
+            let e = options(&json!({"compression": bad}), 1).unwrap_err().to_string();
+            assert!(e.contains(key), "{bad}: {e}");
+        }
+    }
+
+    /// Codecs this writer can't produce are refused, naming the setting and what it takes,
+    /// rather than written as something else.
+    #[test]
+    fn compression_refuses_codecs_it_cannot_write() {
+        for (bad, key, supported) in [
+            (json!({"color": {"compression": "jpeg2000"}}), "compression.color.compression", "jpeg"),
+            (json!({"gray": {"compression": "none"}}), "compression.gray.compression", "zip"),
+            (json!({"mono": {"compression": "ccittG4"}}), "compression.mono.compression", "zip"),
+            (json!({"mono": {"compression": "runLength"}}), "compression.mono.compression", "zip"),
+        ] {
+            let e = options(&json!({"compression": bad}), 1).unwrap_err().to_string();
+            assert!(e.contains(key) && e.contains(supported), "{bad}: {e}");
+        }
+        // The export refuses them too when the options come from elsewhere.
+        let mut compression = CompressionSettings::default();
+        compression.mono.compression = MonoCodec::CcittG3;
+        let doc = designcraft_doc::Document::new(&designcraft_doc::build::NewDocument::default());
+        let opts = designcraft_pdf::PdfOptions { compression, ..Default::default() };
+        assert!(designcraft_pdf::export_pdf(&doc, &designcraft_compose::Cache::new(), &opts).is_err());
+    }
+
+    /// The legacy `compressImages` makes a class with codec `auto` JPEG; an explicit `zip` stays
+    /// lossless, and a named quality is kept.
+    #[test]
+    fn legacy_compress_images_keeps_an_explicit_zip() {
+        let o = options(&json!({"compressImages": true, "compression": {"color": {"compression": "zip"}, "gray": {"quality": "low"}}}), 1).unwrap();
+        assert!(o.compress_images);
+        assert_eq!(o.compression.color.compression, ImageCodec::Zip, "an explicit zip stays lossless");
+        assert_eq!((o.compression.gray.compression, o.compression.gray.quality), (ImageCodec::Jpeg, JpegQuality::Low), "a named quality is kept");
+        let o = options(&json!({"compression": {"gray": {"quality": "low"}}}), 1).unwrap();
+        assert_eq!(o.compression.gray.compression, ImageCodec::Auto, "without compressImages the codec stays auto");
     }
 }

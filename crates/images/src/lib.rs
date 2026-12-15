@@ -611,6 +611,11 @@ pub(crate) fn default_tiff_page(bytes: &[u8]) -> Option<craft_image_codecs::Tiff
     (page < info.pages.len()).then(|| info.pages.swap_remove(page))
 }
 
+/// A JPEG whose pixels are CMYK (or YCCK): four inks, which the `image` crate turns into RGB.
+pub fn is_cmyk_jpeg(bytes: &[u8]) -> bool {
+    jpeg::is_cmyk(bytes)
+}
+
 /// A TIFF whose pixels are CMYK (PhotometricInterpretation Separated, four inks).
 pub fn is_cmyk_tiff(bytes: &[u8]) -> bool {
     default_tiff_page(bytes).is_some_and(|page| page.photometric == Some(5) && matches!(page.samples_per_pixel, 4 | 5))

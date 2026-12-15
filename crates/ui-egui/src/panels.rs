@@ -63,7 +63,7 @@ pub struct SelInfo {
     pub wrap_offsets: [f64; 4],
     pub wrap_side: String,
     pub wrap_contour: String,
-    /// Contour Options › Include Inside Edges (an Alpha Channel contour).
+    /// Contour Options › Include Inside Edges (an Alpha Channel or Detect Edges contour).
     pub wrap_inside_edges: bool,
     pub locked: bool,
 }
