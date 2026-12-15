@@ -1583,6 +1583,7 @@ pub fn open_print(app: &mut DesignApp) {
             "reverseOrder": false,
             "spreads": false,
             "scaling": "shrinkToFit",
+            "duplex": "default",
             "bleed": false,
             "marksCrop": false,
             "marksBleed": false,
@@ -1816,6 +1817,7 @@ pub(crate) fn print_params(d: &Dialog) -> Value {
         "reverseOrder": d.b("reverseOrder"),
         "spreads": spreads,
         "scaling": print_choice(d, "scaling", json!("shrinkToFit")),
+        "duplex": print_choice(d, "duplex", json!("default")),
         "bleed": d.b("bleed"),
         "marks": marks,
         "standard": print_choice(d, "standard", json!("none")),
@@ -3102,7 +3104,15 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "preferences" => crate::i18n::tr(&app.ui.language, "Preferences"),
         "print" => crate::i18n::tr(&app.ui.language, "Print"),
         "contactSheet" => crate::i18n::tr(&app.ui.language, "Place Contact Sheet"),
-        "pdfImport" => crate::i18n::tr(&app.ui.language, "Place PDF"),
+        "pdfImport" => crate::i18n::tr(
+            &app.ui.language,
+            match (d.b("replace"), d.b("artboards")) {
+                (true, true) => "Placed Artboard",
+                (true, false) => "Placed PDF Page",
+                (false, true) => "Place Artboard",
+                (false, false) => "Place PDF",
+            },
+        ),
         "pdfExport" => crate::i18n::tr(&app.ui.language, "Export PDF"),
         "epubExport" => crate::i18n::tr(&app.ui.language, "EPUB Export Options"),
         "printBooklet" => crate::i18n::tr(&app.ui.language, "Print Booklet"),
@@ -3957,7 +3967,12 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 t => match t.parse::<u64>() {
                     Ok(n) if n >= 1 => n,
                     _ => {
-                        let e = "Enter a single page number; one page is placed at a time".to_string();
+                        let e = if d.b("artboards") {
+                            "Enter a single artboard number; one artboard is placed at a time"
+                        } else {
+                            "Enter a single page number; one page is placed at a time"
+                        }
+                        .to_string();
                         let mut d = d;
                         d.fields.insert("status".into(), json!(e));
                         app.ui.dialog = Some(d);
@@ -3965,6 +3980,38 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     }
                 },
             };
+            if d.b("replace") {
+                // The placements and document the dialog was opened for, not whatever is selected or active now.
+                let mut params = json!({"page": page, "crop": if crop.is_empty() { Value::Null } else { json!(crop) }});
+                if let Some(ids) = d.fields.get("ids").filter(|v| v.is_array()) {
+                    params["ids"] = ids.clone();
+                }
+                let target = d.fields.get("target").and_then(Value::as_u64);
+                let index = target.map(|uid| app.session.documents().iter().position(|doc| doc.uid == uid));
+                let r = match index {
+                    Some(None) => Err("The document this dialog was opened for has closed".to_string()),
+                    Some(Some(index)) => {
+                        // Undo puts back the document's id counter, so a frame made after it can take a stored id.
+                        // Checked before activating, which would empty another document's place cursor.
+                        let revision = d.fields.get("revision").and_then(Value::as_u64);
+                        if revision.is_some() && revision != app.session.documents().get(index).map(|doc| doc.revision) {
+                            Err("The document changed while the dialog was open".to_string())
+                        } else {
+                            app.run("file.activate", json!({"index": index})).and_then(|_| app.run("object.pdfPage", params))
+                        }
+                    }
+                    None => app.run("object.pdfPage", params),
+                };
+                return match r {
+                    Ok(v) => Ok(v),
+                    Err(e) => {
+                        let mut d = d;
+                        d.fields.insert("status".into(), json!(e));
+                        app.ui.dialog = Some(d);
+                        Err(e)
+                    }
+                };
+            }
             if d.b("async") {
                 return app.confirm_pdf_import(page, if crop.is_empty() { "crop".into() } else { crop }, d.b("append"));
             }
