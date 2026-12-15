@@ -351,14 +351,14 @@ pub(crate) fn format_chars(s: &mut Session, attrs: &Value) -> Result<Value> {
     let cleared: Vec<String> = attrs.as_object().map(|o| o.iter().filter(|(_, v)| v.is_null()).map(|(k, _)| k.clone()).collect()).unwrap_or_default();
     let sets_font = a.font_family.is_some() || a.font_style.is_some() || cleared.iter().any(|k| k == "fontFamily" || k == "fontStyle");
     let targets = format_targets(s);
-    // A caret in text: the format is for the next typing. On an empty paragraph's hidden mark it
-    // also formats the mark right away, since the mark alone sets that line's height; typing there
+    // A caret in text: the format is for the next typing. In an empty story, or on an empty paragraph's hidden mark, it
+    // also formats the empty run or the mark right away, since the mark alone sets that line's height; typing there
     // still needs the typing format, as new text takes the format of the run before the caret
     // (the previous paragraph's mark).
     if let [t] = targets.as_slice()
         && t.range.is_empty()
         && let Some(at) = s.doc()?.selection.text
-        && let Some(on_mark) = s.doc()?.doc.text_story(t.story, t.cell).filter(|st| !st.is_empty()).map(|st| empty_para_mark(st, t.range.start))
+        && let Some(on_mark) = s.doc()?.doc.text_story(t.story, t.cell).map(|st| st.is_empty() || empty_para_mark(st, t.range.start))
     {
         let doc = s.doc()?.uid;
         let mut f = typing_format(s).cloned().unwrap_or(TypingFormat {

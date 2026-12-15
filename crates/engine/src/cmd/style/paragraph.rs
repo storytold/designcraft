@@ -162,6 +162,16 @@ mod application_inheritance_tests {
         s.execute("text.insert", &json!({"text": "w"})).unwrap();
         select(&mut s, &story, 2, 3);
         assert_eq!(attrs(&mut s)["chars"]["size"], 40.0);
+
+        // A later explicit choice wins over the style's clear, in an empty story too.
+        let (mut s, story) = setup("");
+        s.execute("style.character.create", &json!({"name": "Big", "chars": {"size": 40}})).unwrap();
+        select(&mut s, &story, 0, 0);
+        s.execute("style.character.apply", &json!({"name": "Big", "clearOverrides": true})).unwrap();
+        s.execute("type.char", &json!({"size": 18})).unwrap();
+        s.execute("text.insert", &json!({"text": "x"})).unwrap();
+        select(&mut s, &story, 0, 1);
+        assert_eq!(attrs(&mut s)["chars"]["size"], 18.0);
     }
 
     #[test]
