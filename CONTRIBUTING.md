@@ -17,8 +17,10 @@ starting a fix. If an open PR covers the change, coordinate there before startin
 ## Make your scope visible
 
 When taking on an issue, leave a short comment describing the part you are working on, or open a
-draft PR linked to the issue. For a change without an issue, open one first with the problem and
-proposed scope. Keep that comment or draft up to date if the scope changes or you stop working.
+draft PR linked to the issue. Keep that comment or draft up to date if the scope changes or you stop
+working. The rules for claims and duplicate pull requests are in
+[standards/claims.md](https://github.com/storytold/craft-contrib/blob/main/standards/claims.md).
 
-Link the issue from the PR and explain the resulting behavior and verification. Mark the draft
-ready for review when the change is complete and the quality gates in [AGENTS.md](AGENTS.md) pass.
+Link the related issue from the PR, if there is one, and explain the resulting behavior and
+verification. Mark the draft ready for review when the change is complete and the quality gates in
+[AGENTS.md](AGENTS.md) pass.
