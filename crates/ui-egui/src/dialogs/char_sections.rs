@@ -14,7 +14,7 @@ use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _, ShowContain
 use craft_ui_widgets::form::FieldGroup;
 use craft_ui_widgets::layout_components::{Row, Stack};
 use craft_ui_widgets::pickers::Select;
-use craft_ui_widgets::runtime::env::UnitKind;
+use craft_ui_widgets::runtime::env::{LengthUnits, UnitKind};
 use craft_ui_widgets::text::{NumberField, NumberPick, NumberValue, StepArrows, TextField, UnitPlacement};
 use egui::Ui;
 use serde_json::{Value, json};
@@ -54,7 +54,7 @@ fn number(ui: &mut Ui, d: &mut Dialog, cf: &CharFields, key: &str, spec: Spec<'_
         .step_arrows(StepArrows::Leading);
     // A points field reads a typed length in any unit ("5mm", "1p"), as the Leading field beside it does.
     match unit {
-        Some("pt") => field = field.unit_kind(UnitKind::Points),
+        Some("pt") => field = field.lengths(LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0)),
         Some(unit) => field = field.unit(unit),
         None => {}
     }
