@@ -1,7 +1,13 @@
-//! EPS: there's no general PostScript interpreter here, so a placed EPS shows (and prints)
-//! through a proxy, as InDesign does on screen: the file's TIFF preview when it has one, else the
-//! rectangles of a simple one drawn here (InDesign's QR codes), else a placeholder the size of its
-//! bounding box.
+//! EPS: a placed EPS is drawn from its PostScript. [`eps_pdf`] runs the program through
+//! craft-ps's interpreter and gives a one-page PDF of its bounding box, which the renderer and the
+//! PDF export draw as they draw a placed PDF (vectors stay vectors, CMYK and spot colours stay).
+//! An EPS whose program can't be run shows (and prints) through a proxy ([`eps_proxy`]): the
+//! file's TIFF preview when it has one that decodes, else the rectangles of a simple one drawn
+//! here (QR codes written by drawing applications), else a placeholder the size of its bounding
+//! box.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// The PostScript section and the TIFF preview (DOS EPS), read by craft-eps.
 fn sections(bytes: &[u8]) -> (&[u8], Option<&[u8]>) {
@@ -31,12 +37,14 @@ pub(crate) fn preview(bytes: &[u8]) -> Option<(&[u8], (u32, u32))> {
 
 /// Proxy pixel dimensions, without encoding the placeholder just to read its size.
 pub fn eps_pixel_size(bytes: &[u8]) -> Option<(u32, u32)> {
-    let (w, h) = eps_size(bytes)?;
-    Some(
-        preview(bytes)
-            .map(|(_, px)| px)
-            .unwrap_or_else(|| ((w * 2.0).round().clamp(2.0, 4000.0) as u32, (h * 2.0).round().clamp(2.0, 4000.0) as u32)),
-    )
+    let size = eps_size(bytes)?;
+    Some(preview(bytes).map_or_else(|| placeholder_pixels(size), |(_, px)| px))
+}
+
+/// The placeholder's pixel size for an EPS of `(w, h)` points: 2 pixels per point, each side
+/// within 2 to 4000 pixels.
+fn placeholder_pixels((w, h): (f64, f64)) -> (u32, u32) {
+    ((w * 2.0).round().clamp(2.0, 4000.0) as u32, (h * 2.0).round().clamp(2.0, 4000.0) as u32)
 }
 
 /// A browser-readable EPS preview. Keep the original TIFF for print exports (CMYK inks),
@@ -50,20 +58,38 @@ pub fn eps_png(bytes: &[u8]) -> Option<Vec<u8>> {
     encode_png(rgba)
 }
 
-/// The proxy for a placed EPS: (image bytes, its size in points). The TIFF preview when present,
-/// else a light grey placeholder with a cross, at 2 pixels per point.
+/// What an EPS proxy shows ([`eps_proxy_with_kind`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EpsProxyKind {
+    /// The file's TIFF preview.
+    Preview,
+    /// The rectangles of a simple program, drawn here.
+    Rectangles,
+    /// A grey placeholder with a cross.
+    Placeholder,
+}
+
+/// The proxy for a placed EPS whose PostScript can't be drawn: (image bytes, its size in points).
+/// The TIFF preview when it has one that decodes, else the rectangles of a simple program, else a
+/// light grey placeholder with a cross at 2 pixels per point.
 pub fn eps_proxy(bytes: &[u8]) -> Option<(Vec<u8>, (f64, f64))> {
+    eps_proxy_with_kind(bytes).map(|(proxy, size, _)| (proxy, size))
+}
+
+/// [`eps_proxy`] and what it shows.
+pub fn eps_proxy_with_kind(bytes: &[u8]) -> Option<(Vec<u8>, (f64, f64), EpsProxyKind)> {
     let (w, h) = eps_size(bytes)?;
-    if let Some((tiff, _)) = preview(bytes) {
-        return Some((tiff.to_vec(), (w, h)));
+    // A preview that doesn't decode would draw nothing at all: the placeholder says more.
+    if let Some((tiff, _)) = preview(bytes).filter(|(tiff, _)| crate::decode_rgba(tiff).is_some()) {
+        return Some((tiff.to_vec(), (w, h), EpsProxyKind::Preview));
     }
-    // Simple PostScript drawn here: InDesign's QR codes are coloured rectangles only.
+    // Simple PostScript drawn here: QR codes are coloured rectangles only.
     if let Some(bb) = bounding_box(bytes)
         && let Some(png) = render_rectangles(sections(bytes).0, bb)
     {
-        return Some((png, (w, h)));
+        return Some((png, (w, h), EpsProxyKind::Rectangles));
     }
-    let (pw, ph) = eps_pixel_size(bytes)?;
+    let (pw, ph) = placeholder_pixels((w, h));
     let mut img = image::RgbaImage::from_pixel(pw, ph, image::Rgba([228, 228, 228, 255]));
     // Diagonals and a border mark it as a stand-in.
     let n = pw.max(ph);
@@ -81,7 +107,71 @@ pub fn eps_proxy(bytes: &[u8]) -> Option<(Vec<u8>, (f64, f64))> {
         img.put_pixel(0, y, image::Rgba([150, 150, 150, 255]));
         img.put_pixel(pw - 1, y, image::Rgba([150, 150, 150, 255]));
     }
-    Some((encode_png(img)?, (w, h)))
+    Some((encode_png(img)?, (w, h), EpsProxyKind::Placeholder))
+}
+
+/// An EPS drawn from its PostScript ([`eps_pdf`]).
+#[derive(Debug)]
+pub struct EpsPdf {
+    /// A one-page PDF the size of the bounding box.
+    pub pdf: Arc<Vec<u8>>,
+    /// What the program asked for that wasn't drawn, in the interpreter's words.
+    pub warnings: Vec<String>,
+}
+
+/// Converted EPS files kept, and the most PDF bytes they hold together.
+const PDF_CACHE_ENTRIES: usize = 64;
+const PDF_CACHE_BYTES: usize = 256 << 20;
+
+/// A conversion, done or under way.
+type Conversion = Arc<OnceLock<Result<Arc<EpsPdf>, String>>>;
+
+/// Conversions by content (hash and length), and their keys from least to most recently used.
+#[derive(Default)]
+struct PdfCache {
+    map: HashMap<(u64, usize), Conversion>,
+    order: VecDeque<(u64, usize)>,
+}
+
+fn pdf_cache() -> &'static Mutex<PdfCache> {
+    static CACHE: OnceLock<Mutex<PdfCache>> = OnceLock::new();
+    CACHE.get_or_init(Mutex::default)
+}
+
+/// The EPS run through its PostScript with craft-ps's default limits, as a one-page PDF and the
+/// interpreter's warnings. Remembered by content, so the screen, thumbnails and every export
+/// convert an EPS once; a caller that asks while another converts the same file waits for that
+/// conversion. `Err` says why it can't be drawn: callers fall back to [`eps_proxy`].
+pub fn eps_pdf(bytes: &[u8]) -> Result<Arc<EpsPdf>, String> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    let key = (hasher.finish(), bytes.len());
+    let lock = || pdf_cache().lock().unwrap_or_else(PoisonError::into_inner);
+    let slot = {
+        let mut c = lock();
+        c.order.retain(|k| *k != key);
+        c.order.push_back(key);
+        c.map.entry(key).or_default().clone()
+    };
+    // Convert outside the lock: other EPS files keep drawing meanwhile.
+    let result = slot
+        .get_or_init(|| {
+            craft_ps::read::eps_to_pdf(bytes, craft_ps::read::Limits::default())
+                .map(|c| Arc::new(EpsPdf { pdf: Arc::new(c.pdf), warnings: c.warnings }))
+        })
+        .clone();
+    let mut c = lock();
+    let held = |slot: &Conversion| slot.get().and_then(|r| r.as_ref().ok()).map_or(0, |p| p.pdf.len());
+    let mut bytes_held: usize = c.map.values().map(held).sum();
+    while (c.order.len() > PDF_CACHE_ENTRIES || bytes_held > PDF_CACHE_BYTES) && c.order.front().is_some_and(|k| *k != key) {
+        if let Some(oldest) = c.order.pop_front()
+            && let Some(slot) = c.map.remove(&oldest)
+        {
+            bytes_held = bytes_held.saturating_sub(held(&slot));
+        }
+    }
+    result
 }
 
 fn encode_png(img: image::RgbaImage) -> Option<Vec<u8>> {

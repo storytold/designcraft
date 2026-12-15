@@ -611,34 +611,31 @@ mod eps_tests {
     use super::*;
     use craft_pdf::syntax::object::Name;
 
-    #[test]
-    fn eps_tiff_preview_keeps_cmyk_inks_in_pdf() {
-        let pixels = vec![0u8, 0, 0, 255, 0, 255, 255, 0];
-        let mut tiff = Vec::new();
-        tiff::encoder::TiffEncoder::new(std::io::Cursor::new(&mut tiff))
-            .unwrap()
-            .write_image::<tiff::encoder::colortype::CMYK8>(2, 1, &pixels)
-            .unwrap();
-        let ps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 2 1\n%%EOF\n";
+    /// A DOS EPS: `ps` with `tiff` as its preview.
+    fn dos_eps(ps: &[u8], tiff: &[u8]) -> Vec<u8> {
         let mut eps = vec![0xC5, 0xD0, 0xD3, 0xC6];
         for value in [30usize, ps.len(), 0, 0, 30 + ps.len(), tiff.len()] {
             eps.extend((value as u32).to_le_bytes());
         }
         eps.extend([0xFF, 0xFF]);
         eps.extend_from_slice(ps);
-        eps.extend_from_slice(&tiff);
-        assert_eq!(designcraft_images::eps_proxy(&eps).unwrap().0, tiff);
+        eps.extend_from_slice(tiff);
+        eps
+    }
+
+    /// A document with `eps` placed at its `size` in points, scaled by 100.
+    fn placed_eps(eps: Vec<u8>, size: (f64, f64)) -> Document {
         let mut doc = Document::new(&designcraft_doc::build::NewDocument::default());
         let aid = AssetId(doc.alloc());
         doc.assets.insert(
             aid,
             Arc::new(designcraft_doc::Asset {
                 id: aid,
-                name: "cmyk.eps".into(),
+                name: "art.eps".into(),
                 mime: "application/postscript".into(),
                 link: None,
                 data: designcraft_doc::AssetData::embedded(eps),
-                pixels: Some((2, 1)),
+                pixels: None,
                 page: 0,
                 ..Default::default()
             }),
@@ -647,12 +644,12 @@ mod eps_tests {
             designcraft_doc::ItemId(doc.alloc()),
             doc.default_layer(),
             designcraft_doc::Shape::Rectangle,
-            designcraft_geom::shapes::rectangle(Rect::new(72.0, 72.0, 272.0, 172.0)),
+            designcraft_geom::shapes::rectangle(Rect::new(72.0, 72.0, 72.0 + size.0 * 100.0, 72.0 + size.1 * 100.0)),
         );
         item.content = Content::Graphic(designcraft_doc::Graphic {
             layer_options: None,
             asset: aid,
-            size: (2.0, 1.0),
+            size,
             xf: Affine::translate((72.0, 72.0)) * Affine::scale(100.0),
             auto_fit: Default::default(),
             fit_align: 4,
@@ -662,18 +659,66 @@ mod eps_tests {
             fill: Default::default(),
         });
         doc.insert_item(designcraft_doc::SpreadRef::Doc(0), item, None).unwrap();
+        doc
+    }
+
+    /// The decoded streams of `pdf` whose `/Subtype` is `subtype`.
+    fn streams(pdf: &craft_pdf::syntax::Pdf, subtype: &str) -> Vec<(Option<String>, Vec<u8>)> {
+        pdf.objects()
+            .into_iter()
+            .filter_map(|o| o.into_stream())
+            .filter(|s| s.dict().get::<Name>("Subtype").is_some_and(|n| n.as_str() == subtype))
+            .map(|s| (s.dict().get::<Name>("ColorSpace").map(|n| n.as_str().to_string()), s.decoded().unwrap().into_owned()))
+            .collect()
+    }
+
+    /// An EPS whose PostScript can't be run prints its TIFF preview, CMYK inks kept, and the
+    /// export says so.
+    #[test]
+    fn eps_tiff_preview_keeps_cmyk_inks_in_pdf() {
+        let pixels = vec![0u8, 0, 0, 255, 0, 255, 255, 0];
+        let mut tiff = Vec::new();
+        tiff::encoder::TiffEncoder::new(std::io::Cursor::new(&mut tiff))
+            .unwrap()
+            .write_image::<tiff::encoder::colortype::CMYK8>(2, 1, &pixels)
+            .unwrap();
+        // The program fails before it paints anything.
+        let eps = dos_eps(b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 2 1\n1 0 div\n%%EOF\n", &tiff);
+        assert_eq!(designcraft_images::eps_proxy(&eps).unwrap().0, tiff);
+        let doc = placed_eps(eps, (2.0, 1.0));
+        for standard in [Standard::None, Standard::PdfX4] {
+            let report = export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard, ..Default::default() }).unwrap();
+            assert!(
+                report.warnings.len() == 1 && report.warnings[0].starts_with("art.eps:") && report.warnings[0].contains("preview"),
+                "{:?}",
+                report.warnings
+            );
+            let pdf = craft_pdf::syntax::Pdf::new(report.bytes).unwrap();
+            assert_eq!(streams(&pdf, "Image"), vec![(Some("DeviceCMYK".to_string()), pixels.clone())], "{standard:?}");
+        }
+    }
+
+    /// An EPS prints from its PostScript as vectors, its inks kept, not from its preview.
+    #[test]
+    fn eps_postscript_prints_as_vectors() {
+        let ps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 100\n%%EndComments\n0 1 1 0 setcmykcolor\nnewpath 50 50 40 0 360 arc closepath fill\n%%EOF\n";
+        let mut tiff = Vec::new();
+        tiff::encoder::TiffEncoder::new(std::io::Cursor::new(&mut tiff))
+            .unwrap()
+            .write_image::<tiff::encoder::colortype::RGB8>(1, 1, &[0, 0, 255])
+            .unwrap();
+        let doc = placed_eps(dos_eps(ps, &tiff), (100.0, 100.0));
         for standard in [Standard::None, Standard::PdfX4] {
             let report = export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard, ..Default::default() }).unwrap();
             assert!(report.warnings.is_empty(), "{:?}", report.warnings);
             let pdf = craft_pdf::syntax::Pdf::new(report.bytes).unwrap();
-            let images: Vec<_> = pdf
-                .objects()
-                .into_iter()
-                .filter_map(|o| o.into_stream())
-                .filter(|s| s.dict().get::<Name>("Subtype").is_some_and(|n| n.as_str() == "Image"))
-                .map(|s| (s.dict().get::<Name>("ColorSpace").unwrap().as_str().to_string(), s.decoded().unwrap().into_owned()))
-                .collect();
-            assert_eq!(images, vec![("DeviceCMYK".to_string(), pixels.clone())], "{standard:?}");
+            assert!(streams(&pdf, "Image").is_empty(), "no image: {standard:?}");
+            // The disc: curves filled in CMYK, in a form drawn from the page.
+            let curves_in_cmyk = streams(&pdf, "Form").iter().any(|(_, content)| {
+                let ops: Vec<&[u8]> = content.split(|b| b.is_ascii_whitespace()).collect();
+                ops.contains(&&b"c"[..]) && ops.contains(&&b"k"[..])
+            });
+            assert!(curves_in_cmyk, "{standard:?}");
         }
     }
 

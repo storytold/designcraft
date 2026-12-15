@@ -106,14 +106,23 @@ impl Exporter<'_> {
             self.images.insert(id, None);
             return None;
         };
-        // Use the same EPS preview as the renderer, preserving CMYK TIFF inks below. The
-        // content cache is keyed on the bytes actually converted, so equal previews share one.
+        // An EPS whose PostScript can't be run ([`Self::graphic_placed_pdf`]) goes in as the
+        // same proxy as the renderer draws, preserving CMYK TIFF inks below. The content cache is
+        // keyed on the bytes actually converted, so equal previews share one.
         let data = if designcraft_images::is_eps(&source) {
-            let Some((proxy, _)) = designcraft_images::eps_proxy(&source) else {
+            let Some((proxy, _, kind)) = designcraft_images::eps_proxy_with_kind(&source) else {
                 self.warn(format!("image `{}` could not be decoded and was skipped", asset.name));
                 self.images.insert(id, None);
                 return None;
             };
+            if let Err(why) = designcraft_images::eps_pdf(&source) {
+                let instead = match kind {
+                    designcraft_images::EpsProxyKind::Preview => "its low-resolution preview was exported instead",
+                    designcraft_images::EpsProxyKind::Rectangles => "its rectangles were exported as an image instead",
+                    designcraft_images::EpsProxyKind::Placeholder => "it has no usable preview, so a grey placeholder was exported instead",
+                };
+                self.warn(format!("{}: the EPS's PostScript could not be drawn ({why}); {instead}", asset.name));
+            }
             Arc::new(proxy)
         } else {
             source
@@ -294,11 +303,22 @@ impl Exporter<'_> {
         true
     }
 
-    /// A placed PDF goes in as vectors (the page as a form XObject). `false` when `g` is not one.
+    /// A placed PDF goes in as vectors (the page as a form XObject), and so does an EPS, through
+    /// the one-page PDF its PostScript paints. `false` when `g` is neither, or an EPS whose
+    /// PostScript can't be run (it goes in as its proxy image).
     fn graphic_placed_pdf(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic, hidden: Option<&[String]>) -> bool {
         let doc = self.doc;
         let Some(asset) = doc.assets.get(&g.asset) else { return false };
-        let Some((bytes, _, proxied)) = self.asset_output(g.asset) else { return false };
+        let Some((mut bytes, _, proxied)) = self.asset_output(g.asset) else { return false };
+        // An EPS has no layers and one page, the size of its bounding box.
+        let (mut hidden, mut page) = (hidden, asset.page as usize);
+        if !proxied && designcraft_images::is_eps(&bytes) {
+            let Ok(converted) = designcraft_images::eps_pdf(&bytes) else { return false };
+            for warning in &converted.warnings {
+                self.warn(format!("{}: part of the EPS was not drawn ({warning})", asset.name));
+            }
+            (bytes, hidden, page) = (converted.pdf.clone(), None, 0);
+        }
         // A PDF by its bytes; a proxy (a raster) by the asset's type.
         if !(if proxied { asset.mime == "application/pdf" } else { bytes.starts_with(b"%PDF") }) {
             return false;
@@ -355,7 +375,7 @@ impl Exporter<'_> {
         };
         match placed {
             // krilla would fail the whole export at the end on a page the PDF doesn't have.
-            Some((_, pages)) if asset.page as usize >= pages => {
+            Some((_, pages)) if page >= pages => {
                 self.warn(format!("{}: the placed PDF has no page {}", asset.name, u64::from(asset.page) + 1));
             }
             Some((placed, _)) => {
@@ -366,7 +386,7 @@ impl Exporter<'_> {
                     s.push_clip_path(clip, &FillRule::NonZero);
                 }
                 s.push_transform(&tf(Affine::translate((-l * page_w, -t * page_h))));
-                s.draw_pdf_page(&placed, size, asset.page as usize);
+                s.draw_pdf_page(&placed, size, page);
                 s.pop();
                 if clip.is_some() {
                     s.pop();

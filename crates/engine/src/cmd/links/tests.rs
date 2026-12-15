@@ -434,7 +434,8 @@ fn eps_web_exports_convert_tiff_and_skip_bad_used_assets() {
     let png = super::super::file::base64_decode(encoded);
     assert!(png.starts_with(b"\x89PNG"));
     assert_eq!(designcraft_render::image_size(&png), Some((2, 2)));
-    assert_eq!(designcraft_render::decode_pixmap(&png).unwrap().data()[0], designcraft_render::decode_pixmap(&bytes).unwrap().data()[0]);
+    let preview = designcraft_images::eps_proxy(&bytes).unwrap().0;
+    assert_eq!(designcraft_render::decode_pixmap(&png).unwrap().data()[0], designcraft_render::decode_pixmap(&preview).unwrap().data()[0]);
     let result = s.execute("file.exportEpub", &json!({})).unwrap();
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(super::super::file::base64_decode(result["base64"].as_str().unwrap()))).unwrap();
     let mut image = Vec::new();
@@ -558,7 +559,8 @@ fn eps_source_exports_preview_to_pdf_html_and_epub_without_editing_document() {
     use hayro_syntax::object::Name;
     use std::io::Read;
 
-    let source = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 20 10\n%%EOF\n";
+    // A program that fails before it paints: every export uses the proxy.
+    let source = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 20 10\n1 0 div\n%%EOF\n";
     let proxy = designcraft_images::eps_proxy(source).unwrap().0;
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
@@ -577,7 +579,8 @@ fn eps_source_exports_preview_to_pdf_html_and_epub_without_editing_document() {
     .unwrap();
     let before = s.doc().unwrap().doc.clone();
     let result = s.execute("file.exportPdf", &json!({})).unwrap();
-    assert!(result["warnings"].as_array().unwrap().is_empty(), "{:?}", result["warnings"]);
+    let warnings = result["warnings"].as_array().unwrap();
+    assert!(warnings.len() == 1 && warnings[0].as_str().unwrap().starts_with("logo.eps:"), "the export says the proxy printed: {warnings:?}");
     let pdf = hayro_syntax::Pdf::new(super::super::file::base64_decode(result["base64"].as_str().unwrap())).unwrap();
     assert_eq!(
         pdf.objects()

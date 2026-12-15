@@ -10,10 +10,9 @@ pub fn decode_pixmap(bytes: &[u8]) -> Option<Pixmap> {
 const VECTOR_SIDE: u32 = 3000;
 
 /// About how many bytes [`decode_pixmap_page`] of `bytes` takes, with its smaller levels (a third
-/// more): PDF pages and SVGs at [`VECTOR_SIDE`] pixels on the longer side, an EPS without a
-/// preview at up to 8 pixels per point and 4000 pixels on the longer side (as its PostScript is
-/// drawn) or at its placeholder's size when that is larger, other images and previews at their
-/// pixel size. 0 when the size can't be read.
+/// more): PDF pages and SVGs at [`VECTOR_SIDE`] pixels on the longer side, an EPS at the largest
+/// size it may be drawn at (its PostScript's PDF page or its proxy), other images at their pixel
+/// size. 0 when the size can't be read.
 #[cfg(test)]
 pub(crate) fn decoded_bytes(bytes: &[u8], page: u32) -> usize {
     decode_sizes(bytes, page).0
@@ -44,12 +43,13 @@ fn drawn_size(bytes: &[u8], page: u32) -> Option<(f64, f64)> {
     };
     if designcraft_images::is_eps(bytes) {
         image_size(bytes).zip(designcraft_images::eps_size(bytes)).map(|((pw, ph), (w, h))| {
-            // Without a preview, the pixel size is the 2 pixels per point placeholder's. The
-            // PostScript may be drawn instead, at another size: count the larger of the two.
+            // Which of these is drawn is known only once the PostScript has run: its PDF page, as
+            // a placed PDF is drawn; else the preview's pixels (`image_size`), the rectangles of a
+            // simple program at up to 8 pixels per point and 4000 pixels, or the 2 pixels per
+            // point placeholder. Count the largest.
             let placeholder = ((w * 2.0).round().clamp(2.0, 4000.0), (h * 2.0).round().clamp(2.0, 4000.0));
-            let px = (pw as f64, ph as f64);
-            let rendered = drawn((w, h), 4000.0, 8.0);
-            if px == placeholder && rendered.0 * rendered.1 > px.0 * px.1 { rendered } else { px }
+            let candidates = [(pw as f64, ph as f64), drawn((w, h), VECTOR_SIDE as f64, 8.0), drawn((w, h), 4000.0, 8.0), placeholder];
+            candidates.into_iter().fold((0.0, 0.0), |a: (f64, f64), b| if b.0 * b.1 > a.0 * a.1 { b } else { a })
         })
     } else if is_pdf(bytes) {
         // As render_pdf_page scales: at most 8 times the page size.
@@ -63,8 +63,16 @@ fn drawn_size(bytes: &[u8], page: u32) -> Option<(f64, f64)> {
 
 /// [`decode_pixmap`] for page `page` of a PDF (other formats have one page).
 pub fn decode_pixmap_page(bytes: &[u8], page: u32) -> Option<Pixmap> {
-    // Documents retain the EPS source; only display its TIFF preview or placeholder.
-    let proxy = if designcraft_images::is_eps(bytes) { Some(designcraft_images::eps_proxy(bytes)?.0) } else { None };
+    // Documents retain the EPS source. It is drawn from its PostScript, as the one-page PDF the
+    // interpreter writes; one whose program can't be run shows its proxy.
+    let eps = designcraft_images::is_eps(bytes);
+    if eps
+        && let Ok(converted) = designcraft_images::eps_pdf(bytes)
+        && let Some(pm) = render_pdf_page(&converted.pdf, 0, VECTOR_SIDE)
+    {
+        return Some(pm);
+    }
+    let proxy = if eps { Some(designcraft_images::eps_proxy(bytes)?.0) } else { None };
     let bytes = proxy.as_deref().unwrap_or(bytes);
     if is_pdf(bytes) {
         return render_pdf_page(bytes, page as usize, VECTOR_SIDE);
