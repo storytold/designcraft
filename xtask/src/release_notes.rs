@@ -65,7 +65,8 @@ pub fn run(root: &Path, args: &[&str]) -> Result<(), String> {
     let to_main = resolve_main(root, &to)?;
     let range = format!("{from_main}..{to_main}");
 
-    let subjects = git(root, &["log", "--format=%s", &range])?;
+    // Topological order: a revert is paired by its place in history, which date order can put wrong across branches.
+    let subjects = git(root, &["log", "--topo-order", "--format=%s", &range])?;
     let numbers = pr_numbers(subjects.lines());
     let prs = fetch_prs(&repo, &numbers)?;
     let highlights = highlights(&git(root, &["diff", &from_main, &to_main, "--", "ROADMAP.md"])?);
