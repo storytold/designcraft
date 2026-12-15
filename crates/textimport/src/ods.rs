@@ -14,8 +14,19 @@ fn cell_display(cell: &craft_ods::Cell) -> String {
         cell.text.clone()
     } else {
         match cell.value_type {
-            Some(craft_ods::ValueType::Float | craft_ods::ValueType::Percentage | craft_ods::ValueType::Currency) => match cell.value() {
+            Some(craft_ods::ValueType::Float | craft_ods::ValueType::Currency) => match cell.value() {
                 Some(craft_ods::Value::Number(n)) => crate::xlsx::general(n),
+                _ => cell.raw.clone().unwrap_or_default(),
+            },
+            Some(craft_ods::ValueType::Percentage) => match cell.value() {
+                Some(craft_ods::Value::Number(n)) => format!("{}%", crate::xlsx::general(n * 100.0)),
+                _ => cell.raw.clone().unwrap_or_default(),
+            },
+            Some(craft_ods::ValueType::Time) => match cell.value() {
+                Some(craft_ods::Value::Number(days)) if (0.0..1e9).contains(&days) => {
+                    let secs = (days * 86_400.0).round() as u64;
+                    format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+                }
                 _ => cell.raw.clone().unwrap_or_default(),
             },
             Some(craft_ods::ValueType::Boolean) => match cell.value() {
@@ -23,7 +34,7 @@ fn cell_display(cell: &craft_ods::Cell) -> String {
                 Some(craft_ods::Value::Bool(false)) => "FALSE".into(),
                 _ => cell.raw.clone().unwrap_or_default(),
             },
-            Some(craft_ods::ValueType::String | craft_ods::ValueType::Date | craft_ods::ValueType::Time) => cell.raw.clone().unwrap_or_default(),
+            Some(craft_ods::ValueType::String | craft_ods::ValueType::Date) => cell.raw.clone().unwrap_or_default(),
             Some(craft_ods::ValueType::Void | craft_ods::ValueType::Error) | None => String::new(),
         }
     };
@@ -53,7 +64,8 @@ fn used_bounds(cells: &[(usize, usize, String)], merges: &[craft_ods::Range]) ->
     bounds
 }
 
-/// Validates and clips merged ranges to the kept grid in `O(nrows * ncols)`, clearing any covered
+/// Validates and clips merged ranges to the kept grid in `O(nrows * ncols)` for the merges it keeps
+/// (a merge skipped for overlapping costs up to the size of its own rectangle), clearing any covered
 /// positions in `rows` so covered cells stay empty as `Table` expects.
 fn collect_merges(sheet_merges: &[craft_ods::Range], r0: usize, c0: usize, rows: &mut [Vec<String>]) -> (Vec<(usize, usize, u32, u32)>, bool) {
     let nrows = rows.len();
@@ -374,6 +386,24 @@ mod tests {
             Err(ImportError::Unsupported(msg)) => assert!(msg.contains("password-protected"), "{msg}"),
             other => panic!("expected Unsupported error for encrypted ods, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn percentage_and_time_cells_without_a_paragraph_show_as_percent_and_time_of_day() {
+        let bytes = ods_with_tables(
+            r#"
+            <table:table table:name="Typed">
+              <table:table-row>
+                <table:table-cell office:value-type="percentage" office:value="0.25"/>
+                <table:table-cell office:value-type="time" office:time-value="PT01H30M05S"/>
+              </table:table-row>
+            </table:table>
+            "#,
+        );
+        let imp = import(&bytes).unwrap();
+        let t = imp.story.tables.values().next().expect("a table");
+        assert_eq!(t.cell(0, 0).unwrap().text.text, "25%");
+        assert_eq!(t.cell(0, 1).unwrap().text.text, "01:30:05");
     }
 
     #[test]
