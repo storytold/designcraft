@@ -1,4 +1,7 @@
-use super::{DesignApp, UiRequest, Value, canvas, dialogs, json, menus};
+use super::{DesignApp, UiRequest, Value, canvas, dialogs, json, menus, now_ms};
+
+/// How long a status line is left alone by the history notice after it was set.
+const STATUS_HOLD_MS: f64 = 5000.0;
 
 /// The status line, once per session, when the history budget first releases older Undo steps.
 const HISTORY_TRIMMED: &str = "Older Undo steps were released to keep memory in check";
@@ -41,7 +44,6 @@ impl DesignApp {
         {
             p.entry("spread").or_insert(json!(spread));
         }
-        let status_before = self.ui.status.clone();
         let r = self.session.execute(id, &params).map_err(|e| e.to_string());
         self.after_engine();
         // Where a save or an open gave the document its file, that path is resolved once here, in
@@ -108,24 +110,53 @@ impl DesignApp {
             dialog.fields.remove("_fonts");
         }
         // After the run's own status: a command that failed, or said something, keeps its line.
-        self.announce_history_trim(r.is_ok() && self.ui.status == status_before);
+        self.announce_history_trim();
         r
     }
 
     /// The first time the history budget releases older Undo steps (this document's or another open
     /// document's), say so in the status bar, which is a live region. Once per session: typing on
-    /// past the budget stays silent. The notice never takes the place of a status line a command
-    /// just set, an error above all: it waits, and `replace` says whether the status bar may be
-    /// written over now (a command that succeeded without saying anything). Without it the notice
-    /// waits for an empty status bar. Writing the line does not use the notice up: it stays
-    /// pending until the status bar has drawn it ([`Self::history_trim_drawn`]), so a line that
-    /// something else wrote over in the meantime is said again by the next quiet command.
-    pub(crate) fn announce_history_trim(&mut self, replace: bool) {
+    /// past the budget stays silent. The status bar has no severity, so the notice treats every
+    /// line as news for [`STATUS_HOLD_MS`] after it was set (an error above all) and writes only
+    /// over an empty line or one older than that. Until then it stays pending: one flag and one
+    /// wake-up per blocking line, never a queue. Writing the line does not use the notice up: it
+    /// stays pending until the status bar has drawn it ([`Self::history_trim_drawn`]), so a line
+    /// that something else wrote over in the meantime is said again once that line has aged.
+    /// A status line replaced more often than every [`STATUS_HOLD_MS`] keeps the notice pending for
+    /// as long as that goes on: there is no upper bound. Called after every action and every frame,
+    /// so edits that bypass [`Self::run`] are found too.
+    pub(crate) fn announce_history_trim(&mut self) {
         if self.session.take_history_trimmed() && !self.ui.history_trim_told {
             self.ui.history_trim_pending = true;
         }
-        if self.ui.history_trim_pending && (replace || self.ui.status.is_empty()) {
-            self.status(crate::i18n::tr(&self.ui.language, HISTORY_TRIMMED));
+        // Lines written straight into `ui.status` (control channel, panels) are first seen here.
+        if self.ui.status != self.ui.status_noted {
+            self.ui.status_noted.clone_from(&self.ui.status);
+            self.ui.status_since_ms = now_ms();
+        }
+        if !self.ui.history_trim_pending {
+            return;
+        }
+        let notice = crate::i18n::tr(&self.ui.language, HISTORY_TRIMMED);
+        if self.ui.status == notice {
+            return;
+        }
+        let now = now_ms();
+        let deadline = self.ui.status_since_ms + STATUS_HOLD_MS;
+        if self.ui.status.is_empty() || now >= deadline {
+            self.ui.history_trim_wake_ms = None;
+            self.status(notice);
+        } else if self.ui.history_trim_wake_ms != Some(deadline)
+            && let Some(ctx) = &self.egui_ctx
+        {
+            // Once per blocking line, not per frame: asked again only when another line takes its place.
+            self.ui.history_trim_wake_ms = Some(deadline);
+            // A little late rather than early: a wake just before the deadline would find the line still held.
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((deadline - now + 50.0) / 1000.0));
+            #[cfg(test)]
+            {
+                self.ui.history_wake_requests += 1;
+            }
         }
     }
 
@@ -199,6 +230,18 @@ mod history_trim_tests {
         }
     }
 
+    /// The status line has been up for longer than the notice leaves it alone.
+    fn age_status(app: &mut DesignApp) {
+        app.ui.status_since_ms = now_ms() - STATUS_HOLD_MS - 1.0;
+    }
+
+    /// Typing that reaches the session without `run`, as the canvas does.
+    fn type_outside_run(app: &mut DesignApp, n: usize) {
+        for _ in 0..n {
+            app.session.execute("text.insert", &json!({"text": "x"})).unwrap();
+        }
+    }
+
     fn one_step(app: &DesignApp, sid: designcraft_doc::StoryId) -> usize {
         app.session.active().unwrap().doc.story(sid).unwrap().owned_bytes()
     }
@@ -227,12 +270,98 @@ mod history_trim_tests {
         // Typing and pointer tools reach the session without `run`: the per-frame poll finds the flag.
         let (mut app, _) = app_with_story();
         app.session.set_history_budget(1);
-        for _ in 0..3 {
-            app.session.execute("text.insert", &json!({"text": "x"})).unwrap();
-        }
+        type_outside_run(&mut app, 3);
         assert_eq!(app.ui.status, "");
-        app.announce_history_trim(false);
+        app.announce_history_trim();
         assert_eq!(app.ui.status, HISTORY_TRIMMED);
+    }
+
+    #[test]
+    fn typing_outside_run_over_an_old_status_says_the_notice_once() {
+        let (mut app, _) = app_with_story();
+        app.session.set_history_budget(1);
+        app.status("Saved");
+        app.announce_history_trim();
+        age_status(&mut app);
+        type_outside_run(&mut app, 3);
+        app.announce_history_trim();
+        assert_eq!(app.ui.status, HISTORY_TRIMMED, "an old line is not a reason to stay silent");
+        app.history_trim_drawn(HISTORY_TRIMMED);
+        app.status("Something else");
+        age_status(&mut app);
+        type_outside_run(&mut app, 5);
+        app.announce_history_trim();
+        assert_eq!(app.ui.status, "Something else", "said once");
+    }
+
+    #[test]
+    fn a_fresh_message_keeps_its_line_until_it_has_aged() {
+        let (mut app, _) = app_with_story();
+        app.session.set_history_budget(1);
+        type_outside_run(&mut app, 3);
+        // An error, a line written straight into the status (control channel), and a typed key.
+        app.status_error("Save", "disk full");
+        let error = app.ui.status.clone();
+        app.announce_history_trim();
+        assert_eq!(app.ui.status, error);
+        assert!(app.ui.history_trim_pending, "the notice waits");
+        type_outside_run(&mut app, 3);
+        app.announce_history_trim();
+        type_keys(&mut app, 3);
+        assert_eq!(app.ui.status, error, "typing on does not write over a fresh error");
+        app.ui.status = "Written by the control channel".into();
+        app.announce_history_trim();
+        type_keys(&mut app, 1);
+        assert_eq!(app.ui.status, "Written by the control channel", "a line not set through `status` is fresh too");
+        // Once the line has aged, the notice takes it, and only once.
+        age_status(&mut app);
+        app.announce_history_trim();
+        assert_eq!(app.ui.status, HISTORY_TRIMMED);
+        app.history_trim_drawn(HISTORY_TRIMMED);
+        assert!(app.ui.history_trim_told && !app.ui.history_trim_pending);
+        app.status("Something else");
+        age_status(&mut app);
+        type_keys(&mut app, 5);
+        assert_eq!(app.ui.status, "Something else");
+    }
+
+    /// A blocked notice asks the framework to wake the app once for the line that blocks it, not
+    /// at every frame, and an app with nothing pending asks for nothing.
+    #[test]
+    fn the_notice_asks_for_a_wake_up_once_per_blocking_line_and_idle_asks_for_none() {
+        let (mut app, _) = app_with_story();
+        app.session.set_history_budget(1);
+        let mut h = crate::test_window::open(app, egui::vec2(1200.0, 700.0));
+        h.run_steps(5);
+        assert_eq!(h.state().app.ui.history_wake_requests, 0, "nothing pending, nothing asked");
+        h.state_mut().app.status("Exported 4 files");
+        h.run_steps(5);
+        assert_eq!(h.state().app.ui.history_wake_requests, 0, "a status line alone asks for nothing");
+        for _ in 0..3 {
+            h.state_mut().app.session.execute("text.insert", &json!({"text": "x"})).unwrap();
+        }
+        h.run_steps(20);
+        assert!(h.state().app.ui.history_trim_pending && h.state().app.ui.status == "Exported 4 files");
+        assert_eq!(h.state().app.ui.history_wake_requests, 1, "one wake-up for the line that blocks it, over 20 frames");
+        h.state_mut().app.status("Another line");
+        h.run_steps(20);
+        assert_eq!(h.state().app.ui.history_wake_requests, 2, "a new blocking line asks once more");
+        age_status(&mut h.state_mut().app);
+        h.run_steps(5);
+        assert!(h.state().app.ui.history_trim_told, "the notice came once the line had aged and was drawn");
+        h.run_steps(20);
+        assert_eq!(h.state().app.ui.history_wake_requests, 2, "told, so idle again");
+    }
+
+    #[test]
+    fn runs_without_a_trim_leave_the_status_and_the_notice_state_alone() {
+        let (mut app, _) = app_with_story();
+        app.status("Saved");
+        age_status(&mut app);
+        type_keys(&mut app, 20);
+        app.announce_history_trim();
+        assert_eq!(app.ui.status, "Saved");
+        assert!(!app.ui.history_trim_pending && !app.ui.history_trim_told);
     }
 
     /// A control-channel edit trims the history and a linked-file check ends in the same tick: the
@@ -255,7 +384,11 @@ mod history_trim_tests {
         h.run_steps(2);
         assert_eq!(h.state().app.ui.status, link_notice, "the link notice is kept");
         assert!(!said(&h) && !h.state().app.ui.history_trim_told, "the release was never on screen, so it is not used up");
-        // The next trim, from a command with nothing to say, says it.
+        // The next trim, from a command with nothing to say, says it once the link notice has aged.
+        h.state_mut().app.run("text.insert", json!({"text": "x"})).unwrap();
+        h.run_steps(2);
+        assert_eq!(h.state().app.ui.status, link_notice, "a fresh line is not written over");
+        age_status(&mut h.state_mut().app);
         h.state_mut().app.run("text.insert", json!({"text": "x"})).unwrap();
         h.run_steps(2);
         assert!(said(&h), "the status bar shows the release");
@@ -274,16 +407,17 @@ mod history_trim_tests {
         let (mut app, _) = app_with_story();
         app.session.set_history_budget(1);
         // The budget released steps, then a command fails: the error is what the status bar shows.
-        for _ in 0..3 {
-            app.session.execute("text.insert", &json!({"text": "x"})).unwrap();
-        }
+        type_outside_run(&mut app, 3);
         let err = app.run("no.such.command", json!({})).unwrap_err();
         assert_eq!(app.ui.status, err, "the error is not overwritten");
         assert!(!app.ui.history_trim_told, "and the notice has not been used up");
         // The frame poll leaves a status line alone as well.
-        app.announce_history_trim(false);
+        app.announce_history_trim();
         assert_eq!(app.ui.status, err);
-        // The next command that succeeds without a status line of its own says it, once.
+        type_keys(&mut app, 1);
+        assert_eq!(app.ui.status, err, "a command that succeeds does not write over a fresh error either");
+        // Once the error has aged, the next command that says nothing of its own gets the notice, once.
+        age_status(&mut app);
         type_keys(&mut app, 1);
         assert_eq!(app.ui.status, HISTORY_TRIMMED);
         app.history_trim_drawn(HISTORY_TRIMMED);

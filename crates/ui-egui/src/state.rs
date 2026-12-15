@@ -427,6 +427,19 @@ pub struct UiState {
     /// it may use, and is written again if its line was replaced before the bar drew it.
     #[serde(skip)]
     pub history_trim_pending: bool,
+    /// The status line as the last poll saw it, and when it was first seen (`now_ms`): how long
+    /// the line has been up, which says whether the trim notice may take its place.
+    #[serde(skip)]
+    pub status_noted: String,
+    #[serde(skip)]
+    pub status_since_ms: f64,
+    /// When the blocked notice asked to be woken (`now_ms`), so it asks once per blocking line.
+    #[serde(skip)]
+    pub history_trim_wake_ms: Option<f64>,
+    /// Repaint requests the blocked notice made, to count them in tests.
+    #[cfg(test)]
+    #[serde(skip)]
+    pub history_wake_requests: usize,
     #[serde(skip)]
     pub dialog: Option<dialogs::Dialog>,
     #[serde(skip)]
@@ -548,6 +561,11 @@ impl Default for UiState {
             status: String::new(),
             history_trim_told: false,
             history_trim_pending: false,
+            status_noted: String::new(),
+            status_since_ms: 0.0,
+            history_trim_wake_ms: None,
+            #[cfg(test)]
+            history_wake_requests: 0,
             dialog: None,
             palette: None,
             flyout: None,
