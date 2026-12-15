@@ -127,10 +127,11 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         app.ui.dialog = Some(crate::dialogs::Dialog::new("cmd:math.insert", json!({"id": one.0, "latex": latex, "size": size.to_string()})));
         return;
     }
-    // Move Pages to Document…: the page in view, to the next open document.
+    // Move Pages to Document…: the page in view, to the first other open document. With a parent
+    // spread in view there is no page in view: the form opens with the pages left to type.
     if params.is_null() && id == crate::dialogs::MOVE_PAGES_TO_DOCUMENT {
-        let page = crate::canvas::current_page(app).unwrap_or(0);
-        crate::dialogs::open_move_pages_to_document(app, vec![page]);
+        let pages: Vec<usize> = crate::canvas::current_page(app).into_iter().collect();
+        crate::dialogs::open_move_pages_to_document(app, pages);
         return;
     }
     if params.is_null()

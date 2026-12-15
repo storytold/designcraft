@@ -1,5 +1,7 @@
+use std::sync::Arc;
+
 use designcraft_color::{Color, Swatch};
-use designcraft_doc::{CharAttrs, Document, LayerId, Margins, ParaFormat, ParagraphStyle, SpreadRef};
+use designcraft_doc::{CharAttrs, CharacterStyle, Document, Guide, LayerId, Margins, Orientation, ParaAttrs, ParaFormat, ParagraphStyle, SpreadRef};
 use designcraft_geom::Rect;
 use serde_json::json;
 
@@ -112,6 +114,47 @@ fn moving_every_page_is_refused_but_copying_them_is_not() {
     assert!(s.documents().iter().zip(&before).all(|(st, d)| std::sync::Arc::ptr_eq(&st.doc, d)));
     s.execute("layout.pages.moveToDocument", &json!({"pages": "all", "document": 1, "deleteAfterMoving": false})).unwrap();
     assert_eq!((s.documents()[0].doc.page_count(), s.documents()[1].doc.page_count()), (3, 5));
+}
+
+/// A moved page keeps its guides on the layer of the same name there, its parent overlay setting, and
+/// the character styles its paragraphs' own settings name.
+#[test]
+fn a_moved_page_keeps_its_guide_layers_overlay_and_drop_cap_style() {
+    let mut s = two_documents();
+    s.edit(|d, _| {
+        let notes = d.layers.iter().find(|l| l.name == "Notes").map(|l| l.id);
+        let chars = CharAttrs { size: Some(40.0), ..Default::default() };
+        d.styles_mut().character.push(CharacterStyle { name: "Initial".into(), based_on: None, chars, shortcut: String::new() });
+        let (si, pi) = d.page_loc(1).unwrap();
+        let pg = &mut Arc::make_mut(&mut d.spreads[si]).pages[pi];
+        pg.guides.push(Guide { orientation: Orientation::Horizontal, position: 100.0, spread: false, locked: false, layer: notes, liquid: false });
+        pg.show_parent_overlay = true;
+        let para = ParaFormat { para: ParaAttrs { drop_cap_style: Some("Initial".into()), ..Default::default() }, ..Default::default() };
+        d.add_text_frame(SpreadRef::Doc(si), Rect::new(72.0, 420.0, 300.0, 500.0), d.default_layer(), "Dropped", para)?;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layout.pages.moveToDocument", &json!({"pages": "2", "document": 1, "before": 1})).unwrap();
+    let d = &s.documents()[1].doc;
+    let page = d.page(1).unwrap();
+    assert!(page.show_parent_overlay);
+    let layer = page.guides.first().and_then(|g| g.layer).and_then(|l| d.layer(l));
+    assert_eq!(layer.map(|l| l.name.as_str()), Some("Notes"), "the guide is on a layer of this document");
+    assert!(d.styles.char_style("Initial").is_some(), "the drop cap style came along");
+}
+
+/// A move is one entry in the journal, not three, and a list of no pages is refused as such.
+#[test]
+fn a_move_is_one_journal_entry_and_no_pages_is_refused() {
+    let mut s = two_documents();
+    let start = s.journal.len();
+    let e = s.execute("layout.pages.moveToDocument", &json!({"pages": [], "document": 1})).unwrap_err();
+    assert!(e.to_string().contains("no page"), "{e}");
+    assert!(s.execute("layout.pages.copyFromDocument", &json!({"pages": [], "document": 1})).is_err());
+    assert_eq!(s.journal.len(), start);
+    s.execute("layout.pages.moveToDocument", &json!({"pages": "2", "document": 1})).unwrap();
+    let ids: Vec<&str> = s.journal[start..].iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, ["layout.pages.moveToDocument"]);
 }
 
 /// A page wider than the other document's moves in beside one of its pages: that page's objects

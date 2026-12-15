@@ -104,17 +104,24 @@ fn names(p: &Value, key: &str) -> Result<Option<Vec<String>>> {
     list.map(Some).ok_or_else(|| bad(ID, format!("`{key}` must be a list of style names")))
 }
 
-/// The styles a paragraph style names: its base, its next style and its nested, line and GREP
-/// styles. `true` marks a paragraph style.
-fn para_refs(s: &ParagraphStyle) -> Vec<(bool, String)> {
-    let p = &s.para;
-    let chars = p
-        .nested_styles
+/// The character styles paragraph attributes name: nested, GREP and nested line styles, the drop
+/// cap style, and the bullet and number styles.
+pub(crate) fn para_char_styles(p: &ParaAttrs) -> impl Iterator<Item = &String> {
+    p.nested_styles
         .iter()
         .flatten()
         .map(|n| &n.style)
         .chain(p.grep_styles.iter().flatten().map(|g| &g.style))
-        .chain(p.nested_line_styles.iter().flatten().map(|l| &l.style));
+        .chain(p.nested_line_styles.iter().flatten().map(|l| &l.style))
+        .chain(&p.drop_cap_style)
+        .chain(&p.bullet_char_style)
+        .chain(&p.number_char_style)
+}
+
+/// The styles a paragraph style names: its base, its next style and the character styles of its
+/// paragraph attributes. `true` marks a paragraph style.
+fn para_refs(s: &ParagraphStyle) -> Vec<(bool, String)> {
+    let chars = para_char_styles(&s.para);
     s.based_on.iter().chain(&s.next_style).map(|n| (true, n.clone())).chain(chars.map(|n| (false, n.clone()))).collect()
 }
 
@@ -227,19 +234,16 @@ fn carry_export_tag(src: &Styles, dst: &mut Styles, kind: char, theirs: &str, ou
 }
 
 /// A loaded style and one the document keeps can name each other as their base.
-fn check_based_on_cycles(styles: &Styles, loaded: &[(bool, String)]) -> Result<()> {
-    for (is_para, name) in loaded {
+/// The first of `loaded` that is based on itself, as "paragraph style `A`".
+fn based_on_loop(styles: &Styles, loaded: &[(bool, String)]) -> Option<String> {
+    loaded.iter().find_map(|(is_para, name)| {
         let looped = if *is_para {
             styles.para(name).and_then(|s| s.based_on.as_deref()).is_some_and(|b| styles.para_based_on_cycles(name, b))
         } else {
             styles.char_style(name).and_then(|s| s.based_on.as_deref()).is_some_and(|b| styles.char_based_on_cycles(name, b))
         };
-        if looped {
-            let kind = if *is_para { "paragraph" } else { "character" };
-            return Err(bad(ID, format!("{kind} style `{name}` would be based on itself; load the style it is based on as well")));
-        }
-    }
-    Ok(())
+        looped.then(|| format!("{} style `{name}`", if *is_para { "paragraph" } else { "character" }))
+    })
 }
 
 fn load(s: &mut Session, p: &Value) -> Result<Value> {
@@ -248,6 +252,9 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
     let (paragraph, character) = (names(p, "paragraph")?, names(p, "character")?);
     let doc = s.doc()?.doc.clone();
     let mut loaded = merge(&doc, &src, paragraph.as_deref(), character.as_deref(), conflict, &style_warnings)?;
+    if let Some(looped) = &loaded.looped {
+        return Err(bad(ID, format!("{looped} would be based on itself; load the style it is based on as well")));
+    }
     let report = std::mem::take(&mut loaded.report);
     // Nothing to load leaves no undo step.
     if loaded.changed {
@@ -262,10 +269,13 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
 /// Bring the paragraph and character styles named `paragraph` and `character` that `src` has into
 /// `doc`, with the styles, swatches and lists they name, where `doc` has none of that name: a style
 /// `doc` already has keeps its definition (pages moved from another document).
-pub(crate) fn adopt_used(doc: &mut Document, src: &Document, paragraph: &[String], character: &[String]) -> Result<()> {
+pub(crate) fn adopt_used(doc: &mut Document, src: &Document, paragraph: &[String], character: &[String], command: &str) -> Result<()> {
     let paragraph: Vec<String> = paragraph.iter().filter(|n| *n != NO_PARA_STYLE && src.styles.para(n).is_some()).cloned().collect();
     let character: Vec<String> = character.iter().filter(|n| *n != NO_CHAR_STYLE && src.styles.char_style(n).is_some()).cloned().collect();
     let loaded = merge(doc, src, Some(&paragraph), Some(&character), Conflict::UseExisting, &HashMap::new())?;
+    if let Some(looped) = &loaded.looped {
+        return Err(bad(command, format!("{looped} would be based on itself here: change what it is based on in the document it comes from first")));
+    }
     if loaded.changed {
         loaded.apply(doc);
     }
@@ -280,6 +290,8 @@ struct Loaded {
     report: Value,
     /// A style is added, replaced or renamed.
     changed: bool,
+    /// A loaded style that would be based on itself, such as "paragraph style `A`".
+    looped: Option<String>,
 }
 
 impl Loaded {
@@ -322,6 +334,7 @@ fn merge(
         p.nested_styles.iter_mut().flatten().for_each(|n| chars.follow(&mut n.style));
         p.grep_styles.iter_mut().flatten().for_each(|g| chars.follow(&mut g.style));
         p.nested_line_styles.iter_mut().flatten().for_each(|l| chars.follow(&mut l.style));
+        p.drop_cap_style.iter_mut().chain(&mut p.bullet_char_style).chain(&mut p.number_char_style).for_each(|n| chars.follow(n));
         swatches.extend(char_swatches(&style.chars).chain(para_swatches(&style.para)).cloned());
         lists.extend(style.para.list_name.iter().cloned());
         carry_export_tag(&src.styles, &mut styles, 'p', &theirs.name, &style.name);
@@ -360,7 +373,7 @@ fn merge(
             }
         }
     }
-    check_based_on_cycles(&styles, &loaded)?;
+    let looped = based_on_loop(&styles, &loaded);
 
     let swatches = missing_swatches(doc, src, swatches);
     let lists: Vec<NumberedList> = {
@@ -375,7 +388,7 @@ fn merge(
         report["warnings"] = json!(warnings);
     }
     let changed = para.changes() || chars.changes();
-    Ok(Loaded { styles, swatches, lists, report, changed })
+    Ok(Loaded { styles, swatches, lists, report, changed, looped })
 }
 
 /// The swatches of the file that the loaded styles name and the document lacks, in the file's

@@ -399,7 +399,12 @@ pub(crate) fn open_move_pages(app: &mut DesignApp, pages: Vec<usize>) {
 /// document and its page order as Move Pages… is.
 pub(crate) fn open_move_pages_to_document(app: &mut DesignApp, pages: Vec<usize>) {
     let active = app.session.active_index();
-    let Some(uid) = app.session.documents().iter().enumerate().find(|(i, _)| Some(*i) != active).map(|(_, st)| st.uid) else { return };
+    let Some(uid) = app.session.documents().iter().enumerate().find(|(i, _)| Some(*i) != active).map(|(_, st)| st.uid) else {
+        // Quick Apply and the shortcut list offer the command with one document open.
+        let message = crate::i18n::tr(&app.ui.language, "Open another document to move pages to it.").to_string();
+        app.status(message);
+        return;
+    };
     let params = json!({"pages": page_range_text(&pages), DOCUMENT_UID: uid, "deleteAfterMoving": true});
     let mut dialog = Dialog::new(&format!("cmd:{MOVE_PAGES_TO_DOCUMENT}"), params);
     dialog.move_pages_source = app.session.active().map(MovePagesSource::capture);
@@ -413,6 +418,11 @@ fn pass_picked_document(app: &DesignApp, d: &Dialog, p: &mut Map<String, Value>)
     let Some(i) = app.session.documents().iter().position(|st| st.uid == uid) else { return false };
     p.insert("document".into(), json!(i));
     true
+}
+
+/// Whether `key` of command `cid` is a 1-based page range typed as text: "2" is page 2, not a number.
+fn is_page_range_field(cid: &str, key: &str) -> bool {
+    key == "pages" && matches!(cid, MOVE_PAGES_TO_DOCUMENT | "layout.pages.copyFromDocument")
 }
 
 /// The command Move Pages to Document… runs.
@@ -4480,7 +4490,7 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                         p.insert(f.key, json!(v));
                     }
                     // Pages typed as a 1-based range: "2" is page 2, not a number.
-                    Some(Value::String(v)) if cid == MOVE_PAGES_TO_DOCUMENT && f.key == "pages" && !v.trim().is_empty() => {
+                    Some(Value::String(v)) if is_page_range_field(cid, &f.key) && !v.trim().is_empty() => {
                         p.insert(f.key, json!(v.trim()));
                     }
                     Some(Value::String(v)) if !v.trim().is_empty() => {

@@ -81,6 +81,9 @@ fn move_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     let to = other_document(MOVE, s, p)?;
     let count = s.doc()?.doc.page_count();
     let pages = apply_parent_pages(MOVE, count, p)?;
+    if pages.is_empty() {
+        return Err(bad(MOVE, "`pages` names no page"));
+    }
     let delete = match p.get("deleteAfterMoving") {
         None | Some(Value::Null) => true,
         Some(v) => v.as_bool().ok_or_else(|| bad(MOVE, format!("`deleteAfterMoving` is true or false, not {v}")))?,
@@ -88,7 +91,8 @@ fn move_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     if delete && distinct_pages(&pages) >= count {
         return Err(bad(MOVE, "a document keeps at least one page: leave one here, or copy the pages (deleteAfterMoving: false)"));
     }
-    if delete && s.doc()?.interaction.is_some() {
+    // A copy of a previewed state would outlive the preview, a deletion would be taken back with it.
+    if s.doc()?.interaction.is_some() {
         return Err(bad(MOVE, "this document has a change in progress: finish or cancel it first"));
     }
     if s.documents().get(to).is_some_and(|st| st.interaction.is_some()) {
@@ -96,14 +100,27 @@ fn move_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let dest_count = s.documents().get(to).map_or(0, |st| st.doc.page_count());
     let at = insert_at(MOVE, dest_count, p)?;
+    // Only this command stays in the journal, so a replay of it moves the pages once.
+    let journal = s.journal.len();
+    // Switching documents empties the place cursor and the find scope of this one: they come back.
+    let (loaded, queue, find) = (s.loaded.take(), std::mem::take(&mut s.loaded_queue), s.find_context.take());
+    let placing = s.tool_id() == "placeGun";
     // The copy is an undo step of the other document, the deletion one of this.
     s.set_active(to);
     let copied = s.execute(COPY, &json!({"document": from, "pages": pages, "before": at}));
     s.set_active(from);
-    let copied = copied?;
-    if delete && let Err(e) = s.execute("layout.pages.delete", &json!({"pages": pages})) {
-        return Err(bad(MOVE, format!("the pages were copied to the other document but not deleted here: {e}")));
+    (s.loaded, s.loaded_queue, s.find_context) = (loaded, queue, find);
+    if placing {
+        s.set_tool("placeGun");
     }
+    let done = copied.and_then(|copied| {
+        if delete && let Err(e) = s.execute("layout.pages.delete", &json!({"pages": pages})) {
+            return Err(bad(MOVE, format!("the pages were copied to the other document but not deleted here: {e}")));
+        }
+        Ok(copied)
+    });
+    s.journal.truncate(journal);
+    let copied = done?;
     Ok(json!({"document": to, "page": copied["page"], "pages": copied["pages"]}))
 }
 
@@ -111,6 +128,13 @@ fn copy_from_document(s: &mut Session, p: &Value) -> Result<Value> {
     let from = other_document(COPY, s, p)?;
     let src = s.documents().get(from).map(|st| st.doc.clone()).ok_or_else(|| bad(COPY, "no such document"))?;
     let pages = apply_parent_pages(COPY, src.page_count(), p)?;
+    if pages.is_empty() {
+        return Err(bad(COPY, "`pages` names no page"));
+    }
+    // A change in progress shows its preview in the document: that is not what the pages hold.
+    if s.documents().get(from).is_some_and(|st| st.interaction.is_some()) {
+        return Err(bad(COPY, "the other document has a change in progress: finish or cancel it first"));
+    }
     let at = insert_at(COPY, s.doc()?.doc.page_count(), p)?;
     // A cancelled preview would take the copy back with it.
     if s.doc()?.interaction.is_some() {
@@ -156,9 +180,12 @@ pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: 
         let pg = &mut Arc::make_mut(&mut d.spreads[si]).pages[pi];
         let columns = pg.columns_from(from);
         (pg.margins, pg.local_margins, pg.columns, pg.liquid) = (from.margins, from.local_margins, columns, from.liquid);
-        (pg.show_parent_items, pg.transition, pg.view_rotation) = (from.show_parent_items, from.transition, from.view_rotation);
+        (pg.show_parent_items, pg.show_parent_overlay, pg.transition, pg.view_rotation) =
+            (from.show_parent_items, from.show_parent_overlay, from.transition, from.view_rotation);
         pg.overridden = from.overridden.iter().filter_map(|i| parent_items.get(i).copied()).collect();
     }
+    // A page that follows its parent's margins and columns takes the ones of the parent it has here.
+    d.sync_parent_margins();
     // Guides and objects once every copy has its final place on its spread.
     let mut placed = Vec::new();
     for &(abs, id) in &copies {
@@ -234,6 +261,30 @@ fn adopt_layers(d: &mut Document, src: &mut Document, pages: &[usize], parents: 
         map.insert(l, m);
         m
     };
+    let mut on_pages: HashMap<usize, BTreeSet<usize>> = HashMap::new();
+    for loc in pages.iter().filter_map(|&p| src.page_loc(p)) {
+        on_pages.entry(loc.0).or_default().insert(loc.1);
+    }
+    let parents: Vec<usize> = parents.iter().filter_map(|id| src.parent_index(*id)).collect();
+    // The guides of those pages and of the parents' pages follow their layers too; a guide on no
+    // layer of `src` stays on none.
+    let mut guides = |gs: &mut [designcraft_doc::Guide], d: &mut Document| {
+        for g in gs {
+            g.layer = g.layer.filter(|l| theirs.iter().any(|x| x.id == *l)).map(|l| layer_of(l, d));
+        }
+    };
+    for (si, pis) in &on_pages {
+        let Some(sp) = src.spreads.get_mut(*si) else { continue };
+        for pg in Arc::make_mut(sp).pages.iter_mut().enumerate().filter(|(pi, _)| pis.contains(pi)).map(|(_, pg)| pg) {
+            guides(&mut pg.guides, d);
+        }
+    }
+    for &k in &parents {
+        let Some(sp) = src.parents.get_mut(k) else { continue };
+        for pg in &mut Arc::make_mut(sp).pages {
+            guides(&mut pg.guides, d);
+        }
+    }
     let mut stories: Vec<StoryId> = Vec::new();
     let mut remap = |it: &mut Item, d: &mut Document, stories: &mut Vec<StoryId>| {
         walk_mut(
@@ -248,10 +299,6 @@ fn adopt_layers(d: &mut Document, src: &mut Document, pages: &[usize], parents: 
         );
     };
     // The objects on those pages (each on the page its centre is over), and all of the parents'.
-    let mut on_pages: HashMap<usize, BTreeSet<usize>> = HashMap::new();
-    for loc in pages.iter().filter_map(|&p| src.page_loc(p)) {
-        on_pages.entry(loc.0).or_default().insert(loc.1);
-    }
     for (si, pis) in &on_pages {
         let Some(sp) = src.spreads.get_mut(*si) else { continue };
         let sp = Arc::make_mut(sp);
@@ -262,7 +309,6 @@ fn adopt_layers(d: &mut Document, src: &mut Document, pages: &[usize], parents: 
             }
         }
     }
-    let parents: Vec<usize> = parents.iter().filter_map(|id| src.parent_index(*id)).collect();
     for k in parents {
         let Some(sp) = src.parents.get_mut(k) else { continue };
         for it in &mut Arc::make_mut(sp).items {
@@ -464,7 +510,7 @@ fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId]) -> Result<()
     }
     let paragraph: Vec<String> = used.paragraph.into_iter().collect();
     let character: Vec<String> = used.character.into_iter().collect();
-    crate::cmd::load_styles::adopt_used(d, src, &paragraph, &character)?;
+    crate::cmd::load_styles::adopt_used(d, src, &paragraph, &character, COPY)?;
     d.adopt_style_swatches(src, &mine);
     Ok(())
 }
@@ -499,6 +545,8 @@ impl UsedStyles {
     fn story(&mut self, st: &Story, stories: &mut Vec<StoryId>, depth: usize) {
         self.paragraph.extend(st.paras.iter().map(|p| p.style.clone()));
         self.character.extend(st.chars.iter().map(|c| c.format.style.clone()));
+        // The character styles a paragraph's own settings name.
+        self.character.extend(st.paras.iter().flat_map(|p| crate::cmd::load_styles::para_char_styles(&p.para)).cloned());
         for o in &st.objects {
             self.item(&o.item, stories);
         }

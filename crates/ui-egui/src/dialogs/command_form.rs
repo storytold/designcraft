@@ -53,9 +53,11 @@ fn command_form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
         .filter(|(i, _)| Some(*i) != active)
         .map(|(_, st)| {
             let title = st.title();
-            let shared = docs.iter().filter(|o| o.title() == title).count() > 1;
+            let same: Vec<u64> = docs.iter().filter(|o| o.title() == title).map(|o| o.uid).collect();
             match st.path.as_deref() {
-                Some(path) if shared => (st.uid, format!("{title} ({path})")),
+                Some(path) if same.len() > 1 => (st.uid, format!("{title} ({path})")),
+                // Unsaved documents have no path to tell them apart by: their order does.
+                None if same.len() > 1 => (st.uid, format!("{title} ({})", same.iter().position(|u| *u == st.uid).map_or(1, |n| n + 1))),
                 _ => (st.uid, title),
             }
         })
@@ -116,6 +118,10 @@ fn parameter(ui: &mut Ui, d: &mut Dialog, a: &Attrs, lang: &str, f: &CommandFiel
             }
         }
     } else if f.boolean {
+        // Moving deletes the pages unless told otherwise: a draft with no value shows that, not an unchecked box.
+        if command == super::MOVE_PAGES_TO_DOCUMENT && f.key == "deleteAfterMoving" && !d.fields.contains_key(&f.key) {
+            d.fields.insert(f.key.clone(), json!(true));
+        }
         check(ui, d, a, &f.key, label, true);
     } else if !f.choices.is_empty() {
         // A blank first entry (no value), then the documented values.
