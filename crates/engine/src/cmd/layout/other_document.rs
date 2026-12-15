@@ -1,0 +1,401 @@
+//! Pages to and from another open document: the pages (size, margins, columns, guides) with their
+//! objects and what those need there: stories, graphics, swatches, styles, layers and parents.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+
+use designcraft_doc::{Content, Document, Item, ItemId, LayerId, PageId, SpreadId, SpreadRef, Story, StoryId};
+use designcraft_geom::Vec2;
+
+use super::registry::{apply_parent_pages, distinct_pages};
+use super::{CommandSpec, Result, Session, Value, bad, cmd, json};
+
+const MOVE: &str = "layout.pages.moveToDocument";
+const COPY: &str = "layout.pages.copyFromDocument";
+
+pub(super) fn specs() -> Vec<CommandSpec> {
+    vec![
+        cmd!(
+            noundo "layout.pages.moveToDocument",
+            "Move Pages to Document…",
+            ["Layout", "Pages"],
+            None,
+            "{pages: [0-based page indices] | 1-based range string (\"1-3, 5\", \"all\"), document: index of the open document they go to (not this one), before?: 0-based page index of that document (0: at the start), after?: 0-based page index of that document (neither: at the end), deleteAfterMoving?: bool (default true; false copies them)} → {document, page: the first of them there (0-based), pages: how many} — with their objects, and the styles, swatches, graphics, layers and parents those use that the other document lacks (one of the same name there is used as it is); an undo step in each document",
+            has_other_document,
+            move_to_document
+        ),
+        cmd!(
+            "layout.pages.copyFromDocument",
+            "Copy Pages from Document",
+            [],
+            None,
+            "{document: index of the open document they come from (not this one), pages: [0-based page indices of that document] | 1-based range string, before?: 0-based page index (0: at the start), after?: 0-based page index (neither: at the end)} → {page: the first copy (0-based), pages: how many} — as `layout.pages.moveToDocument` brings them",
+            has_other_document,
+            copy_from_document
+        ),
+    ]
+}
+
+fn has_other_document(s: &Session) -> std::result::Result<(), String> {
+    match s.documents().len() {
+        0 => Err("no document".into()),
+        1 => Err("open another document".into()),
+        _ => Ok(()),
+    }
+}
+
+/// The `document` parameter: another open document than the active one.
+fn other_document(id: &str, s: &Session, p: &Value) -> Result<usize> {
+    let i = p.get("document").and_then(Value::as_u64).ok_or_else(|| bad(id, "`document` is the index of an open document"))?;
+    let i = usize::try_from(i).unwrap_or(usize::MAX);
+    if i >= s.documents().len() {
+        return Err(bad(id, format!("no open document {i} (there are {})", s.documents().len())));
+    }
+    if Some(i) == s.active_index() {
+        return Err(bad(id, "`document` names this document: use layout.pages.move"));
+    }
+    Ok(i)
+}
+
+/// Where in a document of `count` pages the pages go: the gap before `before`, after `after`, or
+/// at the end.
+fn insert_at(id: &str, count: usize, p: &Value) -> Result<usize> {
+    let index = |key: &str, max: usize| -> Result<Option<usize>> {
+        let Some(v) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
+        v.as_u64()
+            .and_then(|u| usize::try_from(u).ok())
+            .filter(|&i| i <= max)
+            .map(Some)
+            .ok_or_else(|| bad(id, format!("`{key}` must be a page index 0..={max} of the document the pages go to, not {v}")))
+    };
+    match (index("before", count)?, index("after", count.saturating_sub(1))?) {
+        (Some(_), Some(_)) => Err(bad(id, "give `before` or `after`, not both")),
+        (Some(b), None) => Ok(b),
+        (None, Some(a)) => Ok(a.saturating_add(1)),
+        (None, None) => Ok(count),
+    }
+}
+
+fn move_to_document(s: &mut Session, p: &Value) -> Result<Value> {
+    let from = s.active_index().ok_or_else(|| bad(MOVE, "no document"))?;
+    let to = other_document(MOVE, s, p)?;
+    let count = s.doc()?.doc.page_count();
+    let pages = apply_parent_pages(MOVE, count, p)?;
+    let delete = p.get("deleteAfterMoving").and_then(Value::as_bool).unwrap_or(true);
+    if delete && distinct_pages(&pages) >= count {
+        return Err(bad(MOVE, "a document keeps at least one page: leave one here, or copy the pages (deleteAfterMoving: false)"));
+    }
+    let dest_count = s.documents().get(to).map_or(0, |st| st.doc.page_count());
+    let at = insert_at(MOVE, dest_count, p)?;
+    // The copy is an undo step of the other document, the deletion one of this.
+    s.set_active(to);
+    let copied = s.execute(COPY, &json!({"document": from, "pages": pages, "before": at}));
+    s.set_active(from);
+    let copied = copied?;
+    if delete {
+        s.execute("layout.pages.delete", &json!({"pages": pages}))?;
+    }
+    Ok(json!({"document": to, "page": copied["page"], "pages": copied["pages"]}))
+}
+
+fn copy_from_document(s: &mut Session, p: &Value) -> Result<Value> {
+    let from = other_document(COPY, s, p)?;
+    let src = s.documents().get(from).map(|st| st.doc.clone()).ok_or_else(|| bad(COPY, "no such document"))?;
+    let pages = apply_parent_pages(COPY, src.page_count(), p)?;
+    let at = insert_at(COPY, s.doc()?.doc.page_count(), p)?;
+    s.edit(|d, _| {
+        let page = copy_pages(d, &src, &pages, at)?;
+        Ok(json!({"page": page, "pages": distinct_pages(&pages)}))
+    })
+}
+
+/// Copy pages `pages` of `src` (in their order) into `d` before its page `at`, with the objects on
+/// them and what those need; returns the index of the first copy.
+pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: usize) -> Result<usize> {
+    let mut pages = pages.to_vec();
+    pages.sort_unstable();
+    pages.dedup();
+    if let Some(&gone) = pages.iter().find(|&&p| p >= src.page_count()) {
+        return Err(bad(COPY, format!("no page {gone} in that document")));
+    }
+    // The copies are made from a version of `src` whose objects name this document's layers.
+    let mut src = src.clone();
+    adopt_layers(d, &mut src);
+    let src = &src;
+    let (parents, parent_items) = adopt_parents(d, src, &pages)?;
+
+    // The pages, one by one in their order, with the size, margins and columns they had.
+    let mut copies: Vec<(usize, PageId)> = Vec::with_capacity(pages.len());
+    for (k, &abs) in pages.iter().enumerate() {
+        let parent = src.page(abs).and_then(|pg| pg.parent).and_then(|id| parents.get(&id).copied());
+        let after = at.saturating_add(k).checked_sub(1);
+        let id = d.insert_pages(after, 1, parent)?.first().copied().ok_or_else(|| bad(COPY, "inserting a page failed"))?;
+        copies.push((abs, id));
+    }
+    for &(abs, id) in &copies {
+        let (Some(from), Some((si, pi))) = (src.page(abs), page_loc_by_id(d, id)) else { continue };
+        let sp = Arc::make_mut(&mut d.spreads[si]);
+        let pg = &mut sp.pages[pi];
+        let columns = pg.columns_from(from);
+        (pg.width, pg.height, pg.margins, pg.local_margins, pg.columns, pg.liquid) =
+            (from.width, from.height, from.margins, from.local_margins, columns, from.liquid);
+        (pg.show_parent_items, pg.transition, pg.view_rotation) = (from.show_parent_items, from.transition.clone(), from.view_rotation);
+        pg.overridden = from.overridden.iter().filter_map(|i| parent_items.get(i).copied()).collect();
+        sp.relayout();
+    }
+    // Guides and objects once every copy has its final place on its spread.
+    let mut placed = Vec::new();
+    for &(abs, id) in &copies {
+        let (Some((ssi, spi)), Some((si, pi))) = (src.page_loc(abs), page_loc_by_id(d, id)) else { continue };
+        let (Some(from_sp), Some(from)) = (src.spreads.get(ssi), src.page(abs)) else { continue };
+        let sp = Arc::make_mut(&mut d.spreads[si]);
+        let pg = &mut sp.pages[pi];
+        let dx = pg.x - from.x;
+        pg.guides = from.guides.clone();
+        for g in pg.guides.iter_mut().filter(|g| g.orientation == designcraft_doc::Orientation::Vertical) {
+            g.position += dx;
+        }
+        for it in from_sp.items.iter().filter(|it| from_sp.page_at_x(it.bounds().center().x) == Some(spi)) {
+            placed.push((it.id, SpreadRef::Doc(si), Vec2::new(dx, 0.0)));
+        }
+    }
+    let new = crate::cmd::object::duplicate_from_placed(d, src, &placed)?;
+    // A local copy of a parent object follows the copied parent's object, or none.
+    for id in &new {
+        if let Some(it) = d.item_mut(*id) {
+            walk_mut(it, &mut |i| i.overrides = i.overrides.and_then(|o| parent_items.get(&o).copied()), 0);
+        }
+    }
+    let mut roots = new;
+    roots.extend(parent_items.values().copied());
+    adopt_styles(d, src, &roots)?;
+    copies
+        .first()
+        .and_then(|(_, id)| d.pages().find(|(_, _, pg)| pg.id == *id).map(|(abs, _, _)| abs))
+        .ok_or_else(|| bad(COPY, "inserting a page failed"))
+}
+
+/// Change `it` and its members, down to [`MAX_DEPTH`] groups.
+fn walk_mut(it: &mut Item, f: &mut impl FnMut(&mut Item), depth: usize) {
+    f(it);
+    if depth >= MAX_DEPTH {
+        return;
+    }
+    for c in it.children_mut().into_iter().flatten() {
+        walk_mut(Arc::make_mut(c), f, depth + 1);
+    }
+}
+
+fn page_loc_by_id(d: &Document, id: PageId) -> Option<(usize, usize)> {
+    d.spreads.iter().enumerate().find_map(|(si, sp)| sp.pages.iter().position(|pg| pg.id == id).map(|pi| (si, pi)))
+}
+
+/// Give `d` the layers of `src` it has no layer of the same name for (above its own, in their
+/// order), and point the objects of `src` at the layer of their layer's name in `d`.
+fn adopt_layers(d: &mut Document, src: &mut Document) {
+    let mut map: HashMap<LayerId, LayerId> = HashMap::new();
+    let mut added = Vec::new();
+    for l in &src.layers {
+        match d.layers.iter().find(|m| m.name == l.name) {
+            Some(m) => {
+                map.insert(l.id, m.id);
+            }
+            None => {
+                let id = LayerId(d.alloc());
+                map.insert(l.id, id);
+                added.push(designcraft_doc::Layer { id, ..l.clone() });
+            }
+        }
+    }
+    d.layers.splice(0..0, added);
+    let fallback = d.default_layer();
+    for sp in src.spreads.iter_mut().chain(src.parents.iter_mut()) {
+        for it in &mut Arc::make_mut(sp).items {
+            walk_mut(Arc::make_mut(it), &mut |i| i.layer = map.get(&i.layer).copied().unwrap_or(fallback), 0);
+        }
+    }
+}
+
+/// Give `d` the parents the pages `pages` of `src` use, and the parents those are based on: the
+/// parent of the same name in `d`, or a copy (with its objects) under a free prefix. Returns the
+/// parent each of `src` is in `d`, and the copy of each copied parent object.
+fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize]) -> Result<(HashMap<SpreadId, SpreadId>, HashMap<ItemId, ItemId>)> {
+    let mut todo: Vec<SpreadId> = pages.iter().filter_map(|&abs| src.page(abs).and_then(|pg| pg.parent)).collect();
+    let mut needed: BTreeSet<SpreadId> = BTreeSet::new();
+    while let Some(id) = todo.pop() {
+        if !needed.insert(id) {
+            continue;
+        }
+        let Some(sp) = src.parent_index(id).and_then(|i| src.parents.get(i)) else { continue };
+        todo.extend(sp.parent.as_ref().and_then(|info| info.based_on));
+        todo.extend(sp.pages.iter().filter_map(|pg| pg.parent));
+    }
+    let mut map = HashMap::new();
+    let mut copied = Vec::new();
+    for sp in src.parents.iter().filter(|sp| needed.contains(&sp.id)) {
+        let Some(info) = &sp.parent else { continue };
+        if let Some(same) = d.parents.iter().find(|p| p.parent.as_ref().is_some_and(|i| i.label() == info.label())) {
+            map.insert(sp.id, same.id);
+            continue;
+        }
+        let mut copy = designcraft_doc::Spread::clone(sp);
+        copy.items.clear();
+        copy.id = SpreadId(d.alloc());
+        for pg in &mut copy.pages {
+            pg.id = PageId(d.alloc());
+        }
+        let taken = d.parents.iter().any(|p| p.parent.as_ref().is_some_and(|i| i.prefix == info.prefix));
+        let prefix = if taken { d.next_parent_prefix() } else { info.prefix.clone() };
+        if let Some(i) = copy.parent.as_mut() {
+            i.prefix = prefix;
+        }
+        map.insert(sp.id, copy.id);
+        copied.push((sp.id, d.parents.len()));
+        d.parents.push(Arc::new(copy));
+    }
+    // Bases and parent pages follow the map; overrides of a base that isn't copied are dropped.
+    let mut items = HashMap::new();
+    for &(from, at) in &copied {
+        let Some(sp) = src.parent_index(from).and_then(|i| src.parents.get(i)) else { continue };
+        let ids: Vec<ItemId> = sp.items.iter().map(|it| it.id).collect();
+        let new = crate::cmd::object::duplicate_from(d, src, &ids, SpreadRef::Parent(at), Vec2::ZERO)?;
+        items.extend(ids.into_iter().zip(new));
+    }
+    for &(_, at) in &copied {
+        let Some(sp) = d.parents.get_mut(at) else { continue };
+        let sp = Arc::make_mut(sp);
+        if let Some(info) = sp.parent.as_mut() {
+            info.based_on = info.based_on.and_then(|b| map.get(&b).copied());
+        }
+        for pg in &mut sp.pages {
+            pg.parent = pg.parent.and_then(|b| map.get(&b).copied());
+            pg.overridden = pg.overridden.iter().filter_map(|i| items.get(i).copied()).collect();
+        }
+        for it in &mut sp.items {
+            walk_mut(Arc::make_mut(it), &mut |i| i.overrides = i.overrides.and_then(|o| items.get(&o).copied()), 0);
+        }
+    }
+    Ok((map, items))
+}
+
+/// The styles the objects `roots` of `d` (copied from `src`) use, with their text, tables and
+/// anchored objects: the ones `d` has no style of that name for come from `src`, with the styles
+/// they are based on or name and the swatches those use.
+fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId]) -> Result<()> {
+    let mut used = UsedStyles::default();
+    let mut stories: Vec<StoryId> = Vec::new();
+    for id in roots {
+        if let Some(it) = d.item(*id) {
+            used.item(it, &mut stories);
+        }
+    }
+    let mut seen: HashSet<StoryId> = HashSet::new();
+    while let Some(sid) = stories.pop() {
+        if !seen.insert(sid) {
+            continue;
+        }
+        if let Some(st) = d.story(sid) {
+            used.story(st, &mut stories, 0);
+        }
+    }
+    let (theirs, mine) = (&src.styles, d.styles.clone());
+    let mut styles = (*mine).clone();
+    // Object styles, then table and cell styles, with their bases; the paragraph styles they name
+    // join the text's.
+    let mut todo: Vec<String> = used.object.drain().collect();
+    let mut done = HashSet::new();
+    while let Some(name) = todo.pop() {
+        if !done.insert(name.clone()) || styles.object_style(&name).is_some() {
+            continue;
+        }
+        let Some(o) = theirs.object_style(&name) else { continue };
+        todo.extend(o.based_on.iter().cloned());
+        used.paragraph.extend(o.paragraph_style.iter().cloned());
+        styles.object.push(o.clone());
+    }
+    let mut todo: Vec<String> = used.table.drain().collect();
+    while let Some(name) = todo.pop() {
+        if styles.table.iter().any(|t| t.name == name) {
+            continue;
+        }
+        let Some(t) = theirs.table.iter().find(|t| t.name == name) else { continue };
+        todo.extend(t.based_on.iter().cloned());
+        used.cell.extend([&t.header, &t.body, &t.footer, &t.left_column, &t.right_column].into_iter().flatten().cloned());
+        styles.table.push(t.clone());
+    }
+    let mut todo: Vec<String> = used.cell.drain().collect();
+    while let Some(name) = todo.pop() {
+        if styles.cell.iter().any(|c| c.name == name) {
+            continue;
+        }
+        let Some(c) = theirs.cell.iter().find(|c| c.name == name) else { continue };
+        todo.extend(c.based_on.iter().cloned());
+        used.paragraph.extend(c.paragraph_style.iter().cloned());
+        styles.cell.push(c.clone());
+    }
+    if styles != *mine {
+        *d.styles_mut() = styles;
+    }
+    let paragraph: Vec<String> = used.paragraph.into_iter().collect();
+    let character: Vec<String> = used.character.into_iter().collect();
+    crate::cmd::load_styles::adopt_used(d, src, &paragraph, &character)?;
+    d.adopt_style_swatches(src);
+    Ok(())
+}
+
+/// Names of the styles copied objects use.
+#[derive(Default)]
+struct UsedStyles {
+    paragraph: BTreeSet<String>,
+    character: BTreeSet<String>,
+    object: HashSet<String>,
+    table: HashSet<String>,
+    cell: HashSet<String>,
+}
+
+/// How deep into tables in cells and notes [`UsedStyles::story`] goes.
+const MAX_DEPTH: usize = 64;
+
+impl UsedStyles {
+    /// `it` and its members; the stories of its text frames go to `stories`.
+    fn item(&mut self, it: &Item, stories: &mut Vec<StoryId>) {
+        it.walk(&mut |i| {
+            if !i.object_style.is_empty() {
+                self.object.insert(i.object_style.clone());
+            }
+            if let Content::Text(tf) = &i.content {
+                stories.push(tf.story);
+            }
+        });
+    }
+
+    /// The text of `st`, its tables and notes, and its anchored objects.
+    fn story(&mut self, st: &Story, stories: &mut Vec<StoryId>, depth: usize) {
+        self.paragraph.extend(st.paras.iter().map(|p| p.style.clone()));
+        self.character.extend(st.chars.iter().map(|c| c.format.style.clone()));
+        for o in &st.objects {
+            self.item(&o.item, stories);
+        }
+        if depth >= MAX_DEPTH {
+            return;
+        }
+        for t in st.tables.values() {
+            if !t.style.is_empty() {
+                self.table.insert(t.style.clone());
+            }
+            for c in &t.cells {
+                if !c.style.is_empty() {
+                    self.cell.insert(c.style.clone());
+                }
+                self.story(&c.text, stories, depth + 1);
+            }
+        }
+        for n in st.notes.iter().chain(&st.endnotes) {
+            self.story(&n.text, stories, depth + 1);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "other_document_tests.rs"]
+mod tests;

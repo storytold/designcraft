@@ -43,6 +43,10 @@ fn command_form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
                 .collect()
         })
         .unwrap_or_default();
+    // The other open documents, for a parameter that names one: picked by title.
+    let active = app.session.active_index();
+    let documents: Vec<(usize, String)> =
+        app.session.documents().iter().enumerate().filter(|(i, _)| Some(*i) != active).map(|(i, st)| (i, st.title())).collect();
     let title = super::dialog_title(app, d);
     Stack::new().id_salt(("command_form", command.clone())).fill_width().show(ui, |ui, _| {
         FieldGroup::new(title.clone()).id_salt(("command_form_fields", command.clone())).show(ui, |ui, _| {
@@ -52,7 +56,8 @@ fn command_form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
                     continue;
                 }
                 let label = format!("{}{}", crate::i18n::tr(lang, &humanize(&f.key)), if f.optional { "" } else { " *" });
-                field(ui, &label, &f.key, |ui| parameter(ui, d, &a, lang, f, &label, (&layouts, &command)));
+                let picks = Picks { layouts: &layouts, documents: &documents, command: &command };
+                field(ui, &label, &f.key, |ui| parameter(ui, d, &a, lang, f, &label, &picks));
             }
         });
         if let Some(status) = d.fields.get("status").and_then(Value::as_str).map(str::to_owned) {
@@ -62,10 +67,27 @@ fn command_form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
     None
 }
 
+/// What a parameter that names a layout or a document is picked from, and the command the dialog runs.
+struct Picks<'a> {
+    /// The document's layouts: name and first page size.
+    layouts: &'a [(String, (f64, f64))],
+    /// The other open documents: index and title.
+    documents: &'a [(usize, String)],
+    command: &'a str,
+}
+
 /// The control of one parameter.
-/// `layouts` and `command` are the document's layouts and the command the dialog runs.
-fn parameter(ui: &mut Ui, d: &mut Dialog, a: &Attrs, lang: &str, f: &CommandField, label: &str, (layouts, command): (&[(String, (f64, f64))], &str)) {
-    if f.key == "layout" && !layouts.is_empty() {
+fn parameter(ui: &mut Ui, d: &mut Dialog, a: &Attrs, lang: &str, f: &CommandField, label: &str, picks: &Picks) {
+    let Picks { layouts, documents, command } = *picks;
+    if f.key == "document" && !documents.is_empty() {
+        // Which open document: its index goes to the command.
+        let current = d.fields.get("document").and_then(Value::as_u64);
+        let captions: Vec<String> = documents.iter().map(|(_, title)| title.clone()).collect();
+        let at = documents.iter().position(|(i, _)| Some(*i as u64) == current);
+        if let Some(picked) = select_at(ui, &f.key, label, &captions, at, None, true) {
+            d.fields.insert("document".into(), json!(documents[picked].0));
+        }
+    } else if f.key == "layout" && !layouts.is_empty() {
         // Pick which layout: its name, size and the rest of the draft follow it in Alternate Layout Options.
         let current = d.s("layout");
         let captions: Vec<String> = layouts.iter().map(|(name, _)| name.clone()).collect();

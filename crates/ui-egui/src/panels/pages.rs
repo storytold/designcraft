@@ -1182,6 +1182,7 @@ impl ParentAction {
 enum Act {
     InsertPages(usize),
     MovePages(Vec<usize>),
+    MovePagesToDocument(Vec<usize>),
     DuplicateSpread {
         spreads: Vec<usize>,
         at_end: bool,
@@ -1222,6 +1223,9 @@ impl Act {
             }
             Act::MovePages(pages) => {
                 crate::dialogs::open_move_pages(app, pages);
+            }
+            Act::MovePagesToDocument(pages) => {
+                crate::dialogs::open_move_pages_to_document(app, pages);
             }
             Act::DuplicateSpread { spreads, at_end } => {
                 let params = match spreads.as_slice() {
@@ -1398,6 +1402,7 @@ fn page_entries(
     let mut entries = vec![
         MenuEntry::item(tr("Insert Pages…"), Act::InsertPages(abs)),
         MenuEntry::item(tr("Move Pages…"), Act::MovePages(target_pages.clone())),
+        MenuEntry::item(tr("Move Pages to Document…"), Act::MovePagesToDocument(target_pages.clone())).enabled(app.session.documents().len() > 1),
         MenuEntry::item(
             if multi_spreads { tr("Duplicate Spreads") } else { tr("Duplicate Spread") },
             Act::DuplicateSpread { spreads: target_spreads.clone(), at_end: false },

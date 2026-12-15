@@ -392,9 +392,26 @@ impl Document {
             collect_names(&n, st, 0, &mut inner);
             todo.extend(inner.into_iter().filter(|s| seen.insert(*s)));
         }
-        // The swatches those are built from, from `src`.
+        self.adopt_named_swatches(src, used.into_inner())
+    }
+
+    /// Copy from `src` the swatches this document's styles name and this document lacks (styles
+    /// that came from `src`), with the swatches those are built from. Returns how many were added.
+    pub fn adopt_style_swatches(&mut self, src: &Document) -> usize {
+        let used = RefCell::new(BTreeSet::new());
+        let collect = |v: &mut String| {
+            used.borrow_mut().insert(v.clone());
+        };
+        // A copy: collecting changes nothing, but the walk takes what it visits mutably.
+        Names { visit: &collect }.styles(&mut (*self.styles).clone());
+        self.adopt_named_swatches(src, used.into_inner())
+    }
+
+    /// Copy from `src` the swatches named `used` that this document lacks, and the swatches those
+    /// are built from (a tint's base, a gradient's stop swatches), in `src`'s order.
+    fn adopt_named_swatches(&mut self, src: &Document, used: BTreeSet<String>) -> usize {
         let mut needed = BTreeSet::new();
-        let mut todo: Vec<String> = used.into_inner().into_iter().collect();
+        let mut todo: Vec<String> = used.into_iter().collect();
         while let Some(name) = todo.pop() {
             if self.swatch(&name).is_some() || !needed.insert(name.clone()) {
                 continue;

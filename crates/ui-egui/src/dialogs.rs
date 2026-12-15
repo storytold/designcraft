@@ -395,6 +395,20 @@ pub(crate) fn open_move_pages(app: &mut DesignApp, pages: Vec<usize>) {
     app.ui.dialog = Some(dialog);
 }
 
+/// Move Pages to Document…: the pages, going to the first other open document, bound to the active
+/// document and its page order as Move Pages… is.
+pub(crate) fn open_move_pages_to_document(app: &mut DesignApp, pages: Vec<usize>) {
+    let active = app.session.active_index();
+    let Some(document) = (0..app.session.documents().len()).find(|i| Some(*i) != active) else { return };
+    let params = json!({"pages": page_range_text(&pages), "document": document, "deleteAfterMoving": true});
+    let mut dialog = Dialog::new(&format!("cmd:{MOVE_PAGES_TO_DOCUMENT}"), params);
+    dialog.move_pages_source = app.session.active().map(MovePagesSource::capture);
+    app.ui.dialog = Some(dialog);
+}
+
+/// The command Move Pages to Document… runs.
+pub(crate) const MOVE_PAGES_TO_DOCUMENT: &str = "layout.pages.moveToDocument";
+
 /// Separators the Convert dialogs offer by name; anything else typed in the field is the
 /// separator's own characters.
 const SEPARATORS: [(&str, &str); 3] = [("tab", "Tab"), ("comma", "Comma"), ("paragraph", "Paragraph")];
@@ -4452,6 +4466,10 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     Some(Value::String(v)) if f.key == "layout" && layout_names.iter().any(|name| name == v) => {
                         p.insert(f.key, json!(v));
                     }
+                    // Pages typed as a 1-based range: "2" is page 2, not a number.
+                    Some(Value::String(v)) if cid == MOVE_PAGES_TO_DOCUMENT && f.key == "pages" && !v.trim().is_empty() => {
+                        p.insert(f.key, json!(v.trim()));
+                    }
                     Some(Value::String(v)) if !v.trim().is_empty() => {
                         let v = v.trim();
                         // Numbers, booleans, arrays and objects as JSON; anything else is a string.
@@ -4482,8 +4500,8 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             {
                 p.insert("latex".into(), json!(v.trim()));
             }
-            let move_pages_stale =
-                cid == "layout.pages.move" && d.move_pages_source.as_ref().is_some_and(|src| !app.session.active().is_some_and(|st| src.matches(st)));
+            let move_pages_stale = [MOVE_PAGES_TO_DOCUMENT, "layout.pages.move"].contains(&cid)
+                && d.move_pages_source.as_ref().is_some_and(|src| !app.session.active().is_some_and(|st| src.matches(st)));
             let r = if index_source.is_some() && index_source != index_reference_source(app).as_ref() {
                 Err(crate::i18n::tr(&app.ui.language, "The text selection changed. Reopen New Page Reference to use the current selection.").into())
             } else if index_source.is_some()

@@ -1,0 +1,108 @@
+use designcraft_color::{Color, Swatch};
+use designcraft_doc::{CharAttrs, Document, LayerId, Margins, ParaFormat, ParagraphStyle, SpreadRef};
+use designcraft_geom::Rect;
+use serde_json::json;
+
+use crate::Session;
+
+fn style(name: &str, based_on: Option<&str>, size: f64, fill: Option<&str>) -> ParagraphStyle {
+    ParagraphStyle {
+        name: name.into(),
+        based_on: based_on.map(str::to_string),
+        next_style: None,
+        para: Default::default(),
+        chars: CharAttrs { size: Some(size), fill: fill.map(str::to_string), ..Default::default() },
+        shortcut: String::new(),
+    }
+}
+
+fn text_on(d: &Document, page: usize, text: &str) -> Option<designcraft_doc::ItemId> {
+    d.spreads
+        .iter()
+        .flat_map(|sp| sp.items.iter())
+        .filter(|it| d.page_of_item(it.id) == Some(page))
+        .map(|it| it.id)
+        .find(|id| d.item(*id).and_then(|it| it.text_frame()).and_then(|tf| d.story(tf.story)).is_some_and(|st| st.text.starts_with(text)))
+}
+
+/// Two documents of single pages: the first (3 pages) has, on its second page, text in a style
+/// the second lacks and in one the second defines differently, on a layer and under a parent the
+/// second lacks.
+fn two_documents() -> Session {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 3, "facingPages": false})).unwrap();
+    s.edit(|d, _| {
+        d.swatches.push(Swatch::color("Brand", Color::cmyk(0.9, 0.0, 0.4, 0.2)));
+        let st = d.styles_mut();
+        st.paragraph.push(style("Lead", None, 14.0, None));
+        st.paragraph.push(style("Caption", Some("Lead"), 9.0, Some("Brand")));
+        st.paragraph.push(style("Heading", None, 30.0, None));
+        let mut notes = d.layers[0].clone();
+        (notes.id, notes.name) = (LayerId(d.alloc()), "Notes".into());
+        d.layers.insert(0, notes.clone());
+        let parent = d.add_parent("C", "Chapter", 1, 12.0, Margins::uniform(36.0));
+        let at = d.parent_index(parent).unwrap();
+        d.add_text_frame(SpreadRef::Parent(at), Rect::new(36.0, 700.0, 200.0, 740.0), notes.id, "Folio", ParaFormat::default())?;
+        d.apply_parent(&[1], Some(parent))?;
+        let para = |name: &str| ParaFormat { style: name.into(), ..Default::default() };
+        d.add_text_frame(SpreadRef::Doc(1), Rect::new(72.0, 72.0, 300.0, 200.0), notes.id, "Moved caption", para("Caption"))?;
+        d.add_text_frame(SpreadRef::Doc(1), Rect::new(72.0, 300.0, 300.0, 400.0), d.default_layer(), "Moved heading", para("Heading"))?;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    s.edit(|d, _| {
+        d.styles_mut().paragraph.push(style("Heading", None, 48.0, None));
+        Ok(())
+    })
+    .unwrap();
+    s.set_active(0);
+    s
+}
+
+/// Moved pages arrive where asked with their objects, and bring the styles, swatches, layers and
+/// parents they use that the other document lacks; a style it has keeps its definition. Each
+/// document gets an undo step of its own.
+#[test]
+fn moved_pages_bring_what_they_use_into_the_other_document() {
+    let mut s = two_documents();
+    let heading_there = s.documents()[1].doc.styles.para("Heading").cloned();
+    let r = s.execute("layout.pages.moveToDocument", &json!({"pages": "2", "document": 1, "before": 1})).unwrap();
+    assert_eq!((r["document"].as_u64(), r["page"].as_u64(), r["pages"].as_u64()), (Some(1), Some(1), Some(1)));
+    assert_eq!(s.active_index(), Some(0), "the document the pages left stays active");
+    assert_eq!(s.doc().unwrap().doc.page_count(), 2, "the page left this document");
+    assert!(text_on(&s.doc().unwrap().doc, 1, "Moved").is_none());
+
+    let d = &s.documents()[1].doc;
+    d.check().unwrap();
+    assert_eq!(d.page_count(), 3);
+    let caption = text_on(d, 1, "Moved caption").expect("the caption is on the page the move made");
+    assert!(text_on(d, 1, "Moved heading").is_some());
+    assert!(d.styles.para("Caption").is_some() && d.styles.para("Lead").is_some(), "the style and the one it is based on came along");
+    assert!(d.swatch("Brand").is_some(), "with the swatch the style uses");
+    assert_eq!(d.styles.para("Heading").cloned(), heading_there, "a style of the same name there keeps its definition");
+    let layer = d.item(caption).unwrap().layer;
+    assert_eq!(d.layer(layer).map(|l| l.name.as_str()), Some("Notes"), "the caption stays on its layer");
+    let parent = d.page(1).and_then(|pg| pg.parent).and_then(|id| d.parent_index(id)).map(|i| &d.parents[i]).expect("the page keeps a parent");
+    assert_eq!(parent.parent.as_ref().map(|i| i.label()).as_deref(), Some("C-Chapter"));
+    assert!(!parent.items.is_empty(), "the parent came with its objects");
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.page_count(), 3, "undo here brings the page back");
+    assert_eq!(s.documents()[1].doc.page_count(), 3, "and leaves the other document alone");
+    s.set_active(1);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.page_count(), 2, "undo there takes the copy away");
+}
+
+/// Moving every page would leave the document without one: refused, with neither document changed;
+/// copying them is allowed.
+#[test]
+fn moving_every_page_is_refused_but_copying_them_is_not() {
+    let mut s = two_documents();
+    let before: Vec<_> = s.documents().iter().map(|st| st.doc.clone()).collect();
+    assert!(s.execute("layout.pages.moveToDocument", &json!({"pages": "all", "document": 1})).is_err());
+    assert!(s.documents().iter().zip(&before).all(|(st, d)| std::sync::Arc::ptr_eq(&st.doc, d)));
+    s.execute("layout.pages.moveToDocument", &json!({"pages": "all", "document": 1, "deleteAfterMoving": false})).unwrap();
+    assert_eq!((s.documents()[0].doc.page_count(), s.documents()[1].doc.page_count()), (3, 5));
+}

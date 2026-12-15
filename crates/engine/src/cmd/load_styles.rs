@@ -247,7 +247,60 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
     let conflict = conflict_param(p)?;
     let (paragraph, character) = (names(p, "paragraph")?, names(p, "character")?);
     let doc = s.doc()?.doc.clone();
-    let (mut para, mut chars) = plan(&doc, &src, paragraph.as_deref(), character.as_deref(), conflict)?;
+    let mut loaded = merge(&doc, &src, paragraph.as_deref(), character.as_deref(), conflict, &style_warnings)?;
+    let report = std::mem::take(&mut loaded.report);
+    // Nothing to load leaves no undo step.
+    if loaded.changed {
+        s.edit(|d, _| {
+            loaded.apply(d);
+            Ok(())
+        })?;
+    }
+    Ok(report)
+}
+
+/// Bring the paragraph and character styles named `paragraph` and `character` that `src` has into
+/// `doc`, with the styles, swatches and lists they name, where `doc` has none of that name: a style
+/// `doc` already has keeps its definition (pages moved from another document).
+pub(crate) fn adopt_used(doc: &mut Document, src: &Document, paragraph: &[String], character: &[String]) -> Result<()> {
+    let paragraph: Vec<String> = paragraph.iter().filter(|n| *n != NO_PARA_STYLE && src.styles.para(n).is_some()).cloned().collect();
+    let character: Vec<String> = character.iter().filter(|n| *n != NO_CHAR_STYLE && src.styles.char_style(n).is_some()).cloned().collect();
+    let loaded = merge(doc, src, Some(&paragraph), Some(&character), Conflict::UseExisting, &HashMap::new())?;
+    if loaded.changed {
+        loaded.apply(doc);
+    }
+    Ok(())
+}
+
+/// What loading styles from another document makes of a document's styles.
+struct Loaded {
+    styles: Styles,
+    swatches: Vec<Swatch>,
+    lists: Vec<NumberedList>,
+    report: Value,
+    /// A style is added, replaced or renamed.
+    changed: bool,
+}
+
+impl Loaded {
+    fn apply(self, d: &mut Document) {
+        *d.styles_mut() = self.styles;
+        d.swatches.extend(self.swatches);
+        d.settings.lists.extend(self.lists);
+    }
+}
+
+/// The styles of `doc` with the asked-for styles of `src` loaded (see [`plan`]), and the swatches
+/// and lists they bring.
+fn merge(
+    doc: &Document,
+    src: &Document,
+    paragraph: Option<&[String]>,
+    character: Option<&[String]>,
+    conflict: Conflict,
+    style_warnings: &HashMap<String, Vec<String>>,
+) -> Result<Loaded> {
+    let (mut para, mut chars) = plan(doc, src, paragraph, character, conflict)?;
 
     let mut styles = (*doc.styles).clone();
     let (mut swatches, mut lists): (HashSet<String>, HashSet<String>) = Default::default();
@@ -309,7 +362,7 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
     }
     check_based_on_cycles(&styles, &loaded)?;
 
-    let swatches = missing_swatches(&doc, &src, swatches);
+    let swatches = missing_swatches(doc, src, swatches);
     let lists: Vec<NumberedList> = {
         let mut seen = HashSet::new();
         let has = |n: &str| doc.settings.lists.iter().any(|l| l.name == n);
@@ -321,16 +374,8 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
     if !warnings.is_empty() {
         report["warnings"] = json!(warnings);
     }
-    // Nothing to load leaves no undo step.
-    if para.changes() || chars.changes() {
-        s.edit(|d, _| {
-            *d.styles_mut() = styles;
-            d.swatches.extend(swatches);
-            d.settings.lists.extend(lists);
-            Ok(())
-        })?;
-    }
-    Ok(report)
+    let changed = para.changes() || chars.changes();
+    Ok(Loaded { styles, swatches, lists, report, changed })
 }
 
 /// The swatches of the file that the loaded styles name and the document lacks, in the file's
