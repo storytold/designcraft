@@ -10,8 +10,9 @@ use crate::i18n::tr;
 /// What a right-click in text found to say about spelling, worked out once at the click.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SpellingContext {
-    /// A misspelled word (story byte offsets) and its suggestions, best first.
-    Word { story: u64, start: usize, end: usize, word: String, suggestions: Vec<String> },
+    /// A misspelled word (story byte offsets) and its suggestions, best first, in the document
+    /// `document` names ([`document_of`]).
+    Word { document: (u64, u64), story: u64, start: usize, end: usize, word: String, suggestions: Vec<String> },
     /// The text is in a language with no dictionary: its name as the document stores it.
     Unchecked(String),
 }
@@ -23,15 +24,21 @@ pub(crate) const NO_SUGGESTIONS: &str = "No Suggestions";
 
 /// On a right-click in text: the spelling section for the caret, or for a selection that is
 /// exactly one misspelled word. A cell's offsets are into its own story, which isn't checked.
+/// A document state's identity: its uid, and the epoch that changes when File › Revert replaces it.
+fn document_of(st: &designcraft_engine::DocState) -> (u64, u64) {
+    (st.uid, st.identity_epoch)
+}
+
 pub(crate) fn prepare_context(app: &mut DesignApp) {
     app.spelling_context = None;
-    let Some(text) = app.session.active().and_then(|st| st.selection.text) else { return };
+    let Some((document, text)) = app.session.active().and_then(|st| Some((document_of(st), st.selection.text?))) else { return };
     if text.cell.is_some() {
         return;
     }
     let Ok(found) = app.run("spelling.at", json!({"story": text.story.0, "at": text.focus})) else { return };
     let word = |issue: &Value| {
         Some(SpellingContext::Word {
+            document,
             story: issue["story"].as_u64()?,
             start: usize::try_from(issue["start"].as_u64()?).ok()?,
             end: usize::try_from(issue["end"].as_u64()?).ok()?,
@@ -50,23 +57,39 @@ pub(crate) fn prepare_context(app: &mut DesignApp) {
     };
 }
 
-/// The section's rows, then a divider before the menu's own rows; the row picked, if any.
-pub(super) fn context_section(ui: &mut egui::Ui, context: &SpellingContext, lang: &str) -> Option<Pick> {
+/// The spelling section for the text menu, and whether its word is in the active document. A
+/// context whose document has closed is dropped.
+pub(super) fn current(app: &mut DesignApp) -> Option<(SpellingContext, bool)> {
+    let context = app.spelling_context.clone()?;
+    let SpellingContext::Word { document, .. } = &context else { return Some((context, true)) };
+    if !app.session.documents().iter().any(|st| document_of(st) == *document) {
+        app.spelling_context = None;
+        return None;
+    }
+    let active = app.session.active().is_some_and(|st| document_of(st) == *document);
+    Some((context, active))
+}
+
+/// The section's rows, then a divider before the menu's own rows; the row picked, if any. Away
+/// from the word's document (`active` false) only Ignore All, which is session-wide, is offered.
+pub(super) fn context_section(ui: &mut egui::Ui, context: &SpellingContext, active: bool, lang: &str) -> Option<Pick> {
     use craft_ui::contract::{Props as _, Show as _};
     use craft_ui::display::Divider;
     use craft_ui::menu::MenuItem;
     let mut pick = None;
     match context {
-        SpellingContext::Word { story, start, end, word, suggestions } => {
+        SpellingContext::Word { story, start, end, word, suggestions, .. } => {
+            let suggestions = if active { suggestions.as_slice() } else { &[] };
             for to in suggestions {
                 if MenuItem::new(row_label(to)).show(ui).ran {
                     pick = Some(Pick::Run("spelling.change".into(), json!({"story": story, "start": start, "end": end, "to": to, "word": word})));
                 }
             }
-            if suggestions.is_empty() {
+            if active && suggestions.is_empty() {
                 let _ = MenuItem::new(row_label(tr(lang, NO_SUGGESTIONS))).enabled(false).show(ui);
             }
-            for id in ["spelling.ignoreWord", "spelling.addWord"] {
+            let ids: &[&str] = if active { &["spelling.ignoreWord", "spelling.addWord"] } else { &["spelling.ignoreWord"] };
+            for &id in ids {
                 let label = designcraft_engine::find_command(id).map_or(id, |c| c.label);
                 if MenuItem::new(row_label(tr(lang, label))).show(ui).ran {
                     pick = Some(Pick::Run(id.into(), json!({"word": word})));

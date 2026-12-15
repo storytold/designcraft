@@ -61,3 +61,20 @@ fn a_right_click_on_a_misspelled_word_offers_its_suggestions() {
     assert_eq!(text_of(h.state(), sid), format!("The {suggestion} fox. A jumpd dog."));
     assert!(h.state().spelling_context.is_none(), "the section is gone with the word");
 }
+
+/// The word's suggestions and Add to Dictionary belong to its document: in another one only Ignore
+/// All is offered, and the section goes with the document.
+#[test]
+fn a_spelling_section_follows_its_document() {
+    let (mut app, sid) = app_with(TEXT);
+    app.run("text.select", json!({"story": sid.0, "anchor": 6, "focus": 6})).unwrap();
+    prepare_context(&mut app);
+    assert!(matches!(current(&mut app), Some((SpellingContext::Word { .. }, true))));
+    app.run("file.new", json!({})).unwrap();
+    assert!(matches!(current(&mut app), Some((SpellingContext::Word { .. }, false))));
+    let h = text_menu(app);
+    assert!(h.query_by_label("Ignore All").is_some() && h.query_by_label("Add to Dictionary").is_none());
+    let mut app = h.into_state();
+    app.run("file.close", json!({"index": 0})).unwrap();
+    assert!(current(&mut app).is_none() && app.spelling_context.is_none());
+}
