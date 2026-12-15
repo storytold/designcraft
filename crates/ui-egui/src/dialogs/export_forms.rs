@@ -315,6 +315,8 @@ fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
 
 /// Print Booklet: how pages pair up, the gap between them, and the paper each printer spread goes on.
 fn print_booklet(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    // The default orientation follows the Space Between Pages typed so far.
+    super::sync_booklet_orientation(app, d);
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
     let kinds = captioned(&lang, &[("saddleStitch", "2-up Saddle Stitch"), ("twoUpConsecutive", "2-up Consecutive")]);

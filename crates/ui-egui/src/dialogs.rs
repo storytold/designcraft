@@ -1616,6 +1616,9 @@ pub fn open_pdf_export(app: &mut DesignApp) {
 /// options in `p` fill the fields; a `[width, height]` paper is a Custom size. A `paper` of any
 /// other kind is refused, so it isn't dropped for the printer spread's size.
 pub fn open_print_booklet(app: &mut DesignApp, p: &Value) -> Result<(), String> {
+    if app.session.active().is_none() {
+        return Err("no document".into());
+    }
     let mut fields = json!({});
     // The choices `file.printBooklet` takes, each with the dialog value it selects.
     let choices: [(&str, &[(&str, &str)]); 2] = [
@@ -1633,12 +1636,19 @@ pub fn open_print_booklet(app: &mut DesignApp, p: &Value) -> Result<(), String> 
         };
         fields[key] = json!(shown);
     }
-    if let Some(gap) = p.get("spaceBetween").and_then(Value::as_f64) {
-        fields["spaceBetween"] = json!(format!("{gap} pt"));
+    match p.get("spaceBetween") {
+        None | Some(Value::Null) => {}
+        Some(Value::Number(gap)) => fields["spaceBetween"] = json!(format!("{} pt", gap.as_f64().unwrap_or(0.0))),
+        Some(Value::String(gap)) => fields["spaceBetween"] = json!(gap),
+        Some(v) => return Err(format!("`spaceBetween`: a measure, not {v}")),
     }
     match p.get("paper") {
         None | Some(Value::Null) => {}
-        Some(Value::String(name)) => fields["paper"] = json!(name),
+        Some(Value::String(name)) => {
+            // A preset spelled in another case is the preset the picker offers.
+            let offered = BOOKLET_PAPERS.iter().find(|p| p.eq_ignore_ascii_case(name.trim()));
+            fields["paper"] = json!(offered.map_or(name.as_str(), |p| *p));
+        }
         Some(Value::Array(wh)) if wh.len() == 2 && wh.iter().all(Value::is_number) => {
             fields["paper"] = json!("custom");
             fields["paperWidth"] = json!(format!("{} pt", wh[0]));
@@ -1653,18 +1663,42 @@ pub fn open_print_booklet(app: &mut DesignApp, p: &Value) -> Result<(), String> 
 }
 
 /// The Print Booklet dialog with `fields`, their bare numbers in the document's ruler unit, for the
-/// menu and for `ui.dialog.open` alike. Without an `orientation`, the paper takes the printer
-/// spread's, as `file.printBooklet` does without one.
-pub fn print_booklet_dialog(app: &DesignApp, fields: Value) -> Dialog {
+/// menu and for `ui.dialog.open` alike (a JSON number is read as the text of that number). Without
+/// an `orientation`, the paper takes the printer spread's, as `file.printBooklet` does without one,
+/// for as long as the user hasn't picked one ([`sync_booklet_orientation`]).
+pub fn print_booklet_dialog(app: &DesignApp, mut fields: Value) -> Dialog {
     let chosen = fields.get("orientation").and_then(Value::as_str).is_some();
+    for key in ["spaceBetween", "paperWidth", "paperHeight"] {
+        if let Some(Value::Number(n)) = fields.get(key) {
+            fields[key] = json!(n.to_string());
+        }
+    }
     let mut d = Dialog::new("printBooklet", fields);
     d.unit = doc_unit(app);
-    if !chosen && let Some(st) = app.session.active() {
-        let gap = d.m("spaceBetween").filter(|g| g.is_finite()).unwrap_or(0.0);
-        let landscape = designcraft_engine::cmd::booklet_spread_is_landscape(&st.doc, gap);
-        d.fields.insert("orientation".into(), json!(if landscape { "landscape" } else { "portrait" }));
+    if !chosen {
+        d.fields.insert("_orientationAuto".into(), json!(true));
+        d.fields.insert("_orientationAutoValue".into(), json!(d.s("orientation")));
+        sync_booklet_orientation(app, &mut d);
     }
     d
+}
+
+/// While Print Booklet's Orientation is still the default (the printer spread's), keeps it the
+/// spread's with the Space Between Pages as it is now. Once the user picks another, it stays.
+pub(crate) fn sync_booklet_orientation(app: &DesignApp, d: &mut Dialog) {
+    if !d.b("_orientationAuto") {
+        return;
+    }
+    if d.s("orientation") != d.s("_orientationAutoValue") {
+        d.fields.insert("_orientationAuto".into(), json!(false));
+        return;
+    }
+    let Some(st) = app.session.active() else { return };
+    let gap = d.m("spaceBetween").filter(|g| g.is_finite()).unwrap_or(0.0);
+    let landscape = designcraft_engine::cmd::booklet_spread_is_landscape(&st.doc, gap);
+    let shown = if landscape { "landscape" } else { "portrait" };
+    d.fields.insert("orientation".into(), json!(shown));
+    d.fields.insert("_orientationAutoValue".into(), json!(shown));
 }
 
 /// File › Export EPUB…: the EPUB Export Options dialog, seeded from the document's Split
@@ -1690,19 +1724,34 @@ fn print_booklet_params(d: &Dialog) -> Result<Value, String> {
         "" => 0.0,
         _ => d.m("spaceBetween").filter(|g| g.is_finite() && *g >= 0.0).ok_or("Space Between Pages must be a measure of zero or more.")?,
     };
-    let mut params = json!({"type": d.s("type"), "spaceBetween": gap});
+    let kind = match d.s("type").as_str() {
+        "saddleStitch" => "saddleStitch",
+        "twoUpConsecutive" | "twoUp" => "twoUpConsecutive",
+        other => return Err(format!("Booklet Type must be 2-up Saddle Stitch or 2-up Consecutive, not {other}.")),
+    };
+    let mut params = json!({"type": kind, "spaceBetween": gap});
     let paper = d.s("paper");
+    let preset = BOOKLET_PAPERS.iter().find(|name| name.eq_ignore_ascii_case(paper.trim()));
     if paper == "custom" {
         let size = |k: &str| d.m(k).filter(|v| v.is_finite() && *v >= 1.0 && *v <= 14_400.0);
         let (Some(w), Some(h)) = (size("paperWidth"), size("paperHeight")) else {
             return Err("Enter the paper's width and height, between 1 pt and 200 in.".into());
         };
         params["paper"] = json!([w, h]);
+    } else if let Some(name) = preset {
+        params["paper"] = json!(name);
     } else if !paper.is_empty() {
-        params["paper"] = json!(paper);
+        return Err(format!("Paper Size must be one of {}, or Custom, not {paper}.", BOOKLET_PAPERS.join(", ")));
     }
     if params.get("paper").is_some() {
-        params["orientation"] = json!(d.s("orientation"));
+        let orientation = d.s("orientation");
+        // Still the default: the engine takes the printer spread's with the gap sent.
+        if !(d.b("_orientationAuto") && orientation == d.s("_orientationAutoValue")) {
+            if !matches!(orientation.as_str(), "portrait" | "landscape") {
+                return Err(format!("Orientation must be Portrait or Landscape, not {orientation}."));
+            }
+            params["orientation"] = json!(orientation);
+        }
     }
     Ok(params)
 }
