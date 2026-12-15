@@ -1,3 +1,7 @@
+use std::sync::Arc;
+
+use designcraft_doc::{Story, Table};
+
 use super::cell::{StrokeEdit, first_baseline_params};
 use super::target::{color_param, edit_table, target};
 use super::{CellStroke, Document, Result, Session, Value, bad, json, ok, str_param};
@@ -109,25 +113,95 @@ pub(super) fn cell_style_apply(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// Whether a table of `story`, or of a story nested in its table cells, footnotes or endnotes at
+/// any depth, satisfies `pred`. The walk keeps its own stack, so a deeply nested document can't
+/// exhaust the call stack.
+fn story_has_table(story: &Story, pred: &impl Fn(&Table) -> bool) -> bool {
+    let mut pending = vec![story];
+    while let Some(story) = pending.pop() {
+        for t in story.tables.values() {
+            if pred(t) {
+                return true;
+            }
+            pending.extend(t.cells.iter().map(|c| &c.text));
+        }
+        pending.extend(story.notes.iter().chain(&story.endnotes).map(|n| &n.text));
+    }
+    false
+}
+
+/// Runs `change` on every table of `story` and of the stories nested in its table cells,
+/// footnotes and endnotes that satisfies `pred`; true when any changed. Only tables that satisfy
+/// `pred`, or hold one that does, are made unique, so the others stay shared with the undo history.
+fn change_tables(story: &mut Story, pred: &impl Fn(&Table) -> bool, change: &mut impl FnMut(&mut Table)) -> bool {
+    let mut changed = false;
+    for t in story.tables.values_mut() {
+        let own = pred(t);
+        if !own && !t.cells.iter().any(|c| story_has_table(&c.text, pred)) {
+            continue;
+        }
+        let t = Arc::make_mut(t);
+        if own {
+            change(t);
+            changed = true;
+        }
+        for cell in &mut t.cells {
+            changed |= change_tables(&mut cell.text, pred, change);
+        }
+    }
+    for n in story.notes.iter_mut().chain(story.endnotes.iter_mut()) {
+        if story_has_table(&n.text, pred) {
+            changed |= change_tables(&mut Arc::make_mut(n).text, pred, change);
+        }
+    }
+    changed
+}
+
+/// [`change_tables`] over every story of the document, bumping the `rev` of each story with a change.
+fn change_document_tables(d: &mut Document, pred: impl Fn(&Table) -> bool, mut change: impl FnMut(&mut Table)) {
+    for sid in d.stories.keys().copied().collect::<Vec<_>>() {
+        let Some(st) = d.story_mut(sid) else { continue };
+        if story_has_table(st, &pred) && change_tables(st, &pred, &mut change) {
+            st.rev = st.rev.wrapping_add(1);
+        }
+    }
+}
+
+/// `name` and every style based on it through any number of styles, in list order. A loop in the
+/// chain ends the walk. Deleting a style changes what every one of these resolves to, however deep.
+fn all_descendants<'a>(name: &str, styles: impl Iterator<Item = (&'a str, Option<&'a str>)>) -> Vec<String> {
+    let styles: Vec<_> = styles.collect();
+    let mut family: Vec<&str> = vec![name];
+    loop {
+        let before = family.len();
+        for (n, base) in &styles {
+            if !family.contains(n) && base.is_some_and(|b| family.contains(&b)) {
+                family.push(n);
+            }
+        }
+        if family.len() == before {
+            break;
+        }
+    }
+    styles.iter().map(|(n, _)| *n).filter(|n| family.contains(n)).map(str::to_string).collect()
+}
+
 /// Re-apply cell styles named in `names` to every cell using them (after a style edit).
 fn reapply_cell_styles(d: &mut Document, names: &[String]) {
     let styles: Vec<_> = names.iter().map(|name| designcraft_doc::resolve_cell_style(&d.styles.cell, name)).collect();
-    for sid in d.stories.keys().copied().collect::<Vec<_>>() {
-        let Some(st) = d.story_mut(sid) else { continue };
-        for t in st.tables.values_mut() {
-            if !t.cells.iter().any(|c| names.contains(&c.style)) {
-                continue;
-            }
-            for cell in &mut std::sync::Arc::make_mut(t).cells {
+    change_document_tables(
+        d,
+        |t| t.cells.iter().any(|c| names.contains(&c.style)),
+        |t| {
+            for cell in &mut t.cells {
                 if names.contains(&cell.style)
                     && let Some(cs) = styles.iter().find(|x| x.name == cell.style)
                 {
                     cs.apply_to(cell);
                 }
             }
-        }
-        st.rev = st.rev.wrapping_add(1);
-    }
+        },
+    );
 }
 
 /// Include descendants when editing an inherited style, with the resolver's depth limit.
@@ -251,19 +325,15 @@ fn rename_cell_style(d: &mut Document, from: &str, to: &str) {
             }
         }
     }
-    for sid in d.stories.keys().copied().collect::<Vec<_>>() {
-        let Some(st) = d.story_mut(sid) else { continue };
-        let mut changed = false;
-        for t in st.tables.values_mut().filter(|t| t.cells.iter().any(|c| c.style == from)) {
-            for cell in std::sync::Arc::make_mut(t).cells.iter_mut().filter(|c| c.style == from) {
+    change_document_tables(
+        d,
+        |t| t.cells.iter().any(|c| c.style == from),
+        |t| {
+            for cell in t.cells.iter_mut().filter(|c| c.style == from) {
                 cell.style = to.to_string();
             }
-            changed = true;
-        }
-        if changed {
-            st.rev = st.rev.wrapping_add(1);
-        }
-    }
+        },
+    );
 }
 
 /// `style.cell.duplicate`: a copy of a cell style, under `to` or "<name> copy" (made unique).
@@ -370,15 +440,15 @@ pub(super) fn table_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
             let names = dependent_styles(&name, d.styles.table.iter().map(|ts| (ts.name.as_str(), ts.based_on.as_deref())));
             let styles: Vec<_> = names.iter().map(|name| d.styles.resolve_table_style(name)).collect();
             let cells = d.styles.cell.clone();
-            for sid in d.stories.keys().copied().collect::<Vec<_>>() {
-                let Some(st) = d.story_mut(sid) else { continue };
-                for t in st.tables.values_mut() {
+            change_document_tables(
+                d,
+                |t| styles.iter().any(|ts| ts.name == t.style),
+                |t| {
                     if let Some(ts) = styles.iter().find(|ts| ts.name == t.style) {
-                        ts.apply_to(std::sync::Arc::make_mut(t), &cells);
+                        ts.apply_to(t, &cells);
                     }
-                }
-                st.rev = st.rev.wrapping_add(1);
-            }
+                },
+            );
         }
         // Last: the tables just re-applied carry the old name.
         if let Some(new) = &rename {
@@ -399,17 +469,7 @@ fn rename_table_style(d: &mut Document, from: &str, to: &str) {
             t.based_on = Some(to.to_string());
         }
     }
-    for sid in d.stories.keys().copied().collect::<Vec<_>>() {
-        let Some(st) = d.story_mut(sid) else { continue };
-        let mut changed = false;
-        for t in st.tables.values_mut().filter(|t| t.style == from) {
-            std::sync::Arc::make_mut(t).style = to.to_string();
-            changed = true;
-        }
-        if changed {
-            st.rev = st.rev.wrapping_add(1);
-        }
-    }
+    change_document_tables(d, |t| t.style == from, |t| t.style = to.to_string());
 }
 
 /// `style.table.duplicate`: a copy of a table style, under `to` or "<name> copy" (made unique).
@@ -454,7 +514,7 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(ID, format!("no cell style `{repl}`")));
         }
         let chain: Vec<_> = d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())).collect();
-        let based = dependent_styles(&name, chain.iter().copied());
+        let based = all_descendants(&name, chain.iter().copied());
         // A replacement based on the deleted style, directly or through others, takes the deleted
         // style's parent, so the styles based on the deleted one can be based on it.
         let detach = descends_from(&repl, &name, &chain);
@@ -477,13 +537,11 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
         let to = designcraft_doc::resolve_cell_style(&d.styles.cell, &repl);
         let based: Vec<_> = based.iter().filter(|n| **n != name).map(|n| designcraft_doc::resolve_cell_style(&d.styles.cell, n)).collect();
         let uses = |c: &designcraft_doc::Cell| c.style == name || based.iter().any(|b| b.name == c.style);
-        for sid in d.stories.keys().copied().collect::<Vec<_>>() {
-            if !d.story(sid).is_some_and(|st| st.tables.values().any(|t| t.cells.iter().any(uses))) {
-                continue;
-            }
-            let Some(st) = d.story_mut(sid) else { continue };
-            for t in st.tables.values_mut().filter(|t| t.cells.iter().any(uses)) {
-                for cell in &mut std::sync::Arc::make_mut(t).cells {
+        change_document_tables(
+            d,
+            |t| t.cells.iter().any(uses),
+            |t| {
+                for cell in &mut t.cells {
                     if cell.style == name {
                         // The built-in style is no style: the cells keep their look, even when it was edited.
                         if repl == designcraft_doc::NO_CELL_STYLE {
@@ -495,9 +553,8 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
                         b.apply_to(cell);
                     }
                 }
-            }
-            st.rev = st.rev.wrapping_add(1);
-        }
+            },
+        );
         ok()
     })
 }
@@ -513,7 +570,7 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(ID, format!("no table style `{repl}`")));
         }
         let chain: Vec<_> = d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())).collect();
-        let based = dependent_styles(&name, chain.iter().copied());
+        let based = all_descendants(&name, chain.iter().copied());
         let detach = descends_from(&repl, &name, &chain);
         let st = d.styles_mut();
         if detach && let Some(r) = st.table.iter_mut().find(|t| t.name == repl) {
@@ -528,24 +585,17 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
         let based: Vec<_> = based.iter().filter(|n| **n != name).map(|n| d.styles.resolve_table_style(n)).collect();
         let cells = d.styles.cell.clone();
         let uses = |t: &designcraft_doc::Table| t.style == name || based.iter().any(|b| b.name == t.style);
-        for sid in d.stories.keys().copied().collect::<Vec<_>>() {
-            if !d.story(sid).is_some_and(|st| st.tables.values().any(|t| uses(t))) {
-                continue;
+        change_document_tables(d, uses, |t| {
+            if t.style == name && repl == designcraft_doc::BASIC_TABLE {
+                // The built-in style is no style: the tables keep their look, even when it was edited.
+                t.style.clear();
+                return;
             }
-            let Some(st) = d.story_mut(sid) else { continue };
-            for t in st.tables.values_mut().filter(|t| uses(t)) {
-                if t.style == name && repl == designcraft_doc::BASIC_TABLE {
-                    // The built-in style is no style: the tables keep their look, even when it was edited.
-                    std::sync::Arc::make_mut(t).style.clear();
-                    continue;
-                }
-                let style = if t.style == name { Some(&to) } else { based.iter().find(|b| b.name == t.style) };
-                if let Some(style) = style {
-                    style.apply_to(std::sync::Arc::make_mut(t), &cells);
-                }
+            let style = if t.style == name { Some(&to) } else { based.iter().find(|b| b.name == t.style) };
+            if let Some(style) = style {
+                style.apply_to(t, &cells);
             }
-            st.rev = st.rev.wrapping_add(1);
-        }
+        });
         ok()
     })
 }
@@ -728,6 +778,72 @@ mod style_tests {
         ] {
             assert!(s.execute(id, &bad).is_err(), "{bad}");
         }
+    }
+
+    /// Puts a copy of the story's table, its cell (0, 0) in cell style `cell` and the table in
+    /// table style `table`, inside the cell (1, 1) of that table, and returns a reader of the copy.
+    fn nest_table(s: &mut Session, sid: u64, cell: &str, table_style: &str) -> impl Fn(&Session) -> designcraft_doc::Table + use<> {
+        s.edit(|d, _| {
+            let st = d.story_mut(designcraft_doc::StoryId(sid)).unwrap();
+            let outer = std::sync::Arc::make_mut(st.tables.values_mut().next().unwrap());
+            let mut inner = designcraft_doc::Table::clone(&outer.clone());
+            inner.cells[0].style = cell.to_string();
+            inner.style = table_style.to_string();
+            let idx = outer.cells.len() - 1;
+            outer.cells[idx].text.tables.insert(1, std::sync::Arc::new(inner));
+            Ok(())
+        })
+        .unwrap();
+        move |s: &Session| {
+            let outer = table(s, sid);
+            (**outer.cells.last().unwrap().text.tables.get(&1).unwrap()).clone()
+        }
+    }
+
+    #[test]
+    fn style_renames_and_deletes_reach_tables_nested_in_cells() {
+        let (mut s, sid) = with_table();
+        s.execute("style.cell.create", &json!({"name": "A", "fill": "[Black]"})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Plain", "fill": "[Paper]"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "T", "border": {"weight": 3}})).unwrap();
+        s.execute("style.table.create", &json!({"name": "Other", "border": {"weight": 5}})).unwrap();
+        let inner = nest_table(&mut s, sid, "A", "T");
+
+        s.execute("style.cell.edit", &json!({"name": "A", "rename": "B"})).unwrap();
+        s.execute("style.table.edit", &json!({"name": "T", "rename": "U"})).unwrap();
+        assert_eq!((inner(&s).cells[0].style.as_str(), inner(&s).style.as_str()), ("B", "U"));
+
+        s.execute("style.cell.edit", &json!({"name": "B", "fill": "[Paper]"})).unwrap();
+        assert_eq!(inner(&s).cells[0].fill, "[Paper]", "an edit reaches the nested cell");
+
+        s.execute("style.cell.delete", &json!({"name": "B", "replaceWith": "Plain"})).unwrap();
+        s.execute("style.table.delete", &json!({"name": "U", "replaceWith": "Other"})).unwrap();
+        assert_eq!((inner(&s).cells[0].style.as_str(), inner(&s).style.as_str()), ("Plain", "Other"));
+        assert_eq!(inner(&s).options.border.weight, 5.0);
+    }
+
+    #[test]
+    fn deleting_a_style_updates_styles_based_on_it_beyond_the_resolver_depth() {
+        let (mut s, sid) = with_table();
+        // Black <- Gone <- M1..M20 <- Keep <- T1..T20: after Gone is deleted and Keep takes its
+        // parent, T20 resolves through Black, which was beyond the resolver's 32 levels before.
+        s.execute("style.cell.create", &json!({"name": "Root", "fill": "[Black]"})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Gone", "basedOn": "Root"})).unwrap();
+        let mut prev = "Gone".to_string();
+        for (stem, n) in [("M", 20), ("Keep", 0), ("T", 20)] {
+            for i in 1..=n.max(1) {
+                let name = if n == 0 { stem.to_string() } else { format!("{stem}{i}") };
+                s.execute("style.cell.create", &json!({"name": name, "basedOn": prev})).unwrap();
+                prev = name;
+            }
+        }
+        assert_eq!(prev, "T20");
+        s.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 0]})).unwrap();
+        s.execute("style.cell.apply", &json!({"name": "T20"})).unwrap();
+        assert_ne!(table(&s, sid).cell(0, 0).unwrap().fill, "[Black]");
+
+        s.execute("style.cell.delete", &json!({"name": "Gone", "replaceWith": "Keep"})).unwrap();
+        assert_eq!(table(&s, sid).cell(0, 0).unwrap().fill, "[Black]");
     }
 
     #[test]
