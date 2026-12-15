@@ -1307,7 +1307,7 @@ fn object_set_flags_and_wrap_invert() {
         (w.mode, w.side, w.contour),
         (designcraft_doc::WrapMode::Contour, designcraft_doc::WrapSide::LargestArea, designcraft_doc::ContourType::GraphicFrame)
     );
-    assert!(s.execute("object.textWrap", &json!({"contour": "detectEdges"})).is_err());
+    assert!(s.execute("object.textWrap", &json!({"contour": "photoshopPath"})).is_err());
     assert!(s.execute("object.textWrap", &json!({"side": "middle"})).is_err());
 }
 
