@@ -1494,7 +1494,7 @@ impl SelectionTool {
             }
             Drag::AnchoredResize { sel, handle, from, local, spread, .. } => {
                 let to = resize_rect(from, handle, cx.layout.to_spread(spread, p), ev.mods);
-                self.drag = Drag::AnchoredResize { sel, handle, from, local, spread, to: Some((to, p, ev.mods.cmd)) };
+                self.drag = Drag::AnchoredResize { sel, handle, from, local, spread, to: Some((to, p, ev.mods.cmd || self.free)) };
                 vec![Action::Handled]
             }
             Drag::ContentResize { id, handle, from, spread } => {
@@ -2006,6 +2006,7 @@ impl Tool for SelectionTool {
         }
         if mods.alt
             && !self.direct
+            && !self.free
             && self.loaded.is_none()
             && let Some(pl) = crate::anchored::selected(cx.doc, cx.cache, cx.layout, cx.selection.anchored).filter(|pl| !pl.turned)
             && pl.canvas_rect.contains(p)
@@ -2029,7 +2030,7 @@ impl Tool for SelectionTool {
         }
         // A press on a port loads the text cursor (see `thread_pointer`), so it shows that, not
         // the rotate cursor of the frame's corner zone.
-        if matches!(self.drag, Drag::None) && crate::thread::port_at(cx, p).is_some() {
+        if !self.free && matches!(self.drag, Drag::None) && crate::thread::port_at(cx, p).is_some() {
             return Cursor::LoadedText;
         }
         match self.drag {
@@ -2048,7 +2049,7 @@ impl Tool for SelectionTool {
         }
         if rotate_zone(cx, p).is_some() {
             Cursor::Rotate
-        } else if grabber_at(cx, p).is_some() || on_selected_content(cx, p) {
+        } else if !self.free && (grabber_at(cx, p).is_some() || on_selected_content(cx, p)) {
             Cursor::Hand
         } else {
             Cursor::Arrow

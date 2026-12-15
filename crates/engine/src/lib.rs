@@ -1151,10 +1151,10 @@ impl Session {
             o.remove("ids");
             o.remove("id");
             // A shear's origin is a point on the spread: Transform Again repeats it about the
-            // reference point (`ref`) of whatever it is applied to.
+            // reference point (`ref`) of whatever it is applied to. `own` stays: a turned
+            // frame's shear repeats along each target's own axes.
             if id == "transform.shear" {
                 o.remove("origin");
-                o.remove("own");
             }
         }
         let (list, on, was_live) = &mut self.transforms;

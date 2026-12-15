@@ -2339,6 +2339,30 @@ fn free_transform_shear_repeats_about_the_reference_point_and_is_named_for_what_
 }
 
 #[test]
+fn transform_again_repeats_an_own_axis_shear_along_the_turned_frames_own_axes() {
+    let mut s = session();
+    let a = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300]})).unwrap()["id"].as_u64().unwrap();
+    for id in [a, b] {
+        s.execute("transform.rotate", &json!({"ids": [id], "angle": 30})).unwrap();
+    }
+    let xf = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().xf.as_coeffs();
+    assert_eq!(xf(&s, a), xf(&s, b));
+    let inner = s.doc().unwrap().doc.item(designcraft_doc::ItemId(a)).unwrap().inner_bounds();
+    // The drag: a turned frame's top handle, shearing along its own axes about its bottom middle.
+    s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+    s.execute(
+        "transform.shear",
+        &json!({"ids": [a], "angle": 14.0, "axis": "horizontal", "origin": [inner.center().x, inner.y1], "ref": 7, "own": true}),
+    )
+    .unwrap();
+    s.execute("selection.set", &json!({"ids": [b]})).unwrap();
+    s.execute("transform.again", &json!({})).unwrap();
+    let (xa, xb) = (xf(&s, a), xf(&s, b));
+    assert!(xa.iter().zip(xb).all(|(p, q)| (p - q).abs() < 1e-9), "the repeat shears as the drag did: {xa:?} vs {xb:?}");
+}
+
+#[test]
 fn undo_and_redo_keep_free_transform_on_the_frame() {
     let mut s = session();
     let f = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300], "content": "graphic"})).unwrap()["id"].as_u64().unwrap();

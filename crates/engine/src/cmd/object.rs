@@ -154,7 +154,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Shear",
             ["Object", "Transform"],
             None,
-            "{angle (degrees), axis?: horizontal|vertical (default horizontal: points slide sideways), ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), origin?: [x, y] (spread coords: the point that stays, overriding ref; the Free Transform tool passes the middle of the edge across from the dragged handle, or the selection's centre with Alt held), own?: bool (with origin: the axis and origin are in each object's own space, for a turned object), ids?}",
+            "{angle (degrees), axis?: horizontal|vertical (default horizontal: points slide sideways), ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), origin?: [x, y] (spread coords: the point that stays, overriding ref; the Free Transform tool passes the middle of the edge across from the dragged handle, or the selection's centre with Alt held), own?: bool (the axis and origin are in each object's own space, for a turned object; without origin, ref is a point of each object's own box), ids?}",
             has_selection,
             |s, p| {
                 let a = f64_or(p, "angle", 0.0).clamp(-85.0, 85.0).to_radians().tan();
@@ -166,6 +166,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     Some(_) => return Err(bad("transform.shear", "axis is horizontal or vertical")),
                 };
                 match p.get("origin") {
+                    None | Some(Value::Null) if bool_or(p, "own", false) => apply_about_own_ref(s, p, m),
                     None | Some(Value::Null) => apply_about_ref(s, p, m),
                     Some(o) => {
                         let o = serde_json::from_value::<[f64; 2]>(o.clone())
@@ -8817,6 +8818,22 @@ fn apply_about_own(s: &mut Session, p: &Value, origin: Point, a: Affine) -> Resu
         for id in &ids {
             if let Some(it) = d.item_mut(*id).filter(|it| !it.locked) {
                 it.xf *= m;
+            }
+        }
+        ok()
+    })
+}
+
+/// `a` along each unlocked target's own axes, about the `ref` point (0..8, default the centre) of
+/// its own box, applied before its transform.
+fn apply_about_own_ref(s: &mut Session, p: &Value, a: Affine) -> Result<Value> {
+    let ids = targets(s, p)?;
+    let rf = p.get("ref").and_then(Value::as_u64).unwrap_or(4).min(8) as usize;
+    s.edit(|d, _| {
+        for id in &ids {
+            if let Some(it) = d.item_mut(*id).filter(|it| !it.locked) {
+                let c = designcraft_geom::reference_point(it.local_bounds(), rf);
+                it.xf *= Affine::translate(c.to_vec2()) * a * Affine::translate(-c.to_vec2());
             }
         }
         ok()
