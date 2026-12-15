@@ -1639,13 +1639,15 @@ pub fn open_print_booklet(app: &mut DesignApp, p: &Value) -> Result<(), String> 
     Ok(())
 }
 
-/// The Print Booklet dialog with `fields`, for the menu and for `ui.dialog.open` alike. Without an
-/// `orientation`, the paper takes the printer spread's, as `file.printBooklet` does without one.
+/// The Print Booklet dialog with `fields`, their bare numbers in the document's ruler unit, for the
+/// menu and for `ui.dialog.open` alike. Without an `orientation`, the paper takes the printer
+/// spread's, as `file.printBooklet` does without one.
 pub fn print_booklet_dialog(app: &DesignApp, fields: Value) -> Dialog {
     let chosen = fields.get("orientation").and_then(Value::as_str).is_some();
     let mut d = Dialog::new("printBooklet", fields);
+    d.unit = doc_unit(app);
     if !chosen && let Some(st) = app.session.active() {
-        let gap = d.pt("spaceBetween").filter(|g| g.is_finite()).unwrap_or(0.0);
+        let gap = d.m("spaceBetween").filter(|g| g.is_finite()).unwrap_or(0.0);
         let landscape = designcraft_engine::cmd::booklet_spread_is_landscape(&st.doc, gap);
         d.fields.insert("orientation".into(), json!(if landscape { "landscape" } else { "portrait" }));
     }
@@ -1673,12 +1675,12 @@ const BOOKLET_PAPERS: &[&str] = &["Letter", "Legal", "Tabloid", "A5", "A4", "A3"
 fn print_booklet_params(d: &Dialog) -> Result<Value, String> {
     let gap = match d.s("spaceBetween").trim() {
         "" => 0.0,
-        _ => d.pt("spaceBetween").filter(|g| g.is_finite() && *g >= 0.0).ok_or("Space Between Pages must be a measure of zero or more.")?,
+        _ => d.m("spaceBetween").filter(|g| g.is_finite() && *g >= 0.0).ok_or("Space Between Pages must be a measure of zero or more.")?,
     };
     let mut params = json!({"type": d.s("type"), "spaceBetween": gap});
     let paper = d.s("paper");
     if paper == "custom" {
-        let size = |k: &str| d.pt(k).filter(|v| v.is_finite() && *v >= 1.0 && *v <= 14_400.0);
+        let size = |k: &str| d.m(k).filter(|v| v.is_finite() && *v >= 1.0 && *v <= 14_400.0);
         let (Some(w), Some(h)) = (size("paperWidth"), size("paperHeight")) else {
             return Err("Enter the paper's width and height, between 1 pt and 200 in.".into());
         };

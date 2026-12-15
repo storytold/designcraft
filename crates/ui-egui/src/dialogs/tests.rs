@@ -3497,3 +3497,20 @@ fn print_booklet_dialog_refuses_a_malformed_paper() {
     app.run("app.printBooklet", json!({"path": null, "paper": [500, 400]})).unwrap();
     assert_eq!(app.ui.dialog.as_ref().unwrap().s("paper"), "custom");
 }
+
+/// Bare numbers in Print Booklet's measures are in the document's ruler unit; a unit typed with
+/// one stays.
+#[test]
+fn print_booklet_measures_read_in_the_ruler_unit() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    app.run("document.preferences", json!({"horizontalUnits": "millimeters"})).unwrap();
+    open_print_booklet(&mut app, &json!({})).unwrap();
+    setup_fields(&mut app, json!({"paper": "custom", "paperWidth": "210", "paperHeight": "297 mm", "orientation": "portrait", "spaceBetween": "10"}));
+    let p = print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap();
+    let (w, h, gap) = (p["paper"][0].as_f64().unwrap(), p["paper"][1].as_f64().unwrap(), p["spaceBetween"].as_f64().unwrap());
+    assert!((w - 595.3).abs() < 0.5 && (h - 841.9).abs() < 0.5, "an A4 sheet in points: {w} x {h}");
+    assert!((gap - 28.35).abs() < 0.1, "10 mm between pages: {gap}");
+    setup_fields(&mut app, json!({"spaceBetween": ""}));
+    assert_eq!(print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap()["spaceBetween"], json!(0.0));
+}
