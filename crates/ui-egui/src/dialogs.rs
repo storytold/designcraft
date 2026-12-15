@@ -4006,6 +4006,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     // Keep the dialog open, saying why.
                     let mut d = d;
                     d.fields.insert("status".into(), json!(e));
+                    d.announce_status = true;
                     app.ui.dialog = Some(d);
                     return Err(e);
                 }

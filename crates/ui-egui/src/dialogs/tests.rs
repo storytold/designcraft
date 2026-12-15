@@ -3514,3 +3514,17 @@ fn print_booklet_measures_read_in_the_ruler_unit() {
     setup_fields(&mut app, json!({"spaceBetween": ""}));
     assert_eq!(print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap()["spaceBetween"], json!(0.0));
 }
+
+/// Print Booklet's refusals keep the dialog open and are announced.
+#[test]
+fn print_booklet_refusals_are_announced() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    for fields in [json!({"spaceBetween": "abc"}), json!({"paper": "custom", "paperWidth": "", "paperHeight": "300"})] {
+        open_print_booklet(&mut app, &json!({})).unwrap();
+        setup_fields(&mut app, fields.clone());
+        assert!(confirm(&mut app).is_err(), "{fields}");
+        let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+        assert!(!d.s("status").is_empty() && d.announce_status, "{fields}");
+    }
+}
