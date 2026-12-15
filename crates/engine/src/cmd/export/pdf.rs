@@ -831,6 +831,215 @@ mod overset_tests {
         assert!(about(&r).is_empty(), "{r}");
     }
 
+    /// The PDF leaves out a nonprinting or hidden frame, a group around it that is, an inactive
+    /// state of a multi-state object, and every item on a layer that is hidden or not printed. A
+    /// frame like that has no text to be missing from the export, on a parent page as anywhere
+    /// else (review of the print warnings).
+    #[test]
+    fn a_parent_frame_the_pdf_leaves_out_is_not_reported() {
+        let about = |r: &serde_json::Value| -> Vec<String> {
+            r["warnings"]
+                .as_array()
+                .map(|w| w.iter().filter_map(|w| w.as_str()).filter(|w| w.contains("not in the export")).map(str::to_string).collect())
+                .unwrap_or_default()
+        };
+        let text = "First line is visible.\nSecond paragraph does not fit: this sentence carries the legal notice and must not vanish from the PDF without a warning.";
+        let parent = json!({"kind": "parent", "index": 0});
+        type Change = fn(&mut designcraft_doc::Document, designcraft_doc::ItemId, designcraft_doc::ItemId);
+        let cases: [(&str, Change); 8] = [
+            ("nothing changed", |_, _, _| {}),
+            ("a nonprinting frame", |d, frame, _| d.item_mut(frame).unwrap().nonprinting = true),
+            ("a hidden frame", |d, frame, _| d.item_mut(frame).unwrap().hidden = true),
+            ("a nonprinting group", |d, _, group| d.item_mut(group).unwrap().nonprinting = true),
+            ("a hidden group", |d, _, group| d.item_mut(group).unwrap().hidden = true),
+            ("an inactive state", |d, frame, group| {
+                let it = d.item_mut(group).unwrap();
+                let at = it.children().iter().position(|c| c.id == frame).unwrap();
+                it.states = vec!["a".into(), "b".into()];
+                it.active_state = 1 - at;
+            }),
+            ("a layer that is not printed", |d, _, _| d.layers[0].printable = false),
+            ("a hidden layer", |d, _, _| d.layers[0].visible = false),
+        ];
+        let mut wrong = Vec::new();
+        for (what, change) in cases {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 2, "facingPages": false, "margins": 0})).unwrap();
+            let frame =
+                s.execute("frame.create", &json!({"spread": parent, "rect": [20, 20, 280, 60], "content": "text", "text": text})).unwrap()["id"]
+                    .as_u64()
+                    .unwrap();
+            let other = s.execute("frame.create", &json!({"spread": parent, "rect": [20, 100, 280, 140], "content": "unassigned"})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+            let group = s.execute("object.group", &json!({"ids": [frame, other]})).unwrap()["id"].as_u64().unwrap();
+            let (frame, group) = (designcraft_doc::ItemId(frame), designcraft_doc::ItemId(group));
+            change(std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc), frame, group);
+            let drawn = what == "nothing changed";
+            for (params, dry) in [
+                (json!({}), json!({"dryRun": true})),
+                (json!({"pages": [1]}), json!({"dryRun": true, "pages": "1"})),
+                (json!({"pages": [2]}), json!({"dryRun": true, "pages": "2"})),
+            ] {
+                let exported = about(&s.execute("file.exportPdf", &params).unwrap());
+                let printed = about(&s.execute("file.print", &dry).unwrap());
+                assert_eq!(exported, printed, "{what} {params}: Print and Export PDF agree");
+                if exported.is_empty() == drawn {
+                    wrong.push(format!("{what} {params}: {exported:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A story threaded through two parent frames loses its overset text from the PDF when only one
+    /// frame of the thread is drawn too: the text after the drawn frame goes nowhere. The page is
+    /// named when any frame of the thread is drawn on it, not just the last (review of the print
+    /// warnings).
+    #[test]
+    fn a_threaded_parent_story_is_reported_on_the_pages_that_draw_any_frame_of_it() {
+        let about = |r: &serde_json::Value| -> Vec<String> {
+            r["warnings"]
+                .as_array()
+                .map(|w| w.iter().filter_map(|w| w.as_str()).filter(|w| w.contains("not in the export")).map(str::to_string).collect())
+                .unwrap_or_default()
+        };
+        let text = "First line is visible.\nSecond paragraph does not fit anywhere: this sentence carries the legal notice and must not vanish from the PDF without a warning. ".repeat(4);
+        type Change = fn(&mut designcraft_doc::Document, designcraft_doc::ItemId, designcraft_doc::ItemId);
+        let cases: [(&str, Change, bool); 6] = [
+            ("both drawn", |_, _, _| {}, true),
+            ("the last frame nonprinting", |d, _, b| d.item_mut(b).unwrap().nonprinting = true, true),
+            ("the last frame hidden", |d, _, b| d.item_mut(b).unwrap().hidden = true, true),
+            ("the first frame nonprinting", |d, a, _| d.item_mut(a).unwrap().nonprinting = true, true),
+            (
+                "both nonprinting",
+                |d, a, b| {
+                    d.item_mut(a).unwrap().nonprinting = true;
+                    d.item_mut(b).unwrap().nonprinting = true;
+                },
+                false,
+            ),
+            ("page 2 hides the parent's items", |d, _, _| std::sync::Arc::make_mut(&mut d.spreads[1]).pages[0].show_parent_items = false, true),
+        ];
+        for (what, change, any) in cases {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 3, "facingPages": false, "margins": 0})).unwrap();
+            let parent = json!({"kind": "parent", "index": 0});
+            let a = s.execute("frame.create", &json!({"spread": parent, "rect": [20, 20, 280, 50], "content": "text", "text": text})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+            let b = s.execute("frame.create", &json!({"spread": parent, "rect": [20, 100, 280, 130], "content": "text"})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+            s.execute("text.thread", &json!({"from": a, "to": b})).unwrap();
+            change(std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc), designcraft_doc::ItemId(a), designcraft_doc::ItemId(b));
+            let hides = what.starts_with("page 2");
+            for (params, dry, pages) in [
+                (json!({}), json!({"dryRun": true}), vec![1, 2, 3]),
+                (json!({"pages": [1]}), json!({"dryRun": true, "pages": "1"}), vec![1]),
+                (json!({"pages": [2]}), json!({"dryRun": true, "pages": "2"}), vec![2]),
+                (json!({"pages": [3]}), json!({"dryRun": true, "pages": "3"}), vec![3]),
+            ] {
+                let exported = about(&s.execute("file.exportPdf", &params).unwrap());
+                let printed = about(&s.execute("file.print", &dry).unwrap());
+                assert_eq!(exported, printed, "{what} {params}: Print and Export PDF agree");
+                let named: Vec<usize> = pages.into_iter().filter(|p| !(hides && *p == 2)).collect();
+                if !any || named.is_empty() {
+                    assert!(exported.is_empty(), "{what} {params}: nothing of the story is drawn: {exported:?}");
+                } else {
+                    assert_eq!(exported.len(), 1, "{what} {params}: {exported:?}");
+                    let line = exported[0].split(':').next().unwrap();
+                    let want = format!(
+                        "page{} {}",
+                        if named.len() > 1 { "s" } else { "" },
+                        named.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+                    );
+                    assert_eq!(line, want, "{what} {params}: {exported:?}");
+                }
+            }
+        }
+    }
+
+    /// A frame in a group on a facing parent page is shown by the pages that show the page the
+    /// group's centre is on, as the renderer picks them, and drawn where it lands once moved onto
+    /// such a page: a frame on the left half of a right-hand parent page falls on the left-hand
+    /// page of the spread. The PDF has its text on that page only. The first version of this test
+    /// expected "pages 1, 3" and passed; pdftotext on the exported file showed the text on page 2
+    /// alone (review of the print warnings).
+    #[test]
+    fn a_parent_group_across_the_gutter_is_reported_on_the_pages_that_draw_it() {
+        let about = |r: &serde_json::Value| -> Vec<String> {
+            r["warnings"]
+                .as_array()
+                .map(|w| w.iter().filter_map(|w| w.as_str()).filter(|w| w.contains("not in the export")).map(str::to_string).collect())
+                .unwrap_or_default()
+        };
+        // The first line has a character the font lacks, so the missing-glyph check has a frame to
+        // name too; the second paragraph does not fit, so the overset check has one.
+        let text = "First line is visible \u{939}\nSecond paragraph does not fit: this sentence carries the legal notice and must not vanish from the PDF without a warning.";
+        // (what the case is, wide shape grouped with the frame, expected naming for all pages, 1, 2, 3, 4)
+        let cases: [(&str, bool, [Option<&str>; 5]); 2] = [
+            // The group is centred on the right parent page, so pages 1 and 3 show it; its frame is
+            // on the left half, which is page 2's area for page 3 and off the sheet for page 1.
+            ("group centred right, frame on the left half", true, [Some("page 2"), None, Some("page 2"), None, None]),
+            // Alone, the frame is on the left parent page: pages 2 and 4 show it, on themselves.
+            ("frame alone on the left page", false, [Some("pages 2, 4"), None, Some("page 2"), None, Some("page 4")]),
+        ];
+        for (what, grouped, want) in cases {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 4, "facingPages": true, "margins": 0})).unwrap();
+            let (left, right) = {
+                let pages = &s.doc().unwrap().doc.parents[0].pages;
+                (pages[0].x, pages[1].x)
+            };
+            let parent = json!({"kind": "parent", "index": 0});
+            let frame = s
+                .execute("frame.create", &json!({"spread": parent, "rect": [left + 20.0, 20, left + 120.0, 50], "content": "text", "text": text}))
+                .unwrap()["id"]
+                .as_u64()
+                .unwrap();
+            if grouped {
+                let shape = s
+                    .execute("frame.create", &json!({"spread": parent, "rect": [right + 10.0, 100, right + 290.0, 130], "content": "unassigned"}))
+                    .unwrap()["id"]
+                    .as_u64()
+                    .unwrap();
+                s.execute("object.group", &json!({"ids": [frame, shape]})).unwrap();
+            }
+            for (i, (params, dry)) in [
+                (json!({}), json!({"dryRun": true})),
+                (json!({"pages": [1]}), json!({"dryRun": true, "pages": "1"})),
+                (json!({"pages": [2]}), json!({"dryRun": true, "pages": "2"})),
+                (json!({"pages": [3]}), json!({"dryRun": true, "pages": "3"})),
+                (json!({"pages": [4]}), json!({"dryRun": true, "pages": "4"})),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let exported = about(&s.execute("file.exportPdf", &params).unwrap());
+                let printed = about(&s.execute("file.print", &dry).unwrap());
+                assert_eq!(exported, printed, "{what} {params}: Print and Export PDF agree");
+                let named: Vec<&str> = exported.iter().map(|w| w.split(':').next().unwrap()).collect();
+                assert_eq!(named, want[i].into_iter().collect::<Vec<_>>(), "{what} {params}: {exported:?}");
+                let glyphs = |r: &serde_json::Value| -> Vec<String> {
+                    r["warnings"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|w| w.as_str())
+                        .filter(|w| w.contains("missing-glyph"))
+                        .map(|w| w.split(':').next().unwrap().to_string())
+                        .collect()
+                };
+                assert_eq!(
+                    glyphs(&s.execute("file.exportPdf", &params).unwrap()),
+                    want[i].into_iter().map(str::to_string).collect::<Vec<_>>(),
+                    "{what} {params}: missing glyph"
+                );
+            }
+        }
+    }
+
     /// A spread export puts the whole spread on the sheet, so choosing one page of it exports its
     /// partner too -- and that partner's overset is just as absent from the file. Reporting only
     /// the pages that were named left it unmentioned (noted in review of #1465).
@@ -1040,6 +1249,150 @@ mod missing_glyph_tests {
         // Page 2 hides its parent's items: its marker is not in the PDF.
         std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).spreads[1]).pages[0].show_parent_items = false;
         assert!(boxes(&mut s, json!({})).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod selected_pages_tests {
+    use serde_json::{Value, json};
+
+    use crate::Session;
+
+    /// The missing-glyph lines of Export PDF and of Print for the same pages (1-based), which must agree.
+    fn boxes(s: &mut Session, pages: Option<&[usize]>, spreads: bool) -> Vec<String> {
+        let (mut export, mut print) = (json!({"spreads": spreads}), json!({"dryRun": true, "spreads": spreads}));
+        if let Some(p) = pages {
+            export["pages"] = json!(p);
+            print["pages"] = json!(p.iter().map(ToString::to_string).collect::<Vec<_>>().join(","));
+        }
+        let lines = |r: &Value| -> Vec<String> {
+            r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("missing-glyph")).map(str::to_owned).collect()
+        };
+        let exported = lines(&s.execute("file.exportPdf", &export).unwrap());
+        assert_eq!(exported, lines(&s.execute("file.print", &print).unwrap()), "pages {pages:?}, spreads {spreads}: Print and Export PDF agree");
+        exported
+    }
+
+    /// A parent frame's Hindi section marker on one page is reported for that page when it is
+    /// exported or printed, and not when only other pages are (review of the print warnings).
+    #[test]
+    fn a_marker_is_reported_only_for_the_pages_chosen() {
+        designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_with("DC Test Selected Glyph Helper", &['न', 'म']).unwrap());
+        let marker = designcraft_doc::story::SECTION_MARKER.to_string();
+        let parent = json!({"kind": "parent", "index": 0});
+        for (facing, anchored) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 4, "facingPages": facing, "margins": 0})).unwrap();
+            let host = s
+                .execute("frame.create", &json!({"spread": parent, "rect": [20, 20, 280, 180], "content": "text", "text": if anchored { "Before after.".to_string() } else { format!("Before {marker}") }}))
+                .unwrap();
+            let shown = if anchored {
+                let inner = s.execute("frame.create", &json!({"rect": [20, 20, 120, 60], "content": "text", "text": marker})).unwrap()["id"]
+                    .as_u64()
+                    .unwrap();
+                s.execute("anchored.insert", &json!({"ids": [inner], "story": host["story"], "pos": 7})).unwrap();
+                inner
+            } else {
+                host["id"].as_u64().unwrap()
+            };
+            // The frame is on the parent's left page, so a facing document shows it on pages 2 and 4.
+            s.execute("layout.section", &json!({"page": 2, "marker": "नमन"})).unwrap();
+            s.execute("layout.section", &json!({"page": 3, "marker": "x"})).unwrap();
+            let named = |s: &mut Session, pages: Option<&[usize]>, spreads: bool| -> Vec<String> {
+                boxes(s, pages, spreads).iter().map(|w| w.split(':').next().unwrap().to_owned()).collect()
+            };
+            let what = format!("facing {facing}, anchored {anchored}, frame {shown}");
+            assert_eq!(named(&mut s, None, false), ["page 2"], "{what}: all pages");
+            assert_eq!(named(&mut s, Some(&[2]), false), ["page 2"], "{what}: page 2");
+            assert_eq!(named(&mut s, Some(&[1, 2]), false), ["page 2"], "{what}: pages 1 and 2");
+            for page in [1, 3, 4] {
+                assert!(boxes(&mut s, Some(&[page]), false).is_empty(), "{what}: page {page} alone");
+            }
+            // Whole spreads go onto a sheet: with facing pages page 3 brings page 2 along.
+            assert_eq!(named(&mut s, Some(&[3]), true), if facing { vec!["page 2"] } else { vec![] }, "{what}: page 3 as a spread");
+            assert!(boxes(&mut s, Some(&[1]), true).is_empty(), "{what}: page 1 as a spread");
+        }
+    }
+}
+
+#[cfg(test)]
+mod anchored_in_parent_tests {
+    use serde_json::json;
+
+    use crate::Session;
+
+    fn boxes(s: &mut Session, params: serde_json::Value) -> Vec<String> {
+        let r = s.execute("file.exportPdf", &params).unwrap();
+        let ws = r["warnings"].as_array().cloned().unwrap_or_default();
+        ws.iter().filter_map(|w| w.as_str()).filter(|w| w.contains("missing-glyph")).map(str::to_owned).collect()
+    }
+
+    /// A frame anchored in a parent frame is drawn on the pages whose copy of the host places it.
+    /// Page 2's long section marker pushes the anchor out of the host, so page 2 draws no inner
+    /// frame and its boxes are not in the file (review of the print warnings).
+    #[test]
+    fn an_anchored_frame_the_hosts_page_does_not_place_is_not_reported_on_that_page() {
+        designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_with("DC Test Anchor Glyph Helper", &['न', 'म']).unwrap());
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 3, "facingPages": false, "margins": 0})).unwrap();
+        let marker = designcraft_doc::story::SECTION_MARKER.to_string();
+        let text = format!("{marker} end");
+        let host = s
+            .execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [20, 20, 280, 44], "content": "text", "text": text}))
+            .unwrap();
+        let inner = s.execute("frame.create", &json!({"rect": [20, 20, 60, 38], "content": "text", "text": "नमन"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("anchored.insert", &json!({"ids": [inner], "story": host["story"], "pos": marker.len() + 1})).unwrap();
+        // The host is one line high. Section 2 (pages 2 and 3) has a marker so long that the anchor
+        // is pushed to a second line, which the host has no room for.
+        s.execute("layout.section", &json!({"page": 2, "marker": "word ".repeat(300)})).unwrap();
+        s.execute("layout.section", &json!({"page": 3, "marker": "x"})).unwrap();
+
+        // The fixture: the host's copy for page 2 has no room for the anchor, the others do.
+        let placed = |s: &Session, page: usize| {
+            let sid = designcraft_doc::StoryId(host["story"].as_u64().unwrap());
+            s.cache.get(&s.doc().unwrap().doc, sid, Some(page)).frames.iter().map(|f| f.objects.len()).sum::<usize>()
+        };
+        assert_eq!([placed(&s, 0), placed(&s, 1), placed(&s, 2)], [1, 0, 1], "pages that place the anchor");
+        let w = boxes(&mut s, json!({}));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].starts_with("pages 1, 3:") && w[0].contains(&format!("frame {inner}")), "pages 1 and 3 place it, page 2 does not: {}", w[0]);
+        assert!(boxes(&mut s, json!({"pages": [2]})).is_empty(), "page 2 draws no inner frame");
+        let print = s.execute("file.print", &json!({"dryRun": true, "pages": "2"})).unwrap();
+        assert!(!print["warnings"].to_string().contains("missing-glyph"), "{print}");
+    }
+
+    /// A host with many inline frames is not searched for each of them when none has anything to
+    /// report, and when all have, once per host composition rather than once per frame: the work
+    /// is linear in the host's objects.
+    #[test]
+    fn anchored_frames_in_one_host_are_not_searched_for_one_by_one() {
+        designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_with("DC Test Anchor Glyph Helper", &['न', 'म']).unwrap());
+        // Fewer than the warnings an export lists before it cuts the list short.
+        const N: usize = 150;
+        let build = |text: &str| {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"width": 300, "height": 2000, "pages": 1, "facingPages": false, "margins": 0})).unwrap();
+            let host = s.execute("frame.create", &json!({"rect": [20, 20, 280, 1980], "content": "text", "text": "x".repeat(N)})).unwrap();
+            for i in 0..N {
+                let inner =
+                    s.execute("frame.create", &json!({"rect": [0, 0, 30, 20], "content": "text", "text": text})).unwrap()["id"].as_u64().unwrap();
+                s.execute("anchored.insert", &json!({"ids": [inner], "story": host["story"], "pos": i})).unwrap();
+            }
+            s
+        };
+        let visited = |s: &mut Session| {
+            crate::cmd::preflight::HOST_OBJECTS_VISITED.with(|n| n.set(0));
+            s.execute("file.exportPdf", &json!({})).unwrap();
+            crate::cmd::preflight::HOST_OBJECTS_VISITED.with(|n| n.get())
+        };
+        let mut clean = build("ab");
+        let r = clean.execute("file.exportPdf", &json!({})).unwrap();
+        assert!(r["warnings"].as_array().unwrap().is_empty(), "the inner frames fit: {}", r["warnings"]);
+        assert_eq!(visited(&mut clean), 0, "nothing is missing: the host is not searched at all");
+        let mut missing = build("नमन");
+        assert_eq!(boxes(&mut missing, json!({})).len(), N, "every inner frame has boxes");
+        let n = visited(&mut missing);
+        assert!(n <= 4 * N, "{n} objects looked at for {N} anchored frames");
     }
 }
 

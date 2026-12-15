@@ -6,8 +6,12 @@ use designcraft_compose::{Cache, ComposedStory};
 use designcraft_doc::{Content, Document, Intent, Item, ItemId, ItemLoc, ItemPath, SpreadRef};
 use designcraft_fonts::FaceRef;
 use designcraft_geom::Affine;
+use designcraft_pdf::{drawn_children, item_exported, layer_exported, shown_parent_items};
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use super::{CommandSpec, LinkListChecks, bad, cmd, has_doc};
@@ -34,28 +38,110 @@ pub fn specs() -> Vec<CommandSpec> {
         "{minPpi?: 150, inkLimit?: percent (total ink; each spread is separated at 72 dpi as ink.separations does)} → issues [{severity, kind, message, item?, page?}]", has_doc, run)]
 }
 
+/// Entries the host indexes of one pass keep at most, across all of them: a frame placed on each of
+/// many pages is a host composition per page, and each is indexed for as long as it is asked about.
+const MAX_INDEXED_PLACEMENTS: usize = 1 << 21;
+
+/// Where a frame on a parent page is drawn, as (page that shows it, page it shows on) pairs in
+/// order, shared by everything that asks. The first is the page whose text it is (its page number,
+/// its section), the second the page of the spread whose sheet it falls on: a frame on the left
+/// of a right-hand parent page lands on the left-hand page of the spread, so the PDF has it there
+/// and the page that shows the parent does not.
+type Pages = Rc<[(usize, usize)]>;
+
+/// The pairs of `pages` for the page `host` shows the frame on.
+fn on_host(pages: &[(usize, usize)], host: usize) -> &[(usize, usize)] {
+    let from = pages.partition_point(|(h, _)| *h < host);
+    let len = pages[from..].partition_point(|(h, _)| *h == host);
+    &pages[from..from + len]
+}
+
+/// The pages that show a frame, each once, in order.
+fn hosts_of(pages: &[(usize, usize)]) -> Vec<usize> {
+    let mut hosts: Vec<usize> = pages.iter().map(|(h, _)| *h).collect();
+    hosts.dedup();
+    hosts
+}
+
 /// Where each item is, found by one walk of the document the first time one is asked about.
 /// `Document::find` scans every spread for each question, so a report that asks about each of a
 /// book's frames was quadratic in them. The first item with an id wins, as it does in `find`.
 struct Locator<'a> {
     d: &'a Document,
-    at: std::cell::OnceCell<std::collections::HashMap<ItemId, ItemLoc>>,
+    at: std::cell::OnceCell<HashMap<ItemId, ItemLoc>>,
     /// The story each anchored item is in, found by one walk of the stories as `at` is.
-    owners: std::cell::OnceCell<std::collections::HashMap<ItemId, designcraft_doc::StoryId>>,
+    owners: std::cell::OnceCell<HashMap<ItemId, designcraft_doc::StoryId>>,
+    /// The pages that draw each parent-page frame asked about ([`parent_item_pages`]).
+    drawn: RefCell<HashMap<ItemId, Pages>>,
+    /// Entries in `drawn` (a list's length and one for the item), kept within the budget of `hosts`.
+    drawn_held: std::cell::Cell<usize>,
+    /// The pages that could draw the frames of each story ([`story_pages`]).
+    story_pages: RefCell<HashMap<designcraft_doc::StoryId, Option<Pages>>>,
+    /// The frame that holds each anchored item, per host composition ([`Locator::host_in`]).
+    hosts: RefCell<HostIndexes>,
+}
+
+/// Which frame of a composed story holds each item placed in it, one sorted table per story and
+/// page it was composed for, built the first time that composition is asked about.
+struct HostIndexes {
+    tables: HashMap<(designcraft_doc::StoryId, Option<usize>), Rc<[(ItemId, ItemId)]>>,
+    /// Entries in `tables`: never more than `budget`; the tables are dropped together to make room.
+    held: usize,
+    budget: usize,
 }
 
 impl<'a> Locator<'a> {
     fn new(d: &'a Document) -> Self {
-        Locator { d, at: std::cell::OnceCell::new(), owners: std::cell::OnceCell::new() }
+        Self::with_budget(d, MAX_INDEXED_PLACEMENTS)
+    }
+
+    fn with_budget(d: &'a Document, budget: usize) -> Self {
+        Locator {
+            d,
+            at: std::cell::OnceCell::new(),
+            owners: std::cell::OnceCell::new(),
+            drawn: RefCell::default(),
+            drawn_held: std::cell::Cell::new(0),
+            story_pages: RefCell::default(),
+            hosts: RefCell::new(HostIndexes { tables: HashMap::new(), held: 0, budget }),
+        }
+    }
+
+    /// Whether a list of `cost` entries can be remembered: the lists asked for ([`parent_item_pages`],
+    /// [`story_pages`]) share a budget with the host tables, so what a pass holds is bounded.
+    fn keep(&self, cost: usize) -> bool {
+        let held = self.drawn_held.get();
+        let fits = held + cost <= self.hosts.borrow().budget;
+        if fits {
+            self.drawn_held.set(held + cost);
+        }
+        fits
+    }
+
+    /// The frame of `owner`'s composition for `page` that holds the anchored item `id` among its
+    /// objects (or those of its notes and cells), the first one in frame order; `None` when that
+    /// composition does not place it. The composition is walked once, not once per question.
+    fn host_in(&self, cache: &Cache, owner: designcraft_doc::StoryId, page: Option<usize>, id: ItemId) -> Option<ItemId> {
+        let table = self.hosts.borrow().tables.get(&(owner, page)).cloned();
+        let table = table.unwrap_or_else(|| {
+            let table = host_table(&cache.get(self.d, owner, page));
+            let mut hosts = self.hosts.borrow_mut();
+            // A table that would not fit the budget by itself is used for this question and not kept.
+            if table.len() <= hosts.budget {
+                if hosts.held + table.len() > hosts.budget {
+                    hosts.tables.clear();
+                    hosts.held = 0;
+                }
+                hosts.held += table.len();
+                hosts.tables.insert((owner, page), table.clone());
+            }
+            table
+        });
+        table.binary_search_by_key(&id, |(item, _)| *item).ok().map(|i| table[i].1)
     }
 
     fn find(&self, id: ItemId) -> Option<&ItemLoc> {
-        fn walk<'i>(
-            items: impl Iterator<Item = &'i Arc<Item>>,
-            spread: SpreadRef,
-            path: &mut ItemPath,
-            at: &mut std::collections::HashMap<ItemId, ItemLoc>,
-        ) {
+        fn walk<'i>(items: impl Iterator<Item = &'i Arc<Item>>, spread: SpreadRef, path: &mut ItemPath, at: &mut HashMap<ItemId, ItemLoc>) {
             for (i, it) in items.enumerate() {
                 path.push(i);
                 at.entry(it.id).or_insert_with(|| ItemLoc { spread, path: path.clone() });
@@ -65,7 +151,7 @@ impl<'a> Locator<'a> {
         }
         self.at
             .get_or_init(|| {
-                let mut at = std::collections::HashMap::new();
+                let mut at = HashMap::new();
                 for r in self.d.spread_refs() {
                     if let Some(sp) = self.d.spread(r) {
                         walk(sp.items.iter(), r, &mut Vec::new(), &mut at);
@@ -81,7 +167,7 @@ impl<'a> Locator<'a> {
     fn owner(&self, id: ItemId) -> Option<designcraft_doc::StoryId> {
         self.owners
             .get_or_init(|| {
-                let mut owners = std::collections::HashMap::new();
+                let mut owners = HashMap::new();
                 for (owner, it) in self.d.anchored_items() {
                     owners.entry(it.id).or_insert(owner);
                 }
@@ -90,6 +176,29 @@ impl<'a> Locator<'a> {
             .get(&id)
             .copied()
     }
+}
+
+/// The items `cs` places as anchored objects, each with the frame that holds it: the objects of
+/// the frame itself, of its footnotes and of its table cells, and everything inside them.
+/// Sorted by item; an item two frames hold goes with the first.
+fn host_table(cs: &ComposedStory) -> Rc<[(ItemId, ItemId)]> {
+    let mut table = Vec::new();
+    for top in &cs.frames {
+        let mut pending = vec![top];
+        while let Some(frame) = pending.pop() {
+            for object in &frame.objects {
+                #[cfg(test)]
+                HOST_OBJECTS_VISITED.with(|n| n.set(n.get() + 1));
+                object.object.item.walk(&mut |it| table.push((it.id, top.frame)));
+            }
+            pending.extend(frame.notes.iter().flat_map(|n| n.text.frames.iter()));
+            pending.extend(frame.tables.iter().flat_map(|t| t.cells.iter().flat_map(|c| c.text.frames.iter())));
+        }
+    }
+    // Stable: of equal ids the first pushed, the first frame's, stays.
+    table.sort_by_key(|(item, _)| *item);
+    table.dedup_by_key(|(item, _)| *item);
+    table.into()
 }
 
 fn page_of(d: &Document, sr: SpreadRef, it: &Item, parent: Affine) -> Option<usize> {
@@ -164,33 +273,130 @@ fn listed_chars(chars: &[char]) -> String {
     format!("{}{more}", listed.join(" "))
 }
 
-/// The document pages that draw `item`, an item on a parent page or in a group there: the pages
-/// based on its parent page that show parent items and don't override it. `None` for an item that
-/// is not on a parent page.
-fn parent_item_pages(locs: &Locator, item: ItemId) -> Option<Vec<usize>> {
-    let d = locs.d;
-    let parent = parent_page_of(locs, item)?;
-    let drawn = |page: &usize| {
-        d.page_loc(*page).is_some_and(|(si, pi)| {
-            d.shown_parent_items(SpreadRef::Doc(si), pi).iter().any(|shown| {
-                let mut found = false;
-                shown.item.walk(&mut |it| found |= it.id == item);
-                found
-            })
-        })
-    };
-    Some(pages_showing(d, parent).into_iter().filter(drawn).collect())
+/// Whether the PDF draws `target` inside `it`: neither is hidden or nonprinting, and each group on
+/// the way shows the child it leads to (the active state of a multi-state object, not the others).
+fn draws(it: &Item, target: ItemId) -> bool {
+    item_exported(it) && (it.id == target || drawn_children(it).any(|c| draws(c, target)))
 }
 
-/// [`parent_item_pages`] for `item`, or for the frame that holds it when it is anchored in text
-/// (`Document::find` has no anchored frames): an anchored frame is drawn with the page context of
-/// each page that draws its host, so a section marker or page number in it is that page's. `None`
-/// for a frame on a document page, or anchored in text there.
-fn drawn_parent_pages(locs: &Locator, cache: &Cache, item: ItemId) -> Option<Vec<usize>> {
+/// Whether the PDF draws `target`, a frame on a document page (or in a group there): its layer is
+/// shown and printed, and neither it nor a group around it is hidden or nonprinting, or in an
+/// inactive state. A frame on a parent page, or none the document has, is not asked about here.
+fn doc_frame_drawn(locs: &Locator, target: ItemId) -> bool {
+    let d = locs.d;
+    let Some(loc) = locs.find(target).filter(|loc| matches!(loc.spread, SpreadRef::Doc(_))) else { return true };
+    let Some(top) = d.spread(loc.spread).and_then(|sp| sp.items.get(loc.top())) else { return true };
+    d.layer(top.layer).is_some_and(layer_exported) && draws(top, target)
+}
+
+/// Where the PDF draws `item`, an item on a parent page or in a group there: for each page based
+/// on its parent page that shows parent items, doesn't override it and draws it as the PDF does
+/// (on a layer that is shown and printed, and neither it nor a group around it hidden or
+/// nonprinting, or in an inactive state), the pages of the spread the frame falls on once moved
+/// onto that page. `None` for an item that is not on a parent page.
+fn parent_item_pages(locs: &Locator, item: ItemId) -> Option<Pages> {
+    let parent = parent_page_of(locs, item)?;
+    if let Some(known) = locs.drawn.borrow().get(&item) {
+        return Some(known.clone());
+    }
+    let d = locs.d;
+    let loc = locs.find(item)?;
+    let bounds = d.parent_xf(loc).transform_rect_bbox(d.item_at(loc)?.bounds());
+    let mut pages = Vec::new();
+    for host in pages_showing(d, parent) {
+        let Some((si, pi)) = d.page_loc(host) else { continue };
+        let Some((moved, _)) = shown_parent_items(d, si, pi).into_iter().find(|(_, shown)| draws(shown, item)) else { continue };
+        let dx = moved.as_coeffs()[4];
+        let Some(sp) = d.spreads.get(si) else { continue };
+        // The spread's sheet draws every page's parent items without asking which page they are
+        // on, and keeps what falls on the page it shows: a frame is in the PDF's page when it
+        // reaches it, wherever the page that shows it is.
+        let first = d.first_page_of_spread(si);
+        pages.extend(
+            sp.pages.iter().enumerate().filter(|(_, pg)| bounds.x1 + dx > pg.x && bounds.x0 + dx < pg.x + pg.width).map(|(i, _)| (host, first + i)),
+        );
+    }
+    let pages = Pages::from(pages);
+    // Remembered up to the same budget as the host tables; past it they are asked for again.
+    if locs.keep(pages.len() + 1) {
+        locs.drawn.borrow_mut().insert(item, pages.clone());
+    }
+    Some(pages)
+}
+
+/// The pages that could draw `item`, a frame of a story: [`parent_item_pages`] for a frame on a
+/// parent page, those of the story that holds it for a frame anchored in text, `None` for a frame
+/// on a document page. For an anchored frame this says where its host is drawn, not whether the
+/// host places it there ([`shown_at`] does); it is found without looking into the host's
+/// composition.
+fn item_pages(locs: &Locator, item: ItemId) -> Option<Pages> {
     match locs.find(item) {
         Some(_) => parent_item_pages(locs, item),
-        None => parent_item_pages(locs, overset_location(locs, cache, item)?.0),
+        None => story_pages(locs, locs.owner(item)?),
     }
+}
+
+/// The pages that could draw a frame anchored in `story`: where each of its frames is drawn, when
+/// any is on a parent page.
+fn story_pages(locs: &Locator, story: designcraft_doc::StoryId) -> Option<Pages> {
+    if let Some(known) = locs.story_pages.borrow().get(&story) {
+        return known.clone();
+    }
+    // Asked again while it is worked out (stories anchored in each other), it has none.
+    locs.story_pages.borrow_mut().insert(story, None);
+    let frames = locs.d.stories.get(&story).map_or(&[][..], |st| &st.frames[..]);
+    let all: Vec<Pages> = frames.iter().filter_map(|f| item_pages(locs, *f)).collect();
+    let pages = match all.as_slice() {
+        [] => None,
+        // The usual host has one frame (or one parent frame per story): its list is shared.
+        [one] => Some(one.clone()),
+        many => {
+            let mut ps: Vec<(usize, usize)> = many.iter().flat_map(|ps| ps.iter().copied()).collect();
+            ps.sort_unstable();
+            ps.dedup();
+            Some(Pages::from(ps))
+        }
+    };
+    // Remembered within the same budget as the lists it is made of; past it, asked again.
+    if locs.keep(pages.as_ref().map_or(0, |p| p.len()) + 1) {
+        locs.story_pages.borrow_mut().insert(story, pages.clone());
+    } else {
+        locs.story_pages.borrow_mut().remove(&story);
+    }
+    pages
+}
+
+/// Whether `story` can compose differently on different pages: it holds a page number or section
+/// marker, or a text variable, in its own text or in a footnote or table cell of it.
+fn page_dependent(story: &designcraft_doc::Story) -> bool {
+    use designcraft_doc::story::{NEXT_PAGE_NUMBER, PAGE_NUMBER, PREV_PAGE_NUMBER, SECTION_MARKER};
+    fn marked(st: &designcraft_doc::Story, depth: usize) -> bool {
+        st.text.contains([PAGE_NUMBER, NEXT_PAGE_NUMBER, PREV_PAGE_NUMBER, SECTION_MARKER])
+            // A story nested deeper than composition follows has nothing more to show.
+            || (depth < 32
+                && (st.tables.values().flat_map(|t| &t.cells).any(|c| marked(&c.text, depth + 1))
+                    || st.notes.iter().chain(&st.endnotes).any(|n| marked(&n.text, depth + 1))))
+    }
+    marked(story, 0) || designcraft_compose::vars::has_vars(story)
+}
+
+/// Anchored frames inside anchored frames, followed this far when asking where one is placed.
+const MAX_ANCHOR_DEPTH: usize = 16;
+
+/// The pages the PDF draws `item`, a frame of a story composed for `page`, on: for a frame on a
+/// parent page, where `page` shows it; for a frame anchored in text, where the host's composition
+/// for that page places it and the host is drawn. Empty when it is not drawn. A page whose copy
+/// of the host is full before the anchor draws no inner frame.
+fn shown_at(locs: &Locator, cache: &Cache, item: ItemId, page: usize) -> Vec<usize> {
+    let mut current = item;
+    for _ in 0..MAX_ANCHOR_DEPTH {
+        if locs.find(current).is_some() {
+            return parent_item_pages(locs, current).map(|ps| on_host(&ps, page).iter().map(|(_, on)| *on).collect()).unwrap_or_default();
+        }
+        let Some(host) = locs.owner(current).and_then(|owner| locs.host_in(cache, owner, Some(page), current)) else { return vec![] };
+        current = host;
+    }
+    vec![]
 }
 
 /// A frame, a font and the characters it lacks, with every page the frame is on.
@@ -215,15 +421,28 @@ impl MissingGlyphs {
     ) {
         let d = locs.d;
         let exported = |p: &usize| pages.is_none_or(|sel| sel.contains(p));
-        let parents: Vec<_> = story.frames.iter().filter_map(|f| drawn_parent_pages(locs, cache, *f).map(|ps| (*f, ps))).collect();
-        if parents.is_empty() {
+        // Each page composes its own copy of a story on a parent page, or anchored in one: a page
+        // number or a section marker there is that page's text, which can have characters the
+        // font lacks where the parent's has none.
+        let mut showing = Vec::new();
+        let mut on_parent = false;
+        for ps in story.frames.iter().filter_map(|f| item_pages(locs, *f)) {
+            on_parent = true;
+            showing.extend(ps.iter().filter(|(_, on)| exported(on)).map(|(host, _)| *host));
+        }
+        if !on_parent {
             let mut missing = Vec::new();
             missing_glyphs(&own(), None, 0, &mut missing);
             for (face, chars, item) in missing {
                 // `Document::find` has no anchored frames: they are found through their host, which
                 // can itself be on a parent page.
                 let on = match overset_location(locs, cache, item) {
-                    Some((host, _, ps)) => parent_item_pages(locs, host).unwrap_or(ps),
+                    Some((host, _, ps)) => parent_item_pages(locs, host).map_or(ps, |ps| {
+                        let mut on: Vec<usize> = ps.iter().map(|(_, on)| *on).collect();
+                        on.sort_unstable();
+                        on.dedup();
+                        on
+                    }),
                     None => vec![],
                 };
                 let on: Vec<usize> = on.into_iter().filter(exported).collect();
@@ -233,17 +452,32 @@ impl MissingGlyphs {
             }
             return;
         }
-        // Each page composes its own copy: a page number or a section marker there is that
-        // page's text, which can have characters the font lacks where the parent's has none.
-        let mut showing: Vec<usize> = parents.iter().flat_map(|(_, ps)| ps.iter().copied()).filter(exported).collect();
         showing.sort_unstable();
         showing.dedup();
+        // Text with no page number, section marker or variable is the same on every page: one
+        // composition tells what is missing, and only the pages that draw the frame are left to ask.
+        if !page_dependent(story) {
+            let mut missing = Vec::new();
+            missing_glyphs(&own(), None, 0, &mut missing);
+            for (face, chars, item) in missing {
+                let mut on: Vec<usize> = showing.iter().flat_map(|page| shown_at(locs, cache, item, *page)).filter(exported).collect();
+                on.sort_unstable();
+                on.dedup();
+                if !on.is_empty() {
+                    self.seen.push((face, chars, item, on));
+                }
+            }
+            return;
+        }
         for page in showing {
             let mut missing = Vec::new();
             missing_glyphs(&cache.get(d, story.id, Some(page)), None, 0, &mut missing);
             for (face, chars, item) in missing {
-                if parents.iter().any(|(f, ps)| *f == item && ps.contains(&page)) {
-                    self.seen.push((face, chars, item, vec![page]));
+                // Only now is it worth finding out whether the page draws the frame: a story with
+                // nothing missing never looks into its host.
+                let on: Vec<usize> = shown_at(locs, cache, item, page).into_iter().filter(exported).collect();
+                if !on.is_empty() {
+                    self.seen.push((face, chars, item, on));
                 }
             }
         }
@@ -342,36 +576,24 @@ fn overset_location(locs: &Locator, cache: &Cache, target: designcraft_doc::Item
     if let Some(loc) = locs.find(target) {
         return Some(at(target, loc));
     }
-    fn contains(root: &designcraft_compose::FrameText, target: designcraft_doc::ItemId) -> bool {
-        let mut frames = vec![root];
-        while let Some(frame) = frames.pop() {
-            for object in &frame.objects {
-                let mut found = false;
-                object.object.item.walk(&mut |it| {
-                    found |= it.id == target;
-                });
-                if found {
-                    return true;
-                }
-            }
-            frames.extend(frame.notes.iter().flat_map(|n| n.text.frames.iter()));
-            frames.extend(frame.tables.iter().flat_map(|t| t.cells.iter().flat_map(|c| c.text.frames.iter())));
-        }
-        false
-    }
     let mut current = target;
     let mut seen = std::collections::HashSet::new();
     while seen.insert(current) {
         let owner = locs.owner(current)?;
-        let cs = cache.get(d, owner, None);
-        // Search each host frame separately, including objects in its notes and cells.
-        let frame = cs.frames.iter().find(|f| contains(f, current))?;
-        current = frame.frame;
+        // The frame that holds it, among the objects of each host frame, its notes and its cells.
+        current = locs.host_in(cache, owner, None, current)?;
         if let Some(loc) = locs.find(current) {
             return Some(at(current, loc));
         }
     }
     None
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Objects of host compositions looked at to find which frame holds an anchored one, for the
+    /// tests that check this stays linear in the objects.
+    pub(crate) static HOST_OBJECTS_VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Text that is in the document but not in a page-based export (PDF, PowerPoint): the overset
@@ -398,11 +620,14 @@ fn page_list(pages: &[usize]) -> String {
 }
 
 /// The parent spread and the page of it a frame sits on, or `None` for a frame on a document page.
+/// The renderer takes an item to the page its top-level item's centre is on, so a frame in a group
+/// is on the page the group's centre is, not the one its own centre is on.
 fn parent_page_of(locs: &Locator, target: designcraft_doc::ItemId) -> Option<(usize, usize)> {
     let (d, loc) = (locs.d, locs.find(target)?);
     let SpreadRef::Parent(pi) = loc.spread else { return None };
-    let bounds = d.parent_xf(loc).transform_rect_bbox(d.item_at(loc)?.bounds());
-    Some((pi, d.spread(loc.spread)?.page_at_x(bounds.center().x).unwrap_or(0)))
+    let sp = d.spread(loc.spread)?;
+    let bounds = sp.items.get(loc.top())?.bounds();
+    Some((pi, sp.page_at_x(bounds.center().x).unwrap_or(0)))
 }
 
 /// Document pages that draw parent page `pp` of parent spread `pi`, in document order.
@@ -442,19 +667,29 @@ fn overset_story(
     // markers and variables are that page's, so the same frame can fit on one page and
     // overset on another, and a parent page no exported page uses puts nothing in the file
     // to be missing. Composing it once with no page reported neither (noted in review).
-    // Only the pages that draw the frame count: not one that hides its parent's items or
-    // overrides the frame, which has none of this text to be missing.
-    if let Some(drawn) = last.and_then(|f| parent_item_pages(locs, f)) {
+    // Only the pages that draw a frame of the story count: not one that hides its parent's items
+    // or overrides every frame, which has none of this text to be missing. A page that draws
+    // only some frames of a thread still loses what does not fit the ones it draws.
+    if last.and_then(|f| parent_item_pages(locs, f)).is_some() {
+        let mut drawn: Vec<(usize, usize)> = story.frames.iter().filter_map(|f| parent_item_pages(locs, *f)).flat_map(|ps| ps.to_vec()).collect();
+        drawn.sort_unstable();
+        drawn.dedup();
         let mut by_count: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
-        for page in drawn {
-            if pages.is_some_and(|sel| !sel.contains(&page)) {
+        for host in hosts_of(&drawn) {
+            // The text is the host's, the page it is lost on the one the frame falls on.
+            let on: Vec<usize> = on_host(&drawn, host).iter().map(|(_, on)| *on).filter(|on| pages.is_none_or(|sel| sel.contains(on))).collect();
+            if on.is_empty() {
                 continue;
             }
-            let cs = cache.get(d, story.id, Some(page));
+            let cs = cache.get(d, story.id, Some(host));
             let n = overset_chars(story, &cs);
             if cs.is_overset() && n > 0 {
-                by_count.entry(n).or_default().push(page);
+                by_count.entry(n).or_default().extend(on);
             }
+        }
+        for ps in by_count.values_mut() {
+            ps.sort_unstable();
+            ps.dedup();
         }
         let item = last.map_or(0, |f| f.0);
         out.extend(
@@ -477,6 +712,11 @@ fn overset_story(
         return;
     }
     let location = last.and_then(|f| overset_location(locs, cache, f));
+    // A frame the PDF leaves out (nonprinting or hidden, itself or a group around it, or its layer)
+    // has nothing of this text to be missing.
+    if location.as_ref().is_some_and(|(item, _, _)| !doc_frame_drawn(locs, *item)) {
+        return;
+    }
     let centre = location.as_ref().and_then(|(_, page, _)| *page);
     let touched: &[usize] = location.as_ref().map(|(_, _, ps)| ps.as_slice()).unwrap_or_default();
     // A sheet draws its spread's items without asking which page they are on, so a frame
@@ -976,5 +1216,106 @@ mod overset_page_tests {
         assert_eq!(overset_page(&mut s), 1);
         s.execute("transform.move", &json!({"dx": 612, "dy": 0, "ids": [g]})).unwrap();
         assert_eq!(overset_page(&mut s), 2);
+    }
+}
+
+#[cfg(test)]
+mod host_index_tests {
+    use super::*;
+
+    /// The host indexes of one pass hold at most their budget (a host composed for each of many
+    /// pages is one table per page), and what they answer does not depend on it.
+    #[test]
+    fn host_indexes_stay_within_their_budget_and_answer_the_same() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 12, "facingPages": false, "margins": 0})).unwrap();
+        let text = format!("{} end", designcraft_doc::story::SECTION_MARKER);
+        let host = s
+            .execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [20, 20, 280, 180], "content": "text", "text": text}))
+            .unwrap();
+        let (host_frame, host_story) = (ItemId(host["id"].as_u64().unwrap()), designcraft_doc::StoryId(host["story"].as_u64().unwrap()));
+        let mut inner = vec![];
+        for _ in 0..3 {
+            let id = s.execute("frame.create", &json!({"rect": [0, 0, 20, 20], "content": "text", "text": "a"})).unwrap()["id"].as_u64().unwrap();
+            s.execute("anchored.insert", &json!({"ids": [id], "story": host_story.0, "pos": 4})).unwrap();
+            inner.push(ItemId(id));
+        }
+        let d = &s.doc().unwrap().doc;
+        let (unbounded, small) = (Locator::new(d), Locator::with_budget(d, 4));
+        for page in (0..12).map(Some).chain([None]) {
+            for id in inner.iter().copied().chain([host_frame]) {
+                let want = unbounded.host_in(&s.cache, host_story, page, id);
+                assert_eq!(want, (id != host_frame).then_some(host_frame), "page {page:?}, item {id:?}");
+                assert_eq!(small.host_in(&s.cache, host_story, page, id), want);
+                assert!(small.hosts.borrow().tables.len() <= 1, "kept {} tables for a budget of 4 entries", small.hosts.borrow().tables.len());
+            }
+        }
+        assert_eq!(unbounded.hosts.borrow().tables.len(), 13);
+        // A table bigger than the whole budget is not kept at all, and the answers do not change.
+        let tiny = Locator::with_budget(d, 2);
+        for page in (0..12).map(Some).chain([None]) {
+            for id in inner.iter().copied() {
+                assert_eq!(tiny.host_in(&s.cache, host_story, page, id), Some(host_frame));
+            }
+        }
+        assert_eq!((tiny.hosts.borrow().tables.len(), tiny.hosts.borrow().held), (0, 0));
+        // The lists of pages that draw a frame are kept within it too, and asked again past it.
+        let pages = parent_item_pages(&unbounded, host_frame).unwrap();
+        assert_eq!(pages.len(), 12);
+        assert_eq!(parent_item_pages(&tiny, host_frame).unwrap(), pages);
+        assert_eq!(story_pages(&tiny, host_story).unwrap(), pages);
+        assert_eq!((tiny.drawn.borrow().len(), tiny.story_pages.borrow().len(), tiny.drawn_held.get()), (0, 0, 0));
+        // The lists of the stories' frames count against it too: room for one list, not two.
+        let roomy = Locator::with_budget(d, 13);
+        assert_eq!(parent_item_pages(&roomy, host_frame).unwrap(), pages);
+        assert_eq!(story_pages(&roomy, host_story).unwrap(), pages);
+        assert_eq!((roomy.drawn.borrow().len(), roomy.story_pages.borrow().len(), roomy.drawn_held.get()), (1, 0, 13));
+        let both = Locator::with_budget(d, 26);
+        assert_eq!(story_pages(&both, host_story).unwrap(), pages);
+        assert_eq!((both.drawn.borrow().len(), both.story_pages.borrow().len(), both.drawn_held.get()), (1, 1, 26));
+    }
+    /// A story that `page_dependent` calls the same on every page is composed once and checked per
+    /// page. Show that it is: composed for each page it is the same as composed for none, with a
+    /// footnote, an endnote, a table cell or an anchored frame in it. One with a page number, a
+    /// section marker or a variable in any of those is called page dependent (and composes
+    /// differently).
+    #[test]
+    fn a_story_called_the_same_on_every_page_composes_the_same_on_each() {
+        use designcraft_doc::story::{PAGE_NUMBER, SECTION_MARKER};
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 4, "facingPages": true, "margins": 0})).unwrap();
+        let parent = json!({"kind": "parent", "index": 0});
+        let frame = s
+            .execute("frame.create", &json!({"spread": parent, "rect": [20, 20, 280, 180], "content": "text", "text": "Body text with a note here."}))
+            .unwrap();
+        let sid = designcraft_doc::StoryId(frame["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 16, "focus": 16})).unwrap();
+        let note = s.execute("footnote.insert", &json!({})).unwrap()["id"].as_u64().unwrap();
+        s.execute("text.insert", &json!({"text": "A source."})).unwrap();
+        let inner = s.execute("frame.create", &json!({"rect": [0, 0, 40, 20], "content": "text", "text": "inner"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("anchored.insert", &json!({"ids": [inner], "story": sid.0, "pos": 2})).unwrap();
+        let composed = |s: &Session, page: Option<usize>| format!("{:?}", s.cache.get(&s.doc().unwrap().doc, sid, page));
+        let all_pages_alike = |s: &Session| {
+            let own = composed(s, None);
+            (0..4).all(|p| composed(s, Some(p)) == own)
+        };
+        let dependent = |s: &Session| page_dependent(s.doc().unwrap().doc.story(sid).unwrap());
+        assert!(!dependent(&s));
+        assert!(all_pages_alike(&s), "a story with a note and an anchored frame composes the same on each page");
+        // A page number in the footnote makes it page dependent, and it does compose differently.
+        s.execute("footnote.setText", &json!({"story": sid.0, "id": note, "text": format!("Page {PAGE_NUMBER}")})).unwrap();
+        assert!(dependent(&s));
+        assert!(!all_pages_alike(&s), "the footnote's page number differs from page to page");
+        // So does a section marker in the body.
+        s.execute("footnote.setText", &json!({"story": sid.0, "id": note, "text": "A source."})).unwrap();
+        assert!(!dependent(&s) && all_pages_alike(&s));
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("text.insert", &json!({"text": SECTION_MARKER.to_string()})).unwrap();
+        assert!(dependent(&s));
+        // And a variable (any of them is taken as page dependent: a running header or the last page).
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(!dependent(&s));
+        s.execute("text.insert", &json!({"text": designcraft_doc::vars::var_char(0).unwrap().to_string()})).unwrap();
+        assert!(dependent(&s));
     }
 }
