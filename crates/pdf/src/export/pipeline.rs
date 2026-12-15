@@ -211,6 +211,7 @@ fn export_with_form_fields(
     cms: &designcraft_color::cms::Cms,
     hide_field_text: bool,
 ) -> Result<ExportReport> {
+    crate::check_compression(&opts.compression)?;
     let sheets = sheets(doc, opts)?;
     let (version, archival) = match opts.standard {
         Standard::None => (PdfVersion::Pdf17, None),
@@ -260,7 +261,7 @@ fn export_with_form_fields(
         images: HashMap::new(),
         outputs: HashMap::new(),
         images_by_content: ImageContentCache::default(),
-        placed_widths: super::images::placed_widths(doc, &opts.images),
+        placed_widths: super::images::placed_widths(doc, &opts.compression),
         #[cfg(test)]
         image_conversions: 0,
         pdfs: HashMap::new(),

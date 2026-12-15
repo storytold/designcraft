@@ -1664,27 +1664,39 @@ const PDF_IMAGE_CLASSES: [(&str, &str); 3] = [("color", "Color Images"), ("gray"
 const PDF_IMAGE_QUALITIES: [(&str, &str); 6] =
     [("maximum", "Maximum"), ("high", "High"), ("medium", "Medium"), ("low", "Low"), ("minimum", "Minimum"), ("lossless", "ZIP (lossless)")];
 
-/// The `images` option from the Compression fields: a class without downsampling sends no ppi,
-/// ZIP sends no quality, and monochrome never has one.
+/// The `compression` option from the Compression fields: a checked Bicubic Downsampling sends
+/// `bicubic` with its resolutions (an empty threshold is left to the command's 1.5 × the
+/// resolution), unchecked `none`; ZIP (lossless) is `zip`, any other Image Quality `jpeg` at it;
+/// monochrome is always `zip`. A value the command can't read goes as it is, so the command
+/// refuses it instead of exporting something else.
 fn pdf_images_param(d: &Dialog) -> Value {
-    let mut images = Map::new();
+    let field = |k: &str| match d.n(k).filter(|v| v.is_finite()) {
+        Some(v) => json!(v),
+        None => json!(d.s(k)),
+    };
+    let mut compression = Map::new();
     for (class, _) in PDF_IMAGE_CLASSES {
         let mut c = Map::new();
-        if d.b(&format!("{class}Downsample"))
-            && let Some(ppi) = d.n(&format!("{class}Ppi")).filter(|v| v.is_finite() && *v > 0.0)
-        {
-            c.insert("downsample".into(), json!(ppi));
-            if let Some(above) = d.n(&format!("{class}Above")).filter(|v| v.is_finite() && *v > 0.0) {
-                c.insert("above".into(), json!(above));
+        if d.b(&format!("{class}Downsample")) {
+            c.insert("downsample".into(), json!("bicubic"));
+            c.insert("ppi".into(), field(&format!("{class}Ppi")));
+            let above = format!("{class}Above");
+            if !d.s(&above).trim().is_empty() {
+                c.insert("abovePpi".into(), field(&above));
             }
+        } else {
+            c.insert("downsample".into(), json!("none"));
         }
         let quality = d.s(&format!("{class}Quality"));
-        if class != "mono" && PDF_IMAGE_QUALITIES.iter().any(|(q, _)| *q == quality && *q != "lossless") {
+        if class == "mono" || quality == "lossless" {
+            c.insert("compression".into(), json!("zip"));
+        } else {
+            c.insert("compression".into(), json!("jpeg"));
             c.insert("quality".into(), json!(quality));
         }
-        images.insert(class.into(), Value::Object(c));
+        compression.insert(class.into(), Value::Object(c));
     }
-    Value::Object(images)
+    Value::Object(compression)
 }
 
 /// Why the Compression fields can't be exported as they are: a class downsampling without a
@@ -1717,7 +1729,7 @@ fn marks_params(d: &Dialog) -> Value {
 fn pdf_export_params(d: &Dialog) -> Value {
     let mut params = json!({
         "standard": d.s("standard"),
-        "images": pdf_images_param(d),
+        "compression": pdf_images_param(d),
         "spreads": d.b("spreads"),
         "bleed": d.b("bleed"),
         "tagged": d.b("tagged"),

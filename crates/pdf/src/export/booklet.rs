@@ -107,7 +107,7 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         images: HashMap::new(),
         outputs: HashMap::new(),
         images_by_content: ImageContentCache::default(),
-        placed_widths: images::placed_widths(doc, &pdf_opts.images),
+        placed_widths: images::placed_widths(doc, &pdf_opts.compression),
         #[cfg(test)]
         image_conversions: 0,
         pdfs: HashMap::new(),

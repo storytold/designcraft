@@ -2131,16 +2131,31 @@ fn image_dicts(bytes: &[u8]) -> Vec<(i32, i32, String)> {
     out
 }
 
-fn compressed(d: &Document, images: ImageCompression) -> Vec<(i32, i32, String)> {
-    image_dicts(&export_pdf(d, &Cache::new(), &PdfOptions { images, ..Default::default() }).unwrap())
+fn compressed(d: &Document, compression: CompressionSettings) -> Vec<(i32, i32, String)> {
+    image_dicts(&export_pdf(d, &Cache::new(), &PdfOptions { compression, ..Default::default() }).unwrap())
 }
 
-fn colour(c: ImageClass) -> ImageCompression {
-    ImageCompression { color: c, ..ImageCompression::NONE }
+fn colour(c: ImageCompression) -> CompressionSettings {
+    CompressionSettings { color: c, ..Default::default() }
 }
 
-fn class(to: f64, above: f64, quality: Option<u8>) -> ImageClass {
-    ImageClass { downsample_to: Some(to), above, quality }
+/// Bicubic downsampling to `to` ppi above `above`, then JPEG at `quality` or ZIP.
+fn class(to: f64, above: f64, quality: Option<JpegQuality>) -> ImageCompression {
+    ImageCompression { downsample: Downsample::Bicubic, ppi: to, above_ppi: above, ..quality.map_or_else(lossless, jpeg) }
+}
+
+/// Every pixel, ZIP.
+fn lossless() -> ImageCompression {
+    ImageCompression { compression: ImageCodec::Zip, ..Default::default() }
+}
+
+/// Every pixel, JPEG at `quality`.
+fn jpeg(quality: JpegQuality) -> ImageCompression {
+    ImageCompression { compression: ImageCodec::Jpeg, quality, ..Default::default() }
+}
+
+fn mono(to: f64, above: f64) -> MonoCompression {
+    MonoCompression { downsample: Downsample::Bicubic, ppi: to, above_ppi: above, ..Default::default() }
 }
 
 fn grey_png(f: impl Fn(u32) -> u8) -> Vec<u8> {
@@ -2148,6 +2163,61 @@ fn grey_png(f: impl Fn(u32) -> u8) -> Vec<u8> {
     let mut b = Vec::new();
     img.write_to(&mut std::io::Cursor::new(&mut b), image::ImageFormat::Png).unwrap();
     b
+}
+
+/// An 8×8 baseline JPEG of four channels, each one flat `values` (as stored), with Adobe's
+/// APP14 marker when `adobe` is a transform (0 = CMYK stored inverted).
+fn cmyk_jpeg(values: [u8; 4], adobe: Option<u8>) -> Vec<u8> {
+    fn seg(j: &mut Vec<u8>, marker: u8, body: &[u8]) {
+        j.extend([0xFF, marker]);
+        j.extend(u16::try_from(body.len() + 2).unwrap().to_be_bytes());
+        j.extend(body);
+    }
+    const DC_BITS: [u8; 16] = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0];
+    let mut j = vec![0xFF, 0xD8];
+    if let Some(t) = adobe {
+        seg(&mut j, 0xEE, &[b"Adobe".as_slice(), &[0, 100, 0, 0, 0, 0, t]].concat());
+    }
+    seg(&mut j, 0xDB, &[[0u8].as_slice(), &[1u8; 64]].concat());
+    seg(&mut j, 0xC0, &[8, 0, 8, 0, 8, 4, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, 4, 0x11, 0]);
+    seg(&mut j, 0xC4, &[[0x00u8].as_slice(), &DC_BITS, &(0u8..12).collect::<Vec<_>>()].concat());
+    let mut ac_bits = [0u8; 16];
+    ac_bits[0] = 1; // one code, "0": end of block
+    seg(&mut j, 0xC4, &[[0x10u8].as_slice(), &ac_bits, &[0x00]].concat());
+    seg(&mut j, 0xDA, &[4, 1, 0, 2, 0, 3, 0, 4, 0, 0, 63, 0]);
+    // Canonical DC codes for categories 0..11.
+    let mut codes = Vec::new();
+    let mut code = 0u32;
+    for (len, &n) in (1..=16u32).zip(&DC_BITS) {
+        for _ in 0..n {
+            codes.push((code, len));
+            code += 1;
+        }
+        code <<= 1;
+    }
+    let mut bits: Vec<bool> = Vec::new();
+    let mut put = |v: u32, n: u32| bits.extend((0..n).rev().map(|i| v >> i & 1 == 1));
+    for v in values {
+        // DC of a flat block is 8 × the level-shifted sample (quantiser 1).
+        let diff = (i32::from(v) - 128) * 8;
+        let cat = 32 - diff.unsigned_abs().leading_zeros();
+        let (c, len) = codes[cat as usize];
+        put(c, len);
+        let extra = if diff >= 0 { diff } else { diff - 1 } & ((1 << cat) - 1);
+        put(extra as u32, cat);
+        put(0, 1);
+    }
+    while !bits.len().is_multiple_of(8) {
+        bits.push(true);
+    }
+    for byte in bits.chunks(8).map(|b| b.iter().fold(0u8, |acc, &x| acc << 1 | u8::from(x))) {
+        j.push(byte);
+        if byte == 0xFF {
+            j.push(0);
+        }
+    }
+    j.extend([0xFF, 0xD9]);
+    j
 }
 
 /// Compression: an image above its class's threshold is bicubic-downsampled to the class's
@@ -2161,34 +2231,39 @@ fn compression_downsamples_per_class_and_sets_jpeg_quality() {
     assert_eq!(compressed(&d, colour(class(0.72, 1.2, None))), [(4, 4, "FlateDecode".into())]);
     // Under the threshold every pixel stays.
     assert_eq!(compressed(&d, colour(class(0.72, 2.0, None))), [(8, 8, "FlateDecode".into())]);
+    // Average and subsample shrink it as bicubic does; no downsampling keeps every pixel.
+    for downsample in [Downsample::Average, Downsample::Subsample] {
+        assert_eq!(compressed(&d, colour(ImageCompression { downsample, ..class(0.72, 1.2, None) })), [(4, 4, "FlateDecode".into())]);
+    }
+    assert_eq!(compressed(&d, colour(ImageCompression { downsample: Downsample::None, ..class(0.72, 1.2, None) })), [(8, 8, "FlateDecode".into())]);
     // A quality makes a JPEG, downsampled or not.
-    assert_eq!(compressed(&d, colour(class(0.72, 1.2, Some(60)))), [(4, 4, "DCTDecode".into())]);
-    assert_eq!(compressed(&d, colour(ImageClass { quality: Some(60), ..ImageClass::LOSSLESS })), [(8, 8, "DCTDecode".into())]);
-    assert_eq!(compressed(&d, ImageCompression::NONE), [(8, 8, "FlateDecode".into())]);
+    assert_eq!(compressed(&d, colour(class(0.72, 1.2, Some(JpegQuality::Medium)))), [(4, 4, "DCTDecode".into())]);
+    assert_eq!(compressed(&d, colour(jpeg(JpegQuality::Medium))), [(8, 8, "DCTDecode".into())]);
+    assert_eq!(compressed(&d, CompressionSettings::default()), [(8, 8, "FlateDecode".into())]);
 
     // A placed JPEG is passed through unless downsampled.
     let mut j = doc_with_text("x");
     let bytes = raster(image::ImageFormat::Jpeg, false);
     place(&mut j, bytes.clone(), (8, 8));
-    let pdf =
-        export_pdf(&j, &Cache::new(), &PdfOptions { images: colour(ImageClass { quality: Some(20), ..ImageClass::LOSSLESS }), ..Default::default() })
-            .unwrap();
+    let pdf = export_pdf(&j, &Cache::new(), &PdfOptions { compression: colour(jpeg(JpegQuality::Minimum)), ..Default::default() }).unwrap();
     assert!(pdf.windows(bytes.len()).any(|w| w == bytes.as_slice()), "the JPEG's own bytes");
-    assert_eq!(compressed(&j, colour(class(0.72, 1.2, Some(60)))), [(4, 4, "DCTDecode".into())]);
+    assert_eq!(compressed(&j, colour(class(0.72, 1.2, Some(JpegQuality::Medium)))), [(4, 4, "DCTDecode".into())]);
 
     // A CMYK TIFF is downsampled too, lossless and still CMYK.
     let (tif, _) = cmyk_tiff();
     let mut c = doc_with_text("x");
     place(&mut c, tif, (4, 2));
-    let pdf = export_pdf(&c, &Cache::new(), &PdfOptions { images: colour(class(0.72, 1.2, Some(60))), ..Default::default() }).unwrap();
+    let pdf = export_pdf(&c, &Cache::new(), &PdfOptions { compression: colour(class(0.72, 1.2, Some(JpegQuality::Medium))), ..Default::default() })
+        .unwrap();
     assert_eq!(image_dicts(&pdf), [(2, 1, "FlateDecode".into())]);
     assert_eq!(image_xobjects(&pdf)[0].0, "DeviceCMYK");
 
     // A CMYK JPEG keeps its inks: passed through even when its class would downsample it.
-    let cmyk = crate::image_fixtures::cmyk_jpeg([0, 255, 255, 255], Some(0));
+    let cmyk = cmyk_jpeg([0, 255, 255, 255], Some(0));
     let mut k = doc_with_text("x");
     place(&mut k, cmyk.clone(), (8, 8));
-    let pdf = export_pdf(&k, &Cache::new(), &PdfOptions { images: colour(class(0.72, 1.2, Some(60))), ..Default::default() }).unwrap();
+    let pdf = export_pdf(&k, &Cache::new(), &PdfOptions { compression: colour(class(0.72, 1.2, Some(JpegQuality::Medium))), ..Default::default() })
+        .unwrap();
     assert!(pdf.windows(cmyk.len()).any(|w| w == cmyk.as_slice()), "the CMYK JPEG's own bytes");
 }
 
@@ -2198,17 +2273,17 @@ fn compression_downsamples_per_class_and_sets_jpeg_quality() {
 fn compression_grey_and_monochrome_classes() {
     let mut g = doc_with_text("x");
     place(&mut g, grey_png(|x| if x < 4 { 40 } else { 200 }), (8, 8));
-    let images = ImageCompression { gray: class(0.72, 1.2, Some(60)), ..ImageCompression::NONE };
+    let images = CompressionSettings { gray: class(0.72, 1.2, Some(JpegQuality::Medium)), ..Default::default() };
     assert_eq!(compressed(&g, images), [(4, 4, "DCTDecode".into())]);
     // The colour class leaves it alone.
-    assert_eq!(compressed(&g, colour(class(0.72, 1.2, Some(60)))), [(8, 8, "FlateDecode".into())]);
+    assert_eq!(compressed(&g, colour(class(0.72, 1.2, Some(JpegQuality::Medium)))), [(8, 8, "FlateDecode".into())]);
 
     let mut m = doc_with_text("x");
     place(&mut m, grey_png(|x| if x < 4 { 0 } else { 255 }), (8, 8));
-    let images = ImageCompression { gray: class(0.72, 1.2, Some(60)), mono: class(0.36, 1.2, Some(60)), ..ImageCompression::NONE };
+    let images = CompressionSettings { gray: class(0.72, 1.2, Some(JpegQuality::Medium)), mono: mono(0.36, 1.2), ..Default::default() };
     assert_eq!(compressed(&m, images), [(2, 2, "FlateDecode".into())]);
     // Monochrome follows its own class even when the grey one would downsample it.
-    let images = ImageCompression { gray: class(0.72, 1.2, Some(60)), mono: ImageClass::LOSSLESS, ..ImageCompression::NONE };
+    let images = CompressionSettings { gray: class(0.72, 1.2, Some(JpegQuality::Medium)), mono: MonoCompression::default(), ..Default::default() };
     assert_eq!(compressed(&m, images), [(8, 8, "FlateDecode".into())]);
 
     // A grey JPEG the grey class doesn't downsample is decoded only to tell whether it is
@@ -2219,9 +2294,8 @@ fn compression_grey_and_monochrome_classes() {
     img.write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg).unwrap();
     let mut j = doc_with_text("x");
     place(&mut j, jpg.clone(), (8, 8));
-    let images =
-        ImageCompression { gray: ImageClass { quality: Some(20), ..ImageClass::LOSSLESS }, mono: class(0.36, 1.2, None), ..ImageCompression::NONE };
-    let pdf = export_pdf(&j, &Cache::new(), &PdfOptions { images, ..Default::default() }).unwrap();
+    let compression = CompressionSettings { gray: jpeg(JpegQuality::Minimum), mono: mono(0.36, 1.2), ..Default::default() };
+    let pdf = export_pdf(&j, &Cache::new(), &PdfOptions { compression, ..Default::default() }).unwrap();
     assert!(pdf.windows(jpg.len()).any(|w| w == jpg.as_slice()), "the grey JPEG's own bytes");
 }
 
@@ -2275,20 +2349,22 @@ fn psd_exports_through_compression() {
     };
     let mut d = doc_with_text("x");
     place(&mut d, psd, (2, 1));
-    let export = |color: ImageClass| {
-        let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { images: colour(color), ..Default::default() }).unwrap();
+    let export = |color: ImageCompression| {
+        let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { compression: colour(color), ..Default::default() }).unwrap();
         assert!(r.warnings.is_empty(), "{:?}", r.warnings);
         image_dicts(&r.bytes)
     };
-    assert_eq!(export(ImageClass::LOSSLESS), [(2, 1, "FlateDecode".into())]);
-    assert_eq!(export(ImageClass { quality: Some(60), ..ImageClass::LOSSLESS }), [(2, 1, "DCTDecode".into())]);
+    assert_eq!(export(lossless()), [(2, 1, "FlateDecode".into())]);
+    assert_eq!(export(jpeg(JpegQuality::Medium)), [(2, 1, "DCTDecode".into())]);
     // 2 px over 100 pt = 1.44 ppi; above 1.2 → down to 0.72 ppi = 1×1.
     assert_eq!(export(class(0.72, 1.2, None)), [(1, 1, "FlateDecode".into())]);
 }
 
 /// Compress Images left a greyscale photo coloured by a swatch, as catalogues place them, at full
 /// size and lossless: the swatch is painted through the photo's coverage, which went in as a
-/// Flate image of every pixel whatever the option said.
+/// Flate image of every pixel whatever the option said. The coverage follows the grey class's
+/// codec as the photo would: JPEG for `jpeg`, and for `auto` with Compress Images; `zip` stays
+/// lossless.
 #[test]
 fn compressed_images_include_greyscale_tiffs_coloured_by_a_swatch() {
     let px: Vec<u8> = (0..32u32).flat_map(|y| (0..64u32).map(move |x| ((x * 7 + y * 3) % 256) as u8)).collect();
@@ -2298,7 +2374,13 @@ fn compressed_images_include_greyscale_tiffs_coloured_by_a_swatch() {
         .with_compression(tiff::encoder::Compression::Lzw)
         .write_image::<tiff::encoder::colortype::Gray8>(64, 32, &px)
         .unwrap();
-    for compress_images in [true, false] {
+    let gray = |compression| CompressionSettings { gray: ImageCompression { compression, ..Default::default() }, ..Default::default() };
+    for (compress_images, compression, dct) in [
+        (true, gray(ImageCodec::Auto), true),
+        (false, gray(ImageCodec::Auto), false),
+        (false, gray(ImageCodec::Jpeg), true),
+        (true, gray(ImageCodec::Zip), false),
+    ] {
         let mut d = doc_with_text("x");
         d.swatches.push(Swatch {
             name: "PANTONE Test".into(),
@@ -2312,11 +2394,12 @@ fn compressed_images_include_greyscale_tiffs_coloured_by_a_swatch() {
         if let designcraft_doc::Content::Graphic(g) = &mut d.item_mut(id).unwrap().content {
             g.fill = Fill::swatch("PANTONE Test");
         }
-        let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { compress_images, compress: false, ..Default::default() }).unwrap();
+        let opts = PdfOptions { compress_images, compression, compress: false, ..Default::default() };
+        let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
         assert!(r.warnings.is_empty(), "{:?}", r.warnings);
         let s = String::from_utf8_lossy(&r.bytes);
         assert!(s.contains("/PANTONE#20Test"), "still on the spot plate");
-        assert_eq!(s.contains("/DCTDecode"), compress_images, "the coverage is a JPEG only when images are compressed");
+        assert_eq!(s.contains("/DCTDecode"), dct, "compress_images {compress_images}, {:?}", opts.compression.gray.compression);
     }
 }
 

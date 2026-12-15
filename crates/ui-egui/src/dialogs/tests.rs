@@ -1798,17 +1798,18 @@ fn pdf_export_defaults() {
     assert_eq!(d.fields["tagged"].as_bool(), Some(true));
 }
 
-/// The `images` option: a class without downsampling sends no ppi, ZIP sends no quality,
-/// monochrome never has one, an empty threshold is left to the command's default.
+/// The `compression` option: a class without downsampling sends `none`, ZIP is `zip`, another
+/// quality `jpeg` at it, monochrome is always `zip`, an empty threshold is left to the command's
+/// default, and a value the command can't read is sent as it is, so the export is refused.
 #[test]
 fn pdf_export_images_param() {
     let mut d = Dialog::new("pdfExport", json!({}));
     assert_eq!(
-        pdf_export_params(&d)["images"],
+        pdf_export_params(&d)["compression"],
         json!({
-            "color": {"downsample": 300.0, "above": 450.0, "quality": "maximum"},
-            "gray": {"downsample": 300.0, "above": 450.0, "quality": "maximum"},
-            "mono": {"downsample": 1200.0, "above": 1800.0}
+            "color": {"downsample": "bicubic", "ppi": 300.0, "abovePpi": 450.0, "compression": "jpeg", "quality": "maximum"},
+            "gray": {"downsample": "bicubic", "ppi": 300.0, "abovePpi": 450.0, "compression": "jpeg", "quality": "maximum"},
+            "mono": {"downsample": "bicubic", "ppi": 1200.0, "abovePpi": 1800.0, "compression": "zip"}
         })
     );
     assert!(pdf_export_params(&d).get("compressImages").is_none(), "Compression per class replaces it");
@@ -1816,8 +1817,23 @@ fn pdf_export_images_param() {
     d.fields.insert("grayQuality".into(), json!("lossless"));
     d.fields.insert("colorQuality".into(), json!("medium"));
     d.fields.insert("colorAbove".into(), json!(""));
-    d.fields.insert("monoPpi".into(), json!("x"));
-    assert_eq!(pdf_images_param(&d), json!({"color": {"downsample": 300.0, "quality": "medium"}, "gray": {}, "mono": {}}));
+    d.fields.insert("monoDownsample".into(), json!(false));
+    assert_eq!(
+        pdf_images_param(&d),
+        json!({
+            "color": {"downsample": "bicubic", "ppi": 300.0, "compression": "jpeg", "quality": "medium"},
+            "gray": {"downsample": "none", "compression": "zip"},
+            "mono": {"downsample": "none", "compression": "zip"}
+        })
+    );
+    // The command reads every option the dialog sends.
+    let mut s = designcraft_engine::Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.exportPdf", &json!({"compression": pdf_images_param(&d)})).unwrap();
+    // A quality that is not a menu key is refused, not exported as ZIP.
+    d.fields.insert("colorQuality".into(), json!("High"));
+    let e = s.execute("file.exportPdf", &json!({"compression": pdf_images_param(&d)})).unwrap_err().to_string();
+    assert!(e.contains("compression.color.quality"), "{e}");
 }
 
 /// A class that downsamples without a resolution that reads keeps the dialog open with the

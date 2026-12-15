@@ -148,10 +148,10 @@ impl CoverageImage {
         Some(Self { grey: Arc::new(grey), size })
     }
 
-    /// The coverage as a grey JPEG (quality 90), for exports that compress images.
-    fn jpeg(&self, interpolate: bool) -> Option<Image> {
+    /// The coverage as a grey JPEG at `quality`, for exports that compress images.
+    fn jpeg(&self, quality: u8, interpolate: bool) -> Option<Image> {
         let img = craft_image_codecs::Image::from_u8(self.size.0, self.size.1, craft_image_codecs::ChannelLayout::Gray, self.grey.to_vec()).ok()?;
-        let options = craft_image_codecs::EncodeOptions { jpeg_quality: 90, ..Default::default() };
+        let options = craft_image_codecs::EncodeOptions { jpeg_quality: quality, ..Default::default() };
         let buf = craft_image_codecs::encode(&img, craft_image_codecs::Format::Jpeg, &options).ok()?;
         Image::from_jpeg(buf.into(), interpolate).ok()
     }
