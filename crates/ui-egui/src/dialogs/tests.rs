@@ -1852,6 +1852,7 @@ fn pdf_export_unreadable_resolution_keeps_the_dialog_open() {
     assert!(e.starts_with("Grayscale Images"), "{e}");
     let d = app.ui.dialog.as_ref().expect("still open");
     assert_eq!(d.s("status"), e);
+    assert!(d.announce_status, "the reason is announced");
     let mut d = d.clone();
     d.fields.insert("grayAbove".into(), json!("0"));
     d.fields.insert("grayDownsample".into(), json!("none"));
