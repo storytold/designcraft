@@ -89,7 +89,7 @@ external PDF/X certification.
 | HEIC | `.heic` | ✓ | ✗ | | <1% |
 | Word | `.docx` | ✓ styles, footnotes, tables, track changes, options | ✓ styles by name, footnotes, tables, tabs, breaks, moved text (#257), bullets and numbering from `numbering.xml` (#626; levels become list levels, parent numbers in a label level references), style mapping and conflicts | `.doc` not supported (InDesign reads it) | 2% |
 | RTF | `.rtf` | ✓ | ✓ | | <1% |
-| Excel | `.xlsx`, `.xls` | ✓ | ~ `.xlsx` first sheet's used range | cached numbers keep their precision and formula strings stay text; no sheet/range options; `.xls` ✗ | <1% |
+| Excel | `.xlsx`, `.xls` | ✓ | ~ `.xlsx` and `.xls` first sheet's used range | cached numbers keep their precision and formula strings stay text; no sheet/range options; encrypted and BIFF5 `.xls` return an error | <1% |
 | Plain text | `.txt` | ✓ | ✓ | | <1% |
 | Markdown | `.md`, `.markdown` | ✗ | ✓ through craft-markdown (WordCraft's reader): ATX and setext headings, emphasis, strikethrough, code, lists, block quotes and GitHub pipe tables become styles and tables, with the Word file's style mapping and conflicts (#77) | images other than `data:` URIs come in as their alt text, `data:` pictures are not imported (the import warns); tables past craft-markdown's size limits are cut (the import warns); thematic breaks (`---`) are dropped without a warning; footnotes stay text | <1% |
 | InDesign Tagged Text | `.txt` | ✓ | ✓ import and export | | <1% |
