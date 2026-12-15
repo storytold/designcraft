@@ -949,6 +949,9 @@ pub struct AlphaOutline {
     /// The image data it was traced from: a relink or link update replaces the asset's data
     /// under the same id, and the outline is traced again.
     pub source: SourceKey,
+    /// Detect Edges: the colour settings generation (`designcraft_color::cms::generation`) it was
+    /// traced under, since a CMYK image's colours over white depend on them; 0 for Alpha Channel.
+    pub colour: u64,
     /// A number no other outline traced in this process has ([`AlphaOutline::next_serial`]):
     /// composition caches compare it to tell a new outline from the one they used.
     pub serial: u64,

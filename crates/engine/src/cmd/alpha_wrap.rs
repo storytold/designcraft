@@ -50,9 +50,15 @@ pub(crate) fn sync(doc: &mut Document) {
     if wanted.is_empty() && doc.alpha_outlines.is_empty() {
         return;
     }
-    // An outline traced from data the asset no longer has (relinked or updated) is traced again.
+    // An outline traced from data the asset no longer has (relinked or updated) is traced again,
+    // and so is one of an image's edges traced under other colour settings.
     let assets = &doc.assets;
-    doc.alpha_outlines.retain(|o| wanted.contains(&(o.asset, o.edges, o.threshold)) && assets.get(&o.asset).is_some_and(|a| o.traced_from(&a.data)));
+    let colour = designcraft_color::cms::generation();
+    doc.alpha_outlines.retain(|o| {
+        wanted.contains(&(o.asset, o.edges, o.threshold))
+            && assets.get(&o.asset).is_some_and(|a| o.traced_from(&a.data))
+            && (!o.edges || o.colour == colour)
+    });
     let traced: BTreeSet<(AssetId, bool, u8)> = doc.alpha_outlines.iter().map(|o| (o.asset, o.edges, o.threshold)).collect();
     let kept = doc.alpha_outlines.len();
     for (asset, edges, threshold) in wanted {
@@ -96,6 +102,7 @@ fn no_outline(data: &AssetData, Key { asset, edges, threshold }: Key) -> AlphaOu
         asset,
         edges,
         threshold,
+        colour: if edges { designcraft_color::cms::generation() } else { 0 },
         width: 0,
         height: 0,
         outer: Default::default(),
@@ -116,6 +123,8 @@ pub(crate) fn trace(data: &AssetData, key: Key) -> Option<AlphaOutline> {
 /// is scaled to an image of that size (a preview traced for the original it stands for).
 fn trace_bytes(bytes: &[u8], source: designcraft_doc::SourceKey, size: Option<(u32, u32)>, key: Key) -> Option<AlphaOutline> {
     let Key { asset, edges, threshold } = key;
+    // Read before decoding: settings changed during the decode retrace at the next sync.
+    let colour = if edges { designcraft_color::cms::generation() } else { 0 };
     let (w, h) = designcraft_images::pixel_size(bytes)?;
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
         return None;
@@ -155,7 +164,18 @@ fn trace_bytes(bytes: &[u8], source: designcraft_doc::SourceKey, size: Option<(u
                 PathData::from_bezpath(&p)
             };
             let serial = AlphaOutline::next_serial();
-            return Some(AlphaOutline { asset, edges, threshold, width: tw, height: th, outer: path(&outer), holes: path(&holes), source, serial });
+            return Some(AlphaOutline {
+                asset,
+                edges,
+                threshold,
+                width: tw,
+                height: th,
+                outer: path(&outer),
+                holes: path(&holes),
+                source,
+                colour,
+                serial,
+            });
         }
         finer = Some((mask, cols, rows));
         grid /= 2;
