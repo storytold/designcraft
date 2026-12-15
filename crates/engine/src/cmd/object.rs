@@ -8307,7 +8307,7 @@ mod fit_text_frame_tests {
             ft.tables.first().map_or_else(|| ft.lines[0].glyphs.iter().map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min), |t| t.rect.x0)
         };
         for (align, table) in [("center", true), ("right", true), ("right", false)] {
-            let id = frame(&mut s, [100.0, 100.0, 130.0, 300.0], if table { "" } else { "INDESIGN" });
+            let id = frame(&mut s, [100.0, 100.0, 130.0, 300.0], if table { "" } else { "PAGELAYOUT" });
             s.execute("type.para", &json!({"attrs": {"align": align}})).unwrap();
             if table {
                 let sid = s.doc().unwrap().doc.item(id).unwrap().text_frame().unwrap().story;
@@ -8330,7 +8330,7 @@ mod fit_text_frame_tests {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
         let fitted = |s: &mut Session, attrs: Value| {
-            let id = frame(s, [100.0, 100.0, 500.0, 300.0], "INDESIGN");
+            let id = frame(s, [100.0, 100.0, 500.0, 300.0], "PAGELAYOUT");
             s.execute("type.para", &json!({ "attrs": attrs })).unwrap();
             s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "width", "ref": 4, "ids": [id.0]})).unwrap();
             bounds(s, id)
