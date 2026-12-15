@@ -341,21 +341,29 @@ fn plain_blocks(blocks: &[std::sync::Arc<Block>]) -> String {
 }
 
 /// A table cell's text in pieces, each with the character format of its run.
-type CellPieces = Vec<(String, CharFormat)>;
+#[derive(Default)]
+struct CellPieces {
+    pieces: Vec<(String, CharFormat)>,
+    /// The text's length so far.
+    len: usize,
+    /// Footnote references: where in the text, the footnote and the reference's format.
+    notes: Vec<(usize, u32, CharFormat)>,
+}
 
 fn push_piece(out: &mut CellPieces, text: &str, format: &CharFormat) {
     if text.is_empty() {
         return;
     }
-    match out.last_mut() {
+    out.len = out.len.saturating_add(text.len());
+    match out.pieces.last_mut() {
         Some((s, f)) if f == format => s.push_str(text),
-        _ => out.push((text.to_string(), format.clone())),
+        _ => out.pieces.push((text.to_string(), format.clone())),
     }
 }
 
 /// A separator between a cell's paragraphs or rows: it takes the format of the piece before it.
 fn push_separator(out: &mut CellPieces, text: &str) {
-    let format = out.last().map_or_else(CharFormat::default, |(_, f)| f.clone());
+    let format = out.pieces.last().map_or_else(CharFormat::default, |(_, f)| f.clone());
     push_piece(out, text, &format);
 }
 
@@ -408,6 +416,9 @@ fn para_pieces(p: &Paragraph, names: &HashMap<String, String>, out: &mut CellPie
         let format = current.map_or(&default, |(_, f)| f);
         if c == craft_wordmodel::para::OBJ {
             if !deleted && let Some(object) = p.objects.get(object_i) {
+                if let InlineObject::NoteRef { kind: NoteKind::Footnote, id, .. } = object {
+                    out.notes.push((out.len, *id, format.clone()));
+                }
                 push_piece(out, &object.plain_text().chars().map(|c| if is_break(c) { '\n' } else { c }).collect::<String>(), format);
             }
             object_i = object_i.saturating_add(1);
@@ -418,18 +429,20 @@ fn para_pieces(p: &Paragraph, names: &HashMap<String, String>, out: &mut CellPie
 }
 
 /// Put the runs' character formats on a cell whose text was built from plain strings, from the
-/// same text in pieces. Only a layout that covers the text exactly is used.
-fn format_cell(text: &mut Story, pieces: &CellPieces) {
+/// same text in pieces. Only a layout that covers the text exactly is used: returns whether it is.
+fn format_cell(text: &mut Story, cell: &CellPieces) -> bool {
     let mut runs: Vec<CharRun> = Vec::new();
-    for (s, format) in pieces {
+    for (s, format) in &cell.pieces {
         match runs.last_mut() {
             Some(last) if last.format == *format => last.len += s.len(),
             _ => runs.push(CharRun { len: s.len(), format: format.clone() }),
         }
     }
-    if !runs.is_empty() && runs.iter().map(|r| r.len).sum::<usize>() == text.text.len() {
+    let fits = cell.len == text.text.len();
+    if fits && !runs.is_empty() {
         text.chars = runs;
     }
+    fits
 }
 
 fn word_text(c: char) -> char {
@@ -456,6 +469,8 @@ struct ImportContext<'a> {
     warned_objects: bool,
     source: Source,
     notes_done: HashSet<u32>,
+    /// Footnotes past the budget: their later references are left empty without reading them again.
+    notes_refused: HashSet<u32>,
     note_bytes: usize,
     warnings: Vec<String>,
     numbering: NumberingState,
@@ -489,6 +504,51 @@ fn note_story(ctx: &mut ImportContext<'_>, id: u32) -> Story {
     std::mem::swap(&mut ctx.numbering, &mut ctx.note_numbering);
     ctx.note = outer;
     note
+}
+
+/// Footnote `id`'s text for its next reference, or `None`, with a warning, when that reference
+/// gets none: the text went to an earlier one, or the footnotes are over their budget.
+fn next_note(ctx: &mut ImportContext<'_>, id: u32) -> Option<Story> {
+    if ctx.notes_done.contains(&id) {
+        add_warning(
+            &mut ctx.warnings,
+            format!("Footnote {id} is referenced more than once in the Word file: the text is kept at its first reference."),
+        );
+        return None;
+    }
+    if ctx.notes_refused.contains(&id) {
+        return None;
+    }
+    // Importing the footnote moves its lists on and notes its number mark's style; a footnote
+    // past the budget is left empty, so it must leave none of that behind.
+    let before = (ctx.note_numbering.clone(), ctx.note_mark_styles.clone(), ctx.warned_objects, ctx.warnings.clone());
+    let note = note_story(ctx, id);
+    if ctx.note_bytes.saturating_add(note.text.len()) > MAX_NOTE_BYTES {
+        (ctx.note_numbering, ctx.note_mark_styles, ctx.warned_objects, ctx.warnings) = before;
+        ctx.notes_refused.insert(id);
+        add_warning(
+            &mut ctx.warnings,
+            format!("The Word file's footnotes are longer than {} MB: the rest were imported empty.", MAX_NOTE_BYTES / (1 << 20)),
+        );
+        return None;
+    }
+    ctx.notes_done.insert(id);
+    ctx.note_bytes = ctx.note_bytes.saturating_add(note.text.len());
+    Some(note)
+}
+
+/// Put a footnote reference at `at` with `text` as its footnote. The reference takes its own run's
+/// `format` (Word's Footnote Reference style), not the text's before it.
+fn put_note(st: &mut Story, at: usize, text: Option<Story>, format: &CharFormat) {
+    let before = st.len();
+    let Some(id) = st.insert_note(at, "", ParaFormat::default()) else { return };
+    if let Some(text) = text
+        && let Some(note) = st.notes.iter_mut().find(|n| n.id == id)
+    {
+        std::sync::Arc::make_mut(note).text = text;
+    }
+    let end = at + st.len().saturating_sub(before);
+    st.format_chars(at..end, |f| *f = format.clone());
 }
 
 fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) {
@@ -557,48 +617,11 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
                         }
                     }
                     InlineObject::NoteRef { kind: NoteKind::Footnote, id, .. } => {
-                        let mut text = None;
-                        if ctx.note.is_some() {
-                            // A reference inside a footnote is left out, as before: Word doesn't
-                            // make them, and our footnotes don't nest.
-                        } else if ctx.notes_done.contains(id) {
-                            add_warning(
-                                &mut ctx.warnings,
-                                format!("Footnote {id} is referenced more than once in the Word file: the text is kept at its first reference."),
-                            );
-                        } else {
-                            // Importing the footnote moves its lists on and notes its number
-                            // mark's style; a footnote past the budget is left empty, so it
-                            // must leave none of that behind.
-                            let before = (ctx.note_numbering.clone(), ctx.note_mark_styles.clone(), ctx.warned_objects, ctx.warnings.clone());
-                            let note = note_story(ctx, *id);
-                            if ctx.note_bytes.saturating_add(note.text.len()) > MAX_NOTE_BYTES {
-                                (ctx.note_numbering, ctx.note_mark_styles, ctx.warned_objects, ctx.warnings) = before;
-                                add_warning(
-                                    &mut ctx.warnings,
-                                    format!(
-                                        "The Word file's footnotes are longer than {} MB: the rest were imported empty.",
-                                        MAX_NOTE_BYTES / (1 << 20)
-                                    ),
-                                );
-                            } else {
-                                ctx.notes_done.insert(*id);
-                                ctx.note_bytes = ctx.note_bytes.saturating_add(note.text.len());
-                                text = Some(note);
-                            }
-                        }
+                        // A reference inside a footnote is left out, as before: Word doesn't
+                        // make them, and our footnotes don't nest.
                         if ctx.note.is_none() {
-                            let at = st.len();
-                            if let Some(nid) = st.insert_note(at, "", ParaFormat::default())
-                                && let Some(text) = text
-                                && let Some(note) = st.notes.iter_mut().find(|n| n.id == nid)
-                            {
-                                std::sync::Arc::make_mut(note).text = text;
-                            }
-                            // The reference keeps its own run's formatting (Word's Footnote
-                            // Reference style), not the text's before it.
-                            let fmt = last_format.clone().unwrap_or_default();
-                            st.format_chars(at..st.len(), |f| *f = fmt.clone());
+                            let text = next_note(ctx, *id);
+                            put_note(st, st.len(), text, &last_format.clone().unwrap_or_default());
                         }
                     }
                     InlineObject::NoteRef { .. } => {
@@ -659,10 +682,13 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
 }
 
 /// Whether a paragraph in `blocks` (or in a table nested in them) holds an object that has no text
-/// and is not a zero-width marker.
+/// and is neither a zero-width marker nor a footnote, which the cell keeps.
 fn blocks_lose_objects(blocks: &[std::sync::Arc<Block>]) -> bool {
     blocks.iter().any(|b| match b.as_ref() {
-        Block::Para(p) => p.objects.iter().any(|o| !o.is_marker() && o.plain_text().is_empty()),
+        Block::Para(p) => p.objects.iter().any(|o| {
+            let kept = o.is_marker() || matches!(o, InlineObject::NoteRef { kind: NoteKind::Footnote, .. });
+            !kept && o.plain_text().is_empty()
+        }),
         Block::Table(t) => t.rows.iter().any(|r| r.cells.iter().any(|c| blocks_lose_objects(&c.blocks))),
     })
 }
@@ -695,10 +721,16 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
                     // The same cells' runs, to put their character formats back.
                     for (r, row) in table.rows.iter().enumerate() {
                         for (c, cell) in row.cells.iter().enumerate() {
-                            let mut pieces = CellPieces::new();
+                            let mut pieces = CellPieces::default();
                             plain_pieces(&cell.blocks, ctx.names, &mut pieces);
                             if let Some(target) = t.cell_mut(r, c) {
-                                format_cell(&mut target.text, &pieces);
+                                let fits = format_cell(&mut target.text, &pieces);
+                                let notes: Vec<_> = pieces.notes.into_iter().map(|(at, id, f)| (at, next_note(ctx, id), f)).collect();
+                                // From the last, so the places before it stay right.
+                                for (at, text, format) in notes.into_iter().rev() {
+                                    let at = if fits { at } else { target.text.len() };
+                                    put_note(&mut target.text, at, text, &format);
+                                }
                             }
                         }
                     }
@@ -754,6 +786,7 @@ pub(crate) fn import_document_from(doc: &craft_wordmodel::Document, source: Sour
         warned_objects: false,
         source,
         notes_done: HashSet::new(),
+        notes_refused: HashSet::new(),
         note_bytes: 0,
         warnings: Vec::new(),
         numbering: NumberingState::default(),
@@ -771,11 +804,13 @@ pub(crate) fn import_document_from(doc: &craft_wordmodel::Document, source: Sour
         add_warning(&mut ctx.warnings, message.into());
     }
     // Styles used in the body and in its footnotes, and on the footnotes' number marks.
-    let stories = || std::iter::once(&story).chain(story.notes.iter().map(|n| &n.text));
-    let used_p: HashSet<String> = stories().flat_map(|s| s.paras.iter().map(|p| p.style.clone())).collect();
+    let mut used_p: HashSet<String> = HashSet::new();
     let mut used_c: HashSet<String> = HashSet::new();
-    // Every story's runs, the cells of its tables (and of tables in notes) too.
-    story.for_each_text_mut(&mut |s| used_c.extend(s.runs().map(|(_, f)| f.style.clone())));
+    // Every story, the cells of its tables and the footnotes in them too.
+    story.for_each_text_mut(&mut |s| {
+        used_p.extend(s.paras.iter().map(|p| p.style.clone()));
+        used_c.extend(s.runs().map(|(_, f)| f.style.clone()));
+    });
     used_c.extend(std::mem::take(&mut ctx.note_mark_styles));
     let keep = |list: &mut Vec<ImportedStyle>, used: &HashSet<String>| {
         let mut want = used.clone();
