@@ -340,6 +340,37 @@ fn cmyk_tiff() -> (Vec<u8>, Vec<u8>) {
     (b, px)
 }
 
+/// A one-row 8-bit grey Photoshop file holding `row`, with a linear grey profile (one that moves
+/// the values for display), marked v2.1 so every PDF version takes it.
+pub(crate) fn grey_psd_with_profile(row: &[u8]) -> Vec<u8> {
+    let mut profile = craft_cms::Profile::gray(craft_cms::math::D50, craft_cms::Curve::gamma(1.0).unwrap()).unwrap().to_bytes().to_vec();
+    profile[8..10].copy_from_slice(&[2, 0x10]);
+    let mut resource = b"8BIM".to_vec();
+    resource.extend(1039u16.to_be_bytes()); // ICC profile
+    resource.extend([0, 0]); // empty name
+    resource.extend(u32::try_from(profile.len()).unwrap().to_be_bytes());
+    resource.extend(profile.iter());
+    if resource.len() % 2 == 1 {
+        resource.push(0);
+    }
+    let mut b = Vec::new();
+    b.extend(b"8BPS");
+    b.extend(1u16.to_be_bytes());
+    b.extend([0u8; 6]);
+    b.extend(1u16.to_be_bytes()); // channels
+    b.extend(1u32.to_be_bytes()); // height
+    b.extend(u32::try_from(row.len()).unwrap().to_be_bytes()); // width
+    b.extend(8u16.to_be_bytes());
+    b.extend(1u16.to_be_bytes()); // grayscale
+    b.extend(0u32.to_be_bytes()); // colour mode data
+    b.extend(u32::try_from(resource.len()).unwrap().to_be_bytes());
+    b.extend(resource);
+    b.extend(0u32.to_be_bytes()); // layers
+    b.extend(0u16.to_be_bytes()); // raw
+    b.extend(row);
+    b
+}
+
 /// A black `side`² 1-bit grey PNG: well under 1 MB, it decodes to `side`² bytes.
 pub(crate) fn blank_png(side: u32) -> Vec<u8> {
     use std::io::Write;
@@ -2984,30 +3015,7 @@ fn a_grey_psd_stays_grey_when_converting() {
 /// as DeviceGray holding the sRGB levels its profile converts them to for display.
 #[test]
 fn a_grey_psd_with_a_profile_keeps_its_values_and_profile() {
-    let profile = craft_cms::Profile::gray(craft_cms::math::D50, craft_cms::Curve::gamma(1.0).unwrap()).unwrap().to_bytes();
-    let mut resource = b"8BIM".to_vec();
-    resource.extend(1039u16.to_be_bytes()); // ICC profile
-    resource.extend([0, 0]); // empty name
-    resource.extend(u32::try_from(profile.len()).unwrap().to_be_bytes());
-    resource.extend(profile.iter());
-    if resource.len() % 2 == 1 {
-        resource.push(0);
-    }
-    let mut b = Vec::new();
-    b.extend(b"8BPS");
-    b.extend(1u16.to_be_bytes());
-    b.extend([0u8; 6]);
-    b.extend(1u16.to_be_bytes()); // channels
-    b.extend(1u32.to_be_bytes()); // height
-    b.extend(2u32.to_be_bytes()); // width
-    b.extend(8u16.to_be_bytes());
-    b.extend(1u16.to_be_bytes()); // grayscale
-    b.extend(0u32.to_be_bytes()); // colour mode data
-    b.extend(u32::try_from(resource.len()).unwrap().to_be_bytes());
-    b.extend(resource);
-    b.extend(0u32.to_be_bytes()); // layers
-    b.extend(0u16.to_be_bytes()); // raw
-    b.extend([40, 200]);
+    let b = grey_psd_with_profile(&[40, 200]);
     // The profile moves the values for display, so the two readings differ.
     let shown = designcraft_images::decode_rgba(&b).expect("decodes");
     assert_ne!(shown.get_pixel(0, 0)[0], 40, "the profile changes the displayed grey");

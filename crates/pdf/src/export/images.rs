@@ -678,11 +678,20 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
         RASTER_DECODES.with(|n| n.set(n.get() + 1));
     }
     // Files the shared codecs decode keep their own samples (their profile goes along), whether
-    // or not their header could be inspected (WebP's can't); the others, and an image to convert,
-    // are decoded to display sRGB (a converted image starts from display sRGB, its own profile
-    // applied).
+    // or not their header could be inspected (WebP's can't), and so does a grey PSD with a grey
+    // profile, as `lossless` keeps it; the others, and an image to convert, are decoded to display
+    // sRGB (a converted image starts from display sRGB, its own profile applied).
     let display = || designcraft_images::decode_rgba(data).map(|rgba| (image::DynamicImage::ImageRgba8(rgba), None));
-    let decoded = if converting || cmyk_to_rgb || designcraft_images::is_psd(data) { display() } else { decode_8bit(data).or_else(display) };
+    let decoded = if converting || cmyk_to_rgb {
+        display()
+    } else if designcraft_images::is_psd(data) {
+        designcraft_images::decode_grey_psd_with_profile(data)
+            .filter(|(_, icc)| is_grey_icc(icc))
+            .map(|(raw, icc)| (image::DynamicImage::ImageRgba8(raw), Some(icc)))
+            .or_else(display)
+    } else {
+        decode_8bit(data).or_else(display)
+    };
     let Some((img, own_icc)) = decoded else {
         return unchanged();
     };
@@ -1496,5 +1505,25 @@ mod recompress_tests {
         let mode = RasterMode { interpolate: false, tag_rgb: false };
         let image = raster(&Arc::new(webp), Some(craft_image_codecs::Format::WebP), mode, &compression(&settings, 8.0)).unwrap().image;
         assert_eq!(written_space(image), "ICCBased RGB");
+    }
+
+    /// A grey PSD with a grey profile keeps its own values and profile when Compression rewrites
+    /// it, as JPEG or downsampled lossless, as it does when it goes in as it is.
+    #[test]
+    fn a_recompressed_grey_psd_keeps_its_profile() {
+        let data = Arc::new(crate::tests::grey_psd_with_profile(&[40; 8]));
+        let mode = RasterMode { interpolate: false, tag_rgb: false };
+        let fmt = craft_image_codecs::detect(&data);
+        let unchanged = crate::CompressionSettings::default();
+        let kept = written_space(raster(&data, fmt, mode, &compression(&unchanged, 8.0)).unwrap().image);
+        assert_eq!(kept, "ICCBased GRAY");
+        let jpeg = crate::ImageCompression { compression: crate::ImageCodec::Jpeg, ..Default::default() };
+        // 8 px over 2 pt: 288 ppi.
+        let smaller = crate::ImageCompression { downsample: crate::Downsample::Average, ppi: 72.0, above_ppi: 72.0, ..Default::default() };
+        for gray in [jpeg, smaller] {
+            let settings = crate::CompressionSettings { gray, ..Default::default() };
+            let image = raster(&data, fmt, mode, &compression(&settings, 2.0)).unwrap().image;
+            assert_eq!(written_space(image), kept);
+        }
     }
 }
