@@ -2120,9 +2120,8 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
     }
     // The break character before the table and the table paragraph's own start option, as for a paragraph.
     let starts: Vec<StartParagraph> = after_break.into_iter().chain([props.start_paragraph]).collect();
-    let before = cursor.last_baseline.is_some();
     for &start in &starts {
-        if before {
+        if cursor.last_baseline.is_some() {
             cursor.start(start, columns, frames, doc);
         } else {
             cursor.start_at_top(start, frames, doc);
