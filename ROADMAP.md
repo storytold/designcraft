@@ -1,5 +1,6 @@
 # DesignCraft roadmap
 
+- **2026-12-15** · Type › Insert Special Character › Other › Indent to Here has a shortcut, ⌘\ (Ctrl+\ on Windows and Linux), and a row in Edit › Keyboard Shortcuts, where it can be given another key or none. It was a menu row only, and menu rows that pass parameters to their command cannot take a shortcut.
 - **2026-12-15** · Type › Story opens the Story panel (Optical Margin Alignment and its size), next to Character, Paragraph, Tabs and Glyphs; it is also in Window › Type & Tables. No readiness percentage change.
 - **2026-12-15** · A frame with Auto-Fit on refits its picture when the W or H field (Control bar, Properties, Transform panel; `transform.set`) or a moved gap (`gap.move`) resizes it, as dragging its handles already did; before, the picture kept its old size and left part of the frame empty or overhanging. No readiness percentage change.
 - **2026-12-15** · Table › Table Options › Alternating Fills… sets a table's alternating fills for rows and for columns: how many rows (or columns) take the first colour and tint, how many take the next, and how many to skip at the start and end. No readiness percentage change.
