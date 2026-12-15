@@ -163,6 +163,7 @@ impl DesignApp {
             integrated_titlebar: false,
             custom_titlebar: false,
             window_maximized: false,
+            window_fitted: false,
             pending_window_commands: vec![],
             native_menu: false,
             native_shortcuts: Default::default(),
