@@ -2,8 +2,8 @@
 use super::super::bad;
 use super::super::toc::{book_toc, one_book_toc};
 use super::{
-    Book, ChapterBatch, MAX_BATCH_CHAPTERS, Numbering, allowed_outside, chapters, identity, load, no_book, save, within_batch_limit,
-    writable_chapter, written_outside,
+    Book, ChapterBatch, MAX_BATCH_CHAPTERS, Numbering, allowed_outside, chapters, identity, load, no_book, save, save_unless_changed,
+    within_batch_limit, writable_chapter, written_outside,
 };
 use crate::{EngineError, Result, Session};
 use designcraft_doc::{Document, Toc, TocScope};
@@ -318,6 +318,9 @@ impl Snapshot {
             {
                 return Err(bad(REFRESH, "Active TOC document changed during stabilization; retry"));
             }
+            // The live model is what the batch is built from, so the file behind it must still be the one it was
+            // opened or last saved from: unsaved edits are fine, another session's save is not.
+            saved_file_unchanged(st).map_err(|e| bad(REFRESH, e.to_string()))?;
         }
         if identity(&self.book.path)? != self.book_identity || crate::io::read_file(&self.book.path).map_err(EngineError::Other)? != self.book_bytes {
             return Err(bad(REFRESH, "Book manifest changed during processing; reopen the Book and retry"));
@@ -348,6 +351,14 @@ impl Snapshot {
         }
         self.verify(s)
     }
+}
+
+/// Whether the file behind `st` still holds what it was opened from or last saved as.
+fn saved_file_unchanged(st: &crate::DocState) -> Result<()> {
+    let path = st.path.as_deref().ok_or_else(|| bad(REFRESH, "Save this document first"))?;
+    let version =
+        st.disk_version.as_ref().ok_or_else(|| bad(REFRESH, format!("{path} has no verified disk version; reopen it or Save As, then retry")))?;
+    version.check_unchanged(path)
 }
 
 fn value(v: &impl Serialize) -> Result<Value> {
@@ -419,9 +430,8 @@ impl Prepared {
         snapshot.verify(s)?;
         let mut book = snapshot.book.clone();
         book.toc_state = None;
-        save(&book)?;
+        let invalidated = save(&book)?;
         s.book = Some(book.clone());
-        let invalidated = crate::io::read_file(&book.path).map_err(EngineError::Other)?;
         batch.commit_with(|path, staged| {
             let chapter = snapshot
                 .chapters
@@ -449,7 +459,7 @@ impl Prepared {
                     return Err(bad(REFRESH, "Book source changed during final commit; freshness was not recorded. Retry."));
                 }
             }
-            if identity(&book.path)? != snapshot.book_identity || crate::io::read_file(&book.path).map_err(EngineError::Other)? != invalidated {
+            if identity(&book.path)? != snapshot.book_identity {
                 return Err(bad(
                     REFRESH,
                     "Book manifest changed during final commit; chapters were saved but freshness was not recorded. Reopen the Book and retry.",
@@ -457,7 +467,11 @@ impl Prepared {
             }
             book.numbering_needs_update = snapshot.live.is_some();
             book.toc_state = if snapshot.live.is_none() { Some(self.state.clone()) } else { None };
-            save(&book)?;
+            // Against the bytes this command wrote above, not a later read, so a manifest another session saved in
+            // between is not overwritten.
+            save_unless_changed(&book, &invalidated).map_err(|e| {
+                bad(REFRESH, format!("Book manifest changed during final commit; chapters were saved but freshness was not recorded. Reopen the Book and retry. ({e})"))
+            })?;
             Ok(())
         })();
         finalized.map_err(|e| {
@@ -490,6 +504,11 @@ impl Prepared {
 pub(super) fn active(s: &mut Session, params: Option<&Value>, consent: &Value, all: bool) -> Result<Value> {
     outside_consent(s, if params.is_some() { "toc.generate" } else { "toc.update" }, consent)?;
     let st = s.doc()?;
+    // A preview runs the command with the interaction still open, and cancelling it restores only this document, not
+    // the chapter files the command would renumber.
+    if st.interaction.is_some() {
+        return Err(bad(REFRESH, "Finish or cancel the current interaction before generating or updating an Entire Book Table of Contents."));
+    }
     if st.path.as_ref().is_none_or(|p| identity(p).is_err()) {
         return Err(bad(REFRESH, "Save this document before creating an Entire Book Table of Contents."));
     }
@@ -525,14 +544,16 @@ pub(super) fn finish_save(s: &mut Session) -> Option<String> {
     }
     let expected = pending.state.clone();
     let st = s.active()?;
+    // What Save wrote is what the freshness describes: the file must hold the bytes Save recorded. The editor's model
+    // can differ from the saved file in what Save leaves out (an unused image), so the two are not compared.
+    let saved = saved_file_unchanged(st);
     let Ok(snapshot) = Snapshot::load_with(s, false, Some(((*st.doc).clone(), st.selection.clone()))) else { return None };
-    let published = (|| {
+    let published = (|| -> Result<()> {
         // Undo, later edits or changed sources must not publish the old pending confirmation.
         let index = snapshot.toc_index().map_err(saved_toc_error)?;
-        let active_chapter = snapshot.chapters.get(index).ok_or_else(|| saved_toc_error(bad("file.save", "TOC snapshot missing")))?;
-        if active_chapter.original != value(&active_chapter.doc).map_err(saved_toc_error)? {
-            return Err(saved_toc_error(bad("file.save", "Saved TOC file changed before Book freshness could be recorded; retry.")));
-        }
+        snapshot.chapters.get(index).ok_or_else(|| saved_toc_error(bad("file.save", "TOC snapshot missing")))?;
+        saved
+            .map_err(|e| saved_toc_error(bad("file.save", format!("Saved TOC file changed before Book freshness could be recorded; retry. {e}"))))?;
         if snapshot.signature().map_err(saved_toc_error)? != expected {
             // The saved document is not the confirmed one; that confirmation can never be published.
             s.pending_book_toc = None;

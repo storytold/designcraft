@@ -38,14 +38,52 @@ fn no_book() -> EngineError {
     bad("book", "no book open")
 }
 
+/// Write the manifest; the bytes written, so a later check compares against what this command wrote.
 #[cfg(not(target_arch = "wasm32"))]
-fn save(b: &Book) -> Result<()> {
+fn save(b: &Book) -> Result<Vec<u8>> {
     let bytes = serde_json::to_vec_pretty(b).map_err(|e| EngineError::Other(e.to_string()))?;
-    crate::io::write_file(&b.path, &bytes).map_err(EngineError::Other)
+    crate::io::write_file(&b.path, &bytes).map_err(EngineError::Other)?;
+    Ok(bytes)
+}
+
+/// Write the manifest only while the file still holds `expected`, the bytes this command last read or wrote,
+/// so another session's newer manifest is not overwritten. Returns the bytes written.
+#[cfg(not(target_arch = "wasm32"))]
+fn save_unless_changed(b: &Book, expected: &[u8]) -> Result<Vec<u8>> {
+    let bytes = serde_json::to_vec_pretty(b).map_err(|e| EngineError::Other(e.to_string()))?;
+    crate::io::write_file_checked(&b.path, &bytes, || match crate::io::read_file(&b.path) {
+        Ok(current) if current == expected => Ok(()),
+        Ok(_) => Err("the Book manifest changed on disk; reopen the Book".to_string()),
+        Err(e) => Err(e),
+    })
+    .map_err(EngineError::Other)?;
+    Ok(bytes)
+}
+
+/// The manifest's bytes when the file still describes `b`: another session's saved change refuses the command
+/// before it writes any chapter.
+#[cfg(not(target_arch = "wasm32"))]
+fn current_manifest(b: &Book, cmd: &str) -> Result<Vec<u8>> {
+    let bytes = crate::io::read_file(&b.path).map_err(EngineError::Other)?;
+    let disk: Book = serde_json::from_slice(&bytes).map_err(|e| bad(cmd, e.to_string()))?;
+    if serde_json::to_value(&disk).map_err(|e| bad(cmd, e.to_string()))? != serde_json::to_value(b).map_err(|e| bad(cmd, e.to_string()))? {
+        return Err(bad(cmd, "Book manifest changed on disk; reopen the Book and retry"));
+    }
+    Ok(bytes)
 }
 
 #[cfg(target_arch = "wasm32")]
-fn save(_: &Book) -> Result<()> {
+fn save(_: &Book) -> Result<Vec<u8>> {
+    Err(EngineError::Other("books need a file system".into()))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save_unless_changed(_: &Book, _: &[u8]) -> Result<Vec<u8>> {
+    Err(EngineError::Other("books need a file system".into()))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn current_manifest(_: &Book, _: &str) -> Result<Vec<u8>> {
     Err(EngineError::Other("books need a file system".into()))
 }
 
@@ -731,11 +769,16 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"path": b.path, "styleSource": b.style_source, "numberingNeedsUpdate": b.numbering_needs_update, "documents": docs}))
         }),
         cmd!(noundo "book.paginate", "Update Numbering", [], None, "{allowOutside?: bool} — each document starts numbering where the previous one ended, and takes its chapter number (automatic: one more than the previous document's; same as previous; or its own start) (files are saved; chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {pages, chapters, outsideFolder}", has_book, |s, p| {
-            let result = paginate(s, p)?;
+            // Clearing the flag rewrites the manifest, so a newer one from another session is found before any chapter
+            // is written, and the final write checks it again.
             let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
-            if b.numbering_needs_update {
+            let before = if b.numbering_needs_update { Some(current_manifest(&b, "book.paginate")?) } else { None };
+            let result = paginate(s, p)?;
+            if let Some(before) = before {
                 b.numbering_needs_update = false;
-                save(&b)?;
+                save_unless_changed(&b, &before).map_err(|e| {
+                    bad("book.paginate", format!("the chapters were saved but the numbering flag was not cleared, so run Update Numbering again: {e}"))
+                })?;
                 s.book = Some(b);
             }
             Ok(result)

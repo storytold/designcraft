@@ -102,14 +102,20 @@ fn scope_param(p: &Value) -> Result<Option<TocScope>> {
     }
 }
 
+/// The Entire Book tables of contents of `d` that still have their story. Deleting a table's frame leaves its
+/// definition in the file, and that must not hold the Book's one table-of-contents slot.
+fn live_book_tocs(d: &Document) -> impl Iterator<Item = &Toc> {
+    d.tocs.iter().filter(|t| t.scope == TocScope::EntireBook && d.story(t.story).is_some())
+}
+
 /// The Entire Book table of contents of `d`: the first, as a book has at most one.
 pub(crate) fn book_toc(d: &Document) -> Option<&Toc> {
-    d.tocs.iter().find(|t| t.scope == TocScope::EntireBook)
+    live_book_tocs(d).next()
 }
 
 /// A book has one Entire Book table of contents, so a document has at most one.
 pub(crate) fn one_book_toc(d: &Document, cmd: &str) -> Result<()> {
-    if d.tocs.iter().filter(|t| t.scope == TocScope::EntireBook).count() > 1 {
+    if live_book_tocs(d).count() > 1 {
         return Err(bad(
             cmd,
             "multiple Entire Book tables of contents in one book are not supported; change the scope of the others to Current Document",

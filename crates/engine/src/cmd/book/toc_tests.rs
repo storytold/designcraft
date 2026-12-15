@@ -628,6 +628,65 @@ fn active_source_or_manifest_conflict_prevents_adoption_and_commit() -> TestResu
     Ok(())
 }
 
+#[test]
+fn a_toc_whose_frame_was_deleted_does_not_hold_the_books_toc_slot() -> TestResult {
+    let mut d = toc_document(160.0, 140.0, true, "\t");
+    assert!(book_toc(&d).is_some());
+    let story = d.tocs.iter().find(|t| t.scope == TocScope::EntireBook).ok_or("Entire Book TOC")?.story;
+    d.stories.remove(&story);
+    assert!(book_toc(&d).is_none(), "its definition stays in the file but its story is gone");
+    Ok(())
+}
+
+#[test]
+fn generate_in_a_preview_is_refused_before_any_chapter_is_written() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let mut f = BookFixture::new(root.path(), "preview", vec![("toc", toc_document(160.0, 140.0, true, "\t")), ("head", chapter("Head", 2, 1)?)])?;
+    let before = bytes(&f)?;
+    let params = json!({"scope":"entireBook","title":"","replace":false,"entries":[{"style":"Head","level":1,"separator":" "}]});
+    let refused = f.s.execute("edit.preview", &json!({"label":"TOC","command":"toc.generate","params":params}));
+    let message = refused.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(message.contains("interaction"), "{message}");
+    assert_eq!(bytes(&f)?, before);
+    Ok(())
+}
+
+#[test]
+fn another_sessions_save_of_the_open_toc_document_refuses_the_update_before_any_chapter_is_written() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let mut f =
+        BookFixture::new(root.path(), "toc-changed", vec![("toc", toc_document(160.0, 140.0, true, "\t")), ("head", chapter("Head", 2, 1)?)])?;
+    f.mutate("toc", |d| {
+        d.title = "Saved elsewhere".into();
+        Ok(())
+    })?;
+    let before = bytes(&f)?;
+    let message = f.s.execute("toc.update", &json!({})).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(message.contains("changed") || message.contains("onDiskChanged"), "{message}");
+    assert_eq!(bytes(&f)?, before, "no chapter was written");
+    Ok(())
+}
+
+#[test]
+fn update_numbering_keeps_a_manifest_another_session_saved() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let mut f = BookFixture::new(root.path(), "numbering", vec![("toc", toc_document(160.0, 140.0, true, "\t")), ("head", chapter("Head", 2, 1)?)])?;
+    close(&mut f)?;
+    f.s.execute("book.move", &json!({"from":0,"to":1}))?;
+    assert!(f.s.book.as_ref().ok_or("Book")?.numbering_needs_update);
+    let manifest = f.dir.join("test.dcbook");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&manifest)?)?;
+    let other = 1 - saved["styleSource"].as_u64().ok_or("styleSource")?;
+    saved["styleSource"] = json!(other);
+    std::fs::write(&manifest, serde_json::to_vec_pretty(&saved)?)?;
+    let chapters = bytes(&f)?;
+    assert!(f.s.execute("book.paginate", &json!({})).is_err(), "the older manifest must not replace the newer one");
+    assert_eq!(bytes(&f)?[1..], chapters[1..], "no chapter was written");
+    let on_disk: Value = serde_json::from_slice(&std::fs::read(&manifest)?)?;
+    assert_eq!(on_disk["styleSource"], other);
+    Ok(())
+}
+
 fn pending_save_fixture(root: &std::path::Path, name: &str) -> TestResult<BookFixture> {
     let mut f = BookFixture::new(root, name, vec![("toc", toc_document(160.0, 140.0, true, "\t")), ("head", chapter("Head", 2, 1)?)])?;
     f.s.execute("toc.update", &json!({}))?;

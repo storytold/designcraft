@@ -2921,6 +2921,32 @@ fn toc_dialog_scope_membership_remote_styles_and_saved_preselection() {
     assert!(d.s("status").contains("Book"));
 }
 
+#[test]
+fn toc_dialog_keeps_its_draft_when_an_entire_book_style_is_picked_without_a_book() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let doc = std::sync::Arc::make_mut(&mut app.session.active_mut().unwrap().doc);
+    doc.toc_styles.push(designcraft_doc::TocStyle {
+        name: "Whole book".into(),
+        title: "Book contents".into(),
+        title_style: None,
+        entries: Vec::new(),
+        page_numbers: true,
+        create_bookmarks: false,
+        scope: designcraft_doc::TocScope::EntireBook,
+        idml_include_book_documents: None,
+    });
+    open_toc(&mut app);
+    let mut d = app.ui.dialog.take().unwrap();
+    assert!(!d.b("bookAvailable"));
+    d.fields.insert("title".into(), json!("My draft"));
+    toc_pick_style(&mut app, &mut d, "Whole book");
+    assert_eq!(d.s("title"), "My draft", "the draft stays");
+    assert_ne!(d.s("tocStyle"), "Whole book", "the style is not taken");
+    assert_eq!(d.s("scope"), "currentDocument");
+    assert!(!d.s("status").is_empty(), "and the status says why");
+}
+
 /// The course's chapter 40: Paragraph Border's four weights are linked as InDesign's, so a
 /// side typed in sets all four; with the link off ("Make all settings the same") a side is set
 /// alone, as the lesson gives the border only a thick left side. The corners link the same way.

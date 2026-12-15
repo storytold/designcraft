@@ -5456,17 +5456,24 @@ fn refresh_toc_sources(app: &mut DesignApp, d: &mut Dialog) {
 /// Change the dialog's scope. Entire Book needs the active document to be in the open Book; when
 /// it isn't, the scope stays and the status says why.
 fn toc_set_scope(app: &mut DesignApp, d: &mut Dialog, scope: &str) {
-    if scope == "entireBook" && !d.b("bookAvailable") {
-        let why = d.s("bookError");
-        d.fields.insert(
-            "status".into(),
-            json!(if why.is_empty() { "Entire Book needs an open Book that holds this document.".to_string() } else { why }),
-        );
+    if toc_book_scope_refused(d, scope) {
         return;
     }
     d.fields.insert("scope".into(), json!(scope));
     d.fields.insert("other".into(), json!(""));
     refresh_toc_sources(app, d);
+}
+
+/// Whether `scope` is Entire Book while no open Book holds the document; the status then says why and nothing else
+/// of the dialog changes.
+fn toc_book_scope_refused(d: &mut Dialog, scope: &str) -> bool {
+    if scope != "entireBook" || d.b("bookAvailable") {
+        return false;
+    }
+    let why = d.s("bookError");
+    d.fields
+        .insert("status".into(), json!(if why.is_empty() { "Entire Book needs an open Book that holds this document.".to_string() } else { why }));
+    true
 }
 
 /// The saved TOC styles' names.
@@ -5478,6 +5485,13 @@ fn toc_style_names(app: &DesignApp) -> Vec<String> {
 fn toc_pick_style(app: &mut DesignApp, d: &mut Dialog, name: &str) {
     let Some(st) = app.session.active() else { return };
     let style = st.doc.toc_styles.iter().find(|t| t.name == name).cloned();
+    // A style of the Entire Book scope that can't be used here changes nothing: its settings and name would otherwise
+    // make a Current Document table or be saved as a local copy.
+    if let Some(t) = &style
+        && toc_book_scope_refused(d, if t.scope == designcraft_doc::TocScope::EntireBook { "entireBook" } else { "currentDocument" })
+    {
+        return;
+    }
     d.fields.insert("tocStyle".into(), json!(name));
     let Some(t) = style else { return };
     d.fields.insert("title".into(), json!(t.title));
