@@ -17,7 +17,6 @@ craft-wordmodel = { workspace = true }
 craft-markdown = { workspace = true }
 craft-idml = { workspace = true }
 craft-file-formats = { workspace = true }
-zip = { workspace = true }
 
 [dev-dependencies]
 zip = { workspace = true }

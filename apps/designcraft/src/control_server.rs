@@ -56,12 +56,24 @@ fn accept_loop(listener: TcpListener, tx: Sender<ControlRequest>, ctx: egui::Con
 }
 
 fn serve(stream: TcpStream, tx: &Sender<ControlRequest>, ctx: &egui::Context) {
-    let Ok(read) = stream.try_clone() else { return };
+    let read = match stream.try_clone() {
+        Ok(read) => read,
+        Err(e) => {
+            log::warn!("control: cannot clone the connection: {e}");
+            return;
+        }
+    };
     serve_lines(read, stream, |method, params| {
         let (req, rrx) = ControlRequest::new(method, params);
-        tx.send(req).ok()?;
+        if tx.send(req).is_err() {
+            log::warn!("control: the UI thread is gone");
+            return None;
+        }
         ctx.request_repaint();
-        Some(rrx.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|_| json!({"ok": false, "error": "timeout"})))
+        Some(rrx.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|e| {
+            log::warn!("control: no reply from the UI thread: {e}");
+            json!({"ok": false, "error": "timeout"})
+        }))
     });
 }
 

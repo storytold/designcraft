@@ -115,14 +115,7 @@ fn caption(s: &mut Session, p: &Value) -> Result<Value> {
 /// Whether any item on the document spreads, inside groups included, is a live caption: the
 /// items [`refresh_live`] visits.
 pub(crate) fn has_live(d: &Document) -> bool {
-    let mut found = false;
-    for it in d.spreads.iter().flat_map(|sp| &sp.items) {
-        it.walk(&mut |i| found |= i.live_caption.is_some());
-        if found {
-            return true;
-        }
-    }
-    false
+    d.spreads.iter().any(|sp| sp.items.has_any(designcraft_doc::ItemFlags::LIVE_CAPTION))
 }
 
 /// Bring live captions up to date with their source objects (the text frame's story is

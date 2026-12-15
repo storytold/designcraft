@@ -368,7 +368,19 @@ fn a_linked_file_over_the_cap_is_refused_instead_of_read() {
     let msg = err.to_string();
     assert!(msg.contains("big.png") && msg.contains("larger than"), "the error names the file and the limit: {msg}");
 
-    // The real cap is the one packaging uses, so an ordinary graphic still loads.
+    // Size check catches oversized files from metadata before reading the payload.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&path).is_err() {
+            let err = reload_capped(&path, (bytes.len() - 1) as u64).expect_err("metadata check refuses oversized file without reading it");
+            assert!(err.to_string().contains("larger than"), "{err}");
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    // The real cap is the one Storage::Linked uses, so an ordinary graphic still loads.
     assert!(reload(&path).is_ok(), "a normal linked graphic is unaffected");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -777,7 +789,7 @@ fn row(s: &mut Session, id: AssetId) -> Value {
 fn bundle_version(bytes: &[u8]) -> (u64, Vec<String>) {
     use std::io::Read;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let names: Vec<String> = zip.file_names().map(str::to_string).collect();
+    let names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
     let mut version = 0;
     for name in names.iter().filter(|n| n.ends_with(".json")) {
         let mut text = String::new();
@@ -868,6 +880,47 @@ fn placing_leaves_the_proxy_and_hash_to_the_background() {
     assert!(!s.doc().unwrap().links.checking());
 }
 
+/// A link whose modification time cannot identify its bytes must still reopen from
+/// the original after an immediate save, rather than appear modified and show a proxy.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn immediate_save_preserves_a_link_without_a_trustworthy_timestamp() {
+    let dir = TempDir::new("save-unverified");
+    let path = dir.0.join("art.png");
+    let (placed_bytes, later_bytes) = same_size_pngs();
+    let write_art = |bytes: &[u8]| {
+        std::fs::write(&path, bytes).unwrap();
+        // A timestamp of zero never vouches for bytes, even on a slow test runner.
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    };
+    write_art(&placed_bytes);
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let id = AssetId(s.execute("file.place", &json!({"path": path.to_string_lossy()})).unwrap()["asset"].as_u64().unwrap());
+    let doc = dir.0.join("doc.designcraft");
+    s.execute("file.save", &json!({"path": doc.to_string_lossy()})).unwrap();
+
+    let reopen = |path: &Path| {
+        let mut t = Session::new();
+        t.execute("file.open", &json!({"path": path.to_string_lossy()})).unwrap();
+        crate::cmd::native_links::wait(&mut t);
+        t
+    };
+    let mut t = reopen(&doc);
+    assert_eq!(row(&mut t, id)["status"], "ok", "unchanged artwork must not look modified");
+    let a = asset_of(&t, id);
+    assert!(a.data.is_linked(), "the original must not be embedded just to save it");
+    assert_eq!(a.data.load().unwrap().as_slice(), placed_bytes.as_slice());
+
+    // Saving a copy after the disk file changes must not adopt its replacement as the original.
+    write_art(&later_bytes);
+    let copy = dir.0.join("copy.designcraft");
+    s.execute("file.saveACopy", &json!({"path": copy.to_string_lossy()})).unwrap();
+    assert_eq!(row(&mut reopen(&copy), id)["status"], "modified", "same size and timestamp do not prove identity");
+    write_art(&placed_bytes);
+    assert_eq!(row(&mut reopen(&copy), id)["status"], "ok", "the copy must still refer to the placed bytes");
+}
+
 /// Cmd-S right after placing a large photo writes a link and a proxy, not the photo.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -924,6 +977,63 @@ fn a_modified_link_is_updated_undoably() {
     let a = asset_of(&s, id);
     assert_eq!((a.data.key(), a.link_hash.clone()), (key, Some(crate::asset_io::content_hash(&first))));
     assert_eq!(row(&mut s, id)["status"], "modified");
+}
+
+/// A linked text file's use carries its page's number too, so the Links panel can order text and graphics by page.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_linked_text_use_carries_its_page_index() {
+    let dir = TempDir::new("text-page-index");
+    let path = dir.0.join("note.txt");
+    std::fs::write(&path, "One").unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.place", &json!({"path": path.to_string_lossy(), "link": true, "rect": [72, 72, 300, 200]})).unwrap();
+    let rows = s.execute("links.list", &json!({})).unwrap();
+    let text = rows.as_array().unwrap().iter().find(|r| r["story"].is_u64()).unwrap();
+    assert_eq!(text["uses"][0]["pageIndex"], 0);
+}
+
+/// Update with no target reloads every modified link and leaves the others, in one undo step.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn updating_all_links_is_one_undo_step() {
+    let dir = TempDir::new("update-all");
+    let png = |v: u8| designcraft_render::Rendered { width: 30, height: 20, pixels: vec![v; 30 * 20 * 4] }.to_png();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let mut ids = Vec::new();
+    // Different bytes each, as equal files would share one asset.
+    for (i, name) in ["a.png", "b.png", "c.png"].into_iter().enumerate() {
+        let path = dir.0.join(name);
+        std::fs::write(&path, png(200 + i as u8)).unwrap();
+        set_age(&path, 60);
+        // Each file goes into a frame of its own, not into the one the last placement selected.
+        s.doc_mut().unwrap().selection = Default::default();
+        ids.push(placed(&mut s, json!({"path": path.to_string_lossy()})));
+    }
+    // Two files change; the third doesn't.
+    for (i, name) in ["a.png", "b.png"].into_iter().enumerate() {
+        let path = dir.0.join(name);
+        std::fs::write(&path, png(100 + i as u8)).unwrap();
+        set_age(&path, 30);
+    }
+    assert_eq!(row(&mut s, ids[0])["uses"][0]["pageIndex"], 0, "a use carries its page's number, for ordering by page");
+    let keys: Vec<_> = ids.iter().map(|id| asset_of(&s, *id).data.key()).collect();
+    let steps = s.doc().unwrap().history.undo.len();
+    assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 2);
+    assert_eq!(s.doc().unwrap().history.undo.len(), steps + 1);
+    let now: Vec<_> = ids.iter().map(|id| asset_of(&s, *id).data.key()).collect();
+    assert_ne!(now[0], keys[0]);
+    assert_ne!(now[1], keys[1]);
+    assert_eq!(now[2], keys[2], "an unchanged link is left alone");
+    assert!(ids.iter().all(|id| row(&mut s, *id)["status"] == "ok"));
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    let back: Vec<_> = ids.iter().map(|id| asset_of(&s, *id).data.key()).collect();
+    assert_eq!(back, keys, "one undo restores both");
+    assert_eq!(row(&mut s, ids[0])["status"], "modified");
+    assert_eq!(row(&mut s, ids[1])["status"], "modified");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
