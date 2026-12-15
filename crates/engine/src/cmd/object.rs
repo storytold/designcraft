@@ -3043,11 +3043,14 @@ fn set_effects(s: &mut Session, p: &Value, cmd: &'static str, f: impl Fn(&mut Ef
     })
 }
 
+/// Runs `f` on every top-level object of the spreads being edited: the parent spreads while
+/// parents are edited, otherwise the document spreads (as `edit.selectAll` does).
 fn all_flag(s: &mut Session, f: impl Fn(&mut Item)) -> Result<Value> {
+    let parents = s.doc()?.editing_parents;
     s.edit(|d, _| {
-        for i in 0..d.spreads.len() {
-            let sp = Arc::make_mut(&mut d.spreads[i]);
-            for it in &mut sp.items {
+        let spreads = if parents { &mut d.parents } else { &mut d.spreads };
+        for sp in spreads {
+            for it in &mut Arc::make_mut(sp).items {
                 f(Arc::make_mut(it));
             }
         }
@@ -3934,6 +3937,10 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
     let inset_b = edge_inset(tf.options.inset[2]);
     let inset_r = edge_inset(tf.options.inset[3]);
     let anchors = fit_text_anchors(tf, ref_pt);
+    // Bottom and Justify keep the last line's descenders inside the frame, so the fitted frame
+    // reaches down to them where the bottom inset doesn't, and the text stays where it was set.
+    let descenders_inside =
+        matches!(tf.options.vertical_justification, designcraft_doc::VerticalJustification::Bottom | designcraft_doc::VerticalJustification::Justify);
     // Keep trial layouts out of the session cache. Search with the actual columns and frame
     // options: measuring a very tall frame collapses columns and includes vertical alignment's
     // extra space. A fitting trial must compose all the text, regardless of its justification.
@@ -3953,7 +3960,7 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
     // First fit the height at the existing width, then measure the complete text's width.
     // Recheck height after fitting width, since a small width change can change a line break.
     if height {
-        out = fit_text_height(out, id, inset_b, anchors.y, &mut compose)?;
+        out = fit_text_height(out, id, (inset_b, descenders_inside.then_some(stroke_in)), anchors.y, &mut compose)?;
     }
     if width && tf.options.columns <= 1 {
         let cs = compose(out);
@@ -4004,7 +4011,7 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
             }
         }
         if height {
-            out = fit_text_height(out, id, inset_b, anchors.y, &mut compose)?;
+            out = fit_text_height(out, id, (inset_b, descenders_inside.then_some(stroke_in)), anchors.y, &mut compose)?;
         }
     }
     super::finite_rect("object.fit", out).map(Some)
@@ -4013,15 +4020,28 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
 fn fit_text_height(
     rect: Rect,
     id: ItemId,
-    inset_bottom: f64,
+    (inset_bottom, descenders_inside): (f64, Option<f64>),
     anchor_y: FitSide,
     compose: &mut impl FnMut(Rect) -> Arc<designcraft_compose::ComposedStory>,
 ) -> Result<Rect> {
     let mut low = 1.0;
     let limit = 20_000.0;
+    // A frame is too small when the text is overset or, with the last line's descenders kept
+    // inside the frame (`descenders_inside`, holding the stroke's width), when they reach past it.
+    let mut too_small = |r: Rect| {
+        let cs = compose(r);
+        cs.is_overset()
+            || descenders_inside.is_some_and(|stroke| {
+                cs.frame(id).is_some_and(|ft| {
+                    let last = ft.lines.iter().map(|l| l.baseline).reduce(f64::max);
+                    let ink = last.map(|b| ft.lines.iter().filter(|l| l.baseline >= b - 1e-6).map(|l| b + l.descent.max(0.0)).fold(b, f64::max));
+                    ink.is_some_and(|ink| ink + stroke > r.y1 + 1e-6)
+                })
+            })
+    };
     let mut high = rect.height().clamp(1.0, limit);
     let mut cur = rect_with_height(rect, high, anchor_y);
-    while compose(cur).is_overset() {
+    while too_small(cur) {
         if high >= limit {
             return Err(bad("object.fit", "text does not fit within the 20,000 pt fitting limit"));
         }
@@ -4036,7 +4056,7 @@ fn fit_text_height(
         }
         let mid = low + (high - low) / 2.0;
         let candidate = rect_with_height(rect, mid, anchor_y);
-        if compose(candidate).is_overset() {
+        if too_small(candidate) {
             low = mid;
         } else {
             high = mid;
@@ -7890,7 +7910,9 @@ mod fit_text_frame_tests {
         let sid = it.text_frame().unwrap().story;
         let cs = s.cache.get(&d, sid, None);
         assert!(!cs.is_overset());
-        assert!((cs.frame(corner).unwrap().lines[0].baseline - it.text_area().y1).abs() < 1e-6);
+        // The descenders are deeper than the 8 pt bottom inset, so they end on the frame's bottom edge.
+        let line = &cs.frame(corner).unwrap().lines[0];
+        assert!(line.descent > 8.0 && (line.baseline + line.descent - cb.y1).abs() < 1e-6, "{line:?} in {cb:?}");
 
         // Center-justified without ref keeps vertical center and text baselines in place.
         let ctr = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "Centered");
@@ -7963,7 +7985,9 @@ mod fit_text_frame_tests {
         assert!((rb.x1 - 500.0).abs() < 1e-9 && (rb.y1 - 300.0).abs() < 1e-9, "{rb:?}");
         assert!(rb.width() < 200.0 && rb.height() < 60.0, "did not shrink flush around right-aligned text: {rb:?}");
         assert!((after_x0 - glyph_x0).abs() < 0.002, "right-aligned text moved: {glyph_x0} -> {after_x0}");
-        assert!((cs.frame(right).unwrap().lines[0].baseline - s.doc().unwrap().doc.item(right).unwrap().text_area().y1).abs() < 1e-6);
+        // The descenders are deeper than the 8 pt bottom inset, so they end on the frame's bottom edge.
+        let line = &cs.frame(right).unwrap().lines[0];
+        assert!(line.descent > 8.0 && (line.baseline + line.descent - rb.y1).abs() < 1e-6, "{line:?} in {rb:?}");
 
         // Width-only fit with ref=5 (right edge pinned) shrinks from the left without moving height or glyphs.
         let w_only = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "SHORT");
@@ -8760,5 +8784,54 @@ mod anchored_copy_tests {
             assert_eq!(d.find_anchor(target).map(|(at, _)| at), Some(dest));
         }
         assert_reopens(&d);
+    }
+}
+
+#[cfg(test)]
+mod unlock_on_parent_spread_tests {
+    use designcraft_doc::ItemId;
+    use serde_json::json;
+
+    use crate::Session;
+
+    fn locked_frame(s: &mut Session, spread: serde_json::Value) -> ItemId {
+        let r = s.execute("frame.create", &json!({"spread": spread, "rect": [10, 10, 90, 90]})).unwrap();
+        let id = ItemId(r["id"].as_u64().unwrap());
+        s.execute("object.lock", &json!({"ids": [id.0]})).unwrap();
+        id
+    }
+
+    fn locked(s: &Session, id: ItemId) -> bool {
+        s.doc().unwrap().doc.item(id).unwrap().locked
+    }
+
+    #[test]
+    fn unlock_all_and_show_all_act_on_the_spreads_being_edited() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let on_page = locked_frame(&mut s, json!(0));
+        let on_parent = locked_frame(&mut s, json!({"kind": "parent", "index": 0}));
+        s.execute("object.hide", &json!({"ids": [on_parent.0]})).unwrap();
+
+        s.execute("layout.parents.edit", &json!({"on": true})).unwrap();
+        s.execute("object.unlockAll", &json!({})).unwrap();
+        s.execute("object.showAll", &json!({})).unwrap();
+        assert!(!locked(&s, on_parent), "a parent item unlocks while parents are edited");
+        assert!(!s.doc().unwrap().doc.item(on_parent).unwrap().hidden);
+        assert!(locked(&s, on_page), "the document pages are not the spreads being edited");
+
+        s.execute("layout.parents.edit", &json!({"on": false})).unwrap();
+        s.execute("object.unlockAll", &json!({})).unwrap();
+        assert!(!locked(&s, on_page));
+    }
+
+    #[test]
+    fn a_parent_item_unlocks_by_id() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let on_parent = locked_frame(&mut s, json!({"kind": "parent", "index": 0}));
+        assert!(locked(&s, on_parent));
+        s.execute("object.setFlags", &json!({"ids": [on_parent.0], "locked": false})).unwrap();
+        assert!(!locked(&s, on_parent));
     }
 }

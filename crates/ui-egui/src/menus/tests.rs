@@ -235,7 +235,11 @@ fn click<S>(h: &mut egui_kittest::Harness<'_, S>, pos: egui::Pos2) {
 
 /// The menu bar alone in a window of `size`, as the app bar shows it.
 fn bar_harness(app: DesignApp, size: egui::Vec2) -> egui_kittest::Harness<'static, DesignApp> {
-    let mut h = crate::test_window::builder::<DesignApp>().with_size(size).with_step_dt(1.0 / 60.0).build_ui_state(
+    // The window's UI fonts, as `DesignApp::ui` installs them before it draws anything: a Mac's shortcut glyphs (⇧) are in them,
+    // not in egui's own fonts.
+    let ctx = crate::test_window::context();
+    crate::theme::install_fonts(&ctx, &app.ui.language);
+    let mut h = egui_kittest::HarnessBuilder::<DesignApp>::default().with_context(ctx).with_size(size).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut DesignApp| {
             ui.horizontal(|ui| menu_bar(app, ui));
         },
