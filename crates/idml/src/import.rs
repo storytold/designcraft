@@ -298,6 +298,9 @@ struct Importer<'r> {
     endnote_ranges: HashMap<String, (Option<String>, Story)>,
     /// Each story's `Endnote` references in order: (its Self, its `EndnoteTextRange`).
     endnote_refs: Vec<(StoryId, Vec<(String, Option<String>)>)>,
+    /// `Endnote` references in a table cell or a footnote, left out (DesignCraft has endnotes only in story text):
+    /// (its Self, its `EndnoteTextRange`), so their text is reported with them rather than as text without a reference.
+    endnotes_left_out: Vec<(String, Option<String>)>,
     /// Text destination Self → anchor id.
     anchor_ids: HashMap<String, u64>,
     /// Cross-reference source Self → (story, index in its cross-references).
@@ -418,6 +421,7 @@ impl<'r> Importer<'r> {
             endnote_story: None,
             endnote_ranges: HashMap::new(),
             endnote_refs: Vec::new(),
+            endnotes_left_out: Vec::new(),
             anchor_ids: HashMap::new(),
             xref_srcs: HashMap::new(),
             link_item_srcs: HashMap::new(),

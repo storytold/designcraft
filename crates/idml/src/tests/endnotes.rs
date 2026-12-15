@@ -249,3 +249,35 @@ fn an_endnote_keeps_the_formatting_around_its_range() {
     assert_eq!(size(0), Some(18.0), "the size of the paragraph range around it");
     assert_eq!(size(1), Some(9.0), "its own character range's size wins");
 }
+
+/// DesignCraft has endnotes only in story text. An endnote in a table cell is left out with its text, and the report
+/// says so (not that its text had no reference); the cell keeps its own text, the story's other endnotes are as they
+/// were, and the document exports without a reference to an endnote that isn't there.
+#[test]
+fn reports_an_endnote_in_a_table_cell_as_left_out() {
+    let cell = r#"<Table Self="tb" BodyRowCount="1" ColumnCount="1"><Row Name="0"/><Column Name="0"/><Cell Name="0:0"><ParagraphStyleRange><CharacterStyleRange><Content>In a cell</Content><Endnote Self="n2" EndnoteTextRange="r2"/></CharacterStyleRange></ParagraphStyleRange></Cell></Table>"#;
+    let bytes =
+        package(&[r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#, cell], &[&range("r1", "n1", "Body note."), &range("r2", "n2", "Cell note.")], "");
+    let r = import_idml_report(&bytes, &|_| None).unwrap();
+    let d = &r.document;
+    d.check().unwrap();
+    let st = body(d);
+    assert_eq!(st.endnotes.iter().map(|n| n.text.text.as_str()).collect::<Vec<_>>(), ["Body note."]);
+    let cells: Vec<&designcraft_doc::Story> = st.tables.values().flat_map(|t| t.cells.iter().map(|c| &c.text)).collect();
+    assert!(cells.iter().any(|c| c.text.contains("In a cell")), "the cell keeps its text");
+    assert!(cells.iter().all(|c| !c.text.contains(designcraft_doc::ENDNOTE_REF) && c.endnotes.is_empty()), "no endnote is left in the cell");
+    let left_out: Vec<&String> = r.warnings.iter().filter(|w| w.contains("n2") && w.contains("table cell")).collect();
+    assert_eq!(left_out.len(), 1, "{:?}", r.warnings);
+    assert!(!r.warnings.iter().any(|w| w.contains("r2") && w.contains("no reference")), "{:?}", r.warnings);
+    // A cell holding an endnote reference anyway (a file from elsewhere) exports without one to text that isn't there.
+    let mut d = d.clone();
+    let sid = body(&d).id;
+    let st = std::sync::Arc::make_mut(d.stories.get_mut(&sid).unwrap());
+    let t = std::sync::Arc::make_mut(st.tables.values_mut().next().unwrap());
+    let cell = &mut t.cells[0].text;
+    let end = cell.len();
+    cell.insert_with(end, &designcraft_doc::ENDNOTE_REF.to_string(), designcraft_doc::CharFormat::default());
+    assert_eq!(cell.endnotes.len(), 1);
+    let stories = zip_text(&export_idml(&d), "Stories/");
+    assert_eq!(stories.matches("<Endnote ").count(), stories.matches("<EndnoteRange ").count(), "every reference has its text");
+}

@@ -139,6 +139,14 @@ impl<'r> Importer<'r> {
         };
         if !endnote_refs.is_empty() && id.0 != 0 {
             self.endnote_refs.push((id, endnote_refs));
+        } else if !endnote_refs.is_empty() {
+            // A table cell's or a footnote's text (built under the placeholder id): DesignCraft has no endnotes there,
+            // so the references are taken out, and `attach_endnotes` reports them with their text.
+            let at: Vec<usize> = st.text.match_indices(designcraft_doc::ENDNOTE_REF).map(|(i, _)| i).collect();
+            for i in at.into_iter().rev() {
+                st.delete(i..i + designcraft_doc::ENDNOTE_REF.len_utf8());
+            }
+            self.endnotes_left_out.extend(endnote_refs);
         }
         st.fix_notes();
         st.fix_marks();
@@ -317,6 +325,14 @@ impl<'r> Importer<'r> {
             if let Some(s) = source {
                 by_source.insert(s.clone(), me.clone());
             }
+        }
+        for (me, range) in std::mem::take(&mut self.endnotes_left_out) {
+            let key = range.filter(|r| self.endnote_ranges.contains_key(r)).or_else(|| by_source.get(&me).cloned());
+            if let Some(r) = &key {
+                self.endnote_ranges.remove(r);
+            }
+            self.warnings
+                .push(format!("endnote {me} is in a table cell or a footnote, where DesignCraft has no endnotes, so it was left out with its text"));
         }
         for (sid, refs) in std::mem::take(&mut self.endnote_refs) {
             for (k, (me, range)) in refs.into_iter().enumerate() {
