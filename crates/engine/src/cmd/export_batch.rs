@@ -382,6 +382,8 @@ fn render(s: &Session, v: &ExportVersion, f: &Planned) -> Result<(Vec<u8>, Vec<S
             // Text the pages have no room for is not in the file: report it as `file.exportPdf` does (#3939).
             let warn_pages = if v.spreads { super::export::with_their_spreads(s, &f.pages) } else { f.pages.clone() };
             r.warnings.extend(super::preflight::overset_warnings(s, Some(&warn_pages)));
+            // Characters drawn as the font's missing-glyph box are in the file as boxes: report them as `file.exportPdf` does (#4147).
+            r.warnings.extend(super::preflight::missing_glyph_warnings(s, Some(&warn_pages)));
             Ok((r.bytes, r.warnings))
         }
         ExportFormat::Png | ExportFormat::Jpeg => {
@@ -698,5 +700,50 @@ mod tests {
         let by_spread =
             facing.execute(ID, &json!({"job": {"layouts": ["Layout 1"], "versions": [{"name": "PDF", "format": "pdf", "spreads": true}]}})).unwrap();
         assert_eq!(by_spread["warnings"], json!([format!("PDF/Book - Layout 1.pdf: {spread_pdf_warning}")]));
+    }
+
+    /// Each batch PDF reports characters drawn as missing-glyph boxes on its own pages,
+    /// prefixed with its path and matching `file.exportPdf` (#4147).
+    #[test]
+    fn pdf_versions_warn_about_missing_glyphs_as_export_pdf_does() {
+        // Some font has them, for when fallback fonts are on.
+        designcraft_fonts::FontDb::global()
+            .add_font(designcraft_fonts::testing::font_with("DC Test Batch Export Glyph Helper", &['न', 'म']).unwrap());
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": false, "width": 300, "height": 200, "margins": 0, "title": "Mag"})).unwrap();
+        s.execute("frame.create", &json!({"rect": [20, 20, 280, 180], "content": "text", "text": "Hello नमन"})).unwrap();
+
+        let pdf_warnings = s.execute("file.exportPdf", &json!({"pages": [1, 2]})).unwrap()["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|w| w.contains("missing-glyph"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        assert_eq!(pdf_warnings.len(), 1, "{pdf_warnings:?}");
+        let expected = &pdf_warnings[0];
+
+        // Print PDF reports page 1's boxes; a PNG version reports nothing.
+        let r = s
+            .execute(
+                ID,
+                &json!({"job": {"layouts": ["Layout 1"], "versions": [
+                    {"name": "PDF", "format": "pdf"},
+                    {"name": "PNG", "format": "png"},
+                ]}}),
+            )
+            .unwrap();
+        assert_eq!(r["warnings"], json!([format!("PDF/Mag - Layout 1.pdf: {expected}")]));
+
+        // Combining layouts reports the boxes on the combined PDF's path.
+        let combined =
+            s.execute(ID, &json!({"job": {"layouts": ["Layout 1"], "combine": true, "versions": [{"name": "PDF", "format": "pdf"}]}})).unwrap();
+        assert_eq!(combined["warnings"], json!([format!("PDF/Mag - All Layouts.pdf: {expected}")]));
+
+        // Drawn from a fallback font, they are not boxes, as with `file.exportPdf`.
+        s.execute("document.preferences", &json!({"glyphFallback": true})).unwrap();
+        let fallback = s.execute(ID, &json!({"job": {"layouts": ["Layout 1"], "versions": [{"name": "PDF", "format": "pdf"}]}})).unwrap();
+        assert_eq!(fallback["warnings"], json!([]));
     }
 }
