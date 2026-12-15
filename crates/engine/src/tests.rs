@@ -3223,6 +3223,33 @@ fn selection_tool_drag_and_double_click_at_top_keeps_bottom_aligned_text_in_plac
     assert_eq!(s.doc().unwrap().doc.item(id).unwrap().bounds(), original);
 }
 
+/// The Eyedropper clicked on a shape while text is selected gives the text the shape's fill colour
+/// (#3497); the text frame keeps its own fill.
+#[test]
+fn the_eyedropper_on_a_shape_colours_the_selected_text() {
+    use designcraft_doc::{ItemId, SpreadRef};
+    use designcraft_geom::Point;
+    use designcraft_tools::{PointerEvent, PointerKind};
+
+    let mut s = session();
+    s.execute("swatch.create", &json!({"name": "Blue", "color": {"c": 100, "m": 60, "y": 0, "k": 0}})).unwrap();
+    let shape = s.execute("frame.create", &json!({"rect": [36, 36, 136, 136]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"swatch": "Blue", "ids": [shape]})).unwrap();
+    let body = s.execute("frame.create", &json!({"rect": [36, 200, 400, 300], "content": "text", "text": "Body copy"})).unwrap();
+    let body_id = ItemId(body["id"].as_u64().unwrap());
+    s.set_tool("type");
+    s.execute("text.select", &json!({"story": body["story"], "anchor": 0, "focus": 4})).unwrap();
+    s.execute("tool.select", &json!({"tool": "eyedropper"})).unwrap();
+
+    let pt = s.layout().to_canvas(SpreadRef::Doc(0), Point::new(80.0, 80.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, pt.x, pt.y), ViewInfo::at_zoom(1.0)).unwrap();
+    let story = s.doc().unwrap().doc.item(body_id).unwrap().text_frame().unwrap().story;
+    let st = s.doc().unwrap().doc.story(story).unwrap().clone();
+    assert_eq!(st.format_after(0).over.fill.as_deref(), Some("Blue"));
+    assert_ne!(st.format_after(5).over.fill.as_deref(), Some("Blue"), "unselected text keeps its colour");
+    assert!(s.doc().unwrap().doc.item(body_id).unwrap().fill.is_none(), "the text frame keeps its fill");
+}
+
 /// Choosing the Eyedropper while text is selected keeps the text selection active so clicking
 /// another text frame copies its formatting onto the selected text (#3264).
 #[test]
