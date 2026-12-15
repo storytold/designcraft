@@ -82,6 +82,8 @@ pub(crate) struct Exporter<'a> {
     images: HashMap<AssetId, Option<OrientedImage>>,
     /// Each asset's output bytes, read once per export (`None`: nothing to export, warned once).
     outputs: HashMap<AssetId, Option<Output>>,
+    /// Each raster asset's widest placed width in points (see [`Exporter::placed_widths_on`]).
+    placed_widths: HashMap<AssetId, f64>,
     // Immutable export options (including rgb_only) make bytes the complete conversion key.
     // PDF-page/SVG/media routing precedes this path. Failures remain per AssetId.
     images_by_content: ImageContentCache,
@@ -146,10 +148,10 @@ impl CoverageImage {
         Some(Self { grey: Arc::new(grey), size })
     }
 
-    /// The coverage as a grey JPEG (quality 90), for exports that compress images.
-    fn jpeg(&self, interpolate: bool) -> Option<Image> {
+    /// The coverage as a grey JPEG at `quality`, for exports that compress images.
+    fn jpeg(&self, quality: u8, interpolate: bool) -> Option<Image> {
         let img = craft_image_codecs::Image::from_u8(self.size.0, self.size.1, craft_image_codecs::ChannelLayout::Gray, self.grey.to_vec()).ok()?;
-        let options = craft_image_codecs::EncodeOptions { jpeg_quality: 90, ..Default::default() };
+        let options = craft_image_codecs::EncodeOptions { jpeg_quality: quality, ..Default::default() };
         let buf = craft_image_codecs::encode(&img, craft_image_codecs::Format::Jpeg, &options).ok()?;
         Image::from_jpeg(buf.into(), interpolate).ok()
     }
