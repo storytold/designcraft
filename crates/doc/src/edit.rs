@@ -679,7 +679,10 @@ impl Document {
             it.walk(&mut |c| found |= selected.contains(&c.id));
             found
         };
-        self.stack(sr, move |it| hit_by(it, p, tol, Hit::Select) || hit_by(it, p, tol, Hit::Content) && holds_selected(it))
+        self.stack(sr, move |it| {
+            let (select, content) = hit_modes(it, p, tol);
+            select || content && holds_selected(it)
+        })
     }
 
     fn stack<'a>(&'a self, sr: SpreadRef, hit: impl Fn(&Item) -> bool + 'a) -> impl Iterator<Item = ItemId> + 'a {
@@ -1105,27 +1108,37 @@ pub fn item_pick(it: &Item, p: Point, tol: f64) -> bool {
 }
 
 fn hit_by(it: &Item, p: Point, tol: f64, mode: Hit) -> bool {
+    let (select, content) = hit_modes(it, p, tol);
+    if mode == Hit::Select { select } else { content }
+}
+
+/// What [`hit_by`] answers for [`Hit::Select`] and for [`Hit::Content`], from one outline test.
+fn hit_modes(it: &Item, p: Point, tol: f64) -> (bool, bool) {
     // A group is hit through its children. A frame with items pasted into it shows them clipped
     // to its path, so it is hit by its own area: not where a nested image runs past the frame.
     if let Content::Group { items } = &it.content
         && !it.has_nested_items()
     {
         let inner = it.xf.inverse() * p;
-        return items.iter().any(|c| hit_by(c, inner, tol, mode));
+        return items.iter().fold((false, false), |(s, c), child| {
+            let (cs, cc) = hit_modes(child, inner, tol);
+            (s || cs, c || cc)
+        });
     }
     let inner = it.xf.inverse() * p;
     let bp = it.path.to_bezpath();
-    let area = !it.fill.is_none()
-        || matches!(it.content, Content::Text(_) | Content::Graphic(_))
-        || it.has_nested_items()
-        || it.is_empty_graphic_frame()
-        || mode == Hit::Content && it.path.is_closed() && it.shape != Shape::Path;
-    if area && it.path.is_closed() && designcraft_geom::hit::fill_contains(&bp, designcraft_geom::FillRule::NonZero, inner) {
-        return true;
+    let area =
+        !it.fill.is_none() || matches!(it.content, Content::Text(_) | Content::Graphic(_)) || it.has_nested_items() || it.is_empty_graphic_frame();
+    let closed = it.path.is_closed();
+    let area_content = area || closed && it.shape != Shape::Path;
+    let inside = area_content && closed && designcraft_geom::hit::fill_contains(&bp, designcraft_geom::FillRule::NonZero, inner);
+    if inside && area {
+        return (true, true);
     }
     // Type on a path: the letters stand over the path, so a click on them hits it too.
     let reach = if it.text_frame().is_some_and(|t| t.options.path.is_some()) { PATH_TYPE_REACH } else { 0.0 };
-    designcraft_geom::hit::stroke_contains(&bp, it.stroke.weight.max(1.0), tol + reach, inner)
+    let near = designcraft_geom::hit::stroke_contains(&bp, it.stroke.weight.max(1.0), tol + reach, inner);
+    (near, near || inside)
 }
 
 /// The frontmost descendant of `it` under `p` that `want` accepts, looking inside nested groups;
