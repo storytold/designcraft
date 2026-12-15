@@ -619,6 +619,22 @@ fn package_accepts_a_relative_destination() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_package_in_a_relative_folder_has_its_images_in_the_pdf() {
+    let source = tempfile::tempdir().unwrap();
+    let image = source.path().join("photo.png");
+    std::fs::write(&image, super::super::paste_image::pasted_png(4, 4, vec![128; 64]).unwrap()).unwrap();
+    // Under the working directory, so that the path given is relative.
+    let out = tempfile::Builder::new().prefix(".dc-package-relative-pdf-").tempdir_in(".").unwrap();
+    let dir = Path::new(out.path().file_name().unwrap());
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"title": "Relative"})).unwrap();
+    s.execute("file.place", &json!({"path": image, "x": 50, "y": 50})).unwrap();
+    s.execute("file.package", &json!({"dir": dir.to_string_lossy(), "idml": false, "pdf": true})).unwrap();
+    let pdf = std::fs::read(dir.join("Relative.pdf")).unwrap();
+    assert!(String::from_utf8_lossy(&pdf).contains("/Subtype/Image"), "the placed image is missing");
+}
+
 #[cfg(unix)]
 #[test]
 fn package_refuses_redirected_destinations() {
@@ -698,4 +714,27 @@ fn make_junction(target: &Path, link: &Path) -> bool {
         .raw_arg(format!("mklink /J \"{}\" \"{}\"", link.display(), target.display()))
         .output()
         .is_ok_and(|output| output.status.success())
+}
+
+/// `link/..` is the parent of the link's target to the filesystem, not the folder holding the link.
+#[cfg(unix)]
+#[test]
+fn a_package_reached_through_a_link_and_dot_dot_links_to_the_copies_it_wrote() {
+    let tmp = tempfile::tempdir().unwrap();
+    let image = tmp.path().join("photo.png");
+    std::fs::write(&image, super::super::paste_image::pasted_png(4, 4, vec![128; 64]).unwrap()).unwrap();
+    std::fs::create_dir_all(tmp.path().join("real/sub")).unwrap();
+    std::os::unix::fs::symlink(tmp.path().join("real/sub"), tmp.path().join("link")).unwrap();
+    let dir = tmp.path().join("link/../out");
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"title": "Linked"})).unwrap();
+    s.execute("file.place", &json!({"path": image, "x": 50, "y": 50})).unwrap();
+    s.execute("file.package", &json!({"dir": dir.to_string_lossy(), "idml": false, "pdf": true})).unwrap();
+    let pdf = std::fs::read(dir.join("Linked.pdf")).unwrap();
+    assert!(String::from_utf8_lossy(&pdf).contains("/Subtype/Image"), "the placed image is missing");
+    let saved =
+        std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x != "pdf" && x != "txt")).unwrap();
+    s.execute("file.open", &json!({"path": saved})).unwrap();
+    let links = s.execute("links.list", &json!({})).unwrap().to_string();
+    assert!(!links.contains("missing"), "{links}");
 }
