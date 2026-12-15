@@ -329,6 +329,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("window.nextDocument", "Next Document", Some("Cmd+F6"), "{}"),
     ("window.previousDocument", "Previous Document", Some("Cmd+Shift+F6"), "{}"),
     ("app.layerOptions", "Object Layer Options…", None, "{} — show or hide the layers of the selected placed PDF"),
+    ("app.pdfPage", "Placed PDF Page…", None, "{} — choose which page or artboard the selected placed PDF shows"),
     (
         "app.layerOptionsDialog",
         "Layer Options…",

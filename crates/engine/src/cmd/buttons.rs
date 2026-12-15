@@ -247,6 +247,14 @@ mod tests {
     }
 
     #[test]
+    fn a_copied_field_name_at_the_counter_limit_still_gets_a_free_name() {
+        let name = "text_18446744073709551615";
+        let taken: std::collections::HashSet<String> = [name].map(String::from).into();
+        let new = super::super::object::unique_field_name(name, &taken);
+        assert!(!taken.contains(&new));
+    }
+
+    #[test]
     fn buttons_refuse_non_web_schemes() {
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 1})).unwrap();
