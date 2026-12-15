@@ -1613,8 +1613,9 @@ pub fn open_pdf_export(app: &mut DesignApp) {
 }
 
 /// File › Print Booklet…: the Print Booklet options, then the save dialog. The `file.printBooklet`
-/// options in `p` fill the fields; a `[width, height]` paper is a Custom size.
-pub fn open_print_booklet(app: &mut DesignApp, p: &Value) {
+/// options in `p` fill the fields; a `[width, height]` paper is a Custom size. A `paper` of any
+/// other kind is refused, so it isn't dropped for the printer spread's size.
+pub fn open_print_booklet(app: &mut DesignApp, p: &Value) -> Result<(), String> {
     let mut fields = json!({});
     for key in ["type", "orientation"] {
         if let Some(v) = p.get(key).and_then(Value::as_str) {
@@ -1625,15 +1626,17 @@ pub fn open_print_booklet(app: &mut DesignApp, p: &Value) {
         fields["spaceBetween"] = json!(format!("{gap} pt"));
     }
     match p.get("paper") {
+        None | Some(Value::Null) => {}
         Some(Value::String(name)) => fields["paper"] = json!(name),
-        Some(Value::Array(wh)) if wh.len() == 2 => {
+        Some(Value::Array(wh)) if wh.len() == 2 && wh.iter().all(Value::is_number) => {
             fields["paper"] = json!("custom");
             fields["paperWidth"] = json!(format!("{} pt", wh[0]));
             fields["paperHeight"] = json!(format!("{} pt", wh[1]));
         }
-        _ => {}
+        Some(_) => return Err("`paper`: a page-size preset name or [width, height] in points".into()),
     }
     app.ui.dialog = Some(print_booklet_dialog(app, fields));
+    Ok(())
 }
 
 /// The Print Booklet dialog with `fields`, for the menu and for `ui.dialog.open` alike. Without an

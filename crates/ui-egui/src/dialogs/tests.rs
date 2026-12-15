@@ -3477,10 +3477,23 @@ fn print_booklet_orientation_starts_as_the_printer_spreads() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 100, "height": 300, "pages": 4})).unwrap();
     let a4 = |app: &mut DesignApp, p: Value| {
-        open_print_booklet(app, &p);
+        open_print_booklet(app, &p).unwrap();
         setup_fields(app, json!({"paper": "A4"}));
         print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap()["orientation"].clone()
     };
     assert_eq!(a4(&mut app, json!({})), json!("portrait"), "a 200 x 300 pt spread is portrait");
     assert_eq!(a4(&mut app, json!({"orientation": "landscape"})), json!("landscape"), "a chosen orientation stays");
+}
+
+/// A `paper` the dialog can't show is refused, not dropped for the printer spread's size.
+#[test]
+fn print_booklet_dialog_refuses_a_malformed_paper() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    for paper in [json!([500]), json!(true), json!(["a", "b"])] {
+        let e = app.run("app.printBooklet", json!({"path": null, "paper": paper})).unwrap_err();
+        assert!(e.contains("paper") && app.ui.dialog.is_none(), "{paper}: {e}");
+    }
+    app.run("app.printBooklet", json!({"path": null, "paper": [500, 400]})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("paper"), "custom");
 }
