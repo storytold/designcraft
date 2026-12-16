@@ -379,3 +379,23 @@ fn a_file_with_a_based_on_loop_of_its_own_does_not_hang() {
     let r = s.execute("style.load", &json!({"base64": file_of(&src), "paragraph": ["Next"]})).unwrap();
     assert_eq!(r["paragraph"]["added"], json!(["Next"]));
 }
+
+#[test]
+fn a_gradient_swatch_brings_the_swatches_of_its_stops() {
+    let mut src = client();
+    src.edit(|d, _| {
+        d.swatches.push(Swatch::color("Ink", Color::cmyk(1.0, 0.6, 0.0, 0.3)));
+        let mut gradient = designcraft_color::Gradient::default();
+        gradient.stops[1].swatch = Some("Ink".into());
+        d.swatches.push(Swatch { name: "Fade".into(), value: SwatchValue::Gradient { gradient }, locked: false, named: true, hidden: false });
+        let mut ruled = para("Faded", None, 9.0);
+        ruled.para.rule_below = Some(Rule { on: true, color: "Fade".into(), ..Default::default() });
+        d.styles_mut().paragraph.push(ruled);
+        Ok(())
+    })
+    .unwrap();
+    let mut s = new_doc();
+    s.execute("style.load", &json!({"base64": file_of(&src), "paragraph": ["Faded"], "character": []})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert!(d.swatch("Fade").is_some() && d.swatch("Ink").is_some(), "the gradient and the swatch of its stop");
+}
