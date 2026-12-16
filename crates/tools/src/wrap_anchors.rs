@@ -3,6 +3,8 @@
 //! names for the selection's `content`), through the anchor commands with `wrap: true`. The
 //! object's own path comes first wherever both are under the pointer.
 
+use std::sync::Arc;
+
 use designcraft_doc::{ItemId, SpreadRef};
 use designcraft_geom::{Affine, PathData, Point};
 use serde_json::{Value, json};
@@ -11,11 +13,10 @@ use crate::ToolContext;
 use crate::select::path_anchor_at;
 
 /// The outline of item `id`'s wrap to edit, and the transform from its space to the canvas.
-pub fn wrap_path(cx: &ToolContext, id: ItemId) -> Option<(PathData, Affine)> {
-    let loc = cx.doc.find(id)?;
-    let it = cx.doc.item_at(&loc)?;
+pub fn wrap_path(cx: &ToolContext, id: ItemId) -> Option<(Arc<PathData>, Affine)> {
+    let it = cx.doc.item(id)?;
     let target = it.wrap_edit_target(cx.selection.content)?;
-    let path = designcraft_compose::wrap_edit_path(cx.doc, it, cx.doc.parent_xf(&loc), target)?;
+    let path = cx.cache.wrap_edit_path(cx.doc, id, target)?;
     let g = if target { it.graphic()?.xf } else { Affine::IDENTITY };
     Some((path, cx.item_canvas_xf(id)? * it.xf * g))
 }

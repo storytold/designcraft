@@ -517,8 +517,7 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
             draw_path_points(painter, xf, &it.path, m, col, some_handles, |si, ai| chosen_set.contains(&(*id, si, ai)));
             // The text wrap outline's points, which the tool edits too.
             if let Some(target) = it.wrap_edit_target(sel.content).filter(|_| wrap_points)
-                && let Some(loc) = doc.find(*id)
-                && let Some(path) = compose::wrap_edit_path(doc, it, doc.parent_xf(&loc), target)
+                && let Some(path) = app.session.cache.wrap_edit_path(doc, *id, target)
             {
                 let g = if target { it.graphic().map(|g| g.xf).unwrap_or_default() } else { Affine::IDENTITY };
                 draw_path_points(painter, xf, &path, m * g, col, some_handles, |si, ai| wrap_chosen.contains(&(*id, si, ai)));
