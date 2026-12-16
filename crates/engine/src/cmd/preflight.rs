@@ -87,10 +87,10 @@ struct Locator<'a> {
     at: std::cell::OnceCell<HashMap<ItemId, ItemLoc>>,
     /// First absolute page in each spread, with a sentinel for the end of the document.
     spread_starts: std::cell::OnceCell<Vec<usize>>,
-    /// The story each anchored item is in, found by one walk of the stories as `at` is.
-    owners: std::cell::OnceCell<HashMap<ItemId, designcraft_doc::StoryId>>,
+    /// The anchored items and their containing stories, indexed in one walk.
+    anchored: std::cell::OnceCell<HashMap<ItemId, (designcraft_doc::StoryId, &'a Item)>>,
     /// The anchored items the PDF does not draw inside their own anchored object: hidden or
-    /// nonprinting, in a group that is, or in an inactive state, found by one walk as `owners` is.
+    /// nonprinting, in a group that is, or in an inactive state, found by one walk as `anchored` is.
     undrawn: std::cell::OnceCell<std::collections::HashSet<ItemId>>,
     /// The pages that draw each parent-page frame asked about ([`parent_item_pages`]).
     drawn: RefCell<HashMap<ItemId, Pages>>,
@@ -134,7 +134,7 @@ impl<'a> Locator<'a> {
             d,
             at: std::cell::OnceCell::new(),
             spread_starts: std::cell::OnceCell::new(),
-            owners: std::cell::OnceCell::new(),
+            anchored: std::cell::OnceCell::new(),
             undrawn: std::cell::OnceCell::new(),
             drawn: RefCell::default(),
             drawn_held: std::cell::Cell::new(0),
@@ -244,19 +244,28 @@ impl<'a> Locator<'a> {
             .get(&id)
     }
 
-    /// The top-level story `id`, an item anchored in text, is in. The first one wins, as in
-    /// [`Document::anchored_items`].
-    fn owner(&self, id: ItemId) -> Option<designcraft_doc::StoryId> {
-        self.owners
+    /// The item and its top-level story. The first match wins, as in [`Document::anchored_items`].
+    fn anchored_item(&self, id: ItemId) -> Option<(designcraft_doc::StoryId, &'a Item)> {
+        self.anchored
             .get_or_init(|| {
-                let mut owners = HashMap::new();
+                let mut anchored = HashMap::new();
                 for (owner, it) in self.d.anchored_items() {
-                    owners.entry(it.id).or_insert(owner);
+                    anchored.entry(it.id).or_insert((owner, it));
                 }
-                owners
+                anchored
             })
             .get(&id)
             .copied()
+    }
+
+    fn owner(&self, id: ItemId) -> Option<designcraft_doc::StoryId> {
+        self.anchored_item(id).map(|(owner, _)| owner)
+    }
+
+    /// The frame's bounds in the same local coordinates as its composed text.
+    fn text_frame_bounds(&self, id: ItemId) -> Option<designcraft_geom::Rect> {
+        let item = self.find(id).and_then(|loc| self.d.item_at(loc)).or_else(|| self.anchored_item(id).map(|(_, it)| it))?;
+        Some(self.d.text_local(item).inverse().transform_rect_bbox(item.local_bounds()))
     }
 
     /// Whether the PDF skips `id`, an item anchored in text, because it or an object around it in
@@ -475,8 +484,23 @@ fn text_reaches(cs: &ComposedStory, frame: &designcraft_compose::FrameText, xf: 
             .any(|cell| cell.text.frames.iter().any(|f| text_reaches(&cell.text, f, xf * Affine::translate(cell.origin.to_vec2()), sheet)))
 }
 
-/// Selected pages of a document spread that carry text from this frame.
-fn document_text_pages(locs: &Locator, host: ItemId, relative: Affine, cs: &ComposedStory, frame: &designcraft_compose::FrameText) -> Vec<usize> {
+struct SheetText<'a> {
+    story: &'a ComposedStory,
+    frame: &'a designcraft_compose::FrameText,
+    overset_bounds: Option<designcraft_geom::Rect>,
+}
+
+impl SheetText<'_> {
+    fn reaches(&self, xf: Affine, sheet: designcraft_geom::Rect) -> bool {
+        // Overset describes text the frame could not place. The frame can be on the sheet
+        // even when composition produced no ink, including when its first line did not fit.
+        self.overset_bounds.is_some_and(|bounds| xf.transform_rect_bbox(bounds).intersect(sheet).area() > 0.0)
+            || text_reaches(self.story, self.frame, xf, sheet)
+    }
+}
+
+/// Selected pages of a document spread that carry this text or its overset frame.
+fn document_text_pages(locs: &Locator, host: ItemId, relative: Affine, text: &SheetText<'_>) -> Vec<usize> {
     let d = locs.d;
     let Some(loc) = locs.find(host) else { return vec![] };
     let SpreadRef::Doc(si) = loc.spread else { return vec![] };
@@ -486,7 +510,7 @@ fn document_text_pages(locs: &Locator, host: ItemId, relative: Affine, cs: &Comp
     let bounds = parent.transform_rect_bbox(it.bounds()).inflate(2.0 + it.stroke.extent(), 2.0 + it.stroke.extent());
     let starts = locs.spread_starts();
     (starts[si]..starts[si + 1])
-        .filter(|page| locs.reach.get(page).is_some_and(|sheet| bounds.intersect(*sheet).area() > 0.0 && text_reaches(cs, frame, xf, *sheet)))
+        .filter(|page| locs.reach.get(page).is_some_and(|sheet| bounds.intersect(*sheet).area() > 0.0 && text.reaches(xf, *sheet)))
         .collect()
 }
 
@@ -598,14 +622,14 @@ fn parent_copy_xf(locs: &Locator, item: ItemId, page: usize) -> Option<Affine> {
     Some(Affine::translate((dx, 0.0)) * d.parent_xf(loc) * d.text_xf(d.item_at(loc)?))
 }
 
-fn shown_at(locs: &Locator, cache: &Cache, cs: &ComposedStory, frame: &designcraft_compose::FrameText, page: usize) -> Vec<usize> {
-    let Some((host, relative)) = text_host(locs, cache, frame.frame, Some(page)) else { return vec![] };
+fn shown_at(locs: &Locator, cache: &Cache, text: &SheetText<'_>, page: usize) -> Vec<usize> {
+    let Some((host, relative)) = text_host(locs, cache, text.frame.frame, Some(page)) else { return vec![] };
     let Some(ps) = parent_item_pages(locs, host) else { return vec![] };
     let Some(xf) = parent_copy_xf(locs, host, page) else { return vec![] };
     on_host(&ps, page)
         .iter()
         .map(|(_, on)| *on)
-        .filter(|on| locs.reach.is_empty() || locs.reach.get(on).is_some_and(|sheet| text_reaches(cs, frame, xf * relative, *sheet)))
+        .filter(|on| locs.reach.is_empty() || locs.reach.get(on).is_some_and(|sheet| text.reaches(xf * relative, *sheet)))
         .collect()
 }
 
@@ -651,7 +675,9 @@ impl MissingGlyphs {
                 }
                 let on = match text_host(locs, cache, item, None) {
                     Some((host, relative)) if !locs.reach.is_empty() && doc_frame_drawn(locs, host) => {
-                        frames.get(&item).map_or_else(Vec::new, |frame| document_text_pages(locs, host, relative, &cs, frame))
+                        frames.get(&item).map_or_else(Vec::new, |frame| {
+                            document_text_pages(locs, host, relative, &SheetText { story: &cs, frame, overset_bounds: None })
+                        })
                     }
                     Some(_) if locs.reach.is_empty() => overset_location(locs, cache, item).map_or_else(Vec::new, |(_, _, ps)| ps),
                     _ => vec![],
@@ -676,7 +702,8 @@ impl MissingGlyphs {
             let frames: HashMap<_, _> = cs.frames.iter().map(|f| (f.frame, f)).collect();
             for (face, chars, item) in missing {
                 let Some(frame) = frames.get(&item) else { continue };
-                let mut on: Vec<usize> = copies.iter().flat_map(|page| shown_at(locs, cache, cs, frame, *page)).filter(exported).collect();
+                let text = SheetText { story: cs, frame, overset_bounds: None };
+                let mut on: Vec<usize> = copies.iter().flat_map(|page| shown_at(locs, cache, &text, *page)).filter(exported).collect();
                 on.sort_unstable();
                 on.dedup();
                 if !on.is_empty() {
@@ -893,7 +920,7 @@ pub(crate) fn overset_warnings_with_reach(
     out
 }
 
-/// Check each parent copy with its own composition and only name sheets carrying its text.
+/// Check each parent copy with its own composition and only name sheets carrying its frame or text.
 fn parent_overset(
     cache: &Cache,
     locs: &Locator,
@@ -917,10 +944,11 @@ fn parent_overset(
             if !frame_pages.contains_key(&frame.frame) {
                 continue;
             }
+            let text = SheetText { story: &cs, frame, overset_bounds: locs.text_frame_bounds(frame.frame) };
             by_count
                 .entry(n)
                 .or_default()
-                .extend(shown_at(locs, cache, &cs, frame, host).into_iter().filter(|on| pages.is_none_or(|sel| sel.contains(on))));
+                .extend(shown_at(locs, cache, &text, host).into_iter().filter(|on| pages.is_none_or(|sel| sel.contains(on))));
         }
     }
     by_count.retain(|_, ps| !ps.is_empty());
@@ -981,7 +1009,8 @@ fn overset_story(
             continue;
         }
         let on = if !locs.reach.is_empty() && locs.find(host).is_some_and(|loc| matches!(loc.spread, SpreadRef::Doc(_))) {
-            document_text_pages(locs, host, relative, &cs, frame)
+            let text = SheetText { story: &cs, frame, overset_bounds: locs.text_frame_bounds(frame.frame) };
+            document_text_pages(locs, host, relative, &text)
         } else {
             let Some((_, _, on)) = overset_location(locs, cache, frame.frame) else {
                 eligible = true;
