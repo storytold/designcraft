@@ -113,13 +113,14 @@ fn export_images_chosen(app: &mut DesignApp, p: &Value) -> Result<Value, String>
     app.ask_replace_files(Bound::Document, &files, move |app, _| write_image_files(app, &p))
 }
 
-/// The files an Export Images of `p` (with its path) would write. Options the engine refuses give none: they are
+/// The files an Export Images of `p` (with its path) would write besides the path itself, which is the name the Save
+/// panel already asked about: the numbered files of several images. Options the engine refuses give none: they are
 /// refused again, with their message, when it writes.
 fn image_files(app: &DesignApp, p: &Value) -> Vec<String> {
     let Some(path) = p.get("path").and_then(Value::as_str) else { return Vec::new() };
     let Ok(labels) = image_labels(app, p) else { return Vec::new() };
     let numbered = labels.len() > 1;
-    labels.iter().map(|label| designcraft_engine::cmd::image_file_name(path, label, numbered)).collect()
+    labels.iter().map(|label| designcraft_engine::cmd::image_file_name(path, label, numbered)).filter(|file| file != path).collect()
 }
 
 /// Writes the images of `p` at its `path`.

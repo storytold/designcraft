@@ -2261,6 +2261,33 @@ fn export_images_asks_before_replacing_numbered_files() {
     assert!(std::fs::read(&other).unwrap().starts_with(b"\xFF\xD8"));
 }
 
+/// One image goes to the very file the Save panel confirmed, so replacing it is not asked about a second time.
+#[test]
+fn export_images_of_one_page_does_not_ask_again_about_the_chosen_file() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 3, "facingPages": false, "width": 100, "height": 50})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("book.jpg");
+    std::fs::write(&out, b"other content").unwrap();
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(0));
+    let (path, counter) = (out.to_string_lossy().into_owned(), asked.clone());
+    app.answer_dialogs(move |request: &craft_dialogs::Request| match request {
+        craft_dialogs::Request::File(_) => craft_dialogs::Answer::Saved { path: path.clone().into(), filter: None },
+        craft_dialogs::Request::Message(_) => {
+            *counter.borrow_mut() += 1;
+            craft_dialogs::Answer::Message(craft_dialogs::MessageResult::No)
+        }
+    });
+    app.run("app.exportImages", json!({})).unwrap();
+    let d = app.ui.dialog.as_mut().unwrap();
+    d.fields.insert("ppi".into(), json!("72"));
+    d.fields.insert("pages".into(), json!("2"));
+    confirm(&mut app).unwrap();
+    app.settle_dialogs();
+    assert_eq!(*asked.borrow(), 0, "no second question about the file the panel chose");
+    assert!(std::fs::read(&out).unwrap().starts_with(b"\xFF\xD8"), "the file is written");
+}
+
 /// The page range starts as the pages selected in the Pages panel, one page included.
 #[test]
 fn export_images_range_starts_as_the_selected_pages() {
