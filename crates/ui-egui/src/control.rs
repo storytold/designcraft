@@ -499,11 +499,17 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                     Err(e) => return err(e),
                 },
                 "contactSheet" => crate::dialogs::contact_sheet_dialog(app, fields),
+                "printBooklet" => crate::dialogs::print_booklet_dialog(app, fields),
                 "applyParent" => crate::dialogs::apply_parent_dialog(app, fields),
                 "fittingOptions" => {
                     let mut d = crate::dialogs::Dialog::new(id, fields);
                     d.unit = app.session.active().map_or(designcraft_geom::Unit::Picas, |s| s.doc.settings.horizontal_units);
                     d.vertical_unit = Some(d.unit);
+                    d
+                }
+                "deleteObjectStyle" => {
+                    let mut d = crate::dialogs::Dialog::new(id, fields);
+                    d.fields.insert("doc".into(), crate::object_style_dialog::document_key(app));
                     d
                 }
                 _ => crate::dialogs::Dialog::new(id, fields),
