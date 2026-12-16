@@ -5,7 +5,9 @@
 use super::find_forms::picker;
 use super::frame_forms::{captioned, check, field, select, text, text_chars, text_chars_named};
 use super::framework::Form;
-use super::{Bound, Dialog, PDF_COLOR_CONVERSIONS, PDF_EXPORT_PRESETS, PDF_IMAGE_CLASSES, apply_pdf_preset, pdf_images_error, set_epub_cover};
+use super::{
+    Bound, Dialog, PDF_BLEED_FIELDS, PDF_COLOR_CONVERSIONS, PDF_EXPORT_PRESETS, PDF_IMAGE_CLASSES, apply_pdf_preset, pdf_images_error, set_epub_cover,
+};
 use crate::DesignApp;
 use craft_pdf::settings::{Choice, Downsample, ImageCodec, JpegQuality};
 use craft_theme::variant::Tone;
@@ -48,11 +50,30 @@ fn note(ui: &mut Ui, text: &str) {
     Text::new(text.to_owned()).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
 }
 
-/// Shared "Marks and Bleeds" group used by both Export PDF and Print.
-fn marks_and_bleeds_group(ui: &mut Ui, d: &mut Dialog, lang: &str, id_prefix: &str) {
+/// Shared "Marks and Bleeds" group used by both Export PDF and Print. Export PDF passes `own_bleed` (whether the
+/// document has facing pages): Use Document Bleed Settings, with the export's own top, bottom, inside and outside bleed
+/// greyed out while it is on (left and right without facing pages, as in Document Setup), and Include Slug Area.
+fn marks_and_bleeds_group(ui: &mut Ui, d: &mut Dialog, lang: &str, id_prefix: &str, own_bleed: Option<bool>) {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     GroupBox::new(tr("Marks and Bleeds"), None).id_salt(format!("{id_prefix}_marks")).show(ui, |ui, _| {
-        check(ui, d, "bleed", &tr("Include document bleed"), true);
+        match own_bleed {
+            None => check(ui, d, "bleed", &tr("Include document bleed"), true),
+            Some(facing) => {
+                check(ui, d, "bleed", &tr("Use Document Bleed Settings"), true);
+                let own = !d.b("bleed");
+                let (inside, outside) = if facing { ("Inside:", "Outside:") } else { ("Left:", "Right:") };
+                Row::new().id_salt(format!("{id_prefix}_bleed_fields")).show(ui, |ui, _| {
+                    for (key, label) in PDF_BLEED_FIELDS.into_iter().zip(["Top:", "Bottom:", inside, outside]) {
+                        FieldGroup::new(tr("Marks and Bleeds")).id_salt(format!("{id_prefix}_{key}")).show(ui, |ui, _| {
+                            field(ui, &tr(label), key, |ui| {
+                                text_chars(ui, d, key, &tr(label), own, MARK_CHARS);
+                            });
+                        });
+                    }
+                });
+                check(ui, d, "slug", &tr("Include Slug Area"), true);
+            }
+        }
         check(ui, d, "marksCrop", &tr("Crop Marks"), true);
         check(ui, d, "marksBleed", &tr("Bleed Marks"), true);
         check(ui, d, "marksPageInfo", &tr("Page Information"), true);
@@ -84,6 +105,7 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
     let standards = captioned(&lang, &[("none", "None"), ("x1a", "PDF/X-1a:2003"), ("x4", "PDF/X-4"), ("a2b", "PDF/A-2b")]);
     let flatteners = captioned(&lang, &[("", "None"), ("high", "High Resolution"), ("medium", "Medium Resolution"), ("low", "Low Resolution")]);
     let layouts = app.session.active().map(|st| st.doc.layouts()).unwrap_or_default();
+    let facing = app.session.active().is_none_or(|st| st.doc.settings.facing_pages);
     let layout_options: Vec<(String, String)> =
         std::iter::once(("all".to_owned(), tr("All"))).chain(layouts.iter().map(|l| (l.name.clone(), l.name.clone()))).collect();
     // The fields as they were, to see a manual edit after the controls ran.
@@ -151,7 +173,7 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
                 });
             }
         });
-        marks_and_bleeds_group(ui, d, &lang, "pdf_export");
+        marks_and_bleeds_group(ui, d, &lang, "pdf_export", Some(facing));
         GroupBox::new(tr("Output"), None).id_salt("pdf_export_output").show(ui, |ui, _| {
             FieldGroup::new(tr("Output")).id_salt("pdf_export_output_fields").show(ui, |ui, _| {
                 field(ui, &tr("Color Conversion:"), "color_conversion", |ui| {
@@ -441,7 +463,7 @@ fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
             }
             d.fields.remove("marks");
         }
-        marks_and_bleeds_group(ui, d, &lang, "print");
+        marks_and_bleeds_group(ui, d, &lang, "print", None);
         GroupBox::new(tr("Output"), None).id_salt("print_output").show(ui, |ui, _| {
             FieldGroup::new(tr("Output")).id_salt("print_output_fields").show(ui, |ui, _| {
                 field(ui, &tr("Standard:"), "standard", |ui| select(ui, d, "standard", &tr("Standard:"), &standards, true));
