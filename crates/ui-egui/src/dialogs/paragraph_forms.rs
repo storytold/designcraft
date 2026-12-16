@@ -12,7 +12,7 @@ use crate::DesignApp;
 use craft_ui_panels::sections::GroupBox;
 use craft_ui_widgets::buttons::Button;
 use craft_ui_widgets::choice::{Checkbox, Radio, RadioGroup};
-use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui_widgets::contract::{Bind, Politeness, Props as _, Show as _, ShowContainer as _, Sizing, announce};
 use craft_ui_widgets::display::Text;
 use craft_ui_widgets::form::FieldGroup;
 use craft_ui_widgets::layout_components::{Row, Stack};
@@ -46,7 +46,7 @@ fn paragraph_local(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<b
     Stack::new().id_salt("paragraph_local").fill_width().show(ui, |ui, _| match section.as_str() {
         "span" => span_columns(lang, ui, d, &a, &doc),
         "keep" => keep_options(lang, ui, d, &a),
-        "nested" => nested_styles(lang, ui, d, &a, &char_styles),
+        "nested" => nested_styles(lang, ui, d, &a, &char_styles, &|| crate::panels::properties::no_drop_cap_chars(app)),
         "grep" => grep_styles(lang, ui, d, &a, &char_styles),
         "bullets" => bullets_and_numbering(lang, ui, d, &a, &doc, &bullets),
         other => {
@@ -181,8 +181,9 @@ pub(super) fn span_columns(lang: &str, ui: &mut Ui, d: &mut Dialog, a: &Attrs, d
 // ---------------------------------------------------------------------------------------------------------------------
 // Drop Caps and Nested Styles
 
-/// The drop cap, nested styles and nested line styles.
-pub(super) fn nested_styles(lang: &str, ui: &mut Ui, d: &mut Dialog, a: &Attrs, char_styles: &[String]) {
+/// The drop cap, nested styles and nested line styles. `no_chars`: whether none of the paragraphs edited has drop
+/// cap characters.
+pub(super) fn nested_styles(lang: &str, ui: &mut Ui, d: &mut Dialog, a: &Attrs, char_styles: &[String], no_chars: &dyn Fn() -> bool) {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     let style = a.get(d, "dropCapStyle").as_str().filter(|s| !s.is_empty()).unwrap_or(designcraft_doc::NO_CHAR_STYLE).to_owned();
     let captions: Vec<String> = char_styles.iter().map(|c| crate::i18n::style_name(lang, c).to_string()).collect();
@@ -190,11 +191,49 @@ pub(super) fn nested_styles(lang: &str, ui: &mut Ui, d: &mut Dialog, a: &Attrs, 
     Stack::new().id_salt("nested_styles").fill_width().show(ui, |ui, _| {
         GroupBox::new(tr("Drop Caps"), None).id_salt("drop_caps_box").show(ui, |ui, _| {
             FieldGroup::new(tr("Drop Caps")).id_salt("drop_caps_fields").show(ui, |ui, _| {
+                let lines = a.get(d, "dropCapLines");
+                let chars_before = a.get(d, "dropCapChars");
                 for (caption, key, most) in [
                     ("Lines:", "dropCapLines", designcraft_compose::MAX_DROP_CAP_LINES),
                     ("Characters:", "dropCapChars", designcraft_compose::MAX_DROP_CAP_CHARS),
                 ] {
                     field(ui, &tr(caption), key, |ui| number(ui, d, a, key, &tr(caption), &Spec::whole(0.0, f64::from(most)), true));
+                }
+                // The Characters draft that lines set (`before`: what the draft held, null if nothing), kept to put
+                // it back when the lines go back to 0; a Characters edit of the user's makes it theirs.
+                let chars_key = a.field("dropCapChars");
+                // It lives in the dialog's own fields (under a key no edit uses), so it ends with the dialog.
+                let auto = format!("byLines.{chars_key}");
+                if a.get(d, "dropCapChars") != chars_before {
+                    d.fields.remove(&auto);
+                }
+                // Lines alone set no drop cap: lines set while there are no characters bring one. Characters typed
+                // here decide; else the paragraphs do, all of them (the field shows only the first one's count).
+                let now = a.get(d, "dropCapLines");
+                if now != lines
+                    && let Some(v) = now.as_u64()
+                {
+                    let typed = d.fields.get(&chars_key).and_then(Value::as_f64);
+                    let none = typed.map_or_else(|| a.get(d, "dropCapChars").as_f64() == Some(0.0) && no_chars(), |n| n == 0.0);
+                    let edit = crate::panels::properties::drop_cap_attrs("dropCapLines", v, none);
+                    if let Some(chars) = edit.get("dropCapChars") {
+                        let before = d.fields.get(&chars_key).cloned().unwrap_or(Value::Null);
+                        d.fields.insert(auto, json!({"before": before}));
+                        a.set(d, "dropCapChars", chars.clone());
+                        announce(ui.ctx(), tr(crate::panels::properties::DROP_CAP_CHARS_SET), Politeness::Polite);
+                    } else if v == 0
+                        && let Some(before) = d.fields.remove(&auto)
+                        && a.get(d, "dropCapChars").as_u64() == Some(1)
+                    {
+                        // Back to no lines: the character they brought goes too, leaving no edit of it.
+                        match before.get("before").filter(|was| !was.is_null()) {
+                            Some(was) => a.set(d, "dropCapChars", was.clone()),
+                            None => {
+                                d.fields.remove(&chars_key);
+                            }
+                        }
+                        announce(ui.ctx(), tr("Characters set to 0"), Politeness::Polite);
+                    }
                 }
                 field(ui, &tr("Character Style:"), "dropCapStyle", |ui| {
                     let placeholder = Some(crate::i18n::style_name(lang, &style).to_string());
