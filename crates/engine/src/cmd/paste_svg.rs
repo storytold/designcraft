@@ -47,10 +47,22 @@ impl Art {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Paint {
     rgb: [u8; 3],
     opacity: f32,
+    gradient: Option<GradientPaint>,
+}
+
+/// An SVG gradient as DesignCraft holds it: a gradient swatch plus a vector on the item, in points
+/// before the paste shift.
+#[derive(Clone)]
+struct GradientPaint {
+    gradient: designcraft_color::Gradient,
+    /// Linear: start and end. Radial: centre and the point one horizontal radius to its right.
+    vector: [f64; 4],
+    /// A radial gradient's vertical over horizontal radius (1 for a circle).
+    aspect: f64,
 }
 
 struct StrokeStyle {
@@ -63,27 +75,61 @@ struct StrokeStyle {
 
 #[derive(Default)]
 struct Notes {
-    gradients: usize,
+    /// Patterns, which paste as their first colour.
+    patterns: usize,
+    /// Gradients with `spreadMethod` reflect or repeat (DesignCraft pads past the ends).
+    spread: usize,
+    /// Radial gradients with a focal point off their centre (DesignCraft's are centred).
+    focus: usize,
     images: usize,
     /// Paths whose fill-opacity and stroke-opacity differ (one object opacity holds only one).
     mixed_opacity: usize,
     too_deep: bool,
 }
 
-fn paint(p: &SvgPaint, notes: &mut Notes) -> Option<Paint> {
-    let (rgb, opacity) = match p {
-        SvgPaint::Color { rgb, opacity } => (*rgb, *opacity),
-        // Gradients and patterns are retained as their first color where available.
-        SvgPaint::Gradient { stops, opacity, .. } => {
-            notes.gradients += 1;
-            (stops.first()?.rgb, *opacity)
+/// `to_pt` maps the path's own space to points.
+fn paint(p: &SvgPaint, to_pt: Affine, notes: &mut Notes) -> Option<Paint> {
+    use craft_svg::tree::document::{GradientKind as SvgKind, Spread};
+    use designcraft_color::{Color, Gradient, GradientKind, GradientStop};
+    match p {
+        SvgPaint::Color { rgb, opacity } => Some(Paint { rgb: *rgb, opacity: *opacity, gradient: None }),
+        SvgPaint::Gradient { kind, stops, transform, spread, opacity } => {
+            let first = stops.first()?.rgb;
+            let solid = Paint { rgb: first, opacity: *opacity, gradient: None };
+            if stops.len() < 2 {
+                return Some(solid);
+            }
+            if *spread != Spread::Pad {
+                notes.spread += 1;
+            }
+            let g = to_pt * Affine::new(*transform);
+            let at = |q: [f64; 2]| g * Point::new(q[0], q[1]);
+            let (kind, vector, aspect) = match kind {
+                SvgKind::Linear { start, end } => {
+                    let (a, b) = (at(*start), at(*end));
+                    (GradientKind::Linear, [a.x, a.y, b.x, b.y], 1.0)
+                }
+                SvgKind::Radial { center, radius, focus, .. } => {
+                    if (focus[0] - center[0]).hypot(focus[1] - center[1]) > radius * 1e-3 {
+                        notes.focus += 1;
+                    }
+                    let c = at(*center);
+                    let rx = (g * Point::new(center[0] + radius, center[1]) - c).hypot();
+                    let ry = (g * Point::new(center[0], center[1] + radius) - c).hypot();
+                    (GradientKind::Radial, [c.x, c.y, c.x + rx, c.y], if rx > 1e-9 { ry / rx } else { 1.0 })
+                }
+            };
+            let stops = stops
+                .iter()
+                .map(|s| GradientStop { opacity: s.opacity, ..GradientStop::new(s.offset as f32, Color::rgb8(s.rgb[0], s.rgb[1], s.rgb[2])) })
+                .collect();
+            Some(Paint { gradient: Some(GradientPaint { gradient: Gradient { kind, stops }, vector, aspect }), ..solid })
         }
         SvgPaint::Pattern { .. } => {
-            notes.gradients += 1;
-            return None;
+            notes.patterns += 1;
+            None
         }
-    };
-    Some(Paint { rgb, opacity })
+    }
 }
 
 /// To 1/10000 pt: SVG numbers are 32-bit floats (a 1 pt stroke reads as 0.99999994).
@@ -91,8 +137,9 @@ fn round(v: f64) -> f64 {
     (v * 10_000.0).round() / 10_000.0
 }
 
-fn bezpath(segments: &[Segment]) -> BezPath {
-    let p = |q: [f64; 2]| Point::new(q[0] * designcraft_images::PT_PER_PX, q[1] * designcraft_images::PT_PER_PX);
+/// `to_pt` maps the segments' space to points.
+fn bezpath(segments: &[Segment], to_pt: Affine) -> BezPath {
+    let p = |q: [f64; 2]| to_pt * Point::new(q[0], q[1]);
     let mut bp = BezPath::new();
     for seg in segments {
         match seg {
@@ -106,15 +153,21 @@ fn bezpath(segments: &[Segment]) -> BezPath {
     bp
 }
 
-fn convert(nodes: &[SvgNode], notes: &mut Notes, out: &mut Vec<Art>) {
+/// `parent` maps the nodes' parent space to document pixels (the scene keeps every node in its
+/// own space, which is where a gradient's geometry is defined).
+fn convert(nodes: &[SvgNode], parent: Affine, notes: &mut Notes, out: &mut Vec<Art>) {
     for node in nodes {
         match node {
             SvgNode::Path(path) => {
-                let fill = path.fill.as_ref().and_then(|p| paint(p, notes));
+                let to_px = parent * Affine::new(path.transform);
+                let to_pt = Affine::scale(designcraft_images::PT_PER_PX) * to_px;
+                // Lengths (stroke width, dashes) scale by the transform's mean scale, in points.
+                let scale = to_px.determinant().abs().sqrt() * designcraft_images::PT_PER_PX;
+                let fill = path.fill.as_ref().and_then(|p| paint(p, to_pt, notes));
                 let stroke = path.stroke.as_ref().and_then(|s| {
-                    let c = paint(&s.paint, notes)?;
-                    let width = round(s.width * designcraft_images::PT_PER_PX);
-                    let dashes = s.dash_array.as_ref().map(|d| d.iter().map(|v| round(v * designcraft_images::PT_PER_PX)).collect::<Vec<_>>());
+                    let c = paint(&s.paint, to_pt, notes)?;
+                    let width = round(s.width * scale);
+                    let dashes = s.dash_array.as_ref().map(|d| d.iter().map(|v| round(v * scale)).collect::<Vec<_>>());
                     let style = StrokeStyle {
                         width,
                         cap: match s.cap {
@@ -140,11 +193,11 @@ fn convert(nodes: &[SvgNode], notes: &mut Notes, out: &mut Vec<Art>) {
                 {
                     notes.mixed_opacity += 1;
                 }
-                out.push(Art::Path { path: bezpath(&path.segments), fill, stroke, opacity: 1.0 });
+                out.push(Art::Path { path: bezpath(&path.segments, to_pt), fill, stroke, opacity: 1.0 });
             }
-            SvgNode::Group { children, opacity, .. } => {
+            SvgNode::Group { children, opacity, transform, .. } => {
                 let mut items = Vec::new();
-                convert(children, notes, &mut items);
+                convert(children, parent * Affine::new(*transform), notes, &mut items);
                 // usvg wraps nodes in groups for transforms and opacity; only a group of several
                 // objects stays a group. Its opacity goes to what it holds.
                 if items.len() > 1 {
@@ -176,6 +229,10 @@ fn bounds(art: &[Art]) -> Option<Rect> {
 struct PasteSwatches {
     by_rgb: HashMap<[u32; 3], String>,
     names: HashSet<String>,
+    /// Gradient swatches by definition (existing ones and those this paste made).
+    gradients: Vec<(designcraft_color::Gradient, String)>,
+    /// Radial gradients whose ellipse differs from the object's box (they stretch with the box).
+    stretched: usize,
 }
 
 impl PasteSwatches {
@@ -187,13 +244,18 @@ impl PasteSwatches {
     fn new(d: &designcraft_doc::Document) -> Self {
         use designcraft_color::swatch::SwatchValue;
         let mut by_rgb = HashMap::new();
+        let mut gradients = Vec::new();
         for w in &d.swatches {
-            if let SwatchValue::Color { color: designcraft_color::Color::Rgb { r, g, b }, .. } = &w.value {
+            match &w.value {
                 // The first swatch of a colour is the one, as a search from the start finds it.
-                by_rgb.entry(Self::key(*r, *g, *b)).or_insert_with(|| w.name.clone());
+                SwatchValue::Color { color: designcraft_color::Color::Rgb { r, g, b }, .. } => {
+                    by_rgb.entry(Self::key(*r, *g, *b)).or_insert_with(|| w.name.clone());
+                }
+                SwatchValue::Gradient { gradient } => gradients.push((gradient.clone(), w.name.clone())),
+                _ => {}
             }
         }
-        Self { by_rgb, names: d.swatches.iter().map(|w| w.name.clone()).collect() }
+        Self { by_rgb, names: d.swatches.iter().map(|w| w.name.clone()).collect(), gradients, stretched: 0 }
     }
 }
 
@@ -221,6 +283,42 @@ fn swatch_for(d: &mut designcraft_doc::Document, known: &mut PasteSwatches, rgb:
     name
 }
 
+/// The gradient swatch holding `gradient`: an existing one, else a new unnamed one (as for colours).
+fn gradient_swatch_for(d: &mut designcraft_doc::Document, known: &mut PasteSwatches, gradient: &designcraft_color::Gradient) -> String {
+    use designcraft_color::swatch::{Swatch, SwatchValue};
+    if let Some((_, name)) = known.gradients.iter().find(|(g, _)| g == gradient) {
+        return name.clone();
+    }
+    let name = designcraft_doc::Styles::unique_name(|n| known.names.contains(n), "Gradient");
+    known.names.insert(name.clone());
+    known.gradients.push((gradient.clone(), name.clone()));
+    d.swatches.push(Swatch {
+        name: name.clone(),
+        value: SwatchValue::Gradient { gradient: gradient.clone() },
+        locked: false,
+        named: false,
+        hidden: true,
+    });
+    name
+}
+
+/// A paint's swatch and its gradient vector in the item's space (`shift` moves it with the path).
+fn paint_swatch(
+    d: &mut designcraft_doc::Document,
+    known: &mut PasteSwatches,
+    p: &Paint,
+    shift: Affine,
+    box_aspect: f64,
+) -> (String, Option<[f64; 4]>) {
+    let Some(g) = &p.gradient else { return (swatch_for(d, known, p.rgb), None) };
+    let a = shift * Point::new(g.vector[0], g.vector[1]);
+    let b = shift * Point::new(g.vector[2], g.vector[3]);
+    if g.gradient.kind == designcraft_color::GradientKind::Radial && box_aspect > 0.0 && (g.aspect / box_aspect - 1.0).abs() > 0.05 {
+        known.stretched += 1;
+    }
+    (gradient_swatch_for(d, known, &g.gradient), Some([a.x, a.y, b.x, b.y]))
+}
+
 fn build(d: &mut designcraft_doc::Document, known: &mut PasteSwatches, art: Vec<Art>, layer: designcraft_doc::LayerId, shift: Affine) -> Vec<Item> {
     let mut out = Vec::new();
     for a in art {
@@ -236,22 +334,31 @@ fn build(d: &mut designcraft_doc::Document, known: &mut PasteSwatches, art: Vec<
                 let line = data.subpaths.len() == 1 && anchors == 2 && data.subpaths.iter().all(|s| !s.closed && s.anchors.iter().all(straight));
                 // The object's opacity: its own times the paint's. Items have no separate fill and
                 // stroke opacity, so a path with both takes the fill's (`Notes::mixed_opacity`).
-                let paint = fill.map(|f| f.opacity).or(stroke.as_ref().map(|(c, _)| c.opacity)).unwrap_or(1.0);
+                let paint = fill.as_ref().map(|f| f.opacity).or(stroke.as_ref().map(|(c, _)| c.opacity)).unwrap_or(1.0);
                 let mut it = Item::new(ItemId(d.alloc()), layer, if line { Shape::GraphicLine } else { Shape::Path }, data);
-                it.fill = match fill {
-                    Some(f) => Fill::swatch(&swatch_for(d, known, f.rgb)),
+                let bb = it.bounds();
+                let box_aspect = if bb.width() > 1e-9 { bb.height() / bb.width() } else { 0.0 };
+                it.fill = match &fill {
+                    Some(f) => {
+                        let (swatch, vector) = paint_swatch(d, known, f, shift, box_aspect);
+                        Fill { gradient_vector: vector, ..Fill::swatch(&swatch) }
+                    }
                     None => Fill::none(),
                 };
                 it.stroke = match stroke {
-                    Some((c, s)) => Stroke {
-                        swatch: swatch_for(d, known, c.rgb),
-                        weight: s.width,
-                        cap: s.cap,
-                        join: s.join,
-                        miter_limit: s.miter,
-                        kind: s.dashes.map_or(StrokeType::Solid, |pattern| StrokeType::Dashed { pattern }),
-                        ..Stroke::default()
-                    },
+                    Some((c, s)) => {
+                        let (swatch, vector) = paint_swatch(d, known, &c, shift, box_aspect);
+                        Stroke {
+                            swatch,
+                            gradient_vector: vector,
+                            weight: s.width,
+                            cap: s.cap,
+                            join: s.join,
+                            miter_limit: s.miter,
+                            kind: s.dashes.map_or(StrokeType::Solid, |pattern| StrokeType::Dashed { pattern }),
+                            ..Stroke::default()
+                        }
+                    }
                     None => Stroke::none(),
                 };
                 it.opacity = (opacity * paint).clamp(0.0, 1.0);
@@ -280,10 +387,12 @@ fn paste_svg(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(ID, "the clipboard doesn't hold SVG markup"));
     }
     let tree = designcraft_images::svg_tree(svg.as_bytes()).ok_or_else(|| bad(ID, "the SVG on the clipboard can't be read"))?;
-    let scene = SvgDocument::from_tree(&tree, MAX_DEPTH);
+    let scene = SvgDocument::from_tree_local(&tree, MAX_DEPTH);
     let mut notes = Notes { images: scene.images, too_deep: scene.too_deep, ..Default::default() };
     let mut art = Vec::new();
-    convert(&scene.nodes, &mut notes, &mut art);
+    let root = tree.root().abs_transform();
+    let root = Affine::new([root.sx, root.ky, root.kx, root.sy, root.tx, root.ty].map(f64::from));
+    convert(&scene.nodes, root, &mut notes, &mut art);
     let b = bounds(&art).ok_or_else(|| bad(ID, "the SVG on the clipboard has no paths to paste"))?;
     let sr = spread_param(p, ID)?;
     let layer = s.doc()?.active_layer;
@@ -300,8 +409,14 @@ fn paste_svg(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let shift = Affine::translate(at - b.center());
     let mut warnings = Vec::new();
-    if notes.gradients > 0 {
-        warnings.push(format!("{} gradient or pattern paint(s) pasted as their first colour", notes.gradients));
+    if notes.patterns > 0 {
+        warnings.push(format!("{} pattern paint(s) pasted as their first colour", notes.patterns));
+    }
+    if notes.spread > 0 {
+        warnings.push(format!("{} gradient(s) with a reflect or repeat spread pasted padded (the end colours continue)", notes.spread));
+    }
+    if notes.focus > 0 {
+        warnings.push(format!("{} radial gradient(s) with a focal point pasted centred", notes.focus));
     }
     if notes.too_deep {
         warnings.push(format!("objects nested more than {MAX_DEPTH} groups deep left out"));
@@ -315,6 +430,9 @@ fn paste_svg(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, sel| {
         let mut known = PasteSwatches::new(d);
         let items = build(d, &mut known, art, layer, shift);
+        if known.stretched > 0 {
+            warnings.push(format!("{} radial gradient(s) stretch to the shape of their object", known.stretched));
+        }
         let mut ids = Vec::new();
         for it in items {
             ids.push(it.id);
@@ -394,6 +512,52 @@ mod tests {
         // Centred on the first page by default.
         let page = st.doc.spread(SpreadRef::Doc(0)).unwrap().pages[0].bounds();
         assert!((all.center().x - page.center().x).abs() < 0.5, "{all:?} {page:?}");
+    }
+
+    #[test]
+    fn a_linear_gradient_pastes_as_a_gradient_fill_with_its_stops_and_direction() {
+        let mut s = session();
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200pt" height="100pt" viewBox="0 0 200 100">
+            <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="200" y2="0">
+            <stop offset="0" stop-color="#ff0000"/><stop offset="0.5" stop-color="#00ff00" stop-opacity="0.5"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs>
+            <rect width="200" height="100" fill="url(#g)" stroke="url(#g)" stroke-width="4"/></svg>"##;
+        let r = s.execute("edit.pasteSvg", &json!({"svg": svg, "at": [300, 200]})).unwrap();
+        assert_eq!(r["warnings"], json!([]), "{r}");
+        let st = s.doc().unwrap();
+        let it = st.doc.item(ItemId(r["ids"][0].as_u64().unwrap())).unwrap();
+        let Some(designcraft_color::swatch::SwatchValue::Gradient { gradient }) = st.doc.swatch(&it.fill.swatch).map(|w| &w.value) else {
+            panic!("a gradient swatch: {}", it.fill.swatch)
+        };
+        assert_eq!(gradient.kind, designcraft_color::GradientKind::Linear);
+        let stops: Vec<(f32, f32)> = gradient.stops.iter().map(|s| (s.offset, s.opacity)).collect();
+        assert_eq!(stops, vec![(0.0, 1.0), (0.5, 0.5), (1.0, 1.0)]);
+        assert_eq!(gradient.stops[1].color.to_rgb(), [0.0, 1.0, 0.0]);
+        // Left to right across the 200 pt wide art, centred on x = 300.
+        let [x0, y0, x1, y1] = it.fill.gradient_vector.expect("a vector");
+        assert!((x0 - 200.0).abs() < 0.01 && (x1 - 400.0).abs() < 0.01 && (y0 - y1).abs() < 0.01, "{x0} {y0} {x1} {y1}");
+        // The stroke shares the swatch and carries its own vector.
+        assert_eq!(it.stroke.swatch, it.fill.swatch);
+        assert!(it.stroke.gradient_vector.is_some());
+        assert_eq!(st.doc.swatches.iter().filter(|w| matches!(w.value, designcraft_color::swatch::SwatchValue::Gradient { .. })).count(), 1);
+    }
+
+    #[test]
+    fn a_radial_gradient_keeps_its_centre_and_radius() {
+        let mut s = session();
+        // Bounding-box units, centred at (25%, 50%) of a 100 x 100 square with radius 40%.
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100pt" height="100pt" viewBox="0 0 100 100">
+            <defs><radialGradient id="g" cx="0.25" cy="0.5" r="0.4"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#000"/></radialGradient></defs>
+            <rect width="100" height="100" fill="url(#g)"/></svg>"##;
+        let r = s.execute("edit.pasteSvg", &json!({"svg": svg, "at": [200, 200]})).unwrap();
+        assert_eq!(r["warnings"], json!([]), "{r}");
+        let st = s.doc().unwrap();
+        let it = st.doc.item(ItemId(r["ids"][0].as_u64().unwrap())).unwrap();
+        assert!(
+            matches!(st.doc.swatch(&it.fill.swatch).map(|w| &w.value), Some(designcraft_color::swatch::SwatchValue::Gradient { gradient }) if gradient.kind == designcraft_color::GradientKind::Radial)
+        );
+        // The art spans 150..250; the centre is 25 pt in, the radius 40 pt.
+        let [cx, cy, rx, _] = it.fill.gradient_vector.expect("a vector");
+        assert!((cx - 175.0).abs() < 0.01 && (cy - 200.0).abs() < 0.01 && (rx - cx - 40.0).abs() < 0.01, "{cx} {cy} {rx}");
     }
 
     #[test]
