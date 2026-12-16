@@ -675,6 +675,35 @@ mod tests {
     }
 
     #[test]
+    fn print_paper_key_needs_a_named_cups_queue_that_offers_it() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        // A paper key is only for a CUPS queue, and the queue must be named.
+        let not_cups = print_with_backend(&mut s, &json!({"printer": "Office", "media": "A4"}), None, |_, _| {
+            panic!("a paper key must not spool on a non-CUPS backend")
+        });
+        assert!(not_cups.is_err());
+        for params in [json!({"media": "A4"}), json!({"printer": "NoSuchPrinter_Test", "media": ""})] {
+            let res = print_with_backend(&mut s, &params, Some(craft_print::Backend::Cups), |_, _| {
+                panic!("a paper key without a named queue must not spool: {params}")
+            });
+            assert!(res.is_err(), "expected error for {params}");
+        }
+        #[cfg(unix)]
+        {
+            // The queue has to advertise the key: this name is not a queue, so it advertises none.
+            assert!(s.execute("file.printerMedia", &json!({})).is_err());
+            let sizes = s.execute("file.printerMedia", &json!({"printer": "NoSuchPrinter_Test"})).unwrap();
+            assert!(sizes["sizes"].is_array());
+            let res =
+                print_with_backend(&mut s, &json!({"printer": "NoSuchPrinter_Test", "media": "A4"}), Some(craft_print::Backend::Cups), |_, _| {
+                    panic!("a paper the queue does not advertise must not spool")
+                });
+            assert!(res.is_err());
+        }
+    }
+
+    #[test]
     fn print_layouts_together_or_as_a_job_each() {
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 2, "facingPages": false, "title": "Mag"})).unwrap();

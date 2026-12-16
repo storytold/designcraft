@@ -292,3 +292,35 @@ mod tests {
         assert!(d.print_driver.error.is_none() && d.print_driver.settings.is_none());
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// Runs `body` inside one egui pass, with a UI the way the dialog gets one.
+    fn with_ui(body: impl FnOnce(&mut Ui)) {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        egui::CentralPanel::default().show(&ctx, body);
+        let _ = ctx.end_pass();
+    }
+
+    #[test]
+    fn a_new_queue_drops_the_paper_picked_for_the_old_one() {
+        let app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let mut d = Dialog::new("print", json!({"printer": "New queue", "media": "A4"}));
+        d.print_paper.printer = "Old queue".into();
+        with_ui(|ui| show_paper(&app, ui, &mut d, false));
+        assert!(d.fields.get("media").is_none());
+        assert_eq!(d.print_paper.printer, "New queue");
+    }
+
+    #[test]
+    fn a_queue_the_system_does_not_know_is_replaced() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let mut d = Dialog::new("print", json!({"printer": "No such queue"}));
+        refresh(&mut app, &mut d);
+        assert_ne!(d.s("printer"), "No such queue");
+        assert!(d.fields.contains_key("printers"));
+    }
+}
