@@ -177,6 +177,7 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "alert" => Some(simple_forms::ALERT),
         "closeDocument" => Some(simple_forms::CLOSE_DOCUMENT),
         "deletePages" => Some(simple_forms::DELETE_PAGES),
+        "bookOutsideFolder" => Some(simple_forms::BOOK_OUTSIDE_FOLDER),
         "idmlLoss" => Some(simple_forms::IDML_LOSS),
         "updateLink" => Some(simple_forms::UPDATE_LINK),
         "newWorkspace" => Some(simple_forms::NEW_WORKSPACE),
@@ -184,6 +185,7 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "goToRow" => Some(simple_forms::GO_TO_ROW),
         "goToPage" => Some(simple_forms::GO_TO_PAGE),
         "insertPages" => Some(simple_forms::INSERT_PAGES),
+        "applyParent" => Some(simple_forms::APPLY_PARENT),
         "pagesPanelOptions" => Some(simple_forms::PAGES_PANEL_OPTIONS),
         "parentOptions" => Some(simple_forms::PARENT_OPTIONS),
         "insertTable" => Some(super::table_forms::INSERT),
@@ -203,9 +205,12 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "layerOptions" => Some(super::frame_forms::LAYER_OPTIONS),
         "pdfExport" => Some(super::export_forms::PDF_EXPORT),
         "epubExport" => Some(super::export_forms::EPUB_EXPORT),
+        "exportImages" => Some(super::export_forms::IMAGE_EXPORT),
         "print" => Some(super::export_forms::PRINT),
+        "printBooklet" => Some(super::export_forms::PRINT_BOOKLET),
         "colorSettings" => Some(super::document_forms::COLOR_SETTINGS),
         "documentSetup" => Some(super::document_forms::DOCUMENT_SETUP),
+        "adjustLayout" => Some(super::document_forms::ADJUST_LAYOUT),
         "fileInfo" => Some(super::document_forms::FILE_INFO),
         "findChange" => Some(super::find_forms::FIND_CHANGE),
         "findFont" => Some(super::find_forms::FIND_FONT),
@@ -217,6 +222,7 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         crate::effects_dialog::ID => Some(crate::effects_dialog::FORM),
         crate::object_style_dialog::ID => Some(crate::object_style_dialog::FORM),
         "cellOptions" | "diagonalLines" => Some(super::cell_options_form::FORM),
+        super::table_forms::ALTERNATING_FILLS_ID => Some(super::table_forms::ALTERNATING_FILLS),
         "colorPicker" => Some(super::color_forms::COLOR_PICKER),
         "swatchOptions" => Some(super::color_forms::SWATCH_OPTIONS),
         "colorGroupOptions" => Some(super::color_forms::COLOR_GROUP_OPTIONS),
@@ -226,6 +232,11 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "characterStyleOptions" => Some(style_forms::CHARACTER_STYLE_OPTIONS),
         "deleteParagraphStyle" => Some(style_forms::DELETE_PARAGRAPH_STYLE),
         "deleteCharacterStyle" => Some(style_forms::DELETE_CHARACTER_STYLE),
+        "cellStyleOptions" => Some(super::table_style_forms::CELL_STYLE_OPTIONS),
+        "tableStyleOptions" => Some(super::table_style_forms::TABLE_STYLE_OPTIONS),
+        "deleteCellStyle" => Some(super::table_style_forms::DELETE_CELL_STYLE),
+        "deleteTableStyle" => Some(super::table_style_forms::DELETE_TABLE_STYLE),
+        "deleteObjectStyle" => Some(style_forms::DELETE_OBJECT_STYLE),
         "loadStyles" => Some(style_forms::LOAD_STYLES),
         "ruby" => Some(style_forms::RUBY),
         super::STEP_AND_REPEAT => Some(super::special_forms::STEP_AND_REPEAT),
@@ -352,6 +363,13 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
         }
         Some(false) => super::cancel(app),
         None => {}
+    }
+    if let Some(d) = app.ui.dialog.as_mut()
+        && std::mem::take(&mut d.announce_status)
+        && let Some(raw) = d.fields.get("status").and_then(serde_json::Value::as_str)
+        && !raw.is_empty()
+    {
+        craft_ui_widgets::contract::announce(ctx, crate::i18n::tr(&app.ui.language, raw), craft_ui_widgets::contract::Politeness::Polite);
     }
     if app.ui.dialog.is_none() {
         closed(ctx);

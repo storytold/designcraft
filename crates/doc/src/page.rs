@@ -1,13 +1,10 @@
 //! Spreads, pages, margins, columns, guides; parent ("master") spreads; sections.
 
-use std::sync::Arc;
-
 use designcraft_geom::Rect;
 use serde::{Deserialize, Serialize};
 
 use crate::attrs::NumberStyle;
 use crate::ids::{ItemId, PageId, SpreadId};
-use crate::item::Item;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -310,6 +307,16 @@ fn yes() -> bool {
 }
 
 impl Page {
+    /// Set the page's origin in its spread. Ruler guides are in spread coordinates, so the page's
+    /// own vertical guides move along and keep their place on the page. Spread guides belong to
+    /// the page they lie over, which may not be this one: [`Spread::relayout`] moves those.
+    pub fn move_to(&mut self, x: f64) {
+        let dx = x - self.x;
+        for g in self.guides.iter_mut().filter(|g| g.orientation == Orientation::Vertical && !g.spread) {
+            g.position += dx;
+        }
+        self.x = x;
+    }
     pub fn bounds(&self) -> Rect {
         Rect::new(self.x, 0.0, self.x + self.width, self.height)
     }
@@ -386,7 +393,7 @@ pub struct Spread {
     pub id: SpreadId,
     pub pages: Vec<Page>,
     /// Items in z-order (last = front). Coordinates are spread space.
-    pub items: Vec<Arc<Item>>,
+    pub items: crate::ItemList,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<ParentInfo>,
     #[serde(default = "yes")]
@@ -488,21 +495,49 @@ impl Spread {
             Some(if x < self.pages[l].x { l } else { r })
         })
     }
+    /// The page a spread guide at `pos`, stored on page `stored`, lies over: the last page
+    /// starting at or before it (the leftmost, when it is left of all), the storing page when
+    /// positions tie across spreads.
+    pub fn page_under_guide(&self, stored: usize, pos: f64) -> usize {
+        let mut best: Option<usize> = None;
+        for (i, p) in self.pages.iter().enumerate() {
+            if p.x <= pos && best.is_none_or(|b| p.x > self.pages[b].x || (p.x == self.pages[b].x && i == stored)) {
+                best = Some(i);
+            }
+        }
+        best.or_else(|| (0..self.pages.len()).min_by(|&a, &b| self.pages[a].x.total_cmp(&self.pages[b].x))).unwrap_or(stored)
+    }
     /// Lay the pages out with no gaps from x = 0: left to right, or right to left for a
-    /// right-to-left bound pair (its first page is the right one).
+    /// right-to-left bound pair (its first page is the right one). Vertical ruler guides move
+    /// with their page ([`Page::move_to`]); a spread guide moves with the page it lay over in the
+    /// old layout, whichever page stores it.
     pub fn relayout(&mut self) {
         let rtl = self.pages.len() == 2 && self.pages[0].side == PageSide::Right && self.pages[1].side == PageSide::Left;
-        let mut x = 0.0;
+        let old_x: Vec<f64> = self.pages.iter().map(|p| p.x).collect();
+        let mut order: Vec<usize> = (0..self.pages.len()).collect();
         if rtl {
-            for p in self.pages.iter_mut().rev() {
-                p.x = x;
-                x += p.width;
-            }
-            return;
+            order.reverse();
         }
-        for p in &mut self.pages {
-            p.x = x;
-            x += p.width;
+        let mut x = 0.0;
+        let mut new_x = old_x.clone();
+        for &i in &order {
+            new_x[i] = x;
+            x += self.pages[i].width;
+        }
+        let shift: Vec<f64> = new_x.iter().zip(&old_x).map(|(n, o)| n - o).collect();
+        let mut carried: Vec<(usize, usize, f64)> = Vec::new();
+        for (i, p) in self.pages.iter().enumerate() {
+            for (k, g) in p.guides.iter().enumerate() {
+                if g.spread && g.orientation == Orientation::Vertical {
+                    carried.push((i, k, shift[self.page_under_guide(i, g.position)]));
+                }
+            }
+        }
+        for (i, p) in self.pages.iter_mut().enumerate() {
+            p.move_to(new_x[i]);
+        }
+        for (i, k, dx) in carried {
+            self.pages[i].guides[k].position += dx;
         }
     }
 }
@@ -693,7 +728,7 @@ mod tests {
         let s = Spread {
             id: SpreadId(1),
             pages: vec![page(PageSide::Left, 0.0), page(PageSide::Right, 612.0)],
-            items: vec![],
+            items: crate::ItemList::new(),
             parent: None,
             allow_shuffle: true,
         };
@@ -703,11 +738,37 @@ mod tests {
         assert_eq!(s.page_at_x(5000.0), Some(1));
     }
 
+    /// A spread guide goes with the page it lies over, not the page that stores it; a page guide
+    /// goes with its own page.
+    #[test]
+    fn relayout_moves_spread_guides_with_the_page_they_lie_over() {
+        let guide = |position, spread| Guide { orientation: Orientation::Vertical, position, spread, locked: false, layer: None, liquid: false };
+        // Right-to-left pair: the right page (stored first) moves when both widen.
+        let mut right = page(PageSide::Right, 612.0);
+        right.guides = vec![guide(100.0, true), guide(650.0, true), guide(650.0, false)];
+        let mut sp = Spread {
+            id: SpreadId(1),
+            pages: vec![right, page(PageSide::Left, 0.0)],
+            items: crate::ItemList::new(),
+            parent: None,
+            allow_shuffle: true,
+        };
+        for p in &mut sp.pages {
+            p.width = 700.0;
+        }
+        sp.relayout();
+        let (stored, shift) = (&sp.pages[0], sp.pages[0].x - 612.0);
+        assert!(shift > 0.0, "the right page moved");
+        assert_eq!(stored.guides[0].position, 100.0, "a spread guide over the left page stays");
+        assert_eq!(stored.guides[1].position, 650.0 + shift, "a spread guide over the right page moves with it");
+        assert_eq!(stored.guides[2].position, 650.0 + shift, "a page guide moves with its page");
+    }
+
     /// Seams are where two pages' facing edges meet, in position order: one per shared edge for
     /// any page count or binding, none across a gap, spanning both pages' heights.
     #[test]
     fn page_seams_are_shared_edges_only() {
-        let spread = |pages| Spread { id: SpreadId(1), pages, items: vec![], parent: None, allow_shuffle: true };
+        let spread = |pages| Spread { id: SpreadId(1), pages, items: crate::ItemList::new(), parent: None, allow_shuffle: true };
         let full = (0.0, 792.0);
         // A facing pair, listed in either order (right-to-left binding lists the right page first).
         for pages in [vec![page(PageSide::Left, 0.0), page(PageSide::Right, 612.0)], vec![page(PageSide::Right, 612.0), page(PageSide::Left, 0.0)]] {
@@ -731,14 +792,15 @@ mod tests {
     fn bleed_rect_uses_the_outer_pages() {
         let bleed = [1.0, 2.0, 3.0, 4.0];
         for pages in [vec![page(PageSide::Left, 0.0), page(PageSide::Right, 612.0)], vec![page(PageSide::Right, 612.0), page(PageSide::Left, 0.0)]] {
-            let s = Spread { id: SpreadId(1), pages, items: vec![], parent: None, allow_shuffle: true };
+            let s = Spread { id: SpreadId(1), pages, items: crate::ItemList::new(), parent: None, allow_shuffle: true };
             assert_eq!(s.bleed_rect(bleed), Some(Rect::new(-4.0, -1.0, 1228.0, 794.0)));
             assert_eq!(s.bleed_rect([0.0; 4]), None);
             // The slug is measured the same way, from the page edges.
             assert_eq!(s.slug_rect(bleed), s.bleed_rect(bleed));
             assert_eq!(s.slug_rect([0.0; 4]), None);
         }
-        let lone_left = Spread { id: SpreadId(1), pages: vec![page(PageSide::Left, 0.0)], items: vec![], parent: None, allow_shuffle: true };
+        let lone_left =
+            Spread { id: SpreadId(1), pages: vec![page(PageSide::Left, 0.0)], items: crate::ItemList::new(), parent: None, allow_shuffle: true };
         assert_eq!(lone_left.bleed_rect(bleed), Some(Rect::new(-4.0, -1.0, 615.0, 794.0)));
     }
 }

@@ -36,6 +36,8 @@ designcraft-tools = { workspace = true }
 designcraft-engine = { workspace = true }
 designcraft-textimport = { workspace = true }
 craft-prepress = { workspace = true }
+# The PDF export settings choices (ids and labels) the Export PDF dialog lists.
+craft-pdf = { workspace = true }
 # The UI draws monochrome icon glyphs from egui's bundled emoji faces (☰, ⚠, 📋); 0.37 moved
 # them behind this feature. They stay bundled copies of OSI/CC0 faces from `epaint_default_fonts`.
 egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
@@ -71,3 +73,7 @@ toml = "1"
 craft-update = { workspace = true }
 craft-dialogs = { workspace = true }
 raw-window-handle = { workspace = true }
+# Agents in the open window: the ArtCraft Launcher's switch, the link host (control server, token,
+# connection file) and the Agents page of Preferences.
+craft-automation = { workspace = true, features = ["agents", "ui"] }
+craft-control = { workspace = true, features = ["agents"] }

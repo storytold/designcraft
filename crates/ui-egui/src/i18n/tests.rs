@@ -64,6 +64,8 @@ fn cached_lookup_preserves_every_translation_across_language_switches() {
             assert_eq!(tr("", key), *key);
         }
     }
+    // The Japanese table's ruby caption, which the ruby leading work added.
+    assert_eq!(tr("ja", "Ruby Adjusts Leading"), "ルビが行送りを調整");
     // Strings no catalog has stay as they are, in every language.
     let unknown = String::from("A user-defined untranslated label");
     for lang in LANGUAGES.iter().map(|(code, _)| *code).chain(["en", "unknown"]) {
@@ -551,7 +553,11 @@ fn interface_strings() -> HashSet<&'static str> {
     keys.extend(crate::panel_docking::DOCK_LABELS.iter().map(|(_, english)| *english));
     // File › New's Units list passes each unit's name to `tr`.
     keys.extend(crate::new_document::NEW_DOCUMENT_UNITS.map(|unit| unit.label()));
+    // The Mojikumi Set menu passes each built-in set's name to `tr`.
+    keys.extend(crate::dialogs::style_cjk::BUILT_IN_MOJIKUMI.iter().map(|(_, name)| *name));
     // UI labels passed to `tr` that no other catalog has yet.
+    // The text context menu's spelling rows.
+    keys.extend([crate::menus::spelling::NO_SUGGESTIONS, crate::menus::spelling::UNCHECKED]);
     keys.extend([
         "Auto-Sizing",
         "Color Theme",
@@ -636,12 +642,24 @@ fn interface_strings() -> HashSet<&'static str> {
         "Redefine Document Style",
         "Report an issue",
         "Reverse the order",
+        "Ruby Adjusts Leading",
         "Sort Entries in Alphabetical Order",
         "Story {story} ← story {parent}",
         "Story Editor — {count} words",
         "Text Anchor",
         "Transparency Flattener",
         "Use Document Style Definition",
+        // Adjust Layout dialog labels (translations live in storytold/craft-i18n).
+        "Bleed out of range",
+        "Font size limits must satisfy {lowest} <= min <= max <= {highest} pt",
+        "Include locked objects and guides",
+        "Limit scaled text sizes",
+        "Margins out of range",
+        "Max:",
+        "Page size out of range (1 pt to 216 in)",
+        "Scale margins with the page size",
+        "Scale text with the page size",
+        "The document the dialog opened on is no longer the active one",
         // Status-bar messages.
         "Alternate layout",
         "Couldn't write recovery data: {error}",

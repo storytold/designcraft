@@ -10,8 +10,23 @@ use crate::dialogs::Dialog;
 
 /// The dialog's id.
 pub const ID: &str = "effects";
-/// The params a previewing dialog shows on the page (its interaction is open while it is set).
+/// The params a previewing dialog shows on the page. Its interaction is open while it is set, until
+/// a gesture replaces it: the field stays set then, so the update that finds the gesture over can
+/// turn Preview off.
 const PREVIEWED: &str = "_previewed";
+/// The uid of the document the dialog opened on: its `ids` are that document's objects.
+const DOC: &str = "_doc";
+/// The status line while a document other than the dialog's is active.
+const OTHER_DOCUMENT: &str =
+    "The objects the dialog opened on are in another document. Switch back to that document to preview or apply the effects.";
+/// The status line once the dialog's document is closed.
+const DOCUMENT_CLOSED: &str = "The document the dialog opened on is closed.";
+/// The dialog's objects as they were when it opened: `[identity_epoch, hash of the objects]`.
+/// File › Revert keeps the uid and replaces the document, and Undo puts back the id counter, so
+/// after either a stored id can name another object.
+const DOC_STATE: &str = "_docState";
+/// The status line once the dialog's document was reverted or changed after the dialog opened.
+const DOCUMENT_CHANGED: &str = "The document changed after the dialog opened. Cancel and open the dialog again.";
 
 /// The dialog's pages: (key in `Effects` JSON, label). Transparency is the object's own.
 pub const PAGES: [(&str, &str); 10] = [
@@ -43,23 +58,41 @@ pub fn page_of_command(id: &str) -> Option<&'static str> {
     })
 }
 
+/// The status line when Effects is chosen while the document has an action in progress.
+const FINISH_INTERACTION: &str = "Finish the action in progress before you open Effects.";
+
 /// Open the dialog on `page` for the selected objects, the page's effect turned on (as InDesign
-/// does when an effect is chosen from a menu). Nothing selected: a status message.
-pub fn open(app: &mut DesignApp, page: &str) {
-    let Some(st) = app.session.active() else { return };
+/// does when an effect is chosen from a menu). Nothing selected: a status message. While the
+/// document has an action in progress (a gesture, or the preview of a dialog in another
+/// document), the dialog does not open, the status line says why and the reason is returned. The
+/// preview of the open dialog in this document ends first, as the dialog is replaced.
+pub fn open(app: &mut DesignApp, page: &str) -> Result<(), String> {
+    let Some(st) = app.session.active() else { return Err("no document open".into()) };
+    if st.interaction.is_some() && !crate::dialogs::open_dialog_owns_interaction(app) {
+        app.status(crate::i18n::tr(&app.ui.language, FINISH_INTERACTION).to_string());
+        return Err(FINISH_INTERACTION.into());
+    }
+    if st.selection.items.first().and_then(|i| st.doc.item(*i)).is_some() {
+        // The object's effects are read as they are, not as the open dialog's preview shows them.
+        crate::dialogs::end_open_dialog_preview(app);
+    }
+    let Some(st) = app.session.active() else { return Err("no document open".into()) };
     let ids: Vec<u64> = st.selection.items.iter().map(|i| i.0).collect();
     let Some(it) = st.selection.items.first().and_then(|i| st.doc.item(*i)) else {
         app.status(crate::i18n::tr(&app.ui.language, "Select an object.").to_string());
-        return;
+        return Err("Select an object.".into());
     };
     let mut fx = effects_json(&it.effects);
     let fields = json!({"ids": ids, "fx": Value::Null, "opacity": it.opacity, "blend": it.blend.label(), "preview": true, "page": "transparency"});
     let mut d = Dialog::new(ID, fields);
+    d.fields.insert(DOC.into(), json!(st.uid));
+    d.fields.insert(DOC_STATE.into(), doc_state(st, &ids));
     let page = PAGES.iter().find(|p| p.0 == page).map_or("transparency", |p| p.0);
     turn_on(&mut fx, page);
     d.fields.insert("fx".into(), fx);
     d.fields.insert("page".into(), json!(page));
-    app.ui.dialog = Some(d);
+    crate::dialogs::replace_dialog(app, d);
+    Ok(())
 }
 
 /// Every effect's settings, those still at their defaults included (the document leaves them out).
@@ -136,33 +169,121 @@ pub fn params(d: &Dialog) -> Value {
 /// The global light angle as changed in the dialog (an Angle field with Use Global Light on).
 const GLOBAL_LIGHT: &str = "globalLight";
 
-/// Apply: the preview goes and the settings are made once, as one undo step.
+/// The document state and the objects a dialog's ids name (see [`DOC_STATE`]), read from the
+/// document without a preview or gesture on top. A selection change leaves it as it was.
+fn doc_state(st: &designcraft_engine::DocState, ids: &[u64]) -> Value {
+    use std::hash::{Hash, Hasher};
+    let doc = st.interaction.as_ref().map_or(&st.doc, |it| &it.doc);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for id in ids {
+        match doc.item(designcraft_doc::ItemId(*id)).map(serde_json::to_string) {
+            Some(Ok(s)) => s.hash(&mut h),
+            // A missing object, or one that cannot be written, never matches.
+            _ => return Value::Null,
+        }
+    }
+    json!([st.identity_epoch, h.finish()])
+}
+
+/// The ids the dialog applies its effects to.
+fn ids(d: &Dialog) -> Vec<u64> {
+    d.fields.get("ids").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_u64).collect())
+}
+
+/// The document state `[identity_epoch, revision]` (without a preview on top) at which the
+/// dialog's objects last matched [`DOC_STATE`]: a redraw at the same state does not compare them
+/// again.
+const DOC_CHECKED: &str = "_docChecked";
+
+fn revision_key(st: &designcraft_engine::DocState) -> Value {
+    json!([st.identity_epoch, st.interaction.as_ref().map_or(st.revision, |it| it.revision)])
+}
+
+/// Why the dialog's objects cannot be reached: another document is active, the dialog's document
+/// is closed, or it was reverted or its objects changed since the dialog opened. None while the
+/// dialog's document is active with its objects as they were.
+fn other_document(app: &DesignApp, d: &Dialog) -> Option<&'static str> {
+    let uid = d.fields.get(DOC).and_then(Value::as_u64)?;
+    if let Some(st) = app.session.active().filter(|st| st.uid == uid) {
+        if d.fields.get(DOC_CHECKED) == Some(&revision_key(st)) {
+            return None;
+        }
+        let now = doc_state(st, &ids(d));
+        return (now.is_null() || d.fields.get(DOC_STATE) != Some(&now)).then_some(DOCUMENT_CHANGED);
+    }
+    Some(if app.session.documents().iter().any(|st| st.uid == uid) { OTHER_DOCUMENT } else { DOCUMENT_CLOSED })
+}
+
+/// Apply: the preview goes and the settings are made once, as one undo step. While another
+/// document is active, the dialog's document is closed, or it was reverted or its objects changed
+/// since the dialog opened, the dialog stays open with the reason on the status line and nothing
+/// changes.
 pub fn confirm(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
+    if let Some(e) = other_document(app, d) {
+        let mut d = d.clone();
+        d.fields.insert("status".into(), json!(e));
+        app.ui.dialog = Some(d);
+        return Err(e.into());
+    }
     if d.fields.contains_key(PREVIEWED) {
-        app.session.cancel_interaction();
+        // The preview goes from the document it is shown in.
+        crate::dialogs::end_dialog_preview(app, &mut d.clone());
     }
     app.run("object.effects", params(d))
 }
 
-/// Preview on: the effects show on the page (redone when a value changes); off: they go.
+/// Preview on: the effects show on the page (redone when a value changes); off: they go. The
+/// dialog records the document and interaction its preview is in, so Undo and Redo end it first.
+/// While a document other than the dialog's is active, the dialog's document is closed, or it was
+/// reverted or its objects changed since the dialog opened, nothing is previewed and the status
+/// line says why.
 fn preview(app: &mut DesignApp, d: &mut Dialog) {
+    let elsewhere = other_document(app, d);
+    if elsewhere.is_none() {
+        if let Some(st) = app.session.active() {
+            d.fields.insert(DOC_CHECKED.into(), revision_key(st));
+        }
+        if matches!(d.fields.get("status").and_then(Value::as_str), Some(OTHER_DOCUMENT | DOCUMENT_CHANGED)) {
+            d.fields.remove("status");
+        }
+    }
     let shown = d.fields.get(PREVIEWED).cloned();
     if !d.fields.get("preview").and_then(Value::as_bool).unwrap_or(false) {
-        if shown.is_some() {
-            app.session.cancel_interaction();
-            d.fields.remove(PREVIEWED);
+        if shown.is_some() || d.fields.contains_key(crate::dialogs::PREVIEW_DOC) {
+            crate::dialogs::end_dialog_preview(app, d);
+            d.fields.remove("status");
         }
+        crate::dialogs::clear_preview_replaced(d);
+        if let Some(e) = elsewhere {
+            d.fields.insert("status".into(), json!(e));
+        }
+        return;
+    }
+    if elsewhere == Some(DOCUMENT_CLOSED) {
+        // The helper drops a preview the closed document took with it; the closed document's
+        // reason stays on the status line, also while another document has an action in progress.
+        crate::dialogs::preview_in_other_document(app, d);
+        d.fields.insert("status".into(), json!(DOCUMENT_CLOSED));
+        return;
+    }
+    if crate::dialogs::preview_in_other_document(app, d) {
+        return;
+    }
+    // The ids are the dialog's document's: the preview is not shown in another one.
+    if let Some(e) = elsewhere {
+        d.fields.insert("status".into(), json!(e));
         return;
     }
     let p = params(d);
     if shown.as_ref() == Some(&p) {
         return;
     }
-    if shown.is_none()
-        && let Err(e) = app.session.begin_interaction("Effects")
-    {
-        d.fields.insert("status".into(), json!(e.to_string()));
-        return;
+    if shown.is_none() {
+        if let Err(e) = app.session.begin_interaction("Effects") {
+            d.fields.insert("status".into(), json!(e.to_string()));
+            return;
+        }
+        crate::dialogs::record_preview_owner(app, d);
     }
     match app.session.preview("object.effects", p.clone()) {
         Ok(()) => d.fields.remove("status"),
@@ -505,10 +626,19 @@ pub(crate) mod form {
         }
     }
 
+    /// The document the dialog's values belong to: the one the Effects dialog opened on (None once
+    /// it is closed), or the active one for a dialog that records none (Object Style Options).
+    pub(crate) fn dialog_doc<'a>(app: &'a DesignApp, d: &Dialog) -> Option<&'a designcraft_engine::DocState> {
+        match d.fields.get(super::DOC).and_then(Value::as_u64) {
+            Some(uid) => app.session.documents().iter().find(|st| st.uid == uid),
+            None => app.session.active(),
+        }
+    }
+
     /// A swatch of the document at `path` of `fx`, picked by name.
     fn swatch(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, path: &[&str], label: &str) {
         let cur = fx(d, path).as_str().unwrap_or("[Black]").to_owned();
-        let entries: Vec<Entry<String>> = app.session.active().map_or_else(Vec::new, |st| {
+        let entries: Vec<Entry<String>> = dialog_doc(app, d).map_or_else(Vec::new, |st| {
             st.doc.swatches.iter().filter(|w| !w.hidden || w.name == cur).map(|w| Entry::new(w.name.clone(), w.name.clone())).collect()
         });
         if let Some(name) = choose(ui, ("fx", path.join(".")), label, cur, &entries) {
@@ -543,13 +673,10 @@ pub(crate) mod form {
     pub(crate) fn page(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, page: &str) {
         let lang = app.ui.language.as_str();
         let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
-        let unit = app.session.active().map_or(Unit::Points, |st| st.doc.settings.horizontal_units);
+        let unit = dialog_doc(app, d).map_or(Unit::Points, |st| st.doc.settings.horizontal_units);
         // The global light angle as the dialog will set it (an edit in it shows at once).
-        let global = d
-            .fields
-            .get(GLOBAL_LIGHT)
-            .and_then(Value::as_f64)
-            .unwrap_or_else(|| app.session.active().map_or(120.0, |st| st.doc.settings.global_light));
+        let global =
+            d.fields.get(GLOBAL_LIGHT).and_then(Value::as_f64).unwrap_or_else(|| dialog_doc(app, d).map_or(120.0, |st| st.doc.settings.global_light));
         let title = PAGES.iter().find(|p| p.0 == page).map_or("Transparency", |p| p.1);
         Stack::new().id_salt(("fx_page", page.to_owned())).fill_width().show(ui, |ui, _| {
             Text::new(tr(title)).role(TypeRole::Heading).show(ui);
@@ -808,7 +935,7 @@ mod tests {
     #[test]
     fn offsets_follow_distance_and_angle_as_in_indesign() {
         let (mut app, _) = app_with_frame();
-        open(&mut app, "dropShadow");
+        open(&mut app, "dropShadow").unwrap();
         let d = app.ui.dialog.as_mut().unwrap();
         set(d, &["dropShadow", "distance"], json!(7.0));
         set(d, &["dropShadow", "angle"], json!(120.0));
@@ -993,9 +1120,10 @@ mod tests {
             assert_eq!(undo(&w.app), u0);
         }
 
-        /// While a tool's drag is open the preview does not start, and the dialog shows why.
+        /// While a tool's drag is open Effects does not open, no preview starts, and the reason is
+        /// returned.
         #[test]
-        fn the_preview_shows_the_refusal_while_a_tool_drag_is_open() {
+        fn the_dialog_does_not_open_while_a_tool_drag_is_open() {
             use designcraft_tools::{PointerEvent, PointerKind};
             let (mut w, id) = window();
             let v = designcraft_engine::ViewInfo::at_zoom(1.0);
@@ -1005,9 +1133,9 @@ mod tests {
             let label = w.app.session.doc().unwrap().interaction.as_ref().map(|it| it.label.clone()).expect("the drag is open");
             crate::menus::activate(&mut w.app, "object.dropShadow", &Value::Null);
             w.idle();
-            let d = w.app.ui.dialog.as_ref().unwrap();
-            assert_eq!(d.fields.get("status"), Some(&json!(format!("{label} is in progress"))));
-            assert!(!d.fields.contains_key(PREVIEWED));
+            assert!(w.app.ui.dialog.is_none(), "the dialog does not open");
+            assert_eq!(open(&mut w.app, "dropShadow"), Err(FINISH_INTERACTION.to_string()));
+            assert_eq!(w.app.session.doc().unwrap().interaction.as_ref().map(|it| it.label.clone()), Some(label), "the drag stays open");
             assert!(!effects(&w.app, id).drop_shadow.on);
         }
 
@@ -1032,6 +1160,274 @@ mod tests {
             assert_eq!(undo(&w.app), u0);
             w.click(Role::Button, "Cancel");
             assert!(w.app.ui.dialog.is_none());
+        }
+
+        /// The status line of the open dialog, if it has one.
+        fn status(w: &Window) -> Option<Value> {
+            w.app.ui.dialog.as_ref().and_then(|d| d.fields.get("status")).cloned()
+        }
+
+        /// Sets the draft's Preview box as a click on it would.
+        fn set_preview(w: &mut Window, on: bool) {
+            if let Some(d) = w.app.ui.dialog.as_mut() {
+                d.fields.insert("preview".into(), json!(on));
+            }
+        }
+
+        /// Undo while the preview is shown acts on the document without the preview. The dialog's ids
+        /// may then name other objects, so Preview and OK do nothing with the reason on the status
+        /// line, and Cancel leaves the undone document as it is.
+        #[test]
+        fn undo_ends_the_effects_preview_and_cancel_keeps_the_undo() {
+            let (mut w, id) = window();
+            let item = |app: &DesignApp| app.session.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().clone();
+            let filled = item(&w.app).fill.clone();
+            crate::menus::activate(&mut w.app, "object.innerShadow", &Value::Null);
+            w.idle();
+            assert!(item(&w.app).effects.inner_shadow.on, "previewed");
+            // Undo takes back the fill, not the preview.
+            w.app.run("edit.undo", json!({})).unwrap();
+            assert_ne!(item(&w.app).fill, filled, "the fill is undone");
+            w.idle();
+            assert!(!item(&w.app).effects.inner_shadow.on, "no preview on the changed document");
+            assert!(w.app.session.active().unwrap().interaction.is_none());
+            assert_eq!(status(&w), Some(json!(DOCUMENT_CHANGED)));
+            assert_eq!(crate::dialogs::confirm(&mut w.app), Err(DOCUMENT_CHANGED.to_string()));
+            assert!(!item(&w.app).effects.inner_shadow.on, "OK applies nothing");
+            crate::dialogs::cancel(&mut w.app);
+            assert!(w.app.session.active().unwrap().interaction.is_none());
+            let it = item(&w.app);
+            assert!(!it.effects.inner_shadow.on, "Cancel takes the preview away");
+            assert_ne!(it.fill, filled, "Cancel keeps the Undo");
+            // Redo brings the fill back once, with no preview in it.
+            w.app.run("edit.redo", json!({})).unwrap();
+            let it = item(&w.app);
+            assert_eq!(it.fill, filled);
+            assert!(!it.effects.inner_shadow.on, "the redone document holds no preview");
+        }
+
+        /// A gesture that replaced the preview stays open: the preview is not written into it, OK
+        /// waits for it with the reason on the status line, and Cancel leaves it open.
+        #[test]
+        fn a_gesture_that_replaced_the_effects_preview_stays() {
+            let (mut w, id) = window();
+            let size = |app: &DesignApp| effects(app, id).inner_shadow.size;
+            crate::menus::activate(&mut w.app, "object.innerShadow", &Value::Null);
+            w.idle();
+            assert!(w.app.session.active().unwrap().interaction.is_some(), "previewed");
+            let previewed = size(&w.app);
+            assert_ne!(previewed, 9.0);
+            // An open interaction refuses another, so the preview's ends before the gesture begins.
+            w.app.session.cancel_interaction();
+            w.app.session.begin_interaction("Move").unwrap();
+            let previewed = size(&w.app);
+            let moving = w.app.session.active().unwrap().interaction.as_ref().unwrap().id;
+            if let Some(d) = w.app.ui.dialog.as_mut() {
+                set(d, &["innerShadow", "size"], json!(9.0));
+            }
+            w.idle();
+            assert_eq!(w.app.session.active().unwrap().interaction.as_ref().map(|it| it.id), Some(moving), "the gesture stays open");
+            assert_eq!(size(&w.app), previewed, "the new size is not written into the gesture");
+            assert!(crate::dialogs::confirm(&mut w.app).is_err(), "OK waits for the gesture");
+            assert_eq!(w.app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some(ID), "the dialog stays open");
+            assert_eq!(w.app.session.active().unwrap().interaction.as_ref().map(|it| it.id), Some(moving));
+            crate::dialogs::cancel(&mut w.app);
+            assert_eq!(w.app.session.active().unwrap().interaction.as_ref().map(|it| it.id), Some(moving), "Cancel leaves the gesture open");
+        }
+
+        /// A second document with a frame of the same id as the first document's frame.
+        fn second_document(app: &mut DesignApp, id: u64) {
+            app.run("file.new", json!({})).unwrap();
+            let other = app.run("frame.create", json!({"rect": [100, 100, 300, 300]})).unwrap()["id"].as_u64().unwrap();
+            assert_eq!(other, id, "the second document's frame has the same id");
+        }
+
+        /// OK while another document is active applies nothing there (the dialog's ids are its own
+        /// document's objects): the dialog stays open with the reason, and Preview turned on there
+        /// shows nothing. Back in its document, OK applies the effects as one undo step.
+        #[test]
+        fn ok_in_another_document_does_not_apply_the_effects_there() {
+            let (mut w, id) = window();
+            let shadow =
+                |app: &DesignApp, doc: usize| app.session.documents()[doc].doc.item(designcraft_doc::ItemId(id)).unwrap().effects.drop_shadow.on;
+            crate::menus::activate(&mut w.app, "object.dropShadow", &Value::Null);
+            set_preview(&mut w, false);
+            w.idle();
+            second_document(&mut w.app, id);
+            let second = w.app.session.active().unwrap().doc.clone();
+            w.idle();
+            assert_eq!(status(&w), Some(json!(OTHER_DOCUMENT)), "the reason shows with Preview off");
+            // Preview on with the second document active.
+            set_preview(&mut w, true);
+            w.idle();
+            assert!(w.app.session.active().unwrap().interaction.is_none(), "no preview in the second document");
+            assert_eq!(w.app.session.active().unwrap().doc, second);
+            assert_eq!(status(&w), Some(json!(OTHER_DOCUMENT)));
+            assert_eq!(crate::dialogs::confirm(&mut w.app), Err(OTHER_DOCUMENT.to_string()));
+            assert_eq!(w.app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some(ID), "the dialog stays open");
+            assert_eq!(w.app.session.active().unwrap().doc, second, "nothing changes in the second document");
+            assert!(!shadow(&w.app, 0));
+            // Back in the first document: the preview shows, the reason goes, and OK applies there.
+            w.app.session.set_active(0);
+            w.idle();
+            assert!(shadow(&w.app, 0), "previewed");
+            assert_eq!(status(&w), None);
+            let undo = w.app.session.active().unwrap().history.undo.len();
+            crate::dialogs::confirm(&mut w.app).unwrap();
+            assert!(shadow(&w.app, 0));
+            assert_eq!(w.app.session.active().unwrap().history.undo.len(), undo + 1, "one undo step");
+            assert!(!shadow(&w.app, 1));
+            assert_eq!(w.app.session.documents()[1].doc, second);
+        }
+
+        /// With the preview shown in its document, OK in another document applies nothing there and
+        /// leaves the preview; once the dialog's document is closed, OK and Preview do nothing.
+        #[test]
+        fn the_effects_preview_and_ok_stay_with_the_dialogs_document() {
+            let (mut w, id) = window();
+            crate::menus::activate(&mut w.app, "object.dropShadow", &Value::Null);
+            w.idle();
+            let previewed = w.app.session.active().unwrap().doc.clone();
+            second_document(&mut w.app, id);
+            let second = w.app.session.active().unwrap().doc.clone();
+            if let Some(d) = w.app.ui.dialog.as_mut() {
+                set(d, &["dropShadow", "size"], json!(9.0));
+            }
+            w.idle();
+            assert!(crate::dialogs::confirm(&mut w.app).is_err());
+            assert_eq!(w.app.session.active().unwrap().doc, second, "nothing changes in the second document");
+            assert!(w.app.session.active().unwrap().interaction.is_none());
+            assert_eq!(w.app.session.documents()[0].doc, previewed, "the preview stays in its document");
+            // The dialog's document closes: nothing is previewed or applied in the open one.
+            w.app.session.close_document(0);
+            // The first preview update after the close shows the reason.
+            let mut d = w.app.ui.dialog.take().unwrap();
+            preview(&mut w.app, &mut d);
+            assert_eq!(d.fields.get("status"), Some(&json!(DOCUMENT_CLOSED)), "the reason shows at once");
+            w.app.ui.dialog = Some(d);
+            w.idle();
+            assert!(w.app.session.active().unwrap().interaction.is_none(), "no preview in the open document");
+            assert_eq!(status(&w), Some(json!(DOCUMENT_CLOSED)), "the reason shows before OK");
+            assert_eq!(crate::dialogs::confirm(&mut w.app), Err(DOCUMENT_CLOSED.to_string()));
+            assert_eq!(w.app.session.active().unwrap().doc, second);
+            crate::dialogs::cancel(&mut w.app);
+            assert!(w.app.ui.dialog.is_none());
+            assert_eq!(w.app.session.active().unwrap().doc, second);
+        }
+
+        /// A number typed while another document is active is read in the unit of the dialog's
+        /// document (inches), not in the active document's (points).
+        #[test]
+        fn typed_values_use_the_dialogs_document_unit() {
+            let (mut w, id) = window();
+            crate::menus::activate(&mut w.app, "object.dropShadow", &Value::Null);
+            set_preview(&mut w, false);
+            w.idle();
+            second_document(&mut w.app, id);
+            w.idle();
+            w.click(Role::TextInput, "Size:");
+            w.key_with(Key::A, Modifiers::COMMAND);
+            w.frame(vec![Event::Text("1".into())]);
+            w.key_with(Key::Tab, Modifiers::NONE);
+            w.idle();
+            assert_eq!(w.draft(&["dropShadow", "size"]), json!(72.0), "1 in");
+        }
+
+        /// Effects does not open while a gesture is open: once the gesture is canceled, nothing
+        /// from it can be applied by the dialog.
+        #[test]
+        fn effects_does_not_open_during_a_gesture() {
+            let (mut w, id) = window();
+            w.app.session.begin_interaction("Move").unwrap();
+            crate::menus::activate(&mut w.app, "object.dropShadow", &Value::Null);
+            assert!(w.app.ui.dialog.is_none(), "the dialog does not open");
+            assert_eq!(open(&mut w.app, "dropShadow"), Err(FINISH_INTERACTION.to_string()), "a script is told why");
+            w.app.session.cancel_interaction();
+            assert!(!effects(&w.app, id).drop_shadow.on);
+            crate::menus::activate(&mut w.app, "object.dropShadow", &Value::Null);
+            assert_eq!(w.app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some(ID), "it opens once the gesture ends");
+        }
+
+        /// Opens the dialog with Preview off on a new frame made after `window`'s, and returns that
+        /// frame's id.
+        fn dialog_on_a_new_frame(w: &mut Window) -> u64 {
+            let id = w.app.run("frame.create", json!({"rect": [320, 320, 400, 400]})).unwrap()["id"].as_u64().unwrap();
+            w.app.run("selection.set", json!({"ids": [id]})).unwrap();
+            crate::menus::activate(&mut w.app, "object.dropShadow", &Value::Null);
+            set_preview(w, false);
+            w.idle();
+            id
+        }
+
+        /// After Undo takes the dialog's frame away, a new frame takes its id: OK and Preview leave
+        /// the new frame alone and the status line says why.
+        #[test]
+        fn after_undo_a_new_frame_with_the_dialogs_id_is_left_alone() {
+            let (mut w, _) = window();
+            let id = dialog_on_a_new_frame(&mut w);
+            w.app.run("edit.undo", json!({})).unwrap();
+            let reused = w.app.run("frame.create", json!({"rect": [20, 20, 60, 60]})).unwrap()["id"].as_u64().unwrap();
+            assert_eq!(reused, id, "the new frame takes the undone frame's id");
+            let doc = w.app.session.active().unwrap().doc.clone();
+            set_preview(&mut w, true);
+            w.idle();
+            assert!(w.app.session.active().unwrap().interaction.is_none(), "no preview");
+            assert_eq!(status(&w), Some(json!(DOCUMENT_CHANGED)));
+            assert_eq!(crate::dialogs::confirm(&mut w.app), Err(DOCUMENT_CHANGED.to_string()));
+            assert_eq!(w.app.session.active().unwrap().doc, doc, "the new frame keeps no shadow");
+        }
+
+        /// A selection change while the dialog is open leaves its objects as they were: OK still
+        /// applies the effects to them.
+        #[test]
+        fn a_selection_change_leaves_the_dialog_working() {
+            let (mut w, first) = window();
+            let id = dialog_on_a_new_frame(&mut w);
+            w.app.run("selection.set", json!({"ids": [first]})).unwrap();
+            w.idle();
+            assert_eq!(status(&w), None);
+            crate::dialogs::confirm(&mut w.app).unwrap();
+            let doc = &w.app.session.active().unwrap().doc;
+            assert!(doc.item(designcraft_doc::ItemId(id)).unwrap().effects.drop_shadow.on);
+            assert!(!doc.item(designcraft_doc::ItemId(first)).unwrap().effects.drop_shadow.on);
+        }
+
+        /// A change to the dialog's object stops Preview and OK with the reason on the status line;
+        /// once Undo puts the object back as it was, the reason goes and OK applies the effects.
+        #[test]
+        fn the_changed_reason_goes_when_undo_puts_the_object_back() {
+            let (mut w, _) = window();
+            let id = dialog_on_a_new_frame(&mut w);
+            // The selection is still the dialog's frame.
+            w.app.run("object.fill", json!({"swatch": "[Black]"})).unwrap();
+            w.idle();
+            assert_eq!(status(&w), Some(json!(DOCUMENT_CHANGED)));
+            w.app.run("edit.undo", json!({})).unwrap();
+            w.idle();
+            assert_eq!(status(&w), None, "the reason goes");
+            crate::dialogs::confirm(&mut w.app).unwrap();
+            assert!(effects(&w.app, id).drop_shadow.on);
+        }
+
+        /// File › Revert keeps the document's uid but replaces it: a frame made after Revert can take
+        /// the dialog's id, and OK leaves it alone.
+        #[cfg(not(target_arch = "wasm32"))]
+        #[test]
+        fn after_revert_ok_leaves_the_reverted_document_alone() {
+            let (mut w, _) = window();
+            let dir = tempfile::tempdir().unwrap();
+            w.app.run("file.saveAs", json!({"path": dir.path().join("revert.designcraft")})).unwrap();
+            let uid = w.app.session.active().unwrap().uid;
+            let id = dialog_on_a_new_frame(&mut w);
+            w.app.run("file.revert", json!({})).unwrap();
+            assert_eq!(w.app.session.active().unwrap().uid, uid, "Revert keeps the uid");
+            let reused = w.app.run("frame.create", json!({"rect": [20, 20, 60, 60]})).unwrap()["id"].as_u64().unwrap();
+            assert_eq!(reused, id, "the new frame takes the dialog's id");
+            let doc = w.app.session.active().unwrap().doc.clone();
+            w.idle();
+            assert_eq!(status(&w), Some(json!(DOCUMENT_CHANGED)));
+            assert_eq!(crate::dialogs::confirm(&mut w.app), Err(DOCUMENT_CHANGED.to_string()));
+            assert_eq!(w.app.session.active().unwrap().doc, doc, "nothing changes in the reverted document");
         }
     }
 }

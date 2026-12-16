@@ -29,6 +29,8 @@ pub(crate) const CHARACTER_STYLE_OPTIONS: Form = Form::new(character_style_optio
 pub(crate) const DELETE_PARAGRAPH_STYLE: Form = Form::new(delete_paragraph_style).width(380.0);
 /// Delete Character Style: what the text using it is reassigned to.
 pub(crate) const DELETE_CHARACTER_STYLE: Form = Form::new(delete_character_style).width(380.0);
+/// Delete Object Style: what the objects using it are reassigned to.
+pub(crate) const DELETE_OBJECT_STYLE: Form = Form::new(delete_object_style).width(380.0);
 /// The Ruby dialog: the reading over the selected text and the four ruby panes.
 pub(crate) const RUBY: Form = Form::new(cjk_forms::ruby).width(700.0);
 /// Load Styles: which styles of the chosen file to bring in, and what to do on a name conflict.
@@ -155,7 +157,7 @@ fn paragraph_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> 
                 Divider::vertical().show(ui);
                 Stack::new().id_salt("paragraph_style_page").fill_width().show(ui, |ui, _| match section.as_str() {
                     "export" => export_tagging(app, ui, d, &name),
-                    "nested" => paragraph_forms::nested_styles(lang, ui, d, &attrs, &cnames),
+                    "nested" => paragraph_forms::nested_styles(lang, ui, d, &attrs, &cnames, &|| true),
                     "grep" => paragraph_forms::grep_styles(lang, ui, d, &attrs, &cnames),
                     // The shared character sections (dialogs/char_sections.rs).
                     "chars" => crate::dialogs::char_sections::basic(app, ui, d, &cf),
@@ -407,6 +409,8 @@ fn character_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> 
                     }
                 });
             });
+            // Why OK didn't apply (a taken name, an action in progress), below every section.
+            status_line(ui, d, &app.ui.language);
         });
     }
     None
@@ -460,7 +464,6 @@ fn character_general(
                 }
             });
         });
-        status_line(ui, d, lang);
         heading(ui, &tr(app, "Style Settings:"));
         message(ui, &parts.join(" + "), false);
     });
@@ -515,6 +518,32 @@ fn delete_paragraph_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> O
 
 fn delete_character_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     delete_style(app, ui, d, false)
+}
+
+/// A plain confirmation when no object uses the style; otherwise also the style they take instead.
+fn delete_object_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let name = d.s("name");
+    let lang = app.ui.language.clone();
+    let question = crate::i18n::tr(&lang, "Delete the object style \"{name}\"?").replace("{name}", crate::i18n::style_name(&lang, &name));
+    let st = app.session.active()?;
+    let in_use = st.doc.placed_items().iter().any(|it| it.object_style == name);
+    let names: Vec<String> = st.doc.styles.object.iter().map(|o| o.name.clone()).filter(|n| *n != name).collect();
+    if !d.fields.contains_key("replaceWith") {
+        d.fields.insert("replaceWith".into(), json!(designcraft_doc::NO_OBJECT_STYLE));
+    }
+    let entries: Vec<(String, String)> = names.iter().map(|n| (n.clone(), crate::i18n::style_name(&lang, n).to_string())).collect();
+    let replace = d.s("replaceWith");
+    let prompt = crate::i18n::tr(&lang, "This style is in use. Objects using it will be reassigned to:").to_string();
+    Stack::new().id_salt("delete_style_object").fill_width().show(ui, |ui, _| {
+        line(ui, &question);
+        if in_use {
+            message(ui, &prompt, false);
+            if let Some(next) = pick(ui, "delete_object_replace", &prompt, &replace, &entries, true) {
+                d.fields.insert("replaceWith".into(), json!(next));
+            }
+        }
+    });
+    None
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -619,14 +648,14 @@ fn load_styles(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use egui::{Event, Key, Modifiers, PointerButton, accesskit::Role, vec2};
     use egui_kittest::{Harness, kittest::Queryable};
 
-    type Window = Harness<'static, DesignApp>;
+    pub(crate) type Window = Harness<'static, DesignApp>;
 
-    fn app_of() -> DesignApp {
+    pub(crate) fn app_of() -> DesignApp {
         let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
         app.ui.language = "en".to_owned();
         app.run("file.new", json!({})).unwrap();
@@ -634,7 +663,7 @@ mod tests {
     }
 
     /// The app's dialog host with the framework installed, as the desktop shell runs it.
-    fn open(mut app: DesignApp) -> Window {
+    pub(crate) fn open(mut app: DesignApp) -> Window {
         let ctx = egui::Context::default();
         app.install_framework(&ctx);
         app.raw_input_hook(&ctx, &mut egui::RawInput::default());
@@ -691,7 +720,7 @@ mod tests {
     }
 
     /// Clicks the first control of `role` named `label`.
-    fn click(h: &mut Window, role: Role, label: &str) {
+    pub(crate) fn click(h: &mut Window, role: Role, label: &str) {
         let at = h.query_all_by_role_and_label(role, label).next().unwrap_or_else(|| panic!("no {role:?} named {label}")).rect().center();
         click_at(h, at);
     }
@@ -723,14 +752,14 @@ mod tests {
     }
 
     /// Chooses `option` in the menu named `label`.
-    fn choose(h: &mut Window, label: &str, option: &str) {
+    pub(crate) fn choose(h: &mut Window, label: &str, option: &str) {
         click(h, Role::ComboBox, label);
         let at = h.get_by_label(option).rect().center();
         click_at(h, at);
     }
 
     /// Types `text` over what the field named `label` of `role` holds, by real pointer and key events.
-    fn type_into(h: &mut Window, role: Role, label: &str, text: &str) {
+    pub(crate) fn type_into(h: &mut Window, role: Role, label: &str, text: &str) {
         click(h, role, label);
         for pressed in [true, false] {
             event(h, Event::Key { key: Key::A, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND });
@@ -740,15 +769,15 @@ mod tests {
         steps(h, 3);
     }
 
-    fn dialog(h: &Window) -> &Dialog {
+    pub(crate) fn dialog(h: &Window) -> &Dialog {
         h.state().ui.dialog.as_ref().expect("the dialog is open")
     }
 
-    fn shows(h: &Window, label: &str) -> bool {
+    pub(crate) fn shows(h: &Window, label: &str) -> bool {
         h.query_all_by_label(label).next().is_some()
     }
 
-    fn journal(h: &Window, command: &str) -> Vec<Value> {
+    pub(crate) fn journal(h: &Window, command: &str) -> Vec<Value> {
         h.state().session.journal.iter().filter(|(id, _)| id == command).map(|(_, params)| params.clone()).collect()
     }
 
@@ -769,7 +798,15 @@ mod tests {
 
     #[test]
     fn every_style_dialog_has_a_framework_form() {
-        for id in ["paragraphStyleOptions", "characterStyleOptions", "deleteParagraphStyle", "deleteCharacterStyle", "loadStyles", "ruby"] {
+        for id in [
+            "paragraphStyleOptions",
+            "characterStyleOptions",
+            "deleteParagraphStyle",
+            "deleteCharacterStyle",
+            "deleteObjectStyle",
+            "loadStyles",
+            "ruby",
+        ] {
             assert!(super::super::form(id).is_some(), "{id} is registered with the host");
         }
     }
@@ -900,6 +937,21 @@ mod tests {
         assert!(h.state().ui.dialog.is_none());
         let styles = &h.state().session.active().unwrap().doc.styles;
         assert!(styles.char_style("Term").is_some() && styles.char_style("Key Term").is_none());
+    }
+
+    /// A points field reads a length typed in another unit: 5 mm in the Size field is 5 mm of type, not 5 pt.
+    #[test]
+    fn character_size_converts_a_typed_millimetre_length() {
+        let mut app = app_of();
+        app.run("style.character.create", json!({"name": "Key Term"})).unwrap();
+        crate::dialogs::open_style_options(&mut app, false, "Key Term");
+        let mut h = open(app);
+        click_section(&mut h, "Basic Character Formats");
+        type_into(&mut h, Role::SpinButton, "Size:", "5mm");
+        click(&mut h, Role::Button, "OK");
+        let size = h.state().session.active().unwrap().doc.styles.char_style("Key Term").unwrap().chars.size;
+        let five_mm = 5.0 * 72.0 / 25.4;
+        assert!(size.is_some_and(|pt| (pt - five_mm).abs() < 0.01), "5mm is {five_mm} pt, the style got {size:?}");
     }
 
     fn load_dialog() -> DesignApp {
