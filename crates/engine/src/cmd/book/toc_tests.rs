@@ -553,6 +553,31 @@ fn active_generate_growth_uses_live_edits_one_undo_and_save_finalizes_freshness(
 }
 
 #[test]
+fn update_all_skips_the_entire_book_table_when_the_book_is_not_open() -> TestResult {
+    let root = tempfile::tempdir()?;
+    // The TOC document has headings of its own, so a Current Document table can be made in it.
+    let mut toc = chapter("Own", 2, 1)?;
+    let mut book_table = toc_document(160.0, 140.0, true, "\t").tocs;
+    let own = toc.stories.keys().next().copied().ok_or("story")?;
+    for t in &mut book_table {
+        t.story = own;
+    }
+    toc.tocs = book_table;
+    let mut f = BookFixture::new(root.path(), "update-all-no-book", vec![("toc", toc), ("head", chapter("Head", 2, 1)?)])?;
+    f.s.execute(
+        "toc.generate",
+        &json!({"scope":"currentDocument","title":"","replace":false,"entries":[{"style":"Head","level":1,"separator":" "}]}),
+    )?;
+    assert_eq!(f.s.doc()?.doc.tocs.len(), 2);
+    f.s.book = None;
+    f.s.doc_mut()?.selection = designcraft_doc::Selection::default();
+    let result = f.s.execute("toc.update", &json!({}))?;
+    assert_eq!(result["tocs"].as_array().map(Vec::len), Some(1), "{result}");
+    assert_eq!(result["skipped"].as_array().map(Vec::len), Some(1), "{result}");
+    Ok(())
+}
+
+#[test]
 fn active_update_reorders_labels_and_rejects_other_open_participants() -> TestResult {
     let root = tempfile::tempdir()?;
     let mut f = BookFixture::new(

@@ -543,6 +543,16 @@ fn update_targets(d: &Document, sel: &designcraft_doc::Selection) -> Vec<usize> 
     }
 }
 
+/// Whether `toc.update` sends its targets to the Book. Updating every table (nothing selected)
+/// leaves the Entire Book table out while the open Book doesn't list the document, so the
+/// Current Document tables still update; updating the Book table itself always goes there.
+#[cfg(not(target_arch = "wasm32"))]
+fn update_in_book(s: &Session, st: &crate::DocState, which: &[usize]) -> bool {
+    let has_book = which.iter().any(|&i| st.doc.tocs[i].scope == TocScope::EntireBook);
+    let all = st.doc.toc_at(&st.selection).is_none();
+    has_book && (!all || super::book::lists_active(s))
+}
+
 /// The scope `toc.generate` makes a table with: the `scope` parameter, else that of the saved
 /// TOC style `style`, else Current Document.
 fn generate_scope(s: &Session, p: &Value) -> Result<TocScope> {
@@ -559,9 +569,7 @@ pub(crate) fn stabilizes(s: &Session, id: &str, p: &Value) -> bool {
     cfg!(not(target_arch = "wasm32"))
         && match id {
             "toc.generate" => generate_scope(s, p).is_ok_and(|scope| scope == TocScope::EntireBook),
-            "toc.update" => {
-                s.active().is_some_and(|st| update_targets(&st.doc, &st.selection).iter().any(|&i| st.doc.tocs[i].scope == TocScope::EntireBook))
-            }
+            "toc.update" => s.active().is_some_and(|st| update_in_book(s, st, &update_targets(&st.doc, &st.selection))),
             _ => false,
         }
 }
@@ -572,11 +580,19 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
     let all = st.doc.toc_at(&st.selection).is_none();
     let tocs: Vec<Toc> = which.iter().map(|&i| st.doc.tocs[i].clone()).collect();
     #[cfg(not(target_arch = "wasm32"))]
-    if tocs.iter().any(|t| t.scope == TocScope::EntireBook) {
+    let in_book = update_in_book(s, st, &which);
+    #[cfg(not(target_arch = "wasm32"))]
+    if in_book || (all && tocs.iter().all(|t| t.scope == TocScope::EntireBook) && !tocs.is_empty()) {
+        // Nothing local to update without the Book: its own message says what is missing.
         return super::book::active_toc(s, None, p, all);
     }
     #[cfg(target_arch = "wasm32")]
     let _ = (all, p);
+    // Entire Book tables left out of an update of every table because the open Book doesn't list this document.
+    let (book, tocs): (Vec<Toc>, Vec<Toc>) =
+        tocs.into_iter().partition(|t| all && t.scope == TocScope::EntireBook && cfg!(not(target_arch = "wasm32")));
+    let skipped: Vec<Value> =
+        book.iter().map(|t| json!({"story": t.story.0, "reason": "Entire Book needs an open Book that lists this document"})).collect();
     let found = tocs.iter().map(|t| book_found(s, t.scope, &t.entries)).collect::<Result<Vec<_>>>()?;
     s.edit(|d, _| {
         let mut done = Vec::new();
@@ -586,7 +602,11 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let first = done.first().cloned().ok_or_else(|| bad("toc.update", "no table of contents"))?;
         refresh_bookmarks(d);
-        Ok(json!({"story": first["story"], "entries": first["entries"], "tocs": done}))
+        let mut result = json!({"story": first["story"], "entries": first["entries"], "tocs": done});
+        if !skipped.is_empty() {
+            result["skipped"] = Value::Array(skipped);
+        }
+        Ok(result)
     })
 }
 

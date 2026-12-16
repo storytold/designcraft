@@ -243,7 +243,8 @@ fn refresh_state(ctx: &egui::Context, session: &mut designcraft_engine::Session,
     let (mut enabled, mut reason) = (info.as_ref().is_some_and(|c| c.enabled), info.and_then(|c| c.disabled_reason));
     // Refresh needs the book's Entire Book table of contents; without one it could only fail.
     if enabled {
-        let state = session.execute("book.tocFreshness", &json!({})).ok();
+        // Only whether there is a table matters here; the command checks that it is fresh when it runs.
+        let state = session.execute("book.tocFreshness", &json!({"check": false})).ok();
         if state.as_ref().is_none_or(|r| r["configured"] != json!(true)) {
             enabled = false;
             reason = Some(match state.as_ref().and_then(|r| r["reason"].as_str()) {

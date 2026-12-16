@@ -545,14 +545,14 @@ fn refresh_toc(s: &mut Session, p: &Value) -> Result<Value> {
         Err(bad("book.refreshToc", "books need a file system"))
     }
 }
-fn toc_freshness(s: &Session) -> Result<Value> {
+fn toc_freshness(s: &Session, p: &Value) -> Result<Value> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        Ok(toc::freshness(s))
+        Ok(toc::freshness(s, p.get("check").and_then(Value::as_bool) != Some(false)))
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = s;
+        let _ = (s, p);
         Err(bad("book.tocFreshness", "books need a file system"))
     }
 }
@@ -857,7 +857,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "book.refreshToc", "Refresh Table of Contents", [], None,
         "{allowOutside?: bool} — close all Book documents first; stabilize one configured Entire Book TOC and Book numbering in at most four passes, then save (chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {story, entries, tocs: [{story, entries}], passes, fresh, pendingSave, history}", refresh_available, refresh_toc),
         cmd!(query "book.tocFreshness", "Book Table of Contents Freshness", [], None,
-        "{} → {configured, fresh, reason?}; read-only validation of saved Book TOC sources, numbering and content. configured is false with fresh false and a reason when the Book could not be checked for an Entire Book table (an unreadable chapter, or a size limit)", has_book, |s, _| toc_freshness(s)),
+        "{check?: bool} → {configured, fresh, reason?}; read-only validation of saved Book TOC sources, numbering and content. configured is false with fresh false and a reason when the Book could not be checked for an Entire Book table (an unreadable chapter, or a size limit). With check false it only looks for an Entire Book table and returns {configured} without fresh when there is one", has_book, |s, p| toc_freshness(s, p)),
         cmd!(noundo "book.exportPdf", "Export Book to PDF…", [], None, "{path?} — every document in order as one PDF; refused while numberingNeedsUpdate is set (reordered, or an Entire Book table of contents not yet saved: Update Numbering or save it first) and while the Book has an Entire Book table of contents that is out of date, see book.tocFreshness → {path, bytes, pages} (no path: {base64, …})", has_book, |s, p| {
             let b = s.book.clone().ok_or_else(no_book)?;
             // The same cap the staged updates use, which this path never applied, plus a budget
@@ -873,7 +873,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(why) = pending_toc_save(s) {
                     return Err(bad("book.exportPdf", why));
                 }
-                return Err(bad("book.exportPdf", "The Book order changed; run Update Numbering before exporting."));
+                return Err(bad("book.exportPdf", "The Book's page numbering is out of date: the chapter order changed, or an Entire Book table of contents moved the chapters and was not saved. Run Update Numbering before exporting."));
             }
             // A Book with an Entire Book TOC exports its checked snapshot. Without one, each chapter
             // is read once; the first that turns out to hold one starts the export again from the snapshot.

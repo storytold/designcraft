@@ -630,9 +630,12 @@ pub(super) fn refresh(s: &mut Session, p: &Value) -> Result<Value> {
     Prepared::new(s)?.commit(s)
 }
 
-pub(super) fn freshness(s: &Session) -> Value {
+/// `check` false answers only whether the Book has an Entire Book table, without the check of
+/// its sources and layout (no `fresh` then).
+pub(super) fn freshness(s: &Session, check: bool) -> Value {
     match configured(s) {
         Ok(false) => json!({"configured":false,"fresh":true}),
+        Ok(true) if !check => json!({"configured":true}),
         // Whether there is an Entire Book table is not known: a chapter can't be read, or the Book is over a limit.
         Err(e) => {
             json!({"configured":false,"fresh":false,"reason":format!("The Book could not be checked for an Entire Book Table of Contents: {e}")})
