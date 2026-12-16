@@ -460,6 +460,7 @@ impl eframe::App for WebShell {
 
 fn services(inbox: Inbox, ctx: egui::Context) -> Services {
     let open_inbox = inbox.clone();
+    let copy_ctx = ctx.clone();
     Services {
         open_async: Some(Box::new(move |request: ImportRequest| {
             let inbox = open_inbox.clone();
@@ -510,6 +511,13 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
         write: Some(Box::new(|name: &str, bytes: &[u8]| download(name, bytes))),
         download: Some(Box::new(|name: &str, bytes: &[u8]| download(name, bytes))),
         inbox: Some(inbox),
+        // The browser's clipboard takes copied text.
+        clipboard_write: Some(Box::new(move |formats: designcraft_engine::cmd::ClipboardFormats| {
+            if let Some(text) = formats.text {
+                copy_ctx.copy_text(text);
+                copy_ctx.request_repaint();
+            }
+        })),
         ..Default::default()
     }
 }

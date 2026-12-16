@@ -1,6 +1,7 @@
-//! The system clipboard for Edit › Paste (`Services::clipboard_text`, `clipboard_svg`,
-//! `clipboard_image`), read through craft-platform: SVG under its own type, text, then a PDF or
-//! EPS, a bitmap or copied files. Every read except the text's, formats included, runs on its own
+//! The system clipboard, through craft-platform. Copy writes through one long-lived handle
+//! (`Services::clipboard_write`), which also tells whether the clipboard still holds that copy
+//! (`clipboard_holds_ours`). Edit › Paste (`clipboard_text`, `clipboard_svg`, `clipboard_image`)
+//! reads SVG under its own type, text, then a PDF or EPS, a bitmap or copied files. Every read except the text's, formats included, runs on its own
 //! thread with its own clipboard handle, and Paste waits for it at most the wait it has left
 //! (`designcraft_ui_egui::CLIPBOARD_WAIT` in all), so an application that is slow to hand over the
 //! clipboard does not freeze the window. While a read that timed out is still waiting, Paste starts
@@ -13,7 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use craft_platform::clipboard::{BITMAP, Clipboard, EPS, PDF, SVG, SystemClipboard};
+use craft_platform::clipboard::{BITMAP, Clipboard, EPS, Flavor, PDF, PNG, SVG, SystemClipboard};
+use designcraft_engine::cmd::ClipboardFormats;
 use designcraft_ui_egui::ClipboardImage;
 
 /// The largest image file Paste reads from a copied file list, in bytes.
@@ -29,6 +31,26 @@ pub struct SystemClip(Rc<RefCell<Clipboard>>);
 impl SystemClip {
     pub fn new() -> Self {
         Self(Rc::new(RefCell::new(Clipboard::new(SystemClipboard::new()))))
+    }
+
+    /// Replace the clipboard's contents with `formats`, best first (PDF, PNG, text), in one write.
+    pub fn write(&self, formats: ClipboardFormats) {
+        let ClipboardFormats { pdf, png, text } = formats;
+        let flavors: Vec<Flavor> = [pdf.map(|pdf| Flavor::new(PDF, pdf)), png.map(|png| Flavor::new(PNG, png)), text.as_deref().map(Flavor::text)]
+            .into_iter()
+            .flatten()
+            .collect();
+        if flavors.is_empty() {
+            return;
+        }
+        if let Err(e) = self.0.borrow_mut().write(&flavors) {
+            log::warn!("clipboard: the copy could not be written: {e}");
+        }
+    }
+
+    /// Nothing was copied since the last [`write`](Self::write), here or in another app.
+    pub fn holds_ours(&self) -> bool {
+        self.0.borrow_mut().holds_ours()
     }
 
     /// The clipboard's text, `None` when it holds none.
@@ -128,12 +150,6 @@ fn within<T: Send + 'static>(busy: &'static AtomicBool, wait: Duration, read: im
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => None,
     }
-}
-
-/// The general pasteboard's change count, which AppKit raises with every copy.
-#[cfg(target_os = "macos")]
-pub fn change_count() -> Option<i64> {
-    i64::try_from(objc2_app_kit::NSPasteboard::generalPasteboard().changeCount()).ok()
 }
 
 /// The first of `paths` that is an image file no larger than [`MAX_FILE_BYTES`], with its name.

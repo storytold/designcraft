@@ -1,0 +1,246 @@
+//! What Copy of objects puts on the system clipboard for other apps: a PDF of the objects on a
+//! page cropped to them (vector apps such as VectorCraft read it as editable objects), a PNG
+//! picture of them (raster apps), and their stories' text when they hold any.
+
+use std::sync::Arc;
+
+use designcraft_compose::Cache;
+use designcraft_doc::{Document, SpreadRef};
+use designcraft_geom::{Affine, Rect};
+
+use crate::Session;
+
+/// The system clipboard's formats for one copy, best first: PDF, PNG, text.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ClipboardFormats {
+    pub pdf: Option<Vec<u8>>,
+    pub png: Option<Vec<u8>>,
+    pub text: Option<String>,
+}
+
+/// The objects the last copy took, with what rendering them needs. It can move to another
+/// thread, where [`formats`](Self::formats) makes the clipboard formats without the session.
+pub struct CopiedObjects {
+    clip: Arc<Document>,
+    cache: Arc<Cache>,
+}
+
+/// The objects the last copy took; `None` when the last copy was text or nothing was copied.
+pub fn copied_objects(s: &Session) -> Option<CopiedObjects> {
+    if s.text_clipboard.is_some() {
+        return None;
+    }
+    Some(CopiedObjects { clip: s.clipboard.clone()?, cache: s.cache.clone() })
+}
+
+impl CopiedObjects {
+    /// The copied text frames' stories, one paragraph each; `None` when none has text.
+    pub fn text(&self) -> Option<String> {
+        copied_text(&self.clip)
+    }
+
+    /// The PDF, the PNG and the text. Rendering takes a while for many objects or large ones.
+    pub fn formats(&self) -> ClipboardFormats {
+        // Compositions made here stay here: the session's cache is only read.
+        let cache = Cache::over(self.cache.clone());
+        ClipboardFormats { pdf: pdf(&self.clip, &cache), png: png(&self.clip, &cache), text: self.text() }
+    }
+}
+
+/// Plain text of the copied text frames' stories (the clipping's spread 0), `None` when none has
+/// text.
+pub(super) fn copied_text(clip: &Document) -> Option<String> {
+    let mut stories = Vec::new();
+    for it in clip.spreads.first().into_iter().flat_map(|sp| sp.items.iter()) {
+        it.walk(&mut |i| {
+            if let Some(tf) = i.text_frame()
+                && !stories.contains(&tf.story)
+            {
+                stories.push(tf.story);
+            }
+        });
+    }
+    let text = stories.iter().filter_map(|id| clip.story(*id)).map(super::plain).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
+    Some(text).filter(|t| !t.is_empty())
+}
+
+/// The visible bounds of the copied items (spread 0's); `None` with nothing copied or no area.
+fn copied_bounds(clip: &Document) -> Option<Rect> {
+    clip.spreads.first()?.items.iter().map(|it| it.visible_bounds()).reduce(|a, b| a.union(b)).filter(|b| b.width() > 0.0 && b.height() > 0.0)
+}
+
+/// The clipping as a one-page document: the page is the copied items' visible bounds, and the
+/// items are moved onto it. No parent page, so only the copied items show.
+fn cropped(clip: &Document) -> Option<Document> {
+    let bounds = copied_bounds(clip)?;
+    let first = clip.spreads.first()?;
+    let source = first.pages.first()?;
+    let page = designcraft_doc::Page {
+        x: 0.0,
+        width: bounds.width(),
+        height: bounds.height(),
+        parent: None,
+        side: designcraft_doc::PageSide::Single,
+        overridden: Vec::new(),
+        guides: Vec::new(),
+        transition: None,
+        view_rotation: 0,
+        liquid: Default::default(),
+        ..source.clone()
+    };
+    let to_page = Affine::translate(-bounds.origin().to_vec2());
+    let items: Vec<Arc<designcraft_doc::Item>> =
+        first.items.iter().map(|it| Arc::new(designcraft_doc::Item { xf: to_page * it.xf, ..(**it).clone() })).collect();
+    let spread = designcraft_doc::Spread { pages: vec![page], items: items.into(), parent: None, ..(**first).clone() };
+    let mut d = clip.clone();
+    d.spreads = vec![Arc::new(spread)];
+    Some(d)
+}
+
+/// A one-page PDF of the copied objects, the page cropped to them, written as File › Export PDF
+/// writes pages: shapes and text stay vectors.
+fn pdf(clip: &Document, cache: &Cache) -> Option<Vec<u8>> {
+    let page = cropped(clip)?;
+    match crate::cmd::print_pdf(&page, cache, &designcraft_pdf::PdfOptions::default(), None) {
+        Ok(r) => Some(r.bytes).filter(|b| !b.is_empty()),
+        Err(e) => {
+            log::warn!("the copied objects' PDF: {e}");
+            None
+        }
+    }
+}
+
+/// Pixels per point of [`png`]'s picture: 300 ppi, lowered only to stay within [`png_size`]'s
+/// limits, never cropped.
+const PNG_SCALE: f64 = 300.0 / 72.0;
+
+/// The picture's size in pixels for items with `bounds`, and the scale: 300 ppi, scaled down to
+/// the renderer's longest side and to the pixels DesignCraft's own Paste takes
+/// ([`MAX_PASTED_PIXELS`](crate::cmd::MAX_PASTED_PIXELS)).
+fn png_size(bounds: Rect) -> Option<(u32, u32, f64)> {
+    let (bw, bh) = (bounds.width().max(1.0), bounds.height().max(1.0));
+    // A touch under the budget's square root, so rounding the sides up never crosses it.
+    let budget = (crate::cmd::MAX_PASTED_PIXELS as f64 / (bw * bh)).sqrt() * 0.999;
+    let scale = PNG_SCALE.min(f64::from(designcraft_render::MAX_SIDE) / bw.max(bh)).min(budget);
+    let w = (bounds.width() * scale).round().max(1.0) as u32;
+    let h = (bounds.height() * scale).round().max(1.0) as u32;
+    (u64::from(w) * u64::from(h) <= crate::cmd::MAX_PASTED_PIXELS).then_some((w, h, scale))
+}
+
+/// A PNG picture of the copied objects on a transparent background, cropped to their visible
+/// bounds wherever they sit on their spread (on a facing page too).
+fn png(clip: &Document, cache: &Cache) -> Option<Vec<u8>> {
+    let bounds = copied_bounds(clip)?;
+    let (w, h, scale) = png_size(bounds)?;
+    let view = Affine::scale(scale) * Affine::translate(-bounds.origin().to_vec2());
+    // No paper: the page's white would hide where the objects are transparent.
+    let opts = designcraft_render::RenderOptions { printing_only: true, background: None, paper: false, ..Default::default() };
+    let placed = [designcraft_render::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }];
+    let img = designcraft_render::Renderer::new().render(clip, cache, &placed, (w, h), view, &opts);
+    Some(img.to_png()).filter(|png| !png.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn copy(s: &mut Session, id: &serde_json::Value) -> CopiedObjects {
+        s.execute("selection.set", &json!({"ids": [id]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        copied_objects(s).expect("objects were copied")
+    }
+
+    fn black_square(s: &mut Session, rect: serde_json::Value) -> serde_json::Value {
+        let id = s.execute("frame.create", &json!({"rect": rect})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"ids": [id], "swatch": "[Black]"})).unwrap();
+        id
+    }
+
+    fn png_pixels(png: &[u8]) -> image::RgbaImage {
+        image::load_from_memory(png).expect("a valid PNG").to_rgba8()
+    }
+
+    #[test]
+    fn the_pdf_is_one_page_the_size_of_the_copied_items_with_their_shapes_as_vectors() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = black_square(&mut s, json!([100, 150, 140, 210]));
+        let pdf = copy(&mut s, &id).formats().pdf.expect("a PDF");
+        let doc = hayro_syntax::Pdf::new(pdf).expect("a valid PDF");
+        let pages = doc.pages();
+        assert_eq!(pages.len(), 1);
+        let mb = pages[0].media_box();
+        let (w, h) = (mb.x1 - mb.x0, mb.y1 - mb.y0);
+        assert!((w - 40.0).abs() < 0.01 && (h - 60.0).abs() < 0.01, "{w} x {h}");
+        let content = String::from_utf8_lossy(pages[0].page_stream().expect("page content")).into_owned();
+        // The square is a filled path, not a picture.
+        assert!(content.contains(" re") || content.contains(" l"), "{content}");
+        assert!(content.contains('f'), "{content}");
+        assert!(!content.contains(" Do"), "no image is drawn: {content}");
+    }
+
+    #[test]
+    fn the_pdf_crops_to_a_text_frame_and_keeps_its_text_as_text() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [72, 72, 272, 132], "content": "text", "text": "Hello"})).unwrap()["id"].clone();
+        let formats = copy(&mut s, &id).formats();
+        assert_eq!(formats.text.as_deref(), Some("Hello"));
+        let doc = hayro_syntax::Pdf::new(formats.pdf.expect("a PDF")).expect("a valid PDF");
+        let pages = doc.pages();
+        let mb = pages[0].media_box();
+        let (w, h) = (mb.x1 - mb.x0, mb.y1 - mb.y0);
+        assert!((w - 200.0).abs() < 0.01 && (h - 60.0).abs() < 0.01, "{w} x {h}");
+        let content = String::from_utf8_lossy(pages[0].page_stream().expect("page content")).into_owned();
+        assert!(content.contains("Tj") || content.contains("TJ"), "text is shown as text: {content}");
+    }
+
+    #[test]
+    fn shapes_alone_have_no_text() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = black_square(&mut s, json!([10, 10, 60, 60]));
+        assert_eq!(copy(&mut s, &id).text(), None);
+        // A text copy afterwards is no object copy.
+        let story = s.execute("frame.create", &json!({"rect": [72, 72, 272, 132], "content": "text", "text": "Hello"})).unwrap()["story"].clone();
+        s.execute("text.select", &json!({"story": story, "anchor": 0, "focus": 5})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        assert!(copied_objects(&s).is_none());
+    }
+
+    #[test]
+    fn the_png_is_cropped_to_the_items_at_300_ppi_wherever_they_sit_on_their_spread() {
+        let mut s = Session::new();
+        assert!(copied_objects(&s).is_none(), "nothing copied yet");
+        s.execute("file.new", &json!({"pages": 4, "facingPages": true})).unwrap();
+        // On the right-hand page of a facing spread: outside page 0's own rectangle.
+        let w = s.doc().unwrap().doc.settings.page_width;
+        let id = s.execute("frame.create", &json!({"spread": 1, "rect": [w + 36.0, 36.0, w + 72.0, 72.0]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"ids": [id], "swatch": "[Black]"})).unwrap();
+        let text = s
+            .execute("frame.create", &json!({"spread": 1, "rect": [w + 36.0, 100.0, w + 72.0, 136.0], "content": "text", "text": "."}))
+            .unwrap()["id"]
+            .clone();
+        s.execute("selection.set", &json!({"ids": [id, text]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        let img = png_pixels(&copied_objects(&s).unwrap().formats().png.expect("a PNG"));
+        let side = (36.0 * PNG_SCALE).round() as u32;
+        assert_eq!((img.width(), img.height()), (side, (100.0 * PNG_SCALE).round() as u32));
+        let px = img.get_pixel(side / 2, side / 2);
+        assert!(px[3] > 200 && px[0] < 50, "the fill shows: {px:?}");
+        // The text frame has no fill: no page paper behind it.
+        assert_eq!(img.get_pixel(side - 1, img.height() - 1)[3], 0, "transparent where nothing is drawn");
+    }
+
+    #[test]
+    fn a_huge_selection_scales_down_to_the_pixel_budget_instead_of_failing() {
+        let (w, h, scale) = png_size(Rect::new(0.0, 0.0, 6000.0, 6000.0)).expect("a size");
+        assert!(scale < PNG_SCALE);
+        assert!(u64::from(w) * u64::from(h) <= crate::cmd::MAX_PASTED_PIXELS, "{w} x {h}");
+        // A long thin one stays within the renderer's longest side.
+        let (w, h, _) = png_size(Rect::new(0.0, 0.0, 100_000.0, 10.0)).expect("a size");
+        assert!(w <= designcraft_render::MAX_SIDE && h >= 1, "{w} x {h}");
+    }
+}

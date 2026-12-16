@@ -55,7 +55,7 @@ fn copy_text(s: &mut Session) -> Result<Option<String>> {
     let slice = story.extract(t.range());
     // A selection of only markers (a footnote's or endnote's reference, a page number marker) has no plain text. The
     // system clipboard still needs some, or Paste never comes back to paste this copy: U+FFFC (object replacement
-    // character), as for copied objects with no text.
+    // character).
     let text = Some(plain(&slice)).filter(|t| !t.is_empty() || slice.text.is_empty()).unwrap_or_else(|| '\u{FFFC}'.to_string());
     // Anchored text frames take their stories along, and graphics their files.
     let source = text_source(&st.doc, &slice);
@@ -95,40 +95,15 @@ fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::St
     d.adopt_anchored_from(slice, src);
 }
 
-/// Plain text for the system clipboard after copying objects: the copied text frames' stories,
-/// or U+FFFC (object replacement character) when none has text. Paste reads it back as "the
-/// copied objects", not as text.
-pub fn copied_objects_text(s: &Session) -> String {
-    let Some(clip) = &s.clipboard else { return '\u{FFFC}'.to_string() };
-    let mut stories = Vec::new();
-    for it in clip.spreads.first().into_iter().flat_map(|sp| sp.items.iter()) {
-        it.walk(&mut |i| {
-            if let Some(tf) = i.text_frame()
-                && !stories.contains(&tf.story)
-            {
-                stories.push(tf.story);
-            }
-        });
-    }
-    let text = stories.iter().filter_map(|id| clip.story(*id)).map(plain).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
-    if text.is_empty() { '\u{FFFC}'.to_string() } else { text }
-}
-
-/// `text` (the system clipboard's) is what the last copy put there: objects were copied last and
-/// it is their placeholder, so Paste stands for the copied objects.
-fn is_objects_placeholder(s: &Session, text: &str) -> bool {
-    s.text_clipboard.is_none() && s.clipboard.is_some() && text.replace("\r\n", "\n") == copied_objects_text(s).replace("\r\n", "\n")
-}
-
 /// Paste text at the insertion point: the formatted copy when the system clipboard still holds
 /// what was copied here (or `formatted` is forced), else plain text in the insertion format.
-/// With `formatted`, objects copied last paste as anchored objects when `text` is absent or their
-/// placeholder; other text was copied in another app since. Objects pasted into a table cell
-/// paste as their placeholder text.
+/// With `formatted`, objects copied last paste as anchored objects when `text` is absent (the
+/// system clipboard still holds their copy); other text was copied in another app since. Objects
+/// pasted into a table cell paste as their stories' text.
 fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<Value> {
     let t = s.doc()?.selection.text.ok_or_else(|| super::bad("edit.paste", "no insertion point"))?;
     let clip = s.text_clipboard.clone();
-    let own = formatted && clip.is_none() && s.clipboard.is_some() && text.as_deref().is_none_or(|x| is_objects_placeholder(s, x));
+    let own = formatted && clip.is_none() && s.clipboard.is_some() && text.is_none();
     if own
         && t.cell.is_none()
         && let Some(items) = s.clipboard.clone()
@@ -183,8 +158,7 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
             Ok(json!({"pos": end, "formatted": true}))
         });
     }
-    // U+FFFC stands for objects with no text.
-    let text = if own { Some(copied_objects_text(s)).filter(|m| m != "\u{FFFC}") } else { text };
+    let text = if own { s.clipboard.as_deref().and_then(copy_formats::copied_text) } else { text };
     let text = text.or_else(|| clip.map(|(_, p, _)| p)).ok_or_else(|| super::bad("edit.paste", "clipboard is empty"))?;
     let text = outside_text(&text)?;
     s.execute("text.insert", &json!({"text": text, "raw": true}))
@@ -506,7 +480,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste",
             ["Edit"],
             Some("Cmd+V"),
-            "{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (pastes it unless it is what was copied here; with no insertion point it becomes a new text frame), at?: [x, y] (spread coords: the new text frame's centre)}",
+            "{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out while it still holds an object copy made here; formatted when it is the text copied here; with no insertion point it becomes a new text frame), at?: [x, y] (spread coords: the new text frame's centre)}",
             // The system clipboard may hold text from another app, so Paste is always available.
             has_doc,
             |s, p| {
@@ -514,8 +488,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 if s.doc()?.selection.text.is_some() {
                     return paste_text(s, text.map(str::to_string), true);
                 }
-                // The placeholder of an object copy pastes the copied objects.
-                if let Some(text) = text.filter(|t| !is_objects_placeholder(s, t)) {
+                // No text: the system clipboard still holds the object copy (the caller leaves it out then).
+                if let Some(text) = text {
                     // What our own text copy put on the clipboard keeps its formatting.
                     let clip = s.text_clipboard.clone().filter(|(_, plain, _)| text.replace("\r\n", "\n") == *plain);
                     return paste_text_frame(s, p, text, clip.as_ref().map(|(slice, _, source)| (&**slice, &**source)));
@@ -703,6 +677,9 @@ fn graphic_alone(frame: &designcraft_doc::Item, g: &designcraft_doc::Graphic, pa
     });
     it
 }
+
+mod copy_formats;
+pub use copy_formats::{ClipboardFormats, CopiedObjects, copied_objects};
 
 #[cfg(test)]
 mod object_cut_clipboard_tests;

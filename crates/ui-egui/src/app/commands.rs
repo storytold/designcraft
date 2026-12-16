@@ -54,31 +54,8 @@ impl DesignApp {
         }
         match &r {
             Err(e) => self.status(e.clone()),
-            // Copied text goes to the system clipboard too, whichever way Copy was chosen.
-            Ok(v) if system_clipboard && matches!(id, "edit.copy" | "edit.cut") => {
-                let text = match v.get("text").and_then(Value::as_str) {
-                    Some(t) => {
-                        self.object_clip_text = None;
-                        self.object_clip_change = None;
-                        Some(t.to_string())
-                    }
-                    None if !self.native_menu => {
-                        self.object_clip_text = Some(designcraft_engine::cmd::copied_objects_text(&self.session));
-                        self.object_clip_change = None;
-                        self.object_clip_text.clone()
-                    }
-                    None => {
-                        // Empty text counts as no text, as Paste reads it.
-                        self.object_clip_text = self.services.clipboard_text.as_mut().and_then(|f| f()).filter(|t| !t.is_empty());
-                        self.object_clip_change = self.services.clipboard_change.as_mut().and_then(|f| f());
-                        None
-                    }
-                };
-                if let (Some(t), Some(ctx)) = (text, &self.egui_ctx) {
-                    ctx.copy_text(t);
-                    ctx.request_repaint();
-                }
-            }
+            // What was copied goes to the system clipboard too, whichever way Copy was chosen.
+            Ok(v) if system_clipboard && matches!(id, "edit.copy" | "edit.cut") => self.copy_to_system_clipboard(v),
             Ok(_) => {}
         }
         if r.is_ok() && matches!(id, "file.open" | "file.openIdml" | "file.openBytes") {

@@ -1,3 +1,5 @@
+use designcraft_engine::cmd::ClipboardFormats;
+
 use super::{DesignApp, Value, canvas, json};
 use crate::services::{CLIPBOARD_WAIT, ClipboardImage};
 
@@ -21,15 +23,22 @@ fn is_bare_address(text: &str) -> bool {
 }
 
 impl DesignApp {
-    /// Paste without the clipboard's text (a menu, not the paste keys): read it here. With no
-    /// insertion point, text that doesn't stand for copied objects becomes a new text frame
-    /// centered in the view, and an image on the clipboard (when there is no text, or the text is
-    /// only an address) becomes a placed image, unless nothing was copied to the clipboard since
-    /// objects were last copied here.
+    /// Paste from the system clipboard. While it still holds the objects copied here, Paste
+    /// pastes those objects. Otherwise, without the clipboard's text (a menu, not the paste keys),
+    /// it is read here; with no insertion point, text becomes a new text frame centered in the
+    /// view, and an image on the clipboard (when there is no text, or the text is only an
+    /// address) becomes a placed image.
     pub(super) fn with_system_clipboard(&mut self, id: &str, mut params: Value) -> Pasted {
         let started = web_time::Instant::now();
         let typing = self.session.active().is_some_and(|d| d.selection.text.is_some());
         if !matches!(id, "edit.paste" | "edit.pasteWithoutFormatting") || !(typing || id == "edit.paste") {
+            return Pasted::Params(params);
+        }
+        // The copied objects themselves, not their text, PDF or picture.
+        if self.holds_copied_objects() {
+            if let Some(o) = params.as_object_mut() {
+                o.remove("text");
+            }
             return Pasted::Params(params);
         }
         // Empty text counts as no text, so an image beside it still pastes.
@@ -39,27 +48,11 @@ impl DesignApp {
         {
             o.insert("text".into(), Value::String(text));
         }
-        let unchanged = self.clipboard_unchanged_since_object_copy();
-        // Still what an object copy put there: paste those objects, not the placeholder text.
-        let norm = |t: &str| t.replace("\r\n", "\n");
-        let ours = unchanged
-            && self
-                .object_clip_text
-                .as_ref()
-                .is_some_and(|copied| params.get("text").and_then(Value::as_str).is_some_and(|t| norm(t) == norm(copied)));
-        if ours && let Some(o) = params.as_object_mut() {
-            o.remove("text");
-        }
-        let text = params.get("text").and_then(Value::as_str);
-        let copied_here =
-            text.is_none() && self.session.clipboard.is_some() && self.object_clip_text.is_none() && self.object_clip_change.is_some() && unchanged;
         // SVG under its own type beats the text beside it: it pastes as paths (the markup takes the
         // text's place). One wait covers all of Paste's clipboard reads.
         let left = || CLIPBOARD_WAIT.saturating_sub(started.elapsed());
         if !typing
             && id == "edit.paste"
-            && !ours
-            && !copied_here
             && let Some(svg) = self.services.clipboard_svg.as_mut().and_then(|f| f(left()))
             && let Some(o) = params.as_object_mut()
         {
@@ -69,8 +62,6 @@ impl DesignApp {
         // word processors put a PDF beside the text they copy, and that text pastes as text.
         let text = params.get("text").and_then(Value::as_str);
         if !typing
-            && !ours
-            && !copied_here
             && text.is_none_or(|t| t.trim().is_empty() || is_bare_address(t))
             && let Some(image) = self.services.clipboard_image.as_mut().and_then(|f| f(left()))
         {
@@ -88,23 +79,93 @@ impl DesignApp {
         Pasted::Params(params)
     }
 
-    /// Nothing was copied to the clipboard since objects were copied here (native menu, where
-    /// the system raises a change count with every copy).
-    fn clipboard_unchanged_since_object_copy(&mut self) -> bool {
-        match self.object_clip_change {
-            Some(at_copy) => self.services.clipboard_change.as_mut().and_then(|f| f()) == Some(at_copy),
-            None => true,
+    /// The system clipboard still holds the objects copied here last (nothing was copied since,
+    /// here or in another app), or their formats are still being made.
+    fn holds_copied_objects(&mut self) -> bool {
+        if self.session.text_clipboard.is_some() || self.session.clipboard.is_none() {
+            return false;
+        }
+        self.copying.is_some() || self.services.clipboard_holds_ours.as_mut().is_some_and(|ours| ours())
+    }
+
+    /// Put what `edit.copy` or `edit.cut` copied (`copied`, the command's result) on the system
+    /// clipboard: copied text at once; copied objects as PDF, PNG and their stories' text, made on
+    /// a worker thread and written when they arrive ([`Self::poll_copy`]).
+    pub(super) fn copy_to_system_clipboard(&mut self, copied: &Value) {
+        if self.services.clipboard_write.is_none() {
+            return;
+        }
+        // A copy still being made is replaced by this one.
+        self.copying = None;
+        if let Some(text) = copied.get("text").and_then(Value::as_str) {
+            self.write_clipboard(ClipboardFormats { text: Some(text.to_string()), ..Default::default() });
+            return;
+        }
+        let Some(objects) = designcraft_engine::cmd::copied_objects(&self.session) else { return };
+        // The web has no threads, and its clipboard takes text only.
+        #[cfg(target_arch = "wasm32")]
+        self.write_clipboard(ClipboardFormats { text: objects.text(), ..Default::default() });
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (send, made) = std::sync::mpsc::channel();
+            let wake = self.egui_ctx.clone();
+            let spawned = std::thread::Builder::new().name("designcraft-copy".into()).spawn(move || {
+                let formats = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| objects.formats()))
+                    .unwrap_or_else(|_| ClipboardFormats { text: objects.text(), ..Default::default() });
+                // A later copy may have replaced this one: nobody to tell then.
+                let _ = send.send(formats);
+                if let Some(ctx) = wake {
+                    ctx.request_repaint();
+                }
+            });
+            match spawned {
+                Ok(_) => self.copying = Some(made),
+                Err(e) => {
+                    log::warn!("copying to the system clipboard without a thread: {e}");
+                    if let Some(objects) = designcraft_engine::cmd::copied_objects(&self.session) {
+                        self.write_clipboard(objects.formats());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Write the copied objects' formats to the system clipboard once the worker has made them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn poll_copy(&mut self) {
+        let Some(made) = &self.copying else { return };
+        match made.try_recv() {
+            Ok(formats) => {
+                self.copying = None;
+                self.write_clipboard(formats);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.copying = None,
+        }
+    }
+
+    /// Wait for the copied objects' formats and write them (tests).
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn finish_copy(&mut self) {
+        if let Some(formats) = self.copying.take().and_then(|made| made.recv().ok()) {
+            self.write_clipboard(formats);
+        }
+    }
+
+    fn write_clipboard(&mut self, formats: ClipboardFormats) {
+        if let Some(write) = self.services.clipboard_write.as_mut() {
+            write(formats);
         }
     }
 
     /// Paste an image from the system clipboard as a placed image (`edit.pasteImage`), centered
-    /// in the view or in the selected empty frame. Text being edited takes no image. An image the
-    /// clipboard held before objects were copied here (native menu) is not pasted: the menu's
-    /// Paste pastes those objects.
+    /// in the view or in the selected empty frame. Text being edited takes no image. The picture
+    /// of objects copied here (the paste keys deliver it when the copy has no text) pastes those
+    /// objects instead.
     pub(crate) fn paste_clipboard_image(&mut self, image: ClipboardImage) -> Result<Value, String> {
         let user = !self.in_control && !self.control_input_frame.load(std::sync::atomic::Ordering::Relaxed);
-        if user && self.session.clipboard.is_some() && self.object_clip_change.is_some() && self.clipboard_unchanged_since_object_copy() {
-            return Ok(Value::Null);
+        if user && self.holds_copied_objects() {
+            return self.run("edit.paste", json!({}));
         }
         let typing = self.session.active().is_some_and(|d| d.selection.text.is_some());
         let file = if typing {

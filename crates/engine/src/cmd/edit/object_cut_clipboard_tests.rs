@@ -37,7 +37,7 @@ fn object_cut_replaces_old_text_copy_at_a_body_caret_and_survives_undo_redo() {
     assert_eq!(s.doc().unwrap().doc, after_cut);
 
     s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
-    // Native Paste removes its unchanged U+FFFC clipboard marker before engine execution.
+    // The system clipboard still holds the cut: Paste comes without its text.
     s.execute("edit.paste", &json!({})).unwrap();
     let after_paste = s.doc().unwrap().doc.clone();
     let list = s.execute("anchored.list", &json!({"story": target.0})).unwrap();

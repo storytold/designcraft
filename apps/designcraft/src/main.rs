@@ -271,9 +271,15 @@ fn services() -> Services {
             let clip = clip.clone();
             move |wait| clip.svg(wait)
         })),
-        clipboard_image: Some(Box::new(move |wait| clip.image(wait))),
-        #[cfg(target_os = "macos")]
-        clipboard_change: Some(Box::new(clipboard::change_count)),
+        clipboard_image: Some(Box::new({
+            let clip = clip.clone();
+            move |wait| clip.image(wait)
+        })),
+        clipboard_write: Some(Box::new({
+            let clip = clip.clone();
+            move |formats| clip.write(formats)
+        })),
+        clipboard_holds_ours: Some(Box::new(move || clip.holds_ours())),
         #[cfg(target_os = "macos")]
         pointer: Some(Box::new(pointer::screen_position)),
         open_in_background: true,
