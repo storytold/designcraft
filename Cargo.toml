@@ -32,6 +32,7 @@ craft-svg = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e
 craft-xml = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264", version = "=0.1.0" }
 craft-rtf = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264", version = "=0.1.0" }
 craft-xlsx = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264", version = "=0.1.0" }
+craft-ods = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264", version = "=0.1.0" }
 craft-xls = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264", version = "=0.1.0" }
 craft-docx = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264", version = "=0.1.0" }
 craft-markdown = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264", version = "=0.1.0" }
@@ -45,7 +46,7 @@ craft-opc = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e
 craft-pptx = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264", version = "=0.1.0" }
 # Shared keyboard bindings: chords, overrides, conflicts, key matching. On the next pin, so the framework's Keyboard
 # Shortcuts dialog (craft-menu) edits the same `Keymap` type the app dispatches from.
-craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264", version = "=0.1.0", features = ["egui"] }
+craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264", version = "=0.1.0" }
 craft-menu = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264" }
 # Separations, ink coverage and the ink manager; same revision as craft-pdf and the krilla patch.
 craft-prepress = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264", version = "=0.1.0", features = ["flatten"] }
@@ -85,6 +86,7 @@ proptest = "1"
 rayon = "1"
 unicode-bidi = "0.3"
 unicode-script = "0.5"
+unicode_names2 = { version = "3.1", default-features = false }
 unicode-bidi-mirroring = "0.4"
 unicode-segmentation = "1"
 unicode-properties = { version = "0.1.4", default-features = false, features = ["general-category"] }

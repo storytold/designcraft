@@ -15,6 +15,23 @@ Read/Write: **✓** supported · **~** partial · **✗** missing · **—** InD
 Weight: what share of an InDesign professional's file traffic the format carries (used for the
 score below).
 
+Entire Book TOC scope is saved with each table in `tocs` and needs no newer reader: a reader that predates `tocs` sees no table of contents at all, so it can't regenerate a book table from one document. IDML TOC styles, both saved TOC styles and the per-table styles marked `designcraft.generatedTocStyle`, retain `IncludeBookDocuments` as an optional interchange preference while importing with Current Document execution. Explicit Entire Book scope exports true; otherwise the imported preference is preserved, defaulting to false. The preference survives native Save/reopen without raising the native version requirement; Book-wide execution still requires an open Book and bounded stabilization.
+TOC PDF bookmark generation remains available for Current Document scope. Entire Book generation
+rejects that option because chapter-local destinations cannot be represented as bookmarks in the
+TOC document; IDML retains the IncludeBookDocuments preference and bookmark option without
+automatically activating Book execution on import.
+Books retain their existing JSON manifest structure. The optional `numberingNeedsUpdate` boolean
+defaults to false when absent; a reorder, or a Generate or Update of the Entire Book table in an
+open TOC document, sets it until Update Numbering or a saved stable Book TOC refresh succeeds. Old documents
+and Books load without migration. A successful Book TOC refresh also saves a bounded,
+versioned semantic `tocState` checkpoint in the `.dcbook` manifest. Freshness is recomputed from
+current sources and a scratch formatting/layout pass; the checkpoint records provenance so even
+identity/configuration changes producing identical text are detected. Missing/unknown checkpoints
+require one explicit Book refresh before exporting a Book containing an Entire Book TOC. Current
+Document TOCs and TOC styles need no migration. Active Generate/Update
+retains confirmation in the session until normal Save validates the saved model and current sources;
+unsaved adoption never publishes disk freshness.
+
 ## Documents and interchange
 
 | Format | Ext | InDesign | DesignCraft read | DesignCraft write | Fidelity / tests | Weight |
@@ -53,7 +70,7 @@ layer survive interchange; literal XML and round-trip tests are in
 
 | Format | Ext | InDesign | DesignCraft | Fidelity / tests | Weight |
 |---|---|---|---|---|---|
-| PDF (print) | `.pdf` | ✓ all presets, PDF/X-1a/3/4, PDF/A, PDF/UA | ✓ krilla: real text with subset fonts, DeviceCMYK/RGB, spot Separations, bleed/slug, marks, spreads, Compression per image class (craft-pdf's settings model: bicubic, average or subsample downsampling above a resolution, JPEG Image Quality or ZIP; colour, greyscale, monochrome; opaque CMYK rasters as CMYK JPEG when the colour class's compression is JPEG), Output colour conversion to a CMYK destination (Convert to Destination / Preserve Numbers; the destination is the blending space and, in PDF/X, the output intent; placed PDF and SVG content keeps its own colours, with a warning), remembered settings (#196); **PDF/X-4** with output intent and a validator (#223, #200); **PDF/A-2b**; tagged PDF; **PDF/X-1a:2003** flattened in its inks by craft-prepress | 53 tests in `crates/pdf`; no PDF/X-3; no presets / `.joboptions`; no external validator (veraPDF / callas) in CI | 18% |
+| PDF (print) | `.pdf` | ✓ all presets, PDF/X-1a/3/4, PDF/A, PDF/UA | ✓ krilla: real text with subset fonts, DeviceCMYK/RGB, spot Separations, bleed/slug, marks, spreads, Compression per image class (craft-pdf's settings model: bicubic, average or subsample downsampling above a resolution, JPEG Image Quality or ZIP; colour, greyscale, monochrome; opaque CMYK rasters as CMYK JPEG when the colour class's compression is JPEG), Output colour conversion to a CMYK destination (Convert to Destination / Preserve Numbers; the destination is the blending space and, in PDF/X, the output intent; placed PDF and SVG content keeps its own colours, with a warning) or to sRGB (Screen and Email: no DeviceCMYK, no inks and no CMYK profile in the file, except what placed PDF and SVG content brings), remembered settings (#196); **PDF/X-4** with output intent and a validator (#223, #200); **PDF/A-2b**; tagged PDF; **PDF/X-1a:2003** flattened in its inks by craft-prepress | 53 tests in `crates/pdf`; no PDF/X-3; no presets / `.joboptions`; no external validator (veraPDF / callas) in CI | 18% |
 | PDF (interactive) | `.pdf` | ✓ | ✓ links, bookmarks, buttons, AcroForm fields, page transitions, object states | | 2% |
 | JPEG / PNG | `.jpg`, `.png` | ✓ | PNG from the UI; JPEG from the CLI only | no resolution / colour space options dialog for JPEG | 3% |
 | EPUB reflowable | `.epub` | ✓ | ✓ stories in article order, tables, footnotes and endnotes, CSS from styles, images, nav | the cover is the first page, or a PNG or JPEG file named in EPUB Export Options (#1934) | 2% |
@@ -90,6 +107,7 @@ external PDF/X certification.
 | Word | `.docx` | ✓ styles, footnotes, tables, track changes, options | ✓ styles by name, footnotes, tables, tabs, breaks, moved text (#257), bullets and numbering from `numbering.xml` (#626; levels become list levels, parent numbers in a label level references), style mapping and conflicts | `.doc` not supported (InDesign reads it) | 2% |
 | RTF | `.rtf` | ✓ | ✓ | | <1% |
 | Excel | `.xlsx`, `.xls` | ✓ | ~ `.xlsx` and `.xls` first sheet's used range | cached numbers keep their precision and formula strings stay text; no sheet/range options; encrypted and BIFF5 `.xls` return an error | <1% |
+| OpenDocument Spreadsheet | `.ods` | ✗ | ~ `.ods` first sheet's used range | cell values, repeated cells and merged cells; a sheet over 1000 columns, 10,000 rows or 100,000 cells is placed in part with a warning, and one too large to read returns an error; password-protected files return an error; no sheet/range options | <1% |
 | Plain text | `.txt` | ✓ | ✓ | | <1% |
 | Markdown | `.md`, `.markdown` | ✗ | ✓ through craft-markdown (WordCraft's reader): ATX and setext headings, emphasis, strikethrough, code, lists, block quotes and GitHub pipe tables become styles and tables, with the Word file's style mapping and conflicts (#77) | images other than `data:` URIs come in as their alt text, `data:` pictures are not imported (the import warns); link targets are dropped, the linked text stays (the import warns); tables past craft-markdown's size limits are cut (the import warns); thematic breaks (`---`) are dropped without a warning; footnotes stay text | <1% |
 | InDesign Tagged Text | `.txt` | ✓ | ✓ import and export | | <1% |

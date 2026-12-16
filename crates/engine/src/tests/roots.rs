@@ -73,9 +73,9 @@ fn idml_links_are_read_through_the_roots() {
     let idml = base64_idml(&mut s);
     let linked = |doc: &designcraft_doc::Document| doc.assets.values().filter(|a| !a.data.is_empty()).count();
     let package = base.join("outside/x.idml");
-    let unconfined = cmd::interchange::import_idml_confined(&idml, Some(&package)).unwrap();
+    let unconfined = cmd::interchange::import_idml_confined(&idml, Some(&package), 0).unwrap();
     assert_eq!(linked(&unconfined), 1, "without roots the link is followed");
-    let confined = confine(Some(&roots), || cmd::interchange::import_idml_confined(&idml, Some(&package))).unwrap();
+    let confined = confine(Some(&roots), || cmd::interchange::import_idml_confined(&idml, Some(&package), 0)).unwrap();
     assert_eq!(linked(&confined), 0, "with roots a link outside the read root is not read");
     // The same through the commands that open or place a package.
     let b64 = cmd::base64_encode(&idml);

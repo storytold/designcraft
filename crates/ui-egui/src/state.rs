@@ -3,13 +3,22 @@ use super::render_worker;
 use super::{Deserialize, Point, Serialize, SnapView, Unit, canvas, dialogs, page_history, panels, prefs, separations, story_editor, theme};
 
 /// Context captured before any host file-picker or read await.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ImportRequest {
     pub purpose: String,
     pub target: Option<u64>,
     /// File names wanted, lower case (Relink to Folder: the missing graphics' names), so the host
     /// reads only those from a chosen folder. Empty: any.
     pub wanted: Vec<String>,
+    /// Which folder handed over the file ([`next_import_batch`]): files of a `folder:` purpose
+    /// with the same batch are one folder. 0 for single files.
+    pub batch: u64,
+}
+
+/// A new batch number for a folder handed over (see [`ImportRequest::batch`]), never 0.
+pub fn next_import_batch() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 pub struct ImportedFile {
@@ -167,7 +176,7 @@ pub struct PdfExportSettings {
     pub mono_above: String,
     /// Output › Color Conversion: `none`, `destination` or `preserveNumbers`.
     pub color_conversion: String,
-    /// Output › Destination: a CMYK profile name; empty = the working CMYK.
+    /// Output › Destination: a CMYK profile name or sRGB's; empty = the working CMYK.
     pub destination: String,
     /// Transparency flattener preset (`""` = none, `high`, `medium`, `low`).
     pub flatten: String,
@@ -303,6 +312,8 @@ pub struct UiState {
     pub pages_selection: Option<PagesSelection>,
     /// The Pages panel's Panel Options.
     pub pages_panel: panels::pages::PanelOptions,
+    /// The Special Characters panel shows a grid of cells, not a list with a description per row.
+    pub special_characters_grid: bool,
     /// Edit › Color Settings (re-applied at start).
     pub color_settings: Option<designcraft_color::cms::ColorSettings>,
     /// ICC files loaded with Edit › Color Settings › Load Profile… (loaded again at start, before
@@ -329,7 +340,9 @@ pub struct UiState {
     pub color_picker_component: String,
     /// The Color panel shows the colour wheel under its channels instead of the spectrum.
     pub color_panel_wheel: bool,
-    /// Preferences › General › Interface Language: supported codes are listed in `i18n::LANGUAGES`.
+    /// Preferences › General › Interface Language: built-in codes are listed in `i18n::LANGUAGES`,
+    /// and optional `craft-i18n`-backed codes (such as `"tr"`) are accepted when their catalog is
+    /// embedded (`i18n::is_supported_language`).
     pub language: String,
     /// Edit › Transparency Flattener Presets: "" (none), "high", "medium" or "low" for PDF export.
     pub flattener: String,
@@ -530,6 +543,7 @@ impl Default for UiState {
             pages_selected_parent: None,
             pages_selection: None,
             pages_panel: Default::default(),
+            special_characters_grid: false,
             color_settings: None,
             color_profiles: Vec::new(),
             proof_colors: false,

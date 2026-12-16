@@ -1892,10 +1892,15 @@ fn pdf_export_output_param() {
     assert_eq!(pdf_export_params(&d)["output"], json!({"conversion": "preserveNumbers", "destination": designcraft_color::cms::GENERIC_CMYK}));
     d.fields.insert("colorConversion".into(), json!("bogus"));
     assert!(pdf_export_params(&d).get("output").is_none());
-    // Presets leave the conversion as it is.
+    // Print presets leave a CMYK conversion as it is; Screen and Email converts to sRGB, which the
+    // other presets turn off.
     d.fields.insert("colorConversion".into(), json!("destination"));
     apply_pdf_preset(&mut d, "PDF/X-4");
     assert_eq!(d.s("colorConversion"), "destination");
+    apply_pdf_preset(&mut d, "Screen and Email");
+    assert_eq!(pdf_export_params(&d)["output"], json!({"conversion": "destination", "destination": designcraft_color::cms::SRGB}));
+    apply_pdf_preset(&mut d, "Commercial Printing");
+    assert!(pdf_export_params(&d).get("output").is_none());
 }
 
 /// A remembered destination that isn't loaded any more, or the working CMYK by name, opens as the
@@ -2156,6 +2161,157 @@ fn confirm_pdf_export_writes_file_and_persists_settings() {
     assert!(!app.ui.pdf_export.bleed);
     assert!(app.ui.pdf_export.marks_crop);
     assert!(!app.ui.pdf_export.tagged);
+}
+
+/// File › Export Images…: the dialog's options reach `file.exportJpeg` (a range of pages, one numbered file each, in the
+/// colour space picked), and a resolution that is not a number is refused before anything is asked or written.
+#[test]
+fn export_images_dialog_writes_the_pages_asked_for() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 3, "facingPages": false, "width": 100, "height": 50})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("book.jpg").to_string_lossy().into_owned();
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(out)));
+
+    app.run("app.exportImages", json!({})).unwrap();
+    let d = app.ui.dialog.as_mut().unwrap();
+    assert_eq!((d.id.as_str(), d.s("format").as_str(), d.s("pages").as_str()), ("exportImages", "jpeg", "all"));
+    d.fields.insert("ppi".into(), json!("lots"));
+    assert!(confirm(&mut app).is_err(), "a resolution that is not a number is refused");
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "nothing written");
+
+    let d = app.ui.dialog.as_mut().unwrap();
+    d.fields.insert("ppi".into(), json!("72"));
+    d.fields.insert("pages".into(), json!("2-3"));
+    d.fields.insert("colorSpace".into(), json!("gray"));
+    confirm(&mut app).unwrap();
+    app.settle_dialogs();
+    assert!(!dir.path().join("book-1.jpg").exists(), "page 1 was not asked for");
+    for n in [2, 3] {
+        let bytes = std::fs::read(dir.path().join(format!("book-{n}.jpg"))).unwrap();
+        assert!(bytes.starts_with(b"\xFF\xD8"), "page {n} is a JPEG");
+    }
+}
+
+/// Export Images keeps its dialog open, with a message, for settings the export would refuse (a resolution or quality out
+/// of range, a page range the document doesn't have, a number that isn't one), before a file name is asked for.
+#[test]
+fn export_images_dialog_refuses_bad_settings_before_asking_for_a_file() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 2, "facingPages": false, "width": 100, "height": 50})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(dir.path().join("p.jpg").to_string_lossy().into_owned())));
+    app.run("app.exportImages", json!({})).unwrap();
+    for (field, value) in
+        [("ppi", "50"), ("ppi", "5000"), ("ppi", "NaN"), ("ppi", "inf"), ("quality", "0"), ("quality", "101"), ("pages", "9-12"), ("pages", "x")]
+    {
+        let d = app.ui.dialog.as_mut().unwrap();
+        d.fields.insert("ppi".into(), json!("72"));
+        d.fields.insert("quality".into(), json!("85"));
+        d.fields.insert("pages".into(), json!("all"));
+        d.fields.insert(field.into(), json!(value));
+        assert!(confirm(&mut app).is_err(), "{field} {value} is refused");
+        let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+        assert!(!d.s("status").is_empty() && d.announce_status, "{field} {value}: the dialog says why");
+        assert_eq!(app.file_dialogs.queued(), 0, "no file name is asked for");
+    }
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "nothing written");
+}
+
+/// The numbered files an export of several images makes are replaced only when the user agrees; the Save panel only
+/// checked the name it was given.
+#[test]
+fn export_images_asks_before_replacing_numbered_files() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 3, "facingPages": false, "width": 100, "height": 50})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("book.jpg").to_string_lossy().into_owned();
+    let other = dir.path().join("book-2.jpg");
+    std::fs::write(&other, b"other content").unwrap();
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let answer = |yes: bool, asked: std::rc::Rc<std::cell::RefCell<Vec<String>>>, out: String| {
+        move |request: &craft_dialogs::Request| match request {
+            craft_dialogs::Request::File(_) => craft_dialogs::Answer::Saved { path: out.clone().into(), filter: None },
+            craft_dialogs::Request::Message(m) => {
+                asked.borrow_mut().push(m.description.clone());
+                craft_dialogs::Answer::Message(if yes { craft_dialogs::MessageResult::Yes } else { craft_dialogs::MessageResult::No })
+            }
+        }
+    };
+    let export = |app: &mut crate::DesignApp| {
+        app.run("app.exportImages", json!({})).unwrap();
+        let d = app.ui.dialog.as_mut().unwrap();
+        d.fields.insert("ppi".into(), json!("72"));
+        confirm(app).unwrap();
+        app.settle_dialogs();
+    };
+
+    app.answer_dialogs(answer(false, asked.clone(), out.clone()));
+    export(&mut app);
+    assert_eq!(asked.borrow().len(), 1, "asked once for the one file that exists: {:?}", asked.borrow());
+    assert_eq!(std::fs::read(&other).unwrap(), b"other content", "No leaves it");
+    assert!(!dir.path().join("book-1.jpg").exists() && !dir.path().join("book-3.jpg").exists(), "and writes nothing");
+
+    app.answer_dialogs(answer(true, asked.clone(), out));
+    export(&mut app);
+    assert_eq!(asked.borrow().len(), 2);
+    assert!(std::fs::read(&other).unwrap().starts_with(b"\xFF\xD8"), "Yes replaces it");
+    assert!(dir.path().join("book-1.jpg").exists() && dir.path().join("book-3.jpg").exists());
+
+    // A command given a path writes without asking.
+    std::fs::write(&other, b"other content").unwrap();
+    let out = dir.path().join("book.jpg").to_string_lossy().into_owned();
+    app.run("app.exportImages", json!({"path": out, "ppi": 72})).unwrap();
+    assert_eq!(asked.borrow().len(), 2, "no question");
+    assert!(std::fs::read(&other).unwrap().starts_with(b"\xFF\xD8"));
+}
+
+/// One image goes to the very file the Save panel confirmed, so replacing it is not asked about a second time.
+#[test]
+fn export_images_of_one_page_does_not_ask_again_about_the_chosen_file() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 3, "facingPages": false, "width": 100, "height": 50})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("book.jpg");
+    std::fs::write(&out, b"other content").unwrap();
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(0));
+    let (path, counter) = (out.to_string_lossy().into_owned(), asked.clone());
+    app.answer_dialogs(move |request: &craft_dialogs::Request| match request {
+        craft_dialogs::Request::File(_) => craft_dialogs::Answer::Saved { path: path.clone().into(), filter: None },
+        craft_dialogs::Request::Message(_) => {
+            *counter.borrow_mut() += 1;
+            craft_dialogs::Answer::Message(craft_dialogs::MessageResult::No)
+        }
+    });
+    app.run("app.exportImages", json!({})).unwrap();
+    let d = app.ui.dialog.as_mut().unwrap();
+    d.fields.insert("ppi".into(), json!("72"));
+    d.fields.insert("pages".into(), json!("2"));
+    confirm(&mut app).unwrap();
+    app.settle_dialogs();
+    assert_eq!(*asked.borrow(), 0, "no second question about the file the panel chose");
+    assert!(std::fs::read(&out).unwrap().starts_with(b"\xFF\xD8"), "the file is written");
+}
+
+/// The page range starts as the pages selected in the Pages panel, one page included.
+#[test]
+fn export_images_range_starts_as_the_selected_pages() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 3, "facingPages": false, "width": 100, "height": 50})).unwrap();
+    app.run("app.exportImages", json!({})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("pages"), "all", "nothing selected: all pages");
+    let st = app.session.active().unwrap();
+    let id = st.doc.pages().nth(1).map(|(_, _, p)| p.id).unwrap();
+    app.ui.pages_selection = Some(crate::state::PagesSelection {
+        uid: st.uid,
+        identity_epoch: st.identity_epoch,
+        removal_seq: st.page_removal_seq,
+        checked_revision: st.revision,
+        pages: vec![id],
+        anchor: Some(id),
+    });
+    app.run("app.exportImages", json!({})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("pages"), "2");
 }
 
 fn make_checker_png_b64(side: u32) -> String {
@@ -3105,6 +3261,88 @@ fn character_style_options_set_the_digits() {
     assert_eq!(char_style(&app, "Emphasis").unwrap().chars.digits, Some(designcraft_doc::Digits::Farsi));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn toc_dialog_scope_membership_remote_styles_and_saved_preselection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    open_toc(&mut app);
+    let d = app.ui.dialog.as_ref().unwrap();
+    assert_eq!(d.s("scope"), "currentDocument");
+    assert!(!d.b("bookAvailable"));
+    app.ui.dialog = None;
+    app.run("style.paragraph.create", json!({"name": "Remote Only"})).unwrap();
+    app.run("file.saveAs", json!({"path": dir.path().join("remote.designcraft")})).unwrap();
+    app.run("file.close", json!({})).unwrap();
+    app.run("file.new", json!({})).unwrap();
+    app.run("file.saveAs", json!({"path": dir.path().join("toc.designcraft")})).unwrap();
+    app.run("book.new", json!({"path": dir.path().join("test.dcbook")})).unwrap();
+    for name in ["toc.designcraft", "remote.designcraft"] {
+        app.run("book.add", json!({"path": dir.path().join(name)})).unwrap();
+    }
+    app.run("file.close", json!({})).unwrap();
+    app.run("book.paginate", json!({})).unwrap();
+    app.run("file.open", json!({"path": dir.path().join("toc.designcraft")})).unwrap();
+    open_toc(&mut app);
+    let mut d = app.ui.dialog.take().unwrap();
+    assert!(d.b("bookAvailable"));
+    assert!(!d.fields["styles"].as_array().unwrap().contains(&json!("Remote Only")));
+    d.fields.insert("scope".into(), json!("entireBook"));
+    refresh_toc_sources(&mut app, &mut d);
+    assert!(d.fields["styles"].as_array().unwrap().contains(&json!("Remote Only")));
+    assert!(!d.fields["localStyles"].as_array().unwrap().contains(&json!("Remote Only")), "output styles remain local");
+    d.fields.insert("included".into(), json!([{"style":"Remote Only", "level":2, "sort":true}]));
+    let params = toc_params(&app, &d);
+    assert_eq!(params["scope"], "entireBook");
+    assert_eq!(params["createBookmarks"], false, "chapter-local destinations cannot become bookmarks in the TOC document");
+    assert!(params["entries"][0].get("sort").is_none(), "UI cannot request global Book sorting");
+    app.ui.status = "previous failed attempt".into();
+    app.ui.dialog = Some(d);
+    assert_eq!(confirm(&mut app).unwrap()["pendingSave"], true);
+    assert!(app.ui.status.is_empty());
+    assert!(app.session.doc().unwrap().is_dirty());
+    open_toc(&mut app);
+    let mut d = app.ui.dialog.take().unwrap();
+    assert_eq!(d.s("scope"), "entireBook");
+    assert!(d.fields["styles"].as_array().unwrap().contains(&json!("Remote Only")));
+    d.fields.insert("scope".into(), json!("currentDocument"));
+    refresh_toc_sources(&mut app, &mut d);
+    assert!(!d.fields["styles"].as_array().unwrap().contains(&json!("Remote Only")));
+    app.run("book.close", json!({})).unwrap();
+    open_toc(&mut app);
+    let d = app.ui.dialog.as_ref().unwrap();
+    assert_eq!(d.s("scope"), "entireBook", "saved scope is retained even without its Book");
+    assert!(!d.b("bookAvailable"));
+    assert!(d.s("status").contains("Book"));
+}
+
+#[test]
+fn toc_dialog_keeps_its_draft_when_an_entire_book_style_is_picked_without_a_book() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let doc = std::sync::Arc::make_mut(&mut app.session.active_mut().unwrap().doc);
+    doc.toc_styles.push(designcraft_doc::TocStyle {
+        name: "Whole book".into(),
+        title: "Book contents".into(),
+        title_style: None,
+        entries: Vec::new(),
+        page_numbers: true,
+        create_bookmarks: false,
+        scope: designcraft_doc::TocScope::EntireBook,
+        idml_include_book_documents: None,
+    });
+    open_toc(&mut app);
+    let mut d = app.ui.dialog.take().unwrap();
+    assert!(!d.b("bookAvailable"));
+    d.fields.insert("title".into(), json!("My draft"));
+    toc_pick_style(&mut app, &mut d, "Whole book");
+    assert_eq!(d.s("title"), "My draft", "the draft stays");
+    assert_ne!(d.s("tocStyle"), "Whole book", "the style is not taken");
+    assert_eq!(d.s("scope"), "currentDocument");
+    assert!(!d.s("status").is_empty(), "and the status says why");
+}
+
 /// The course's chapter 40: Paragraph Border's four weights are linked as InDesign's, so a
 /// side typed in sets all four; with the link off ("Make all settings the same") a side is set
 /// alone, as the lesson gives the border only a thick left side. The corners link the same way.
@@ -3710,6 +3948,28 @@ fn dialog_number_fields_are_named_from_translated_captions() {
     }
 }
 
+#[test]
+fn imported_book_preference_does_not_select_entire_book_in_the_dialog() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.newSample", json!({})).unwrap();
+    app.run("toc.generate", json!({"styles":["Headline"]})).unwrap();
+    app.session
+        .edit(|d, _| {
+            d.tocs[0].idml_include_book_documents = Some(true);
+            Ok(())
+        })
+        .unwrap();
+    open_toc(&mut app);
+    let dialog = app.ui.dialog.as_ref().unwrap();
+    assert_eq!(dialog.s("scope"), "currentDocument");
+    assert!(!dialog.b("bookAvailable"));
+    assert_eq!(toc_params(&app, dialog)["scope"], "currentDocument");
+    confirm(&mut app).unwrap();
+    let toc = &app.session.doc().unwrap().doc.tocs[0];
+    assert_eq!(toc.scope, designcraft_doc::TocScope::CurrentDocument);
+    assert_eq!(toc.idml_include_book_documents, Some(true));
+}
+
 /// The booklet paper's orientation starts as the printer spread's (two tall pages stay portrait) and
 /// follows the Space Between Pages until the user picks one, unless the dialog was opened with one.
 #[test]
@@ -3747,12 +4007,12 @@ fn print_booklet_params_refuse_what_the_dialog_does_not_offer() {
     for fields in
         [json!({"paper": "Foo"}), json!({"paper": [500, 400]}), json!({"type": "perfectBound"}), json!({"paper": "A4", "orientation": "sideways"})]
     {
-        app.ui.dialog = Some(print_booklet_dialog(&app, fields.clone()));
+        app.ui.dialog = Some(print_booklet_dialog(&mut app, fields.clone()));
         assert!(confirm(&mut app).is_err(), "{fields}");
         let d = app.ui.dialog.as_ref().expect("the dialog stays open");
         assert!(!d.s("status").is_empty() && d.announce_status, "{fields}");
     }
-    app.ui.dialog = Some(print_booklet_dialog(&app, json!({"paper": "a4", "orientation": "portrait"})));
+    app.ui.dialog = Some(print_booklet_dialog(&mut app, json!({"paper": "a4", "orientation": "portrait"})));
     assert_eq!(print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap()["paper"], json!("A4"));
 }
 
@@ -3765,12 +4025,15 @@ fn print_booklet_opened_by_a_script_reads_numbers_in_the_ruler_unit() {
     assert!(app.ui.dialog.is_none());
     app.run("file.new", json!({"pages": 4})).unwrap();
     app.run("document.preferences", json!({"horizontalUnits": "millimeters"})).unwrap();
-    app.ui.dialog = Some(print_booklet_dialog(&app, json!({"paper": "custom", "paperWidth": 210, "paperHeight": "297", "orientation": "portrait"})));
+    app.ui.dialog =
+        Some(print_booklet_dialog(&mut app, json!({"paper": "custom", "paperWidth": 210, "paperHeight": "297", "orientation": "portrait"})));
     let p = print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap();
     let (w, h) = (p["paper"][0].as_f64().unwrap(), p["paper"][1].as_f64().unwrap());
     assert!((w - 595.3).abs() < 0.5 && (h - 841.9).abs() < 0.5, "an A4 sheet in points: {w} x {h}");
     open_print_booklet(&mut app, &json!({"spaceBetween": "10 mm"})).unwrap();
     assert_eq!(app.ui.dialog.as_ref().unwrap().s("spaceBetween"), "10 mm");
+    open_print_booklet(&mut app, &json!({"spaceBetween": "20000 pt"})).unwrap();
+    assert!(print_booklet_params(app.ui.dialog.as_ref().unwrap()).is_err(), "a gap past the engine's cap is refused before the save dialog");
     for gap in [json!(true), json!([1]), json!({})] {
         let e = open_print_booklet(&mut app, &json!({"spaceBetween": gap})).unwrap_err();
         assert!(e.contains("spaceBetween"), "{gap}: {e}");
@@ -3793,6 +4056,13 @@ fn print_booklet_dialog_refuses_a_malformed_paper() {
         let e = app.run("app.printBooklet", p).unwrap_err();
         assert!(e.contains(&key) && app.ui.dialog.is_none(), "{bad}: {e}");
     }
+    for bad in [json!({"paper": "Foolscap"}), json!({"spaceBetween": "wide"}), json!({"path": 42}), json!({"copies": 2}), json!({"colour": true})] {
+        let key = bad.as_object().unwrap().keys().next().unwrap().clone();
+        let e = app.run("app.printBooklet", bad.clone()).unwrap_err();
+        assert!(e.contains(&key) && app.ui.dialog.is_none(), "{bad}: {e}");
+    }
+    let e = app.run("app.printBooklet", json!({"path": "/tmp/zz.pdf", "print": true, "dryRun": true})).unwrap_err();
+    assert!(e.contains("can't be combined"), "{e}");
     app.run("app.printBooklet", json!({"path": null, "type": "twoUp", "orientation": null})).unwrap();
     assert_eq!(app.ui.dialog.as_ref().unwrap().s("type"), "twoUpConsecutive");
     app.run("app.printBooklet", json!({"path": null, "paper": [500, 400]})).unwrap();

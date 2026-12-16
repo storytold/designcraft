@@ -981,7 +981,7 @@ pub fn graphic_wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Ve
 fn graphic_wrap_in_frame(g: &designcraft_doc::Graphic) -> std::borrow::Cow<'_, designcraft_doc::TextWrap> {
     let mut wrap = std::borrow::Cow::Borrowed(&g.wrap);
     if let Some(path) = &g.wrap.path {
-        wrap.to_mut().path = Some(path.transformed(g.xf));
+        wrap.to_mut().path = Some(Box::new(path.transformed(g.xf)));
     }
     wrap
 }
@@ -998,7 +998,7 @@ pub fn wrap_edit_path(doc: &Document, it: &Item, parent: Affine, content: bool) 
         return None;
     }
     if let Some(p) = &wrap.path {
-        return Some(p.clone());
+        return Some(PathData::clone(p));
     }
     // Resolved on the spread, where composition applies the offsets and takes the bounding box,
     // then carried into the wrap's space, which the custom boundary maps out of the same way.
@@ -1267,9 +1267,9 @@ impl Outline {
 
 /// The outline a contour wrap of `kind` around frame `it` follows. Bounding Box follows the part
 /// of the placed graphic the frame shows; Same As Clipping follows the graphic's clipping path
-/// when it has one; Alpha Channel and Detect Edges follow the image's traced outline when the
-/// engine has traced one, within the graphic's clipping path too; image paths follow the frame's
-/// path (as other frames do).
+/// when it has one; Alpha Channel, Detect Edges and Image Path follow the outline the engine
+/// read from the image when it has read one, within the graphic's clipping path too; otherwise
+/// the frame's path (as other frames do).
 fn contour_path(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap) -> Outline {
     let frame = designcraft_geom::corners::apply(&it.path, &it.corners);
     let kind = wrap.contour;
@@ -7258,21 +7258,12 @@ fn hyphenation_points(
     let mut token: Option<(usize, usize, bool)> = None;
     let mut i = 0;
     while i < glyphs.len() {
-        if !glyphs[i].is_letter() || glyphs[i].len == 0 {
+        let item = |k: usize| glyphs.get(k).map(|g| (g.ch, g.len == 0, g.no_break));
+        let Some(j) = hyphen::word_end(i, item) else {
             i += 1;
             continue;
-        }
-        let mut j = i;
-        while j < glyphs.len() && (glyphs[j].is_letter() || glyphs[j].len == 0 || glyphs[j].ch == shape::SOFT_HYPHEN) && !glyphs[j].no_break {
-            j += 1;
-        }
-        // A no-break letter can't start a hyphenatable word.
-        if j == i {
-            i += 1;
-            continue;
-        }
-        // A discretionary hyphen in a word (or right before it) replaces automatic hyphenation.
-        let discretionary = glyphs[i..j].iter().any(|g| g.ch == shape::SOFT_HYPHEN) || (i > 0 && glyphs[i - 1].ch == shape::SOFT_HYPHEN);
+        };
+        let discretionary = hyphen::discretionary(i, j, item);
         let (a, b) = (glyphs[i].byte, glyphs[i..j].iter().map(|g| g.byte + g.len).max().unwrap_or(glyphs[i].byte));
         if !discretionary && b > a && b <= text.len() && text.is_char_boundary(a) && text.is_char_boundary(b) {
             let word = &text[a..b];
@@ -7283,8 +7274,7 @@ fn hyphenation_points(
             let keep = match token {
                 Some((start, end, keep)) if start <= a && b <= end => keep,
                 _ => {
-                    let start = text[..a].rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
-                    let end = text[b..].find(char::is_whitespace).map_or(text.len(), |i| b + i);
+                    let std::ops::Range { start, end } = hyphen::token_around(text, a..b);
                     let keep = hyphen::keep_whole(&text[start..end]);
                     token = Some((start, end, keep));
                     keep

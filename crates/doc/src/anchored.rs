@@ -683,6 +683,8 @@ mod tests {
         let (mut d, host) = doc();
         let (toc_story, _) = anchor(&mut d, host, "Contents");
         d.tocs.push(crate::Toc {
+            scope: Default::default(),
+            idml_include_book_documents: None,
             story: toc_story,
             style: None,
             title: String::new(),

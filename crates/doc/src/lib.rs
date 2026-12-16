@@ -930,15 +930,69 @@ impl PdfCrop {
     }
 }
 
-/// The outline of a raster image's visible pixels (Text Wrap › Contour › Alpha Channel) or of its
-/// detected edges (Detect Edges), in the image's pixel space (0..width, 0..height). Derived from
-/// the image, so not saved: the engine traces it again when a document opens.
+/// What an [`AlphaOutline`] follows.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum OutlineKind {
+    /// The pixels more opaque than the threshold (Alpha Channel).
+    Alpha,
+    /// The pixels darker than 255 minus the threshold over white (Detect Edges).
+    Edges,
+    /// A path saved in the image (Image Path), by name: empty for the image's clipping path, or
+    /// its first path when it has none.
+    Path(String),
+}
+
+/// Image Path: why a contour follows the frame instead of a path saved in the image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PathFallback {
+    /// The image's paths can't be read; the reason, in English.
+    Unreadable(String),
+    /// The image is a linked file whose bytes aren't in memory (missing, or too large to keep),
+    /// so its paths haven't been read.
+    NotLoaded,
+    /// The image has no saved paths.
+    NoPaths,
+    /// No saved path has this name.
+    NoPathNamed(String),
+    /// The path of this name has no closed shape to wrap around.
+    NotClosed(String),
+    /// The path of this name has more elements than a contour can follow.
+    TooComplex(String),
+}
+
+impl PathFallback {
+    /// What the user is told, in English: the key the interface translates. `{name}` stands for
+    /// the path's name and `{reason}` for why the paths can't be read ([`PathFallback::fill`]).
+    pub fn message(&self) -> &'static str {
+        match self {
+            PathFallback::Unreadable(_) => "The image's paths can't be read ({reason}). Text wraps around the frame.",
+            PathFallback::NotLoaded => "The linked image isn't loaded, so its paths can't be read. Text wraps around the frame.",
+            PathFallback::NoPaths => "The image has no saved paths. Text wraps around the frame.",
+            PathFallback::NoPathNamed(_) => "The image has no path named “{name}”. Text wraps around the frame.",
+            PathFallback::NotClosed(_) => "The path “{name}” has no closed shape. Text wraps around the frame.",
+            PathFallback::TooComplex(_) => "The path “{name}” is too complex to follow. Text wraps around the frame.",
+        }
+    }
+
+    /// `text`, [`PathFallback::message`] or its translation, with its placeholders filled in.
+    pub fn fill(&self, text: &str) -> String {
+        match self {
+            PathFallback::Unreadable(reason) => text.replace("{reason}", reason),
+            PathFallback::NotLoaded | PathFallback::NoPaths => text.to_owned(),
+            PathFallback::NoPathNamed(name) | PathFallback::NotClosed(name) | PathFallback::TooComplex(name) => text.replace("{name}", name),
+        }
+    }
+}
+
+/// The outline a contour text wrap follows around a raster image, in the image's pixel space
+/// (0..width, 0..height): the outline of its visible pixels (Text Wrap › Contour › Alpha
+/// Channel), of its detected edges (Detect Edges), or a path saved in it (Image Path). Derived
+/// from the image, so not saved: the engine traces it again when a document opens.
 #[derive(Clone, Debug)]
 pub struct AlphaOutline {
     pub asset: AssetId,
-    /// Traced from the pixels darker than 255 minus the threshold over white (Detect Edges)
-    /// rather than the ones more opaque than the threshold (Alpha Channel).
-    pub edges: bool,
+    pub kind: OutlineKind,
+    /// The threshold it was traced at; 0 for an Image Path outline.
     pub threshold: u8,
     pub width: u32,
     pub height: u32,
@@ -952,6 +1006,13 @@ pub struct AlphaOutline {
     /// Detect Edges: the colour settings generation (`designcraft_color::cms::generation`) it was
     /// traced under, since a CMYK image's colours over white depend on them; 0 for Alpha Channel.
     pub colour: u64,
+    /// Image Path: the names of the paths saved in the image, in file order (empty for the
+    /// other kinds).
+    pub paths: Vec<String>,
+    /// Image Path: the index in `paths` of the image's clipping path.
+    pub clipping: Option<usize>,
+    /// Image Path: why the outline is empty and the contour follows the frame.
+    pub fallback: Option<PathFallback>,
     /// A number no other outline traced in this process has ([`AlphaOutline::next_serial`]):
     /// composition caches compare it to tell a new outline from the one they used.
     pub serial: u64,
@@ -972,10 +1033,13 @@ impl AlphaOutline {
 
 impl PartialEq for AlphaOutline {
     fn eq(&self, other: &Self) -> bool {
-        (self.asset, self.edges, self.threshold, self.width, self.height) == (other.asset, other.edges, other.threshold, other.width, other.height)
+        (self.asset, &self.kind, self.threshold, self.width, self.height) == (other.asset, &other.kind, other.threshold, other.width, other.height)
             && self.outer == other.outer
             && self.holes == other.holes
             && self.source == other.source
+            && self.paths == other.paths
+            && self.clipping == other.clipping
+            && self.fallback == other.fallback
     }
 }
 
@@ -1035,8 +1099,8 @@ pub struct Document {
     pub sections: Vec<Section>,
     #[serde(default)]
     pub assets: BTreeMap<AssetId, Arc<Asset>>,
-    /// Alpha Channel contour outlines of placed images (see [`AlphaOutline`]), sorted by asset
-    /// and then threshold, at most one for each pair. Not saved.
+    /// Contour outlines of placed images (see [`AlphaOutline`]), sorted by asset, kind and
+    /// threshold, at most one for each. Not saved.
     #[serde(skip)]
     pub alpha_outlines: Vec<Arc<AlphaOutline>>,
     /// Hyperlinks (Window → Interactive → Hyperlinks).
@@ -1251,11 +1315,39 @@ pub struct TocStyle {
     pub page_numbers: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub create_bookmarks: bool,
+    /// The scope of the tables made from it.
+    #[serde(default, skip_serializing_if = "TocScope::is_current_document")]
+    pub scope: TocScope,
+    /// Imported IDML `IncludeBookDocuments` preference, as on [`Toc`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idml_include_book_documents: Option<bool>,
+}
+
+/// Sources included when regenerating a table of contents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TocScope {
+    #[default]
+    CurrentDocument,
+    EntireBook,
+}
+
+impl TocScope {
+    pub fn is_current_document(&self) -> bool {
+        *self == TocScope::CurrentDocument
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Toc {
+    #[serde(default)]
+    pub scope: TocScope,
+    /// Imported IDML `IncludeBookDocuments` preference, independent of execution scope.
+    /// Entire Book execution exports true; otherwise this value is retained (absent defaults
+    /// to false). This interchange preference alone does not require a newer native reader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idml_include_book_documents: Option<bool>,
     pub story: StoryId,
     /// The saved TOC style it was made from; `None` when it was made from the dialog's or
     /// command's own settings, or its style was deleted.
@@ -1438,17 +1530,34 @@ impl Document {
         if sec.include_prefix { format!("{}{}", sec.prefix, num) } else { num }
     }
 
-    /// The outline of `asset` traced at `threshold` (from its edges, or its alpha), once the
-    /// engine has traced it.
-    pub fn alpha_outline(&self, asset: AssetId, edges: bool, threshold: u8) -> Option<&AlphaOutline> {
-        let i = self.alpha_outlines.binary_search_by_key(&(asset, edges, threshold), |o| (o.asset, o.edges, o.threshold)).ok()?;
+    /// The outline of `asset` of `kind` traced at `threshold`, once the engine has traced it.
+    pub fn alpha_outline(&self, asset: AssetId, kind: &OutlineKind, threshold: u8) -> Option<&AlphaOutline> {
+        let i = self.alpha_outlines.binary_search_by(|o| (o.asset, &o.kind, o.threshold).cmp(&(asset, kind, threshold))).ok()?;
         self.alpha_outlines.get(i).map(|o| &**o)
     }
 
-    /// The traced outline a contour `wrap` around a placed `asset` follows (Alpha Channel,
-    /// Detect Edges), once the engine has traced it.
+    /// The outline a contour `wrap` around a placed `asset` follows (Alpha Channel, Detect
+    /// Edges, Image Path), once the engine has traced it.
     pub fn wrap_outline(&self, asset: AssetId, wrap: &TextWrap) -> Option<&AlphaOutline> {
-        wrap.traced().and_then(|edges| self.alpha_outline(asset, edges, wrap.alpha_threshold))
+        wrap.traced().and_then(|(kind, threshold)| self.alpha_outline(asset, &kind, threshold))
+    }
+
+    /// An Image Path contour `wrap` around a placed `asset`: why it follows the frame instead of
+    /// a path saved in the image, when it does. None for other wraps and for a wrap with a custom
+    /// boundary (it follows that). A linked raster image whose bytes aren't in memory is
+    /// [`PathFallback::NotLoaded`]: its paths are read once the bytes are loaded.
+    pub fn image_path_fallback(&self, asset: AssetId, wrap: &TextWrap) -> Option<PathFallback> {
+        if wrap.path.is_some() || !matches!(wrap.traced(), Some((OutlineKind::Path(_), _))) {
+            return None;
+        }
+        match self.wrap_outline(asset, wrap) {
+            Some(o) => o.fallback.clone(),
+            None => match self.assets.get(&asset) {
+                // Only raster images are read for paths.
+                Some(a) if a.is_raster() => (a.data.is_linked() && a.data.resident().is_none()).then_some(PathFallback::NotLoaded),
+                _ => Some(PathFallback::NoPaths),
+            },
+        }
     }
 
     pub fn layer(&self, id: LayerId) -> Option<&Layer> {

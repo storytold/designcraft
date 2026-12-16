@@ -60,14 +60,14 @@ pub(super) fn wrap_path_mut<'a>(d: &'a mut Document, id: ItemId, content: bool, 
     };
     let w = d.item_mut(id).ok_or(designcraft_doc::DocError::NoItem(id))?.wrap_of_mut(target);
     if let Some(p) = seed {
-        w.path = Some(p);
+        w.path = Some(Box::new(p));
         if w.mode == WrapMode::BoundingBox {
             w.mode = WrapMode::Contour;
         }
     }
     // An edited outline is the user's, also when it came stored with a traced contour type.
     w.user_modified = true;
-    let path = w.path.as_mut().ok_or_else(|| bad(cmd, "the text wrap has no outline to edit"))?;
+    let path = w.path.as_deref_mut().ok_or_else(|| bad(cmd, "the text wrap has no outline to edit"))?;
     Ok((path, m.inverse()))
 }
 
@@ -187,7 +187,7 @@ fn text_wrap_path(s: &mut Session, p: &Value) -> Result<Value> {
                 // The inverse of a tiny-scale parent is large: finite spread points can overflow in it.
                 let path = PathData::new(subpaths).transformed(m.inverse());
                 ensure_finite(&path, ID)?;
-                w.path = Some(path);
+                w.path = Some(Box::new(path));
                 w.user_modified = true;
                 if w.mode == WrapMode::BoundingBox {
                     w.mode = WrapMode::Contour;

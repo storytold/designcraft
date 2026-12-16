@@ -120,15 +120,200 @@ fn story_param(p: &Value) -> Option<StoryId> {
     p.get("story").and_then(Value::as_u64).map(StoryId)
 }
 
-/// FNV-1a (64-bit) of `bytes`, in hex: a linked text file's fingerprint.
-pub(crate) fn fnv_hex(bytes: &[u8]) -> String {
-    let h = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3));
-    format!("{h:016x}")
+/// Streaming FNV-1a (64-bit) writer so large stories and tables hash without buffering JSON.
+struct FnvWriter(u64);
+
+impl FnvWriter {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    fn finish(self) -> String {
+        format!("{:016x}", self.0)
+    }
 }
 
-/// Fingerprint of a story's text and formatting (edits made in the layout change it).
+impl std::io::Write for FnvWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// FNV-1a (64-bit) of `bytes`, in hex: a linked text file's fingerprint.
+pub(crate) fn fnv_hex(bytes: &[u8]) -> String {
+    let mut w = FnvWriter::new();
+    w.update(bytes);
+    w.finish()
+}
+
+fn story_hash_v1(st: &Story) -> String {
+    let mut w = FnvWriter::new();
+    if serde_json::to_writer(&mut w, &(&st.text, &st.paras, &st.chars)).is_err() {
+        return fnv_hex(&[]);
+    }
+    w.finish()
+}
+
+const MAX_STORY_HASH_DEPTH: usize = 32;
+
+/// Serializes a story's content, formatting, and nested tables without `rev` counters so
+/// restoring a cell's text/formatting yields the original fingerprint.
+/// How deep a nested story is, and whether the fingerprint covers story direction, vertical and
+/// optical margin (version 2 did; version 3 doesn't, as an Update keeps them).
+#[derive(Clone, Copy)]
+struct HashAt {
+    depth: usize,
+    story_options: bool,
+}
+
+struct HashStory<'a>(&'a Story, HashAt);
+
+impl serde::Serialize for HashStory<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        let st = self.0;
+        let tables = (self.1.depth < MAX_STORY_HASH_DEPTH).then(|| HashTables(&st.tables, HashAt { depth: self.1.depth + 1, ..self.1 }));
+        if self.1.story_options {
+            (&st.text, &st.paras, &st.chars, st.direction, st.vertical, &st.optical_margin, tables).serialize(s)
+        } else {
+            (&st.text, &st.paras, &st.chars, tables).serialize(s)
+        }
+    }
+}
+
+struct HashTables<'a>(&'a std::collections::BTreeMap<u64, Arc<designcraft_doc::Table>>, HashAt);
+
+impl serde::Serialize for HashTables<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = s.serialize_map(Some(self.0.len()))?;
+        for (id, table) in self.0 {
+            map.serialize_entry(id, &HashTable(table, self.1))?;
+        }
+        map.end()
+    }
+}
+
+struct HashTable<'a>(&'a designcraft_doc::Table, HashAt);
+
+impl serde::Serialize for HashTable<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        let designcraft_doc::Table { id, rows, columns, cells, options, style } = self.0;
+        (id, rows, columns, HashCells(cells, self.1), options, style).serialize(s)
+    }
+}
+
+struct HashCells<'a>(&'a [designcraft_doc::Cell], HashAt);
+
+impl serde::Serialize for HashCells<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = s.serialize_seq(Some(self.0.len()))?;
+        for cell in self.0 {
+            seq.serialize_element(&HashCell(cell, self.1))?;
+        }
+        seq.end()
+    }
+}
+
+struct HashCell<'a>(&'a designcraft_doc::Cell, HashAt);
+
+impl serde::Serialize for HashCell<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        let designcraft_doc::Cell {
+            row_span,
+            col_span,
+            text,
+            fill,
+            fill_tint,
+            insets,
+            vj,
+            first_baseline,
+            first_baseline_min,
+            rotation,
+            strokes,
+            border_overrides,
+            stroke_defined,
+            stroke_priorities,
+            style,
+            graphic,
+            diagonal,
+        } = self.0;
+        (
+            (row_span, col_span, HashStory(text, self.1), fill, fill_tint, insets, vj, first_baseline, first_baseline_min),
+            (rotation, strokes, border_overrides, stroke_defined, stroke_priorities, style, graphic, diagonal),
+        )
+            .serialize(s)
+    }
+}
+
+fn story_hash_tables(st: &Story, story_options: bool) -> String {
+    let mut w = FnvWriter::new();
+    if serde_json::to_writer(&mut w, &HashStory(st, HashAt { depth: 0, story_options })).is_err() {
+        return fnv_hex(&[]);
+    }
+    w.finish()
+}
+
+/// Fingerprint of a story's text, formatting and tables (edits made in the layout change it).
 pub(crate) fn story_hash(st: &Story) -> String {
-    fnv_hex(serde_json::to_string(&(&st.text, &st.paras, &st.chars)).unwrap_or_default().as_bytes())
+    format!("v3:{}", story_hash_tables(st, false))
+}
+
+thread_local! {
+    /// The fingerprint last computed for each story that holds tables, with a `Weak` to the story
+    /// it was computed from. While a `Weak` exists, `Arc::make_mut` never edits the story in
+    /// place (it moves or copies it), so the `Weak` still pointing at the document's `Arc` means
+    /// the story is unchanged and its tables need not be serialized again.
+    static FINGERPRINTS: std::cell::RefCell<std::collections::BTreeMap<u64, (std::sync::Weak<Story>, String)>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// [`story_hash_tables`] of a story, remembered while the story is unchanged when it holds tables
+/// (a large table takes a large part of a second to fingerprint, and `links.list` asks on every
+/// refresh).
+fn story_hash_v3_cached(st: &Arc<Story>) -> String {
+    if st.tables.is_empty() {
+        return story_hash_tables(st, false);
+    }
+    let known = FINGERPRINTS.with(|f| {
+        let f = f.borrow();
+        let (weak, hash) = f.get(&st.id.0)?;
+        weak.upgrade().is_some_and(|a| Arc::ptr_eq(&a, st)).then(|| hash.clone())
+    });
+    if let Some(hash) = known {
+        return hash;
+    }
+    let hash = story_hash_tables(st, false);
+    FINGERPRINTS.with(|f| {
+        let mut f = f.borrow_mut();
+        if f.len() >= 64 {
+            f.retain(|_, (weak, _)| weak.strong_count() > 0);
+        }
+        f.insert(st.id.0, (Arc::downgrade(st), hash.clone()));
+    });
+    hash
+}
+
+/// Whether `st` was edited in the layout since `stored` was recorded (legacy unprefixed hashes
+/// stay compatible for documents saved before tables were included).
+fn story_edited(st: &Arc<Story>, stored: &str) -> bool {
+    if let Some(hex) = stored.strip_prefix("v3:") {
+        story_hash_v3_cached(st) != hex
+    } else if let Some(hex) = stored.strip_prefix("v2:") {
+        story_hash_tables(st, true) != hex
+    } else {
+        story_hash_v1(st) != stored
+    }
 }
 
 /// Frames (graphic content) showing an asset, top-level or in groups.
@@ -273,7 +458,15 @@ pub(crate) fn give_placed(
     record_file(a, &bytes, file, document);
     a.link_hash = a.link_fingerprint.is_none().then(|| crate::asset_io::content_hash(&bytes));
     link_recorded(a, Arc::clone(&bytes), designcraft_doc::SourceKey::fresh(), document, |_, _| None);
-    Some(super::native_links::Pending::of(a, bytes))
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Some(super::native_links::Pending::of(a, bytes))
+    }
+    // No threads on the web: `file` is always `None` or embedded there, so this is never reached.
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
 }
 
 /// Link `a` to `file`, whose bytes (`bytes`) were just read: the file's record (paths, size and
@@ -299,6 +492,27 @@ pub(crate) fn link_to_file_under(
     record_file(a, &bytes, file, document);
     a.link_hash = Some(hash);
     link_recorded(a, bytes, key, document, |a, bytes| preview.or_else(|| proxy_of(a, bytes)));
+}
+
+/// [`link_to_file_under`] with the proxy left for the links worker
+/// ([`super::native_links::prepare`]), which loads the bytes again when it comes to them: → its
+/// work, none when `preview` stands in, `a` ends up embedded, or `a` is video or sound.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn link_to_file_deferred(
+    a: &mut Asset,
+    bytes: Arc<Vec<u8>>,
+    file: FileLink,
+    key: designcraft_doc::SourceKey,
+    hash: String,
+    document: Option<&Path>,
+    preview: Option<designcraft_doc::Proxy>,
+) -> Option<super::native_links::Pending> {
+    record_file(a, &bytes, file, document);
+    a.link_hash = Some(hash);
+    let has_preview = preview.is_some();
+    link_recorded(a, bytes, key, document, |_, _| preview);
+    // Video and sound have no proxy, and their hash is made: nothing is left to do.
+    (a.storage == Storage::Linked && !has_preview && !super::native_links::media(a)).then(|| super::native_links::Pending::loading(a))
 }
 
 /// Add to a graphic placed with [`give_placed`] (or opened with a link that has no hash) its
@@ -833,7 +1047,7 @@ fn list(
             None if why.is_some() => "missing",
             None => "checking",
         };
-        Some(json!({"story": st.id.0, "name": file_name(&l.path), "path": l.path, "status": status, "refused": why, "edited": story_hash(st) != l.story_hash, "uses": uses}))
+        Some(json!({"story": st.id.0, "name": file_name(&l.path), "path": l.path, "status": status, "refused": why, "edited": story_edited(st, &l.story_hash), "uses": uses}))
     });
     let used = d.used_assets();
     d.assets
@@ -934,7 +1148,7 @@ fn read_text(path: impl AsRef<Path>) -> Result<(Vec<u8>, Fingerprint)> {
 
 /// Import a linked text file again; a warning says when edits made in the layout were replaced.
 fn reimport(d: &mut Document, sid: StoryId, path: &str, bytes: &[u8], before: Fingerprint) -> Result<Vec<String>> {
-    let edited = d.story(sid).is_some_and(|st| st.file_link.as_ref().is_some_and(|l| story_hash(st) != l.story_hash));
+    let edited = d.stories.get(&sid).is_some_and(|st| st.file_link.as_ref().is_some_and(|l| story_edited(st, &l.story_hash)));
     let mut warnings = super::place_text::reimport(d, sid, path, bytes, Some(before))?;
     if edited {
         warnings.insert(0, format!("{}: edits made to story {} in the layout were replaced by the file's text", file_name(path), sid.0));
@@ -2369,6 +2583,105 @@ mod text_link_tests {
         crate::cmd::native_links::wait(&mut s);
         assert!(r["warnings"][0].as_str().unwrap().contains("not linked"), "{r}");
         assert!(s.doc().unwrap().doc.story(StoryId(sid)).unwrap().file_link.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn linked_ods_table_edits_are_detected_and_legacy_hashes_stay_compatible() {
+        use std::io::Write;
+        fn ods_cell(value: &str) -> Vec<u8> {
+            const NS: &str = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0""#;
+            let content = format!(
+                r#"<office:document-content {NS}><office:body><office:spreadsheet><table:table table:name="Sheet1"><table:table-row><table:table-cell office:value-type="string"><text:p>{value}</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"#
+            );
+            let mut buf = std::io::Cursor::new(Vec::new());
+            {
+                let mut z = zip::ZipWriter::new(&mut buf);
+                let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+                z.start_file("mimetype", stored).unwrap();
+                z.write_all(b"application/vnd.oasis.opendocument.spreadsheet").unwrap();
+                z.start_file("content.xml", zip::write::SimpleFileOptions::default()).unwrap();
+                z.write_all(content.as_bytes()).unwrap();
+                z.finish().unwrap();
+            }
+            buf.into_inner()
+        }
+
+        let dir = std::env::temp_dir().join(format!("dc-ods-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prices.ods");
+        std::fs::write(&path, ods_cell("1")).unwrap();
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("file.place", &json!({"path": path.to_string_lossy(), "link": true})).unwrap();
+        let sid = StoryId(r["story"].as_u64().unwrap());
+        let tid = *story(&s, sid).tables.keys().next().expect("placed table");
+        assert_eq!(text_rows(&mut s)[0]["edited"], false);
+
+        // Story direction and optical margin survive an Update, so they are not edits it replaces.
+        s.edit(|d, _| {
+            if let Some(st) = d.story_mut(sid) {
+                st.vertical = true;
+                st.optical_margin.on = true;
+            }
+            Ok(json!({}))
+        })
+        .unwrap();
+        assert_eq!(text_rows(&mut s)[0]["edited"], false);
+
+        // Editing a cell's text flags the linked story as edited in both links.list and preview.
+        s.execute("table.setCell", &json!({"story": sid.0, "table": tid, "row": 0, "col": 0, "text": "2"})).unwrap();
+        assert_eq!(text_rows(&mut s)[0]["edited"], true);
+        let preview = super::preview_document_links(&s.doc().unwrap().doc, &s.cache, None);
+        assert!(preview.iter().any(|row| row["story"] == sid.0 && row["edited"] == true), "{preview:?}");
+
+        // Restoring the original text without Undo bumps cell.text.rev, yet clears edited.
+        s.execute("table.setCell", &json!({"story": sid.0, "table": tid, "row": 0, "col": 0, "text": "1"})).unwrap();
+        assert!(story(&s, sid).tables[&tid].cell(0, 0).unwrap().text.rev > 0);
+        assert_eq!(text_rows(&mut s)[0]["edited"], false);
+
+        // Formatting-only cell edits are detected too, and Undo clears them.
+        s.execute("table.setCell", &json!({"story": sid.0, "table": tid, "row": 0, "col": 0, "fill": "[Black]"})).unwrap();
+        assert_eq!(text_rows(&mut s)[0]["edited"], true);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(text_rows(&mut s)[0]["edited"], false);
+        s.execute("table.setCell", &json!({"story": sid.0, "table": tid, "row": 0, "col": 0, "fill": "[Black]"})).unwrap();
+        assert_eq!(text_rows(&mut s)[0]["edited"], true);
+
+        // Updating after source changes warns that layout edits were replaced and resets edited.
+        std::fs::write(&path, ods_cell("3")).unwrap();
+        let r = s.execute("links.update", &json!({"story": sid.0})).unwrap();
+        assert_eq!(r["updated"], 1);
+        let w = r["warnings"][0].as_str().unwrap();
+        assert!(w.contains("prices.ods") && w.contains("replaced"), "{w}");
+        assert_eq!(story(&s, sid).tables[&tid].cell(0, 0).unwrap().text.text, "3");
+        assert_eq!(text_rows(&mut s)[0]["edited"], false);
+
+        // A legacy unprefixed v1 fingerprint stored in an older document is not falsely flagged.
+        let st = story(&s, sid);
+        let legacy = super::fnv_hex(serde_json::to_string(&(&st.text, &st.paras, &st.chars)).unwrap().as_bytes());
+        s.edit(|d, _| {
+            if let Some(link) = d.story_mut(sid).and_then(|st| st.file_link.as_mut()) {
+                link.story_hash = legacy;
+            }
+            Ok(json!({}))
+        })
+        .unwrap();
+        assert_eq!(text_rows(&mut s)[0]["edited"], false);
+
+        // So is a v2 fingerprint (it covered story direction and optical margin too).
+        let v2 = format!("v2:{}", super::story_hash_tables(&story(&s, sid), true));
+        s.edit(|d, _| {
+            if let Some(link) = d.story_mut(sid).and_then(|st| st.file_link.as_mut()) {
+                link.story_hash = v2;
+            }
+            Ok(json!({}))
+        })
+        .unwrap();
+        assert_eq!(text_rows(&mut s)[0]["edited"], false);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
