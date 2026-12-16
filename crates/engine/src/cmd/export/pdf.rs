@@ -105,8 +105,9 @@ fn compression_param(id: &str, p: &Value, legacy_jpeg: bool) -> Result<Compressi
 /// The `output` parameter (Output), craft-pdf's settings model: `conversion` and `destination`;
 /// the other keys are refused unless left at their defaults (see `designcraft_pdf::check_output`).
 /// The destination is a CMYK profile the colour settings already know (built in, or loaded with
-/// `color.loadProfile`), or sRGB, which writes every colour as RGB and no CMYK profile: reading
-/// the options loads nothing.
+/// `color.loadProfile`), or sRGB, which writes every colour as RGB and no CMYK profile (placed
+/// PDF and SVG content keeps its own colours, and any CMYK profile they need): reading the
+/// options loads nothing.
 fn output_param(id: &str, p: &Value) -> Result<OutputSettings> {
     let v = match p.get("output") {
         None | Some(Value::Null) => return Ok(OutputSettings::default()),

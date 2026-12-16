@@ -2877,8 +2877,8 @@ fn color_conversion_to_destination_makes_cmyk() {
 
 /// Output into sRGB (the Screen and Email preset): CMYK and spot swatches, a gradient from grey to
 /// a spot stop and a CMYK TIFF are written as RGB, without a mixed-space warning, so the file has no DeviceCMYK, no ink and no
-/// `/DefaultCMYK`, even in a document that blends in CMYK. Without the conversion the same
-/// document carries them, and PDF/X leaves the sRGB destination out.
+/// `/DefaultCMYK`, even in a document that blends in CMYK, and in PDF/A too, with `[Registration]`.
+/// Without the conversion the same document carries them, and PDF/X leaves the sRGB destination out.
 #[test]
 fn srgb_output_writes_no_cmyk_and_no_cmyk_profile() {
     let gold = Color::cmyk(0.0, 0.3, 1.0, 0.0);
@@ -2900,6 +2900,7 @@ fn srgb_output_writes_no_cmyk_and_no_cmyk_profile() {
     add_box(&mut d, Rect::new(36.0, 36.0, 136.0, 136.0), "Ink");
     add_box(&mut d, Rect::new(36.0, 200.0, 136.0, 300.0), "Gold");
     add_box(&mut d, Rect::new(200.0, 36.0, 300.0, 136.0), "Blend");
+    add_box(&mut d, Rect::new(200.0, 200.0, 300.0, 300.0), designcraft_color::swatch::REGISTRATION);
     place(&mut d, cmyk_tiff().0, (4, 2));
     let inks = |bytes: &[u8]| {
         let s = String::from_utf8_lossy(bytes);
@@ -2915,6 +2916,9 @@ fn srgb_output_writes_no_cmyk_and_no_cmyk_profile() {
     let print = export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, ..Default::default() }).unwrap();
     assert_eq!(inks(&print), (true, true, true), "DeviceCMYK, /DefaultCMYK, an ink");
     assert!(screen.len() * 4 < print.len(), "without the CMYK profile the file is far smaller: {} vs {}", screen.len(), print.len());
+
+    let a2b = export_pdf(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfA2b, ..srgb.clone() }).unwrap();
+    assert_eq!(inks(&a2b), (false, false, false), "PDF/A: DeviceCMYK, /DefaultCMYK, an ink");
 
     let x4 = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfX4, ..srgb }).unwrap();
     assert!(inks(&x4.bytes).0, "PDF/X stays CMYK");

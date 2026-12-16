@@ -442,6 +442,12 @@ fn saved_screen_and_email_settings_convert_to_srgb() {
         let pdf = read_pdf_export(saved);
         assert_eq!((pdf.color_conversion.as_str(), pdf.destination.as_str()), ("destination", designcraft_color::cms::SRGB), "{old}");
     }
+    // The legacy `compressImages` marks the settings Custom, but the file named the preset.
+    let pdf = read_pdf_export(json!({ "preset": "Screen and Email", "compressImages": true }));
+    assert_eq!(
+        (pdf.preset.as_str(), pdf.color_conversion.as_str(), pdf.destination.as_str()),
+        ("Custom", "destination", designcraft_color::cms::SRGB)
+    );
     let pdf = read_pdf_export(json!({ "preset": "Custom", "colorConversion": "none" }));
     assert_eq!(pdf.color_conversion, "none");
 }

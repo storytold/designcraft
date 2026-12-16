@@ -311,7 +311,7 @@ fn export_with_form_fields(
         fonts: HashMap::new(),
         reverse_cmaps: HashMap::new(),
         rgb_only: crate::rgb_output(opts),
-        srgb: crate::rgb_output(opts) && archival.is_none(),
+        srgb: srgb && crate::rgb_output(opts),
         to_cmyk,
         x1a_process,
         tags: Vec::new(),
