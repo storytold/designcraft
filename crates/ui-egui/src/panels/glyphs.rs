@@ -21,24 +21,36 @@ struct State {
     selected: Option<char>,
 }
 
-/// The name of `c` in the Unicode character database, in words ("Latin Small Letter A"); empty when it has none.
+/// Words of a character name that stay in capitals: acronyms.
+const ACRONYMS: [&str; 2] = ["CJK", "APL"];
+
+/// The name of `c` in the Unicode character database, in words ("Latin Small Letter A"); empty when it has none. A word
+/// is capitalised after a space or a hyphen; acronyms and code points in a name ("CJK Unified Ideograph-4E00") stay as
+/// the database has them.
 pub(crate) fn glyph_name(c: char) -> String {
     let Some(name) = unicode_names2::name(c) else { return String::new() };
-    name.to_string()
-        .split(' ')
-        .map(|w| {
-            let mut cs = w.chars();
-            cs.next().map(|f| f.to_string() + &cs.as_str().to_lowercase()).unwrap_or_default()
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    let name = name.to_string();
+    let mut out = String::with_capacity(name.len());
+    for word in name.split_inclusive(['-', ' ']) {
+        let (text, sep) = word.split_at(word.trim_end_matches(['-', ' ']).len());
+        let keep = ACRONYMS.contains(&text) || text.chars().any(|ch| ch.is_ascii_digit());
+        if keep {
+            out.push_str(text);
+        } else {
+            let mut cs = text.chars();
+            out.extend(cs.next());
+            out.push_str(&cs.as_str().to_lowercase());
+        }
+        out.push_str(sep);
+    }
+    out
 }
 
 /// "Name — U+0041" for the tooltip and the info line (the code point alone when the character has no name).
-fn glyph_label(c: char) -> String {
+fn glyph_label(language: &str, c: char) -> String {
     match glyph_name(c) {
         n if n.is_empty() => format!("U+{:04X}", u32::from(c)),
-        n => format!("{n} — U+{:04X}", u32::from(c)),
+        n => crate::i18n::tr(language, "{name} — U+{code}").replace("{name}", &n).replace("{code}", &format!("{:04X}", u32::from(c))),
     }
 }
 
@@ -83,7 +95,7 @@ fn panel_recent(ui: &mut egui::Ui, language: &str, target: &Option<String>, c: c
 
     Button::new(recent_name(language, c))
         .painted(c.to_string())
-        .tooltip(glyph_label(c))
+        .tooltip(glyph_label(language, c))
         .id_salt(("glyph_recent", target, c))
         .size(ControlSize::Sm)
         .show(ui)
@@ -141,7 +153,8 @@ fn show_contents(app: &mut DesignApp, ui: &mut egui::Ui) {
         if picked.is_some() {
             st.selected = picked;
         }
-        let info = st.selected.map_or_else(|| crate::i18n::tr(&lang, "Click a glyph to see its name and code point").to_owned(), glyph_label);
+        let info =
+            st.selected.map_or_else(|| crate::i18n::tr(&lang, "Click a glyph to see its name and code point").to_owned(), |c| glyph_label(&lang, c));
         let info = Text::new(info).role(TypeRole::Caption).sizing(Sizing::FillWidth).show(ui);
         // A change of the selected glyph is announced.
         ui.ctx().accesskit_node_builder(info.id, |b| b.set_live(egui::accesskit::Live::Polite));
@@ -229,13 +242,13 @@ fn grid_model(ui: &mut egui::Ui, db: &designcraft_fonts::ScopedFonts<'_>, scope:
 /// and how many are shown.
 pub fn grid(
     ui: &mut egui::Ui,
+    language: &str,
     db: &designcraft_fonts::ScopedFonts<'_>,
     scope: u32,
-    family: &str,
-    style: &str,
-    query: &str,
+    face: FaceQuery<'_>,
     max_height: f32,
 ) -> (Option<char>, usize) {
+    let FaceQuery { family, style, query } = face;
     let t = Tokens::get(ui.ctx());
     let GridModel { chars, cols, tex } = grid_model(ui, db, scope, family, style, query);
     let rows = (chars.len() as u32).div_ceil(cols);
@@ -263,7 +276,7 @@ pub fn grid(
             let (cx, cy) = (((p.x - r.min.x) / CELL).floor(), ((p.y - r.min.y) / CELL).floor());
             let cr = egui::Rect::from_min_size(r.min + vec2(cx * CELL, cy * CELL), vec2(CELL, CELL));
             ui.painter().rect_stroke(cr, 0.0, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
-            resp.clone().on_hover_text(glyph_label(c));
+            resp.clone().on_hover_text(glyph_label(language, c));
         }
         if resp.clicked()
             && let Some(c) = resp.interact_pointer_pos().and_then(cell_at)
@@ -276,7 +289,7 @@ pub fn grid(
 
 /// The face a glyph grid shows and the characters it keeps: the family and style, and the query the search holds.
 #[derive(Clone, Copy)]
-pub(crate) struct FaceQuery<'a> {
+pub struct FaceQuery<'a> {
     family: &'a str,
     style: &'a str,
     query: &'a str,
@@ -305,7 +318,7 @@ pub(crate) fn framework_grid(
             .id_salt("glyph_grid")
             .show(ui);
         if let Some(c) = out.hovered {
-            out.response.clone().on_hover_text(glyph_label(c));
+            out.response.clone().on_hover_text(glyph_label(language, c));
         }
         picked = picked.or(out.picked);
     });

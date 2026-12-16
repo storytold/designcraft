@@ -68,7 +68,7 @@ impl DesignApp {
             // The board refused both catalogs: the frame has no app commands, and the UI's own controls still work.
             None => CommandInput::new(),
         };
-        let commands = commands.states(&framework_command_states(&self.ui));
+        let commands = with_framework_command_states(&self.ui, |states| commands.states(states));
         FrameInput::new(self.root_env()).host(crate::framework_host::host(&self.ui.language)).commands(commands)
     }
 
@@ -77,8 +77,12 @@ impl DesignApp {
     fn run_fired(&mut self, fired: Vec<craft_ui_widgets::runtime::commands::Fired>) {
         use craft_ui_widgets::runtime::commands::{FirePhase, FireSource};
         for f in fired {
-            if f.phase == FirePhase::Press && f.source != FireSource::Key && APP_DISPATCHED.contains(&f.command.id.as_str()) {
-                let _ = crate::menus::run_ui(self, &f.command.id, &f.command.params);
+            if f.phase == FirePhase::Press
+                && f.source != FireSource::Key
+                && APP_DISPATCHED.contains(&f.command.id.as_str())
+                && let Some(Err(e)) = crate::menus::run_ui(self, &f.command.id, &f.command.params)
+            {
+                self.status_error("Special Characters", e);
             }
         }
     }
@@ -91,8 +95,8 @@ impl DesignApp {
         // for the coming pass. Without it `install` still takes the window's keys (docs, "Host the runtime from
         // your own eframe `App`"), but the services have no frame to route them in.
         //
-        // The app keeps every native authority: the framework's fired commands are taken and dropped, not
-        // re-dispatched into the engine, and neither the close path nor window fitting is taken over.
+        // The app keeps every native authority: of the framework's fired commands only those of `APP_DISPATCHED` are
+        // run (by `run_fired`), and neither the close path nor window fitting is taken over.
         // Only a context the runtime is installed on has the services to route the frame in.
         if crate::panel_docking::runtime_on(ctx) {
             use craft_ui_widgets::runtime::frame::{set_input, take_output};
@@ -348,9 +352,12 @@ fn screen_to_window(at: egui::Pos2, zoom: f32, inner: egui::Rect) -> Option<egui
 /// The commands on the framework's board that the app runs when a menu row or button fires them, by their UI command.
 const APP_DISPATCHED: &[&str] = &[crate::panels::special_characters::VIEW_COMMAND];
 
-/// The state of the board's commands for this frame: the Special Characters view that is on is checked. The same value
-/// every frame while the view holds, so the framework reads the states again only when the view changes.
-fn framework_command_states(ui: &crate::state::UiState) -> craft_ui_widgets::contract::Tracked<craft_ui_widgets::runtime::commands::CommandStates> {
+/// Runs `with` on the state of the board's commands for this frame: the Special Characters view that is on is checked.
+/// The same `Tracked` every frame while the view holds, so the framework reads the states again only when the view changes.
+fn with_framework_command_states<R>(
+    ui: &crate::state::UiState,
+    with: impl FnOnce(&craft_ui_widgets::contract::Tracked<craft_ui_widgets::runtime::commands::CommandStates>) -> R,
+) -> R {
     use craft_keymap::CommandRef;
     use craft_ui_widgets::contract::Tracked;
     use craft_ui_widgets::runtime::commands::{CommandState, CommandStates};
@@ -360,14 +367,13 @@ fn framework_command_states(ui: &crate::state::UiState) -> craft_ui_widgets::con
     if let Some((grid, states)) = held.as_ref()
         && *grid == ui.special_characters_grid
     {
-        return states.clone();
+        return with(states);
     }
     let mut states = CommandStates::new();
     for (view, grid) in [("list", false), ("grid", true)] {
         let command = CommandRef::with_params(crate::panels::special_characters::VIEW_COMMAND, serde_json::json!({ "view": view }));
         states.set(command, CommandState::new().checked(ui.special_characters_grid == grid));
     }
-    let states = Tracked::new(states);
-    *held = Some((ui.special_characters_grid, states.clone()));
-    states
+    let (_, states) = held.insert((ui.special_characters_grid, Tracked::new(states)));
+    with(states)
 }

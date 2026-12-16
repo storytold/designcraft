@@ -68,10 +68,12 @@ impl Section {
     }
 }
 
-/// How a character is drawn: as the canvas marks it, or as the character itself.
+/// How a character is drawn: as the canvas marks it, as the character itself, or as a short label for one that has
+/// no shape of its own (generated text, a direction mark).
 enum Look {
     Mark(MarkKind),
     Glyph,
+    Label(&'static str),
 }
 
 /// One character: its section, name and look. A marker is put in the text by its own command (an index entry, an
@@ -92,10 +94,12 @@ fn marker(ch: char, name: &'static str, kind: MarkKind) -> Entry {
     Entry { section: Section::Special, ch, name, look: Look::Mark(kind), insertable: false }
 }
 
-/// The characters, in the order of the Type menu's Insert Special Character, Insert White Space and Insert Break
-/// Character menus; the characters of the Special Characters section that the canvas marks follow the symbols.
+/// The characters of the Type menu's Insert Special Character, Insert White Space and Insert Break Character menus.
+/// The Special Characters section starts with the menu's symbols and page-number markers, then the hyphens, dashes and
+/// quotation marks, then the characters the canvas marks; the White Space section is ordered by width, widest first,
+/// with the nonbreaking and zero-width spaces last.
 fn entries() -> Vec<Entry> {
-    use Look::{Glyph, Mark};
+    use Look::{Glyph, Label, Mark};
     use MarkKind::*;
     use Section::{Break as B, Special as S, WhiteSpace as W};
     vec![
@@ -106,6 +110,10 @@ fn entries() -> Vec<Entry> {
         entry(S, '\u{ae}', "Registered Trademark Symbol", Glyph),
         entry(S, '\u{a7}', "Section Symbol", Glyph),
         entry(S, '\u{2122}', "Trademark Symbol", Glyph),
+        entry(S, story::PAGE_NUMBER, "Current Page Number", Label("#")),
+        entry(S, story::NEXT_PAGE_NUMBER, "Next Page Number", Label("#+1")),
+        entry(S, story::PREV_PAGE_NUMBER, "Previous Page Number", Label("#\u{2212}1")),
+        entry(S, story::SECTION_MARKER, "Section Marker", Label("Sec")),
         entry(S, '\u{2014}', "Em Dash", Glyph),
         entry(S, '\u{2013}', "En Dash", Glyph),
         entry(S, designcraft_compose::shape::SOFT_HYPHEN, "Discretionary Hyphen", Mark(DiscretionaryHyphen)),
@@ -119,6 +127,8 @@ fn entries() -> Vec<Entry> {
         entry(S, '\t', "Tab", Mark(Tab)),
         entry(S, story::RIGHT_INDENT_TAB, "Right Indent Tab", Mark(RightIndentTab)),
         entry(S, story::INDENT_HERE, "Indent to Here", Mark(IndentHere)),
+        entry(S, '\u{200E}', "Left-to-Right Mark", Label("LRM")),
+        entry(S, '\u{200F}', "Right-to-Left Mark", Label("RLM")),
         entry(S, '\u{200C}', "Zero Width Non-Joiner", Mark(NonJoiner)),
         marker(designcraft_doc::OBJECT_MARK, "Anchored Object Marker", Anchored),
         marker(designcraft_doc::INDEX_MARK, "Index Marker", Index),
@@ -174,6 +184,9 @@ fn paint_entry(painter: &egui::Painter, cell: Rect, e: &Entry, color: egui::Colo
         Look::Glyph => {
             painter.text(cell.center(), Align2::CENTER_CENTER, e.ch.to_string(), FontId::proportional(cell.height() * 0.55), color);
         }
+        Look::Label(text) => {
+            painter.text(cell.center(), Align2::CENTER_CENTER, text, FontId::proportional(cell.height() * 0.3), color);
+        }
     }
 }
 
@@ -187,6 +200,10 @@ struct Pass {
 fn interact(ui: &mut egui::Ui, id: egui::Id, rect: Rect, lang: &str, e: &Entry, pass: &mut Pass) -> egui::Response {
     let t = Tokens::get(ui.ctx());
     let resp = ui.interact(rect, id, Sense::click());
+    if resp.gained_focus() {
+        // A cell reached by the keyboard comes into view.
+        resp.scroll_to_me(None);
+    }
     let name = label(lang, e);
     let is_selected = pass.selected == Some(e.ch);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, is_selected, name.clone()));
@@ -202,7 +219,8 @@ fn interact(ui: &mut egui::Ui, id: egui::Id, rect: Rect, lang: &str, e: &Entry, 
     if resp.clicked() {
         pass.selected = Some(e.ch);
     }
-    let enter = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    // The Enter is taken here, so the canvas does not also read it as a paragraph return in the story.
+    let enter = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     if (resp.double_clicked() || enter) && e.insertable {
         pass.selected = Some(e.ch);
         pass.insert = Some(e.ch);
@@ -226,8 +244,10 @@ fn grid(ui: &mut egui::Ui, id: egui::Id, lang: &str, items: &[&Entry], pass: &mu
 
 fn list(ui: &mut egui::Ui, id: egui::Id, lang: &str, items: &[&Entry], pass: &mut Pass) {
     let t = Tokens::get(ui.ctx());
+    let (name_font, code_font) = (egui::TextStyle::Body.resolve(ui.style()), egui::TextStyle::Small.resolve(ui.style()));
     for e in items {
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+        let selected = pass.selected == Some(e.ch);
         interact(ui, id.with(e.ch as u32), row, lang, e, pass);
         let sample = Rect::from_min_size(row.min + vec2(2.0, (ROW - CELL) / 2.0), vec2(CELL, CELL));
         paint_entry(ui.painter(), sample, e, t.text_strong);
@@ -235,9 +255,11 @@ fn list(ui: &mut egui::Ui, id: egui::Id, lang: &str, items: &[&Entry], pass: &mu
         let name = crate::i18n::tr(lang, e.name);
         let code = format!("U+{:04X}", e.ch as u32);
         let (name_at, detail_at) = (row.min.y + ROW * 0.36, row.min.y + ROW * 0.72);
-        ui.painter().text(egui::pos2(x, name_at), Align2::LEFT_CENTER, name, FontId::proportional(13.0), t.text);
+        ui.painter().text(egui::pos2(x, name_at), Align2::LEFT_CENTER, name, name_font.clone(), t.text);
         let detail = if e.insertable { code } else { format!("{code} — {}", crate::i18n::tr(lang, "inserted by its own command")) };
-        ui.painter().text(egui::pos2(x, detail_at), Align2::LEFT_CENTER, detail, FontId::proportional(11.0), t.text_dim);
+        // The dim colour is too faint on the selected row's fill.
+        let detail_color = if selected { t.text_strong } else { t.text_dim };
+        ui.painter().text(egui::pos2(x, detail_at), Align2::LEFT_CENTER, detail, code_font.clone(), detail_color);
         ui.painter().hline(row.x_range(), row.max.y, egui::Stroke::new(1.0, t.border));
     }
 }
