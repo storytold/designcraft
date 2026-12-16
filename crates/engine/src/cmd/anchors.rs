@@ -480,9 +480,14 @@ fn add_anchor(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let q = inv * at;
         let (si, seg, t, _, dist) = path.nearest(q).ok_or_else(|| bad("path.addAnchor", "the object has no path"))?;
-        // Tolerance is in spread units; the item space may be scaled.
-        let scale = inv.determinant().abs().sqrt().max(1e-9);
-        if dist > tol * scale {
+        // Tolerance is in spread units; the item space may be scaled, and not evenly. A wrap's
+        // distance is measured on the outline as it lies on the spread, as the tools measure it.
+        let within = if wrap.is_some() {
+            path.transformed(inv.inverse()).nearest(at).is_some_and(|n| n.4 <= tol)
+        } else {
+            dist <= tol * inv.determinant().abs().sqrt().max(1e-9)
+        };
+        if !within {
             return Err(bad("path.addAnchor", "not on the path"));
         }
         let t = t.clamp(1e-4, 1.0 - 1e-4);

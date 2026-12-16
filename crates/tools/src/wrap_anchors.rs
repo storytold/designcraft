@@ -43,8 +43,8 @@ pub fn wrap_anchor_at(cx: &ToolContext, ids: &[ItemId], p: Point) -> Option<(u64
 pub fn wrap_segment_at(cx: &ToolContext, ids: &[ItemId], p: Point) -> Option<ItemId> {
     ids.iter().copied().find(|&id| {
         let Some((path, m)) = wrap_path(cx, id) else { return false };
-        let inv = m.inverse();
-        path.nearest(inv * p).is_some_and(|n| n.4 <= cx.tol(5.0) * inv.determinant().abs().sqrt())
+        // Measured on the outline as drawn, so scaling that is not even keeps the pixel tolerance.
+        path.transformed(m).nearest(p).is_some_and(|n| n.4 <= cx.tol(5.0))
     })
 }
 
