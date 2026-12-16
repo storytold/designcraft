@@ -213,6 +213,7 @@ fn message_dialog(ctx: &egui::Context, salt: &'static str, title: String, messag
             .outer_gesture(false)
             .close_on_enter(true)
             .buttons(vec![FooterButton::new(ok_label, DialogRole::Accept)])
+            .viewport()
             .show(ui, |ui, _| {
                 Text::new(message.clone()).sizing(Sizing::FillWidth).show(ui);
             })

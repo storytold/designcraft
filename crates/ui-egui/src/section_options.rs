@@ -254,6 +254,7 @@ fn framework_dialog(app: &DesignApp, ui: &mut Ui, draft: &mut Dialog) -> craft_u
             FooterButton::new(tr("OK"), DialogRole::Accept).stays_open(true),
             FooterButton::new(tr("Cancel"), DialogRole::Cancel),
         ])
+        .viewport()
         .show(ui, |ui, _| framework_form(app, ui, draft))
         .output
 }

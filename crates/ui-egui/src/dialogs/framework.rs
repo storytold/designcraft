@@ -252,9 +252,9 @@ pub(crate) fn form(id: &str) -> Option<Form> {
     }
 }
 
-/// Shows the active dialog in the framework's modal with `form` as its body, then confirms or cancels it as the native
-/// window does. `enabled` is the enabled state of the app's Ui the dialog belongs to: a disabled app takes no accept,
-/// cancel or edit through its dialog.
+/// Shows the active dialog in the framework's modal, in an OS window of its own where there are such windows, with
+/// `form` as its body, then confirms or cancels it as the native window does. `enabled` is the enabled state of the
+/// app's Ui the dialog belongs to: a disabled app takes no accept, cancel or edit through its dialog.
 pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled: bool) {
     use craft_ui_panels::dialog::Dialog as FrameworkDialog;
     use craft_ui_panels::sections::{DialogRole, FooterButton};
@@ -305,7 +305,10 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
             .outer_gesture(false)
             .close_on_enter(enabled)
             .button_place(form.button_place)
-            .buttons(buttons);
+            .buttons(buttons)
+            // An OS window of its own, which can leave the main window, where the platform has them; the layer above
+            // otherwise (the web build, a full-screen window, a maximized one on Wayland).
+            .viewport();
         let dialog = match least {
             Some(least) => dialog.least_width(least),
             None => dialog,
@@ -373,5 +376,96 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
     }
     if app.ui.dialog.is_none() {
         closed(ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::DesignApp;
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// The child viewports whose passes ran in the frame, and the events the next child pass gets.
+        static CHILDREN: RefCell<(Vec<egui::ViewportId>, Vec<egui::Event>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+    }
+
+    /// The facts of every window, which each pass gets, as eframe gives them: the dialog's window `child`, once it opened,
+    /// is the focused one, as the OS makes a window it opens.
+    fn windows(child: Option<egui::ViewportId>) -> egui::ViewportIdMap<egui::ViewportInfo> {
+        let main = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0));
+        let mut all = egui::ViewportIdMap::default();
+        all.insert(egui::ViewportId::ROOT, egui::ViewportInfo { inner_rect: Some(main), focused: Some(child.is_none()), ..Default::default() });
+        if let Some(child) = child {
+            let rect = egui::Rect::from_min_size(egui::pos2(200.0, 100.0), egui::vec2(900.0, 800.0));
+            all.insert(child, egui::ViewportInfo { inner_rect: Some(rect), outer_rect: Some(rect), focused: Some(true), ..Default::default() });
+        }
+        all
+    }
+
+    /// Runs Paragraph Style Options in a context that embeds viewports or opens OS windows (`embed`), as eframe does on the
+    /// web and on the desktop. Returns whether the dialog ran in a window of its own, and whether Escape pressed there
+    /// closed it.
+    fn style_options(embed: bool) -> (bool, bool) {
+        let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+        app.ui.language = "en".to_owned();
+        app.run("file.new", serde_json::json!({})).unwrap();
+        app.run("style.paragraph.create", serde_json::json!({"name": "Body"})).unwrap();
+        crate::dialogs::open_style_options(&mut app, true, "Body");
+        let ctx = egui::Context::default();
+        app.install_framework(&ctx);
+        ctx.set_embed_viewports(embed);
+        // A renderer like eframe's: each child viewport's pass runs inside its parent's, at a size of its own.
+        egui::Context::set_immediate_viewport_renderer(|ctx, viewport| {
+            let this = viewport.ids.this;
+            let events = CHILDREN.with(|c| {
+                let mut c = c.borrow_mut();
+                c.0.push(this);
+                std::mem::take(&mut c.1)
+            });
+            let rect = egui::Rect::from_min_size(egui::pos2(200.0, 100.0), egui::vec2(900.0, 800.0));
+            let mut raw = egui::RawInput { viewport_id: this, screen_rect: Some(rect), max_texture_side: Some(8192), events, ..Default::default() };
+            raw.viewports = windows(Some(this));
+            let mut cb = viewport.viewport_ui_cb;
+            ctx.run_ui(raw, |ui| cb(ui)).drop_without_applying_deltas();
+        });
+        let frame = |app: &mut DesignApp, time: f64| {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0))),
+                max_texture_side: Some(8192),
+                time: Some(time),
+                ..Default::default()
+            };
+            raw.viewports = windows(CHILDREN.with(|c| c.borrow().0.first().copied()));
+            app.raw_input_hook(&ctx, &mut raw);
+            ctx.run_ui(raw, |ui| {
+                crate::theme::install_fonts(ui.ctx(), "en");
+                crate::dialogs::show(app, ui.ctx());
+            })
+            .drop_without_applying_deltas();
+        };
+        for at in 1..8 {
+            frame(&mut app, f64::from(at) * 0.05);
+        }
+        let own_window = CHILDREN.with(|c| !c.borrow().0.is_empty());
+        CHILDREN.with(|c| {
+            let mut c = c.borrow_mut();
+            for pressed in [true, false] {
+                c.1.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
+            }
+        });
+        for at in 8..14 {
+            frame(&mut app, f64::from(at) * 0.05);
+        }
+        (own_window, app.ui.dialog.is_none())
+    }
+
+    #[test]
+    fn a_dialog_opens_in_a_window_of_its_own_where_there_are_os_windows() {
+        let (own_window, closed) = style_options(false);
+        assert!(own_window, "Paragraph Style Options runs in a child viewport");
+        assert!(closed, "Escape in the dialog's own window cancels it");
+        CHILDREN.with(|c| c.borrow_mut().0.clear());
+        let (own_window, _) = style_options(true);
+        assert!(!own_window, "where viewports are embedded, the dialog stays in the main window");
     }
 }
