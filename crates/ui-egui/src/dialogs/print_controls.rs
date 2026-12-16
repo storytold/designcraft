@@ -202,9 +202,9 @@ fn apply_driver_properties(
             }
             if let Some(binding) = choices.duplex {
                 let value = match binding {
-                    craft_print::Duplex::Off => "one-sided",
-                    craft_print::Duplex::LongEdge => "long-edge",
-                    craft_print::Duplex::ShortEdge => "short-edge",
+                    craft_print::Duplex::Off => "off",
+                    craft_print::Duplex::LongEdge => "longEdge",
+                    craft_print::Duplex::ShortEdge => "shortEdge",
                 };
                 dialog.fields.insert("duplex".into(), json!(value));
             }
@@ -238,7 +238,7 @@ mod tests {
 
     #[test]
     fn driver_properties_keep_choices_and_private_settings_on_the_selected_job() {
-        let mut d = Dialog::new("print", json!({"printer":"Office","duplex":"long-edge","grayscale":false}));
+        let mut d = Dialog::new("print", json!({"printer":"Office","duplex":"longEdge","grayscale":false}));
         let accepted = DriverSettings::new("Office", mode());
         apply_driver_properties(&mut d, |job| {
             assert_eq!(job.printer.as_deref(), Some("Office"));
@@ -254,7 +254,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(d.print_driver.settings, Some(accepted));
-        assert_eq!(d.s("duplex"), "short-edge");
+        assert_eq!(d.s("duplex"), "shortEdge");
         assert!(d.b("grayscale"));
         d.set_field("printer", json!("Second"));
         assert!(d.print_driver.settings.is_none());
