@@ -231,10 +231,12 @@ fn book_panel_refresh_is_offered_only_for_a_book_with_an_entire_book_table() {
     assert!(!kit::disabled(&h, &[Role::Button], label, 0));
 }
 
-/// Clicks Export PDF… with the save dialog answered by `destination` (None cancels it).
+/// Clicks Export PDF… and confirms the dialog, with the save dialog answered by `destination` (None cancels it).
 fn click_book_export(h: &mut Harness<'_, DesignApp>, destination: Option<String>) {
     h.state_mut().answer_dialogs(crate::app::file_dialogs::testing::answer_with(destination));
     kit::click(h, &[Role::Button], "Export PDF…", 0);
+    assert_eq!(h.state().ui.dialog.as_ref().expect("the Export PDF dialog opens").id, "pdfExport");
+    crate::dialogs::confirm(h.state_mut()).unwrap();
     h.state_mut().settle_dialogs();
     kit::steps(h, 3);
 }
@@ -266,17 +268,14 @@ fn book_export_accepted_save_creates_pdf_or_surfaces_member_and_final_write_erro
                 assert!(app.ui.status.is_empty());
             }
             _ => {
-                let alert = app.ui.dialog.as_ref().expect("the failure is shown");
-                assert_eq!(alert.id, "alert", "{mode}");
-                assert_eq!(alert.s("file"), path.to_string_lossy());
-                assert!(!alert.s("message").is_empty());
+                // The failure is in the status line, as the Book panel's other actions report theirs.
+                assert!(!app.ui.status.is_empty(), "{mode}");
                 if mode == "missing" {
-                    assert!(alert.s("message").contains("chapter.designcraft"));
+                    assert!(app.ui.status.contains("chapter.designcraft"), "{}", app.ui.status);
                     assert!(!path.exists());
                 } else {
                     assert_eq!(std::fs::read(path.join("keep")).unwrap(), b"untouched");
                 }
-                assert!(!app.ui.status.is_empty());
             }
         }
     }
@@ -305,11 +304,8 @@ fn book_export_fresh_toc_succeeds_and_stale_toc_alert_preserves_error_result() {
     let before = std::fs::read(dir.path().join("toc.designcraft")).unwrap();
     let stale = dir.path().join("stale.pdf");
     click_book_export(&mut h, Some(stale.to_string_lossy().to_string()));
-    let alert = h.state().ui.dialog.as_ref().expect("a stale TOC is reported");
-    assert_eq!(alert.id, "alert");
-    assert!(alert.s("message").contains("out of date"));
+    assert!(h.state().ui.status.contains("out of date"), "a stale TOC is reported: {}", h.state().ui.status);
     assert!(!stale.exists());
-    h.state_mut().ui.dialog = None;
     assert!(h.state_mut().run("app.exportBookPdf", json!({"path": stale})).is_err(), "a failed accepted destination is not Ok(null)");
     assert_eq!(std::fs::read(dir.path().join("toc.designcraft")).unwrap(), before);
 }

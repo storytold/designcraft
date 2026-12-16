@@ -1468,7 +1468,7 @@ fn object_set_flags_and_wrap_invert() {
     s.execute("selection.set", &json!({"ids": [id]})).unwrap();
     s.execute("object.textWrap", &json!({"mode": "boundingBox", "invert": true})).unwrap();
     assert!(item(&s).wrap.invert);
-    // Side and contour type keep the mode; contour types that need the image aren't accepted.
+    // Side and contour type keep the mode; unknown contour types aren't accepted.
     s.execute("object.textWrap", &json!({"mode": "contour"})).unwrap();
     s.execute("object.textWrap", &json!({"side": "largestArea", "contour": "graphicFrame"})).unwrap();
     let w = item(&s).wrap;
@@ -1476,7 +1476,7 @@ fn object_set_flags_and_wrap_invert() {
         (w.mode, w.side, w.contour),
         (designcraft_doc::WrapMode::Contour, designcraft_doc::WrapSide::LargestArea, designcraft_doc::ContourType::GraphicFrame)
     );
-    assert!(s.execute("object.textWrap", &json!({"contour": "photoshopPath"})).is_err());
+    assert!(s.execute("object.textWrap", &json!({"contour": "imagePath"})).is_err());
     assert!(s.execute("object.textWrap", &json!({"side": "middle"})).is_err());
 }
 
@@ -1515,12 +1515,12 @@ fn custom_wrap_path_follows_resize_and_yields_to_offsets() {
     ));
     s.edit(|d, _| {
         if let Some(it) = d.item_mut(id) {
-            it.wrap.path = Some(custom.clone());
+            it.wrap.path = Some(Box::new(custom.clone()));
         }
         Ok(())
     })
     .unwrap();
-    let wrap_path = |s: &Session| s.doc().unwrap().doc.item(id).unwrap().wrap.path.clone();
+    let wrap_path = |s: &Session| s.doc().unwrap().doc.item(id).unwrap().wrap.path.as_deref().cloned();
     // Side and mode keep the boundary.
     s.execute("object.textWrap", &json!({"side": "rightSide"})).unwrap();
     s.execute("object.textWrap", &json!({"mode": "contour"})).unwrap();
