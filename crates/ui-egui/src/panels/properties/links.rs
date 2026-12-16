@@ -308,7 +308,16 @@ pub(crate) fn relink_to_folder(app: &mut DesignApp) -> Result<Value, String> {
     let title = crate::i18n::tr(&app.ui.language, "Relink to Folder").to_string();
     app.ask_folder(&title, Bound::Document, |app, dir| {
         if let Ok(v) = app.run("links.relinkFolder", json!({"dir": dir})) {
-            app.status(crate::i18n::tr(&app.ui.language, "Relinked {count}").replace("{count}", &v["relinked"].to_string()));
+            let count = v["relinked"].to_string();
+            let unread: Vec<&str> = v["failed"].as_array().map(|f| f.iter().filter_map(|f| f["name"].as_str()).collect()).unwrap_or_default();
+            let msg = if unread.is_empty() {
+                crate::i18n::tr(&app.ui.language, "Relinked {count}").replace("{count}", &count)
+            } else {
+                crate::i18n::tr(&app.ui.language, "Relinked {count}; couldn't read {files}")
+                    .replace("{count}", &count)
+                    .replace("{files}", &unread.join(", "))
+            };
+            app.status(msg);
         }
         Ok(Value::Null)
     })

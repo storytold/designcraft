@@ -917,6 +917,9 @@ mod tests {
         assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("frameSize"), "a refused draft keeps the dialog open");
         assert_eq!(items(&h), before, "no frame is made for `abc`");
         assert_eq!(dialog(&h).s("width"), width, "the refused draft leaves the width it was given");
+        // A press on a disabled button leaves the focus where it was, so `abc` stays in Width until the user leaves it.
+        assert!(disabled(&h, Role::Button, "OK"), "OK still waits while `abc` stays in Width");
+        key(&mut h, Key::Tab);
         assert!(!disabled(&h, Role::Button, "OK"), "leaving `abc` puts the width back, so OK answers again");
         // A draft that reads as a measure is the measure in points, in the unit the dialog showed, and OK makes the frame
         // it names.

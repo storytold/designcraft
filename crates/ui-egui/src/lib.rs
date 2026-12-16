@@ -45,6 +45,7 @@ mod preflight_worker;
 mod prefs;
 pub mod render_worker;
 mod rtl;
+mod screen_picker;
 mod section_options;
 pub mod separations;
 mod shortcut_import;
@@ -96,8 +97,8 @@ pub use app::opens_as_document;
 pub use clock::now_ms;
 pub use key_names::{drop_key_name_text, is_key_name};
 pub use services::{
-    ClipboardChangeFn, ClipboardFn, ClipboardImage, ClipboardImageFn, DownloadFn, Inbox, OpenAsyncFn, PointerFn, ReadFn, Services, WindowFrameFn,
-    WriteFn,
+    ClipboardChangeFn, ClipboardFn, ClipboardImage, ClipboardImageFn, DownloadFn, Inbox, OpenAsyncFn, PointerFn, ReadFn, ScreenCaptureFn, Services,
+    WindowFrameFn, WriteFn,
 };
 pub(crate) use state::second_window_viewport;
 pub use state::{CanvasCache, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, SavedWorkspace, ScreenMode, Shown, UiState, View};
@@ -227,6 +228,8 @@ pub struct DesignApp {
     /// Live preflight: the issues last found for the active document.
     pub(crate) preflight: preflight_worker::State,
     pub canvas_rect: Option<egui::Rect>,
+    /// The Color Picker eyedropper's screen pick: one at a time, ticked and shown once per pass.
+    pub(crate) screen_pick: screen_picker::Picks,
     /// Window › Arrange › Split Window: two views of the document side by side.
     pub split: bool,
     /// Window › Arrange › New Window: the second view in its own window (pane 1).
@@ -256,6 +259,8 @@ pub struct DesignApp {
     clipboard_guard_installed: bool,
     /// Story open in the Story Editor.
     pub story_editor: Option<story_editor::Target>,
+    /// The spelling section of the text context menu, worked out at the right-click.
+    pub spelling_context: Option<menus::SpellingContext>,
     control_rx: Option<Receiver<ControlRequest>>,
     /// Agents in the open window through the ArtCraft Launcher's switch ([`agents::Agents`]).
     #[cfg(not(target_arch = "wasm32"))]
@@ -446,7 +451,8 @@ pub fn rtl_features(app: &DesignApp) -> bool {
 
 /// Whether a right-to-left control is shown: under [`rtl_features`], or when what it sets is
 /// already right to left (a right-to-left bound document, table or paragraph), so the preference
-/// never hides a setting the document uses.
+/// never hides a setting the document uses. Paragraph direction also shows for a paragraph that
+/// holds right-to-left text, where someone typing Arabic or Hebrew looks for it.
 pub fn show_rtl_control(app: &DesignApp, already_right_to_left: bool) -> bool {
     already_right_to_left || rtl_features(app)
 }

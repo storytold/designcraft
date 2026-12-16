@@ -11,8 +11,10 @@ pub(super) fn print_booklet(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(ID, format!("unknown type `{t}` (saddleStitch, twoUpConsecutive)")));
         }
     };
-    let opts = designcraft_pdf::BookletOptions { kind, space_between: p.get("spaceBetween").and_then(Value::as_f64).unwrap_or(0.0), title: None };
     let st = s.doc()?;
+    let paper = booklet_paper(p, &st.doc)?;
+    let opts =
+        designcraft_pdf::BookletOptions { kind, space_between: p.get("spaceBetween").and_then(Value::as_f64).unwrap_or(0.0), title: None, paper };
     let r = designcraft_pdf::export_booklet(&crate::cmd::interchange::with_pdf_boxes(&st.doc), &s.cache, &opts)
         .map_err(|e| EngineError::Other(e.to_string()))?;
     match str_param(p, "path") {
@@ -23,6 +25,53 @@ pub(super) fn print_booklet(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => Ok(json!({"base64": crate::cmd::file::base64_encode(&r.bytes), "bytes": r.bytes.len(), "sheets": r.pages, "warnings": r.warnings})),
     }
+}
+
+/// Print Booklet's sheet: `paper` (a page-size preset name, or `[width, height]` in points) turned
+/// to `orientation`; without one, the orientation of the printer spread (two pages and the
+/// `spaceBetween` gap, as the writer lays it out; wider than tall: landscape). No `paper`: `None`,
+/// the sheet is the spread's own size.
+fn booklet_paper(p: &Value, doc: &designcraft_doc::Document) -> Result<Option<(f64, f64)>> {
+    const ID: &str = "file.printBooklet";
+    let orientation = match p.get("orientation") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(o)) if matches!(o.as_str(), "landscape" | "portrait") => Some(o.as_str()),
+        Some(Value::String(o)) => return Err(bad(ID, format!("unknown orientation `{o}` (portrait, landscape)"))),
+        Some(o) => return Err(bad(ID, format!("`orientation`: \"portrait\" or \"landscape\", not {o}"))),
+    };
+    let (w, h) = match p.get("paper") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(name)) => {
+            let pr = designcraft_doc::build::PRESETS
+                .iter()
+                .find(|x| x.name.eq_ignore_ascii_case(name))
+                .ok_or_else(|| bad(ID, format!("no paper size `{name}`")))?;
+            (pr.width, pr.height)
+        }
+        Some(v) => match v.as_array().map(|a| a.iter().map(Value::as_f64).collect::<Option<Vec<_>>>()) {
+            Some(Some(wh)) if wh.len() == 2 && wh.iter().all(|x| x.is_finite() && *x >= 1.0 && *x <= 14_400.0) => (wh[0], wh[1]),
+            _ => return Err(bad(ID, "`paper`: a page-size preset name or [width, height] in points (1–14400)")),
+        },
+    };
+    let landscape = match orientation {
+        Some(o) => o == "landscape",
+        None => booklet_spread_is_landscape(doc, p.get("spaceBetween").and_then(Value::as_f64).unwrap_or(0.0)),
+    };
+    let (short, long) = (w.min(h), w.max(h));
+    Ok(Some(if landscape { (long, short) } else { (short, long) }))
+}
+
+/// Whether Print Booklet's printer spread, as the writer lays it out (two pages side by side, each
+/// as wide as the widest page, with `space_between` (a negative gap is none) between them, and as
+/// tall as the tallest page), is wider than tall: the paper orientation it takes by default. With
+/// pages of different shapes, that size is no single page's.
+pub fn booklet_spread_is_landscape(doc: &designcraft_doc::Document, space_between: f64) -> bool {
+    let (mut pw, mut ph) = (0.0f64, 0.0f64);
+    for page in doc.spreads.iter().flat_map(|s| &s.pages) {
+        pw = pw.max(page.width);
+        ph = ph.max(page.height);
+    }
+    2.0 * pw + space_between.max(0.0) > ph
 }
 
 /// Calls `f` with `st` and every story inside it (table cells and notes, which can hold their
@@ -459,6 +508,62 @@ mod booklet_tests {
         let (ink, blank) = (at(612.0 + 200.0, 200.0), at(200.0, 200.0));
         assert!(ink.a > 200 && ink.r < 60, "right half has page 1: {ink:?}");
         assert!(blank.a < 30 || blank.r > 200, "left half (page 4) is empty: {blank:?}");
+    }
+
+    /// A chosen paper size and orientation set each sheet's size; a printer spread larger than the paper
+    /// is scaled down to fit inside it.
+    #[test]
+    fn booklet_on_a_paper_size_fits_the_spread_on_the_sheet() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"preset": "Letter", "pages": 4})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [id]})).unwrap();
+        let sheets = |s: &mut Session, p: serde_json::Value| {
+            let r = s.execute("file.printBooklet", &p).unwrap();
+            let bytes = crate::cmd::file::base64_decode(r["base64"].as_str().unwrap());
+            (designcraft_render::pdf_page_sizes(&bytes).unwrap(), bytes)
+        };
+        let (wide, bytes) = sheets(&mut s, json!({"paper": "A4"}));
+        let (tall, _) = sheets(&mut s, json!({"paper": "A4", "orientation": "portrait"}));
+        let (custom, _) = sheets(&mut s, json!({"paper": [500, 400], "orientation": "landscape"}));
+        let (spread, _) = sheets(&mut s, json!({}));
+        assert!(wide[0].0 > wide[0].1, "a spread of two pages takes landscape paper: {wide:?}");
+        assert_eq!((wide[0].0.round(), wide[0].1.round()), (tall[0].1.round(), tall[0].0.round()), "portrait turns the same paper");
+        assert_eq!((custom[0].0.round(), custom[0].1.round()), (500.0, 400.0));
+        assert!(wide[0].0 < spread[0].0 && wide[0].1 < spread[0].1, "A4 is smaller than two Letter pages: {wide:?} {spread:?}");
+        // Page 1's box sits in the right half of the scaled-down spread, not where it lies on the unscaled one.
+        let (sw, sh) = wide[0];
+        let k = (sw / 1224.0).min(sh / 792.0);
+        let (ox, oy) = ((sw - 1224.0 * k) / 2.0, (sh - 792.0 * k) / 2.0);
+        let px = designcraft_render::decode_pixmap_page(&bytes, 0).expect("rasterised");
+        let at = |x: f64, y: f64| px.sample((x / sw * px.width() as f64) as u16, (y / sh * px.height() as f64) as u16);
+        let (ink, unscaled) = (at(ox + (612.0 + 200.0) * k, oy + 200.0 * k), at(612.0 + 108.0, 290.0));
+        assert!(ink.a > 200 && ink.r < 60, "page 1's box is scaled with its spread: {ink:?}");
+        assert!(unscaled.a < 30 || unscaled.r > 200, "nothing at the unscaled position: {unscaled:?}");
+        for bad in [
+            json!({"paper": "No Such Paper"}),
+            json!({"paper": [0, 100]}),
+            json!({"paper": "A4", "orientation": "sideways"}),
+            json!({"orientation": "sideways"}),
+            json!({"paper": "A4", "orientation": false}),
+        ] {
+            assert!(s.execute("file.printBooklet", &bad).is_err(), "{bad}");
+        }
+    }
+
+    /// The default orientation follows the printer spread the writer builds, gap included.
+    #[test]
+    fn booklet_paper_orientation_counts_the_gap() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 620, "pages": 4})).unwrap();
+        let sheet = |s: &mut Session, p: serde_json::Value| {
+            let r = s.execute("file.printBooklet", &p).unwrap();
+            designcraft_render::pdf_page_sizes(&crate::cmd::file::base64_decode(r["base64"].as_str().unwrap())).unwrap()[0]
+        };
+        let gapped = sheet(&mut s, json!({"paper": "A4", "spaceBetween": 30}));
+        let tight = sheet(&mut s, json!({"paper": "A4", "spaceBetween": 0}));
+        assert!(gapped.0 > gapped.1, "a 630 pt wide spread takes landscape paper: {gapped:?}");
+        assert!(tight.0 < tight.1, "a 600 pt wide spread under 620 pt pages takes portrait paper: {tight:?}");
     }
 }
 
