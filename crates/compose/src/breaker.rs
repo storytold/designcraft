@@ -62,6 +62,9 @@ pub struct Spacing {
     /// The paragraph has CJK text, so the 禁則 priority biases its breaks. A Latin paragraph's
     /// breaks are left alone by the (default) push-in-first policy.
     pub kinsoku_cjk: bool,
+    /// Last Line Right Indent (points): the paragraph's last line is this much narrower than
+    /// the others; negative makes it wider (a contents entry's page number at the frame edge).
+    pub last_line_indent: f64,
 }
 
 impl Default for Spacing {
@@ -86,6 +89,7 @@ impl Default for Spacing {
             korean_char_breaks: false,
             kinsoku_priority: 1,
             kinsoku_cjk: false,
+            last_line_indent: 0.0,
         }
     }
 }
@@ -660,7 +664,7 @@ pub fn knuth_plass(text: &str, glyphs: &[Glyph], hyph_after: &[bool], sp: &Spaci
             return b;
         }
     }
-    greedy(text, glyphs, hyph_after, sp, width, &|_, _, _| 0.0)
+    greedy(text, glyphs, hyph_after, sp, width, &|_, _, _, _| 0.0)
 }
 
 /// Width of the first word of `glyphs` after any leading spaces, fully shrunk (the boxes up to
@@ -900,6 +904,28 @@ impl GlyphSums {
     }
 }
 
+/// Whether a line leaving `d` of its measure (negative: overrun) can be set within it, an overrun
+/// smaller than `fit_eps` fitting exactly.
+fn fits_measure(d: f64, fit_eps: f64, y: [f64; 3], z: [f64; 3], over: f64) -> bool {
+    tiered_ratio(if d < 0.0 && d > -fit_eps { 0.0 } else { d }, y, z, over).1
+}
+
+/// Where the paragraph's text ends (after its last glyph that is not a space), or `None` when it
+/// ends with a forced line break, whose empty line below is the last one.
+fn text_end(glyphs: &[Glyph]) -> Option<usize> {
+    if glyphs.last().is_some_and(|g| g.ch == designcraft_doc::story::FORCED_LINE_BREAK) {
+        return None;
+    }
+    Some(glyphs.iter().rposition(|g| !g.is_space()).map_or(0, |i| i + 1))
+}
+
+/// Whether the line ending at item `b` (of `m`) is the paragraph's last line: it ends at the end
+/// fill glue or the final break, or at a forced break with only spaces after it, as the empty line
+/// that follows is dropped.
+fn ends_text(b: usize, forced: bool, m: usize, item_glyphs: &[usize], text_end: Option<usize>) -> bool {
+    b + 2 >= m || (forced && text_end.is_some_and(|e| item_glyphs.get(b).is_some_and(|&g| g >= e)))
+}
+
 fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let PassInput { items, item_glyphs, glyphs, spacing: sp, width, tolerance: tol, emergency } = input;
     let m = items.len();
@@ -927,11 +953,17 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let mut active: Vec<usize> = vec![0];
     let mut best: Vec<Option<(f64, usize)>> = vec![None; 4 * states];
     let mut keep = Vec::new();
+    let text_end = text_end(glyphs);
     for b in 0..m {
         let it = items[b];
         let (is_break, pw, pp, flagged) = match it.kind {
             Kind::Penalty if it.p < INF => (true, it.w, it.p, it.flagged),
-            Kind::Glue if b > 0 && items[b - 1].kind == Kind::Box => (true, 0.0, 0.0, false),
+            // The fill before a forced break inside the text is not a break of its own: the break
+            // after it ends the same line with its hang and end elasticity, and (at the end of the
+            // text) its last-line measure.
+            Kind::Glue if b > 0 && items[b - 1].kind == Kind::Box && !(b + 2 < m && items[b + 1].kind == Kind::Penalty && items[b + 1].p <= -INF) => {
+                (true, 0.0, 0.0, false)
+            }
             _ => (false, 0.0, 0.0, false),
         };
         if !is_break {
@@ -941,11 +973,15 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
         best.iter_mut().for_each(|x| *x = None);
         keep.clear();
         let mut last_removed: Option<usize> = None;
+        let last_line = ends_text(b, forced, m, item_glyphs, text_end);
+        let last_inset = [0.0, sp.last_line_indent][usize::from(last_line)];
+        let widens_last = sp.last_line_indent < 0.0 && !last_line;
         for &a in &active {
             let n = arena[a];
             let fit_eps = sums.overrun_fit_eps(glyphs, sp, has_tabs, item_glyphs.get(n.pos).copied().unwrap_or(0), item_glyphs[b]);
             let l = sw[b] - n.tw + pw - it.hang;
-            let target = width(n.line).max(1.0);
+            // The line ending at the paragraph end is the last one: its measure has the last-line indent.
+            let target = (width(n.line) - last_inset).max(1.0);
             let mut y = [0.0; 3];
             let mut z = [0.0; 3];
             for t in 0..3 {
@@ -969,7 +1005,10 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
                 // space it leaves, so the fullest piece wins (the break at the last glyph that fits).
                 r = d / target;
             }
-            if feasible && !forced {
+            // A negative last-line indent widens the last line: a node whose line overflows the
+            // normal measure here stays active while the text could still end within the wider
+            // measure of the last line.
+            if (feasible || widens_last && fits_measure(target - sp.last_line_indent - l, fit_eps, y, z, over)) && !forced {
                 keep.push(a);
             } else {
                 last_removed = Some(a);
@@ -1138,15 +1177,16 @@ fn word_break_after(last: Option<(usize, f64)>, a: &Glyph, b: &Glyph, pos: usize
 
 /// Greedy first-fit breaking (single-line composer; also used for paragraphs with tabs).
 ///
-/// `tab(line, x, i)` is the advance of the tab glyph `i` when it starts `x` from the start of
-/// line `line`: tabs have no width until they reach their stop, which depends on where they sit.
+/// `tab(line, last, x, i)` is the advance of the tab glyph `i` when it starts `x` from the start
+/// of line `line` (`last`: measured as the paragraph's last line): tabs have no width until they
+/// reach their stop, which depends on where they sit.
 pub fn greedy(
     text: &str,
     glyphs: &[Glyph],
     hyph_after: &[bool],
     sp: &Spacing,
     width: &dyn Fn(usize) -> f64,
-    tab: &dyn Fn(usize, f64, usize) -> f64,
+    tab: &dyn Fn(usize, bool, f64, usize) -> f64,
 ) -> Vec<Break> {
     let n = glyphs.len();
     let mut out = Vec::new();
@@ -1157,118 +1197,39 @@ pub fn greedy(
     if n == 0 {
         return vec![Break { start: 0, end: 0, next: 0, hyphen: false, forced: true }];
     }
-    let may_hyphenate = |hyphens: u32| sp.hyphen_limit == 0 || hyphens < sp.hyphen_limit;
     // Tabs (including right-indent tabs) have a breaking advance that differs from where they are
     // finally placed, so the glyphs before the trailing word cannot be summed for the allowance.
     let has_tabs = glyphs.iter().any(|g| g.ch == '\t' || g.ch == designcraft_doc::story::RIGHT_INDENT_TAB);
+    // Where a line ending at `end` lets the next one start (past the spaces the break trims).
+    let next_after = |end: usize| (end..n).find(|&i| !glyphs[i].is_space()).unwrap_or(n);
+    let trailing_forced = glyphs.last().is_some_and(|g| g.ch == designcraft_doc::story::FORCED_LINE_BREAK);
+    let bound = if sp.last_line_indent != 0.0 && !trailing_forced { LastLineBound::new(glyphs, sp) } else { None };
     while start < n {
-        let w = width(line).max(1.0);
-        let mut x = -hang_left(&glyphs[start], sp) + glyphs[start].moji.start;
-        let mut shrink = crate::mojikumi::start_elastic(&glyphs[start], sp.justify, !sp.push_out_only())[1];
-        let mut last_natural: Option<(usize, bool)> = None;
-        let mut last_ok: Option<(usize, bool)> = None; // (break position = end glyph, hyphen)
-        let mut last_space: Option<(usize, f64)> = None; // (break position, line width there)
-        // The last non-space word break (a CJK character boundary), as (break position, line
-        // width there): the trailing word starts there, not at an earlier space.
-        let mut last_word_break: Option<(usize, f64)> = None;
-        let mut i = start;
-        let mut brk: Option<(usize, bool, bool)> = None;
-        // The last glyph before `i` that is not a soft hyphen, kept as `i` advances.
-        let mut plain = glyphs[..start].iter().rposition(|p| p.ch != SOFT_HYPHEN);
-        while i < n {
-            let g = &glyphs[i];
-            let before = plain;
-            if g.ch != SOFT_HYPHEN {
-                plain = Some(i);
-            }
-            if is_forced(g.ch) {
-                brk = Some((i + 1, false, true));
-                break;
-            }
-            if is_break_space(g) {
-                if sp.justify {
-                    shrink += sp.space_elastic(g).1;
-                }
-                last_ok = Some((i, false));
-                if x <= w + FIT_EPS {
-                    last_natural = last_ok;
-                }
-                last_space = Some((i, x));
-                x += g.adv;
-                i += 1;
-                continue;
-            }
-            let hang_r = right_hang(g, sp);
-            let adv = if g.ch == '\t' { tab(line, x, i) } else { g.adv };
-            let end_shrink = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only())[1];
-            let available = shrink + sp.box_elastic(g, glyphs.get(i + 1)).1.iter().sum::<f64>() + end_shrink;
-            // InDesign tolerates a ragged line overrunning its measure by 1% of the word being
-            // completed together with the space before it. A CJK character is a word of its own,
-            // so a CJK run after the space counts from its last character, not as one long word.
-            // It is a fit allowance only: advances stay natural, so a frame fitted to the text in
-            // InDesign does not overset here. Justified lines are stretched to the measure and keep
-            // the fixed epsilon, so they do not end visibly past the edge.
-            let trailing_base = trailing_word_base(last_space, last_word_break);
-            let trailing_allowance = if sp.justify || has_tabs { 0.0 } else { trailing_base.map_or(0.0, |base| (x + adv - hang_r - base).max(0.0)) };
-            let fit_eps = FIT_EPS.max(0.01 * trailing_allowance);
-            if sp.kinsoku_cjk
-                && sp.kinsoku_priority == 2
-                && x + adv - hang_r > w + fit_eps
-                && let Some((end, hyphen)) = last_natural
+        let at = |start: usize, last: bool, width: f64| GreedyLine { start, line, last, width, hyphens, has_tabs };
+        let (mut line_end, full_ok) = greedy_line(text, glyphs, hyph_after, sp, at(start, false, width(line).max(1.0)), &mut hy_cache, tab);
+        // A trailing forced line break leaves an empty last line below, so no line here is last.
+        if sp.last_line_indent != 0.0 && !trailing_forced {
+            // The last line has its own measure: it is last when its text up to the paragraph
+            // end fits that measure.
+            let last_width = (width(line) - sp.last_line_indent).max(1.0);
+            // The scan is skipped where the rest of the text cannot fit that measure.
+            let may_end = bound.as_ref().is_none_or(|b| b.may_fit(start, last_width));
+            if let Some((last, _)) = may_end.then(|| greedy_line(text, glyphs, hyph_after, sp, at(start, true, last_width), &mut hy_cache, tab))
+                && next_after(last.0) >= n
             {
-                brk = Some((end, hyphen, false));
-                break;
-            }
-            if x + adv - hang_r > w + available.max(0.0) + fit_eps
-                && i > start
-                && (last_ok.is_some() || glyphs.get(i - 1).is_none_or(|p| p.break_after != Some(false) && !p.no_break))
+                line_end = last;
+            } else if next_after(line_end.0) >= n
+                && let Some((p, h)) = full_ok
+                && glyphs.get(start..p).is_some_and(|s| s.iter().any(|g| !g.is_space()))
             {
-                // Overflow: break at the last opportunity, else before this glyph.
-                brk = Some(match last_ok {
-                    // Hyphenation zone: break before the word if that leaves little space.
-                    Some((_, true)) if !sp.justify && sp.hyph_zone > 0.0 && last_space.is_some_and(|(_, xs)| w - xs < sp.hyph_zone) => {
-                        (last_space.map_or(i, |s| s.0), false, false)
-                    }
-                    Some((p, h)) => (p, h, false),
-                    None => (emergency_split(glyphs, start, i), false, false),
-                });
-                break;
+                // The text reaches the end only at the full measure (a positive last-line
+                // indent): this line is not the last, so it ends at its last break opportunity
+                // before text (as an overflow would end it) and leaves the rest to the last line. A last line with no break opportunity
+                // overruns its indent rather than split its word.
+                line_end = (p, h, false);
             }
-            x += adv;
-            shrink += sp.box_elastic(g, glyphs.get(i + 1)).1.iter().sum::<f64>();
-            if i + 1 < n && !glyphs[i + 1].is_space() && !g.no_break && g.break_after != Some(false) {
-                if g.ch == SOFT_HYPHEN {
-                    if may_hyphenate(hyphens) {
-                        // Line layout draws the hyphen after `line.last()`, this soft hyphen, in its
-                        // face and size, so it is measured with it. None is drawn after a word of
-                        // an Indian script (the letter before the soft hyphens).
-                        let indic = before.is_some_and(|b| crate::shape::breaks_without_hyphen(&glyphs[b]));
-                        let hw = if indic { 0.0 } else { hyphen_width(g, &mut hy_cache) };
-                        let hy = (hw - hyphen_hang(g, hw, sp)).max(0.0);
-                        if x + hy <= w + shrink + FIT_EPS {
-                            last_ok = Some((i + 1, true));
-                        }
-                    }
-                } else if matches!(g.ch, '-' | '\u{2010}' | '\u{2013}' | '\u{2014}' | '/')
-                    || dot_break(text, glyphs, i)
-                    || g.break_after.unwrap_or_else(|| cjk_break(g, &glyphs[i + 1], sp))
-                {
-                    last_word_break = word_break_after(last_word_break, g, &glyphs[i + 1], i + 1, x, sp);
-                    last_ok = Some((i + 1, false));
-                    if x - hang_r <= w + FIT_EPS {
-                        last_natural = last_ok;
-                    }
-                } else if hyph_after[i] && may_hyphenate(hyphens) {
-                    let hw = hyphen_width(g, &mut hy_cache);
-                    let hy = (hw - hyphen_hang(g, hw, sp)).max(0.0);
-                    if x + hy <= w + shrink + FIT_EPS {
-                        last_ok = Some((i + 1, true));
-                    }
-                }
-            }
-            i += 1;
         }
-        let (end, hyphen, forced) = brk.unwrap_or((n, false, true));
+        let (end, hyphen, forced) = line_end;
         hyphens = if hyphen { hyphens + 1 } else { 0 };
         let mut vis_end = end;
         while vis_end > start && glyphs[vis_end - 1].is_space() {
@@ -1288,12 +1249,214 @@ pub fn greedy(
     }
     // A forced line break as the very last glyph leaves an empty final line (InDesign shows it);
     // a column, frame or page break there ends the paragraph.
-    if let Some(last) = glyphs.last()
-        && last.ch == designcraft_doc::story::FORCED_LINE_BREAK
-    {
+    if trailing_forced {
         out.push(Break { start: n, end: n, next: n, hyphen: false, forced: true });
     }
     out
+}
+
+/// A lower bound on the width the text from a line's start to the paragraph's end is set at, for
+/// a paragraph in which an overflowing line always breaks (no tabs, no-break text or glyphs that
+/// forbid a break after them): [`greedy`] skips the last-line scan where it cannot reach the end.
+struct LastLineBound {
+    /// Prefix sums of each glyph's advance less every shrink and hang it could take.
+    least: Vec<f64>,
+    /// Prefix sums of twice each glyph's absolute advance and its end hang, which bound the
+    /// ragged overrun allowance.
+    span: Vec<f64>,
+    /// The last glyph that is neither a space nor a forced break: a scan that reaches the end
+    /// has measured it.
+    last_text: usize,
+}
+
+impl LastLineBound {
+    fn new(glyphs: &[Glyph], sp: &Spacing) -> Option<Self> {
+        let plain = |g: &Glyph| g.ch != '\t' && g.ch != designcraft_doc::story::RIGHT_INDENT_TAB && !g.no_break && g.break_after != Some(false);
+        if !glyphs.iter().all(plain) {
+            return None;
+        }
+        let last_text = glyphs.iter().rposition(|g| !g.is_space() && !is_forced(g.ch))?;
+        let (mut least, mut span) = (vec![0.0], vec![0.0]);
+        for (i, g) in glyphs[..=last_text].iter().enumerate() {
+            let shrinks = [
+                sp.box_elastic(g, glyphs.get(i + 1)).1.iter().map(|v| v.max(0.0)).sum::<f64>(),
+                if sp.justify { sp.space_elastic(g).1 } else { 0.0 },
+                crate::mojikumi::start_elastic(g, sp.justify, !sp.push_out_only())[1],
+                crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only())[1],
+            ];
+            let shrink: f64 = shrinks.iter().map(|v| v.max(0.0)).sum();
+            let hangs = hang_left(g, sp).abs() + g.moji.start.abs() + right_hang(g, sp).abs();
+            least.push(least[i] + g.adv - shrink - hangs);
+            span.push(span[i] + 2.0 * g.adv.abs() + right_hang(g, sp).abs());
+        }
+        Some(Self { least, span, last_text })
+    }
+
+    /// Whether the text from `start` to the paragraph's end may fit a line of width `w`. Its last
+    /// text glyph must pass the overflow check of [`greedy_line`], whose fit allowance is at most
+    /// [`FIT_EPS`] and 1% of the `span`.
+    fn may_fit(&self, start: usize, w: f64) -> bool {
+        if start >= self.last_text {
+            return true;
+        }
+        let end = self.last_text + 1;
+        let least = self.least[end] - self.least[start];
+        let allowance = FIT_EPS + 0.01 * (self.span[end] - self.span[start]);
+        // A NaN advance scans.
+        least.partial_cmp(&(w + allowance)) != Some(std::cmp::Ordering::Greater)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Glyphs [`greedy_line`] has scanned at the last-line measure on this thread.
+    pub(crate) static LAST_LINE_GLYPHS_SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One line for [`greedy`]: where it starts, its index, whether it is the paragraph's last line,
+/// its measure and the hyphenated lines before it.
+struct GreedyLine {
+    start: usize,
+    line: usize,
+    last: bool,
+    width: f64,
+    hyphens: u32,
+    /// The paragraph has tabs (no ragged overrun allowance).
+    has_tabs: bool,
+}
+
+/// Scans one line from `start` and returns where it ends, (end glyph, hyphenated, forced), and
+/// the last break opportunity it passed that leaves text for another line, with the hyphenation
+/// zone applied as on overflow.
+fn greedy_line(
+    text: &str,
+    glyphs: &[Glyph],
+    hyph_after: &[bool],
+    sp: &Spacing,
+    at: GreedyLine,
+    hy_cache: &mut Vec<(u32, f64)>,
+    tab: &dyn Fn(usize, bool, f64, usize) -> f64,
+) -> ((usize, bool, bool), Option<(usize, bool)>) {
+    let GreedyLine { start, line, last, width: w, hyphens, has_tabs } = at;
+    let n = glyphs.len();
+    let may_hyphenate = |hyphens: u32| sp.hyphen_limit == 0 || hyphens < sp.hyphen_limit;
+    let mut x = -hang_left(&glyphs[start], sp) + glyphs[start].moji.start;
+    let mut shrink = crate::mojikumi::start_elastic(&glyphs[start], sp.justify, !sp.push_out_only())[1];
+    let mut last_natural: Option<(usize, bool)> = None;
+    let mut last_ok: Option<(usize, bool)> = None; // (break position = end glyph, hyphen)
+    let mut last_space: Option<(usize, f64)> = None; // (break position, line width there)
+    // Where the line ends at `last_ok`: before the word when a hyphen would leave less than the
+    // hyphenation zone.
+    let zoned = |last_ok: Option<(usize, bool)>, last_space: Option<(usize, f64)>| match last_ok {
+        Some((_, true)) if !sp.justify && sp.hyph_zone > 0.0 && last_space.is_some_and(|(_, xs)| w - xs < sp.hyph_zone) => {
+            last_space.map(|s| (s.0, false))
+        }
+        ok => ok,
+    };
+    // The last break opportunity with text after it (`last_ok` as of the last box).
+    let mut leaving: Option<(usize, bool)> = None;
+    // The last non-space word break (a CJK character boundary), as (break position, line
+    // width there): the trailing word starts there, not at an earlier space.
+    let mut last_word_break: Option<(usize, f64)> = None;
+    let mut i = start;
+    let mut brk: Option<(usize, bool, bool)> = None;
+    // The last glyph before `i` that is not a soft hyphen, kept as `i` advances.
+    let mut plain = glyphs[..start].iter().rposition(|p| p.ch != SOFT_HYPHEN);
+    while i < n {
+        let g = &glyphs[i];
+        let before = plain;
+        if g.ch != SOFT_HYPHEN {
+            plain = Some(i);
+        }
+        if is_forced(g.ch) {
+            brk = Some((i + 1, false, true));
+            break;
+        }
+        if is_break_space(g) {
+            if sp.justify {
+                shrink += sp.space_elastic(g).1;
+            }
+            last_ok = Some((i, false));
+            if x <= w + FIT_EPS {
+                last_natural = last_ok;
+            }
+            last_space = Some((i, x));
+            x += g.adv;
+            i += 1;
+            continue;
+        }
+        leaving = zoned(last_ok, last_space);
+        let hang_r = right_hang(g, sp);
+        let adv = if g.ch == '\t' { tab(line, last, x, i) } else { g.adv };
+        let end_shrink = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only())[1];
+        let available = shrink + sp.box_elastic(g, glyphs.get(i + 1)).1.iter().sum::<f64>() + end_shrink;
+        // InDesign tolerates a ragged line overrunning its measure by 1% of the word being
+        // completed together with the space before it. A CJK character is a word of its own,
+        // so a CJK run after the space counts from its last character, not as one long word.
+        // It is a fit allowance only: advances stay natural, so a frame fitted to the text in
+        // InDesign does not overset here. Justified lines are stretched to the measure and keep
+        // the fixed epsilon, so they do not end visibly past the edge.
+        let trailing_base = trailing_word_base(last_space, last_word_break);
+        let trailing_allowance = if sp.justify || has_tabs { 0.0 } else { trailing_base.map_or(0.0, |base| (x + adv - hang_r - base).max(0.0)) };
+        let fit_eps = FIT_EPS.max(0.01 * trailing_allowance);
+        if sp.kinsoku_cjk
+            && sp.kinsoku_priority == 2
+            && x + adv - hang_r > w + fit_eps
+            && let Some((end, hyphen)) = last_natural
+        {
+            brk = Some((end, hyphen, false));
+            break;
+        }
+        if x + adv - hang_r > w + available.max(0.0) + fit_eps
+            && i > start
+            && (last_ok.is_some() || glyphs.get(i - 1).is_none_or(|p| p.break_after != Some(false) && !p.no_break))
+        {
+            // Overflow: break at the last opportunity, else before this glyph.
+            brk = Some(match zoned(last_ok, last_space) {
+                Some((p, h)) => (p, h, false),
+                None => (emergency_split(glyphs, start, i), false, false),
+            });
+            break;
+        }
+        x += adv;
+        shrink += sp.box_elastic(g, glyphs.get(i + 1)).1.iter().sum::<f64>();
+        if i + 1 < n && !glyphs[i + 1].is_space() && !g.no_break && g.break_after != Some(false) {
+            if g.ch == SOFT_HYPHEN {
+                if may_hyphenate(hyphens) {
+                    // Line layout draws the hyphen after `line.last()`, this soft hyphen, in its
+                    // face and size, so it is measured with it. None is drawn after a word of
+                    // an Indian script (the letter before the soft hyphens).
+                    let indic = before.is_some_and(|b| crate::shape::breaks_without_hyphen(&glyphs[b]));
+                    let hw = if indic { 0.0 } else { hyphen_width(g, hy_cache) };
+                    let hy = (hw - hyphen_hang(g, hw, sp)).max(0.0);
+                    if x + hy <= w + shrink + FIT_EPS {
+                        last_ok = Some((i + 1, true));
+                    }
+                }
+            } else if matches!(g.ch, '-' | '\u{2010}' | '\u{2013}' | '\u{2014}' | '/')
+                || dot_break(text, glyphs, i)
+                || g.break_after.unwrap_or_else(|| cjk_break(g, &glyphs[i + 1], sp))
+            {
+                last_word_break = word_break_after(last_word_break, g, &glyphs[i + 1], i + 1, x, sp);
+                last_ok = Some((i + 1, false));
+                if x - hang_r <= w + FIT_EPS {
+                    last_natural = last_ok;
+                }
+            } else if hyph_after[i] && may_hyphenate(hyphens) {
+                let hw = hyphen_width(g, hy_cache);
+                let hy = (hw - hyphen_hang(g, hw, sp)).max(0.0);
+                if x + hy <= w + shrink + FIT_EPS {
+                    last_ok = Some((i + 1, true));
+                }
+            }
+        }
+        i += 1;
+    }
+    #[cfg(test)]
+    if last {
+        LAST_LINE_GLYPHS_SCANNED.with(|c| c.set(c.get() + (i + 1).min(n) - start));
+    }
+    (brk.unwrap_or((n, false, true)), leaving)
 }
 
 /// Natural width of a broken line (with its inserted hyphen).
@@ -1313,7 +1476,9 @@ pub fn balanced(text: &str, glyphs: &[Glyph], hyph_after: &[bool], sp: &Spacing,
     let ok = |f: f64| -> Option<Vec<Break>> {
         let w = |j: usize| width(j) * f;
         let br = knuth_plass(text, glyphs, hyph_after, sp, &w);
-        (br.len() == n && br.iter().enumerate().all(|(j, b)| line_width(glyphs, b) <= w(j) + 0.01)).then_some(br)
+        (br.len() == n
+            && br.iter().enumerate().all(|(j, b)| line_width(glyphs, b) <= w(j) - if j + 1 == n { sp.last_line_indent } else { 0.0 } + 0.01))
+        .then_some(br)
     };
     let (mut lo, mut hi) = (0.3, 1.0);
     let mut best = base;
