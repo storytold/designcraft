@@ -678,7 +678,7 @@ fn format_settings(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let base = json!({});
     let cf = CharFields { base: &base, sparse: true };
     let mut opened = true;
-    let out = FrameworkDialog::new(tr(if find { "Find Format Settings" } else { "Change Format Settings" }))
+    let dialog = FrameworkDialog::new(tr(if find { "Find Format Settings" } else { "Change Format Settings" }))
         .id_salt("find_format_settings")
         .opened(Bind::bound(&mut opened))
         .enabled(ui.is_enabled())
@@ -686,8 +686,8 @@ fn format_settings(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
         .closable(false)
         .outer_gesture(false)
         .close_on_enter(true)
-        .buttons([FooterButton::new(tr("OK"), DialogRole::Accept).stays_open(true), FooterButton::new(tr("Cancel"), DialogRole::Cancel)])
-        .viewport()
+        .buttons([FooterButton::new(tr("OK"), DialogRole::Accept).stays_open(true), FooterButton::new(tr("Cancel"), DialogRole::Cancel)]);
+    let out = super::framework::in_own_window(dialog, super::framework::own_windows(app))
         .show(ui, |ui, _| {
             let section = fd.s("section");
             Row::new().id_salt("find_format_layout").fill_width().gap(Gap::Section).show(ui, |ui, _| {

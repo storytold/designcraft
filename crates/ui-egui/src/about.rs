@@ -135,8 +135,9 @@ mod framework {
         let mut urls: Vec<String> = Vec::new();
         let tab = app.ui.about_tab;
         let mut next_tab = tab;
+        let own = crate::dialogs::framework::own_windows(app);
         let shown = egui::Area::new(egui::Id::unique("about_framework_host")).order(egui::Order::Foreground).show(ctx, |ui| {
-            FrameworkDialog::new(tr("About DesignCraft"))
+            let dialog = FrameworkDialog::new(tr("About DesignCraft"))
                 .id_salt("about_dialog")
                 .opened(Bind::bound(&mut opened))
                 .backdrop(Backdrop::None)
@@ -147,8 +148,8 @@ mod framework {
                 // tab would leave the credit tables too narrow.
                 .overlay(move |overlay| overlay.resizable(tab != 0))
                 .least_width(if tab == 0 { LeastWidth::Dialog } else { LeastWidth::WideDialog })
-                .buttons(vec![FooterButton::new(tr("  Close  ").trim().to_owned(), DialogRole::Cancel)])
-                .viewport()
+                .buttons(vec![FooterButton::new(tr("  Close  ").trim().to_owned(), DialogRole::Cancel)]);
+            crate::dialogs::framework::in_own_window(dialog, own)
                 .show(ui, |ui, _| {
                     Stack::new().id_salt("about").fill_width().show(ui, |ui, _| {
                         let entries: Vec<Entry<String>> = ABOUT_TABS.iter().enumerate().map(|(i, l)| Entry::new(i.to_string(), tr(l))).collect();
