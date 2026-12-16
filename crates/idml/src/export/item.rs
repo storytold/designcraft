@@ -511,7 +511,7 @@ fn text_wrap_pref(w: &designcraft_doc::TextWrap) -> El {
         names::wrap_mode_out(w.mode),
         w.invert,
         names::wrap_side_out(w.side),
-        names::contour_type_out(w.contour),
+        if w.user_modified && !paths.is_empty() { "UserModifiedPath" } else { names::contour_type_out(w.contour) },
         w.offsets,
         &paths,
     ));
