@@ -40,6 +40,7 @@ mod successor_tests;
 mod table_forms;
 #[cfg(test)]
 pub(crate) mod table_layout_kit;
+pub(crate) mod table_style_forms;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
 pub(crate) use table_forms::open_alternating_fills;
@@ -130,7 +131,7 @@ impl Dialog {
             }),
             "epubExport" => json!({"split": false, "mode": "style", "style": designcraft_doc::BASIC_PARAGRAPH, "coverImage": ""}),
             "printBooklet" => {
-                json!({"type": "saddleStitch", "spaceBetween": "0 pt", "paper": "", "paperWidth": "", "paperHeight": "", "orientation": "landscape"})
+                json!({"type": "saddleStitch", "spaceBetween": "0 pt", "paper": "", "paperWidth": "", "paperHeight": "", "orientation": "landscape", "destination": "", "copies": 1, "duplex": "auto"})
             }
             "qrCode" => json!({"type": "url", "content": "https://", "color": "[Black]"}),
             "insertTable" => json!({"bodyRows": 4, "columns": 4, "headerRows": 0, "footerRows": 0}),
@@ -1807,7 +1808,8 @@ pub fn open_print_booklet(app: &mut DesignApp, p: &Value) -> Result<(), String> 
     match p.get("spaceBetween") {
         None | Some(Value::Null) => {}
         Some(Value::Number(gap)) => fields["spaceBetween"] = json!(format!("{} pt", gap.as_f64().unwrap_or(0.0))),
-        Some(Value::String(gap)) => fields["spaceBetween"] = json!(gap),
+        // A text is the dialog's field as typed: a measure ("10 mm"), or empty for none.
+        Some(Value::String(gap)) if gap.trim().is_empty() || parse_measure(gap, doc_unit(app)).is_ok() => fields["spaceBetween"] = json!(gap),
         Some(v) => return Err(format!("`spaceBetween`: a measure, not {v}")),
     }
     match p.get("paper") {
@@ -1822,8 +1824,10 @@ pub fn open_print_booklet(app: &mut DesignApp, p: &Value) -> Result<(), String> 
                 fields["paper"] = json!("custom");
                 fields["paperWidth"] = json!(pt(preset.width));
                 fields["paperHeight"] = json!(pt(preset.height));
+            } else if let Some(offered) = offered {
+                fields["paper"] = json!(offered);
             } else {
-                fields["paper"] = json!(offered.map_or(name.as_str(), |p| *p));
+                return Err(format!("`paper`: no paper size `{name}`"));
             }
         }
         Some(Value::Array(wh)) if wh.len() == 2 && wh.iter().all(Value::is_number) => {
@@ -1843,7 +1847,7 @@ pub fn open_print_booklet(app: &mut DesignApp, p: &Value) -> Result<(), String> 
 /// menu and for `ui.dialog.open` alike (a JSON number is read as the text of that number). Without
 /// an `orientation`, the paper takes the printer spread's, as `file.printBooklet` does without one,
 /// for as long as the user hasn't picked one ([`sync_booklet_orientation`]).
-pub fn print_booklet_dialog(app: &DesignApp, mut fields: Value) -> Dialog {
+pub fn print_booklet_dialog(app: &mut DesignApp, mut fields: Value) -> Dialog {
     let chosen = fields.get("orientation").and_then(Value::as_str).is_some();
     for key in ["spaceBetween", "paperWidth", "paperHeight"] {
         if let Some(Value::Number(n)) = fields.get(key) {
@@ -1852,6 +1856,9 @@ pub fn print_booklet_dialog(app: &DesignApp, mut fields: Value) -> Dialog {
     }
     let mut d = Dialog::new("printBooklet", fields);
     d.unit = doc_unit(app);
+    // The printers the system knows, for Print To (the PDF file is the default destination).
+    let printers = app.session.execute("file.printers", &json!({})).unwrap_or_default();
+    d.fields.insert("printers".into(), printers["printers"].clone());
     if !chosen {
         d.fields.insert("_orientationAuto".into(), json!(true));
         d.fields.insert("_orientationAutoValue".into(), json!(d.s("orientation")));
@@ -1938,7 +1945,10 @@ const BOOKLET_PAPERS: &[&str] = &["Letter", "Legal", "Tabloid", "A5", "A4", "A3"
 fn print_booklet_params(d: &Dialog) -> Result<Value, String> {
     let gap = match d.s("spaceBetween").trim() {
         "" => 0.0,
-        _ => d.m("spaceBetween").filter(|g| g.is_finite() && *g >= 0.0).ok_or("Space Between Pages must be a measure of zero or more.")?,
+        _ => d
+            .m("spaceBetween")
+            .filter(|g| g.is_finite() && (0.0..=14_400.0).contains(g))
+            .ok_or("Space Between Pages must be a measure between 0 and 200 in.")?,
     };
     let kind = match d.s("type").as_str() {
         "saddleStitch" => "saddleStitch",
@@ -1968,6 +1978,15 @@ fn print_booklet_params(d: &Dialog) -> Result<Value, String> {
             }
             params["orientation"] = json!(orientation);
         }
+    }
+    let printer = d.s("destination");
+    if !printer.is_empty() {
+        let copies =
+            d.n("copies").filter(|n| n.fract() == 0.0 && (1.0..=999.0).contains(n)).ok_or("Copies must be a whole number from 1 to 999.")? as u32;
+        params["print"] = json!(true);
+        params["printer"] = json!(printer);
+        params["copies"] = json!(copies);
+        params["duplex"] = json!(d.s("duplex"));
     }
     Ok(params)
 }
@@ -3464,6 +3483,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "paragraphStyleOptions" if d.b("new") => crate::i18n::tr(&app.ui.language, "New Paragraph Style"),
         "paragraphStyleOptions" => crate::i18n::tr(&app.ui.language, "Paragraph Style Options"),
         "deleteParagraphStyle" => crate::i18n::tr(&app.ui.language, "Delete Paragraph Style"),
+        id if table_style_forms::IDS.contains(&id) => crate::i18n::tr(&app.ui.language, table_style_forms::title(id)),
         "characterStyleOptions" if d.b("new") => crate::i18n::tr(&app.ui.language, "New Character Style"),
         "characterStyleOptions" => crate::i18n::tr(&app.ui.language, "Character Style Options"),
         "deleteCharacterStyle" => crate::i18n::tr(&app.ui.language, "Delete Character Style"),
@@ -4176,6 +4196,7 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
+        id if table_style_forms::IDS.contains(&id) => table_style_forms::confirm(app, d),
         "deleteParagraphStyle" => {
             let name = d.s("name");
             let replace = d.s("replaceWith");
@@ -4499,7 +4520,27 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     return Err(e);
                 }
             };
-            crate::menus::print_booklet(app, &params)
+            if params["print"] != json!(true) {
+                return crate::menus::print_booklet(app, &params, d);
+            }
+            let r = match app.run("file.printBooklet", params) {
+                Ok(r) => r,
+                Err(e) => {
+                    // Keep the dialog open, saying why.
+                    let mut d = d;
+                    d.fields.insert("status".into(), json!(e));
+                    d.announce_status = true;
+                    app.ui.dialog = Some(d);
+                    return Err(e);
+                }
+            };
+            let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));
+            app.status(
+                crate::i18n::tr(&app.ui.language, "Sent {count} sheet(s) to {printer}")
+                    .replace("{count}", &r["sheets"].to_string())
+                    .replace("{printer}", printer),
+            );
+            Ok(r)
         }
         "epubExport" => {
             let split = epub_export_split(&d);
