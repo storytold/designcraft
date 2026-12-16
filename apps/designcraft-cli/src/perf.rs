@@ -92,14 +92,15 @@ struct Row {
     budget: Option<f64>,
 }
 
-fn row(rows: &mut Vec<Row>, name: impl Into<String>, ms: f64, budget: Option<f64>) {
+fn row(io: &mut Io, rows: &mut Vec<Row>, name: impl Into<String>, ms: f64, budget: Option<f64>) {
     let name = name.into();
-    eprintln!("  … {name}: {ms:.2} ms");
+    // Progress goes to the caller's stderr, as every other line of the command does.
+    errln!(io, "  … {name}: {ms:.2} ms");
     rows.push(Row { name, ms, budget });
 }
 
 /// Measure `doc`. `runs` = repetitions per row (median).
-fn measure(doc: &Document, runs: usize, dump: Option<&std::path::Path>) -> Result<Vec<Row>, CliError> {
+fn measure(doc: &Document, runs: usize, dump: Option<&std::path::Path>, io: &mut Io) -> Result<Vec<Row>, CliError> {
     if doc.spreads.is_empty() {
         return Err(CliError::Usage("cannot benchmark a document with no spreads"));
     }
@@ -114,12 +115,13 @@ fn measure(doc: &Document, runs: usize, dump: Option<&std::path::Path>) -> Resul
     let compose_budget = 250.0 * (chars as f64 / 300_000.0).max(1.0);
     let mut cache = Arc::new(Cache::new());
     row(
+        io,
         &mut rows,
         format!("compose all stories cold, MT ({} stories, {}k chars)", doc.stories.len(), chars / 1000),
         median_ms(runs.min(3), || cache = compose_all(doc, cores)),
         Some(compose_budget),
     );
-    row(&mut rows, "compose all stories cold, 1 thread", median_ms(1, || drop(compose_all(doc, 1))), None);
+    row(io, &mut rows, "compose all stories cold, 1 thread", median_ms(1, || drop(compose_all(doc, 1))), None);
 
     let placed = layout(doc);
     let all: Vec<Placed> = placed.iter().map(|p| p.0).collect();
@@ -145,6 +147,7 @@ fn measure(doc: &Document, runs: usize, dump: Option<&std::path::Path>) -> Resul
     };
     save("fit", r.render(doc, &cache, &all, (W, H), fit.1, &greek(fit.0)))?;
     row(
+        io,
         &mut rows,
         format!("render spread, fit ({:.0}%), {W}×{H}", fit.0 / HIDPI * 100.0),
         median_ms(runs, || drop(r.render(doc, &cache, &all, (W, H), fit.1, &greek(fit.0)))),
@@ -158,6 +161,7 @@ fn measure(doc: &Document, runs: usize, dump: Option<&std::path::Path>) -> Resul
         save(&format!("zoom-{:.0}", zoom * 100.0), r.render(doc, &cache, &all, (W, H), v, &greek(s)))?;
         let budget = if zoom == 1.0 { Some(16.0) } else { None };
         row(
+            io,
             &mut rows,
             format!("render at {:.0}%, {W}×{H}", zoom * 100.0),
             median_ms(runs, || drop(r.render(doc, &cache, &all, (W, H), v, &greek(s)))),
@@ -171,13 +175,13 @@ fn measure(doc: &Document, runs: usize, dump: Option<&std::path::Path>) -> Resul
         let v = view_at(centre + Vec2::new(-200.0, dy - 300.0), HIDPI);
         drop(r.render(doc, &cache, &all, (W, H), v, &greek(HIDPI)));
     });
-    row(&mut rows, "render at 100% while panning", pan, Some(16.0));
+    row(io, &mut rows, "render at 100% while panning", pan, Some(16.0));
     // Cold renderer (no glyph-path / image caches): first frame after open.
     let cold = median_ms(runs.min(3), || {
         let mut r = Renderer::new();
         drop(r.render(doc, &cache, &all, (W, H), view_at(centre, HIDPI), &greek(HIDPI)));
     });
-    row(&mut rows, "render at 100%, cold renderer", cold, None);
+    row(io, &mut rows, "render at 100%, cold renderer", cold, None);
 
     // Keystroke: insert a character in the story of the spread's first frame, recompose, repaint.
     if let Some(sid) = doc.spreads[mid].items.iter().find_map(|i| i.text_frame().map(|t| t.story)) {
@@ -198,7 +202,7 @@ fn measure(doc: &Document, runs: usize, dump: Option<&std::path::Path>) -> Resul
             }
             drop(r.render(&d, &cache, &all, (W, H), v, &greek(HIDPI)));
         });
-        row(&mut rows, "keystroke: recompose story + full repaint at 100%", ms, None);
+        row(io, &mut rows, "keystroke: recompose story + full repaint at 100%", ms, None);
         // What the canvas does: repaint only the damaged region (designcraft_render::damage).
         let ms = median_ms(runs, || {
             let old = d.clone();
@@ -228,7 +232,7 @@ fn measure(doc: &Document, runs: usize, dump: Option<&std::path::Path>) -> Resul
                 drop(r.render(&d, &cache, &all, (w.max(1), h.max(1)), Affine::translate((-x0, -y0)) * v, &greek(HIDPI)));
             }
         });
-        row(&mut rows, "keystroke: recompose story + damage repaint at 100%", ms, Some(8.0));
+        row(io, &mut rows, "keystroke: recompose story + damage repaint at 100%", ms, Some(8.0));
     }
 
     let opts = RenderOptions { printing_only: true, ..Default::default() };
@@ -238,10 +242,11 @@ fn measure(doc: &Document, runs: usize, dump: Option<&std::path::Path>) -> Resul
         Some(img) => png = img.to_png().len(),
         None => failed = Some("the middle spread has no page to render".into()),
     });
-    row(&mut rows, format!("export page PNG at 150 dpi ({} kB)", png / 1024), ms, None);
+    row(io, &mut rows, format!("export page PNG at 150 dpi ({} kB)", png / 1024), ms, None);
 
     let mut bytes = vec![];
     row(
+        io,
         &mut rows,
         format!("save .designcraft ({} pages)", doc.page_count()),
         median_ms(runs.min(3), || match designcraft_format::save(doc) {
@@ -255,10 +260,11 @@ fn measure(doc: &Document, runs: usize, dump: Option<&std::path::Path>) -> Resul
             failed = Some(format!("open: {e}"));
         }
     });
-    row(&mut rows, "open .designcraft", open_ms, Some(300.0));
+    row(io, &mut rows, "open .designcraft", open_ms, Some(300.0));
     let n = doc.page_count().min(100);
     let pdf = designcraft_pdf::PdfOptions { pages: Some((0..n).collect()), ..Default::default() };
     row(
+        io,
         &mut rows,
         format!("PDF export {n} pages"),
         median_ms(1, || {
@@ -346,7 +352,7 @@ pub(crate) fn perf(args: &PerfArgs, io: &mut Io) -> Result<(), CliError> {
         spec.pages,
         t.elapsed().as_secs_f64() * 1000.0
     );
-    let rows = measure(&doc, runs, dump)?;
+    let rows = measure(&doc, runs, dump, io)?;
     print(io, "", &rows, noisy)?;
     let over = rows.iter().filter(|r| r.budget.is_some_and(|b| r.ms > b)).count();
     if args.strict && over > 0 && !noisy { Err(CliError::BudgetsExceeded(over)) } else { Ok(()) }
@@ -363,6 +369,6 @@ pub(crate) fn bench(args: &BenchArgs, io: &mut Io) -> Result<(), CliError> {
     let open = t.elapsed().as_secs_f64() * 1000.0;
     let doc = s.doc().map_err(CliError::engine)?.doc.clone();
     outln!(io, "{file}: {} pages, {} stories, {} assets (opened in {open:.0} ms)", doc.page_count(), doc.stories.len(), doc.assets.len());
-    let rows = measure(&doc, runs, args.dump.as_deref())?;
+    let rows = measure(&doc, runs, args.dump.as_deref(), io)?;
     print(io, "", &rows, noisy)
 }

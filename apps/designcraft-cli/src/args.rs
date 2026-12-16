@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use clap::error::ErrorKind;
 use clap::{ArgAction, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use craft_control::agents::WhenAppClosed;
 use serde_json::Value;
 
 /// The end of every `--help`.
@@ -32,6 +33,9 @@ pub(crate) enum Command {
     /// Options are read in order: `--page`, `--scale` and `--pdf-options` apply to the exports that follow them (each
     /// needs an `--export` or `--all-pages` after it), `.rtf` and `.txt` hold the story being edited or of the selected
     /// frame, and `--cmd ID=JSON` runs one command (its parameters may refer to earlier results with `$N.path`).
+    ///
+    /// Stdout carries one JSON line per `--cmd` result and one `{"wrote": PATH, ...}` line per file written (by an
+    /// export or a command), in the order they happen; the human lines stay on stderr.
     #[command(after_help = EXIT_STATUS)]
     Run(RunArgs),
     /// List the commands as JSON, optionally only those whose id, label or menu contains FILTER
@@ -55,10 +59,13 @@ pub(crate) enum Command {
     App(AppArgs),
     /// Serve the Model Context Protocol on stdio (docs/mcp.md)
     ///
-    /// The automation roots confine every file the agent's commands read (open, placed images, data sources, libraries)
-    /// and write (save, export, package) to those folders, links followed. Each may be given more than once; a kind left
-    /// out grants none of its access. They confine the in-process server, so they conflict with --connect (a running app
-    /// is not confined by them). Nothing but JSON-RPC goes to stdout.
+    /// Refuses to start without both automation roots (--automation-read-root DIR and --automation-write-root DIR), whatever
+    /// the window's agent settings are; --connect PORT needs none. With them it works in the open DesignCraft window while
+    /// agents may use it (Preferences › AI Agents › Let AI agents use this window) and its agent folders lie inside the roots,
+    /// else headless inside them. --headless (or --sample) is always headless. The roots confine every file the agent's
+    /// commands read (open, placed images, data sources, libraries) and write (save, export, package) to those folders,
+    /// links followed. Each may be given more than once; a kind left out grants none of its access. Nothing but JSON-RPC
+    /// goes to stdout.
     #[command(after_help = EXIT_STATUS)]
     Mcp(McpArgs),
     /// Budgets on a synthetic stress document
@@ -120,19 +127,23 @@ impl Export {
     /// A name with another extension is an error: it used to get a PNG of the page. One with no
     /// extension still does (`--export /dev/stdout`).
     fn of(out: &OsStr) -> Option<Self> {
-        // Only the extension has to be Unicode: the rest of the name stays a native path.
-        let ext = Path::new(out).extension().and_then(OsStr::to_str).map(str::to_lowercase);
-        Some(match ext.as_deref() {
-            None | Some("png" | "jpg" | "jpeg") => Export::Image,
-            Some("pdf") => Export::Pdf,
-            Some("designcraft") => Export::Document,
-            Some("idml") => Export::Command("file.exportIdml"),
-            Some("epub") => Export::Command("file.exportEpub"),
-            Some("pptx") => Export::Pptx,
-            Some("html" | "htm") => Export::Command("file.exportHtml"),
+        // Only the extension has to be Unicode: the rest of the name stays a native path. An extension that is not
+        // Unicode is an unknown type, not a missing one (which is a PNG).
+        let ext = match Path::new(out).extension() {
+            None => return Some(Export::Image),
+            Some(ext) => ext.to_str()?.to_lowercase(),
+        };
+        Some(match ext.as_str() {
+            "png" | "jpg" | "jpeg" => Export::Image,
+            "pdf" => Export::Pdf,
+            "designcraft" => Export::Document,
+            "idml" => Export::Command("file.exportIdml"),
+            "epub" => Export::Command("file.exportEpub"),
+            "pptx" => Export::Pptx,
+            "html" | "htm" => Export::Command("file.exportHtml"),
             // The story being edited or of the selected frame.
-            Some("rtf" | "txt") => Export::Command("file.exportText"),
-            Some(_) => return None,
+            "rtf" | "txt" => Export::Command("file.exportText"),
+            _ => return None,
         })
     }
 }
@@ -387,18 +398,29 @@ impl AppArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct McpArgs {
-    /// Drive the running app at PORT or HOST:PORT (designcraft --control PORT) instead of the in-process engine
-    #[arg(long, value_name = "PORT", conflicts_with_all = ["read_roots", "write_roots", "sample"])]
+    /// The window that takes agents on PORT (Preferences › AI Agents › Control Port), inside its agent folders
+    #[arg(long, value_name = "PORT", conflicts_with_all = ["sample", "headless", "when_closed"])]
     pub(crate) connect: Option<String>,
-    /// Start from the sample document
+    /// Start from the sample document (headless, so a closed-app choice has nothing to decide)
     #[arg(long)]
     pub(crate) sample: bool,
+    /// Always headless: never use the open DesignCraft window
+    #[arg(long, conflicts_with = "when_closed")]
+    pub(crate) headless: bool,
+    /// What to do when DesignCraft is closed: launch (start it), headless, or error (overrides the app's choice)
+    #[arg(long, value_name = "WHEN", value_parser = when_closed)]
+    pub(crate) when_closed: Option<WhenAppClosed>,
     /// A folder the agent may read from; repeatable (`--automation-read-root=DIR` for a name that starts with `-`)
     #[arg(long = "automation-read-root", value_name = "DIR", value_parser = native(non_empty_folder))]
     pub(crate) read_roots: Vec<PathBuf>,
     /// A folder the agent may write to; repeatable
     #[arg(long = "automation-write-root", value_name = "DIR", value_parser = native(non_empty_folder))]
     pub(crate) write_roots: Vec<PathBuf>,
+}
+
+/// `--when-closed`: launch, headless or error, as the app's own setting names them.
+fn when_closed(text: &str) -> Result<WhenAppClosed, UsageError> {
+    WhenAppClosed::parse(text).ok_or_else(|| UsageError::WhenClosed(text.to_owned()))
 }
 
 #[derive(Args, Debug)]
@@ -453,7 +475,7 @@ pub(crate) struct ValidatePdfArgs {
     /// The PDF
     #[arg(value_name = "FILE.pdf")]
     pub(crate) file: PathBuf,
-    /// The standard to check (default: the file's own GTS_PDFXVersion)
+    /// The standard to check (default: the file's own GTS_PDFXVersion, which must name a supported one)
     #[arg(long, value_enum)]
     pub(crate) standard: Option<PdfStandard>,
 }
@@ -486,6 +508,8 @@ pub(crate) enum UsageError {
     Scale,
     #[error("a folder is needed, not an empty name")]
     EmptyFolder,
+    #[error("--when-closed {0}: expected launch, headless or error")]
+    WhenClosed(String),
     #[error(
         "{0} is read by no export after it ({reader}); options apply to the exports that follow them, so put it before one that reads it",
         reader = read_by(.0)

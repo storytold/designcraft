@@ -47,22 +47,37 @@ fn commands(a: &CommandsArgs, io: &mut Io) -> Result<(), CliError> {
 
 fn validate_pdf(a: &ValidatePdfArgs, io: &mut Io) -> Result<(), CliError> {
     let bytes = std::fs::read(&a.file).map_err(|source| CliError::File { path: a.file.clone(), source })?;
-    let standard = match a.standard {
-        Some(PdfStandard::X4) => designcraft_pdf::Standard::PdfX4,
-        Some(PdfStandard::X1a) => designcraft_pdf::Standard::PdfX1a,
-        None if designcraft_pdf::pdfx_version(&bytes).is_some_and(|v| v.starts_with("PDF/X-1:")) => designcraft_pdf::Standard::PdfX1a,
-        None => designcraft_pdf::Standard::PdfX4,
+    // Without --standard the file must declare a standard this checks: one it doesn't is not guessed at. Such a file
+    // gets a report that says why, and fails, as an invalid one does.
+    let standard: Result<designcraft_pdf::Standard, String> = match a.standard {
+        Some(PdfStandard::X4) => Ok(designcraft_pdf::Standard::PdfX4),
+        Some(PdfStandard::X1a) => Ok(designcraft_pdf::Standard::PdfX1a),
+        None => match designcraft_pdf::pdfx_version(&bytes) {
+            Ok(Some(version)) if version == "PDF/X-1:2003" => Ok(designcraft_pdf::Standard::PdfX1a),
+            Ok(Some(version)) if version == "PDF/X-4" => Ok(designcraft_pdf::Standard::PdfX4),
+            Ok(Some(version)) => Err(format!("unsupported PDF/X declaration: {version:?}")),
+            Ok(None) => Err("no PDF/X standard declared; use --standard x4 or x1a to select a check".into()),
+            Err(error) => Err(error.into()),
+        },
     };
     let (name, issues) = match standard {
-        designcraft_pdf::Standard::PdfX1a => ("PDF/X-1a:2003", designcraft_pdf::check_pdfx1a(&bytes)),
-        _ => ("PDF/X-4", designcraft_pdf::check_pdfx4(&bytes)),
+        Ok(designcraft_pdf::Standard::PdfX1a) => (Some("PDF/X-1a:2003"), designcraft_pdf::check_pdfx1a(&bytes)),
+        Ok(_) => (Some("PDF/X-4"), designcraft_pdf::check_pdfx4(&bytes)),
+        Err(issue) => (None, vec![issue]),
     };
     let (warnings, issues): (Vec<String>, Vec<String>) = issues.into_iter().partition(|i| i.starts_with("warning: "));
     let warnings: Vec<&str> = warnings.iter().map(|w| w.trim_start_matches("warning: ")).collect();
     let valid = issues.is_empty();
+    let reason = issues.join("; ");
     let report = json!({"path": unicode(&a.file)?, "standard": name, "valid": valid, "issues": issues, "warnings": warnings});
     outln!(io, "{}", serde_json::to_string_pretty(&report).map_err(CliError::engine)?);
-    if valid { Ok(()) } else { Err(CliError::Invalid { path: a.file.clone(), standard: name }) }
+    if valid {
+        Ok(())
+    } else if let Some(name) = name {
+        Err(CliError::Invalid { path: a.file.clone(), standard: name })
+    } else {
+        Err(CliError::Engine(format!("{}: {reason}", a.file.display())))
+    }
 }
 
 /// `thumbnail FILE OUT [SIZE]`: the first-page preview saved in a `.designcraft` file, as a PNG
@@ -114,34 +129,102 @@ fn fit_png(png: Vec<u8>, size: Option<u32>) -> Result<Vec<u8>, String> {
     craft_image_codecs::encode(&encoded, craft_image_codecs::Format::Png, &Default::default()).map_err(|e| e.to_string())
 }
 
-/// `mcp` (headless, in-process engine) or `mcp --connect PORT|HOST:PORT` (drive a running app
-/// started with `designcraft --control PORT`). JSON-RPC on stdin/stdout; logs on stderr.
+/// Why `mcp` refused to start, and what to give it (AGENTS.md rule 18).
+const NEEDS_ROOTS: &str = "Give both --automation-read-root DIR and --automation-write-root DIR (docs/mcp.md)";
+
+/// `mcp`: the MCP server on stdio. It refuses to start without both automation roots (AGENTS.md
+/// rule 18), whatever the window's agent settings are. With them, it works in the open DesignCraft
+/// window while agents may use it (Preferences › AI Agents › Let AI agents use this window; with the
+/// suite's `AI-MCP` flag, the ArtCraft Launcher's switch; with DesignCraft closed, its closed-app
+/// choice) and the window's agent folders lie inside the roots (`designcraft_mcp::agents::Live`),
+/// and headless inside the roots otherwise; `--headless` (or `--sample`, a headless document) is
+/// always headless. `--connect PORT` works in the window that takes agents on that port, inside its
+/// agent folders, and needs no roots of its own; it refuses to start when no window keeps agents
+/// to folders there (`designcraft_mcp::agents::connect_window`). JSON-RPC on stdin/stdout; logs on
+/// stderr.
 fn mcp(a: &McpArgs, io: &mut Io) -> Result<(), CliError> {
     use designcraft_engine::file_access::{self, AutomationRoots};
-    use designcraft_mcp::{Backend, Headless, Server};
-    let read: Vec<&Path> = a.read_roots.iter().map(std::path::PathBuf::as_path).collect();
-    let write: Vec<&Path> = a.write_roots.iter().map(std::path::PathBuf::as_path).collect();
+    use designcraft_mcp::agents;
+    use designcraft_mcp::{Backend, Headless};
+    let read: Vec<&Path> = a.read_roots.iter().map(PathBuf::as_path).collect();
+    let write: Vec<&Path> = a.write_roots.iter().map(PathBuf::as_path).collect();
+    let both_roots = !a.read_roots.is_empty() && !a.write_roots.is_empty();
     let roots = AutomationRoots::new(&read, &write).map_err(CliError::Engine)?;
-    let backend: Box<dyn Backend> = match &a.connect {
-        Some(c) => Box::new(connect(c)?),
+    if let Some(roots) = &roots {
+        // Every thread of this process, not only the server's: nothing reaches past the roots.
+        file_access::confine_process(roots.clone());
+        errln!(io, "designcraft-cli: files confined: {}", roots.describe());
+    }
+    // `--connect` works inside the folders the window keeps agents to, which it enforces itself.
+    if let Some(port) = &a.connect {
+        let port: u16 = port.parse().map_err(|_| {
+            CliError::Engine(format!("--connect {port}: expected the port DesignCraft serves agents on (Preferences › AI Agents › Control Port)"))
+        })?;
+        let dir = designcraft_engine::profile::settings_dir().ok_or_else(|| {
+            CliError::Engine(format!(
+                "DesignCraft has no settings folder here, so the window that takes agents on port {port} and its agent folders can't be found"
+            ))
+        })?;
+        let default = craft_control::agents::default_folder(agents::APP_NAME);
+        let remote = agents::connect_window(&dir, port, roots.as_deref(), default.as_deref()).map_err(CliError::Engine)?;
+        return serve_mcp(Box::new(remote), io);
+    }
+    // Rule 18: plain `mcp` keeps to the roots it is given, whatever the window's agent settings are.
+    if !both_roots {
+        return Err(CliError::Engine(if a.headless || a.sample {
+            format!("a headless session needs folders to keep to. {NEEDS_ROOTS}")
+        } else {
+            format!("`mcp` needs folders to keep to. {NEEDS_ROOTS}, or --connect PORT for the window that takes agents on that port")
+        }));
+    }
+    // `mcp` finds the window through the settings folder; a `--sample` document is headless. The
+    // open window's file commands run in its own process, inside its agent folders, where the
+    // command's roots can't reach: with roots, the window is used only while those folders lie
+    // inside them, and the session is headless inside them otherwise.
+    let settings = if a.headless || a.sample { None } else { designcraft_engine::profile::settings_dir() };
+    let backend: Box<dyn Backend> = match settings {
+        Some(dir) => {
+            let mut cfg = agents::LiveConfig::new(dir, Box::new(|| Ok(Headless::with_document())));
+            cfg.when_closed = a.when_closed;
+            // Writes stay out of the settings folder (the agent settings, the token), even when a
+            // write root holds it.
+            cfg.roots = roots.map(|roots| agents::guarded(roots, Some(&cfg.config_dir))).transpose().map_err(CliError::Engine)?;
+            cfg.launch = std::env::current_exe().ok().and_then(|cli| craft_control::agents::launcher(&cli, agents::APP_EXE));
+            Box::new(agents::live(cfg))
+        }
         None => {
+            // A `--sample` session is headless by choice: the closed-app choice has nothing to decide.
+            if let Some(choice) = a.when_closed.filter(|c| !a.sample && *c != craft_control::agents::WhenAppClosed::Headless) {
+                return Err(CliError::Engine(format!(
+                    "--when-closed {}: DesignCraft has no settings folder here, so the open window can't be found or started; use --headless",
+                    choice.name()
+                )));
+            }
+            if !(a.headless || a.sample) {
+                errln!(io, "designcraft-cli: DesignCraft has no settings folder here, so the open window can't be found; working headless");
+            }
             let mut h = Headless::with_document();
             // `--sample` is the operator's own choice, made before the roots come into force.
             if a.sample {
-                h.session.execute("file.newSample", &json!({})).map_err(CliError::engine)?;
+                file_access::unconfined(|| h.session.execute("file.newSample", &json!({}))).map_err(CliError::engine)?;
             }
-            if let Some(roots) = roots {
-                // Every thread of this process, not only the server's: nothing reaches past the roots.
-                file_access::confine_process(roots.clone());
-                errln!(io, "designcraft-cli: files confined: {}", roots.describe());
-                h = h.with_automation_roots(Some(roots));
-            }
-            Box::new(h)
+            // Writes stay out of the settings folder (the agent settings, the token), even when a
+            // write root holds it.
+            let roots = roots
+                .map(|roots| agents::guarded(roots, designcraft_engine::profile::settings_dir().as_deref()))
+                .transpose()
+                .map_err(CliError::Engine)?;
+            Box::new(h.with_automation_roots(roots))
         }
     };
+    serve_mcp(backend, io)
+}
+
+/// Serves MCP on stdio with `backend`. Nothing but JSON-RPC goes to stdout.
+fn serve_mcp(backend: Box<dyn designcraft_mcp::Backend>, io: &mut Io) -> Result<(), CliError> {
     errln!(io, "designcraft-cli: MCP server on stdio ({})", backend.describe());
     let stdin = std::io::stdin();
-    Server::new(backend).serve(stdin.lock(), &mut *io.out).map_err(CliError::engine)
+    designcraft_mcp::Server::new(backend).serve(stdin.lock(), &mut *io.out).map_err(CliError::engine)
 }
 
 /// The running app at PORT or HOST:PORT.
@@ -190,6 +273,60 @@ fn run(a: &RunArgs, io: &mut Io) -> Result<(), CliError> {
                 if !r.is_null() {
                     outln!(io, "{}", serde_json::to_string(&r).unwrap_or_default());
                 }
+                // A command writes a file too, and a run reports every file it writes (#1214).
+                // The commands that do answer with the path they wrote -- which they may have
+                // normalised, so it is theirs and not the one asked for -- and the number of
+                // bytes that went into it. A command that only names a path it read (`file.open`,
+                // `book.list`) has no `bytes`, so it reports nothing here.
+                if let Some(path) = r.get("path").and_then(Value::as_str)
+                    && let Some(bytes) = r.get("bytes").cloned().filter(Value::is_number)
+                {
+                    errln!(io, "wrote {path} ({bytes} bytes)");
+                    let mut line = json!({"wrote": path, "bytes": bytes});
+                    for key in ["pages", "sheets", "slides"] {
+                        if let Some(v) = r.get(key) {
+                            line[key] = v.clone();
+                        }
+                    }
+                    line["warnings"] = warnings(&r);
+                    wrote(io, line)?;
+                }
+                // A command that writes several files (file.package, links.copyTo, an export of
+                // every page) answers with the files it wrote rather than one `path`, so each of
+                // them is reported in turn -- the run reports every file it writes (#1214).
+                //
+                // An entry is a path, or a record that carries one along with what the command
+                // knows about it. Reading only the string form let a record-shaped list go by
+                // without a single line.
+                //
+                // A record counts only when its file reached the disk: `file.exportBatch` with
+                // `dryRun` plans the files (no `bytes`), and without `dir` it hands their bytes
+                // back as `base64` -- in both the `path` is only the planned name.
+                for file in r.get("files").and_then(Value::as_array).into_iter().flatten() {
+                    if file.is_object() && (!file.get("bytes").is_some_and(Value::is_number) || file.get("base64").is_some()) {
+                        continue;
+                    }
+                    let path = match file {
+                        Value::String(path) => path.as_str(),
+                        _ => match file.get("path").and_then(Value::as_str) {
+                            Some(path) => path,
+                            None => continue,
+                        },
+                    };
+                    let mut line = json!({"wrote": path});
+                    // Whatever the record says about the file it names; a plain path says only
+                    // its own name, and `bytes` is left out rather than guessed.
+                    for key in ["bytes", "page", "pages", "width", "height"] {
+                        if let Some(v) = file.get(key).filter(|v| !v.is_null()) {
+                            line[key] = v.clone();
+                        }
+                    }
+                    match line.get("bytes") {
+                        Some(bytes) => errln!(io, "wrote {path} ({bytes} bytes)"),
+                        None => errln!(io, "wrote {path}"),
+                    }
+                    wrote(io, line)?;
+                }
             }
             RunStep::Page(n) => page = *n,
             RunStep::Scale(x) => scale = *x,
@@ -234,10 +371,12 @@ fn handle_export(
             for w in r["warnings"].as_array().into_iter().flatten() {
                 errln!(io, "warning: {}", w.as_str().unwrap_or_default());
             }
+            wrote(io, json!({"wrote": out, "pages": r["pages"], "bytes": r["bytes"], "warnings": warnings(&r)}))?;
         }
         Export::Document => {
             s.execute("file.saveAs", &json!({"path": out})).map_err(CliError::engine)?;
             errln!(io, "saved {out}");
+            wrote(io, json!({"wrote": out, "saved": true}))?;
         }
         Export::Pptx => {
             let r = s.execute("file.exportPptx", &json!({"path": out})).map_err(CliError::engine)?;
@@ -245,12 +384,34 @@ fn handle_export(
             for w in r["warnings"].as_array().into_iter().flatten() {
                 errln!(io, "warning: {}", w.as_str().unwrap_or_default());
             }
+            wrote(io, json!({"wrote": out, "slides": r["slides"], "bytes": r["bytes"], "warnings": warnings(&r)}))?;
         }
         Export::Command(cmd) => {
             let r = s.execute(cmd, &json!({"path": out})).map_err(CliError::engine)?;
             errln!(io, "wrote {out} ({} bytes)", r["bytes"]);
+            for w in r["warnings"].as_array().into_iter().flatten() {
+                errln!(io, "warning: {}", w.as_str().unwrap_or_default());
+            }
+            // EPUB and HTML exports report what they left out: the line carries it as the PDF
+            // and deck lines do.
+            wrote(io, json!({"wrote": out, "bytes": r["bytes"], "warnings": warnings(&r)}))?;
         }
     }
+    Ok(())
+}
+
+/// The warnings of an export result, as an array whether it reported any or none: a command that
+/// returns none left `warnings` null, and a reader of these lines should not have to tell the two
+/// apart.
+fn warnings(r: &Value) -> Value {
+    Value::Array(r["warnings"].as_array().cloned().unwrap_or_default())
+}
+
+/// A file this run wrote, as one JSON line on stdout -- the same place a `--cmd` result goes, so a
+/// script can read what was written without merging in stderr (#1214). The line on stderr stays as
+/// it is, for anyone reading along.
+fn wrote(io: &mut Io, result: Value) -> Result<(), CliError> {
+    outln!(io, "{}", serde_json::to_string(&result).unwrap_or_default());
     Ok(())
 }
 
@@ -272,8 +433,10 @@ fn export(s: &mut Session, out: &Path, page: usize, scale: f64, inputs: &[PathBu
     let jpeg = out.extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"));
     let bytes = if jpeg { img.to_jpeg(90) } else { img.to_png() };
     designcraft_engine::atomic::write_atomic(out, &bytes).map_err(|source| CliError::File { path: out.into(), source })?;
-    errln!(io, "wrote {} ({}×{}, {:.1} ms, {} glyphs)", out.display(), img.width, img.height, t.elapsed().as_secs_f64() * 1000.0, r.stats.glyphs);
-    Ok(())
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    errln!(io, "wrote {} ({}×{}, {ms:.1} ms, {} glyphs)", out.display(), img.width, img.height, r.stats.glyphs);
+    // A path that isn't Unicode is shown with its bad bytes replaced, in this report only: the file is written.
+    wrote(io, json!({"wrote": out.to_string_lossy(), "width": img.width, "height": img.height, "ms": ms, "glyphs": r.stats.glyphs}))
 }
 
 /// `describe ID`: one command's documentation.

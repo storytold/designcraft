@@ -18,6 +18,7 @@ mod caret;
 mod column_guides;
 mod frames;
 mod guides;
+mod hidden_marks;
 mod ime;
 mod input;
 mod page_decor;
@@ -25,6 +26,7 @@ mod place_cursor;
 mod render;
 mod rulers;
 mod scroll;
+mod swatch_drop;
 mod text_overlay;
 mod tool_overlays;
 mod view;
@@ -35,7 +37,7 @@ pub(crate) use frames::item_canvas_xf;
 #[cfg(test)]
 #[cfg(test)]
 use frames::{LinkBadge, frame_x, overset_frames, overset_marks, ported_frames, text_frames_in};
-use frames::{draw_frames, draw_link_badge, draw_selection, link_badges, link_statuses};
+use frames::{draw_frames, draw_link_badge, draw_selection, draw_text_wraps, link_badges, link_statuses};
 use guides::{GUIDE_DRAG, GUIDE_PRESS, GuideDrag, GuidePress, guide_readout, guide_spot, moving_guides, readout_at};
 #[cfg(test)]
 use guides::{guide_at, guide_drag_delta, guide_measure};
@@ -56,12 +58,14 @@ use render::{c32, invalidate_on_display_change, screen_options};
 pub(crate) use rulers::fmt_tick;
 #[cfg(test)]
 use rulers::ruler_pieces;
+#[cfg(test)]
+use rulers::zero_point_at;
 use rulers::{draw_rulers, ruler_units_menus};
 use scroll::{mods, navigation_space, scrollbars, spring_zoom_mode};
 pub use text_overlay::selected_text;
 use text_overlay::{draw_dynamic_spelling, draw_hidden_characters};
 #[cfg(test)]
-use text_overlay::{draw_text_selection, frame_hidden_marks, hidden_marks};
+use text_overlay::{draw_text_selection, hidden_character_marks};
 use tool_overlays::draw_tool_overlays;
 pub(crate) use view::page_in_view;
 use view::present_fit;
@@ -318,6 +322,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             fit(app, rect, "spread");
         }
         handle_input(app, ui, &resp, rect);
+        swatch_drop::take(app, ui, rect, screen);
         view::follow_caret(app, ui.ctx(), rect);
     }
     if bars {
@@ -362,6 +367,9 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let hair = 1.0 / ui.ctx().pixels_per_point();
     for slot in &in_sight {
         painter.rect_stroke(xf.rect(slot.bounds), 0.0, Stroke::new(hair, page_decor::PAGE_EDGE), StrokeKind::Outside);
+        if let Some(spread) = doc.spread(slot.spread) {
+            page_decor::draw_spine(&painter, &xf, slot, spread);
+        }
     }
     if !preview {
         let drag = ui.data(|d| d.get_temp::<GuideDrag>(egui::Id::unique(GUIDE_DRAG)));
@@ -374,6 +382,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             draw_guide_drag(app, &painter, &xf, &g, p, rect, &t);
         }
         draw_frames(app, &painter, &xf, &doc, &layout);
+        draw_text_wraps(app, &painter, &xf, &doc, &layout);
         if app.ui.hidden_characters {
             draw_hidden_characters(app, &painter, &xf, &doc, &layout);
         }

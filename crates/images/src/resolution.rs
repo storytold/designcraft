@@ -27,8 +27,9 @@ pub fn raster_resolution(bytes: &[u8]) -> Option<(f64, f64)> {
     Some(if (5..=8).contains(&orientation(bytes)) { (dpi.1, dpi.0) } else { dpi })
 }
 
-/// The EXIF/TIFF orientation (1–8) of `bytes`, or 1 when absent or unreadable.
-fn orientation(bytes: &[u8]) -> u16 {
+/// The EXIF/TIFF orientation (1–8) of `bytes`, or 1 when absent or unreadable. Decoding turns
+/// the pixels upright by it; a file embedded as it is still carries it.
+pub fn orientation(bytes: &[u8]) -> u16 {
     if bytes.starts_with(b"\xFF\xD8\xFF") {
         return craft_image_codecs::jpeg_probe::strict_exif_orientation(bytes);
     }

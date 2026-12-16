@@ -80,6 +80,9 @@ where
             };
         }
     };
+    // The spelling dictionaries the settings folder holds, for the commands that check spelling. Help and the
+    // version return above, before the settings folder is resolved (that can create it, a portable install).
+    designcraft_engine::cmd::spelling::use_settings_dictionaries(designcraft_engine::profile::settings_dir());
     let mut io = Io { out, err };
     let result = match commands::dispatch(cli.command, &mut io) {
         Ok(()) => Ok(0),

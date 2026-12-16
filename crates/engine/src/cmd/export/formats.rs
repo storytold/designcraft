@@ -11,8 +11,10 @@ pub(super) fn print_booklet(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(ID, format!("unknown type `{t}` (saddleStitch, twoUpConsecutive)")));
         }
     };
-    let opts = designcraft_pdf::BookletOptions { kind, space_between: p.get("spaceBetween").and_then(Value::as_f64).unwrap_or(0.0), title: None };
     let st = s.doc()?;
+    let paper = booklet_paper(p, &st.doc)?;
+    let opts =
+        designcraft_pdf::BookletOptions { kind, space_between: p.get("spaceBetween").and_then(Value::as_f64).unwrap_or(0.0), title: None, paper };
     let r = designcraft_pdf::export_booklet(&crate::cmd::interchange::with_pdf_boxes(&st.doc), &s.cache, &opts)
         .map_err(|e| EngineError::Other(e.to_string()))?;
     match str_param(p, "path") {
@@ -23,6 +25,121 @@ pub(super) fn print_booklet(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => Ok(json!({"base64": crate::cmd::file::base64_encode(&r.bytes), "bytes": r.bytes.len(), "sheets": r.pages, "warnings": r.warnings})),
     }
+}
+
+/// Print Booklet's sheet: `paper` (a page-size preset name, or `[width, height]` in points) turned
+/// to `orientation`; without one, the orientation of the printer spread (two pages and the
+/// `spaceBetween` gap, as the writer lays it out; wider than tall: landscape). No `paper`: `None`,
+/// the sheet is the spread's own size.
+fn booklet_paper(p: &Value, doc: &designcraft_doc::Document) -> Result<Option<(f64, f64)>> {
+    const ID: &str = "file.printBooklet";
+    let orientation = match p.get("orientation") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(o)) if matches!(o.as_str(), "landscape" | "portrait") => Some(o.as_str()),
+        Some(Value::String(o)) => return Err(bad(ID, format!("unknown orientation `{o}` (portrait, landscape)"))),
+        Some(o) => return Err(bad(ID, format!("`orientation`: \"portrait\" or \"landscape\", not {o}"))),
+    };
+    let (w, h) = match p.get("paper") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(name)) => {
+            let pr = designcraft_doc::build::PRESETS
+                .iter()
+                .find(|x| x.name.eq_ignore_ascii_case(name))
+                .ok_or_else(|| bad(ID, format!("no paper size `{name}`")))?;
+            (pr.width, pr.height)
+        }
+        Some(v) => match v.as_array().map(|a| a.iter().map(Value::as_f64).collect::<Option<Vec<_>>>()) {
+            Some(Some(wh)) if wh.len() == 2 && wh.iter().all(|x| x.is_finite() && *x >= 1.0 && *x <= 14_400.0) => (wh[0], wh[1]),
+            _ => return Err(bad(ID, "`paper`: a page-size preset name or [width, height] in points (1–14400)")),
+        },
+    };
+    let landscape = match orientation {
+        Some(o) => o == "landscape",
+        None => booklet_spread_is_landscape(doc, p.get("spaceBetween").and_then(Value::as_f64).unwrap_or(0.0)),
+    };
+    let (short, long) = (w.min(h), w.max(h));
+    Ok(Some(if landscape { (long, short) } else { (short, long) }))
+}
+
+/// Whether Print Booklet's printer spread, as the writer lays it out (two pages side by side, each
+/// as wide as the widest page, with `space_between` (a negative gap is none) between them, and as
+/// tall as the tallest page), is wider than tall: the paper orientation it takes by default. With
+/// pages of different shapes, that size is no single page's.
+pub fn booklet_spread_is_landscape(doc: &designcraft_doc::Document, space_between: f64) -> bool {
+    let (mut pw, mut ph) = (0.0f64, 0.0f64);
+    for page in doc.spreads.iter().flat_map(|s| &s.pages) {
+        pw = pw.max(page.width);
+        ph = ph.max(page.height);
+    }
+    2.0 * pw + space_between.max(0.0) > ph
+}
+
+/// Calls `f` with `st` and every story inside it (table cells and notes, which can hold their
+/// own), to the exporters' nesting limit.
+fn each_story(st: &mut designcraft_doc::Story, depth: usize, f: &mut impl FnMut(&mut designcraft_doc::Story)) {
+    f(st);
+    if depth >= 8 {
+        return;
+    }
+    for t in st.tables.values_mut() {
+        for c in &mut Arc::make_mut(t).cells {
+            each_story(&mut c.text, depth + 1, f);
+        }
+    }
+    for n in &mut st.notes {
+        each_story(&mut Arc::make_mut(n).text, depth + 1, f);
+    }
+    for n in &mut st.endnotes {
+        each_story(&mut Arc::make_mut(n).text, depth + 1, f);
+    }
+}
+
+fn holds_xrefs(st: &designcraft_doc::Story, depth: usize) -> bool {
+    !st.xrefs.is_empty()
+        || depth < 8
+            && (st.tables.values().any(|t| t.cells.iter().any(|c| holds_xrefs(&c.text, depth + 1)))
+                || st.notes.iter().any(|n| holds_xrefs(&n.text, depth + 1))
+                || st.endnotes.iter().any(|n| holds_xrefs(&n.text, depth + 1)))
+}
+
+/// `d` with every cross-reference holding the page its destination is on now: the writers of
+/// story text don't compose, so they show the page the reference holds. The pages are read in
+/// `source`, the document as laid out (`d` may have text frames rasterized away).
+fn with_xref_pages<'a>(
+    d: &'a designcraft_doc::Document,
+    source: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+) -> Cow<'a, designcraft_doc::Document> {
+    let ids: Vec<designcraft_doc::StoryId> = d.stories.iter().filter(|(_, st)| holds_xrefs(st, 0)).map(|(id, _)| *id).collect();
+    let mut out = Cow::Borrowed(d);
+    if ids.is_empty() {
+        return out;
+    }
+    let index = cache.xref_index(source);
+    for id in ids {
+        let Some(st) = out.to_mut().story_mut(id) else { continue };
+        each_story(st, 0, &mut |st| {
+            for x in &mut st.xrefs {
+                let live = index.page(x.target);
+                // Edited text keeps the page it last showed when the destination is gone.
+                if live.is_some() || x.text.is_none() {
+                    Arc::make_mut(x).page = live.map(str::to_string);
+                }
+            }
+        });
+    }
+    out
+}
+
+/// The document a story's text export reads: composed for page numbers only when the format
+/// writes them (tagged text doesn't) and story `sid` holds a cross-reference.
+fn story_export_doc<'a>(
+    d: &'a designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    sid: designcraft_doc::StoryId,
+    format: &str,
+) -> Cow<'a, designcraft_doc::Document> {
+    if format != "tagged" && d.stories.get(&sid).is_some_and(|st| holds_xrefs(st, 0)) { with_xref_pages(d, d, cache) } else { Cow::Borrowed(d) }
 }
 
 /// HTML and reflowable EPUB read embedded bytes only: every used linked asset gets its output
@@ -84,7 +201,8 @@ pub(super) fn export_html(s: &mut Session, p: &Value) -> Result<Value> {
         language: str_param(p, "language").map(str::to_string),
         generic_families: generic_families(&st.doc),
     };
-    let (doc, warnings) = eps_previews(&st.doc);
+    let paged = with_xref_pages(&st.doc, &st.doc, &s.cache);
+    let (doc, warnings) = eps_previews(&paged);
     let text = designcraft_epub::export_html(&doc, &opts);
     match str_param(p, "path") {
         Some(path) => {
@@ -142,8 +260,7 @@ pub(super) fn has_story_target(s: &Session) -> std::result::Result<(), String> {
 pub(super) fn export_text(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "file.exportText";
     let sid = crate::cmd::text::validated_story_of(s, p, ID)?.ok_or_else(|| bad(ID, "edit text or select a text frame"))?;
-    let doc = &s.doc()?.doc;
-    let story = doc.stories.get(&sid).ok_or_else(|| bad(ID, format!("no story {}", sid.0)))?;
+    let source = &s.doc()?.doc;
     let path = str_param(p, "path");
     let format = match str_param(p, "format") {
         Some(f @ ("rtf" | "tagged")) => f,
@@ -152,6 +269,9 @@ pub(super) fn export_text(s: &mut Session, p: &Value) -> Result<Value> {
         None if path.is_some_and(|x| craft_file_formats::detect(x, &[]) == Some(craft_file_formats::Format::Rtf)) => "rtf",
         None => "txt",
     };
+    let paged = story_export_doc(source, &s.cache, sid, format);
+    let doc: &designcraft_doc::Document = &paged;
+    let story = doc.stories.get(&sid).ok_or_else(|| bad(ID, format!("no story {}", sid.0)))?;
     let text = match format {
         "rtf" => designcraft_textimport::export::rtf(doc, story),
         "tagged" => designcraft_textimport::tagged::tagged_text(doc, story),
@@ -328,7 +448,8 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
             None => Ok(serde_json::json!({"base64": crate::cmd::base64_encode(&bytes), "bytes": bytes.len(), "pages": pages.len()})),
         };
     }
-    let (epub_doc, eps_warnings) = eps_previews(epub_doc);
+    let paged = with_xref_pages(epub_doc, &st.doc, &s.cache);
+    let (epub_doc, eps_warnings) = eps_previews(&paged);
     warnings.extend(eps_warnings);
     let bytes = designcraft_epub::export_epub(&epub_doc, &opts).map_err(|e| crate::EngineError::Other(e.to_string()))?;
     warnings.extend(
@@ -387,6 +508,62 @@ mod booklet_tests {
         let (ink, blank) = (at(612.0 + 200.0, 200.0), at(200.0, 200.0));
         assert!(ink.a > 200 && ink.r < 60, "right half has page 1: {ink:?}");
         assert!(blank.a < 30 || blank.r > 200, "left half (page 4) is empty: {blank:?}");
+    }
+
+    /// A chosen paper size and orientation set each sheet's size; a printer spread larger than the paper
+    /// is scaled down to fit inside it.
+    #[test]
+    fn booklet_on_a_paper_size_fits_the_spread_on_the_sheet() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"preset": "Letter", "pages": 4})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [id]})).unwrap();
+        let sheets = |s: &mut Session, p: serde_json::Value| {
+            let r = s.execute("file.printBooklet", &p).unwrap();
+            let bytes = crate::cmd::file::base64_decode(r["base64"].as_str().unwrap());
+            (designcraft_render::pdf_page_sizes(&bytes).unwrap(), bytes)
+        };
+        let (wide, bytes) = sheets(&mut s, json!({"paper": "A4"}));
+        let (tall, _) = sheets(&mut s, json!({"paper": "A4", "orientation": "portrait"}));
+        let (custom, _) = sheets(&mut s, json!({"paper": [500, 400], "orientation": "landscape"}));
+        let (spread, _) = sheets(&mut s, json!({}));
+        assert!(wide[0].0 > wide[0].1, "a spread of two pages takes landscape paper: {wide:?}");
+        assert_eq!((wide[0].0.round(), wide[0].1.round()), (tall[0].1.round(), tall[0].0.round()), "portrait turns the same paper");
+        assert_eq!((custom[0].0.round(), custom[0].1.round()), (500.0, 400.0));
+        assert!(wide[0].0 < spread[0].0 && wide[0].1 < spread[0].1, "A4 is smaller than two Letter pages: {wide:?} {spread:?}");
+        // Page 1's box sits in the right half of the scaled-down spread, not where it lies on the unscaled one.
+        let (sw, sh) = wide[0];
+        let k = (sw / 1224.0).min(sh / 792.0);
+        let (ox, oy) = ((sw - 1224.0 * k) / 2.0, (sh - 792.0 * k) / 2.0);
+        let px = designcraft_render::decode_pixmap_page(&bytes, 0).expect("rasterised");
+        let at = |x: f64, y: f64| px.sample((x / sw * px.width() as f64) as u16, (y / sh * px.height() as f64) as u16);
+        let (ink, unscaled) = (at(ox + (612.0 + 200.0) * k, oy + 200.0 * k), at(612.0 + 108.0, 290.0));
+        assert!(ink.a > 200 && ink.r < 60, "page 1's box is scaled with its spread: {ink:?}");
+        assert!(unscaled.a < 30 || unscaled.r > 200, "nothing at the unscaled position: {unscaled:?}");
+        for bad in [
+            json!({"paper": "No Such Paper"}),
+            json!({"paper": [0, 100]}),
+            json!({"paper": "A4", "orientation": "sideways"}),
+            json!({"orientation": "sideways"}),
+            json!({"paper": "A4", "orientation": false}),
+        ] {
+            assert!(s.execute("file.printBooklet", &bad).is_err(), "{bad}");
+        }
+    }
+
+    /// The default orientation follows the printer spread the writer builds, gap included.
+    #[test]
+    fn booklet_paper_orientation_counts_the_gap() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 620, "pages": 4})).unwrap();
+        let sheet = |s: &mut Session, p: serde_json::Value| {
+            let r = s.execute("file.printBooklet", &p).unwrap();
+            designcraft_render::pdf_page_sizes(&crate::cmd::file::base64_decode(r["base64"].as_str().unwrap())).unwrap()[0]
+        };
+        let gapped = sheet(&mut s, json!({"paper": "A4", "spaceBetween": 30}));
+        let tight = sheet(&mut s, json!({"paper": "A4", "spaceBetween": 0}));
+        assert!(gapped.0 > gapped.1, "a 630 pt wide spread takes landscape paper: {gapped:?}");
+        assert!(tight.0 < tight.1, "a 600 pt wide spread under 620 pt pages takes portrait paper: {tight:?}");
     }
 }
 
@@ -480,5 +657,26 @@ mod pptx_tests {
         s.execute("object.exportOptions", &json!({"ids": [r["id"]], "rasterize": true})).unwrap();
         let x = shapes(&mut s);
         assert!(x.contains("<p:pic>") && !x.contains("prst=\"ellipse\""), "{x}");
+    }
+}
+
+#[cfg(test)]
+mod story_export_tests {
+    use super::*;
+
+    /// Composing the document is only paid for when the story's export writes page numbers.
+    #[test]
+    fn story_export_composes_only_for_its_own_cross_references() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [36, 36, 380, 200], "content": "text", "text": "Anfang"})).unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [36, 220, 380, 400], "content": "text", "caret": true})).unwrap();
+        let [a, b] = [a, b].map(|r| designcraft_doc::StoryId(r["story"].as_u64().unwrap()));
+        s.execute("xref.insert", &json!({"paragraph": "Anfang"})).unwrap();
+        let doc = &s.doc().unwrap().doc;
+        let composes = |sid, format| matches!(story_export_doc(doc, &s.cache, sid, format), Cow::Owned(_));
+        assert!(!composes(a, "txt"), "no cross-references");
+        assert!(!composes(b, "tagged"), "no page numbers written");
+        assert!(composes(b, "txt") && composes(b, "rtf"));
     }
 }

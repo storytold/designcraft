@@ -301,7 +301,10 @@ fn run_refuses_an_image_export_after_cmd_open() {
         std::os::unix::fs::symlink(&input, &alias).unwrap();
         let cmd = format!("file.open={{\"path\":{}}}", serde_json::Value::String(input.clone()));
         let (code, out, err) = run(&["run", "--cmd", &cmd, "--export", &alias]);
-        assert_eq!((code, out.as_str()), (1, ""), "{err}");
+        assert_eq!(code, 1, "{err}");
+        // The `file.open` result is on stdout (it is a result, not a file written); the refused export writes nothing,
+        // so no `wrote` line follows it.
+        assert!(!out.contains("\"wrote\""), "{out}");
         assert!(err.contains("would replace") || err.contains("is the document"), "{err}");
         let bytes = std::fs::read(&input).unwrap();
         assert!(!bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "the input was overwritten");

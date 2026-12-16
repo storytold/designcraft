@@ -31,6 +31,8 @@ impl DesignApp {
         let contrast = if brightness == crate::theme::Brightness::HighContrast { ContrastChoice::High } else { ContrastChoice::Standard };
         let mut root = RootEnv::new().direction(direction).mode(if dark { ModeChoice::Dark } else { ModeChoice::Light });
         root.contrast = contrast;
+        // The framework sets egui's zoom from this each frame: it has to be the app's UI Size, which `ui_setup` sets too.
+        root.scale = craft_ui_widgets::runtime::env::Scale::new(self.ui.ui_scale.clamp(0.5, 3.0));
         // Document tabs cut a long name short (at most 22 digits wide) and shrink before they overflow, so a very long
         // file name never pushes the close button and the tabs after it out of the strip (#603).
         root.values.set(craft_ui_widgets::tabs::DocumentTabLook::Shrinking);
@@ -86,6 +88,15 @@ impl DesignApp {
             set_input(ctx, self.frame_input());
         }
 
+        // Windows coming back to the front are seen here, every frame, whether or not the Links panel is drawn: a file
+        // edited meanwhile is then checked as soon as the panel (or a link badge) next asks.
+        #[cfg(not(target_arch = "wasm32"))]
+        for (window, info) in &raw.viewports {
+            if let Some(focused) = info.focused {
+                self.links_worker.note_focus(*window, focused);
+            }
+        }
+
         // An undecorated window gets its caption back when the toolkit changes its flags
         // (maximize, restore, …): take it off again before the frame is laid out (#1295).
         if let Some(window_frame) = self.services.window_frame.as_mut() {
@@ -129,7 +140,7 @@ impl DesignApp {
             for file in std::mem::take(&mut raw.dropped_files) {
                 let path = file.path().to_string_lossy().to_string();
                 if !path.is_empty() {
-                    self.pending_drops.push(PendingDrop { path, pointer, system, batch, generation });
+                    self.pending_drops.push(PendingDrop { path, pointer, system, batch, viewport: raw.viewport_id, generation });
                 }
             }
         }
@@ -198,7 +209,7 @@ impl DesignApp {
     }
 
     /// True while an injected batch, control synthetic event or ordinary synthetic event remains queued.
-    fn synthetic_input_pending(&self) -> bool {
+    pub(super) fn synthetic_input_pending(&self) -> bool {
         self.synthetic_injected || !self.control_synthetic.is_empty() || !self.synthetic.is_empty()
     }
 
@@ -231,6 +242,24 @@ impl DesignApp {
         // file keeps the pointer it was dropped at, or the system's from when it arrived. Separate
         // drops stay separate, so a single image still fills the frame it was dropped on.
         for batch in drops.chunk_by(|a, b| a.batch == b.batch) {
+            // A lone image without a position should not make a new frame at a guessed point.
+            // Keep the existing batch rules for multiple files and for separate panel windows.
+            if let [drop] = batch
+                && drop.viewport == egui::ViewportId::ROOT
+                && drop.pointer.or(drop.system).is_none()
+                && super::files::is_cursor_image(&drop.path)
+            {
+                let before = (self.session.loaded.is_some(), self.session.loaded_queue.len());
+                if self.place_paths(vec![drop.path.clone()]).is_ok() && (self.session.loaded.is_some(), self.session.loaded_queue.len()) != before {
+                    let message = crate::i18n::tr(&self.ui.language, "Image loaded for placement");
+                    self.status(message);
+                    if let Some(ctx) = &self.egui_ctx {
+                        use craft_ui::runtime::access::{Politeness, announce};
+                        announce(ctx, message, Politeness::Polite);
+                    }
+                }
+                continue;
+            }
             self.open_dropped_batch(batch.iter().map(|d| (d.path.clone(), d.pointer.or(d.system))).collect());
         }
     }

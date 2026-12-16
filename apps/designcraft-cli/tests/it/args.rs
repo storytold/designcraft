@@ -184,9 +184,12 @@ fn the_equals_form_works_for_every_option() {
 
 #[test]
 fn a_repeated_single_value_flag_is_refused_where_the_last_one_would_silently_win() {
-    for args in
-        [&["script", "--connect", "1", "--connect", "2"][..], &["perf", "--pages", "1", "--pages", "2"], &["mcp", "--connect", "1", "--connect", "2"]]
-    {
+    for args in [
+        &["script", "--connect", "1", "--connect", "2"][..],
+        &["perf", "--pages", "1", "--pages", "2"],
+        &["mcp", "--connect", "1", "--connect", "2"],
+        &["app", "--port", "1", "--port", "2", "document.list"],
+    ] {
         let err = run(args).failed(&format!("{args:?}"));
         assert!(err.contains("cannot be used multiple times") || err.contains("--"), "{args:?}: {err:?}");
     }
@@ -195,14 +198,56 @@ fn a_repeated_single_value_flag_is_refused_where_the_last_one_would_silently_win
 #[test]
 fn the_repeatable_flags_all_take_effect_in_the_order_given() {
     let dir = temp_dir("repeat");
+    let at = |args: &[&str], name: &str| -> Vec<u8> {
+        let path = dir.join(name);
+        let mut full: Vec<&str> = vec!["run", "--sample"];
+        full.extend_from_slice(args);
+        let out = path.to_str().unwrap();
+        full.extend(["--export", out]);
+        let ran = run(&full);
+        assert_eq!(ran.code, Some(0), "{full:?}: {:?}", ran.err);
+        std::fs::read(&path).unwrap()
+    };
+    // `--scale`: the size of the image says which value was used.
+    let one = at(&[], "1.png");
+    let three = at(&["--scale", "3"], "3.png");
+    assert_eq!(at(&["--scale", "2", "--scale", "3"], "23.png"), three, "the last --scale won");
+    assert_ne!(three, one, "and --scale 3 is not --scale 1");
+    // `--page`: which page was exported says it.
+    let second = at(&["--page", "1"], "p1.png");
+    assert_ne!(second, one, "page 1 of the sample is not page 0");
+    assert_eq!(at(&["--page", "1", "--page", "0"], "p10.png"), one, "the last --page won");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The flags that are meant to repeat each take effect, in order.
+#[test]
+fn the_repeatable_flags_all_take_effect() {
+    let dir = temp_dir("each");
     let (a, b) = (dir.join("a.png"), dir.join("b.png"));
-    let out = run(&["run", "--sample", "--export", a.to_str().unwrap(), "--scale", "2", "--export", b.to_str().unwrap()]);
-    assert_eq!(out.code, Some(0), "{:?}", out.err);
-    assert!(out.err.contains("a.png") && out.err.contains("b.png"), "{:?}", out.err);
-    // The second export was made at twice the scale of the first.
-    let width = |p: &std::path::Path| image::image_dimensions(p).unwrap().0;
-    assert_eq!(width(&b), width(&a) * 2);
-    let _ = std::fs::remove_dir_all(dir);
+    let ran = run(&[
+        "run",
+        "--sample",
+        "--cmd",
+        "document.list",
+        "--cmd",
+        "document.list",
+        "--export",
+        a.to_str().unwrap(),
+        "--export",
+        b.to_str().unwrap(),
+    ]);
+    assert_eq!(ran.code, Some(0), "{:?}", ran.err);
+    // One result line per `--cmd`, in the order given.
+    // The files the exports wrote follow as `wrote` lines on stdout (#1214).
+    let (wrote, results): (Vec<&str>, Vec<&str>) = ran.out.lines().partition(|l| l.contains("\"wrote\""));
+    assert_eq!(results.len(), 2, "{results:?}");
+    assert_eq!(results[0], results[1]);
+    assert_eq!(wrote.len(), 2, "{wrote:?}");
+    // And one file per `--export`.
+    assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
+    assert_eq!(ran.err.lines().filter(|l| l.starts_with("wrote ")).count(), 2, "{:?}", ran.err);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
