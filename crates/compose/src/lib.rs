@@ -1019,7 +1019,11 @@ pub fn wrap_edit_path(doc: &Document, it: &Item, parent: Affine, content: bool) 
             if r.closed && pts.len() > 1 && pts.first().zip(pts.last()).is_some_and(|(a, b)| (*a - *b).hypot() < 1e-9) {
                 pts.pop();
             }
-            let pts: Vec<Point> = designcraft_geom::freehand::simplify(&pts, 0.25).into_iter().map(|p| to_wrap * p).collect();
+            let mut simple = designcraft_geom::freehand::simplify(&pts, 0.25);
+            if r.closed && simple.len() < 3 {
+                simple = pts;
+            }
+            let pts: Vec<Point> = simple.into_iter().map(|p| to_wrap * p).collect();
             (pts.len() >= if r.closed { 3 } else { 2 } && pts.iter().all(|p| p.x.is_finite() && p.y.is_finite()))
                 .then(|| SubPath::polyline(&pts, r.closed))
         })
