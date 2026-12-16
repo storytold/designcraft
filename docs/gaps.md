@@ -116,12 +116,14 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
 - **Estimate:** 10–20 h. **Doc:** [localization-parity.md](localization-parity.md)
 
 ### 9. PDF output presets and standards (FF)
-- **Missing:** PDF/X-3, Adobe PDF Presets and `.joboptions` load/save, output-intent choice
-  beyond the built-in profile, PDF/UA validation; soft effects other than the drop shadow reach
-  the PDF/X-1a flattener as RGB images; #159, #32.
+- **Missing:** PDF/X-3, Adobe PDF Presets and `.joboptions` load/save, PDF/UA validation; Output
+  conversion of placed PDF and SVG content; soft effects other than the drop shadow reach the
+  PDF/X-1a flattener as RGB images; #159, #32.
 - **Have:** PDF/X-4 with output intent and a validator (`#200`), PDF/X-1a:2003 through
   craft-prepress's flattener with its own checks, PDF/A-2b, tagged PDF, CMYK and spot, marks and
-  bleed, the options dialog with remembered settings (#196). File ▸ Export Layouts and Versions
+  bleed, the options dialog with remembered settings (#196). Export PDF › Output: colour
+  conversion to any loaded CMYK profile (Convert to Destination or Preserve Numbers), which
+  becomes the PDF/X output intent and the blending space. File ▸ Export Layouts and Versions
   (`file.exportBatch`): several outputs at once (PDF with any marks/bleed, PNG, JPEG), per
   alternate layout or combined, in a folder per version, saved as export presets
   (`file.saveExportPreset`) — DesignCraft's own presets, not Adobe `.joboptions`.
@@ -159,8 +161,9 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
 - **Estimate:** 25–40 h.
 
 ### 13. Hyphenation and spelling languages (T, L)
-- **Missing:** hyphenation patterns for every language but English, Spanish, Portuguese, Norwegian, Danish, Estonian, Greek, German (2006 reform), French, Italian, Dutch, Croatian and 11 Indic languages; spelling for
-  every language but English. InDesign ships dictionaries for ~40 languages.
+- **Missing:** hyphenation patterns for every language but English, Spanish, Portuguese, Norwegian, Danish, Estonian, Greek, German (2006 reform), French, Italian, Dutch, Croatian and 11 Indic languages; bundled spelling
+  dictionaries for every language but English (others are checked only with an installed Hunspell
+  dictionary, [spelling.md](spelling.md)). InDesign ships dictionaries for ~40 languages.
 - **Estimate:** 30–60 h (permissively licensed patterns exist for most; spelling word lists need
   licence review). **Doc:** [typography-parity.md](typography-parity.md)
 
