@@ -412,9 +412,10 @@ impl Exporter<'_> {
     }
 
     /// With an Output conversion, says that a placed PDF or SVG keeps its own colours: its content
-    /// goes in as it is, not converted into the destination.
+    /// goes in as it is, not converted into the destination (into sRGB, a CMYK image in an SVG or
+    /// CMYK in a PDF stays CMYK).
     fn warn_unconverted_vectors(&mut self, name: &str) {
-        if self.to_cmyk.is_some() && !self.rgb_only {
+        if (self.to_cmyk.is_some() && !self.rgb_only) || self.srgb {
             self.warn(format!("{name}: {UNCONVERTED_VECTORS_WARNING}"));
         }
     }

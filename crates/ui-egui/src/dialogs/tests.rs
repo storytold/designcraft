@@ -1892,10 +1892,15 @@ fn pdf_export_output_param() {
     assert_eq!(pdf_export_params(&d)["output"], json!({"conversion": "preserveNumbers", "destination": designcraft_color::cms::GENERIC_CMYK}));
     d.fields.insert("colorConversion".into(), json!("bogus"));
     assert!(pdf_export_params(&d).get("output").is_none());
-    // Presets leave the conversion as it is.
+    // Print presets leave a CMYK conversion as it is; Screen and Email converts to sRGB, which the
+    // other presets turn off.
     d.fields.insert("colorConversion".into(), json!("destination"));
     apply_pdf_preset(&mut d, "PDF/X-4");
     assert_eq!(d.s("colorConversion"), "destination");
+    apply_pdf_preset(&mut d, "Screen and Email");
+    assert_eq!(pdf_export_params(&d)["output"], json!({"conversion": "destination", "destination": designcraft_color::cms::SRGB}));
+    apply_pdf_preset(&mut d, "Commercial Printing");
+    assert!(pdf_export_params(&d).get("output").is_none());
 }
 
 /// A remembered destination that isn't loaded any more, or the working CMYK by name, opens as the
@@ -2156,6 +2161,157 @@ fn confirm_pdf_export_writes_file_and_persists_settings() {
     assert!(!app.ui.pdf_export.bleed);
     assert!(app.ui.pdf_export.marks_crop);
     assert!(!app.ui.pdf_export.tagged);
+}
+
+/// File › Export Images…: the dialog's options reach `file.exportJpeg` (a range of pages, one numbered file each, in the
+/// colour space picked), and a resolution that is not a number is refused before anything is asked or written.
+#[test]
+fn export_images_dialog_writes_the_pages_asked_for() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 3, "facingPages": false, "width": 100, "height": 50})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("book.jpg").to_string_lossy().into_owned();
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(out)));
+
+    app.run("app.exportImages", json!({})).unwrap();
+    let d = app.ui.dialog.as_mut().unwrap();
+    assert_eq!((d.id.as_str(), d.s("format").as_str(), d.s("pages").as_str()), ("exportImages", "jpeg", "all"));
+    d.fields.insert("ppi".into(), json!("lots"));
+    assert!(confirm(&mut app).is_err(), "a resolution that is not a number is refused");
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "nothing written");
+
+    let d = app.ui.dialog.as_mut().unwrap();
+    d.fields.insert("ppi".into(), json!("72"));
+    d.fields.insert("pages".into(), json!("2-3"));
+    d.fields.insert("colorSpace".into(), json!("gray"));
+    confirm(&mut app).unwrap();
+    app.settle_dialogs();
+    assert!(!dir.path().join("book-1.jpg").exists(), "page 1 was not asked for");
+    for n in [2, 3] {
+        let bytes = std::fs::read(dir.path().join(format!("book-{n}.jpg"))).unwrap();
+        assert!(bytes.starts_with(b"\xFF\xD8"), "page {n} is a JPEG");
+    }
+}
+
+/// Export Images keeps its dialog open, with a message, for settings the export would refuse (a resolution or quality out
+/// of range, a page range the document doesn't have, a number that isn't one), before a file name is asked for.
+#[test]
+fn export_images_dialog_refuses_bad_settings_before_asking_for_a_file() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 2, "facingPages": false, "width": 100, "height": 50})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(dir.path().join("p.jpg").to_string_lossy().into_owned())));
+    app.run("app.exportImages", json!({})).unwrap();
+    for (field, value) in
+        [("ppi", "50"), ("ppi", "5000"), ("ppi", "NaN"), ("ppi", "inf"), ("quality", "0"), ("quality", "101"), ("pages", "9-12"), ("pages", "x")]
+    {
+        let d = app.ui.dialog.as_mut().unwrap();
+        d.fields.insert("ppi".into(), json!("72"));
+        d.fields.insert("quality".into(), json!("85"));
+        d.fields.insert("pages".into(), json!("all"));
+        d.fields.insert(field.into(), json!(value));
+        assert!(confirm(&mut app).is_err(), "{field} {value} is refused");
+        let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+        assert!(!d.s("status").is_empty() && d.announce_status, "{field} {value}: the dialog says why");
+        assert_eq!(app.file_dialogs.queued(), 0, "no file name is asked for");
+    }
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "nothing written");
+}
+
+/// The numbered files an export of several images makes are replaced only when the user agrees; the Save panel only
+/// checked the name it was given.
+#[test]
+fn export_images_asks_before_replacing_numbered_files() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 3, "facingPages": false, "width": 100, "height": 50})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("book.jpg").to_string_lossy().into_owned();
+    let other = dir.path().join("book-2.jpg");
+    std::fs::write(&other, b"other content").unwrap();
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let answer = |yes: bool, asked: std::rc::Rc<std::cell::RefCell<Vec<String>>>, out: String| {
+        move |request: &craft_dialogs::Request| match request {
+            craft_dialogs::Request::File(_) => craft_dialogs::Answer::Saved { path: out.clone().into(), filter: None },
+            craft_dialogs::Request::Message(m) => {
+                asked.borrow_mut().push(m.description.clone());
+                craft_dialogs::Answer::Message(if yes { craft_dialogs::MessageResult::Yes } else { craft_dialogs::MessageResult::No })
+            }
+        }
+    };
+    let export = |app: &mut crate::DesignApp| {
+        app.run("app.exportImages", json!({})).unwrap();
+        let d = app.ui.dialog.as_mut().unwrap();
+        d.fields.insert("ppi".into(), json!("72"));
+        confirm(app).unwrap();
+        app.settle_dialogs();
+    };
+
+    app.answer_dialogs(answer(false, asked.clone(), out.clone()));
+    export(&mut app);
+    assert_eq!(asked.borrow().len(), 1, "asked once for the one file that exists: {:?}", asked.borrow());
+    assert_eq!(std::fs::read(&other).unwrap(), b"other content", "No leaves it");
+    assert!(!dir.path().join("book-1.jpg").exists() && !dir.path().join("book-3.jpg").exists(), "and writes nothing");
+
+    app.answer_dialogs(answer(true, asked.clone(), out));
+    export(&mut app);
+    assert_eq!(asked.borrow().len(), 2);
+    assert!(std::fs::read(&other).unwrap().starts_with(b"\xFF\xD8"), "Yes replaces it");
+    assert!(dir.path().join("book-1.jpg").exists() && dir.path().join("book-3.jpg").exists());
+
+    // A command given a path writes without asking.
+    std::fs::write(&other, b"other content").unwrap();
+    let out = dir.path().join("book.jpg").to_string_lossy().into_owned();
+    app.run("app.exportImages", json!({"path": out, "ppi": 72})).unwrap();
+    assert_eq!(asked.borrow().len(), 2, "no question");
+    assert!(std::fs::read(&other).unwrap().starts_with(b"\xFF\xD8"));
+}
+
+/// One image goes to the very file the Save panel confirmed, so replacing it is not asked about a second time.
+#[test]
+fn export_images_of_one_page_does_not_ask_again_about_the_chosen_file() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 3, "facingPages": false, "width": 100, "height": 50})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("book.jpg");
+    std::fs::write(&out, b"other content").unwrap();
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(0));
+    let (path, counter) = (out.to_string_lossy().into_owned(), asked.clone());
+    app.answer_dialogs(move |request: &craft_dialogs::Request| match request {
+        craft_dialogs::Request::File(_) => craft_dialogs::Answer::Saved { path: path.clone().into(), filter: None },
+        craft_dialogs::Request::Message(_) => {
+            *counter.borrow_mut() += 1;
+            craft_dialogs::Answer::Message(craft_dialogs::MessageResult::No)
+        }
+    });
+    app.run("app.exportImages", json!({})).unwrap();
+    let d = app.ui.dialog.as_mut().unwrap();
+    d.fields.insert("ppi".into(), json!("72"));
+    d.fields.insert("pages".into(), json!("2"));
+    confirm(&mut app).unwrap();
+    app.settle_dialogs();
+    assert_eq!(*asked.borrow(), 0, "no second question about the file the panel chose");
+    assert!(std::fs::read(&out).unwrap().starts_with(b"\xFF\xD8"), "the file is written");
+}
+
+/// The page range starts as the pages selected in the Pages panel, one page included.
+#[test]
+fn export_images_range_starts_as_the_selected_pages() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 3, "facingPages": false, "width": 100, "height": 50})).unwrap();
+    app.run("app.exportImages", json!({})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("pages"), "all", "nothing selected: all pages");
+    let st = app.session.active().unwrap();
+    let id = st.doc.pages().nth(1).map(|(_, _, p)| p.id).unwrap();
+    app.ui.pages_selection = Some(crate::state::PagesSelection {
+        uid: st.uid,
+        identity_epoch: st.identity_epoch,
+        removal_seq: st.page_removal_seq,
+        checked_revision: st.revision,
+        pages: vec![id],
+        anchor: Some(id),
+    });
+    app.run("app.exportImages", json!({})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("pages"), "2");
 }
 
 fn make_checker_png_b64(side: u32) -> String {

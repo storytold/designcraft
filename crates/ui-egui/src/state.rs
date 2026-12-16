@@ -167,7 +167,7 @@ pub struct PdfExportSettings {
     pub mono_above: String,
     /// Output › Color Conversion: `none`, `destination` or `preserveNumbers`.
     pub color_conversion: String,
-    /// Output › Destination: a CMYK profile name; empty = the working CMYK.
+    /// Output › Destination: a CMYK profile name or sRGB's; empty = the working CMYK.
     pub destination: String,
     /// Transparency flattener preset (`""` = none, `high`, `medium`, `low`).
     pub flatten: String,

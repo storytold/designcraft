@@ -59,6 +59,15 @@ fn the_issue_examples_are_refused() {
     assert_eq!(refusal("style.list", json!({"bogus": 1})), "unknown parameter `bogus`; the command takes no parameters");
 }
 
+/// A command that takes the options of another lists each key once, though both name it.
+#[test]
+fn the_accepted_keys_are_listed_once() {
+    let msg = refusal("book.exportPdf", json!({"zzzzzzzz": 1}));
+    let listed: Vec<&str> = msg.split_once("takes: ").unwrap().1.split(", ").collect();
+    let unique: std::collections::BTreeSet<_> = listed.iter().collect();
+    assert_eq!(listed.len(), unique.len(), "{msg}");
+}
+
 #[test]
 fn an_unknown_key_is_named_with_the_nearest_accepted_one() {
     assert_eq!(refusal("file.new", json!({"widht": 300})), "unknown parameter `widht`; did you mean `width`?");

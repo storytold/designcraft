@@ -65,7 +65,7 @@ impl Exporter<'_> {
                     let target =
                         self.doc.swatch(ink).filter(|w| matches!(w.value, SwatchValue::Color { color_type: ColorType::Spot, .. })).unwrap_or(sw);
                     let SwatchValue::Color { color, .. } = &target.value else { return None };
-                    if process {
+                    if process || self.srgb {
                         return process_inks(apply_tint(*color, t)).map(Ink::Process);
                     }
                     let tint = if t.is_finite() { t.clamp(0.0, 1.0) } else { 1.0 };

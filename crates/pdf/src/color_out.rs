@@ -138,11 +138,13 @@ fn convert_one(t: &Transform, src: &[f32]) -> Option<[f32; 4]> {
     Some(out.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }))
 }
 
-/// How this export writes colours: CMYK → RGB (PDF/A without a CMYK output profile), into the
-/// destination CMYK (Output), or each in its own space.
+/// How this export writes colours: CMYK → RGB (PDF/A without a CMYK output profile, and Output
+/// into sRGB), into the destination CMYK (Output), or each in its own space.
 #[derive(Clone, Copy)]
 pub(crate) struct ColorOut<'a> {
     pub rgb_only: bool,
+    /// Output into sRGB: no plates, so [Registration] is a process colour.
+    pub srgb: bool,
     pub to_cmyk: Option<&'a CmykConverter>,
 }
 

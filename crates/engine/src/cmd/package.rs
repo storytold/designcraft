@@ -481,7 +481,7 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) | Some(Value::Bool(false)) => None,
         Some(Value::Bool(true)) => Some(json!({})),
         Some(o @ Value::Object(_)) => {
-            super::export::check_pdf_options(o, st.doc.page_count())?;
+            super::export::check_pdf_options("file.exportPdf", o, st.doc.page_count())?;
             Some(o.clone())
         }
         Some(v) => return Err(bad("file.package", format!("`pdf` is true, false or PDF export options, not {v}"))),

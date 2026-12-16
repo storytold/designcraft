@@ -16,7 +16,8 @@
 //!   as a `/Separation` shading, a spot with process inks or a second spot as `/DeviceN`
 //!   (process colorants first; not in PDF/A, which goes to process color with a warning), and in
 //!   print a process gradient to `[Paper]` as DeviceCMYK. Plain-color stops keep their own
-//!   space; gradients mixing RGB with CMYK or Gray are converted to RGB with an export warning.
+//!   space; gradients mixing RGB with CMYK or Gray are converted to RGB with an export warning
+//!   (into an sRGB Output destination every stop is RGB, without a warning).
 //! - **Overprint:** Overprint Fill, Stroke and Gap, overprinting text and 100% [Black] (when
 //!   Appearance of Black says so) as `/op` and `/OP` with `/OPM 1`; left out of PDF/A.
 //! - **Images:** clipped to their frame; JPEG data is passed through, PNG/GIF/WebP are embedded
@@ -34,9 +35,12 @@
 //!   colours and rasters into a CMYK destination profile, and working-space CMYK too when the
 //!   destination is another profile (by its ICC data, not its name); a CMYK JPEG with a CMYK
 //!   profile of its own is converted from that profile unless it is the destination. Preserve
-//!   Numbers keeps CMYK numbers. The destination is the blending space and, in PDF/X only, the output intent. Grey
+//!   Numbers keeps CMYK numbers. A CMYK destination is the blending space and, in PDF/X only, the output intent. Grey
 //!   stays grey; placed PDF and SVG content and images that can't be decoded keep their own
-//!   colours, with a warning; PDF/A is left RGB with a warning.
+//!   colours, with a warning; PDF/A is left RGB, with a warning for a CMYK destination.
+//!   An sRGB destination (with either conversion) writes RGB only, in PDF/A too: CMYK colours and
+//!   rasters as RGB, spot colours and `[Registration]` as process colours, blending in RGB and no
+//!   CMYK profile, except what placed PDF and SVG content brings; PDF/X leaves it out with a warning.
 //! - **Text as real text:** the composed glyph runs are emitted with embedded, subsetted fonts and a
 //!   Unicode mapping taken from the story text (ligatures, page numbers and inserted hyphens get the
 //!   right characters), so text is selectable and searchable.
@@ -184,8 +188,8 @@ pub fn check_compression_values(c: &CompressionSettings) -> Result<()> {
 }
 
 /// Refuse Output settings this export doesn't honour, naming the setting: it converts colours
-/// (`conversion`, `destination`) and names the destination, or the working CMYK, as the PDF/X
-/// output intent; it writes no other profiles, output condition or trapping key.
+/// (`conversion`, `destination`, a CMYK profile or sRGB) and names a CMYK destination, or the
+/// working CMYK, as the PDF/X output intent; it writes no other profiles, output condition or trapping key.
 pub fn check_output(o: &OutputSettings) -> Result<()> {
     let refuse = |key: &str, what: &str| Err(PdfError::Unsupported(format!("output.{key} can't be honoured: {what}")));
     if let Some(p) = o.profiles {
@@ -205,6 +209,18 @@ pub fn check_output(o: &OutputSettings) -> Result<()> {
         return refuse("trapped", "this export doesn't trap, so it doesn't mark the file trapped");
     }
     Ok(())
+}
+
+/// Whether Output converts into sRGB: the destination [`designcraft_color::cms::SRGB`] with
+/// either conversion (an RGB destination has no CMYK numbers to preserve).
+pub fn srgb_destination(o: &OutputSettings) -> bool {
+    o.conversion != ColorConversion::None && o.destination.trim() == designcraft_color::cms::SRGB
+}
+
+/// Whether an export writes RGB only, with no CMYK and no CMYK profile: PDF/A, and an Output
+/// conversion into sRGB outside PDF/X (whose output is CMYK).
+pub fn rgb_output(opts: &PdfOptions) -> bool {
+    opts.standard == Standard::PdfA2b || (srgb_destination(&opts.output) && !opts.standard.is_pdfx())
 }
 
 /// Export options.
@@ -227,7 +243,7 @@ pub struct PdfOptions {
     /// codecs this writer produces). Its `compress_text` is not read here: [`Self::compress`]
     /// carries it.
     pub compression: CompressionSettings,
-    /// Output: colour conversion to a CMYK destination, craft-pdf's settings model
+    /// Output: colour conversion to a CMYK destination or to sRGB, craft-pdf's settings model
     /// ([`check_output`] lists what this export honours).
     pub output: OutputSettings,
     /// Flate-compress content streams.

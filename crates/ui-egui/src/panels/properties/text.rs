@@ -506,10 +506,10 @@ pub(crate) mod framework {
             }
         }
         // Paragraph Direction, right after alignment, under Show Right-to-Left Features or for a right-to-left
-        // paragraph.
+        // paragraph or one with right-to-left text.
         let para = a["para"].clone();
         let rtl = para["direction"] == "rightToLeft";
-        if crate::show_rtl_control(app, rtl) {
+        if crate::show_rtl_control(app, rtl || a["rightToLeftText"] == true) {
             let b = block(ui, 21.0);
             for (k, (on, dir)) in [(!rtl, "leftToRight"), (rtl, "rightToLeft")].into_iter().enumerate() {
                 let (icon, tip) = crate::panels::properties::direction_icon(dir);
