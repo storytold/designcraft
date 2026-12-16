@@ -4893,6 +4893,7 @@ fn path_move_anchors(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(content) = wrap {
                 let (path, inv) = super::wrap_path::wrap_path_mut(d, id, content, "path.moveAnchors")?;
                 move_path_anchors(path, which, inv, d0, handle.as_deref());
+                super::wrap_path::ensure_finite(path, "path.moveAnchors")?;
                 continue;
             }
             let loc = d.find(id).ok_or(designcraft_doc::DocError::NoItem(id))?;

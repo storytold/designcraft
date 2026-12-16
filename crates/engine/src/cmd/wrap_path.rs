@@ -113,6 +113,12 @@ pub(super) fn live_wrap_anchors(
     out
 }
 
+/// Errors unless every point and handle of `path` is finite.
+pub(super) fn ensure_finite(path: &PathData, cmd: &str) -> Result<()> {
+    let finite = path.subpaths.iter().flat_map(|sp| &sp.anchors).all(|a| [a.p, a.h_in, a.h_out].iter().all(|q| q.x.is_finite() && q.y.is_finite()));
+    if finite { Ok(()) } else { Err(bad(cmd, "the outline's coordinates overflow in the wrap's space")) }
+}
+
 fn point_json(p: designcraft_geom::Point) -> Value {
     json!([p.x, p.y])
 }
@@ -171,7 +177,10 @@ fn text_wrap_path(s: &mut Session, p: &Value) -> Result<Value> {
                 path_editable(d, id, ID)?;
                 let (target, _, m) = wrap_target(d, id, content, ID)?;
                 let w = d.item_mut(id).ok_or(designcraft_doc::DocError::NoItem(id))?.wrap_of_mut(target);
-                w.path = Some(PathData::new(subpaths).transformed(m.inverse()));
+                // The inverse of a tiny-scale parent is large: finite spread points can overflow in it.
+                let path = PathData::new(subpaths).transformed(m.inverse());
+                ensure_finite(&path, ID)?;
+                w.path = Some(path);
                 w.user_modified = true;
                 if w.mode == WrapMode::BoundingBox {
                     w.mode = WrapMode::Contour;
@@ -283,6 +292,23 @@ mod tests {
         let gap = [before.x0 - after.x0, before.y0 - after.y0, before.x1 - after.x1, before.y1 - after.y1];
         assert!(gap.iter().all(|g| g.abs() < 0.5), "{before:?} → {after:?}");
         assert!((widest_line(&s, story) - lines).abs() < 1.0);
+    }
+
+    #[test]
+    fn wrap_outline_coordinates_that_overflow_under_a_tiny_scale_are_refused() {
+        let (mut s, id, _) = wrapped();
+        s.edit(|d, _| {
+            let loc = d.find(ItemId(id)).unwrap();
+            d.item_mut_at(&loc).unwrap().xf = designcraft_geom::Affine::scale(1e-4);
+            Ok(())
+        })
+        .unwrap();
+        let before = outline(&mut s, id);
+        let huge = json!([{"closed": true, "anchors": [{"p": [1e308, 0]}, {"p": [1e308, 1]}, {"p": [0, 1]}]}]);
+        assert!(s.execute("object.textWrapPath", &json!({"id": id, "path": huge})).is_err());
+        assert_eq!(outline(&mut s, id), before);
+        s.execute("path.moveAnchors", &json!({"id": id, "anchors": [[0, 0]], "dx": 0, "dy": 0, "wrap": true})).unwrap();
+        assert!(s.execute("path.moveAnchors", &json!({"id": id, "anchors": [[0, 0]], "dx": 1e308, "dy": 0, "wrap": true})).is_err());
     }
 
     #[test]
