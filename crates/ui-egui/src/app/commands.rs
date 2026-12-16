@@ -52,6 +52,28 @@ impl DesignApp {
                 self.settle_pdf_export_name();
             }
         }
+        // The file was written, but the Book could not record its table of contents as current.
+        if let Ok(v) = &r
+            && let Some(warning) = v.get("bookTocWarning").and_then(Value::as_str)
+        {
+            let file = self.session.active().map(|st| st.doc.title.clone()).unwrap_or_default();
+            if self.quitting.is_none() {
+                self.show_warnings("Book Table of Contents", &file, &json!({"warnings": [warning]}));
+            } else {
+                self.status(format!("{file}: {warning}"));
+            }
+        }
+        if matches!(id, "toc.generate" | "toc.update") && r.as_ref().is_ok_and(|v| v["pendingSave"] == true) {
+            let page = self.session.active().and_then(|st| {
+                let toc = st.doc.tocs.iter().find(|t| t.scope == designcraft_doc::TocScope::EntireBook)?;
+                let frame = st.doc.story(toc.story)?.frames.first()?;
+                st.doc.page_of_item(*frame)
+            });
+            if let Some(page) = page {
+                canvas::go_to_page(self, page);
+            }
+            self.ui.status.clear();
+        }
         match &r {
             Err(e) => self.status(e.clone()),
             // Copied text goes to the system clipboard too, whichever way Copy was chosen.

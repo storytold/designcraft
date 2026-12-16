@@ -153,6 +153,9 @@ fn accepted(doc: &'static str, depth: usize) -> Option<Vec<&'static str>> {
             keys.extend(accepted(spec.params, depth + 1)?);
         }
     }
+    // A key both a command and the ones it takes the options of name is listed once.
+    let mut seen = std::collections::HashSet::new();
+    keys.retain(|k| seen.insert(*k));
     Some(keys)
 }
 
