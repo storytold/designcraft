@@ -864,3 +864,45 @@ fn a_footnote_in_a_table_cell_is_kept() {
     assert_eq!(cell.notes.iter().map(|n| n.text.text.trim()).collect::<Vec<_>>(), ["Cell note"]);
     assert!(i.warnings.is_empty(), "{:?}", i.warnings);
 }
+
+/// Footnotes keep their order both at their own places in a cell and, when the places are not the
+/// text's, after it (#4254 review).
+#[test]
+fn a_cells_footnotes_keep_their_order() {
+    for (fits, expected) in [(true, "a*b*c"), (false, "abc**")] {
+        let mut text = Story::with_text(StoryId(0), "abc", ParaFormat::default());
+        let note = |s: &str| Some(Story::with_text(StoryId(0), s, ParaFormat::default()));
+        put_cell_notes(&mut text, fits, vec![(1, note("first"), CharFormat::default()), (2, note("second"), CharFormat::default())]);
+        assert_eq!(text.text.trim_end().replace(designcraft_doc::FOOTNOTE_REF, "*"), expected);
+        assert_eq!(text.notes.iter().map(|n| n.text.text.trim()).collect::<Vec<_>>(), ["first", "second"], "{fits}");
+    }
+}
+
+/// A footnote holding a table is read as plain text, so references in its cells, to itself or to
+/// another footnote, make no footnote inside it and take no text from the other (#4254 review).
+#[test]
+fn a_footnotes_table_holds_no_footnotes() {
+    use craft_wordmodel::para::{InlineObject, NoteKind};
+    let document = format!(
+        r#"<w:document {W}><w:body><w:tbl><w:tr><w:tc><w:p><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"#
+    );
+    let footnotes = format!(
+        r#"<w:footnotes {W}>
+              <w:footnote w:id="1"><w:tbl><w:tr><w:tc><w:p><w:r><w:t>outer</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/></w:footnote>
+              <w:footnote w:id="2"><w:p><w:r><w:t>other</w:t></w:r></w:p></w:footnote>
+            </w:footnotes>"#
+    );
+    let mut doc = craft_docx::read(&docx(&document, "", &footnotes)).unwrap();
+    let blocks = &mut doc.parts.get_mut(&1).unwrap().blocks;
+    let Some(Block::Table(t)) = blocks.first_mut().map(std::sync::Arc::make_mut) else { panic!("footnote 1 has a table") };
+    let Block::Para(p) = std::sync::Arc::make_mut(&mut t.rows[0].cells[0].blocks[0]) else { panic!("its cell has a paragraph") };
+    for id in [1, 2] {
+        let reference = InlineObject::NoteRef { kind: NoteKind::Footnote, id, custom: String::new() };
+        p.insert_object(p.text.len(), reference, &Default::default()).unwrap();
+    }
+    let i = import_document(&doc);
+    let cell = &i.story.tables.values().next().unwrap().cell(0, 0).unwrap().text;
+    assert_eq!(cell.notes.iter().map(|n| n.text.text.trim()).collect::<Vec<_>>(), ["outer", "other"]);
+    assert!(cell.notes.iter().all(|n| n.text.notes.is_empty() && n.text.tables.is_empty()));
+    assert!(i.warnings.is_empty(), "{:?}", i.warnings);
+}

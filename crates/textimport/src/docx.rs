@@ -551,6 +551,16 @@ fn put_note(st: &mut Story, at: usize, text: Option<Story>, format: &CharFormat)
     st.format_chars(at..end, |f| *f = format.clone());
 }
 
+/// Put a cell's footnotes in its text, each at its own place, or all after the text, in order,
+/// when the places are not the text's (`fits`, from [`format_cell`]).
+fn put_cell_notes(text: &mut Story, fits: bool, notes: Vec<(usize, Option<Story>, CharFormat)>) {
+    let end = text.len();
+    // From the last, so the places before it stay right.
+    for (at, note, format) in notes.into_iter().rev() {
+        put_note(text, if fits { at } else { end }, note, &format);
+    }
+}
+
 fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) {
     let para_at = st.len();
     let style = p.props.style.as_ref().and_then(|id| ctx.names.get(id)).cloned().unwrap_or_else(|| ctx.default_para.clone());
@@ -726,11 +736,7 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
                             if let Some(target) = t.cell_mut(r, c) {
                                 let fits = format_cell(&mut target.text, &pieces);
                                 let notes: Vec<_> = pieces.notes.into_iter().map(|(at, id, f)| (at, next_note(ctx, id), f)).collect();
-                                // From the last, so the places before it stay right.
-                                for (at, text, format) in notes.into_iter().rev() {
-                                    let at = if fits { at } else { target.text.len() };
-                                    put_note(&mut target.text, at, text, &format);
-                                }
+                                put_cell_notes(&mut target.text, fits, notes);
                             }
                         }
                     }
