@@ -16,7 +16,7 @@ mod tiff_reduced;
 mod tone;
 mod wmf;
 pub use craft_ps::read::is_eps;
-pub use eps::{bounding_box as eps_bounding_box, eps_pixel_size, eps_png, eps_proxy, eps_size};
+pub use eps::{EpsPdf, EpsProxyKind, bounding_box as eps_bounding_box, eps_pdf, eps_pixel_size, eps_png, eps_proxy, eps_proxy_with_kind, eps_size};
 pub use tone::{Tone, is_bitmap, tone};
 pub use wmf::{WmfBitmap, is_wmf, wmf_bitmap};
 

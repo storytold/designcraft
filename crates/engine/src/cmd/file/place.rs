@@ -37,7 +37,7 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     if matches!(format, Some(craft_file_formats::Format::Idml | craft_file_formats::Format::DesignCraft)) {
         return place_layout_page(s, p, &bytes, format);
     }
-    // Keep the EPS source for link comparison; rendering uses its preview at the bounding box size.
+    // Keep the EPS source for link comparison and drawing; it is placed at its bounding box size.
     let eps_size = eps_size(&bytes, "file.place")?;
     // A file placed from a path links to it unless `embed`.
     let embed = p.get("embed").and_then(Value::as_bool) == Some(true);

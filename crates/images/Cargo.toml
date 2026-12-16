@@ -12,6 +12,7 @@ workspace = true
 craft-eps = { workspace = true }
 craft-ps = { workspace = true }
 craft-svg = { workspace = true }
+sha2 = "0.10"
 designcraft-color = { workspace = true }
 designcraft-fonts = { workspace = true }
 image = { workspace = true }

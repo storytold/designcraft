@@ -12,6 +12,12 @@ pub fn bundled() -> &'static [&'static [u8]] {
     BUNDLED
 }
 
+/// The regular face of the bundled serif (Source Serif 4) or sans (Source Sans 3), for callers
+/// that need one stand-in font file.
+pub fn stand_in_regular(serif: bool) -> &'static [u8] {
+    BUNDLED[if serif { 4 } else { 0 }]
+}
+
 pub(super) static BUNDLED: &[&[u8]] = &[
     include_bytes!("../../../../assets/fonts/SourceSans3-Regular.ttf"),
     include_bytes!("../../../../assets/fonts/SourceSans3-Semibold.ttf"),

@@ -60,7 +60,7 @@ set exists; depth gaps are in gaps.md.
 | M2 | Type I (Type tool, threading, Character/Paragraph, composer) | partial: Type tool, composer and threading ✅; Primary Text Frame pages (#165, alpha blocker); caret formatting (#289); IME not checked by hand (#322) |
 | M3 | Styles (nested/GREP, bullets, keeps, span columns) | ✅; style editing reliability (#169) |
 | M4 | Color & effects | ✅ core; colour management depth |
-| M5 | Graphics & links | ✅ core; EPS preview only |
+| M5 | Graphics & links | ✅ core; EPS drawn from its PostScript (HTML and EPUB use the preview) |
 | M6 | Files & export (native, IDML, PDF, PNG/JPEG) | IDML ✅, PDF ✅ (X-4, A-2b, tagged); INDD read ✅ (via indd-utils); PDF/X-1a ✅; PDF/X-3 and presets ✗ |
 | M7 | Long documents (sections, TOC, index, footnotes, books) | ✅ except Books (shallow) |
 | M8 | Tables | ✅ core (table/cell styles, rotation); diagonal lines in IDML, anchored objects in cells (#163) |
@@ -107,7 +107,7 @@ accessibility. **730–1,200 h** more; **1,150–1,950 h** in total from today.
 
 The order the project followed until 2026-10-04 ("Next: books · New Window / split view · Ink
 Manager and Separations Preview · XML structure, tags and export · buttons and forms · PDF/X-4
-output intent · EPS place") is done except Books depth and EPS (preview only).
+output intent · EPS place") is done except Books depth.
 
 ## Revision history
 

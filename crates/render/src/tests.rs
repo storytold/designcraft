@@ -2,20 +2,32 @@ use super::*;
 use designcraft_doc::build::NewDocument;
 use designcraft_doc::{Fill, ParaFormat};
 
-#[test]
-fn eps_source_decodes_like_its_preview() {
-    let source = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 20 10\n%%EOF\n";
-    let mut tiff = Vec::new();
-    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(3, 2, image::Rgba([255, 0, 0, 128])))
-        .write_to(&mut std::io::Cursor::new(&mut tiff), image::ImageFormat::Tiff)
-        .unwrap();
+/// A DOS EPS: `ps` with `tiff` as its preview.
+fn dos_eps(ps: &[u8], tiff: &[u8]) -> Vec<u8> {
     let mut dos = vec![0xC5, 0xD0, 0xD3, 0xC6];
-    for value in [30usize, source.len(), 0, 0, 30 + source.len(), tiff.len()] {
+    for value in [30usize, ps.len(), 0, 0, 30 + ps.len(), tiff.len()] {
         dos.extend((value as u32).to_le_bytes());
     }
     dos.extend([0xFF, 0xFF]);
-    dos.extend_from_slice(source);
-    dos.extend_from_slice(&tiff);
+    dos.extend_from_slice(ps);
+    dos.extend_from_slice(tiff);
+    dos
+}
+
+/// A `w` × `h` TIFF of one colour.
+fn tiff_of_colour(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let mut tiff = Vec::new();
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(w, h, image::Rgba(rgba)))
+        .write_to(&mut std::io::Cursor::new(&mut tiff), image::ImageFormat::Tiff)
+        .unwrap();
+    tiff
+}
+
+#[test]
+fn eps_source_decodes_like_its_preview() {
+    // A program that fails before it paints: the EPS shows its proxy.
+    let source = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 20 10\n1 0 div\n%%EOF\n";
+    let dos = dos_eps(source, &tiff_of_colour(3, 2, [255, 0, 0, 128]));
     for source in [source.as_slice(), dos.as_slice()] {
         let proxy = designcraft_images::eps_proxy(source).unwrap().0;
         let actual = decode_pixmap(source).unwrap();
@@ -28,6 +40,39 @@ fn eps_source_decodes_like_its_preview() {
     let corrupt = b"%!PS-Adobe-3.0 EPSF-3.0\nno bounding box\n";
     assert!(decode_pixmap(corrupt).is_none());
     assert!(image_size(corrupt).is_none());
+}
+
+/// An EPS is drawn from its PostScript, curves and all, not from its preview.
+#[test]
+fn eps_draws_its_postscript_rather_than_its_preview() {
+    // A red disc in a 100-point square, and a blue preview.
+    let ps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 100\n%%EndComments\n0 1 1 0 setcmykcolor\nnewpath 50 50 40 0 360 arc closepath fill\n%%EOF\n";
+    let eps = dos_eps(ps, &tiff_of_colour(10, 10, [0, 0, 255, 255]));
+    let pm = decode_pixmap(&eps).expect("drawn");
+    let (w, h) = (pm.width() as usize, pm.height() as usize);
+    assert!(w > 10, "drawn finer than the preview: {w}×{h}");
+    let at = |x: usize, y: usize| pm.data()[y * w + x];
+    let mid = at(w / 2, h / 2);
+    assert!(mid.a == 255 && mid.r > 150 && mid.g < 100 && mid.b < 100, "inside the disc: {mid:?}");
+    assert_eq!(at(w / 20, h / 20).a, 0, "outside the disc, in the corner: nothing");
+}
+
+/// An EPS whose program can't be run and whose preview doesn't decode shows its placeholder
+/// rather than nothing.
+#[test]
+fn eps_with_an_undecodable_preview_draws_its_placeholder() {
+    let mut tiff = tiff_of_colour(10, 5, [0, 0, 255, 255]);
+    // Point the single strip past the end of the file: the header reads, the pixels don't.
+    let ifd = u32::from_le_bytes(tiff[4..8].try_into().unwrap()) as usize;
+    let entries = u16::from_le_bytes([tiff[ifd], tiff[ifd + 1]]) as usize;
+    let strip = (0..entries).map(|i| ifd + 2 + i * 12).find(|&e| u16::from_le_bytes([tiff[e], tiff[e + 1]]) == 273).expect("StripOffsets");
+    assert_eq!(u32::from_le_bytes(tiff[strip + 4..strip + 8].try_into().unwrap()), 1, "one strip, its offset inline");
+    tiff[strip + 8..strip + 12].copy_from_slice(&0x7FFF_FF00u32.to_le_bytes());
+    assert!(designcraft_images::pixel_size(&tiff).is_some() && designcraft_images::decode_rgba(&tiff).is_none());
+    let eps = dos_eps(b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 20 10\n1 0 div\n%%EOF\n", &tiff);
+    let pm = decode_pixmap(&eps).expect("the placeholder is drawn");
+    let p = pm.data()[(pm.height() as usize / 2) * pm.width() as usize + pm.width() as usize / 4];
+    assert!(p.a == 255 && p.r == p.g && p.g == p.b && p.r > 100, "opaque grey: {p:?}");
 }
 
 #[test]
@@ -1005,9 +1050,9 @@ fn decode_size_estimates_match_the_decodes() {
     let drawn = pm.width() as usize * pm.height() as usize * 16 / 3;
     assert!(drawn > 200 * 100 * 16 / 3, "drawn above 2 pixels per point: {}×{}", pm.width(), pm.height());
     assert!(decode::decoded_bytes(eps, 0) >= drawn);
-    // A wide EPS whose PostScript isn't drawn keeps its placeholder, clamped to 4000 pixels on
+    // A wide EPS whose PostScript can't be run keeps its placeholder, clamped to 4000 pixels on
     // each side: it is budgeted at no less than that.
-    let eps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10000 4000\n%%EndComments\n0 0 moveto 10 10 lineto stroke\n%%EOF\n";
+    let eps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10000 4000\n%%EndComments\n0 0 moveto 1 0 div\n%%EOF\n";
     let pm = decode_pixmap_page(eps, 0).unwrap();
     assert_eq!((pm.width(), pm.height()), (4000, 4000));
     let px = pm.width() as usize * pm.height() as usize;

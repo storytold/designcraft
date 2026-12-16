@@ -1,4 +1,4 @@
-//! Placing EPS artwork: the source is kept and only the preview is rasterised.
+//! Placing EPS artwork: the source is kept and placed at its bounding box size.
 //!
 //! These helpers write real files, so they live in their own `_tests.rs` file: the
 //! file-system guard in `tests/file_guard.rs` checks `src` files but exempts test ones.

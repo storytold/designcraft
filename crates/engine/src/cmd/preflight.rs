@@ -598,7 +598,9 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
                     }),
                     Some(a) => {
                         // Placed PDF and SVG pages export as vectors; `pixels` is only the preview's.
-                        let vector = a.mime == "application/pdf" || a.mime == "image/svg+xml";
+                        let eps = eps_conversion(a);
+                        // An EPS drawn from its PostScript exports as vectors too.
+                        let vector = a.mime == "application/pdf" || a.mime == "image/svg+xml" || eps.as_ref().is_some_and(std::result::Result::is_ok);
                         if let Some((pw, ph)) = a.pixels.filter(|_| !vector) {
                             // Measure each image axis in points, not its rotated bounding box or
                             // cropped frame. Either axis can fall below the minimum resolution.
@@ -627,6 +629,7 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
             }
         }
     }
+    eps_issues(d, document, &mut out);
     // RGB swatches in use in a print document.
     if d.settings.intent == Intent::Print {
         for sw in &d.swatches {
@@ -653,6 +656,51 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
         });
     }
     out
+}
+
+/// A finding for each placed EPS that was drawn only partly or not at all, wherever it sits:
+/// also on parent spreads and anchored in stories.
+fn eps_issues(d: &Document, document: Option<&std::path::Path>, out: &mut Vec<Issue>) {
+    for it in d.placed_items() {
+        if let Content::Graphic(g) = &it.content
+            && let Some(a) = d.assets.get(&g.asset)
+            && !a.data.is_empty()
+            && !super::links::link_missing(a, document)
+        {
+            let page = d.find(it.id).and_then(|loc| page_of(d, loc.spread, it, d.parent_xf(&loc)));
+            out.extend(eps_issue(a, eps_conversion(a).as_ref(), it.id.0, page));
+        }
+    }
+}
+
+/// How a placed EPS converts ([`designcraft_images::eps_pdf`], cached by content): `None` when
+/// the asset is no EPS or its file can't be read.
+fn eps_conversion(a: &designcraft_doc::Asset) -> Option<std::result::Result<std::sync::Arc<designcraft_images::EpsPdf>, String>> {
+    if a.mime != "application/postscript" {
+        return None;
+    }
+    let out = a.output_bytes().ok().filter(|o| !o.proxied)?;
+    designcraft_images::is_eps(&out.bytes).then(|| designcraft_images::eps_pdf(&out.bytes))
+}
+
+/// The finding for a placed EPS whose PostScript was only partly drawn, or not at all.
+fn eps_issue(
+    a: &designcraft_doc::Asset,
+    conversion: Option<&std::result::Result<std::sync::Arc<designcraft_images::EpsPdf>, String>>,
+    item: u64,
+    page: Option<usize>,
+) -> Option<Issue> {
+    let message = match conversion? {
+        Err(why) => format!("{}: the EPS's PostScript could not be drawn ({why}); its preview or a placeholder is used instead", a.name),
+        Ok(c) if !c.warnings.is_empty() => {
+            let shown: Vec<&str> = c.warnings.iter().take(3).map(String::as_str).collect();
+            let more = c.warnings.len() - shown.len();
+            let more = if more > 0 { format!("; and {more} more") } else { String::new() };
+            format!("{}: part of the EPS was not drawn ({}{more})", a.name, shown.join("; "))
+        }
+        Ok(_) => return None,
+    };
+    Some(Issue { severity: "warning", kind: "epsNotDrawn", message, item: Some(item), page })
 }
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
@@ -695,6 +743,45 @@ mod placed_vector_tests {
         let low: Vec<&str> =
             r["issues"].as_array().unwrap().iter().filter(|i| i["kind"] == "lowResolution").map(|i| i["message"].as_str().unwrap()).collect();
         assert_eq!(low, ["photo.png: effective 10 ppi (< 150)"]);
+    }
+
+    /// A placed EPS whose program can be run exports as vectors, so its preview's ppi is no finding.
+    #[test]
+    fn an_eps_drawn_from_its_postscript_has_no_resolution() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let eps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 50\n%%EndComments\n0 0 1 0 setcmykcolor 0 0 100 50 rectfill\n%%EOF\n";
+        s.execute("file.place", &json!({"base64": base64_encode(eps), "name": "art.eps", "x": 72, "y": 72, "width": 100})).unwrap();
+        let r = s.execute("preflight.run", &json!({})).unwrap();
+        let kinds: Vec<&str> = r["issues"].as_array().unwrap().iter().map(|i| i["kind"].as_str().unwrap()).collect();
+        assert!(!kinds.contains(&"lowResolution") && !kinds.contains(&"epsNotDrawn"), "{kinds:?}");
+    }
+
+    /// A placed EPS whose program fails is drawn from its preview or a placeholder: say so.
+    #[test]
+    fn an_eps_that_cannot_be_drawn_is_reported() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let eps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 50\n%%EndComments\n1 0 div\n%%EOF\n";
+        s.execute("file.place", &json!({"base64": base64_encode(eps), "name": "art.eps", "x": 72, "y": 72, "width": 100})).unwrap();
+        let r = s.execute("preflight.run", &json!({})).unwrap();
+        let found: Vec<&str> =
+            r["issues"].as_array().unwrap().iter().filter(|i| i["kind"] == "epsNotDrawn").map(|i| i["message"].as_str().unwrap()).collect();
+        assert!(found.len() == 1 && found[0].starts_with("art.eps: the EPS's PostScript could not be drawn"), "{found:?}");
+    }
+
+    /// The check covers placements on parent spreads too.
+    #[test]
+    fn an_eps_that_cannot_be_drawn_on_a_parent_spread_is_reported() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let eps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 50\n%%EndComments\n1 0 div\n%%EOF\n";
+        let spread = json!({"kind": "parent", "index": 0});
+        s.execute("file.place", &json!({"base64": base64_encode(eps), "name": "art.eps", "spread": spread, "x": 72, "y": 72, "width": 100})).unwrap();
+        let r = s.execute("preflight.run", &json!({})).unwrap();
+        let found: Vec<&str> =
+            r["issues"].as_array().unwrap().iter().filter(|i| i["kind"] == "epsNotDrawn").map(|i| i["message"].as_str().unwrap()).collect();
+        assert!(found.len() == 1 && found[0].starts_with("art.eps:"), "{found:?}");
     }
 
     /// An .indd opened without its links shows each graphic's preview: the asset has data, but its
