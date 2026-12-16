@@ -330,10 +330,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 update_book(app, "book.syncStyles");
             }
             BookAction::Export => {
-                let asked = app.ask_save("Book.pdf", Bound::App, |app, path| {
-                    app.run("book.exportPdf", json!({"path": path})).or_else(|e| report_err(app, "Book", e))
-                });
-                report(app, "Book", asked);
+                crate::dialogs::open_book_pdf_export(app);
             }
             BookAction::StyleSource(i) => {
                 let _ = app.run("book.styleSource", json!({"index": i}));
@@ -965,6 +962,13 @@ mod book_workflow_tests {
         assert_eq!(h.state().app.session.book.as_ref().unwrap().documents, [f.chapters[2].clone()]);
     }
 
+    /// Export PDF… opens the options dialog; its OK asks where to save.
+    fn export_pdf(h: &mut Harness<'_, Rig>) {
+        click(h, "Export PDF…");
+        assert_eq!(h.state().app.ui.dialog.as_ref().unwrap().id, "pdfExport");
+        crate::dialogs::confirm(&mut h.state_mut().app).unwrap();
+    }
+
     #[test]
     fn installed_book_choosers_cancel_and_unavailable_keep_files_model_and_history() {
         let (f, app) = fixture(false);
@@ -974,7 +978,11 @@ mod book_workflow_tests {
         let old_chapters: Vec<_> = f.chapters.iter().map(|p| std::fs::read(p).unwrap()).collect();
         let start = h.state().app.session.journal.len();
         for caption in ["New Book…", "Open…", "Add Document…", "Export PDF…"] {
-            click(&mut h, caption);
+            if caption == "Export PDF…" {
+                export_pdf(&mut h);
+            } else {
+                click(&mut h, caption);
+            }
             assert_eq!(h.state().app.file_dialogs.queued(), 1);
             h.state_mut().app.settle_dialogs();
             assert!(!h.state().app.file_dialogs_pending());
@@ -982,7 +990,7 @@ mod book_workflow_tests {
         }
         assert_eq!(h.state().app.session.journal.len(), start);
         h.state_mut().app.answer_dialogs(|_| craft_dialogs::Answer::Unavailable("Book fixture unavailable".to_owned()));
-        click(&mut h, "Export PDF…");
+        export_pdf(&mut h);
         h.state_mut().app.settle_dialogs();
         assert!(h.state().app.ui.status.contains("Book fixture unavailable"));
         assert_eq!(h.state().app.session.journal.len(), start);
@@ -1043,16 +1051,71 @@ mod book_workflow_tests {
         assert!(chapter(&f.chapters[1]).styles.para("Book source").is_some());
         let pdf = f._dir.path().join("Book.pdf").to_string_lossy().into_owned();
         h.state_mut().app.answer_dialogs(answer_with(Some(pdf.clone())));
-        click(&mut h, "Export PDF…");
+        export_pdf(&mut h);
         h.state_mut().app.settle_dialogs();
         let bytes = std::fs::read(&pdf).unwrap();
         assert!(bytes.starts_with(b"%PDF-"));
         assert_eq!(designcraft_render::pdf_page_count(&bytes), Some(3));
+        let ran = &h.state().app.session.journal[start..];
+        assert_eq!(ran.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["book.paginate", "book.syncStyles", "book.exportPdf"]);
+        assert_eq!([&ran[0].1, &ran[1].1], [&json!({}), &json!({})]);
+        // The dialog's untouched options, then the file it was saved to.
         assert_eq!(
-            &h.state().app.session.journal[start..],
-            &[("book.paginate".to_owned(), json!({})), ("book.syncStyles".to_owned(), json!({})), ("book.exportPdf".to_owned(), json!({"path":pdf})),]
+            ran[2].1,
+            json!({"standard": "none", "spreads": false, "bleed": true, "tagged": false,
+                "compression": {
+                    "color": {"downsample": "bicubic", "ppi": 300.0, "abovePpi": 450.0, "compression": "auto", "quality": "maximum"},
+                    "gray": {"downsample": "bicubic", "ppi": 300.0, "abovePpi": 450.0, "compression": "auto", "quality": "maximum"},
+                    "mono": {"downsample": "bicubic", "ppi": 1200.0, "abovePpi": 1800.0, "compression": "zip"},
+                },
+                "marks": {"crop": false, "bleed": false, "pageInfo": false, "weight": 0.25, "offset": 6.0}, "flatten": false, "path": pdf})
         );
         unchanged(&h, &before);
+    }
+
+    #[test]
+    fn installed_book_export_shows_its_warnings_in_the_status_line() {
+        let (f, mut app) = fixture(false);
+        let mut chapter = designcraft_engine::Session::new();
+        chapter.execute("file.open", &json!({"path":f.chapters[1]})).unwrap();
+        chapter.execute("page.transition", &json!({"pages":[1],"kind":"wipe"})).unwrap();
+        chapter.execute("file.save", &json!({})).unwrap();
+        let pdf = f._dir.path().join("Book.pdf").to_string_lossy().into_owned();
+        app.answer_dialogs(answer_with(Some(pdf)));
+        let mut h = harness(app);
+        export_pdf(&mut h);
+        h.state_mut().app.settle_dialogs();
+        let status = &h.state().app.ui.status;
+        assert!(status.contains(&f.chapters[1]) && status.contains("transitions"), "{status}");
+    }
+
+    /// A chapter that can't be read fails the export in the status line with the Book prefix, not as the bare engine text.
+    #[test]
+    fn installed_book_export_failure_keeps_its_book_prefix() {
+        let (f, mut app) = fixture(false);
+        std::fs::write(&f.chapters[1], b"not a document").unwrap();
+        let pdf = f._dir.path().join("Book.pdf").to_string_lossy().into_owned();
+        app.answer_dialogs(answer_with(Some(pdf.clone())));
+        let mut h = harness(app);
+        export_pdf(&mut h);
+        h.state_mut().app.settle_dialogs();
+        assert!(!std::path::Path::new(&pdf).exists());
+        let status = &h.state().app.ui.status;
+        assert!(status.starts_with("Book: ") && status.contains(&f.chapters[1]), "{status}");
+    }
+
+    #[test]
+    fn installed_book_export_after_a_pdf_x_export_starts_without_a_standard() {
+        let (f, mut app) = fixture(false);
+        app.ui.pdf_export.standard = "x4".to_owned();
+        let mut h = harness(app);
+        let pdf = f._dir.path().join("Book.pdf").to_string_lossy().into_owned();
+        h.state_mut().app.answer_dialogs(answer_with(Some(pdf.clone())));
+        export_pdf(&mut h);
+        h.state_mut().app.settle_dialogs();
+        assert_eq!(designcraft_render::pdf_page_count(&std::fs::read(&pdf).unwrap()), Some(3));
+        // The document export keeps the standard it last used.
+        assert_eq!(h.state().app.ui.pdf_export.standard, "x4");
     }
 
     #[test]
@@ -2024,6 +2087,12 @@ mod book_update_tests {
         std::fs::create_dir_all(&inside).unwrap();
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
         app.run("book.new", json!({"path": inside.join("Tidy.dcbook").to_string_lossy()})).unwrap();
+        // A chapter before it, so this one has to move from page 1 to page 3: an update that changes nothing writes nothing.
+        let first = inside.join("first.designcraft");
+        app.run("file.new", json!({"pages": 2})).unwrap();
+        app.run("file.saveAs", json!({"path": first.to_string_lossy()})).unwrap();
+        app.run("book.add", json!({"path": first.to_string_lossy()})).unwrap();
+        app.run("file.close", json!({})).unwrap();
         let only = inside.join("only.designcraft");
         app.run("file.new", json!({})).unwrap();
         app.run("file.saveAs", json!({"path": only.to_string_lossy()})).unwrap();

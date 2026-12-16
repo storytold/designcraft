@@ -46,6 +46,8 @@ fn the_object_menu_is_in_indesigns_order() {
             "object.hide",
             "object.showAll",
             "-",
+            "app.objectStylesPanel",
+            "-",
             "app.qrCode",
             "-",
             "object.textFrameOptions",
@@ -59,6 +61,7 @@ fn the_object_menu_is_in_indesigns_order() {
             "object.cornerOptions",
             "-",
             "app.layerOptions",
+            "app.pdfPage",
             "object.exportOptions",
             "Captions",
             "Clipping Path",
@@ -2649,6 +2652,7 @@ fn searched_ui_commands_run_without_parameters_and_keep_preferences() {
         "app.storyEditor",
         "app.characterStylesPanel",
         "app.paragraphStylesPanel",
+        "app.objectStylesPanel",
         "app.characterPanel",
         "app.paragraphPanel",
         "app.glyphsPanel",
@@ -2887,6 +2891,7 @@ fn the_table_menu_follows_indesigns_order() {
         "Convert Text to Table…",
         "Convert Table to Text…",
         "-",
+        "Table Options >",
         "Cell Options >",
         "-",
         "Insert >",
@@ -2943,6 +2948,7 @@ fn the_type_menu_follows_indesigns_order() {
         "Paragraph",
         "Tabs",
         "Glyphs",
+        "Story",
         "-",
         "Character Styles",
         "Paragraph Styles",
@@ -3095,6 +3101,31 @@ fn insert_white_space_shows_the_em_and_en_space_shortcuts() {
             "{label}"
         );
     }
+}
+
+#[test]
+fn indent_to_here_types_from_its_shortcut_and_from_a_key_of_the_users_own() {
+    use egui::{Key, Modifiers};
+    let ctx = egui::Context::default();
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let story = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "ab"})).unwrap()["story"].clone();
+    let here = designcraft_doc::INDENT_HERE;
+    let count = |app: &DesignApp| story_text(app, &story).matches(here).count();
+    // ⌘\ is Indent to Here's alone; bare \ stays the Line tool's.
+    let owners: Vec<String> = effective_shortcuts(&app).into_iter().filter(|(_, s)| s == "Cmd+\\").map(|(id, _)| id).collect();
+    assert_eq!(owners, ["app.insertIndentToHere"]);
+    app.run("text.select", json!({"story": story, "anchor": 1, "focus": 1})).unwrap();
+    // A new context's first frame reads no keys.
+    native_frame(&mut app, &ctx, vec![], None);
+    press(&mut app, &ctx, Key::Backslash, Modifiers::COMMAND);
+    assert_eq!(story_text(&app, &story), format!("a{here}b"), "⌘\\ types the character at the caret");
+    // A key the user gives it in Keyboard Shortcuts takes over from ⌘\.
+    run_ui(&mut app, "window.setShortcut", &json!({"id": "app.insertIndentToHere", "shortcut": "Cmd+Alt+Shift+9"})).unwrap().unwrap();
+    press(&mut app, &ctx, Key::Backslash, Modifiers::COMMAND);
+    assert_eq!(count(&app), 1, "⌘\\ no longer types it");
+    press(&mut app, &ctx, Key::Num9, Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT);
+    assert!(count(&app) > 1, "the user's key types it");
 }
 
 #[test]
@@ -4262,4 +4293,12 @@ fn insert_math_expression_inserts_beside_other_selections() {
     activate(&mut app, "math.insert", &Value::Null);
     let d = app.ui.dialog.as_ref().expect("the dialog opens");
     assert!(d.fields.get("id").is_none() && d.s("latex").is_empty());
+}
+
+#[test]
+fn the_object_styles_command_opens_the_object_styles_panel() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    run_ui(&mut app, "app.objectStylesPanel", &json!({})).unwrap().unwrap();
+    assert!(crate::panel_docking::showing(&app, "objectStyles"));
 }

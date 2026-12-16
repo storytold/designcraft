@@ -640,9 +640,27 @@ fn text_frame_pages(doc: &Document) -> HashMap<designcraft_doc::ItemId, usize> {
 
 /// A TOC row gets a generated link only if its full text (including any displayed page
 /// number) identifies exactly one heading. Row order and the number of copies are irrelevant.
-pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> TocLinks {
+pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> Vec<TocLinks> {
+    let toc_stories: HashSet<_> = doc.tocs.iter().map(|toc| toc.story).collect();
+    let mut frame_pages = None;
+    doc.tocs
+        .iter()
+        .filter_map(|toc| {
+            let story = doc.story(toc.story)?;
+            Some(links_for_toc(doc, cache, toc, story, &toc_stories, &mut frame_pages))
+        })
+        .collect()
+}
+
+fn links_for_toc(
+    doc: &Document,
+    cache: &designcraft_compose::Cache,
+    toc: &designcraft_doc::Toc,
+    story: &designcraft_doc::Story,
+    toc_stories: &HashSet<designcraft_doc::StoryId>,
+    frame_pages: &mut Option<HashMap<designcraft_doc::ItemId, usize>>,
+) -> TocLinks {
     let mut out = TocLinks::default();
-    let Some((toc, story)) = doc.toc.as_ref().and_then(|t| Some((t, doc.story(t.story)?))) else { return out };
     let mut entries = HashMap::new();
     for e in &toc.entries {
         entries.entry(e.style.as_str()).or_insert(e);
@@ -651,9 +669,8 @@ pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> T
     let mut lines: HashMap<String, Option<usize>> = HashMap::new();
     // The page each text frame on a spread is on, found once when the first heading asks: looking
     // each heading's frame up among the items would go through all of them for every heading.
-    let mut frame_pages: Option<HashMap<designcraft_doc::ItemId, usize>> = None;
     for (sid, st) in &doc.stories {
-        if *sid == toc.story || !st.paras.iter().any(|p| entries.contains_key(p.style.as_str())) {
+        if toc_stories.contains(sid) || !st.paras.iter().any(|p| entries.contains_key(p.style.as_str())) {
             continue;
         }
         let composed = cache.get(doc, *sid, None);
@@ -746,35 +763,35 @@ pub(crate) fn annotations(
     cache: &designcraft_compose::Cache,
     sheets: &[Sheet],
     idx: usize,
-    toc: &TocLinks,
+    toc: &[TocLinks],
     pages: &PageSheets,
 ) -> (Vec<Annotation>, Vec<StoryLink>) {
     let sh = &sheets[idx];
     let mut out = Vec::new();
     let mut tagged = Vec::new();
     let mut text = SheetText::default();
-    let mut toc_links: &[Hyperlink] = &[];
-    // Where the table's lines are for the links made for it: only what the PDF draws.
-    let mut toc_text: Option<SheetText> = None;
-    if let Some(story) = toc.story.filter(|_| toc.everywhere || toc.spreads.contains(&sh.spread)) {
-        // The table of contents' lines on this sheet, and the links on them, without going through
-        // the table's other pages: a long table has hundreds of them.
+    let mut toc_links = Vec::new();
+    let mut toc_text = SheetText::default();
+    for toc in toc.iter().filter(|toc| toc.everywhere || toc.spreads.contains(&sh.spread)) {
+        let Some(story) = toc.story else { continue };
+        // The text on this spread bounds the link search in each table's story.
         let placed = toc.placed.as_ref().filter(|p| !p.on_parent);
         let sheet = sheet_lines(doc, cache, story, sh.spread, placed, false);
-        toc_links = sheet.spans.extent().map_or(&[], |(start, end)| toc.between(start, end));
-        // The links the document has on the table's text, and cross-references, find their lines as
-        // they do for any story: an anchored frame whose host is not drawn is still where it is
-        // anchored. Only when there is such a frame do the table's own links need other lines.
+        if let Some((start, end)) = sheet.spans.extent() {
+            toc_links.extend(toc.between(start, end));
+        }
+        // Explicit links and cross-references keep using the normal story lines.
+        // Generated links omit anchored frames whose host the PDF does not draw.
         if placed.is_some_and(|p| p.anchored_undrawn) {
-            let drawn = sheet_lines(doc, cache, story, sh.spread, placed, true);
-            toc_text = Some(SheetText { lines: HashMap::from([(story, drawn)]), breaks: HashMap::from([(story, toc.breaks.clone())]) });
+            toc_text.lines.insert(story, sheet_lines(doc, cache, story, sh.spread, placed, true));
+            toc_text.breaks.insert(story, toc.breaks.clone());
         }
         text.lines.insert(story, sheet);
         text.breaks.insert(story, toc.breaks.clone());
     }
-    for (synthesized, h) in doc.hyperlinks.iter().map(|h| (false, h)).chain(toc_links.iter().map(|h| (true, h))) {
-        let lines = match &mut toc_text {
-            Some(own) if synthesized => own,
+    for (synthesized, h) in doc.hyperlinks.iter().map(|h| (false, h)).chain(toc_links.into_iter().map(|h| (true, h))) {
+        let lines = match h.source {
+            HyperlinkSource::Text { story, .. } if synthesized && toc_text.lines.contains_key(&story) => &mut toc_text,
             _ => &mut text,
         };
         let rects = source_rects(doc, cache, &h.source, sh.spread, lines);
