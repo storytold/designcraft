@@ -151,7 +151,7 @@ fn contact_sheet(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
     Stack::new().id_salt("contact_sheet").fill_width().show(ui, |ui, _| {
         let status = d.s("status");
         if !status.is_empty() {
-            line(ui, &status);
+            line(ui, &tr(&status));
         }
         line(ui, &tr("Place loaded images on new pages, in file order."));
         FieldGroup::new(tr("Place Contact Sheet")).id_salt("contact_sheet_fields").show(ui, |ui, _| {
@@ -188,15 +188,27 @@ fn pdf_import(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
             (name.to_owned(), tr(caption))
         })
         .collect();
-    let page_label = tr("Page (1\u{2013}{count}):").replace("{count}", &d.n("pages").unwrap_or(1.0).to_string());
+    let artboards = d.b("artboards");
+    let replace = d.b("replace");
+    let page_label = tr(if artboards { "Artboard (1\u{2013}{count}):" } else { "Page (1\u{2013}{count}):" })
+        .replace("{count}", &d.n("pages").unwrap_or(1.0).to_string());
     Stack::new().id_salt("pdf_import").fill_width().show(ui, |ui, _| {
-        line(ui, &if d.b("async") { d.s("name") } else { d.s("path") });
+        if !replace {
+            line(ui, &if d.b("async") { d.s("name") } else { d.s("path") });
+        }
         // The reason OK refused a page, which the native window kept to itself.
         let status = d.s("status");
         if !status.is_empty() {
-            line(ui, &status);
+            line(ui, &tr(&status));
         }
-        FieldGroup::new(tr("Place PDF")).id_salt("pdf_import_fields").show(ui, |ui, _| {
+        FieldGroup::new(tr(match (replace, artboards) {
+            (true, true) => "Placed Artboard",
+            (true, false) => "Placed PDF Page",
+            (false, true) => "Place Artboard",
+            (false, false) => "Place PDF",
+        }))
+        .id_salt("pdf_import_fields")
+        .show(ui, |ui, _| {
             field(ui, &page_label, "page", |ui| {
                 text(ui, d, "page", &page_label, true);
             });

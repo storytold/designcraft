@@ -10,11 +10,11 @@ A graphic placed from a file is linked to it. The document stores the link, a sm
 | `file.place {path, embed: true}` | Embedded |
 | Bytes with no file: paste, drag of bytes, base64 placements | Embedded |
 | Any placement on the web build | Embedded |
-| IDML and INDD imports | Linked, using the graphics the file references; the stored preview is the proxy |
+| IDML and INDD imports | Linked, using the graphics the file references; the stored preview is the proxy when it shows the whole image, else the proxy is made from the file (a partial preview stands in only when that fails) |
 
 Video and audio link as well, but have no image proxy (the poster frame is used when there is one). An SVG that references other files resolves them relative to the SVG's own path.
 
-Placing reads each file once and links the graphic to it at once. The bytes just read stay in memory for drawing. When the file has a usable size and modification time, Place leaves both hashing and proxy generation to the background. If the time is missing or too recent to identify the bytes (within 2 seconds), Place records a hash from the bytes it already read so an immediate Save can still find the unchanged original. The background job makes any deferred hashes and proxies in placement order. A save before that job finishes makes any missing proxies; links with a usable fingerprint may still be saved without a hash. When reopened, those links are checked by size and time and hashed in the background.
+Placing reads each file once and links the graphic to it at once. The bytes just read stay in memory for drawing. When the file has a usable size and modification time, Place leaves both hashing and proxy generation to the background. If the time is missing or too recent to identify the bytes (within 2 seconds), Place records a hash from the bytes it already read so an immediate Save can still find the unchanged original. The background job makes any deferred hashes and proxies in placement order. Opening an IDML or INDD file does the same: its graphics link to their files at once, and the job makes their proxies after the document shows, except those whose package preview shows only part of the image, whose proxies are made during the open. A save before that job finishes makes any missing proxies; links with a usable fingerprint may still be saved without a hash. When reopened, those links are checked by size and time and hashed in the background.
 
 Linked bytes are read when a render, export or check needs them. They are held in a shared cache of 512 MiB; a file larger than the cache is read for one use and not kept. A linked file larger than 1 GiB is not loaded.
 
@@ -42,13 +42,13 @@ A Modified file's bytes are never adopted silently. The proxy stays on screen un
 | Command | Does |
 |---|---|
 | `links.update` | Reloads modified links from their files (every link when none is named). A new hash and proxy are recorded. Undoable. |
-| `links.relink` | Points every placement of a graphic at another file; a placed PDF keeps its page. Fails if the file is missing. |
-| `links.relinkFolder` | Looks for missing links in a folder, or for the same name with another extension. Returns `relinked` and `notFound`. |
+| `links.relink` | Points every placement of a graphic at another file; a placed PDF keeps its page. Relinking to a flat raster (TIFF, JPEG, PNG, GIF, WebP, BMP) clears the placements' layer options. Fails if the file is missing, or if a placement of the graphic nests too deeply in the document to be reached. |
+| `links.relinkFolder` | Looks for missing links in a folder, or for the same name with another extension. Returns `relinked`, `notFound` and `failed` (found files that could not be loaded; the other graphics still relink). Layer options and failures are as for `links.relink`. |
 | `links.embed` | Copies the linked file into the document. Fails when the file is missing or modified: update or relink first. The link record is kept so Unembed can restore it. |
 | `links.unembed {asset, dir?}` | Links an embedded graphic to its original file when that file holds the same bytes. Otherwise it writes the bytes into `dir` (reusing a file there with the same bytes) and links that. Not available on the web. |
 | `links.goTo` | Selects the frames that show the graphic. |
 
-`links.list` reports each asset's `storage` (`linked` or `embedded`) and `status` (`ok`, `checking`, `modified`, `missing`, `embedded`).
+`links.list` reports each asset's `storage` (`linked` or `embedded`) and `status` (`ok`, `checking`, `modified`, `missing`, `embedded`). A use whose placement overrides the file's layer visibility also has `layers`, a list of `{name, visible}`.
 
 ## Save format
 

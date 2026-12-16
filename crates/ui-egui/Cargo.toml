@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 craft-ui = { workspace = true }
+craft-i18n = { workspace = true }
 # The craft UI framework: the whole interface, on the desktop and in the browser.
 craft-ui-widgets = { workspace = true }
 craft-color-ui = { workspace = true }
@@ -35,6 +36,8 @@ designcraft-tools = { workspace = true }
 designcraft-engine = { workspace = true }
 designcraft-textimport = { workspace = true }
 craft-prepress = { workspace = true }
+# The PDF export settings choices (ids and labels) the Export PDF dialog lists.
+craft-pdf = { workspace = true }
 # The UI draws monochrome icon glyphs from egui's bundled emoji faces (☰, ⚠, 📋); 0.37 moved
 # them behind this feature. They stay bundled copies of OSI/CC0 faces from `epaint_default_fonts`.
 egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
@@ -42,6 +45,8 @@ egui_extras = { workspace = true }
 web-time = { workspace = true }
 # Unicode bidi classes are used only to bypass the label cache for ordinary LTR text.
 unicode-bidi = { workspace = true }
+# Names of characters for the Glyphs panel.
+unicode_names2 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
@@ -55,6 +60,8 @@ designcraft-idml = { workspace = true }
 zip = { workspace = true }
 # Headless (offscreen wgpu) rendering of the whole window for UI screenshots: `examples/ui_shot.rs`.
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
+egui-wgpu = { version = "0.37", default-features = false }
+pollster = "1.0"
 designcraft-fonts = { workspace = true, features = ["testing"] }
 designcraft-engine = { workspace = true, features = ["testing"] }
 
@@ -69,3 +76,7 @@ craft-update = { workspace = true }
 craft-dialogs = { workspace = true }
 craft-print = { workspace = true, features = ["ui"] }
 raw-window-handle = { workspace = true }
+# Agents in the open window: the ArtCraft Launcher's switch, the link host (control server, token,
+# connection file) and the Agents page of Preferences.
+craft-automation = { workspace = true, features = ["agents", "ui"] }
+craft-control = { workspace = true, features = ["agents"] }

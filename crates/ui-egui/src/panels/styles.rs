@@ -62,7 +62,10 @@ mod framework {
                 Act::ObjectNew => {
                     crate::object_style_dialog::open_new(app);
                 }
-                Act::Delete(dialog, name) => app.ui.dialog = Some(crate::dialogs::Dialog::new(dialog, json!({"name": name}))),
+                Act::Delete(dialog, name) => {
+                    let doc = crate::object_style_dialog::document_key(app);
+                    app.ui.dialog = Some(crate::dialogs::Dialog::new(dialog, json!({"name": name, "doc": doc})));
+                }
             }
         }
     }
@@ -224,8 +227,8 @@ mod framework {
                 let command = if para { "style.paragraph.redefine" } else { "style.character.redefine" };
                 acts.push(Act::Run(command, json!({"name": n})));
             }
-            if para && item(ui, "clear", tr("Apply \"{name}\", Clear Overrides").replace("{name}", label), true) {
-                acts.push(Act::Run("style.paragraph.apply", json!({"name": n, "clearOverrides": true})));
+            if item(ui, "clear", tr("Apply \"{name}\", Clear Overrides").replace("{name}", label), true) {
+                acts.push(Act::Run(apply, json!({"name": n, "clearOverrides": true})));
             }
             if is_current && item(ui, "break", tr("Break Link to Style"), true) {
                 acts.push(Act::Run("style.breakLink", json!({"kind": kind})));
@@ -281,7 +284,9 @@ mod framework {
         let summary = current.as_ref().map_or_else(String::new, |(n, over)| shown(n, *over));
         let icon = t.icon;
         let mut acts: Vec<Act> = Vec::new();
-        let (mut create, mut clear) = (None, false);
+        let (mut create, mut clear, mut trash) = (None, false, None::<String>);
+        // The style Delete and Duplicate act on: the selection's, unless it is a built-in one.
+        let deletable = current.as_ref().map(|(n, _)| n.clone()).filter(|n| !designcraft_doc::is_builtin_object_style(n));
         ui.push_id(("framework-object-styles", identity), |ui| {
             Stack::new().id_salt("object_styles").fill_width().show(ui, |ui, _| {
                 if !summary.is_empty() {
@@ -324,6 +329,12 @@ mod framework {
                             if item(ui, "apply", format!("{} \"{}\"", tr("Apply"), name), selected) {
                                 acts.push(Act::Run("style.object.apply", json!({"name": n})));
                             }
+                            if item(ui, "duplicate", tr("Duplicate Style"), editable) {
+                                acts.push(Act::Run("style.object.duplicate", json!({"name": n})));
+                            }
+                            if item(ui, "delete", tr("Delete Style…"), !designcraft_doc::is_builtin_object_style(n)) {
+                                acts.push(Act::Delete("deleteObjectStyle", n.clone()));
+                            }
                         });
                     });
                 }
@@ -339,15 +350,31 @@ mod framework {
                             {
                                 acts.push(Act::ObjectOptions(n.clone()));
                             }
+                            if let Some((n, _)) = current.as_ref().filter(|(n, _)| n != designcraft_doc::NO_OBJECT_STYLE)
+                                && item(ui, "duplicate_current", tr("Duplicate Style"), true)
+                            {
+                                acts.push(Act::Run("style.object.duplicate", json!({"name": n})));
+                            }
+                            if item(ui, "delete_current", tr("Delete Style…"), deletable.is_some())
+                                && let Some(n) = &deletable
+                            {
+                                acts.push(Act::Delete("deleteObjectStyle", n.clone()));
+                            }
                         });
                     clear |= glyph_button(ui, "object_styles_clear", "style-clear", &tr("Clear Overrides"), over, false).clicked() && over;
                     let new = glyph_button(ui, "object_styles_new", "style-new", &tr("Create New Style"), true, false);
                     if new.clicked() {
                         create = Some(new.mods.alt);
                     }
+                    if glyph_button(ui, "object_styles_delete", "trash", &tr("Delete Style"), deletable.is_some(), false).clicked() {
+                        trash = deletable.clone();
+                    }
                 });
             });
         });
+        if let Some(n) = trash {
+            acts.push(Act::Delete("deleteObjectStyle", n));
+        }
         if clear {
             acts.push(Act::Run("style.object.clearOverrides", json!({})));
         }
@@ -379,7 +406,7 @@ fn overrides_its_style(doc: &designcraft_doc::Document, it: &designcraft_doc::It
 }
 
 /// Whether any selected object differs from its object style (Clear Overrides clears them all).
-fn selection_overrides_styles(app: &DesignApp) -> bool {
+pub(crate) fn selection_overrides_styles(app: &DesignApp) -> bool {
     app.session.active().is_some_and(|st| st.selection.items.iter().filter_map(|i| st.doc.item(*i)).any(|it| overrides_its_style(&st.doc, it)))
 }
 
@@ -475,6 +502,58 @@ mod tests {
         text_style_steps(&mut h, 3);
         let styles = h.state().session.active().unwrap().doc.styles.object.iter().map(|o| o.name.clone()).collect::<Vec<_>>();
         assert!(styles.contains(&"Object Style 1".to_string()), "{styles:?}");
+    }
+
+    /// The trash button opens Delete Object Style for the selected frame's style; confirming with a
+    /// replacement removes the style and moves the frame to the replacement.
+    #[test]
+    fn object_styles_panel_deletes_the_selected_style_with_a_replacement() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let id = app.run("frame.create", json!({"rect": [36, 36, 136, 136], "content": "graphic"})).unwrap()["id"].as_u64().unwrap();
+        app.run("selection.set", json!({"ids": [id]})).unwrap();
+        app.run("style.object.create", json!({"name": "Framed", "fromSelection": false, "stroke": {"swatch": "[Paper]", "weight": 3}})).unwrap();
+        app.run("style.object.create", json!({"name": "Plain", "fromSelection": false})).unwrap();
+        app.run("style.object.apply", json!({"name": "Framed"})).unwrap();
+        let mut h = panel_harness(app, vec2(320.0, 300.0), true, object);
+        text_style_steps(&mut h, 4);
+        text_style_click(&mut h, "Delete Style");
+        text_style_steps(&mut h, 3);
+        let dialog = h.state().ui.dialog.as_ref().expect("the delete dialog opens");
+        assert_eq!((dialog.id.as_str(), dialog.s("name")), ("deleteObjectStyle", "Framed".to_string()));
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("replaceWith".into(), json!("Plain"));
+        crate::dialogs::confirm(h.state_mut()).unwrap();
+        text_style_steps(&mut h, 3);
+        let app = h.state();
+        let doc = &app.session.active().unwrap().doc;
+        assert!(doc.styles.object_style("Framed").is_none());
+        assert_eq!(doc.item(designcraft_doc::ItemId(id)).unwrap().object_style, "Plain");
+    }
+
+    /// A Delete Object Style dialog opened on one document does nothing once another is active.
+    #[test]
+    fn delete_object_style_dialog_refuses_after_the_document_changed() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("style.object.create", json!({"name": "Framed", "fromSelection": false})).unwrap();
+        let first = app.session.active().unwrap().uid;
+        let doc = crate::object_style_dialog::document_key(&app);
+        app.ui.dialog = Some(crate::dialogs::Dialog::new("deleteObjectStyle", json!({"name": "Framed", "doc": doc})));
+        app.run("file.new", json!({})).unwrap();
+        app.run("style.object.create", json!({"name": "Framed", "fromSelection": false})).unwrap();
+        assert_ne!(app.session.active().unwrap().uid, first);
+        assert!(crate::dialogs::confirm(&mut app).is_err());
+        assert!(app.session.active().unwrap().doc.styles.object_style("Framed").is_some());
+        let open = app.ui.dialog.as_ref().expect("the refused dialog stays open");
+        assert!(!open.s("status").is_empty(), "the refusal is shown");
+
+        // Opened through the control channel, the dialog binds the active document and confirms.
+        app.ui.dialog = None;
+        let ctx = egui::Context::default();
+        let (req, _) = crate::control::ControlRequest::new("ui.dialog.open", json!({"id": "deleteObjectStyle", "fields": {"name": "Framed"}}));
+        crate::control::handle(&mut app, &ctx, &req);
+        crate::dialogs::confirm(&mut app).unwrap();
+        assert!(app.session.active().unwrap().doc.styles.object_style("Framed").is_none());
     }
 
     /// Clear Overrides is on when any selected frame differs from its style, not only the first;
@@ -576,6 +655,79 @@ mod tests {
         app.run("text.select", json!({"story": frame["story"], "anchor": 6, "focus": 10})).unwrap();
         app.run("style.character.apply", json!({"name": "Character Style 1"})).unwrap();
         assert_eq!(app.run("type.selectionAttrs", json!({})).unwrap()["chars"]["underline"], true);
+    }
+
+    #[test]
+    fn character_style_override_is_marked_and_cleared_from_the_row_menu() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let f = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "Italic text"})).unwrap();
+        app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 6})).unwrap();
+        app.run("style.paragraph.create", json!({"name": "Body", "para": {"spaceAfter": 6}, "chars": {"size": 12}})).unwrap();
+        app.run("style.paragraph.apply", json!({"name": "Body"})).unwrap();
+        app.run("type.para", json!({"spaceAfter": 14})).unwrap();
+        app.run("style.character.create", json!({"name": "Italic", "chars": {"fontStyle": "Italic"}})).unwrap();
+        app.run("type.char", json!({"fontStyle": "Regular", "size": 18})).unwrap();
+        app.run("style.character.apply", json!({"name": "Italic"})).unwrap();
+        let mut h = panel_harness(app, vec2(460.0, 300.0), true, character);
+        let at = h.get_by_role_and_label(egui::accesskit::Role::Button, "Italic+").rect().center();
+        text_style_event(&mut h, egui::Event::PointerMoved(at));
+        for pressed in [true, false] {
+            text_style_event(
+                &mut h,
+                egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() },
+            );
+            text_style_steps(&mut h, 2);
+        }
+        text_style_click_item(&mut h, "Apply \"Italic\", Clear Overrides");
+        text_style_steps(&mut h, 3);
+        assert!(h.query_by_label("Italic+").is_none());
+        let app = h.state_mut();
+        let a = app.run("type.selectionAttrs", json!({})).unwrap();
+        assert_eq!(a["characterStyle"], "Italic");
+        assert_eq!(a["chars"]["fontStyle"], "Italic");
+        assert_eq!(a["chars"]["size"], 12.0);
+        assert_eq!(a["characterStyleOverrides"], 0);
+        assert_eq!(a["charOverrides"], 0);
+        assert_eq!(a["para"]["spaceAfter"], 14.0);
+        app.run("edit.undo", json!({})).unwrap();
+        let undone = app.run("type.selectionAttrs", json!({})).unwrap();
+        assert_eq!(undone["chars"]["fontStyle"], "Regular");
+        assert_eq!(undone["chars"]["size"], 18.0);
+    }
+
+    #[test]
+    fn character_style_click_and_alt_click_apply_and_clear_overrides() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let f = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "Italic text"})).unwrap();
+        app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 6})).unwrap();
+        app.run("style.character.create", json!({"name": "Italic", "chars": {"fontStyle": "Italic"}})).unwrap();
+        app.run("type.char", json!({"fontStyle": "Regular", "underline": true})).unwrap();
+        let mut h = panel_harness(app, vec2(460.0, 300.0), true, character);
+        text_style_click(&mut h, "Italic");
+        let kept = h.state_mut().run("type.selectionAttrs", json!({})).unwrap();
+        assert_eq!(kept["characterStyle"], "Italic");
+        assert_eq!(kept["chars"]["fontStyle"], "Regular");
+        assert_eq!(kept["chars"]["underline"], true);
+        let at = h.get_by_role_and_label(egui::accesskit::Role::Button, "Italic+").rect().center();
+        text_style_event(&mut h, egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+        text_style_event(&mut h, egui::Event::PointerMoved(at));
+        for pressed in [true, false] {
+            text_style_event(
+                &mut h,
+                egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::ALT },
+            );
+            text_style_steps(&mut h, 2);
+        }
+        text_style_steps(&mut h, 2);
+        assert!(h.query_by_label("Italic+").is_none());
+        let a = h.state_mut().run("type.selectionAttrs", json!({})).unwrap();
+        assert_eq!(a["characterStyle"], "Italic");
+        assert_eq!(a["chars"]["fontStyle"], "Italic");
+        assert_eq!(a["chars"]["underline"], false);
+        assert_eq!(a["characterStyleOverrides"], 0);
+        assert_eq!(a["charOverrides"], 0);
     }
 
     /// `panel` of a size drawn each pass in a context that has the framework's runtime installed.

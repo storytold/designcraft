@@ -8,6 +8,53 @@ fn cli() -> Command {
 }
 
 #[test]
+fn validate_pdf_selects_a_supported_standard_or_reports_why_it_cannot() {
+    use designcraft_pdf::{PdfOptions, Standard, export_pdf};
+
+    let path = std::env::temp_dir().join(format!("dc-cli-validate-pdf-{}.pdf", std::process::id()));
+    let doc = designcraft_doc::Document::new(&Default::default());
+    let export = |standard| {
+        let options = PdfOptions { standard, created: Some(1_700_000_000), ..Default::default() };
+        export_pdf(&doc, &designcraft_compose::Cache::new(), &options).unwrap()
+    };
+    let validate = |bytes: &[u8], args: &[&str], standard: Option<&str>, issue: Option<&str>| {
+        std::fs::write(&path, bytes).unwrap();
+        let out = cli().arg("validate-pdf").arg(&path).args(args).output();
+        std::fs::remove_file(&path).unwrap();
+        let out = out.unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {stderr}"));
+        assert_eq!(out.status.code(), Some(if issue.is_some() { 1 } else { 0 }), "{report}: {stderr}");
+        assert_eq!(report.get("standard"), Some(&serde_json::json!(standard)));
+        assert_eq!(report["valid"], issue.is_none());
+        let issues = report["issues"].as_array().unwrap();
+        if let Some(message) = issue {
+            assert!(issues.iter().any(|issue| issue.as_str().is_some_and(|text| text.contains(message))), "{report}");
+            assert!(stderr.contains(standard.unwrap_or(message)), "{stderr}");
+        } else {
+            assert!(issues.is_empty(), "{report}");
+        }
+    };
+
+    let plain = export(Standard::None);
+    validate(&plain, &[], None, Some("no PDF/X standard declared"));
+    let x1a = export(Standard::PdfX1a);
+    validate(&x1a, &[], Some("PDF/X-1a:2003"), None);
+    let x4 = export(Standard::PdfX4);
+    validate(&x4, &[], Some("PDF/X-4"), None);
+    validate(&x1a, &["--standard", "x4"], Some("PDF/X-4"), Some("the document information doesn't name PDF/X-4"));
+    validate(&x4, &["--standard", "x1a"], Some("PDF/X-1a:2003"), Some("the document information doesn't name PDF/X-1:2003"));
+
+    // Derive the unsupported fixture from our own export, keeping object and stream lengths.
+    let mut unsupported = x4.clone();
+    for (at, _) in x4.windows(7).enumerate().filter(|(_, bytes)| *bytes == b"PDF/X-4") {
+        unsupported[at..at + 7].copy_from_slice(b"PDF/X-3");
+    }
+    validate(&unsupported, &[], None, Some("unsupported PDF/X declaration: \"PDF/X-3\""));
+    validate(b"%PDF-1.7\n", &[], None, Some("invalid or unreadable PDF"));
+}
+
+#[test]
 fn bench_without_spreads_reports_an_error_instead_of_panicking() {
     struct Fixture(std::path::PathBuf);
     impl Drop for Fixture {
@@ -413,7 +460,19 @@ fn raster_export_preserves_an_existing_reader_and_private_symlink_target() {
 /// Send `calls` (tool name, arguments) to `designcraft-cli mcp <args>`; returns whether it exited
 /// cleanly, its stderr, and the stdout lines after `initialize`, one per call.
 fn mcp_session(args: &[&str], calls: &[(&str, serde_json::Value)]) -> (bool, String, Vec<serde_json::Value>) {
-    let mut child = cli().arg("mcp").args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    // No settings folder: plain `mcp` can't look for the open window on this machine's DesignCraft,
+    // whatever the ArtCraft Launcher's switch says here, and works headless as these tests expect.
+    mcp_session_with(&[("DESIGNCRAFT_CONFIG_DIR", "")], args, calls)
+}
+
+/// [`mcp_session`] with these environment variables.
+fn mcp_session_with(env: &[(&str, &str)], args: &[&str], calls: &[(&str, serde_json::Value)]) -> (bool, String, Vec<serde_json::Value>) {
+    let mut command = cli();
+    command.arg("mcp").args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let mut child = command.spawn().unwrap();
     {
         let stdin = child.stdin.as_mut().unwrap();
         writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18"}}}}"#).unwrap();
@@ -462,6 +521,178 @@ fn without_verbatim_prefix_keeps_a_share_a_share() {
     assert_eq!(p("/private/var/dir"), std::path::PathBuf::from("/private/var/dir"));
 }
 
+/// Plain `mcp` without both automation roots refuses to start whatever lets agents use the window
+/// (rule 18): the ArtCraft Launcher's switch off or on (the suite's `AI-MCP` flag and the
+/// launcher's list naming `designcraft`), or, without the flag, Let AI agents use this window
+/// (`connectAgents`). With both roots, and DesignCraft closed and set to work headless, it serves a
+/// session kept to them.
+#[test]
+fn plain_mcp_refuses_without_roots_whatever_lets_agents_in() {
+    let base = std::env::temp_dir().join(format!("dc-cli-switch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (settings, launcher, agents, elsewhere) = (base.join("settings"), base.join("mcp"), base.join("agents"), base.join("elsewhere"));
+    for dir in [&settings, &launcher, &agents, &elsewhere] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let agents_s = agents.to_str().unwrap();
+    let cli_path = env!("CARGO_BIN_EXE_designcraft-cli");
+    let apps = serde_json::json!({"version": 1, "apps": [{"id": "designcraft", "name": "DesignCraft", "command": cli_path, "args": ["mcp"]}]});
+    std::fs::write(launcher.join("apps.json"), apps.to_string()).unwrap();
+    let env = |flags: &'static str| {
+        [
+            ("DESIGNCRAFT_CONFIG_DIR", settings.to_str().unwrap().to_string()),
+            ("CRAFT_FLAGS", flags.to_string()),
+            ("CRAFT_MCP_DIR", launcher.to_str().unwrap().to_string()),
+        ]
+    };
+    let calls = [
+        ("agent_folders", serde_json::json!({})),
+        ("save_document", serde_json::json!({"path": elsewhere.join("a.designcraft").to_str().unwrap()})),
+        ("save_document", serde_json::json!({"path": agents.join("a.designcraft").to_str().unwrap()})),
+    ];
+
+    let settings_with = |consent: bool| {
+        let saved = serde_json::json!({"whenAppClosed": "headless", "readRoot": agents_s, "writeRoot": agents_s, "connectAgents": consent});
+        std::fs::write(settings.join("agents.json"), saved.to_string()).unwrap();
+    };
+    let (off, on) = (env("-AI-MCP"), env("AI-MCP"));
+    let off: Vec<(&str, &str)> = off.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let on: Vec<(&str, &str)> = on.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    for (consent, env) in [(false, &off), (true, &off), (false, &on)] {
+        settings_with(consent);
+        let (success, stderr, replies) = mcp_session_with(env, &[], &calls[..1]);
+        assert!(!success && replies.is_empty(), "served without roots (consent {consent}, {env:?}): {replies:?}");
+        assert!(stderr.contains("--automation-read-root") && stderr.contains("--automation-write-root"), "{stderr}");
+    }
+
+    let roots = ["--automation-read-root", agents_s, "--automation-write-root", agents_s];
+    let (success, stderr, replies) = mcp_session_with(&on, &roots, &calls);
+    assert!(success, "{stderr}");
+    let folders: serde_json::Value = serde_json::from_str(text(&replies[0])).unwrap();
+    assert!(folders["write_folder"].as_str().is_some_and(|f| f.ends_with("agents")), "with roots: {folders}");
+    assert_eq!(replies[1]["result"]["isError"], true, "saved outside the roots: {}", replies[1]);
+    assert_eq!(replies[2]["result"]["isError"], false, "{}", replies[2]);
+    assert!(agents.join("a.designcraft").exists() && !elsewhere.join("a.designcraft").exists());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// With only `--automation-read-root`, plain `mcp` refuses to start, even with the switch on and
+/// the app set to work headless in its agent folder: that folder doesn't fill the kind the command
+/// left out (rule 18).
+#[test]
+fn plain_mcp_with_one_root_refuses_to_start() {
+    let base = std::env::temp_dir().join(format!("dc-cli-one-root-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (settings, launcher, agents, work) = (base.join("settings"), base.join("mcp"), base.join("agents"), base.join("work"));
+    for dir in [&settings, &launcher, &agents, &work] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let agents_s = agents.to_str().unwrap();
+    std::fs::write(
+        settings.join("agents.json"),
+        serde_json::json!({"whenAppClosed": "headless", "readRoot": agents_s, "writeRoot": agents_s}).to_string(),
+    )
+    .unwrap();
+    let cli_path = env!("CARGO_BIN_EXE_designcraft-cli");
+    let apps = serde_json::json!({"version": 1, "apps": [{"id": "designcraft", "name": "DesignCraft", "command": cli_path, "args": ["mcp"]}]});
+    std::fs::write(launcher.join("apps.json"), apps.to_string()).unwrap();
+    let env = [("DESIGNCRAFT_CONFIG_DIR", settings.to_str().unwrap()), ("CRAFT_FLAGS", "AI-MCP"), ("CRAFT_MCP_DIR", launcher.to_str().unwrap())];
+    let calls = [("save_document", serde_json::json!({"path": agents.join("a.designcraft").to_str().unwrap()}))];
+    let (success, stderr, replies) = mcp_session_with(&env, &["--automation-read-root", work.to_str().unwrap()], &calls);
+    assert!(!success && replies.is_empty(), "served with one root: {replies:?}");
+    assert!(stderr.contains("--automation-write-root"), "{stderr}");
+    assert!(!agents.join("a.designcraft").exists());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// A headless session given a write root that holds the settings folder still can't write in it
+/// (the agent settings there choose the agent folders).
+#[test]
+fn headless_mcp_keeps_out_of_the_settings_folder() {
+    let base = std::env::temp_dir().join(format!("dc-cli-settings-guard-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let settings = base.join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    let base_s = base.to_str().unwrap();
+    let calls = [
+        ("save_document", serde_json::json!({"path": settings.join("agents.designcraft").to_str().unwrap()})),
+        ("save_document", serde_json::json!({"path": base.join("ok.designcraft").to_str().unwrap()})),
+    ];
+    let args = ["--headless", "--automation-read-root", base_s, "--automation-write-root", base_s];
+    let (success, stderr, replies) = mcp_session_with(&[("DESIGNCRAFT_CONFIG_DIR", settings.to_str().unwrap())], &args, &calls);
+    assert!(success, "{stderr}");
+    assert_eq!(replies[0]["result"]["isError"], true, "wrote into the settings folder: {}", replies[0]);
+    assert!(text(&replies[0]).contains("settings folder"), "{}", text(&replies[0]));
+    assert_eq!(replies[1]["result"]["isError"], false, "{}", replies[1]);
+    assert!(!settings.join("agents.designcraft").exists() && base.join("ok.designcraft").exists());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// `mcp --connect` needs no roots but refuses to start, without sending anything, when no window
+/// keeps agents to folders on that port: none publishes a connection (an app started with
+/// `--control` doesn't), or the window takes agents on another port. `--headless` and
+/// `--when-closed` don't mix; plain `mcp` without both roots refuses to start (rule 18).
+#[test]
+fn mcp_options_for_the_window() {
+    let base = std::env::temp_dir().join(format!("dc-cli-connect-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let connect = |settings: &std::path::Path| {
+        cli().args(["mcp", "--connect", &port]).env("DESIGNCRAFT_CONFIG_DIR", settings).stdin(Stdio::null()).output().unwrap()
+    };
+    let o = connect(&base);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && err.contains("no DesignCraft window takes agents") && err.contains("--control"), "{err}");
+    // The window publishes another port: the app on this one (started with `--control`) isn't used.
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let other_port = other.local_addr().unwrap().port();
+    std::fs::write(base.join("token"), "secret").unwrap();
+    // On Unix a token others could read is refused, as the window's own token file is owner-only.
+    #[cfg(unix)]
+    std::fs::set_permissions(base.join("token"), std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let connection = craft_control::agents::Connection::new(other_port, base.join("token"), "DesignCraft test");
+    craft_control::agents::write_connection(&base, &connection).unwrap();
+    let o = connect(&base);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && err.contains(&format!("port {other_port}, not {port}")), "{err}");
+    assert!(listener.accept().is_err(), "`mcp --connect` dialled an app that keeps agents inside no folders");
+    let _ = std::fs::remove_dir_all(&base);
+    for (args, needle) in [
+        (&["mcp", "--headless", "--when-closed", "launch"][..], "--headless"),
+        (&["mcp", "--when-closed", "sometimes"][..], "launch, headless or error"),
+        (&["mcp", "--connect", "7979", "--headless"][..], "--connect"),
+        (&["mcp", "--connect", "7979", "--when-closed", "error"][..], "--connect"),
+        (&["mcp", "--connect", "a port"][..], "expected the port"),
+        // Without a settings folder the window can't be found or started: an explicit choice that
+        // needs it is refused rather than turned into a headless session.
+        (&["mcp", "--when-closed", "error", "--automation-read-root", ".", "--automation-write-root", "."][..], "no settings folder"),
+        (&["mcp", "--when-closed", "launch", "--automation-read-root", ".", "--automation-write-root", "."][..], "no settings folder"),
+        (&["mcp", "--connect", "7979"][..], "no settings folder"),
+        // Rule 18: plain `mcp` needs both roots, whatever the window allows.
+        (&["mcp"][..], "--automation-write-root"),
+        (&["mcp", "--when-closed", "error"][..], "--automation-write-root"),
+        (&["mcp", "--headless"][..], "--automation-write-root"),
+        (&["mcp", "--sample"][..], "--automation-write-root"),
+        (&["mcp", "--headless", "--automation-read-root", "."][..], "--automation-write-root"),
+        (&["mcp", "--headless", "--automation-write-root", "."][..], "--automation-read-root"),
+    ] {
+        let o = cli().args(args).env("DESIGNCRAFT_CONFIG_DIR", "").stdin(Stdio::null()).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success() && err.contains(needle), "{args:?}: {err}");
+    }
+    // A `--sample` session is headless by choice, so a closed-app choice doesn't stop it.
+    let o = cli()
+        .args(["mcp", "--sample", "--when-closed", "error", "--automation-read-root", ".", "--automation-write-root", "."])
+        .env("DESIGNCRAFT_CONFIG_DIR", "")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
 #[test]
 fn mcp_automation_roots_confine_the_server() {
     let base = std::env::temp_dir().join(format!("dc-cli-roots-{}", std::process::id()));
@@ -500,19 +731,12 @@ fn mcp_automation_roots_confine_the_server() {
         assert!(!elsewhere.join(name).exists(), "{name} was written outside the write root");
     }
 
-    // A root left out grants none of its access.
-    let save = [("new_document", serde_json::json!({})), calls[2].clone()];
-    let (_, _, replies) = mcp_session(&[&read_flag], &save);
-    assert_eq!(replies[1]["result"]["isError"], true);
-    assert!(text(&replies[1]).contains("write authority is absent"), "{}", text(&replies[1]));
-    let (_, _, replies) = mcp_session(&["--automation-write-root", work_s], &calls[..1]);
-    assert_eq!(replies[0]["result"]["isError"], true);
-    assert!(text(&replies[0]).contains("read authority is absent"), "{}", text(&replies[0]));
-
-    // No flags: nothing is confined.
-    let (success, _, replies) = mcp_session(&[], &calls[1..2]);
-    assert!(success);
-    assert_eq!(replies[0]["result"]["isError"], false, "{}", replies[0]);
+    // One root or none, and no window to keep agents to its folders: no session at all (rule 18).
+    for args in [&[read_flag.as_str()][..], &["--automation-write-root", work_s][..], &[][..]] {
+        let (success, stderr, replies) = mcp_session(args, &calls[1..2]);
+        assert!(!success && replies.is_empty(), "{args:?} served: {replies:?}");
+        assert!(stderr.contains("--automation-read-root DIR and --automation-write-root DIR"), "{args:?}: {stderr}");
+    }
     let _ = std::fs::remove_dir_all(base);
 }
 
@@ -647,6 +871,236 @@ fn usage_lists_the_automation_root_flags() {
     let out = cli().arg("--help").output().unwrap();
     let usage = String::from_utf8_lossy(&out.stdout);
     assert!(usage.contains("--automation-read-root DIR") && usage.contains("--automation-write-root DIR"), "{usage}");
+}
+
+/// A fresh scratch folder for one of the "what a run wrote" tests.
+fn written_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("dc-cli-wrote-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Each line of a run's stdout, read as JSON.
+fn json_lines(stdout: &str) -> Vec<serde_json::Value> {
+    stdout.lines().map(|l| serde_json::from_str(l).expect("each line is JSON")).collect()
+}
+
+/// Every file a run writes is reported on stdout as one JSON line, where a `--cmd` result already
+/// goes, so a script can read what was written without merging in stderr (#1214). The lines meant
+/// for a person stay on stderr. A page export: one line per page, in order.
+#[test]
+fn files_written_are_reported_on_stdout_as_json() {
+    let dir = written_dir("files_written_are_reported_on_stdout_as_json");
+    let pages = dir.join("pages");
+    let out = cli().args(["run", "--sample", "--all-pages", pages.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines = json_lines(&stdout);
+    assert!(!lines.is_empty(), "a page export says what it wrote: {stdout:?}");
+    assert_eq!(lines.len(), std::fs::read_dir(&pages).unwrap().count(), "one line per file written");
+    for (n, line) in lines.iter().enumerate() {
+        let path = line["wrote"].as_str().expect("the path it wrote");
+        assert!(std::path::Path::new(path).is_file(), "{path} exists");
+        assert_eq!(path, pages.join(format!("page-{:03}.png", n + 1)).to_string_lossy(), "in page order");
+        assert!(line["width"].as_u64().is_some_and(|w| w > 0) && line["height"].as_u64().is_some_and(|h| h > 0), "{line}");
+    }
+
+    // The human lines are still on stderr, and nothing machine-readable is mixed into them.
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stderr.lines().filter(|l| l.starts_with("wrote ")).count(), lines.len());
+    assert!(!stderr.lines().any(|l| l.starts_with('{')), "stderr carries no JSON: {stderr:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A PDF export says the same, with what a PDF has to report.
+#[test]
+fn a_pdf_export_reports_its_pages_bytes_and_warnings() {
+    let dir = written_dir("a_pdf_export_reports_its_pages_bytes_and_warnings");
+    // A PDF export says the same, with what a PDF has to report.
+    let pdf = dir.join("out.pdf");
+    let out = cli().args(["run", "--sample", "--export", pdf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let line: serde_json::Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).expect("JSON");
+    assert_eq!(line["wrote"].as_str(), Some(pdf.to_string_lossy().as_ref()));
+    assert!(line["pages"].as_u64().is_some_and(|p| p > 0) && line["bytes"].as_u64().is_some_and(|b| b > 0), "{line}");
+    // `warnings` is an array whether the export reported any or not, as the documented shape of
+    // the line says: the result leaves it out when there are none.
+    assert!(line["warnings"].is_array(), "{line}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A deck and a saved document report in the same shape, with what each has to say.
+#[test]
+fn a_deck_and_a_saved_document_report_in_the_same_shape() {
+    let dir = written_dir("a_deck_and_a_saved_document_report_in_the_same_shape");
+    // A deck and a saved document report in the same shape, with what each has to say.
+    let pptx = dir.join("out.pptx");
+    let saved = dir.join("out.designcraft");
+    let out = cli().args(["run", "--sample", "--export", pptx.to_str().unwrap(), "--export", saved.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines = json_lines(&stdout);
+    assert_eq!(lines.len(), 2, "one line per file, in the order the exports were given: {stdout:?}");
+    assert_eq!(lines[0]["wrote"].as_str(), Some(pptx.to_string_lossy().as_ref()));
+    assert!(lines[0]["slides"].as_u64().is_some_and(|n| n > 0) && lines[0]["bytes"].as_u64().is_some_and(|b| b > 0), "{}", lines[0]);
+    assert!(lines[0]["warnings"].is_array(), "{}", lines[0]);
+    assert_eq!(lines[1]["wrote"].as_str(), Some(saved.to_string_lossy().as_ref()));
+    assert_eq!(lines[1]["saved"], serde_json::json!(true), "{}", lines[1]);
+    assert!(pptx.is_file() && saved.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `--cmd` that writes a file reports it as well, after its own result.
+#[test]
+fn a_cmd_that_writes_a_file_reports_it_after_its_result() {
+    let dir = written_dir("a_cmd_that_writes_a_file_reports_it_after_its_result");
+    // A --cmd that writes a file reports it as well: the command result is its own line, and the
+    // written file gets the same record an --export would have given it.
+    let cmd_pdf = dir.join("cmd.pdf");
+    let out = cli().args(["run", "--sample", "--cmd", &format!("file.exportPdf={{\"path\": {:?}}}", cmd_pdf.to_string_lossy())]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines = json_lines(&stdout);
+    assert_eq!(lines.len(), 2, "the command result, then what it wrote: {stdout:?}");
+    assert!(lines[0]["path"].is_string() && lines[0]["wrote"].is_null(), "the command's own result first: {}", lines[0]);
+    assert_eq!(lines[1]["wrote"].as_str(), Some(cmd_pdf.to_string_lossy().as_ref()), "{}", lines[1]);
+    assert!(lines[1]["bytes"].as_u64().is_some_and(|b| b > 0) && lines[1]["warnings"].is_array(), "{}", lines[1]);
+    assert!(cmd_pdf.is_file());
+    assert!(String::from_utf8_lossy(&out.stderr).lines().any(|l| l.starts_with("wrote ")), "and a human line on stderr");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A command that writes several files reports each of them.
+#[test]
+fn a_cmd_that_writes_several_files_reports_each() {
+    let dir = written_dir("a_cmd_that_writes_several_files_reports_each");
+    // A command that writes several files reports each of them. `file.package` writes a folder
+    // and answers with a list of paths, `links.copyTo` now names the files it copied as well --
+    // the run reports every file it writes, and a command the run cannot see the paths of is a
+    // command whose files go unreported.
+    for (cmd, dirname) in [("file.package", "pkg"), ("links.copyTo", "copied")] {
+        let target = dir.join(dirname);
+        let out = cli().args(["run", "--sample", "--cmd", &format!("{cmd}={{\"dir\": {:?}}}", target.to_string_lossy())]).output().unwrap();
+        assert!(out.status.success(), "{cmd}: {}", String::from_utf8_lossy(&out.stderr));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let lines = json_lines(&stdout);
+        let written: Vec<&serde_json::Value> = lines.iter().filter(|l| !l["wrote"].is_null()).collect();
+        assert!(!written.is_empty(), "{cmd} says what it wrote: {stdout:?}");
+        for line in &written {
+            let path = line["wrote"].as_str().expect("the path it wrote");
+            assert!(std::path::Path::new(path).is_file(), "{cmd}: {path} exists");
+        }
+        // One line per file the command named, and a human line for each on stderr.
+        let named = lines.iter().find(|l| l["files"].is_array()).map(|l| l["files"].as_array().unwrap().len());
+        assert_eq!(named, Some(written.len()), "{cmd}: one line per file it named: {stdout:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(stderr.lines().filter(|l| l.starts_with("wrote ")).count(), written.len(), "{cmd}: {stderr:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An export that runs a command for the file type reports bytes and warnings.
+#[test]
+fn exports_through_a_command_report_bytes_and_warnings() {
+    let dir = written_dir("exports_through_a_command_report_bytes_and_warnings");
+    // The last line shape: an export that runs a command for the file type (.html, .rtf, .txt,
+    // .idml, .epub). Those report bytes and the warnings the export gives -- an EPUB or HTML
+    // export says what it left out -- and nothing else.
+    // `.rtf` and `.txt` go through `file.exportText`, which needs a text target ("edit text or
+    // select a text frame"), so they are not reachable from a bare `run --sample`.
+    for name in ["out.html", "out.idml", "out.epub"] {
+        let file = dir.join(name);
+        let out = cli().args(["run", "--sample", "--export", file.to_str().unwrap()]).output().unwrap();
+        assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let line: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| panic!("{name}: {stdout:?}: {e}"));
+        assert_eq!(line["wrote"].as_str(), Some(file.to_string_lossy().as_ref()), "{name}: {line}");
+        assert!(line["bytes"].as_u64().is_some_and(|b| b > 0), "{name}: {line}");
+        // `warnings` is an array whichever way the command answers: the HTML and EPUB exports
+        // report what they left out, the text export reports nothing at all.
+        assert!(line["warnings"].is_array(), "{name}: {line}");
+        assert!(file.is_file(), "{name} exists");
+        // And the human line is still the one on stderr.
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.lines().any(|l| l.starts_with("wrote ")), "{name}: {stderr:?}");
+        assert!(!stderr.lines().any(|l| l.starts_with('{')), "{name}: stderr carries no JSON: {stderr:?}");
+    }
+
+    // An EPUB or HTML export goes through its command, whose result can carry warnings: the line
+    // keeps them, as the PDF and deck lines do.
+    let epub = dir.join("out.epub");
+    let out = cli().args(["run", "--sample", "--export", epub.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let line: serde_json::Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).expect("JSON");
+    assert_eq!(line["wrote"].as_str(), Some(epub.to_string_lossy().as_ref()));
+    assert!(line["bytes"].as_u64().is_some_and(|b| b > 0) && line["warnings"].is_array(), "{line}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A command that writes a folder reports every file in it; one that writes nothing, only its result.
+#[test]
+fn a_folder_and_a_cmd_that_writes_nothing_report_as_they_should() {
+    let dir = written_dir("a_folder_and_a_cmd_that_writes_nothing_report_as_they_should");
+    // A command that writes a whole folder answers with the files it wrote, not one path, and
+    // every one of them is reported.
+    let pkg = dir.join("pkg");
+    let out = cli().args(["run", "--sample", "--cmd", &format!("file.package={{\"dir\": {:?}}}", pkg.to_string_lossy())]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines = json_lines(&stdout);
+    let (results, written): (Vec<_>, Vec<_>) = lines.iter().partition(|l| l["wrote"].is_null());
+    assert_eq!(results.len(), 1, "the command's own result: {stdout:?}");
+    let files = results[0]["files"].as_array().expect("the files it wrote");
+    assert!(files.len() > 1, "the sample packages several files: {}", results[0]["files"]);
+    assert_eq!(written.len(), files.len(), "one record per file written: {stdout:?}");
+    for (record, file) in written.iter().zip(files) {
+        assert_eq!(record["wrote"], *file, "in the order the command reports them");
+        assert!(std::path::Path::new(file.as_str().unwrap_or("")).is_file(), "{file} exists");
+    }
+
+    // A --cmd that writes nothing still reports only its result.
+    let out = cli().args(["run", "--sample", "--cmd", "document.list"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(stdout.lines().count(), 1, "{stdout:?}");
+    assert!(!stdout.contains("wrote"), "{stdout:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `file.exportBatch` only names files it wrote when it was given a `dir` and not a `dryRun`.
+#[test]
+fn an_export_batch_reports_only_the_files_it_wrote() {
+    let dir = written_dir("an_export_batch_reports_only_the_files_it_wrote");
+    let job = r#""job":{"versions":[{"name":"P","format":"pdf"}]}"#;
+    // A dry run plans the files, and without `dir` the bytes come back inline: nothing is written.
+    let to_dir = dir.join("out");
+    let cases = [
+        (format!("file.exportBatch={{{job},\"dryRun\":true}}"), false),
+        (format!("file.exportBatch={{{job}}}"), false),
+        (format!("file.exportBatch={{{job},\"dir\":{:?}}}", to_dir.to_string_lossy()), true),
+    ];
+    for (cmd, writes) in cases {
+        let out = cli().args(["run", "--sample", "--cmd", &cmd]).output().unwrap();
+        assert!(out.status.success(), "{cmd}: {}", String::from_utf8_lossy(&out.stderr));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let lines = json_lines(&stdout);
+        let written: Vec<&serde_json::Value> = lines.iter().filter(|l| !l["wrote"].is_null()).collect();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let human = stderr.lines().filter(|l| l.starts_with("wrote ")).count();
+        if writes {
+            assert!(!written.is_empty(), "{cmd}: {stdout:?}");
+            assert_eq!(human, written.len(), "{cmd}: {stderr:?}");
+            for line in written {
+                assert!(std::path::Path::new(line["wrote"].as_str().unwrap()).is_file(), "{cmd}: {line}");
+            }
+        } else {
+            assert!(written.is_empty(), "{cmd}: nothing was written: {stdout:?}");
+            assert_eq!(human, 0, "{cmd}: {stderr:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Width and height from a PNG's IHDR chunk.

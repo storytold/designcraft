@@ -76,8 +76,8 @@ fn is_container(s: &Session) -> std::result::Result<(), String> {
 /// Lay out every container (called after each edit). Spreads without one aren't copied.
 pub(crate) fn sync(d: &mut Document) {
     for sp in d.spreads.iter_mut().chain(d.parents.iter_mut()) {
-        if sp.items.iter().any(|i| designcraft_doc::flex::contains_flex(i)) {
-            designcraft_doc::flex::layout_all(&mut Arc::make_mut(sp).items);
+        if sp.items.has_any(designcraft_doc::ItemFlags::FLEX) {
+            designcraft_doc::flex::layout_spread_items(&mut Arc::make_mut(sp).items);
         }
     }
 }

@@ -16,6 +16,7 @@ testing = []
 craft-mime = { workspace = true }
 craft-print = { workspace = true }
 craft-docpath = { workspace = true }
+craft-proof = { workspace = true }
 designcraft-images = { workspace = true }
 designcraft-geom = { workspace = true }
 designcraft-color = { workspace = true }
@@ -53,8 +54,12 @@ tempfile = { workspace = true }
 same-file = { workspace = true }
 
 [dev-dependencies]
+craft-xls = { workspace = true, features = ["test-support"] }
 designcraft-fonts = { workspace = true, features = ["testing"] }
+# Writes password-protected PDFs for the placing tests.
+craft-pdf = { workspace = true, features = ["cos"] }
 zip = { workspace = true }
+image = { workspace = true, features = ["png"] }
 hayro-syntax = "0.7.2"
 hayro-interpret = { version = "0.7.0", default-features = false, features = ["embed-fonts"] }
 hayro-cmap = "0.1"

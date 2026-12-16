@@ -7,24 +7,25 @@ use crate::PdfError;
 
 pub(crate) use craft_prepress::pdfx1a::PageGraphics;
 
-/// RGB process colour into the output intent's CMYK with black point compensation, for PDF/X-1a
-/// when the colour settings ask for it. The flattener converts the RGB left in the print file
-/// without black point compensation, so this is made only when it is on: otherwise the export
-/// stays the flattener's. Relative colorimetric, as the flattener converts.
+/// RGB process colour into the output intent's CMYK with the colour settings' rendering intent
+/// and black point compensation, for PDF/X-1a. The flattener converts the RGB left in the print
+/// file relative colorimetric without black point compensation, so this is made only for other
+/// settings: otherwise the export stays the flattener's.
 pub(crate) struct ProcessConversion(std::sync::Arc<craft_cms::Transform>);
 
 impl ProcessConversion {
-    /// Into CMYK profile `icc` with black point compensation `bpc`; `None` without it, or when
-    /// the profile isn't a CMYK profile craft-cms converts into (the flattener then converts).
-    pub(crate) fn new(icc: &[u8], bpc: bool) -> Option<Self> {
-        if !bpc {
+    /// Into CMYK profile `icc` with `intent` and black point compensation `bpc`; `None` for
+    /// relative colorimetric without it, or when the profile isn't a CMYK profile craft-cms
+    /// converts into (the flattener then converts).
+    pub(crate) fn new(icc: &[u8], intent: designcraft_color::cms::Intent, bpc: bool) -> Option<Self> {
+        if matches!(intent, designcraft_color::cms::Intent::RelativeColorimetric) && !bpc {
             return None;
         }
         let profile = craft_cms::Profile::parse(icc).ok()?;
         if profile.color_space != craft_cms::ColorSpace::Cmyk {
             return None;
         }
-        let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc, precise_float: false };
+        let opts = craft_cms::TransformOptions { intent: intent.into(), bpc, precise_float: false };
         craft_cms::cached(craft_cms::builtin::srgb(), &profile, opts).ok().map(Self)
     }
 
