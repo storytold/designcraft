@@ -869,6 +869,54 @@ mod tests {
         assert!(r["warnings"].to_string().contains("Gone"), "{r}");
     }
 
+    /// A damaged record after the paths in a PSD's image resources leaves the paths before it
+    /// readable.
+    #[test]
+    fn a_damaged_resource_after_the_saved_paths_keeps_them() {
+        let mut data = psd_with_paths(&[("Leg", &[[8.0 / 64.0, 0.0, 20.0 / 64.0, 1.0]])], Some("Leg"));
+        // The section's length is at 30, after the 26-byte header and the empty colour mode data.
+        let len = u32::from_be_bytes([data[30], data[31], data[32], data[33]]) as usize;
+        // A record that claims more data than the section holds.
+        let mut junk = b"8BIM".to_vec();
+        junk.extend(1005u16.to_be_bytes());
+        junk.extend([0, 0]);
+        junk.extend(1000u32.to_be_bytes());
+        let added = junk.len() as u32;
+        data.splice(34 + len..34 + len, junk);
+        data[30..34].copy_from_slice(&(len as u32 + added).to_be_bytes());
+        let (mut s, image, story) = page(&data, [150.0, 120.0, 178.0, 170.0]);
+        let r = s.execute("object.textWrap", &json!({"ids": [image], "contour": "photoshopPath"})).unwrap();
+        assert_eq!(r["warnings"], json!([]), "{r}");
+        assert!(!overset(&s, story), "the leg is followed");
+    }
+
+    /// An Image Path contour on a linked image whose bytes aren't in memory (a missing file)
+    /// follows the frame, and the command says the image isn't loaded.
+    #[test]
+    fn an_image_path_on_a_linked_image_that_is_not_loaded_says_so() {
+        let data = psd_with_paths(&[("Wide", &[[0.0, 0.0, 1.0, 1.0]])], None);
+        let (mut s, image, _) = page(&data, [150.0, 120.0, 178.0, 170.0]);
+        let id = designcraft_doc::ItemId(image.as_u64().unwrap());
+        let asset = s.doc().unwrap().doc.item(id).and_then(|it| it.graphic()).unwrap().asset;
+        let source = designcraft_doc::LinkedSource {
+            path: "/nonexistent/missing.psd".into(),
+            relative: None,
+            document: None,
+            len: data.len() as u64,
+            fingerprint: None,
+            hash: None,
+        };
+        s.edit(|d, _| {
+            let mut a = (**d.assets.get(&asset).unwrap()).clone();
+            a.data = AssetData::linked(source.clone());
+            d.assets.insert(asset, Arc::new(a));
+            Ok(())
+        })
+        .unwrap();
+        let r = s.execute("object.textWrap", &json!({"ids": [image], "contour": "photoshopPath"})).unwrap();
+        assert!(r["warnings"].to_string().contains("isn't loaded"), "{r}");
+    }
+
     /// A path name edits only the Image Path wraps of the selection: another object's custom
     /// boundary stays.
     #[test]

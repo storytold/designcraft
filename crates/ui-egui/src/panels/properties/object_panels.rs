@@ -715,8 +715,8 @@ mod framework {
             // panel shows only the first item's state.
             // The warning this list last put in the status bar goes once a path edit has none.
             let said_id = egui::Id::unique("wrap-image-path-warning");
-            if let Ok(r) = app.run("object.textWrap", json!({ "contourPath": p })) {
-                let warnings: Vec<&str> = r.get("warnings").and_then(|w| w.as_array()).into_iter().flatten().filter_map(|w| w.as_str()).collect();
+            if app.run("object.textWrap", json!({ "contourPath": p })).is_ok() {
+                let warnings = wrap_path_warnings(app);
                 if warnings.is_empty() {
                     let said = ui.data_mut(|d| d.remove_temp::<String>(said_id));
                     if said.is_some_and(|s| s == app.ui.status) {
@@ -746,8 +746,32 @@ mod framework {
         let shown = opts.iter().find(|o| o.0 == cur).map_or(cur, |o| o.1);
         let id = cid(ui, ("wrap-choice", key));
         if let Some(v) = choice(ui, Some(at), id, &name, held, &choices, Some(crate::i18n::tr(&lang, shown))) {
-            let _ = app.run("object.textWrap", json!({ key: v }));
+            // Choosing Image Path may leave the wrap on the frame: the status bar says why.
+            if app.run("object.textWrap", json!({ key: v })).is_ok() {
+                let warnings = wrap_path_warnings(app);
+                if !warnings.is_empty() {
+                    app.status(warnings.join(" "));
+                }
+            }
         }
+    }
+
+    /// Why the selected images' Image Path wraps follow the frame, in the interface language, as
+    /// `object.textWrap` reports it in `warnings` (English): one text for each distinct reason.
+    fn wrap_path_warnings(app: &DesignApp) -> Vec<String> {
+        let Some(st) = app.session.active() else { return Vec::new() };
+        let mut texts: Vec<String> = Vec::new();
+        for id in &st.selection.items {
+            let Some(g) = st.doc.item(*id).and_then(|it| it.graphic().map(|g| (it, g))) else { continue };
+            let wrap = if st.selection.content { &g.1.wrap } else { &g.0.wrap };
+            if let Some(f) = st.doc.image_path_fallback(g.1.asset, wrap) {
+                let text = f.fill(crate::i18n::tr(&app.ui.language, f.message()));
+                if !texts.contains(&text) {
+                    texts.push(text);
+                }
+            }
+        }
+        texts
     }
 
     pub(super) fn pathfinder_row(app: &mut DesignApp, ui: &mut Ui) {

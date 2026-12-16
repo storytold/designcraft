@@ -11,9 +11,13 @@ pub(super) fn text_wrap(w: &El) -> TextWrap {
         side: names::wrap_side_in(model.side().unwrap_or("BothSides")),
         contour: names::contour_type_in(model.contour_type().unwrap_or("SameAsClipping")),
         inside_edges: w.find("ContourOption").and_then(|c| c.get("IncludeInsideEdges")) == Some("true"),
-        contour_path: w.find("ContourOption").and_then(|c| c.get("ContourPathName")).unwrap_or_default().into(),
         ..TextWrap::default()
     };
+    // The name is a saved path's only for an Image Path contour: for Alpha Channel it names the
+    // channel, and `$ID/` stands for no name (the clipping path).
+    if tw.contour == designcraft_doc::ContourType::PhotoshopPath {
+        tw.contour_path = w.find("ContourOption").and_then(|c| c.get("ContourPathName")).filter(|n| *n != "$ID/").unwrap_or_default().into();
+    }
     if let Some(offsets) = model.offsets() {
         tw.offsets = offsets;
     }

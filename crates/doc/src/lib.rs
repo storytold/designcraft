@@ -947,6 +947,9 @@ pub enum OutlineKind {
 pub enum PathFallback {
     /// The image's paths can't be read; the reason, in English.
     Unreadable(String),
+    /// The image is a linked file whose bytes aren't in memory (missing, or too large to keep),
+    /// so its paths haven't been read.
+    NotLoaded,
     /// The image has no saved paths.
     NoPaths,
     /// No saved path has this name.
@@ -963,6 +966,7 @@ impl PathFallback {
     pub fn message(&self) -> &'static str {
         match self {
             PathFallback::Unreadable(_) => "The image's paths can't be read ({reason}). Text wraps around the frame.",
+            PathFallback::NotLoaded => "The linked image isn't loaded, so its paths can't be read. Text wraps around the frame.",
             PathFallback::NoPaths => "The image has no saved paths. Text wraps around the frame.",
             PathFallback::NoPathNamed(_) => "The image has no path named “{name}”. Text wraps around the frame.",
             PathFallback::NotClosed(_) => "The path “{name}” has no closed shape. Text wraps around the frame.",
@@ -974,7 +978,7 @@ impl PathFallback {
     pub fn fill(&self, text: &str) -> String {
         match self {
             PathFallback::Unreadable(reason) => text.replace("{reason}", reason),
-            PathFallback::NoPaths => text.to_owned(),
+            PathFallback::NotLoaded | PathFallback::NoPaths => text.to_owned(),
             PathFallback::NoPathNamed(name) | PathFallback::NotClosed(name) | PathFallback::TooComplex(name) => text.replace("{name}", name),
         }
     }
@@ -1511,17 +1515,20 @@ impl Document {
     }
 
     /// An Image Path contour `wrap` around a placed `asset`: why it follows the frame instead of
-    /// a path saved in the image, when it does. None for other wraps, for a wrap with a custom
-    /// boundary (it follows that), and for a raster image the engine hasn't read yet (a linked
-    /// file not loaded).
+    /// a path saved in the image, when it does. None for other wraps and for a wrap with a custom
+    /// boundary (it follows that). A linked raster image whose bytes aren't in memory is
+    /// [`PathFallback::NotLoaded`]: its paths are read once the bytes are loaded.
     pub fn image_path_fallback(&self, asset: AssetId, wrap: &TextWrap) -> Option<PathFallback> {
         if wrap.path.is_some() || !matches!(wrap.traced(), Some((OutlineKind::Path(_), _))) {
             return None;
         }
         match self.wrap_outline(asset, wrap) {
             Some(o) => o.fallback.clone(),
-            // Only raster images are read for paths.
-            None => self.assets.get(&asset).is_none_or(|a| !a.is_raster()).then_some(PathFallback::NoPaths),
+            None => match self.assets.get(&asset) {
+                // Only raster images are read for paths.
+                Some(a) if a.is_raster() => (a.data.is_linked() && a.data.resident().is_none()).then_some(PathFallback::NotLoaded),
+                _ => Some(PathFallback::NoPaths),
+            },
         }
     }
 
