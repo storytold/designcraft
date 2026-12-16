@@ -128,6 +128,22 @@ impl<'r> Importer<'r> {
                 a.strikethrough_tint = tint;
             }
         }
+        // Schema form (#4080): strikethrough options are `StrikeThrough*` attributes and
+        // `StrikeThroughColor` is a `<Properties>` child; the shared model reads the older
+        // `StrikeThru*` spellings, so fill any gaps from the schema spellings here.
+        if a.strikethrough_weight.is_none() {
+            a.strikethrough_weight = e.get("StrikeThroughWeight").and_then(|v| v.parse().ok()).map(Some);
+        }
+        if a.strikethrough_offset.is_none() {
+            a.strikethrough_offset = e.get("StrikeThroughOffset").and_then(|v| v.parse().ok()).map(Some);
+        }
+        if a.strikethrough_tint.is_none() {
+            a.strikethrough_tint = tint(e.get("StrikeThroughTint").and_then(|v| v.parse().ok()));
+        }
+        if a.strikethrough_color.is_none() {
+            a.strikethrough_color =
+                e.prop("StrikeThroughColor").map(|r| if r.trim() == "Text Color" { String::new() } else { self.swatch_ref(r.trim()) });
+        }
         read_otf_features(e, &mut a);
         a.glyph_form = special.glyph_form;
         a.no_break = special.no_break;
