@@ -2857,13 +2857,18 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
         None => None,
     };
     let invert = p.get("invert").and_then(Value::as_bool);
-    let content = match p.get("content").and_then(Value::as_bool) {
+    let given = p.get("content").and_then(Value::as_bool);
+    let content = match given {
         Some(c) => c,
         None => p.get("ids").is_none() && p.get("id").is_none() && s.doc()?.selection.content,
     };
+    // With the selection's content flag deciding, a graphic that doesn't wrap stands for its
+    // frame's wrap when that wraps: the wrap the canvas edits and the Text Wrap panel shows.
+    let selected_graphic = given.is_none() && content;
     // Whether the item's wrap outline may have changed: anything but Invert and Wrap To.
     let apply = move |i: &mut Item| -> bool {
         let plain = i.graphic().is_none();
+        let content = content && !(selected_graphic && i.wrap_edit_target(true) == Some(false));
         let w = match &mut i.content {
             Content::Graphic(g) if content => &mut g.wrap,
             _ => &mut i.wrap,
