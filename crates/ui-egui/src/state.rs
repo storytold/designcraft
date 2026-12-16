@@ -165,6 +165,10 @@ pub struct PdfExportSettings {
     pub mono_downsample: String,
     pub mono_ppi: String,
     pub mono_above: String,
+    /// Output › Color Conversion: `none`, `destination` or `preserveNumbers`.
+    pub color_conversion: String,
+    /// Output › Destination: a CMYK profile name; empty = the working CMYK.
+    pub destination: String,
     /// Transparency flattener preset (`""` = none, `high`, `medium`, `low`).
     pub flatten: String,
     /// Whether `flatten` was explicitly chosen (so `""` keeps live transparency rather than
@@ -203,6 +207,8 @@ impl Default for PdfExportSettings {
             mono_downsample: "bicubic".into(),
             mono_ppi: "1200".into(),
             mono_above: "1800".into(),
+            color_conversion: "none".into(),
+            destination: String::new(),
             flatten: "".into(),
             flatten_chosen: false,
             spreads: false,
@@ -321,6 +327,8 @@ pub struct UiState {
     /// The Color Picker's component (its radio button, as `PickComp::key`: `h`, `s`, `b`, `l`,
     /// `la`, `lb`, `r`, `g`, `bl`), kept between openings and sessions, as Photoshop's picker is.
     pub color_picker_component: String,
+    /// The Color panel shows the colour wheel under its channels instead of the spectrum.
+    pub color_panel_wheel: bool,
     /// Preferences › General › Interface Language: supported codes are listed in `i18n::LANGUAGES`.
     pub language: String,
     /// Edit › Transparency Flattener Presets: "" (none), "high", "medium" or "low" for PDF export.
@@ -416,6 +424,14 @@ pub struct UiState {
     pub ref_point: u8,
     /// Align To target (`selection`, `keyObject`, `margins`, `page`, `spread`).
     pub align_to: String,
+    /// Align › Distribute Spacing › Use Spacing: the gap between objects is `spacing`.
+    pub use_spacing: bool,
+    /// Distribute Spacing › Use Spacing's value, in points.
+    pub spacing: f64,
+    /// Align › Distribute Objects › Use Spacing: the chosen edges or centres are `object_spacing` apart.
+    pub use_object_spacing: bool,
+    /// Distribute Objects › Use Spacing's value, in points.
+    pub object_spacing: f64,
     /// Properties > Text Style tab: 0 = Paragraph Styles, 1 = Character Styles.
     pub text_style_tab: u8,
     /// View › Grids & Guides › Lock Guides: ruler guides can't be dragged.
@@ -501,6 +517,7 @@ impl Default for UiState {
             story_editor_style_width: story_editor::STYLE_COLUMN_WIDTH,
             story_editor_paragraph_marks: false,
             color_picker_component: "r".into(),
+            color_panel_wheel: false,
             scripts: vec![
                 ("Number the pages".into(), "# A page-number frame at the bottom of the current page.\nframe.create {\"rect\": [288, 740, 324, 760], \"content\": \"text\", \"text\": \"\"}\ntext.select {\"story\": \"$0.story\", \"anchor\": 0, \"focus\": 0}\ntext.insert {\"text\": \"\\ue000\", \"raw\": true}".into()),
                 ("Two-column grid".into(), "# Four text frames in a 2 × 2 grid.\nframe.grid {\"rect\": [36, 36, 576, 756], \"cols\": 2, \"rows\": 2, \"gutter\": 12}".into()),
@@ -555,6 +572,10 @@ impl Default for UiState {
             new_document_preview: false,
             ref_point: 0,
             align_to: "selection".into(),
+            use_spacing: false,
+            spacing: 0.0,
+            use_object_spacing: false,
+            object_spacing: 0.0,
             text_style_tab: 0,
             guides_locked: false,
             smart_guides: true,
@@ -630,9 +651,15 @@ pub struct Shown {
     pub origin: Point,
     pub zoom: f64,
     pub size: (f32, f32),
-    /// [`designcraft_render::images::generation`] when rendered: images decoded since are
-    /// drawn by rendering again.
+    /// [`designcraft_render::images::generation`] when rendered.
     pub images: u64,
+    /// The render drew images still decoding (or stand-ins for them): it is rendered again once
+    /// the generation moves past [`Shown::images`]. A render with every image drawn is kept, so
+    /// decodes for other views (the Pages panel's thumbnails) don't render the canvas again.
+    pub images_pending: bool,
+    /// [`designcraft_doc::asset_data::link_generation`] when rendered: a linked file found again
+    /// replaces the proxy drawn for it.
+    pub links: u64,
 }
 
 impl CanvasCache {

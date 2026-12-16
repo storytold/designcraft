@@ -341,7 +341,8 @@ struct Importer<'r> {
     indesign_creator: bool,
     /// Tab lists [`TabStop::sanitized_list`] had to repair (an import warning).
     repaired_tab_lists: usize,
-    toc: Option<designcraft_doc::Toc>,
+    tocs: Vec<designcraft_doc::Toc>,
+    toc_styles: Vec<designcraft_doc::TocStyle>,
 }
 
 impl<'r> Importer<'r> {
@@ -442,7 +443,8 @@ impl<'r> Importer<'r> {
             modified: None,
             indesign_creator: false,
             repaired_tab_lists: 0,
-            toc: None,
+            tocs: Vec::new(),
+            toc_styles: Vec::new(),
         }
     }
 
@@ -692,7 +694,7 @@ impl<'r> Importer<'r> {
             self.stories.insert(id, story);
         }
         self.attach_endnotes();
-        self.toc = self.toc_of(top);
+        (self.toc_styles, self.tocs) = self.tocs_of(top);
         self.place_index_xrefs();
         // Cross-references point at their hyperlink's destination.
         for h in top_els_of(top, TopKind::Hyperlink) {
@@ -956,7 +958,8 @@ impl<'r> Importer<'r> {
             bookmarks: vec![],
             user_words: vec![],
             hyphenation_exceptions: vec![],
-            toc: self.toc.take(),
+            tocs: std::mem::take(&mut self.tocs),
+            toc_styles: std::mem::take(&mut self.toc_styles),
             text_variables: self.text_vars.take().unwrap_or_else(designcraft_doc::vars::defaults),
             footnote_options: std::mem::take(&mut self.footnote_options),
             xref_formats: std::mem::take(&mut self.xref_formats),
