@@ -410,9 +410,10 @@ fn partial_commit_invalidates_checkpoint_and_reports_completed_prefix() -> TestR
     assert_eq!(read(&f, "toc")?.page_count(), 2);
     assert_eq!(read(&f, "head")?.page_number(0), 2);
     assert!(f.s.book.as_ref().ok_or("Book")?.toc_state.is_none());
+    assert!(f.s.book.as_ref().ok_or("Book")?.numbering_needs_update, "a chapter was renumbered, so the Book owes Update Numbering");
     assert!(!fresh(&mut f)?);
     let manifest: Book = serde_json::from_slice(&std::fs::read(f.s.book.as_ref().ok_or("Book")?.path.clone())?)?;
-    assert!(manifest.toc_state.is_none());
+    assert!(manifest.toc_state.is_none() && manifest.numbering_needs_update);
     Ok(())
 }
 
@@ -814,5 +815,39 @@ fn refresh_asks_before_rewriting_a_chapter_outside_the_book_folder() -> TestResu
     assert_eq!(std::fs::read(&mine)?, before, "a refused refresh rewrote the chapter outside the book's folder");
     f.s.execute("book.refreshToc", &json!({"allowOutside": true}))?;
     assert!(fresh(&mut f)?);
+    Ok(())
+}
+
+#[test]
+fn a_book_that_cannot_be_read_is_not_reported_as_having_a_toc() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let mut d = toc_document(160.0, 140.0, false, "\t");
+    d.tocs.clear();
+    let mut f = BookFixture::new(root.path(), "unreadable", vec![("toc", d), ("head", chapter("Head", 1, 1)?)])?;
+    close(&mut f)?;
+    std::fs::remove_file(f.dir.join("head.designcraft"))?;
+    let result = f.s.execute("book.tocFreshness", &json!({}))?;
+    assert_eq!(result["configured"], false, "{result}");
+    assert_eq!(result["fresh"], false, "{result}");
+    assert!(result["reason"].is_string(), "{result}");
+    Ok(())
+}
+
+#[test]
+fn a_copied_book_keeps_its_freshness_checkpoint() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let mut f = BookFixture::new(root.path(), "original", vec![("toc", toc_document(160.0, 140.0, true, "\t")), ("head", chapter("Head", 2, 1)?)])?;
+    close(&mut f)?;
+    f.s.execute("book.refreshToc", &json!({}))?;
+    assert!(fresh(&mut f)?);
+    let copy = root.path().join("copied");
+    std::fs::create_dir_all(&copy)?;
+    for entry in std::fs::read_dir(&f.dir)? {
+        let entry = entry?;
+        std::fs::copy(entry.path(), copy.join(entry.file_name()))?;
+    }
+    f.s.execute("book.close", &json!({}))?;
+    f.s.execute("book.open", &json!({"path": copy.join("test.dcbook")}))?;
+    assert!(fresh(&mut f)?, "{}", f.s.execute("book.tocFreshness", &json!({}))?);
     Ok(())
 }

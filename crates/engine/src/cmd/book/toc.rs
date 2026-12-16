@@ -99,6 +99,8 @@ fn outside_consent(s: &Session, command: &str, p: &Value) -> Result<()> {
 }
 
 struct Chapter {
+    /// As the manifest stores it: the freshness checkpoint names chapters by it, not by their location on this computer.
+    name: String,
     path: String,
     identity: PathBuf,
     bytes: Vec<u8>,
@@ -143,7 +145,7 @@ impl Snapshot {
         let live = if let Some((_, selection)) = &candidate {
             let st = s.doc()?;
             let path = st.path.as_ref().ok_or_else(|| bad(REFRESH, "Save this document before creating an Entire Book Table of Contents."))?;
-            identity(path).map_err(|_| bad(REFRESH, "Save this document before creating an Entire Book Table of Contents."))?;
+            identity(path).map_err(|e| bad(REFRESH, format!("Can't find this document's file to create an Entire Book Table of Contents: {e}")))?;
             super::active_member(s)?;
             Some(Live { uid: st.uid, revision: st.revision, original: st.doc.clone(), selection: selection.clone() })
         } else {
@@ -166,7 +168,7 @@ impl Snapshot {
         let mut by_identity = HashMap::new();
         let mut toc_identity = None;
         let mut total = 0u64;
-        for path in chapters(&book)? {
+        for (path, name) in chapters(&book)?.into_iter().zip(&book.documents) {
             let id = identity(&path)?;
             if by_identity.insert(id.clone(), chapters_out.len()).is_some() {
                 return Err(bad(REFRESH, format!("duplicate Book chapter: {path}")));
@@ -211,7 +213,7 @@ impl Snapshot {
                     "multiple Entire Book tables of contents in one book are not supported; change the scope of the others to Current Document",
                 ));
             }
-            chapters_out.push(Chapter { path, identity: id, bytes, original, doc, _fonts: fonts });
+            chapters_out.push(Chapter { name: name.clone(), path, identity: id, bytes, original, doc, _fonts: fonts });
         }
         let toc_identity = toc_identity
             .ok_or_else(|| bad(REFRESH, "configure and save an Entire Book TOC in a Book document first; Current Document TOCs are not converted"))?;
@@ -251,7 +253,7 @@ impl Snapshot {
         let toc = self.toc()?;
         let mut collector = super::super::toc::BookCollector::new(&toc.entries)?;
         for chapter in &self.chapters {
-            collector.visit(&chapter.identity.to_string_lossy(), &chapter.doc)?;
+            collector.visit(&chapter.name, &chapter.doc)?;
         }
         collector.finish()
     }
@@ -265,7 +267,7 @@ impl Snapshot {
             object.remove("rev");
         }
         let state = json!({"version":1,"chapters":self.chapters.iter().map(|c|json!({
-            "identity":c.identity,"pages":c.doc.page_count(),"labels":(0..c.doc.page_count()).map(|i|c.doc.page_name(i)).collect::<Vec<_>>(),
+            "name":c.name,"pages":c.doc.page_count(),"labels":(0..c.doc.page_count()).map(|i|c.doc.page_name(i)).collect::<Vec<_>>(),
             "sections":c.doc.sections,"chapterLabel":c.doc.chapter_label()
         })).collect::<Vec<_>>(),"headings":self.found()?,"definition":toc,"story":normalized_story,"styles":d.styles,
         "frames":story.frames.iter().map(|id|json!({"item":d.item(*id),"page":d.page_of_item(*id),
@@ -455,6 +457,9 @@ impl Prepared {
         snapshot.verify(s)?;
         let mut book = snapshot.book.clone();
         book.toc_state = None;
+        // A write that fails partway leaves some chapters renumbered, so the numbering is owed from here on; only the
+        // final manifest, written once every chapter is saved, says otherwise.
+        book.numbering_needs_update = true;
         // Against the manifest this snapshot verified, so a style source another session saved since is kept.
         let invalidated = save_unless_changed(&book, &snapshot.book_bytes)?;
         s.book = Some(book.clone());
@@ -535,9 +540,10 @@ pub(super) fn active(s: &mut Session, params: Option<&Value>, consent: &Value, a
     if st.interaction.is_some() {
         return Err(bad(REFRESH, "Finish or cancel the current interaction before generating or updating an Entire Book Table of Contents."));
     }
-    if st.path.as_ref().is_none_or(|p| identity(p).is_err()) {
+    let Some(path) = st.path.as_ref() else {
         return Err(bad(REFRESH, "Save this document before creating an Entire Book Table of Contents."));
-    }
+    };
+    identity(path).map_err(|e| bad(REFRESH, format!("Can't find this document's file to create an Entire Book Table of Contents: {e}")))?;
     // An IDML file reloads its table as a Current Document one, so freshness could never describe it.
     if st.path.as_deref().is_some_and(|p| p.to_lowercase().ends_with(".idml")) {
         return Err(bad(REFRESH, "An IDML chapter can't hold the Entire Book Table of Contents. Save the chapter in the native format first."));
@@ -627,7 +633,10 @@ pub(super) fn refresh(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn freshness(s: &Session) -> Value {
     match configured(s) {
         Ok(false) => json!({"configured":false,"fresh":true}),
-        Err(e) => json!({"configured":true,"fresh":false,"reason":e.to_string()}),
+        // Whether there is an Entire Book table is not known: a chapter can't be read, or the Book is over a limit.
+        Err(e) => {
+            json!({"configured":false,"fresh":false,"reason":format!("The Book could not be checked for an Entire Book Table of Contents: {e}")})
+        }
         Ok(true) => match Snapshot::load(s, false).and_then(|mut snapshot| snapshot.check_fresh(s)) {
             Ok(()) => json!({"configured":true,"fresh":true}),
             Err(e) => json!({"configured":true,"fresh":false,"reason":e.to_string()}),
@@ -640,6 +649,13 @@ pub(super) fn export_snapshot(s: &Session) -> Result<Snapshot> {
     let mut snapshot = Snapshot::load(s, false).map_err(|e| bad("book.exportPdf", format!("{STALE} {e}")))?;
     snapshot.check_fresh(s).map_err(|e| bad("book.exportPdf", format!("{STALE} {e}")))?;
     Ok(snapshot)
+}
+
+/// Forget the pending confirmation when it belongs to the document `uid`.
+pub(super) fn discard_pending(s: &mut Session, uid: u64) {
+    if s.pending_book_toc.as_ref().is_some_and(|pending| pending.uid == uid) {
+        s.pending_book_toc = None;
+    }
 }
 
 /// Why Entire Book TOC work waits on Update Numbering: the TOC document's own pending save,

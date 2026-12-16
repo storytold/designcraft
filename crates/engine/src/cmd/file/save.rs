@@ -190,6 +190,8 @@ pub(super) fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
         // A new state has a revision no state had before, so caches don't show the old document.
         crate::recovery::discard_document(s, index, recovery_dir.as_deref());
         let old = std::mem::replace(s.doc_mut()?, fresh);
+        // The Book TOC this document held was confirmed for the edits just discarded.
+        crate::cmd::book::discard_pending_toc(s, old.uid);
         s.guard_save_removed_history(old.uid, old.history);
         Ok(json!({"path": path}))
     }

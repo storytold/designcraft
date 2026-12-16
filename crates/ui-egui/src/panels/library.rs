@@ -183,10 +183,10 @@ fn book_button(app: &DesignApp, ui: &mut egui::Ui, salt: &'static str, label: &s
     book_sdk_button(ui, id, label, label, false, None)
 }
 
-/// A row's Move Up (`"up"`) or Move Down (`"down"`) button, by the chapter's path rather than its
-/// place, so the focus can follow the chapter it moved.
-pub(super) fn book_move_id(book: &str, path: &str, button: &str) -> egui::Id {
-    egui::Id::unique(("book_move", book, path, button))
+/// A row's Move Up (`"up"`) or Move Down (`"down"`) button, by the chapter's path and its place in the book (a
+/// chapter listed twice has two rows), so the focus can follow the chapter it moved.
+pub(super) fn book_move_id(book: &str, path: &str, index: usize, button: &str) -> egui::Id {
+    egui::Id::unique(("book_move", book, path, index, button))
 }
 
 fn book_row_name(language: &str, action: &str, path: &str, index: usize) -> String {
@@ -225,7 +225,7 @@ pub(crate) fn book_updated(app: &mut DesignApp, command: &str) {
 /// Whether `book.refreshToc` is enabled, and why not. Its check resolves every chapter on disk,
 /// too slow for every frame, so the answer is kept until the book or the open documents change;
 /// the command checks again when it runs.
-fn refresh_state(ctx: &egui::Context, session: &designcraft_engine::Session) -> (bool, Option<String>) {
+fn refresh_state(ctx: &egui::Context, session: &mut designcraft_engine::Session, language: &str) -> (bool, Option<String>) {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     session.book.as_ref().map(|b| (&b.path, &b.documents)).hash(&mut hasher);
@@ -240,7 +240,22 @@ fn refresh_state(ctx: &egui::Context, session: &designcraft_engine::Session) -> 
         return (enabled, reason);
     }
     let info = designcraft_engine::find_command("book.refreshToc").map(|c| c.info(session));
-    let (enabled, reason) = (info.as_ref().is_some_and(|c| c.enabled), info.and_then(|c| c.disabled_reason));
+    let (mut enabled, mut reason) = (info.as_ref().is_some_and(|c| c.enabled), info.and_then(|c| c.disabled_reason));
+    // Refresh needs the book's Entire Book table of contents; without one it could only fail.
+    if enabled {
+        let state = session.execute("book.tocFreshness", &json!({})).ok();
+        if state.as_ref().is_none_or(|r| r["configured"] != json!(true)) {
+            enabled = false;
+            reason = Some(match state.as_ref().and_then(|r| r["reason"].as_str()) {
+                Some(why) => why.to_string(),
+                None => crate::i18n::tr(
+                    language,
+                    "Refresh Table of Contents needs an Entire Book table of contents: generate one in a Book document first.",
+                )
+                .to_string(),
+            });
+        }
+    }
     ctx.data_mut(|d| d.insert_temp(id, (key, enabled, reason.clone())));
     (enabled, reason)
 }
@@ -308,6 +323,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
     let book_id = ui.scope_id().with(("book_chapters", target));
     let mut acts: Vec<BookAction> = Vec::new();
     let ctx = ui.ctx().clone();
+    let refresh = if info.is_some() { refresh_state(&ctx, &mut app.session, &lang) } else { (false, None) };
     let app_ref: &DesignApp = app;
     Stack::new().id_salt("book").fill_width().show(ui, |ui, _| {
         Row::new().id_salt("book_open_buttons").show(ui, |ui, _| {
@@ -332,6 +348,9 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
         }
         let book_path = info["path"].as_str().unwrap_or_default();
         let documents = info["documents"].as_array().cloned().unwrap_or_default();
+        if !documents.is_empty() {
+            Text::new(tr("Click to open; drag to reorder")).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+        }
         let mut rows = Vec::new();
         for (i, d) in documents.iter().enumerate() {
             let path = d["path"].as_str().unwrap_or("").to_string();
@@ -364,11 +383,12 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                     .shade(Shade::Muted)
                     .sizing(Sizing::FillWidth)
                     .show(ui);
-                if i > 0 && book_sdk_button(ui, book_move_id(book_path, &path, "up"), &book_row_name(&lang, "Move Up", &path, i), "↑", true, None) {
+                if i > 0 && book_sdk_button(ui, book_move_id(book_path, &path, i, "up"), &book_row_name(&lang, "Move Up", &path, i), "↑", true, None)
+                {
                     acts.push(BookAction::Move { from: i, to: i - 1, path: path.clone(), button: Some("up") });
                 }
                 if i + 1 < documents.len()
-                    && book_sdk_button(ui, book_move_id(book_path, &path, "down"), &book_row_name(&lang, "Move Down", &path, i), "↓", true, None)
+                    && book_sdk_button(ui, book_move_id(book_path, &path, i, "down"), &book_row_name(&lang, "Move Down", &path, i), "↓", true, None)
                 {
                     acts.push(BookAction::Move { from: i, to: i + 1, path: path.clone(), button: Some("down") });
                 }
@@ -401,7 +421,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             if book_button(app_ref, ui, "book_paginate", &tr("Update Numbering")) {
                 acts.push(BookAction::Paginate);
             }
-            let (enabled, reason) = refresh_state(ui.ctx(), &app_ref.session);
+            let (enabled, reason) = refresh.clone();
             let label = tr("Refresh Table of Contents");
             let target = app_ref.session.book.as_ref().map(|book| (&book.path, &book.documents));
             let shown = craft_ui_widgets::buttons::Button::new(label.clone())
@@ -450,9 +470,17 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             }
             BookAction::RefreshToc => update_book(app, "book.refreshToc"),
             BookAction::Move { from, to, path, button } => {
-                if let Err(e) = app.run("book.move", json!({"from": from, "to": to})) {
-                    app.status_error("Book", e);
+                // Dropped in its own place: nothing moved, so nothing is announced and the focus stays.
+                if from == to {
                     continue;
+                }
+                match app.run("book.move", json!({"from": from, "to": to})) {
+                    Ok(result) if result["moved"] == json!(false) => continue,
+                    Ok(_) => {}
+                    Err(e) => {
+                        app.status_error("Book", e);
+                        continue;
+                    }
                 }
                 let (book, total) = app.session.book.as_ref().map(|b| (b.path.clone(), b.documents.len())).unwrap_or_default();
                 // The button that moved the chapter keeps the focus, or the other one where the chapter reached an end.
@@ -465,7 +493,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                     } else {
                         "up"
                     };
-                    ctx.memory_mut(|m| m.request_focus(book_move_id(&book, &path, button)));
+                    ctx.memory_mut(|m| m.request_focus(book_move_id(&book, &path, to, button)));
                 }
                 let name = std::path::Path::new(&path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or(path);
                 let message = crate::i18n::tr(&app.ui.language, "{name} moved to position {n} of {total}")

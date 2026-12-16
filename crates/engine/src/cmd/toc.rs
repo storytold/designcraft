@@ -21,7 +21,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Table of Contents…",
             ["Layout"],
             None,
-            "{style?: saved TOC style to start from (the other params override its settings; `entries`/`styles` may then be left out), entries: [{style, level?: 1 (1-9), entryStyle?: paragraph style of its entries (default \"TOC Level n\"), pageNumber?: \"after\"|\"before\"|\"none\", separator?: text between entry and number (default a tab), pageNumberStyle?: character style of the page number, separatorStyle?: character style of the separator, sort?: bool (Sort Entries in Alphabetical Order: among their siblings, each with the entries under it)}] | styles: [names] (levels 1, 2, …), title?: \"Contents\", titleStyle?: paragraph style of the title (default \"TOC Title\"), pageNumbers?: true, scope?: \"currentDocument\"|\"entireBook\" (Book order; bounded stabilization for Generate/Update; one Entire Book table per book), createBookmarks?: bool (generate PDF bookmarks, Current Document only: Entire Book destinations span documents; keeps the setting of the style, else of the table it regenerates, when omitted, which is off for a new table), allowOutside?: bool (Entire Book: may rewrite chapters outside the book's folder, see book.outsideFolder), replace?: true (regenerate in place the table of contents made from the same TOC style, or without `style` from no style: the one the selection is in, else the first; false, or no such table, makes a new frame), page?: 1-based page for a new frame (its margins), rect?: [x0,y0,x1,y1] (spread coords)} → {story, entries}",
+            "{style?: saved TOC style to start from (the other params override its settings; `entries`/`styles` may then be left out), entries: [{style, level?: 1 (1-9), entryStyle?: paragraph style of its entries (default \"TOC Level n\"), pageNumber?: \"after\"|\"before\"|\"none\", separator?: text between entry and number (default a tab), pageNumberStyle?: character style of the page number, separatorStyle?: character style of the separator, sort?: bool (Sort Entries in Alphabetical Order: among their siblings, each with the entries under it)}] | styles: [names] (levels 1, 2, …), title?: \"Contents\", titleStyle?: paragraph style of the title (default \"TOC Title\"), pageNumbers?: true, scope?: \"currentDocument\"|\"entireBook\" (Book order; bounded stabilization for Generate/Update; one Entire Book table per book), createBookmarks?: bool (generate PDF bookmarks, Current Document only: Entire Book destinations span documents; keeps the setting of the style, else of the table it regenerates, when omitted, which is off for a new table), allowOutside?: bool (Entire Book: may rewrite chapters outside the book's folder, see book.outsideFolder), replace?: true (regenerate in place the table of contents of the same scope made from the same TOC style, or without `style` from no style: the one the selection is in, else the first; false, or no such table, makes a new frame), page?: 1-based page for a new frame (its margins; a new Entire Book table with no `rect` takes that page's empty primary text frame instead), rect?: [x0,y0,x1,y1] (spread coords)} → {story, entries}; an Entire Book table also returns tocs: [{story, entries}], passes, fresh, pendingSave (the TOC document must be saved) and history",
             has_doc,
             generate
         ),
@@ -46,7 +46,7 @@ pub fn specs() -> Vec<CommandSpec> {
             }).collect::<Vec<_>>()))
         }),
         cmd!(query "toc.sourceStyles", "Table of Contents Source Styles", [], None,
-        "{scope?: \"currentDocument\"|\"entireBook\"} → {styles, bookAvailable, bookError?} the paragraph styles a table of contents can list", has_doc, |s, p| {
+        "{scope?: \"currentDocument\"|\"entireBook\"} → {styles, bookAvailable, bookError?} the paragraph styles a table of contents can list: those of this document, with bookAvailable and bookError saying whether it is a chapter of the open book; with scope entireBook, those of every chapter in the book instead, or an error (no result) when the document is not a chapter of the open book or a chapter can't be read", has_doc, |s, p| {
             let context = super::book::active_member(s);
             let mut styles = std::collections::BTreeSet::new();
             let mut add = |d: &Document| {
@@ -543,7 +543,6 @@ fn update_targets(d: &Document, sel: &designcraft_doc::Selection) -> Vec<usize> 
     }
 }
 
-/// The scope `toc.generate` makes a table with: the `scope` parameter, else Current Document.
 /// The scope `toc.generate` makes a table with: the `scope` parameter, else that of the saved
 /// TOC style `style`, else Current Document.
 fn generate_scope(s: &Session, p: &Value) -> Result<TocScope> {
@@ -672,7 +671,11 @@ fn save_style(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, _| {
         styles_exist(d, &style, "toc.style.save")?;
         match d.toc_styles.iter().position(|t| t.name == name) {
-            Some(i) => d.toc_styles[i] = style,
+            Some(i) => {
+                // The imported Include Book Documents preference is not a setting of this command; the style keeps it.
+                let preference = d.toc_styles[i].idml_include_book_documents;
+                d.toc_styles[i] = TocStyle { idml_include_book_documents: style.idml_include_book_documents.or(preference), ..style };
+            }
             None if d.toc_styles.len() >= MAX_STYLES => return Err(bad("toc.style.save", format!("at most {MAX_STYLES} TOC styles"))),
             None => d.toc_styles.push(style),
         }
@@ -731,8 +734,9 @@ fn generate_impl(s: &mut Session, p: &Value, configure_only: bool) -> Result<Val
         // Replace: regenerate in place the table made from the same style, preferring the one at
         // the selection; otherwise make a frame. An Entire Book table set up in a new document
         // takes its empty primary text frame on that page.
-        let target =
-            if replace { d.toc_at(sel).filter(|&i| d.tocs[i].style == style).or_else(|| d.tocs.iter().position(|t| t.style == style)) } else { None };
+        // Only a table of the requested scope: a Current Document table is not turned into the Book's, nor the reverse.
+        let same = |t: &Toc| t.style == style && t.scope == scope;
+        let target = if replace { d.toc_at(sel).filter(|&i| same(&d.tocs[i])).or_else(|| d.tocs.iter().position(same)) } else { None };
         let primary = d.settings.primary_story.filter(|sid| {
             configure_only
                 && target.is_none()

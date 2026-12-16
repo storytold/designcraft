@@ -21,8 +21,8 @@ rejects that option because chapter-local destinations cannot be represented as 
 TOC document; IDML retains the IncludeBookDocuments preference and bookmark option without
 automatically activating Book execution on import.
 Books retain their existing JSON manifest structure. The optional `numberingNeedsUpdate` boolean
-defaults to false when absent; a reorder sets it until Update Numbering or a saved stable Book TOC
-refresh succeeds. Old documents
+defaults to false when absent; a reorder, or a Generate or Update of the Entire Book table in an
+open TOC document, sets it until Update Numbering or a saved stable Book TOC refresh succeeds. Old documents
 and Books load without migration. A successful Book TOC refresh also saves a bounded,
 versioned semantic `tocState` checkpoint in the `.dcbook` manifest. Freshness is recomputed from
 current sources and a scratch formatting/layout pass; the checkpoint records provenance so even

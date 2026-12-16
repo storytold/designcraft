@@ -108,12 +108,25 @@ fn number_probe(text: &str, label: &str, width: f64, separator: &str) -> TestRes
     )
 }
 
+/// The narrowest frame width at which the entry with page label `label` stays on one line.
+fn narrowest_one_line(label: &str, separator: &str) -> TestResult<f64> {
+    for step in 0..800 {
+        let width = 40.0 + f64::from(step) * 0.5;
+        if number_probe("Measured heading", label, width, separator)?["lines"].as_u64() == Some(1) {
+            return Ok(width);
+        }
+    }
+    Err("the entry never fits on one line".into())
+}
+
 #[test]
 fn digit_width_boundaries_change_existing_toc_composition() -> TestResult {
-    for (old, new, width) in [("9", "10", 107.75), ("99", "100", 113.75)] {
+    for (old, new) in [("9", "10"), ("99", "100")] {
         for separator in [" ", "\t"] {
-            assert_eq!(number_probe("Measured heading", old, width, separator)?["lines"], 1);
-            assert_eq!(number_probe("Measured heading", new, width, separator)?["lines"], 2);
+            assert!(
+                narrowest_one_line(new, separator)? > narrowest_one_line(old, separator)?,
+                "label {new} must need more room than {old} (separator {separator:?})"
+            );
         }
     }
     Ok(())

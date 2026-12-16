@@ -17,7 +17,8 @@ pub struct Book {
     pub documents: Vec<String>,
     /// Index of the style source document.
     pub style_source: usize,
-    /// A manifest reorder invalidates numbering until successful pagination or Book TOC refresh.
+    /// Set by a manifest reorder, and by a live Entire Book Generate or Update (until the TOC document is saved);
+    /// it invalidates numbering until successful pagination, Book TOC refresh or that save.
     pub numbering_needs_update: bool,
     /// Bounded semantic checkpoint, recomputed from current sources before Book TOC export.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -230,6 +231,24 @@ pub(crate) fn active_member(s: &Session) -> Result<usize> {
         }
     }
     member.ok_or_else(|| bad("toc", "the active document is not a member of the currently open Book"))
+}
+
+/// Whether the open Book lists the active document, however the rest of the Book stands: a chapter listed twice, a
+/// long Book or an active file that can't be resolved don't hide that it is listed.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn lists_active(s: &Session) -> bool {
+    let Some(b) = s.book.as_ref() else { return false };
+    let Some(path) = s.active().and_then(|st| st.path.as_deref()) else { return false };
+    let active = identity(path).ok();
+    b.documents.iter().filter_map(|stored| chapter(b, stored).ok()).any(|resolved| match &active {
+        Some(active) => identity(&resolved).is_ok_and(|id| &id == active),
+        None => resolved == path,
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn lists_active(_: &Session) -> bool {
+    false
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -455,6 +474,13 @@ pub(super) fn active_toc(s: &mut Session, params: Option<&Value>, consent: &Valu
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn finish_toc_save(s: &mut Session) -> Option<String> {
     toc::finish_save(s)
+}
+
+/// Forget the pending Book TOC confirmation of the document `uid`, whose saved file no longer
+/// matches what was confirmed (reverted).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn discard_pending_toc(s: &mut Session, uid: u64) {
+    toc::discard_pending(s, uid);
 }
 
 /// Why Entire Book TOC work waits on Update Numbering when only the TOC document's save is left.
@@ -689,6 +715,11 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(noundo "book.close", "Close Book", [], None, "{}", has_book, |s, _| {
             s.book = None;
+            // The TOC confirmation belonged to this book.
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                s.pending_book_toc = None;
+            }
             ok()
         }),
         cmd!(noundo "book.add", "Add Document", [], None, "{path, at?: index}", has_book, |s, p| {
@@ -732,7 +763,10 @@ pub fn specs() -> Vec<CommandSpec> {
             save_unless_changed(&b, &before)?;
             s.book = Some(b);
             // A TOC confirmation made for the old order can no longer be published by saving.
-            s.pending_book_toc = None;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                s.pending_book_toc = None;
+            }
             Ok(json!({"moved": true, "numberingNeedsUpdate": true}))
         }),
         cmd!(noundo "book.remove", "Remove Document", [], None, "{index}", has_book, |s, p| {
@@ -763,7 +797,7 @@ pub fn specs() -> Vec<CommandSpec> {
             s.book = Some(b);
             ok()
         }),
-        cmd!(query "book.list", "Book", [], None, "{} → {path, styleSource, documents: [{path (as the book stores it), file (resolved against the book's folder), pages, firstPage}]}", has_book, |s, _| {
+        cmd!(query "book.list", "Book", [], None, "{} → {path, styleSource, numberingNeedsUpdate, documents: [{path (as the book stores it), file (resolved against the book's folder; the stored path when it can't be resolved), pages, firstPage}]}", has_book, |s, _| {
             let b = s.book.as_ref().ok_or_else(no_book)?;
             let mut first = 1usize;
             let mut docs = Vec::new();
@@ -776,7 +810,7 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({"path": b.path, "styleSource": b.style_source, "numberingNeedsUpdate": b.numbering_needs_update, "documents": docs}))
         }),
-        cmd!(noundo "book.paginate", "Update Numbering", [], None, "{allowOutside?: bool} — each document starts numbering where the previous one ended, and takes its chapter number (automatic: one more than the previous document's; same as previous; or its own start) (files are saved; chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {pages, chapters, outsideFolder}", has_book, |s, p| {
+        cmd!(noundo "book.paginate", "Update Numbering", [], None, "{allowOutside?: bool} — each document starts numbering where the previous one ended, and takes its chapter number (automatic: one more than the previous document's; same as previous; or its own start), and the Book's numberingNeedsUpdate flag is cleared (files are saved; chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {pages, chapters, outsideFolder}", has_book, |s, p| {
             // Clearing the flag rewrites the manifest, which the final write checks against the bytes read before the chapters.
             let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
             let (result, before) = paginate(s, p)?;
@@ -811,8 +845,8 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "book.refreshToc", "Refresh Table of Contents", [], None,
         "{allowOutside?: bool} — close all Book documents first; stabilize one configured Entire Book TOC and Book numbering in at most four passes, then save (chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {story, entries, tocs: [{story, entries}], passes, fresh, pendingSave, history}", refresh_available, refresh_toc),
         cmd!(query "book.tocFreshness", "Book Table of Contents Freshness", [], None,
-        "{} → {configured, fresh, reason?}; read-only validation of saved Book TOC sources, numbering and content", has_book, |s, _| toc_freshness(s)),
-        cmd!(noundo "book.exportPdf", "Export Book to PDF…", [], None, "{path?} — every document in order as one PDF → {path, bytes, pages} (no path: {base64, …})", has_book, |s, p| {
+        "{} → {configured, fresh, reason?}; read-only validation of saved Book TOC sources, numbering and content. configured is false with fresh false and a reason when the Book could not be checked for an Entire Book table (an unreadable chapter, or a size limit)", has_book, |s, _| toc_freshness(s)),
+        cmd!(noundo "book.exportPdf", "Export Book to PDF…", [], None, "{path?} — every document in order as one PDF; refused while numberingNeedsUpdate is set (reordered, or an Entire Book table of contents not yet saved: Update Numbering or save it first) and while the Book has an Entire Book table of contents that is out of date, see book.tocFreshness → {path, bytes, pages} (no path: {base64, …})", has_book, |s, p| {
             let b = s.book.clone().ok_or_else(no_book)?;
             // The same cap the staged updates use, which this path never applied, plus a budget
             // for what it holds: every chapter's whole PDF is kept in memory to be merged, so a
@@ -823,6 +857,10 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             // Chapters numbered in an old order print wrong page numbers, with or without a table of contents.
             if b.numbering_needs_update {
+                // An unsaved Entire Book table of contents sets the flag too, and only saving that document clears it.
+                if let Some(why) = pending_toc_save(s) {
+                    return Err(bad("book.exportPdf", why));
+                }
                 return Err(bad("book.exportPdf", "The Book order changed; run Update Numbering before exporting."));
             }
             // A Book with an Entire Book TOC exports its checked snapshot. Without one, each chapter
@@ -1031,10 +1069,11 @@ mod tests {
             assert_eq!(std::fs::read(&path).unwrap(), before);
             assert_eq!(s.book.as_ref().unwrap().documents, ["A", "B", "C", "D", "E"]);
         }
-        // A directory is an unwritable manifest destination on every supported platform.
-        s.book.as_mut().unwrap().path = dir.path().to_string_lossy().into_owned();
-        let error = s.execute("book.move", &json!({"from":0,"to":4})).unwrap_err();
-        assert!(!error.to_string().is_empty());
+        // The manifest reads fine and matches, but may not be written: the failure is in saving it.
+        let elsewhere = tempfile::tempdir().unwrap();
+        let roots = crate::file_access::AutomationRoots::new(&[dir.path()], &[elsewhere.path()]).unwrap().unwrap();
+        let error = crate::file_access::confine(Some(&roots), || s.execute("book.move", &json!({"from":0,"to":4}))).unwrap_err();
+        assert!(error.to_string().contains("write root"), "{error}");
         let b = s.book.as_ref().unwrap();
         assert_eq!(b.documents, ["A", "B", "C", "D", "E"]);
         assert_eq!(b.style_source, 1);

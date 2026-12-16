@@ -310,6 +310,9 @@ fn toc(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
                 });
                 // Entire Book keeps the Book's document order.
                 check_sort(ui, &tr("Sort Entries in Alphabetical Order"), &mut r.sort, !entire_book);
+                if entire_book {
+                    message(ui, &tr("Entire Book preserves Book document order."));
+                }
                 field(ui, &tr("Level:"), "toc_level", |ui| {
                     if let Some(l) = pick(ui, "toc_level", &tr("Level:"), &r.level.to_string(), &levels, true).and_then(|l| l.parse().ok()) {
                         r.level = l;
@@ -319,7 +322,10 @@ fn toc(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         }
         heading(ui, &tr("Options"));
         // An Entire Book table's entries lie in other documents, which bookmarks can't point into.
-        check(ui, d, "createBookmarks", &tr("Create PDF Bookmarks"), !entire_book);
+        check_bookmarks(ui, d, &tr("Create PDF Bookmarks"), !entire_book);
+        if entire_book {
+            message(ui, &tr("Entire Book entries lie in other documents, so PDF bookmarks are available only for Current Document."));
+        }
         let has_toc = d.b("hasToc");
         check(ui, d, "replace", &tr("Replace Existing Table of Contents"), has_toc);
         status(ui, d, &lang);
@@ -368,6 +374,17 @@ fn toc(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         }
     }
     None
+}
+
+/// The Create PDF Bookmarks check box over the draft flag: ticked only while it can apply, as the dialog sends it.
+fn check_bookmarks(ui: &mut Ui, d: &mut Dialog, label: &str, enabled: bool) {
+    use craft_ui_widgets::choice::Checkbox;
+    let on = d.b("createBookmarks");
+    let out =
+        Checkbox::new(Bind::given(on && enabled)).label(label.to_owned()).id_salt(("frame_form_check", "createBookmarks")).enabled(enabled).show(ui);
+    if let Some(next) = out.events.committed().copied().filter(|next| *next != on) {
+        d.fields.insert("createBookmarks".into(), json!(next));
+    }
 }
 
 /// The sort check box over `sort`.

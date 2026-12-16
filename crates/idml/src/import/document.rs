@@ -305,8 +305,8 @@ impl<'r> Importer<'r> {
             // table keeps it as written; a saved style keeps only `true`, as false is what an
             // export writes when there is none.
             let book = attrs.get("IncludeBookDocuments").and_then(|v| match v.trim() {
-                "true" => Some(true),
-                "false" => Some(false),
+                "true" | "1" => Some(true),
+                "false" | "0" => Some(false),
                 _ => None,
             });
             settings.idml_include_book_documents = book.filter(|b| *b);

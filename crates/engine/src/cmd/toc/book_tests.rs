@@ -193,14 +193,15 @@ fn an_already_overset_book_table_does_not_block_a_local_table() {
 #[test]
 fn explicit_book_scope_exports_preference_without_activating_import() {
     let mut f = Fixture::new().unwrap();
-    f.session.execute("toc.generate", &json!({"styles":["Local Head"],"page":2})).unwrap();
+    let params = f.params();
+    f.session.execute("toc.generate", &params).unwrap();
     f.session
         .edit(|d, _| {
             d.tocs.first_mut().unwrap().idml_include_book_documents = Some(false);
             Ok(())
         })
         .unwrap();
-    let params = f.params();
+    f.session.execute("edit.deselectAll", &json!({})).unwrap();
     let result = f.session.execute("toc.generate", &params).unwrap();
     assert!((2..=4).contains(&result["passes"].as_u64().unwrap()));
     assert_eq!(result["pendingSave"], true);
@@ -301,6 +302,7 @@ fn book_membership_does_not_relax_duplicate_or_open_alias_protections() {
     let info = f.session.execute("toc.sourceStyles", &json!({})).unwrap();
     assert_eq!(info["bookAvailable"], false);
     assert!(info["bookError"].as_str().unwrap().contains("duplicate"));
+    assert_eq!(f.session.execute("layout.chapterNumbering", &json!({})).unwrap()["book"], "test", "the document is still listed");
     let params = f.params();
     assert!(f.session.execute("toc.entries", &params_for_query(&params)).unwrap_err().to_string().contains("duplicate"));
     f.session.book.as_mut().unwrap().documents.pop();
@@ -311,6 +313,7 @@ fn book_membership_does_not_relax_duplicate_or_open_alias_protections() {
     f.session.execute("file.new", &json!({})).unwrap();
     f.session.execute("file.saveAs", &json!({"path":f.dir.path().join("outsider.designcraft")})).unwrap();
     assert_eq!(f.session.execute("toc.sourceStyles", &json!({})).unwrap()["bookAvailable"], false);
+    assert!(f.session.execute("layout.chapterNumbering", &json!({})).unwrap()["book"].is_null());
 }
 
 #[test]
@@ -447,4 +450,38 @@ fn a_second_entire_book_table_is_refused_and_a_local_one_updates_beside_it() {
     assert!(d.story(local).unwrap().text.contains("Renamed"), "the local table updated");
     let book = d.tocs.iter().find(|t| t.scope == TocScope::EntireBook).unwrap().story;
     assert!(d.story(book).unwrap().text.contains("Renamed"), "and so did the book-wide one");
+}
+
+/// Regenerating replaces a table of the requested scope only: a local table never takes over the book-wide one,
+/// nor the other way round.
+#[test]
+fn replace_regenerates_only_a_table_of_the_same_scope() {
+    let mut f = Fixture::new().unwrap();
+    f.session.execute("toc.generate", &f.params()).unwrap();
+    f.session.execute("toc.generate", &json!({"styles": ["Local Head"], "title": "Here", "replace": false, "page": 2})).unwrap();
+    f.session.execute("edit.deselectAll", &json!({})).unwrap();
+    let scopes = |f: &Fixture| f.session.doc().unwrap().doc.tocs.iter().map(|t| t.scope).collect::<Vec<_>>();
+    let before = scopes(&f);
+    assert!(before.contains(&TocScope::EntireBook) && before.contains(&TocScope::CurrentDocument));
+    f.session.execute("toc.generate", &json!({"styles": ["Local Head"], "title": "Again", "page": 2})).unwrap();
+    assert_eq!(scopes(&f), before, "the local regenerate kept both tables and their scopes");
+    f.session.execute("edit.deselectAll", &json!({})).unwrap();
+    f.session.execute("toc.generate", &f.params()).unwrap();
+    assert_eq!(scopes(&f), before, "the book-wide regenerate chose the book-wide table");
+}
+
+/// Saving a TOC style again under its name keeps the Include Book Documents preference read on import.
+#[test]
+fn saving_a_toc_style_again_keeps_its_imported_book_preference() {
+    let (mut s, _) = doc_with(&[("Heading", "Head")]);
+    s.execute("toc.style.save", &json!({"name": "Contents", "styles": ["Head"]})).unwrap();
+    s.edit(|d, _| {
+        d.toc_styles[0].idml_include_book_documents = Some(true);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("toc.style.save", &json!({"name": "Contents", "styles": ["Head"], "title": "Renamed"})).unwrap();
+    let style = &s.doc().unwrap().doc.toc_styles[0];
+    assert_eq!(style.title, "Renamed");
+    assert_eq!(style.idml_include_book_documents, Some(true));
 }

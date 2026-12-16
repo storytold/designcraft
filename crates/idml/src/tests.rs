@@ -7309,3 +7309,12 @@ fn toc_import_retains_book_preference_without_activating_book_scope() {
         assert_eq!(back.tocs[0].idml_include_book_documents, Some(preference.unwrap_or(false)));
     }
 }
+
+#[test]
+fn toc_import_reads_the_book_preference_in_either_xsd_boolean_spelling() {
+    for (written, expected) in [("1", true), ("0", false)] {
+        let styles = TOC_STYLES.replace("<TOCStyle Self=", &format!("<TOCStyle IncludeBookDocuments=\"{written}\" Self="));
+        let doc = import_idml(&fixture_with_table_styles(&styles, TOC_STORY)).unwrap();
+        assert_eq!(doc.tocs[0].idml_include_book_documents, Some(expected), "{written}");
+    }
+}

@@ -147,7 +147,7 @@ fn book_panel_drag_reorders_without_opening_and_click_still_opens() {
     assert_eq!(chapter_order(&h), ["B", "A", "C", "D", "E"]);
     // The focus follows the chapter to its new row, so the next press moves it again.
     let book = h.state().session.book.as_ref().unwrap();
-    let moved = super::library::book_move_id(&book.path, &book.documents[1], "down");
+    let moved = super::library::book_move_id(&book.path, &book.documents[1], 1, "down");
     assert_eq!(h.ctx.memory(|m| m.focused()), Some(moved));
     click_row(&mut h, "Move Up", "E");
     assert_eq!(chapter_order(&h), ["B", "A", "C", "E", "D"]);
@@ -216,6 +216,19 @@ fn book_without_toc(dir: &Path) -> DesignApp {
     app.run("book.add", json!({"path": dir.join("chapter.designcraft")})).unwrap();
     app.run("book.paginate", json!({})).unwrap();
     app
+}
+
+#[test]
+fn book_panel_refresh_is_offered_only_for_a_book_with_an_entire_book_table() {
+    let label = "Refresh Table of Contents";
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(book_without_toc(dir.path()), panel);
+    kit::steps(&mut h, 3);
+    assert!(kit::disabled(&h, &[Role::Button], label, 0), "a book with no Entire Book table has nothing to refresh");
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(book_with_fresh_toc(dir.path()), panel);
+    kit::steps(&mut h, 3);
+    assert!(!kit::disabled(&h, &[Role::Button], label, 0));
 }
 
 /// Clicks Export PDF… with the save dialog answered by `destination` (None cancels it).
