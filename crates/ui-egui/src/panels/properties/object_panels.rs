@@ -60,9 +60,9 @@ const WRAP_SIDES: [(&str, &str); 6] = [
     ("awayFromSpine", "Side Away from Spine"),
     ("largestArea", "Largest Area"),
 ];
-/// The contour types offered. Image paths aren't: the image's own paths aren't read. An imported one shows by name
-/// ([`CONTOUR_SHOWN_ONLY`]) and wraps around the frame, as does a custom boundary (User-Modified Path: imported, or
-/// edited on the canvas); choosing a type rebuilds the outline from it.
+/// The contour types offered for a graphic frame. Image paths aren't: the image's own paths aren't read. An imported
+/// one shows by name ([`CONTOUR_SHOWN_ONLY`]) and wraps around the frame, as does an outline edited on the canvas
+/// (User-Modified Path); choosing a type rebuilds the outline from it.
 const CONTOUR_TYPES: [(&str, &str); 5] = [
     ("boundingBox", "Bounding Box"),
     ("detectEdges", "Detect Edges"),
@@ -70,6 +70,8 @@ const CONTOUR_TYPES: [(&str, &str); 5] = [
     ("graphicFrame", "Graphic Frame"),
     ("sameAsClipping", "Same as Clipping"),
 ];
+/// The contour types offered for another object with an edited outline: those that need no placed graphic.
+const FRAME_CONTOUR_TYPES: [(&str, &str); 2] = [("boundingBox", "Bounding Box"), ("graphicFrame", "Graphic Frame")];
 const CONTOUR_SHOWN_ONLY: [(&str, &str); 2] = [("photoshopPath", "Photoshop Path"), ("userModifiedPath", "User-Modified Path")];
 
 /// The Attributes panel's rows: attribute and label, with the selected object's value.
@@ -365,10 +367,10 @@ mod framework {
     const SHADOW_FIELD_W: f32 = 66.0;
 
     use super::{
-        Arrowhead, BLEND_MODES, BUILT_IN_STROKES, CAPS, CONTOUR_SHOWN_ONLY, CONTOUR_TYPES, CONVERT_POINT, CONVERT_SHAPE, DesignApp, JOINS,
-        PATHFINDER, PATHS, STROKE_ALIGNS, SelInfo, StrokeType, Tokens, Ui, Value, WRAP_SIDES, anchor_transform_section, appearance_section,
-        built_in_stroke, divider, full_width, json, paint_arrow, rule, section, text_attrs, units, widgets, wrap_link_id, wrap_linked,
-        wrap_offsets_set,
+        Arrowhead, BLEND_MODES, BUILT_IN_STROKES, CAPS, CONTOUR_SHOWN_ONLY, CONTOUR_TYPES, CONVERT_POINT, CONVERT_SHAPE, DesignApp,
+        FRAME_CONTOUR_TYPES, JOINS, PATHFINDER, PATHS, STROKE_ALIGNS, SelInfo, StrokeType, Tokens, Ui, Value, WRAP_SIDES, anchor_transform_section,
+        appearance_section, built_in_stroke, divider, full_width, json, paint_arrow, rule, section, text_attrs, units, widgets, wrap_link_id,
+        wrap_linked, wrap_offsets_set,
     };
     use crate::framework_transform::{Letters, MenuRow, Number, Quantity, button, caption as text, check, choice, menu, number_field, swatch_select};
     use crate::panels::properties::{block, sub};
@@ -617,7 +619,7 @@ mod framework {
     }
 
     /// The Text Wrap panel under its mode buttons and Invert: the four offsets with their link, Wrap To, and for a
-    /// graphic's contour the Contour Type and Include Inside Edges.
+    /// graphic's contour or an outline edited on the canvas the Contour Type and Include Inside Edges.
     pub(super) fn wrap_options(app: &mut DesignApp, ui: &mut egui::Ui, info: Option<&SelInfo>, mode: &str) {
         let lang = app.ui.language.clone();
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
@@ -666,10 +668,15 @@ mod framework {
             let _ = app.run("object.textWrap", json!({"mode": null, "offset": o}));
         }
         ui.add_space(6.0);
-        let Some(i) = info.filter(|i| i.wrap == "boundingBox" || i.wrap == "contour") else { return };
-        wrap_choice(app, ui, "Wrap To", &WRAP_SIDES, &[], &i.wrap_side, "side");
-        if i.wrap == "contour" && i.is_graphic {
-            wrap_choice(app, ui, "Contour Type", &CONTOUR_TYPES, &CONTOUR_SHOWN_ONLY, &i.wrap_contour, "contour");
+        let Some(i) = info.filter(|i| i.wrap != "none") else { return };
+        if i.wrap == "boundingBox" || i.wrap == "contour" {
+            wrap_choice(app, ui, "Wrap To", &WRAP_SIDES, &[], &i.wrap_side, "side");
+        }
+        // A graphic's contour, and any wrap whose outline was edited on the canvas: choosing a type there gives the
+        // outline back to it.
+        if (i.wrap == "contour" && i.is_graphic) || i.wrap_contour == "userModifiedPath" {
+            let types: &[(&str, &str)] = if i.is_graphic { &CONTOUR_TYPES } else { &FRAME_CONTOUR_TYPES };
+            wrap_choice(app, ui, "Contour Type", types, &CONTOUR_SHOWN_ONLY, &i.wrap_contour, "contour");
             if i.wrap_contour == "alphaChannel" || i.wrap_contour == "detectEdges" {
                 let id = cid(ui, "inside-edges");
                 if let Some(on) = check(ui, None, id, &tr("Include Inside Edges"), i.wrap_inside_edges, true) {
@@ -1709,7 +1716,8 @@ mod ui223_text_wrap_mode_invert_tests {
             .unwrap();
         session.execute("object.textWrap", &json!({"ids":[ids[2]], "mode":"boundingBox", "invert":true, "offset":9})).unwrap();
         session.execute("object.attributes", &json!({"ids":[ids[2]], "nonprinting":true})).unwrap();
-        // Real imported-boundary state: mode/Invert must not clear it like an offset/contour edit would.
+        // Real imported-boundary state: Invert and the mode the item already has keep it; another mode, an offset or a
+        // contour edit drops it.
         session
             .edit(|doc, _| {
                 let it = doc.item_mut(ItemId(ids[0])).ok_or(DocError::NoItem(ItemId(ids[0])))?;
@@ -1771,7 +1779,12 @@ mod ui223_text_wrap_mode_invert_tests {
                 &mut it.wrap
             };
             if let Some(mode) = mode {
-                wrap.mode = serde_json::from_value(json!(mode)).unwrap();
+                let mode = serde_json::from_value(json!(mode)).unwrap();
+                // Another mode drops the custom boundary.
+                if mode != wrap.mode {
+                    wrap.clear_path();
+                }
+                wrap.mode = mode;
             }
             if let Some(invert) = invert {
                 wrap.invert = invert;
@@ -1899,7 +1912,7 @@ mod ui223_text_wrap_mode_invert_tests {
     }
 
     #[test]
-    fn installed_all_five_mode_actions_keep_offsets_custom_boundary_and_unselected_items_with_one_undo_each() {
+    fn installed_all_five_mode_actions_keep_offsets_and_unselected_items_with_one_undo_each() {
         for (mode, _) in MODES {
             let (app, ids) = fixture();
             let mut h = harness(app, 280.0);
