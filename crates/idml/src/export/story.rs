@@ -179,7 +179,10 @@ impl<'a> Ex<'a> {
                 .collect();
             number_lead(&mut inner, &o.separator);
             range.children = inner;
-            let mut psr = self.psr_el(&ParaFormat { style: o.para_style.clone(), ..Default::default() });
+            // The endnote's own paragraph format (one read from a file), else Endnote Options' paragraph style. The
+            // range sits in one paragraph range, so a note of several paragraphs goes out in its first one's format.
+            let own = note.text.paras.first().filter(|p| **p != ParaFormat::default()).cloned();
+            let mut psr = self.psr_el(&own.unwrap_or_else(|| ParaFormat { style: o.para_style.clone(), ..Default::default() }));
             psr.push(range);
             if k + 1 < n {
                 psr.push(br(self));
@@ -675,13 +678,32 @@ pub(super) fn endnote_ids(sid: u64, id: u64) -> (String, String) {
     (format!("uen{sid:x}n{id:x}"), format!("urg{sid:x}n{id:x}"))
 }
 
-/// A note's text starts with the number marker and the separator, as InDesign stores them: put them at the start of the
-/// first character range's content among `nodes`.
-fn number_lead(nodes: &mut [Node], separator: &str) {
+/// A note's text starts with the number marker and the separator, as InDesign stores them: put them first among `nodes`.
+/// Into the first character range's content when the note starts with text; before a leading inline object as a
+/// `Content` of their own; and before a leading cross-reference or hyperlink source (a container around ranges) as a
+/// character range of their own, formatted as the note's first range.
+fn number_lead(nodes: &mut Vec<Node>, separator: &str) {
     let lead = vec![Node::Pi("ACE".into(), "4".into()), Node::Text(separator.to_string())];
-    let Some(Node::El(csr)) = nodes.iter_mut().find(|n| matches!(n, Node::El(e) if e.name == "CharacterStyleRange")) else { return };
-    // Into the range's first child when that is text; a note starting with an inline object gets a `Content` of its own
-    // before it, so the number and separator still come first.
+    let is_range = |n: &Node| matches!(n, Node::El(e) if e.name == "CharacterStyleRange");
+    // A paragraph range's `Properties` stay first.
+    let at = nodes.iter().position(|n| !matches!(n, Node::El(e) if e.name == "Properties")).unwrap_or(nodes.len());
+    if !nodes.get(at).is_some_and(is_range) {
+        let Some(Node::El(first)) = nodes.iter().find(|n| is_range(n)).or_else(|| {
+            nodes.iter().find_map(|n| match n {
+                Node::El(e) => e.children.iter().find(|c| is_range(c)),
+                _ => None,
+            })
+        }) else {
+            return;
+        };
+        let mut csr = El { children: Vec::new(), ..first.clone() };
+        let mut c = El::new("Content");
+        c.children = lead;
+        csr.children.push(Node::El(c));
+        nodes.insert(at, Node::El(csr));
+        return;
+    }
+    let Some(Node::El(csr)) = nodes.get_mut(at) else { return };
     match csr.children.first_mut().and_then(|n| match n {
         Node::El(c) if c.name == "Content" => Some(c),
         _ => None,

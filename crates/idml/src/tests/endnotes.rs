@@ -281,3 +281,84 @@ fn reports_an_endnote_in_a_table_cell_as_left_out() {
     let stories = zip_text(&export_idml(&d), "Stories/");
     assert_eq!(stories.matches("<Endnote ").count(), stories.matches("<EndnoteRange ").count(), "every reference has its text");
 }
+
+/// The endnote frame follows a change to an endnote's inline object alone (no text or format changing with it).
+#[test]
+fn the_endnote_frame_follows_a_change_to_an_endnotes_object() {
+    let note = format!(
+        r#"<EndnoteRange Self="r1" SourceEndnote="n1"><CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content><?ACE 4?>	See </Content>{}<Content>.</Content></CharacterStyleRange></EndnoteRange>"#,
+        inline_rect("i0")
+    );
+    let mut d = import_idml(&package(&[r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#], &[&note], "")).unwrap();
+    let sid = body(&d).id;
+    let frame_object = |d: &Document| d.stories[&d.endnote_story.unwrap()].objects[0].item.name.clone();
+    assert_ne!(frame_object(&d), "Renamed");
+    let st = std::sync::Arc::make_mut(d.stories.get_mut(&sid).unwrap());
+    let n = st.endnote_mut(st.endnotes[0].id).unwrap();
+    std::sync::Arc::make_mut(&mut n.text.objects[0]).item.name = "Renamed".into();
+    d.sync_endnote_story();
+    d.check().unwrap();
+    assert_eq!(frame_object(&d), "Renamed", "the frame shows the changed object");
+    let before = d.stories[&d.endnote_story.unwrap()].clone();
+    d.sync_endnote_story();
+    assert!(std::sync::Arc::ptr_eq(&before, &d.stories[&d.endnote_story.unwrap()]), "nothing changed: the frame is left as it is");
+}
+
+/// An endnote that starts with a cross-reference goes out with the number marker and separator before it, so it comes
+/// back with the same text: no separator left after the cross-reference.
+#[test]
+fn an_endnote_starting_with_a_cross_reference_round_trips() {
+    const CSR: &str = r#"<CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">"#;
+    let note = format!(
+        r#"<EndnoteRange Self="r1" SourceEndnote="n1">{CSR}<Content><?ACE 4?>	</Content></CharacterStyleRange><CrossReferenceSource Self="x1" AppliedFormat="n">{CSR}<Content>Section 2</Content></CharacterStyleRange></CrossReferenceSource>{CSR}<Content> says more.</Content></CharacterStyleRange></EndnoteRange>"#
+    );
+    let d = import_idml(&package(&[r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#], &[&note], "")).unwrap();
+    let first = body(&d).endnotes[0].text.text.clone();
+    assert!(first.starts_with(designcraft_doc::xref::XREF_MARK), "{first:?}");
+    let back = import_idml(&export_idml(&d)).unwrap();
+    back.check().unwrap();
+    assert_eq!(body(&back).endnotes[0].text.text, first, "the same text after a round trip");
+}
+
+/// A cross-reference in an endnote points at its destination, as one in a story does: once the endnote's text is
+/// attached, its target is the body's anchor, and it goes out pointing there.
+#[test]
+fn a_cross_reference_in_an_endnote_points_at_its_destination() {
+    const CSR: &str = r#"<CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">"#;
+    let anchor = r#"<HyperlinkTextDestination Self="htd1" Name="Here"/><Endnote Self="n1" EndnoteTextRange="r1"/>"#;
+    let note = format!(
+        r#"<EndnoteRange Self="r1" SourceEndnote="n1">{CSR}<Content><?ACE 4?>	See </Content></CharacterStyleRange><CrossReferenceSource Self="x1" AppliedFormat="n">{CSR}<Content>above</Content></CharacterStyleRange></CrossReferenceSource>{CSR}<Content>.</Content></CharacterStyleRange></EndnoteRange>"#
+    );
+    let link = r#"<Hyperlink Self="h1" Name="To here" Source="x1" Visible="true" DestinationUniqueKey="1"><Properties><Destination type="object">htd1</Destination></Properties></Hyperlink>"#;
+    let d = import_idml(&package(&[anchor], &[&note], link)).unwrap();
+    d.check().unwrap();
+    let st = body(&d);
+    assert_eq!(st.anchors.len(), 1, "the body's anchor");
+    let target = |st: &designcraft_doc::Story| st.endnotes[0].text.xrefs.first().map(|x| x.target);
+    assert_eq!(target(st), Some(st.anchors[0].id), "the endnote's cross-reference points at the body's anchor");
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let st = body(&back);
+    assert_eq!(target(st), Some(st.anchors[0].id), "and still does after a round trip");
+}
+
+/// An endnote's paragraph format (here a style of its own, which sets the size) goes out with it, so it comes back the
+/// same, not as Endnote Options' paragraph style.
+#[test]
+fn an_endnotes_paragraph_style_round_trips() {
+    let styled = |name: &str, s: String| match name {
+        "Resources/Styles.xml" => s.replacen(
+            "</RootParagraphStyleGroup>",
+            r#"<ParagraphStyle Self="ParagraphStyle/Big note" Name="Big note" PointSize="18"/></RootParagraphStyleGroup>"#,
+            1,
+        ),
+        "Stories/Story_e1.xml" => s.replacen("ParagraphStyle/$ID/NormalParagraphStyle", "ParagraphStyle/Big note", 1),
+        _ => s,
+    };
+    let bytes = package_parts(&[r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#], &[&range("r1", "n1", "Large.")], "", styled);
+    let d = import_idml(&bytes).unwrap();
+    let style = |d: &Document| body(d).endnotes[0].text.paras[0].style.clone();
+    let first = style(&d);
+    assert!(first.contains("Big note"), "{first:?}");
+    let back = import_idml(&export_idml(&d)).unwrap();
+    assert_eq!(style(&back), first, "the endnote's own paragraph style after a round trip");
+}

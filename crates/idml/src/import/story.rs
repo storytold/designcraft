@@ -97,16 +97,7 @@ impl<'r> Importer<'r> {
             }
             anchor_list.push(Arc::new(designcraft_doc::TextAnchor { id: aid, name }));
         }
-        let mut xref_list = Vec::new();
-        for (k, x) in xrefs.into_iter().enumerate() {
-            self.xref_srcs.insert(x.me, (id, k));
-            let format = self.xref_format_names.get(&x.format).cloned().unwrap_or_else(|| "Full Paragraph & Page Number".into());
-            // The text as saved: once the destinations are known, text the format generates
-            // exactly is dropped to be generated again (`drop_generated_xref_text`), and text
-            // typed over it is kept, as InDesign shows it until the cross-reference is updated.
-            let saved = !x.text.is_empty();
-            xref_list.push(Arc::new(designcraft_doc::CrossRef { target: 0, format, text: saved.then_some(x.text), page: x.page.filter(|_| saved) }));
-        }
+        let xref_list = self.xref_list(id, xrefs);
         let optical_margin = designcraft_doc::OpticalMargin {
             on: source.optical_margin_enabled(),
             size: source
@@ -158,6 +149,24 @@ impl<'r> Importer<'r> {
             }
         }
         st
+    }
+
+    /// A story's cross-references, each source recorded where it is, to be joined to its destination: their own
+    /// function, so the frame of [`Self::story_from_model`], which nested stories stack up, doesn't hold their locals.
+    #[inline(never)]
+    fn xref_list(&mut self, id: StoryId, xrefs: Vec<XrefSource>) -> Vec<Arc<designcraft_doc::CrossRef>> {
+        let mut xref_list = Vec::new();
+        for (k, x) in xrefs.into_iter().enumerate() {
+            self.xref_order.push(x.me.clone());
+            self.xref_srcs.insert(x.me, super::XrefAt::Story(id, k));
+            let format = self.xref_format_names.get(&x.format).cloned().unwrap_or_else(|| "Full Paragraph & Page Number".into());
+            // The text as saved: once the destinations are known, text the format generates
+            // exactly is dropped to be generated again (`drop_generated_xref_text`), and text
+            // typed over it is kept, as InDesign shows it until the cross-reference is updated.
+            let saved = !x.text.is_empty();
+            xref_list.push(Arc::new(designcraft_doc::CrossRef { target: 0, format, text: saved.then_some(x.text), page: x.page.filter(|_| saved) }));
+        }
+        xref_list
     }
 
     /// The format of the text in a `CharacterStyleRange`: its style, and its local attributes over
@@ -307,12 +316,19 @@ impl<'r> Importer<'r> {
     fn endnote_range_node(&mut self, container: &craft_idml::model::Container, pf: &ParaFormat, pchars: &CharAttrs, cf: &CharFormat) {
         let container_el = crate::xml::from_craft(container.to_el());
         let source = craft_idml::model::Story::from_el(&crate::xml::to_craft(&container_el));
+        let read = self.xref_order.len();
         let mut note = self.story_from_model(StoryId(0), source, pf.clone(), pchars, cf);
         let sep = self.endnote_options.separator.clone();
         if !sep.is_empty() && note.text.starts_with(&sep) {
             note.delete(0..sep.len());
         }
         let me = container_el.get("Self").unwrap_or("").to_string();
+        // The endnote's own cross-references, read after those of any story inside it: they are named by the range
+        // until its text is attached, so their destinations can still be joined.
+        let own = self.xref_order.len().saturating_sub(note.xrefs.len()).max(read);
+        for (k, key) in self.xref_order[own..].iter().cloned().enumerate() {
+            self.xref_srcs.insert(key, super::XrefAt::Endnote(me.clone(), k));
+        }
         let source = container_el.get("SourceEndnote").map(str::to_owned);
         self.endnote_ranges.insert(me, (source, note));
     }
@@ -337,10 +353,11 @@ impl<'r> Importer<'r> {
         for (sid, refs) in std::mem::take(&mut self.endnote_refs) {
             for (k, (me, range)) in refs.into_iter().enumerate() {
                 let key = range.filter(|r| self.endnote_ranges.contains_key(r)).or_else(|| by_source.get(&me).cloned());
-                let Some((_, text)) = key.and_then(|r| self.endnote_ranges.remove(&r)) else {
+                let Some((r, (_, text))) = key.and_then(|r| self.endnote_ranges.remove(&r).map(|t| (r, t))) else {
                     self.warnings.push(format!("endnote {me}: its text is not in the package, so the endnote is empty"));
                     continue;
                 };
+                self.endnote_homes.insert(r, (sid, k));
                 if let Some(note) = self.stories.get_mut(&sid).and_then(|st| st.endnotes.get_mut(k)) {
                     Arc::make_mut(note).text = text;
                 }

@@ -199,6 +199,13 @@ enum PendingDest {
     Page(String),
 }
 
+/// Where a cross-reference source is: a story's cross-reference `k`, or the one of an endnote's text, named by its
+/// `EndnoteRange` until the text is attached (`attach_endnotes`).
+pub(super) enum XrefAt {
+    Story(StoryId, usize),
+    Endnote(String, usize),
+}
+
 struct Importer<'r> {
     read_link: &'r dyn Fn(&str) -> Option<Vec<u8>>,
     /// Graphic `Self` → stand-in image for a linked file that can't be read.
@@ -304,7 +311,11 @@ struct Importer<'r> {
     /// Text destination Self → anchor id.
     anchor_ids: HashMap<String, u64>,
     /// Cross-reference source Self → (story, index in its cross-references).
-    xref_srcs: HashMap<String, (StoryId, usize)>,
+    xref_srcs: HashMap<String, XrefAt>,
+    /// The keys of `xref_srcs`, in the order they were read.
+    xref_order: Vec<String>,
+    /// Where each `EndnoteRange`'s text went: (the story, the endnote's place among its endnotes).
+    endnote_homes: HashMap<String, (StoryId, usize)>,
     /// `HyperlinkPageItemSource` Self → the page item's Self (#1446). Items are read after the
     /// hyperlinks are listed, so the names are resolved at the end, in [`Importer::finish`].
     link_item_srcs: HashMap<String, String>,
@@ -425,6 +436,8 @@ impl<'r> Importer<'r> {
             endnotes_left_out: Vec::new(),
             anchor_ids: HashMap::new(),
             xref_srcs: HashMap::new(),
+            xref_order: Vec::new(),
+            endnote_homes: HashMap::new(),
             link_item_srcs: HashMap::new(),
             link_text_srcs: HashMap::new(),
             nested_link_srcs: std::collections::HashSet::new(),
@@ -699,8 +712,14 @@ impl<'r> Importer<'r> {
         // Cross-references point at their hyperlink's destination.
         for h in top_els_of(top, TopKind::Hyperlink) {
             let (Some(src), Some(dest)) = (h.get("Source"), h.prop("Destination")) else { continue };
-            let (Some(&(sid, k)), Some(&target)) = (self.xref_srcs.get(src), self.anchor_ids.get(dest.trim())) else { continue };
-            if let Some(x) = self.stories.get_mut(&sid).and_then(|st| st.xrefs.get_mut(k)) {
+            let (Some(at), Some(&target)) = (self.xref_srcs.get(src), self.anchor_ids.get(dest.trim())) else { continue };
+            let x = match at {
+                XrefAt::Story(sid, k) => self.stories.get_mut(sid).and_then(|st| st.xrefs.get_mut(*k)),
+                XrefAt::Endnote(range, k) => self.endnote_homes.get(range).and_then(|&(sid, n)| {
+                    self.stories.get_mut(&sid).and_then(|st| st.endnotes.get_mut(n)).and_then(|note| Arc::make_mut(note).text.xrefs.get_mut(*k))
+                }),
+            };
+            if let Some(x) = x {
                 Arc::make_mut(x).target = target;
             }
         }

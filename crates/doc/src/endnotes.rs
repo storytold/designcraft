@@ -136,6 +136,22 @@ impl Story {
     }
 }
 
+/// `o` without its ids: every item's id 0, and no caption (a caption belongs to the object it was made for).
+fn blank_ids(o: &crate::anchored::AnchoredObject) -> crate::anchored::AnchoredObject {
+    let mut o = o.clone();
+    o.caption_id = None;
+    walk_items_mut(&mut o.item, &mut |i| i.id = crate::ItemId(0));
+    o
+}
+
+/// Calls `f` on `it` and every item inside it.
+fn walk_items_mut(it: &mut crate::Item, f: &mut impl FnMut(&mut crate::Item)) {
+    f(it);
+    for c in it.children_mut().into_iter().flatten() {
+        walk_items_mut(Arc::make_mut(c), f);
+    }
+}
+
 impl crate::Document {
     /// Number of the first endnote of story `sid`.
     pub fn endnote_start(&self, sid: StoryId) -> u32 {
@@ -177,21 +193,17 @@ impl crate::Document {
         (out, spans)
     }
 
-    /// The endnote frame shows the endnotes' inline objects: `fresh`, the frame's text built from the endnotes, holds a
-    /// placeholder for each, and takes a copy of the endnote's own instead. Every item of a copy, and each placeholder
-    /// left, gets an id of its own, as items must. An object holding a text frame stays a placeholder: its story's
-    /// thread can show it only once, and the frame is rebuilt at each endnote edit.
-    fn show_endnote_objects(&mut self, fresh: &mut Story) {
-        fn walk_mut(it: &mut crate::Item, f: &mut impl FnMut(&mut crate::Item)) {
-            f(it);
-            for c in it.children_mut().into_iter().flatten() {
-                walk_mut(Arc::make_mut(c), f);
-            }
-        }
+    /// What the endnote frame shows for the endnotes' inline objects: `fresh`, the frame's text built from the endnotes,
+    /// holds a placeholder for each, and takes a copy of the endnote's own instead. An object holding a text frame stays
+    /// a placeholder: its story's thread can show it only once, and the frame is rebuilt at each endnote edit. The ids
+    /// are left out ([`blank_ids`]): the frame's own are given when it is rebuilt ([`Self::give_ids`]), so they don't
+    /// count as a change.
+    fn endnote_objects(&self, fresh: &Story) -> Vec<Arc<crate::anchored::AnchoredObject>> {
         let originals: Vec<Arc<crate::anchored::AnchoredObject>> =
             self.stories_in_page_order().iter().flat_map(|st| st.endnotes.iter().flat_map(|n| n.text.objects.iter().cloned())).collect();
-        if originals.len() == fresh.objects.len() {
-            for (slot, o) in fresh.objects.iter_mut().zip(originals) {
+        let mut shown = fresh.objects.clone();
+        if originals.len() == shown.len() {
+            for (slot, o) in shown.iter_mut().zip(originals) {
                 let mut frames = false;
                 o.item.walk(&mut |i| frames |= i.text_frame().is_some());
                 if !frames {
@@ -199,10 +211,13 @@ impl crate::Document {
                 }
             }
         }
-        for o in &mut fresh.objects {
-            let o = Arc::make_mut(o);
-            o.caption_id = None;
-            walk_mut(&mut o.item, &mut |i| i.id = crate::ItemId(self.alloc()));
+        shown.iter().map(|o| Arc::new(blank_ids(o))).collect()
+    }
+
+    /// Every item of the frame's objects gets an id of its own, as items must.
+    fn give_ids(&mut self, objects: &mut [Arc<crate::anchored::AnchoredObject>]) {
+        for o in objects {
+            walk_items_mut(&mut Arc::make_mut(o).item, &mut |i| i.id = crate::ItemId(self.alloc()));
         }
     }
 
@@ -263,10 +278,14 @@ impl crate::Document {
             return;
         };
         let mut fresh = self.endnote_text(sid);
-        if cur.text == fresh.text && cur.paras == fresh.paras && cur.chars == fresh.chars {
+        // An endnote's object changed on its own (its fill, its size) changes the frame as its text does.
+        let objects = self.endnote_objects(&fresh);
+        let same_objects = cur.objects.len() == objects.len() && cur.objects.iter().zip(&objects).all(|(a, b)| blank_ids(a) == **b);
+        if cur.text == fresh.text && cur.paras == fresh.paras && cur.chars == fresh.chars && same_objects {
             return;
         }
-        self.show_endnote_objects(&mut fresh);
+        fresh.objects = objects;
+        self.give_ids(&mut fresh.objects);
         let Some(st) = self.stories.get_mut(&sid) else { return };
         let st = Arc::make_mut(st);
         let (frames, rev) = (std::mem::take(&mut st.frames), st.rev);
