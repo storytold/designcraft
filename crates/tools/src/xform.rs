@@ -351,8 +351,20 @@ impl Tool for EyedropperTool {
         }
         // With text selected, the text takes the object's fill colour, or its stroke colour when
         // the Stroke box is in front.
-        let mut p = json!({"from": id.0});
-        if cx.stroke_in_front {
+        // Over a group the colour comes from the frontmost shape under the pointer that has one.
+        let stroke = cx.stroke_in_front;
+        let mut from = id;
+        if cx.selection.items.is_empty()
+            && let Some(it) = cx.doc.item(id)
+            && let Some((_, sp)) = cx.layout.spread_at(ev.pos)
+        {
+            let has_colour = |c: &designcraft_doc::Item| if stroke { !c.stroke.is_none() } else { !c.fill.is_none() };
+            if let Some(found) = designcraft_doc::hit_descendant(it, sp, cx.tol(4.0), &|c| !c.is_group() && has_colour(c)) {
+                from = found;
+            }
+        }
+        let mut p = json!({"from": from.0});
+        if stroke {
             p["target"] = json!("stroke");
         }
         vec![Action::Exec("object.matchAttributes".into(), p)]
