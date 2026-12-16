@@ -715,7 +715,7 @@ pub(crate) fn menu<K: Clone>(ui: &mut egui::Ui, id: egui::Id, label: &str, opene
 }
 
 /// The framework's unit for a document unit, or `None` when its number field cannot show it as the app does.
-fn unit_kind(unit: Unit) -> Option<UnitKind> {
+pub(crate) fn unit_kind(unit: Unit) -> Option<UnitKind> {
     Some(match unit {
         Unit::Points => UnitKind::Points,
         Unit::Inches | Unit::InchesDecimal => UnitKind::Inches,
@@ -828,7 +828,10 @@ pub(crate) fn length_field_for_target(
 
 /// Object fields keep same-target drafts through value changes, never across documents, objects, or direct selection.
 pub(crate) fn object_edit_target(app: &DesignApp) -> Option<egui::Id> {
-    app.session.active().map(|st| egui::Id::unique((st.uid, st.identity_epoch, &st.selection.items, st.selection.content, &st.selection.anchors)))
+    app.session.active().map(|st| {
+        let sel = &st.selection;
+        egui::Id::unique((st.uid, st.identity_epoch, &sel.items, sel.content, &sel.anchors, &sel.wrap_anchors))
+    })
 }
 
 /// Guide fields are tied to the guide's document incarnation and the locator used by `guide.move`, not its position.

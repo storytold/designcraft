@@ -141,13 +141,17 @@ mod framework {
         ui: &mut egui::Ui,
         target: impl std::hash::Hash + std::fmt::Debug,
         command: &str,
-        label: &str,
+        label: (&str, Option<&str>),
         enabled: bool,
         tip: Option<&str>,
     ) -> bool {
         let id = ui.make_persistent_id(("interactive_compact_action", document(app), command, target));
         let lang = &app.ui.language;
-        action(ui, id, tr(lang, label), enabled, true, tip.map(|tip| tr(lang, tip)))
+        let caption = match label {
+            (label, Some(context)) => crate::i18n::tr_context(lang, label, context).to_owned(),
+            (label, None) => tr(lang, label),
+        };
+        action(ui, id, caption, enabled, true, tip.map(|tip| tr(lang, tip)))
     }
 
     /// A row's name: a button at the reading start that takes the row's free width.
@@ -202,7 +206,7 @@ mod framework {
                     if name_button(ui, "hyperlink_source", name, dest_text(&lang, &link["dest"])) {
                         commands.push(("hyperlink.goToSource", json!({"id": target})));
                     }
-                    if row_action(app, ui, ("hyperlink", target.to_string()), "hyperlink.delete", "Delete", true, None) {
+                    if row_action(app, ui, ("hyperlink", target.to_string()), "hyperlink.delete", ("Delete", None), true, None) {
                         commands.push(("hyperlink.delete", json!({"id": target})));
                     }
                 });
@@ -238,7 +242,7 @@ mod framework {
                     }
                     // Bookmarks are deleted by their displayed index; the name and page bind a held press to the
                     // bookmark it was pressed on.
-                    if row_action(app, ui, ("bookmark", i, name, page), "bookmark.delete", "Delete", true, None) {
+                    if row_action(app, ui, ("bookmark", i, name, page), "bookmark.delete", ("Delete", None), true, None) {
                         delete = Some(i);
                     }
                 });
@@ -284,10 +288,10 @@ mod framework {
                     Text::new(name.clone()).id_salt("article_name").role(TypeRole::BodyStrong).show(ui);
                     let count = crate::i18n::count_label(&lang, "objects", article["items"].as_array().map_or(0, Vec::len));
                     Text::new(count).id_salt("article_count").role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
-                    if row_action(app, ui, ("article", &name), "article.add", "Add", has_sel, Some("Add the selection")) {
+                    if row_action(app, ui, ("article", &name), "article.add", ("Add", Some("article")), has_sel, Some("Add the selection")) {
                         commands.push(("article.add", json!({"name": name})));
                     }
-                    if row_action(app, ui, ("article", &name), "article.delete", "Delete", true, None) {
+                    if row_action(app, ui, ("article", &name), "article.delete", ("Delete", None), true, None) {
                         commands.push(("article.delete", json!({"name": name})));
                     }
                 });

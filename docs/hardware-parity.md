@@ -57,6 +57,12 @@ the developers don't use daily.
 | 2026-10-12 | trivial | Windows: dragging across monitors with different display scales doesn't grow the window and crash (winit pinned to the rust-windowing/winit#4694 backport); a window wider or taller than 8192 px keeps its surface, and a wgpu error logs instead of closing the app |
 | 2026-10-10 | major | Created from the code, InDesign 2026's GPU Performance features and the issue tracker |
 
-Windows submission now uses shared craft-print. It selects matching or default driver paper,
-shrinks oversized sheets to the printable area without enlarging smaller ones, and preserves
-the queue's duplex default; printer-driver options UI and physical output validation remain open.
+Desktop printing uses the shared craft-print controls and job options for copies, collation,
+duplex and grayscale. Windows Properties opens the selected queue's native driver dialog.
+Confirmed settings apply to that queue for the current print request, including its layout jobs.
+Keep the app's two-sided choice on Printer default to use the driver's choice for the job.
+An explicit app duplex or grayscale option takes precedence in the shared print ticket.
+
+The shared Windows backend selects matching or default driver paper and shrinks oversized
+sheets to the printable area without enlarging smaller ones. Native paper size and orientation
+overrides and physical output validation remain open.

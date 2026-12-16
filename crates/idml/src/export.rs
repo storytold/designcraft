@@ -32,8 +32,10 @@ pub(crate) use item::corner_names;
 pub(crate) use item::path_to_uri;
 
 const NO_PARA_ID: &str = "ParagraphStyle/$ID/[No paragraph style]";
-const TOC_STYLE_ID: &str = "TOCStyle/Table of Contents";
-const TOC_STYLE_NAME: &str = "Table of Contents";
+/// The default TOC style, written for the first table of contents that has no saved TOC style of
+/// its own; an import keeps it as that table's settings, not as a saved style.
+const TOC_STYLE_ID: &str = "TOCStyle/$ID/DefaultTOCStyleName";
+const TOC_STYLE_NAME: &str = "$ID/DefaultTOCStyleName";
 const NO_CHAR_ID: &str = "CharacterStyle/$ID/[No character style]";
 
 /// Export options.
@@ -112,6 +114,8 @@ struct Ex<'a> {
     warnings: Vec<String>,
     /// Object style name → whether its chain or `[None]` sets corners, found once per style.
     style_corners: HashMap<String, bool>,
+    /// The TOC styles to write, with the stories generated from each.
+    toc_styles: Vec<styles::TocOut>,
 }
 
 /// Image bytes one export embeds, counting each placement (IDML holds a copy per placement): past
@@ -136,6 +140,7 @@ impl<'a> Ex<'a> {
             embed_limit: MAX_EMBEDDED_BYTES,
             warnings: Vec::new(),
             style_corners: HashMap::new(),
+            toc_styles: styles::toc_styles_out(d),
         };
         ex.assign_swatch_ids();
         for s in d.stories.values() {
