@@ -306,20 +306,20 @@ pub(super) fn link_statuses(app: &mut DesignApp, ctx: &egui::Context, doc: &Docu
 /// View › Extras › Show Link Badge: every frame showing a linked file carries a badge on its top
 /// edge, near the left corner, in its layer's colour, as InDesign marks placed files. A modified
 /// link shows a warning and a missing one a stop instead, as in the Links panel. Returns each
-/// badge's screen centre, kind and colour.
+/// badge's screen centre, kind, colour and the linked asset's id.
 pub(super) fn link_badges(
     doc: &Document,
     layout: &CanvasLayout,
     xf: &Xf,
     status: &std::collections::HashMap<u64, String>,
-) -> Vec<(Pos2, LinkBadge, Color32)> {
+) -> Vec<(Pos2, LinkBadge, Color32, u64)> {
     fn walk(
         doc: &Document,
         xf: &Xf,
         it: &Item,
         a: Affine,
         status: &std::collections::HashMap<u64, String>,
-        out: &mut Vec<(Pos2, LinkBadge, Color32)>,
+        out: &mut Vec<(Pos2, LinkBadge, Color32, u64)>,
     ) {
         if it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
             return;
@@ -348,7 +348,7 @@ pub(super) fn link_badges(
                     Some("modified") => LinkBadge::Modified,
                     _ => LinkBadge::Linked,
                 };
-                out.push((at, badge, layer_color(doc, it)));
+                out.push((at, badge, layer_color(doc, it), g.asset.0));
             }
             _ => {}
         }

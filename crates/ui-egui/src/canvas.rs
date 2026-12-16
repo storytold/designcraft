@@ -272,7 +272,7 @@ fn draw_link_badges(app: &mut DesignApp, ctx: &egui::Context, painter: &egui::Pa
         return;
     }
     let status = link_statuses(app, ctx, doc);
-    for (c, badge, col) in link_badges(doc, layout, xf, &status) {
+    for (c, badge, col, _) in link_badges(doc, layout, xf, &status) {
         draw_link_badge(painter, c, badge, col);
     }
 }
