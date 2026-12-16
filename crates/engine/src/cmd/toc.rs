@@ -187,21 +187,22 @@ impl<'a> BookCollector<'a> {
 /// Successful native Entire Book commands skip this check in `Session::execute_unguarded`.
 /// A bypass must not adopt pagination/heading changes or overset after ordinary reflow. The
 /// caller restores the prior document on rejection; this check never writes chapter files.
-pub(crate) fn validate_book_layout(cmd: &str, before: &Document, after: &Document) -> Result<()> {
+/// `listed` is whether an open Book lists the document: when it doesn't, updating every table
+/// leaves the Entire Book table out, so the refusal names that instead of advising it.
+pub(crate) fn validate_book_layout(cmd: &str, before: &Document, after: &Document, listed: bool) -> Result<()> {
     let Some(toc) = book_toc(after) else { return Ok(()) };
+    let advice = if listed {
+        "update every table of contents (nothing selected) or use Refresh Table of Contents"
+    } else {
+        "no open Book lists this document, so its Entire Book table of contents was left out of the update; open the Book that lists it, then update every table of contents (nothing selected) or use Refresh Table of Contents"
+    };
     if before.page_count() != after.page_count() {
-        return Err(bad(
-            cmd,
-            "this would change the Book's page count outside the bounded Book stabilization path; update every table of contents (nothing selected) or use Refresh Table of Contents",
-        ));
+        return Err(bad(cmd, format!("this would change the Book's page count outside the bounded Book stabilization path; {advice}")));
     }
     let old = collect(before, &toc.entries, &toc_stories(before));
     let new = collect(after, &toc.entries, &toc_stories(after));
     if old != new {
-        return Err(bad(
-            cmd,
-            "this would change the Book's headings outside the bounded Book stabilization path; update every table of contents (nothing selected) or use Refresh Table of Contents",
-        ));
+        return Err(bad(cmd, format!("this would change the Book's headings outside the bounded Book stabilization path; {advice}")));
     }
     // An Entire Book table that was overset already is the Book refresh's to fix; only new overset is refused.
     let overset = |d: &Document| compose_story(d, toc.story, &Default::default()).overset_at.is_some();
@@ -209,7 +210,7 @@ pub(crate) fn validate_book_layout(cmd: &str, before: &Document, after: &Documen
     if !was_overset && overset(after) {
         return Err(bad(
             cmd,
-            "this would leave the Entire Book table of contents overset outside the bounded Book stabilization path; update every table of contents (nothing selected) or use Refresh Table of Contents",
+            format!("this would leave the Entire Book table of contents overset outside the bounded Book stabilization path; {advice}"),
         ));
     }
     Ok(())

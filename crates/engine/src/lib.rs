@@ -931,10 +931,15 @@ impl Session {
             if !stabilized_toc {
                 self.layout_after_edit(spec, before.as_ref());
             }
+            // Whether an open Book lists the document: without one, no update of every table reaches the Entire Book table.
+            let listed = !stabilized_toc
+                && matches!(id, "toc.generate" | "toc.update")
+                && self.active().is_some_and(|st| cmd::toc::book_toc(&st.doc).is_some())
+                && cmd::book::lists_active(self);
             if !stabilized_toc
                 && matches!(id, "toc.generate" | "toc.update")
                 && let (Some((_, old, selection)), Some(st)) = (before.as_ref(), self.active_mut())
-                && let Err(e) = cmd::toc::validate_book_layout(id, old, &st.doc)
+                && let Err(e) = cmd::toc::validate_book_layout(id, old, &st.doc, listed)
             {
                 st.doc = old.clone();
                 st.selection = selection.clone();

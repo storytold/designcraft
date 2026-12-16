@@ -160,13 +160,21 @@ fn entire_book_layout_guard_rolls_back_overset_and_page_growth() {
     let original = (*f.session.doc().unwrap().doc).clone();
     let mut changed = original.clone();
     changed.insert_pages(None, 1, None).unwrap();
-    assert!(validate_book_layout("toc.update", &original, &changed).unwrap_err().to_string().contains("outside the bounded Book stabilization path"));
+    assert!(
+        validate_book_layout("toc.update", &original, &changed, true)
+            .unwrap_err()
+            .to_string()
+            .contains("outside the bounded Book stabilization path")
+    );
+    // Without an open Book that lists the document, the refusal says so instead of advising an update that skips the table.
+    let unlisted = validate_book_layout("toc.update", &original, &changed, false).unwrap_err().to_string();
+    assert!(unlisted.contains("no open Book lists this document"), "{unlisted}");
     let mut overset = original.clone();
     let sid = overset.tocs.first().unwrap().story;
     let story = overset.story_mut(sid).unwrap();
     story.replace(0..story.len(), &"Contents ".repeat(5000));
     assert!(
-        validate_book_layout("toc.update", &original, &overset)
+        validate_book_layout("toc.update", &original, &overset, true)
             .unwrap_err()
             .to_string()
             .contains("overset outside the bounded Book stabilization path")
@@ -244,7 +252,7 @@ fn entire_book_routes_growth_through_bounded_smart_reflow() {
     assert!(f.session.doc().unwrap().doc.page_count() > before.page_count());
     assert!(f.session.doc().unwrap().revision > revision);
     assert_eq!(f.session.doc().unwrap().history.undo.len(), undo + 1);
-    assert!(validate_book_layout("toc.update", &before, &f.session.doc().unwrap().doc).is_err());
+    assert!(validate_book_layout("toc.update", &before, &f.session.doc().unwrap().doc, true).is_err());
 }
 
 #[test]

@@ -373,7 +373,17 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 }
                 // Dragging the handle reorders; Move Up and Move Down do the same from the keyboard.
                 let handle_name = book_row_name(&lang, "Drag to reorder", &path, i);
-                let handle = ui.add(egui::Label::new("⠿").sense(egui::Sense::drag())).on_hover_text(handle_name.clone());
+                // Painted as two columns of dots: no bundled UI font has a grip glyph.
+                let (rect, handle) = ui.allocate_exact_size(egui::vec2(ui.spacing().icon_width, ui.spacing().interact_size.y), egui::Sense::drag());
+                let handle = handle.on_hover_text(handle_name.clone());
+                if ui.is_rect_visible(rect) {
+                    let (color, gap) = (ui.visuals().widgets.noninteractive.fg_stroke.color, rect.width() / 4.0);
+                    for column in [-1.0, 1.0] {
+                        for row in [-1.0, 0.0, 1.0] {
+                            ui.painter().circle_filled(rect.center() + egui::vec2(column * gap, row * gap * 1.5), 1.2, color);
+                        }
+                    }
+                }
                 handle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &handle_name));
                 handle.dnd_set_drag_payload(BookDrag { path: book_path.to_string(), index: i });
                 if book_sdk_button(ui, book_id.with((i, &path, "open")), &book_row_name(&lang, "Open", &path, i), &name, false, None) {
