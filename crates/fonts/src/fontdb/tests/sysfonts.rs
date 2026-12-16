@@ -494,8 +494,34 @@ fn flatpak_host_fonts_and_the_font_store_are_installed_fonts() {
         std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
         std::fs::write(dir.join(file), renamed(from)).unwrap();
     }
-    let db = FontDb::with_font_dirs(font_dirs_in(&env));
+    let db = FontDb::with_font_dirs(font_dirs_in(&env, None));
     assert_eq!(db.styles(FAMILY), ["Regular", "Bold"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A Flatpak's `XDG_DATA_HOME` is private to the app: the shared font store is read from the
+/// host's data folder, whether the host moved it or not.
+#[test]
+fn a_flatpak_reads_the_hosts_font_store() {
+    let root = std::env::temp_dir().join(format!("dc-sysfonts-host-store-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for (case, moved) in [("default", false), ("moved", true)] {
+        let home = root.join(case).join("home");
+        let data = if moved { root.join(case).join("data") } else { home.join(".local/share") };
+        let env = craft_font_catalog::FontEnv {
+            os: craft_font_catalog::Os::Unix,
+            root: root.join(case),
+            home: Some(home.clone()),
+            xdg_data_home: Some(home.join(".var/app/designcraft/data")),
+            flatpak: true,
+            ..Default::default()
+        };
+        let family = data.join("craft-fonts/sysfont");
+        std::fs::create_dir_all(&family).unwrap();
+        std::fs::write(family.join("Sysfont-Regular.ttf"), renamed("SourceSans3-Regular.ttf")).unwrap();
+        let db = FontDb::with_font_dirs(font_dirs_in(&env, moved.then_some(data)));
+        assert_eq!(db.styles(FAMILY), ["Regular"], "{case}");
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
 
