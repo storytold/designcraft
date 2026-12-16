@@ -48,8 +48,9 @@ fn wrap_target(d: &Document, id: ItemId, content: bool, cmd: &str) -> Result<(bo
 }
 
 /// The wrap outline of `id` to edit, stored as its custom boundary on the first edit, with the
-/// spread → outline transform. A bounding-box wrap becomes a contour wrap: it now follows a shape
-/// of its own.
+/// spread → outline transform. A bounding-box wrap whose outline is seeded from the object (it had
+/// no stored boundary) becomes a contour wrap: it now follows a shape of its own. One that already
+/// holds a boundary keeps its mode.
 pub(super) fn wrap_path_mut<'a>(d: &'a mut Document, id: ItemId, content: bool, cmd: &str) -> Result<(&'a mut PathData, Affine)> {
     path_editable(d, id, cmd)?;
     let (target, parent, m) = wrap_target(d, id, content, cmd)?;

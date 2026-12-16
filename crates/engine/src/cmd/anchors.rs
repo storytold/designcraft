@@ -267,14 +267,26 @@ fn delete_wrap_points(s: &mut Session, groups: Vec<((ItemId, usize), Vec<usize>)
             if d.item(id).is_none() {
                 continue;
             }
+            // Points that aren't there leave the wrap as it was (not stored, not user-modified).
+            let before = d.item(id).ok_or(designcraft_doc::DocError::NoItem(id))?.clone();
             let (path, _) = wrap_path_mut(d, id, content, ID)?;
-            let Some(sp) = path.subpaths.get_mut(si) else { continue };
-            for ai in ais.into_iter().rev() {
-                if ai < sp.anchors.len() {
-                    sp.anchors.remove(ai);
-                    deleted += 1;
+            let mut here = 0usize;
+            if let Some(sp) = path.subpaths.get_mut(si) {
+                for ai in ais.into_iter().rev() {
+                    if ai < sp.anchors.len() {
+                        sp.anchors.remove(ai);
+                        here += 1;
+                    }
                 }
             }
+            if here == 0 {
+                if let Some(it) = d.item_mut(id) {
+                    *it = before;
+                }
+                continue;
+            }
+            deleted += here;
+            let Some(sp) = path.subpaths.get_mut(si) else { continue };
             let (left, closed) = (sp.anchors.len(), sp.closed);
             if left < 2 {
                 path.subpaths.remove(si);
