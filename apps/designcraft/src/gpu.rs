@@ -396,6 +396,10 @@ impl Startup {
         let _ = self.ui.set(ctx.clone());
     }
 
+    pub fn record_start(&self) {
+        self.with_fallback(backend::Fallback::record_start);
+    }
+
     #[cfg(target_os = "linux")]
     pub fn window_created(&self) -> bool {
         self.ui.get().is_some()

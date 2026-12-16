@@ -218,25 +218,23 @@ pub struct Fallback {
 }
 
 impl Fallback {
-    /// Choose the backend for this start and record it in `path` (nothing is recorded without
-    /// one), leaving out the backends a restart `skipped`. `None` when `WGPU_BACKEND` is set —
+    /// Choose the backend without writing the record until [`Self::record_start`].
+    /// Leave out the backends a restart `skipped`. `None` when `WGPU_BACKEND` is set —
     /// wgpu follows it and the fallback is off — or the platform has no candidates.
-    pub fn begin(path: Option<PathBuf>, version: &str, skipped: &[Backend]) -> Option<Fallback> {
+    pub fn prepare(path: Option<PathBuf>, version: &str, skipped: &[Backend]) -> Option<Fallback> {
         if wgpu::Backends::from_env().is_some_and(|b| !b.is_empty()) {
             log::info!("graphics: WGPU_BACKEND is set, wgpu picks the backend and the start-up fallback is off");
             return None;
         }
-        Self::begin_unforced(path, version, skipped)
+        Self::prepare_unforced(path, version, skipped)
     }
 
-    fn begin_unforced(path: Option<PathBuf>, version: &str, skipped: &[Backend]) -> Option<Fallback> {
+    fn prepare_unforced(path: Option<PathBuf>, version: &str, skipped: &[Backend]) -> Option<Fallback> {
         let previous = path.as_deref().map(read).unwrap_or_default();
-        let choice = choose(candidates(), &previous, version, skipped)?;
-        if let Some(p) = &path
-            && let Err(e) = write(p, &choice.record)
-        {
-            log::warn!("graphics: {}: {e}", p.display());
-        }
+        let mut choice = choose(candidates(), &previous, version, skipped)?;
+        // A display connection can fail before the driver is used. Even a clean
+        // exit during this interval must not clear a concurrent start's record.
+        choice.record.trying = None;
         match choice.switched_from {
             Some(from) => log::warn!(
                 "graphics: the last start with {} never showed a frame; trying {} (failed so far: {:?})",
@@ -244,7 +242,7 @@ impl Fallback {
                 choice.backend.name(),
                 choice.record.failed
             ),
-            // Not a switch from an unfinished start. `begin` has already returned when
+            // Not a switch from an unfinished start. `prepare` has already returned when
             // `WGPU_BACKEND` names a backend, so wgpu is not being told which to use here -- an
             // empty or unrecognised value is no choice and reaches this line like an unset one.
             // The message used to say the environment had been asked, which reads in a log as
@@ -262,6 +260,11 @@ impl Fallback {
         }
         let instance = instance_backends(choice.backend, &choice.record.failed);
         Some(Fallback { backend: choice.backend, switched_from: choice.switched_from, instance, path, record: choice.record })
+    }
+
+    /// Mark this start just before window creation, before wgpu can load a driver.
+    pub fn record_start(&mut self) {
+        self.started_with(self.backend);
     }
 
     /// The backends wgpu may use: the chosen one, with OpenGL as the in-process fallback when it
@@ -477,7 +480,7 @@ mod tests {
         assert_eq!(next_candidate(&[Backend::Vulkan, Backend::Gl], wgpu::Backends::VULKAN | wgpu::Backends::GL, &[]), None);
         assert_eq!(next_candidate(&[Backend::Metal], wgpu::Backends::METAL | wgpu::Backends::GL, &[]), None);
 
-        let s = Fallback::begin_unforced(None, V, &[]).expect("candidates");
+        let s = Fallback::prepare_unforced(None, V, &[]).expect("candidates");
         let next = s.next_after(&[]);
         if cfg!(windows) {
             assert_eq!(next, Some(Backend::Gl));
@@ -506,9 +509,23 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_display_connection_preserves_the_other_gpu_record() {
+        let path = temp_path("display-retry");
+        let mut pending = Fallback::prepare_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        assert!(!path.exists(), "selecting a backend does not start the driver");
+        // Another process reaches the driver while this one is still connecting to the display.
+        let other = record(Some(Backend::Gl), &[Backend::Vulkan]);
+        write(&path, &other).expect("record the other launch");
+        pending.finished();
+        assert_eq!(read(&path), other);
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    }
+
+    #[test]
     fn a_start_records_its_backend_until_a_frame_is_presented() {
         let path = temp_path("startup");
-        let mut s = Fallback::begin_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        let mut s = Fallback::prepare_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        s.record_start();
         let first = candidates()[0];
         assert_eq!(s.backend, first);
         assert_eq!(read(&path).trying, Some(first));
@@ -537,7 +554,7 @@ mod tests {
         // The next start after one that never presented: switches, says so, and leaves OpenGL
         // out of the set once it failed.
         write(&path, &record(Some(Backend::Gl), &[])).expect("write");
-        let s = Fallback::begin_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        let s = Fallback::prepare_unforced(Some(path.clone()), V, &[]).expect("candidates");
         // This synthetic prior start records OpenGL even on Metal-only macOS.
         // Switching depends on the chosen backend, not the candidate count.
         if s.backend != Backend::Gl {
@@ -557,7 +574,8 @@ mod tests {
     #[test]
     fn a_start_that_ends_cleanly_before_its_first_frame_does_not_fail_its_backend() {
         let path = temp_path("clean-end");
-        let fallback = Fallback::begin_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        let mut fallback = Fallback::prepare_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        fallback.record_start();
         let first = fallback.backend;
         assert_eq!(read(&path).trying, Some(first));
         let startup = super::super::Startup::new(Some(fallback), Vec::new());
@@ -570,7 +588,8 @@ mod tests {
 
     #[test]
     fn without_a_path_nothing_is_written_and_a_bad_path_is_not_fatal() {
-        let mut s = Fallback::begin_unforced(None, V, &[]).expect("candidates");
+        let mut s = Fallback::prepare_unforced(None, V, &[]).expect("candidates");
+        s.record_start();
         s.started_with(Backend::Gl);
         s.finished();
         // A file where the directory should be: every write fails, nothing panics.
@@ -578,7 +597,8 @@ mod tests {
         let dir = blocked.parent().expect("dir");
         std::fs::create_dir_all(dir.parent().expect("tmp")).expect("tmp");
         std::fs::write(dir, "a file where the directory should be").expect("block");
-        let mut s = Fallback::begin_unforced(Some(blocked.clone()), V, &[]).expect("candidates");
+        let mut s = Fallback::prepare_unforced(Some(blocked.clone()), V, &[]).expect("candidates");
+        s.record_start();
         s.started_with(Backend::Gl);
         s.finished();
         let _ = std::fs::remove_file(dir);

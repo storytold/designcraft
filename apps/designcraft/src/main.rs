@@ -548,13 +548,25 @@ fn main() -> std::process::ExitCode {
     gpu_limits::request_adapter_sizes(&mut options);
     // The graphics backend, decided before the window exists: a driver that faults takes the
     // process down before any Rust code can catch it (see `gpu::backend`).
-    let fallback = gpu::backend::Fallback::begin(
+    let fallback = gpu::backend::Fallback::prepare(
         if no_prefs() { None } else { profile::config_dir().map(|d| d.join(gpu::backend::FILE)) },
         env!("CARGO_PKG_VERSION"),
         &gpu::backend::skipped_backends(&skip),
     );
     let instance_backends = fallback.as_ref().map(gpu::backend::Fallback::backends);
     let startup = std::sync::Arc::new(gpu::Startup::new(fallback, skip.clone()));
+    // On Linux the display may fail before winit has an event loop. The window
+    // builder runs after that connection succeeds and before wgpu loads a driver.
+    #[cfg(target_os = "linux")]
+    {
+        let pending = startup.clone();
+        options.window_builder = Some(Box::new(move |builder| {
+            pending.record_start();
+            builder
+        }));
+    }
+    #[cfg(not(target_os = "linux"))]
+    startup.record_start();
     // The adapter: the GPU that drives the (primary) display unless `WGPU_POWER_PREF` chooses a
     // kind; a GPU without a monitor reset its driver and took every monitor down. Logged first:
     // the first question in every black-window report.
@@ -746,7 +758,6 @@ fn main() -> std::process::ExitCode {
         use std::os::unix::process::CommandExt as _;
         log::warn!("Wayland event loop failed ({error}), retrying with X11");
         nightly_session::finish_once(&exit_session, false);
-        startup.presented();
         log::logger().flush();
         let failure = std::env::current_exe()
             .map_or_else(|e| e, |exe| std::process::Command::new(exe).args(std::env::args_os().skip(1)).env("DESIGNCRAFT_X11", "1").exec());
