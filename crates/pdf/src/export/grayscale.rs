@@ -33,3 +33,22 @@ pub fn gray_pdf(pages: impl IntoIterator<Item = Result<GrayPage>>, title: &str) 
         writer.finish().map_err(PdfError::from)
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_gray_pdf_needs_at_least_one_page() {
+        let none: Vec<Result<GrayPage>> = Vec::new();
+        assert!(matches!(gray_pdf(none, "Empty"), Err(PdfError::NoPages)));
+    }
+
+    #[test]
+    fn a_gray_page_whose_pixels_do_not_match_its_size_is_refused() {
+        let short = GrayPage { points: (10.0, 10.0), size: (2, 2), pixels: vec![0; 3] };
+        assert!(matches!(gray_pdf([Ok(short)], "Short"), Err(PdfError::Write(_))));
+        let no_width = GrayPage { points: (10.0, 10.0), size: (0, 2), pixels: Vec::new() };
+        assert!(matches!(gray_pdf([Ok(no_width)], "No width"), Err(PdfError::Write(_))));
+    }
+}
