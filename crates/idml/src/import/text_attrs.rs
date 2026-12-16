@@ -131,11 +131,15 @@ impl<'r> Importer<'r> {
         // Schema form (#4080): strikethrough options are `StrikeThrough*` attributes and
         // `StrikeThroughColor` is a `<Properties>` child; the shared model reads the older
         // `StrikeThru*` spellings, so fill any gaps from the schema spellings here.
+        // Same numeric contract as the legacy spelling: non-finite values are
+        // dropped and -9999 (anything at or below -9000) means automatic.
+        let schema_number =
+            |name: &str| e.get(name).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).map(|v| (v > -9000.0).then_some(v));
         if a.strikethrough_weight.is_none() {
-            a.strikethrough_weight = e.get("StrikeThroughWeight").and_then(|v| v.parse().ok()).map(Some);
+            a.strikethrough_weight = schema_number("StrikeThroughWeight");
         }
         if a.strikethrough_offset.is_none() {
-            a.strikethrough_offset = e.get("StrikeThroughOffset").and_then(|v| v.parse().ok()).map(Some);
+            a.strikethrough_offset = schema_number("StrikeThroughOffset");
         }
         if a.strikethrough_tint.is_none() {
             a.strikethrough_tint = tint(e.get("StrikeThroughTint").and_then(|v| v.parse().ok()));

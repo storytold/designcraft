@@ -7360,5 +7360,13 @@ fn exported_styles_have_no_schema_forbidden_attributes() {
     assert!(styles.contains("<UnderlineColor"), "{styles}");
     assert!(styles.contains("<StrikeThroughColor"), "{styles}");
     assert!(styles.contains("<AppliedNumberingList"), "{styles}");
-    import_idml(&bytes).unwrap();
+    // The -9999 automatic sentinel must not come back as an explicit weight/offset.
+    let back = import_idml(&bytes).unwrap();
+    for chars in back.styles.paragraph.iter().map(|s| &s.chars).chain(back.styles.character.iter().map(|s| &s.chars)) {
+        for value in [chars.strikethrough_weight, chars.strikethrough_offset] {
+            assert!(!matches!(value, Some(Some(v)) if !v.is_finite() || v <= -9000.0), "automatic sentinel imported literally: {value:?}");
+        }
+    }
+    assert_eq!(back.styles.resolve_para_style("Body").1.strikethrough_weight, None);
+    assert_eq!(back.styles.resolve_para_style("Body").1.strikethrough_offset, None);
 }
