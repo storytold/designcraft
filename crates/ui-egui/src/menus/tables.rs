@@ -251,6 +251,8 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "cmd:text.insert|Tab|{\"text\": \"\\t\", \"raw\": true}",
             "cmd:text.insert|Right Indent Tab|{\"text\": \"\u{e006}\", \"raw\": true}",
             "ui:app.insertIndentToHere",
+            "cmd:text.insert|Left-to-Right Mark|{\"text\": \"\u{200e}\", \"raw\": true}",
+            "cmd:text.insert|Right-to-Left Mark|{\"text\": \"\u{200f}\", \"raw\": true}",
             "<",
             "<",
             ">Insert White Space",

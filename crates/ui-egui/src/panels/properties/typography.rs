@@ -642,9 +642,9 @@ mod framework {
             .show_at(ui, sub(b, fw - 20.0, 0.0, 20.0, 21.0));
         paragraph_menu(app, ui, &opener, &p);
         // Paragraph Direction, right after alignment, under Show Right-to-Left Features or for a right-to-left
-        // paragraph (the panel menu has it either way).
+        // paragraph or one with right-to-left text (the panel menu has it either way).
         let rtl = p["direction"] == "rightToLeft";
-        if crate::show_rtl_control(app, rtl) {
+        if crate::show_rtl_control(app, rtl || a["rightToLeftText"] == true) {
             let b = block(ui, 21.0);
             for (i, (on, dir)) in [(!rtl, "leftToRight"), (rtl, "rightToLeft")].into_iter().enumerate() {
                 let (icon, tip) = direction_icon(dir);

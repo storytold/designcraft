@@ -1799,6 +1799,8 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Relink to Folder", "Länka om till mapp"),
     ("Report an Issue", "Rapportera ett problem"),
     ("Right Indent Tab", "Högerindragstabb"),
+    ("Left-to-Right Mark", "Vänster-till-höger-markering"),
+    ("Right-to-Left Mark", "Höger-till-vänster-markering"),
     ("Row spacing", "Radavstånd"),
     ("Rows first", "Rader först"),
     ("Save As", "Spara som"),
