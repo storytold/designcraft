@@ -27,7 +27,13 @@ pub fn simplify(pts: &[Point], tol: f64) -> Vec<Point> {
         let len = d.hypot();
         let mut best = (0.0, 0);
         for (i, p) in pts.iter().enumerate().take(b).skip(a + 1) {
-            let dist = if len < 1e-9 { (*p - pa).hypot() } else { ((*p - pa).cross(d) / len).abs() };
+            // Distance to the segment, not its line: a path that doubles back keeps its far vertex.
+            let dist = if len < 1e-9 {
+                (*p - pa).hypot()
+            } else {
+                let t = ((*p - pa).dot(d) / (len * len)).clamp(0.0, 1.0);
+                (*p - (pa + d * t)).hypot()
+            };
             if dist > best.0 {
                 best = (dist, i);
             }
