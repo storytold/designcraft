@@ -24,8 +24,9 @@ pub const MIN_SIZE: [f32; 2] = [900.0, 560.0];
 /// Room a restored window leaves around itself for a taskbar, Dock or menu bar when it no longer
 /// fits its monitor (the system doesn't say how much of the screen they take).
 const SCREEN_ROOM: [f32; 2] = [64.0, 128.0];
-/// The height, in points, a title bar adds above a window's inner size (the system doesn't say).
-const TITLE_BAR: f32 = 32.0;
+/// The height, in points, a title bar adds above a window's inner size (the system doesn't say):
+/// none on Windows (no decorations) and macOS (the content fills the window).
+const TITLE_BAR: f32 = if cfg!(any(target_os = "windows", target_os = "macos")) { 0.0 } else { 32.0 };
 
 /// The window's geometry between launches.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,11 +82,19 @@ impl Monitor {
         span(0).saturating_mul(span(1))
     }
 
-    /// The outer top-left corner nearest to `pos` (centred when none) that keeps a window of inner
-    /// `size` points on this monitor: its title bar counted, and half of the room a taskbar or Dock
-    /// may take left free at the right and bottom edges.
-    fn keep_on(&self, pos: Option<[i32; 2]>, size: [f32; 2]) -> [i32; 2] {
+    /// The outer top-left corner for a window of inner `size` points on this monitor: `pos` itself
+    /// when the window is wholly on the monitor there and wasn't `fitted`; else the corner nearest
+    /// to `pos` (centred when none) that keeps the window, its title bar counted, on the monitor
+    /// with half of the room a taskbar or Dock may take left free at the right and bottom edges.
+    fn keep_on(&self, pos: Option<[i32; 2]>, size: [f32; 2], fitted: bool) -> [i32; 2] {
         let px = self.pixels([size[0], size[1] + TITLE_BAR]);
+        if let Some(p) = pos.filter(|_| !fitted) {
+            let wholly =
+                (0..2).all(|i| i64::from(p[i]) >= self.pos[i] && i64::from(p[i]).saturating_add(px[i]) <= self.pos[i].saturating_add(self.size[i]));
+            if wholly {
+                return p;
+            }
+        }
         let edge = self.pixels(SCREEN_ROOM.map(|r| r / 2.0));
         std::array::from_fn(|i| {
             let lo = self.pos[i];
@@ -113,9 +122,11 @@ pub fn place(saved: Option<WindowGeometry>, monitors: &[Monitor], home: Option<u
     let room = m.usable();
     let too_big = (0..2).any(|i| saved.size[i] > room[i]);
     let size = fit(saved.size, room);
+    let fitted = too_big || size != saved.size;
     Some(WindowGeometry {
-        // Moved fully onto its monitor, or centred on the home monitor.
-        pos: saved.pos.map(|p| m.keep_on(shown.map(|_| p), size)),
+        // Kept where it was when wholly on its monitor; else moved fully onto it, or centred on the
+        // home monitor.
+        pos: saved.pos.map(|p| m.keep_on(shown.map(|_| p), size, fitted)),
         size,
         maximized: saved.maximized || too_big,
         fullscreen: saved.fullscreen,
@@ -470,6 +481,22 @@ mod tests {
         let g = place(Some(geometry(Some([10, 600]), [1000.0, 700.0], false)), &[laptop], Some(0)).unwrap();
         let bottom = g.pos.unwrap()[1] as f32 + g.size[1] + TITLE_BAR;
         assert!(bottom <= laptop.points()[1] - SCREEN_ROOM[1] / 2.0 && !g.maximized);
+    }
+
+    /// A window wholly on its monitor, even flush with an edge, comes back where it was.
+    #[test]
+    fn a_window_wholly_on_its_monitor_is_not_moved() {
+        let full_hd = monitor(0, 0, 1920, 1080, 1.0);
+        for saved in [
+            geometry(Some([920, 100]), [1000.0, 700.0], false),
+            geometry(Some([960, 0]), [960.0, 900.0], false),
+            geometry(Some([100, 300]), [1000.0, 740.0], false),
+        ] {
+            assert_eq!(place(Some(saved), &[full_hd], Some(0)), Some(saved));
+        }
+        // Flush with the bottom edge, title bar and all.
+        let saved = geometry(Some([100, 1080 - 700 - TITLE_BAR as i32]), [1000.0, 700.0 - TITLE_BAR], false);
+        assert_eq!(place(Some(saved), &[full_hd], Some(0)), Some(saved));
     }
 
     /// On macOS the position goes to winit in points: whatever scale the new window has, it lands on
