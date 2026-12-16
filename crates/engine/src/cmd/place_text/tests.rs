@@ -1,6 +1,86 @@
 use super::*;
 
 #[test]
+fn autoflow_adds_no_pages_when_the_default_style_leaves_no_text_height() {
+    use designcraft_doc::{TextFrameOptions, build::NewDocument};
+
+    for primary in [false, true] {
+        for vertical in [false, true] {
+            let inset = if vertical { [0.0, 1000.0, 0.0, 1000.0] } else { [1000.0, 0.0, 1000.0, 0.0] };
+            let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..Default::default() });
+            let name = d.styles.default_text_frame.clone();
+            let os = d.styles_mut().object.iter_mut().find(|os| os.name == name).unwrap();
+            os.text_frame = Some(TextFrameOptions { inset, ..Default::default() });
+            let rect = d.page(0).unwrap().margin_rect();
+            let layer = d.default_layer();
+            let (id, sid) = d.add_text_frame(SpreadRef::Doc(0), rect, layer, "Body", ParaFormat::default()).unwrap();
+            d.story_mut(sid).unwrap().vertical = vertical;
+            assert_eq!(d.item(id).unwrap().bounds(), rect);
+            assert!(d.item(id).unwrap().text_area().is_zero_area());
+
+            autoflow(&mut d, sid, 3, "file.place", primary).unwrap();
+            assert_eq!(d.page_count(), 1, "pages that hold none of the text go again");
+            assert_eq!(d.story(sid).unwrap().text, "Body");
+            assert!(designcraft_compose::compose_story(&d, sid, &Default::default()).overset_at.is_some());
+            d.check().unwrap();
+        }
+    }
+}
+
+#[test]
+fn autoflow_adds_no_pages_when_the_default_style_leaves_no_column_width() {
+    use designcraft_doc::{TextFrameOptions, build::NewDocument};
+
+    // Two columns whose gutter is wider than the frame: the text area has a size, the columns none.
+    let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..Default::default() });
+    let name = d.styles.default_text_frame.clone();
+    let os = d.styles_mut().object.iter_mut().find(|os| os.name == name).unwrap();
+    os.text_frame = Some(TextFrameOptions { columns: 2, gutter: 10000.0, ..Default::default() });
+    let rect = d.page(0).unwrap().margin_rect();
+    let layer = d.default_layer();
+    let text = "lorem ipsum dolor sit amet ".repeat(400);
+    let (id, sid) = d.add_text_frame(SpreadRef::Doc(0), rect, layer, text.trim(), ParaFormat::default()).unwrap();
+    // The first frame has one column, so the story runs over into the frames autoflow adds.
+    d.item_mut(id).and_then(|it| it.text_frame_mut()).unwrap().options = TextFrameOptions::default();
+
+    let original = d.clone();
+    autoflow(&mut d, sid, 3, "file.place", false).unwrap();
+    assert_eq!(d.page_count(), 1, "pages that hold none of the text go again");
+    assert_eq!(d.story(sid).unwrap().text, text.trim());
+    d.check().unwrap();
+
+    // A paragraph that spans both columns is set across the gutter, so autoflow goes on.
+    let mut d = original;
+    d.story_mut(sid).unwrap().paras[0].para.span_columns = Some(designcraft_doc::SpanColumns::Span(0));
+    assert!(autoflow(&mut d, sid, 50, "file.place", false).unwrap() > 0);
+    assert_eq!(designcraft_compose::compose_story(&d, sid, &Default::default()).overset_at, None);
+}
+
+#[test]
+fn smart_reflow_keeps_the_document_when_the_default_style_leaves_no_text_height() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+    s.edit(|d, _| {
+        let name = d.styles.default_text_frame.clone();
+        let os = d.styles_mut().object.iter_mut().find(|os| os.name == name).unwrap();
+        os.text_frame = Some(designcraft_doc::TextFrameOptions { inset: [1000.0, 0.0, 1000.0, 0.0], ..Default::default() });
+        let rect = d.page(0).unwrap().margin_rect();
+        let layer = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), rect, layer, "Body", ParaFormat::default())?;
+        d.settings.primary_story = Some(sid);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.place", &json!({"name": "body.txt", "base64": super::super::file::base64_encode(b"Body"), "autoflow": true})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.page_count(), 1);
+    let before = s.doc().unwrap().doc.clone();
+    s.smart_reflow(None);
+    assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+    s.smart_reflow(None);
+    assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+}
+
+#[test]
 fn place_text_file_with_autoflow() {
     let dir = std::env::temp_dir().join(format!("dc-place-text-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -649,4 +729,118 @@ fn word_item_with_a_page_break_inside_keeps_one_number() {
     let body = [broken.to_string(), "<w:p><w:r><w:t>Between</w:t></w:r></w:p>".to_string(), word_item("1", "b")].concat();
     // The continued part and the plain paragraph have no label.
     assert_eq!(placed_word_labels(&numbered_word_file(&body)), ["1.", "", "", "2."]);
+}
+
+#[test]
+fn autoflow_keeps_odd_and_even_page_starts_on_their_parity_past_pages_too_short() {
+    // A start option (or a page break character) puts a huge paragraph on an odd (even) page. That
+    // page, a short one, can't hold it, so it moves on: to the next page of that parity, not to
+    // whichever frame follows.
+    use designcraft_doc::{EVEN_PAGE_BREAK, ODD_PAGE_BREAK};
+    let patterns = [("sssswwtttt", true), ("ssstwswttt", true), ("sstsstsstsst", false), ("ssswsstttt", false)];
+    for facing in [true, false] {
+        for (pat, odd) in patterns {
+            for via_break in [false, true] {
+                let mut s = Session::new();
+                s.execute("file.new", &json!({"pages": 1 + pat.len(), "facingPages": facing})).unwrap();
+                let r = s.execute("frame.create", &json!({"rect": [72, 72, 400, 80], "content": "text", "text": "x", "caret": true})).unwrap();
+                let short: Vec<usize> = pat.char_indices().filter(|&(_, c)| c == 's').map(|(i, _)| i + 2).collect();
+                s.execute("layout.pageSize", &json!({"pages": short, "height": 250})).unwrap();
+                let mut d = Document::clone(&s.doc().unwrap().doc);
+                let sid = StoryId(r["story"].as_u64().unwrap());
+                let (start, brk) = match odd {
+                    true => (StartParagraph::NextOddPage, ODD_PAGE_BREAK),
+                    false => (StartParagraph::NextEvenPage, EVEN_PAGE_BREAK),
+                };
+                let st = d.story_mut(sid).unwrap();
+                if via_break {
+                    st.insert(1, &format!("{brk}\nGiant{brk}\nHuge"));
+                } else {
+                    st.insert(1, "\nGiant\nHuge");
+                    st.paras[1].para.start_paragraph = Some(start);
+                    st.paras[2].para.start_paragraph = Some(start);
+                }
+                st.format_chars(1..st.len(), |f| f.over.size = Some(200.0));
+                autoflow(&mut d, sid, 50, "test", false).unwrap();
+                let cs = designcraft_compose::compose_story(&d, sid, &Default::default());
+                let case = format!("{pat} facing {facing} via break {via_break}");
+                assert_eq!(cs.overset_at, None, "{case}");
+                let st = d.story(sid).unwrap();
+                let pages: Vec<(usize, usize)> = st
+                    .frames
+                    .iter()
+                    .filter_map(|f| Some((d.page_of_item(*f)?, cs.frame(*f)?)))
+                    .flat_map(|(page, ft)| ft.lines.iter().map(move |l| (l.para, page)))
+                    .collect();
+                for p in 1..3 {
+                    let page = pages.iter().find(|(para, _)| *para == p).map(|(_, page)| *page).expect("the paragraph is set");
+                    assert_eq!(d.page_number(page) % 2 == 1, odd, "{case}: paragraph {p} on page {}", page + 1);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_start_option_on_threaded_frames_of_unequal_pages_keeps_its_parity_through_the_cache() {
+    // The pages after the first are already there, threaded, and some are too short for the
+    // huge first line the start option puts on them: the paragraph moves on to a page of the same
+    // parity, whatever the frames between are, and recomposing after an edit agrees with
+    // composing from scratch.
+    use designcraft_compose::{Cache, ComposedStory};
+    use designcraft_doc::Document;
+    let digest = |cs: &ComposedStory| {
+        format!(
+            "{:?} {:?}",
+            cs.overset_at,
+            cs.frames.iter().map(|f| (f.frame, f.lines.iter().map(|l| (l.para, l.column)).collect::<Vec<_>>())).collect::<Vec<_>>()
+        )
+    };
+    for facing in [false, true] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 8, "facingPages": facing})).unwrap();
+        s.execute("layout.pageSize", &json!({"pages": [2, 3, 5], "height": 250})).unwrap();
+        let d0 = s.doc().unwrap().doc.clone();
+        let mut ids = Vec::new();
+        for page in 0..8 {
+            let (si, pi) = d0.page_loc(page).unwrap();
+            let x = d0.spreads[si].pages[pi].x;
+            let bottom = if [1, 2, 4].contains(&page) { 200.0 } else { 700.0 };
+            let text = if page == 0 { "x" } else { "" };
+            let rect = [x + 72.0, 72.0, x + 400.0, bottom];
+            ids.push(s.execute("frame.create", &json!({"spread": si, "rect": rect, "content": "text", "text": text})).unwrap());
+        }
+        for pair in ids.windows(2) {
+            s.execute("text.thread", &json!({"from": pair[0]["id"], "to": pair[1]["id"]})).unwrap();
+        }
+        let sid = StoryId(ids[0]["story"].as_u64().unwrap());
+        let mut d = Document::clone(&s.doc().unwrap().doc);
+        let st = d.story_mut(sid).unwrap();
+        st.insert(1, "\nGiant\nHuge");
+        st.format_chars(1..st.len(), |f| f.over.size = Some(200.0));
+        let cache = Cache::new();
+        for (first, second) in
+            [(StartParagraph::NextOddPage, StartParagraph::NextEvenPage), (StartParagraph::NextEvenPage, StartParagraph::NextOddPage)]
+        {
+            let st = d.story_mut(sid).unwrap();
+            st.paras[1].para.start_paragraph = Some(first);
+            st.paras[2].para.start_paragraph = Some(second);
+            let cached = cache.get(&d, sid, None);
+            let fresh = Cache::new().get(&d, sid, None);
+            let case = format!("facing {facing} first {first:?}");
+            assert_eq!(digest(&cached), digest(&fresh), "{case}: cached composition is stale");
+            let lines: Vec<(usize, usize)> = d
+                .story(sid)
+                .unwrap()
+                .frames
+                .iter()
+                .filter_map(|f| Some((d.page_of_item(*f)?, cached.frame(*f)?)))
+                .flat_map(|(page, ft)| ft.lines.iter().map(move |l| (l.para, page)))
+                .collect();
+            for (para, start) in [(1, first), (2, second)] {
+                let page = lines.iter().find(|(p, _)| *p == para).map(|(_, page)| *page).expect("the paragraph is set");
+                assert_eq!(d.page_number(page) % 2 == 1, start == StartParagraph::NextOddPage, "{case}: paragraph {para} on page {}", page + 1);
+            }
+        }
+    }
 }

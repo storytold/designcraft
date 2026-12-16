@@ -81,6 +81,7 @@ const PANEL_TWINS: &[(&str, &str)] = &[
     ("paragraph", "app.paragraphPanel"),
     ("glyphs", "app.glyphsPanel"),
     ("characterStyles", "app.characterStylesPanel"),
+    ("objectStyles", "app.objectStylesPanel"),
     ("paragraphStyles", "app.paragraphStylesPanel"),
     ("table", "app.tablePanel"),
     ("textWrap", "object.textWrap"),

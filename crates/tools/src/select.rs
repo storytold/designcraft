@@ -53,6 +53,7 @@ enum Drag {
     ResizeTurned {
         id: ItemId,
         handle: usize,
+        start: Point,
         from: Rect,
         to_inner: Affine,
         spread: SpreadRef,
@@ -339,6 +340,9 @@ fn constrain_45(d: Vec2) -> Vec2 {
 
 pub struct SelectionTool {
     direct: bool,
+    /// The Free Transform tool (E): the Selection tool's box, whose handles scale what the
+    /// objects hold too (as Cmd does with the Selection tool); no text or thread clicks.
+    free: bool,
     drag: Drag,
     hover_handle: Option<usize>,
     guides: Vec<Overlay>,
@@ -362,6 +366,7 @@ impl SelectionTool {
     pub fn new(direct: bool) -> Self {
         Self {
             direct,
+            free: false,
             drag: Drag::None,
             hover_handle: None,
             guides: vec![],
@@ -374,10 +379,15 @@ impl SelectionTool {
         }
     }
 
+    /// Move, scale, rotate or shear a selection with its contents.
+    pub fn free_transform() -> Self {
+        Self { free: true, ..Self::new(false) }
+    }
+
     /// [`bracket_at`] for this tool. With Direct Selection an anchor under the pointer wins: the
     /// default brackets sit on the path's end anchors.
     fn bracket_at(&self, cx: &ToolContext, p: Point) -> Option<(ItemId, bool)> {
-        if self.direct && anchor_at(cx, p).is_some() {
+        if self.free || (self.direct && anchor_at(cx, p).is_some()) {
             return None;
         }
         bracket_at(cx, p)
@@ -391,7 +401,7 @@ impl SelectionTool {
 
     /// The frame whose live-corner widget is under `p` (not while editing its corners).
     fn widget_at(&self, cx: &ToolContext, p: Point) -> Option<LiveFrame> {
-        if self.direct || self.live_corners(cx).is_some() {
+        if self.direct || self.free || self.live_corners(cx).is_some() {
             return None;
         }
         corners::live_frame(cx).filter(|f| (f.widget(cx.zoom) - p).hypot() <= cx.tol(corners::HIT_PX))
@@ -399,7 +409,7 @@ impl SelectionTool {
 
     /// The frame and the index of the live-corner diamond under `p`.
     fn diamond_at(&self, cx: &ToolContext, p: Point) -> Option<(LiveFrame, usize)> {
-        if self.direct {
+        if self.direct || self.free {
             return None;
         }
         let f = self.live_corners(cx)?;
@@ -456,7 +466,7 @@ impl SelectionTool {
 /// the pointer, or with `in_front` (Option+Cmd-click) the one over it; the frontmost when the
 /// selection is not one object in that stack.
 fn next_behind(cx: &ToolContext, p: Point, in_front: bool) -> Option<ItemId> {
-    let stack = cx.hits(p);
+    let stack = cx.picks(p);
     let selected = match cx.selection.items.as_slice() {
         [id] => Some(cx.doc.top_level_of(*id).unwrap_or(*id)),
         _ => None,
@@ -476,7 +486,7 @@ fn next_behind(cx: &ToolContext, p: Point, in_front: bool) -> Option<ItemId> {
 ///   and text ports, path-type brackets, content and corner handles, the rotate zone and the
 ///   resize handles (a Cmd-drag there scales the content).
 /// - Anywhere else on an object it steps behind, through the stack a plain click takes the first
-///   of ([`ToolContext::hits`]), on document and parent spreads alike, even over the content
+///   of ([`ToolContext::picks`]), on document and parent spreads alike, even over the content
 ///   grabber.
 /// - A second press in quick succession, or a double click sent as such, steps again instead of
 ///   editing text or entering content.
@@ -514,7 +524,7 @@ pub fn grabbers(cx: &ToolContext, hover: Option<Point>) -> Vec<(ItemId, Point)> 
     {
         ids.push(*one);
     }
-    if let Some((_, id)) = hover.and_then(|p| cx.hit(p)) {
+    if let Some((_, id)) = hover.and_then(|p| cx.pick(p)) {
         let id = cx.doc.top_level_of(id).unwrap_or(id);
         if !ids.contains(&id) {
             ids.push(id);
@@ -534,7 +544,7 @@ pub fn grabber_at(cx: &ToolContext, p: Point) -> Option<ItemId> {
 /// hand over it.
 fn on_selected_content(cx: &ToolContext, p: Point) -> bool {
     cx.selection.content
-        && cx.hit(p).is_some_and(|(_, id)| {
+        && cx.pick(p).is_some_and(|(_, id)| {
             let id = cx.doc.top_level_of(id).unwrap_or(id);
             cx.selection.contains(id) && cx.doc.item(id).is_some_and(holds_content)
         })
@@ -619,7 +629,7 @@ fn anchored_handle_at(cx: &ToolContext, p: Point) -> Option<(crate::anchored::Pl
 }
 
 fn anchored_content_is_frontmost(cx: &ToolContext, placed: &crate::anchored::Placed, p: Point) -> bool {
-    cx.hit(p).is_none_or(|(_, id)| cx.doc.top_level_of(id).unwrap_or(id) == cx.doc.top_level_of(placed.frame).unwrap_or(placed.frame))
+    cx.pick(p).is_none_or(|(_, id)| cx.doc.top_level_of(id).unwrap_or(id) == cx.doc.top_level_of(placed.frame).unwrap_or(placed.frame))
         && crate::anchored::at(cx.doc, cx.cache, cx.layout, p).is_some_and(|front| front.sel == placed.sel && front.frame == placed.frame)
 }
 
@@ -838,6 +848,29 @@ fn resize_edges_rect(from: Rect, handle: usize, p: Point) -> Rect {
         _ => x0 = p.x,
     }
     Rect::new(x0, y0, x1, y1)
+}
+
+/// The `transform.shear` a Free Transform side-handle drag from `start` to `p` makes on `from` (spread
+/// coordinates): the top and bottom handles slide sideways, the left and right ones up and down,
+/// about the opposite edge (or the centre).
+fn free_shear(from: Rect, handle: usize, start: Point, p: Point, centre: bool) -> Option<Value> {
+    let c = from.center();
+    // The edge dragged, the point that stays, and how far the edge has slid.
+    // `rf` is the same point as a reference point of the selection, which Transform Again replays.
+    let (horizontal, edge, origin, slide, rf) = match handle {
+        1 => (true, from.y0, Point::new(c.x, if centre { c.y } else { from.y1 }), p.x - start.x, 7),
+        5 => (true, from.y1, Point::new(c.x, if centre { c.y } else { from.y0 }), p.x - start.x, 1),
+        3 => (false, from.x1, Point::new(if centre { c.x } else { from.x0 }, c.y), p.y - start.y, 3),
+        7 => (false, from.x0, Point::new(if centre { c.x } else { from.x1 }, c.y), p.y - start.y, 5),
+        _ => return None,
+    };
+    let rf = if centre { 4 } else { rf };
+    let span = edge - if horizontal { origin.y } else { origin.x };
+    if span.abs() < 1e-9 || !slide.is_finite() {
+        return None;
+    }
+    let angle = (slide / span).atan().to_degrees().clamp(-85.0, 85.0);
+    Some(json!({"angle": angle, "axis": if horizontal { "horizontal" } else { "vertical" }, "origin": [origin.x, origin.y], "ref": rf}))
 }
 
 fn finish_resize(from: Rect, handle: usize, rect: Rect, m: Mods) -> Rect {
@@ -1076,7 +1109,7 @@ impl SelectionTool {
         // InDesign Toolbox", 10:10: click outside, then pull a frame's corner).
         if self.direct
             && !ev.mods.shift
-            && let Some((_, hit)) = cx.hit(p)
+            && let Some((_, hit)) = cx.pick(p)
             && !cx.selection.contains(hit)
             && let Some((id, si, ai, None)) = anchor_at_in(cx, &[hit], p)
         {
@@ -1088,7 +1121,8 @@ impl SelectionTool {
         }
         // A selected placed graphic's own handles resize it inside its frame (the
         // frame's anchors, under Direct Selection, come first).
-        if let Some((id, h)) = content_handle_at(cx, p)
+        if !self.free
+            && let Some((id, h)) = content_handle_at(cx, p)
             && let (Some(loc), Some((_, b))) = (cx.doc.find(id), selected_graphic(cx))
         {
             let turns = cx.layout.slot(loc.spread).map_or(0, |s| s.rotation as usize);
@@ -1103,7 +1137,7 @@ impl SelectionTool {
             && let (Some(loc), Some(it)) = (cx.doc.find(id), cx.doc.item(id))
         {
             let to_inner = (cx.doc.parent_xf(&loc) * it.xf).inverse();
-            self.drag = Drag::ResizeTurned { id, handle: h, from, to_inner, spread: loc.spread };
+            self.drag = Drag::ResizeTurned { id, handle: h, start: p, from, to_inner, spread: loc.spread };
             return vec![Action::Begin("Resize".into())];
         }
         if let Some(h) = handle_at(cx, p).filter(|_| !self.direct)
@@ -1146,7 +1180,7 @@ impl SelectionTool {
             self.drag = Drag::Pending { start: p, hit: true, content: false };
             // On one of several selected objects, step on release, so that a Cmd-drag still
             // moves them all.
-            if cx.selection.items.len() > 1 && cx.hit(p).is_some_and(|(_, h)| cx.selection.contains(cx.doc.top_level_of(h).unwrap_or(h))) {
+            if cx.selection.items.len() > 1 && cx.pick(p).is_some_and(|(_, h)| cx.selection.contains(cx.doc.top_level_of(h).unwrap_or(h))) {
                 self.behind_release = Some(id.0);
                 return vec![];
             }
@@ -1157,6 +1191,7 @@ impl SelectionTool {
         }
         // The content grabber: select the frame's content; a drag moves it.
         if !self.direct
+            && !self.free
             && !ev.mods.shift
             && let Some(id) = grabber_at(cx, p)
         {
@@ -1169,13 +1204,13 @@ impl SelectionTool {
         // Cmd+Shift-click a parent item on a page: override it there and select the copy.
         if ev.mods.cmd
             && ev.mods.shift
-            && cx.hit(p).is_none()
+            && cx.pick(p).is_none()
             && let Some((page, id)) = cx.hit_parent_on_page(p)
         {
             self.drag = Drag::Pending { start: p, hit: true, content: false };
             return vec![Action::Exec("layout.overrideParentItems".into(), json!({"page": page, "ids": [id.0]}))];
         }
-        match cx.hit(p) {
+        match cx.pick(p) {
             Some((sr, id)) => {
                 let id = if self.direct { id } else { cx.doc.top_level_of(id).unwrap_or(id) };
                 let mut out = vec![];
@@ -1197,7 +1232,7 @@ impl SelectionTool {
                     // key object, on release so that a drag still moves them all.
                     self.key_release = Some(id.0);
                 }
-                let content = self.direct || on_selected_content(cx, p);
+                let content = !self.free && (self.direct || on_selected_content(cx, p));
                 self.drag = Drag::Pending { start: p, hit: true, content };
                 let _ = sr;
                 out
@@ -1354,8 +1389,18 @@ impl SelectionTool {
             }
             movement @ Drag::Move { .. } => self.pointer_drag_move(cx, ev, movement),
             Drag::Resize { handle, start, from, spread } => {
-                let _ = start;
                 let pointer = cx.layout.to_spread(spread, p);
+                // Free Transform: Cmd during a side handle's drag shears, the opposite edge
+                // staying put (Alt: the centre, so both sides move), as in InDesign.
+                if self.free && ev.mods.cmd && handle % 2 == 1 {
+                    self.guides.clear();
+                    // A selection with no extent across the handle cannot shear: it stays as it is
+                    // rather than scaling.
+                    return match free_shear(from, handle, cx.layout.to_spread(spread, start), pointer, ev.mods.alt) {
+                        Some(shear) => vec![Action::Preview("transform.shear".into(), shear)],
+                        None => vec![Action::Handled],
+                    };
+                }
                 let raw = resize_edges_rect(from, handle, pointer);
                 let mut to = resize_rect(from, handle, pointer, ev.mods);
                 // Space while dragging: Live Distribute (several objects keep their size).
@@ -1398,15 +1443,33 @@ impl SelectionTool {
                 }
                 vec![Action::Preview(
                     "transform.resize".into(),
-                    json!({"from": rect_json(from), "to": rect_json(to), "content": ev.mods.cmd, "distribute": distribute}),
+                    json!({"from": rect_json(from), "to": rect_json(to), "content": ev.mods.cmd || self.free, "distribute": distribute}),
                 )]
             }
-            Drag::ResizeTurned { id, handle, from, to_inner, spread } => {
-                let to = resize_rect(from, handle, to_inner * cx.layout.to_spread(spread, p), ev.mods);
+            Drag::ResizeTurned { id, handle, start, from, to_inner, spread } => {
                 self.guides.clear();
+                // Free Transform: Cmd during a side handle's drag shears along the object's own
+                // axes, as for an upright one.
+                if self.free && ev.mods.cmd && handle % 2 == 1 {
+                    return match free_shear(
+                        from,
+                        handle,
+                        to_inner * cx.layout.to_spread(spread, start),
+                        to_inner * cx.layout.to_spread(spread, p),
+                        ev.mods.alt,
+                    ) {
+                        Some(mut shear) => {
+                            shear["own"] = json!(true);
+                            shear["ids"] = json!([id.0]);
+                            vec![Action::Preview("transform.shear".into(), shear)]
+                        }
+                        None => vec![Action::Handled],
+                    };
+                }
+                let to = resize_rect(from, handle, to_inner * cx.layout.to_spread(spread, p), ev.mods);
                 vec![Action::Preview(
                     "transform.resize".into(),
-                    json!({"ids": [id.0], "from": rect_json(from), "to": rect_json(to), "own": true, "content": ev.mods.cmd}),
+                    json!({"ids": [id.0], "from": rect_json(from), "to": rect_json(to), "own": true, "content": ev.mods.cmd || self.free}),
                 )]
             }
             Drag::AnchoredContent { sel, start, canvas_to_frame, scale_frame } => {
@@ -1431,7 +1494,7 @@ impl SelectionTool {
             }
             Drag::AnchoredResize { sel, handle, from, local, spread, .. } => {
                 let to = resize_rect(from, handle, cx.layout.to_spread(spread, p), ev.mods);
-                self.drag = Drag::AnchoredResize { sel, handle, from, local, spread, to: Some((to, p, ev.mods.cmd)) };
+                self.drag = Drag::AnchoredResize { sel, handle, from, local, spread, to: Some((to, p, ev.mods.cmd || self.free)) };
                 vec![Action::Handled]
             }
             Drag::ContentResize { id, handle, from, spread } => {
@@ -1556,7 +1619,13 @@ impl SelectionTool {
 
 impl Tool for SelectionTool {
     fn id(&self) -> &'static str {
-        if self.direct { "directSelection" } else { "selection" }
+        if self.direct {
+            "directSelection"
+        } else if self.free {
+            "freeTransform"
+        } else {
+            "selection"
+        }
     }
 
     fn pointer(&mut self, cx: &ToolContext, ev: &PointerEvent) -> Vec<Action> {
@@ -1568,6 +1637,7 @@ impl Tool for SelectionTool {
             self.live = None;
         }
         if !self.direct
+            && !self.free
             && let Some(actions) = self.thread_pointer(cx, ev)
         {
             return actions;
@@ -1575,6 +1645,7 @@ impl Tool for SelectionTool {
         // Alt edits image content from its body; Cmd+Alt scales it. Native handles
         // always keep their frame resize, including Alt from the centre.
         if !self.direct
+            && !self.free
             && matches!(ev.kind, PointerKind::Down)
             && ev.click_count() < 2
             && ev.mods.alt
@@ -1614,7 +1685,7 @@ impl Tool for SelectionTool {
             if !ev.mods.shift
                 && handle_at(cx, p).is_none()
                 && let Some(pl) = crate::anchored::at(cx.doc, cx.cache, cx.layout, p)
-                && cx.hit(p).is_none_or(|(_, id)| {
+                && cx.pick(p).is_none_or(|(_, id)| {
                     let top = |id| cx.doc.top_level_of(id).unwrap_or(id);
                     top(id) == top(pl.frame)
                 })
@@ -1646,6 +1717,7 @@ impl Tool for SelectionTool {
         let cycling = steps_behind(self.direct, ev);
         // The second press of a double click on a text frame: edit its text.
         if !cycling
+            && !self.free
             && matches!(ev.kind, PointerKind::Down | PointerKind::DoubleClick)
             && ev.click_count() == 2
             && let Some(actions) = edit_text_at(cx, p)
@@ -1654,12 +1726,13 @@ impl Tool for SelectionTool {
             return actions;
         }
         // The second press of a double click on a frame with content: toggle between the frame and
-        // its content.
+        // its content. Free Transform has no content handles, so it stays on the frame.
         if !self.direct
             && !cycling
+            && !self.free
             && matches!(ev.kind, PointerKind::Down | PointerKind::DoubleClick)
             && ev.click_count() == 2
-            && let Some(id) = cx.hit(p).map(|(_, id)| cx.doc.top_level_of(id).unwrap_or(id))
+            && let Some(id) = cx.pick(p).map(|(_, id)| cx.doc.top_level_of(id).unwrap_or(id))
             && cx.doc.item(id).is_some_and(holds_content)
         {
             self.drag = Drag::None;
@@ -1893,11 +1966,11 @@ impl Tool for SelectionTool {
                     },
                 ]
             }
-            Drag::None | Drag::Bracket { .. } => brackets(cx),
+            Drag::None | Drag::Bracket { .. } if !self.free => brackets(cx),
             _ => vec![],
         };
         // The loaded text cursor places text: the frame's corners aren't edited meanwhile.
-        if !self.direct && self.loaded.and_then(|l| l.resolve(cx.doc)).is_none() {
+        if !self.direct && !self.free && self.loaded.and_then(|l| l.resolve(cx.doc)).is_none() {
             if let Some(f) = self.live_corners(cx) {
                 out.extend(f.diamonds(cx.zoom).into_iter().map(Overlay::LiveCornerDiamond));
             } else if let Some(f) = corners::live_frame(cx) {
@@ -1933,6 +2006,7 @@ impl Tool for SelectionTool {
         }
         if mods.alt
             && !self.direct
+            && !self.free
             && self.loaded.is_none()
             && let Some(pl) = crate::anchored::selected(cx.doc, cx.cache, cx.layout, cx.selection.anchored).filter(|pl| !pl.turned)
             && pl.canvas_rect.contains(p)
@@ -1948,7 +2022,7 @@ impl Tool for SelectionTool {
         if self.direct {
             let over_content = matches!(self.drag, Drag::None)
                 && anchor_at(cx, p).is_none()
-                && cx.hit(p).is_some_and(|(_, id)| cx.doc.item(id).is_some_and(holds_content));
+                && cx.pick(p).is_some_and(|(_, id)| cx.doc.item(id).is_some_and(holds_content));
             return if over_content { Cursor::Hand } else { Cursor::ArrowHollow };
         }
         if let Some(l) = self.loaded.and_then(|l| l.resolve(cx.doc)) {
@@ -1956,7 +2030,7 @@ impl Tool for SelectionTool {
         }
         // A press on a port loads the text cursor (see `thread_pointer`), so it shows that, not
         // the rotate cursor of the frame's corner zone.
-        if matches!(self.drag, Drag::None) && crate::thread::port_at(cx, p).is_some() {
+        if !self.free && matches!(self.drag, Drag::None) && crate::thread::port_at(cx, p).is_some() {
             return Cursor::LoadedText;
         }
         match self.drag {
@@ -1975,7 +2049,7 @@ impl Tool for SelectionTool {
         }
         if rotate_zone(cx, p).is_some() {
             Cursor::Rotate
-        } else if grabber_at(cx, p).is_some() || on_selected_content(cx, p) {
+        } else if !self.free && (grabber_at(cx, p).is_some() || on_selected_content(cx, p)) {
             Cursor::Hand
         } else {
             Cursor::Arrow
@@ -2035,7 +2109,7 @@ fn turned_handle_cursor(cx: &ToolContext, h: usize) -> Cursor {
 
 /// Switch to the Type tool with the caret at `p` when it is over a text frame.
 fn edit_text_at(cx: &ToolContext, p: Point) -> Option<Vec<Action>> {
-    let (_, id) = cx.hit(p)?;
+    let (_, id) = cx.pick(p)?;
     if !cx.doc.item(id).is_some_and(|i| i.is_text_frame()) {
         return None;
     }
