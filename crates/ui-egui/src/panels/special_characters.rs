@@ -94,10 +94,11 @@ fn marker(ch: char, name: &'static str, kind: MarkKind) -> Entry {
     Entry { section: Section::Special, ch, name, look: Look::Mark(kind), insertable: false }
 }
 
-/// The characters of the Type menu's Insert Special Character, Insert White Space and Insert Break Character menus.
-/// The Special Characters section starts with the menu's symbols and page-number markers, then the hyphens, dashes and
-/// quotation marks, then the characters the canvas marks; the White Space section is ordered by width, widest first,
-/// with the nonbreaking and zero-width spaces last.
+/// The characters of the Type menu's Insert Special Character, Insert White Space and Insert Break Character menus,
+/// in sections. The Special Characters section starts with the menu's symbols and page-number markers, then the hyphens,
+/// dashes and quotation marks, then the characters the canvas marks. The White Space section is not in the menu's
+/// order: the word space, the em and en spaces, the ideographic space, then the thin fractions of an em (third to hair),
+/// the figure, punctuation and flush spaces, and last the nonbreaking and zero-width spaces.
 fn entries() -> Vec<Entry> {
     use Look::{Glyph, Label, Mark};
     use MarkKind::*;
@@ -196,6 +197,18 @@ struct Pass {
     insert: Option<char>,
 }
 
+/// Where the panel notes the cell that has keyboard focus, for [`cell_has_focus`].
+fn focused_cell_id() -> egui::Id {
+    egui::Id::unique("special_characters_focused_cell")
+}
+
+/// True while a cell of the panel has keyboard focus. The canvas may run before the panel draws, so it asks this to
+/// leave the keys (Enter inserts the character) to the cell instead of reading them as typing in the story.
+pub(crate) fn cell_has_focus(ctx: &egui::Context) -> bool {
+    let noted = ctx.data(|d| d.get_temp::<egui::Id>(focused_cell_id()));
+    noted.is_some() && ctx.memory(|m| m.focused()) == noted
+}
+
 /// One interactive cell over `rect`: its character is selected by a click and inserted by a double-click or Enter.
 fn interact(ui: &mut egui::Ui, id: egui::Id, rect: Rect, lang: &str, e: &Entry, pass: &mut Pass) -> egui::Response {
     let t = Tokens::get(ui.ctx());
@@ -214,12 +227,14 @@ fn interact(ui: &mut egui::Ui, id: egui::Id, rect: Rect, lang: &str, e: &Entry, 
         ui.painter().rect_filled(rect, 0.0, t.hover);
     }
     if resp.has_focus() {
+        ui.data_mut(|d| d.insert_temp(focused_cell_id(), resp.id));
         ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
     }
     if resp.clicked() {
         pass.selected = Some(e.ch);
     }
-    // The Enter is taken here, so the canvas does not also read it as a paragraph return in the story.
+    // The Enter is taken here, so a reader that runs after the panel does not also see it; the canvas, which may run
+    // before, skips its keys while a cell has focus.
     let enter = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     if (resp.double_clicked() || enter) && e.insertable {
         pass.selected = Some(e.ch);
