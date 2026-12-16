@@ -473,10 +473,8 @@ pub(crate) fn confirm(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
         if let Some(v) = d.fields.get("basedOn") {
             params["basedOn"] = if v.as_str() == Some("") { Value::Null } else { v.clone() };
         }
-        if let Some(s) = stroke_params(&d, own.as_ref(), stroke_key) {
-            params[stroke_param] = s;
-        }
-        // A stroke typed before the Based On changed to a style that gives one would replace that stroke.
+        // A stroke typed before the Based On changed to a style that gives one would replace that stroke, and the
+        // form no longer shows it: it is left out, and the style keeps inheriting.
         let stored_base = app.session.active().and_then(|st| {
             if cell {
                 st.doc.styles.cell.iter().find(|c| c.name == name).and_then(|c| c.based_on.clone())
@@ -484,11 +482,11 @@ pub(crate) fn confirm(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 st.doc.styles.table.iter().find(|t| t.name == name).and_then(|t| t.based_on.clone())
             }
         });
-        if params.get(stroke_param).is_some() && own.is_none() && base_gives_stroke(app, &d, cell, stored_base.as_deref()) {
-            Err(tr(app, "This style takes its stroke from the style it is based on. Change it there."))
-        } else {
-            app.run(if cell { "style.cell.edit" } else { "style.table.edit" }, params)
+        let drops_stroke = own.is_none() && base_gives_stroke(app, &d, cell, stored_base.as_deref());
+        if !drops_stroke && let Some(s) = stroke_params(&d, own.as_ref(), stroke_key) {
+            params[stroke_param] = s;
         }
+        app.run(if cell { "style.cell.edit" } else { "style.table.edit" }, params)
     };
     if let Err(e) = &result {
         // Keep the dialog open with the reason (a taken name, a based-on loop).
@@ -704,6 +702,22 @@ mod tests {
         assert!(shows(&h, "This style takes its stroke from the style it is based on. Change it there."));
         click(&mut h, Role::Button, "OK");
         assert!(cell_style(&h, "Child").unwrap().stroke.is_none(), "the child keeps inheriting");
+    }
+
+    #[test]
+    fn a_stroke_typed_before_a_base_that_gives_one_is_chosen_is_dropped_on_ok() {
+        let mut app = app_of();
+        app.run("style.cell.create", json!({"name": "Base", "stroke": {"weight": 2, "color": "[Paper]"}})).unwrap();
+        app.run("style.cell.create", json!({"name": "Plain"})).unwrap();
+        super::open_options(&mut app, true, "Plain");
+        let mut h = open(app);
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("stroke".into(), json!({"weight": 5}));
+        choose(&mut h, "Based On:", "Base");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none(), "OK is not refused");
+        let plain = cell_style(&h, "Plain").unwrap();
+        assert_eq!(plain.based_on.as_deref(), Some("Base"));
+        assert!(plain.stroke.is_none(), "the typed stroke is dropped and the style inherits");
     }
 
     #[test]
