@@ -156,7 +156,7 @@ fn interact(ui: &mut egui::Ui, id: egui::Id, rect: Rect, lang: &str, e: &Entry, 
     let resp = ui.interact(rect, id, Sense::click());
     let name = label(lang, e);
     let is_selected = pass.selected == Some(e.ch);
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, is_selected, name.clone()));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, is_selected, name.clone()));
     let resp = resp.on_hover_text(name);
     if is_selected {
         ui.painter().rect_filled(rect, 0.0, t.row_selected);
@@ -212,7 +212,7 @@ fn list(ui: &mut egui::Ui, id: egui::Id, lang: &str, items: &[&Entry], pass: &mu
 pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let lang = app.ui.language.clone();
     let t = Tokens::get(ui.ctx());
-    let id = egui::Id::new("special_characters_panel");
+    let id = egui::Id::unique("special_characters_panel");
     let as_grid = app.ui.special_characters_grid;
     let mut pass = Pass { selected: ui.data(|d| d.get_temp::<Option<char>>(id)).flatten(), insert: None };
     let entries = entries();
