@@ -578,9 +578,7 @@ fn main() -> std::process::ExitCode {
     }
     gpu::watch_panics();
     gpu::watch_first_frame(startup.clone());
-    // winit has no file drag-and-drop on Wayland (only on X11), so dropping images from the file
-    // manager showed a "no" cursor. Run through XWayland when it's there; DESIGNCRAFT_WAYLAND=1
-    // keeps the native Wayland backend. The cursor faces read the same answer (`windowing::x11`).
+    // Match the cursor backend. Otherwise let winit prefer the native Wayland display.
     #[cfg(all(unix, not(target_os = "macos")))]
     if designcraft_ui_egui::windowing::x11() {
         options.event_loop_builder = Some(Box::new(|b| {

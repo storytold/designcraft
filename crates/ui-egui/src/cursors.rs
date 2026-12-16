@@ -46,11 +46,6 @@ fn mode_for(wasm: bool, macos: bool, wayland: bool, x11: bool) -> Mode {
     }
 }
 
-/// Whether the environment describes a Wayland session: a Wayland display, unless the session says X11.
-fn is_wayland(wayland_display: Option<&str>, session_type: Option<&str>) -> bool {
-    wayland_display.is_some_and(|d| !d.is_empty()) && !session_type.is_some_and(|t| t.eq_ignore_ascii_case("x11"))
-}
-
 /// How cursor glyphs are shown on this system. A native Wayland window lets the compositor size a
 /// cursor bitmap by its own scale, so the OS glyph came out far too big; there the canvas paints it,
 /// as on macOS. An X11 window keeps the OS cursors even in a Wayland session, where it runs through
@@ -58,8 +53,7 @@ fn is_wayland(wayland_display: Option<&str>, session_type: Option<&str>) -> bool
 pub fn mode() -> Mode {
     static MODE: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| {
-        let wayland = cfg!(target_os = "linux")
-            && is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref(), std::env::var("XDG_SESSION_TYPE").ok().as_deref());
+        let wayland = crate::windowing::wayland_session();
         mode_for(cfg!(target_arch = "wasm32"), cfg!(target_os = "macos"), wayland, crate::windowing::x11())
     })
 }
@@ -485,6 +479,7 @@ fn elsewhere(before: bool, here: bool, there: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::windowing::is_wayland;
 
     #[test]
     fn the_pointer_belongs_elsewhere_from_another_windows_report_until_this_one_hears_it_again() {
@@ -570,7 +565,7 @@ mod tests {
 
     #[test]
     fn a_wayland_session_whose_window_is_x11_keeps_the_os_cursor() {
-        // A Wayland desktop with an X display (XWayland) and no request for native Wayland: the X11 server owns
+        // A Wayland desktop with DESIGNCRAFT_X11=1: the X11 server owns
         // the pointer and a painted glyph would trail it.
         assert_eq!(mode_for(false, false, true, true), Mode::Os);
         // Native Wayland (`DESIGNCRAFT_WAYLAND=1`) still paints.
