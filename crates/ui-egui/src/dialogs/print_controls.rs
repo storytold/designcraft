@@ -3,7 +3,7 @@
 use super::{Dialog, print_job_params};
 use crate::DesignApp;
 use craft_print::ui::{Destination, DriverControls, Duplex, PrintPanel, Printer, Settings};
-use craft_ui_widgets::contract::{Bind, Props as _};
+use craft_ui_widgets::contract::Bind;
 use egui::Ui;
 use serde_json::{Value, json};
 
