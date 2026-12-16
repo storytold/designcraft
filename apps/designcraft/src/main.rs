@@ -578,9 +578,11 @@ fn main() -> std::process::ExitCode {
     }
     gpu::watch_panics();
     gpu::watch_first_frame(startup.clone());
-    // Match the cursor backend. Otherwise let winit prefer the native Wayland display.
+    // Capture the choice before winit connects and may consume WAYLAND_SOCKET.
     #[cfg(all(unix, not(target_os = "macos")))]
-    if designcraft_ui_egui::windowing::x11() {
+    let display = designcraft_ui_egui::windowing::display_choice();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if display == designcraft_ui_egui::windowing::DisplayChoice::X11 {
         options.event_loop_builder = Some(Box::new(|b| {
             use winit::platform::x11::EventLoopBuilderExtX11;
             b.with_x11();
@@ -734,6 +736,22 @@ fn main() -> std::process::ExitCode {
     startup.opening(apple_events.queued());
     // Normally `on_exit` already finished it; a graphics failure or a start without a window
     // reaches this path instead, and the second call does nothing.
+    #[cfg(target_os = "linux")]
+    if display == designcraft_ui_egui::windowing::DisplayChoice::WaylandThenX11
+        && !startup.window_created()
+        && let Ok(Err(eframe::Error::WinitEventLoop(winit::error::EventLoopError::Os(error)))) = &run
+    {
+        // winit allows only one event loop per process, even if creation failed.
+        // exec keeps the arguments and PID. The explicit X11 choice prevents a loop.
+        use std::os::unix::process::CommandExt as _;
+        log::warn!("Wayland event loop failed ({error}), retrying with X11");
+        nightly_session::finish_once(&exit_session, false);
+        startup.presented();
+        log::logger().flush();
+        let failure = std::env::current_exe()
+            .map_or_else(|e| e, |exe| std::process::Command::new(exe).args(std::env::args_os().skip(1)).env("DESIGNCRAFT_X11", "1").exec());
+        log::error!("Could not restart with X11: {failure}");
+    }
     nightly_session::finish_once(&exit_session, unclean_notice_shown);
     match gpu::finish(run, &startup) {
         Ok(()) => std::process::ExitCode::SUCCESS,

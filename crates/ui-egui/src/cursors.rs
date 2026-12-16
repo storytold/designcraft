@@ -15,6 +15,7 @@
 //! OS window), so the window's egui pointer stays where it was last seen; [`pointer_elsewhere`]
 //! tells the canvas to paint nothing there.
 
+use craft_host::target::Backend;
 use egui::epaint::{Mesh, TessellationOptions, Tessellator, Vertex};
 use egui::{Color32, CustomCursorImage, Pos2, Shape, Stroke, Vec2, pos2, vec2};
 
@@ -34,12 +35,19 @@ pub enum Mode {
     System,
 }
 
-/// The mode for a platform: `wayland` is true on a Linux Wayland session, `x11` when the window is
-/// an X11 one (on a Wayland session, through XWayland).
-fn mode_for(wasm: bool, macos: bool, wayland: bool, x11: bool) -> Mode {
+// All native viewports share the event loop's display. Record its handle's backend
+// during creation, before the first hover. WAYLAND_SOCKET may already be gone.
+static NATIVE_BACKEND: std::sync::OnceLock<Backend> = std::sync::OnceLock::new();
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn set_native_backend(backend: Backend) {
+    let _ = NATIVE_BACKEND.set(backend);
+}
+
+fn mode_for(wasm: bool, macos: bool, backend: Backend) -> Mode {
     if wasm {
         Mode::System
-    } else if macos || (wayland && !x11) {
+    } else if macos || backend == Backend::Wayland {
         Mode::Painted
     } else {
         Mode::Os
@@ -51,11 +59,7 @@ fn mode_for(wasm: bool, macos: bool, wayland: bool, x11: bool) -> Mode {
 /// as on macOS. An X11 window keeps the OS cursors even in a Wayland session, where it runs through
 /// XWayland: a painted glyph moves only when a frame is presented, so it trails the pointer.
 pub fn mode() -> Mode {
-    static MODE: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
-    *MODE.get_or_init(|| {
-        let wayland = crate::windowing::wayland_session();
-        mode_for(cfg!(target_arch = "wasm32"), cfg!(target_os = "macos"), wayland, crate::windowing::x11())
-    })
+    mode_for(cfg!(target_arch = "wasm32"), cfg!(target_os = "macos"), NATIVE_BACKEND.get().copied().unwrap_or_default())
 }
 
 /// The shapes of one glyph: every halo goes under all the ink, so one part's halo never cuts
@@ -552,10 +556,10 @@ mod tests {
 
     #[test]
     fn wayland_paints_the_glyphs_and_x11_keeps_os_cursors() {
-        assert_eq!(mode_for(false, false, true, false), Mode::Painted);
-        assert_eq!(mode_for(false, false, false, true), Mode::Os);
-        assert_eq!(mode_for(false, true, false, false), Mode::Painted);
-        assert_eq!(mode_for(true, false, true, false), Mode::System);
+        assert_eq!(mode_for(false, false, Backend::Wayland), Mode::Painted);
+        assert_eq!(mode_for(false, false, Backend::X11), Mode::Os);
+        assert_eq!(mode_for(false, true, Backend::X11), Mode::Painted);
+        assert_eq!(mode_for(true, false, Backend::Wayland), Mode::System);
         assert!(is_wayland(Some("wayland-0"), Some("wayland")));
         assert!(is_wayland(Some("wayland-0"), None));
         assert!(!is_wayland(Some("wayland-0"), Some("x11")));
@@ -567,9 +571,9 @@ mod tests {
     fn a_wayland_session_whose_window_is_x11_keeps_the_os_cursor() {
         // A Wayland desktop with DESIGNCRAFT_X11=1: the X11 server owns
         // the pointer and a painted glyph would trail it.
-        assert_eq!(mode_for(false, false, true, true), Mode::Os);
+        assert_eq!(mode_for(false, false, Backend::X11), Mode::Os);
         // Native Wayland (`DESIGNCRAFT_WAYLAND=1`) still paints.
-        assert_eq!(mode_for(false, false, true, false), Mode::Painted);
+        assert_eq!(mode_for(false, false, Backend::Wayland), Mode::Painted);
     }
 
     #[test]
