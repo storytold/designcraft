@@ -6939,7 +6939,20 @@ fn split_drop_cap(
     let inks: Vec<designcraft_geom::Rect> = dc.iter().map(|g| designcraft_geom::Shape::bounding_box(&*db.outline(g.face.get(), g.gid))).collect();
     let mut marks = Vec::with_capacity(dc.len());
     for cluster in dc.chunk_by(|a, b| a.byte == b.byte && a.bidi_offset == b.bidi_offset) {
-        let widest = cluster.iter().enumerate().max_by(|a, b| a.1.adv.total_cmp(&b.1.adv)).map_or(0, |(i, _)| i);
+        // The cluster's base: its first widest glyph, leaving out glyphs of combining marks while another remains.
+        let first_widest = |bases: bool| {
+            let pick = |best: Option<(usize, f64)>, (i, g): (usize, &Glyph)| match best {
+                Some((_, w)) if w >= g.adv => best,
+                _ => Some((i, g.adv)),
+            };
+            let combining = |g: &Glyph| {
+                g.face.char_for_glyph(g.gid).is_some_and(|c| {
+                    unicode_properties::UnicodeGeneralCategory::general_category_group(c) == unicode_properties::GeneralCategoryGroup::Mark
+                })
+            };
+            cluster.iter().enumerate().filter(|(_, g)| !bases || !combining(g)).fold(None, pick).map(|(i, _)| i)
+        };
+        let widest = first_widest(true).or_else(|| first_widest(false)).unwrap_or(0);
         for (i, g) in cluster.iter().enumerate() {
             let inked = inks.get(marks.len()).is_some_and(|r| r.height() > 0.0);
             marks.push(inked && (g.adv == 0.0 || g.face.glyph_is_mark(g.gid) || (i != widest && !g.face.has_glyph_classes())));
@@ -6958,11 +6971,21 @@ fn split_drop_cap(
         .fold(0.0, f64::max);
     let reach = ((drop + below + cap) / lead - 1e-6).ceil();
     let lines = if below > 0.0 && reach.is_finite() && reach > lines as f64 { (reach as usize).min(MAX_DROP_CAP_LINES as usize) } else { lines };
-    // Align Left Edge measures the first letter, not a mark set before it.
-    let lsb = match dc.iter().enumerate().find(|(i, _)| !is_mark(*i)).map(|(_, g)| g).or(dc.first()) {
+    // Align Left Edge measures the first letter, not a mark set before it; the advance of the
+    // marks before the letter in its cluster moves it from the edge too.
+    let letter = (0..dc.len()).find(|&i| !is_mark(i)).unwrap_or(0);
+    let lsb = match dc.get(letter) {
         Some(g) if align_left => {
             let ink = designcraft_geom::Shape::bounding_box(&*db.outline(g.face.get(), g.gid));
-            let lsb = g.dx + ink.x0 * g.sx;
+            let before: f64 = dc
+                .get(..letter)
+                .unwrap_or_default()
+                .iter()
+                .rev()
+                .take_while(|m| m.byte == g.byte && m.bidi_offset == g.bidi_offset)
+                .map(|m| m.adv)
+                .sum();
+            let lsb = before + g.dx + ink.x0 * g.sx;
             if ink.width() > 0.0 && lsb.is_finite() { lsb } else { 0.0 }
         }
         _ => 0.0,

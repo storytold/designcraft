@@ -190,6 +190,13 @@ fn with_tables(font: &[u8], tables: Vec<([u8; 4], Vec<u8>)>) -> Option<Vec<u8>> 
     assemble(font, all)
 }
 
+/// `font` without its `tag` table (no `GDEF`: a font that classes no glyphs). `None` if `font` can't be read.
+pub fn without_table(font: &[u8], tag: [u8; 4]) -> Option<Vec<u8>> {
+    let mut tables = tables_of(font)?;
+    tables.retain(|(t, _)| *t != tag);
+    assemble(font, tables)
+}
+
 /// `font` with vertical metrics: a `vhea` table and a `vmtx` table that give every glyph `default`
 /// (advance down the line, top side bearing), except the glyphs `overrides` lists (glyph id,
 /// advance, top side bearing). Every glyph has a long metric. `None` if `font` can't be read.
