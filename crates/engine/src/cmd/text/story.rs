@@ -115,10 +115,22 @@ pub(super) fn selection_attrs(s: &mut Session, p: &Value) -> Result<Value> {
     own.merge(&cf.over);
     // The selected text (its start, on one line), for previews such as the font menu's.
     let selected = selected_text_preview(story.text.get(r.start..r.end).unwrap_or_default().chars());
+    // Whether the paragraph at the start of the selection, in any target, holds right-to-left
+    // letters, so the interface can offer paragraph direction where it hides it otherwise. Only that
+    // paragraph is read, as the paragraph controls do, so a whole selected story costs no more than a
+    // caret: the panels ask for these attributes many times per repaint.
+    let rtl_text = targets.iter().any(|t| {
+        st.doc.text_story(t.story, t.cell).is_some_and(|story| {
+            story
+                .paras_touching(t.range.start..t.range.start)
+                .into_iter()
+                .any(|(_, pr)| story.text.get(pr).unwrap_or_default().chars().any(|c| c.is_alphabetic() && designcraft_fonts::is_rtl(c)))
+        })
+    });
     let mut out = json!({"story": sid.0, "paragraphStyle": pf.style, "characterStyle": cf.style, "para": pp, "chars": cp, "ownChars": own,
         "paraOverrides": style_para.delta(&pp).count() + style_chars.delta(&base).count(),
         "charOverrides": char_delta.count(), "characterStyleOverrides": character_style_overrides,
-        "selectedText": selected.trim()});
+        "selectedText": selected.trim(), "rightToLeftText": rtl_text});
     let mut stories = s.doc()?.selected_story_ids();
     if stories.is_empty() {
         stories.push(sid);
@@ -305,6 +317,20 @@ mod story_options_tests {
         assert_eq!(options(&mut s), json!({"opticalMargin": null, "opticalMarginSize": null}));
         s.execute("story.options", &json!({"opticalMarginSize": 18})).unwrap();
         assert_eq!(options(&mut s), json!({"opticalMargin": null, "opticalMarginSize": 18.0}));
+    }
+
+    #[test]
+    fn selection_attrs_report_right_to_left_text_in_any_selected_frame() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [0, 0, 300, 200], "content": "text", "text": "Latin"})).unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [0, 300, 300, 500], "content": "text", "text": "שלום"})).unwrap();
+        let mark = s.execute("frame.create", &json!({"rect": [0, 600, 300, 700], "content": "text", "text": "Latin\u{200f}"})).unwrap();
+        let rtl = |s: &mut Session| s.execute("type.selectionAttrs", &json!({})).unwrap()["rightToLeftText"].clone();
+        s.execute("selection.set", &json!({"ids": [a["id"], mark["id"]]})).unwrap();
+        assert_eq!(rtl(&mut s), false, "a Right-to-Left Mark is no right-to-left letter");
+        s.execute("selection.set", &json!({"ids": [a["id"], b["id"]]})).unwrap();
+        assert_eq!(rtl(&mut s), true, "the Hebrew frame counts though the Latin one comes first");
     }
 }
 

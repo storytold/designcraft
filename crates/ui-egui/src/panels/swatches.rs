@@ -474,9 +474,10 @@ mod framework {
     use crate::theme::Tokens;
     use crate::{DesignApp, icons};
     use craft_behavior::{Axis, DisplayOrder, EditEvent, ItemSource, Metrics, NumberCodec, PartKey, PointerButton, PressPhase, Selection, Sense};
-    use craft_color_ui::ui::{ColorPopover, ColorRamp, PickedColor, RampKind, RampPick};
-    use craft_theme::Srgba;
+    use craft_color_ui::ui::{ColorPopover, ColorRamp, ColorWheel, PickedColor, RampKind, RampPick, WheelInner};
+    use craft_theme::{ColorModel, HsbModel, ModelValues, Srgba};
     use craft_ui_widgets::buttons::{Button, IconButton, ToggleButton};
+    use craft_ui_widgets::choice::Segmented;
     use craft_ui_widgets::contract::{
         ActivateOn, Bind, CollectionEvent, Common, Component, Cx, DropKind, DropOperation, DropPlace, Entry, Input, LeastHeight, ListDrag, MeasureCx,
         NoValue, Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, Props as _, Remember as _, Role, SelectMode, Show as _, ShowCollection as _,
@@ -1498,8 +1499,10 @@ mod framework {
         }
         let sw = doc.swatch(&name).cloned();
         let Some(c) = doc.resolve_color(&name, 1.0) else {
-            Text::new(tr(&lang, "[None] — choose a colour on the ramp.").to_owned()).shade(Shade::Muted).show(ui);
-            spectrum(app, ui, target);
+            // The hint names what is on screen: the wheel or the spectrum ramp.
+            let hint = if app.ui.color_panel_wheel { "[None] — choose a colour on the wheel." } else { "[None] — choose a colour on the ramp." };
+            Text::new(tr(&lang, hint).to_owned()).shade(Shade::Muted).show(ui);
+            spectrum_or_wheel(app, ui, target, None);
             return;
         };
         // A named swatch shows its tint; mixing its values makes an unnamed colour.
@@ -1536,11 +1539,61 @@ mod framework {
         if let Some((color, _)) = channels(ui, "color", mode, c) {
             let _ = app.run("object.color", json!({"color": color, "target": target, "text": text}));
         }
-        spectrum(app, ui, target);
+        spectrum_or_wheel(app, ui, target, Some(c));
         let unnamed = sw.as_ref().is_some_and(|w| w.hidden);
         if Button::new(tr(&lang, "Add to Swatches").to_owned()).id_salt("add-to-swatches").enabled(unnamed).show(ui).clicked() {
             let _ = app.run("swatch.addToSwatches", json!({"swatch": name, "target": target}));
         }
+    }
+
+    /// Under the channels, the spectrum or the colour wheel, as chosen on the row above them (kept in the preferences);
+    /// a pick on either applies an unnamed colour. `c` is the colour shown, `None` for [None].
+    fn spectrum_or_wheel(app: &mut DesignApp, ui: &mut Ui, target: &str, c: Option<designcraft_color::Color>) {
+        let lang = app.ui.language.clone();
+        let views = [Entry::new(false, tr(&lang, "Spectrum").to_owned()), Entry::new(true, tr(&lang, "Wheel").to_owned())];
+        let chosen = Segmented::new(tr(&lang, "Color picker").to_owned(), Bind::given(app.ui.color_panel_wheel), &views)
+            .id_salt("color-panel-view")
+            .show(ui)
+            .events
+            .committed()
+            .copied();
+        if let Some(wheel) = chosen {
+            app.ui.color_panel_wheel = wheel;
+        }
+        if app.ui.color_panel_wheel {
+            color_wheel(app, ui, target, c);
+        } else {
+            spectrum(app, ui, target);
+        }
+    }
+
+    /// The colour wheel: a hue ring round a saturation and brightness square over `c` (for [None], the full hue at red,
+    /// so a press on the ring gives a colour). A pick applies an unnamed RGB colour, as the spectrum's does.
+    fn color_wheel(app: &mut DesignApp, ui: &mut Ui, target: &str, c: Option<designcraft_color::Color>) {
+        let lang = app.ui.language.clone();
+        let [r, g, b] = c.map_or([1.0, 0.0, 0.0], |c| c.to_rgb().map(|v| v.clamp(0.0, 1.0)));
+        let shown = Srgba::rgb(r, g, b);
+        // A grey has no hue and black no saturation: the values the wheel last set are kept while they still give the
+        // colour shown, so the ring and the square stay where they were put.
+        let kept_id = egui::Id::unique(("color-panel-wheel-hsb", target));
+        let kept: Option<[f32; 3]> = ui.data(|d| d.get_temp(kept_id));
+        let values = kept
+            .map(|v| ModelValues::new(HsbModel.id(), &v))
+            .filter(|v| rgb8(HsbModel.to_srgb(&v.values)) == rgb8(shown))
+            .unwrap_or_else(|| HsbModel.from_srgb(shown));
+        let out =
+            ColorWheel::new(tr(&lang, "Color wheel").to_owned(), Bind::given(values)).inner(WheelInner::Square).id_salt("color-panel-wheel").show(ui);
+        let Some(next) = out.edit.events.committed().cloned() else { return };
+        ui.data_mut(|d| d.insert_temp(kept_id, [next.values[0], next.values[1], next.values[2]]));
+        let picked = HsbModel.to_srgb(&next.values);
+        let [r, g, b] = [picked.r, picked.g, picked.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0);
+        let text = crate::panels::colors_affect_text(app);
+        let _ = app.run("object.color", json!({"color": {"model": "rgb", "r": r, "g": g, "b": b}, "target": target, "text": text}));
+    }
+
+    /// `c` in 8-bit RGB, the precision a colour is applied with.
+    fn rgb8(c: Srgba) -> [u8; 3] {
+        [c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
     }
 
     /// The spectrum: a pick applies an unnamed colour.
@@ -2299,6 +2352,34 @@ mod color_panel_tests {
     fn fill(app: &DesignApp, id: u64) -> designcraft_color::Color {
         let d = &app.session.active().unwrap().doc;
         d.resolve_color(&d.item(designcraft_doc::ItemId(id)).unwrap().fill.swatch, 1.0).unwrap()
+    }
+
+    /// Wheel, chosen under the channels, shows the colour wheel instead of the spectrum, and a press on its hue ring
+    /// turns the fill to the hue there.
+    #[test]
+    fn the_color_wheel_picks_a_hue_for_the_fill() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let id = app.run("frame.create", json!({"rect": [36, 36, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+        app.run("selection.set", json!({"ids": [id]})).unwrap();
+        app.run("object.color", json!({"color": "#ff0000"})).unwrap();
+        let mut h =
+            crate::test_window::builder().with_size(vec2(320.0, 560.0)).build_ui_state(|ui, app: &mut DesignApp| super::color_panel(app, ui), app);
+        h.run_steps(3);
+        assert!(h.query_by_label("Color wheel").is_none(), "the spectrum shows at first");
+        h.get_by_label("Wheel").click();
+        h.run_steps(3);
+        assert!(h.state().ui.color_panel_wheel, "the choice is kept");
+        assert!(h.query_by_label("Color spectrum").is_none(), "the wheel replaces the spectrum");
+        let wheel = h.get_by_label("Color wheel").rect();
+        // The ring's left side: hue 180, cyan, opposite the red the fill starts with.
+        let at = egui::pos2(wheel.center().x - wheel.width().min(wheel.height()) / 2.0 * 0.93, wheel.center().y);
+        h.hover_at(at);
+        h.drag_at(at);
+        h.drop_at(at);
+        h.run_steps(3);
+        let [r, g, b] = fill(h.state(), id).to_rgb();
+        assert!(g > r && b > r, "the fill turns towards cyan: {r} {g} {b}");
     }
 
     /// A number typed into the M field stays while typing and applies as a percent on Enter:

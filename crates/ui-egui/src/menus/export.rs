@@ -110,6 +110,11 @@ pub(crate) fn export_epub(app: &mut DesignApp, p: &Value) -> Result<Value, Strin
     export_bytes(app, &q, "epub", "file.exportEpub")
 }
 
+/// Print Booklet's OK: `file.printBooklet` with the dialog's options, to a file the user picks.
+pub(crate) fn print_booklet(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    export_bytes(app, p, "pdf", "file.printBooklet")
+}
+
 pub(super) fn export_bytes(app: &mut DesignApp, p: &Value, ext: &str, cmd: &str) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document")?;
     let Some(path) = p.get("path").and_then(Value::as_str).map(str::to_string) else {
