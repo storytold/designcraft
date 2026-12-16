@@ -7,7 +7,7 @@ use designcraft_geom::{Affine, Anchor, AnchorKind, Point};
 use serde_json::{Value, json};
 
 use super::object::path_editable;
-use super::wrap_path::{wrap_param, wrap_path_mut};
+use super::wrap_path::{wrap_off_when_empty, wrap_param, wrap_path_mut};
 use super::{CommandSpec, bad, cmd, has_doc, has_selection, point_param};
 use crate::{Result, Session};
 
@@ -27,7 +27,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete Anchor Point",
             [],
             None,
-            "{id, subpath, anchor, wrap?: bool (a point of the object's text wrap outline instead), content?: bool (with wrap: prefer the placed graphic's wrap)} — removes the point (and the object when no path is left; a wrap outline with no point left wraps nothing)",
+            "{id, subpath, anchor, wrap?: bool (a point of the object's text wrap outline instead), content?: bool (with wrap: prefer the placed graphic's wrap)} — removes the point (and the object when no path is left; a wrap outline with no point left turns the wrap off)",
             has_doc,
             delete_anchor
         ),
@@ -253,8 +253,8 @@ fn groups_by_subpath(points: Vec<(ItemId, usize, usize)>) -> Vec<((ItemId, usize
     groups
 }
 
-/// Delete Point(s) on text wrap outlines: the objects stay, an outline left with no point wraps
-/// nothing.
+/// Delete Point(s) on text wrap outlines: the objects stay, an outline left with no point turns
+/// its wrap off.
 fn delete_wrap_points(s: &mut Session, groups: Vec<((ItemId, usize), Vec<usize>)>, content: bool) -> Result<Value> {
     const ID: &str = "path.deletePoints";
     s.edit(|d, sel| {
@@ -277,6 +277,7 @@ fn delete_wrap_points(s: &mut Session, groups: Vec<((ItemId, usize), Vec<usize>)
             } else if closed && left < 3 {
                 sp.closed = false;
             }
+            wrap_off_when_empty(d, id, content, sel);
         }
         sel.wrap_anchors.clear();
         Ok(json!({"deleted": deleted, "removed": []}))
@@ -514,10 +515,10 @@ fn delete_anchor(s: &mut Session, p: &Value) -> Result<Value> {
     let (id, si, ai) = anchor_param(p, "path.deleteAnchor")?;
     let wrap = wrap_param(p, "path.deleteAnchor")?;
     s.edit(|d, sel| {
-        // A wrap outline left with no points wraps nothing; choosing a contour type rebuilds it.
         if let Some(content) = wrap {
             let (path, _) = wrap_path_mut(d, id, content, "path.deleteAnchor")?;
             remove_anchor(path, &mut sel.wrap_anchors, id, si, ai)?;
+            wrap_off_when_empty(d, id, content, sel);
             return Ok(json!({"deleted": false}));
         }
         path_editable(d, id, "path.deleteAnchor")?;

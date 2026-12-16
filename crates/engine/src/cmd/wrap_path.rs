@@ -2,9 +2,10 @@
 //! commands (`path.moveAnchors`, `path.addAnchor`, `path.deleteAnchor`, `path.deletePoints`) take
 //! `wrap: true` to act on it; `object.textWrapPath` reads it or sets it whole. The first edit
 //! stores the outline the wrap resolves to, offsets included, as the wrap's custom boundary
-//! (`TextWrap::path`) and edits that; choosing a contour type or changing the offsets drops it.
+//! (`TextWrap::path`) and edits that; choosing a contour type or another mode or changing the
+//! offsets drops it, and deleting its last points turns the wrap off.
 
-use designcraft_doc::{Document, ItemId, WrapMode};
+use designcraft_doc::{Document, ItemId, Selection, WrapMode};
 use designcraft_geom::{Affine, PathData, SubPath};
 use serde_json::{Value, json};
 
@@ -68,6 +69,19 @@ pub(super) fn wrap_path_mut<'a>(d: &'a mut Document, id: ItemId, content: bool, 
     w.user_modified = true;
     let path = w.path.as_mut().ok_or_else(|| bad(cmd, "the text wrap has no outline to edit"))?;
     Ok((path, m.inverse()))
+}
+
+/// After points of `id`'s wrap outline were deleted: an outline left with none turns the wrap
+/// off, as there is nothing left for the text to go around.
+pub(super) fn wrap_off_when_empty(d: &mut Document, id: ItemId, content: bool, sel: &mut Selection) {
+    let Some(it) = d.item_mut(id) else { return };
+    let Some(target) = it.wrap_edit_target(content) else { return };
+    let w = it.wrap_of_mut(target);
+    if w.path.as_ref().is_some_and(|p| p.subpaths.is_empty()) {
+        w.mode = WrapMode::None;
+        w.clear_path();
+        sel.wrap_anchors.retain(|a| a.0 != id);
+    }
 }
 
 /// The points of `points` (item, subpath, anchor) on the current outline of their item's text
@@ -288,6 +302,19 @@ mod tests {
         assert_eq!(anchor_count(&outline(&mut s, id)), n - 1);
         let it = s.doc().unwrap().doc.item(ItemId(id)).cloned().expect("the object stays");
         assert_eq!(it.path.anchor_count(), 4);
+    }
+
+    #[test]
+    fn deleting_every_wrap_outline_point_turns_the_wrap_off() {
+        let (mut s, id, story) = wrapped();
+        let before = widest_line(&s, story);
+        let n = anchor_count(&outline(&mut s, id));
+        let all: Vec<Value> = (0..n).map(|i| json!([id, 0, i])).collect();
+        s.execute("selection.set", &json!({"ids": [id], "wrapAnchors": all})).unwrap();
+        s.execute("edit.clear", &json!({})).unwrap();
+        let w = s.doc().unwrap().doc.item(ItemId(id)).expect("the object stays").wrap.clone();
+        assert_eq!((w.mode, w.path), (WrapMode::None, None));
+        assert!(widest_line(&s, story) > before + 30.0, "the text runs under the object");
     }
 
     #[test]
