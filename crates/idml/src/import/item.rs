@@ -71,7 +71,12 @@ impl<'r> Importer<'r> {
             craft_idml::model::ItemKind::Polygon => Shape::Polygon,
             craft_idml::model::ItemKind::GraphicLine => Shape::GraphicLine,
             craft_idml::model::ItemKind::Group => Shape::Group,
-            _ => return None,
+            _ => {
+                if let Some(s) = model_item.self_id() {
+                    self.unread_item_ids.insert(s.to_string());
+                }
+                return None;
+            }
         };
         let id = ItemId(self.alloc());
         if let Some(s) = model_item.self_id() {
@@ -86,6 +91,7 @@ impl<'r> Importer<'r> {
         it.hidden = model_item.hidden();
         it.overrides = model_item.overridden_page_item().and_then(|s| self.item_ids.get(s)).copied().filter(|i| self.is_parent_item(*i));
         it.nonprinting = model_item.nonprinting();
+        it.graphic_type = tag != "Group" && e.get("ContentType") == Some("GraphicType");
         it.object_style = model_item
             .applied_object_style()
             .map(|r| {
@@ -163,14 +169,14 @@ impl<'r> Importer<'r> {
             if let Some(m) = settings.blend_mode.as_deref() {
                 it.blend = names::blend_in(m);
             }
-            self.effects_from_model(&settings, &mut it.effects);
+            self.effects_from_model(&settings, &t, &mut it.effects);
         }
         // Text wrap.
         if let Some(w) = self.with_style(e, "TextWrapPreference") {
             let mut tw = text_wrap(&w);
             if let Some(pg) = w.prop_el("PathGeometry") {
                 match wrap_path_of(pg) {
-                    Ok(p) => tw.path = Some(p),
+                    Ok(p) => tw.path = Some(Box::new(p)),
                     Err(why) => log::warn!("IDML: custom text wrap boundary of {} dropped: {why}", model_item.self_id().unwrap_or("an item")),
                 }
             }
@@ -455,7 +461,7 @@ impl<'r> Importer<'r> {
         // moves or scales the graphic moves the boundary with it.
         if let Some(pg) = wrap_el.as_ref().and_then(|w| w.prop_el("PathGeometry")) {
             match wrap_path_of(pg) {
-                Ok(p) => wrap.path = Some(p.transformed(Affine::translate((-l, -t)))),
+                Ok(p) => wrap.path = Some(Box::new(p.transformed(Affine::translate((-l, -t))))),
                 Err(why) => log::warn!("IDML: custom text wrap boundary of {} dropped: {why}", model.self_id().unwrap_or("a graphic")),
             }
         }

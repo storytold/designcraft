@@ -423,9 +423,10 @@ mod framework {
             let _ = app.run("type.para", json!({"attrs": {"align": a}}));
         }
         // Left-to-Right over Right-to-Left Paragraph Direction, right after alignment as in InDesign, under Show
-        // Right-to-Left Features or for a right-to-left paragraph.
+        // Right-to-Left Features or for a right-to-left paragraph or one with right-to-left text.
         let rtl = para["direction"] == "rightToLeft";
-        if crate::show_rtl_control(app, rtl) {
+        let rtl_text = attrs.as_ref().is_some_and(|a| a["rightToLeftText"] == true);
+        if crate::show_rtl_control(app, rtl || rtl_text) {
             let mut dir = None;
             group(ui, "direction", 48.0, |ui, rect| {
                 for (row, (on, d)) in [(!rtl, "leftToRight"), (rtl, "rightToLeft")].into_iter().enumerate() {
@@ -485,7 +486,7 @@ mod framework {
             }
         });
         if let Some((key, v)) = drop {
-            let _ = app.run("type.para", json!({"attrs": {key: v.max(0.0) as u64}}));
+            crate::panels::properties::set_drop_cap(app, ui.ctx(), key, v.max(0.0) as u64);
         }
         separator(ui);
         // Bulleted List over Numbered List: pressed when every selected paragraph has it, as Type › Apply Bullets

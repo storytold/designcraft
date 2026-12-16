@@ -423,7 +423,8 @@ impl Scanner {
     /// A character of a `Content` element, as import takes it.
     fn character(&mut self, c: char, node: usize, bytes: Range<usize>) {
         match c {
-            '\u{FEFF}' => {}
+            // Import leaves out a marker written literally, as it does the byte order mark.
+            c if c == '\u{FEFF}' || crate::import::is_payload_mark(c) => {}
             '\n' | '\r' | '\u{2029}' => self.token(doc::FORCED_LINE_BREAK, node, bytes),
             c => self.token(c, node, bytes),
         }

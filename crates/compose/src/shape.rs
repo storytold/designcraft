@@ -82,6 +82,9 @@ pub struct Glyph {
     /// Part of the bullet or number the paragraph's list adds: not the line's own text, so it
     /// doesn't raise the Ascent first baseline.
     pub list_label: bool,
+    /// The zero-width stand-in of one character of hidden conditional text or a tracked
+    /// deletion (see [`HIDDEN`]); a typed U+2060 is not one.
+    pub hidden_text: bool,
 }
 
 impl Glyph {
@@ -100,7 +103,7 @@ impl Glyph {
         self.is_space() || self.ch == NBSP
     }
     pub fn is_letter(&self) -> bool {
-        self.ch.is_alphabetic() || matches!(self.ch, '\'' | '’')
+        crate::hyphen::is_letter(self.ch)
     }
 }
 
@@ -378,21 +381,16 @@ pub(crate) fn shape_para(input: ShapeInput<'_, '_>, table: &mut StyleTable<'_>) 
     ShapedPara { glyphs, range }
 }
 
-/// The pieces of a paragraph's text with their resolved styles (a footnote reference's custom
-/// mark in its own character style), and the ranges they cover.
-fn resolve_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>) -> (Vec<Piece>, Vec<std::ops::Range<usize>>) {
-    let db = input.db;
-    let styles = input.styles;
-    let story = input.story;
-    let range = input.range.clone();
-    let para_chars = input.para_chars;
-    let auto_leading = input.auto_leading;
-    let sub = input.sub;
-    let nested = input.nested;
-    let grep = input.grep;
-    let lines = input.lines;
-    let drop_cap = input.drop_cap;
-    let mut overlays: Vec<(std::ops::Range<usize>, String)> = lines.to_vec();
+/// The drop cap, nested and GREP character-style ranges of the paragraph `text[range]`, in
+/// application order (later wins); `drop_cap` is where the drop cap ends and its style.
+pub(crate) fn style_overlays(
+    text: &str,
+    range: std::ops::Range<usize>,
+    nested: &[designcraft_doc::NestedStyle],
+    grep: &[designcraft_doc::GrepStyle],
+    drop_cap: (usize, &str),
+) -> Vec<(std::ops::Range<usize>, String)> {
+    let mut overlays = Vec::new();
     // The drop cap's style is the nested styles' leading "through 1 Dropcap" entry (the form IDML
     // stores it in). Set (`[None]` included), it restyles that entry; a real one stands in for a
     // missing entry. Either way the nested styles after it start after the drop cap.
@@ -411,13 +409,32 @@ fn resolve_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>) -> (Ve
         _ => nested,
     };
     if !nested.is_empty() || !grep.is_empty() {
-        overlays.extend(crate::overlay::overlays(&story.text, range.clone(), nested, grep, drop_cap.0));
+        overlays.extend(crate::overlay::overlays(text, range.clone(), nested, grep, drop_cap.0));
     }
     if let Some(s) = cap_style
         && drop_cap.0 > range.start
     {
         overlays.push((range.start..drop_cap.0, s.to_string()));
     }
+    overlays
+}
+
+/// The pieces of a paragraph's text with their resolved styles (a footnote reference's custom
+/// mark in its own character style), and the ranges they cover.
+fn resolve_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>) -> (Vec<Piece>, Vec<std::ops::Range<usize>>) {
+    let db = input.db;
+    let styles = input.styles;
+    let story = input.story;
+    let range = input.range.clone();
+    let para_chars = input.para_chars;
+    let auto_leading = input.auto_leading;
+    let sub = input.sub;
+    let nested = input.nested;
+    let grep = input.grep;
+    let lines = input.lines;
+    let drop_cap = input.drop_cap;
+    let mut overlays: Vec<(std::ops::Range<usize>, String)> = lines.to_vec();
+    overlays.extend(style_overlays(&story.text, range.clone(), nested, grep, drop_cap));
     // Each run, cut where nested / GREP styles start and end.
     let bands = overlay_bands(&overlays);
     let mut segments: Vec<(usize, usize, &[usize], &designcraft_doc::CharFormat)> = Vec::new();
@@ -572,6 +589,7 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
                 }
                 let mut g = control_glyph(&face, &first.props, first.env, first.style, first.range.start + k, c);
                 g.ch = HIDDEN;
+                g.hidden_text = true;
                 (g.ascent, g.typo_ascent, g.descent, g.leading, g.cap, g.xh) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
                 glyphs.push(g);
             }
@@ -1340,6 +1358,7 @@ fn control_glyph(face: &Arc<FontFace>, p: &CharProps, auto_leading: TypeEnv, sty
         lang: designcraft_doc::language_tag(&p.language),
         upright: false,
         list_label: false,
+        hidden_text: false,
     }
 }
 
@@ -1613,6 +1632,7 @@ fn shape_segment(
             lang,
             upright: up,
             list_label: false,
+            hidden_text: false,
         });
     }
 }

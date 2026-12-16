@@ -556,6 +556,8 @@ fn interface_strings() -> HashSet<&'static str> {
     // The Mojikumi Set menu passes each built-in set's name to `tr`.
     keys.extend(crate::dialogs::style_cjk::BUILT_IN_MOJIKUMI.iter().map(|(_, name)| *name));
     // UI labels passed to `tr` that no other catalog has yet.
+    // The text context menu's spelling rows.
+    keys.extend([crate::menus::spelling::NO_SUGGESTIONS, crate::menus::spelling::UNCHECKED]);
     keys.extend([
         "Auto-Sizing",
         "Color Theme",
@@ -647,6 +649,17 @@ fn interface_strings() -> HashSet<&'static str> {
         "Text Anchor",
         "Transparency Flattener",
         "Use Document Style Definition",
+        // Adjust Layout dialog labels (translations live in storytold/craft-i18n).
+        "Bleed out of range",
+        "Font size limits must satisfy {lowest} <= min <= max <= {highest} pt",
+        "Include locked objects and guides",
+        "Limit scaled text sizes",
+        "Margins out of range",
+        "Max:",
+        "Page size out of range (1 pt to 216 in)",
+        "Scale margins with the page size",
+        "Scale text with the page size",
+        "The document the dialog opened on is no longer the active one",
         // Status-bar messages.
         "Alternate layout",
         "Couldn't write recovery data: {error}",
