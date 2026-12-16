@@ -14,6 +14,22 @@ pub fn pdf_page_count(bytes: &[u8]) -> Option<usize> {
     Some(pdf.pages().len())
 }
 
+/// Whether the PDF opens only with a password, which placing doesn't ask for. A PDF with only
+/// an owner password (printing or copying restricted) opens without one.
+pub fn pdf_needs_password(bytes: &[u8]) -> bool {
+    use craft_pdf::syntax::{DecryptionError, LoadPdfError};
+    matches!(craft_pdf::open_slice(bytes, None), Err(craft_pdf::OpenError::Load(LoadPdfError::Decryption(DecryptionError::PasswordProtected))))
+}
+
+/// What to say about a graphic whose size can't be read: a PDF that opens only with a password
+/// says so, anything else is unsupported or corrupt.
+pub fn unreadable_reason(bytes: &[u8]) -> &'static str {
+    if is_pdf(bytes) && pdf_needs_password(bytes) { PASSWORD_PROTECTED } else { "unsupported or corrupt image" }
+}
+
+/// [`unreadable_reason`] for a PDF that opens only with a password.
+pub const PASSWORD_PROTECTED: &str = "the PDF is password-protected; save a copy without the password and place that";
+
 /// Size of PDF page `page` (0-based), in points, as it shows (crop box, rotation applied).
 pub fn pdf_page_size(bytes: &[u8], page: usize) -> Option<(f64, f64)> {
     let pdf = craft_pdf::open_slice(bytes, None).ok()?;

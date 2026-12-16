@@ -282,6 +282,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let last = st.history.undo.last().ok_or_else(|| super::bad("edit.undo", "nothing to undo"))?;
                 let mut doc = last.doc.clone();
                 super::rulers::keep_zero_point(&st.doc, &mut doc);
+                super::file::keep_font_scope(&st.doc, &mut doc);
                 super::file::keep_title(&st.doc, &mut doc);
                 st.acct_sync();
                 let Some(e) = st.history.undo.pop() else {
@@ -298,6 +299,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 (st.uid, label, e)
             };
             s.guard_record_undo(uid, undo_entry);
+            // The restored selection may hold a graphic the Free Transform tool can't work on.
+            if s.tool_id() == "freeTransform" {
+                s.free_transform_frame();
+            }
             // Pending typing overrides belong to the current edit state, not a restored snapshot.
             s.typing_format = None;
             Ok(json!({"undone": label}))
@@ -308,6 +313,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let last = st.history.redo.last().ok_or_else(|| super::bad("edit.redo", "nothing to redo"))?;
                 let mut doc = last.doc.clone();
                 super::rulers::keep_zero_point(&st.doc, &mut doc);
+                super::file::keep_font_scope(&st.doc, &mut doc);
                 super::file::keep_title(&st.doc, &mut doc);
                 st.acct_sync();
                 let Some(e) = st.history.redo.pop() else {
@@ -324,6 +330,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 (st.uid, label, e)
             };
             s.guard_record_redo(uid, redo_entry);
+            if s.tool_id() == "freeTransform" {
+                s.free_transform_frame();
+            }
             s.typing_format = None;
             Ok(json!({"redone": label}))
         }),
