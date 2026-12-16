@@ -1,5 +1,5 @@
 use super::caret::{StoryTarget, next_char, next_word, prev_code_point, prev_word, story_of, story_target};
-use super::format::{apply_typing_format, format_targets, typing_format};
+use super::format::{apply_typing_format, format_targets, live_typing_format};
 use super::{Result, Session, TextSel, Value, bad, bool_or, compose, floor_char_boundary, json, ok, str_param};
 #[cfg(test)]
 use designcraft_doc::StoryId;
@@ -79,9 +79,9 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let text = if s.prefs.typographers_quotes && !raw { smart_quotes(s, &text) } else { text };
     let tracking = s.doc()?.doc.settings.track_changes;
     let autocorrect = (s.prefs.autocorrect && !tracking && !raw).then(|| s.prefs.autocorrect_list.clone());
-    let typing = typing_format(s).cloned();
+    let typing = live_typing_format(s);
     // A position chosen for the typing wins over the one a note reference before the caret gives.
-    let chosen_position = typing.as_ref().is_some_and(super::format::TypingFormat::sets_position);
+    let chosen_position = typing.as_ref().is_some_and(|f| s.active().is_some_and(|a| f.sets_position(&a.doc.styles)));
     let mut follows_ref = false;
     let result = s.edit(|d, sel| {
         let t = sel.text.ok_or_else(|| bad("text.insert", "no insertion point"))?;
@@ -954,6 +954,14 @@ mod note_reference_tests {
             s.execute("type.char", &json!({"position": "subscript"})).unwrap();
             s.execute("text.insert", &json!({"text": "S", "raw": true})).unwrap();
             assert_eq!(position(&s, sid, "S"), Position::Subscript, "{insert}: the chosen position");
+            s.execute("style.character.create", &json!({"name": "Sub", "chars": {"position": "subscript"}})).unwrap();
+            let at = after_ref(&s, sid, mark);
+            s.execute("text.select", &json!({"story": sid.0, "anchor": at, "focus": at})).unwrap();
+            s.execute("style.character.apply", &json!({"name": "Sub", "clearOverrides": true})).unwrap();
+            s.execute("text.insert", &json!({"text": "T", "raw": true})).unwrap();
+            let st = &s.doc().unwrap().doc.stories[&sid];
+            let f = st.format_after(st.text.find('T').unwrap());
+            assert_eq!((f.style.as_str(), f.over.position), ("Sub", None), "{insert}: a style's position is not overridden");
             let st = &s.doc().unwrap().doc.stories[&sid];
             assert_eq!(st.format_after(st.text.find(',').unwrap()).style, st.format_after(0).style, "{insert}: no reference style");
         }
