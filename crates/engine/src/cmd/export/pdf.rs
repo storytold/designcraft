@@ -4,7 +4,7 @@ use super::{EngineError, Marks, PdfOptions, Result, Session, Standard, Value, ba
 use designcraft_pdf::{CompressionSettings, ImageCodec, ImageCompression, MonoCompression, OutputSettings};
 
 /// The `pages` parameter: a range string ("1-3,5"), a list or a number of 1-based positions.
-pub(super) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Option<Vec<usize>>> {
+pub(crate) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Option<Vec<usize>>> {
     Ok(match p.get("pages") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => Some(designcraft_pdf::parse_page_range(s, page_count).map_err(|e| bad(id, e.to_string()))?),
@@ -134,9 +134,12 @@ fn output_param(id: &str, p: &Value) -> Result<OutputSettings> {
 }
 
 pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
-    const ID: &str = "file.exportPdf";
+    options_for("file.exportPdf", p, page_count)
+}
 
-    let pages = pages_param(ID, p, page_count)?;
+/// [`options`], naming command `id` in what it refuses.
+pub(crate) fn options_for(id: &str, p: &Value, page_count: usize) -> Result<PdfOptions> {
+    let pages = pages_param(id, p, page_count)?;
     let spreads = p.get("spreads").and_then(Value::as_bool).unwrap_or(false);
     let bleed = p.get("bleed").and_then(Value::as_bool).unwrap_or(false);
     let marks = match p.get("marks") {
@@ -154,15 +157,15 @@ pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
         _ => Marks::NONE,
     };
     let standard = match str_param(p, "standard") {
-        Some(s) => Standard::parse(s).ok_or_else(|| bad(ID, format!("unknown standard `{s}` (none, x4, x1a, a2b)")))?,
+        Some(s) => Standard::parse(s).ok_or_else(|| bad(id, format!("unknown standard `{s}` (none, x4, x1a, a2b)")))?,
         None => Standard::None,
     };
     let created = match p.get("created") {
         None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_i64().ok_or_else(|| bad(ID, "`created`: Unix seconds, an integer"))?),
+        Some(v) => Some(v.as_i64().ok_or_else(|| bad(id, "`created`: Unix seconds, an integer"))?),
     };
     let compress_images = p.get("compressImages").and_then(Value::as_bool).unwrap_or(false);
-    let compression = compression_param(ID, p, compress_images)?;
+    let compression = compression_param(id, p, compress_images)?;
     Ok(PdfOptions {
         pages,
         spreads,
@@ -172,7 +175,7 @@ pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
         compress_images,
         compress: compression.compress_text,
         compression,
-        output: output_param(ID, p)?,
+        output: output_param(id, p)?,
         title: str_param(p, "title").map(str::to_string),
         author: str_param(p, "author").map(str::to_string),
         tagged: p.get("tagged").and_then(Value::as_bool).unwrap_or(false),
@@ -184,9 +187,7 @@ pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
 
 /// Every page sharing a spread with one of `pages` (0-based), for an export that puts whole
 /// spreads on a sheet. The pages come back in document order.
-pub(crate) fn with_their_spreads(s: &Session, pages: &[usize]) -> Vec<usize> {
-    let Some(st) = s.active() else { return pages.to_vec() };
-    let d = &st.doc;
+pub(crate) fn with_their_spreads(d: &designcraft_doc::Document, pages: &[usize]) -> Vec<usize> {
     let spreads: std::collections::BTreeSet<usize> = pages.iter().filter_map(|p| d.page_loc(*p)).map(|(si, _)| si).collect();
     if spreads.is_empty() {
         return pages.to_vec();
@@ -194,17 +195,31 @@ pub(crate) fn with_their_spreads(s: &Session, pages: &[usize]) -> Vec<usize> {
     (0..d.page_count()).filter(|p| d.page_loc(*p).is_some_and(|(si, _)| spreads.contains(&si))).collect()
 }
 
+/// What the pages exported with options `p` lose or draw wrongly, as warnings: the text they have
+/// no room for (#1465) and the characters drawn as the font's missing-glyph box (#3339).
+///
+/// Text the pages have no room for is not in the file: say so, as preflight does. A spread export puts the whole spread on the sheet, so choosing page 2
+/// exports page 3 as well and page 3's overset is as absent from the file as page 2's would be.
+/// The selection is widened to the spreads it touches before the warnings are collected (noted
+/// in review).
+pub(crate) fn content_warnings(d: &designcraft_doc::Document, cache: &designcraft_compose::Cache, p: &Value) -> Result<Vec<String>> {
+    let pages = warned_pages(d, p)?;
+    let mut out = crate::cmd::preflight::overset_warnings_in(d, cache, pages.as_deref());
+    // Characters drawn as the font's missing-glyph box are in the file as boxes (#3339).
+    out.extend(crate::cmd::preflight::missing_glyph_warnings_in(d, cache, pages.as_deref()));
+    Ok(out)
+}
+
+/// The pages (0-based) whose problems an export with options `p` warns about, `None` for all:
+/// the selection widened to the spreads it touches when the export puts whole spreads on a sheet.
+fn warned_pages(d: &designcraft_doc::Document, p: &Value) -> Result<Option<Vec<usize>>> {
+    let opts = options(p, d.page_count())?;
+    Ok(opts.pages.as_deref().map(|pages| if opts.spreads { with_their_spreads(d, pages) } else { pages.to_vec() }))
+}
+
 pub(super) fn export_pdf(s: &mut Session, p: &Value) -> Result<Value> {
     let mut r = pdf_export(s, p)?;
-    // Text the pages have no room for is not in the file: say so, as preflight does (#1465).
-    // A spread export puts the whole spread on the sheet, so choosing page 2 exports page 3 as
-    // well and page 3's overset is as absent from the file as page 2's would be. The selection
-    // is widened to the spreads it touches before the warnings are collected (noted in review).
-    let opts = options(p, s.doc()?.doc.page_count())?;
-    let warn_pages = opts.pages.as_deref().map(|pages| if opts.spreads { with_their_spreads(s, pages) } else { pages.to_vec() });
-    r.warnings.extend(crate::cmd::preflight::overset_warnings(s, warn_pages.as_deref()));
-    // Characters drawn as the font's missing-glyph box are in the file as boxes (#3339).
-    r.warnings.extend(crate::cmd::preflight::missing_glyph_warnings(s, warn_pages.as_deref()));
+    r.warnings.extend(content_warnings(&s.doc()?.doc, &s.cache, p)?);
     match str_param(p, "path") {
         Some(path) => {
             write_file(path, &r.bytes)?;
@@ -396,7 +411,7 @@ pub(crate) fn pdf_export(s: &Session, p: &Value) -> Result<designcraft_pdf::Expo
 pub(crate) fn pdf_report(doc: &designcraft_doc::Document, cache: &designcraft_compose::Cache, p: &Value) -> Result<designcraft_pdf::ExportReport> {
     let opts = options(p, doc.page_count())?;
     let ppi = flatten_ppi("file.exportPdf", p)?;
-    let (cat, dest) = view_options(p)?;
+    let (cat, dest) = view_options("file.exportPdf", p)?;
     let mut r = print_pdf(doc, cache, &opts, ppi)?;
     let spreads = designcraft_pdf::sheet_spreads(doc, &opts);
     let mut cat = cat;
@@ -433,7 +448,7 @@ pub(crate) fn pdf_report(doc: &designcraft_doc::Document, cache: &designcraft_co
 
 /// The catalog entries of the interactive view options in `p` (page mode and layout) and the
 /// destination the first page opens at (`view`); unknown values are refused.
-fn view_options(p: &Value) -> Result<(String, Option<&'static str>)> {
+fn view_options(id: &str, p: &Value) -> Result<(String, Option<&'static str>)> {
     let mut cat = String::new();
     if p.get("fullScreen").and_then(Value::as_bool) == Some(true) {
         cat.push_str("/PageMode/FullScreen");
@@ -446,7 +461,7 @@ fn view_options(p: &Value) -> Result<(String, Option<&'static str>)> {
         Some("twoUp") => cat.push_str("/PageLayout/TwoPageLeft"),
         Some("twoUpCover") => cat.push_str("/PageLayout/TwoPageRight"),
         Some("twoUpContinuous") => cat.push_str("/PageLayout/TwoColumnRight"),
-        Some(o) => return Err(bad("file.exportPdf", format!("unknown pageLayout `{o}`"))),
+        Some(o) => return Err(bad(id, format!("unknown pageLayout `{o}`"))),
         None => {}
     }
     // The first page opens with this view (pages are objects in order, so refer by index 0).
@@ -455,17 +470,17 @@ fn view_options(p: &Value) -> Result<(String, Option<&'static str>)> {
         Some("fitPage") => Some("/Fit"),
         Some("fitWidth") => Some("/FitH null"),
         Some("actual") => Some("/XYZ null null 1"),
-        Some(o) => return Err(bad("file.exportPdf", format!("unknown view `{o}` (fitPage, fitWidth, actual)"))),
+        Some(o) => return Err(bad(id, format!("unknown view `{o}` (fitPage, fitWidth, actual)"))),
     };
     Ok((cat, dest))
 }
 
 /// Refuses PDF options `p` that [`pdf_report`] would refuse for a document of `pages` pages,
-/// without exporting: `file.package` checks them before it writes anything.
-pub(crate) fn check_pdf_options(p: &Value, pages: usize) -> Result<()> {
-    options(p, pages)?;
-    flatten_ppi("file.exportPdf", p)?;
-    view_options(p)?;
+/// without exporting: `file.package` checks them before it writes anything. A refusal names command `id`.
+pub(crate) fn check_pdf_options(id: &str, p: &Value, pages: usize) -> Result<()> {
+    options_for(id, p, pages)?;
+    flatten_ppi(id, p)?;
+    view_options(id, p)?;
     Ok(())
 }
 

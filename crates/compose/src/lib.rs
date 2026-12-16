@@ -949,7 +949,7 @@ pub fn graphic_exclusion(doc: &Document, it: &Item, xf: Affine, inv: Affine, lef
     // A custom boundary of a graphic is in the graphic's own space (InDesign stores it there).
     let mut wrap = std::borrow::Cow::Borrowed(&g.wrap);
     if let Some(path) = &g.wrap.path {
-        wrap.to_mut().path = Some(path.transformed(g.xf));
+        wrap.to_mut().path = Some(Box::new(path.transformed(g.xf)));
     }
     let e = wrap_exclusion(&wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &wrap)), xf, inv, left_page);
     Some(nothing_visible_wraps_nothing(doc, it, &wrap, e))
@@ -1210,9 +1210,9 @@ impl Outline {
 
 /// The outline a contour wrap of `kind` around frame `it` follows. Bounding Box follows the part
 /// of the placed graphic the frame shows; Same As Clipping follows the graphic's clipping path
-/// when it has one; Alpha Channel and Detect Edges follow the image's traced outline when the
-/// engine has traced one, within the graphic's clipping path too; image paths follow the frame's
-/// path (as other frames do).
+/// when it has one; Alpha Channel, Detect Edges and Image Path follow the outline the engine
+/// read from the image when it has read one, within the graphic's clipping path too; otherwise
+/// the frame's path (as other frames do).
 fn contour_path(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap) -> Outline {
     let frame = designcraft_geom::corners::apply(&it.path, &it.corners);
     let kind = wrap.contour;

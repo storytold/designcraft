@@ -1,6 +1,7 @@
-use super::{Book, ChapterBatch, MAX_BATCH_CHAPTERS, outside_book_folder, written_outside};
+use super::{Book, ChapterBatch, MAX_BATCH_CHAPTERS, export_pdf_with, load, outside_book_folder, written_outside};
 use crate::Session;
 use serde_json::json;
+use std::sync::Arc;
 
 #[test]
 fn a_commit_failure_reports_the_completed_prefix_and_cleans_staging() {
@@ -49,6 +50,33 @@ fn chapter_record_limit_is_checked_before_staging_allocation() {
         Ok(_) => panic!("oversized book batch accepted"),
     };
     assert!(error.to_string().contains("4096"));
+}
+
+#[test]
+fn pdf_export_never_holds_two_chapters_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new();
+    s.execute("book.new", &json!({"path": dir.path().join("book.dcbook").to_string_lossy()})).unwrap();
+    for name in ["a.designcraft", "b.designcraft", "c.designcraft"] {
+        let path = dir.path().join(name).to_string_lossy().into_owned();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.saveAs", &json!({"path": path})).unwrap();
+        s.execute("file.close", &json!({})).unwrap();
+        s.execute("book.add", &json!({"path": path})).unwrap();
+    }
+    for p in [json!({}), json!({"pages": "2-3"})] {
+        // Every chapter model read so far, seen through its styles without keeping them alive.
+        let mut read = Vec::new();
+        let (_, pages, _) = export_pdf_with(&s, &p, |path| {
+            let held = read.iter().filter(|styles: &&std::sync::Weak<_>| styles.strong_count() > 0).count();
+            assert_eq!(held, 0, "reading {path} while earlier chapters are still loaded ({p})");
+            let d = load(path)?;
+            read.push(Arc::downgrade(&d.styles));
+            Ok(d)
+        })
+        .unwrap();
+        assert!(pages > 1 && read.len() > pages, "chapters were not read through the loader: {pages} {}", read.len());
+    }
 }
 
 /// A book over the chapter limit is refused for that, before its chapters are looked up on disk
@@ -154,4 +182,38 @@ fn a_second_entry_with_the_source_path_is_still_written_and_listed() {
     let b = Book { path: "Guide.dcbook".into(), documents: vec![away.clone(), away.clone()], style_source: 0 };
     assert_eq!(written_outside(&b, "book.syncStyles").len(), 1, "only the entry that is not the source");
     assert_eq!(written_outside(&b, "book.paginate").len(), 2);
+}
+
+/// Merging chapters drops their page transitions, and the warning says so for a chapter only when
+/// an exported page carries one: a transition on a spread left out of the export is not lost
+/// (noted in review).
+#[test]
+fn a_transition_warning_names_only_chapters_whose_exported_pages_had_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new();
+    s.execute("book.new", &json!({"path": dir.path().join("book.dcbook").to_string_lossy()})).unwrap();
+    for name in ["a.designcraft", "b.designcraft"] {
+        let path = dir.path().join(name).to_string_lossy().into_owned();
+        s.execute("file.new", &json!({"width": 200, "height": 200, "pages": 2, "facingPages": false, "margins": 0})).unwrap();
+        if name == "a.designcraft" {
+            // Only A's second page has one.
+            s.execute("page.transition", &json!({"pages": [2], "kind": "fade"})).unwrap();
+        }
+        s.execute("file.saveAs", &json!({"path": path})).unwrap();
+        s.execute("file.close", &json!({})).unwrap();
+        s.execute("book.add", &json!({"path": path})).unwrap();
+    }
+    let lost = |pages: Option<&str>| -> Vec<String> {
+        let p = pages.map_or(json!({}), |pages| json!({"pages": pages}));
+        let (_, _, warnings) = export_pdf_with(&s, &p, load).unwrap();
+        warnings.into_iter().filter(|w| w.contains("transitions are lost")).collect()
+    };
+    // A1 and B1: A's transition sits on A2, which is not exported.
+    assert_eq!(lost(Some("1,3")), Vec::<String>::new());
+    // A2 and B1: it is.
+    let w = lost(Some("2,3"));
+    assert!(w.len() == 1 && w[0].contains("a.designcraft"), "{w:?}");
+    // The whole book: the same.
+    let w = lost(None);
+    assert!(w.len() == 1 && w[0].contains("a.designcraft"), "{w:?}");
 }
