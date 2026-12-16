@@ -1110,6 +1110,11 @@ fn an_alpha_channel_contour_stops_at_the_clipping_path() {
         d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
         d.alpha_outlines.push(std::sync::Arc::new(designcraft_doc::AlphaOutline {
             asset,
+            kind: designcraft_doc::OutlineKind::Alpha,
+            colour: 0,
+            paths: Vec::new(),
+            clipping: None,
+            fallback: None,
             threshold: designcraft_doc::DEFAULT_ALPHA_THRESHOLD,
             width: 150,
             height: 200,
@@ -6542,6 +6547,386 @@ fn drop_cap_in_right_to_left_paragraphs_is_on_the_right() {
         assert!(l.glyphs.iter().filter(|g| g.byte > 0 && g.visible).all(|g| g.x + g.adv <= dc.x + 0.5));
     }
     assert!(lines[2].end_x > 299.0 || lines[2].glyphs.iter().any(|g| g.x + g.adv > 299.0));
+}
+
+#[test]
+fn hebrew_drop_word_aligns_ink_tops_with_the_first_body_line() {
+    const FAMILY: &str = "DC Test Hebrew Drop Height";
+    let db = designcraft_fonts::FontDb::global();
+    // Lowercase z has a flat horizontal top below the font's declared Latin cap height.
+    db.add_font(designcraft_fonts::testing::font_with_glyph(FAMILY, &['ה', 'ד', ' '], 'z').unwrap());
+    let text = "הדה הדה הדה ".repeat(30);
+    let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, 3) };
+    let (mut d, sid, _) = drop_doc(&text, para);
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line = &all_lines(&cs)[0];
+    let dropped = line.glyphs.iter().find(|g| g.byte == 0).unwrap();
+    let body = line.glyphs.iter().find(|g| g.byte == "הדה ".len()).unwrap();
+    let top = |g: &PlacedGlyph| {
+        let ink = designcraft_geom::Shape::bounding_box(&*db.outline(&g.face, g.gid));
+        assert!(-ink.y0 < g.face.cap_height, "the fixture must be shorter than Latin capitals");
+        g.y + ink.y0 * g.sy
+    };
+    assert!((top(dropped) - top(body)).abs() < 0.01, "drop top {}, body top {}", top(dropped), top(body));
+}
+
+#[test]
+fn hebrew_body_height_skips_a_quote_in_a_latin_only_face() {
+    const FAMILY: &str = "DC Test Hebrew Quoted Body";
+    const LATIN: &str = "DC Test Latin Body Quote";
+    let db = designcraft_fonts::FontDb::global();
+    let Some(hebrew) = designcraft_fonts::testing::font_with_glyph(FAMILY, &['ה', 'ד', ' '], 'z') else { return };
+    let Some(latin) = designcraft_fonts::testing::font_with_glyph(LATIN, &['"'], 'H') else { return };
+    db.add_font(hebrew);
+    db.add_font(latin);
+    let compose = |quote: &str| {
+        let text = format!("הדה {quote}{}", "הדה הדה ".repeat(20));
+        let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, 3) };
+        let (mut d, sid, _) = drop_doc(&text, para);
+        let story = d.story_mut(sid).unwrap();
+        story.format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+        if !quote.is_empty() {
+            let start = "הדה ".len();
+            story.format_chars(start..start + quote.len(), |f| f.over.font_family = Some(LATIN.into()));
+        }
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    let plain = compose("");
+    let quoted = compose("\"");
+    let plain_line = all_lines(&plain)[0];
+    let quoted_line = all_lines(&quoted)[0];
+    let quote = quoted_line.glyphs.iter().find(|g| g.byte == "הדה ".len()).unwrap();
+    assert_eq!(quote.face.family, LATIN);
+    assert_eq!(quote.face.glyph_for('ה'), 0);
+    let first = plain_line.glyphs.iter().find(|g| g.byte == 0).unwrap();
+    let after_quote = quoted_line.glyphs.iter().find(|g| g.byte == 0).unwrap();
+    assert!((first.sy - after_quote.sy).abs() < 1e-6, "plain scale {}, quoted scale {}", first.sy, after_quote.sy);
+    assert!((first.y - after_quote.y).abs() < 0.01);
+}
+
+#[test]
+fn hebrew_drop_word_aligns_with_latin_body_cap_height() {
+    const FAMILY: &str = "DC Test Hebrew Drop Latin Body";
+    let db = designcraft_fonts::FontDb::global();
+    db.add_font(designcraft_fonts::testing::font_with_glyph(FAMILY, &['ה', 'ד', ' ', 'a'], 'z').unwrap());
+    let text = format!("הדה {}", "aaa aaa ".repeat(30));
+    let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, 3) };
+    let (mut d, sid, _) = drop_doc(&text, para);
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line = &all_lines(&cs)[0];
+    let dropped = line.glyphs.iter().find(|g| g.byte == 0).unwrap();
+    let body = line.glyphs.iter().find(|g| g.byte == "הדה ".len()).unwrap();
+    let top = |g: &PlacedGlyph| g.y + designcraft_geom::Shape::bounding_box(&*db.outline(&g.face, g.gid)).y0 * g.sy;
+    let body_cap_top = body.y - body.face.cap_height * body.sy;
+    assert!((top(dropped) - body_cap_top).abs() < 0.01, "drop top {}, body cap top {body_cap_top}", top(dropped));
+    assert!((top(dropped) - top(body)).abs() > 0.1, "the body's ink top must differ from its declared cap height");
+}
+
+#[test]
+fn hebrew_presentation_form_drop_word_aligns_ink_tops_with_the_first_body_line() {
+    const FAMILY: &str = "DC Test Hebrew Presentation Drop Height";
+    let db = designcraft_fonts::FontDb::global();
+    db.add_font(designcraft_fonts::testing::font_with_glyph(FAMILY, &['\u{FB2E}', 'ה', 'ד', ' '], 'z').unwrap());
+    let text = format!("\u{FB2E}דה {}", "הדה הדה הדה ".repeat(30));
+    let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, 3) };
+    let (mut d, sid, _) = drop_doc(&text, para);
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line = &all_lines(&cs)[0];
+    let dropped = line.glyphs.iter().find(|g| g.byte == 0).unwrap();
+    let body = line.glyphs.iter().find(|g| g.byte == "\u{FB2E}דה ".len()).unwrap();
+    let top = |g: &PlacedGlyph| {
+        let ink = designcraft_geom::Shape::bounding_box(&*db.outline(&g.face, g.gid));
+        assert!(-ink.y0 < g.face.cap_height, "the fixture must be shorter than Latin capitals");
+        g.y + ink.y0 * g.sy
+    };
+    assert!((top(dropped) - top(body)).abs() < 0.01, "drop top {}, body top {}", top(dropped), top(body));
+}
+
+#[test]
+fn hebrew_drop_word_aligns_top_strokes_instead_of_serifs() {
+    use designcraft_geom::kurbo::{Line as OutlineLine, ParamCurve as _};
+
+    const FAMILY: &str = "DC Test Hebrew Drop Stroke";
+    let db = designcraft_fonts::FontDb::global();
+    // v's sides rise above its centre, standing in for serifs above a horizontal stroke.
+    db.add_font(designcraft_fonts::testing::font_with_glyph(FAMILY, &['ה', 'ד', ' '], 'v').unwrap());
+    let text = "הדה הדה הדה ".repeat(30);
+    let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, 3) };
+    let (mut d, sid, _) = drop_doc(&text, para);
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line = &all_lines(&cs)[0];
+    let dropped = line.glyphs.iter().find(|g| g.byte == 0).unwrap();
+    let body = line.glyphs.iter().find(|g| g.byte == "הדה ".len()).unwrap();
+    let top = |g: &PlacedGlyph| {
+        let outline = db.outline(&g.face, g.gid);
+        let ink = designcraft_geom::Shape::bounding_box(&*outline);
+        let x = (ink.x0 + ink.x1) / 2.0;
+        let column = OutlineLine::new((x, ink.y0 - 1.0), (x, ink.y1 + 1.0));
+        let top_y = outline
+            .segments()
+            .flat_map(|seg| seg.intersect_line(column).into_iter().map(move |hit| seg.eval(hit.segment_t).y))
+            .filter(|y| y.is_finite())
+            .min_by(f64::total_cmp)
+            .unwrap();
+        assert!(top_y - ink.y0 > 1.0, "the fixture's centre top must be below its ink top");
+        g.y + top_y * g.sy
+    };
+    let ink_top = |g: &PlacedGlyph| g.y + designcraft_geom::Shape::bounding_box(&*db.outline(&g.face, g.gid)).y0 * g.sy;
+    assert!((top(dropped) - top(body)).abs() < 0.01, "drop stroke {}, body stroke {}", top(dropped), top(body));
+    assert!((ink_top(dropped) - ink_top(body)).abs() > 0.1, "ink tops must differ when strokes align");
+}
+
+#[test]
+fn hebrew_drop_cap_height_skips_leading_punctuation() {
+    const FAMILY: &str = "DC Test Hebrew Quoted Drop";
+    let db = designcraft_fonts::FontDb::global();
+    db.add_font(designcraft_fonts::testing::font_with_glyph(FAMILY, &['ה', 'ד', ' ', '"'], 'z').unwrap());
+    let compose = |prefix: &str, chars| {
+        let text = format!("{prefix}{}", "הדה הדה הדה ".repeat(30));
+        let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, chars) };
+        let (mut d, sid, _) = drop_doc(&text, para);
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    let plain = compose("", 3);
+    let quoted = compose("\"", 4);
+    let plain_lines = all_lines(&plain);
+    let quoted_lines = all_lines(&quoted);
+    let first = plain_lines[0].glyphs.iter().find(|g| g.byte == 0).unwrap();
+    let after_quote = quoted_lines[0].glyphs.iter().find(|g| g.byte == 1).unwrap();
+    assert_eq!(after_quote.face.family, FAMILY);
+    assert!((first.sy - after_quote.sy).abs() < 1e-6);
+    assert!((first.y - after_quote.y).abs() < 0.01);
+}
+
+#[test]
+fn hebrew_drop_cap_height_skips_a_quote_in_a_latin_only_face() {
+    const FAMILY: &str = "DC Test Hebrew Quoted Drop Latin";
+    const LATIN: &str = "DC Test Latin Drop Quote";
+    let db = designcraft_fonts::FontDb::global();
+    let Some(hebrew) = designcraft_fonts::testing::font_with_glyph(FAMILY, &['ה', 'ד', ' '], 'z') else { return };
+    let Some(latin) = designcraft_fonts::testing::font_with_glyph(LATIN, &['"'], 'H') else { return };
+    db.add_font(hebrew);
+    db.add_font(latin);
+    let compose = |prefix: &str, chars| {
+        let text = format!("{prefix}{}", "הדה הדה הדה ".repeat(30));
+        let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, chars) };
+        let (mut d, sid, _) = drop_doc(&text, para);
+        let story = d.story_mut(sid).unwrap();
+        story.format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+        if !prefix.is_empty() {
+            story.format_chars(0..prefix.len(), |f| f.over.font_family = Some(LATIN.into()));
+        }
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    let plain = compose("", 3);
+    let quoted = compose("\"", 4);
+    let plain_lines = all_lines(&plain);
+    let quoted_lines = all_lines(&quoted);
+    let quote = quoted_lines[0].glyphs.iter().find(|g| g.byte == 0).unwrap();
+    assert_eq!(quote.face.family, LATIN);
+    assert_eq!(quote.face.glyph_for('ה'), 0);
+    let first = plain_lines[0].glyphs.iter().find(|g| g.byte == 0).unwrap();
+    let after_quote = quoted_lines[0].glyphs.iter().find(|g| g.byte == 1).unwrap();
+    assert_eq!(after_quote.face.family, FAMILY);
+    assert!((first.sy - after_quote.sy).abs() < 1e-6, "plain scale {}, quoted scale {}", first.sy, after_quote.sy);
+    assert!((first.y - after_quote.y).abs() < 0.01);
+}
+
+#[test]
+fn hebrew_drop_cap_scale_ignores_a_larger_quote_after_it() {
+    const FAMILY: &str = "DC Test Hebrew Drop Big Quote";
+    designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_with_glyph(FAMILY, &['ה', 'ד', ' ', '"'], 'z').unwrap());
+    let compose = |quote: Option<f64>| {
+        let text = format!("הדה{}{}", if quote.is_some() { "\"" } else { "" }, "הדה הדה הדה ".repeat(30));
+        let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, 3) };
+        let (mut d, sid, _) = drop_doc(&text, para);
+        let story = d.story_mut(sid).unwrap();
+        story.format_chars(0..text.len(), |f| {
+            f.over.font_family = Some(FAMILY.into());
+            f.over.size = Some(10.0);
+        });
+        if let Some(size) = quote {
+            let at = "הדה".len();
+            story.format_chars(at..at + 1, |f| f.over.size = Some(size));
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs)[0].glyphs.iter().find(|g| g.byte == 0).map(|g| g.sy).unwrap()
+    };
+    let same = compose(None);
+    let with_quote = compose(Some(20.0));
+    assert!((same - with_quote).abs() < 1e-6 * same.abs().max(1.0), "plain scale {same}, with larger quote {with_quote}");
+}
+
+/// A Hebrew drop cap whose bet carries a sheva (drawn as Source Sans 3's n and combining dot
+/// below), in a paragraph of `direction`: its first line.
+fn pointed_drop_cap(direction: designcraft_doc::TextDirection) -> (ComposedStory, &'static str) {
+    const FAMILY: &str = "DC Test Hebrew Pointed Drop";
+    designcraft_fonts::FontDb::global()
+        .add_font(designcraft_fonts::testing::font_mapping(FAMILY, &[('ב', 'n'), ('\u{5B0}', '\u{323}'), (' ', ' ')]).unwrap());
+    let first = "ב\u{5B0}";
+    let text = format!("{first}{}", " בבב".repeat(60));
+    let para = ParaAttrs { direction: Some(direction), align: Some(Align::Right), ..drop_cap(3, 1) };
+    let (mut d, sid, _) = drop_doc_in(&text, Rect::new(0.0, 0.0, 120.0, 1000.0), para);
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+    (compose_story(&d, sid, &ComposeOptions::default()), first)
+}
+
+/// A placed glyph's ink in frame space, on a line at `baseline`.
+fn ink_of(g: &PlacedGlyph, baseline: f64) -> Rect {
+    let ink = designcraft_geom::Shape::bounding_box(&*designcraft_fonts::FontDb::global().outline(&g.face, g.gid));
+    Rect::new(g.x + ink.x0 * g.sx, baseline + g.y + ink.y0 * g.sy, g.x + ink.x1 * g.sx, baseline + g.y + ink.y1 * g.sy)
+}
+
+/// A vowel point under a drop cap hangs below the lines it drops: the line under them is set
+/// beside it too, clear of the point.
+#[test]
+fn hebrew_drop_cap_point_below_it_keeps_the_next_line_clear() {
+    let (cs, first) = pointed_drop_cap(designcraft_doc::TextDirection::RightToLeft);
+    let lines = all_lines(&cs);
+    assert!(lines.len() > 5);
+    let point = lines[0]
+        .glyphs
+        .iter()
+        .filter(|g| g.byte < first.len() && g.adv == 0.0)
+        .map(|g| ink_of(g, lines[0].baseline))
+        .find(|r| r.width() > 0.0)
+        .unwrap();
+    let tops = lines[3].glyphs.iter().filter(|g| g.visible).map(|g| ink_of(g, lines[3].baseline).y0).fold(f64::INFINITY, f64::min);
+    assert!(point.y1 > tops, "the point must reach down past the tops of line 4's letters");
+    for l in &lines[3..5] {
+        for g in l.glyphs.iter().filter(|g| g.byte >= first.len() && g.visible) {
+            let ink = ink_of(g, l.baseline);
+            let overlaps = ink.x0 < point.x1 && point.x0 < ink.x1 && ink.y0 < point.y1 && point.y0 < ink.y1;
+            assert!(!overlaps, "glyph at byte {} {ink:?} overlaps the point {point:?}", g.byte);
+        }
+    }
+}
+
+/// Align Left Edge measures a Hebrew drop cap's letter, not a vowel point the shaper sets before
+/// it, so in a left-to-right paragraph the letter starts at the frame edge.
+#[test]
+fn pointed_hebrew_drop_cap_starts_inside_a_left_to_right_frame() {
+    let (cs, first) = pointed_drop_cap(designcraft_doc::TextDirection::LeftToRight);
+    let line = &all_lines(&cs)[0];
+    let letter = line.glyphs.iter().find(|g| g.byte < first.len() && g.adv > 0.0).unwrap();
+    let ink = ink_of(letter, line.baseline);
+    assert!(ink.x0 >= -0.01 && ink.x0 < 0.5, "the letter's ink starts at {}", ink.x0);
+}
+
+/// A drop cap `first` (one cluster: a letter and a spacing mark that has an advance, as in an AAT
+/// font) set from a copy of the fixture font without its GDEF table, so no glyph is classed as a
+/// mark. `letters` maps the characters to Source Sans 3 glyphs.
+fn unclassed_drop_cap(family: &str, first: &str, letters: &[(char, char)]) -> ComposedStory {
+    let font = designcraft_fonts::testing::font_mapping(family, letters).unwrap();
+    designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::without_table(&font, *b"GDEF").unwrap());
+    let text = format!("{first}{}", " n".repeat(120));
+    let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::LeftToRight), align: Some(Align::Left), ..drop_cap(3, 1) };
+    let (mut d, sid, _) = drop_doc_in(&text, Rect::new(0.0, 0.0, 120.0, 1000.0), para);
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(family.into()));
+    compose_story(&d, sid, &ComposeOptions::default())
+}
+
+/// Without glyph classes the letter, not a mark of the same width after it, is the cluster's base:
+/// the letter's own descender doesn't widen the lines set beside the drop cap.
+#[test]
+fn drop_cap_in_an_unclassed_font_keeps_its_letters_descender_out_of_the_indent() {
+    let cs = unclassed_drop_cap("DC Test Unclassed Tie", "क\u{903}", &[('क', 'p'), ('\u{903}', 'd'), ('n', 'n'), (' ', ' ')]);
+    let lines = all_lines(&cs);
+    let cluster: Vec<_> = lines[0].glyphs.iter().filter(|g| g.byte == 0).collect();
+    assert_eq!(cluster.len(), 2);
+    assert!((cluster[0].adv - cluster[1].adv).abs() < 1e-9, "the letter and the mark tie in width");
+    let beside = |l: &Line| l.glyphs.iter().filter(|g| g.byte > 0 && g.visible).map(|g| g.x).fold(f64::INFINITY, f64::min);
+    assert!(beside(lines[3]) < 1.0, "line 4 starts at {}, beside the drop cap", beside(lines[3]));
+}
+
+#[test]
+fn hebrew_drop_cap_box_ignores_the_spaces_after_it() {
+    const FAMILY: &str = "DC Test Hebrew Drop Spaced";
+    const OTHER: &str = "DC Test Hebrew Drop Spaced Tall";
+    let db = designcraft_fonts::FontDb::global();
+    db.add_font(designcraft_fonts::testing::font_with_glyph(FAMILY, &['ה', 'ד', ' '], 'z').unwrap());
+    db.add_font(designcraft_fonts::testing::font_with_glyph(OTHER, &['ה', ' '], 'H').unwrap());
+    let compose = |spaced: bool| {
+        let text = format!("הדה{}{}", if spaced { " " } else { "" }, "הדה הדה הדה ".repeat(30));
+        let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, 3) };
+        let (mut d, sid, _) = drop_doc(&text, para);
+        let story = d.story_mut(sid).unwrap();
+        story.format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+        if spaced {
+            let at = "הדה".len();
+            story.format_chars(at..at + 1, |f| {
+                f.over.font_family = Some(OTHER.into());
+                f.over.size = Some(40.0);
+            });
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let line = &all_lines(&cs)[0];
+        let rect = line.drop_cap.unwrap().rect;
+        (line.baseline - rect.y0, line.glyphs.iter().find(|g| g.byte == 0).map(|g| g.sy).unwrap())
+    };
+    let (plain_top, plain_scale) = compose(false);
+    let (spaced_top, spaced_scale) = compose(true);
+    assert!((plain_scale - spaced_scale).abs() < 1e-6, "{plain_scale} vs {spaced_scale}");
+    assert!((plain_top - spaced_top).abs() < 0.01, "box rises {plain_top} without the space, {spaced_top} with it");
+}
+
+#[test]
+fn right_to_left_drop_cap_keeps_marks_on_their_letters() {
+    const FAMILY: &str = "DC Test Hebrew Drop Marks";
+    designcraft_fonts::FontDb::global().add_font(
+        designcraft_fonts::testing::font_with(
+            FAMILY,
+            &[
+                'ה', 'ע', 'מ', 'ו', 'ד', 'ר', 'א', 'ש', 'ן', 'ל', 'ס', 'פ', '\u{5B8}', '\u{5B7}', '\u{5BC}', '\u{5B4}', '\u{5C1}', '\u{5B9}',
+                '\u{5B6}', '\u{5B5}', ' ',
+            ],
+        )
+        .unwrap(),
+    );
+    let first_word = "הָעַמּוּד";
+    let text = "הָעַמּוּד הָרִאשׁוֹן שֶׁל הַסֵּפֶר ".repeat(20);
+    let compose = |cap| {
+        let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..cap };
+        let (mut d, sid, _) = drop_doc(&text, para);
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    let plain = compose(ParaAttrs::default());
+    let dropped = compose(drop_cap(2, 9));
+    let plain_lines = all_lines(&plain);
+    let lines = all_lines(&dropped);
+    assert!(plain_lines.len() > 2 && lines.len() > 2, "the paragraph wraps beside the drop cap");
+    let plain_glyphs = &plain_lines[0].glyphs;
+    let glyphs = &lines[0].glyphs;
+    let marks: Vec<_> = glyphs
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| {
+            g.byte < first_word.len() && (g.adv == 0.0 || first_word.get(g.byte..).is_some_and(|s| s.starts_with(['\u{5B8}', '\u{5B7}', '\u{5BC}'])))
+        })
+        .collect();
+    assert!(!marks.is_empty(), "the synthetic font must shape marks in their base clusters");
+    for (i, mark_dc) in marks {
+        let base_dc = glyphs.iter().find(|g| g.byte == mark_dc.byte && g.adv > 0.0).unwrap();
+        let cluster_index = glyphs[..i].iter().filter(|g| g.byte == mark_dc.byte).count();
+        let mark_plain = plain_glyphs.iter().filter(|g| g.byte == mark_dc.byte).nth(cluster_index).unwrap();
+        let base_plain = plain_glyphs.iter().find(|g| g.byte == mark_dc.byte && g.adv > 0.0).unwrap();
+        assert_eq!(mark_dc.face.family, FAMILY);
+        assert_ne!(mark_dc.gid, 0);
+        let k = base_dc.sx / base_plain.sx;
+        let rel = mark_plain.x - base_plain.x;
+        let rel_dc = mark_dc.x - base_dc.x;
+        assert!((rel_dc - rel * k).abs() < 0.01 * k, "byte {}: drop-cap mark offset {rel_dc}, expected {} (scale {k})", mark_dc.byte, rel * k);
+    }
+    let rect = lines[0].drop_cap.unwrap().rect;
+    for g in glyphs.iter().filter(|g| g.byte < first_word.len()) {
+        assert!(g.x >= rect.x0 - 0.01 && g.x <= rect.x1 + 0.01, "byte {}: x {} outside {rect:?}", g.byte, g.x);
+    }
 }
 
 #[test]
@@ -14828,7 +15213,7 @@ fn wrap_outline_matches_exclusions_and_preserves_contours_and_clips() {
 
     // 4) Custom wrap.path follows wrap.path directly.
     let custom = PathData::single(SubPath::polyline(&[Point::new(10.0, 10.0), Point::new(40.0, 10.0), Point::new(25.0, 40.0)], true));
-    poly.wrap.path = Some(custom);
+    poly.wrap.path = Some(Box::new(custom));
     let p_rings = wrap_outline(&d, &poly, Affine::IDENTITY);
     assert_eq!(p_rings.len(), 1);
     assert_eq!(ring_bounds(&p_rings).unwrap(), Rect::new(120.0, 120.0, 180.0, 180.0));
@@ -14853,6 +15238,11 @@ fn wrap_outline_matches_exclusions_and_preserves_contours_and_clips() {
 
     d.alpha_outlines.push(std::sync::Arc::new(AlphaOutline {
         asset,
+        kind: designcraft_doc::OutlineKind::Alpha,
+        colour: 0,
+        paths: Vec::new(),
+        clipping: None,
+        fallback: None,
         threshold: designcraft_doc::DEFAULT_ALPHA_THRESHOLD,
         width: 100,
         height: 100,
@@ -15005,10 +15395,10 @@ fn empty_paths_skip_wrap_and_open_loop_stays_unfilled() {
 
     // An empty item with an explicit custom wrap.path still wraps around that custom path.
     empty.wrap.mode = WrapMode::BoundingBox;
-    empty.wrap.path = Some(PathData::single(SubPath::polyline(
+    empty.wrap.path = Some(Box::new(PathData::single(SubPath::polyline(
         &[Point::new(20.0, 20.0), Point::new(60.0, 20.0), Point::new(60.0, 60.0), Point::new(20.0, 60.0)],
         true,
-    )));
+    ))));
     let custom_rings = wrap_outline(&d, &empty, Affine::IDENTITY);
     assert_eq!(custom_rings.len(), 1);
     let custom_ex = exclusion(&d, &empty, empty.xf, Affine::IDENTITY, false);
@@ -15111,7 +15501,7 @@ fn acute_corner_negative_bbox_and_open_custom_path_match_composition() {
     item.wrap.offsets = [40.0; 4];
 
     let tri_loop = [Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(0.0, 100.0), Point::new(0.0, 0.0)];
-    item.wrap.path = Some(PathData::single(SubPath::polyline(&tri_loop, false)));
+    item.wrap.path = Some(Box::new(PathData::single(SubPath::polyline(&tri_loop, false))));
     let open_rings = wrap_outline(&d, &item, Affine::IDENTITY);
     assert_eq!(open_rings.len(), 1);
     assert_eq!(open_rings[0].len(), 4);
@@ -15119,7 +15509,7 @@ fn acute_corner_negative_bbox_and_open_custom_path_match_composition() {
     let open_spans = open_ex.contour.as_ref().expect("open custom contour").band_spans(49.9, 50.1);
     assert!(!open_spans.iter().any(|&(lo, hi)| lo < 25.0 && hi > 25.0), "open custom wrap.path must stay unfilled: {open_spans:?}");
 
-    item.wrap.path = Some(PathData::new(vec![SubPath::polyline(&tri_loop[..3], true); 1002]));
+    item.wrap.path = Some(Box::new(PathData::new(vec![SubPath::polyline(&tri_loop[..3], true); 1002])));
     let heavy_rings = wrap_outline(&d, &item, Affine::IDENTITY);
     assert_eq!(heavy_rings.len(), 1);
     let heavy_b = heavy_rings.iter().flatten().fold(Rect::from_points(heavy_rings[0][0], heavy_rings[0][0]), |r, &p| r.union_pt(p));
@@ -15128,7 +15518,7 @@ fn acute_corner_negative_bbox_and_open_custom_path_match_composition() {
     assert!(heavy_ex.contour.is_none());
     assert_eq!(heavy_ex.rect, Rect::new(0.0, 0.0, 100.0, 100.0));
 
-    item.wrap.path = Some(PathData::default());
+    item.wrap.path = Some(Box::new(PathData::default()));
     assert!(wrap_outline(&d, &item, Affine::IDENTITY).is_empty());
     assert_eq!(exclusion(&d, &item, item.xf, Affine::IDENTITY, false).mode, WrapMode::None);
 }
@@ -15153,10 +15543,10 @@ fn rotated_frame_custom_jump_wrap_uses_frame_local_bounds() {
     wrap_item.xf = rot;
     wrap_item.wrap.mode = WrapMode::JumpObject;
     wrap_item.wrap.offsets = [40.0; 4];
-    wrap_item.wrap.path = Some(PathData::single(SubPath::polyline(
+    wrap_item.wrap.path = Some(Box::new(PathData::single(SubPath::polyline(
         &[Point::new(0.0, 50.0), Point::new(100.0, 50.0), Point::new(100.0, 60.0), Point::new(0.0, 60.0)],
         true,
-    )));
+    ))));
 
     let ex = exclusion(&d, &wrap_item, wrap_item.xf, rot.inverse(), false);
     assert!(ex.contour.is_none());

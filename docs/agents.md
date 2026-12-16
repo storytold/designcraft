@@ -60,10 +60,22 @@ is a PNG of the page; another extension is an error, and nothing runs.
 included paragraph styles and their levels. `toc.update` refreshes their titles, hierarchy and
 destinations. Refresh keeps the generated outline at its previous position, preserving manual
 bookmarks before and after it; disabling the option removes only the generated
-bookmarks. Without `createBookmarks`, `toc.generate` keeps the document's existing TOC setting,
-which is off when there is no TOC yet, so a script that makes a new TOC gets no bookmarks unless
-it passes `createBookmarks: true`. The Table of Contents dialog differs: its Create PDF Bookmarks
-option is on by default for a new TOC, and for an existing one it shows the saved setting.
+bookmarks. Without `createBookmarks`, `toc.generate` takes the setting of the TOC style it names,
+else of the TOC it regenerates, which is off for a new TOC, so a script that makes a new TOC gets
+no bookmarks unless it passes `createBookmarks: true`. The Table of Contents dialog differs: its
+Create PDF Bookmarks option is on by default for a new TOC, and for an existing one it shows the
+saved setting. With several TOCs, the generated outline holds the bookmarks of each TOC that
+creates them, in the order the TOCs were made.
+
+## Several tables of contents and TOC styles
+
+A document holds any number of TOCs, for example contents and a list of figures.
+`toc.style.save {name, …}` saves TOC settings under a name, `toc.style.delete {name}` removes one
+(TOCs made from it keep their settings), and `toc.styles` lists them. `toc.generate {style}` starts
+from a saved style. With `replace` (the default) it regenerates the TOC made from the same style
+(or, without `style`, from none), preferring the one the selection is in, else it makes a new
+frame. `toc.update` regenerates the TOC the
+selection is in, else every TOC.
 
 ## Color themes
 

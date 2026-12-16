@@ -378,13 +378,13 @@ pub(crate) fn place_table(
     let avail = (col.width() - pp.left_indent - pp.right_indent).max(1.0);
     let widths: Vec<f64> = table.columns.iter().map(|c| c.width).collect();
     let total_w: f64 = widths.iter().sum();
-    let x_off = pp.left_indent
-        + match pp.align {
-            Align::Center | Align::CenterJustified => (avail - total_w) / 2.0,
-            Align::Right | Align::RightJustified => avail - total_w,
-            _ => 0.0,
-        }
-        .max(0.0);
+    let align_off = match pp.align {
+        Align::Center | Align::CenterJustified => (avail - total_w) / 2.0,
+        Align::Right | Align::RightJustified => avail - total_w,
+        _ => 0.0,
+    };
+    let pinned_to_start = align_off < 0.0;
+    let x_off = pp.left_indent + align_off.max(0.0);
     let mut colx = vec![0.0; widths.len() + 1];
     for (i, w) in widths.iter().enumerate() {
         colx[i + 1] = colx[i] + w;
@@ -547,7 +547,7 @@ pub(crate) fn place_table(
                 &frag_rows,
                 &heights,
                 &colx,
-                col.x0 + x_off,
+                (col.x0 + x_off, pinned_to_start),
                 top,
                 y,
                 first_frag,
@@ -580,7 +580,24 @@ pub(crate) fn place_table(
     }
     place_rows(body_end..nr, &mut y, false, &mut frag_rows);
     let relaid = relaid_for(cur, &frag_rows);
-    emit(table, anchor, pi, &frag_rows, &heights, &colx, col.x0 + x_off, top, y, first_frag, true, (&layouts, &relaid), &owners, cur, col, out);
+    emit(
+        table,
+        anchor,
+        pi,
+        &frag_rows,
+        &heights,
+        &colx,
+        (col.x0 + x_off, pinned_to_start),
+        top,
+        y,
+        first_frag,
+        true,
+        (&layouts, &relaid),
+        &owners,
+        cur,
+        col,
+        out,
+    );
     cur.last_baseline = Some(y);
     cur.last_descent = 0.0;
     cur.pending = o.space_after;
@@ -622,7 +639,7 @@ fn emit(
     rows: &[(usize, f64, bool)],
     heights: &[f64],
     colx: &[f64],
-    x0: f64,
+    (x0, pinned_to_start): (f64, bool),
     top: f64,
     bottom: f64,
     first: bool,
@@ -733,6 +750,8 @@ fn emit(
         hj: 0,
         keep_violation: false,
         drop_cap: None,
+        pinned_to_start,
+        cap_indent: 0.0,
     });
     ft.tables.push(TableFrag {
         table: table.id,

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use crate::DesignApp;
 use crate::app::file_dialogs::Bound;
 use crate::theme::semibold;
+use designcraft_geom::Unit;
 use std::ops::RangeInclusive;
 
 /// The Data Merge panel: the craft framework's controls.
@@ -35,22 +36,24 @@ struct NumberSpec {
     range: Option<RangeInclusive<f64>>,
     integer: bool,
     prefix: bool,
+    /// The ruler unit a length in points is shown in; `None` for a count.
+    length: Option<Unit>,
 }
 
 impl NumberSpec {
     /// A count, a record number or a limit: whole numbers, with the caption before the field.
     fn count(range: RangeInclusive<f64>) -> NumberSpec {
-        NumberSpec { range: Some(range), integer: true, prefix: true }
+        NumberSpec { range: Some(range), integer: true, prefix: true, length: None }
     }
 
     /// The record number in the navigation row: a whole number, with its caption after the field.
     fn record(range: RangeInclusive<f64>) -> NumberSpec {
-        NumberSpec { range: Some(range), integer: true, prefix: false }
+        NumberSpec { range: Some(range), integer: true, prefix: false, length: None }
     }
 
-    /// A measure in points, with the caption before the field: insets and spacing.
-    fn measure() -> NumberSpec {
-        NumberSpec { range: None, integer: false, prefix: true }
+    /// A length in points shown in the ruler unit `unit`, with the caption before the field: insets and spacing.
+    fn measure(unit: Unit) -> NumberSpec {
+        NumberSpec { range: None, integer: false, prefix: true, length: Some(unit) }
     }
 }
 
@@ -147,17 +150,27 @@ impl DataMergeControls {
 
     fn number(&self, ui: &mut egui::Ui, key: &str, name: &str, value: f64, spec: NumberSpec) -> MergeNumber {
         use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-        let NumberSpec { range, integer, prefix } = spec;
+        use craft_ui_widgets::runtime::env::{LengthUnits, UnitKind};
+        use craft_ui_widgets::text::NumberField;
+        let NumberSpec { range, integer, prefix, length } = spec;
         let id = self.id(ui, "number", key);
         let mut shown = None;
         craft_ui_widgets::layout_components::Row::new().id_salt(("datamerge-number", key)).show(ui, |ui, _| {
             if prefix {
                 craft_ui_widgets::display::Text::new(name.to_owned()).show(ui);
             }
-            let mut field = craft_ui_widgets::text::NumberField::new(name.to_owned(), Bind::given(Some(value)))
-                .id(id)
-                .enabled(self.enabled && ui.is_enabled())
-                .step(1.0);
+            let field = match length {
+                // Shown in the ruler unit, and reads mm, cm, in and pt ("5mm"); a ruler unit the framework has no kind for
+                // (picas, Q) shows in points.
+                Some(unit) => {
+                    let shown = crate::framework_transform::unit_kind(unit).unwrap_or(UnitKind::Points);
+                    let field = NumberField::length(name.to_owned(), Bind::given(Some(value)), LengthUnits::new(UnitKind::Points, shown, 72.0));
+                    // Points show up to three decimals, not the one the points kind rounds to.
+                    if shown == UnitKind::Points { field.max_decimals(3) } else { field }
+                }
+                None => NumberField::new(name.to_owned(), Bind::given(Some(value))).step(1.0),
+            };
+            let mut field = field.id(id).enabled(self.enabled && ui.is_enabled());
             if self.narrow_numbers {
                 field = field.sizing(craft_ui_widgets::contract::Sizing::Content);
             }
@@ -185,9 +198,47 @@ impl DataMergeControls {
     }
 }
 
+/// What the panel's last command reported: why it was refused, or the warnings of a source
+/// read or a merge. The status bar is easy to miss, so the panel shows it under the source
+/// until the document changes.
+#[derive(Clone, Debug)]
+pub(crate) struct Notice {
+    /// The document it is shown on: the merged document for a merge's warnings.
+    document: (u64, u64),
+    /// That document's revision when the command ran.
+    revision: u64,
+    lines: Vec<String>,
+    refused: bool,
+}
+
+/// How many of a command's warnings the panel shows and announces before counting the rest.
+const MAX_NOTICE_LINES: usize = 3;
+
+/// Runs a panel command and keeps what it reported for the panel, announced so a screen reader
+/// hears it too. A command that reports nothing clears the last notice.
+fn run_reporting(app: &mut DesignApp, id: &str, params: Value) {
+    let (mut lines, refused) = match app.run(id, params) {
+        Err(e) => (vec![e], true),
+        Ok(v) => (v["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>(), false),
+    };
+    // A source of many rows can warn once per row; a few lines and a count keep the controls in
+    // view and the announcement short.
+    if lines.len() > MAX_NOTICE_LINES {
+        let more = lines.len() - MAX_NOTICE_LINES;
+        lines.truncate(MAX_NOTICE_LINES);
+        lines.push(format!("and {more} more {}.", if more == 1 { "warning" } else { "warnings" }));
+    }
+    let document = app.session.active().map(|st| ((st.uid, st.identity_epoch), st.revision));
+    app.data_merge_notice = document.filter(|_| !lines.is_empty()).map(|(document, revision)| Notice { document, revision, lines, refused });
+    if let (Some(notice), Some(ctx)) = (&app.data_merge_notice, &app.egui_ctx) {
+        use craft_ui::runtime::access::{Politeness, announce};
+        announce(ctx, notice.lines.join(" "), if notice.refused { Politeness::Assertive } else { Politeness::Polite });
+    }
+}
+
 fn select_source(app: &mut DesignApp) {
     let asked = app.ask_open("dataMerge", Bound::Document, |app, path| {
-        let _ = app.run("data.source.select", json!({"path": path}));
+        run_reporting(app, "data.source.select", json!({"path": path}));
         Ok(Value::Null)
     });
     if asked.is_err() {
@@ -225,9 +276,10 @@ fn tr<'a>(lang: &str, s: &'a str) -> &'a str {
 /// The Data Merge panel on the craft framework: the live commands through the control adapters, laid out with
 /// framework rows and text. Every control's id carries the document's identity.
 mod framework {
-    use super::{DataMergeControls, NumberSpec, paint_kind, select_source, tr};
+    use super::{DataMergeControls, NumberSpec, paint_kind, run_reporting, select_source, tr};
     use crate::DesignApp;
     use crate::theme::Tokens;
+    use craft_theme::variant::Tone;
     use craft_ui_widgets::contract::{Props as _, Show as _, ShowContainer as _, Sizing};
     use craft_ui_widgets::display::{Divider, Elide, Picture, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
@@ -255,12 +307,15 @@ mod framework {
                 source.map(|s| s.rows.len()).unwrap_or(0),
                 st.doc.data_merge.options.clone(),
                 st.preview_record.unwrap_or(0),
+                st.revision,
+                (st.doc.settings.horizontal_units, st.doc.settings.vertical_units),
             )
         });
-        let Some((document, source_name, source_id, record_count, options, preview_record)) = snapshot else {
+        let Some((document, source_name, source_id, record_count, options, preview_record, revision, units)) = snapshot else {
             note(ui, tr(&lang, "No data source"));
             return;
         };
+        let notice = app.data_merge_notice.clone().filter(|n| n.document == document && n.revision == revision);
         let controls = DataMergeControls { document, enabled: true, narrow_numbers: false };
         let fields = app.session.execute("data.fields", &json!({})).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
         let max_record = (record_count as u32).max(1);
@@ -286,6 +341,12 @@ mod framework {
                     commands.push(("data.source.remove", json!({})));
                 }
             });
+            if let Some(notice) = &notice {
+                for line in &notice.lines {
+                    let text = Text::new(line.clone()).role(TypeRole::Caption).sizing(Sizing::FillWidth);
+                    if notice.refused { text.tone(Tone::Bad) } else { text.tone(Tone::Warn) }.show(ui);
+                }
+            }
             Divider::horizontal().show(ui);
             if fields.is_empty() {
                 note(ui, tr(&lang, "Pass csv, rows, or bytes from the control channel."));
@@ -375,7 +436,8 @@ mod framework {
                 let mut insets = options.insets;
                 let mut insets_changed = false;
                 for (i, label) in ["Top", "Right", "Bottom", "Left"].iter().enumerate() {
-                    if let Some(value) = controls.number(ui, label, tr(&lang, label), insets[i], NumberSpec::measure()).value {
+                    let unit = if i % 2 == 0 { units.1 } else { units.0 };
+                    if let Some(value) = controls.number(ui, label, tr(&lang, label), insets[i], NumberSpec::measure(unit)).value {
                         insets[i] = value;
                         insets_changed = true;
                     }
@@ -384,11 +446,11 @@ mod framework {
                     commands.push(("data.options", json!({"insets": insets})));
                 }
                 if let Some(spacing) =
-                    controls.number(ui, "column-spacing", tr(&lang, "Column spacing"), options.column_spacing, NumberSpec::measure()).value
+                    controls.number(ui, "column-spacing", tr(&lang, "Column spacing"), options.column_spacing, NumberSpec::measure(units.0)).value
                 {
                     commands.push(("data.options", json!({"columnSpacing": spacing})));
                 }
-                let row_spacing = controls.number(ui, "row-spacing", tr(&lang, "Row spacing"), options.row_spacing, NumberSpec::measure());
+                let row_spacing = controls.number(ui, "row-spacing", tr(&lang, "Row spacing"), options.row_spacing, NumberSpec::measure(units.1));
                 if let Some(spacing) = row_spacing.value {
                     commands.push(("data.options", json!({"rowSpacing": spacing})));
                 }
@@ -423,7 +485,7 @@ mod framework {
             select_source(app);
         }
         for (id, params) in commands {
-            let _ = app.run(id, params);
+            run_reporting(app, id, params);
         }
         if let Some(rec) = jump.filter(|rec| *rec != preview_record) {
             let _ = app.run("data.preview", json!({"record": rec}));
@@ -993,14 +1055,17 @@ mod ui223_datamerge_workflow_tests {
     }
 
     #[test]
-    fn ui223_datamerge_multiple_records_keeps_facing_and_page_count_refusals() {
-        for (pages, facing) in [(1, true), (2, false)] {
+    fn ui223_datamerge_multiple_records_keeps_page_count_refusals() {
+        for (pages, facing) in [(2, true), (2, false)] {
             let mut app = app(pages, facing);
             app.run("data.options", json!({"perPage": "multiple"})).unwrap();
             let mut h = fixture(app);
             let before = effects(&h);
             click(&mut h, "Button", "Create Merged Document…");
             assert!(h.state().app.ui.status.contains("one page"));
+            // Past the live region's hold, so only the panel's own text matches.
+            idle(&mut h, 40);
+            assert!(h.query_all_by_label_contains("one page").next().is_some(), "the panel says why nothing was merged");
             assert_eq!(effects(&h), before);
             no_idle_replay(&mut h);
             choose(&mut h, "Records per page", "Single record");
@@ -1009,6 +1074,32 @@ mod ui223_datamerge_workflow_tests {
             assert_eq!(h.state().app.session.documents().len(), 2);
             assert_eq!(h.state().app.session.active().unwrap().doc.page_count(), pages as usize);
             no_idle_replay(&mut h);
+        }
+    }
+
+    /// A new print document has facing pages; Multiple records merges there with the records
+    /// sharing a page. When they can't, the merged document's panel says why.
+    #[test]
+    fn datamerge_multiple_records_merge_on_a_facing_pages_document() {
+        for small_frame in [true, false] {
+            let mut app = app(1, true);
+            if small_frame {
+                app.run("frame.create", json!({"rect": [36, 36, 136, 86], "content": "text", "text": ""})).unwrap();
+            }
+            app.run("data.options", json!({"perPage": "multiple"})).unwrap();
+            let mut h = fixture(app);
+            click(&mut h, "Button", "Create Merged Document…");
+            // Past the live region's hold, so only the panel's own text matches.
+            idle(&mut h, 40);
+            assert_eq!(h.state().app.session.documents().len(), 2, "the merge made a document");
+            let pages = h.state().app.session.active().unwrap().doc.page_count();
+            let explained = h.query_all_by_label_contains("its own page").next().is_some();
+            if small_frame {
+                assert!(pages < CSV.lines().count() - 1, "the records share pages");
+                assert!(!explained);
+            } else {
+                assert!(explained, "the panel shows the merge's warning");
+            }
         }
     }
 

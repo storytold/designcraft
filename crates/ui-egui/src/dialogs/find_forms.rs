@@ -208,7 +208,15 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
         });
     });
     Row::new().id_salt("find_options").show(ui, |ui, _| {
+        // The box shows the mode's default until it is changed, and goes on following the mode.
+        let unset = d.fields.get("caseSensitive").and_then(serde_json::Value::as_bool).is_none();
+        if unset {
+            d.fields.insert("caseSensitive".into(), json!(d.b("grep")));
+        }
         super::frame_forms::check(ui, d, "caseSensitive", &tr("Case sensitive"), true);
+        if unset && d.b("caseSensitive") == d.b("grep") {
+            d.fields.remove("caseSensitive");
+        }
         super::frame_forms::check(ui, d, "wholeWord", &tr("Whole word"), true);
     });
     format_box(ui, d, lang, true);
@@ -821,6 +829,15 @@ fn find_font(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         if !d.s("error").is_empty() {
             line(ui, &d.s("error"));
         }
+        // In a browser, which can't look beside the file: the package folder (or its Document Fonts folder) brings the
+        // document's own fonts, as opening it on the desktop does.
+        if missing_count > 0
+            && app.services.pick_folder.is_some()
+            && Button::new(tr("Choose the Document's Folder…")).id_salt("find_font_document_folder").show(ui).clicked()
+            && let Err(e) = app.pick_folder("documentFonts")
+        {
+            d.fields.insert("error".into(), json!(e));
+        }
         line(
             &mut *ui,
             &tr("Fonts in Document: {count}    Missing: {missing}")
@@ -933,6 +950,27 @@ mod tests {
         app
     }
 
+    /// GREP minds case until the box says otherwise; a text search does not.
+    #[test]
+    fn find_change_grep_is_case_sensitive_by_default() {
+        let mut h = open(app_with_text(), "findChange", json!({}));
+        kit::type_and_commit(&mut h, "Find what:", 0, "hello");
+        kit::click(&mut h, BUTTON, "Count", 0);
+        assert_eq!(kit::draft(&h).s("status"), "1 match(es)");
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("grep".into(), json!(true));
+        h.run();
+        kit::click(&mut h, BUTTON, "Count", 0);
+        assert_eq!(kit::draft(&h).s("status"), "0 match(es)");
+    }
+
+    /// A request that sends `caseSensitive: null` leaves the mode's default in charge, and the box says so.
+    #[test]
+    fn find_change_null_case_sensitive_shows_the_grep_default() {
+        let h = open(app_with_text(), "findChange", json!({"grep": true, "caseSensitive": null}));
+        let case = h.get_by_role_and_label(Role::CheckBox, "Case sensitive");
+        assert_eq!(case.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    }
+
     /// Regression: Find/Change in the framework host runs the same find and change commands as the native window, and its
     /// Text/GREP/Object switch keeps `grep` and `objectMode` as before.
     #[test]
@@ -1015,6 +1053,30 @@ mod tests {
     }
 
     /// Regression: Replace All sends the chosen font and replacement to `font.replace` and keeps the dialog open.
+    /// In a browser (it has a folder picker and can't look beside the file), Find Font offers Choose the Document's
+    /// Folder… while fonts are missing, and the button asks for the document's fonts; on the desktop, or with none
+    /// missing, there is no such button.
+    #[test]
+    fn find_font_offers_the_documents_folder_in_a_browser_while_fonts_are_missing() {
+        const BUTTON_LABEL: &str = "Choose the Document's Folder\u{2026}";
+        let fonts = |missing: bool| json!({"_fonts": [{"family": "Gone Family", "style": "Regular", "missing": missing}]});
+        let h = open(app_with_text(), "findFont", fonts(true));
+        assert!(!kit::shows(&h, BUTTON_LABEL), "the desktop reads the folder beside the file itself");
+        let asked: std::sync::Arc<std::sync::Mutex<Vec<String>>> = std::sync::Arc::default();
+        let browser = || {
+            let mut app = app_with_text();
+            let seen = asked.clone();
+            app.services.pick_folder = Some(Box::new(move |request: crate::ImportRequest| seen.lock().unwrap().push(request.purpose)));
+            app
+        };
+        let h = open(browser(), "findFont", fonts(false));
+        assert!(!kit::shows(&h, BUTTON_LABEL), "nothing is missing");
+        let mut h = open(browser(), "findFont", fonts(true));
+        kit::click(&mut h, BUTTON, BUTTON_LABEL, 0);
+        assert_eq!(*asked.lock().unwrap(), ["folder:documentFonts"]);
+        assert_eq!(kit::draft(&h).s("error"), "", "the request went out");
+    }
+
     #[test]
     fn find_font_replace_all_sends_the_draft_and_stays_open() {
         let mut h = open(app_with_text(), "findFont", json!({}));
