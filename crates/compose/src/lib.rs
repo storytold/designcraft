@@ -6802,7 +6802,7 @@ fn drop_cap_end(text: &str, prange: Range<usize>, pp: &ParaProps, vertical: bool
     prange.start + para.grapheme_indices(true).map(|(i, _)| i).find(|i| *i >= end).unwrap_or(para.len())
 }
 
-/// A paragraph's drop cap: its first glyphs, enlarged to reach down `lines` lines.
+/// A paragraph's drop cap: its first glyphs, enlarged to reach down a number of lines.
 struct DropCap {
     glyphs: Vec<Glyph>,
     /// Story byte it ends at.
@@ -6814,8 +6814,8 @@ struct DropCap {
     /// How far its origin sits left of the indent: its first letter's left side bearing with
     /// Align Left Edge, else 0.
     lsb: f64,
-    /// Its baseline below the first line's: `lines − 1` leadings of the text after it (grid steps
-    /// on a baseline grid), wherever line `lines` is set.
+    /// Its baseline below the first line's: one leading of the text after it (a grid step on a
+    /// baseline grid) less than the lines it drops, wherever its last line is set.
     drop: f64,
     /// Its cap height as set (how far its top sits above its baseline).
     cap: f64,
@@ -6932,21 +6932,34 @@ fn split_drop_cap(
         g.size *= k;
         g.space *= k;
     }
-    // A combining mark: classed as one by the font, or set without an advance (a font without a
-    // GDEF table). The shaper puts a right-to-left letter's marks before it.
-    let is_mark = |g: &Glyph| g.adv == 0.0 || g.face.glyph_is_mark(g.gid);
+    // Its combining marks: glyphs with ink (not tabs or other controls) classed as marks by the
+    // font, set without an advance, or, in a font that classes no glyphs (it may give marks an
+    // advance), beside a wider glyph of their character. The shaper puts a right-to-left letter's
+    // marks before it.
+    let inks: Vec<designcraft_geom::Rect> = dc.iter().map(|g| designcraft_geom::Shape::bounding_box(&*db.outline(g.face.get(), g.gid))).collect();
+    let mut marks = Vec::with_capacity(dc.len());
+    for cluster in dc.chunk_by(|a, b| a.byte == b.byte && a.bidi_offset == b.bidi_offset) {
+        let widest = cluster.iter().enumerate().max_by(|a, b| a.1.adv.total_cmp(&b.1.adv)).map_or(0, |(i, _)| i);
+        for (i, g) in cluster.iter().enumerate() {
+            let inked = inks.get(marks.len()).is_some_and(|r| r.height() > 0.0);
+            marks.push(inked && (g.adv == 0.0 || g.face.glyph_is_mark(g.gid) || (i != widest && !g.face.has_glyph_classes())));
+        }
+    }
+    let is_mark = |i: usize| marks.get(i).copied().unwrap_or(false);
     // Marks hanging below its baseline (Hebrew vowel points) reach the lines under it: every line
     // whose letters' tops they reach is set beside it too.
     let below = dc
         .iter()
-        .filter(|g| is_mark(g))
-        .map(|g| -g.shift + g.dy + designcraft_geom::Shape::bounding_box(&*db.outline(g.face.get(), g.gid)).y1 * g.sy)
+        .zip(&inks)
+        .enumerate()
+        .filter(|(i, _)| is_mark(*i))
+        .map(|(_, (g, ink))| -g.shift + g.dy + ink.y1 * g.sy)
         .filter(|y| y.is_finite())
         .fold(0.0, f64::max);
     let reach = ((drop + below + cap) / lead - 1e-6).ceil();
     let lines = if below > 0.0 && reach.is_finite() && reach > lines as f64 { (reach as usize).min(MAX_DROP_CAP_LINES as usize) } else { lines };
     // Align Left Edge measures the first letter, not a mark set before it.
-    let lsb = match dc.iter().find(|g| !is_mark(g)).or(dc.first()) {
+    let lsb = match dc.iter().enumerate().find(|(i, _)| !is_mark(*i)).map(|(_, g)| g).or(dc.first()) {
         Some(g) if align_left => {
             let ink = designcraft_geom::Shape::bounding_box(&*db.outline(g.face.get(), g.gid));
             let lsb = g.dx + ink.x0 * g.sx;

@@ -6763,7 +6763,8 @@ fn hebrew_drop_cap_point_below_it_keeps_the_next_line_clear() {
         .map(|g| ink_of(g, lines[0].baseline))
         .find(|r| r.width() > 0.0)
         .unwrap();
-    assert!(point.y1 > lines[2].baseline, "the point must hang below the cap's last line");
+    let tops = lines[3].glyphs.iter().filter(|g| g.visible).map(|g| ink_of(g, lines[3].baseline).y0).fold(f64::INFINITY, f64::min);
+    assert!(point.y1 > tops, "the point must reach down past the tops of line 4's letters");
     for l in &lines[3..5] {
         for g in l.glyphs.iter().filter(|g| g.byte >= first.len() && g.visible) {
             let ink = ink_of(g, l.baseline);
