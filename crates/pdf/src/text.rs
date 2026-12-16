@@ -518,10 +518,9 @@ impl Exporter<'_> {
                 let single = chars.next().filter(|_| chars.next().is_none());
                 match single {
                     Some(c) => {
-                        let mut ups = c.to_uppercase();
-                        let upper = ups.next().unwrap_or(c);
-                        let one = ups.next().is_none();
-                        if all_caps && one && upper != c {
+                        // Compose draws the first uppercase char (`ß` -> `S`), so use the same one.
+                        let upper = c.to_uppercase().next().unwrap_or(c);
+                        if all_caps && upper != c {
                             text.push(upper);
                         } else {
                             text.push_str(t);
