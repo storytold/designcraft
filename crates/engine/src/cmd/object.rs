@@ -751,7 +751,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Text Wrap",
             ["Window"],
             Some("Cmd+Alt+W"),
-            "{mode?: none|boundingBox|contour|jumpObject|jumpToNextColumn (boundingBox when absent, unless side, contour, insideEdges or threshold is given; null or those: each object's own, unchanged), offset?: number|[t,l,b,r] (a null side keeps each object's own), invert?: bool, side?: bothSides|leftSide|rightSide|towardsSpine|awayFromSpine|largestArea, contour?: boundingBox|graphicFrame|sameAsClipping|alphaChannel|detectEdges, insideEdges?: bool (alphaChannel, detectEdges: text may enter transparent or light holes), content?: bool (the placed graphic instead of its frame; default: whether the selection is the frame's content), threshold?: 0..254 (alphaChannel: pixels more opaque count; detectEdges: pixels darker than 255 − threshold over white count; default 25), ids?}; an offset, a contour or another mode drops a custom wrap boundary (imported, or a user-modified path)",
+            "{mode?: none|boundingBox|contour|jumpObject|jumpToNextColumn (boundingBox when absent, unless side, contour, insideEdges or threshold is given; null or those: each object's own, unchanged), offset?: number|[t,l,b,r] (a null side keeps each object's own), invert?: bool, side?: bothSides|leftSide|rightSide|towardsSpine|awayFromSpine|largestArea, contour?: boundingBox|graphicFrame|sameAsClipping|alphaChannel|detectEdges, insideEdges?: bool (alphaChannel, detectEdges: text may enter transparent or light holes), content?: bool (the placed graphic instead of its frame; default: whether the selection is the frame's content), threshold?: 0..254 (alphaChannel: pixels more opaque count; detectEdges: pixels darker than 255 − threshold over white count; default 25), ids?}; an offset or contour drops a custom wrap boundary (imported, or a user-modified path), and another mode drops a user-modified path",
             has_selection,
             text_wrap
         ),
@@ -2869,9 +2869,9 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let before = w.clone();
         if let Some(m) = mode {
-            // A custom boundary belongs to the mode it was made in: Bounding Box after an
-            // edited outline is the plain box again.
-            if m != w.mode {
+            // An outline edited on the canvas belongs to the mode it was made in: Bounding Box
+            // after it is the plain box again. An imported boundary stays.
+            if m != w.mode && w.user_modified {
                 w.clear_path();
             }
             w.mode = m;

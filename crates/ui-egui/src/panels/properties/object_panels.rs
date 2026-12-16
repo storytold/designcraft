@@ -1729,8 +1729,7 @@ mod ui223_text_wrap_mode_invert_tests {
             .unwrap();
         session.execute("object.textWrap", &json!({"ids":[ids[2]], "mode":"boundingBox", "invert":true, "offset":9})).unwrap();
         session.execute("object.attributes", &json!({"ids":[ids[2]], "nonprinting":true})).unwrap();
-        // Real imported-boundary state: Invert and the mode the item already has keep it; another mode, an offset or a
-        // contour edit drops it.
+        // Real imported-boundary state: mode/Invert must not clear it like an offset/contour edit would.
         session
             .edit(|doc, _| {
                 let it = doc.item_mut(ItemId(ids[0])).ok_or(DocError::NoItem(ItemId(ids[0])))?;
@@ -1792,12 +1791,7 @@ mod ui223_text_wrap_mode_invert_tests {
                 &mut it.wrap
             };
             if let Some(mode) = mode {
-                let mode = serde_json::from_value(json!(mode)).unwrap();
-                // Another mode drops the custom boundary.
-                if mode != wrap.mode {
-                    wrap.clear_path();
-                }
-                wrap.mode = mode;
+                wrap.mode = serde_json::from_value(json!(mode)).unwrap();
             }
             if let Some(invert) = invert {
                 wrap.invert = invert;
@@ -1925,7 +1919,7 @@ mod ui223_text_wrap_mode_invert_tests {
     }
 
     #[test]
-    fn installed_all_five_mode_actions_keep_offsets_and_unselected_items_with_one_undo_each() {
+    fn installed_all_five_mode_actions_keep_offsets_custom_boundary_and_unselected_items_with_one_undo_each() {
         for (mode, _) in MODES {
             let (app, ids) = fixture();
             let mut h = harness(app, 280.0);
