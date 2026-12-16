@@ -598,7 +598,12 @@ pub fn specs() -> Vec<CommandSpec> {
                                     pg.height = h;
                                 }
                             }
-                            sp.relayout();
+                            if !adjust && sp.parent.is_some() {
+                                // Without Adjust Layout, parent items stay in spread coordinates.
+                                sp.relayout_page_bounds();
+                            } else {
+                                sp.relayout();
+                            }
                         }
                     }
                     if let Some(m) = margins {

@@ -392,6 +392,10 @@ impl Document {
     /// number is a right page (a left page bound right to left), so a section that starts at 1 on
     /// a left page moves it to the right and the pages after it follow.
     pub fn repaginate(&mut self) {
+        self.repaginate_spreads(false);
+    }
+
+    fn repaginate_spreads(&mut self, keep_single_locked_spreads: bool) {
         let odd: Vec<bool> = self.page_numbers(self.page_count()).into_iter().map(|n| n % 2 == 1).collect();
         // A layout starts a spread of its own.
         let layout_starts: HashSet<usize> = self.sections.iter().filter(|s| s.layout.is_some() && s.start > 0).map(|s| s.start).collect();
@@ -413,7 +417,7 @@ impl Document {
             // pages are on (it was locked without them), so it shuffles and takes its side from
             // its page number.
             let lone_single = facing && sp.pages.len() == 1 && sp.pages[0].side == PageSide::Single;
-            if !sp.allow_shuffle && !lone_single {
+            if !sp.allow_shuffle && (keep_single_locked_spreads || !lone_single) {
                 abs += sp.pages.len();
                 kept.push((pages.len(), sp));
                 continue;
@@ -582,10 +586,11 @@ impl Document {
     /// then the spreads stay as they were, with their ids and the document's id counter, so
     /// repaginating a document twice is the same as doing it once. Returns whether anything
     /// changed. A page on the wrong side is not "already there", whatever its number.
+    /// Book numbering preserves explicitly kept spreads, including single-sided ones.
     pub fn repaginate_if_needed(&mut self) -> bool {
         let before = self.spreads.clone();
         let next_id = self.next_id;
-        self.repaginate();
+        self.repaginate_spreads(true);
         if same_layout(&before, &self.spreads) {
             self.spreads = before;
             self.next_id = next_id;
@@ -655,7 +660,7 @@ impl Document {
                 for (k, p) in new_pages.into_iter().enumerate() {
                     sp.pages.insert(pi + k, p);
                 }
-                sp.relayout();
+                sp.relayout_after_insert(pi..pi + count);
             }
             None => {
                 let id = SpreadId(self.alloc());

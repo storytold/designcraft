@@ -97,3 +97,34 @@ fn a_chapter_with_the_right_number_on_the_wrong_side_is_fixed_once() {
         assert_eq!(std::fs::metadata(p).unwrap().modified().unwrap(), old, "{} was rewritten", p.display());
     }
 }
+
+#[test]
+fn updating_numbering_keeps_a_locked_single_sided_spread() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, paths) = book_of(dir.path(), &[5]);
+    let path = paths[0].to_string_lossy();
+    let mut chapter = load(&path).unwrap();
+    let spread = std::sync::Arc::make_mut(&mut chapter.spreads[0]);
+    spread.allow_shuffle = false;
+    spread.pages[0].side = PageSide::Single;
+    let kept = spread.id;
+    let page = spread.pages[0].id;
+    std::fs::write(&paths[0], designcraft_format::save(&chapter).unwrap()).unwrap();
+
+    s.execute("book.paginate", &json!({})).unwrap();
+
+    let chapter = load(&path).unwrap();
+    let spread = &chapter.spreads[0];
+    assert_eq!(spread.id, kept);
+    assert!(!spread.allow_shuffle);
+    assert_eq!(spread.pages.len(), 1);
+    assert_eq!(spread.pages[0].id, page);
+    assert_eq!(spread.pages[0].side, PageSide::Single);
+}
+
+#[test]
+fn outside_folder_help_mentions_layout_only_writes() {
+    let session = Session::new();
+    let command = session.commands().into_iter().find(|command| command.id == "book.outsideFolder").unwrap();
+    assert!(command.params.contains("page layout"));
+}
