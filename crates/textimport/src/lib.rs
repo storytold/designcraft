@@ -11,6 +11,7 @@
 mod docx;
 pub mod export;
 mod markdown;
+mod ods;
 mod rtf;
 pub mod tagged;
 mod xls;
@@ -54,6 +55,7 @@ pub struct Imported {
 #[derive(Debug, PartialEq)]
 pub enum ImportError {
     Unsupported(String),
+    TooLarge(String),
     Corrupt(String),
 }
 
@@ -61,9 +63,14 @@ impl std::fmt::Display for ImportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ImportError::Unsupported(s) => write!(f, "unsupported text file: {s}"),
+            ImportError::TooLarge(s) => write!(f, "file is too large: {s}"),
             ImportError::Corrupt(s) => write!(f, "can't read the file: {s}"),
         }
     }
+}
+
+fn is_ods_name(name: &str) -> bool {
+    std::path::Path::new(name).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("ods"))
 }
 
 /// `craft_file_formats::Format::LegacyExcel` covers both `.xls` and `.xlsm`; only `.xls` is BIFF8.
@@ -73,7 +80,8 @@ fn is_xls_extension(name: &str) -> bool {
 
 /// Text files this crate reads, by extension.
 pub fn is_text_file(name: &str) -> bool {
-    markdown::is_markdown(name)
+    is_ods_name(name)
+        || markdown::is_markdown(name)
         || is_xls_extension(name)
         || matches!(
             craft_file_formats::detect(name, &[]),
@@ -88,6 +96,9 @@ pub fn is_text_file(name: &str) -> bool {
 
 /// Import `bytes` (format from the file name, else sniffed).
 pub fn import(name: &str, bytes: &[u8]) -> Result<Imported, ImportError> {
+    if is_ods_name(name) || (bytes.starts_with(b"PK") && craft_ods::is_ods(bytes)) {
+        return ods::import(bytes);
+    }
     if markdown::is_markdown(name) {
         return markdown::import(bytes);
     }

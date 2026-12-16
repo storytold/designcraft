@@ -60,16 +60,15 @@ const WRAP_SIDES: [(&str, &str); 6] = [
     ("awayFromSpine", "Side Away from Spine"),
     ("largestArea", "Largest Area"),
 ];
-/// The contour types offered. Image paths aren't: the image's own paths aren't read. An imported one shows by name
-/// ([`CONTOUR_SHOWN_ONLY`]) and wraps around the frame.
-const CONTOUR_TYPES: [(&str, &str); 5] = [
+/// The contour types offered.
+const CONTOUR_TYPES: [(&str, &str); 6] = [
     ("boundingBox", "Bounding Box"),
     ("detectEdges", "Detect Edges"),
     ("alphaChannel", "Alpha Channel"),
+    ("photoshopPath", "Image Path"),
     ("graphicFrame", "Graphic Frame"),
     ("sameAsClipping", "Same as Clipping"),
 ];
-const CONTOUR_SHOWN_ONLY: [(&str, &str); 1] = [("photoshopPath", "Photoshop Path")];
 
 /// The Attributes panel's rows: attribute and label, with the selected object's value.
 fn attribute_rows(it: &designcraft_doc::Item) -> [(&'static str, &'static str, bool); 4] {
@@ -364,10 +363,9 @@ mod framework {
     const SHADOW_FIELD_W: f32 = 66.0;
 
     use super::{
-        Arrowhead, BLEND_MODES, BUILT_IN_STROKES, CAPS, CONTOUR_SHOWN_ONLY, CONTOUR_TYPES, CONVERT_POINT, CONVERT_SHAPE, DesignApp, JOINS,
-        PATHFINDER, PATHS, STROKE_ALIGNS, SelInfo, StrokeType, Tokens, Ui, Value, WRAP_SIDES, anchor_transform_section, appearance_section,
-        built_in_stroke, divider, full_width, json, paint_arrow, rule, section, text_attrs, units, widgets, wrap_link_id, wrap_linked,
-        wrap_offsets_set,
+        Arrowhead, BLEND_MODES, BUILT_IN_STROKES, CAPS, CONTOUR_TYPES, CONVERT_POINT, CONVERT_SHAPE, DesignApp, JOINS, PATHFINDER, PATHS,
+        STROKE_ALIGNS, SelInfo, StrokeType, Tokens, Ui, Value, WRAP_SIDES, anchor_transform_section, appearance_section, built_in_stroke, divider,
+        full_width, json, paint_arrow, rule, section, text_attrs, units, widgets, wrap_link_id, wrap_linked, wrap_offsets_set,
     };
     use crate::framework_transform::{Letters, MenuRow, Number, Quantity, button, caption as text, check, choice, menu, number_field, swatch_select};
     use crate::panels::properties::{block, sub};
@@ -666,9 +664,12 @@ mod framework {
         }
         ui.add_space(6.0);
         let Some(i) = info.filter(|i| i.wrap == "boundingBox" || i.wrap == "contour") else { return };
-        wrap_choice(app, ui, "Wrap To", &WRAP_SIDES, &[], &i.wrap_side, "side");
+        wrap_choice(app, ui, "Wrap To", &WRAP_SIDES, &i.wrap_side, "side");
         if i.wrap == "contour" && i.is_graphic {
-            wrap_choice(app, ui, "Contour Type", &CONTOUR_TYPES, &CONTOUR_SHOWN_ONLY, &i.wrap_contour, "contour");
+            wrap_choice(app, ui, "Contour Type", &CONTOUR_TYPES, &i.wrap_contour, "contour");
+            if i.wrap_contour == "photoshopPath" {
+                image_path_choice(app, ui, i);
+            }
             if i.wrap_contour == "alphaChannel" || i.wrap_contour == "detectEdges" {
                 let id = cid(ui, "inside-edges");
                 if let Some(on) = check(ui, None, id, &tr("Include Inside Edges"), i.wrap_inside_edges, true) {
@@ -678,27 +679,87 @@ mod framework {
         }
     }
 
-    /// A Text Wrap choice: `opts` are offered, `shown_only` only name the current value.
-    fn wrap_choice(
-        app: &mut DesignApp,
-        ui: &mut Ui,
-        caption: &str,
-        opts: &[(&'static str, &str)],
-        shown_only: &[(&str, &str)],
-        cur: &str,
-        key: &str,
-    ) {
+    /// Image Path's Path: Automatic (the image's clipping path, else its first path) and the paths saved in the
+    /// image, the wrap's choice chosen; and why the contour follows the frame when it does.
+    fn image_path_choice(app: &mut DesignApp, ui: &mut Ui, i: &SelInfo) {
+        let lang = app.ui.language.clone();
+        let name = crate::i18n::tr(&lang, "Path").to_owned();
+        let label_w = caption_width(app, ui, &["Wrap To", "Contour Type", "Path"]);
+        let at = labelled(ui, &name, label_w, 170.0);
+        let auto = if i.wrap_auto_path.is_empty() {
+            crate::i18n::tr(&lang, "Automatic").to_owned()
+        } else {
+            crate::i18n::tr(&lang, "Automatic ({name})").replace("{name}", &i.wrap_auto_path)
+        };
+        let choices: Vec<(String, String)> =
+            std::iter::once((String::new(), auto)).chain(i.wrap_image_paths.iter().map(|p| (p.clone(), p.clone()))).collect();
+        let held = choices.iter().map(|c| &c.0).find(|p| **p == i.wrap_contour_path).cloned();
+        // Keyed by the selection: a keyboard preview in the list ends with the selection it was made for.
+        let owner = app.session.active().map(|st| (st.uid, st.identity_epoch, st.selection.items.clone(), st.selection.content));
+        let id = cid(ui, ("wrap-image-path", owner));
+        let shown = Some(i.wrap_contour_path.as_str()).filter(|p| !p.is_empty());
+        if let Some(p) = choice(ui, Some(at), id, &name, held, &choices, shown) {
+            // Another selected image may lack the path: its fallback is reported here, as the
+            // panel shows only the first item's state.
+            // The warning this list last put in the status bar goes once a path edit has none.
+            let said_id = egui::Id::unique("wrap-image-path-warning");
+            if app.run("object.textWrap", json!({ "contourPath": p })).is_ok() {
+                let warnings = wrap_path_warnings(app);
+                if warnings.is_empty() {
+                    let said = ui.data_mut(|d| d.remove_temp::<String>(said_id));
+                    if said.is_some_and(|s| s == app.ui.status) {
+                        app.status("");
+                    }
+                } else {
+                    let text = warnings.join(" ");
+                    ui.data_mut(|d| d.insert_temp(said_id, text.clone()));
+                    app.status(text);
+                }
+            }
+        }
+        if let Some(f) = &i.wrap_path_fallback {
+            Text::new(f.fill(crate::i18n::tr(&lang, f.message()))).show(ui);
+            ui.add_space(6.0);
+        }
+    }
+
+    /// A Text Wrap choice of `opts`, `cur` chosen.
+    fn wrap_choice(app: &mut DesignApp, ui: &mut Ui, caption: &str, opts: &[(&'static str, &str)], cur: &str, key: &str) {
         let lang = app.ui.language.clone();
         let name = crate::i18n::tr(&lang, caption).to_owned();
-        let label_w = caption_width(app, ui, &["Wrap To", "Contour Type"]);
+        let label_w = caption_width(app, ui, &["Wrap To", "Contour Type", "Path"]);
         let at = labelled(ui, &name, label_w, 170.0);
         let choices: Vec<(&'static str, String)> = opts.iter().map(|(v, l)| (*v, crate::i18n::tr(&lang, l).to_owned())).collect();
         let held = opts.iter().map(|o| o.0).find(|v| *v == cur);
-        let shown = opts.iter().chain(shown_only).find(|o| o.0 == cur).map_or(cur, |o| o.1);
+        let shown = opts.iter().find(|o| o.0 == cur).map_or(cur, |o| o.1);
         let id = cid(ui, ("wrap-choice", key));
         if let Some(v) = choice(ui, Some(at), id, &name, held, &choices, Some(crate::i18n::tr(&lang, shown))) {
-            let _ = app.run("object.textWrap", json!({ key: v }));
+            // Choosing Image Path may leave the wrap on the frame: the status bar says why.
+            if app.run("object.textWrap", json!({ key: v })).is_ok() {
+                let warnings = wrap_path_warnings(app);
+                if !warnings.is_empty() {
+                    app.status(warnings.join(" "));
+                }
+            }
         }
+    }
+
+    /// Why the selected images' Image Path wraps follow the frame, in the interface language, as
+    /// `object.textWrap` reports it in `warnings` (English): one text for each distinct reason.
+    fn wrap_path_warnings(app: &DesignApp) -> Vec<String> {
+        let Some(st) = app.session.active() else { return Vec::new() };
+        let mut texts: Vec<String> = Vec::new();
+        for id in &st.selection.items {
+            let Some(g) = st.doc.item(*id).and_then(|it| it.graphic().map(|g| (it, g))) else { continue };
+            let wrap = if st.selection.content { &g.1.wrap } else { &g.0.wrap };
+            if let Some(f) = st.doc.image_path_fallback(g.1.asset, wrap) {
+                let text = f.fill(crate::i18n::tr(&app.ui.language, f.message()));
+                if !texts.contains(&text) {
+                    texts.push(text);
+                }
+            }
+        }
+        texts
     }
 
     pub(super) fn pathfinder_row(app: &mut DesignApp, ui: &mut Ui) {
@@ -1712,7 +1773,7 @@ mod ui223_text_wrap_mode_invert_tests {
         session
             .edit(|doc, _| {
                 let it = doc.item_mut(ItemId(ids[0])).ok_or(DocError::NoItem(ItemId(ids[0])))?;
-                it.wrap.path = Some(it.path.clone());
+                it.wrap.path = Some(Box::new(it.path.clone()));
                 Ok(())
             })
             .unwrap();

@@ -2875,6 +2875,56 @@ fn color_conversion_to_destination_makes_cmyk() {
     assert!(export_pdf(&g, &Cache::new(), &PdfOptions { output: bad, ..Default::default() }).is_err());
 }
 
+/// Output into sRGB (the Screen and Email preset): CMYK and spot swatches, a gradient from grey to
+/// a spot stop and a CMYK TIFF are written as RGB, without a mixed-space warning, so the file has no DeviceCMYK, no ink and no
+/// `/DefaultCMYK`, even in a document that blends in CMYK, and in PDF/A too, with `[Registration]`.
+/// Without the conversion the same document carries them, and PDF/X leaves the sRGB destination out.
+#[test]
+fn srgb_output_writes_no_cmyk_and_no_cmyk_profile() {
+    let gold = Color::cmyk(0.0, 0.3, 1.0, 0.0);
+    let mut d = doc_with_text("x");
+    d.settings.blend_space = designcraft_doc::BlendSpace::Cmyk;
+    d.swatches.push(Swatch::color("Ink", Color::cmyk(0.6, 0.3, 0.1, 0.05)));
+    d.swatches.push(Swatch {
+        name: "Gold".into(),
+        value: SwatchValue::Color { color: gold, color_type: ColorType::Spot },
+        locked: false,
+        named: true,
+        hidden: false,
+    });
+    let mut gradient = designcraft_color::Gradient::default();
+    gradient.stops[0].color = Color::Gray { k: 0.8 };
+    gradient.stops[1].color = gold;
+    gradient.stops[1].swatch = Some("Gold".into());
+    d.swatches.push(Swatch { name: "Blend".into(), value: SwatchValue::Gradient { gradient }, locked: false, named: true, hidden: false });
+    add_box(&mut d, Rect::new(36.0, 36.0, 136.0, 136.0), "Ink");
+    add_box(&mut d, Rect::new(36.0, 200.0, 136.0, 300.0), "Gold");
+    add_box(&mut d, Rect::new(200.0, 36.0, 300.0, 136.0), "Blend");
+    add_box(&mut d, Rect::new(200.0, 200.0, 300.0, 300.0), designcraft_color::swatch::REGISTRATION);
+    place(&mut d, cmyk_tiff().0, (4, 2));
+    let inks = |bytes: &[u8]| {
+        let s = String::from_utf8_lossy(bytes);
+        (crate::default_cmyk::uses_device_cmyk(bytes).unwrap(), s.contains("/DefaultCMYK"), s.contains("/Separation") || s.contains("/DeviceN"))
+    };
+
+    let srgb =
+        PdfOptions { output: convert(ColorConversion::Destination, Some(designcraft_color::cms::SRGB)), compress: false, ..Default::default() };
+    let report = export_pdf_with_report(&d, &Cache::new(), &srgb).unwrap();
+    assert!(!report.warnings.iter().any(|w| w.contains("mixed color spaces")), "{:?}", report.warnings);
+    let screen = report.bytes;
+    assert_eq!(inks(&screen), (false, false, false), "DeviceCMYK, /DefaultCMYK, an ink");
+    let print = export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, ..Default::default() }).unwrap();
+    assert_eq!(inks(&print), (true, true, true), "DeviceCMYK, /DefaultCMYK, an ink");
+    assert!(screen.len() * 4 < print.len(), "without the CMYK profile the file is far smaller: {} vs {}", screen.len(), print.len());
+
+    let a2b = export_pdf(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfA2b, ..srgb.clone() }).unwrap();
+    assert_eq!(inks(&a2b), (false, false, false), "PDF/A: DeviceCMYK, /DefaultCMYK, an ink");
+
+    let x4 = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfX4, ..srgb }).unwrap();
+    assert!(inks(&x4.bytes).0, "PDF/X stays CMYK");
+    assert!(x4.warnings.iter().any(|w| w.contains("sRGB destination was left out")), "{:?}", x4.warnings);
+}
+
 /// Into another destination than the working CMYK, Convert to Destination moves CMYK colours
 /// and CMYK images; Preserve Numbers keeps them. The PDF/X-4 output intent names the destination.
 #[test]

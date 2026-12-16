@@ -751,7 +751,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Text Wrap",
             ["Window"],
             Some("Cmd+Alt+W"),
-            "{mode?: none|boundingBox|contour|jumpObject|jumpToNextColumn (boundingBox when absent, unless side, contour, insideEdges or threshold is given; null or those: each object's own, unchanged), offset?: number|[t,l,b,r] (a null side keeps each object's own), invert?: bool, side?: bothSides|leftSide|rightSide|towardsSpine|awayFromSpine|largestArea, contour?: boundingBox|graphicFrame|sameAsClipping|alphaChannel|detectEdges, insideEdges?: bool (alphaChannel, detectEdges: text may enter transparent or light holes), content?: bool (the placed graphic instead of its frame; default: whether the selection is the frame's content), threshold?: 0..254 (alphaChannel: pixels more opaque count; detectEdges: pixels darker than 255 − threshold over white count; default 25), ids?}; offset or contour drops an imported custom wrap boundary",
+            "{mode?: none|boundingBox|contour|jumpObject|jumpToNextColumn (boundingBox when absent, unless side, contour, contourPath, insideEdges or threshold is given; null or those: each object's own, unchanged), offset?: number|[t,l,b,r] (a null side keeps each object's own), invert?: bool, side?: bothSides|leftSide|rightSide|towardsSpine|awayFromSpine|largestArea, contour?: boundingBox|graphicFrame|sameAsClipping|alphaChannel|detectEdges|photoshopPath (Image Path: a path saved in a PSD, JPEG or TIFF image), contourPath?: string (photoshopPath: the saved path's name; empty: the image's clipping path, else its first path), insideEdges?: bool (alphaChannel, detectEdges: text may enter transparent or light holes), content?: bool (the placed graphic instead of its frame; default: whether the selection is the frame's content), threshold?: 0..254 (alphaChannel: pixels more opaque count; detectEdges: pixels darker than 255 − threshold over white count; default 25), ids?}; offset or contour drops an imported custom wrap boundary, and so does contourPath on an Image Path wrap (other wraps keep their boundary and path name); returns {changed, warnings}: warnings say why an Image Path contour follows the frame: the linked image isn't loaded, its paths can't be read, it has no saved paths or none of that name, or the path has no closed shape or is too complex to follow",
             has_selection,
             text_wrap
         ),
@@ -2822,17 +2822,12 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| bad("object.textWrap", "unknown side"))?),
         None => None,
     };
-    // Alpha Channel and Detect Edges contours follow an outline the engine traces from the image;
-    // image paths aren't read, so that type is rejected.
-    let contour = match p.get("contour").map(|v| serde_json::from_value::<ContourType>(v.clone())) {
-        Some(Ok(
-            c @ (ContourType::BoundingBox
-            | ContourType::GraphicFrame
-            | ContourType::SameAsClipping
-            | ContourType::AlphaChannel
-            | ContourType::DetectEdges),
-        )) => Some(c),
-        Some(_) => return Err(bad("object.textWrap", "unsupported contour type")),
+    let contour = match p.get("contour") {
+        Some(v) => Some(serde_json::from_value::<ContourType>(v.clone()).map_err(|_| bad("object.textWrap", "unknown contour type"))?),
+        None => None,
+    };
+    let contour_path = match p.get("contourPath") {
+        Some(v) => Some(v.as_str().ok_or_else(|| bad("object.textWrap", "contourPath must be a string"))?.to_owned()),
         None => None,
     };
     let inside_edges =
@@ -2845,7 +2840,7 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
         // Null keeps each object's own mode (an edit of the offsets or Invert alone).
         Some(Value::Null) => None,
         Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| bad("object.textWrap", "unknown mode"))?),
-        None if side.is_some() || contour.is_some() || inside_edges.is_some() || threshold.is_some() => None,
+        None if side.is_some() || contour.is_some() || contour_path.is_some() || inside_edges.is_some() || threshold.is_some() => None,
         None => Some(WrapMode::BoundingBox),
     };
     // Per side [top, left, bottom, right]; a null side keeps each object's own offset there, so
@@ -2861,7 +2856,7 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
         Some(c) => c,
         None => p.get("ids").is_none() && p.get("id").is_none() && s.doc()?.selection.content,
     };
-    set_flag(
+    let mut r = set_flag(
         s,
         p,
         move |i| {
@@ -2894,14 +2889,37 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(v) = threshold {
                 w.alpha_threshold = v;
             }
+            // A path name concerns only Image Path wraps: the others keep their contour and boundary.
+            let image_path = w.contour == ContourType::PhotoshopPath;
+            if let Some(v) = &contour_path
+                && image_path
+            {
+                w.contour_path = v.as_str().into();
+            }
             // A custom boundary has the offsets built in and replaces the contour, so setting
             // either one rebuilds the wrap from the frame.
-            if off.is_some() || contour.is_some() {
+            if off.is_some() || contour.is_some() || (contour_path.is_some() && image_path) {
                 w.path = None;
             }
         },
         false,
-    )
+    )?;
+    // An Image Path contour with no path to follow wraps around the frame: say so.
+    let d = &s.doc()?.doc;
+    let mut warnings: Vec<String> = Vec::new();
+    for id in targets(s, p)? {
+        let Some(it) = d.item(id) else { continue };
+        let Some(g) = it.graphic() else { continue };
+        let w = if content { &g.wrap } else { &it.wrap };
+        if let Some(f) = d.image_path_fallback(g.asset, w) {
+            let m = f.fill(f.message());
+            if !warnings.contains(&m) {
+                warnings.push(m);
+            }
+        }
+    }
+    r["warnings"] = json!(warnings);
+    Ok(r)
 }
 
 fn corner_options(s: &mut Session, p: &Value) -> Result<Value> {

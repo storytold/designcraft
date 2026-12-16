@@ -4,7 +4,7 @@ use super::{EngineError, Marks, PdfOptions, Result, Session, Standard, Value, ba
 use designcraft_pdf::{CompressionSettings, ImageCodec, ImageCompression, MonoCompression, OutputSettings};
 
 /// The `pages` parameter: a range string ("1-3,5"), a list or a number of 1-based positions.
-pub(super) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Option<Vec<usize>>> {
+pub(crate) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Option<Vec<usize>>> {
     Ok(match p.get("pages") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => Some(designcraft_pdf::parse_page_range(s, page_count).map_err(|e| bad(id, e.to_string()))?),
@@ -105,7 +105,9 @@ fn compression_param(id: &str, p: &Value, legacy_jpeg: bool) -> Result<Compressi
 /// The `output` parameter (Output), craft-pdf's settings model: `conversion` and `destination`;
 /// the other keys are refused unless left at their defaults (see `designcraft_pdf::check_output`).
 /// The destination is a CMYK profile the colour settings already know (built in, or loaded with
-/// `color.loadProfile`): reading the options loads nothing.
+/// `color.loadProfile`), or sRGB, which writes every colour as RGB and no CMYK profile (placed
+/// PDF and SVG content keeps its own colours, and any CMYK profile they need): reading the
+/// options loads nothing.
 fn output_param(id: &str, p: &Value) -> Result<OutputSettings> {
     let v = match p.get("output") {
         None | Some(Value::Null) => return Ok(OutputSettings::default()),
@@ -115,13 +117,15 @@ fn output_param(id: &str, p: &Value) -> Result<OutputSettings> {
     let mut output: OutputSettings = settings_object(id, "output", &v)?;
     designcraft_pdf::check_output(&output).map_err(|e| bad(id, e.to_string()))?;
     let destination = output.destination.trim();
-    if !destination.is_empty() && destination != designcraft_pdf::DOCUMENT_CMYK {
+    if !destination.is_empty() && destination != designcraft_pdf::DOCUMENT_CMYK && destination != designcraft_color::cms::SRGB {
         let known =
             designcraft_color::cms::profiles().into_iter().any(|i| i.kind == designcraft_color::cms::ProfileKind::Cmyk && i.name == destination);
         if !known {
             return Err(bad(
                 id,
-                format!("`output.destination` `{destination}` is not a CMYK profile the colour settings know (load it with color.loadProfile first)"),
+                format!(
+                    "`output.destination` `{destination}` is not sRGB or a CMYK profile the colour settings know (load it with color.loadProfile first)"
+                ),
             ));
         }
     }
@@ -130,9 +134,12 @@ fn output_param(id: &str, p: &Value) -> Result<OutputSettings> {
 }
 
 pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
-    const ID: &str = "file.exportPdf";
+    options_for("file.exportPdf", p, page_count)
+}
 
-    let pages = pages_param(ID, p, page_count)?;
+/// [`options`], naming command `id` in what it refuses.
+pub(crate) fn options_for(id: &str, p: &Value, page_count: usize) -> Result<PdfOptions> {
+    let pages = pages_param(id, p, page_count)?;
     let spreads = p.get("spreads").and_then(Value::as_bool).unwrap_or(false);
     let bleed = p.get("bleed").and_then(Value::as_bool).unwrap_or(false);
     let marks = match p.get("marks") {
@@ -150,15 +157,15 @@ pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
         _ => Marks::NONE,
     };
     let standard = match str_param(p, "standard") {
-        Some(s) => Standard::parse(s).ok_or_else(|| bad(ID, format!("unknown standard `{s}` (none, x4, x1a, a2b)")))?,
+        Some(s) => Standard::parse(s).ok_or_else(|| bad(id, format!("unknown standard `{s}` (none, x4, x1a, a2b)")))?,
         None => Standard::None,
     };
     let created = match p.get("created") {
         None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_i64().ok_or_else(|| bad(ID, "`created`: Unix seconds, an integer"))?),
+        Some(v) => Some(v.as_i64().ok_or_else(|| bad(id, "`created`: Unix seconds, an integer"))?),
     };
     let compress_images = p.get("compressImages").and_then(Value::as_bool).unwrap_or(false);
-    let compression = compression_param(ID, p, compress_images)?;
+    let compression = compression_param(id, p, compress_images)?;
     Ok(PdfOptions {
         pages,
         spreads,
@@ -168,7 +175,7 @@ pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
         compress_images,
         compress: compression.compress_text,
         compression,
-        output: output_param(ID, p)?,
+        output: output_param(id, p)?,
         title: str_param(p, "title").map(str::to_string),
         author: str_param(p, "author").map(str::to_string),
         tagged: p.get("tagged").and_then(Value::as_bool).unwrap_or(false),
@@ -180,9 +187,7 @@ pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
 
 /// Every page sharing a spread with one of `pages` (0-based), for an export that puts whole
 /// spreads on a sheet. The pages come back in document order.
-pub(crate) fn with_their_spreads(s: &Session, pages: &[usize]) -> Vec<usize> {
-    let Some(st) = s.active() else { return pages.to_vec() };
-    let d = &st.doc;
+pub(crate) fn with_their_spreads(d: &designcraft_doc::Document, pages: &[usize]) -> Vec<usize> {
     let spreads: std::collections::BTreeSet<usize> = pages.iter().filter_map(|p| d.page_loc(*p)).map(|(si, _)| si).collect();
     if spreads.is_empty() {
         return pages.to_vec();
@@ -190,17 +195,31 @@ pub(crate) fn with_their_spreads(s: &Session, pages: &[usize]) -> Vec<usize> {
     (0..d.page_count()).filter(|p| d.page_loc(*p).is_some_and(|(si, _)| spreads.contains(&si))).collect()
 }
 
+/// What the pages exported with options `p` lose or draw wrongly, as warnings: the text they have
+/// no room for (#1465) and the characters drawn as the font's missing-glyph box (#3339).
+///
+/// Text the pages have no room for is not in the file: say so, as preflight does. A spread export puts the whole spread on the sheet, so choosing page 2
+/// exports page 3 as well and page 3's overset is as absent from the file as page 2's would be.
+/// The selection is widened to the spreads it touches before the warnings are collected (noted
+/// in review).
+pub(crate) fn content_warnings(d: &designcraft_doc::Document, cache: &designcraft_compose::Cache, p: &Value) -> Result<Vec<String>> {
+    let pages = warned_pages(d, p)?;
+    let mut out = crate::cmd::preflight::overset_warnings_in(d, cache, pages.as_deref());
+    // Characters drawn as the font's missing-glyph box are in the file as boxes (#3339).
+    out.extend(crate::cmd::preflight::missing_glyph_warnings_in(d, cache, pages.as_deref()));
+    Ok(out)
+}
+
+/// The pages (0-based) whose problems an export with options `p` warns about, `None` for all:
+/// the selection widened to the spreads it touches when the export puts whole spreads on a sheet.
+fn warned_pages(d: &designcraft_doc::Document, p: &Value) -> Result<Option<Vec<usize>>> {
+    let opts = options(p, d.page_count())?;
+    Ok(opts.pages.as_deref().map(|pages| if opts.spreads { with_their_spreads(d, pages) } else { pages.to_vec() }))
+}
+
 pub(super) fn export_pdf(s: &mut Session, p: &Value) -> Result<Value> {
     let mut r = pdf_export(s, p)?;
-    // Text the pages have no room for is not in the file: say so, as preflight does (#1465).
-    // A spread export puts the whole spread on the sheet, so choosing page 2 exports page 3 as
-    // well and page 3's overset is as absent from the file as page 2's would be. The selection
-    // is widened to the spreads it touches before the warnings are collected (noted in review).
-    let opts = options(p, s.doc()?.doc.page_count())?;
-    let warn_pages = opts.pages.as_deref().map(|pages| if opts.spreads { with_their_spreads(s, pages) } else { pages.to_vec() });
-    r.warnings.extend(crate::cmd::preflight::overset_warnings(s, warn_pages.as_deref()));
-    // Characters drawn as the font's missing-glyph box are in the file as boxes (#3339).
-    r.warnings.extend(crate::cmd::preflight::missing_glyph_warnings(s, warn_pages.as_deref()));
+    r.warnings.extend(content_warnings(&s.doc()?.doc, &s.cache, p)?);
     match str_param(p, "path") {
         Some(path) => {
             write_file(path, &r.bytes)?;
@@ -355,7 +374,9 @@ pub(crate) fn print_pdf(
     let spreads = designcraft_pdf::sheet_spreads(doc, opts);
     let blended: Vec<bool> = spreads.iter().map(|si| doc.spreads.get(*si).is_some_and(|sp| sp.items.iter().any(|it| transparent(it)))).collect();
     if !designcraft_pdf::print_color(doc, opts) && blended.iter().any(|b| *b) {
-        match designcraft_pdf::add_blend_space(&r.bytes, &blended, doc.settings.blend_space == designcraft_doc::BlendSpace::Cmyk) {
+        // An RGB export (PDF/A, sRGB Output) blends in RGB whatever the document's blend space.
+        let cmyk = doc.settings.blend_space == designcraft_doc::BlendSpace::Cmyk && !designcraft_pdf::rgb_output(opts);
+        match designcraft_pdf::add_blend_space(&r.bytes, &blended, cmyk) {
             Some(b) => r.bytes = b,
             None => r.warnings.push("the transparency blend space couldn't be set".into()),
         }
@@ -390,7 +411,7 @@ pub(crate) fn pdf_export(s: &Session, p: &Value) -> Result<designcraft_pdf::Expo
 pub(crate) fn pdf_report(doc: &designcraft_doc::Document, cache: &designcraft_compose::Cache, p: &Value) -> Result<designcraft_pdf::ExportReport> {
     let opts = options(p, doc.page_count())?;
     let ppi = flatten_ppi("file.exportPdf", p)?;
-    let (cat, dest) = view_options(p)?;
+    let (cat, dest) = view_options("file.exportPdf", p)?;
     let mut r = print_pdf(doc, cache, &opts, ppi)?;
     let spreads = designcraft_pdf::sheet_spreads(doc, &opts);
     let mut cat = cat;
@@ -427,7 +448,7 @@ pub(crate) fn pdf_report(doc: &designcraft_doc::Document, cache: &designcraft_co
 
 /// The catalog entries of the interactive view options in `p` (page mode and layout) and the
 /// destination the first page opens at (`view`); unknown values are refused.
-fn view_options(p: &Value) -> Result<(String, Option<&'static str>)> {
+fn view_options(id: &str, p: &Value) -> Result<(String, Option<&'static str>)> {
     let mut cat = String::new();
     if p.get("fullScreen").and_then(Value::as_bool) == Some(true) {
         cat.push_str("/PageMode/FullScreen");
@@ -440,7 +461,7 @@ fn view_options(p: &Value) -> Result<(String, Option<&'static str>)> {
         Some("twoUp") => cat.push_str("/PageLayout/TwoPageLeft"),
         Some("twoUpCover") => cat.push_str("/PageLayout/TwoPageRight"),
         Some("twoUpContinuous") => cat.push_str("/PageLayout/TwoColumnRight"),
-        Some(o) => return Err(bad("file.exportPdf", format!("unknown pageLayout `{o}`"))),
+        Some(o) => return Err(bad(id, format!("unknown pageLayout `{o}`"))),
         None => {}
     }
     // The first page opens with this view (pages are objects in order, so refer by index 0).
@@ -449,17 +470,17 @@ fn view_options(p: &Value) -> Result<(String, Option<&'static str>)> {
         Some("fitPage") => Some("/Fit"),
         Some("fitWidth") => Some("/FitH null"),
         Some("actual") => Some("/XYZ null null 1"),
-        Some(o) => return Err(bad("file.exportPdf", format!("unknown view `{o}` (fitPage, fitWidth, actual)"))),
+        Some(o) => return Err(bad(id, format!("unknown view `{o}` (fitPage, fitWidth, actual)"))),
     };
     Ok((cat, dest))
 }
 
 /// Refuses PDF options `p` that [`pdf_report`] would refuse for a document of `pages` pages,
-/// without exporting: `file.package` checks them before it writes anything.
-pub(crate) fn check_pdf_options(p: &Value, pages: usize) -> Result<()> {
-    options(p, pages)?;
-    flatten_ppi("file.exportPdf", p)?;
-    view_options(p)?;
+/// without exporting: `file.package` checks them before it writes anything. A refusal names command `id`.
+pub(crate) fn check_pdf_options(id: &str, p: &Value, pages: usize) -> Result<()> {
+    options_for(id, p, pages)?;
+    flatten_ppi(id, p)?;
+    view_options(id, p)?;
     Ok(())
 }
 
@@ -615,6 +636,26 @@ mod print_group_tests {
         s.execute("file.new", &json!({})).unwrap();
         s.execute("file.place", &json!({"base64": base64_encode(pdf), "name": "logo.pdf", "x": 72, "y": 72})).unwrap();
         s
+    }
+
+    /// RGB exports (Output into sRGB, PDF/A) blend in RGB, also in a document that blends in CMYK.
+    #[test]
+    fn rgb_exports_blend_in_rgb() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("edit.transparencyBlendSpace", &json!({"space": "cmyk"})).unwrap();
+        s.execute("frame.create", &json!({"rect": [10, 10, 90, 40]})).unwrap();
+        s.execute("object.fill", &json!({"swatch": "[Black]"})).unwrap();
+        s.execute("object.opacity", &json!({"opacity": 0.5})).unwrap();
+        let groups = |s: &mut Session, p: serde_json::Value| {
+            let r = s.execute("file.exportPdf", &p).unwrap();
+            let t = String::from_utf8_lossy(&base64_decode(r["base64"].as_str().unwrap())).into_owned();
+            (t.contains("/S/Transparency/CS/DeviceCMYK"), t.contains("/S/Transparency/CS/DeviceRGB"))
+        };
+        assert!(groups(&mut s, json!({})).0, "print output blends in CMYK");
+        let srgb = json!({"output": {"conversion": "destination", "destination": designcraft_color::cms::SRGB}});
+        assert_eq!(groups(&mut s, srgb), (false, true), "sRGB: (CMYK group, RGB group)");
+        assert_eq!(groups(&mut s, json!({"standard": "a2b"})), (false, true), "PDF/A: (CMYK group, RGB group)");
     }
 
     /// A placed PDF's transparency group blends in CMYK in a print document and in RGB in a
@@ -1161,13 +1202,15 @@ mod output_option_tests {
         // Spaces around a name are not part of it.
         let o = options(&json!({"output": {"conversion": "destination", "destination": format!(" {generic} ")}}), 1).unwrap();
         assert_eq!(o.output.destination, generic);
+        let srgb = designcraft_color::cms::SRGB;
+        let o = options(&json!({"output": {"conversion": "destination", "destination": srgb}}), 1).unwrap();
+        assert_eq!(o.output, output(ColorConversion::Destination, srgb));
         for bad in [
             json!({"destination": "Some CMYK profile that isn't loaded"}),
             json!({"conversion": "rgb"}),
             json!({"conversion": 1}),
             json!({"colorConversion": "destination"}),
             json!({"destination": "/tmp/some.icc"}),
-            json!({"destination": designcraft_color::cms::SRGB}),
             json!("destination"),
         ] {
             assert!(options(&json!({"output": bad}), 1).is_err(), "{bad}");
