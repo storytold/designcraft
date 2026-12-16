@@ -453,7 +453,7 @@ fn as_path(shape: &mut Shape) {
 
 /// Whether the selected wrap points (`sel_content` names their wrap as `content` names the edit's)
 /// are on the wrap of `id` being edited, not on its other wrap.
-fn selected_wrap_is_edited(d: &designcraft_doc::Document, id: ItemId, content: bool, sel_content: bool) -> bool {
+pub(super) fn selected_wrap_is_edited(d: &designcraft_doc::Document, id: ItemId, content: bool, sel_content: bool) -> bool {
     d.item(id).is_some_and(|it| it.wrap_edit_target(content) == it.wrap_edit_target(sel_content))
 }
 
@@ -479,13 +479,15 @@ fn add_anchor(s: &mut Session, p: &Value) -> Result<Value> {
             }
         };
         let q = inv * at;
-        let (si, seg, t, _, dist) = path.nearest(q).ok_or_else(|| bad("path.addAnchor", "the object has no path"))?;
         // Tolerance is in spread units; the item space may be scaled, and not evenly. A wrap's
-        // distance is measured on the outline as it lies on the spread, as the tools measure it.
-        let within = if wrap.is_some() {
-            path.transformed(inv.inverse()).nearest(at).is_some_and(|n| n.4 <= tol)
+        // nearest point is found on the outline as it lies on the spread, as the tools measure it;
+        // segment and parameter carry over to the outline's own space.
+        let (si, seg, t, within) = if wrap.is_some() {
+            let (si, seg, t, _, dist) = path.transformed(inv.inverse()).nearest(at).ok_or_else(|| bad("path.addAnchor", "the object has no path"))?;
+            (si, seg, t, dist <= tol)
         } else {
-            dist <= tol * inv.determinant().abs().sqrt().max(1e-9)
+            let (si, seg, t, _, dist) = path.nearest(q).ok_or_else(|| bad("path.addAnchor", "the object has no path"))?;
+            (si, seg, t, dist <= tol * inv.determinant().abs().sqrt().max(1e-9))
         };
         if !within {
             return Err(bad("path.addAnchor", "not on the path"));
