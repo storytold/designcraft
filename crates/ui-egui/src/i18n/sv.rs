@@ -43,6 +43,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("View Options", "Visningsalternativ"),
     ("Frame Edges", "Ramkanter"),
     ("Hidden Characters", "Dolda tecken"),
+    ("Special Characters", "Specialtecken"),
     ("Create Flex Layout", "Skapa flexlayout"),
     ("Add to Flex Layout", "Lägg till i flexlayout"),
     ("Convert to Flex Layout", "Konvertera till flexlayout"),
