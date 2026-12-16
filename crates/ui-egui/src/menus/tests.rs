@@ -2948,6 +2948,7 @@ fn the_type_menu_follows_indesigns_order() {
         "Paragraph",
         "Tabs",
         "Glyphs",
+        "Special Characters",
         "Story",
         "-",
         "Character Styles",
