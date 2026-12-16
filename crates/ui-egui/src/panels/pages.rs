@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
-use designcraft_doc::{Document, PageId, SpreadId, SpreadRef};
+use designcraft_doc::{Document, PageId, PageSide, SpreadId, SpreadRef};
 use designcraft_render::{RenderOptions, Rendered};
 use egui::Color32;
 use serde_json::json;
@@ -172,8 +172,9 @@ struct Drawn {
 
 /// Draw thumbnail `of` at `px` device pixels high.
 fn draw(r: &mut designcraft_render::Renderer, doc: &Document, cache: &designcraft_compose::Cache, of: ThumbOf, px: f64) -> Option<Drawn> {
-    // Thumbnails don't wait for decodes: images still decoding are drawn when they finish.
-    let opts = RenderOptions { printing_only: true, defer_images: true, ..Default::default() };
+    // Thumbnails don't wait for decodes: images still decoding are drawn when they finish. A
+    // linked image is drawn from its proxy, so a page of photos isn't decoded at full size.
+    let opts = RenderOptions { printing_only: true, defer_images: true, proxies: true, ..Default::default() };
     let (img, name) = match of {
         ThumbOf::Page(id) => {
             // The cache follows the page's id; rendering still needs where it is now.
@@ -1182,6 +1183,7 @@ impl ParentAction {
 enum Act {
     InsertPages(usize),
     MovePages(Vec<usize>),
+    MovePagesToDocument(Vec<usize>),
     DuplicateSpread {
         spreads: Vec<usize>,
         at_end: bool,
@@ -1210,6 +1212,9 @@ enum Act {
         page: usize,
         si: usize,
     },
+    SplitSpread {
+        si: usize,
+    },
     PanelOptions,
 }
 
@@ -1222,6 +1227,9 @@ impl Act {
             }
             Act::MovePages(pages) => {
                 crate::dialogs::open_move_pages(app, pages);
+            }
+            Act::MovePagesToDocument(pages) => {
+                crate::dialogs::open_move_pages_to_document(app, pages);
             }
             Act::DuplicateSpread { spreads, at_end } => {
                 let params = match spreads.as_slice() {
@@ -1279,6 +1287,9 @@ impl Act {
             }
             Act::ToPreviousSpread { page, si } => {
                 let _ = app.run("layout.pages.toSpread", json!({"page": page + 1, "spread": si.saturating_sub(1)}));
+            }
+            Act::SplitSpread { si } => {
+                let _ = app.run("layout.pages.splitSpread", json!({"spread": si}));
             }
             Act::PanelOptions => open_panel_options(app),
         }
@@ -1398,6 +1409,7 @@ fn page_entries(
     let mut entries = vec![
         MenuEntry::item(tr("Insert Pages…"), Act::InsertPages(abs)),
         MenuEntry::item(tr("Move Pages…"), Act::MovePages(target_pages.clone())),
+        MenuEntry::item(tr("Move Pages to Document…"), Act::MovePagesToDocument(target_pages.clone())).enabled(app.session.documents().len() > 1),
         MenuEntry::item(
             if multi_spreads { tr("Duplicate Spreads") } else { tr("Duplicate Spread") },
             Act::DuplicateSpread { spreads: target_spreads.clone(), at_end: false },
@@ -1446,6 +1458,17 @@ fn page_entries(
             check: None,
             hint: Some(tr("Spreads of up to 10 pages")),
             act: Act::ToPreviousSpread { page: abs, si },
+        });
+    }
+    if pages_in_spread > 1 {
+        // The command refuses a spread with a single-sided page: only facing pages can be split.
+        let splittable = doc.spreads.get(si).is_some_and(|sp| sp.pages.iter().all(|p| p.side != PageSide::Single));
+        entries.push(MenuEntry::Item {
+            label: tr("Split Spread into Single Pages"),
+            enabled: splittable,
+            check: None,
+            hint: Some(tr("Keeps facing pages and each page's side")),
+            act: Act::SplitSpread { si },
         });
     }
     entries.push(MenuEntry::Sep);
