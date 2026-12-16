@@ -133,10 +133,15 @@ pub(crate) fn section_list(ui: &mut Ui, id_salt: &str, label: String, sections: 
 /// The share of the window's width a framework dialog may take before its body scrolls (`Overlay::dialog`'s cap).
 const DIALOG_WIDTH_SHARE: f32 = 0.8;
 
-/// Whether the app's dialogs open in OS windows of their own: not in a window started with a control channel
-/// (`--control`), whose `ui.click`, `ui.key` and `ui.screenshot` reach the main window only.
+/// Whether the app's dialogs open in OS windows of their own: not while something can drive the window from outside,
+/// a control channel (`--control`) or agents the person let in, whose `ui.click`, `ui.key` and `ui.screenshot` reach
+/// the main window only.
 pub(crate) fn own_windows(app: &DesignApp) -> bool {
-    app.control_rx.is_none()
+    #[cfg(not(target_arch = "wasm32"))]
+    let agents = app.agents().is_some_and(crate::agents::Agents::allowed);
+    #[cfg(target_arch = "wasm32")]
+    let agents = false;
+    app.control_rx.is_none() && !agents
 }
 
 /// `dialog` in an OS window of its own when `own` ([`own_windows`]): a window that can leave the main window, where the
