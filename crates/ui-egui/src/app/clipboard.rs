@@ -48,6 +48,16 @@ impl DesignApp {
         {
             o.insert("text".into(), Value::String(text));
         }
+        // Web: the text is still what the last object copy wrote, so Paste pastes those objects.
+        #[cfg(target_arch = "wasm32")]
+        if self.session.text_clipboard.is_none()
+            && self.session.clipboard.is_some()
+            && let Some(copied) = &self.object_clip_text
+            && params.get("text").and_then(Value::as_str).is_some_and(|t| t.replace("\r\n", "\n") == copied.replace("\r\n", "\n"))
+            && let Some(o) = params.as_object_mut()
+        {
+            o.remove("text");
+        }
         // SVG under its own type beats the text beside it: it pastes as paths (the markup takes the
         // text's place). One wait covers all of Paste's clipboard reads.
         let left = || CLIPBOARD_WAIT.saturating_sub(started.elapsed());
@@ -97,14 +107,23 @@ impl DesignApp {
         }
         // A copy still being made is replaced by this one.
         self.copying = None;
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.object_clip_text = None;
+        }
         if let Some(text) = copied.get("text").and_then(Value::as_str) {
             self.write_clipboard(ClipboardFormats { text: Some(text.to_string()), ..Default::default() });
             return;
         }
         let Some(objects) = designcraft_engine::cmd::copied_objects(&self.session) else { return };
-        // The web has no threads, and its clipboard takes text only.
+        // The web has no threads, and its clipboard takes text only. Objects without text leave
+        // U+FFFC (object replacement character), which Paste reads back as the copied objects.
         #[cfg(target_arch = "wasm32")]
-        self.write_clipboard(ClipboardFormats { text: objects.text(), ..Default::default() });
+        {
+            let text = objects.text().unwrap_or_else(|| '\u{FFFC}'.to_string());
+            self.object_clip_text = Some(text.clone());
+            self.write_clipboard(ClipboardFormats { text: Some(text), ..Default::default() });
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let (send, made) = std::sync::mpsc::channel();

@@ -345,6 +345,11 @@ pub struct DesignApp {
     /// The clipboard formats of the last object copy, being made on a worker thread; they are
     /// written when they arrive ([`DesignApp::poll_copy`]).
     copying: Option<std::sync::mpsc::Receiver<designcraft_engine::cmd::ClipboardFormats>>,
+    /// Web only: the text the last object copy put on the browser clipboard, which has no owner
+    /// signal. Paste with exactly this text pastes the copied objects. Stands in until the shared
+    /// clipboard covers the web.
+    #[cfg(target_arch = "wasm32")]
+    object_clip_text: Option<String>,
     /// The marked text the system IME last sent (`None` once it commits or clears). When the
     /// composition ends some other way (a click, a tool switch), the IME is told to drop it.
     pub(crate) ime_marked: Option<String>,

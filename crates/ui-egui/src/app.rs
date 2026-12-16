@@ -180,6 +180,8 @@ impl DesignApp {
             egui_ctx: None,
             in_control: false,
             copying: None,
+            #[cfg(target_arch = "wasm32")]
+            object_clip_text: None,
             ime_marked: None,
             input_source: None,
             ime_discard: false,
