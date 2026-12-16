@@ -13,6 +13,7 @@
 //! ([`crate::reuse`]).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use designcraft_doc::numbering::NumberStarts;
@@ -135,6 +136,10 @@ pub struct Cache {
     /// Text wrap outlines to edit ([`Cache::wrap_edit_path`]), by item and wrap: those of the items
     /// still in the document (outdated ones are dropped when the map is full).
     wrap_paths: Mutex<HashMap<(ItemId, bool), WrapPathEntry>>,
+    /// The size `wrap_paths` may reach before the next scan for outdated outlines: twice what the
+    /// last scan kept (at least [`MAX_WRAP_PATHS`]), so a selection of many live items doesn't
+    /// rescan on every new key.
+    wrap_prune_at: AtomicUsize,
 }
 
 /// A text wrap outline to edit, with what it was made from: the item's allocation (held, so it
@@ -304,10 +309,11 @@ impl Cache {
         }
         let path = crate::wrap_edit_path(doc, item, parent_xf, content).map(Arc::new);
         let mut g = self.wrap_paths.lock().unwrap_or_else(PoisonError::into_inner);
-        if g.len() >= MAX_WRAP_PATHS && !g.contains_key(&key) {
+        if g.len() >= MAX_WRAP_PATHS.max(self.wrap_prune_at.load(Ordering::Relaxed)) && !g.contains_key(&key) {
             // Drop the outlines of items that are gone or edited since; those of the items still
             // there stay, however many are selected.
             g.retain(|(id, _), e| doc.find(*id).and_then(|l| item_arc(doc, &l)).is_some_and(|it| Arc::ptr_eq(it, &e.item)));
+            self.wrap_prune_at.store(g.len().saturating_mul(2), Ordering::Relaxed);
         }
         g.insert(key, WrapPathEntry { item: Arc::clone(item), parent, outlines, path: path.clone() });
         path
