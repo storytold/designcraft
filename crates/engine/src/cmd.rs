@@ -74,6 +74,7 @@ mod thread;
 pub(crate) mod toc;
 mod transitions;
 mod variables;
+mod wrap_path;
 mod xml;
 mod xref;
 
@@ -217,6 +218,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(editorial::specs());
         v.extend(object::specs());
         v.extend(anchors::specs());
+        v.extend(wrap_path::specs());
         v.extend(articles::specs());
         v.extend(paths::specs());
         v.extend(flex::specs());
