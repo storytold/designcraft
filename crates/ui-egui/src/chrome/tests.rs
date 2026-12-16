@@ -771,6 +771,13 @@ fn the_paragraph_control_panel_has_direction_buttons_under_rtl_features() {
     h.state_mut().app.run("prefs.set", serde_json::json!({"rtlFeatures": false})).unwrap();
     h.run_steps(3);
     assert!(has(&h, "Right-to-Left Paragraph Direction"), "shown for a right-to-left paragraph");
+    // A left-to-right paragraph that holds Arabic text shows them too: that is where someone typing it looks.
+    let app = &mut h.state_mut().app;
+    let g = app.run("frame.create", serde_json::json!({"rect": [72, 320, 400, 500], "content": "text", "text": "الحمد لله."})).unwrap();
+    app.run("text.select", serde_json::json!({"story": g["story"], "anchor": 0, "focus": 2})).unwrap();
+    assert_eq!(crate::panels::text_attrs(app).unwrap()["para"]["direction"], "leftToRight");
+    h.run_steps(3);
+    assert!(has(&h, "Right-to-Left Paragraph Direction"), "shown for a paragraph with Arabic text");
 }
 
 /// The course's chapter 21: the ¶ Control panel has InDesign's Bulleted and Numbered List

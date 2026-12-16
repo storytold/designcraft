@@ -299,7 +299,9 @@ struct Within {
 
 /// Import IDML `bytes`, linking each graphic to the file it was read from. With `defer_proxies`
 /// a linked graphic's proxy is left for the links worker (`pending`), so a package with many
-/// large images opens without decoding each of them first; else it is made here. Glyph bullets
+/// large images opens without decoding each of them first; else it is made here. A graphic whose
+/// package preview shows only part of the image keeps its proxy made here even with
+/// `defer_proxies`, since the preview stands in only when no proxy can be made. Glyph bullets
 /// are looked up in the fonts of `font_scope` too (0: the shared fonts only).
 fn import_within(
     bytes: &[u8],
@@ -1088,6 +1090,57 @@ mod tests {
         assert_eq!(linked_with(png(2048, 1024)).0, (1024, 512), "made again within the limits");
         assert_eq!(linked_with(png(100, 100)).0, (400, 200), "a crop of the image: made from the file");
         assert_eq!(linked_with(b"not an image".to_vec()).0, (400, 200), "undecodable: made from the file");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// With the proxies left for the links worker, a graphic's own preview decides what is left:
+    /// none when a preview shows the whole image, and none when it shows only part of it (its
+    /// proxy is made then, since the preview stands in only when no proxy can be made). Placements
+    /// of one page of a file share one piece of work; another page of it is its own.
+    #[test]
+    fn deferred_proxies_follow_the_preview_and_share_a_page() {
+        let dir = std::env::temp_dir().join(format!("dc-idml-deferred-previews-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("photo.png");
+        let png = |width: u32, height: u32| designcraft_render::Rendered { width, height, pixels: vec![255; (width * height * 4) as usize] }.to_png();
+        let original = png(400, 200);
+        std::fs::write(&path, &original).unwrap();
+        let graphic = |preview: Option<Vec<u8>>, page: u32| designcraft_doc::Asset {
+            name: "photo.png".into(),
+            mime: "image/png".into(),
+            link: Some(path.to_str().unwrap().into()),
+            data: designcraft_doc::AssetData::embedded(original.clone()),
+            pixels: Some((400, 200)),
+            page,
+            proxy: preview.map(|p| designcraft_doc::Proxy {
+                mime: "image/png".into(),
+                pixels: (1, 1),
+                data: designcraft_doc::AssetData::embedded(p),
+            }),
+            ..Default::default()
+        };
+        let link = |mut a: designcraft_doc::Asset, existing, pending: &std::cell::RefCell<Vec<super::super::native_links::Pending>>| {
+            let known = link_read_file_with(&mut a, None, existing, true, Some(pending));
+            (a, known.unwrap())
+        };
+
+        let pending = std::cell::RefCell::new(Vec::new());
+        let (whole, _) = link(graphic(Some(png(100, 50)), 0), None, &pending);
+        assert!(pending.borrow().is_empty(), "a preview of the whole image stands in: nothing is left");
+        assert_eq!(whole.proxy.map(|p| p.pixels), Some((100, 50)));
+
+        let (partial, _) = link(graphic(Some(png(100, 100)), 0), None, &pending);
+        assert!(pending.borrow().is_empty(), "a partial preview leaves nothing to the worker");
+        assert_eq!(partial.proxy.map(|p| p.pixels), Some((400, 200)), "its proxy is made from the file during the import");
+
+        let (first, (data, hash)) = link(graphic(None, 0), None, &pending);
+        assert!(first.proxy.is_none());
+        assert_eq!(pending.borrow().len(), 1, "no preview: the proxy is left for the worker");
+        let shared = Some((data.key(), hash));
+        let (_, _) = link(graphic(None, 0), shared.clone(), &pending);
+        assert_eq!(pending.borrow().len(), 1, "two placements of one page share one piece of work");
+        let (_, _) = link(graphic(None, 1), shared, &pending);
+        assert_eq!(pending.borrow().len(), 2, "another page of the file has its own");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

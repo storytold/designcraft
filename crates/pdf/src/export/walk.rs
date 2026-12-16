@@ -10,32 +10,9 @@ impl Exporter<'_> {
         self.composed.entry((sid, page)).or_insert_with(|| cache.get(doc, sid, page)).clone()
     }
 
-    /// The parent pages' items on `layer` shown on page `pi` of spread `si`: the parent's bases
-    /// first, then the parent.
-    fn parent_items(&mut self, s: &mut Surface, si: usize, pi: usize, layer: &designcraft_doc::Layer, first: usize) {
-        for (xf, it) in shown_parent_items(self.doc, si, pi) {
-            if it.layer == layer.id {
-                self.top_item(s, it, xf, Some(first + pi), true);
-            }
-        }
-    }
-
     pub(super) fn spread(&mut self, s: &mut Surface, si: usize) {
-        let doc = self.doc;
-        let Some(sp) = doc.spreads.get(si) else { return };
-        let first = doc.first_page_of_spread(si);
-        for layer in doc.layers.iter().rev() {
-            if !layer_exported(layer) {
-                continue;
-            }
-            for pi in 0..sp.pages.len() {
-                self.parent_items(s, si, pi, layer, first);
-            }
-            for it in &sp.items {
-                if it.layer == layer.id {
-                    self.top_item(s, it, Affine::IDENTITY, None, false);
-                }
-            }
+        for (xf, it, page) in spread_items(self.doc, si) {
+            self.top_item(s, it, xf, page, page.is_some());
         }
     }
 
@@ -335,10 +312,7 @@ impl Exporter<'_> {
         if !item_exported(it) {
             return;
         }
-        let ds = &it.effects.drop_shadow;
-        let grow = it.stroke.extent() + 2.0 + if ds.on { ds.distance.abs() + ds.size.abs() } else { 0.0 };
-        let vb = parent.transform_rect_bbox(it.bounds()).inflate(grow, grow);
-        if !rects_overlap(vb, self.clip) {
+        if !reaches(it, parent, self.clip) {
             return;
         }
         let xf = parent * it.xf;
@@ -469,7 +443,7 @@ impl Exporter<'_> {
         let mut drawn = false;
         match &it.content {
             Content::Graphic(g) => {
-                let g = &if it.media.is_some() { it.drawn_graphic(&self.doc.assets).unwrap_or_else(|| g.clone()) } else { g.clone() };
+                let g = &drawn_graphic(it, g, self.doc);
                 if let Some(p) = path {
                     s.push_clip_path(p, &FillRule::NonZero);
                     // An explicit all-on choice is `Some(&[])`, not the file's defaults: passing
@@ -576,27 +550,132 @@ impl Exporter<'_> {
             }
             _ => Vec::new(),
         };
-        let mut pending = vec![(ft, xf, true)];
-        while let Some((frame, transform, own)) = pending.pop() {
-            for object in &frame.objects {
-                // Objects in footnotes and cells have no anchor in `story`.
-                let at = marks.get(object.index).filter(|_| own).map(|&b| (story, b));
-                let outer = std::mem::replace(&mut self.tag_anchor, at);
-                self.item(s, &object.object.item, transform * Affine::translate(object.origin.to_vec2()), page);
-                self.tag_anchor = outer;
+        for (object, transform, index) in anchored_objects(ft, xf) {
+            // Objects in footnotes and cells have no anchor in `story`.
+            let at = index.and_then(|i| marks.get(i)).map(|&b| (story, b));
+            let outer = std::mem::replace(&mut self.tag_anchor, at);
+            self.item(s, object, transform, page);
+            self.tag_anchor = outer;
+        }
+    }
+
+    /// The widest width (points) at which the export draws each asset on `views` (each a spread
+    /// and the area of it a sheet shows): the items [`Exporter::spread`] draws there, through the
+    /// same layer, visibility, state, parent-page and culling rules, with objects anchored in
+    /// text under their host frame's transform and a media frame as its poster. The width is the
+    /// length of the image's transformed x axis, so a graphic scaled unevenly counts its
+    /// horizontal scale.
+    pub(super) fn drawn_widths(&mut self, views: &[(usize, Rect)]) -> HashMap<AssetId, f64> {
+        let mut out = HashMap::new();
+        let mut stack = Vec::new();
+        for &(si, clip) in views {
+            for (xf, it, page) in spread_items(self.doc, si) {
+                self.measure(it, xf, page, clip, &mut stack, &mut out);
             }
-            for note in &frame.notes {
-                if let Some(frame) = note.text.frames.first() {
-                    pending.push((frame, transform * Affine::translate(note.origin.to_vec2()), false));
+        }
+        out
+    }
+
+    /// [`Exporter::drawn_widths`] for `it` under `parent`, as [`Exporter::item`] draws it.
+    fn measure(
+        &mut self,
+        it: &Item,
+        parent: Affine,
+        page: Option<usize>,
+        clip: Rect,
+        stack: &mut Vec<designcraft_doc::ItemId>,
+        out: &mut HashMap<AssetId, f64>,
+    ) {
+        if stack.len() >= 64 || stack.contains(&it.id) || !item_exported(it) || !reaches(it, parent, clip) {
+            return;
+        }
+        stack.push(it.id);
+        let xf = parent * it.xf;
+        if !it.children().is_empty() {
+            for child in drawn_children(it) {
+                self.measure(child, xf, page, clip, stack, out);
+            }
+        } else {
+            match &it.content {
+                Content::Graphic(g) => {
+                    let g = drawn_graphic(it, g, self.doc);
+                    let [a, b, ..] = (xf * g.xf).as_coeffs();
+                    let w = g.size.0 * a.hypot(b);
+                    if w.is_finite() && w > 0.0 {
+                        out.entry(g.asset).and_modify(|v: &mut f64| *v = v.max(w)).or_insert(w);
+                    }
                 }
+                Content::Text(tfr) => {
+                    let cs = self.composed(tfr.story, page);
+                    if let Some(ft) = cs.frame(it.id) {
+                        for (object, transform, _) in anchored_objects(ft, xf * self.doc.text_local(it)) {
+                            self.measure(object, transform, page, clip, stack, out);
+                        }
+                    }
+                }
+                _ => {}
             }
-            for cell in frame.tables.iter().flat_map(|t| &t.cells) {
-                if let Some(frame) = cell.text.frames.first() {
-                    pending.push((frame, transform * Affine::translate(cell.origin.to_vec2()), false));
+        }
+        stack.pop();
+    }
+}
+
+/// The top-level items the export draws on spread `si`, back to front, each with its parent's
+/// transform and, for a parent page's item, the page it shows on: for each exported layer, the
+/// parent pages' items of each page, then the spread's own items.
+fn spread_items(doc: &Document, si: usize) -> Vec<(Affine, &Item, Option<usize>)> {
+    let Some(sp) = doc.spreads.get(si) else { return Vec::new() };
+    let first = doc.first_page_of_spread(si);
+    let parents: Vec<_> = (0..sp.pages.len()).map(|pi| shown_parent_items(doc, si, pi)).collect();
+    let mut out = Vec::new();
+    for layer in doc.layers.iter().rev().filter(|l| layer_exported(l)) {
+        for (pi, items) in parents.iter().enumerate() {
+            for &(xf, it) in items {
+                if it.layer == layer.id {
+                    out.push((xf, &**it, Some(first + pi)));
                 }
             }
         }
+        out.extend(sp.items.iter().filter(|it| it.layer == layer.id).map(|it| (Affine::IDENTITY, &**it, None)));
     }
+    out
+}
+
+/// Whether `it` under `parent`, with its stroke and drop shadow, reaches into `clip`: the export
+/// leaves out an item that doesn't.
+fn reaches(it: &Item, parent: Affine, clip: Rect) -> bool {
+    let ds = &it.effects.drop_shadow;
+    let grow = it.stroke.extent() + 2.0 + if ds.on { ds.distance.abs() + ds.size.abs() } else { 0.0 };
+    rects_overlap(parent.transform_rect_bbox(it.bounds()).inflate(grow, grow), clip)
+}
+
+/// The graphic the export draws for `it`'s graphic `g`: a media frame's poster, else `g`.
+fn drawn_graphic(it: &Item, g: &designcraft_doc::Graphic, doc: &Document) -> designcraft_doc::Graphic {
+    if it.media.is_some() { it.drawn_graphic(&doc.assets).unwrap_or_else(|| g.clone()) } else { g.clone() }
+}
+
+/// The objects anchored in `ft` and in its footnotes' and table cells' text, each with its
+/// parent's transform (`xf`: `ft`'s text space → spread) and, for one anchored in `ft`'s own
+/// story, its index among the story's objects.
+fn anchored_objects(ft: &designcraft_compose::FrameText, xf: Affine) -> Vec<(&Item, Affine, Option<usize>)> {
+    let mut out = Vec::new();
+    let mut pending = vec![(ft, xf, true)];
+    while let Some((frame, transform, own)) = pending.pop() {
+        for object in &frame.objects {
+            out.push((&object.object.item, transform * Affine::translate(object.origin.to_vec2()), own.then_some(object.index)));
+        }
+        for note in &frame.notes {
+            if let Some(frame) = note.text.frames.first() {
+                pending.push((frame, transform * Affine::translate(note.origin.to_vec2()), false));
+            }
+        }
+        for cell in frame.tables.iter().flat_map(|t| &t.cells) {
+            if let Some(frame) = cell.text.frames.first() {
+                pending.push((frame, transform * Affine::translate(cell.origin.to_vec2()), false));
+            }
+        }
+    }
+    out
 }
 
 #[derive(PartialEq, Eq)]

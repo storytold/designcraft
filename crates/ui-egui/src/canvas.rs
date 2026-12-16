@@ -18,7 +18,7 @@ mod caret;
 mod column_guides;
 mod frames;
 mod guides;
-mod hidden_marks;
+pub(crate) mod hidden_marks;
 mod ime;
 mod input;
 mod page_decor;

@@ -12,9 +12,9 @@
 //! first whose hash is the recorded one is the file, and its time is kept with the asset; when
 //! none matches the link is Modified and the file's bytes are never used.
 //!
-//! Graphics placed from files link to them at once. The same thread makes their proxies and
-//! any deferred content hashes ([`prepare`]), and hashes linked files that an open found by size
-//! and time and that have no hash yet. A save makes missing proxies ([`with_proxies`]), never a hash.
+//! Graphics placed from files, and those of an opened IDML or INDD package, link to their files
+//! at once. The same thread makes their proxies and any deferred content hashes ([`prepare`]),
+//! and hashes linked files that an open found by size and time and that have no hash yet. A save makes missing proxies ([`with_proxies`]), never a hash.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -122,7 +122,14 @@ enum Work {
     /// embedded `bytes`) with the embedded bytes of a document saved before linked storage.
     Migrate { asset: AssetId, key: SourceKey, bytes: Arc<Vec<u8>>, source: LinkedSource, page: u32 },
     /// Hash placed graphics that lack a `hash`, and make their proxy of `page` when requested.
-    Prepare { key: SourceKey, bytes: PendingBytes, hash: Option<String>, page: u32, proxy: bool },
+    Prepare {
+        key: SourceKey,
+        #[cfg(not(target_arch = "wasm32"))]
+        bytes: PendingBytes,
+        hash: Option<String>,
+        page: u32,
+        proxy: bool,
+    },
 }
 
 /// What a [`Work`] found. `key` is the asset's bytes' key when the check started: a result for
@@ -155,11 +162,13 @@ enum Outcome {
     Prepared { key: SourceKey, hash: String, proxy: Option<designcraft_render::proxy::ProxyImage>, page: u32 },
 }
 
-/// A graphic placed from a file with preparation left ([`super::links::give_placed`]);
-/// [`prepare`] makes the proxy and any deferred hash in the background.
+/// A graphic placed from a file ([`super::links::give_placed`]) or read from an opened package
+/// ([`super::links::link_to_file_deferred`]) with preparation left; [`prepare`] makes the proxy
+/// and any deferred hash in the background.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) struct Pending {
     key: SourceKey,
+    #[cfg(not(target_arch = "wasm32"))]
     bytes: PendingBytes,
     hash: Option<String>,
     page: u32,
@@ -167,7 +176,7 @@ pub(crate) struct Pending {
 }
 
 /// The bytes a [`Pending`] work is made from.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg(not(target_arch = "wasm32"))]
 enum PendingBytes {
     /// Held until the work is done.
     Held(Arc<Vec<u8>>),
@@ -176,19 +185,21 @@ enum PendingBytes {
     Load(designcraft_doc::AssetData),
 }
 
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 impl Pending {
     /// The work for `a`, linked with `bytes` just read from its file. Video and sound get no proxy.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn of(a: &Asset, bytes: Arc<Vec<u8>>) -> Self {
         Pending { key: a.data.key(), bytes: PendingBytes::Held(bytes), hash: a.link_hash.clone(), page: a.page, proxy: !media(a) }
     }
 
     /// The work for `a`, linked to its file, whose bytes the worker loads ([`PendingBytes::Load`]).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn loading(a: &Asset) -> Self {
         Pending { key: a.data.key(), bytes: PendingBytes::Load(a.data.clone()), hash: a.link_hash.clone(), page: a.page, proxy: !media(a) }
     }
 
     /// Whether `other` makes the same results: the same bytes, the same page's proxy.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn same_as(&self, other: &Pending) -> bool {
         self.key == other.key && self.page == other.page
     }
@@ -378,8 +389,8 @@ fn spawn(work: Vec<Work>, results: Vec<Outcome>) -> Arc<JobHandle> {
     Arc::new(JobHandle(job))
 }
 
-/// Have the content hash and proxy of graphics just placed into `st`'s document made in the
-/// background, in the order given; [`Session::poll_link_checks`] adds them when they are in.
+/// Have the content hash and proxy of graphics just placed into, or opened as, `st`'s document
+/// made in the background, in the order given; [`Session::poll_link_checks`] adds them when they are in.
 pub(crate) fn prepare(st: &mut DocState, pending: Vec<Pending>) {
     if pending.is_empty() {
         return;
@@ -500,7 +511,10 @@ fn check(work: Work, cancel: &AtomicBool) -> Option<Outcome> {
                 // Only this graphic goes without: `None` would end the job.
                 PendingBytes::Load(data) => match data.load() {
                     Ok(bytes) => bytes,
-                    Err(_) => return Some(Outcome::Unreadable),
+                    Err(e) => {
+                        log::warn!("making the proxy of a linked file: its bytes could not be loaded: {e}");
+                        return Some(Outcome::Unreadable);
+                    }
                 },
             };
             let hash = hash.or_else(|| hash_bytes(&bytes, cancel))?;

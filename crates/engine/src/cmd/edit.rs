@@ -296,6 +296,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 (st.uid, label, e)
             };
             s.guard_record_undo(uid, undo_entry);
+            // The restored selection may hold a graphic the Free Transform tool can't work on.
+            if s.tool_id() == "freeTransform" {
+                s.free_transform_frame();
+            }
             // Pending typing overrides belong to the current edit state, not a restored snapshot.
             s.typing_format = None;
             Ok(json!({"undone": label}))
@@ -320,6 +324,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 (st.uid, label, e)
             };
             s.guard_record_redo(uid, redo_entry);
+            if s.tool_id() == "freeTransform" {
+                s.free_transform_frame();
+            }
             s.typing_format = None;
             Ok(json!({"redone": label}))
         }),

@@ -453,3 +453,37 @@ fn a_page_proxy_goes_only_to_the_graphics_of_that_page() {
     assert!(asset(&s, first).proxy.is_none(), "page 1's proxy doesn't stand for page 0");
     assert!(asset(&s, second).proxy.is_some());
 }
+
+/// A graphic of `file` linked as an opened package links it, with no bytes in memory and no proxy.
+fn linked_without_bytes(s: &mut Session, file: &Path) -> AssetId {
+    crate::asset_io::install();
+    let id = place(s, &png(1));
+    link_to(s, id, file, true);
+    let st = s.doc_mut().unwrap();
+    let a = Arc::make_mut(Arc::make_mut(&mut st.doc).assets.get_mut(&id).unwrap());
+    a.proxy = None;
+    a.data.evict();
+    id
+}
+
+/// The links worker loads a deferred graphic's bytes itself, from the file once the store no
+/// longer keeps them; a file it can't load costs that graphic its proxy and no more.
+#[test]
+fn the_worker_loads_the_bytes_of_a_deferred_graphic_and_goes_on_without_one_it_cannot() {
+    let dir = Dir::new("deferred-load");
+    let (gone, kept) = (dir.0.join("links/gone.png"), dir.0.join("links/kept.png"));
+    std::fs::write(&gone, png(10)).unwrap();
+    std::fs::write(&kept, png(20)).unwrap();
+    age(&gone, 100);
+    age(&kept, 100);
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let (lost, found) = (linked_without_bytes(&mut s, &gone), linked_without_bytes(&mut s, &kept));
+    std::fs::remove_file(&gone).unwrap();
+    let st = s.doc_mut().unwrap();
+    let work = [lost, found].map(|id| super::Pending::loading(&st.doc.assets[&id]));
+    super::prepare(st, work.into());
+    wait(&mut s);
+    assert!(asset(&s, lost).proxy.is_none(), "a file that can't be loaded leaves its graphic without a proxy");
+    assert!(asset(&s, found).proxy.is_some(), "the graphic after it is still made");
+}

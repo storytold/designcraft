@@ -523,6 +523,7 @@ fn main() -> std::process::ExitCode {
             Err(e) => log::warn!("no log file: {e}"),
         }
     }
+    designcraft_engine::cmd::spelling::use_settings_dictionaries(profile::config_dir());
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(designcraft_ui_egui::channel::name())

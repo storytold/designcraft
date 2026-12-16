@@ -643,6 +643,12 @@ impl DesignApp {
         if !self.session.active().is_some_and(|st| st.links.checking()) && self.waiting_save.is_none() {
             return;
         }
+        // An opened package's proxies can take a minute: what the checks find, a waiting save
+        // and its Esc (the IME's while it composes) wait until the composition has ended.
+        if self.session.tool_composing() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(400));
+            return;
+        }
         let Ok(progress) = self.session.execute("links.progress", &json!({})) else { return };
         if let Some(notice) = progress["notice"].as_str() {
             self.status(notice.to_string());

@@ -12,15 +12,20 @@ const MIN_EM: f32 = 12.0;
 /// The largest em a mark is drawn at, in screen pixels. The glyph atlas drops a glyph bitmap over
 /// 1024 px, so a bigger mark (zoomed far in on large text) would stop being drawn.
 const MAX_EM: f32 = 200.0;
-/// The hidden-character fonts: the same shapes at four stroke weights, for the mark sizes (px) they
-/// are designed for. A mark uses the weight nearest its size, so strokes stay about 1.75 px wide
-/// (not 1 px) at the sizes the weights are designed for. The font's ascent is 0.8 em.
-const WEIGHT_SIZES: [f32; 4] = [37.0, 26.0, 18.0, 12.0];
+/// The hidden-character fonts: the same shapes at three stroke weights (the files numbered 1, 3
+/// and 4; the outlines of a second weight would be those of weight 1). A mark uses the first
+/// weight whose smallest size (px) is at most its size: weight 1 from 31.5 px, weight 3 from 15 px,
+/// weight 4 below. Strokes are about 1 px wide at the sizes the weights are designed for (37, 18
+/// and 12 px), a little under for the thinnest marks, and grow to about 1.5 px for weight 3 at
+/// 31 px. The font's ascent is 0.8 em.
+const WEIGHT_MIN_SIZES: [f32; 3] = [31.5, 15.0, 0.0];
+/// The number in the name of each weight's font file.
+const WEIGHT_FILES: [usize; 3] = [1, 3, 4];
 const ASCENT_EM: f32 = 0.8;
 
 /// The egui family of weight `i` (0 is the lightest).
 pub(crate) fn weight_family(i: usize) -> FontFamily {
-    FontFamily::Name(format!("hidden{}", i + 1).into())
+    FontFamily::Name(format!("hidden{}", WEIGHT_FILES[i]).into())
 }
 
 /// The font glyph for `kind` and the advance it is designed for, in ems. Marks the font lacks
@@ -169,10 +174,10 @@ pub(super) fn paint(painter: &egui::Painter, m: &ScreenMark) {
     }
 }
 
-/// Draw glyph `ch` of the weight nearest size `s`. A glyph with an advance is centred on the
+/// Draw glyph `ch` of the weight for size `s`. A glyph with an advance is centred on the
 /// mark's advance; the others start at the mark's start.
 fn paint_glyph(painter: &egui::Painter, m: &ScreenMark, ch: char, design_adv: f32, s: f32) {
-    let weight = (0..WEIGHT_SIZES.len()).min_by(|&a, &b| (WEIGHT_SIZES[a] - s).abs().total_cmp(&(WEIGHT_SIZES[b] - s).abs())).unwrap_or(0);
+    let weight = WEIGHT_MIN_SIZES.iter().position(|&min| s >= min).unwrap_or(WEIGHT_MIN_SIZES.len() - 1);
     let galley = painter.layout_no_wrap(ch.to_string(), FontId::new(s, weight_family(weight)), m.color);
     let design_px = design_adv * s;
     let origin = if design_px <= 0.0 { m.start } else { m.mid() - m.along * (design_px / 2.0) };
@@ -180,4 +185,20 @@ fn paint_glyph(painter: &egui::Painter, m: &ScreenMark, ch: char, design_adv: f3
     let top_left = origin + m.up * (ASCENT_EM * s);
     let angle = m.along.y.atan2(m.along.x);
     painter.add(egui::epaint::TextShape::new(top_left, galley, m.color).with_angle(angle));
+}
+
+/// Draw the mark `kind` centred in `cell`, upright, as the canvas draws it (the Special Characters panel).
+pub(crate) fn paint_sample(painter: &egui::Painter, cell: egui::Rect, kind: &MarkKind, color: Color32) {
+    let em = cell.height() * 0.62;
+    // Marks with an advance are centred on it; point marks start at the centre, a little left of it.
+    let adv = match kind {
+        MarkKind::HyphenBar => 0.5,
+        MarkKind::Pilcrow => 0.0,
+        k => glyph_for(k).map_or(0.0, |(_, a)| a),
+    };
+    let x = cell.center().x - if adv > 0.0 { adv * em / 2.0 } else { 0.15 * em };
+    let baseline = cell.center().y + 0.3 * em;
+    let mark = HiddenMark { kind: kind.clone(), x: 0.0, adv: f64::from(adv * em), baseline: 0.0, em: f64::from(em), byte: 0 };
+    let screen = ScreenMark::new(mark, color, |u, v| Pos2::new(x + u as f32, baseline + v as f32));
+    paint(painter, &screen);
 }

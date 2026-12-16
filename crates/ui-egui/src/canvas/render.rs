@@ -168,7 +168,7 @@ pub(super) fn render_texture(app: &mut DesignApp, ctx: &egui::Context, rect: Rec
         && done.token == tok
     {
         upload(app, ctx, done.image);
-        app.canvas.shown = Some(shown);
+        app.canvas.shown = Some(crate::Shown { images_pending: done.images_pending, ..shown });
         app.canvas.shown_doc = app.canvas.pending_doc.take();
         app.canvas.pending = None;
         app.perf.render_ms = done.ms;
@@ -185,6 +185,7 @@ pub(super) fn render_texture(app: &mut DesignApp, ctx: &egui::Context, rect: Rec
     let max_side = ctx.input(|i| i.max_texture_side) as f32 / ppp as f32;
     let (ow, oh) =
         ((rect.width() * 0.25).min((max_side - rect.width()) / 2.0).max(0.0), (rect.height() * 0.25).min((max_side - rect.height()) / 2.0).max(0.0));
+    let links = designcraft_doc::asset_data::link_generation();
     let want = |origin: Point| crate::Shown {
         doc: doc_key,
         editing_parents,
@@ -192,15 +193,22 @@ pub(super) fn render_texture(app: &mut DesignApp, ctx: &egui::Context, rect: Rec
         zoom: xf.zoom,
         size: (rect.width() + 2.0 * ow, rect.height() + 2.0 * oh),
         images,
+        images_pending: false,
+        links,
     };
     let target = want(xf.origin);
     // Does the current texture cover the viewport at this zoom and document state?
     let covers = |s: &crate::Shown| {
-        s.doc == doc_key && s.editing_parents == editing_parents && s.images == images && (s.zoom - xf.zoom).abs() < 1e-9 && {
-            let x0 = (xf.origin.x - s.origin.x) * s.zoom;
-            let y0 = (xf.origin.y - s.origin.y) * s.zoom;
-            x0 >= -0.5 && y0 >= -0.5 && x0 + rect.width() as f64 <= s.size.0 as f64 + 0.5 && y0 + rect.height() as f64 <= s.size.1 as f64 + 0.5
-        }
+        s.doc == doc_key
+            && s.editing_parents == editing_parents
+            && (s.images == images || !s.images_pending)
+            && s.links == links
+            && (s.zoom - xf.zoom).abs() < 1e-9
+            && {
+                let x0 = (xf.origin.x - s.origin.x) * s.zoom;
+                let y0 = (xf.origin.y - s.origin.y) * s.zoom;
+                x0 >= -0.5 && y0 >= -0.5 && x0 + rect.width() as f64 <= s.size.0 as f64 + 0.5 && y0 + rect.height() as f64 <= s.size.1 as f64 + 0.5
+            }
     };
     // Text just selected: the highlight needs the canvas's pixels (see `upload`), so the view is
     // rendered again, on the worker, to keep a copy.
@@ -232,7 +240,7 @@ pub(super) fn render_texture(app: &mut DesignApp, ctx: &egui::Context, rect: Rec
     #[cfg(target_arch = "wasm32")]
     let has_worker = false;
     // An edit with the view unchanged: repaint just the regions it changed.
-    if doc_changed && zoom_same && patch_texture(app, layout, ppp, doc_key, preview) {
+    if doc_changed && zoom_same && patch_texture(app, layout, ppp, doc_key, preview, images) {
         return;
     }
     // A mode switch changes every spread's meaning, even if the document has no damage.
@@ -242,7 +250,7 @@ pub(super) fn render_texture(app: &mut DesignApp, ctx: &egui::Context, rect: Rec
         let Some((doc, placed, w, h, view, opts)) = job(app) else { return };
         let img = app.canvas.renderer.render(&doc, &app.session.cache, &placed, (w, h), view, &opts);
         upload(app, ctx, img);
-        app.canvas.shown = Some(target);
+        app.canvas.shown = Some(crate::Shown { images_pending: app.canvas.renderer.images_pending(), ..target });
         app.canvas.shown_doc = Some(doc);
         app.canvas.pending = None;
         app.canvas.pending_doc = None;
@@ -274,7 +282,7 @@ pub(super) fn render_texture(app: &mut DesignApp, ctx: &egui::Context, rect: Rec
 
 /// Repaint only the damaged regions of the current texture after an edit (typing, nudging).
 /// Returns false when a full render is needed (view moved, too much changed, or damage unknown).
-fn patch_texture(app: &mut DesignApp, layout: &CanvasLayout, ppp: f64, doc_key: (u64, u64, u64, bool), preview: bool) -> bool {
+fn patch_texture(app: &mut DesignApp, layout: &CanvasLayout, ppp: f64, doc_key: (u64, u64, u64, bool), preview: bool, images: u64) -> bool {
     let (Some(sh), Some(old), Some(st)) = (app.canvas.shown, app.canvas.shown_doc.clone(), app.session.active()) else { return false };
     if sh.doc.0 != doc_key.0 || sh.doc.3 != doc_key.3 || sh.editing_parents != st.editing_parents {
         return false;
@@ -299,19 +307,22 @@ fn patch_texture(app: &mut DesignApp, layout: &CanvasLayout, ppp: f64, doc_key: 
         let y1 = ((c.y1 - sh.origin.y) * k).ceil() as i64 + 1;
         px = Some(px.map_or((x0, y0, x1, y1), |p| (p.0.min(x0), p.1.min(y0), p.2.max(x1), p.3.max(y1))));
     }
-    let done = |app: &mut DesignApp| {
-        app.canvas.shown = Some(crate::Shown { doc: doc_key, ..sh });
+    // The regions not repainted still show what the last render drew. A texture with every image
+    // drawn takes the generation now, so only decodes after the patch render it again.
+    let done = |app: &mut DesignApp, patched_pending: bool| {
+        let images = if sh.images_pending { sh.images } else { images };
+        app.canvas.shown = Some(crate::Shown { doc: doc_key, images, images_pending: sh.images_pending || patched_pending, ..sh });
         app.canvas.shown_doc = Some(new.clone());
         // A background render of the old document must not overwrite this.
         app.canvas.pending = None;
         app.canvas.pending_doc = None;
     };
     let Some((x0, y0, x1, y1)) = px.map(|p| (p.0.max(0), p.1.max(0), p.2.min(tw), p.3.min(th))) else {
-        done(app);
+        done(app, false);
         return true;
     };
     if x1 <= x0 || y1 <= y0 {
-        done(app);
+        done(app, false);
         return true;
     }
     // Big changes: a full render costs about the same.
@@ -344,7 +355,7 @@ fn patch_texture(app: &mut DesignApp, layout: &CanvasLayout, ppp: f64, doc_key: 
         }
         app.canvas.pixels_generation += 1;
     }
-    done(app);
+    done(app, app.canvas.patcher.images_pending());
     app.canvas.patches += 1;
     app.perf.render_ms = crate::now_ms() - t0;
     true

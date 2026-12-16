@@ -193,6 +193,9 @@ fn draw_page_guides(
     }
 }
 
+/// How far a vertical spread guide reaches above and below its spread, in points.
+pub(super) const SPREAD_GUIDE_OVERHANG: f64 = 36.0;
+
 /// One guide as a line: across the pasteboard for a spread guide, across its page otherwise.
 fn draw_guide(cx: &GuideCtx, pr: DRect, g: &designcraft_doc::Guide, selected: bool) {
     let GuideCtx { painter, xf, doc, slot, sp, pasteboard, clip } = *cx;
@@ -202,7 +205,7 @@ fn draw_guide(cx: &GuideCtx, pr: DRect, g: &designcraft_doc::Guide, selected: bo
     let (a, bb) = match g.orientation {
         designcraft_doc::Orientation::Horizontal => (Point::new(span.x0, g.position), Point::new(span.x1, g.position)),
         designcraft_doc::Orientation::Vertical => {
-            let span = if g.spread { sp.bounds().inflate(0.0, 36.0) } else { pr };
+            let span = if g.spread { sp.bounds().inflate(0.0, SPREAD_GUIDE_OVERHANG) } else { pr };
             (Point::new(g.position, span.y0), Point::new(g.position, span.y1))
         }
     };

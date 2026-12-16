@@ -854,13 +854,13 @@ fn table_of_contents_definition_round_trips_through_idml_and_updates() {
     .unwrap();
     let toc_text = |s: &Session| {
         let d = &s.doc().unwrap().doc;
-        d.story(d.toc.as_ref().unwrap().story).unwrap().text.clone()
+        d.story(d.tocs[0].story).unwrap().text.clone()
     };
-    let before = s.doc().unwrap().doc.toc.clone().unwrap();
+    let before = s.doc().unwrap().doc.tocs[0].clone();
     let text = toc_text(&s);
     let b64 = s.execute("file.exportIdml", &json!({})).unwrap()["base64"].as_str().unwrap().to_string();
     s.execute("file.openIdml", &json!({"base64": b64, "name": "toc.idml"})).unwrap();
-    let after = s.doc().unwrap().doc.toc.clone().expect("the TOC definition is imported");
+    let after = s.doc().unwrap().doc.tocs.first().cloned().expect("the TOC definition is imported");
     assert!(after.create_bookmarks);
     assert_eq!((&after.title, &after.title_style, &after.entries), (&before.title, &before.title_style, &before.entries));
     assert_eq!(toc_text(&s), text);
@@ -903,15 +903,87 @@ fn table_of_contents_character_styles_and_sort_round_trip_through_idml() {
         ]}),
     )
     .unwrap();
-    let before = s.doc().unwrap().doc.toc.clone().unwrap();
+    let before = s.doc().unwrap().doc.tocs[0].clone();
     let b64 = s.execute("file.exportIdml", &json!({})).unwrap()["base64"].as_str().unwrap().to_string();
     s.execute("file.openIdml", &json!({"base64": b64, "name": "toc.idml"})).unwrap();
-    let after = s.doc().unwrap().doc.toc.clone().expect("the TOC definition is imported");
+    let after = s.doc().unwrap().doc.tocs.first().cloned().expect("the TOC definition is imported");
     assert_eq!(after.entries, before.entries);
     let e = &after.entries[0];
     assert_eq!((e.page_number_style.as_deref(), e.separator_style.as_deref(), e.sort), (Some("TOC Number"), Some("TOC Dots"), true));
     let e = &after.entries[1];
     assert_eq!((e.page_number_style.as_deref(), e.separator_style.as_deref(), e.sort), (None, None, false));
+}
+
+/// A saved TOC style with Entire Book scope is written as including book documents. It reads back
+/// as a Current Document style that keeps that preference and writes it again.
+#[test]
+fn an_entire_book_toc_style_keeps_its_book_preference_through_idml() {
+    let mut s = Session::new();
+    s.execute("file.newSample", &json!({})).unwrap();
+    s.execute("toc.style.save", &json!({"name": "Book", "scope": "entireBook", "styles": ["Headline"]})).unwrap();
+    s.execute("toc.style.save", &json!({"name": "Local", "styles": ["Headline"]})).unwrap();
+    for _ in 0..2 {
+        let b64 = s.execute("file.exportIdml", &json!({})).unwrap()["base64"].as_str().unwrap().to_string();
+        s.execute("file.openIdml", &json!({"base64": b64, "name": "book-toc.idml"})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let style = |name: &str| d.toc_styles.iter().find(|t| t.name == name).unwrap();
+        assert_eq!(style("Book").scope, designcraft_doc::TocScope::CurrentDocument, "a file alone doesn't make a book-wide table");
+        assert_eq!(style("Book").idml_include_book_documents, Some(true));
+        assert_ne!(style("Local").idml_include_book_documents, Some(true));
+    }
+}
+
+/// Several tables of contents keep their TOC styles through IDML; one made from no saved style
+/// stays without one.
+#[test]
+fn tables_of_contents_and_their_toc_styles_round_trip_through_idml() {
+    let mut s = Session::new();
+    s.execute("file.newSample", &json!({})).unwrap();
+    let page = s.doc().unwrap().doc.page_count() + 1;
+    s.execute("layout.pages.insert", &json!({"count": 1})).unwrap();
+    s.execute("toc.style.save", &json!({"name": "Contents", "styles": ["Headline"]})).unwrap();
+    s.execute(
+        "toc.style.save",
+        &json!({"name": "Covers", "title": "Covers", "createBookmarks": true, "entries": [{"style": "Cover Title", "pageNumber": "before"}]}),
+    )
+    .unwrap();
+    s.execute("toc.style.save", &json!({"name": "Bare", "styles": ["Headline"], "pageNumbers": false})).unwrap();
+    // A saved style named as the style older exports wrote for their one table must stay a saved style.
+    s.execute("toc.style.save", &json!({"name": "Table of Contents", "title": "Mine", "styles": ["Cover Title"]})).unwrap();
+    for mut p in [
+        json!({"style": "Table of Contents"}),
+        json!({"style": "Contents"}),
+        json!({"style": "Covers"}),
+        json!({"style": "Bare"}),
+        // Two tables without a style, and one whose settings differ from its style's.
+        json!({"styles": ["Headline", "Cover Title"], "title": "All"}),
+        json!({"styles": ["Cover Title"], "title": "Some"}),
+        json!({"style": "Contents", "title": "Inside"}),
+    ] {
+        p["page"] = json!(page);
+        p["replace"] = json!(false);
+        s.execute("toc.generate", &p).unwrap();
+    }
+    let texts = |s: &Session| {
+        let d = &s.doc().unwrap().doc;
+        d.tocs.iter().map(|t| (t.style.clone(), d.story(t.story).unwrap().text.clone())).collect::<Vec<_>>()
+    };
+    let before = s.doc().unwrap().doc.clone();
+    let text = texts(&s);
+    assert_eq!(text.len(), 7);
+    let b64 = s.execute("file.exportIdml", &json!({})).unwrap()["base64"].as_str().unwrap().to_string();
+    s.execute("file.openIdml", &json!({"base64": b64, "name": "tocs.idml"})).unwrap();
+    let after = s.doc().unwrap().doc.clone();
+    assert_eq!(after.toc_styles, before.toc_styles);
+    assert!(after.toc_styles.iter().any(|t| t.name == "Table of Contents" && t.title == "Mine"));
+    assert!(after.tocs.iter().any(|t| t.style.as_deref() == Some("Table of Contents")));
+    let settings = |d: &designcraft_doc::Document| {
+        d.tocs.iter().map(|t| (t.style.clone(), t.title.clone(), t.entries.clone(), t.page_numbers, t.create_bookmarks)).collect::<Vec<_>>()
+    };
+    assert_eq!(settings(&after), settings(&before));
+    assert_eq!(texts(&s), text);
+    s.execute("toc.update", &json!({})).unwrap();
+    assert_eq!(texts(&s), text);
 }
 
 /// `text` with the value after every `open` (up to the next `close`) set to `value`, and how

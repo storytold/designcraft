@@ -404,19 +404,79 @@ fn hidden_characters_frame(doc: &Document, frame: designcraft_doc::ItemId) -> Op
     Some((loc, item))
 }
 
-/// Edit › Spelling › Dynamic Spelling: red squiggles under misspelled words (checked once per
-/// story version).
+/// One story's dynamic-spelling marks and everything they were computed from. `Weak` identifies
+/// the story and styles (their addresses can't be reused while it lives) without keeping a closed
+/// document's text in memory.
+#[derive(Clone)]
+struct DynamicSpelling {
+    story: std::sync::Weak<designcraft_doc::Story>,
+    styles: std::sync::Weak<designcraft_doc::styles::Styles>,
+    /// [`ProofScope::user_words`] when the marks were computed.
+    user_words: u64,
+    /// `craft_proof::dictionary_generation`: Ignore All, the dictionaries folder or a new dictionary.
+    generation: u64,
+    bad: std::sync::Arc<Vec<std::ops::Range<usize>>>,
+}
+
+/// What dynamic spelling's cache is keyed and checked by, besides the story: the document it is in
+/// (story ids repeat across open documents) and a digest of its user dictionary, taken once per
+/// frame rather than compared word by word for every story.
+#[derive(Clone, Copy)]
+pub(super) struct ProofScope {
+    document: u64,
+    user_words: u64,
+}
+
+impl ProofScope {
+    /// `document`: the identity of the document state `doc` belongs to.
+    pub(super) fn new(document: u64, doc: &Document) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        doc.user_words.hash(&mut hasher);
+        ProofScope { document, user_words: hasher.finish() }
+    }
+}
+
+/// A story's marks, proofed again only when its text and formatting, the styles that give it a
+/// language, the user dictionary or the proofing dictionaries change: typing in one story leaves
+/// the rest of a book alone.
+pub(super) fn dynamic_misspellings(
+    ctx: &egui::Context,
+    scope: ProofScope,
+    doc: &Document,
+    story: &std::sync::Arc<designcraft_doc::Story>,
+) -> std::sync::Arc<Vec<std::ops::Range<usize>>> {
+    let key = egui::Id::unique(("dyn_spell", scope.document, story.id));
+    let generation = designcraft_engine::cmd::spelling::dictionary_generation();
+    // Shared, so a cache hit on every frame copies nothing.
+    let cached: Option<std::sync::Arc<DynamicSpelling>> = ctx.data(|d| d.get_temp(key));
+    if let Some(c) = cached
+        && c.story.as_ptr() == std::sync::Arc::as_ptr(story)
+        && c.styles.as_ptr() == std::sync::Arc::as_ptr(&doc.styles)
+        && c.user_words == scope.user_words
+        && c.generation == generation
+    {
+        return c.bad.clone();
+    }
+    let bad = std::sync::Arc::new(designcraft_engine::cmd::spelling::misspellings(doc, story, &doc.user_words));
+    let entry = std::sync::Arc::new(DynamicSpelling {
+        story: std::sync::Arc::downgrade(story),
+        styles: std::sync::Arc::downgrade(&doc.styles),
+        user_words: scope.user_words,
+        generation,
+        bad: bad.clone(),
+    });
+    ctx.data_mut(|d| d.insert_temp(key, entry));
+    bad
+}
+
+/// Edit › Spelling › Dynamic Spelling: red squiggles under misspelled words, each word checked in
+/// its run's language.
 pub(super) fn draw_dynamic_spelling(app: &DesignApp, ctx: &egui::Context, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
-    for story in doc.stories.values() {
-        let key = egui::Id::unique(("dyn_spell", std::sync::Arc::as_ptr(story) as usize, doc.user_words.len()));
-        let bad: std::sync::Arc<Vec<std::ops::Range<usize>>> = match ctx.data(|d| d.get_temp(key)) {
-            Some(v) => v,
-            None => {
-                let v = std::sync::Arc::new(designcraft_engine::cmd::spelling::misspellings(doc, story, &doc.user_words));
-                ctx.data_mut(|d| d.insert_temp(key, v.clone()));
-                v
-            }
-        };
+    // Generated text (contents, index, endnote list) is left out of the check.
+    let scope = ProofScope::new(app.session.active().map_or(0, |st| st.uid), doc);
+    for story in doc.stories.values().filter(|story| !designcraft_engine::cmd::spelling::generated(doc, story.id)) {
+        let bad = dynamic_misspellings(ctx, scope, doc, story);
         if bad.is_empty() {
             continue;
         }
