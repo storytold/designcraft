@@ -565,13 +565,19 @@ fn generate_scope(s: &Session, p: &Value) -> Result<TocScope> {
 
 /// Whether the command runs as an Entire Book TOC, which stabilizes the Book itself and so skips
 /// the ordinary post-edit layout in `Session::execute`.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn stabilizes(s: &Session, id: &str, p: &Value) -> bool {
-    cfg!(not(target_arch = "wasm32"))
-        && match id {
-            "toc.generate" => generate_scope(s, p).is_ok_and(|scope| scope == TocScope::EntireBook),
-            "toc.update" => s.active().is_some_and(|st| update_in_book(s, st, &update_targets(&st.doc, &st.selection))),
-            _ => false,
-        }
+    match id {
+        "toc.generate" => generate_scope(s, p).is_ok_and(|scope| scope == TocScope::EntireBook),
+        "toc.update" => s.active().is_some_and(|st| update_in_book(s, st, &update_targets(&st.doc, &st.selection))),
+        _ => false,
+    }
+}
+
+/// Books need a native file system, so no command stabilizes one here.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn stabilizes(_: &Session, _: &str, _: &Value) -> bool {
+    false
 }
 
 fn update(s: &mut Session, p: &Value) -> Result<Value> {
