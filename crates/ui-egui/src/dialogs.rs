@@ -1893,7 +1893,7 @@ fn print_booklet_params(d: &Dialog) -> Result<Value, String> {
     let printer = d.s("destination");
     if !printer.is_empty() {
         let copies =
-            d.n("copies").filter(|n| n.fract() == 0.0 && (1.0..=999.0).contains(n)).ok_or("Copies must be a whole number of 1 or more.")? as u32;
+            d.n("copies").filter(|n| n.fract() == 0.0 && (1.0..=999.0).contains(n)).ok_or("Copies must be a whole number from 1 to 999.")? as u32;
         params["print"] = json!(true);
         params["printer"] = json!(printer);
         params["copies"] = json!(copies);

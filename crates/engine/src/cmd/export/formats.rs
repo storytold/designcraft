@@ -32,6 +32,13 @@ fn booklet_print_requested(p: &Value) -> Result<bool> {
     if print && path {
         return Err(bad(ID, "`path` and `print` can't be combined"));
     }
+    if !print
+        && let Some(k) = ["printer", "copies", "collate", "duplex", "scaling", "grayscale", "driverOptions", "dryRun"]
+            .into_iter()
+            .find(|k| !matches!(p.get(*k), None | Some(Value::Null)))
+    {
+        return Err(bad(ID, format!("`{k}` is for printing: add `print: true`")));
+    }
     Ok(print)
 }
 
@@ -708,6 +715,8 @@ mod booklet_tests {
         assert!(warned(&r.unwrap(), "paper"), "a paper size can't be sent to the printer");
         let (r, _) = print(&mut s, json!({"orientation": "portrait"}));
         assert!(warned(&r.unwrap(), "orientation"), "an orientation without a paper is said to do nothing");
+        let (r, jobs) = print(&mut s, json!({"printer": "Office", "copies": 2}));
+        assert!(r.is_err() && jobs.is_empty(), "job options without `print` are refused, not dropped");
         let (r, jobs) = print(&mut s, json!({"print": true, "path": "/tmp/x.pdf"}));
         assert!(r.is_err() && jobs.is_empty(), "print and path don't combine");
         let (r, jobs) = print(&mut s, json!({"print": true, "path": 42}));

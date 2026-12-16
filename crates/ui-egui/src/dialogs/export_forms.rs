@@ -629,6 +629,9 @@ mod tests {
         assert!(command.iter().any(|a| a.ends_with("two-sided-short-edge") || a.ends_with("short-edge")), "{command:?}");
         kit::type_and_commit(&mut h, "Copies:", 0, "0");
         assert!(crate::dialogs::print_booklet_params(kit::draft(&h)).is_err(), "copies must be 1 or more");
+        kit::type_and_commit(&mut h, "Copies:", 0, "1000");
+        let e = crate::dialogs::print_booklet_params(kit::draft(&h)).unwrap_err();
+        assert!(e.contains("999"), "the refusal names the upper limit: {e}");
         // The job can't choose the paper, so a chosen paper size says so.
         kit::pick(&mut h, "Paper Size:", "A4");
         let _ = h.get_by_label("The printer uses the paper set for it, not this size: set the same paper in its settings.");
