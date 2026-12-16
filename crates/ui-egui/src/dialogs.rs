@@ -40,6 +40,7 @@ mod successor_tests;
 mod table_forms;
 #[cfg(test)]
 pub(crate) mod table_layout_kit;
+pub(crate) mod table_style_forms;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
 pub(crate) use table_forms::open_alternating_fills;
@@ -3482,6 +3483,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "paragraphStyleOptions" if d.b("new") => crate::i18n::tr(&app.ui.language, "New Paragraph Style"),
         "paragraphStyleOptions" => crate::i18n::tr(&app.ui.language, "Paragraph Style Options"),
         "deleteParagraphStyle" => crate::i18n::tr(&app.ui.language, "Delete Paragraph Style"),
+        id if table_style_forms::IDS.contains(&id) => crate::i18n::tr(&app.ui.language, table_style_forms::title(id)),
         "characterStyleOptions" if d.b("new") => crate::i18n::tr(&app.ui.language, "New Character Style"),
         "characterStyleOptions" => crate::i18n::tr(&app.ui.language, "Character Style Options"),
         "deleteCharacterStyle" => crate::i18n::tr(&app.ui.language, "Delete Character Style"),
@@ -4194,6 +4196,7 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
+        id if table_style_forms::IDS.contains(&id) => table_style_forms::confirm(app, d),
         "deleteParagraphStyle" => {
             let name = d.s("name");
             let replace = d.s("replaceWith");
