@@ -3203,7 +3203,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                     end: dc.end,
                     baseline: baseline + dc.drop,
                     // From its line's top, or its own top when it rises above that line.
-                    rect: Rect::new(at, (baseline - asc).min(baseline + dc.drop - dc.cap), at + dc.width, baseline + dc.drop + desc),
+                    rect: Rect::new(at, (baseline - asc).min(baseline + dc.drop - dc.cap), at + dc.width, baseline + dc.drop + desc.max(dc.below)),
                 });
             }
             ruby::annotate(db, styles_tab, &story.text, &mut placed, doc.settings.glyph_fallback, f.vertical);
@@ -6807,6 +6807,7 @@ struct DropCap {
     glyphs: Vec<Glyph>,
     /// Story byte it ends at.
     end: usize,
+    /// The lines set beside it: as many as it drops, more when its marks hang into the lines below.
     lines: usize,
     /// Its advance.
     width: f64,
@@ -6818,6 +6819,8 @@ struct DropCap {
     drop: f64,
     /// Its cap height as set (how far its top sits above its baseline).
     cap: f64,
+    /// How far its marks reach below its baseline; 0 without marks there.
+    below: f64,
 }
 
 /// Measure the top of the horizontal stroke at the glyph's centre so that serifs don't count.
@@ -6840,7 +6843,8 @@ fn drop_cap_stroke_top(outline: &designcraft_geom::kurbo::BezPath) -> Option<f64
 /// size. As in InDesign, a cap set larger (or smaller) is scaled by its size over that text's,
 /// keeping its baseline, so it rises above the first line (or falls short of it). A one-line drop cap keeps its own
 /// size when that is smaller. On a baseline grid of increment `grid`, lines are that many grid
-/// steps apart. With `align_left` its ink starts at the indent (see [`DropCap::lsb`]). Tabs inside
+/// steps apart. With `align_left` its first letter's ink starts at the indent (see [`DropCap::lsb`]); marks below it
+/// also take the lines they reach beside it (see [`DropCap::lines`]). Tabs inside
 /// it advance to the stops of `tabs` (stops and the start-side indent; in right-to-left paragraphs
 /// both measured from the column's right edge). Spaces right after it join it at its size without
 /// widening it.
@@ -6928,7 +6932,21 @@ fn split_drop_cap(
         g.size *= k;
         g.space *= k;
     }
-    let lsb = match dc.first() {
+    // A combining mark: classed as one by the font, or set without an advance (a font without a
+    // GDEF table). The shaper puts a right-to-left letter's marks before it.
+    let is_mark = |g: &Glyph| g.adv == 0.0 || g.face.glyph_is_mark(g.gid);
+    // Marks hanging below its baseline (Hebrew vowel points) reach the lines under it: every line
+    // whose letters' tops they reach is set beside it too.
+    let below = dc
+        .iter()
+        .filter(|g| is_mark(g))
+        .map(|g| -g.shift + g.dy + designcraft_geom::Shape::bounding_box(&*db.outline(g.face.get(), g.gid)).y1 * g.sy)
+        .filter(|y| y.is_finite())
+        .fold(0.0, f64::max);
+    let reach = ((drop + below + cap) / lead - 1e-6).ceil();
+    let lines = if below > 0.0 && reach.is_finite() && reach > lines as f64 { (reach as usize).min(MAX_DROP_CAP_LINES as usize) } else { lines };
+    // Align Left Edge measures the first letter, not a mark set before it.
+    let lsb = match dc.iter().find(|g| !is_mark(g)).or(dc.first()) {
         Some(g) if align_left => {
             let ink = designcraft_geom::Shape::bounding_box(&*db.outline(g.face.get(), g.gid));
             let lsb = g.dx + ink.x0 * g.sx;
@@ -6954,7 +6972,7 @@ fn split_drop_cap(
     // Measured before the spaces join: in a Hebrew run a space whose face has ה would set the height.
     let cap = tallest(&dc, hebrew).0;
     dc.append(&mut after);
-    Some(DropCap { glyphs: dc, end, lines, width, drop, lsb, cap })
+    Some(DropCap { glyphs: dc, end, lines, width, drop, lsb, cap, below })
 }
 
 impl DropCap {
