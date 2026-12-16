@@ -272,7 +272,8 @@ const CONVERT_SHAPE: [(&str, &str, &str); 9] = [
 ];
 
 /// Points selected with Direct Selection, as InDesign's Properties shows them: Transform,
-/// Appearance, Convert Points (the point type of the selected points) and Delete Point(s).
+/// Appearance, Convert Points (the point type of the selected points) and Delete Point(s); text wrap outline points
+/// get Delete Point(s).
 pub(super) fn anchor_point_sections(app: &mut DesignApp, ui: &mut Ui, i: &SelInfo) {
     framework::anchor_point_sections(app, ui, i);
 }
@@ -718,6 +719,12 @@ mod framework {
 
     pub(super) fn anchor_point_sections(app: &mut DesignApp, ui: &mut Ui, i: &SelInfo) {
         let lang = app.ui.language.clone();
+        // Points of a text wrap outline: only Delete Point(s) acts on them; the other sections act on path points.
+        let wrap = app.session.active().is_some_and(|st| st.selection.anchors.is_empty() && !st.selection.wrap_anchors.is_empty());
+        if wrap {
+            delete_points_action(app, ui);
+            return;
+        }
         section(ui, crate::i18n::tr(&lang, "Transform"), true);
         anchor_transform_section(app, ui, i);
         divider(ui);
@@ -737,6 +744,12 @@ mod framework {
         }
         ui.add_space(6.0);
         rule(ui);
+        delete_points_action(app, ui);
+    }
+
+    /// Quick Actions › Delete Point(s), on the selected points.
+    fn delete_points_action(app: &mut DesignApp, ui: &mut Ui) {
+        let lang = app.ui.language.clone();
         section(ui, crate::i18n::tr(&lang, "Quick Actions"), true);
         let fw = full_width(ui);
         let b = block(ui, widgets::BUTTON_H);
