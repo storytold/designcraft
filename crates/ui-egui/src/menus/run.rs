@@ -1,5 +1,6 @@
 use super::export::{
-    download_document, export_bytes, export_epub, export_idml, export_images, export_pdf, export_pdf_named, export_png, separations_view,
+    download_document, export_book_pdf, export_bytes, export_epub, export_idml, export_images, export_pdf, export_pdf_named, export_png,
+    separations_view,
 };
 use super::invoke::guide_spread;
 use super::state::{is_window_control, menu_enabled, window_control_available};
@@ -404,6 +405,7 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                 app.ask_save(&name, Bound::Document, save_copy_checked)
             }
         },
+        "app.exportBookPdf" => export_book_pdf(app, p),
         "app.exportPng" => export_png(app, p),
         // From the menu, the Export Images dialog first; with a path, straight to the files.
         "app.exportImages" if p.get("path").is_some() => export_images(app, p),

@@ -914,6 +914,25 @@ fn table_of_contents_character_styles_and_sort_round_trip_through_idml() {
     assert_eq!((e.page_number_style.as_deref(), e.separator_style.as_deref(), e.sort), (None, None, false));
 }
 
+/// A saved TOC style with Entire Book scope is written as including book documents. It reads back
+/// as a Current Document style that keeps that preference and writes it again.
+#[test]
+fn an_entire_book_toc_style_keeps_its_book_preference_through_idml() {
+    let mut s = Session::new();
+    s.execute("file.newSample", &json!({})).unwrap();
+    s.execute("toc.style.save", &json!({"name": "Book", "scope": "entireBook", "styles": ["Headline"]})).unwrap();
+    s.execute("toc.style.save", &json!({"name": "Local", "styles": ["Headline"]})).unwrap();
+    for _ in 0..2 {
+        let b64 = s.execute("file.exportIdml", &json!({})).unwrap()["base64"].as_str().unwrap().to_string();
+        s.execute("file.openIdml", &json!({"base64": b64, "name": "book-toc.idml"})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let style = |name: &str| d.toc_styles.iter().find(|t| t.name == name).unwrap();
+        assert_eq!(style("Book").scope, designcraft_doc::TocScope::CurrentDocument, "a file alone doesn't make a book-wide table");
+        assert_eq!(style("Book").idml_include_book_documents, Some(true));
+        assert_ne!(style("Local").idml_include_book_documents, Some(true));
+    }
+}
+
 /// Several tables of contents keep their TOC styles through IDML; one made from no saved style
 /// stays without one.
 #[test]

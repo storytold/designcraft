@@ -4852,7 +4852,7 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             json!({"name": d.s("name"), "panelLocations": d.b("panelLocations"), "menuCustomization": d.b("menuCustomization")}),
         ),
         "bookOutsideFolder" => match d.s("command").as_str() {
-            command @ ("book.paginate" | "book.syncStyles") => {
+            command @ ("book.paginate" | "book.syncStyles" | "book.refreshToc") => {
                 // The list was shown for one book: consent is not carried to another one opened
                 // meanwhile, even if it names the same paths.
                 let book = app.session.book.as_ref().map(|b| b.path.clone());
@@ -4867,7 +4867,11 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     app.status_error("Book", &why);
                     return Err(why);
                 }
-                app.run(command, json!({"allowOutside": true}))
+                let done = app.run(command, json!({"allowOutside": true}));
+                if done.is_ok() {
+                    crate::panels::library::book_updated(app, command);
+                }
+                done
             }
             other => {
                 let why = format!("not a book update: {other}");
@@ -6152,7 +6156,10 @@ pub fn open_toc(app: &mut DesignApp) {
     let toc = toc_in_view(st);
     let rows: Vec<TocRow> = toc.map(|t| toc_rows_of(&t.entries)).unwrap_or_default();
     let saved = toc.and_then(|t| t.style.clone()).filter(|n| d.toc_styles.iter().any(|s| s.name == *n));
-    let fields = json!({
+    let mut fields = json!({
+        "scope": toc.map_or(designcraft_doc::TocScope::CurrentDocument, |t| t.scope),
+        "localStyles": styles,
+        "_sourceScope": "currentDocument",
         "title": toc.map_or("Contents", |t| t.title.as_str()),
         "titleStyle": toc.and_then(|t| t.title_style.clone()).unwrap_or_default(),
         "included": rows,
@@ -6166,7 +6173,68 @@ pub fn open_toc(app: &mut DesignApp) {
         "tocStyle": saved.unwrap_or_default(),
         "styleName": "",
     });
-    app.ui.dialog = Some(Dialog::new(TOC, fields));
+    if let Ok(info) = app.session.execute("toc.sourceStyles", &json!({})) {
+        fields["bookAvailable"] = info["bookAvailable"].clone();
+        fields["bookError"] = info["bookError"].clone();
+    }
+    let mut dialog = Dialog::new(TOC, fields);
+    if dialog.s("scope") == "entireBook" {
+        refresh_toc_sources(app, &mut dialog);
+    }
+    app.ui.dialog = Some(dialog);
+}
+
+/// Source style names come from the engine; output styles always belong to the destination.
+fn refresh_toc_sources(app: &mut DesignApp, d: &mut Dialog) {
+    d.fields.insert("_sourceScope".into(), json!(d.s("scope")));
+    if d.s("scope") != "entireBook" {
+        d.fields.insert("styles".into(), d.fields.get("localStyles").cloned().unwrap_or_else(|| json!([])));
+        d.fields.remove("status");
+        return;
+    }
+    match app.session.execute("toc.sourceStyles", &json!({"scope": "entireBook"})) {
+        Ok(info) => {
+            d.fields.insert("styles".into(), info["styles"].clone());
+            d.fields.remove("status");
+        }
+        Err(e) => {
+            d.fields.insert("styles".into(), json!([]));
+            d.fields.insert("status".into(), json!(e.to_string()));
+            d.announce_status = true;
+        }
+    }
+}
+
+/// Change the dialog's scope. Entire Book needs the active document to be in the open Book; when
+/// it isn't, the scope stays and the status says why.
+fn toc_set_scope(app: &mut DesignApp, d: &mut Dialog, scope: &str) {
+    if toc_book_scope_refused(app, d, scope) {
+        return;
+    }
+    d.fields.insert("scope".into(), json!(scope));
+    d.fields.insert("other".into(), json!(""));
+    refresh_toc_sources(app, d);
+}
+
+/// Whether `scope` is Entire Book while no open Book holds the document; the status then says why and nothing else
+/// of the dialog changes.
+fn toc_book_scope_refused(app: &mut DesignApp, d: &mut Dialog, scope: &str) -> bool {
+    if scope != "entireBook" {
+        return false;
+    }
+    // The Book may have become available, or stopped holding the document, since the dialog opened.
+    if let Ok(info) = app.session.execute("toc.sourceStyles", &json!({})) {
+        d.fields.insert("bookAvailable".into(), info["bookAvailable"].clone());
+        d.fields.insert("bookError".into(), info["bookError"].clone());
+    }
+    if d.b("bookAvailable") {
+        return false;
+    }
+    let why = d.s("bookError");
+    let why = if why.is_empty() { "Entire Book needs an open Book that holds this document.".to_string() } else { why };
+    d.fields.insert("status".into(), json!(why));
+    d.announce_status = true;
+    true
 }
 
 /// The saved TOC styles' names.
@@ -6175,17 +6243,28 @@ fn toc_style_names(app: &DesignApp) -> Vec<String> {
 }
 
 /// Pick the saved TOC style `name` ("" is [Default]) in the dialog: a saved style's settings fill the form.
-fn toc_pick_style(app: &DesignApp, d: &mut Dialog, name: &str) {
+fn toc_pick_style(app: &mut DesignApp, d: &mut Dialog, name: &str) {
     let Some(st) = app.session.active() else { return };
-    if let Some(t) = st.doc.toc_styles.iter().find(|t| t.name == name) {
-        d.fields.insert("title".into(), json!(t.title));
-        d.fields.insert("titleStyle".into(), json!(t.title_style.clone().unwrap_or_default()));
-        d.fields.insert("included".into(), json!(toc_rows_of(&t.entries)));
-        d.fields.insert("selected".into(), json!(0));
-        d.fields.insert("createBookmarks".into(), json!(t.create_bookmarks));
-        d.fields.insert("pageNumbers".into(), json!(t.page_numbers));
+    let style = st.doc.toc_styles.iter().find(|t| t.name == name).cloned();
+    // A style of the Entire Book scope that can't be used here changes nothing: its settings and name would otherwise
+    // make a Current Document table or be saved as a local copy.
+    if let Some(t) = &style
+        && toc_book_scope_refused(app, d, if t.scope == designcraft_doc::TocScope::EntireBook { "entireBook" } else { "currentDocument" })
+    {
+        return;
     }
     d.fields.insert("tocStyle".into(), json!(name));
+    let Some(t) = style else { return };
+    d.fields.insert("title".into(), json!(t.title));
+    d.fields.insert("titleStyle".into(), json!(t.title_style.clone().unwrap_or_default()));
+    d.fields.insert("included".into(), json!(toc_rows_of(&t.entries)));
+    d.fields.insert("selected".into(), json!(0));
+    d.fields.insert("createBookmarks".into(), json!(t.create_bookmarks));
+    d.fields.insert("pageNumbers".into(), json!(t.page_numbers));
+    // The style's scope, with the source styles of that scope. Entire Book needs the document in
+    // the open Book, as when it is picked: otherwise the scope stays and the status says why.
+    let scope = json!(t.scope);
+    toc_set_scope(app, d, scope.as_str().unwrap_or("currentDocument"));
 }
 
 /// The dialog's TOC settings as `toc.style.save` takes them (without the name).
@@ -6206,17 +6285,26 @@ fn toc_settings_params(d: &Dialog) -> Value {
             if !r.separator_style.is_empty() {
                 e["separatorStyle"] = json!(r.separator_style);
             }
-            if r.sort {
+            if r.sort && d.s("scope") != "entireBook" {
                 e["sort"] = json!(true);
             }
             e
         })
         .collect();
+    let scope = if d.s("scope") == "entireBook" { "entireBook" } else { "currentDocument" };
     // The table's or style's own setting, which the dialog has no control for; a form without it (a dialog confirmed over
     // the control channel) has page numbers.
     let page_numbers = d.fields.get("pageNumbers").and_then(Value::as_bool).unwrap_or(true);
+    let mut p = json!({
+        "scope": scope,
+        "title": d.s("title"),
+        "entries": entries,
+        "pageNumbers": page_numbers,
+        "createBookmarks": scope == "currentDocument" && d.b("createBookmarks"),
+    });
     // An empty title style is sent too: it is the default, and must not fall back to a picked style's.
-    json!({"title": d.s("title"), "entries": entries, "pageNumbers": page_numbers, "createBookmarks": d.b("createBookmarks"), "titleStyle": d.s("titleStyle")})
+    p["titleStyle"] = json!(d.s("titleStyle"));
+    p
 }
 
 /// The dialog's fields as `toc.generate` params. A new frame goes on the page in view.
