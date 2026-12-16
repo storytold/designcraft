@@ -62,7 +62,11 @@ pub(super) fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let driver = if craft_print::HAS_DRIVER_SETTINGS_DIALOG { DriverControls::Properties } else { DriverControls::None };
     let panel = PrintPanel::new(Bind::bound(&mut settings), &printers).driver(driver).show(ui);
     if let Some(Destination::Printer(printer)) = panel.printer_chosen {
-        d.set_field("printer", json!(printer));
+        d.fields.insert("printer".into(), json!(printer));
+        #[cfg(windows)]
+        {
+            d.forget_printer_driver();
+        }
     }
     if settings.copies != before.copies {
         d.fields.insert("copies".into(), json!(settings.copies));
@@ -161,7 +165,11 @@ fn refresh(app: &mut DesignApp, d: &mut Dialog) {
             let names = queues["printers"].as_array();
             if !names.is_some_and(|names| names.iter().any(|name| name.as_str() == Some(current.as_str()))) {
                 let selected = queues["default"].as_str().or_else(|| queues["printers"][0].as_str()).unwrap_or_default();
-                d.set_field("printer", json!(selected));
+                d.fields.insert("printer".into(), json!(selected));
+                #[cfg(windows)]
+                {
+                    d.forget_printer_driver();
+                }
             }
             d.fields.insert("defaultPrinter".into(), queues["default"].clone());
             d.fields.insert("printers".into(), queues["printers"].clone());
