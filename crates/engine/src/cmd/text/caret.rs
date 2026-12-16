@@ -279,6 +279,7 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
         let (piece_len, at, r) = {
             let st = d.text_story_mut(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
             let piece = st.extract(r.clone());
+            let links = if copy { Vec::new() } else { st.caption_links() };
             let mut at = b;
             if !copy {
                 st.delete(r.clone());
@@ -287,6 +288,8 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
             let end = st.insert_story(at, &piece);
+            // Deleting the caption, or reinserting the image alone, cleared the link: put it back.
+            st.restore_caption_links(&links);
             sel.text = Some(TextSel { story: sid, anchor: at, focus: end, frame: Some(frame), cell });
             (piece.text.len(), at, r)
         };

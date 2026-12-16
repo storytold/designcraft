@@ -135,6 +135,25 @@ impl Default for AnchoredObject {
 }
 
 impl Story {
+    /// The (object, caption) id pairs of this story's own anchored objects, to put back after a move.
+    pub fn caption_links(&self) -> Vec<(ItemId, ItemId)> {
+        self.objects.iter().filter_map(|o| o.caption_id.map(|c| (o.item.id, c))).collect()
+    }
+
+    /// Re-link objects that lost their caption while their text was moved inside this story: each
+    /// pair from [`Story::caption_links`] is restored when both ends are still here.
+    pub fn restore_caption_links(&mut self, links: &[(ItemId, ItemId)]) {
+        let ids: HashSet<ItemId> = self.objects.iter().map(|o| o.item.id).collect();
+        for obj in &mut self.objects {
+            if obj.caption_id.is_some() {
+                continue;
+            }
+            if let Some(&(_, caption)) = links.iter().find(|(id, c)| *id == obj.item.id && ids.contains(c)) {
+                Arc::make_mut(obj).caption_id = Some(caption);
+            }
+        }
+    }
+
     /// Insert an anchored object at `pos`.
     pub fn insert_object(&mut self, pos: usize, obj: AnchoredObject) {
         let pos = crate::story::floor_char_boundary(&self.text, pos.min(self.len()));
@@ -776,6 +795,46 @@ mod tests {
         linked(&cell.text.notes[0].text);
         d.check().unwrap();
         assert_eq!(d.fix_anchored_text_frames(), 0, "repair is idempotent");
+    }
+
+    #[test]
+    fn moving_image_or_caption_inside_story_keeps_caption_link() {
+        use crate::{Content, Graphic, Shape};
+        for move_caption in [false, true] {
+            let (mut d, sid) = doc();
+            let (_, caption) = anchor(&mut d, sid, "Caption");
+            let image = ItemId(d.alloc());
+            let mut item =
+                Item::new(image, d.default_layer(), Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 30.0, 20.0)));
+            item.content = Content::Graphic(Graphic {
+                layer_options: None,
+                asset: AssetId(999),
+                size: (30.0, 20.0),
+                xf: designcraft_geom::Affine::IDENTITY,
+                clip: None,
+                auto_fit: Default::default(),
+                fit_align: 4,
+                crop: [0.0; 4],
+                wrap: Default::default(),
+                fill: Default::default(),
+            });
+            let mut obj = AnchoredObject::new(item, Default::default());
+            obj.caption_id = Some(caption);
+            let st = d.story_mut(sid).unwrap();
+            st.insert_object(0, obj);
+            let mark = OBJECT_MARK.len_utf8();
+            let range = if move_caption { st.len() - mark..st.len() } else { 0..mark };
+            // The text drag of a move: extract, delete, insert.
+            let links = st.caption_links();
+            let piece = st.extract(range.clone());
+            st.delete(range.clone());
+            let at = if move_caption { 0 } else { st.len() };
+            st.insert_story(at, &piece);
+            assert!(st.objects.iter().all(|o| o.caption_id.is_none()), "the move drops the link");
+            st.restore_caption_links(&links);
+            let image_obj = st.objects.iter().find(|o| o.item.id == image).unwrap();
+            assert_eq!(image_obj.caption_id, Some(caption));
+        }
     }
 
     #[test]
