@@ -303,6 +303,8 @@ pub struct UiState {
     pub pages_selection: Option<PagesSelection>,
     /// The Pages panel's Panel Options.
     pub pages_panel: panels::pages::PanelOptions,
+    /// The Special Characters panel shows a grid of cells, not a list with a description per row.
+    pub special_characters_grid: bool,
     /// Edit › Color Settings (re-applied at start).
     pub color_settings: Option<designcraft_color::cms::ColorSettings>,
     /// ICC files loaded with Edit › Color Settings › Load Profile… (loaded again at start, before
@@ -530,6 +532,7 @@ impl Default for UiState {
             pages_selected_parent: None,
             pages_selection: None,
             pages_panel: Default::default(),
+            special_characters_grid: false,
             color_settings: None,
             color_profiles: Vec::new(),
             proof_colors: false,

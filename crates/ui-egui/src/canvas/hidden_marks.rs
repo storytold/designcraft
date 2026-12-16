@@ -182,7 +182,7 @@ fn paint_glyph(painter: &egui::Painter, m: &ScreenMark, ch: char, design_adv: f3
     painter.add(egui::epaint::TextShape::new(top_left, galley, m.color).with_angle(angle));
 }
 
-/// Draw the mark `kind` centred in `cell`, upright, as the canvas draws it (the Hidden Characters panel's grid).
+/// Draw the mark `kind` centred in `cell`, upright, as the canvas draws it (the Special Characters panel).
 pub(crate) fn paint_sample(painter: &egui::Painter, cell: egui::Rect, kind: &MarkKind, color: Color32) {
     let em = cell.height() * 0.62;
     // Marks with an advance are centred on it; point marks start at the centre, a little left of it.
@@ -195,5 +195,5 @@ pub(crate) fn paint_sample(painter: &egui::Painter, cell: egui::Rect, kind: &Mar
     let baseline = cell.center().y + 0.3 * em;
     let mark = HiddenMark { kind: kind.clone(), x: 0.0, adv: f64::from(adv * em), baseline: 0.0, em: f64::from(em), byte: 0 };
     let screen = ScreenMark::new(mark, color, |u, v| Pos2::new(x + u as f32, baseline + v as f32));
-    paint(painter, &screen, Color32::TRANSPARENT);
+    paint(painter, &screen);
 }

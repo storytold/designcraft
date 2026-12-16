@@ -178,7 +178,7 @@ const ICON_GROUPS: &[&[&str]] = &[
     &["characterStyles", "paragraphStyles"],
     &["objectStyles"],
     &["character", "paragraph", "typography"],
-    &["glyphs", "hiddenCharacters", "story"],
+    &["glyphs", "specialCharacters", "story"],
     &["table"],
     &["textWrap"],
     &["align", "pathfinder"],
@@ -1415,7 +1415,7 @@ fn floating_size(panel: &str) -> egui::Vec2 {
     match panel {
         "properties" | "pages" | "layers" => egui::vec2(300.0, 420.0),
         "characterStyles" | "paragraphStyles" => egui::vec2(290.0, 340.0),
-        "glyphs" | "hiddenCharacters" | "library" | "links" | "preflight" | "dataMerge" => egui::vec2(320.0, 400.0),
+        "glyphs" | "specialCharacters" | "library" | "links" | "preflight" | "dataMerge" => egui::vec2(320.0, 400.0),
         // The Tabs panel spans a text column: its window moves over the frame at the column's width (`TABS_PLACE`).
         // Tall enough for the panel strip, the controls (on two rows where Leader and Align On wrap) and the whole ruler.
         "tabs" => egui::vec2(560.0, 210.0),
@@ -1468,12 +1468,13 @@ impl DockPanels<String> for PanelContent<'_> {
     /// size the strip was short of the least of Properties · Pages · Layers, so Layers went to the overflow menu.
     fn group_header(&mut self, panels: &[String], active: usize, ui: &mut egui::Ui, _: &mut BodyCx<'_>) {
         use craft_ui::contract::{Props as _, Remember as _, Show as _, ShowContainer as _};
-        if panels.get(active).map(String::as_str) != Some("pages") {
+        let special = panels.get(active).map(String::as_str) == Some("specialCharacters");
+        if !special && panels.get(active).map(String::as_str) != Some("pages") {
             return;
         }
-        /// What the app looked like as far as the menu's rows can change it: the journal's length, the page count and
-        /// the dialog open.
-        type Effect = (usize, Option<usize>, Option<String>);
+        /// What the app looked like as far as the menu's rows can change it: the journal's length, the page count, the
+        /// dialog open and the Special Characters view.
+        type Effect = (usize, Option<usize>, Option<String>, bool);
         /// Whether the Pages Panel Menu is open, and the app's [`Effect`] when it opened. It is framework memory, not
         /// egui's: the dock replays a group's header while nothing it reads changed, and a change of this state is one.
         #[derive(Clone, Default)]
@@ -1482,16 +1483,16 @@ impl DockPanels<String> for PanelContent<'_> {
             at: Option<Effect>,
         }
         static MENU: PanelArtwork = PanelArtwork("menu");
-        let label = crate::i18n::tr(&self.app.ui.language, "Pages Panel Menu").to_owned();
+        let label = crate::i18n::tr(&self.app.ui.language, if special { "Special Characters Panel Menu" } else { "Pages Panel Menu" }).to_owned();
         let app = &mut *self.app;
         let effect = |app: &DesignApp| -> Effect {
             let pages = app.session.active().map(|d| d.doc.page_count());
-            (app.session.journal.len(), pages, app.ui.dialog.as_ref().map(|d| d.id.clone()))
+            (app.session.journal.len(), pages, app.ui.dialog.as_ref().map(|d| d.id.clone()), app.ui.special_characters_grid)
         };
         craft_ui::layout_components::Row::new().show(ui, |ui, cx| {
             let state = cx.memory::<Open>();
             let opener = craft_ui::buttons::IconButton::new(craft_ui::primitives::IconSpec::glyph(&MENU))
-                .id(egui::Id::unique("designcraft-pages-panel-menu"))
+                .id(egui::Id::unique(if special { "designcraft-special-characters-panel-menu" } else { "designcraft-pages-panel-menu" }))
                 .size(craft_theme::ControlSize::Sm)
                 .label(label.clone())
                 .tooltip(label.clone())
@@ -1510,10 +1511,13 @@ impl DockPanels<String> for PanelContent<'_> {
             }
             let mut open = state.open;
             // The page commands' rows are the Pages panel's own; they come to the framework with that panel.
-            let _ = craft_ui::menu::Menu::new(label.clone())
-                .open(Bind::bound(&mut open))
-                .opened_by(&opener, craft_ui::contract::Trigger::Click)
-                .show(ui, |ui, _| crate::panels::pages::panel_menu(app, ui));
+            let _ =
+                craft_ui::menu::Menu::new(label.clone()).open(Bind::bound(&mut open)).opened_by(&opener, craft_ui::contract::Trigger::Click).show(
+                    ui,
+                    |ui, _| {
+                        if special { crate::panels::special_characters::panel_menu(app, ui) } else { crate::panels::pages::panel_menu(app, ui) }
+                    },
+                );
             // Escape or a press outside closes it through the bound value.
             let state = cx.memory::<Open>();
             if !open {
