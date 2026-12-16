@@ -11,6 +11,7 @@ mod invoke;
 mod keys;
 mod quick_apply;
 pub(crate) mod run;
+pub(crate) mod spelling;
 mod state;
 mod tables;
 mod tree;
@@ -24,7 +25,7 @@ use bar::{menu_bar_submenu, menu_column};
 #[cfg(test)]
 use context::{CONTEXT_CANVAS, CONTEXT_FITTING, CONTEXT_OBJECT, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT, CONTEXT_TEXT_FRAME, context_parse};
 pub use context::{ContextMenu, ContextPlace, context_menu};
-pub(crate) use export::{export_epub, export_pdf};
+pub(crate) use export::{export_epub, export_pdf, print_booklet};
 pub use invoke::{activate, activate_native, close_document};
 #[cfg(not(target_arch = "wasm32"))]
 pub use keys::paste_chord_command;
@@ -36,6 +37,8 @@ pub use quick_apply::{QuickItem, command_search, palette, quick_apply_items};
 use quick_apply::{picked_run, quick_commands, style_command};
 pub use run::run_ui;
 pub(crate) use run::{LossyAnswer, LossySave, answer_idml_loss, save_then};
+pub use spelling::SpellingContext;
+pub(crate) use spelling::prepare_context as prepare_spelling_context;
 pub use state::{
     checked, default_shortcut, enabled, menu_enabled, native_key_equivalent, native_menu_enabled, shortcut_label, shortcut_of, shortcut_text,
     tool_shortcut_label,

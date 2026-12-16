@@ -896,6 +896,12 @@ impl Session {
                 return Err(e);
             }
         };
+        // Free Transform works on frames: a command that selected a placed graphic's content
+        // (Select Content, selection.set) leaves its frame selected instead, whose handles the
+        // tool can drag.
+        if self.tool_id() == "freeTransform" && self.active().is_some_and(|st| st.selection.content) {
+            self.free_transform_frame();
+        }
         // Most commands retain all existing success passes. The typed opt-in is used only
         // by combined numbering: a genuine handler edit still runs EVERY pass in order,
         // while a true no-op cannot accidentally settle unrelated pending document work.
@@ -1131,6 +1137,16 @@ impl Session {
 
     /// Remember a move/rotate/scale/shear/flip for Transform Again.
     fn record_transform(&mut self, id: &str, params: &Value) {
+        // A drag that began as a shear (Cmd held) and went on as a resize: the shear it previewed
+        // is not what it commits.
+        if id == "transform.resize" && self.active().is_some_and(|st| st.interaction.is_some()) {
+            let (list, _, was_live) = &mut self.transforms;
+            if *was_live && list.last().is_some_and(|l| l.0 == "transform.shear") {
+                list.pop();
+                *was_live = false;
+            }
+            return;
+        }
         if !matches!(id, "transform.move" | "transform.rotate" | "transform.scale" | "transform.shear" | "transform.flip") {
             return;
         }
@@ -1141,6 +1157,12 @@ impl Session {
         if let Some(o) = p.as_object_mut() {
             o.remove("ids");
             o.remove("id");
+            // A shear's origin is a point on the spread: Transform Again repeats it about the
+            // reference point (`ref`) of whatever it is applied to. `own` stays: a turned
+            // frame's shear repeats along each target's own axes.
+            if id == "transform.shear" {
+                o.remove("origin");
+            }
         }
         let (list, on, was_live) = &mut self.transforms;
         if *on != sel {

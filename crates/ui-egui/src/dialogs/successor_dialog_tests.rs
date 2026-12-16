@@ -1398,3 +1398,58 @@ fn character_style_options_form_malformed_numeric_edit_after_valid_prefix_keeps_
     assert_eq!(st.chars.tracking, Some(10.0), "section switch after `25+` must keep original Tracking");
     assert_eq!(st.chars.leading, Some(designcraft_doc::Leading::Points(14.0)), "OK after `18+` must keep original Leading");
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Drop Caps
+
+/// Types `text` in the field named "Lines:" and leaves it with Tab, returning the live-region announcements of every frame.
+fn type_lines(h: &mut egui_kittest::Harness<'_, DesignApp>, text: &str) -> Vec<String> {
+    kit::type_into(h, "Lines:", 0, text);
+    let mut out = craft_ui::runtime::frame::take_output(&h.ctx).announcements;
+    for pressed in [true, false] {
+        kit::event(h, egui::Event::Key { key: Key::Tab, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+        out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+    }
+    for _ in 0..3 {
+        kit::steps(h, 1);
+        out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+    }
+    out
+}
+
+/// Lines set in the Drop Caps section bring one character when there is none, and say so; Lines back to 0 take that
+/// character back, so OK leaves no edit of Characters.
+#[test]
+fn drop_cap_lines_bring_a_character_and_going_back_to_zero_takes_it_back() {
+    let mut app = kit::app(1, false);
+    let f = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "Drop"})).unwrap();
+    app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 0})).unwrap();
+    kit::open(&mut app, "app.nestedStylesDialog");
+    let mut h = kit::harness_sized(app, vec2(1178.0, 814.0));
+    let announced = type_lines(&mut h, "3");
+    assert_eq!(kit::draft(&h).fields.get("p.dropCapLines"), Some(&json!(3)));
+    assert_eq!(kit::draft(&h).fields.get("p.dropCapChars"), Some(&json!(1)), "the lines brought a character");
+    assert_eq!(announced.iter().filter(|a| *a == "Characters set to 1").count(), 1, "{announced:?}");
+    let announced = type_lines(&mut h, "0");
+    assert!(kit::draft(&h).fields.get("p.dropCapChars").is_none(), "no lines: the character they brought is gone");
+    assert_eq!(announced.iter().filter(|a| *a == "Characters set to 0").count(), 1, "{announced:?}");
+}
+
+/// What Lines brought is the open dialog's: after the dialog closes, a later one on a paragraph whose drop cap really has
+/// one character takes none back and announces nothing when Lines go to 0.
+#[test]
+fn drop_cap_characters_brought_by_lines_are_forgotten_when_the_dialog_closes() {
+    let mut app = kit::app(1, false);
+    let f = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "Drop"})).unwrap();
+    app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 0})).unwrap();
+    kit::open(&mut app, "app.nestedStylesDialog");
+    let mut h = kit::harness_sized(app, vec2(1178.0, 814.0));
+    type_lines(&mut h, "3");
+    kit::key(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().ui.dialog.is_none());
+    h.state_mut().run("type.para", json!({"attrs": {"dropCapLines": 2, "dropCapChars": 1}})).unwrap();
+    kit::reopen(&mut h, "app.nestedStylesDialog");
+    let announced = type_lines(&mut h, "0");
+    assert!(kit::draft(&h).fields.get("p.dropCapChars").is_none(), "Characters is not an edit");
+    assert!(announced.is_empty(), "nothing changed, nothing announced: {announced:?}");
+}

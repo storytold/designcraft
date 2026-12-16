@@ -2,7 +2,7 @@ use designcraft_geom::Unit;
 use egui_kittest::{Harness, kittest::Queryable};
 
 use super::rulers::{RULER_UNITS, ruler_units};
-use super::text_overlay::inverse_under;
+use super::text_overlay::{ProofScope, dynamic_misspellings, inverse_under};
 use super::*;
 
 /// H (歯) joins the ruler menus with Show CJK Features only, as in InDesign's Japanese ruler
@@ -1349,6 +1349,83 @@ fn parent_guides_on_a_page_are_not_picked_there() {
     h.state_mut().run("guide.add", json!({"orientation": "vertical", "position": 100})).unwrap();
     h.run_steps(2);
     assert!(matches!(at(h.state()), Some((SpreadRef::Doc(0), 0, 0, _))), "the page's own guide is");
+}
+
+/// A new document with a guide added by `guide` (JSON for `guide.add`) on the base layer.
+fn app_with_guide(guide: serde_json::Value) -> (DesignApp, u64) {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.run("guide.add", guide).unwrap();
+    let layer = app.session.doc().unwrap().doc.layers[0].id.0;
+    (app, layer)
+}
+
+/// What stops the guides found at `at` (spread coordinates on spread 0) from being grabbed.
+fn blocks_at(app: &DesignApp, at: Point) -> Vec<Option<guides::GuideBlock>> {
+    let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+    let layout = CanvasLayout::new(&app.session.active().unwrap().doc, false);
+    let slot = layout.slots.iter().find(|s| s.spread == SpreadRef::Doc(0)).unwrap();
+    guides::guides_near(app, &xf, xf.to_screen(slot.xf * at)).into_iter().map(|g| g.block).collect()
+}
+
+#[test]
+fn a_guide_on_a_layer_that_locks_guides_says_so_apart_from_a_locked_layer() {
+    let (mut app, layer) = app_with_guide(json!({"orientation": "vertical", "position": 100}));
+    app.run("layer.set", json!({"id": layer, "lockGuides": true})).unwrap();
+    let mut h = harness(app);
+    let blocks = blocks_at(h.state(), Point::new(100.0, 300.0));
+    assert_eq!(blocks, vec![Some(guides::GuideBlock::LayerGuides)]);
+    h.state_mut().run("layer.set", json!({"id": layer, "locked": true})).unwrap();
+    h.run_steps(2);
+    assert_eq!(blocks_at(h.state(), Point::new(100.0, 300.0)), vec![Some(guides::GuideBlock::Layer)]);
+    assert_ne!(guides::GuideBlock::Layer.message(), guides::GuideBlock::LayerGuides.message());
+}
+
+#[test]
+fn a_spread_guide_from_a_parent_page_is_found_across_the_pasteboard() {
+    let (app, _) = app_with_guide(
+        json!({"spread": {"kind": "parent", "index": 0}, "page": 1, "orientation": "horizontal", "position": 300, "spreadGuide": true}),
+    );
+    let h = harness(app);
+    let page = h.state().session.active().unwrap().doc.spread(SpreadRef::Doc(0)).unwrap().pages[0].bounds();
+    let beyond_page = Point::new(page.x0 - 30.0, 300.0);
+    let blocks = blocks_at(h.state(), beyond_page);
+    assert_eq!(blocks, vec![Some(guides::GuideBlock::Parent)], "pasteboard part of the inherited guide");
+}
+
+#[test]
+fn a_vertical_spread_guide_is_found_only_where_it_is_drawn() {
+    let (app, _) = app_with_guide(json!({"orientation": "vertical", "position": 100, "spreadGuide": true}));
+    let h = harness(app);
+    let sp = h.state().session.active().unwrap().doc.spread(SpreadRef::Doc(0)).unwrap().bounds();
+    let found = |y: f64| !blocks_at(h.state(), Point::new(100.0, y)).is_empty();
+    assert!(found(sp.y1 + 20.0), "drawn just below the spread");
+    assert!(!found(sp.y1 + 60.0), "blank pasteboard beyond the drawn end");
+    assert!(!found(sp.y0 - 60.0));
+}
+
+#[test]
+fn pressing_a_guide_in_a_preview_mode_explains_nothing() {
+    let (mut app, layer) = app_with_guide(json!({"orientation": "vertical", "position": 100}));
+    app.run("layer.set", json!({"id": layer, "locked": true})).unwrap();
+    let mut h = harness(app);
+    let xf = Xf::new(h.state().canvas_rect.unwrap(), h.state().view().unwrap());
+    let layout = CanvasLayout::new(&h.state().session.active().unwrap().doc, false);
+    let slot = layout.slots.iter().find(|s| s.spread == SpreadRef::Doc(0)).unwrap();
+    let p = xf.to_screen(slot.xf * Point::new(100.0, 300.0));
+    let press_guide = |h: &mut Harness<'static, DesignApp>, mode| {
+        h.state_mut().ui.screen_mode = mode;
+        h.state_mut().ui.status.clear();
+        h.hover_at(p);
+        h.step();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            h.step();
+        }
+        h.state().ui.status.clone()
+    };
+    assert!(!press_guide(&mut h, ScreenMode::Normal).is_empty(), "explained in the normal view");
+    assert!(press_guide(&mut h, ScreenMode::Preview).is_empty(), "guides are not drawn in Preview");
 }
 
 #[test]
@@ -4483,6 +4560,36 @@ fn space_follows_the_selected_input_source() {
     source(&mut app, None, vec![space.clone()]);
     source(&mut app, japanese, vec![egui::Event::Text("a".into()), space]);
     assert_eq!(story_text(&mut app, &sid), "\u{3000}     a\u{3000}");
+}
+
+/// Typing in one story must not re-proof the others; a language or dictionary change must.
+#[test]
+fn dynamic_spelling_reproofs_only_after_a_relevant_change() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let ctx = egui::Context::default();
+    let mut doc = (*app.session.active().unwrap().doc).clone();
+    let layer = doc.default_layer();
+    let rect = designcraft_geom::Rect::new(0.0, 0.0, 200.0, 100.0);
+    let add = |doc: &mut designcraft_doc::Document, text: &str| {
+        doc.add_text_frame(designcraft_doc::SpreadRef::Doc(0), rect, layer, text, Default::default()).unwrap().1
+    };
+    let (edited, other) = (add(&mut doc, "jumpd"), add(&mut doc, "lazzy zqcached"));
+    let marks = |doc: &designcraft_doc::Document, id| dynamic_misspellings(&ctx, ProofScope::new(1, doc), doc, doc.stories.get(&id).unwrap());
+    let (first, unrelated) = (marks(&doc, edited), marks(&doc, other));
+    assert!(!first.is_empty());
+    assert!(std::sync::Arc::ptr_eq(&first, &marks(&doc, edited)), "unchanged: cached");
+    doc.story_mut(edited).unwrap().replace(0..0, "wrng ");
+    assert!(marks(&doc, edited).len() > first.len(), "the edited story is checked again");
+    assert!(std::sync::Arc::ptr_eq(&unrelated, &marks(&doc, other)), "the other story stays cached");
+    doc.user_words.push("lazzy".into());
+    assert!(marks(&doc, other).len() < unrelated.len(), "the user dictionary counts at once");
+    app.run("spelling.ignoreWord", json!({"word": "zqcached"})).unwrap();
+    assert!(marks(&doc, other).is_empty(), "Ignore All counts at once");
+    for style in &mut std::sync::Arc::make_mut(&mut doc.styles).paragraph {
+        style.chars.language = Some("[No Language]".into());
+    }
+    assert!(marks(&doc, edited).is_empty(), "a style's language counts at once");
 }
 
 /// Selected text shows what lies under it inverted: paper turns black, black turns white,
