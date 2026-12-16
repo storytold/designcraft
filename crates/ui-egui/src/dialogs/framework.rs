@@ -159,13 +159,16 @@ pub(crate) fn main_window_rect(ctx: &egui::Context) -> egui::Rect {
 
 /// Announces the dialog's status line once it changed (`announce_status`). Called from the dialog's body, so the
 /// announcement goes to the live region of the window the dialog is in, which a screen reader follows while the dialog
-/// has the focus.
-fn announce_status(app: &DesignApp, ctx: &egui::Context, d: &mut Dialog) {
+/// has the focus. A measuring run of the body announces nothing, so the status waits for the run that is shown.
+fn announce_status(app: &DesignApp, ui: &Ui, d: &mut Dialog) {
+    if ui.is_sizing_pass() || craft_ui_widgets::runtime::measure::active(ui.ctx()) {
+        return;
+    }
     if std::mem::take(&mut d.announce_status)
         && let Some(raw) = d.fields.get("status").and_then(serde_json::Value::as_str)
         && !raw.is_empty()
     {
-        craft_ui_widgets::contract::announce(ctx, crate::i18n::tr(&app.ui.language, raw), craft_ui_widgets::contract::Politeness::Polite);
+        craft_ui_widgets::contract::announce(ui.ctx(), crate::i18n::tr(&app.ui.language, raw), craft_ui_widgets::contract::Politeness::Polite);
     }
 }
 
@@ -369,7 +372,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
             .show(ui, |ui, _| {
                 let mut held = cell.borrow_mut();
                 let (app, d) = &mut *held;
-                announce_status(app, ui.ctx(), d);
+                announce_status(app, ui, d);
                 // The body can run more than once in a pass (a measuring run), and only the run that saw the click reports it.
                 from_form = (form.show)(app, ui, d).or(from_form);
             })
