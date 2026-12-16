@@ -8,7 +8,7 @@ use crate::path::{Anchor, AnchorKind};
 const MAX_SIMPLIFY_STEPS: usize = 16 * 1024 * 1024;
 
 /// Ramer–Douglas–Peucker: the points that keep the polyline within `tol`.
-fn simplify(pts: &[Point], tol: f64) -> Vec<Point> {
+pub fn simplify(pts: &[Point], tol: f64) -> Vec<Point> {
     if pts.len() < 3 {
         return pts.to_vec();
     }

@@ -1,0 +1,223 @@
+//! Editing a text wrap's outline (Text Wrap panel › Contour Type › User-Modified Path). The anchor
+//! commands (`path.moveAnchors`, `path.addAnchor`, `path.deleteAnchor`, `path.deletePoints`) take
+//! `wrap: true` to act on it; `object.textWrapPath` reads it or sets it whole. The first edit
+//! stores the outline the wrap resolves to, offsets included, as the wrap's custom boundary
+//! (`TextWrap::path`) and edits that; choosing a contour type or changing the offsets drops it.
+
+use designcraft_doc::{Document, ItemId, WrapMode};
+use designcraft_geom::{Affine, PathData, SubPath};
+use serde_json::{Value, json};
+
+use super::object::{anchor_from, path_editable};
+use super::{CommandSpec, bad, bool_or, cmd, has_doc};
+use crate::{Result, Session};
+
+pub fn specs() -> Vec<CommandSpec> {
+    vec![cmd!(
+        "object.textWrapPath",
+        "Text Wrap Outline",
+        [],
+        None,
+        "{id, content?: bool (prefer the placed graphic's wrap; default the frame's, or the graphic's when only it wraps), path?: [{anchors: [{p, in?, out?}], closed?: bool}] (spread coords) | null} — without path, reports the outline the wrap follows → {custom: bool (a user-modified path), mode, subpaths: [{closed, anchors: [{p, in, out}]}]} (spread coords; anchor indices as the anchor commands with `wrap: true` take them); a path sets it as the wrap's user-modified outline; null drops it, so the wrap follows its contour type again",
+        has_doc,
+        text_wrap_path
+    )]
+}
+
+/// The `wrap` parameter of the anchor commands: `Some(content)` when they act on the item's text
+/// wrap outline (`content` prefers the placed graphic's wrap), None for the item's own path.
+pub(super) fn wrap_param(p: &Value, cmd: &str) -> Result<Option<bool>> {
+    match p.get("wrap") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(None),
+        Some(Value::Bool(true)) => Ok(Some(bool_or(p, "content", false))),
+        Some(_) => Err(bad(cmd, "`wrap` must be a boolean")),
+    }
+}
+
+/// The wrap of `id` the anchor commands edit (see [`designcraft_doc::Item::wrap_edit_target`]):
+/// whether it is the placed graphic's, and the transform from its space to the spread.
+fn wrap_target(d: &Document, id: ItemId, content: bool, cmd: &str) -> Result<(bool, Affine)> {
+    let loc = d.find(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
+    let it = d.item_at(&loc).ok_or(designcraft_doc::DocError::NoItem(id))?;
+    let target = it.wrap_edit_target(content).ok_or_else(|| bad(cmd, "the object has no text wrap"))?;
+    let graphic = if target { it.graphic().map(|g| g.xf).unwrap_or_default() } else { Affine::IDENTITY };
+    Ok((target, d.parent_xf(&loc) * it.xf * graphic))
+}
+
+/// The wrap outline of `id` to edit, stored as its custom boundary on the first edit, with the
+/// spread → outline transform. A bounding-box wrap becomes a contour wrap: it now follows a shape
+/// of its own.
+pub(super) fn wrap_path_mut<'a>(d: &'a mut Document, id: ItemId, content: bool, cmd: &str) -> Result<(&'a mut PathData, Affine)> {
+    path_editable(d, id, cmd)?;
+    let (target, m) = wrap_target(d, id, content, cmd)?;
+    let it = d.item(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
+    let seed = match it.wrap_of(target).path {
+        Some(_) => None,
+        None => Some(designcraft_compose::wrap_edit_path(d, it, target).ok_or_else(|| bad(cmd, "the text wrap has no outline to edit"))?),
+    };
+    let w = d.item_mut(id).ok_or(designcraft_doc::DocError::NoItem(id))?.wrap_of_mut(target);
+    if let Some(p) = seed {
+        w.path = Some(p);
+        if w.mode == WrapMode::BoundingBox {
+            w.mode = WrapMode::Contour;
+        }
+    }
+    let path = w.path.as_mut().ok_or_else(|| bad(cmd, "the text wrap has no outline to edit"))?;
+    Ok((path, m.inverse()))
+}
+
+fn point_json(p: designcraft_geom::Point) -> Value {
+    json!([p.x, p.y])
+}
+
+fn text_wrap_path(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "object.textWrapPath";
+    let id = super::id_param(p, "id").ok_or_else(|| bad(ID, "missing id"))?;
+    let content = bool_or(p, "content", false);
+    match p.get("path") {
+        None => {
+            let d = &s.doc()?.doc;
+            let (target, m) = wrap_target(d, id, content, ID)?;
+            let it = d.item(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
+            let w = it.wrap_of(target);
+            let path = designcraft_compose::wrap_edit_path(d, it, target).unwrap_or_default();
+            let subpaths: Vec<Value> = path
+                .subpaths
+                .iter()
+                .map(|sp| {
+                    let anchors: Vec<Value> = sp
+                        .anchors
+                        .iter()
+                        .map(|a| json!({"p": point_json(m * a.p), "in": point_json(m * a.h_in), "out": point_json(m * a.h_out)}))
+                        .collect();
+                    json!({"closed": sp.closed, "anchors": anchors})
+                })
+                .collect();
+            Ok(json!({"custom": w.path.is_some(), "mode": w.mode, "subpaths": subpaths}))
+        }
+        Some(Value::Null) => s.edit(|d, sel| {
+            path_editable(d, id, ID)?;
+            let (target, _) = wrap_target(d, id, content, ID)?;
+            d.item_mut(id).ok_or(designcraft_doc::DocError::NoItem(id))?.wrap_of_mut(target).path = None;
+            sel.wrap_anchors.retain(|a| a.0 != id);
+            Ok(json!({}))
+        }),
+        Some(Value::Array(list)) => {
+            let mut subpaths = Vec::new();
+            for sp in list {
+                let anchors = sp.get("anchors").and_then(Value::as_array).ok_or_else(|| bad(ID, "each subpath has an `anchors` list"))?;
+                let anchors: Option<Vec<_>> = anchors.iter().map(anchor_from).collect();
+                let anchors = anchors.ok_or_else(|| bad(ID, "each anchor is {p: [x, y], in?, out?}"))?;
+                if anchors.iter().any(|a| ![a.p, a.h_in, a.h_out].iter().all(|q| q.x.is_finite() && q.y.is_finite())) {
+                    return Err(bad(ID, "anchor coordinates must be finite numbers"));
+                }
+                let closed = bool_or(sp, "closed", true);
+                if anchors.len() < if closed { 3 } else { 2 } {
+                    return Err(bad(ID, "a subpath needs two points, or three when closed"));
+                }
+                subpaths.push(SubPath::new(anchors, closed));
+            }
+            if subpaths.is_empty() {
+                return Err(bad(ID, "the outline needs a subpath"));
+            }
+            s.edit(|d, sel| {
+                path_editable(d, id, ID)?;
+                let (target, m) = wrap_target(d, id, content, ID)?;
+                let w = d.item_mut(id).ok_or(designcraft_doc::DocError::NoItem(id))?.wrap_of_mut(target);
+                w.path = Some(PathData::new(subpaths).transformed(m.inverse()));
+                if w.mode == WrapMode::BoundingBox {
+                    w.mode = WrapMode::Contour;
+                }
+                sel.wrap_anchors.retain(|a| a.0 != id);
+                Ok(json!({}))
+            })
+        }
+        Some(_) => Err(bad(ID, "`path` is a list of subpaths or null")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use designcraft_doc::{ItemId, WrapMode};
+    use serde_json::{Value, json};
+
+    use crate::Session;
+
+    /// A text frame full of words with a rectangle over its right part, wrapped around its
+    /// bounding box: the text keeps to the left of it.
+    fn wrapped() -> (Session, u64, designcraft_doc::StoryId) {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let t = s.execute("frame.create", &json!({"rect": [36, 36, 336, 336], "content": "text", "text": "word ".repeat(400)})).unwrap();
+        let story = designcraft_doc::StoryId(t["story"].as_u64().unwrap());
+        let id = s.execute("frame.create", &json!({"rect": [200, 36, 400, 336], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.textWrap", &json!({"ids": [id], "mode": "boundingBox"})).unwrap();
+        (s, id, story)
+    }
+
+    fn outline(s: &mut Session, id: u64) -> Value {
+        s.execute("object.textWrapPath", &json!({"id": id})).unwrap()
+    }
+
+    fn anchor_count(v: &Value) -> usize {
+        v["subpaths"].as_array().unwrap().iter().map(|sp| sp["anchors"].as_array().unwrap().len()).sum()
+    }
+
+    /// The right end of the longest line.
+    fn widest_line(s: &Session, story: designcraft_doc::StoryId) -> f64 {
+        let cs = designcraft_compose::compose_story(&s.doc().unwrap().doc, story, &Default::default());
+        cs.frames.iter().flat_map(|f| &f.lines).map(|l| l.x1).fold(f64::MIN, f64::max)
+    }
+
+    #[test]
+    fn moving_wrap_outline_points_lets_the_text_in_and_makes_a_user_modified_path() {
+        let (mut s, id, story) = wrapped();
+        let before = widest_line(&s, story);
+        let o = outline(&mut s, id);
+        assert_eq!(o["custom"], false);
+        // The outline's left side moves right: the lines get longer.
+        let left: Vec<Value> = o["subpaths"][0]["anchors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a["p"][0].as_f64().unwrap() < 300.0)
+            .map(|(i, _)| json!([0, i]))
+            .collect();
+        assert_eq!(left.len(), 2);
+        let frame_path = s.doc().unwrap().doc.item(ItemId(id)).unwrap().path.clone();
+        s.execute("path.moveAnchors", &json!({"id": id, "anchors": left, "dx": 60, "dy": 0, "wrap": true})).unwrap();
+        assert!(widest_line(&s, story) > before + 30.0, "{before} → {}", widest_line(&s, story));
+        let it = s.doc().unwrap().doc.item(ItemId(id)).unwrap().clone();
+        assert_eq!(it.path, frame_path, "the frame keeps its own path");
+        assert_eq!(outline(&mut s, id)["custom"], true);
+        assert_eq!(it.wrap.mode, WrapMode::Contour, "it follows a shape of its own now");
+        // One undo step takes the edit back.
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(outline(&mut s, id)["custom"], false);
+        s.execute("edit.redo", &json!({})).unwrap();
+        // Choosing a contour type rebuilds the outline from the object.
+        s.execute("object.textWrap", &json!({"ids": [id], "contour": "graphicFrame"})).unwrap();
+        assert_eq!(outline(&mut s, id)["custom"], false);
+        assert!((widest_line(&s, story) - before).abs() < 1.0);
+    }
+
+    #[test]
+    fn wrap_outline_points_are_added_and_deleted_without_touching_the_object() {
+        let (mut s, id, _) = wrapped();
+        s.execute("object.textWrap", &json!({"ids": [id], "offset": 6})).unwrap();
+        let n = anchor_count(&outline(&mut s, id));
+        // The outline's top edge runs 6 pt above the frame's.
+        s.execute("path.addAnchor", &json!({"id": id, "at": [300, 30], "wrap": true})).unwrap();
+        assert_eq!(anchor_count(&outline(&mut s, id)), n + 1);
+        assert!(s.execute("path.addAnchor", &json!({"id": id, "at": [300, 36], "wrap": true})).is_err(), "on the frame, not the outline");
+        s.execute("path.deleteAnchor", &json!({"id": id, "subpath": 0, "anchor": 0, "wrap": true})).unwrap();
+        assert_eq!(anchor_count(&outline(&mut s, id)), n);
+        // Selected outline points: Delete takes the points, not the object.
+        s.execute("selection.set", &json!({"ids": [id], "wrapAnchors": [[id, 0, 0]]})).unwrap();
+        s.execute("edit.clear", &json!({})).unwrap();
+        assert_eq!(anchor_count(&outline(&mut s, id)), n - 1);
+        let it = s.doc().unwrap().doc.item(ItemId(id)).cloned().expect("the object stays");
+        assert_eq!(it.path.anchor_count(), 4);
+    }
+}

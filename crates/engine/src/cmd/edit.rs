@@ -23,6 +23,32 @@ fn anchors_param(doc: &designcraft_doc::Document, p: &Value) -> Vec<(ItemId, usi
     out
 }
 
+/// `wrapAnchors` of `selection.set`: the points of the items' text wrap outlines (the wrap
+/// [`designcraft_doc::Item::wrap_edit_target`] names for `content`) that exist, once each.
+fn wrap_anchors_param(doc: &designcraft_doc::Document, p: &Value, content: bool) -> Vec<(ItemId, usize, usize)> {
+    let mut out: Vec<(ItemId, usize, usize)> = Vec::new();
+    let mut paths: Vec<(ItemId, Option<designcraft_geom::PathData>)> = Vec::new();
+    for v in p.get("wrapAnchors").and_then(Value::as_array).into_iter().flatten() {
+        let n = |i: usize| v.get(i).and_then(Value::as_u64);
+        let (Some(id), Some(si), Some(ai)) = (n(0), n(1), n(2)) else { continue };
+        let (Ok(si), Ok(ai)) = (usize::try_from(si), usize::try_from(ai)) else { continue };
+        let a = (ItemId(id), si, ai);
+        if !paths.iter().any(|(i, _)| *i == a.0) {
+            let path = doc.item(a.0).and_then(|it| designcraft_compose::wrap_edit_path(doc, it, it.wrap_edit_target(content)?));
+            paths.push((a.0, path));
+        }
+        let exists = paths
+            .iter()
+            .find(|(i, _)| *i == a.0)
+            .and_then(|(_, p)| p.as_ref())
+            .is_some_and(|p| p.subpaths.get(si).is_some_and(|sp| ai < sp.anchors.len()));
+        if exists && !out.contains(&a) {
+            out.push(a);
+        }
+    }
+    out
+}
+
 fn can_undo(s: &Session) -> std::result::Result<(), String> {
     s.active().filter(|d| !d.history.undo.is_empty()).map(|_| ()).ok_or_else(|| "nothing to undo".into())
 }
@@ -330,13 +356,14 @@ pub fn specs() -> Vec<CommandSpec> {
             s.typing_format = None;
             Ok(json!({"redone": label}))
         }),
-        cmd!(noundo "selection.set", "Select", [], None, "{ids: [id], add?: bool, content?: bool, anchors?: [[id, subpath, index]] (Direct Selection: the selected anchor points; their paths are selected too)}", has_doc, |s, p| {
+        cmd!(noundo "selection.set", "Select", [], None, "{ids: [id], add?: bool, content?: bool, anchors?: [[id, subpath, index]] (Direct Selection: the selected anchor points; their paths are selected too), wrapAnchors?: [[id, subpath, index]] (Direct Selection: the selected points of the objects' text wrap outlines, as object.textWrapPath lists them; the objects are selected too)}", has_doc, |s, p| {
             let mut ids = ids_param(p, "ids").unwrap_or_default();
             let add = bool_or(p, "add", false);
             let content = bool_or(p, "content", false);
             let st = s.doc_mut()?;
             let anchors = anchors_param(&st.doc, p);
-            for (id, _, _) in &anchors {
+            let wrap_anchors = wrap_anchors_param(&st.doc, p, if add { st.selection.content } else { content });
+            for (id, _, _) in anchors.iter().chain(&wrap_anchors) {
                 if !ids.contains(id) {
                     ids.push(*id);
                 }
@@ -345,8 +372,9 @@ pub fn specs() -> Vec<CommandSpec> {
             if add {
                 // Adding objects (no points) leaves no live points: Delete would otherwise remove
                 // the stale points instead of the objects.
-                if anchors.is_empty() {
+                if anchors.is_empty() && wrap_anchors.is_empty() {
                     st.selection.anchors.clear();
+                    st.selection.wrap_anchors.clear();
                 }
                 for i in ids {
                     if !st.selection.items.contains(&i) {
@@ -358,8 +386,13 @@ pub fn specs() -> Vec<CommandSpec> {
                         st.selection.anchors.push(a);
                     }
                 }
+                for a in wrap_anchors {
+                    if !st.selection.wrap_anchors.contains(&a) {
+                        st.selection.wrap_anchors.push(a);
+                    }
+                }
             } else {
-                st.selection = Selection { items: ids, content, anchors, ..Default::default() };
+                st.selection = Selection { items: ids, content, anchors, wrap_anchors, ..Default::default() };
             }
             st.selection.text = None;
             st.selection.cells = None;
@@ -377,6 +410,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 st.selection.items.remove(i);
                 // Its points go with it: arrow keys and Delete act on the selected points.
                 st.selection.anchors.retain(|a| a.0 != id);
+                st.selection.wrap_anchors.retain(|a| a.0 != id);
                 // A key object needs another object to align to it.
                 if st.selection.key == Some(id) || st.selection.items.len() < 2 {
                     st.selection.key = None;
@@ -384,6 +418,7 @@ pub fn specs() -> Vec<CommandSpec> {
             } else {
                 st.selection.items.push(id);
                 st.selection.anchors.clear();
+                st.selection.wrap_anchors.clear();
             }
             st.bump_revision();
             ok()
@@ -452,7 +487,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     return s.execute("guide.delete", &json!({}));
                 }
                 // Points selected with Direct Selection: they go, not their paths (as InDesign).
-                if p.get("ids").is_none() && !s.doc()?.selection.anchors.is_empty() {
+                if p.get("ids").is_none() && (!s.doc()?.selection.anchors.is_empty() || !s.doc()?.selection.wrap_anchors.is_empty()) {
                     return s.execute("path.deletePoints", &json!({}));
                 }
                 let ids = super::targets(s, p)?;

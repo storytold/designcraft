@@ -61,7 +61,8 @@ const WRAP_SIDES: [(&str, &str); 6] = [
     ("largestArea", "Largest Area"),
 ];
 /// The contour types offered. Image paths aren't: the image's own paths aren't read. An imported one shows by name
-/// ([`CONTOUR_SHOWN_ONLY`]) and wraps around the frame.
+/// ([`CONTOUR_SHOWN_ONLY`]) and wraps around the frame, as does a custom boundary (User-Modified Path: imported, or
+/// edited on the canvas); choosing a type rebuilds the outline from it.
 const CONTOUR_TYPES: [(&str, &str); 5] = [
     ("boundingBox", "Bounding Box"),
     ("detectEdges", "Detect Edges"),
@@ -69,7 +70,7 @@ const CONTOUR_TYPES: [(&str, &str); 5] = [
     ("graphicFrame", "Graphic Frame"),
     ("sameAsClipping", "Same as Clipping"),
 ];
-const CONTOUR_SHOWN_ONLY: [(&str, &str); 1] = [("photoshopPath", "Photoshop Path")];
+const CONTOUR_SHOWN_ONLY: [(&str, &str); 2] = [("photoshopPath", "Photoshop Path"), ("userModifiedPath", "User-Modified Path")];
 
 /// The Attributes panel's rows: attribute and label, with the selected object's value.
 fn attribute_rows(it: &designcraft_doc::Item) -> [(&'static str, &'static str, bool); 4] {

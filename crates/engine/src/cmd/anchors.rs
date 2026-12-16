@@ -7,6 +7,7 @@ use designcraft_geom::{Affine, Anchor, AnchorKind, Point};
 use serde_json::{Value, json};
 
 use super::object::path_editable;
+use super::wrap_path::{wrap_param, wrap_path_mut};
 use super::{CommandSpec, bad, cmd, has_doc, has_selection, point_param};
 use crate::{Result, Session};
 
@@ -17,7 +18,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add Anchor Point",
             [],
             None,
-            "{id, at: [x,y] (spread coords; the nearest point on the path), tolerance?: pt (default 4)} → {subpath, anchor}",
+            "{id, at: [x,y] (spread coords; the nearest point on the path), tolerance?: pt (default 4), wrap?: bool (on the object's text wrap outline instead), content?: bool (with wrap: prefer the placed graphic's wrap)} → {subpath, anchor}",
             has_doc,
             add_anchor
         ),
@@ -26,7 +27,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete Anchor Point",
             [],
             None,
-            "{id, subpath, anchor} — removes the point (and the object when no path is left)",
+            "{id, subpath, anchor, wrap?: bool (a point of the object's text wrap outline instead), content?: bool (with wrap: prefer the placed graphic's wrap)} — removes the point (and the object when no path is left; a wrap outline with no point left wraps nothing)",
             has_doc,
             delete_anchor
         ),
@@ -71,7 +72,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete Points",
             [],
             None,
-            "{points?: [[id, subpath, index]]} — the Direct Selection tool's selected points by default, in one undo step (Properties › Quick Actions › Delete Point(s)); a subpath left with one point goes, and an object with none is removed → {deleted, removed: [id]}",
+            "{points?: [[id, subpath, index]], wrap?: bool (points of the objects' text wrap outlines), content?: bool (with wrap: prefer the placed graphic's wrap)} — the Direct Selection tool's selected points by default (its selected wrap outline points when no path point is selected), in one undo step (Properties › Quick Actions › Delete Point(s)); a subpath left with one point goes, and an object with none is removed → {deleted, removed: [id]}",
             has_doc,
             delete_points
         ),
@@ -182,30 +183,33 @@ fn delete_points(s: &mut Session, p: &Value) -> Result<Value> {
             .collect(),
         None => s.doc()?.selection.anchors.clone(),
     };
+    // Text wrap outline points: given with `wrap`, or the selected ones when no path point is.
+    let mut wrap = wrap_param(p, ID)?;
+    let points = match (p.get("points"), wrap) {
+        (None, None) if points.is_empty() => {
+            let st = s.doc()?;
+            wrap = Some(st.selection.content);
+            st.selection.wrap_anchors.clone()
+        }
+        (None, Some(_)) => s.doc()?.selection.wrap_anchors.clone(),
+        _ => points,
+    };
     if points.is_empty() {
         return Err(bad(ID, "no points selected"));
     }
-    // Each subpath's points, worked from the last subpath and the last point back, so the indices
-    // still to delete keep their place.
-    let mut groups: Vec<((ItemId, usize), Vec<usize>)> = Vec::new();
-    for (id, si, ai) in points {
-        match groups.iter_mut().find(|(k, _)| *k == (id, si)) {
-            Some((_, v)) => v.push(ai),
-            None => groups.push(((id, si), vec![ai])),
-        }
+    if let Some(content) = wrap {
+        return delete_wrap_points(s, groups_by_subpath(points), content);
     }
-    groups.sort_by_key(|((id, si), _)| std::cmp::Reverse((id.0, *si)));
+    let groups = groups_by_subpath(points);
     s.edit(|d, sel| {
         let (mut deleted, mut removed) = (0usize, Vec::new());
-        for ((id, si), mut ais) in groups {
+        for ((id, si), ais) in groups {
             if d.item(id).is_none() {
                 continue;
             }
             path_editable(d, id, ID)?;
             let Some(it) = d.item_mut(id) else { continue };
             let Some(sp) = it.path.subpaths.get_mut(si) else { continue };
-            ais.sort_unstable();
-            ais.dedup();
             for ai in ais.into_iter().rev() {
                 if ai < sp.anchors.len() {
                     sp.anchors.remove(ai);
@@ -228,6 +232,54 @@ fn delete_points(s: &mut Session, p: &Value) -> Result<Value> {
         }
         sel.anchors.clear();
         Ok(json!({"deleted": deleted, "removed": removed}))
+    })
+}
+
+/// Each subpath's points, ordered from the last subpath back, so deleting them from the last
+/// point back keeps the indices still to delete in their place.
+fn groups_by_subpath(points: Vec<(ItemId, usize, usize)>) -> Vec<((ItemId, usize), Vec<usize>)> {
+    let mut groups: Vec<((ItemId, usize), Vec<usize>)> = Vec::new();
+    for (id, si, ai) in points {
+        match groups.iter_mut().find(|(k, _)| *k == (id, si)) {
+            Some((_, v)) => v.push(ai),
+            None => groups.push(((id, si), vec![ai])),
+        }
+    }
+    groups.sort_by_key(|((id, si), _)| std::cmp::Reverse((id.0, *si)));
+    for (_, ais) in &mut groups {
+        ais.sort_unstable();
+        ais.dedup();
+    }
+    groups
+}
+
+/// Delete Point(s) on text wrap outlines: the objects stay, an outline left with no point wraps
+/// nothing.
+fn delete_wrap_points(s: &mut Session, groups: Vec<((ItemId, usize), Vec<usize>)>, content: bool) -> Result<Value> {
+    const ID: &str = "path.deletePoints";
+    s.edit(|d, sel| {
+        let mut deleted = 0usize;
+        for ((id, si), ais) in groups {
+            if d.item(id).is_none() {
+                continue;
+            }
+            let (path, _) = wrap_path_mut(d, id, content, ID)?;
+            let Some(sp) = path.subpaths.get_mut(si) else { continue };
+            for ai in ais.into_iter().rev() {
+                if ai < sp.anchors.len() {
+                    sp.anchors.remove(ai);
+                    deleted += 1;
+                }
+            }
+            let (left, closed) = (sp.anchors.len(), sp.closed);
+            if left < 2 {
+                path.subpaths.remove(si);
+            } else if closed && left < 3 {
+                sp.closed = false;
+            }
+        }
+        sel.wrap_anchors.clear();
+        Ok(json!({"deleted": deleted, "removed": []}))
     })
 }
 
@@ -398,56 +450,80 @@ fn add_anchor(s: &mut Session, p: &Value) -> Result<Value> {
     let id = super::id_param(p, "id").ok_or_else(|| bad("path.addAnchor", "missing id"))?;
     let at = point_param(p, "at").ok_or_else(|| bad("path.addAnchor", "missing at"))?;
     let tol = p.get("tolerance").and_then(Value::as_f64).unwrap_or(4.0);
+    let wrap = wrap_param(p, "path.addAnchor")?;
     s.edit(|d, sel| {
-        path_editable(d, id, "path.addAnchor")?;
-        let inv = to_inner(d, id).ok_or(designcraft_doc::DocError::NoItem(id))?;
-        let it = d.item_mut(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
+        let (path, inv, picked) = match wrap {
+            Some(content) => {
+                let (path, inv) = wrap_path_mut(d, id, content, "path.addAnchor")?;
+                (path, inv, &mut sel.wrap_anchors)
+            }
+            None => {
+                path_editable(d, id, "path.addAnchor")?;
+                let inv = to_inner(d, id).ok_or(designcraft_doc::DocError::NoItem(id))?;
+                let it = d.item_mut(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
+                as_path(&mut it.shape);
+                (&mut it.path, inv, &mut sel.anchors)
+            }
+        };
         let q = inv * at;
-        let (si, seg, t, _, dist) = it.path.nearest(q).ok_or_else(|| bad("path.addAnchor", "the object has no path"))?;
+        let (si, seg, t, _, dist) = path.nearest(q).ok_or_else(|| bad("path.addAnchor", "the object has no path"))?;
         // Tolerance is in spread units; the item space may be scaled.
         let scale = inv.determinant().abs().sqrt().max(1e-9);
         if dist > tol * scale {
             return Err(bad("path.addAnchor", "not on the path"));
         }
         let t = t.clamp(1e-4, 1.0 - 1e-4);
-        let ai = it.path.subpaths[si].insert_anchor(seg, t);
-        as_path(&mut it.shape);
+        let ai = path.subpaths[si].insert_anchor(seg, t);
         // Selected points after the new one move up an index, so they stay the same points.
-        for a in sel.anchors.iter_mut().filter(|a| a.0 == id && a.1 == si && a.2 >= ai) {
+        for a in picked.iter_mut().filter(|a| a.0 == id && a.1 == si && a.2 >= ai) {
             a.2 += 1;
         }
         Ok(json!({"subpath": si, "anchor": ai}))
     })
 }
 
+/// Removes anchor `ai` of subpath `si` of `path`, and the subpath when it is left with fewer than
+/// two points. The selected points `picked` of item `id` follow. Whether the subpath went.
+fn remove_anchor(path: &mut designcraft_geom::PathData, picked: &mut Vec<(ItemId, usize, usize)>, id: ItemId, si: usize, ai: usize) -> Result<bool> {
+    let sp = path.subpaths.get_mut(si).ok_or_else(|| bad("path.deleteAnchor", "no such subpath"))?;
+    if ai >= sp.anchors.len() {
+        return Err(bad("path.deleteAnchor", "no such anchor"));
+    }
+    sp.anchors.remove(ai);
+    // A subpath needs two points (three to stay closed).
+    let removed_subpath = sp.anchors.len() < 2;
+    if removed_subpath {
+        path.subpaths.remove(si);
+    } else if sp.closed && sp.anchors.len() < 3 {
+        sp.closed = false;
+    }
+    // The deleted point leaves the selection; the selected points after it (or the subpaths
+    // after a removed one) move down an index.
+    picked.retain(|a| !(a.0 == id && a.1 == si && (a.2 == ai || removed_subpath)));
+    for a in picked.iter_mut().filter(|a| a.0 == id) {
+        if removed_subpath && a.1 > si {
+            a.1 -= 1;
+        } else if !removed_subpath && a.1 == si && a.2 > ai {
+            a.2 -= 1;
+        }
+    }
+    Ok(removed_subpath)
+}
+
 fn delete_anchor(s: &mut Session, p: &Value) -> Result<Value> {
     let (id, si, ai) = anchor_param(p, "path.deleteAnchor")?;
+    let wrap = wrap_param(p, "path.deleteAnchor")?;
     s.edit(|d, sel| {
+        // A wrap outline left with no points wraps nothing; choosing a contour type rebuilds it.
+        if let Some(content) = wrap {
+            let (path, _) = wrap_path_mut(d, id, content, "path.deleteAnchor")?;
+            remove_anchor(path, &mut sel.wrap_anchors, id, si, ai)?;
+            return Ok(json!({"deleted": false}));
+        }
         path_editable(d, id, "path.deleteAnchor")?;
         let it = d.item_mut(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
-        let sp = it.path.subpaths.get_mut(si).ok_or_else(|| bad("path.deleteAnchor", "no such subpath"))?;
-        if ai >= sp.anchors.len() {
-            return Err(bad("path.deleteAnchor", "no such anchor"));
-        }
-        sp.anchors.remove(ai);
-        // A subpath needs two points (three to stay closed).
-        let removed_subpath = sp.anchors.len() < 2;
-        if removed_subpath {
-            it.path.subpaths.remove(si);
-        } else if sp.closed && sp.anchors.len() < 3 {
-            sp.closed = false;
-        }
+        remove_anchor(&mut it.path, &mut sel.anchors, id, si, ai)?;
         as_path(&mut it.shape);
-        // The deleted point leaves the selection; the selected points after it (or the subpaths
-        // after a removed one) move down an index.
-        sel.anchors.retain(|a| !(a.0 == id && a.1 == si && (a.2 == ai || removed_subpath)));
-        for a in sel.anchors.iter_mut().filter(|a| a.0 == id) {
-            if removed_subpath && a.1 > si {
-                a.1 -= 1;
-            } else if !removed_subpath && a.1 == si && a.2 > ai {
-                a.2 -= 1;
-            }
-        }
         if it.path.subpaths.is_empty() {
             d.remove_item(id)?;
             sel.items.retain(|i| *i != id);

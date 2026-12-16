@@ -260,7 +260,12 @@ pub fn sel_info(app: &DesignApp) -> Option<SelInfo> {
         corner: (first.corners.corners[0].shape, first.corners.corners[0].size),
         wrap_invert: tw.invert,
         wrap_side: serde_json::to_value(tw.side).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
-        wrap_contour: serde_json::to_value(tw.contour).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
+        // A custom boundary (imported, or edited with Direct Selection or the Pen tool) replaces the contour type.
+        wrap_contour: if tw.path.is_some() {
+            "userModifiedPath".to_string()
+        } else {
+            serde_json::to_value(tw.contour).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
+        },
         wrap_offsets: tw.offsets,
         wrap_inside_edges: tw.inside_edges,
         locked: first.locked,

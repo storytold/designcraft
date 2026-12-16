@@ -964,7 +964,7 @@ pub fn wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Vec<Point>
     let xf = parent * it.xf;
     let group = it.shape == designcraft_doc::Shape::Group;
     let b = if group { group_has_bounds(it, 0).then(|| parent.transform_rect_bbox(it.bounds())) } else { it.path.transformed(xf).bounds() };
-    wrap_boundary_rings(doc, it, &it.wrap, b, || (!group).then(|| contour_path(doc, it, &it.wrap)), xf)
+    ring_points(wrap_boundary_rings(doc, it, &it.wrap, b, || (!group).then(|| contour_path(doc, it, &it.wrap)), xf))
 }
 
 /// Visual text-wrap boundary polylines for the graphic placed in `it` in spread space (empty when
@@ -976,7 +976,48 @@ pub fn graphic_wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Ve
     }
     let Some(shown) = g.shown_bounds(it.inner_bounds()) else { return Vec::new() };
     let xf = parent * it.xf;
-    wrap_boundary_rings(doc, it, &g.wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &g.wrap)), xf)
+    ring_points(wrap_boundary_rings(doc, it, &g.wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &g.wrap)), xf))
+}
+
+/// The outline a text wrap of `it` follows, as a path to edit in the wrap's own space: the item's
+/// inner space, or the placed graphic's for `content` (the graphic's wrap). That is the custom
+/// boundary when the wrap has one, else the outline it resolves to with its offsets, as corner
+/// points within a quarter point of it. None when that wrap is off or has no outline.
+pub fn wrap_edit_path(doc: &Document, it: &Item, content: bool) -> Option<designcraft_geom::PathData> {
+    use designcraft_geom::{PathData, SubPath};
+    let wrap = it.wrap_of(content);
+    if wrap.mode == WrapMode::None {
+        return None;
+    }
+    if let Some(p) = &wrap.path {
+        return Some(p.clone());
+    }
+    let (b, to_wrap) = if content {
+        let g = it.graphic()?;
+        (g.shown_bounds(it.inner_bounds()), g.xf.inverse())
+    } else if it.is_group() {
+        return None;
+    } else {
+        (it.path.bounds(), Affine::IDENTITY)
+    };
+    let rings = wrap_boundary_rings(doc, it, wrap, b, || Some(contour_path(doc, it, wrap)), Affine::IDENTITY);
+    let subpaths: Vec<SubPath> = rings
+        .into_iter()
+        .filter_map(|r| {
+            let mut pts = r.points;
+            if r.closed && pts.len() > 1 && pts.first().zip(pts.last()).is_some_and(|(a, b)| (*a - *b).hypot() < 1e-9) {
+                pts.pop();
+            }
+            let pts: Vec<Point> = designcraft_geom::freehand::simplify(&pts, 0.25).into_iter().map(|p| to_wrap * p).collect();
+            (pts.len() >= if r.closed { 3 } else { 2 } && pts.iter().all(|p| p.x.is_finite() && p.y.is_finite()))
+                .then(|| SubPath::polyline(&pts, r.closed))
+        })
+        .collect();
+    (!subpaths.is_empty()).then(|| PathData::new(subpaths))
+}
+
+fn ring_points(rings: Vec<designcraft_geom::offset::Polyline>) -> Vec<Vec<Point>> {
+    rings.into_iter().map(|r| r.points).collect()
 }
 
 fn wrap_boundary_rings(
@@ -986,14 +1027,14 @@ fn wrap_boundary_rings(
     b: Option<Rect>,
     outline: impl FnOnce() -> Option<Outline>,
     xf: Affine,
-) -> Vec<Vec<Point>> {
+) -> Vec<designcraft_geom::offset::Polyline> {
     if is_empty_alpha_wrap(doc, it, wrap) {
         return Vec::new();
     }
     // A custom boundary already includes the offsets.
     if let Some(p) = &wrap.path {
         return match resolve_custom_path(p, xf, wrap.mode) {
-            ResolvedContour::Rings(rings) => rings.into_iter().map(|r| r.points).collect(),
+            ResolvedContour::Rings(rings) => rings,
             ResolvedContour::FallbackBox(fb) => rect_ring(fb),
         };
     }
@@ -1007,7 +1048,7 @@ fn wrap_boundary_rings(
         && let Some(src) = outline()
     {
         return match resolve_contour(b, &src, xf, wrap.offsets) {
-            ResolvedContour::Rings(rings) => rings.into_iter().map(|r| r.points).collect(),
+            ResolvedContour::Rings(rings) => rings,
             ResolvedContour::FallbackBox(fb) => rect_ring(fb),
         };
     }
@@ -1057,11 +1098,12 @@ fn contour_offset_rings(src: &Outline, xf: Affine, offset: f64) -> Option<Vec<de
     designcraft_geom::offset::outline_parts(&path, &clips, offset.max(0.0))
 }
 
-fn rect_ring(r: Rect) -> Vec<Vec<Point>> {
+fn rect_ring(r: Rect) -> Vec<designcraft_geom::offset::Polyline> {
     if !r.is_finite() || r.x0 > r.x1 || r.y0 > r.y1 || (r.x0 == r.x1 && r.y0 == r.y1) {
         return Vec::new();
     }
-    vec![vec![Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1), Point::new(r.x0, r.y0)]]
+    let points = vec![Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1), Point::new(r.x0, r.y0)];
+    vec![designcraft_geom::offset::Polyline { points, closed: true }]
 }
 
 /// An Alpha Channel or Detect Edges contour around an image with no pixel past the threshold

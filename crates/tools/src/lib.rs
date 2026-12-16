@@ -24,6 +24,7 @@ pub mod select;
 pub mod snap;
 mod text;
 pub mod thread;
+pub mod wrap_anchors;
 mod xform;
 
 use designcraft_compose::Cache;

@@ -751,7 +751,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Text Wrap",
             ["Window"],
             Some("Cmd+Alt+W"),
-            "{mode?: none|boundingBox|contour|jumpObject|jumpToNextColumn (boundingBox when absent, unless side, contour, insideEdges or threshold is given; null or those: each object's own, unchanged), offset?: number|[t,l,b,r] (a null side keeps each object's own), invert?: bool, side?: bothSides|leftSide|rightSide|towardsSpine|awayFromSpine|largestArea, contour?: boundingBox|graphicFrame|sameAsClipping|alphaChannel|detectEdges, insideEdges?: bool (alphaChannel, detectEdges: text may enter transparent or light holes), content?: bool (the placed graphic instead of its frame; default: whether the selection is the frame's content), threshold?: 0..254 (alphaChannel: pixels more opaque count; detectEdges: pixels darker than 255 − threshold over white count; default 25), ids?}; offset or contour drops an imported custom wrap boundary",
+            "{mode?: none|boundingBox|contour|jumpObject|jumpToNextColumn (boundingBox when absent, unless side, contour, insideEdges or threshold is given; null or those: each object's own, unchanged), offset?: number|[t,l,b,r] (a null side keeps each object's own), invert?: bool, side?: bothSides|leftSide|rightSide|towardsSpine|awayFromSpine|largestArea, contour?: boundingBox|graphicFrame|sameAsClipping|alphaChannel|detectEdges, insideEdges?: bool (alphaChannel, detectEdges: text may enter transparent or light holes), content?: bool (the placed graphic instead of its frame; default: whether the selection is the frame's content), threshold?: 0..254 (alphaChannel: pixels more opaque count; detectEdges: pixels darker than 255 − threshold over white count; default 25), ids?}; offset or contour drops a custom wrap boundary (imported, or a user-modified path)",
             has_selection,
             text_wrap
         ),
@@ -829,7 +829,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Move Anchors",
             [],
             None,
-            "{id, anchors: [[subpath, index]], dx, dy, handle?: in|out} | {points: [[id, subpath, index, dx?, dy?]], dx?, dy?} (anchors of several paths, as Direct Selection drags them: one step; a point's own dx, dy win over the shared ones) — spread space",
+            "{id, anchors: [[subpath, index]], dx, dy, handle?: in|out, wrap?: bool, content?: bool} | {points: [[id, subpath, index, dx?, dy?]], dx?, dy?, wrap?: bool, content?: bool} (anchors of several paths, as Direct Selection drags them: one step; a point's own dx, dy win over the shared ones) — spread space; with wrap, the anchors of the objects' text wrap outlines (as object.textWrapPath lists them), which the first edit makes a user-modified path; content prefers a placed graphic's wrap",
             has_doc,
             path_move_anchors
         ),
@@ -4635,7 +4635,7 @@ fn move_along(s: &mut Session, moves: &[(ItemId, f64)], horizontal: bool) -> Res
     })
 }
 
-fn anchor_from(v: &Value) -> Option<designcraft_geom::Anchor> {
+pub(super) fn anchor_from(v: &Value) -> Option<designcraft_geom::Anchor> {
     let pt = |k: &str| -> Option<Point> {
         let a = v.get(k)?.as_array()?;
         Some(Point::new(a.first()?.as_f64()?, a.get(1)?.as_f64()?))
@@ -4868,43 +4868,54 @@ fn path_move_anchors(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let d0 = Vec2::new(f64_or(p, "dx", 0.0), f64_or(p, "dy", 0.0));
     let handle = str_param(p, "handle").map(str::to_string);
+    let wrap = super::wrap_path::wrap_param(p, "path.moveAnchors")?;
     s.edit(|d, _| {
         for (id, _) in &targets {
             path_editable(d, *id, "path.moveAnchors")?;
         }
         for (id, which) in &targets {
             let id = *id;
+            if let Some(content) = wrap {
+                let (path, inv) = super::wrap_path::wrap_path_mut(d, id, content, "path.moveAnchors")?;
+                move_path_anchors(path, which, inv, d0, handle.as_deref());
+                continue;
+            }
             let loc = d.find(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
             let m = d.parent_xf(&loc) * d.item_at(&loc).map(|i| i.xf).unwrap_or_default();
-            // Spread-space delta → inner-space delta (linear part only).
-            let inv = m.inverse();
-            let inner = |d: Vec2| (inv * Point::new(d.x, d.y)) - (inv * Point::ZERO);
             let it = d.item_mut(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
-            for (si, ai, own) in which {
-                let dv = inner(own.unwrap_or(d0));
-                let Some(a) = it.path.anchor_mut(*si, *ai) else { continue };
-                match handle.as_deref() {
-                    Some("in") => {
-                        a.h_in += dv;
-                        if a.kind == designcraft_geom::AnchorKind::Smooth {
-                            a.h_out = a.p - (a.h_in - a.p);
-                        }
-                    }
-                    Some("out") => {
-                        a.h_out += dv;
-                        if a.kind == designcraft_geom::AnchorKind::Smooth {
-                            a.h_in = a.p - (a.h_out - a.p);
-                        }
-                    }
-                    _ => a.translate(dv),
-                }
-            }
+            move_path_anchors(&mut it.path, which, m.inverse(), d0, handle.as_deref());
             if it.shape == Shape::Rectangle || it.shape == Shape::Oval || it.shape == Shape::Polygon {
                 it.shape = Shape::Path;
             }
         }
         ok()
     })
+}
+
+/// Moves anchors `which` of `path` (or their `handle`) by their own spread-space movement, else
+/// `d0`; `inv` maps the spread to the path's space.
+fn move_path_anchors(path: &mut designcraft_geom::PathData, which: &[(usize, usize, Option<Vec2>)], inv: Affine, d0: Vec2, handle: Option<&str>) {
+    // Spread-space delta → path-space delta (linear part only).
+    let inner = |d: Vec2| (inv * Point::new(d.x, d.y)) - (inv * Point::ZERO);
+    for (si, ai, own) in which {
+        let dv = inner(own.unwrap_or(d0));
+        let Some(a) = path.anchor_mut(*si, *ai) else { continue };
+        match handle {
+            Some("in") => {
+                a.h_in += dv;
+                if a.kind == designcraft_geom::AnchorKind::Smooth {
+                    a.h_out = a.p - (a.h_in - a.p);
+                }
+            }
+            Some("out") => {
+                a.h_out += dv;
+                if a.kind == designcraft_geom::AnchorKind::Smooth {
+                    a.h_in = a.p - (a.h_out - a.p);
+                }
+            }
+            _ => a.translate(dv),
+        }
+    }
 }
 
 const MAX_STEP_REPEAT_COPIES: u64 = 1000;
