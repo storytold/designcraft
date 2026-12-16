@@ -32,7 +32,7 @@ positions are reversed. Physical left/right insertion commands account for direc
 | Digits | European, Arabic-Indic and Persian conversion in both directions, contextual defaults, language-sensitive native digits, original UTF-8 source ranges retained |
 | Diacritics | Font GDEF classification and OpenType mark anchors; explicit X/Y offsets affect marks only, in thousandths of an em |
 | Positional forms | Explicit isolated/initial/medial/final OpenType feature selection; automatic forms remain the default |
-| Kashidas | Paragraph and character switches, actual font coverage, shaper-approved insertion boundaries (in AAT fonts, which the shaper gives none, joins between letters that join, judged by a ligature's last letter), nonjoiner protection, whole-cluster movement to keep marks attached |
+| Kashidas | Paragraph and character switches, actual font coverage, shaper-approved insertion boundaries (in AAT fonts, which the shaper gives none, joins between letters of one shaping run that join, judged by a ligature's last letter), nonjoiner protection, whole-cluster movement to keep marks attached |
 | Story direction | Independent right-to-left column flow, including span-column bounds |
 | Table direction | Right-to-left cell placement, merged spans, physical edge styles/borders, hit testing and left/right column insertion |
 | Serialization | Character controls, paragraph policy/width values, story/table directions survive native data and IDML round trips |

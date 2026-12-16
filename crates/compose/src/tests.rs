@@ -13662,43 +13662,6 @@ fn cross_reference_text_breaks_at_its_spaces() {
     }
 }
 
-/// `bytes` (a single-face sfnt) with a table `tag` added to its directory.
-fn with_table(bytes: &[u8], tag: &[u8; 4], data: &[u8]) -> Vec<u8> {
-    let be16 = |b: &[u8], at: usize| u16::from_be_bytes([b[at], b[at + 1]]) as usize;
-    let be32 = |b: &[u8], at: usize| u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) as usize;
-    let n = be16(bytes, 4);
-    let mut tables: Vec<([u8; 4], Vec<u8>)> = (0..n)
-        .map(|i| {
-            let r = 12 + 16 * i;
-            let (off, len) = (be32(bytes, r + 8), be32(bytes, r + 12));
-            (bytes[r..r + 4].try_into().unwrap(), bytes[off..off + len].to_vec())
-        })
-        .collect();
-    tables.retain(|t| t.0 != *tag);
-    tables.push((*tag, data.to_vec()));
-    tables.sort_by_key(|t| t.0);
-    let n = tables.len();
-    let log2 = usize::BITS - 1 - n.leading_zeros();
-    let range = 16usize << log2;
-    let mut out = bytes[..4].to_vec();
-    for v in [n, range, log2 as usize, n * 16 - range] {
-        out.extend_from_slice(&(v as u16).to_be_bytes());
-    }
-    let mut off = 12 + 16 * n;
-    for (t, d) in &tables {
-        out.extend_from_slice(t);
-        out.extend_from_slice(&0u32.to_be_bytes());
-        out.extend_from_slice(&(off as u32).to_be_bytes());
-        out.extend_from_slice(&(d.len() as u32).to_be_bytes());
-        off += d.len().next_multiple_of(4);
-    }
-    for (_, d) in &tables {
-        out.extend_from_slice(d);
-        out.resize(out.len().next_multiple_of(4), 0);
-    }
-    out
-}
-
 /// A font database whose one font is a host Arabic font with a tatweel, made an AAT font by an
 /// empty `morx` table (version 2, no chains), and that font's family. `None` without such a font.
 fn aat_arabic_font(d: &Document, sid: StoryId) -> Option<(FontDb, String)> {
@@ -13710,7 +13673,7 @@ fn aat_arabic_font(d: &Document, sid: StoryId) -> Option<(FontDb, String)> {
     }
     let db = FontDb::with_font_dirs(Vec::new());
     db.set_system_fallback(false);
-    db.add_font(with_table(bytes, b"morx", &[0, 2, 0, 0, 0, 0, 0, 0]));
+    db.add_font(designcraft_fonts::testing::with_morx(bytes)?);
     Some((db, face.family.clone()))
 }
 
