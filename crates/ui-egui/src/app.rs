@@ -117,6 +117,7 @@ impl DesignApp {
             second_window_place: SecondWindowPlace::default(),
             pane: 0,
             focus_pane: 0,
+            home_over: None,
             other_pane: None,
             power_zoom: None,
             color_applied: false,
