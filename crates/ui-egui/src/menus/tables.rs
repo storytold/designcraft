@@ -101,6 +101,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             ">Pages",
             "cmd:layout.pages.insert",
             "cmd:layout.pages.move",
+            "cmd:layout.pages.moveToDocument",
             "ui:app.duplicateSpread",
             "ui:app.deletePage",
             "-",

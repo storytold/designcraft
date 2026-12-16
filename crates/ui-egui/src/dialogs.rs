@@ -420,6 +420,43 @@ pub(crate) fn open_move_pages(app: &mut DesignApp, pages: Vec<usize>) {
     app.ui.dialog = Some(dialog);
 }
 
+/// Move Pages to Document…: the pages, going to the first other open document, bound to the active
+/// document and its page order as Move Pages… is.
+pub(crate) fn open_move_pages_to_document(app: &mut DesignApp, pages: Vec<usize>) {
+    let active = app.session.active_index();
+    let Some(uid) = app.session.documents().iter().enumerate().find(|(i, _)| Some(*i) != active).map(|(_, st)| st.uid) else {
+        // Quick Apply and the shortcut list offer the command with one document open.
+        let message = crate::i18n::tr(&app.ui.language, "Open another document to move pages to it.").to_string();
+        app.status(message);
+        return;
+    };
+    let params = json!({"pages": page_range_text(&pages), DOCUMENT_UID: uid, "deleteAfterMoving": true});
+    let mut dialog = Dialog::new(&format!("cmd:{MOVE_PAGES_TO_DOCUMENT}"), params);
+    dialog.move_pages_source = app.session.active().map(MovePagesSource::capture);
+    app.ui.dialog = Some(dialog);
+}
+
+/// Give `p` the index of the document the draft `d` picked by uid, if it picked one; false when
+/// that document has closed since.
+fn pass_picked_document(app: &DesignApp, d: &Dialog, p: &mut Map<String, Value>) -> bool {
+    let Some(uid) = d.fields.get(DOCUMENT_UID).and_then(Value::as_u64) else { return true };
+    let Some(i) = app.session.documents().iter().position(|st| st.uid == uid) else { return false };
+    p.insert("document".into(), json!(i));
+    true
+}
+
+/// Whether `key` of command `cid` is a 1-based page range typed as text: "2" is page 2, not a number.
+fn is_page_range_field(cid: &str, key: &str) -> bool {
+    key == "pages" && matches!(cid, MOVE_PAGES_TO_DOCUMENT | "layout.pages.copyFromDocument")
+}
+
+/// The command Move Pages to Document… runs.
+pub(crate) const MOVE_PAGES_TO_DOCUMENT: &str = "layout.pages.moveToDocument";
+
+/// Draft field of a form that picks an open document: its uid, which stays the same when other
+/// documents close; OK passes the command the document's index at that moment.
+pub(crate) const DOCUMENT_UID: &str = "documentUid";
+
 /// Separators the Convert dialogs offer by name; anything else typed in the field is the
 /// separator's own characters.
 const SEPARATORS: [(&str, &str); 3] = [("tab", "Tab"), ("comma", "Comma"), ("paragraph", "Paragraph")];
@@ -4956,6 +4993,10 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     Some(Value::String(v)) if f.key == "layout" && layout_names.iter().any(|name| name == v) => {
                         p.insert(f.key, json!(v));
                     }
+                    // Pages typed as a 1-based range: "2" is page 2, not a number.
+                    Some(Value::String(v)) if is_page_range_field(cid, &f.key) && !v.trim().is_empty() => {
+                        p.insert(f.key, json!(v.trim()));
+                    }
                     Some(Value::String(v)) if !v.trim().is_empty() => {
                         let v = v.trim();
                         // Numbers, booleans, arrays and objects as JSON; anything else is a string.
@@ -4986,29 +5027,51 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             {
                 p.insert("latex".into(), json!(v.trim()));
             }
-            let move_pages_stale =
-                cid == "layout.pages.move" && d.move_pages_source.as_ref().is_some_and(|src| !app.session.active().is_some_and(|st| src.matches(st)));
-            let r = if index_source.is_some() && index_source != index_reference_source(app).as_ref() {
-                Err(crate::i18n::tr(&app.ui.language, "The text selection changed. Reopen New Page Reference to use the current selection.").into())
-            } else if index_source.is_some()
-                && !p.get("topics").is_some_and(Value::is_array)
-                && d.fields.get("topic").and_then(Value::as_str).is_some_and(|topic| topic.trim().is_empty())
-            {
-                Err(crate::i18n::tr(&app.ui.language, "Enter a topic for this page reference.").into())
-            } else if move_pages_stale {
-                Err(crate::i18n::tr(&app.ui.language, "The document or its pages changed. Reopen Move Pages to move the current pages.").into())
-            } else {
-                app.run(cid, Value::Object(p))
+            let picked_closed = !pass_picked_document(app, &d, &mut p);
+            let move_pages_stale = [MOVE_PAGES_TO_DOCUMENT, "layout.pages.move"].contains(&cid)
+                && d.move_pages_source.as_ref().is_some_and(|src| !app.session.active().is_some_and(|st| src.matches(st)));
+            let r = match command_form_refusal(app, &d, index_source, &p, picked_closed, move_pages_stale) {
+                Some(refusal) => Err(refusal),
+                None => app.run(cid, Value::Object(p)),
             };
             if let Err(e) = &r {
-                // Keep the dialog open with the error.
+                // Keep the dialog open with the error, and say it: the focus stays on OK.
                 let mut d = d.clone();
                 d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
                 app.ui.dialog = Some(d);
             }
             r
         }
         other => Err(format!("unknown dialog {other}")),
+    }
+}
+
+/// Why a generic command form's OK is refused before the command runs, if it is: the text selection
+/// an index reference was opened on changed, its topic is empty, the document picked has closed, or
+/// the pages of a Move Pages form changed.
+fn command_form_refusal(
+    app: &DesignApp,
+    d: &Dialog,
+    index_source: Option<&Value>,
+    p: &Map<String, Value>,
+    picked_closed: bool,
+    move_pages_stale: bool,
+) -> Option<String> {
+    let tr = |text: &str| crate::i18n::tr(&app.ui.language, text).to_string();
+    if index_source.is_some() && index_source != index_reference_source(app).as_ref() {
+        Some(tr("The text selection changed. Reopen New Page Reference to use the current selection."))
+    } else if index_source.is_some()
+        && !p.get("topics").is_some_and(Value::is_array)
+        && d.fields.get("topic").and_then(Value::as_str).is_some_and(|topic| topic.trim().is_empty())
+    {
+        Some(tr("Enter a topic for this page reference."))
+    } else if picked_closed {
+        Some(tr("The document you picked was closed. Choose another."))
+    } else if move_pages_stale {
+        Some(tr("The document or its pages changed. Reopen Move Pages to move the current pages."))
+    } else {
+        None
     }
 }
 

@@ -1560,6 +1560,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Move Column", "Flytta kolumn"),
     ("Move Guide", "Flytta stödlinje"),
     ("Move Layer", "Flytta lager"),
+    ("Move Pages to Document…", "Flytta sidor till dokument…"),
     ("Move Pages…", "Flytta sidor…"),
     ("Move to Layer", "Flytta till lager"),
     ("New Article", "Ny artikel"),

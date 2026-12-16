@@ -119,7 +119,9 @@ pub struct FontDb {
 
 /// The font files outside the font folders that the platform has available, which
 /// [`FontDb::global`]'s scan reads too: on macOS, those CoreText's font manager lists, such as the
-/// fonts font services and font managers register from their own folders. None elsewhere.
+/// fonts font services and font managers register from their own folders; on Windows, those
+/// DirectWrite's collection and GDI hold and the full paths the registry lists, such as fonts
+/// programs install into their own folders. None elsewhere.
 #[cfg(target_os = "macos")]
 use crate::mac_fonts::available_font_files as platform_font_files;
 
