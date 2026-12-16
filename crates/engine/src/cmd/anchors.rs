@@ -72,7 +72,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete Points",
             [],
             None,
-            "{points?: [[id, subpath, index]], wrap?: bool (points of the objects' text wrap outlines), content?: bool (with wrap: prefer the placed graphic's wrap)} — the Direct Selection tool's selected points by default (its selected wrap outline points when no path point is selected), in one undo step (Properties › Quick Actions › Delete Point(s)); a subpath left with one point goes, and an object with none is removed → {deleted, removed: [id]}",
+            "{points?: [[id, subpath, index]], wrap?: bool (points of the objects' text wrap outlines), content?: bool (with wrap: prefer the placed graphic's wrap; default: whether the selection is the frame's content)} — the Direct Selection tool's selected points by default (its selected wrap outline points when no path point is selected), in one undo step (Properties › Quick Actions › Delete Point(s)); a subpath left with one point goes, and an object with none is removed → {deleted, removed: [id]}",
             has_doc,
             delete_points
         ),
@@ -185,6 +185,10 @@ fn delete_points(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // Text wrap outline points: given with `wrap`, or the selected ones when no path point is.
     let mut wrap = wrap_param(p, ID)?;
+    // Selected wrap outline points are points of the wrap the selection's content flag names.
+    if wrap.is_some() && p.get("content").is_none() {
+        wrap = Some(s.doc()?.selection.content);
+    }
     let points = match (p.get("points"), wrap) {
         (None, None) if points.is_empty() => {
             let st = s.doc()?;
