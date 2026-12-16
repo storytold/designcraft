@@ -74,13 +74,16 @@ pub(super) fn wrap_path_mut<'a>(d: &'a mut Document, id: ItemId, content: bool, 
 /// After points of `id`'s wrap outline were deleted: an outline left with none turns the wrap
 /// off, as there is nothing left for the text to go around.
 pub(super) fn wrap_off_when_empty(d: &mut Document, id: ItemId, content: bool, sel: &mut Selection) {
+    let same = super::anchors::selected_wrap_is_edited(d, id, content, sel.content);
     let Some(it) = d.item_mut(id) else { return };
     let Some(target) = it.wrap_edit_target(content) else { return };
     let w = it.wrap_of_mut(target);
     if w.path.as_ref().is_some_and(|p| p.subpaths.is_empty()) {
         w.mode = WrapMode::None;
         w.clear_path();
-        sel.wrap_anchors.retain(|a| a.0 != id);
+        if same {
+            sel.wrap_anchors.retain(|a| a.0 != id);
+        }
     }
 }
 
@@ -151,8 +154,11 @@ fn text_wrap_path(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::Null) => s.edit(|d, sel| {
             path_editable(d, id, ID)?;
             let (target, ..) = wrap_target(d, id, content, ID)?;
+            let same = super::anchors::selected_wrap_is_edited(d, id, content, sel.content);
             d.item_mut(id).ok_or(designcraft_doc::DocError::NoItem(id))?.wrap_of_mut(target).clear_path();
-            sel.wrap_anchors.retain(|a| a.0 != id);
+            if same {
+                sel.wrap_anchors.retain(|a| a.0 != id);
+            }
             Ok(json!({}))
         }),
         Some(Value::Array(list)) => {
@@ -176,6 +182,7 @@ fn text_wrap_path(s: &mut Session, p: &Value) -> Result<Value> {
             s.edit(|d, sel| {
                 path_editable(d, id, ID)?;
                 let (target, _, m) = wrap_target(d, id, content, ID)?;
+                let same = super::anchors::selected_wrap_is_edited(d, id, content, sel.content);
                 let w = d.item_mut(id).ok_or(designcraft_doc::DocError::NoItem(id))?.wrap_of_mut(target);
                 // The inverse of a tiny-scale parent is large: finite spread points can overflow in it.
                 let path = PathData::new(subpaths).transformed(m.inverse());
@@ -185,7 +192,9 @@ fn text_wrap_path(s: &mut Session, p: &Value) -> Result<Value> {
                 if w.mode == WrapMode::BoundingBox {
                     w.mode = WrapMode::Contour;
                 }
-                sel.wrap_anchors.retain(|a| a.0 != id);
+                if same {
+                    sel.wrap_anchors.retain(|a| a.0 != id);
+                }
                 Ok(json!({}))
             })
         }

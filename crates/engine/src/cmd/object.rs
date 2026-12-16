@@ -2908,8 +2908,10 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = targets(s, p)?;
     s.edit(|d, sel| {
         for id in &ids {
+            let same = super::anchors::selected_wrap_is_edited(d, *id, content, sel.content);
             if let Some(it) = d.item_mut(*id)
                 && apply(it)
+                && same
             {
                 // Its selected outline points were points of the outline it had.
                 sel.wrap_anchors.retain(|a| a.0 != *id);
