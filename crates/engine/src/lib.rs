@@ -11,6 +11,7 @@ pub mod asset_io;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod atomic;
 pub mod autosize;
+pub mod clipboard;
 pub mod cmd;
 #[cfg(not(target_arch = "wasm32"))]
 mod disk_version;
