@@ -1,12 +1,13 @@
-//! Framework forms of Export PDF (with its presets), EPUB Export Options (with the cover picker) and Print. They edit the
+//! Framework forms of Export PDF (with its presets), EPUB Export Options (with the cover picker), Print and Print Booklet. They edit the
 //! drafts the native bodies edit; OK and Cancel go through the host's `confirm` and `cancel`, so the files written and the
 //! settings kept are what the native windows produced.
 
 use super::find_forms::picker;
-use super::frame_forms::{captioned, check, field, select, text, text_chars};
+use super::frame_forms::{captioned, check, field, select, text, text_chars, text_chars_named};
 use super::framework::Form;
-use super::{Bound, Dialog, PDF_EXPORT_PRESETS, apply_pdf_preset, set_epub_cover};
+use super::{Bound, Dialog, PDF_COLOR_CONVERSIONS, PDF_EXPORT_PRESETS, PDF_IMAGE_CLASSES, apply_pdf_preset, pdf_images_error, set_epub_cover};
 use crate::DesignApp;
+use craft_pdf::settings::{Choice, Downsample, ImageCodec, JpegQuality};
 use craft_theme::variant::Tone;
 use craft_ui_panels::sections::{GroupBox, HeaderStrength, Section};
 use craft_ui_widgets::buttons::Button;
@@ -24,9 +25,22 @@ pub(crate) const PDF_EXPORT: Form = Form::new(pdf_export);
 pub(crate) const EPUB_EXPORT: Form = Form::new(epub_export);
 /// Print.
 pub(crate) const PRINT: Form = Form::new(print);
+/// Print Booklet.
+pub(crate) const PRINT_BOOKLET: Form = Form::new(print_booklet);
 
 /// How many characters wide a printer's mark measure (weight, offset) asks to be.
 const MARK_CHARS: u16 = 8;
+
+/// How many characters wide a Compression resolution (ppi) asks to be.
+const PPI_CHARS: u16 = 5;
+
+/// The choices of `C` with these ids, as (id, caption in the interface language), in the order given.
+fn choices<C: Choice>(lang: &str, ids: &[&str]) -> Vec<(String, String)> {
+    ids.iter()
+        .filter_map(|id| C::IDS.iter().position(|known| known == id))
+        .map(|at| (C::IDS[at].to_owned(), crate::i18n::tr(lang, C::LABELS[at]).to_string()))
+        .collect()
+}
 
 fn note(ui: &mut Ui, text: &str) {
     Text::new(text.to_owned()).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
@@ -59,7 +73,7 @@ fn marks_and_bleeds_group(ui: &mut Ui, d: &mut Dialog, lang: &str, id_prefix: &s
 // ---------------------------------------------------------------------------------------------------------------------
 // Export PDF
 
-/// Export PDF: General, Compression, Marks and Bleeds, Advanced and Transparency Flattener. Picking a preset fills the
+/// Export PDF: General, Compression, Marks and Bleeds, Output, Advanced and Transparency Flattener. Picking a preset fills the
 /// dependent fields; editing any other control flips the preset back to Custom.
 fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let lang = app.ui.language.clone();
@@ -102,9 +116,67 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
             check(ui, d, "spreads", &tr("Spreads"), true);
         });
         GroupBox::new(tr("Compression"), None).id_salt("pdf_export_compression").show(ui, |ui, _| {
-            check(ui, d, "compressImages", &tr("Compress images"), true);
+            for (class, caption) in PDF_IMAGE_CLASSES {
+                GroupBox::new(tr(caption), None).id_salt(format!("pdf_export_{class}_images")).show(ui, |ui, _| {
+                    // Each control's name starts with its visible label and ends with the class, so the three
+                    // classes' controls tell apart.
+                    let named = |label: &str| format!("{} {}", tr(label), tr(caption));
+                    let downsample = format!("{class}Downsample");
+                    let on = d.s(&downsample) != "none";
+                    FieldGroup::new(tr(caption)).id_salt(format!("pdf_export_{class}_fields")).show(ui, |ui, _| {
+                        field(ui, &tr("Downsampling:"), &format!("{class}_downsample"), |ui| {
+                            select(ui, d, &downsample, &named("Downsampling:"), &choices::<Downsample>(&lang, Downsample::IDS), true);
+                        });
+                        field(ui, &tr("Resolution (ppi):"), &format!("{class}_ppi"), |ui| {
+                            text_chars_named(ui, d, &format!("{class}Ppi"), &named("Resolution (ppi):"), on, PPI_CHARS, true);
+                        });
+                        field(ui, &tr("For images above (ppi):"), &format!("{class}_above"), |ui| {
+                            text_chars_named(ui, d, &format!("{class}Above"), &named("For images above (ppi):"), on, PPI_CHARS, true);
+                        });
+                        if class != "mono" {
+                            let compression = format!("{class}Compression");
+                            field(ui, &tr("Compression:"), &format!("{class}_compression"), |ui| {
+                                let codecs = choices::<ImageCodec>(&lang, &["auto", "jpeg", "zip"]);
+                                select(ui, d, &compression, &named("Compression:"), &codecs, true);
+                            });
+                            let jpeg = d.s(&compression) != "zip";
+                            field(ui, &tr("Image Quality:"), &format!("{class}_quality"), |ui| {
+                                let qualities = choices::<JpegQuality>(&lang, &["maximum", "high", "medium", "low", "minimum"]);
+                                select(ui, d, &format!("{class}Quality"), &named("Image Quality:"), &qualities, jpeg);
+                            });
+                        }
+                    });
+                });
+            }
         });
         marks_and_bleeds_group(ui, d, &lang, "pdf_export");
+        GroupBox::new(tr("Output"), None).id_salt("pdf_export_output").show(ui, |ui, _| {
+            FieldGroup::new(tr("Output")).id_salt("pdf_export_output_fields").show(ui, |ui, _| {
+                field(ui, &tr("Color Conversion:"), "color_conversion", |ui| {
+                    select(ui, d, "colorConversion", &tr("Color Conversion:"), &captioned(&lang, &PDF_COLOR_CONVERSIONS), true);
+                });
+                // The destination is greyed out without a conversion.
+                let converting = d.s("colorConversion") != "none" && !d.s("colorConversion").is_empty();
+                field(ui, &tr("Destination:"), "destination", |ui| {
+                    // The working CMYK once, first; then the other CMYK profiles the colour settings know.
+                    let working_cmyk = designcraft_color::cms::active_settings().cmyk;
+                    let working = format!("{} ({working_cmyk})", tr("Working CMYK"));
+                    let destinations: Vec<(String, String)> = std::iter::once((String::new(), working))
+                        .chain(
+                            designcraft_color::cms::profiles()
+                                .into_iter()
+                                .filter(|p| p.kind == designcraft_color::cms::ProfileKind::Cmyk && p.name != working_cmyk)
+                                .map(|p| (p.name.clone(), p.name)),
+                        )
+                        .collect();
+                    select(ui, d, "destination", &tr("Destination:"), &destinations, converting);
+                });
+            });
+            // A remembered destination that isn't loaded: said here, apart from refusals of other fields.
+            if let Some(n) = d.fields.get("destinationNote").and_then(Value::as_str) {
+                Text::new(n.to_owned()).sizing(Sizing::FillWidth).show(ui);
+            }
+        });
         GroupBox::new(tr("Advanced"), None).id_salt("pdf_export_advanced").show(ui, |ui, _| {
             FieldGroup::new(tr("Advanced")).id_salt("pdf_export_advanced_fields").show(ui, |ui, _| {
                 field(ui, &tr("Standard:"), "standard", |ui| select(ui, d, "standard", &tr("Standard:"), &standards, true));
@@ -117,10 +189,29 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
             });
             check(ui, d, "tagged", &tr("Tagged PDF"), true);
         });
+        if let Some(st) = d.fields.get("status").filter(|st| Some(*st) != d.fields.get("destinationNote")).and_then(Value::as_str) {
+            Text::new(st.to_owned()).show(ui);
+        }
     });
     // Any edit other than picking a preset means the settings are no longer that preset.
     if !preset_clicked && d.fields != before {
         d.fields.insert("preset".into(), json!("Custom"));
+    }
+    // The note about a destination that isn't loaded goes when another destination is picked or the conversion is
+    // turned off; a refusal of other fields doesn't touch it.
+    let converting = !matches!(d.s("colorConversion").as_str(), "" | "none");
+    let turned_off = !converting && d.fields.get("colorConversion") != before.get("colorConversion");
+    if (turned_off || d.fields.get("destination") != before.get("destination"))
+        && let Some(note) = d.fields.remove("destinationNote")
+        && d.fields.get("status") == Some(&note)
+    {
+        d.fields.remove("status");
+        d.announce_status = false;
+    }
+    // A refusal of the Compression fields goes once they can be exported.
+    if d.fields.contains_key("status") && d.fields.get("status") != d.fields.get("destinationNote") && pdf_images_error(d, &lang).is_none() {
+        d.fields.remove("status");
+        d.announce_status = false;
     }
     None
 }
@@ -188,6 +279,8 @@ fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
     let sequences = captioned(&lang, &[("all", "All"), ("odd", "Odd Pages"), ("even", "Even Pages")]);
     let scalings = captioned(&lang, &[("shrinkToFit", "Shrink to Fit"), ("exact", "Actual Size")]);
+    // The shared print panel's words (craft-print `PrintWords`), so moving onto it changes no caption.
+    let sides = captioned(&lang, &[("default", "Printer default"), ("off", "One-sided"), ("longEdge", "Long edge"), ("shortEdge", "Short edge")]);
     let standards = captioned(&lang, &[("none", "None"), ("x1a", "PDF/X-1a:2003"), ("x4", "PDF/X-4")]);
     let flatteners = captioned(&lang, &[("", "None"), ("high", "High Resolution"), ("medium", "Medium Resolution"), ("low", "Low Resolution")]);
     let printers: Vec<(String, String)> = d
@@ -278,6 +371,7 @@ fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         GroupBox::new(tr("Setup"), None).id_salt("print_setup").show(ui, |ui, _| {
             FieldGroup::new(tr("Setup")).id_salt("print_setup_fields").show(ui, |ui, _| {
                 field(ui, &tr("Scaling:"), "scaling", |ui| select(ui, d, "scaling", &tr("Scaling:"), &scalings, true));
+                field(ui, &tr("Two-sided:"), "duplex", |ui| select(ui, d, "duplex", &tr("Two-sided:"), &sides, true));
             });
         });
         // Expand legacy `marks: true` into the individual checkboxes so the UI matches what
@@ -299,6 +393,53 @@ fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
                 });
             });
             check(ui, d, "compressImages", &tr("Compress images"), true);
+        });
+        let status = d.s("status");
+        if !status.is_empty() {
+            Text::new(tr(&status)).tone(Tone::Bad).sizing(Sizing::FillWidth).show(ui);
+        }
+    });
+    None
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Print Booklet
+
+/// Print Booklet: how pages pair up, the gap between them, and the paper each printer spread goes on.
+fn print_booklet(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    // The default orientation follows the Space Between Pages typed so far.
+    super::sync_booklet_orientation(app, d);
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+    let kinds = captioned(&lang, &[("saddleStitch", "2-up Saddle Stitch"), ("twoUpConsecutive", "2-up Consecutive")]);
+    let papers: Vec<(String, String)> = std::iter::once((String::new(), tr("Printer Spread Size")))
+        .chain(super::BOOKLET_PAPERS.iter().map(|p| ((*p).to_owned(), tr(p))))
+        .chain(std::iter::once(("custom".to_owned(), tr("Custom"))))
+        .collect();
+    let orientations = captioned(&lang, &[("portrait", "Portrait"), ("landscape", "Landscape")]);
+    Stack::new().id_salt("print_booklet").fill_width().show(ui, |ui, _| {
+        FieldGroup::new(tr("Print Booklet")).id_salt("print_booklet_fields").show(ui, |ui, _| {
+            field(ui, &tr("Booklet Type:"), "booklet_type", |ui| select(ui, d, "type", &tr("Booklet Type:"), &kinds, true));
+            field(ui, &tr("Space Between Pages:"), "booklet_gap", |ui| {
+                text_chars(ui, d, "spaceBetween", &tr("Space Between Pages:"), true, MARK_CHARS);
+            });
+        });
+        GroupBox::new(tr("Paper"), None).id_salt("print_booklet_paper").show(ui, |ui, _| {
+            FieldGroup::new(tr("Paper")).id_salt("print_booklet_paper_fields").show(ui, |ui, _| {
+                field(ui, &tr("Paper Size:"), "booklet_paper", |ui| select(ui, d, "paper", &tr("Paper Size:"), &papers, true));
+                let custom = d.s("paper") == "custom";
+                field(ui, &tr("Width:"), "booklet_paper_width", |ui| {
+                    text_chars(ui, d, "paperWidth", &tr("Width:"), custom, MARK_CHARS);
+                });
+                field(ui, &tr("Height:"), "booklet_paper_height", |ui| {
+                    text_chars(ui, d, "paperHeight", &tr("Height:"), custom, MARK_CHARS);
+                });
+                let chosen = !d.s("paper").is_empty();
+                field(ui, &tr("Orientation:"), "booklet_orientation", |ui| {
+                    select(ui, d, "orientation", &tr("Orientation:"), &orientations, chosen);
+                });
+            });
+            note(ui, &tr("Printer spreads larger than the paper are scaled down to fit, and each is centred on its sheet."));
         });
         let status = d.s("status");
         if !status.is_empty() {
@@ -341,7 +482,7 @@ mod tests {
     fn pdf_export_preset_fills_fields_then_an_edit_makes_it_custom_and_ok_writes_the_file() {
         let (mut app, writes) = app_with_files("/tmp/designcraft-form.pdf");
         crate::dialogs::open_pdf_export(&mut app);
-        let mut h = kit::harness(app);
+        let mut h = kit::harness_sized(app, egui::vec2(1000.0, 2400.0));
         let _ = h.get_by_role_and_label(Role::Dialog, "Export PDF");
         kit::pick(&mut h, "Preset:", "PDF/X-4");
         let d = kit::draft(&h);
@@ -357,6 +498,116 @@ mod tests {
         drop(got);
         let kept = &h.state().ui.pdf_export;
         assert_eq!((kept.standard.as_str(), kept.tagged), ("x4", false));
+    }
+
+    /// File › Print Booklet… asks for the options first, and OK writes sheets of the paper size and orientation chosen.
+    #[test]
+    fn print_booklet_writes_sheets_of_the_chosen_paper() {
+        let (mut app, writes) = app_with_files("/tmp/designcraft-booklet.pdf");
+        app.run("app.printBooklet", json!({"paper": [500, 400], "type": "twoUpConsecutive"})).unwrap();
+        let d = app.ui.dialog.as_ref().expect("the options come first");
+        assert_eq!((d.s("paper"), d.s("type")), ("custom".to_owned(), "twoUpConsecutive".to_owned()), "a script's options fill the fields");
+        app.ui.dialog = None;
+        app.run("app.printBooklet", json!({"path": null})).unwrap();
+        let mut h = kit::harness(app);
+        let _ = h.get_by_role_and_label(Role::Dialog, "Print Booklet");
+        kit::pick(&mut h, "Paper Size:", "A4");
+        kit::pick(&mut h, "Orientation:", "Portrait");
+        kit::click(&mut h, BUTTON, "OK", 0);
+        h.state_mut().settle_dialogs();
+        let got = writes.lock().unwrap();
+        assert_eq!(got.len(), 1, "one file is written");
+        let sizes = designcraft_render::pdf_page_sizes(&got[0].1).expect("a PDF");
+        let a4 = designcraft_doc::build::PRESETS.iter().find(|p| p.name == "A4").unwrap();
+        for (w, h) in sizes {
+            assert!((w - a4.width).abs() < 0.5 && (h - a4.height).abs() < 0.5, "an A4 portrait sheet: {w} × {h}");
+        }
+    }
+
+    /// Export PDF › Compression edits each class's fields in the draft: every control is named by its label and its class,
+    /// ZIP greys the quality out, no downsampling greys the resolutions out, and an unreadable resolution keeps the dialog
+    /// open with the reason shown until it is corrected, writing nothing.
+    #[test]
+    fn pdf_export_compression_classes_edit_the_draft_and_refuse_an_unreadable_resolution() {
+        let (mut app, writes) = app_with_files("/tmp/designcraft-compression.pdf");
+        crate::dialogs::open_pdf_export(&mut app);
+        // Tall enough for every group without scrolling.
+        let mut h = kit::harness_sized(app, egui::vec2(1000.0, 2400.0));
+        let _ = h.get_by_role_and_label(Role::Dialog, "Export PDF");
+        // The accessibility tree names each class's controls; mono has no compression.
+        for class in ["Color Images", "Grayscale Images", "Monochrome Images"] {
+            for label in ["Downsampling:", "Resolution (ppi):", "For images above (ppi):"] {
+                let name = format!("{label} {class}");
+                assert_eq!(h.query_all_by_label(name.as_str()).count(), 1, "{name}");
+            }
+        }
+        for label in ["Compression:", "Image Quality:"] {
+            assert_eq!(h.query_all_by_label(format!("{label} Color Images").as_str()).count(), 1);
+            assert_eq!(h.query_all_by_label(format!("{label} Grayscale Images").as_str()).count(), 1);
+            assert_eq!(h.query_all_by_label(format!("{label} Monochrome Images").as_str()).count(), 0);
+        }
+        // Grayscale: JPEG with its quality, then ZIP, which greys the quality out.
+        kit::pick(&mut h, "Compression: Grayscale Images", "JPEG");
+        assert_eq!(kit::draft(&h).s("grayCompression"), "jpeg");
+        assert_eq!(kit::draft(&h).s("preset"), "Custom", "an edit leaves the preset");
+        kit::pick(&mut h, "Image Quality: Grayscale Images", "Low");
+        assert_eq!(kit::draft(&h).s("grayQuality"), "low");
+        assert!(!kit::disabled(&h, &[Role::ComboBox], "Image Quality: Grayscale Images", 0));
+        kit::pick(&mut h, "Compression: Grayscale Images", "ZIP");
+        assert_eq!(kit::draft(&h).s("grayCompression"), "zip");
+        assert!(kit::disabled(&h, &[Role::ComboBox], "Image Quality: Grayscale Images", 0));
+        assert!(!kit::disabled(&h, &[Role::ComboBox], "Image Quality: Color Images", 0));
+        // Monochrome without downsampling: only its resolutions are greyed out.
+        kit::pick(&mut h, "Downsampling: Monochrome Images", "No downsampling");
+        assert_eq!(kit::draft(&h).s("monoDownsample"), "none");
+        assert!(kit::disabled(&h, kit::FIELD, "Resolution (ppi): Monochrome Images", 0));
+        assert!(kit::disabled(&h, kit::FIELD, "For images above (ppi): Monochrome Images", 0));
+        assert!(!kit::disabled(&h, kit::FIELD, "Resolution (ppi): Color Images", 0));
+        // An unreadable resolution keeps the dialog open.
+        kit::type_and_commit(&mut h, "Resolution (ppi): Color Images", 0, "x");
+        assert_eq!(kit::draft(&h).s("colorPpi"), "x");
+        kit::click(&mut h, BUTTON, "OK", 0);
+        h.state_mut().settle_dialogs();
+        kit::steps(&mut h, 3);
+        let reason = kit::draft(&h).s("status");
+        assert!(reason.starts_with("Color Images"), "{reason}");
+        assert!(kit::shows(&h, &reason), "the reason is shown");
+        assert!(writes.lock().unwrap().is_empty(), "nothing is written");
+        // Corrected, the reason goes.
+        kit::type_and_commit(&mut h, "Resolution (ppi): Color Images", 0, "300");
+        kit::steps(&mut h, 3);
+        assert_eq!(kit::draft(&h).s("status"), "");
+        assert!(!kit::shows(&h, &reason), "the reason is gone");
+    }
+
+    /// Regression: the note about a remembered destination that isn't loaded is shown beside a refused resolution, stays
+    /// once the resolution is corrected, and goes when the conversion is turned off.
+    #[test]
+    fn pdf_export_destination_note_outlasts_a_corrected_resolution() {
+        let (mut app, writes) = app_with_files("/tmp/designcraft-destination.pdf");
+        app.ui.pdf_export.destination = "Gone CMYK".into();
+        app.ui.pdf_export.color_conversion = "destination".into();
+        crate::dialogs::open_pdf_export(&mut app);
+        let note = app.ui.dialog.as_ref().unwrap().s("destinationNote");
+        assert!(note.contains("Gone CMYK"), "{note}");
+        let mut h = kit::harness_sized(app, egui::vec2(1000.0, 2400.0));
+        let _ = h.get_by_role_and_label(Role::Dialog, "Export PDF");
+        assert!(kit::shows(&h, &note), "the note is shown");
+        kit::type_and_commit(&mut h, "Resolution (ppi): Color Images", 0, "x");
+        kit::click(&mut h, BUTTON, "OK", 0);
+        h.state_mut().settle_dialogs();
+        kit::steps(&mut h, 3);
+        let reason = kit::draft(&h).s("status");
+        assert!(reason.starts_with("Color Images"), "{reason}");
+        assert!(kit::shows(&h, &reason) && kit::shows(&h, &note), "the refusal and the note are both shown");
+        assert!(writes.lock().unwrap().is_empty(), "nothing is written");
+        kit::type_and_commit(&mut h, "Resolution (ppi): Color Images", 0, "300");
+        kit::steps(&mut h, 3);
+        assert!(!kit::shows(&h, &reason), "the reason is gone");
+        assert!(kit::shows(&h, &note), "the note stays while the working CMYK is still used");
+        kit::pick(&mut h, "Color Conversion:", "No Color Conversion");
+        kit::steps(&mut h, 3);
+        assert!(!kit::shows(&h, &note), "without a conversion the note goes");
     }
 
     /// Regression: EPUB Export Options keeps Split Document and its mode in the same fields, Choose… puts the picked image
@@ -399,6 +650,7 @@ mod tests {
         kit::click(&mut h, CHECK, "Page Information", 0);
         kit::type_and_commit(&mut h, "Weight:", 0, "0.5 pt");
         kit::type_and_commit(&mut h, "Offset:", 0, "8 pt");
+        kit::pick(&mut h, "Two-sided:", "Short edge");
         kit::pick(&mut h, "Standard:", "PDF/X-4");
         kit::pick(&mut h, "Transparency Flattener:", "Medium Resolution");
         kit::click(&mut h, CHECK, "Compress images", 0);
@@ -417,6 +669,7 @@ mod tests {
         assert_eq!(params["sequence"], "odd");
         assert_eq!(params["reverseOrder"], true);
         assert_eq!(params["scaling"], "exact");
+        assert_eq!(params["duplex"], "shortEdge");
         assert_eq!(params["marks"], json!({"crop": true, "bleed": false, "pageInfo": true, "weight": 0.5, "offset": 8.0}));
         assert_eq!(params["bleed"], true);
         assert_eq!(params["standard"], "x4");
@@ -435,6 +688,7 @@ mod tests {
                 command.contains(&"fit-to-page=false") || command.contains(&"scaling=exact"),
                 "Actual Size scaling must reach craft-print: {command:?}"
             );
+            assert!(command.iter().any(|c| c.ends_with("two-sided-short-edge")), "the Two-sided choice must reach craft-print: {command:?}");
         }
 
         h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("status".into(), json!("No printer is available"));

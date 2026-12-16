@@ -376,6 +376,42 @@ fn a_pdf_compatible_illustrator_file_places_the_page_asked_for() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Placed PDF Page swaps the page of the selected placement alone, in the same frame and one undo
+/// step; a page the file lacks is refused and changes nothing.
+#[test]
+fn placed_pdf_page_changes_one_placement_in_place_and_refuses_a_missing_page() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    let b64 = s.execute("file.exportPdf", &json!({})).unwrap()["base64"].as_str().unwrap().to_string();
+    let mut t = Session::new();
+    t.execute("file.new", &json!({})).unwrap();
+    let place =
+        |t: &mut Session, x: u32| t.execute("file.place", &json!({"base64": b64, "name": "a.pdf", "x": x, "y": 30})).unwrap()["id"].as_u64().unwrap();
+    let (first, second) = (place(&mut t, 20), place(&mut t, 300));
+    let shown = |t: &Session, id: u64| {
+        let d = &t.doc().unwrap().doc;
+        d.assets[&d.item(ItemId(id)).unwrap().graphic().unwrap().asset].page
+    };
+    let bounds = t.doc().unwrap().doc.item(ItemId(first)).unwrap().bounds();
+    let info = t.execute("object.pdfPageInfo", &json!({"id": first})).unwrap();
+    assert_eq!((info["page"].as_u64(), info["pages"].as_u64()), (Some(1), Some(2)));
+
+    let before = (t.doc().unwrap().revision, t.doc().unwrap().history.undo.len());
+    for page in [0, 3] {
+        assert!(t.execute("object.pdfPage", &json!({"ids": [first], "page": page})).is_err());
+    }
+    assert!(t.execute("object.pdfPage", &json!({"ids": [first], "page": 2, "crop": "nope"})).is_err());
+    assert_eq!((t.doc().unwrap().revision, t.doc().unwrap().history.undo.len()), before, "a refusal changes nothing");
+
+    t.execute("object.pdfPage", &json!({"ids": [first], "page": 2})).unwrap();
+    assert_eq!((shown(&t, first), shown(&t, second)), (1, 0));
+    assert_eq!(t.doc().unwrap().doc.item(ItemId(first)).unwrap().bounds(), bounds);
+    let links = t.execute("links.list", &json!({})).unwrap();
+    assert!(links.as_array().unwrap().iter().any(|l| l["pdfPage"] == 2), "links.list reports the page shown");
+    t.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(shown(&t, first), 0);
+}
+
 /// IDML says which page of a placed PDF shows and which box its graphic spans, so InDesign opens
 /// it at the same size and position; importing it back gives the same page, crop and geometry.
 #[test]
@@ -818,13 +854,13 @@ fn table_of_contents_definition_round_trips_through_idml_and_updates() {
     .unwrap();
     let toc_text = |s: &Session| {
         let d = &s.doc().unwrap().doc;
-        d.story(d.toc.as_ref().unwrap().story).unwrap().text.clone()
+        d.story(d.tocs[0].story).unwrap().text.clone()
     };
-    let before = s.doc().unwrap().doc.toc.clone().unwrap();
+    let before = s.doc().unwrap().doc.tocs[0].clone();
     let text = toc_text(&s);
     let b64 = s.execute("file.exportIdml", &json!({})).unwrap()["base64"].as_str().unwrap().to_string();
     s.execute("file.openIdml", &json!({"base64": b64, "name": "toc.idml"})).unwrap();
-    let after = s.doc().unwrap().doc.toc.clone().expect("the TOC definition is imported");
+    let after = s.doc().unwrap().doc.tocs.first().cloned().expect("the TOC definition is imported");
     assert!(after.create_bookmarks);
     assert_eq!((&after.title, &after.title_style, &after.entries), (&before.title, &before.title_style, &before.entries));
     assert_eq!(toc_text(&s), text);
@@ -867,15 +903,68 @@ fn table_of_contents_character_styles_and_sort_round_trip_through_idml() {
         ]}),
     )
     .unwrap();
-    let before = s.doc().unwrap().doc.toc.clone().unwrap();
+    let before = s.doc().unwrap().doc.tocs[0].clone();
     let b64 = s.execute("file.exportIdml", &json!({})).unwrap()["base64"].as_str().unwrap().to_string();
     s.execute("file.openIdml", &json!({"base64": b64, "name": "toc.idml"})).unwrap();
-    let after = s.doc().unwrap().doc.toc.clone().expect("the TOC definition is imported");
+    let after = s.doc().unwrap().doc.tocs.first().cloned().expect("the TOC definition is imported");
     assert_eq!(after.entries, before.entries);
     let e = &after.entries[0];
     assert_eq!((e.page_number_style.as_deref(), e.separator_style.as_deref(), e.sort), (Some("TOC Number"), Some("TOC Dots"), true));
     let e = &after.entries[1];
     assert_eq!((e.page_number_style.as_deref(), e.separator_style.as_deref(), e.sort), (None, None, false));
+}
+
+/// Several tables of contents keep their TOC styles through IDML; one made from no saved style
+/// stays without one.
+#[test]
+fn tables_of_contents_and_their_toc_styles_round_trip_through_idml() {
+    let mut s = Session::new();
+    s.execute("file.newSample", &json!({})).unwrap();
+    let page = s.doc().unwrap().doc.page_count() + 1;
+    s.execute("layout.pages.insert", &json!({"count": 1})).unwrap();
+    s.execute("toc.style.save", &json!({"name": "Contents", "styles": ["Headline"]})).unwrap();
+    s.execute(
+        "toc.style.save",
+        &json!({"name": "Covers", "title": "Covers", "createBookmarks": true, "entries": [{"style": "Cover Title", "pageNumber": "before"}]}),
+    )
+    .unwrap();
+    s.execute("toc.style.save", &json!({"name": "Bare", "styles": ["Headline"], "pageNumbers": false})).unwrap();
+    // A saved style named as the style older exports wrote for their one table must stay a saved style.
+    s.execute("toc.style.save", &json!({"name": "Table of Contents", "title": "Mine", "styles": ["Cover Title"]})).unwrap();
+    for mut p in [
+        json!({"style": "Table of Contents"}),
+        json!({"style": "Contents"}),
+        json!({"style": "Covers"}),
+        json!({"style": "Bare"}),
+        // Two tables without a style, and one whose settings differ from its style's.
+        json!({"styles": ["Headline", "Cover Title"], "title": "All"}),
+        json!({"styles": ["Cover Title"], "title": "Some"}),
+        json!({"style": "Contents", "title": "Inside"}),
+    ] {
+        p["page"] = json!(page);
+        p["replace"] = json!(false);
+        s.execute("toc.generate", &p).unwrap();
+    }
+    let texts = |s: &Session| {
+        let d = &s.doc().unwrap().doc;
+        d.tocs.iter().map(|t| (t.style.clone(), d.story(t.story).unwrap().text.clone())).collect::<Vec<_>>()
+    };
+    let before = s.doc().unwrap().doc.clone();
+    let text = texts(&s);
+    assert_eq!(text.len(), 7);
+    let b64 = s.execute("file.exportIdml", &json!({})).unwrap()["base64"].as_str().unwrap().to_string();
+    s.execute("file.openIdml", &json!({"base64": b64, "name": "tocs.idml"})).unwrap();
+    let after = s.doc().unwrap().doc.clone();
+    assert_eq!(after.toc_styles, before.toc_styles);
+    assert!(after.toc_styles.iter().any(|t| t.name == "Table of Contents" && t.title == "Mine"));
+    assert!(after.tocs.iter().any(|t| t.style.as_deref() == Some("Table of Contents")));
+    let settings = |d: &designcraft_doc::Document| {
+        d.tocs.iter().map(|t| (t.style.clone(), t.title.clone(), t.entries.clone(), t.page_numbers, t.create_bookmarks)).collect::<Vec<_>>()
+    };
+    assert_eq!(settings(&after), settings(&before));
+    assert_eq!(texts(&s), text);
+    s.execute("toc.update", &json!({})).unwrap();
+    assert_eq!(texts(&s), text);
 }
 
 /// `text` with the value after every `open` (up to the next `close`) set to `value`, and how

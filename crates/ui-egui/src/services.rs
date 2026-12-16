@@ -50,6 +50,9 @@ pub type WindowFrameFn = Box<dyn FnMut()>;
 /// the window's `inner_rect`. `None` when the system doesn't say.
 pub type PointerFn = Box<dyn Fn() -> Option<egui::Pos2>>;
 
+/// Makes the capture a screen colour pick reads instead of the platform's: a fixed one in tests.
+pub type ScreenCaptureFn = Box<dyn Fn() -> Box<dyn craft_color_ui::ui::CaptureSource>>;
+
 /// Files delivered asynchronously with their original operation and document identity.
 pub type Inbox = std::sync::Arc<std::sync::Mutex<Vec<ImportedFile>>>;
 
@@ -92,4 +95,6 @@ pub struct Services {
     /// read on a worker thread while the UI keeps running, with "Opening …" in the status line.
     /// Off: they open within the command, as scripts' opens always do.
     pub open_in_background: bool,
+    /// The capture a screen colour pick reads; `None` captures the screen through the platform.
+    pub screen_capture: Option<ScreenCaptureFn>,
 }

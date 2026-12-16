@@ -4,7 +4,7 @@ use designcraft_color::{Swatch, SwatchValue};
 use designcraft_doc::{CharAttrs, CharacterStyle, Effects, Item, ObjectStyle, ParaAttrs, ParagraphStyle, Styles};
 use serde_json::{Value, json};
 
-use super::{CommandSpec, bad, cmd, has_doc, has_text_or_frames, ok, str_param};
+use super::{CommandSpec, bad, cmd, has_doc, has_text_or_frames, has_text_or_selection, ok, str_param};
 use crate::{Result, Session};
 
 mod color;
@@ -12,8 +12,8 @@ mod object;
 mod paragraph;
 mod swatches;
 
-use color::{apply_color, apply_gradient, has_text_or_selection, sample_color};
-use object::{apply_object, clear_object_overrides, create_object, edit_object};
+use color::{apply_color, apply_gradient, sample_color};
+use object::{apply_object, clear_object_overrides, create_object, delete_object, duplicate_object, edit_object};
 use paragraph::{
     apply_char, apply_para, create_char, create_para, delete_char, delete_para, edit_char, edit_para, export_tag_key, group_styles, redefine,
 };
@@ -196,6 +196,24 @@ pub fn specs() -> Vec<CommandSpec> {
             edit_object
         ),
         cmd!(
+            "style.object.delete",
+            "Delete Object Style…",
+            [],
+            None,
+            "{name, replaceWith?: an object style (default [None]: items keep their look and have no style; otherwise they take the style's settings)} — built-in styles (names in [brackets]) can't be deleted; styles based on it take its own base style; a default frame style naming it falls back to the replacement (or the built-in default for [None]) → {name, replacedWith, restyled}",
+            has_doc,
+            delete_object
+        ),
+        cmd!(
+            "style.object.duplicate",
+            "Duplicate Object Style",
+            [],
+            None,
+            "{name, to?: the copy's name (default \"<name> copy\", made unique; not a [built-in] name)} — [None] can't be duplicated → {name}",
+            has_doc,
+            duplicate_object
+        ),
+        cmd!(
             "style.object.clearOverrides",
             "Clear Object Style Overrides",
             [],
@@ -272,7 +290,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Sample Color (Eyedropper)",
             [],
             None,
-            "{at: [x,y] (spread coords), spread?, target?: fill|stroke, ids?, matchFrom?: id} → {color: \"#rrggbb\", swatch, from: image id} — the Eyedropper on a placed image: the image's colour at the point (an unnamed colour) fills the selected text, else the selected objects. With no opaque image pixel there, `matchFrom` gives the object whose attributes apply instead (object.matchAttributes)",
+            "{at: [x,y] (spread coords), spread?, target?: fill|stroke, ids?, matchFrom?: id} → {color: \"#rrggbb\", swatch, from: image id} — the Eyedropper on a placed image: the colour the page shows at the point as the canvas draws it in Normal view (an unnamed colour; Preview mode and Proof Colors are not followed, so non-printing objects over the image are sampled too) fills the selected text, else the selected objects. With no opaque image pixel there, `matchFrom` gives the object whose attributes apply instead (object.matchAttributes)",
             has_text_or_selection,
             sample_color
         ),

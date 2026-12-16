@@ -691,13 +691,20 @@ fn pdf_reload_rejects_missing_page_without_edit() {
             "links.update" => json!({"asset": aid.0}),
             _ => json!({"asset": aid.0, "path": replacement.to_string_lossy()}),
         };
-        let err = s.execute(command, &params).unwrap_err();
-        assert!(err.to_string().contains("PDF page 2"), "{command}: {err}");
+        if command == "links.relinkFolder" {
+            // A folder relink skips the file it can't load and reports it.
+            let r = s.execute(command, &params).unwrap();
+            assert_eq!(r["relinked"], 0, "{r}");
+            assert!(r["failed"][0]["error"].as_str().is_some_and(|e| e.contains("PDF page 2")), "{r}");
+        } else {
+            let err = s.execute(command, &params).unwrap_err();
+            assert!(err.to_string().contains("PDF page 2"), "{command}: {err}");
+            assert_eq!(s.journal.len(), journal);
+        }
         let st = s.doc().unwrap();
         assert!(Arc::ptr_eq(&st.doc, &before), "{command}");
         assert_eq!(st.revision, revision);
         assert_eq!(st.history.undo.len(), undo);
-        assert_eq!(s.journal.len(), journal);
         assert!(designcraft_render::render_pdf_page(&st.doc.assets[&aid].data.load().unwrap(), 1, 64).is_some());
     }
     let _ = std::fs::remove_dir_all(dir);
@@ -992,6 +999,62 @@ fn a_linked_text_use_carries_its_page_index() {
     let rows = s.execute("links.list", &json!({})).unwrap();
     let text = rows.as_array().unwrap().iter().find(|r| r["story"].is_u64()).unwrap();
     assert_eq!(text["uses"][0]["pageIndex"], 0);
+}
+
+/// A linked text frame anchored into another story keeps its use's page: the one its host frame is on.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_anchored_linked_text_frame_lists_its_hosts_page() {
+    let dir = TempDir::new("text-anchored-page");
+    let path = dir.0.join("note.txt");
+    std::fs::write(&path, "One").unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    // Placed first: with an insertion point in a story the file would go there instead.
+    s.execute("file.place", &json!({"path": path.to_string_lossy(), "link": true, "rect": [72, 72, 200, 200]})).unwrap();
+    let host = s
+        .execute("frame.create", &json!({"spread": 1, "rect": [72, 72, 400, 400], "content": "text", "text": "Before after and more words."}))
+        .unwrap();
+    let host_id = ItemId(host["id"].as_u64().unwrap());
+    let sid = s.doc().unwrap().doc.item(host_id).unwrap().text_frame().unwrap().story;
+    let linked = s.doc().unwrap().doc.stories.values().find(|st| st.file_link.is_some()).unwrap().frames[0].0;
+    s.execute("anchored.insert", &json!({"ids": [linked], "story": sid.0, "pos": 7})).unwrap();
+    let rows = s.execute("links.list", &json!({})).unwrap();
+    let text = rows.as_array().unwrap().iter().find(|r| r["story"].is_u64() && r["path"].as_str().is_some_and(|p| p.ends_with("note.txt"))).unwrap();
+    let host_page = s.doc().unwrap().doc.page_of_item(host_id).unwrap();
+    assert_eq!(text["uses"][0]["id"], linked);
+    assert_eq!(text["uses"][0]["pageIndex"], host_page);
+}
+
+/// A linked text frame anchored in a frame that is itself anchored lists the page of the outer
+/// host, the one on a spread.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_linked_text_frame_anchored_through_two_hosts_lists_the_outer_hosts_page() {
+    let dir = TempDir::new("text-anchored-nested-page");
+    let path = dir.0.join("note.txt");
+    std::fs::write(&path, "One").unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    s.execute("file.place", &json!({"path": path.to_string_lossy(), "link": true, "rect": [72, 72, 200, 200]})).unwrap();
+    let story_of = |s: &Session, id: ItemId| s.doc().unwrap().doc.item(id).unwrap().text_frame().unwrap().story;
+    let frame = |s: &mut Session, spread: u64, rect: [f64; 4]| {
+        let r =
+            s.execute("frame.create", &json!({"spread": spread, "rect": rect, "content": "text", "text": "Before after and more words."})).unwrap();
+        ItemId(r["id"].as_u64().unwrap())
+    };
+    let inner = frame(&mut s, 0, [0.0, 0.0, 300.0, 300.0]);
+    let outer = frame(&mut s, 1, [0.0, 0.0, 500.0, 700.0]);
+    let linked = s.doc().unwrap().doc.stories.values().find(|st| st.file_link.is_some()).unwrap().frames[0].0;
+    let inner_story = story_of(&s, inner);
+    let outer_story = story_of(&s, outer);
+    s.execute("anchored.insert", &json!({"ids": [linked], "story": inner_story.0, "pos": 7})).unwrap();
+    s.execute("anchored.insert", &json!({"ids": [inner.0], "story": outer_story.0, "pos": 7})).unwrap();
+    let rows = s.execute("links.list", &json!({})).unwrap();
+    let text = rows.as_array().unwrap().iter().find(|r| r["story"].is_u64() && r["path"].as_str().is_some_and(|p| p.ends_with("note.txt"))).unwrap();
+    let outer_page = s.doc().unwrap().doc.page_of_item(outer).unwrap();
+    assert_eq!(text["uses"][0]["id"], linked);
+    assert_eq!(text["uses"][0]["pageIndex"], outer_page);
 }
 
 /// Update with no target reloads every modified link and leaves the others, in one undo step.

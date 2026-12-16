@@ -1502,7 +1502,7 @@ fn toc_dialog_keeps_the_character_styles_and_sorting_of_its_entries() {
     app.session.execute("layout.pages.insert", &json!({"count": 1})).unwrap();
     let entries = json!([{"style": "Head", "pageNumberStyle": "Number", "separatorStyle": "Dots", "sort": true}]);
     app.session.execute("toc.generate", &json!({"page": 2, "entries": entries})).unwrap();
-    let before = app.session.active().unwrap().doc.toc.clone().unwrap();
+    let before = app.session.active().unwrap().doc.tocs[0].clone();
     // The dialog shows the options, and OK (Replace Existing) writes them back unchanged.
     open_toc(&mut app);
     let d = app.ui.dialog.as_ref().unwrap();
@@ -1517,7 +1517,7 @@ fn toc_dialog_keeps_the_character_styles_and_sorting_of_its_entries() {
     );
     confirm(&mut app).expect("OK regenerates the table of contents");
     let st = app.session.active().unwrap();
-    assert_eq!(st.doc.toc.as_ref().unwrap().entries, before.entries);
+    assert_eq!(st.doc.tocs[0].entries, before.entries);
     // [None] and unsorted are left out of the params.
     let mut d = Dialog::new(TOC, json!({"included": [{"style": "Head", "level": 1, "separator": "^t"}]}));
     d.fields.insert("replace".into(), json!(true));
@@ -1756,13 +1756,27 @@ fn pdf_export_defaults() {
     // serde_json::Map keeps keys sorted.
     let expected = [
         "bleed",
-        "compressImages",
+        "colorAbove",
+        "colorCompression",
+        "colorConversion",
+        "colorDownsample",
+        "colorPpi",
+        "colorQuality",
+        "destination",
         "flatten",
+        "grayAbove",
+        "grayCompression",
+        "grayDownsample",
+        "grayPpi",
+        "grayQuality",
         "marksBleed",
         "marksCrop",
         "marksOffset",
         "marksPageInfo",
         "marksWeight",
+        "monoAbove",
+        "monoDownsample",
+        "monoPpi",
         "preset",
         "spreads",
         "standard",
@@ -1771,7 +1785,12 @@ fn pdf_export_defaults() {
     assert_eq!(keys, expected);
     assert_eq!(d.fields["preset"].as_str(), Some("Desktop Printing"));
     assert_eq!(d.fields["standard"].as_str(), Some("none"));
-    assert_eq!(d.fields["compressImages"].as_bool(), Some(false));
+    // The defaults are the Desktop Printing preset's.
+    let mut preset = d.clone();
+    apply_pdf_preset(&mut preset, "Desktop Printing");
+    assert_eq!(preset.fields, d.fields);
+    assert_eq!(d.fields["colorPpi"].as_str(), Some("300"));
+    assert_eq!(d.fields["monoAbove"].as_str(), Some("1800"));
     assert_eq!(d.fields["flatten"].as_str(), Some(""));
     assert_eq!(d.fields["spreads"].as_bool(), Some(false));
     assert_eq!(d.fields["bleed"].as_bool(), Some(true));
@@ -1781,6 +1800,167 @@ fn pdf_export_defaults() {
     assert_eq!(d.fields["marksWeight"].as_str(), Some("0.25"));
     assert_eq!(d.fields["marksOffset"].as_str(), Some("6"));
     assert_eq!(d.fields["tagged"].as_bool(), Some(true));
+}
+
+/// The `compression` option: a class without downsampling sends `none` and no resolutions, ZIP sends no quality,
+/// monochrome is always `zip`, an empty threshold is left to the command's default, and a value the command can't read
+/// is sent as it is, so the export is refused.
+#[test]
+fn pdf_export_images_param() {
+    let mut d = Dialog::new("pdfExport", json!({}));
+    assert_eq!(
+        pdf_export_params(&d)["compression"],
+        json!({
+            "color": {"downsample": "bicubic", "ppi": 300.0, "abovePpi": 450.0, "compression": "auto", "quality": "maximum"},
+            "gray": {"downsample": "bicubic", "ppi": 300.0, "abovePpi": 450.0, "compression": "auto", "quality": "maximum"},
+            "mono": {"downsample": "bicubic", "ppi": 1200.0, "abovePpi": 1800.0, "compression": "zip"}
+        })
+    );
+    assert!(pdf_export_params(&d).get("compressImages").is_none(), "Compression per class replaces it");
+    d.fields.insert("grayDownsample".into(), json!("none"));
+    d.fields.insert("grayCompression".into(), json!("zip"));
+    d.fields.insert("colorDownsample".into(), json!("average"));
+    d.fields.insert("colorCompression".into(), json!("jpeg"));
+    d.fields.insert("colorQuality".into(), json!("medium"));
+    d.fields.insert("colorAbove".into(), json!(""));
+    d.fields.insert("monoDownsample".into(), json!("subsample"));
+    assert_eq!(
+        pdf_images_param(&d),
+        json!({
+            "color": {"downsample": "average", "ppi": 300.0, "compression": "jpeg", "quality": "medium"},
+            "gray": {"downsample": "none", "compression": "zip"},
+            "mono": {"downsample": "subsample", "ppi": 1200.0, "abovePpi": 1800.0, "compression": "zip"}
+        })
+    );
+    // The command reads every option the dialog sends.
+    let mut s = designcraft_engine::Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.exportPdf", &json!({"compression": pdf_images_param(&d)})).unwrap();
+    // A quality that is not a menu key is refused, not exported as ZIP.
+    d.fields.insert("colorQuality".into(), json!("High"));
+    let e = s.execute("file.exportPdf", &json!({"compression": pdf_images_param(&d)})).unwrap_err().to_string();
+    assert!(e.contains("compression.color.quality"), "{e}");
+}
+
+/// A draft opened with the legacy `compressImages` and no Compression fields exports colour and grey as JPEG, as the
+/// flag did; Compression fields given with it stay as given.
+#[test]
+fn pdf_export_draft_with_legacy_compress_images_exports_jpeg() {
+    let d = Dialog::new("pdfExport", json!({"compressImages": true}));
+    let compression = &pdf_export_params(&d)["compression"];
+    for class in ["color", "gray"] {
+        assert_eq!((&compression[class]["compression"], &compression[class]["quality"]), (&json!("jpeg"), &json!("high")), "{class}");
+    }
+    let d = Dialog::new("pdfExport", json!({"compressImages": true, "colorCompression": "zip"}));
+    let compression = &pdf_export_params(&d)["compression"];
+    assert_eq!(compression["color"]["compression"], "zip");
+    assert_ne!(compression["gray"]["compression"], "jpeg");
+}
+
+/// A class that downsamples without a resolution that reads keeps the dialog open with the
+/// reason, instead of exporting without downsampling; off, its resolutions don't matter.
+#[test]
+fn pdf_export_unreadable_resolution_keeps_the_dialog_open() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({})).unwrap();
+    open_pdf_export(&mut app);
+    app.ui.dialog.as_mut().unwrap().fields.insert("grayPpi".into(), json!("x"));
+    let e = confirm(&mut app).unwrap_err();
+    assert!(e.starts_with("Grayscale Images"), "{e}");
+    let d = app.ui.dialog.as_ref().expect("still open");
+    assert_eq!(d.s("status"), e);
+    assert!(d.announce_status, "the refusal is announced");
+    let mut d = d.clone();
+    d.fields.insert("grayAbove".into(), json!("0"));
+    d.fields.insert("grayDownsample".into(), json!("none"));
+    assert!(pdf_images_error(&d, "").is_none(), "off, its resolutions don't count");
+    d.fields.insert("grayDownsample".into(), json!("bicubic"));
+    d.fields.insert("grayPpi".into(), json!("300"));
+    assert!(pdf_images_error(&d, "").is_some(), "a threshold of 0 is refused");
+    d.fields.insert("grayAbove".into(), json!(""));
+    assert!(pdf_images_error(&d, "").is_none(), "an empty threshold is 1.5 × the resolution");
+}
+
+/// Output: no `output` option without a conversion; the destination only when one is picked.
+#[test]
+fn pdf_export_output_param() {
+    let mut d = Dialog::new("pdfExport", json!({}));
+    assert!(pdf_export_params(&d).get("output").is_none());
+    d.fields.insert("colorConversion".into(), json!("preserveNumbers"));
+    assert_eq!(pdf_export_params(&d)["output"], json!({"conversion": "preserveNumbers"}));
+    d.fields.insert("destination".into(), json!(designcraft_color::cms::GENERIC_CMYK));
+    assert_eq!(pdf_export_params(&d)["output"], json!({"conversion": "preserveNumbers", "destination": designcraft_color::cms::GENERIC_CMYK}));
+    d.fields.insert("colorConversion".into(), json!("bogus"));
+    assert!(pdf_export_params(&d).get("output").is_none());
+    // Presets leave the conversion as it is.
+    d.fields.insert("colorConversion".into(), json!("destination"));
+    apply_pdf_preset(&mut d, "PDF/X-4");
+    assert_eq!(d.s("colorConversion"), "destination");
+}
+
+/// A remembered destination that isn't loaded any more, or the working CMYK by name, opens as the
+/// working CMYK; a loaded one stays.
+#[test]
+fn pdf_export_destination_falls_back_to_the_working_cmyk() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let working = designcraft_color::cms::active_settings().cmyk;
+    let other = designcraft_color::cms::profiles()
+        .into_iter()
+        .find(|p| p.kind == designcraft_color::cms::ProfileKind::Cmyk && p.name != working)
+        .map(|p| p.name);
+    for (remembered, opens) in
+        [("Gone CMYK".to_string(), String::new()), (working.clone(), String::new())].into_iter().chain(other.map(|o| (o.clone(), o)))
+    {
+        app.ui.pdf_export.destination = remembered.clone();
+        open_pdf_export(&mut app);
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert_eq!(d.s("destination"), opens, "{remembered}");
+        // Only a profile that isn't loaded is reported; the working CMYK by name isn't a fallback.
+        assert_eq!(d.s("status").contains(&remembered), remembered == "Gone CMYK", "{remembered}: {:?}", d.s("status"));
+    }
+}
+
+/// The fallback from a destination that isn't loaded is announced when the dialog opens with a conversion that uses
+/// it, and not when no conversion does.
+#[test]
+fn pdf_export_destination_fallback_is_announced_only_when_converting() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.pdf_export.destination = "Gone CMYK".into();
+    for (conversion, announced) in [("destination", true), ("preserveNumbers", true), ("none", false)] {
+        app.ui.pdf_export.color_conversion = conversion.into();
+        open_pdf_export(&mut app);
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert!(d.s("status").contains("Gone CMYK"), "{conversion}");
+        assert_eq!(d.announce_status, announced, "{conversion}");
+    }
+}
+
+/// A resolution or threshold the PDF writer refuses is caught before the dialog closes, for every
+/// class; a blank threshold is never refused, nor are the fields of a class that doesn't downsample.
+#[test]
+fn pdf_export_resolution_outside_the_writers_range_is_refused() {
+    let mut d = Dialog::new("pdfExport", json!({}));
+    for (class, _) in PDF_IMAGE_CLASSES {
+        for (k, v) in [("Downsample", "bicubic"), ("Ppi", "300"), ("Above", "")] {
+            d.fields.insert(format!("{class}{k}"), json!(v));
+        }
+    }
+    assert!(pdf_images_error(&d, "").is_none());
+    for (class, caption) in PDF_IMAGE_CLASSES {
+        let (ppi, above) = (format!("{class}Ppi"), format!("{class}Above"));
+        d.fields.insert(ppi.clone(), json!("2401"));
+        let e = pdf_images_error(&d, "").expect("a resolution past the range");
+        assert!(e.starts_with(caption), "{e}");
+        d.fields.insert(ppi.clone(), json!("2000"));
+        assert!(pdf_images_error(&d, "").is_none(), "{class}: a blank threshold isn't checked");
+        d.fields.insert(above.clone(), json!("2401"));
+        assert!(pdf_images_error(&d, "").is_some(), "{class}: a threshold past the range");
+        d.fields.insert(format!("{class}Downsample"), json!("none"));
+        assert!(pdf_images_error(&d, "").is_none(), "{class}: off, its fields don't count");
+        d.fields.insert(format!("{class}Downsample"), json!("bicubic"));
+        d.fields.insert(ppi, json!("300"));
+        d.fields.insert(above, json!(""));
+    }
 }
 
 #[test]
@@ -1797,7 +1977,10 @@ fn pdf_export_preset_desktop_printing_clears_flatten() {
     d.fields.insert("flatten".into(), json!("medium"));
     apply_pdf_preset(&mut d, "Desktop Printing");
     assert_eq!(d.s("standard"), "none");
-    assert!(!d.b("compressImages"));
+    assert!(d.s("colorDownsample") == "bicubic" && d.s("colorPpi") == "300" && d.s("colorAbove") == "450");
+    assert_eq!((d.s("colorQuality"), d.s("grayQuality")), ("maximum".to_string(), "maximum".to_string()));
+    assert!(d.s("monoPpi") == "1200" && d.s("monoAbove") == "1800" && d.s("monoQuality").is_empty());
+    assert_eq!((d.s("colorCompression"), d.s("grayCompression")), ("auto".to_string(), "auto".to_string()));
     assert!(!d.b("marksCrop"));
     assert!(!d.b("marksBleed"));
     assert!(!d.b("marksPageInfo"));
@@ -1810,7 +1993,7 @@ fn pdf_export_preset_commercial_printing_clears_flatten() {
     d.fields.insert("flatten".into(), json!("high"));
     apply_pdf_preset(&mut d, "Commercial Printing");
     assert_eq!(d.s("standard"), "none");
-    assert!(d.b("compressImages"));
+    assert!(d.s("colorPpi") == "300" && d.s("colorQuality") == "maximum");
     assert!(d.b("marksCrop"));
     assert!(d.b("marksBleed"));
     assert!(!d.b("marksPageInfo"));
@@ -1823,7 +2006,9 @@ fn pdf_export_preset_screen_and_email_keeps_transparency_live() {
     d.fields.insert("flatten".into(), json!("low"));
     apply_pdf_preset(&mut d, "Screen and Email");
     assert_eq!(d.s("standard"), "none");
-    assert!(d.b("compressImages"));
+    assert!(d.s("colorPpi") == "100" && d.s("colorAbove") == "150" && d.s("colorQuality") == "low");
+    assert_eq!((d.s("colorCompression"), d.s("grayCompression")), ("jpeg".to_string(), "jpeg".to_string()));
+    assert!(d.s("grayPpi") == "100" && d.s("grayQuality") == "low" && d.s("monoPpi") == "300" && d.s("monoAbove") == "450");
     assert!(!d.b("marksCrop"));
     assert!(!d.b("marksBleed"));
     assert!(!d.b("marksPageInfo"));
@@ -1847,7 +2032,7 @@ fn pdf_export_preset_pdf_x4_clears_flatten() {
     d.fields.insert("flatten".into(), json!("medium"));
     apply_pdf_preset(&mut d, "PDF/X-4");
     assert_eq!(d.s("standard"), "x4");
-    assert!(!d.b("compressImages"));
+    assert!(d.s("colorPpi") == "300" && d.s("colorQuality") == "maximum");
     assert!(d.b("marksCrop"));
     assert!(d.b("marksBleed"));
     assert!(!d.b("marksPageInfo"));
@@ -1860,7 +2045,7 @@ fn pdf_export_preset_pdf_a2b_clears_flatten() {
     d.fields.insert("flatten".into(), json!("low"));
     apply_pdf_preset(&mut d, "PDF/A-2b");
     assert_eq!(d.s("standard"), "a2b");
-    assert!(!d.b("compressImages"));
+    assert!(d.s("colorPpi") == "300" && d.s("colorQuality") == "maximum");
     assert!(!d.b("marksCrop"));
     assert!(!d.b("marksBleed"));
     assert!(!d.b("marksPageInfo"));
@@ -1883,6 +2068,14 @@ fn open_pdf_export_seeds_fields_from_settings() {
     assert!(d.b("marksCrop"));
     assert_eq!(d.s("pages"), "all");
     assert_eq!(d.s("flatten"), "medium", "empty flatten falls back to the global flattener");
+    // Compression comes back as it was last used.
+    app.ui.pdf_export.color_ppi = "200".into();
+    app.ui.pdf_export.color_quality = "low".into();
+    app.ui.pdf_export.mono_downsample = "none".into();
+    open_pdf_export(&mut app);
+    let d = app.ui.dialog.as_ref().unwrap();
+    assert_eq!((d.s("colorPpi"), d.s("colorQuality")), ("200".to_string(), "low".to_string()));
+    assert_eq!(d.s("monoDownsample"), "none");
     assert_eq!(d.s("title"), "", "no document → empty title");
 
     // A non-empty persisted flatten is used verbatim, not the global fallback.
@@ -1918,7 +2111,7 @@ fn open_pdf_export_seeds_fields_from_settings() {
 fn pdf_export_preset_custom_changes_nothing() {
     let mut d = Dialog::new("pdfExport", json!({}));
     d.fields.insert("standard".into(), json!("x4"));
-    d.fields.insert("compressImages".into(), json!(true));
+    d.fields.insert("colorQuality".into(), json!("low"));
     d.fields.insert("marksCrop".into(), json!(true));
     d.fields.insert("marksBleed".into(), json!(true));
     d.fields.insert("marksPageInfo".into(), json!(true));
@@ -1986,6 +2179,7 @@ fn select_pdf_preset(d: &mut Dialog, preset: &str) {
 fn pdf_export_presets_keep_full_png_resolution_with_effects_and_blending() {
     use std::sync::{Arc, Mutex};
     let b64_blend = make_checker_png_b64(400);
+    // Placed 300 pt wide, the 440 px image is 106 ppi, below every preset's downsampling threshold (150 ppi at lowest).
     let b64_feather = make_checker_png_b64(440);
 
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
@@ -1993,8 +2187,8 @@ fn pdf_export_presets_keep_full_png_resolution_with_effects_and_blending() {
     let blended = app.run("file.place", json!({"base64": &b64_blend, "name": "blend.png", "x": 36, "y": 36, "width": 200})).unwrap()["id"].clone();
     app.run("object.effects", json!({"ids": [blended], "blend": "Multiply"})).unwrap();
     let feathered =
-        app.run("file.place", json!({"base64": &b64_feather, "name": "grad.png", "x": 260, "y": 36, "width": 200})).unwrap()["id"].clone();
-    app.run("object.gradientFeather", json!({"ids": [feathered], "from": [260, 136], "to": [460, 136]})).unwrap();
+        app.run("file.place", json!({"base64": &b64_feather, "name": "grad.png", "x": 260, "y": 36, "width": 300})).unwrap()["id"].clone();
+    app.run("object.gradientFeather", json!({"ids": [feathered], "from": [260, 186], "to": [560, 186]})).unwrap();
 
     let writes: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
     let sink = writes.clone();
@@ -2578,6 +2772,52 @@ fn the_color_pickers_eyedropper_takes_a_colour_off_the_page() {
     h.drop_at(field);
     h.run_steps(3);
     assert_eq!(h.state().ui.dialog.as_ref().unwrap().s("hex"), hex, "the picker isn't sampled");
+}
+
+/// A click on the Color Picker's eyedropper samples the screen, outside the app too, and Add RGB Swatch keeps the
+/// sampled colour as an RGB swatch, its values unconverted.
+#[test]
+fn the_color_pickers_eyedropper_click_samples_the_screen_into_an_rgb_swatch() {
+    use egui_kittest::kittest::Queryable;
+    let sample = craft_theme::Srgba::rgb(0.2, 0.4, 0.8);
+    let services =
+        crate::Services { screen_capture: Some(Box::new(move || Box::new(craft_color_ui::ui::StillCapture::color(sample)))), ..Default::default() };
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.run("file.new", json!({})).unwrap();
+    app.ui.dialog = Some(Dialog::new("colorPicker", json!({"target": "fill", "hex": "#000000", "model": "rgb", "rgb": [0, 0, 0]})));
+    let mut h = crate::test_window::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+        |ui, app: &mut DesignApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(6);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Sample color from the screen").click();
+    h.run_steps(4);
+    let picked = picked_of(h.state().ui.dialog.as_ref().expect("the picker stays open"));
+    for (got, want) in picked.rgb.iter().zip([sample.r, sample.g, sample.b]) {
+        assert!((got - want).abs() < 1.0 / 255.0, "{:?} vs {sample:?}", picked.rgb);
+    }
+    let before = h.state().session.active().unwrap().doc.swatches.len();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Add RGB Swatch").click();
+    h.run_steps(2);
+    let doc = &h.state().session.active().unwrap().doc;
+    assert_eq!(doc.swatches.len(), before + 1);
+    let designcraft_color::swatch::SwatchValue::Color { color: designcraft_color::Color::Rgb { r, g, b }, .. } = doc.swatches.last().unwrap().value
+    else {
+        panic!("an RGB swatch: {:?}", doc.swatches.last())
+    };
+    for (got, want) in [r, g, b].iter().zip([sample.r, sample.g, sample.b]) {
+        assert!((got - want).abs() < 1.0 / 255.0, "{:?} vs {sample:?}", [r, g, b]);
+    }
+    // A pick asked for by a picker that another replaces before the capture starts is dropped.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Sample color from the screen").click();
+    h.run_steps(1);
+    h.state_mut().ui.dialog = Some(Dialog::new("colorPicker", json!({"target": "fill", "hex": "#000000", "model": "rgb", "rgb": [0, 0, 0]})));
+    h.run_steps(4);
+    assert_eq!(h.state().ui.dialog.as_ref().expect("the new picker is open").s("hex"), "#000000", "the new picker keeps its colour");
 }
 
 /// The Color Picker laid out as InDesign's: a field and a slider for the component whose radio
@@ -3467,5 +3707,163 @@ fn dialog_number_fields_are_named_from_translated_captions() {
             assert_ne!(name, *caption, "the catalog has a Chinese row for {caption}");
             assert_eq!(h.query_all_by_role_and_label(Role::SpinButton, name).count(), 1, "{section}: the {name} field");
         }
+    }
+}
+
+/// The booklet paper's orientation starts as the printer spread's (two tall pages stay portrait) and
+/// follows the Space Between Pages until the user picks one, unless the dialog was opened with one.
+#[test]
+fn print_booklet_orientation_starts_as_the_printer_spreads() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 100, "height": 300, "pages": 4})).unwrap();
+    let a4 = |app: &mut DesignApp, p: Value| {
+        open_print_booklet(app, &p).unwrap();
+        setup_fields(app, json!({"paper": "A4"}));
+        print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap()["orientation"].clone()
+    };
+    assert_eq!(a4(&mut app, json!({})), Value::Null, "the default orientation is the engine's");
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("orientation"), "portrait", "a 200 x 300 pt spread is portrait");
+    assert_eq!(a4(&mut app, json!({"orientation": "landscape"})), json!("landscape"), "a chosen orientation stays");
+    // A wider gap makes the spread landscape: the default follows it, a picked orientation doesn't.
+    open_print_booklet(&mut app, &json!({})).unwrap();
+    setup_fields(&mut app, json!({"paper": "A4", "spaceBetween": "150 pt"}));
+    let mut d = app.ui.dialog.take().unwrap();
+    sync_booklet_orientation(&app, &mut d);
+    assert_eq!(d.s("orientation"), "landscape");
+    assert_eq!(print_booklet_params(&d).unwrap().get("orientation"), None);
+    assert_eq!(print_booklet_params(&d).unwrap()["spaceBetween"], json!(150.0));
+    d.fields.insert("orientation".into(), json!("portrait"));
+    d.fields.insert("spaceBetween".into(), json!("0 pt"));
+    sync_booklet_orientation(&app, &mut d);
+    assert_eq!(print_booklet_params(&d).unwrap()["orientation"], json!("portrait"));
+}
+
+/// Print Booklet's OK refuses a paper, type or orientation it doesn't offer, in the dialog; a preset
+/// in another case is the offered one.
+#[test]
+fn print_booklet_params_refuse_what_the_dialog_does_not_offer() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    for fields in
+        [json!({"paper": "Foo"}), json!({"paper": [500, 400]}), json!({"type": "perfectBound"}), json!({"paper": "A4", "orientation": "sideways"})]
+    {
+        app.ui.dialog = Some(print_booklet_dialog(&app, fields.clone()));
+        assert!(confirm(&mut app).is_err(), "{fields}");
+        let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+        assert!(!d.s("status").is_empty() && d.announce_status, "{fields}");
+    }
+    app.ui.dialog = Some(print_booklet_dialog(&app, json!({"paper": "a4", "orientation": "portrait"})));
+    assert_eq!(print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap()["paper"], json!("A4"));
+}
+
+/// Print Booklet opened by a script: a bare number is in the ruler unit, as typed text is; a spaceBetween that
+/// is no measure is refused; with no document there is no dialog.
+#[test]
+fn print_booklet_opened_by_a_script_reads_numbers_in_the_ruler_unit() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    assert_eq!(open_print_booklet(&mut app, &json!({})).unwrap_err(), "no document");
+    assert!(app.ui.dialog.is_none());
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    app.run("document.preferences", json!({"horizontalUnits": "millimeters"})).unwrap();
+    app.ui.dialog = Some(print_booklet_dialog(&app, json!({"paper": "custom", "paperWidth": 210, "paperHeight": "297", "orientation": "portrait"})));
+    let p = print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap();
+    let (w, h) = (p["paper"][0].as_f64().unwrap(), p["paper"][1].as_f64().unwrap());
+    assert!((w - 595.3).abs() < 0.5 && (h - 841.9).abs() < 0.5, "an A4 sheet in points: {w} x {h}");
+    open_print_booklet(&mut app, &json!({"spaceBetween": "10 mm"})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("spaceBetween"), "10 mm");
+    for gap in [json!(true), json!([1]), json!({})] {
+        let e = open_print_booklet(&mut app, &json!({"spaceBetween": gap})).unwrap_err();
+        assert!(e.contains("spaceBetween"), "{gap}: {e}");
+    }
+}
+
+/// A `paper`, `type` or `orientation` the dialog can't show is refused, not dropped for its default.
+#[test]
+fn print_booklet_dialog_refuses_a_malformed_paper() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    for paper in [json!([500]), json!(true), json!(["a", "b"])] {
+        let e = app.run("app.printBooklet", json!({"path": null, "paper": paper})).unwrap_err();
+        assert!(e.contains("paper") && app.ui.dialog.is_none(), "{paper}: {e}");
+    }
+    for bad in [json!({"type": false}), json!({"type": "perfectBound"}), json!({"orientation": 1}), json!({"orientation": "sideways"})] {
+        let key = bad.as_object().unwrap().keys().next().unwrap().clone();
+        let mut p = bad.clone();
+        p["path"] = Value::Null;
+        let e = app.run("app.printBooklet", p).unwrap_err();
+        assert!(e.contains(&key) && app.ui.dialog.is_none(), "{bad}: {e}");
+    }
+    app.run("app.printBooklet", json!({"path": null, "type": "twoUp", "orientation": null})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("type"), "twoUpConsecutive");
+    app.run("app.printBooklet", json!({"path": null, "paper": [500, 400]})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("paper"), "custom");
+}
+
+/// A page-size preset `file.printBooklet` takes but the picker doesn't offer (A6, Letter - Half) opens as a
+/// Custom size of that preset, which OK sends.
+#[test]
+fn print_booklet_opened_with_another_preset_is_a_custom_size() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    app.run("app.printBooklet", json!({"path": null, "paper": "letter - half", "orientation": "portrait"})).unwrap();
+    let d = app.ui.dialog.as_ref().unwrap();
+    assert_eq!(d.s("paper"), "custom");
+    let p = print_booklet_params(d).unwrap();
+    assert_eq!((p["paper"][0].as_f64(), p["paper"][1].as_f64()), (Some(396.0), Some(612.0)));
+    app.run("app.printBooklet", json!({"path": null, "paper": "A6"})).unwrap();
+    let p = print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap();
+    let (w, h) = (p["paper"][0].as_f64().unwrap(), p["paper"][1].as_f64().unwrap());
+    assert!((w - 298.1).abs() < 0.5 && (h - 419.5).abs() < 0.5, "an A6 sheet in points: {w} x {h}");
+}
+
+/// Opening Print Booklet over a Style Options dialog with a preview ends the preview, as that dialog's Cancel does.
+#[test]
+fn print_booklet_replacing_a_style_preview_restores_the_document() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    let before = app.session.doc().unwrap().doc.clone();
+    app.session.begin_interaction("Style Options").unwrap();
+    app.session.preview("style.paragraph.edit", json!({"name": designcraft_doc::BASIC_PARAGRAPH, "chars": {"size": 24}})).unwrap();
+    let mut d = Dialog::new(
+        "paragraphStyleOptions",
+        json!({"name": designcraft_doc::BASIC_PARAGRAPH, "preview": true, "_previewed": {"chars": {"size": 24}}}),
+    );
+    record_preview_owner(&app, &mut d);
+    app.ui.dialog = Some(d);
+    assert_ne!(app.session.doc().unwrap().doc, before);
+    app.run("app.printBooklet", json!({"path": null})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("printBooklet"));
+    assert_eq!(app.session.doc().unwrap().doc, before);
+    assert!(app.session.doc().unwrap().interaction.is_none());
+}
+
+/// Bare numbers in Print Booklet's measures are in the document's ruler unit; a unit typed with
+/// one stays.
+#[test]
+fn print_booklet_measures_read_in_the_ruler_unit() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    app.run("document.preferences", json!({"horizontalUnits": "millimeters"})).unwrap();
+    open_print_booklet(&mut app, &json!({})).unwrap();
+    setup_fields(&mut app, json!({"paper": "custom", "paperWidth": "210", "paperHeight": "297 mm", "orientation": "portrait", "spaceBetween": "10"}));
+    let p = print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap();
+    let (w, h, gap) = (p["paper"][0].as_f64().unwrap(), p["paper"][1].as_f64().unwrap(), p["spaceBetween"].as_f64().unwrap());
+    assert!((w - 595.3).abs() < 0.5 && (h - 841.9).abs() < 0.5, "an A4 sheet in points: {w} x {h}");
+    assert!((gap - 28.35).abs() < 0.1, "10 mm between pages: {gap}");
+    setup_fields(&mut app, json!({"spaceBetween": ""}));
+    assert_eq!(print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap()["spaceBetween"], json!(0.0));
+}
+
+/// Print Booklet's refusals keep the dialog open and are announced.
+#[test]
+fn print_booklet_refusals_are_announced() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    for fields in [json!({"spaceBetween": "abc"}), json!({"paper": "custom", "paperWidth": "", "paperHeight": "300"})] {
+        open_print_booklet(&mut app, &json!({})).unwrap();
+        setup_fields(&mut app, fields.clone());
+        assert!(confirm(&mut app).is_err(), "{fields}");
+        let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+        assert!(!d.s("status").is_empty() && d.announce_status, "{fields}");
     }
 }

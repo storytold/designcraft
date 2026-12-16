@@ -9,11 +9,13 @@ use crate::{EngineError, Result, Session};
 
 mod flatten;
 mod formats;
+mod images;
 mod pdf;
 mod registry;
 
 #[cfg(test)]
 use flatten::{rasterize_effects, shadow_coverage};
+pub use formats::booklet_spread_is_landscape;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use pdf::pdf_export;
 pub(crate) use pdf::{check_pdf_options, pdf_report, with_their_spreads};
