@@ -6729,6 +6729,88 @@ fn hebrew_drop_cap_scale_ignores_a_larger_quote_after_it() {
     assert!((same - with_quote).abs() < 1e-6 * same.abs().max(1.0), "plain scale {same}, with larger quote {with_quote}");
 }
 
+/// A Hebrew drop cap whose bet carries a sheva (drawn as Source Sans 3's n and combining dot
+/// below), in a paragraph of `direction`: its first line.
+fn pointed_drop_cap(direction: designcraft_doc::TextDirection) -> (ComposedStory, &'static str) {
+    const FAMILY: &str = "DC Test Hebrew Pointed Drop";
+    designcraft_fonts::FontDb::global()
+        .add_font(designcraft_fonts::testing::font_mapping(FAMILY, &[('ב', 'n'), ('\u{5B0}', '\u{323}'), (' ', ' ')]).unwrap());
+    let first = "ב\u{5B0}";
+    let text = format!("{first}{}", " בבב".repeat(60));
+    let para = ParaAttrs { direction: Some(direction), align: Some(Align::Right), ..drop_cap(3, 1) };
+    let (mut d, sid, _) = drop_doc_in(&text, Rect::new(0.0, 0.0, 120.0, 1000.0), para);
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+    (compose_story(&d, sid, &ComposeOptions::default()), first)
+}
+
+/// A placed glyph's ink in frame space, on a line at `baseline`.
+fn ink_of(g: &PlacedGlyph, baseline: f64) -> Rect {
+    let ink = designcraft_geom::Shape::bounding_box(&*designcraft_fonts::FontDb::global().outline(&g.face, g.gid));
+    Rect::new(g.x + ink.x0 * g.sx, baseline + g.y + ink.y0 * g.sy, g.x + ink.x1 * g.sx, baseline + g.y + ink.y1 * g.sy)
+}
+
+/// A vowel point under a drop cap hangs below the lines it drops: the line under them is set
+/// beside it too, clear of the point.
+#[test]
+fn hebrew_drop_cap_point_below_it_keeps_the_next_line_clear() {
+    let (cs, first) = pointed_drop_cap(designcraft_doc::TextDirection::RightToLeft);
+    let lines = all_lines(&cs);
+    assert!(lines.len() > 5);
+    let point = lines[0]
+        .glyphs
+        .iter()
+        .filter(|g| g.byte < first.len() && g.adv == 0.0)
+        .map(|g| ink_of(g, lines[0].baseline))
+        .find(|r| r.width() > 0.0)
+        .unwrap();
+    let tops = lines[3].glyphs.iter().filter(|g| g.visible).map(|g| ink_of(g, lines[3].baseline).y0).fold(f64::INFINITY, f64::min);
+    assert!(point.y1 > tops, "the point must reach down past the tops of line 4's letters");
+    for l in &lines[3..5] {
+        for g in l.glyphs.iter().filter(|g| g.byte >= first.len() && g.visible) {
+            let ink = ink_of(g, l.baseline);
+            let overlaps = ink.x0 < point.x1 && point.x0 < ink.x1 && ink.y0 < point.y1 && point.y0 < ink.y1;
+            assert!(!overlaps, "glyph at byte {} {ink:?} overlaps the point {point:?}", g.byte);
+        }
+    }
+}
+
+/// Align Left Edge measures a Hebrew drop cap's letter, not a vowel point the shaper sets before
+/// it, so in a left-to-right paragraph the letter starts at the frame edge.
+#[test]
+fn pointed_hebrew_drop_cap_starts_inside_a_left_to_right_frame() {
+    let (cs, first) = pointed_drop_cap(designcraft_doc::TextDirection::LeftToRight);
+    let line = &all_lines(&cs)[0];
+    let letter = line.glyphs.iter().find(|g| g.byte < first.len() && g.adv > 0.0).unwrap();
+    let ink = ink_of(letter, line.baseline);
+    assert!(ink.x0 >= -0.01 && ink.x0 < 0.5, "the letter's ink starts at {}", ink.x0);
+}
+
+/// A drop cap `first` (one cluster: a letter and a spacing mark that has an advance, as in an AAT
+/// font) set from a copy of the fixture font without its GDEF table, so no glyph is classed as a
+/// mark. `letters` maps the characters to Source Sans 3 glyphs.
+fn unclassed_drop_cap(family: &str, first: &str, letters: &[(char, char)]) -> ComposedStory {
+    let font = designcraft_fonts::testing::font_mapping(family, letters).unwrap();
+    designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::without_table(&font, *b"GDEF").unwrap());
+    let text = format!("{first}{}", " n".repeat(120));
+    let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::LeftToRight), align: Some(Align::Left), ..drop_cap(3, 1) };
+    let (mut d, sid, _) = drop_doc_in(&text, Rect::new(0.0, 0.0, 120.0, 1000.0), para);
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(family.into()));
+    compose_story(&d, sid, &ComposeOptions::default())
+}
+
+/// Without glyph classes the letter, not a mark of the same width after it, is the cluster's base:
+/// the letter's own descender doesn't widen the lines set beside the drop cap.
+#[test]
+fn drop_cap_in_an_unclassed_font_keeps_its_letters_descender_out_of_the_indent() {
+    let cs = unclassed_drop_cap("DC Test Unclassed Tie", "क\u{903}", &[('क', 'p'), ('\u{903}', 'd'), ('n', 'n'), (' ', ' ')]);
+    let lines = all_lines(&cs);
+    let cluster: Vec<_> = lines[0].glyphs.iter().filter(|g| g.byte == 0).collect();
+    assert_eq!(cluster.len(), 2);
+    assert!((cluster[0].adv - cluster[1].adv).abs() < 1e-9, "the letter and the mark tie in width");
+    let beside = |l: &Line| l.glyphs.iter().filter(|g| g.byte > 0 && g.visible).map(|g| g.x).fold(f64::INFINITY, f64::min);
+    assert!(beside(lines[3]) < 1.0, "line 4 starts at {}, beside the drop cap", beside(lines[3]));
+}
+
 #[test]
 fn hebrew_drop_cap_box_ignores_the_spaces_after_it() {
     const FAMILY: &str = "DC Test Hebrew Drop Spaced";

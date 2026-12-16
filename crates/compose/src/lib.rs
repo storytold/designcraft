@@ -3203,7 +3203,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                     end: dc.end,
                     baseline: baseline + dc.drop,
                     // From its line's top, or its own top when it rises above that line.
-                    rect: Rect::new(at, (baseline - asc).min(baseline + dc.drop - dc.cap), at + dc.width, baseline + dc.drop + desc),
+                    rect: Rect::new(at, (baseline - asc).min(baseline + dc.drop - dc.cap), at + dc.width, baseline + dc.drop + desc.max(dc.below)),
                 });
             }
             ruby::annotate(db, styles_tab, &story.text, &mut placed, doc.settings.glyph_fallback, f.vertical);
@@ -6787,22 +6787,25 @@ fn drop_cap_end(text: &str, prange: Range<usize>, pp: &ParaProps, vertical: bool
     prange.start + para.grapheme_indices(true).map(|(i, _)| i).find(|i| *i >= end).unwrap_or(para.len())
 }
 
-/// A paragraph's drop cap: its first glyphs, enlarged to reach down `lines` lines.
+/// A paragraph's drop cap: its first glyphs, enlarged to reach down a number of lines.
 struct DropCap {
     glyphs: Vec<Glyph>,
     /// Story byte it ends at.
     end: usize,
+    /// The lines set beside it: as many as it drops, more when its marks hang into the lines below.
     lines: usize,
     /// Its advance.
     width: f64,
     /// How far its origin sits left of the indent: its first letter's left side bearing with
     /// Align Left Edge, else 0.
     lsb: f64,
-    /// Its baseline below the first line's: `lines − 1` leadings of the text after it (grid steps
-    /// on a baseline grid), wherever line `lines` is set.
+    /// Its baseline below the first line's: one leading of the text after it (a grid step on a
+    /// baseline grid) less than the lines it drops, wherever its last line is set.
     drop: f64,
     /// Its cap height as set (how far its top sits above its baseline).
     cap: f64,
+    /// How far its marks reach below its baseline; 0 without marks there.
+    below: f64,
 }
 
 /// Measure the top of the horizontal stroke at the glyph's centre so that serifs don't count.
@@ -6825,7 +6828,8 @@ fn drop_cap_stroke_top(outline: &designcraft_geom::kurbo::BezPath) -> Option<f64
 /// size. As in InDesign, a cap set larger (or smaller) is scaled by its size over that text's,
 /// keeping its baseline, so it rises above the first line (or falls short of it). A one-line drop cap keeps its own
 /// size when that is smaller. On a baseline grid of increment `grid`, lines are that many grid
-/// steps apart. With `align_left` its ink starts at the indent (see [`DropCap::lsb`]). Tabs inside
+/// steps apart. With `align_left` its first letter's ink starts at the indent (see [`DropCap::lsb`]); marks below it
+/// also take the lines they reach beside it (see [`DropCap::lines`]). Tabs inside
 /// it advance to the stops of `tabs` (stops and the start-side indent; in right-to-left paragraphs
 /// both measured from the column's right edge). Spaces right after it join it at its size without
 /// widening it.
@@ -6913,10 +6917,60 @@ fn split_drop_cap(
         g.size *= k;
         g.space *= k;
     }
-    let lsb = match dc.first() {
+    // Its combining marks: glyphs with ink (not tabs or other controls) classed as marks by the
+    // font, set without an advance, or, in a font that classes no glyphs (it may give marks an
+    // advance), beside a wider glyph of their character. The shaper puts a right-to-left letter's
+    // marks before it.
+    let inks: Vec<designcraft_geom::Rect> = dc.iter().map(|g| designcraft_geom::Shape::bounding_box(&*db.outline(g.face.get(), g.gid))).collect();
+    let mut marks = Vec::with_capacity(dc.len());
+    for cluster in dc.chunk_by(|a, b| a.byte == b.byte && a.bidi_offset == b.bidi_offset) {
+        // The cluster's base: its first widest glyph, leaving out glyphs of combining marks while another remains.
+        let first_widest = |bases: bool| {
+            let pick = |best: Option<(usize, f64)>, (i, g): (usize, &Glyph)| match best {
+                Some((_, w)) if w >= g.adv => best,
+                _ => Some((i, g.adv)),
+            };
+            let combining = |g: &Glyph| {
+                g.face.char_for_glyph(g.gid).is_some_and(|c| {
+                    unicode_properties::UnicodeGeneralCategory::general_category_group(c) == unicode_properties::GeneralCategoryGroup::Mark
+                })
+            };
+            cluster.iter().enumerate().filter(|(_, g)| !bases || !combining(g)).fold(None, pick).map(|(i, _)| i)
+        };
+        let widest = first_widest(true).or_else(|| first_widest(false)).unwrap_or(0);
+        for (i, g) in cluster.iter().enumerate() {
+            let inked = inks.get(marks.len()).is_some_and(|r| r.height() > 0.0);
+            marks.push(inked && (g.adv == 0.0 || g.face.glyph_is_mark(g.gid) || (i != widest && !g.face.has_glyph_classes())));
+        }
+    }
+    let is_mark = |i: usize| marks.get(i).copied().unwrap_or(false);
+    // Marks hanging below its baseline (Hebrew vowel points) reach the lines under it: every line
+    // whose letters' tops they reach is set beside it too.
+    let below = dc
+        .iter()
+        .zip(&inks)
+        .enumerate()
+        .filter(|(i, _)| is_mark(*i))
+        .map(|(_, (g, ink))| -g.shift + g.dy + ink.y1 * g.sy)
+        .filter(|y| y.is_finite())
+        .fold(0.0, f64::max);
+    let reach = ((drop + below + cap) / lead - 1e-6).ceil();
+    let lines = if below > 0.0 && reach.is_finite() && reach > lines as f64 { (reach as usize).min(MAX_DROP_CAP_LINES as usize) } else { lines };
+    // Align Left Edge measures the first letter, not a mark set before it; the advance of the
+    // marks before the letter in its cluster moves it from the edge too.
+    let letter = (0..dc.len()).find(|&i| !is_mark(i)).unwrap_or(0);
+    let lsb = match dc.get(letter) {
         Some(g) if align_left => {
             let ink = designcraft_geom::Shape::bounding_box(&*db.outline(g.face.get(), g.gid));
-            let lsb = g.dx + ink.x0 * g.sx;
+            let before: f64 = dc
+                .get(..letter)
+                .unwrap_or_default()
+                .iter()
+                .rev()
+                .take_while(|m| m.byte == g.byte && m.bidi_offset == g.bidi_offset)
+                .map(|m| m.adv)
+                .sum();
+            let lsb = before + g.dx + ink.x0 * g.sx;
             if ink.width() > 0.0 && lsb.is_finite() { lsb } else { 0.0 }
         }
         _ => 0.0,
@@ -6939,7 +6993,7 @@ fn split_drop_cap(
     // Measured before the spaces join: in a Hebrew run a space whose face has ה would set the height.
     let cap = tallest(&dc, hebrew).0;
     dc.append(&mut after);
-    Some(DropCap { glyphs: dc, end, lines, width, drop, lsb, cap })
+    Some(DropCap { glyphs: dc, end, lines, width, drop, lsb, cap, below })
 }
 
 impl DropCap {
