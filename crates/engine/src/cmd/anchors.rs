@@ -451,16 +451,24 @@ fn as_path(shape: &mut Shape) {
     }
 }
 
+/// Whether the selected wrap points (`sel_content` names their wrap as `content` names the edit's)
+/// are on the wrap of `id` being edited, not on its other wrap.
+fn selected_wrap_is_edited(d: &designcraft_doc::Document, id: ItemId, content: bool, sel_content: bool) -> bool {
+    d.item(id).is_some_and(|it| it.wrap_edit_target(content) == it.wrap_edit_target(sel_content))
+}
+
 fn add_anchor(s: &mut Session, p: &Value) -> Result<Value> {
     let id = super::id_param(p, "id").ok_or_else(|| bad("path.addAnchor", "missing id"))?;
     let at = point_param(p, "at").ok_or_else(|| bad("path.addAnchor", "missing at"))?;
     let tol = p.get("tolerance").and_then(Value::as_f64).unwrap_or(4.0);
     let wrap = wrap_param(p, "path.addAnchor")?;
     s.edit(|d, sel| {
+        let mut other_wrap = Vec::new();
         let (path, inv, picked) = match wrap {
             Some(content) => {
+                let same = selected_wrap_is_edited(d, id, content, sel.content);
                 let (path, inv) = wrap_path_mut(d, id, content, "path.addAnchor")?;
-                (path, inv, &mut sel.wrap_anchors)
+                (path, inv, if same { &mut sel.wrap_anchors } else { &mut other_wrap })
             }
             None => {
                 path_editable(d, id, "path.addAnchor")?;
@@ -520,8 +528,10 @@ fn delete_anchor(s: &mut Session, p: &Value) -> Result<Value> {
     let wrap = wrap_param(p, "path.deleteAnchor")?;
     s.edit(|d, sel| {
         if let Some(content) = wrap {
+            let same = selected_wrap_is_edited(d, id, content, sel.content);
             let (path, _) = wrap_path_mut(d, id, content, "path.deleteAnchor")?;
-            remove_anchor(path, &mut sel.wrap_anchors, id, si, ai)?;
+            let mut other_wrap = Vec::new();
+            remove_anchor(path, if same { &mut sel.wrap_anchors } else { &mut other_wrap }, id, si, ai)?;
             wrap_off_when_empty(d, id, content, sel);
             return Ok(json!({"deleted": false}));
         }
