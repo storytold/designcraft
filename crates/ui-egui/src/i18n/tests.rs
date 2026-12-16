@@ -556,6 +556,8 @@ fn interface_strings() -> HashSet<&'static str> {
     // The Mojikumi Set menu passes each built-in set's name to `tr`.
     keys.extend(crate::dialogs::style_cjk::BUILT_IN_MOJIKUMI.iter().map(|(_, name)| *name));
     // UI labels passed to `tr` that no other catalog has yet.
+    // The text context menu's spelling rows.
+    keys.extend([crate::menus::spelling::NO_SUGGESTIONS, crate::menus::spelling::UNCHECKED]);
     keys.extend([
         "Auto-Sizing",
         "Color Theme",

@@ -167,7 +167,7 @@ fn draw_item_edges(painter: &egui::Painter, xf: &Xf, doc: &Document, cache: &com
         }
     }
     // Empty graphic frame: the X.
-    if it.object_style == designcraft_doc::BASIC_GRAPHICS_FRAME && matches!(it.content, Content::Unassigned) {
+    if it.is_empty_graphic_frame() {
         let m = a * it.xf;
         for (p0, p1) in frame_x(it) {
             painter.line_segment([xf.to_screen(m * p0), xf.to_screen(m * p1)], Stroke::new(hair(painter), col.gamma_multiply(0.75)));

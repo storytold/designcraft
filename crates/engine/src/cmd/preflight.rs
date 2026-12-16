@@ -761,15 +761,15 @@ pub fn missing_glyph_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<Strin
 /// find a story's composition evicted from the cache by the time the second asks, once the
 /// document has more stories than the cache holds, and compose it again.
 pub(crate) fn content_warnings(
-    s: &Session,
+    d: &Document,
+    cache: &Cache,
     pages: Option<&[usize]>,
     reach: Vec<(usize, designcraft_geom::Rect)>,
     widget_frames: std::collections::HashSet<ItemId>,
 ) -> Vec<String> {
-    let Some(st) = s.active() else { return vec![] };
-    let mut locs = Locator::new(&st.doc).with_reach(reach);
+    let mut locs = Locator::new(d).with_reach(reach);
     locs.widget_frames = widget_frames;
-    warnings_with_locator(&s.cache, &locs, pages)
+    warnings_with_locator(cache, &locs, pages)
 }
 
 fn warnings_with_locator(cache: &Cache, locs: &Locator, pages: Option<&[usize]>) -> Vec<String> {

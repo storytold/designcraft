@@ -1110,6 +1110,11 @@ fn an_alpha_channel_contour_stops_at_the_clipping_path() {
         d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
         d.alpha_outlines.push(std::sync::Arc::new(designcraft_doc::AlphaOutline {
             asset,
+            kind: designcraft_doc::OutlineKind::Alpha,
+            colour: 0,
+            paths: Vec::new(),
+            clipping: None,
+            fallback: None,
             threshold: designcraft_doc::DEFAULT_ALPHA_THRESHOLD,
             width: 150,
             height: 200,
@@ -6697,6 +6702,62 @@ fn hebrew_drop_cap_height_skips_a_quote_in_a_latin_only_face() {
     assert_eq!(after_quote.face.family, FAMILY);
     assert!((first.sy - after_quote.sy).abs() < 1e-6, "plain scale {}, quoted scale {}", first.sy, after_quote.sy);
     assert!((first.y - after_quote.y).abs() < 0.01);
+}
+
+#[test]
+fn hebrew_drop_cap_scale_ignores_a_larger_quote_after_it() {
+    const FAMILY: &str = "DC Test Hebrew Drop Big Quote";
+    designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_with_glyph(FAMILY, &['ה', 'ד', ' ', '"'], 'z').unwrap());
+    let compose = |quote: Option<f64>| {
+        let text = format!("הדה{}{}", if quote.is_some() { "\"" } else { "" }, "הדה הדה הדה ".repeat(30));
+        let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, 3) };
+        let (mut d, sid, _) = drop_doc(&text, para);
+        let story = d.story_mut(sid).unwrap();
+        story.format_chars(0..text.len(), |f| {
+            f.over.font_family = Some(FAMILY.into());
+            f.over.size = Some(10.0);
+        });
+        if let Some(size) = quote {
+            let at = "הדה".len();
+            story.format_chars(at..at + 1, |f| f.over.size = Some(size));
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs)[0].glyphs.iter().find(|g| g.byte == 0).map(|g| g.sy).unwrap()
+    };
+    let same = compose(None);
+    let with_quote = compose(Some(20.0));
+    assert!((same - with_quote).abs() < 1e-6 * same.abs().max(1.0), "plain scale {same}, with larger quote {with_quote}");
+}
+
+#[test]
+fn hebrew_drop_cap_box_ignores_the_spaces_after_it() {
+    const FAMILY: &str = "DC Test Hebrew Drop Spaced";
+    const OTHER: &str = "DC Test Hebrew Drop Spaced Tall";
+    let db = designcraft_fonts::FontDb::global();
+    db.add_font(designcraft_fonts::testing::font_with_glyph(FAMILY, &['ה', 'ד', ' '], 'z').unwrap());
+    db.add_font(designcraft_fonts::testing::font_with_glyph(OTHER, &['ה', ' '], 'H').unwrap());
+    let compose = |spaced: bool| {
+        let text = format!("הדה{}{}", if spaced { " " } else { "" }, "הדה הדה הדה ".repeat(30));
+        let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, 3) };
+        let (mut d, sid, _) = drop_doc(&text, para);
+        let story = d.story_mut(sid).unwrap();
+        story.format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+        if spaced {
+            let at = "הדה".len();
+            story.format_chars(at..at + 1, |f| {
+                f.over.font_family = Some(OTHER.into());
+                f.over.size = Some(40.0);
+            });
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let line = &all_lines(&cs)[0];
+        let rect = line.drop_cap.unwrap().rect;
+        (line.baseline - rect.y0, line.glyphs.iter().find(|g| g.byte == 0).map(|g| g.sy).unwrap())
+    };
+    let (plain_top, plain_scale) = compose(false);
+    let (spaced_top, spaced_scale) = compose(true);
+    assert!((plain_scale - spaced_scale).abs() < 1e-6, "{plain_scale} vs {spaced_scale}");
+    assert!((plain_top - spaced_top).abs() < 0.01, "box rises {plain_top} without the space, {spaced_top} with it");
 }
 
 #[test]
@@ -15037,7 +15098,7 @@ fn wrap_outline_matches_exclusions_and_preserves_contours_and_clips() {
 
     // 4) Custom wrap.path follows wrap.path directly.
     let custom = PathData::single(SubPath::polyline(&[Point::new(10.0, 10.0), Point::new(40.0, 10.0), Point::new(25.0, 40.0)], true));
-    poly.wrap.path = Some(custom);
+    poly.wrap.path = Some(Box::new(custom));
     let p_rings = wrap_outline(&d, &poly, Affine::IDENTITY);
     assert_eq!(p_rings.len(), 1);
     assert_eq!(ring_bounds(&p_rings).unwrap(), Rect::new(120.0, 120.0, 180.0, 180.0));
@@ -15062,6 +15123,11 @@ fn wrap_outline_matches_exclusions_and_preserves_contours_and_clips() {
 
     d.alpha_outlines.push(std::sync::Arc::new(AlphaOutline {
         asset,
+        kind: designcraft_doc::OutlineKind::Alpha,
+        colour: 0,
+        paths: Vec::new(),
+        clipping: None,
+        fallback: None,
         threshold: designcraft_doc::DEFAULT_ALPHA_THRESHOLD,
         width: 100,
         height: 100,
@@ -15214,10 +15280,10 @@ fn empty_paths_skip_wrap_and_open_loop_stays_unfilled() {
 
     // An empty item with an explicit custom wrap.path still wraps around that custom path.
     empty.wrap.mode = WrapMode::BoundingBox;
-    empty.wrap.path = Some(PathData::single(SubPath::polyline(
+    empty.wrap.path = Some(Box::new(PathData::single(SubPath::polyline(
         &[Point::new(20.0, 20.0), Point::new(60.0, 20.0), Point::new(60.0, 60.0), Point::new(20.0, 60.0)],
         true,
-    )));
+    ))));
     let custom_rings = wrap_outline(&d, &empty, Affine::IDENTITY);
     assert_eq!(custom_rings.len(), 1);
     let custom_ex = exclusion(&d, &empty, empty.xf, Affine::IDENTITY, false);
@@ -15320,7 +15386,7 @@ fn acute_corner_negative_bbox_and_open_custom_path_match_composition() {
     item.wrap.offsets = [40.0; 4];
 
     let tri_loop = [Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(0.0, 100.0), Point::new(0.0, 0.0)];
-    item.wrap.path = Some(PathData::single(SubPath::polyline(&tri_loop, false)));
+    item.wrap.path = Some(Box::new(PathData::single(SubPath::polyline(&tri_loop, false))));
     let open_rings = wrap_outline(&d, &item, Affine::IDENTITY);
     assert_eq!(open_rings.len(), 1);
     assert_eq!(open_rings[0].len(), 4);
@@ -15328,7 +15394,7 @@ fn acute_corner_negative_bbox_and_open_custom_path_match_composition() {
     let open_spans = open_ex.contour.as_ref().expect("open custom contour").band_spans(49.9, 50.1);
     assert!(!open_spans.iter().any(|&(lo, hi)| lo < 25.0 && hi > 25.0), "open custom wrap.path must stay unfilled: {open_spans:?}");
 
-    item.wrap.path = Some(PathData::new(vec![SubPath::polyline(&tri_loop[..3], true); 1002]));
+    item.wrap.path = Some(Box::new(PathData::new(vec![SubPath::polyline(&tri_loop[..3], true); 1002])));
     let heavy_rings = wrap_outline(&d, &item, Affine::IDENTITY);
     assert_eq!(heavy_rings.len(), 1);
     let heavy_b = heavy_rings.iter().flatten().fold(Rect::from_points(heavy_rings[0][0], heavy_rings[0][0]), |r, &p| r.union_pt(p));
@@ -15337,7 +15403,7 @@ fn acute_corner_negative_bbox_and_open_custom_path_match_composition() {
     assert!(heavy_ex.contour.is_none());
     assert_eq!(heavy_ex.rect, Rect::new(0.0, 0.0, 100.0, 100.0));
 
-    item.wrap.path = Some(PathData::default());
+    item.wrap.path = Some(Box::new(PathData::default()));
     assert!(wrap_outline(&d, &item, Affine::IDENTITY).is_empty());
     assert_eq!(exclusion(&d, &item, item.xf, Affine::IDENTITY, false).mode, WrapMode::None);
 }
@@ -15362,10 +15428,10 @@ fn rotated_frame_custom_jump_wrap_uses_frame_local_bounds() {
     wrap_item.xf = rot;
     wrap_item.wrap.mode = WrapMode::JumpObject;
     wrap_item.wrap.offsets = [40.0; 4];
-    wrap_item.wrap.path = Some(PathData::single(SubPath::polyline(
+    wrap_item.wrap.path = Some(Box::new(PathData::single(SubPath::polyline(
         &[Point::new(0.0, 50.0), Point::new(100.0, 50.0), Point::new(100.0, 60.0), Point::new(0.0, 60.0)],
         true,
-    )));
+    ))));
 
     let ex = exclusion(&d, &wrap_item, wrap_item.xf, rot.inverse(), false);
     assert!(ex.contour.is_none());

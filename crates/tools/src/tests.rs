@@ -246,6 +246,22 @@ fn cmd_click_selects_the_object_behind_and_wraps() {
     assert!(!t.pointer(&ctx(&d, &sel, &c, &l), &double).iter().any(|a| matches!(a, Action::Exec(id, _) if id == "selection.set")));
 }
 
+/// A click inside an unfilled rectangle with no content type selects the filled object behind
+/// it, as if the rectangle were only its lines; a click on its edge still selects it.
+#[test]
+fn a_click_inside_an_empty_unfilled_frame_selects_the_object_behind() {
+    let mut d = Document::new(&NewDocument::default());
+    let filled = add_rect(&mut d, Rect::new(100.0, 100.0, 300.0, 300.0));
+    d.item_mut(filled).unwrap().fill = designcraft_doc::Fill::swatch("[Black]");
+    let empty = add_rect(&mut d, Rect::new(120.0, 120.0, 280.0, 280.0));
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let set = |id: ItemId| vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [id.0], "content": false}))];
+    let mut t = create("selection");
+    assert_eq!(click(&mut t, &ctx(&d, &s, &c, &l), Point::new(200.0 + off.x, 200.0 + off.y), Mods::default()), set(filled));
+    assert_eq!(click(&mut t, &ctx(&d, &s, &c, &l), Point::new(120.0 + off.x, 200.0 + off.y), Mods::default()), set(empty));
+}
+
 /// A Cmd press on one of several selected objects steps behind only on release, so a Cmd-drag
 /// still moves the whole selection.
 #[test]
@@ -3375,6 +3391,84 @@ fn place_gun_grid_preview_matches_the_release_on_a_rotated_spread() {
     // A quarter turn: the columns stack down the canvas.
     let (Overlay::Marquee(first), Overlay::Marquee(second)) = (&shown[0], &shown[1]) else { panic!("{shown:?}") };
     assert!((first.x0 - second.x0).abs() < 1e-6, "{shown:?}");
+}
+
+/// Holding Cmd (macOS) or Ctrl (Windows/Linux) with the arrow keys during a place-cursor drag
+/// adjusts column and row gutters independently, updates the preview to match release, clamps at
+/// zero, and resets to the default gutter on the next drag.
+#[test]
+fn place_gun_grid_cmd_and_ctrl_arrows_adjust_column_and_row_gutters() {
+    let d = Document::new(&NewDocument::default());
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let cmd = Mods { cmd: true, ..Default::default() };
+    let ctrl = Mods { ctrl: true, ..Default::default() };
+    let ctrl_shift = Mods { ctrl: true, shift: true, ..Default::default() };
+
+    let mut t = create("placeGun");
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, 10.0, 10.0));
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, 210.0, 210.0));
+    assert_eq!(t.key(&cx, ToolKey::Right, Mods::default()), vec![Action::Handled]);
+    assert_eq!(t.key(&cx, ToolKey::Up, Mods::default()), vec![Action::Handled]);
+
+    let marquee_rects = |ov: Vec<Overlay>| -> Vec<Rect> {
+        ov.into_iter()
+            .filter_map(|o| match o {
+                Overlay::Marquee(r) => Some(r),
+                _ => None,
+            })
+            .collect()
+    };
+    let initial = marquee_rects(t.overlays(&cx));
+    assert_eq!(initial.len(), 4);
+    let initial_col_gap = initial[1].x0 - initial[0].x1;
+    let initial_row_gap = initial[2].y0 - initial[0].y1;
+
+    // Cmd+Right widens column gap; Ctrl+Shift+Up widens row gap more; neither changes cell counts.
+    assert_eq!(t.key(&cx, ToolKey::Right, cmd), vec![Action::Handled]);
+    assert_eq!(t.key(&cx, ToolKey::Right, cmd), vec![Action::Handled]);
+    assert_eq!(t.key(&cx, ToolKey::Up, ctrl_shift), vec![Action::Handled]);
+    let widened = marquee_rects(t.overlays(&cx));
+    assert_eq!(widened.len(), 4);
+    let wider_col_gap = widened[1].x0 - widened[0].x1;
+    let wider_row_gap = widened[2].y0 - widened[0].y1;
+    assert!(wider_col_gap > initial_col_gap, "Cmd+Right widens column gap ({wider_col_gap} vs {initial_col_gap})");
+    assert!(
+        wider_row_gap > initial_row_gap && wider_row_gap > wider_col_gap,
+        "Ctrl+Shift+Up widens row gap further ({wider_row_gap} vs {initial_row_gap}, {wider_col_gap})"
+    );
+
+    // Pressing Ctrl+Down past zero clamps the row gap at 0 without going negative.
+    for _ in 0..3 {
+        assert_eq!(t.key(&cx, ToolKey::Down, ctrl_shift), vec![Action::Handled]);
+    }
+    let zero_row = marquee_rects(t.overlays(&cx));
+    assert_eq!(zero_row.len(), 4);
+    assert!((zero_row[2].y0 - zero_row[0].y1).abs() < 1e-6, "row gap clamps at 0");
+    assert!((zero_row[1].x0 - zero_row[0].x1 - wider_col_gap).abs() < 1e-6, "column gap stays intact");
+
+    // Release emits columnGutter and rowGutter matching the previewed gaps.
+    let out = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, 210.0, 210.0));
+    let [Action::Exec(cmd_id, p)] = out.as_slice() else { panic!("{out:?}") };
+    assert_eq!(cmd_id, "place.grid");
+    assert_eq!(p["columns"], 2);
+    assert_eq!(p["rows"], 2);
+    assert!((p["columnGutter"].as_f64().unwrap() - wider_col_gap).abs() < 1e-6, "{p}");
+    assert_eq!(p["rowGutter"].as_f64(), Some(0.0), "{p}");
+
+    // A second drag resets both gutters back to the default, and Ctrl+Left narrows from there.
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, 10.0, 10.0));
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, 210.0, 210.0));
+    assert_eq!(t.key(&cx, ToolKey::Right, Mods::default()), vec![Action::Handled]);
+    assert_eq!(t.key(&cx, ToolKey::Left, ctrl), vec![Action::Handled]);
+    let reset_then_narrow = marquee_rects(t.overlays(&cx));
+    let narrowed_col_gap = reset_then_narrow[1].x0 - reset_then_narrow[0].x1;
+    assert!(narrowed_col_gap < initial_col_gap && narrowed_col_gap >= 0.0, "{narrowed_col_gap} vs {initial_col_gap}");
+    let out = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, 210.0, 210.0));
+    assert!(
+        matches!(out.as_slice(), [Action::Exec(id, p)] if id == "place.grid" && p["columnGutter"].as_f64().unwrap() < p["rowGutter"].as_f64().unwrap()),
+        "{out:?}"
+    );
 }
 
 /// A turned object's handles sit on its own (turned) box, not on the bounding box around it; a

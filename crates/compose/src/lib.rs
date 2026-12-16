@@ -15,6 +15,7 @@ pub mod breaker;
 mod cache;
 pub mod grep;
 mod grid;
+pub mod hidden;
 pub mod hyphen;
 pub mod kenten;
 mod mojikumi;
@@ -175,6 +176,9 @@ pub struct PlacedGlyph {
     /// It carries the first character's offset and no length, so anything selecting glyphs by
     /// byte range has to leave it out or it reaches text outside the range.
     pub list_label: bool,
+    /// The stand-in of one character of hidden conditional text or a tracked deletion (see
+    /// [`shape::Glyph::hidden_text`]); a typed U+2060 is not one.
+    pub hidden_text: bool,
 }
 
 impl PlacedGlyph {
@@ -256,6 +260,12 @@ pub struct Line {
     /// The drop cap a paragraph's first line starts with (its first glyphs, set down to a later
     /// line's baseline).
     pub drop_cap: Option<DropCapBox>,
+    /// Centred or right-aligned but too wide for its measure, so it starts at the measure's start
+    /// and runs out past the end instead of past the start.
+    pub pinned_to_start: bool,
+    /// How far the line's text is moved in for a drop cap beside it, the drop cap's own line
+    /// included; 0 for every other line.
+    pub cap_indent: f64,
 }
 
 /// Where a drop cap sits (frame inner space).
@@ -939,7 +949,7 @@ pub fn graphic_exclusion(doc: &Document, it: &Item, xf: Affine, inv: Affine, lef
     // A custom boundary of a graphic is in the graphic's own space (InDesign stores it there).
     let mut wrap = std::borrow::Cow::Borrowed(&g.wrap);
     if let Some(path) = &g.wrap.path {
-        wrap.to_mut().path = Some(path.transformed(g.xf));
+        wrap.to_mut().path = Some(Box::new(path.transformed(g.xf)));
     }
     let e = wrap_exclusion(&wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &wrap)), xf, inv, left_page);
     Some(nothing_visible_wraps_nothing(doc, it, &wrap, e))
@@ -1054,16 +1064,11 @@ fn rect_ring(r: Rect) -> Vec<Vec<Point>> {
     vec![vec![Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1), Point::new(r.x0, r.y0)]]
 }
 
-/// An Alpha Channel contour around an image with no pixel more opaque than the threshold leaves
-/// the text alone (the exclusion's mode becomes None).
+/// An Alpha Channel or Detect Edges contour around an image with no pixel past the threshold
+/// leaves the text alone (the exclusion's mode becomes None).
 fn is_empty_alpha_wrap(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap) -> bool {
-    wrap.mode == WrapMode::Contour
-        && wrap.contour == designcraft_doc::ContourType::AlphaChannel
-        && wrap.path.is_none()
-        && it
-            .graphic()
-            .and_then(|g| doc.alpha_outline(g.asset, wrap.alpha_threshold))
-            .is_some_and(|o| o.width > 0 && o.height > 0 && o.outer.subpaths.is_empty())
+    wrap.path.is_none()
+        && it.graphic().and_then(|g| doc.wrap_outline(g.asset, wrap)).is_some_and(|o| o.width > 0 && o.height > 0 && o.outer.subpaths.is_empty())
 }
 
 fn nothing_visible_wraps_nothing(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap, mut e: Exclusion) -> Exclusion {
@@ -1205,15 +1210,14 @@ impl Outline {
 
 /// The outline a contour wrap of `kind` around frame `it` follows. Bounding Box follows the part
 /// of the placed graphic the frame shows; Same As Clipping follows the graphic's clipping path
-/// when it has one; Alpha Channel follows the image's traced outline when the engine has traced
-/// one, within the graphic's clipping path too; detected edges and image paths follow the frame's
-/// path (as other frames do).
+/// when it has one; Alpha Channel, Detect Edges and Image Path follow the outline the engine
+/// read from the image when it has read one, within the graphic's clipping path too; otherwise
+/// the frame's path (as other frames do).
 fn contour_path(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap) -> Outline {
     let frame = designcraft_geom::corners::apply(&it.path, &it.corners);
     let kind = wrap.contour;
-    if kind == designcraft_doc::ContourType::AlphaChannel
-        && let Some(g) = it.graphic()
-        && let Some(o) = doc.alpha_outline(g.asset, wrap.alpha_threshold)
+    if let Some(g) = it.graphic()
+        && let Some(o) = doc.wrap_outline(g.asset, wrap)
         && o.width > 0
         && o.height > 0
     {
@@ -3180,7 +3184,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             // An overfull centred line hangs left of its slot only at the column's edge, not onto a drop cap or wrap.
             let beside = beside_cap.filter(|dc| line_no < dc.lines && col_first_line == 0).map(|dc| dc.indent());
             let hang_left = beside.is_none() && x0 <= col.x0;
-            let (mut placed, end_x, ratio) =
+            let (mut placed, end_x, ratio, pinned_to_start) =
                 layout_line(glyphs, s, e, b.hyphen, lx0, lx1, col.x0, pp, spacing, ends_para, forced_mid, f.left_page, hang_left, bidi_info);
             let end_x = if line_no == 0 && s == 0 { align_label(&mut placed, label_aligned, label_tab, list_align, end_x) } else { end_x };
             // Warichu runs before ruby so a reading is placed over the stacked note, and before
@@ -3244,6 +3248,8 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 hj: hj_severity(ratio, pp.word_space_min, pp.word_space_max),
                 keep_violation: false,
                 drop_cap: drop_box,
+                pinned_to_start,
+                cap_indent: beside.unwrap_or(0.0),
             });
             let placed_notes = !line_notes.is_empty();
             for k in line_notes {
@@ -6195,7 +6201,20 @@ fn word_space_ratio(line: &[Glyph], add: &[f64], spaces: &[usize]) -> f64 {
     if ratio_n > 0 { ratio_sum / ratio_n as f64 } else { 1.0 }
 }
 
-/// Position glyphs `s..e` within `[x0, x1]`; returns (glyphs, end x, word-space ratio).
+/// Where a squeezed last line of `width` sits in a measure that may still be too narrow: the
+/// offset from the measure's start and whether it is set from that start though its alignment
+/// would put it elsewhere. A centred line hangs out on both sides like one with nothing to
+/// squeeze; a right-aligned one, or a centred one that can't hang left, starts at the measure's
+/// start.
+fn squeezed_placement(measure: f64, width: f64, last_align: Align, hang_left: bool) -> (f64, bool) {
+    if last_align == Align::Center && hang_left {
+        return (((measure - width) / 2.0).min(0.0), false);
+    }
+    (0.0, width > measure && matches!(last_align, Align::Center | Align::Right))
+}
+
+/// Position glyphs `s..e` within `[x0, x1]`; returns (glyphs, end x, word-space ratio, whether the
+/// line is set from the start of its measure though its alignment would put it elsewhere).
 ///
 /// Justified lines distribute the difference to the measure in priority order: word spaces up to
 /// their limit, then letter spacing, then glyph scaling, and anything left over to the word spaces
@@ -6216,7 +6235,7 @@ fn layout_line(
     left_page: bool,
     hang_left: bool,
     bidi_info: &unicode_bidi::BidiInfo<'_>,
-) -> (Vec<PlacedGlyph>, f64, f64) {
+) -> (Vec<PlacedGlyph>, f64, f64, bool) {
     let mut line: Vec<Glyph> = glyphs[s..e.max(s)].to_vec();
     mojikumi::edges(&mut line);
     let reference = line.iter().max_by(|a, b| a.size.total_cmp(&b.size)).cloned();
@@ -6276,6 +6295,7 @@ fn layout_line(
     let mut add = vec![0.0; line.len()];
     let mut scale = vec![1.0; line.len()];
     let mut offset = 0.0;
+    let mut pinned = false;
     // Kashidas: in justified Arabic, the joins of words take the extra length first.
     let kashidas = if justify_this { allocate_kashidas(&line, &mut add, pp, seg, &mut extra) } else { Vec::new() };
     if (justify_this || squeeze_last) && (extra >= 0.0 || !sp.push_out_only()) {
@@ -6286,11 +6306,9 @@ fn layout_line(
         let (seg_line, seg_add, seg_scale) =
             (line.get(seg..).unwrap_or(&[]), add.get_mut(seg..).unwrap_or(&mut []), scale.get_mut(seg..).unwrap_or(&mut []));
         distribute(seg_line, &rebased, extra, sp, seg_add, seg_scale);
-        // A squeezed centred line still wider than the measure is centred on it too, hanging out
-        // on both sides like one with nothing to squeeze.
-        if squeeze_last && last_align == Align::Center && hang_left {
+        if squeeze_last {
             let width: f64 = line.iter().zip(&add).zip(&scale).map(|((g, a), k)| g.adv * k + a).sum();
-            offset = ((measure - width) / 2.0).min(0.0);
+            (offset, pinned) = squeezed_placement(measure, width, last_align, hang_left);
         }
     } else if justify_this && spaces.is_empty() && line.len() > seg + 1 && !last && extra < 0.0 {
         // An overfull single word shrinks only as far as the minimum letter spacing and glyph scaling allow.
@@ -6336,6 +6354,7 @@ fn layout_line(
         // centres it, hanging out on both sides.
         if offset < 0.0 && !(last_align == Align::Center && hang_left) {
             offset = 0.0;
+            pinned = true;
         }
     }
     let ratio = word_space_ratio(&line, &add, &spaces);
@@ -6379,7 +6398,7 @@ fn layout_line(
         }
     }
     append_kashidas(&line, &mut out, kashidas);
-    (out, x, ratio)
+    (out, x, ratio, pinned)
 }
 
 /// Whether the paragraph's lines run right to left: a World-Ready right-to-left paragraph. A
@@ -6567,6 +6586,7 @@ fn tab_leader(tab: &Glyph, leader: &str, x: f64, w: f64, origin: f64, out: &mut 
                 // starting at the first text character swept the leader positions into its
                 // rectangle (noted in review).
                 list_label: tab.list_label,
+                hidden_text: false,
                 rendered_char: '\t',
                 face: tab.face,
                 gid,
@@ -6729,7 +6749,8 @@ fn place(g: &Glyph, x: f64) -> PlacedGlyph {
         || g.ch == shape::SOFT_HYPHEN
         || g.ch == shape::HIDDEN);
     PlacedGlyph {
-        rendered_char: g.rendered_char,
+        // Hidden conditional text keeps its characters' bytes; its stand-in says it is hidden.
+        rendered_char: if g.ch == shape::HIDDEN { shape::HIDDEN } else { g.rendered_char },
         face: g.face,
         gid: g.gid,
         x: x + g.dx,
@@ -6743,6 +6764,7 @@ fn place(g: &Glyph, x: f64) -> PlacedGlyph {
         generated_text: g.generated_text.clone(),
         visible,
         list_label: g.list_label,
+        hidden_text: g.hidden_text,
         upright: g.upright,
         tcy: g.tcy,
         rtl: false,
@@ -6873,7 +6895,9 @@ fn split_drop_cap(
     };
     let body = glyphs.iter().find(|g| g.len > 0 && g.cap > 0.0);
     let reference = if body_hebrew { glyphs.iter().find(|g| g.len > 0 && g.cap > 0.0 && g.ch.is_alphabetic()).or(body) } else { body };
-    let (lead, body_size) = body.map_or((base_leading, None), |g| (g.leading, Some(g.size)));
+    let lead = body.map_or(base_leading, |g| g.leading);
+    // The size ratio compares the drop cap with the glyph its height is measured on.
+    let body_size = reference.map(|g| g.size);
     let cap = reference.map_or(base_cap, |g| height(g, body_hebrew));
     let lead = match grid.map(|inc| (lead / inc - 1e-6).ceil().max(1.0) * inc) {
         Some(pitch) if pitch.is_finite() && pitch > 0.0 => pitch,
@@ -6927,8 +6951,9 @@ fn split_drop_cap(
         x += dc.get(i).map_or(0.0, |g| g.adv);
     }
     let width = dc.iter().map(|g| g.adv).sum();
-    dc.append(&mut after);
+    // Measured before the spaces join: in a Hebrew run a space whose face has ה would set the height.
     let cap = tallest(&dc, hebrew).0;
+    dc.append(&mut after);
     Some(DropCap { glyphs: dc, end, lines, width, drop, lsb, cap })
 }
 

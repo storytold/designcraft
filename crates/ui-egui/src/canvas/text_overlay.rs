@@ -1,5 +1,6 @@
 use super::caret;
 use super::frames::{item_canvas_xf, layer_color, path_screen};
+use super::hidden_marks::ScreenMark;
 use super::render::{display_key, screen_options};
 use super::{Affine, CanvasLayout, Color32, DesignApp, Document, Point, Pos2, Rect, Stroke, Xf, compose, pos2};
 use crate::{ScreenMode, theme::Tokens};
@@ -353,10 +354,17 @@ pub(super) fn inverse_under(mask: &[u8], under: &[u8], back: [u8; 3]) -> Vec<u8>
     out
 }
 
-/// View → Show Hidden Characters: ¶ paragraph ends, » tabs, · spaces, ¬ forced line breaks, # end of story.
-/// As InDesign, every table cell shows its own marks (an empty cell its #), and a table's
-/// paragraph return sits after the table's bottom right corner.
+/// View → Show Hidden Characters (the marks: [`compose::hidden`]). As InDesign, every table cell
+/// shows its own marks, and a table's paragraph end sits after the table's bottom right corner.
 pub(super) fn draw_hidden_characters(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
+    for m in hidden_character_marks(app, xf, doc, layout) {
+        super::hidden_marks::paint(painter, &m);
+    }
+}
+
+/// The hidden-character marks of every visible frame on a laid-out spread, on screen.
+pub(super) fn hidden_character_marks(app: &DesignApp, xf: &Xf, doc: &Document, layout: &CanvasLayout) -> Vec<ScreenMark> {
+    let mut out = Vec::new();
     for story in doc.stories.values() {
         let cs = app.session.cache.get(doc, story.id, None);
         for ft in &cs.frames {
@@ -368,14 +376,14 @@ pub(super) fn draw_hidden_characters(app: &DesignApp, painter: &egui::Painter, x
             let col = layer_color(doc, it);
             // Type on a path: each mark sits where its place on the line falls on the path.
             let path = compose::PathTextMap::new(it, ft);
-            for (p, mark, centered, ascent) in frame_hidden_marks(&story.text, ft) {
-                let p = path.as_ref().map_or(p, |map| map.to_path(p));
-                let size = (ascent * 0.75 * xf.zoom).clamp(6.0, 40.0) as f32;
-                let align = if centered { egui::Align2::CENTER_BOTTOM } else { egui::Align2::LEFT_BOTTOM };
-                painter.text(xf.to_screen(m * p), align, mark, egui::FontId::proportional(size), col);
-            }
+            let to = |x: f64, y: f64| {
+                let p = Point::new(x, y);
+                xf.to_screen(m * path.as_ref().map_or(p, |map| map.to_path(p)))
+            };
+            out.extend(compose::hidden::frame_marks(&story.text, ft).into_iter().map(|mark| ScreenMark::new(mark, col, to)));
         }
     }
+    out
 }
 
 /// Resolve a visible frame once for both the visibility check and painting, including its groups.
@@ -396,76 +404,79 @@ fn hidden_characters_frame(doc: &Document, frame: designcraft_doc::ItemId) -> Op
     Some((loc, item))
 }
 
-/// A frame's hidden-character marks in frame space (position at the baseline, mark, centered,
-/// the line's ascent): its lines' marks, then its tables' — each text cell's own marks (nested
-/// tables included) with its # where its text ends, and a table paragraph's ¶ after the last
-/// row's bottom right corner. A table's own glyph-less line has no marks: its ¶ is that one.
-pub(super) fn frame_hidden_marks(text: &str, ft: &compose::FrameText) -> Vec<(Point, &'static str, bool, f64)> {
-    let table_lines: Vec<usize> = ft.tables.iter().map(|t| t.line).collect();
-    let mut out: Vec<_> = ft
-        .lines
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| !table_lines.contains(i))
-        .flat_map(|(_, l)| hidden_marks(text, l).into_iter().map(move |(x, mark, c)| (Point::new(x, l.baseline), mark, c, l.ascent)))
-        .collect();
-    for t in &ft.tables {
-        for c in t.cells.iter().filter(|c| c.graphic.is_none()) {
-            if let Some(cf) = c.text.frames.first() {
-                out.extend(frame_hidden_marks(&c.source, cf).into_iter().map(|(p, mark, centered, a)| (p + c.origin.to_vec2(), mark, centered, a)));
-            }
-        }
-        if t.last {
-            out.push((Point::new(t.rect.x1 + 1.0, t.rect.y1), "¶", false, 12.0));
-        }
-    }
-    out
+/// One story's dynamic-spelling marks and everything they were computed from. `Weak` identifies
+/// the story and styles (their addresses can't be reused while it lives) without keeping a closed
+/// document's text in memory.
+#[derive(Clone)]
+struct DynamicSpelling {
+    story: std::sync::Weak<designcraft_doc::Story>,
+    styles: std::sync::Weak<designcraft_doc::styles::Styles>,
+    /// [`ProofScope::user_words`] when the marks were computed.
+    user_words: u64,
+    /// `craft_proof::dictionary_generation`: Ignore All, the dictionaries folder or a new dictionary.
+    generation: u64,
+    bad: std::sync::Arc<Vec<std::ops::Range<usize>>>,
 }
 
-/// The hidden-character marks on line `l` of a story with text `text`: frame-space x, mark, and
-/// whether the mark is centered on x (spaces) or starts at it.
-pub(super) fn hidden_marks(text: &str, l: &compose::Line) -> Vec<(f64, &'static str, bool)> {
-    let mut out = Vec::new();
-    for g in &l.glyphs {
-        if g.len == 0 {
-            continue;
-        }
-        let Some(ch) = text.get(g.byte..).and_then(|t| t.chars().next()) else { continue };
-        let mark = match ch {
-            ' ' => "·",
-            '\t' => "»",
-            '\u{2028}' => "¬",
-            '\u{A0}' => "°",
-            _ => continue,
-        };
-        if ch == ' ' {
-            out.push((g.x + g.adv / 2.0, mark, true));
-        } else {
-            out.push((g.x, mark, false));
-        }
-    }
-    if l.last_in_para {
-        // The spaces trimmed off the line's end sit past `end_x`; the paragraph mark follows them.
-        let end = l.glyphs.iter().filter(|g| g.len > 0 && !g.visible && g.x >= l.end_x - 1e-9).map(|g| g.x + g.adv).fold(l.end_x, f64::max);
-        let mark = if l.range.end >= text.len() { "#" } else { "¶" };
-        out.push((end + 1.0, mark, false));
-    }
-    out
+/// What dynamic spelling's cache is keyed and checked by, besides the story: the document it is in
+/// (story ids repeat across open documents) and a digest of its user dictionary, taken once per
+/// frame rather than compared word by word for every story.
+#[derive(Clone, Copy)]
+pub(super) struct ProofScope {
+    document: u64,
+    user_words: u64,
 }
 
-/// Edit › Spelling › Dynamic Spelling: red squiggles under misspelled words (checked once per
-/// story version).
+impl ProofScope {
+    /// `document`: the identity of the document state `doc` belongs to.
+    pub(super) fn new(document: u64, doc: &Document) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        doc.user_words.hash(&mut hasher);
+        ProofScope { document, user_words: hasher.finish() }
+    }
+}
+
+/// A story's marks, proofed again only when its text and formatting, the styles that give it a
+/// language, the user dictionary or the proofing dictionaries change: typing in one story leaves
+/// the rest of a book alone.
+pub(super) fn dynamic_misspellings(
+    ctx: &egui::Context,
+    scope: ProofScope,
+    doc: &Document,
+    story: &std::sync::Arc<designcraft_doc::Story>,
+) -> std::sync::Arc<Vec<std::ops::Range<usize>>> {
+    let key = egui::Id::unique(("dyn_spell", scope.document, story.id));
+    let generation = designcraft_engine::cmd::spelling::dictionary_generation();
+    // Shared, so a cache hit on every frame copies nothing.
+    let cached: Option<std::sync::Arc<DynamicSpelling>> = ctx.data(|d| d.get_temp(key));
+    if let Some(c) = cached
+        && c.story.as_ptr() == std::sync::Arc::as_ptr(story)
+        && c.styles.as_ptr() == std::sync::Arc::as_ptr(&doc.styles)
+        && c.user_words == scope.user_words
+        && c.generation == generation
+    {
+        return c.bad.clone();
+    }
+    let bad = std::sync::Arc::new(designcraft_engine::cmd::spelling::misspellings(doc, story, &doc.user_words));
+    let entry = std::sync::Arc::new(DynamicSpelling {
+        story: std::sync::Arc::downgrade(story),
+        styles: std::sync::Arc::downgrade(&doc.styles),
+        user_words: scope.user_words,
+        generation,
+        bad: bad.clone(),
+    });
+    ctx.data_mut(|d| d.insert_temp(key, entry));
+    bad
+}
+
+/// Edit › Spelling › Dynamic Spelling: red squiggles under misspelled words, each word checked in
+/// its run's language.
 pub(super) fn draw_dynamic_spelling(app: &DesignApp, ctx: &egui::Context, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
-    for story in doc.stories.values() {
-        let key = egui::Id::unique(("dyn_spell", std::sync::Arc::as_ptr(story) as usize, doc.user_words.len()));
-        let bad: std::sync::Arc<Vec<std::ops::Range<usize>>> = match ctx.data(|d| d.get_temp(key)) {
-            Some(v) => v,
-            None => {
-                let v = std::sync::Arc::new(designcraft_engine::cmd::spelling::misspellings(doc, story, &doc.user_words));
-                ctx.data_mut(|d| d.insert_temp(key, v.clone()));
-                v
-            }
-        };
+    // Generated text (contents, index, endnote list) is left out of the check.
+    let scope = ProofScope::new(app.session.active().map_or(0, |st| st.uid), doc);
+    for story in doc.stories.values().filter(|story| !designcraft_engine::cmd::spelling::generated(doc, story.id)) {
+        let bad = dynamic_misspellings(ctx, scope, doc, story);
         if bad.is_empty() {
             continue;
         }
