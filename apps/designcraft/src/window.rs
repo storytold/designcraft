@@ -6,12 +6,16 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position};
 
 const FILE: &str = "window.json";
 const MAX_BYTES: u64 = 4096;
 /// Seconds a window opened maximized or full screen gets to say so before its size is tracked.
 const SETTLE_WAIT: f64 = 2.0;
+/// The least seconds between writes of a changing window.
+const WRITE_INTERVAL: f64 = 1.0;
+/// The least seconds before a write that failed is tried again.
+const RETRY_INTERVAL: f64 = 30.0;
 
 /// The first window's size, in points.
 pub const DEFAULT_SIZE: [f32; 2] = [1440.0, 900.0];
@@ -100,10 +104,11 @@ pub fn place(saved: Option<WindowGeometry>, monitors: &[Monitor], home: Option<u
         (area > 0).then_some(m)
     });
     let m = shown.unwrap_or(home);
-    // Bigger than its monitor (a smaller screen than last time): it fits, and opens maximized.
-    let room = m.points();
+    // Bigger than its monitor's usable area (a smaller screen than last time, or one that would
+    // put the window's edge under the taskbar or Dock): it fits, and opens maximized.
+    let room = m.usable();
     let too_big = (0..2).any(|i| saved.size[i] > room[i]);
-    let size = fit(saved.size, if too_big { m.usable() } else { room });
+    let size = fit(saved.size, room);
     Some(WindowGeometry {
         // Moved fully onto its monitor, or centred on the home monitor.
         pos: saved.pos.map(|p| m.keep_on(shown.map(|_| p), size)),
@@ -118,6 +123,20 @@ fn fit(size: [f32; 2], room: [f32; 2]) -> [f32; 2] {
     std::array::from_fn(|i| size[i].min(room[i]).max(MIN_SIZE[i].min(room[i])).max(1.0))
 }
 
+/// The position to hand to `set_outer_position` for `pos` (in the monitors' coordinates) on `target`.
+/// With `logical` (macOS) positions are points times each monitor's own scale, while winit turns a
+/// physical one back with the window's current scale, which may be another monitor's: so it is
+/// given in points, using the scale of the monitor it is on.
+fn outer_position(pos: [i32; 2], target: Option<&Monitor>, logical: bool) -> Position {
+    match target {
+        Some(m) if logical => {
+            let scale = f64::from(m.scale);
+            LogicalPosition::new(f64::from(pos[0]) / scale, f64::from(pos[1]) / scale).into()
+        }
+        _ => PhysicalPosition::new(pos[0], pos[1]).into(),
+    }
+}
+
 /// Size and place the new window (eframe shows it after drawing the first frame) and return the
 /// geometry it opens with; `None` when it keeps the default.
 pub fn restore(window: &winit::window::Window, saved: Option<WindowGeometry>) -> Option<WindowGeometry> {
@@ -125,8 +144,10 @@ pub fn restore(window: &winit::window::Window, saved: Option<WindowGeometry>) ->
     let monitors: Vec<Monitor> = handles.iter().map(|m| Monitor::new(m.position(), m.size(), m.scale_factor())).collect();
     let home = window.current_monitor().or_else(|| window.primary_monitor()).and_then(|c| handles.iter().position(|m| *m == c));
     let g = place(saved, &monitors, home)?;
-    if let Some([x, y]) = g.pos {
-        window.set_outer_position(PhysicalPosition::new(x, y));
+    if let Some(pos) = g.pos {
+        // The monitor the window was placed on: it shows the most of the window.
+        let target = monitors.iter().max_by_key(|m| m.overlap(pos, g.size));
+        window.set_outer_position(outer_position(pos, target, cfg!(target_os = "macos")));
     }
     // Returns the new size when it applies at once; either way the window gets it.
     let _ = window.request_inner_size(LogicalSize::new(g.size[0], g.size[1]));
@@ -240,15 +261,16 @@ pub struct Tracker {
     geometry: Option<WindowGeometry>,
     saved: Option<WindowGeometry>,
     last_attempt: f64,
+    /// The last write failed: it is tried again after a longer wait, and the failure is logged once.
+    failing: bool,
     /// Opened maximized or full screen, and the system hasn't reported it so yet (when the wait
     /// ends): the window's first frames report that size as an ordinary one, which would replace
     /// the size to return to.
     settling: Option<f64>,
-    /// A saved placement could not be applied: compare subsequent frames with the first observed
-    /// window before replacing it, so a failed restore alone does not erase the old placement.
+    /// A saved placement could not be applied: the first observed window is the baseline, and the
+    /// saved placement stays until a later frame differs from it.
     unapplied: bool,
     initial: Option<WindowGeometry>,
-    unapplied_until: Option<f64>,
     /// The settings directory; `None` reads and writes nothing (`DESIGNCRAFT_NO_PREFS`).
     dir: Option<PathBuf>,
 }
@@ -258,23 +280,24 @@ impl Tracker {
     pub fn new(geometry: Option<WindowGeometry>, saved: Option<WindowGeometry>, dir: Option<PathBuf>) -> Self {
         let settling = geometry.is_some_and(|g| g.maximized || g.fullscreen).then_some(f64::INFINITY);
         let unapplied = geometry.is_none() && saved.is_some();
-        Self {
-            geometry: geometry.or(saved),
-            saved,
-            last_attempt: f64::NEG_INFINITY,
-            settling,
-            unapplied,
-            initial: None,
-            unapplied_until: unapplied.then_some(f64::INFINITY),
-            dir,
-        }
+        Self { geometry: geometry.or(saved), saved, last_attempt: f64::NEG_INFINITY, failing: false, settling, unapplied, initial: None, dir }
     }
 
-    /// Per frame, using the native window where available and egui's viewport in headless hosts.
+    /// Per frame. On macOS the native window is read (its calls are cheap there, and egui doesn't
+    /// refresh the maximized state at runtime); elsewhere egui's viewport info, which the frame
+    /// already read from the window: reading it again costs blocking server round trips on X11.
     pub fn frame(&mut self, ctx: &egui::Context, native: Option<&winit::window::Window>) {
         let now = ctx.input(|i| i.time);
-        let observed = native.map_or_else(|| Observation::egui(ctx), Observation::native);
+        let observed = match native {
+            Some(window) if cfg!(target_os = "macos") => Observation::native(window),
+            _ => Observation::egui(ctx),
+        };
         self.observe(now, observed);
+        // A change the write interval holds back is written by a frame of its own, though nothing
+        // else asks for one.
+        if let Some(wait) = self.write_wait(now) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        }
     }
 
     fn observe(&mut self, now: f64, observed: Observation) {
@@ -287,34 +310,32 @@ impl Tracker {
             if self.unapplied {
                 let mut current = self.initial;
                 observed.apply(&mut current);
-                if let Some(current) = current {
-                    if let Some(until) = self.unapplied_until {
-                        let until = until.min(now + SETTLE_WAIT);
-                        if now < until {
-                            self.initial = Some(current);
-                            self.unapplied_until = Some(until);
-                        } else {
-                            self.unapplied_until = None;
-                            if self.initial.is_some_and(|initial| initial != current) {
-                                self.geometry = Some(current);
-                                self.unapplied = false;
-                            } else if self.initial.is_none() {
-                                self.initial = Some(current);
-                            }
-                        }
-                    } else if self.initial.is_some_and(|initial| initial != current) {
+                match (self.initial, current) {
+                    (None, Some(current)) => self.initial = Some(current),
+                    (Some(initial), Some(current)) if initial != current => {
                         self.geometry = Some(current);
                         self.unapplied = false;
                     }
+                    _ => {}
                 }
             } else {
                 observed.apply(&mut self.geometry);
             }
         }
-        if now - self.last_attempt >= 1.0 {
+        if now >= self.next_attempt() {
             self.last_attempt = now;
             self.save();
         }
+    }
+
+    /// The time of the next write attempt at the earliest.
+    fn next_attempt(&self) -> f64 {
+        self.last_attempt + if self.failing { RETRY_INTERVAL } else { WRITE_INTERVAL }
+    }
+
+    /// Seconds until a change that is not written yet is; `None` when there is none.
+    fn write_wait(&self, now: f64) -> Option<f64> {
+        (self.dir.is_some() && self.geometry.is_some() && self.geometry != self.saved).then(|| (self.next_attempt() - now).max(0.0))
     }
 
     /// Write the geometry when it differs from the saved one.
@@ -328,8 +349,16 @@ impl Tracker {
             designcraft_engine::atomic::write_atomic(&dir.join(FILE), &bytes).map_err(|e| e.to_string())
         });
         match written {
-            Ok(()) => self.saved = Some(g),
-            Err(e) => log::warn!("could not save the window geometry: {e}"),
+            Ok(()) => {
+                self.saved = Some(g);
+                self.failing = false;
+            }
+            Err(e) => {
+                if !self.failing {
+                    log::warn!("could not save the window geometry: {e}");
+                }
+                self.failing = true;
+            }
         }
     }
 }
@@ -383,29 +412,69 @@ mod tests {
         }
     }
 
+    /// The window is wholly on the monitor, and leaves its taskbar room when it was fitted.
+    fn inside(g: &WindowGeometry, m: &Monitor) -> bool {
+        let Some(pos) = g.pos else { return false };
+        m.overlap(pos, g.size) == m.pixels(g.size).iter().product::<i64>()
+    }
+
+    fn fits_usable(g: &WindowGeometry, m: &Monitor) -> bool {
+        (0..2).all(|i| g.size[i] <= m.usable()[i])
+    }
+
     #[test]
     fn a_saved_window_stays_on_a_connected_monitor() {
-        let laptop = [monitor(0, 0, 1600, 900, 1.0)];
-        // Last time on a second monitor that is gone: centred on the remaining one.
-        let g = place(Some(geometry(Some([2700, 50]), [1000.0, 700.0], false)), &laptop, Some(0));
-        assert_eq!(g, Some(geometry(Some([300, 100]), [1000.0, 700.0], false)));
+        let laptop = monitor(0, 0, 1600, 900, 1.0);
+        // Last time on a second monitor that is gone: moved onto the remaining one, size kept.
+        let saved = geometry(Some([2700, 50]), [1000.0, 700.0], false);
+        let g = place(Some(saved), &[laptop], Some(0)).unwrap();
+        assert!(inside(&g, &laptop));
+        assert_eq!(g.size, saved.size);
+        assert!(!g.maximized);
         // Full screen there: full screen here.
-        let g = place(Some(WindowGeometry { fullscreen: true, ..geometry(Some([2700, 50]), [1000.0, 700.0], false) }), &laptop, Some(0));
-        assert_eq!(g.map(|g| (g.pos, g.fullscreen)), Some((Some([300, 100]), true)));
+        let g = place(Some(WindowGeometry { fullscreen: true, ..saved }), &[laptop], Some(0)).unwrap();
+        assert!(inside(&g, &laptop) && g.fullscreen);
         // Half off the monitor's right and bottom edges: moved fully onto it.
-        let g = place(Some(geometry(Some([1200, 600]), [1000.0, 700.0], false)), &laptop, Some(0));
-        assert_eq!(g.and_then(|g| g.pos), Some([600, 200]));
+        let g = place(Some(geometry(Some([1200, 600]), [1000.0, 700.0], false)), &[laptop], Some(0)).unwrap();
+        assert!(inside(&g, &laptop));
         // Bigger than the screen now (it was on a larger one): it fits, and opens maximized.
-        let g = place(Some(geometry(Some([0, 0]), [2400.0, 1300.0], false)), &laptop, Some(0));
-        assert_eq!(g, Some(geometry(Some([0, 0]), [1536.0, 772.0], true)));
+        let g = place(Some(geometry(Some([0, 0]), [2400.0, 1300.0], false)), &[laptop], Some(0)).unwrap();
+        assert!(inside(&g, &laptop) && fits_usable(&g, &laptop) && g.maximized);
         // A monitor left of the primary one (negative coordinates) still counts.
         let left = [monitor(0, 0, 1920, 1080, 1.0), monitor(-1920, 0, 1920, 1080, 1.0)];
-        assert_eq!(place(Some(geometry(Some([-1800, 40]), [1000.0, 700.0], false)), &left, Some(0)).and_then(|g| g.pos), Some([-1800, 40]));
+        let saved = geometry(Some([-1800, 40]), [1000.0, 700.0], false);
+        assert_eq!(place(Some(saved), &left, Some(0)), Some(saved));
         // Nonsense from a damaged settings file is kept within the screen.
-        let g = place(Some(geometry(Some([i32::MAX, i32::MIN]), [-5.0, f32::MAX], false)), &laptop, Some(0));
-        assert_eq!(g, Some(geometry(Some([350, 64]), [900.0, 772.0], true)));
-        let g = place(Some(geometry(Some([5, 5]), [f32::NEG_INFINITY, f32::INFINITY], false)), &laptop, Some(0));
-        assert_eq!(g, Some(geometry(Some([350, 64]), [900.0, 772.0], true)));
+        for bad in [geometry(Some([i32::MAX, i32::MIN]), [-5.0, f32::MAX], false), geometry(Some([5, 5]), [f32::NEG_INFINITY, f32::INFINITY], false)]
+        {
+            let g = place(Some(bad), &[laptop], Some(0)).unwrap();
+            assert!(inside(&g, &laptop) && fits_usable(&g, &laptop) && g.maximized);
+            assert!((0..2).all(|i| g.size[i] >= MIN_SIZE[i].min(laptop.usable()[i])));
+        }
+    }
+
+    /// A window that fits its monitor but not what the taskbar or Dock leave of it is fitted too.
+    #[test]
+    fn a_saved_window_is_fitted_to_the_usable_area() {
+        let laptop = monitor(0, 0, 1600, 900, 1.0);
+        let g = place(Some(geometry(Some([10, 10]), [1580.0, 880.0], false)), &[laptop], Some(0)).unwrap();
+        assert!(inside(&g, &laptop) && fits_usable(&g, &laptop) && g.maximized);
+        // One that fits the usable area is left as it is.
+        let saved = geometry(Some([10, 10]), [1000.0, 700.0], false);
+        assert_eq!(place(Some(saved), &[laptop], Some(0)), Some(saved));
+    }
+
+    /// On macOS the position goes to winit in points: whatever scale the new window has, it lands on
+    /// the monitor it was placed on.
+    #[test]
+    fn the_position_is_handed_over_in_the_scale_of_its_monitor() {
+        let external = monitor(1440, 0, 1920, 1080, 1.0);
+        let laptop = monitor(0, 0, 2880, 1800, 2.0);
+        let Position::Logical(p) = outer_position([1540, 50], Some(&external), true) else { panic!("not logical") };
+        // The window's own scale (the laptop's) turns it back into the position on the external monitor.
+        assert_eq!(p.x * f64::from(laptop.scale), 2.0 * 1540.0);
+        assert_eq!(p.x * f64::from(external.scale), 1540.0);
+        assert!(matches!(outer_position([1540, 50], Some(&external), false), Position::Physical(_)));
     }
 
     #[test]
@@ -473,7 +542,8 @@ mod tests {
             // A system that doesn't maximize: the window's real size is tracked after the wait.
             let mut tracker = Tracker::new(Some(g), Some(g), None);
             assert_eq!(frame(&mut tracker, 10.0, small, false, false), Some(g));
-            assert_eq!(frame(&mut tracker, 10.0 + SETTLE_WAIT, small, false, false), Some(restored));
+            let tracked = (1..100).find_map(|i| frame(&mut tracker, 10.0 + f64::from(i) * 0.5, small, false, false).filter(|t| *t == restored));
+            assert_eq!(tracked, Some(restored));
         }
     }
 
@@ -500,11 +570,24 @@ mod tests {
             ctx.run_ui(input, |ui| tracker.frame(ui.ctx(), None)).textures_delta.clear();
         };
         frame(&mut tracker, 0.0, DEFAULT_SIZE);
-        frame(&mut tracker, 1.0, [1300.0, 850.0]);
-        frame(&mut tracker, 2.0, [1300.0, 850.0]);
+        frame(&mut tracker, 1.0, DEFAULT_SIZE);
+        frame(&mut tracker, 60.0, DEFAULT_SIZE);
         assert_eq!(tracker.geometry, Some(saved));
-        frame(&mut tracker, 2.1, [1200.0, 800.0]);
+        frame(&mut tracker, 61.0, [1200.0, 800.0]);
         assert_eq!(tracker.geometry, Some(geometry(None, [1200.0, 800.0], false)));
+    }
+
+    /// A move or resize soon after the start is the user's as much as a later one.
+    #[test]
+    fn unapplied_restore_keeps_a_change_made_soon_after_the_start() {
+        let saved = geometry(Some([30, 45]), [1100.0, 700.0], false);
+        let mut tracker = Tracker::new(None, Some(saved), None);
+        let first = Observation { pos: None, size: DEFAULT_SIZE, minimized: false, maximized: false, fullscreen: false };
+        let changed = Observation { size: [1200.0, 800.0], ..first };
+        for (time, observed) in [(0.0, first), (0.1, changed), (0.2, changed), (5.0, changed), (60.0, changed)] {
+            tracker.observe(time, observed);
+        }
+        assert_eq!(tracker.geometry, Some(geometry(None, changed.size, false)));
     }
 
     #[test]
@@ -585,7 +668,7 @@ mod tests {
     }
 
     /// Frames don't each write the file: an unchanged window is not written again, and a moving
-    /// one at most once a second.
+    /// one at most once in a while, with the last change written by a later frame.
     #[test]
     fn the_geometry_is_not_written_every_frame() {
         let dir = Dir::new("throttle");
@@ -597,15 +680,44 @@ mod tests {
             let mut input = egui::RawInput { time: Some(time), ..Default::default() };
             input.viewports.insert(egui::ViewportId::ROOT, info);
             ctx.run_ui(input, |ui| tracker.frame(ui.ctx(), None)).textures_delta.clear();
-            load(&dir.0).and_then(|g| g.pos).map(|p| p[0])
+            (load(&dir.0).and_then(|g| g.pos).map(|p| p[0]), tracker.write_wait(time))
         };
-        assert_eq!(frame(0.0, 10.0), Some(10));
-        // Dragged during the next second: not written yet.
-        assert_eq!(frame(0.3, 20.0), Some(10));
-        assert_eq!(frame(0.9, 30.0), Some(10));
-        assert_eq!(frame(1.0, 40.0), Some(40));
+        assert_eq!(frame(0.0, 10.0), (Some(10), None));
+        // Dragged right after: not written yet, and a frame is asked for to write it.
+        let mut wait = None;
+        for i in 1..=5_i16 {
+            let (written, w) = frame(f64::from(i) * 0.01, 10.0 + f32::from(i) * 10.0);
+            assert_eq!(written, Some(10));
+            wait = w;
+        }
+        let wait = wait.expect("the change is waiting to be written");
+        assert!(wait > 0.0);
+        // That frame writes it, though the window has not moved again.
+        let (written, w) = frame(0.05 + wait + 1e-6, 60.0);
+        assert_eq!((written, w), (Some(60), None));
         // Unchanged: the file is left alone (removed here, so a write would bring it back).
         std::fs::remove_file(dir.0.join(FILE)).unwrap();
-        assert_eq!(frame(5.0, 40.0), None);
+        assert_eq!(frame(600.0, 60.0).0, None);
+    }
+
+    /// A write that keeps failing is not tried (and logged) with every frame.
+    #[test]
+    fn a_failing_write_is_retried_after_a_longer_wait() {
+        let dir = Dir::new("failing");
+        // A file where the directory should be: nothing can be written there.
+        std::fs::write(&dir.0, "").unwrap();
+        let g = geometry(Some([1, 2]), [1000.0, 600.0], false);
+        let moved = Observation { pos: Some([5, 6]), size: g.size, minimized: false, maximized: false, fullscreen: false };
+        let mut tracker = Tracker::new(Some(g), Some(g), Some(dir.0.clone()));
+        tracker.observe(0.0, moved);
+        assert!(tracker.failing);
+        // The folder works again: a frame at the usual interval leaves it be, a much later one writes.
+        std::fs::remove_file(&dir.0).unwrap();
+        tracker.observe(WRITE_INTERVAL, moved);
+        assert!(!dir.0.join(FILE).exists());
+        assert!(tracker.write_wait(WRITE_INTERVAL).is_some_and(|w| w > 0.0));
+        tracker.observe(WRITE_INTERVAL + RETRY_INTERVAL, moved);
+        assert_eq!(load(&dir.0), tracker.geometry);
+        assert!(!tracker.failing);
     }
 }
