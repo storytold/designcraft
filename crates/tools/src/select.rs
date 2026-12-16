@@ -1915,9 +1915,13 @@ impl Tool for SelectionTool {
             }
             vec![Action::Exec("transform.move".into(), json!({"dx": dx, "dy": dy, "copy": mods.alt}))]
         };
-        // Selected points: Delete and Backspace delete them, not their paths.
-        if (direct_points || wrap_points) && matches!(key, ToolKey::Delete | ToolKey::Backspace) {
+        // Selected points: Delete and Backspace delete them, not their paths. Clear deletes the
+        // wrap outline points still on their outlines, or the objects when none is.
+        if direct_points && matches!(key, ToolKey::Delete | ToolKey::Backspace) {
             return vec![Action::Exec("path.deletePoints".into(), json!({}))];
+        }
+        if wrap_points && matches!(key, ToolKey::Delete | ToolKey::Backspace) {
+            return vec![Action::Exec("edit.clear".into(), json!({}))];
         }
         if key == ToolKey::Escape && matches!(self.drag, Drag::AnchoredContent { .. }) {
             self.drag = Drag::None;

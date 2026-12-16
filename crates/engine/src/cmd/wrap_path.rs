@@ -70,6 +70,35 @@ pub(super) fn wrap_path_mut<'a>(d: &'a mut Document, id: ItemId, content: bool, 
     Ok((path, m.inverse()))
 }
 
+/// The points of `points` (item, subpath, anchor) on the current outline of their item's text
+/// wrap (the one [`designcraft_doc::Item::wrap_edit_target`] names for `content`), once each.
+pub(super) fn live_wrap_anchors(
+    d: &Document,
+    points: impl IntoIterator<Item = (ItemId, usize, usize)>,
+    content: bool,
+) -> Vec<(ItemId, usize, usize)> {
+    let mut out: Vec<(ItemId, usize, usize)> = Vec::new();
+    let mut paths: Vec<(ItemId, Option<PathData>)> = Vec::new();
+    for a in points {
+        if !paths.iter().any(|(i, _)| *i == a.0) {
+            let path = d.find(a.0).and_then(|loc| {
+                let it = d.item_at(&loc)?;
+                designcraft_compose::wrap_edit_path(d, it, d.parent_xf(&loc), it.wrap_edit_target(content)?)
+            });
+            paths.push((a.0, path));
+        }
+        let exists = paths
+            .iter()
+            .find(|(i, _)| *i == a.0)
+            .and_then(|(_, p)| p.as_ref())
+            .is_some_and(|p| p.subpaths.get(a.1).is_some_and(|sp| a.2 < sp.anchors.len()));
+        if exists && !out.contains(&a) {
+            out.push(a);
+        }
+    }
+    out
+}
+
 fn point_json(p: designcraft_geom::Point) -> Value {
     json!([p.x, p.y])
 }
@@ -259,5 +288,22 @@ mod tests {
         assert_eq!(anchor_count(&outline(&mut s, id)), n - 1);
         let it = s.doc().unwrap().doc.item(ItemId(id)).cloned().expect("the object stays");
         assert_eq!(it.path.anchor_count(), 4);
+    }
+
+    #[test]
+    fn delete_after_the_wrap_changes_under_selected_outline_points_never_fails() {
+        // New offsets rebuild the outline: Delete removes the object, not points of the new one.
+        let (mut s, id, _) = wrapped();
+        s.execute("path.moveAnchors", &json!({"id": id, "anchors": [[0, 0]], "dx": 10, "dy": 0, "wrap": true})).unwrap();
+        s.execute("selection.set", &json!({"ids": [id], "wrapAnchors": [[id, 0, 0]]})).unwrap();
+        s.execute("object.textWrap", &json!({"ids": [id], "offset": 6})).unwrap();
+        s.execute("edit.clear", &json!({})).unwrap();
+        assert!(s.doc().unwrap().doc.item(ItemId(id)).is_none(), "the object goes");
+        s.execute("edit.undo", &json!({})).unwrap();
+        // The wrap turned off: Delete removes the object.
+        s.execute("selection.set", &json!({"ids": [id], "wrapAnchors": [[id, 0, 0]]})).unwrap();
+        s.execute("object.textWrap", &json!({"ids": [id], "mode": "none"})).unwrap();
+        s.execute("edit.clear", &json!({})).unwrap();
+        assert!(s.doc().unwrap().doc.item(ItemId(id)).is_none(), "the object goes");
     }
 }

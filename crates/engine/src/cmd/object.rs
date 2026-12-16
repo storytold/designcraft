@@ -2861,52 +2861,62 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
         Some(c) => c,
         None => p.get("ids").is_none() && p.get("id").is_none() && s.doc()?.selection.content,
     };
-    set_flag(
-        s,
-        p,
-        move |i| {
-            let w = match &mut i.content {
-                Content::Graphic(g) if content => &mut g.wrap,
-                _ => &mut i.wrap,
-            };
-            if let Some(m) = mode {
-                // A custom boundary belongs to the mode it was made in: Bounding Box after an
-                // edited outline is the plain box again.
-                if m != w.mode {
-                    w.clear_path();
-                }
-                w.mode = m;
-            }
-            if let Some(o) = off {
-                for (w, v) in w.offsets.iter_mut().zip(o) {
-                    if let Some(v) = v {
-                        *w = v;
-                    }
-                }
-            }
-            if let Some(v) = invert {
-                w.invert = v;
-            }
-            if let Some(v) = side {
-                w.side = v;
-            }
-            if let Some(c) = contour {
-                w.contour = c;
-            }
-            if let Some(v) = inside_edges {
-                w.inside_edges = v;
-            }
-            if let Some(v) = threshold {
-                w.alpha_threshold = v;
-            }
-            // A custom boundary has the offsets built in and replaces the contour, so setting
-            // either one rebuilds the wrap from the frame.
-            if off.is_some() || contour.is_some() {
+    // Whether the item's wrap outline may have changed: anything but Invert and Wrap To.
+    let apply = move |i: &mut Item| -> bool {
+        let w = match &mut i.content {
+            Content::Graphic(g) if content => &mut g.wrap,
+            _ => &mut i.wrap,
+        };
+        let before = w.clone();
+        if let Some(m) = mode {
+            // A custom boundary belongs to the mode it was made in: Bounding Box after an
+            // edited outline is the plain box again.
+            if m != w.mode {
                 w.clear_path();
             }
-        },
-        false,
-    )
+            w.mode = m;
+        }
+        if let Some(o) = off {
+            for (w, v) in w.offsets.iter_mut().zip(o) {
+                if let Some(v) = v {
+                    *w = v;
+                }
+            }
+        }
+        if let Some(v) = invert {
+            w.invert = v;
+        }
+        if let Some(v) = side {
+            w.side = v;
+        }
+        if let Some(c) = contour {
+            w.contour = c;
+        }
+        if let Some(v) = inside_edges {
+            w.inside_edges = v;
+        }
+        if let Some(v) = threshold {
+            w.alpha_threshold = v;
+        }
+        // A custom boundary has the offsets built in and replaces the contour, so setting
+        // either one rebuilds the wrap from the frame.
+        if off.is_some() || contour.is_some() {
+            w.clear_path();
+        }
+        *w != designcraft_doc::TextWrap { invert: w.invert, side: w.side, ..before }
+    };
+    let ids = targets(s, p)?;
+    s.edit(|d, sel| {
+        for id in &ids {
+            if let Some(it) = d.item_mut(*id)
+                && apply(it)
+            {
+                // Its selected outline points were points of the outline it had.
+                sel.wrap_anchors.retain(|a| a.0 != *id);
+            }
+        }
+        Ok(json!({"changed": ids.len()}))
+    })
 }
 
 fn corner_options(s: &mut Session, p: &Value) -> Result<Value> {

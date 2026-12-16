@@ -26,30 +26,11 @@ fn anchors_param(doc: &designcraft_doc::Document, p: &Value) -> Vec<(ItemId, usi
 /// `wrapAnchors` of `selection.set`: the points of the items' text wrap outlines (the wrap
 /// [`designcraft_doc::Item::wrap_edit_target`] names for `content`) that exist, once each.
 fn wrap_anchors_param(doc: &designcraft_doc::Document, p: &Value, content: bool) -> Vec<(ItemId, usize, usize)> {
-    let mut out: Vec<(ItemId, usize, usize)> = Vec::new();
-    let mut paths: Vec<(ItemId, Option<designcraft_geom::PathData>)> = Vec::new();
-    for v in p.get("wrapAnchors").and_then(Value::as_array).into_iter().flatten() {
-        let n = |i: usize| v.get(i).and_then(Value::as_u64);
-        let (Some(id), Some(si), Some(ai)) = (n(0), n(1), n(2)) else { continue };
-        let (Ok(si), Ok(ai)) = (usize::try_from(si), usize::try_from(ai)) else { continue };
-        let a = (ItemId(id), si, ai);
-        if !paths.iter().any(|(i, _)| *i == a.0) {
-            let path = doc.find(a.0).and_then(|loc| {
-                let it = doc.item_at(&loc)?;
-                designcraft_compose::wrap_edit_path(doc, it, doc.parent_xf(&loc), it.wrap_edit_target(content)?)
-            });
-            paths.push((a.0, path));
-        }
-        let exists = paths
-            .iter()
-            .find(|(i, _)| *i == a.0)
-            .and_then(|(_, p)| p.as_ref())
-            .is_some_and(|p| p.subpaths.get(si).is_some_and(|sp| ai < sp.anchors.len()));
-        if exists && !out.contains(&a) {
-            out.push(a);
-        }
-    }
-    out
+    let points = p.get("wrapAnchors").and_then(Value::as_array).into_iter().flatten().filter_map(|v| {
+        let n = |i: usize| v.get(i).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
+        Some((ItemId(v.get(0)?.as_u64()?), n(1)?, n(2)?))
+    });
+    super::wrap_path::live_wrap_anchors(doc, points, content)
 }
 
 fn can_undo(s: &Session) -> std::result::Result<(), String> {
@@ -490,8 +471,20 @@ pub fn specs() -> Vec<CommandSpec> {
                     return s.execute("guide.delete", &json!({}));
                 }
                 // Points selected with Direct Selection: they go, not their paths (as InDesign).
-                if p.get("ids").is_none() && (!s.doc()?.selection.anchors.is_empty() || !s.doc()?.selection.wrap_anchors.is_empty()) {
+                if p.get("ids").is_none() && !s.doc()?.selection.anchors.is_empty() {
                     return s.execute("path.deletePoints", &json!({}));
+                }
+                // Text wrap outline points still on their outlines; none left (the wrap was turned
+                // off or rebuilt since), the objects go.
+                if p.get("ids").is_none() && !s.doc()?.selection.wrap_anchors.is_empty() {
+                    let st = s.doc()?;
+                    let content = st.selection.content;
+                    let live = super::wrap_path::live_wrap_anchors(&st.doc, st.selection.wrap_anchors.iter().copied(), content);
+                    if !live.is_empty() {
+                        let points: Vec<Value> = live.iter().map(|(i, si, ai)| json!([i.0, si, ai])).collect();
+                        return s.execute("path.deletePoints", &json!({"points": points, "wrap": true, "content": content}));
+                    }
+                    s.doc_mut()?.selection.wrap_anchors.clear();
                 }
                 let ids = super::targets(s, p)?;
                 // With a placed graphic itself selected (Direct Selection), only the graphic goes: its
