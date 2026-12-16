@@ -125,6 +125,9 @@ impl Dialog {
             "contactSheet" => json!({"columns": 3, "rows": 4, "gutter": "6pt", "margin": "36pt"}),
             "goToPage" => json!({"page": "1"}),
             "applyParent" => json!({"parent": "", "pages": "1"}),
+            "exportImages" => json!({
+                "format": "jpeg", "pages": "all", "spreads": false, "ppi": "300", "quality": "85", "colorSpace": "rgb", "bleed": false, "transparent": false
+            }),
             "epubExport" => json!({"split": false, "mode": "style", "style": designcraft_doc::BASIC_PARAGRAPH, "coverImage": ""}),
             "printBooklet" => {
                 json!({"type": "saddleStitch", "spaceBetween": "0 pt", "paper": "", "paperWidth": "", "paperHeight": "", "orientation": "landscape", "destination": "", "copies": 1, "duplex": "auto"})
@@ -416,6 +419,43 @@ pub(crate) fn open_move_pages(app: &mut DesignApp, pages: Vec<usize>) {
     dialog.move_pages_source = app.session.active().map(MovePagesSource::capture);
     app.ui.dialog = Some(dialog);
 }
+
+/// Move Pages to Document…: the pages, going to the first other open document, bound to the active
+/// document and its page order as Move Pages… is.
+pub(crate) fn open_move_pages_to_document(app: &mut DesignApp, pages: Vec<usize>) {
+    let active = app.session.active_index();
+    let Some(uid) = app.session.documents().iter().enumerate().find(|(i, _)| Some(*i) != active).map(|(_, st)| st.uid) else {
+        // Quick Apply and the shortcut list offer the command with one document open.
+        let message = crate::i18n::tr(&app.ui.language, "Open another document to move pages to it.").to_string();
+        app.status(message);
+        return;
+    };
+    let params = json!({"pages": page_range_text(&pages), DOCUMENT_UID: uid, "deleteAfterMoving": true});
+    let mut dialog = Dialog::new(&format!("cmd:{MOVE_PAGES_TO_DOCUMENT}"), params);
+    dialog.move_pages_source = app.session.active().map(MovePagesSource::capture);
+    app.ui.dialog = Some(dialog);
+}
+
+/// Give `p` the index of the document the draft `d` picked by uid, if it picked one; false when
+/// that document has closed since.
+fn pass_picked_document(app: &DesignApp, d: &Dialog, p: &mut Map<String, Value>) -> bool {
+    let Some(uid) = d.fields.get(DOCUMENT_UID).and_then(Value::as_u64) else { return true };
+    let Some(i) = app.session.documents().iter().position(|st| st.uid == uid) else { return false };
+    p.insert("document".into(), json!(i));
+    true
+}
+
+/// Whether `key` of command `cid` is a 1-based page range typed as text: "2" is page 2, not a number.
+fn is_page_range_field(cid: &str, key: &str) -> bool {
+    key == "pages" && matches!(cid, MOVE_PAGES_TO_DOCUMENT | "layout.pages.copyFromDocument")
+}
+
+/// The command Move Pages to Document… runs.
+pub(crate) const MOVE_PAGES_TO_DOCUMENT: &str = "layout.pages.moveToDocument";
+
+/// Draft field of a form that picks an open document: its uid, which stays the same when other
+/// documents close; OK passes the command the document's index at that moment.
+pub(crate) const DOCUMENT_UID: &str = "documentUid";
 
 /// Separators the Convert dialogs offer by name; anything else typed in the field is the
 /// separator's own characters.
@@ -1767,6 +1807,45 @@ pub fn open_epub_export(app: &mut DesignApp) {
         EpubSplit::ExportTags => json!({"split": true, "mode": "exportTags"}),
     };
     app.ui.dialog = Some(Dialog::new("epubExport", fields));
+}
+
+/// File › Export Images…: the dialog, with the pages selected in the Pages panel as the page range
+/// (all pages when none is selected).
+pub fn open_image_export(app: &mut DesignApp) {
+    let mut d = Dialog::new("exportImages", json!({}));
+    if let Some(st) = app.session.active() {
+        let selected = crate::panels::pages::explicit_selection(app, &st.doc).unwrap_or_default();
+        if !selected.is_empty() {
+            d.fields.insert("pages".into(), json!(page_range_text(&selected)));
+        }
+    }
+    app.ui.dialog = Some(d);
+}
+
+/// The options of an Export Images dialog as `file.exportPng` / `file.exportJpeg` parameters (plus `format`).
+fn image_export_params(d: &Dialog) -> Result<Value, String> {
+    let png = d.s("format") == "png";
+    let ppi = d.n("ppi").filter(|v| v.is_finite()).ok_or_else(|| "Resolution must be a number from 72 to 1200 ppi".to_string())?;
+    let mut params = json!({"format": if png { "png" } else { "jpeg" }, "ppi": ppi, "spreads": d.b("spreads"), "bleed": d.b("bleed"), "colorSpace": d.s("colorSpace")});
+    if png {
+        params["transparent"] = json!(d.b("transparent"));
+    } else {
+        let quality = d.s("quality").trim().parse::<u64>().map_err(|_| "Quality must be a whole number from 1 to 100".to_string())?;
+        params["quality"] = json!(quality);
+    }
+    let pages = d.s("pages");
+    if !pages.trim().is_empty() && pages.trim() != "all" {
+        params["pages"] = json!(pages);
+    }
+    Ok(params)
+}
+
+/// The options of an Export Images dialog as parameters, once the export would take them: the
+/// resolution, quality and pages are in their ranges for this document. The message says what to fix.
+fn checked_image_export_params(app: &DesignApp, d: &Dialog) -> Result<Value, String> {
+    let params = image_export_params(d)?;
+    crate::menus::image_labels(app, &params)?;
+    Ok(params)
 }
 
 /// The paper sizes Print Booklet offers besides the printer spread's own size and Custom: page-size
@@ -3355,6 +3434,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         ),
         "pdfExport" => crate::i18n::tr(&app.ui.language, "Export PDF"),
         "epubExport" => crate::i18n::tr(&app.ui.language, "EPUB Export Options"),
+        "exportImages" => crate::i18n::tr(&app.ui.language, "Export Images"),
         "printBooklet" => crate::i18n::tr(&app.ui.language, "Print Booklet"),
         "colorSettings" => crate::i18n::tr(&app.ui.language, "Color Settings"),
         "layerOptions" => crate::i18n::tr(&app.ui.language, "Object Layer Options"),
@@ -4374,6 +4454,19 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             let params = if cover.is_empty() { json!({}) } else { json!({"coverImage": cover}) };
             crate::menus::export_epub(app, &params)
         }
+        "exportImages" => {
+            // Settings the export would refuse keep the dialog open to be fixed, before a file is asked for.
+            match checked_image_export_params(app, &d) {
+                Ok(params) => crate::menus::export_images(app, &params),
+                Err(e) => {
+                    let mut d = d;
+                    d.fields.insert("status".into(), json!(e));
+                    d.announce_status = true;
+                    app.ui.dialog = Some(d);
+                    Err(e)
+                }
+            }
+        }
         "pdfExport" => {
             // Resolutions that don't read keep the dialog open to be fixed, rather than silently
             // not downsampling.
@@ -4938,6 +5031,10 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     Some(Value::String(v)) if f.key == "layout" && layout_names.iter().any(|name| name == v) => {
                         p.insert(f.key, json!(v));
                     }
+                    // Pages typed as a 1-based range: "2" is page 2, not a number.
+                    Some(Value::String(v)) if is_page_range_field(cid, &f.key) && !v.trim().is_empty() => {
+                        p.insert(f.key, json!(v.trim()));
+                    }
                     Some(Value::String(v)) if !v.trim().is_empty() => {
                         let v = v.trim();
                         // Numbers, booleans, arrays and objects as JSON; anything else is a string.
@@ -4968,29 +5065,51 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             {
                 p.insert("latex".into(), json!(v.trim()));
             }
-            let move_pages_stale =
-                cid == "layout.pages.move" && d.move_pages_source.as_ref().is_some_and(|src| !app.session.active().is_some_and(|st| src.matches(st)));
-            let r = if index_source.is_some() && index_source != index_reference_source(app).as_ref() {
-                Err(crate::i18n::tr(&app.ui.language, "The text selection changed. Reopen New Page Reference to use the current selection.").into())
-            } else if index_source.is_some()
-                && !p.get("topics").is_some_and(Value::is_array)
-                && d.fields.get("topic").and_then(Value::as_str).is_some_and(|topic| topic.trim().is_empty())
-            {
-                Err(crate::i18n::tr(&app.ui.language, "Enter a topic for this page reference.").into())
-            } else if move_pages_stale {
-                Err(crate::i18n::tr(&app.ui.language, "The document or its pages changed. Reopen Move Pages to move the current pages.").into())
-            } else {
-                app.run(cid, Value::Object(p))
+            let picked_closed = !pass_picked_document(app, &d, &mut p);
+            let move_pages_stale = [MOVE_PAGES_TO_DOCUMENT, "layout.pages.move"].contains(&cid)
+                && d.move_pages_source.as_ref().is_some_and(|src| !app.session.active().is_some_and(|st| src.matches(st)));
+            let r = match command_form_refusal(app, &d, index_source, &p, picked_closed, move_pages_stale) {
+                Some(refusal) => Err(refusal),
+                None => app.run(cid, Value::Object(p)),
             };
             if let Err(e) = &r {
-                // Keep the dialog open with the error.
+                // Keep the dialog open with the error, and say it: the focus stays on OK.
                 let mut d = d.clone();
                 d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
                 app.ui.dialog = Some(d);
             }
             r
         }
         other => Err(format!("unknown dialog {other}")),
+    }
+}
+
+/// Why a generic command form's OK is refused before the command runs, if it is: the text selection
+/// an index reference was opened on changed, its topic is empty, the document picked has closed, or
+/// the pages of a Move Pages form changed.
+fn command_form_refusal(
+    app: &DesignApp,
+    d: &Dialog,
+    index_source: Option<&Value>,
+    p: &Map<String, Value>,
+    picked_closed: bool,
+    move_pages_stale: bool,
+) -> Option<String> {
+    let tr = |text: &str| crate::i18n::tr(&app.ui.language, text).to_string();
+    if index_source.is_some() && index_source != index_reference_source(app).as_ref() {
+        Some(tr("The text selection changed. Reopen New Page Reference to use the current selection."))
+    } else if index_source.is_some()
+        && !p.get("topics").is_some_and(Value::is_array)
+        && d.fields.get("topic").and_then(Value::as_str).is_some_and(|topic| topic.trim().is_empty())
+    {
+        Some(tr("Enter a topic for this page reference."))
+    } else if picked_closed {
+        Some(tr("The document you picked was closed. Choose another."))
+    } else if move_pages_stale {
+        Some(tr("The document or its pages changed. Reopen Move Pages to move the current pages."))
+    } else {
+        None
     }
 }
 

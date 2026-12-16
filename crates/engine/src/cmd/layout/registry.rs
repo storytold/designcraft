@@ -1168,7 +1168,7 @@ fn page_indices(id: &str, count: usize, p: &Value) -> Result<Vec<usize>> {
 /// The page indices `layout.pages.applyParent` was given: either a list of 0-based indices or a
 /// 1-based range string (`"1-5, 8"`, `"8-"`, `"all"`). Empty or invalid strings are refused rather
 /// than silently becoming all pages or a no-op.
-fn apply_parent_pages(id: &str, count: usize, p: &Value) -> Result<Vec<usize>> {
+pub(super) fn apply_parent_pages(id: &str, count: usize, p: &Value) -> Result<Vec<usize>> {
     match p.get("pages") {
         Some(Value::String(s)) => {
             let trimmed = s.trim();
@@ -1190,7 +1190,7 @@ fn apply_parent_pages(id: &str, count: usize, p: &Value) -> Result<Vec<usize>> {
 }
 
 /// How many pages a list of indices names, counting a repeated index once.
-fn distinct_pages(pages: &[usize]) -> usize {
+pub(super) fn distinct_pages(pages: &[usize]) -> usize {
     let mut v = pages.to_vec();
     v.sort_unstable();
     v.dedup();

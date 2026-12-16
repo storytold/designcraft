@@ -11,6 +11,8 @@ rust-version = "1.95"
 repository = "https://github.com/storytold/designcraft"
 
 [workspace.dependencies]
+# Shared proofing: spelling and suggestions from each language's dictionary.
+craft-proof = { git = "https://github.com/storytold/craft-libs", rev = "586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c", version = "=0.1.0" }
 # Shared RFC 4648 encoding; document decoding policies remain local.
 craft-mime = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264" }
 # Shared JSON-RPC 2.0 / MCP server framing and lifecycle.
@@ -18,7 +20,7 @@ craft-mcp-server = { git = "https://github.com/storytold/craft-libs", rev = "a75
 # Shared reader and writer; publish the immutable revision before this consumer.
 craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264", version = "=0.1.0", default-features = false }
 # The suite's font folders and font store (crates/fonts system_font_dirs); without its `system`
-# feature, so no font service is linked.
+# feature; crates/fonts enables `system` only on Windows, so other builds link no font service.
 craft-font-catalog = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264", version = "=0.1.0", default-features = false }
 craft-designcraft-format = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264", version = "=0.1.0" }
 craft-eps = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264", version = "=0.1.0" }

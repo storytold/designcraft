@@ -23,6 +23,8 @@ use serde_json::{Value, json};
 pub(crate) const PDF_EXPORT: Form = Form::new(pdf_export);
 /// EPUB Export Options.
 pub(crate) const EPUB_EXPORT: Form = Form::new(epub_export);
+/// Export Images.
+pub(crate) const IMAGE_EXPORT: Form = Form::new(image_export);
 /// Print.
 pub(crate) const PRINT: Form = Form::new(print);
 /// Print Booklet.
@@ -267,6 +269,61 @@ fn epub_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
     });
     if choose && let Err(e) = app.ask_open("coverImage", Bound::Document, set_epub_cover) {
         app.status_error("EPUB Export Options", e);
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Export Images
+
+fn image_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+    let formats = captioned(&lang, &[("jpeg", "JPEG"), ("png", "PNG")]);
+    let png = d.s("format") == "png";
+    // A PNG has no CMYK: a pick made for JPEG gives way to RGB.
+    if png && d.s("colorSpace") == "cmyk" {
+        d.fields.insert("colorSpace".into(), json!("rgb"));
+    }
+    let spaces = if png {
+        captioned(&lang, &[("rgb", "RGB"), ("gray", "Gray")])
+    } else {
+        captioned(&lang, &[("rgb", "RGB"), ("cmyk", "CMYK"), ("gray", "Gray")])
+    };
+    let before = d.fields.clone();
+    Stack::new().id_salt("image_export").fill_width().show(ui, |ui, _| {
+        GroupBox::new(tr("General"), None).id_salt("image_export_general").show(ui, |ui, _| {
+            FieldGroup::new(tr("General")).id_salt("image_export_general_fields").show(ui, |ui, _| {
+                field(ui, &tr("Format:"), "format", |ui| select(ui, d, "format", &tr("Format:"), &formats, true));
+                field(ui, &tr("Page Range:"), "pages", |ui| {
+                    text(ui, d, "pages", &tr("Page Range:"), true);
+                });
+            });
+            check(ui, d, "spreads", &tr("Spreads"), true);
+            check(ui, d, "bleed", &tr("Include document bleed"), true);
+        });
+        GroupBox::new(tr("Image"), None).id_salt("image_export_image").show(ui, |ui, _| {
+            FieldGroup::new(tr("Image")).id_salt("image_export_image_fields").show(ui, |ui, _| {
+                field(ui, &tr("Resolution (ppi):"), "ppi", |ui| {
+                    text_chars(ui, d, "ppi", &tr("Resolution (ppi):"), true, MARK_CHARS);
+                });
+                field(ui, &tr("Color Space:"), "colorSpace", |ui| select(ui, d, "colorSpace", &tr("Color Space:"), &spaces, true));
+                field(ui, &tr("Quality (1-100):"), "quality", |ui| {
+                    text_chars(ui, d, "quality", &tr("Quality (1-100):"), !png, MARK_CHARS);
+                });
+            });
+            check(ui, d, "transparent", &tr("Transparent background"), png);
+        });
+        note(ui, &tr("Several images are saved as numbered files beside the name you choose."));
+        if let Some(st) = d.fields.get("status").and_then(Value::as_str) {
+            Text::new(tr(st)).show(ui);
+        }
+    });
+    // A refusal stays until a field is changed.
+    let edited = d.fields.iter().any(|(k, v)| k != "status" && before.get(k) != Some(v));
+    if edited && d.fields.contains_key("status") {
+        d.fields.remove("status");
+        d.announce_status = false;
     }
     None
 }
