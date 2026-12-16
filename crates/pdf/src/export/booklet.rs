@@ -56,6 +56,9 @@ pub struct BookletOptions {
     /// Gap between the two pages of a printer spread (points).
     pub space_between: f64,
     pub title: Option<String>,
+    /// Sheet size (points, orientation applied). `None`: each sheet is the printer spread's size.
+    /// A spread larger than the sheet is scaled down to fit; each spread is centred on its sheet.
+    pub paper: Option<(f64, f64)>,
 }
 
 /// The printer spreads for `n` pages: (left, right) absolute page indices, `None` = blank.
@@ -68,6 +71,17 @@ pub fn booklet_pairs(n: usize, kind: BookletKind) -> Vec<(Option<usize>, Option<
             (0..m / 2).map(|i| if i % 2 == 0 { (page(m - 1 - i), page(i)) } else { (page(i), page(m - 1 - i)) }).collect()
         }
     }
+}
+
+/// The sheet size for a printer spread of `spread` points, and where the spread goes on it:
+/// scaled down to fit `paper` when larger (never up) and centred.
+fn sheet_placement(spread: (f64, f64), paper: Option<(f64, f64)>) -> ((f64, f64), Affine) {
+    let Some((w, h)) = paper.filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0) else {
+        return (spread, Affine::IDENTITY);
+    };
+    let k = (w / spread.0).min(h / spread.1).min(1.0);
+    let at = Affine::translate(((w - spread.0 * k) / 2.0, (h - spread.1 * k) / 2.0));
+    ((w, h), at * Affine::scale(k))
 }
 
 /// An imposed PDF: two document pages per sheet, in booklet order.
@@ -107,6 +121,7 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         images: HashMap::new(),
         outputs: HashMap::new(),
         images_by_content: ImageContentCache::default(),
+        placed_widths: HashMap::new(),
         #[cfg(test)]
         image_conversions: 0,
         pdfs: HashMap::new(),
@@ -123,6 +138,7 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         fonts: HashMap::new(),
         reverse_cmaps: HashMap::new(),
         rgb_only: false,
+        to_cmyk: None,
         x1a_process: None,
         tags: Vec::new(),
         story_tags: HashMap::new(),
@@ -133,6 +149,14 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         para_tags: HashMap::new(),
     };
     let pairs = booklet_pairs(n, opts.kind);
+    // Each page is drawn in its own area of its spread.
+    let page_area = |si: usize, pi: usize| {
+        let p = &doc.spreads[si].pages[pi];
+        Rect::new(p.x, 0.0, p.x + p.width, p.height)
+    };
+    let views: Vec<(usize, Rect)> =
+        pairs.iter().flat_map(|(l, r)| [l, r]).filter_map(|abs| abs.and_then(|a| doc.page_loc(a))).map(|(si, pi)| (si, page_area(si, pi))).collect();
+    ex.placed_widths = ex.placed_widths_on(&views);
     // Sheet size from the largest page.
     let (mut pw, mut ph) = (0.0f64, 0.0f64);
     for i in 0..n {
@@ -143,16 +167,19 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         }
     }
     let gap = opts.space_between.max(0.0);
-    let size = Size::from_wh((2.0 * pw + gap) as f32, ph as f32).ok_or(PdfError::NoPages)?;
+    let spread = (2.0 * pw + gap, ph);
+    let (sheet, placement) = sheet_placement(spread, opts.paper);
+    let size = Size::from_wh(sheet.0 as f32, sheet.1 as f32).ok_or(PdfError::NoPages)?;
     for (left, right) in &pairs {
         let mut page = pdf.start_page_with(PageSettings::new(size));
         let mut s = page.surface();
         #[cfg(all(test, not(target_arch = "wasm32")))]
         unwind_tests::inject(&mut s);
+        s.push_transform(&tf(placement));
         for (slot, abs) in [(0.0, left), (pw + gap, right)] {
             let Some((si, pi)) = abs.and_then(|a| doc.page_loc(a)) else { continue };
             let p = &doc.spreads[si].pages[pi];
-            let r = Rect::new(p.x, 0.0, p.x + p.width, p.height);
+            let r = page_area(si, pi);
             // Pages narrower than the slot sit against the fold.
             let dx = if slot == 0.0 { pw - p.width } else { 0.0 };
             s.push_transform(&tf(Affine::translate((slot + dx - p.x, (ph - p.height) / 2.0))));
@@ -164,6 +191,7 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
             }
             s.pop();
         }
+        s.pop();
         s.finish();
         page.finish();
     }

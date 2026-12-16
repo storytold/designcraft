@@ -1,4 +1,4 @@
-use super::typography::{para_field_min, show_typography_panel};
+use super::typography::{para_field_min, set_drop_cap, show_typography_panel};
 use super::{
     Align, DesignApp, FIELD_H, Rect, Ui, Value, block, full_width, json, section, set_temp_bool, show_panel, sub, temp_bool, text_attrs, units, vec2,
     widgets,
@@ -200,7 +200,8 @@ pub(crate) mod framework {
     use super::{
         Align, CHANGE_CASE, DesignApp, FIELD_H, INSET_FIELDS, LANGUAGES, PARA_ALIGN_BUTTONS, PARA_SPACING_ROWS, Rect, SCALES, TEXT_STROKE_WEIGHTS,
         TRACKING, TYPE_SIZES, Ui, VERTICAL_JUSTIFICATIONS, Value, block, full_width, inset_link, inset_set, json, para_field_min, section,
-        set_temp_bool, shaped_inset, show_panel, show_typography_panel, sub, temp_bool, text_attrs, text_frame_target, units, vec2, widgets,
+        set_drop_cap, set_temp_bool, shaped_inset, show_panel, show_typography_panel, sub, temp_bool, text_attrs, text_frame_target, units, vec2,
+        widgets,
     };
     use crate::framework_transform::{
         Letters, MenuRow, Number, Quantity, button, button_width, check, choice, font_style_select, icon_button, icon_number, icon_tip, icon_toggle,
@@ -562,7 +563,8 @@ pub(crate) mod framework {
             let label = tr(tip);
             let n = Number::new(&label, p[key].as_f64(), Quantity::Plain { decimals: 0 }).range(0.0, max as f64);
             if let Some(Some(v)) = icon_number(ui, icon_at, field_at, id, artwork, n) {
-                let _ = app.run("type.para", json!({"attrs": {key: (v.max(0.0) as u64).min(max as u64)}}));
+                let v = (v.max(0.0) as u64).min(max as u64);
+                set_drop_cap(app, ui.ctx(), key, v);
             }
         }
         ui.add_space(4.0);

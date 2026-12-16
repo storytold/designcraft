@@ -82,6 +82,9 @@ pub struct Glyph {
     /// Part of the bullet or number the paragraph's list adds: not the line's own text, so it
     /// doesn't raise the Ascent first baseline.
     pub list_label: bool,
+    /// The zero-width stand-in of one character of hidden conditional text or a tracked
+    /// deletion (see [`HIDDEN`]); a typed U+2060 is not one.
+    pub hidden_text: bool,
 }
 
 impl Glyph {
@@ -586,6 +589,7 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
                 }
                 let mut g = control_glyph(&face, &first.props, first.env, first.style, first.range.start + k, c);
                 g.ch = HIDDEN;
+                g.hidden_text = true;
                 (g.ascent, g.typo_ascent, g.descent, g.leading, g.cap, g.xh) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
                 glyphs.push(g);
             }
@@ -1354,6 +1358,7 @@ fn control_glyph(face: &Arc<FontFace>, p: &CharProps, auto_leading: TypeEnv, sty
         lang: designcraft_doc::language_tag(&p.language),
         upright: false,
         list_label: false,
+        hidden_text: false,
     }
 }
 
@@ -1627,6 +1632,7 @@ fn shape_segment(
             lang,
             upright: up,
             list_label: false,
+            hidden_text: false,
         });
     }
 }

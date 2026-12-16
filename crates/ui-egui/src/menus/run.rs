@@ -399,12 +399,15 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         "app.exportHtml" => export_bytes(app, p, "html", "file.exportHtml"),
         "app.exportPptx" => export_bytes(app, p, "pptx", "file.exportPptx"),
         "app.exportXml" => export_bytes(app, p, "xml", "file.exportXml"),
-        "app.printBooklet" => export_bytes(app, p, "pdf", "file.printBooklet"),
+        // From the menu, the Print Booklet options first; with a path, straight to the file.
+        "app.printBooklet" if p.get("path").and_then(Value::as_str).is_some() => export_bytes(app, p, "pdf", "file.printBooklet"),
+        "app.printBooklet" => crate::dialogs::open_print_booklet(app, p).map(|()| Value::Null),
         "app.menus" => {
             app.ui.dialog = Some(crate::dialogs::Dialog::new("menus", json!({"query": ""})));
             Ok(Value::Null)
         }
         "app.cellOptionsDialog" => crate::dialogs::open_cell_options(app),
+        "app.alternatingFillsDialog" => crate::dialogs::open_alternating_fills(app),
         "app.diagonalLinesDialog" => crate::dialogs::open_diagonal_lines(app),
         "window.hideMenuItem" => {
             let Some(item) = p.get("item").and_then(Value::as_str) else { return Some(Err("missing item".into())) };
@@ -988,6 +991,21 @@ fn run_ui_part3(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             ));
             Ok(Value::Null)
         }
+        "app.pdfPage" => {
+            let info = match app.session.execute("object.pdfPageInfo", &json!({})) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e.to_string())),
+            };
+            let (ids, target, revision) = match app.session.active() {
+                Some(d) => (d.selection.items.iter().map(|id| id.0).collect::<Vec<_>>(), Some(d.uid), Some(d.revision)),
+                None => (Vec::new(), None, None),
+            };
+            app.ui.dialog = Some(crate::dialogs::Dialog::new(
+                "pdfImport",
+                json!({"replace": true, "page": info["page"].as_u64().unwrap_or(1).to_string(), "pages": info["pages"], "crop": info["crop"], "artboards": info["artboards"], "ids": ids, "target": target, "revision": revision}),
+            ));
+            Ok(Value::Null)
+        }
         "view.rotateSpread" => {
             // Turns the spread in the middle of the view (InDesign's Rotate Spread).
             let angle = p.get("angle").and_then(Value::as_i64).unwrap_or(90);
@@ -1073,17 +1091,24 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             }
             Ok(Value::Null)
         }
-        "app.characterPanel" | "app.paragraphPanel" | "app.glyphsPanel" | "app.characterStylesPanel" | "app.paragraphStylesPanel" => {
+        "app.characterPanel"
+        | "app.paragraphPanel"
+        | "app.glyphsPanel"
+        | "app.characterStylesPanel"
+        | "app.objectStylesPanel"
+        | "app.paragraphStylesPanel" => {
             let panel = match id {
                 "app.characterPanel" => "character",
                 "app.paragraphPanel" => "paragraph",
                 "app.glyphsPanel" => "glyphs",
                 "app.characterStylesPanel" => "characterStyles",
+                "app.objectStylesPanel" => "objectStyles",
                 _ => "paragraphStyles",
             };
             run_ui(app, "window.panel", &json!({"panel": panel})).unwrap_or(Ok(Value::Null))
         }
         "app.insertCurrentPageNumber" => app.run("text.insert", json!({"text": "\u{e000}", "raw": true})),
+        "app.insertIndentToHere" => app.run("text.insert", json!({"text": designcraft_doc::INDENT_HERE.to_string(), "raw": true})),
         "app.insertEmSpace" | "app.insertEnSpace" => {
             if !menu_enabled(app, id) {
                 return Some(Err("place the insertion point in text to insert a space".into()));

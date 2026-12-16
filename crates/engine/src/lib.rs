@@ -889,6 +889,12 @@ impl Session {
                 return Err(e);
             }
         };
+        // Free Transform works on frames: a command that selected a placed graphic's content
+        // (Select Content, selection.set) leaves its frame selected instead, whose handles the
+        // tool can drag.
+        if self.tool_id() == "freeTransform" && self.active().is_some_and(|st| st.selection.content) {
+            self.free_transform_frame();
+        }
         // Most commands retain all existing success passes. The typed opt-in is used only
         // by combined numbering: a genuine handler edit still runs EVERY pass in order,
         // while a true no-op cannot accidentally settle unrelated pending document work.
@@ -932,6 +938,9 @@ impl Session {
             self.journal.push((id.to_string(), params.clone()));
         }
         self.discard_stale_find_scope();
+        // Colour settings and loaded profiles change outside any document edit (and an undo
+        // brings back outlines traced under older ones): retrace what they changed.
+        self.refresh_colour_outlines();
         Ok(r)
     }
 
@@ -1121,6 +1130,16 @@ impl Session {
 
     /// Remember a move/rotate/scale/shear/flip for Transform Again.
     fn record_transform(&mut self, id: &str, params: &Value) {
+        // A drag that began as a shear (Cmd held) and went on as a resize: the shear it previewed
+        // is not what it commits.
+        if id == "transform.resize" && self.active().is_some_and(|st| st.interaction.is_some()) {
+            let (list, _, was_live) = &mut self.transforms;
+            if *was_live && list.last().is_some_and(|l| l.0 == "transform.shear") {
+                list.pop();
+                *was_live = false;
+            }
+            return;
+        }
         if !matches!(id, "transform.move" | "transform.rotate" | "transform.scale" | "transform.shear" | "transform.flip") {
             return;
         }
@@ -1131,6 +1150,12 @@ impl Session {
         if let Some(o) = p.as_object_mut() {
             o.remove("ids");
             o.remove("id");
+            // A shear's origin is a point on the spread: Transform Again repeats it about the
+            // reference point (`ref`) of whatever it is applied to. `own` stays: a turned
+            // frame's shear repeats along each target's own axes.
+            if id == "transform.shear" {
+                o.remove("origin");
+            }
         }
         let (list, on, was_live) = &mut self.transforms;
         if *on != sel {
@@ -1145,6 +1170,27 @@ impl Session {
 
     pub fn commands(&self) -> Vec<CommandInfo> {
         command_specs().iter().map(|c| c.info(self)).collect()
+    }
+
+    /// Trace again the Detect Edges outlines of every open document that were traced under other
+    /// colour settings. Settings change process-wide, with no document edit (Color Settings, a
+    /// loaded profile), so text wrapping keeps following an outline the image no longer has until
+    /// this runs. It changes no saved content, so a document that was unmodified stays so.
+    pub fn refresh_colour_outlines(&mut self) {
+        let colour = designcraft_color::cms::generation();
+        for st in &mut self.docs {
+            if !st.doc.alpha_outlines.iter().any(|o| o.edges && o.colour != colour) {
+                continue;
+            }
+            let clean = !st.is_dirty();
+            let mut doc = (*st.doc).clone();
+            crate::cmd::alpha_wrap::sync(&mut doc);
+            st.doc = Arc::new(doc);
+            if clean {
+                st.saved_doc = st.doc.clone();
+            }
+            st.bump_revision();
+        }
     }
 
     /// Mutate the active document (copy-on-write) and bump the revision.

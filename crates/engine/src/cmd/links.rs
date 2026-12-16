@@ -25,7 +25,7 @@ use designcraft_compose::Cache;
 use designcraft_doc::{
     Asset, AssetData, AssetId, Content, Document, Fingerprint, Item, ItemId, LinkedSource, Selection, Storage, Story, StoryId, TextFileLink,
 };
-use designcraft_geom::Affine;
+use designcraft_geom::{Affine, Point};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, cmd, has_doc, str_param};
@@ -33,7 +33,7 @@ use crate::{EngineError, Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(query "links.list", "Links", [], None, "{} → [{asset, name, path, storage: linked|embedded (where a save keeps the bytes), status: ok|modified|missing|embedded|checking (a linked file still being hashed), refused?: why a missing link isn't followed (a path on another computer, a device), pixels, pdfCrop (placed PDFs: the box shown), uses: [{id, page, ppi, layers?: [{name, visible}] when the placement overrides the file's layer visibility (Object Layer Options)}]}], then linked text files: [{story, name, path, status (also tooLarge: unchanged size, too big to check), edited (the story was changed in the layout), uses: [{id, page}]}]", has_doc, |s, _| {
+        cmd!(query "links.list", "Links", [], None, "{} → [{asset, name, path, storage: linked|embedded (where a save keeps the bytes), status: ok|modified|missing|embedded|checking (a linked file still being hashed), refused?: why a missing link isn't followed (a path on another computer, a device), pixels, pdfCrop (placed PDFs: the box shown), pdfPage (placed PDFs: the page shown, 1-based), uses: [{id, page, pageIndex (0-based, for ordering by page), ppi, layers?: [{name, visible}] when the placement overrides the file's layer visibility (Object Layer Options)}]}], then linked text files: [{story, name, path, status (also tooLarge: unchanged size, too big to check), edited (the story was changed in the layout), uses: [{id, page, pageIndex}]}]", has_doc, |s, _| {
             // Taken out for the call so the document needn't be cloned on every poll.
             let mut checks = std::mem::take(&mut s.link_checks);
             let links = s.doc().map(|d| list(&d.doc, &s.cache, d.path.as_deref().map(Path::new), Some(&mut checks), None, Some(&d.links)).unwrap_or_default());
@@ -49,12 +49,14 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             relink
         ),
+        // A folder relink that loads nothing leaves the document alone: the post-edit passes
+        // (text reflow, captions) run only when a graphic was relinked.
         cmd!(
-            "links.relinkFolder",
+            on_document_change(|_, _| None) "links.relinkFolder",
             "Relink to Folder…",
             ["Window", "Links"],
             None,
-            "{dir?: folder to look in (default: each link's own folder), extension?: e.g. \"tif\" (Relink File Extension), assets?: [ids], missingOnly?: bool (default true with `dir`)} → {relinked, notFound: [names]}; like links.relink, layer options of graphics relinked to a flat raster are cleared, and the whole relink fails when a placement can't be reached",
+            "{dir?: folder to look in (default: each link's own folder), extension?: e.g. \"tif\" (Relink File Extension), assets?: [ids], missingOnly?: bool (default true with `dir`)} → {relinked, notFound: [names], failed: [{name, error}: found files that couldn't be loaded, their graphics left as they were]}; like links.relink, layer options of graphics relinked to a flat raster are cleared, and the whole relink fails when a placement can't be reached",
             has_doc,
             relink_folder
         ),
@@ -615,6 +617,40 @@ struct Shown<'a> {
     parent_xf: Affine,
 }
 
+/// The frame whose text lays out the anchored object `k` of a composed story, and its origin
+/// there; `None` when the object is overset.
+fn laid_out_in(cs: &designcraft_compose::ComposedStory, k: usize) -> Option<(ItemId, Point)> {
+    cs.frames.iter().find_map(|ft| ft.objects.iter().find(|p| p.index == k).map(|p| (ft.frame, p.origin)))
+}
+
+/// The frame laying out the anchored object (or the object inside one) `id` of a story; `None` for
+/// an item no story holds as an anchored object, and when overset.
+fn anchored_host(d: &Document, cache: &Cache, id: ItemId) -> Option<ItemId> {
+    d.stories.values().find_map(|st| {
+        let k = st.objects.iter().position(|o| {
+            let mut found = false;
+            o.item.walk(&mut |i| found |= i.id == id);
+            found
+        })?;
+        laid_out_in(&cache.get(d, st.id, None), k).map(|(host, _)| host)
+    })
+}
+
+/// The page frame `id` shows on: its spread's page, or for a frame anchored in a story the page
+/// of the frame laying it out, through any number of anchored hosts. `None` when an anchored
+/// host is overset.
+fn page_of_frame(d: &Document, cache: &Cache, id: ItemId) -> Option<usize> {
+    let mut id = id;
+    // Anchoring can't loop; the limit only bounds a damaged document.
+    for _ in 0..64 {
+        if let Some(page) = d.page_of_item(id) {
+            return Some(page);
+        }
+        id = anchored_host(d, cache, id)?;
+    }
+    None
+}
+
 /// Where an asset shows: frames on spreads (see [`uses`]) and anchored or inline objects, whose
 /// page and position come from the frame their story lays them out in.
 fn shown<'a>(d: &'a Document, cache: &Cache, aid: AssetId) -> Vec<Shown<'a>> {
@@ -644,13 +680,13 @@ fn shown<'a>(d: &'a Document, cache: &Cache, aid: AssetId) -> Vec<Shown<'a>> {
                 continue;
             }
             let cs = composed.get_or_insert_with(|| cache.get(d, st.id, None));
-            let placed = cs.frames.iter().find_map(|ft| ft.objects.iter().find(|p| p.index == k).map(|p| (ft.frame, p.origin)));
+            let placed = laid_out_in(cs, k);
             // Overset: no page; the resolution of the object as it would show.
             let (page, xf) = match placed {
                 Some((fid, origin)) => {
                     let frame_xf =
                         d.find(fid).map_or(Affine::IDENTITY, |loc| d.parent_xf(&loc)) * d.item(fid).map_or(Affine::IDENTITY, |i| d.text_xf(i));
-                    (d.page_of_item(fid), frame_xf * Affine::translate(origin.to_vec2()))
+                    (page_of_frame(d, cache, fid), frame_xf * Affine::translate(origin.to_vec2()))
                 }
                 None => (None, Affine::IDENTITY),
             };
@@ -783,7 +819,14 @@ fn list(
         if stopped() {
             return None;
         }
-        let uses: Vec<Value> = st.frames.iter().map(|id| json!({"id": id.0, "page": d.page_of_item(*id).map(|p| d.page_name(p))})).collect();
+        let uses: Vec<Value> = st
+            .frames
+            .iter()
+            .map(|id| {
+                let page = page_of_frame(d, cache, *id);
+                json!({"id": id.0, "page": page.map(|p| d.page_name(p)), "pageIndex": page})
+            })
+            .collect();
         let why = refused(&l.path, document).map(|r| r.to_string());
         let status = match checks.as_deref_mut() {
             Some(checks) => text_status(l, checks, document),
@@ -817,7 +860,7 @@ fn list(
                         (shown_w > 0.0).then(|| (pw as f64 / (shown_w / 72.0)).round())
                     })();
                     let page = u.page.map(|p| d.page_name(p));
-                    let mut out = json!({"id": it.id.0, "page": page, "ppi": ppi});
+                    let mut out = json!({"id": it.id.0, "page": page, "pageIndex": u.page, "ppi": ppi});
                     // InDesign's Object Layer Options when this placement overrides the file's
                     // layer visibility: each layer, as listed, and whether the placement shows it.
                     if let Content::Graphic(g) = &it.content
@@ -837,6 +880,7 @@ fn list(
                 })
                 .collect();
             let pdf_crop = (a.mime == "application/pdf").then(|| a.pdf_crop.name());
+            let pdf_page = (a.mime == "application/pdf").then_some(a.page + 1);
             let why = a.link.as_deref().and_then(|l| refused(l, document)).map(|r| r.to_string());
             let status = match images.as_deref_mut() {
                 Some(images) => {
@@ -854,7 +898,7 @@ fn list(
                 Storage::Linked => "linked",
                 Storage::Embedded => "embedded",
             };
-            Some(json!({"asset": a.id.0, "name": a.name, "path": a.link, "storage": storage, "status": status, "refused": why, "pixels": a.pixels, "pdfCrop": pdf_crop, "uses": uses}))
+            Some(json!({"asset": a.id.0, "name": a.name, "path": a.link, "storage": storage, "status": status, "refused": why, "pixels": a.pixels, "pdfCrop": pdf_crop, "pdfPage": pdf_page, "uses": uses}))
         })
         .chain(texts)
         .collect()
@@ -923,7 +967,8 @@ fn reload_capped(path: impl AsRef<Path>, cap: u64) -> Result<(Vec<u8>, (u32, u32
     if designcraft_render::is_pdf(&b) {
         designcraft_render::check_pdf_input_size(b.len()).map_err(|e| bad("links", format!("{}: {e}", path.display())))?;
     }
-    let px = designcraft_render::image_size(&b).ok_or_else(|| bad("links", format!("{}: unsupported or corrupt image", path.display())))?;
+    let px = designcraft_render::image_size(&b)
+        .ok_or_else(|| bad("links", format!("{}: {}", path.display(), designcraft_render::unreadable_reason(&b))))?;
     Ok((b, px))
 }
 
@@ -953,7 +998,8 @@ fn relinked_bytes(a: &designcraft_doc::Asset, name: &str, bytes: Vec<u8>) -> Res
     if designcraft_render::is_pdf(&bytes) {
         designcraft_render::check_pdf_input_size(bytes.len()).map_err(|e| bad("links", format!("{name}: {e}")))?;
     }
-    let px = designcraft_render::image_size(&bytes).ok_or_else(|| bad("links", format!("{name}: unsupported or corrupt image")))?;
+    let px =
+        designcraft_render::image_size(&bytes).ok_or_else(|| bad("links", format!("{name}: {}", designcraft_render::unreadable_reason(&bytes))))?;
     let mut a = relinked_from(a, &bytes, px, name, false)?;
     let same = a.link.as_deref().is_some_and(|old| link_file_name(old).eq_ignore_ascii_case(name));
     if !same {
@@ -976,6 +1022,15 @@ fn relinked_bytes(a: &designcraft_doc::Asset, name: &str, bytes: Vec<u8>) -> Res
 /// The file name at the end of a link (either kind of separator).
 fn link_file_name(link: &str) -> &str {
     link.rsplit(['/', '\\']).next().unwrap_or(link)
+}
+
+/// The file name at the end of a stored link, for finding it in a folder. A link stored as a
+/// Windows path (`C:\Art\fig.eps`, `\\server\share\fig.eps`) names its file after the last `\`
+/// on any platform; elsewhere on Unix a `\` is part of the file name.
+fn stored_file_name(link: &str) -> &str {
+    let b = link.as_bytes();
+    let windows = cfg!(windows) || link.starts_with("\\\\") || matches!(b, [d, b':', ..] if d.is_ascii_alphabetic());
+    if windows { link_file_name(link) } else { link.rsplit('/').next().unwrap_or(link) }
 }
 
 /// `a` with a new file's type, page and pixel size (`px`), its PDF crop found on the new bytes
@@ -1090,8 +1145,12 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
         {
             continue;
         }
-        let old = std::path::PathBuf::from(a.link.clone().unwrap_or_else(|| a.name.clone()));
-        let mut name = old.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_else(|| a.name.clone().into());
+        // Only a link is a stored path; a graphic without one is looked for by its own name.
+        let stored = match a.link.as_deref() {
+            Some(link) => stored_file_name(link),
+            None => Path::new(&a.name).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(&a.name),
+        };
+        let mut name: std::ffi::OsString = if stored.is_empty() { a.name.clone().into() } else { stored.into() };
         if let Some(e) = &ext {
             name = std::path::Path::new(&name).with_extension(e).into_os_string();
         }
@@ -1121,10 +1180,18 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
     }
     // Load every replacement before committing any of them: a bad file must not leave an
     // unrecorded partial edit. Successful batches commit once and have one undo step.
+    // A file that can't be loaded is skipped and reported; the others still relink.
     let mut fresh = Vec::new();
+    let mut failed = Vec::new();
     for (aid, path) in todo {
         let a = d.assets.get(&aid).ok_or_else(|| bad("links.relinkFolder", "no such graphic"))?;
-        fresh.push((aid, relinked_asset(a, &path, document, false)?));
+        match relinked_asset(a, &path, document, false) {
+            Ok(asset) => fresh.push((aid, asset)),
+            Err(e) => {
+                let name = path.file_name().map_or_else(|| a.name.clone(), |n| n.to_string_lossy().to_string());
+                failed.push(json!({"name": name, "error": e.to_string()}));
+            }
+        }
     }
     let n = fresh.len();
     if n > 0 {
@@ -1146,7 +1213,7 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
         images.clear();
         designcraft_doc::asset_data::links_changed();
     }
-    Ok(json!({"relinked": n, "notFound": not_found}))
+    Ok(json!({"relinked": n, "notFound": not_found, "failed": failed}))
 }
 
 /// The most files one `links.relinkFiles` takes (a Links folder is rarely more than a few hundred).
@@ -1536,20 +1603,98 @@ mod relink_folder_tests {
     #[test]
     fn folder_relink_failure_keeps_document_and_history() {
         let (mut s, dir) = two_missing_links("atomic");
+        std::fs::write(dir.join("new/a.svg"), b"not an image").unwrap();
         std::fs::write(dir.join("new/b.svg"), b"not an image").unwrap();
         let st = s.doc().unwrap();
         let before = st.doc.clone();
         let revision = st.revision;
         let undo = st.history.undo.len();
-        let journal = s.journal.len();
-        let err = s.execute("links.relinkFolder", &json!({"dir": dir.join("new").to_string_lossy()})).unwrap_err();
-        assert!(err.to_string().contains("unsupported or corrupt image"), "{err}");
+        let r = s.execute("links.relinkFolder", &json!({"dir": dir.join("new").to_string_lossy()})).unwrap();
+        assert_eq!(r["relinked"], 0);
+        assert_eq!(r["failed"].as_array().unwrap().len(), 2);
         let st = s.doc().unwrap();
-        assert!(Arc::ptr_eq(&st.doc, &before), "a failed batch must not leave its first link changed");
+        assert!(Arc::ptr_eq(&st.doc, &before), "a batch that loads nothing must not edit the document");
         assert_eq!(st.revision, revision);
         assert_eq!(st.history.undo.len(), undo);
-        assert_eq!(s.journal.len(), journal);
         s.execute("frame.create", &json!({"rect": [0, 0, 20, 20]})).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Whether graphic `name` is still missing after a relink.
+    fn is_missing(s: &mut Session, name: &str) -> bool {
+        let st = s.doc().unwrap();
+        let a = st.doc.assets.values().find(|a| a.name == name).unwrap().clone();
+        let document = st.path.as_deref().map(std::path::Path::new);
+        super::image_status(&a, document, &mut super::ImageChecks::new(), None).0 == "missing"
+    }
+
+    #[test]
+    fn folder_relink_finds_files_for_windows_and_server_paths() {
+        let (mut s, dir) = two_missing_links("winpath");
+        {
+            let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            for a in d.assets.values_mut() {
+                let a = Arc::make_mut(a);
+                a.link = Some(if a.name == "a.svg" { r"C:\Art\a.svg".into() } else { r"\\srv\share\Art\b.svg".into() });
+            }
+        }
+        assert!(is_missing(&mut s, "a.svg") && is_missing(&mut s, "b.svg"));
+        let r = s.execute("links.relinkFolder", &json!({"dir": dir.join("new").to_string_lossy()})).unwrap();
+        assert_eq!(r["relinked"], 2, "{r}");
+        assert!(!is_missing(&mut s, "a.svg") && !is_missing(&mut s, "b.svg"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// On Unix a `\` in a link that isn't a Windows path is part of its file name.
+    #[cfg(unix)]
+    #[test]
+    fn folder_relink_keeps_a_backslash_in_a_unix_file_name() {
+        let (mut s, dir) = two_missing_links("unixbs");
+        {
+            let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            for a in d.assets.values_mut() {
+                let a = Arc::make_mut(a);
+                if a.name == "b.svg" {
+                    a.link = Some(r"/art/x\b.svg".into());
+                }
+            }
+        }
+        let r = s.execute("links.relinkFolder", &json!({"dir": dir.join("new").to_string_lossy(), "missingOnly": false})).unwrap();
+        assert_eq!(r["relinked"], 1, "only a.svg has its file in the folder: {r}");
+        assert!(is_missing(&mut s, "b.svg"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A graphic without a link is looked for by its whole name, not one cut at a `\`.
+    #[cfg(unix)]
+    #[test]
+    fn folder_relink_does_not_read_an_unlinked_name_as_a_path() {
+        let (mut s, dir) = two_missing_links("unlinked");
+        {
+            let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            for a in d.assets.values_mut() {
+                let a = Arc::make_mut(a);
+                if a.name == "b.svg" {
+                    a.link = None;
+                    a.name = r"x:art\b.svg".into();
+                }
+            }
+        }
+        let r = s.execute("links.relinkFolder", &json!({"dir": dir.join("new").to_string_lossy(), "missingOnly": false})).unwrap();
+        assert_eq!(r["relinked"], 1, "only a.svg has its file in the folder: {r}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn folder_relink_skips_a_file_that_cannot_be_loaded() {
+        let (mut s, dir) = two_missing_links("skipbad");
+        std::fs::write(dir.join("new/b.svg"), b"not an image").unwrap();
+        let r = s.execute("links.relinkFolder", &json!({"dir": dir.join("new").to_string_lossy()})).unwrap();
+        assert_eq!(r["relinked"], 1, "{r}");
+        let failed: Vec<&str> = r["failed"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
+        assert_eq!(failed, ["b.svg"]);
+        assert!(!is_missing(&mut s, "a.svg"));
+        assert!(is_missing(&mut s, "b.svg"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

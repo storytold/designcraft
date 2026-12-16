@@ -75,6 +75,7 @@ impl<'r> Importer<'r> {
         it.hidden = model_item.hidden();
         it.overrides = model_item.overridden_page_item().and_then(|s| self.item_ids.get(s)).copied().filter(|i| self.is_parent_item(*i));
         it.nonprinting = model_item.nonprinting();
+        it.graphic_type = tag != "Group" && e.get("ContentType") == Some("GraphicType");
         it.object_style = model_item
             .applied_object_style()
             .map(|r| {
@@ -152,7 +153,7 @@ impl<'r> Importer<'r> {
             if let Some(m) = settings.blend_mode.as_deref() {
                 it.blend = names::blend_in(m);
             }
-            self.effects_from_model(&settings, &mut it.effects);
+            self.effects_from_model(&settings, &t, &mut it.effects);
         }
         // Text wrap.
         if let Some(w) = self.with_style(e, "TextWrapPreference") {
