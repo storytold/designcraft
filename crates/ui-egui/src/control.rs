@@ -499,11 +499,17 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                     Err(e) => return err(e),
                 },
                 "contactSheet" => crate::dialogs::contact_sheet_dialog(app, fields),
+                "printBooklet" => crate::dialogs::print_booklet_dialog(app, fields),
                 "applyParent" => crate::dialogs::apply_parent_dialog(app, fields),
                 "fittingOptions" => {
                     let mut d = crate::dialogs::Dialog::new(id, fields);
                     d.unit = app.session.active().map_or(designcraft_geom::Unit::Picas, |s| s.doc.settings.horizontal_units);
                     d.vertical_unit = Some(d.unit);
+                    d
+                }
+                "deleteObjectStyle" => {
+                    let mut d = crate::dialogs::Dialog::new(id, fields);
+                    d.fields.insert("doc".into(), crate::object_style_dialog::document_key(app));
                     d
                 }
                 _ => crate::dialogs::Dialog::new(id, fields),
@@ -622,12 +628,14 @@ mod automation_contract_tests {
         let history = app.session.doc().unwrap().history.undo.len();
         app.session.begin_interaction("Style Options").unwrap();
         app.session.preview("style.paragraph.edit", json!({"name":designcraft_doc::BASIC_PARAGRAPH,"chars":{"size":24}})).unwrap();
-        app.ui.dialog = Some(crate::dialogs::Dialog::new(
+        let mut d = crate::dialogs::Dialog::new(
             "paragraphStyleOptions",
             json!({
                 "name":designcraft_doc::BASIC_PARAGRAPH,"preview":true,"_previewed":{"chars":{"size":24}}
             }),
-        ));
+        );
+        crate::dialogs::record_preview_owner(&app, &mut d);
+        app.ui.dialog = Some(d);
         assert_ne!(app.session.doc().unwrap().doc, before);
         let response = call(&mut app, &ctx, "ui.dialog.open", json!({"id":"characterStyleOptions","fields":{"new":true}}));
         assert_eq!(response["ok"], true);

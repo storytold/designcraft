@@ -349,7 +349,13 @@ impl Tool for EyedropperTool {
             let p = cx.layout.to_spread(sr, ev.pos);
             return vec![Action::Exec("type.pickUpFormat".into(), json!({"frame": id.0, "point": [p.x, p.y]}))];
         }
-        vec![Action::Exec("object.matchAttributes".into(), json!({"from": id.0}))]
+        // With text selected, the text takes the object's fill colour, or its stroke colour when
+        // the Stroke box is in front.
+        let mut p = json!({"from": id.0});
+        if cx.stroke_in_front {
+            p["target"] = json!("stroke");
+        }
+        vec![Action::Exec("object.matchAttributes".into(), p)]
     }
     fn cursor(&self, _cx: &ToolContext, _p: Point, _m: Mods) -> Cursor {
         Cursor::Eyedropper

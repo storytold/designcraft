@@ -6,6 +6,9 @@ impl DesignApp {
         if let Some(r) = menus::run_ui(self, id, &params) {
             return r;
         }
+        if dialogs::runs_history(id, &params) {
+            dialogs::end_preview_before_history(self, id);
+        }
         // Only user-initiated runs touch the system clipboard, never the control channel's.
         let system_clipboard = !self.in_control && !self.control_input_frame.load(std::sync::atomic::Ordering::Relaxed);
         let mut params = if system_clipboard {
@@ -48,6 +51,28 @@ impl DesignApp {
             if matches!(id, "file.save" | "file.saveAs") {
                 self.settle_pdf_export_name();
             }
+        }
+        // The file was written, but the Book could not record its table of contents as current.
+        if let Ok(v) = &r
+            && let Some(warning) = v.get("bookTocWarning").and_then(Value::as_str)
+        {
+            let file = self.session.active().map(|st| st.doc.title.clone()).unwrap_or_default();
+            if self.quitting.is_none() {
+                self.show_warnings("Book Table of Contents", &file, &json!({"warnings": [warning]}));
+            } else {
+                self.status(format!("{file}: {warning}"));
+            }
+        }
+        if matches!(id, "toc.generate" | "toc.update") && r.as_ref().is_ok_and(|v| v["pendingSave"] == true) {
+            let page = self.session.active().and_then(|st| {
+                let toc = st.doc.tocs.iter().find(|t| t.scope == designcraft_doc::TocScope::EntireBook)?;
+                let frame = st.doc.story(toc.story)?.frames.first()?;
+                st.doc.page_of_item(*frame)
+            });
+            if let Some(page) = page {
+                canvas::go_to_page(self, page);
+            }
+            self.ui.status.clear();
         }
         match &r {
             Err(e) => self.status(e.clone()),
@@ -110,8 +135,11 @@ impl DesignApp {
             let was_find = self.ui.dialog.as_ref().is_some_and(|d| d.id == "findChange");
             match r {
                 UiRequest::Dialog { id, params } if id == "colorTheme" => dialogs::open_color_theme(self, params),
-                UiRequest::Dialog { id, params } if id == "frameSize" => self.ui.dialog = Some(dialogs::frame_size_dialog(self, params)),
-                UiRequest::Dialog { id, params } => self.ui.dialog = Some(dialogs::Dialog::new(&id, params)),
+                UiRequest::Dialog { id, params } if id == "frameSize" => {
+                    let d = dialogs::frame_size_dialog(self, params);
+                    dialogs::replace_dialog(self, d);
+                }
+                UiRequest::Dialog { id, params } => dialogs::replace_dialog(self, dialogs::Dialog::new(&id, params)),
                 UiRequest::View { params } => canvas::apply_view_request(self, &params),
                 UiRequest::Pick { purpose, params } => {
                     let _ = params;
