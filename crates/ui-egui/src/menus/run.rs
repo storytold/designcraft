@@ -1107,6 +1107,13 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             };
             run_ui(app, "window.panel", &json!({"panel": panel})).unwrap_or(Ok(Value::Null))
         }
+        "window.specialCharactersView" => match crate::panels::special_characters::view_is_grid(p) {
+            Some(grid) => {
+                app.ui.special_characters_grid = grid;
+                Ok(Value::Null)
+            }
+            None => Err("`view` must be \"list\" or \"grid\"".into()),
+        },
         "app.insertCurrentPageNumber" => app.run("text.insert", json!({"text": "\u{e000}", "raw": true})),
         "app.insertIndentToHere" => app.run("text.insert", json!({"text": designcraft_doc::INDENT_HERE.to_string(), "raw": true})),
         "app.insertEmSpace" | "app.insertEnSpace" => {

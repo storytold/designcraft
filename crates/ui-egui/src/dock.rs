@@ -80,10 +80,10 @@ pub fn panel_titles(app: &DesignApp) -> Vec<(String, String)> {
     all_panels().filter_map(|(id, _, _)| panel_title(app, id).map(|title| ((*id).to_owned(), title))).collect()
 }
 
-/// Panels that lay out their own scrolling parts (the Pages panel: parents, pages, footer; the Story Editor, whose text
-/// scrolls inside it).
+/// Panels that lay out their own scrolling parts (the Pages panel: parents, pages, footer; the Special Characters panel:
+/// the characters over a footer; the Story Editor, whose text scrolls inside it).
 pub fn scrolls_itself(id: &str) -> bool {
-    matches!(id, "pages" | crate::story_editor::PANEL)
+    matches!(id, "pages" | "specialCharacters" | crate::story_editor::PANEL)
 }
 
 /// The contents of an icon-column panel.

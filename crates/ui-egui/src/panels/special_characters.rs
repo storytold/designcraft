@@ -15,6 +15,39 @@ use crate::theme::Tokens;
 /// The side of a grid cell, and of the sample in a list row.
 const CELL: f32 = 36.0;
 const ROW: f32 = 40.0;
+/// The height kept under the characters for the info line, the hint and the room below them.
+const FOOTER: f32 = 56.0;
+
+/// The command that switches the view: `{view: "list" | "grid"}`. The panel menu's rows run it.
+pub const VIEW_COMMAND: &str = "window.specialCharactersView";
+
+/// The panel menu's rows: List and Grid, as commands on the framework's board.
+pub fn menu_rows() -> Vec<craft_ui_widgets::menu::PanelRow> {
+    use craft_keymap::CommandRef;
+    use craft_ui_widgets::menu::PanelRow;
+    ["list", "grid"].map(|view| PanelRow::Command(CommandRef::with_params(VIEW_COMMAND, json!({ "view": view })))).into()
+}
+
+/// The command definitions for the board, labelled in `lang`, and which of them is checked: the current view.
+pub fn view_defs(lang: &str) -> Vec<craft_keymap::CommandDef> {
+    use craft_keymap::{CommandDef, CommandKind, CommandRef, Dispatch, Scope};
+    [("list", "List"), ("grid", "Grid")]
+        .map(|(view, label)| {
+            CommandDef::new(CommandRef::with_params(VIEW_COMMAND, json!({ "view": view })), crate::i18n::tr(lang, label), Scope::app())
+                .with_kind(CommandKind::Radio { group: Some("specialCharactersView".into()) })
+                .with_dispatch(Dispatch::App)
+        })
+        .into()
+}
+
+/// The view a fired command asks for, as the `grid` flag.
+pub fn view_is_grid(params: &serde_json::Value) -> Option<bool> {
+    match params.get("view").and_then(serde_json::Value::as_str)? {
+        "list" => Some(false),
+        "grid" => Some(true),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -217,7 +250,10 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let mut pass = Pass { selected: ui.data(|d| d.get_temp::<Option<char>>(id)).flatten(), insert: None };
     let entries = entries();
 
-    egui::ScrollArea::vertical().id_salt("special_characters_scroll").max_height(360.0).show(ui, |ui| {
+    // The characters fill the panel's height; the info line and the hint stay under them.
+    let room = ui.available_height();
+    let height = if room.is_finite() { (room - FOOTER).max(120.0) } else { 360.0 };
+    egui::ScrollArea::vertical().id_salt("special_characters_scroll").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
         for section in Section::ALL {
             let items: Vec<&Entry> = entries.iter().filter(|e| e.section == section).collect();
             ui.label(egui::RichText::new(crate::i18n::tr(&lang, section.title())).strong().color(t.text_strong));
@@ -247,20 +283,6 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     ui.data_mut(|d| d.insert_temp(id, pass.selected));
 }
 
-/// The rows of the panel's menu: List and Grid.
-pub fn panel_menu(app: &mut DesignApp, ui: &mut egui::Ui) {
-    use craft_ui_widgets::contract::{Props as _, Show as _};
-    use craft_ui_widgets::menu::MenuItem;
-
-    let lang = app.ui.language.clone();
-    for (name, grid) in [("List", false), ("Grid", true)] {
-        let on = app.ui.special_characters_grid == grid;
-        if MenuItem::new(crate::i18n::tr(&lang, name).to_owned()).id_salt(name).check(on).show(ui).ran {
-            app.ui.special_characters_grid = grid;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,7 +293,11 @@ mod tests {
         let listed: Vec<char> = entries().iter().map(|e| e.ch).collect();
         for c in (0..0x3100u32).chain(0xE000..0xE020).filter_map(char::from_u32) {
             if let Some(kind) = designcraft_compose::hidden::mark_for(c) {
-                assert!(listed.contains(&c) || kind == MarkKind::StoryEnd, "U+{:04X} ({kind:?}) is not in the Special Characters panel", c as u32);
+                assert!(
+                    listed.contains(&c) || matches!(kind, MarkKind::StoryEnd | MarkKind::Tint),
+                    "U+{:04X} ({kind:?}) is not in the Special Characters panel",
+                    c as u32
+                );
             }
         }
     }
