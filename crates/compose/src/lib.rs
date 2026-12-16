@@ -946,11 +946,7 @@ pub fn exclusion(doc: &Document, other: &Item, xf: Affine, inv: Affine, left_pag
 pub fn graphic_exclusion(doc: &Document, it: &Item, xf: Affine, inv: Affine, left_page: bool) -> Option<Exclusion> {
     let g = it.graphic()?;
     let shown = g.shown_bounds(it.inner_bounds())?;
-    // A custom boundary of a graphic is in the graphic's own space (InDesign stores it there).
-    let mut wrap = std::borrow::Cow::Borrowed(&g.wrap);
-    if let Some(path) = &g.wrap.path {
-        wrap.to_mut().path = Some(path.transformed(g.xf));
-    }
+    let wrap = graphic_wrap_in_frame(g);
     let e = wrap_exclusion(&wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &wrap)), xf, inv, left_page);
     Some(nothing_visible_wraps_nothing(doc, it, &wrap, e))
 }
@@ -976,7 +972,18 @@ pub fn graphic_wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Ve
     }
     let Some(shown) = g.shown_bounds(it.inner_bounds()) else { return Vec::new() };
     let xf = parent * it.xf;
-    ring_points(wrap_boundary_rings(doc, it, &g.wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &g.wrap)), xf))
+    let wrap = graphic_wrap_in_frame(g);
+    ring_points(wrap_boundary_rings(doc, it, &wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &wrap)), xf))
+}
+
+/// The wrap of graphic `g`, its custom boundary moved from the graphic's own space (InDesign
+/// stores it there) into the frame's inner space.
+fn graphic_wrap_in_frame(g: &designcraft_doc::Graphic) -> std::borrow::Cow<'_, designcraft_doc::TextWrap> {
+    let mut wrap = std::borrow::Cow::Borrowed(&g.wrap);
+    if let Some(path) = &g.wrap.path {
+        wrap.to_mut().path = Some(path.transformed(g.xf));
+    }
+    wrap
 }
 
 /// The outline a text wrap of `it` follows, as a path to edit in the wrap's own space: the item's
