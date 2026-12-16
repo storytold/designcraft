@@ -22,7 +22,7 @@ craft-ui-shell = { workspace = true }
 craft-behavior = { workspace = true }
 craft-ui-panels = { workspace = true }
 craft-window-sdk = { workspace = true }
-craft-keymap = { workspace = true }
+craft-keymap = { workspace = true, features = ["egui"] }
 # The Keyboard Shortcuts dialog (craft_menu::shortcuts), on the desktop and in the browser.
 craft-menu = { workspace = true }
 craft-file-formats = { workspace = true }
@@ -45,6 +45,8 @@ egui_extras = { workspace = true }
 web-time = { workspace = true }
 # Unicode bidi classes are used only to bypass the label cache for ordinary LTR text.
 unicode-bidi = { workspace = true }
+# Names of characters for the Glyphs panel.
+unicode_names2 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }

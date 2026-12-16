@@ -317,6 +317,9 @@ pub struct Line {
     /// The drop cap a paragraph's first line starts with (its first glyphs, set down to a later
     /// line's baseline).
     pub drop_cap: Option<DropCapBox>,
+    /// Centred or right-aligned but too wide for its measure, so it starts at the measure's start
+    /// and runs out past the end instead of past the start.
+    pub pinned_to_start: bool,
     /// How far the line's text is moved in for a drop cap beside it, the drop cap's own line
     /// included; 0 for every other line.
     pub cap_indent: f64,
@@ -1003,7 +1006,7 @@ pub fn graphic_exclusion(doc: &Document, it: &Item, xf: Affine, inv: Affine, lef
     // A custom boundary of a graphic is in the graphic's own space (InDesign stores it there).
     let mut wrap = std::borrow::Cow::Borrowed(&g.wrap);
     if let Some(path) = &g.wrap.path {
-        wrap.to_mut().path = Some(path.transformed(g.xf));
+        wrap.to_mut().path = Some(Box::new(path.transformed(g.xf)));
     }
     let e = wrap_exclusion(&wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &wrap)), xf, inv, left_page);
     Some(nothing_visible_wraps_nothing(doc, it, &wrap, e))
@@ -1264,9 +1267,9 @@ impl Outline {
 
 /// The outline a contour wrap of `kind` around frame `it` follows. Bounding Box follows the part
 /// of the placed graphic the frame shows; Same As Clipping follows the graphic's clipping path
-/// when it has one; Alpha Channel and Detect Edges follow the image's traced outline when the
-/// engine has traced one, within the graphic's clipping path too; image paths follow the frame's
-/// path (as other frames do).
+/// when it has one; Alpha Channel, Detect Edges and Image Path follow the outline the engine
+/// read from the image when it has read one, within the graphic's clipping path too; otherwise
+/// the frame's path (as other frames do).
 fn contour_path(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap) -> Outline {
     let frame = designcraft_geom::corners::apply(&it.path, &it.corners);
     let kind = wrap.contour;
@@ -3238,7 +3241,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             // An overfull centred line hangs left of its slot only at the column's edge, not onto a drop cap or wrap.
             let beside = beside_cap.filter(|dc| line_no < dc.lines && col_first_line == 0).map(|dc| dc.indent());
             let hang_left = beside.is_none() && x0 <= col.x0;
-            let (mut placed, end_x, ratio) =
+            let (mut placed, end_x, ratio, pinned_to_start) =
                 layout_line(glyphs, s, e, b.hyphen, lx0, lx1, col.x0, pp, spacing, ends_para, forced_mid, f.left_page, hang_left, bidi_info);
             let end_x = if line_no == 0 && s == 0 { align_label(&mut placed, label_aligned, label_tab, list_align, end_x) } else { end_x };
             // Warichu runs before ruby so a reading is placed over the stacked note, and before
@@ -3302,6 +3305,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 hj: hj_severity(ratio, pp.word_space_min, pp.word_space_max),
                 keep_violation: false,
                 drop_cap: drop_box,
+                pinned_to_start,
                 cap_indent: beside.unwrap_or(0.0),
             });
             let placed_notes = !line_notes.is_empty();
@@ -6256,7 +6260,20 @@ fn word_space_ratio(line: &[Glyph], add: &[f64], spaces: &[usize]) -> f64 {
     if ratio_n > 0 { ratio_sum / ratio_n as f64 } else { 1.0 }
 }
 
-/// Position glyphs `s..e` within `[x0, x1]`; returns (glyphs, end x, word-space ratio).
+/// Where a squeezed last line of `width` sits in a measure that may still be too narrow: the
+/// offset from the measure's start and whether it is set from that start though its alignment
+/// would put it elsewhere. A centred line hangs out on both sides like one with nothing to
+/// squeeze; a right-aligned one, or a centred one that can't hang left, starts at the measure's
+/// start.
+fn squeezed_placement(measure: f64, width: f64, last_align: Align, hang_left: bool) -> (f64, bool) {
+    if last_align == Align::Center && hang_left {
+        return (((measure - width) / 2.0).min(0.0), false);
+    }
+    (0.0, width > measure && matches!(last_align, Align::Center | Align::Right))
+}
+
+/// Position glyphs `s..e` within `[x0, x1]`; returns (glyphs, end x, word-space ratio, whether the
+/// line is set from the start of its measure though its alignment would put it elsewhere).
 ///
 /// Justified lines distribute the difference to the measure in priority order: word spaces up to
 /// their limit, then letter spacing, then glyph scaling, and anything left over to the word spaces
@@ -6277,7 +6294,7 @@ fn layout_line(
     left_page: bool,
     hang_left: bool,
     bidi_info: &unicode_bidi::BidiInfo<'_>,
-) -> (Vec<PlacedGlyph>, f64, f64) {
+) -> (Vec<PlacedGlyph>, f64, f64, bool) {
     let mut line: Vec<Glyph> = glyphs[s..e.max(s)].to_vec();
     mojikumi::edges(&mut line);
     let reference = line.iter().max_by(|a, b| a.size.total_cmp(&b.size)).cloned();
@@ -6337,6 +6354,7 @@ fn layout_line(
     let mut add = vec![0.0; line.len()];
     let mut scale = vec![1.0; line.len()];
     let mut offset = 0.0;
+    let mut pinned = false;
     // Kashidas: in justified Arabic, the joins of words take the extra length first.
     let kashidas = if justify_this { allocate_kashidas(&line, &mut add, pp, seg, &mut extra) } else { Vec::new() };
     if (justify_this || squeeze_last) && (extra >= 0.0 || !sp.push_out_only()) {
@@ -6347,11 +6365,9 @@ fn layout_line(
         let (seg_line, seg_add, seg_scale) =
             (line.get(seg..).unwrap_or(&[]), add.get_mut(seg..).unwrap_or(&mut []), scale.get_mut(seg..).unwrap_or(&mut []));
         distribute(seg_line, &rebased, extra, sp, seg_add, seg_scale);
-        // A squeezed centred line still wider than the measure is centred on it too, hanging out
-        // on both sides like one with nothing to squeeze.
-        if squeeze_last && last_align == Align::Center && hang_left {
+        if squeeze_last {
             let width: f64 = line.iter().zip(&add).zip(&scale).map(|((g, a), k)| g.adv * k + a).sum();
-            offset = ((measure - width) / 2.0).min(0.0);
+            (offset, pinned) = squeezed_placement(measure, width, last_align, hang_left);
         }
     } else if justify_this && spaces.is_empty() && line.len() > seg + 1 && !last && extra < 0.0 {
         // An overfull single word shrinks only as far as the minimum letter spacing and glyph scaling allow.
@@ -6397,6 +6413,7 @@ fn layout_line(
         // centres it, hanging out on both sides.
         if offset < 0.0 && !(last_align == Align::Center && hang_left) {
             offset = 0.0;
+            pinned = true;
         }
     }
     let ratio = word_space_ratio(&line, &add, &spaces);
@@ -6440,7 +6457,7 @@ fn layout_line(
         }
     }
     append_kashidas(&line, &mut out, kashidas);
-    (out, x, ratio)
+    (out, x, ratio, pinned)
 }
 
 /// Whether the paragraph's lines run right to left: a World-Ready right-to-left paragraph. A
@@ -7243,21 +7260,12 @@ fn hyphenation_points(
     let mut token: Option<(usize, usize, bool)> = None;
     let mut i = 0;
     while i < glyphs.len() {
-        if !glyphs[i].is_letter() || glyphs[i].len == 0 {
+        let item = |k: usize| glyphs.get(k).map(|g| (g.ch, g.len == 0, g.no_break));
+        let Some(j) = hyphen::word_end(i, item) else {
             i += 1;
             continue;
-        }
-        let mut j = i;
-        while j < glyphs.len() && (glyphs[j].is_letter() || glyphs[j].len == 0 || glyphs[j].ch == shape::SOFT_HYPHEN) && !glyphs[j].no_break {
-            j += 1;
-        }
-        // A no-break letter can't start a hyphenatable word.
-        if j == i {
-            i += 1;
-            continue;
-        }
-        // A discretionary hyphen in a word (or right before it) replaces automatic hyphenation.
-        let discretionary = glyphs[i..j].iter().any(|g| g.ch == shape::SOFT_HYPHEN) || (i > 0 && glyphs[i - 1].ch == shape::SOFT_HYPHEN);
+        };
+        let discretionary = hyphen::discretionary(i, j, item);
         let (a, b) = (glyphs[i].byte, glyphs[i..j].iter().map(|g| g.byte + g.len).max().unwrap_or(glyphs[i].byte));
         if !discretionary && b > a && b <= text.len() && text.is_char_boundary(a) && text.is_char_boundary(b) {
             let word = &text[a..b];
@@ -7268,8 +7276,7 @@ fn hyphenation_points(
             let keep = match token {
                 Some((start, end, keep)) if start <= a && b <= end => keep,
                 _ => {
-                    let start = text[..a].rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
-                    let end = text[b..].find(char::is_whitespace).map_or(text.len(), |i| b + i);
+                    let std::ops::Range { start, end } = hyphen::token_around(text, a..b);
                     let keep = hyphen::keep_whole(&text[start..end]);
                     token = Some((start, end, keep));
                     keep

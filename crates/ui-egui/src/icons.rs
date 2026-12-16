@@ -300,6 +300,13 @@ fn paint_tools(pen: &mut Pen, name: &str) -> bool {
         }
         "panel-effects" => pen.text(10.0, 10.0, "fx", 11.0),
         "panel-character" => pen.text(10.0, 10.5, "A", 15.0),
+        "panel-special-characters" => {
+            // A pilcrow over a baseline with a middle dot and a tab chevron: the marks the panel lists.
+            pen.text(7.0, 8.0, "\u{b6}", 13.0);
+            pen.fcircle(14.5, 7.0, 1.1);
+            pen.line(&[(3.5, 14.0), (6.5, 16.5), (3.5, 19.0)]);
+            pen.line(&[(9.0, 16.5), (17.0, 16.5)]);
+        }
         "panel-glyphs" => {
             // A 2×2 grid of cells with the top-left cell open, and a bold "A" in that corner.
             for (x0, y0, x1, y1) in [
@@ -352,6 +359,33 @@ fn paint_tools(pen: &mut Pen, name: &str) -> bool {
             pen.line(&[(3.0, 3.0), (3.0, 17.0)]);
             pen.frect(5.0, 5.0, 15.0, 9.0);
             pen.frect(5.0, 11.0, 11.0, 15.0);
+        }
+        // Distribute Objects by an edge or centre: two objects, a line through each at that edge.
+        "dist-top" | "dist-vcenter" | "dist-bottom" => {
+            let (a, b) = ((4.0, 8.0), (12.0, 16.0));
+            pen.frect(5.0, a.0, 15.0, a.1);
+            pen.frect(7.0, b.0, 13.0, b.1);
+            let at = |r: (f32, f32)| match name {
+                "dist-top" => r.0 - 1.5,
+                "dist-vcenter" => (r.0 + r.1) / 2.0,
+                _ => r.1 + 1.5,
+            };
+            for r in [a, b] {
+                pen.line(&[(2.0, at(r)), (18.0, at(r))]);
+            }
+        }
+        "dist-left" | "dist-hcenter" | "dist-right" => {
+            let (a, b) = ((4.0, 8.0), (12.0, 16.0));
+            pen.frect(a.0, 5.0, a.1, 15.0);
+            pen.frect(b.0, 7.0, b.1, 13.0);
+            let at = |r: (f32, f32)| match name {
+                "dist-left" => r.0 - 1.5,
+                "dist-hcenter" => (r.0 + r.1) / 2.0,
+                _ => r.1 + 1.5,
+            };
+            for r in [a, b] {
+                pen.line(&[(at(r), 2.0), (at(r), 18.0)]);
+            }
         }
         "objdistribute-h" => {
             pen.frect(2.5, 5.0, 6.0, 15.0);
@@ -1549,6 +1583,24 @@ mod tests {
             assert_ne!(*g, unknown, "{} falls back to the placeholder", names[k]);
             for (j, other) in glyphs.iter().enumerate().skip(k + 1) {
                 assert_ne!(g, other, "{} and {} draw alike", names[k], names[j]);
+            }
+        }
+    }
+
+    /// The six Distribute Objects glyphs (the Align panel and Properties › Align) are real drawings, each its own and
+    /// none an align glyph.
+    #[test]
+    fn distribute_edge_icons_are_distinct() {
+        let names = ["dist-top", "dist-vcenter", "dist-bottom", "dist-left", "dist-hcenter", "dist-right"];
+        let unknown = drawing("no-such-icon");
+        let glyphs: Vec<String> = names.iter().map(|n| drawing(n)).collect();
+        for (k, g) in glyphs.iter().enumerate() {
+            assert_ne!(*g, unknown, "{} falls back to the placeholder", names[k]);
+            for (j, other) in glyphs.iter().enumerate().skip(k + 1) {
+                assert_ne!(g, other, "{} and {} draw alike", names[k], names[j]);
+            }
+            for an in ["objalign-left", "objalign-hcenter", "objalign-right", "objalign-top", "objalign-vcenter", "objalign-bottom"] {
+                assert_ne!(*g, drawing(an), "{} draws like {an}", names[k]);
             }
         }
     }

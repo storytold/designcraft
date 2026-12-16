@@ -161,8 +161,9 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
 - **Estimate:** 25–40 h.
 
 ### 13. Hyphenation and spelling languages (T, L)
-- **Missing:** hyphenation patterns for every language but English, Spanish, Portuguese, Norwegian, Danish, Estonian, Greek, German (2006 reform), French, Italian, Dutch, Croatian and 11 Indic languages; spelling for
-  every language but English. InDesign ships dictionaries for ~40 languages.
+- **Missing:** hyphenation patterns for every language but English, Spanish, Portuguese, Norwegian, Danish, Estonian, Greek, German (2006 reform), French, Italian, Dutch, Croatian and 11 Indic languages; bundled spelling
+  dictionaries for every language but English (others are checked only with an installed Hunspell
+  dictionary, [spelling.md](spelling.md)). InDesign ships dictionaries for ~40 languages.
 - **Estimate:** 30–60 h (permissively licensed patterns exist for most; spelling word lists need
   licence review). **Doc:** [typography-parity.md](typography-parity.md)
 
@@ -175,8 +176,14 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
 ## Medium
 
 ### 15. Long documents in depth (F)
-- **Missing:** book-wide TOC and index; Table of Contents Styles and deeper production workflows.
-- **Present:** basic style synchronization, continuous book numbering and merged PDF export.
+- **Missing:** refresh involving other open Book chapters or more than one Entire Book TOC per book;
+  book-wide index; deeper production workflows.
+- **Present:** Current Document / Entire Book TOC scope with Book-ordered style collection,
+  a four-pass Book refresh using snapshots and existing numbering/reflow, active Generate/Update, and
+  on-demand freshness validation before Book PDF export. Direct TOC edits retain their fixed-layout
+  guard for direct/internal paths; active Generate/Update adopts one stable result for normal Save/Undo while other participants remain closed. Book-panel refresh requires all participants saved and closed. Basic style synchronization,
+  drag-and-drop Book manifest reordering with style-source identity preservation and an explicit
+  numbering-update reminder, continuous book numbering and merged PDF export.
   Chapter updates prepare the full batch and write only closed native chapters; IDML is a
   read-only source. Each file is atomic, but a later I/O failure can leave completed chapters;
   the error lists them. Cross-file transactional saving remains unavailable.

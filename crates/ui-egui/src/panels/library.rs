@@ -183,14 +183,20 @@ fn book_button(app: &DesignApp, ui: &mut egui::Ui, salt: &'static str, label: &s
     book_sdk_button(ui, id, label, label, false, None)
 }
 
+/// A row's Move Up (`"up"`) or Move Down (`"down"`) button, by the chapter's path and its place in the book (a
+/// chapter listed twice has two rows), so the focus can follow the chapter it moved.
+pub(super) fn book_move_id(book: &str, path: &str, index: usize, button: &str) -> egui::Id {
+    egui::Id::unique(("book_move", book, path, index, button))
+}
+
 fn book_row_name(language: &str, action: &str, path: &str, index: usize) -> String {
     format!("{}: {path} ({})", crate::i18n::tr(language, action), index + 1)
 }
 
-/// Update Numbering and Synchronize rewrite the book's chapters, so a chapter outside the book's
-/// folder -- a book from elsewhere can name a file of the user's own -- is asked about first, and
-/// the update runs with consent only once the user says so (#1597). A failure is shown, not
-/// dropped as it was.
+/// Update Numbering, Synchronize and Refresh Table of Contents rewrite the book's chapters, so a
+/// chapter outside the book's folder -- a book from elsewhere can name a file of the user's own --
+/// is asked about first, and the update runs with consent only once the user says so (#1597). A
+/// failure is shown, not dropped as it was.
 pub(crate) fn update_book(app: &mut DesignApp, command: &str) {
     let outside = app
         .run("book.outsideFolder", json!({"command": command}))
@@ -203,9 +209,74 @@ pub(crate) fn update_book(app: &mut DesignApp, command: &str) {
         return;
     }
     // Without consent: should a chapter be outside after all, the engine refuses and says so.
-    if let Err(e) = app.run(command, json!({})) {
-        app.status_error("Book", e);
+    match app.run(command, json!({})) {
+        Ok(_) => book_updated(app, command),
+        Err(e) => app.status_error("Book", e),
     }
+}
+
+/// What the status line says after `command` updated the book.
+pub(crate) fn book_updated(app: &mut DesignApp, command: &str) {
+    if command == "book.refreshToc" {
+        app.status(crate::i18n::tr(&app.ui.language, "Book Table of Contents refreshed.").to_string());
+    }
+}
+
+/// Whether `book.refreshToc` is enabled, and why not. Its check resolves every chapter on disk,
+/// too slow for every frame, so the answer is kept until the book or the open documents change;
+/// the command checks again when it runs.
+fn refresh_state(ctx: &egui::Context, session: &mut designcraft_engine::Session, language: &str) -> (bool, Option<String>) {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    session.book.as_ref().map(|b| (&b.path, &b.documents)).hash(&mut hasher);
+    for st in session.documents() {
+        (st.uid, &st.path).hash(&mut hasher);
+    }
+    let key = hasher.finish();
+    let id = egui::Id::unique("book_refresh_toc_state");
+    if let Some((cached, enabled, reason)) = ctx.data(|d| d.get_temp::<(u64, bool, Option<String>)>(id))
+        && cached == key
+    {
+        return (enabled, reason);
+    }
+    let info = designcraft_engine::find_command("book.refreshToc").map(|c| c.info(session));
+    let (mut enabled, mut reason) = (info.as_ref().is_some_and(|c| c.enabled), info.and_then(|c| c.disabled_reason));
+    // Refresh needs the book's Entire Book table of contents; without one it could only fail.
+    if enabled {
+        // Only whether there is a table matters here; the command checks that it is fresh when it runs.
+        let state = session.execute("book.tocFreshness", &json!({"check": false})).ok();
+        if state.as_ref().is_none_or(|r| r["configured"] != json!(true)) {
+            enabled = false;
+            reason = Some(match state.as_ref().and_then(|r| r["reason"].as_str()) {
+                Some(why) => why.to_string(),
+                None => crate::i18n::tr(
+                    language,
+                    "Refresh Table of Contents needs an Entire Book table of contents: generate one in a Book document first.",
+                )
+                .to_string(),
+            });
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(id, (key, enabled, reason.clone())));
+    (enabled, reason)
+}
+
+#[derive(Clone)]
+struct BookDrag {
+    path: String,
+    index: usize,
+}
+
+/// Convert a pointer's insertion gap in the original list to the command's final index.
+fn book_drop_target(rows: &[egui::Rect], pointer: egui::Pos2, from: usize) -> Option<(usize, f32)> {
+    let first = rows.first()?;
+    let last = rows.last()?;
+    if !egui::Rect::from_min_max(first.min, last.max).expand(8.0).contains(pointer) || from >= rows.len() {
+        return None;
+    }
+    let gap = rows.iter().position(|r| pointer.y < r.center().y).unwrap_or(rows.len());
+    let y = rows.get(gap).map_or(last.bottom(), |r| r.top());
+    Some((if gap > from { gap.saturating_sub(1) } else { gap }, y))
 }
 
 /// Book panel: the open book's documents with their page ranges; numbering, synchronising and
@@ -225,8 +296,16 @@ enum BookAction {
     Paginate,
     Sync,
     Export,
+    RefreshToc,
     StyleSource(usize),
     OpenDocument(String),
+    /// `button` is the Move Up or Move Down button that asked, which keeps the focus.
+    Move {
+        from: usize,
+        to: usize,
+        path: String,
+        button: Option<&'static str>,
+    },
     Remove(usize),
 }
 
@@ -244,6 +323,8 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
     let target = app.session.book.as_ref().map(|book| (&book.path, &book.documents));
     let book_id = ui.scope_id().with(("book_chapters", target));
     let mut acts: Vec<BookAction> = Vec::new();
+    let ctx = ui.ctx().clone();
+    let refresh = if info.is_some() { refresh_state(&ctx, &mut app.session, &lang) } else { (false, None) };
     let app_ref: &DesignApp = app;
     Stack::new().id_salt("book").fill_width().show(ui, |ui, _| {
         Row::new().id_salt("book_open_buttons").show(ui, |ui, _| {
@@ -260,8 +341,22 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
         };
         let source = info["styleSource"].as_u64().unwrap_or(0) as usize;
         Divider::horizontal().show(ui);
-        for (i, d) in info["documents"].as_array().cloned().unwrap_or_default().iter().enumerate() {
+        if info["numberingNeedsUpdate"].as_bool() == Some(true) {
+            Text::new(tr("Book numbering or TOC needs updating: save the TOC, Update Numbering or Refresh Table of Contents."))
+                .role(TypeRole::Caption)
+                .sizing(Sizing::FillWidth)
+                .show(ui);
+        }
+        let book_path = info["path"].as_str().unwrap_or_default();
+        let documents = info["documents"].as_array().cloned().unwrap_or_default();
+        if !documents.is_empty() {
+            Text::new(tr("Click to open; drag to reorder")).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+        }
+        let mut rows = Vec::new();
+        for (i, d) in documents.iter().enumerate() {
             let path = d["path"].as_str().unwrap_or("").to_string();
+            // Open takes the file resolved against the book's folder: a `./` name is the book's, not the working folder's.
+            let file = d["file"].as_str().map_or_else(|| path.clone(), str::to_string);
             let name = std::path::Path::new(&path).file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             let (first, pages) = (d["firstPage"].as_u64().unwrap_or(1), d["pages"].as_u64().unwrap_or(0));
             Row::new().id_salt(("book_row", i)).fill_width().show(ui, |ui, _| {
@@ -276,18 +371,58 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 if marked {
                     acts.push(BookAction::StyleSource(i));
                 }
+                // Dragging the handle reorders; Move Up and Move Down do the same from the keyboard.
+                let handle_name = book_row_name(&lang, "Drag to reorder", &path, i);
+                // Painted as two columns of dots: no bundled UI font has a grip glyph.
+                let (rect, handle) = ui.allocate_exact_size(egui::vec2(ui.spacing().icon_width, ui.spacing().interact_size.y), egui::Sense::drag());
+                let handle = handle.on_hover_text(handle_name.clone());
+                if ui.is_rect_visible(rect) {
+                    let (color, gap) = (ui.visuals().widgets.noninteractive.fg_stroke.color, rect.width() / 4.0);
+                    for column in [-1.0, 1.0] {
+                        for row in [-1.0, 0.0, 1.0] {
+                            ui.painter().circle_filled(rect.center() + egui::vec2(column * gap, row * gap * 1.5), 1.2, color);
+                        }
+                    }
+                }
+                handle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &handle_name));
+                handle.dnd_set_drag_payload(BookDrag { path: book_path.to_string(), index: i });
                 if book_sdk_button(ui, book_id.with((i, &path, "open")), &book_row_name(&lang, "Open", &path, i), &name, false, None) {
-                    acts.push(BookAction::OpenDocument(path.clone()));
+                    acts.push(BookAction::OpenDocument(file.clone()));
                 }
                 Text::new(format!("{first}–{}", first + pages.saturating_sub(1)))
                     .role(TypeRole::Caption)
                     .shade(Shade::Muted)
                     .sizing(Sizing::FillWidth)
                     .show(ui);
+                if i > 0 && book_sdk_button(ui, book_move_id(book_path, &path, i, "up"), &book_row_name(&lang, "Move Up", &path, i), "↑", true, None)
+                {
+                    acts.push(BookAction::Move { from: i, to: i - 1, path: path.clone(), button: Some("up") });
+                }
+                if i + 1 < documents.len()
+                    && book_sdk_button(ui, book_move_id(book_path, &path, i, "down"), &book_row_name(&lang, "Move Down", &path, i), "↓", true, None)
+                {
+                    acts.push(BookAction::Move { from: i, to: i + 1, path: path.clone(), button: Some("down") });
+                }
                 if book_sdk_button(ui, book_id.with((i, &path, "remove")), &book_row_name(&lang, "Remove", &path, i), &tr("Remove"), true, None) {
                     acts.push(BookAction::Remove(i));
                 }
+                rows.push(ui.min_rect());
             });
+        }
+        // Same payload and insertion-line pattern as the Layers panel; it moves only on release.
+        if let Some(drag) = egui::DragAndDrop::payload::<BookDrag>(ui.ctx())
+            && drag.path == book_path
+            && let Some(pointer) = ui.ctx().pointer_latest_pos()
+            && let Some((to, y)) = book_drop_target(&rows, pointer, drag.index)
+        {
+            let x = ui.max_rect().x_range();
+            ui.painter()
+                .line_segment([egui::pos2(x.min, y), egui::pos2(x.max, y)], egui::Stroke::new(2.0, crate::theme::Tokens::get(ui.ctx()).accent));
+            if ui.input(|i| i.pointer.any_released()) {
+                egui::DragAndDrop::clear_payload(ui.ctx());
+                let path = documents.get(drag.index).and_then(|d| d["path"].as_str()).unwrap_or_default().to_string();
+                acts.push(BookAction::Move { from: drag.index, to, path, button: None });
+            }
         }
         Divider::horizontal().show(ui);
         Row::new().id_salt("book_actions").wrap(true).show(ui, |ui, _| {
@@ -296,6 +431,17 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             }
             if book_button(app_ref, ui, "book_paginate", &tr("Update Numbering")) {
                 acts.push(BookAction::Paginate);
+            }
+            let (enabled, reason) = refresh.clone();
+            let label = tr("Refresh Table of Contents");
+            let target = app_ref.session.book.as_ref().map(|book| (&book.path, &book.documents));
+            let shown = craft_ui_widgets::buttons::Button::new(label.clone())
+                .id(ui.scope_id().with(("book_action", "book_refresh_toc", target)))
+                .enabled(enabled)
+                .tooltip(reason.unwrap_or(label))
+                .show(ui);
+            if shown.clicked() {
+                acts.push(BookAction::RefreshToc);
             }
             if book_button(app_ref, ui, "book_sync", &tr("Synchronize")) {
                 acts.push(BookAction::Sync);
@@ -330,10 +476,41 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 update_book(app, "book.syncStyles");
             }
             BookAction::Export => {
-                let asked = app.ask_save("Book.pdf", Bound::App, |app, path| {
-                    app.run("book.exportPdf", json!({"path": path})).or_else(|e| report_err(app, "Book", e))
-                });
-                report(app, "Book", asked);
+                crate::dialogs::open_book_pdf_export(app);
+            }
+            BookAction::RefreshToc => update_book(app, "book.refreshToc"),
+            BookAction::Move { from, to, path, button } => {
+                // Dropped in its own place: nothing moved, so nothing is announced and the focus stays.
+                if from == to {
+                    continue;
+                }
+                match app.run("book.move", json!({"from": from, "to": to})) {
+                    Ok(result) if result["moved"] == json!(false) => continue,
+                    Ok(_) => {}
+                    Err(e) => {
+                        app.status_error("Book", e);
+                        continue;
+                    }
+                }
+                let (book, total) = app.session.book.as_ref().map(|b| (b.path.clone(), b.documents.len())).unwrap_or_default();
+                // The button that moved the chapter keeps the focus, or the other one where the chapter reached an end.
+                if let Some(button) = button {
+                    let still = if button == "up" { to > 0 } else { to + 1 < total };
+                    let button = if still {
+                        button
+                    } else if button == "up" {
+                        "down"
+                    } else {
+                        "up"
+                    };
+                    ctx.memory_mut(|m| m.request_focus(book_move_id(&book, &path, to, button)));
+                }
+                let name = std::path::Path::new(&path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or(path);
+                let message = crate::i18n::tr(&app.ui.language, "{name} moved to position {n} of {total}")
+                    .replace("{name}", &name)
+                    .replace("{n}", &(to + 1).to_string())
+                    .replace("{total}", &total.to_string());
+                craft_ui::runtime::access::announce(&ctx, message, craft_ui::runtime::access::Politeness::Polite);
             }
             BookAction::StyleSource(i) => {
                 let _ = app.run("book.styleSource", json!({"index": i}));
@@ -965,6 +1142,13 @@ mod book_workflow_tests {
         assert_eq!(h.state().app.session.book.as_ref().unwrap().documents, [f.chapters[2].clone()]);
     }
 
+    /// Export PDF… opens the options dialog; its OK asks where to save.
+    fn export_pdf(h: &mut Harness<'_, Rig>) {
+        click(h, "Export PDF…");
+        assert_eq!(h.state().app.ui.dialog.as_ref().unwrap().id, "pdfExport");
+        crate::dialogs::confirm(&mut h.state_mut().app).unwrap();
+    }
+
     #[test]
     fn installed_book_choosers_cancel_and_unavailable_keep_files_model_and_history() {
         let (f, app) = fixture(false);
@@ -974,7 +1158,11 @@ mod book_workflow_tests {
         let old_chapters: Vec<_> = f.chapters.iter().map(|p| std::fs::read(p).unwrap()).collect();
         let start = h.state().app.session.journal.len();
         for caption in ["New Book…", "Open…", "Add Document…", "Export PDF…"] {
-            click(&mut h, caption);
+            if caption == "Export PDF…" {
+                export_pdf(&mut h);
+            } else {
+                click(&mut h, caption);
+            }
             assert_eq!(h.state().app.file_dialogs.queued(), 1);
             h.state_mut().app.settle_dialogs();
             assert!(!h.state().app.file_dialogs_pending());
@@ -982,7 +1170,7 @@ mod book_workflow_tests {
         }
         assert_eq!(h.state().app.session.journal.len(), start);
         h.state_mut().app.answer_dialogs(|_| craft_dialogs::Answer::Unavailable("Book fixture unavailable".to_owned()));
-        click(&mut h, "Export PDF…");
+        export_pdf(&mut h);
         h.state_mut().app.settle_dialogs();
         assert!(h.state().app.ui.status.contains("Book fixture unavailable"));
         assert_eq!(h.state().app.session.journal.len(), start);
@@ -1043,16 +1231,71 @@ mod book_workflow_tests {
         assert!(chapter(&f.chapters[1]).styles.para("Book source").is_some());
         let pdf = f._dir.path().join("Book.pdf").to_string_lossy().into_owned();
         h.state_mut().app.answer_dialogs(answer_with(Some(pdf.clone())));
-        click(&mut h, "Export PDF…");
+        export_pdf(&mut h);
         h.state_mut().app.settle_dialogs();
         let bytes = std::fs::read(&pdf).unwrap();
         assert!(bytes.starts_with(b"%PDF-"));
         assert_eq!(designcraft_render::pdf_page_count(&bytes), Some(3));
+        let ran = &h.state().app.session.journal[start..];
+        assert_eq!(ran.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["book.paginate", "book.syncStyles", "book.exportPdf"]);
+        assert_eq!([&ran[0].1, &ran[1].1], [&json!({}), &json!({})]);
+        // The dialog's untouched options, then the file it was saved to.
         assert_eq!(
-            &h.state().app.session.journal[start..],
-            &[("book.paginate".to_owned(), json!({})), ("book.syncStyles".to_owned(), json!({})), ("book.exportPdf".to_owned(), json!({"path":pdf})),]
+            ran[2].1,
+            json!({"standard": "none", "spreads": false, "bleed": true, "tagged": false,
+                "compression": {
+                    "color": {"downsample": "bicubic", "ppi": 300.0, "abovePpi": 450.0, "compression": "auto", "quality": "maximum"},
+                    "gray": {"downsample": "bicubic", "ppi": 300.0, "abovePpi": 450.0, "compression": "auto", "quality": "maximum"},
+                    "mono": {"downsample": "bicubic", "ppi": 1200.0, "abovePpi": 1800.0, "compression": "zip"},
+                },
+                "marks": {"crop": false, "bleed": false, "pageInfo": false, "weight": 0.25, "offset": 6.0}, "flatten": false, "path": pdf})
         );
         unchanged(&h, &before);
+    }
+
+    #[test]
+    fn installed_book_export_shows_its_warnings_in_the_status_line() {
+        let (f, mut app) = fixture(false);
+        let mut chapter = designcraft_engine::Session::new();
+        chapter.execute("file.open", &json!({"path":f.chapters[1]})).unwrap();
+        chapter.execute("page.transition", &json!({"pages":[1],"kind":"wipe"})).unwrap();
+        chapter.execute("file.save", &json!({})).unwrap();
+        let pdf = f._dir.path().join("Book.pdf").to_string_lossy().into_owned();
+        app.answer_dialogs(answer_with(Some(pdf)));
+        let mut h = harness(app);
+        export_pdf(&mut h);
+        h.state_mut().app.settle_dialogs();
+        let status = &h.state().app.ui.status;
+        assert!(status.contains(&f.chapters[1]) && status.contains("transitions"), "{status}");
+    }
+
+    /// A chapter that can't be read fails the export in the status line with the Book prefix, not as the bare engine text.
+    #[test]
+    fn installed_book_export_failure_keeps_its_book_prefix() {
+        let (f, mut app) = fixture(false);
+        std::fs::write(&f.chapters[1], b"not a document").unwrap();
+        let pdf = f._dir.path().join("Book.pdf").to_string_lossy().into_owned();
+        app.answer_dialogs(answer_with(Some(pdf.clone())));
+        let mut h = harness(app);
+        export_pdf(&mut h);
+        h.state_mut().app.settle_dialogs();
+        assert!(!std::path::Path::new(&pdf).exists());
+        let status = &h.state().app.ui.status;
+        assert!(status.starts_with("Book: ") && status.contains(&f.chapters[1]), "{status}");
+    }
+
+    #[test]
+    fn installed_book_export_after_a_pdf_x_export_starts_without_a_standard() {
+        let (f, mut app) = fixture(false);
+        app.ui.pdf_export.standard = "x4".to_owned();
+        let mut h = harness(app);
+        let pdf = f._dir.path().join("Book.pdf").to_string_lossy().into_owned();
+        h.state_mut().app.answer_dialogs(answer_with(Some(pdf.clone())));
+        export_pdf(&mut h);
+        h.state_mut().app.settle_dialogs();
+        assert_eq!(designcraft_render::pdf_page_count(&std::fs::read(&pdf).unwrap()), Some(3));
+        // The document export keeps the standard it last used.
+        assert_eq!(h.state().app.ui.pdf_export.standard, "x4");
     }
 
     #[test]
@@ -2039,5 +2282,20 @@ mod book_update_tests {
         update_book(&mut app, "book.paginate");
         assert!(app.ui.dialog.is_none(), "nothing to ask about");
         assert_ne!(std::fs::read(&only).unwrap(), before, "and the update ran");
+    }
+}
+
+#[cfg(test)]
+mod book_drag_tests {
+    use super::book_drop_target;
+    #[test]
+    fn insertion_indicator_and_final_index_match_each_gap() {
+        let rows = (0..5).map(|i| egui::Rect::from_min_size(egui::pos2(0.0, i as f32 * 25.0), egui::vec2(200.0, 20.0))).collect::<Vec<_>>();
+        assert_eq!(book_drop_target(&rows, egui::pos2(50.0, 23.0), 4), Some((1, 25.0)));
+        assert_eq!(book_drop_target(&rows, egui::pos2(50.0, 120.0), 0), Some((4, 120.0)));
+        assert_eq!(book_drop_target(&rows, egui::pos2(50.0, 0.0), 4), Some((0, 0.0)));
+        assert_eq!(book_drop_target(&rows, egui::pos2(50.0, 49.0), 2), Some((2, 50.0)));
+        assert!(book_drop_target(&rows, egui::pos2(250.0, 49.0), 2).is_none());
+        assert!(book_drop_target(&[], egui::Pos2::ZERO, 0).is_none());
     }
 }

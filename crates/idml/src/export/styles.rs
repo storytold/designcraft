@@ -411,6 +411,9 @@ impl<'a> Ex<'a> {
             entries,
         };
         let mut el = crate::xml::from_craft(model.to_el(&name, || self.fresh()));
+        // Entire Book scope exports true; otherwise an imported preference is kept.
+        let book = toc.scope == designcraft_doc::TocScope::EntireBook || toc.idml_include_book_documents == Some(true);
+        el.set("IncludeBookDocuments", if book { "true" } else { "false" });
         if let Some(from) = generated {
             let mut label = El::new("Label");
             label.push(El::new("KeyValuePair").attr("Key", names::GENERATED_TOC_STYLE_LABEL).attr("Value", from));
@@ -504,9 +507,17 @@ pub(super) fn toc_styles_out(d: &designcraft_doc::Document) -> Vec<TocOut> {
             entries: toc.entries.clone(),
             page_numbers: toc.page_numbers,
             create_bookmarks: toc.create_bookmarks,
+            scope: toc.scope,
+            idml_include_book_documents: toc.idml_include_book_documents,
+        };
+        // Only a `true` preference is written differently from none.
+        let book = |t: &designcraft_doc::TocStyle| designcraft_doc::TocStyle {
+            idml_include_book_documents: t.idml_include_book_documents.filter(|b| *b),
+            ..t.clone()
         };
         let same = |o: &TocOut| {
-            toc.style.as_deref() == Some(o.name.as_str()) && o.settings == designcraft_doc::TocStyle { name: o.name.clone(), ..settings.clone() }
+            toc.style.as_deref() == Some(o.name.as_str())
+                && book(&o.settings) == book(&designcraft_doc::TocStyle { name: o.name.clone(), ..settings.clone() })
         };
         if let Some(o) = out.iter_mut().find(|o| same(o)) {
             o.stories.push(toc.story);

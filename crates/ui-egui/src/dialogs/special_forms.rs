@@ -189,8 +189,15 @@ fn toc(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         toc_style.clear();
         d.fields.insert("tocStyle".into(), json!(""));
     }
+    let scopes = [("currentDocument", "Current Document"), ("entireBook", "Entire Book")];
+    let scopes: Vec<(String, String)> = scopes.iter().map(|(v, l)| ((*v).to_owned(), tr(l))).collect();
+    let scope = d.s("scope");
+    let entire_book = scope == "entireBook";
+    // Source styles come from the scope; title and entry styles belong to this document.
+    let output_styles: Vec<String> =
+        d.fields.get("localStyles").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_else(|| styles.clone());
     // Applied after the form's fields are written back, so they see and replace what is on screen.
-    let (mut picked, mut save, mut delete) = (None, false, false);
+    let (mut picked, mut save, mut delete, mut new_scope) = (None, false, false, None);
     let mut numbers_edited = false;
     Stack::new().id_salt("toc").fill_width().show(ui, |ui, _| {
         Row::new().id_salt("toc_saved_style").fill_width().show(ui, |ui, _| {
@@ -203,11 +210,17 @@ fn toc(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
             });
             save = push(ui, "toc_save_style", &tr("Save Style"), !d.s("styleName").trim().is_empty());
         });
+        field(ui, &tr("Scope:"), "toc_scope", |ui| {
+            new_scope = pick(ui, "toc_scope", &tr("Scope:"), &scope, &scopes, true).filter(|n| *n != scope);
+        });
+        if entire_book {
+            message(ui, &tr("Entire Book updates numbering and TOC layout automatically. Close other Book documents before updating."));
+        }
         Row::new().id_salt("toc_title").fill_width().show(ui, |ui, _| {
             field(ui, &tr("Title:"), "title", |ui| {
                 text(ui, d, "title", &tr("Title:"), true);
             });
-            field(ui, &tr("Style:"), "title_style", |ui| style_pick(ui, "title", &tr("Style:"), &styles, "TOC Title", &mut title_style));
+            field(ui, &tr("Style:"), "title_style", |ui| style_pick(ui, "title", &tr("Style:"), &output_styles, "TOC Title", &mut title_style));
         });
         Row::new().id_salt("toc_more").show(ui, |ui, _| {
             heading(ui, &tr("Styles in Table of Contents"));
@@ -256,7 +269,9 @@ fn toc(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         if let Some(r) = rows.get_mut(sel) {
             heading(ui, &format!("{} {}", tr("Style:"), r.style));
             let auto = format!("TOC Level {}", r.level.clamp(1, 9));
-            field(ui, &tr("Entry Style:"), "toc_entry_style", |ui| style_pick(ui, "entry", &tr("Entry Style:"), &styles, &auto, &mut r.entry_style));
+            field(ui, &tr("Entry Style:"), "toc_entry_style", |ui| {
+                style_pick(ui, "entry", &tr("Entry Style:"), &output_styles, &auto, &mut r.entry_style)
+            });
             if expanded {
                 field(ui, &tr("Page Number:"), "toc_page_number", |ui| {
                     if let Some(next) = pick(ui, "toc_page_number", &tr("Page Number:"), &r.page_number, &page_numbers, true) {
@@ -293,7 +308,11 @@ fn toc(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
                 field(ui, &tr("Style:"), "toc_separator_style", |ui| {
                     style_pick(ui, "separator", &tr("Style:"), &char_styles, none, &mut r.separator_style)
                 });
-                check_sort(ui, &tr("Sort Entries in Alphabetical Order"), &mut r.sort);
+                // Entire Book keeps the Book's document order.
+                check_sort(ui, &tr("Sort Entries in Alphabetical Order"), &mut r.sort, !entire_book);
+                if entire_book {
+                    message(ui, &tr("Entire Book preserves Book document order."));
+                }
                 field(ui, &tr("Level:"), "toc_level", |ui| {
                     if let Some(l) = pick(ui, "toc_level", &tr("Level:"), &r.level.to_string(), &levels, true).and_then(|l| l.parse().ok()) {
                         r.level = l;
@@ -302,7 +321,11 @@ fn toc(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
             }
         }
         heading(ui, &tr("Options"));
-        check(ui, d, "createBookmarks", &tr("Create PDF Bookmarks"), true);
+        // An Entire Book table's entries lie in other documents, which bookmarks can't point into.
+        check_bookmarks(ui, d, &tr("Create PDF Bookmarks"), !entire_book);
+        if entire_book {
+            message(ui, &tr("Entire Book entries lie in other documents, so PDF bookmarks are available only for Current Document."));
+        }
         let has_toc = d.b("hasToc");
         check(ui, d, "replace", &tr("Replace Existing Table of Contents"), has_toc);
         status(ui, d, &lang);
@@ -318,6 +341,9 @@ fn toc(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     }
     if let Some(name) = picked {
         super::toc_pick_style(app, d, &name);
+    }
+    if let Some(scope) = new_scope {
+        super::toc_set_scope(app, d, &scope);
     }
     if save {
         let name = d.s("styleName").trim().to_string();
@@ -350,10 +376,21 @@ fn toc(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     None
 }
 
-/// The sort check box over `sort`.
-fn check_sort(ui: &mut Ui, label: &str, sort: &mut bool) {
+/// The Create PDF Bookmarks check box over the draft flag: ticked only while it can apply, as the dialog sends it.
+fn check_bookmarks(ui: &mut Ui, d: &mut Dialog, label: &str, enabled: bool) {
     use craft_ui_widgets::choice::Checkbox;
-    let out = Checkbox::new(Bind::given(*sort)).label(label.to_owned()).id_salt("toc_sort").show(ui);
+    let on = d.b("createBookmarks");
+    let out =
+        Checkbox::new(Bind::given(on && enabled)).label(label.to_owned()).id_salt(("frame_form_check", "createBookmarks")).enabled(enabled).show(ui);
+    if let Some(next) = out.events.committed().copied().filter(|next| *next != on) {
+        d.fields.insert("createBookmarks".into(), json!(next));
+    }
+}
+
+/// The sort check box over `sort`.
+fn check_sort(ui: &mut Ui, label: &str, sort: &mut bool, enabled: bool) {
+    use craft_ui_widgets::choice::Checkbox;
+    let out = Checkbox::new(Bind::given(*sort && enabled)).label(label.to_owned()).id_salt("toc_sort").enabled(enabled).show(ui);
     if let Some(on) = out.events.committed().copied() {
         *sort = on;
     }

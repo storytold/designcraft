@@ -43,17 +43,6 @@ const BLEND_MODES: [designcraft_color::BlendMode; 16] = {
     ]
 };
 
-/// The Align panel's buttons: the edge, icon and name; then the two distribute buttons.
-const ALIGN_EDGES: [(&str, &str, &str); 6] = [
-    ("left", "objalign-left", "Align left edges"),
-    ("hcenter", "objalign-hcenter", "Align horizontal centers"),
-    ("right", "objalign-right", "Align right edges"),
-    ("top", "objalign-top", "Align top edges"),
-    ("vcenter", "objalign-vcenter", "Align vertical centers"),
-    ("bottom", "objalign-bottom", "Align bottom edges"),
-];
-const DISTRIBUTE: [(&str, &str, &str); 2] = [("horizontal", "objdistribute-h", "Distribute ↔"), ("vertical", "objdistribute-v", "Distribute ↕")];
-
 /// The Text Wrap modes: icon, mode and name.
 const WRAP_MODES: [(&str, &str, &str); 5] = [
     ("wrap-none", "none", "No Text Wrap"),
@@ -71,16 +60,15 @@ const WRAP_SIDES: [(&str, &str); 6] = [
     ("awayFromSpine", "Side Away from Spine"),
     ("largestArea", "Largest Area"),
 ];
-/// The contour types offered. Image paths aren't: the image's own paths aren't read. An imported one shows by name
-/// ([`CONTOUR_SHOWN_ONLY`]) and wraps around the frame.
-const CONTOUR_TYPES: [(&str, &str); 5] = [
+/// The contour types offered.
+const CONTOUR_TYPES: [(&str, &str); 6] = [
     ("boundingBox", "Bounding Box"),
     ("detectEdges", "Detect Edges"),
     ("alphaChannel", "Alpha Channel"),
+    ("photoshopPath", "Image Path"),
     ("graphicFrame", "Graphic Frame"),
     ("sameAsClipping", "Same as Clipping"),
 ];
-const CONTOUR_SHOWN_ONLY: [(&str, &str); 1] = [("photoshopPath", "Photoshop Path")];
 
 /// The Attributes panel's rows: attribute and label, with the selected object's value.
 fn attribute_rows(it: &designcraft_doc::Item) -> [(&'static str, &'static str, bool); 4] {
@@ -375,10 +363,9 @@ mod framework {
     const SHADOW_FIELD_W: f32 = 66.0;
 
     use super::{
-        ALIGN_EDGES, Arrowhead, BLEND_MODES, BUILT_IN_STROKES, CAPS, CONTOUR_SHOWN_ONLY, CONTOUR_TYPES, CONVERT_POINT, CONVERT_SHAPE, DISTRIBUTE,
-        DesignApp, JOINS, PATHFINDER, PATHS, STROKE_ALIGNS, SelInfo, StrokeType, Tokens, Ui, Value, WRAP_SIDES, anchor_transform_section,
-        appearance_section, built_in_stroke, divider, full_width, json, paint_arrow, rule, section, text_attrs, units, widgets, wrap_link_id,
-        wrap_linked, wrap_offsets_set,
+        Arrowhead, BLEND_MODES, BUILT_IN_STROKES, CAPS, CONTOUR_TYPES, CONVERT_POINT, CONVERT_SHAPE, DesignApp, JOINS, PATHFINDER, PATHS,
+        STROKE_ALIGNS, SelInfo, StrokeType, Tokens, Ui, Value, WRAP_SIDES, anchor_transform_section, appearance_section, built_in_stroke, divider,
+        full_width, json, paint_arrow, rule, section, text_attrs, units, widgets, wrap_link_id, wrap_linked, wrap_offsets_set,
     };
     use crate::framework_transform::{Letters, MenuRow, Number, Quantity, button, caption as text, check, choice, menu, number_field, swatch_select};
     use crate::panels::properties::{block, sub};
@@ -677,9 +664,12 @@ mod framework {
         }
         ui.add_space(6.0);
         let Some(i) = info.filter(|i| i.wrap == "boundingBox" || i.wrap == "contour") else { return };
-        wrap_choice(app, ui, "Wrap To", &WRAP_SIDES, &[], &i.wrap_side, "side");
+        wrap_choice(app, ui, "Wrap To", &WRAP_SIDES, &i.wrap_side, "side");
         if i.wrap == "contour" && i.is_graphic {
-            wrap_choice(app, ui, "Contour Type", &CONTOUR_TYPES, &CONTOUR_SHOWN_ONLY, &i.wrap_contour, "contour");
+            wrap_choice(app, ui, "Contour Type", &CONTOUR_TYPES, &i.wrap_contour, "contour");
+            if i.wrap_contour == "photoshopPath" {
+                image_path_choice(app, ui, i);
+            }
             if i.wrap_contour == "alphaChannel" || i.wrap_contour == "detectEdges" {
                 let id = cid(ui, "inside-edges");
                 if let Some(on) = check(ui, None, id, &tr("Include Inside Edges"), i.wrap_inside_edges, true) {
@@ -689,27 +679,87 @@ mod framework {
         }
     }
 
-    /// A Text Wrap choice: `opts` are offered, `shown_only` only name the current value.
-    fn wrap_choice(
-        app: &mut DesignApp,
-        ui: &mut Ui,
-        caption: &str,
-        opts: &[(&'static str, &str)],
-        shown_only: &[(&str, &str)],
-        cur: &str,
-        key: &str,
-    ) {
+    /// Image Path's Path: Automatic (the image's clipping path, else its first path) and the paths saved in the
+    /// image, the wrap's choice chosen; and why the contour follows the frame when it does.
+    fn image_path_choice(app: &mut DesignApp, ui: &mut Ui, i: &SelInfo) {
+        let lang = app.ui.language.clone();
+        let name = crate::i18n::tr(&lang, "Path").to_owned();
+        let label_w = caption_width(app, ui, &["Wrap To", "Contour Type", "Path"]);
+        let at = labelled(ui, &name, label_w, 170.0);
+        let auto = if i.wrap_auto_path.is_empty() {
+            crate::i18n::tr(&lang, "Automatic").to_owned()
+        } else {
+            crate::i18n::tr(&lang, "Automatic ({name})").replace("{name}", &i.wrap_auto_path)
+        };
+        let choices: Vec<(String, String)> =
+            std::iter::once((String::new(), auto)).chain(i.wrap_image_paths.iter().map(|p| (p.clone(), p.clone()))).collect();
+        let held = choices.iter().map(|c| &c.0).find(|p| **p == i.wrap_contour_path).cloned();
+        // Keyed by the selection: a keyboard preview in the list ends with the selection it was made for.
+        let owner = app.session.active().map(|st| (st.uid, st.identity_epoch, st.selection.items.clone(), st.selection.content));
+        let id = cid(ui, ("wrap-image-path", owner));
+        let shown = Some(i.wrap_contour_path.as_str()).filter(|p| !p.is_empty());
+        if let Some(p) = choice(ui, Some(at), id, &name, held, &choices, shown) {
+            // Another selected image may lack the path: its fallback is reported here, as the
+            // panel shows only the first item's state.
+            // The warning this list last put in the status bar goes once a path edit has none.
+            let said_id = egui::Id::unique("wrap-image-path-warning");
+            if app.run("object.textWrap", json!({ "contourPath": p })).is_ok() {
+                let warnings = wrap_path_warnings(app);
+                if warnings.is_empty() {
+                    let said = ui.data_mut(|d| d.remove_temp::<String>(said_id));
+                    if said.is_some_and(|s| s == app.ui.status) {
+                        app.status("");
+                    }
+                } else {
+                    let text = warnings.join(" ");
+                    ui.data_mut(|d| d.insert_temp(said_id, text.clone()));
+                    app.status(text);
+                }
+            }
+        }
+        if let Some(f) = &i.wrap_path_fallback {
+            Text::new(f.fill(crate::i18n::tr(&lang, f.message()))).show(ui);
+            ui.add_space(6.0);
+        }
+    }
+
+    /// A Text Wrap choice of `opts`, `cur` chosen.
+    fn wrap_choice(app: &mut DesignApp, ui: &mut Ui, caption: &str, opts: &[(&'static str, &str)], cur: &str, key: &str) {
         let lang = app.ui.language.clone();
         let name = crate::i18n::tr(&lang, caption).to_owned();
-        let label_w = caption_width(app, ui, &["Wrap To", "Contour Type"]);
+        let label_w = caption_width(app, ui, &["Wrap To", "Contour Type", "Path"]);
         let at = labelled(ui, &name, label_w, 170.0);
         let choices: Vec<(&'static str, String)> = opts.iter().map(|(v, l)| (*v, crate::i18n::tr(&lang, l).to_owned())).collect();
         let held = opts.iter().map(|o| o.0).find(|v| *v == cur);
-        let shown = opts.iter().chain(shown_only).find(|o| o.0 == cur).map_or(cur, |o| o.1);
+        let shown = opts.iter().find(|o| o.0 == cur).map_or(cur, |o| o.1);
         let id = cid(ui, ("wrap-choice", key));
         if let Some(v) = choice(ui, Some(at), id, &name, held, &choices, Some(crate::i18n::tr(&lang, shown))) {
-            let _ = app.run("object.textWrap", json!({ key: v }));
+            // Choosing Image Path may leave the wrap on the frame: the status bar says why.
+            if app.run("object.textWrap", json!({ key: v })).is_ok() {
+                let warnings = wrap_path_warnings(app);
+                if !warnings.is_empty() {
+                    app.status(warnings.join(" "));
+                }
+            }
         }
+    }
+
+    /// Why the selected images' Image Path wraps follow the frame, in the interface language, as
+    /// `object.textWrap` reports it in `warnings` (English): one text for each distinct reason.
+    fn wrap_path_warnings(app: &DesignApp) -> Vec<String> {
+        let Some(st) = app.session.active() else { return Vec::new() };
+        let mut texts: Vec<String> = Vec::new();
+        for id in &st.selection.items {
+            let Some(g) = st.doc.item(*id).and_then(|it| it.graphic().map(|g| (it, g))) else { continue };
+            let wrap = if st.selection.content { &g.1.wrap } else { &g.0.wrap };
+            if let Some(f) = st.doc.image_path_fallback(g.1.asset, wrap) {
+                let text = f.fill(crate::i18n::tr(&app.ui.language, f.message()));
+                if !texts.contains(&text) {
+                    texts.push(text);
+                }
+            }
+        }
+        texts
     }
 
     pub(super) fn pathfinder_row(app: &mut DesignApp, ui: &mut Ui) {
@@ -780,22 +830,37 @@ mod framework {
         }
     }
 
+    /// The Align panel, whether or not anything is selected: Align Objects, Distribute Objects and Distribute Spacing,
+    /// each with its own Use Spacing, and Align To, each under its caption. A button that can't run with this selection is
+    /// disabled and says why.
     pub(super) fn align_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
-        let lang = app.ui.language.clone();
-        // Two rows of 23 × 21 buttons at the old panel's spacing: 6 pt between buttons, 4 pt between rows.
-        let b = block(ui, 2.0 * 21.0 + 4.0);
-        for (k, (edge, artwork, tip)) in ALIGN_EDGES.into_iter().enumerate() {
-            let (at, id) = (sub(b, k as f32 * 29.0, 0.0, 23.0, 21.0), cid(ui, ("align", edge)));
-            if tool_button(ui, at, id, artwork, crate::i18n::tr(&lang, tip)) {
-                let _ = app.run("object.align", json!({"edge": edge}));
-            }
-        }
-        for (k, (axis, artwork, tip)) in DISTRIBUTE.into_iter().enumerate() {
-            let (at, id) = (sub(b, k as f32 * 29.0, 25.0, 23.0, 21.0), cid(ui, ("distribute", axis)));
-            if tool_button(ui, at, id, artwork, crate::i18n::tr(&lang, tip)) {
-                let _ = app.run("object.distribute", json!({"axis": axis}));
-            }
-        }
+        use crate::panels::properties::object::framework::{
+            Strip, align_buttons, align_to_button, distribute_objects_buttons, distribute_spacing_buttons, use_spacing_row,
+        };
+        // As the Pathfinder panel's captions: the spaces around each give back what the framework caption stands taller.
+        let title = |ui: &mut egui::Ui, app: &DesignApp, title: &str| {
+            ui.add_space(3.0);
+            text(ui, None, crate::i18n::tr(&app.ui.language, title));
+            ui.add_space(1.0);
+        };
+        // 23 × 21 buttons at the old panel's spacing: 6 pt between buttons.
+        let strip = Strip { x0: 0.0, pitch: 29.0, h: 21.0, tool: true };
+        title(ui, app, "Align Objects:");
+        let b = block(ui, 21.0);
+        align_buttons(app, ui, b, strip, cid(ui, "align"));
+        title(ui, app, "Distribute Objects:");
+        let b = block(ui, 21.0);
+        distribute_objects_buttons(app, ui, b, strip, cid(ui, "distribute"));
+        ui.add_space(4.0);
+        use_spacing_row(app, ui, cid(ui, "use-object-spacing"), true);
+        title(ui, app, "Distribute Spacing:");
+        let b = block(ui, 21.0);
+        distribute_spacing_buttons(app, ui, b, strip, cid(ui, "distribute-spacing"));
+        ui.add_space(4.0);
+        use_spacing_row(app, ui, cid(ui, "use-spacing"), false);
+        title(ui, app, "Align To:");
+        let b = block(ui, FIELD_H);
+        align_to_button(app, ui, sub(b, 0.0, 0.0, 23.0, FIELD_H), cid(ui, "align-to"), cid(ui, "align-to-menu"));
     }
 
     pub(super) fn effects_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
@@ -1708,7 +1773,7 @@ mod ui223_text_wrap_mode_invert_tests {
         session
             .edit(|doc, _| {
                 let it = doc.item_mut(ItemId(ids[0])).ok_or(DocError::NoItem(ItemId(ids[0])))?;
-                it.wrap.path = Some(it.path.clone());
+                it.wrap.path = Some(Box::new(it.path.clone()));
                 Ok(())
             })
             .unwrap();
@@ -2300,7 +2365,68 @@ mod framework_panel_tests {
         app.run("selection.set", serde_json::json!({"ids": [a, b]})).expect("both are selected");
         let mut h = open(app, crate::panels::properties::align_panel);
         click(&mut h, Role::Button, "Align left edges");
-        assert_eq!(journal(&h, "object.align").last(), Some(&json!({"edge": "left"})));
+        assert_eq!(journal(&h, "object.align").last(), Some(&json!({"edge": "left", "to": "selection"})));
+    }
+
+    #[test]
+    fn the_align_panels_buttons_move_one_object_with_a_stored_key_object_target() {
+        let mut app = document();
+        let a = rectangle(&mut app);
+        app.run("selection.set", serde_json::json!({"ids": [a]})).expect("the frame is selected");
+        app.ui.align_to = "keyObject".into();
+        let mut h = open(app, crate::panels::properties::align_panel);
+        let before = item(&h, a).bounds();
+        click(&mut h, Role::Button, "Align left edges");
+        assert_ne!(item(&h, a).bounds(), before, "the object moved to the page's edge");
+    }
+
+    #[test]
+    fn the_align_panel_offers_align_to_with_nothing_selected() {
+        let h = open(document(), crate::panels::properties::align_panel);
+        assert!(h.query_all_by_label("Align To: Selection").next().is_some(), "the Align To control is shown");
+        assert!(has(&h, Role::Button, "Distribute horizontal space"), "the Distribute Spacing buttons are shown");
+    }
+
+    #[test]
+    fn the_align_panels_distribute_spacing_uses_the_typed_spacing() {
+        let mut app = document();
+        let ids: Vec<u64> = [[72, 72, 122, 122], [150, 72, 250, 122], [400, 72, 430, 122]]
+            .into_iter()
+            .map(|rect| app.run("frame.create", serde_json::json!({"rect": rect})).expect("a frame")["id"].as_u64().expect("an id"))
+            .collect();
+        app.run("selection.set", serde_json::json!({"ids": ids})).expect("all three are selected");
+        let mut h = open(app, crate::panels::properties::align_panel);
+        let at = h.query_all_by_role_and_label(Role::CheckBox, "Use Spacing").nth(1).expect("Distribute Spacing's Use Spacing").rect().center();
+        click_at(&mut h, at);
+        assert!(h.state().ui.use_spacing && !h.state().ui.use_object_spacing, "only Distribute Spacing's Use Spacing is on");
+        type_into_nth(&mut h, "Spacing", 1, "12pt");
+        click(&mut h, Role::Button, "Distribute horizontal space");
+        let mut spans: Vec<(f64, f64)> = ids.iter().map(|id| item(&h, *id).bounds()).map(|r| (r.x0, r.x1)).collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for pair in spans.windows(2) {
+            let gap = pair[1].0 - pair[0].1;
+            assert!((gap - 12.0).abs() < 0.01, "each gap is the typed spacing, not {gap}");
+        }
+    }
+
+    #[test]
+    fn the_align_panels_distribute_objects_ignores_distribute_spacings_use_spacing() {
+        let mut app = document();
+        let ids: Vec<u64> = [[72, 72, 122, 122], [150, 72, 250, 122], [400, 72, 430, 122]]
+            .into_iter()
+            .map(|rect| app.run("frame.create", serde_json::json!({"rect": rect})).expect("a frame")["id"].as_u64().expect("an id"))
+            .collect();
+        app.run("selection.set", serde_json::json!({"ids": ids})).expect("all three are selected");
+        app.ui.use_spacing = true;
+        app.ui.spacing = 12.0;
+        let mut h = open(app, crate::panels::properties::align_panel);
+        click(&mut h, Role::Button, "Distribute left edges");
+        assert_eq!(journal(&h, "object.distribute").last(), Some(&json!({"edge": "left", "to": "selection"})));
+        let at = h.query_all_by_role_and_label(Role::CheckBox, "Use Spacing").next().expect("Distribute Objects' Use Spacing").rect().center();
+        click_at(&mut h, at);
+        type_into(&mut h, "Spacing", "90pt");
+        click(&mut h, Role::Button, "Distribute left edges");
+        assert_eq!(journal(&h, "object.distribute").last(), Some(&json!({"edge": "left", "to": "selection", "spacing": 90.0})));
     }
 
     #[test]

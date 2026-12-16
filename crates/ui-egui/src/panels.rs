@@ -13,6 +13,7 @@ pub mod notes;
 pub mod pages;
 pub mod properties;
 pub mod separations;
+pub mod special_characters;
 pub mod story;
 pub mod styles;
 pub mod swatches;
@@ -20,6 +21,9 @@ pub mod table;
 pub mod tabs;
 pub mod typography;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
+mod book_toc_tests;
 #[cfg(test)]
 mod color_panel_tests;
 #[cfg(not(target_arch = "wasm32"))]
@@ -65,6 +69,15 @@ pub struct SelInfo {
     pub wrap_contour: String,
     /// Contour Options › Include Inside Edges (an Alpha Channel or Detect Edges contour).
     pub wrap_inside_edges: bool,
+    /// Image Path contour: the saved path's name the wrap stores (empty: automatic).
+    pub wrap_contour_path: String,
+    /// Image Path contour: the path an automatic wrap follows (the image's clipping path, else its
+    /// first path), once the image's paths are read.
+    pub wrap_auto_path: String,
+    /// Image Path contour: the names of the paths saved in the placed image, once read.
+    pub wrap_image_paths: Vec<String>,
+    /// Image Path contour: why it follows the frame instead of a saved path.
+    pub wrap_path_fallback: Option<designcraft_doc::PathFallback>,
     pub locked: bool,
 }
 
@@ -234,6 +247,10 @@ pub fn sel_info(app: &DesignApp) -> Option<SelInfo> {
         (Content::Graphic(g), true) => &g.wrap,
         _ => &first.wrap,
     };
+    let outline = first.graphic().and_then(|g| d.wrap_outline(g.asset, tw));
+    let wrap_image_paths = outline.map(|o| o.paths.clone()).unwrap_or_default();
+    let wrap_auto_path = outline.and_then(|o| o.clipping.or(Some(0)).and_then(|i| o.paths.get(i))).cloned().unwrap_or_default();
+    let wrap_path_fallback = first.graphic().and_then(|g| d.image_path_fallback(g.asset, tw));
     let wrap = match tw.mode {
         WrapMode::None => "none",
         WrapMode::BoundingBox => "boundingBox",
@@ -263,6 +280,10 @@ pub fn sel_info(app: &DesignApp) -> Option<SelInfo> {
         wrap_contour: serde_json::to_value(tw.contour).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
         wrap_offsets: tw.offsets,
         wrap_inside_edges: tw.inside_edges,
+        wrap_contour_path: tw.contour_path.to_string(),
+        wrap_auto_path,
+        wrap_image_paths,
+        wrap_path_fallback,
         locked: first.locked,
     })
 }
