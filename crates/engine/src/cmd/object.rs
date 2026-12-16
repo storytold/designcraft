@@ -2852,12 +2852,18 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
         None => None,
     };
     let invert = p.get("invert").and_then(Value::as_bool);
-    let content = match p.get("content").and_then(Value::as_bool) {
+    let given = p.get("content").and_then(Value::as_bool);
+    let content = match given {
         Some(c) => c,
         None => p.get("ids").is_none() && p.get("id").is_none() && s.doc()?.selection.content,
     };
+    // With the selection's content flag deciding, a graphic that doesn't wrap stands for its
+    // frame's wrap when that wraps: the wrap the canvas edits and the Text Wrap panel shows.
+    let selected_graphic = given.is_none() && content;
     // Whether the item's wrap outline may have changed: anything but Invert and Wrap To.
     let apply = move |i: &mut Item| -> bool {
+        let plain = i.graphic().is_none();
+        let content = content && !(selected_graphic && i.wrap_edit_target(true) == Some(false));
         let w = match &mut i.content {
             Content::Graphic(g) if content => &mut g.wrap,
             _ => &mut i.wrap,
@@ -2886,6 +2892,12 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if let Some(c) = contour {
             w.contour = c;
+            // Only a placed graphic's Contour wrap draws a box of its own; on any other object the
+            // Contour wrap of Bounding Box type would follow the frame's shape, so it goes back to
+            // the plain box (what an edited outline replaced).
+            if mode.is_none() && plain && c == ContourType::BoundingBox && w.mode == WrapMode::Contour {
+                w.mode = WrapMode::BoundingBox;
+            }
         }
         if let Some(v) = inside_edges {
             w.inside_edges = v;
@@ -4910,9 +4922,14 @@ fn path_move_anchors(s: &mut Session, p: &Value) -> Result<Value> {
         for (id, which) in &targets {
             let id = *id;
             if let Some(content) = wrap {
+                // No anchor to move leaves the wrap as it was (not stored, not user-modified).
+                let before = d.item(id).ok_or(designcraft_doc::DocError::NoItem(id))?.clone();
                 let (path, inv) = super::wrap_path::wrap_path_mut(d, id, content, "path.moveAnchors")?;
-                move_path_anchors(path, which, inv, d0, handle.as_deref());
+                let moved = move_path_anchors(path, which, inv, d0, handle.as_deref());
                 super::wrap_path::ensure_finite(path, "path.moveAnchors")?;
+                if !moved && let Some(it) = d.item_mut(id) {
+                    *it = before;
+                }
                 continue;
             }
             let loc = d.find(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
@@ -4928,13 +4945,21 @@ fn path_move_anchors(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Moves anchors `which` of `path` (or their `handle`) by their own spread-space movement, else
-/// `d0`; `inv` maps the spread to the path's space.
-fn move_path_anchors(path: &mut designcraft_geom::PathData, which: &[(usize, usize, Option<Vec2>)], inv: Affine, d0: Vec2, handle: Option<&str>) {
+/// `d0`; `inv` maps the spread to the path's space. Whether any of the anchors exists.
+fn move_path_anchors(
+    path: &mut designcraft_geom::PathData,
+    which: &[(usize, usize, Option<Vec2>)],
+    inv: Affine,
+    d0: Vec2,
+    handle: Option<&str>,
+) -> bool {
+    let mut moved = false;
     // Spread-space delta → path-space delta (linear part only).
     let inner = |d: Vec2| (inv * Point::new(d.x, d.y)) - (inv * Point::ZERO);
     for (si, ai, own) in which {
         let dv = inner(own.unwrap_or(d0));
         let Some(a) = path.anchor_mut(*si, *ai) else { continue };
+        moved = true;
         match handle {
             Some("in") => {
                 a.h_in += dv;
@@ -4951,6 +4976,7 @@ fn move_path_anchors(path: &mut designcraft_geom::PathData, which: &[(usize, usi
             _ => a.translate(dv),
         }
     }
+    moved
 }
 
 const MAX_STEP_REPEAT_COPIES: u64 = 1000;

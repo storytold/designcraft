@@ -132,7 +132,8 @@ pub struct Cache {
     /// A cache this one reads without writing to: a composition or index found there for the same
     /// inputs is used, and anything composed is kept here only.
     base: Option<Arc<Cache>>,
-    /// Text wrap outlines to edit ([`Cache::wrap_edit_path`]), by item and wrap.
+    /// Text wrap outlines to edit ([`Cache::wrap_edit_path`]), by item and wrap: those of the items
+    /// still in the document (outdated ones are dropped when the map is full).
     wrap_paths: Mutex<HashMap<(ItemId, bool), WrapPathEntry>>,
 }
 
@@ -146,7 +147,8 @@ struct WrapPathEntry {
     path: Option<Arc<PathData>>,
 }
 
-/// The most wrap outlines [`Cache::wrap_edit_path`] keeps: those of the selected objects.
+/// How many wrap outlines [`Cache::wrap_edit_path`] holds before it drops those of items that are gone or
+/// edited. The outlines of the items still there are kept, so a large selection does not recompute them.
 const MAX_WRAP_PATHS: usize = 64;
 
 /// The allocation of the item at `loc`.
@@ -303,7 +305,9 @@ impl Cache {
         let path = crate::wrap_edit_path(doc, item, parent_xf, content).map(Arc::new);
         let mut g = self.wrap_paths.lock().unwrap_or_else(PoisonError::into_inner);
         if g.len() >= MAX_WRAP_PATHS && !g.contains_key(&key) {
-            g.clear();
+            // Drop the outlines of items that are gone or edited since; those of the items still
+            // there stay, however many are selected.
+            g.retain(|(id, _), e| doc.find(*id).and_then(|l| item_arc(doc, &l)).is_some_and(|it| Arc::ptr_eq(it, &e.item)));
         }
         g.insert(key, WrapPathEntry { item: Arc::clone(item), parent, outlines, path: path.clone() });
         path

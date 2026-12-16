@@ -215,8 +215,9 @@ impl Item {
         self.wrap.mode != WrapMode::None || self.graphic().is_some_and(|g| g.wrap.mode != WrapMode::None)
     }
     /// The text wrap whose outline Direct Selection, the Pen tool and automation edit: the placed
-    /// graphic's when `content` prefers it and it wraps, else the item's own when it wraps, else
-    /// the graphic's. `Some(true)` names the graphic's wrap; None when neither wraps.
+    /// graphic's when `content` prefers it and it wraps, else the item's own when it wraps (a
+    /// group's own wrap is never chosen), else the graphic's. `Some(true)` names the graphic's
+    /// wrap; None when neither wraps.
     pub fn wrap_edit_target(&self, content: bool) -> Option<bool> {
         let graphic = self.graphic().is_some_and(|g| g.wrap.mode != WrapMode::None);
         let own = self.wrap.mode != WrapMode::None && !self.is_group();

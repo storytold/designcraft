@@ -1534,6 +1534,25 @@ fn text_wrap_on_selected_content_sets_the_graphic_wrap() {
 }
 
 #[test]
+fn text_wrap_on_a_selected_graphic_that_does_not_wrap_edits_the_frame_wrap() {
+    let mut s = session();
+    let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+    let f = s.execute("frame.create", &json!({"rect": [300, 300, 400, 400], "content": "graphic"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("place.load", &json!({"base64": cmd::base64_encode(&png)})).unwrap();
+    s.execute("place.drop", &json!({"frame": f})).unwrap();
+    let item = |s: &Session| s.doc().unwrap().doc.item(designcraft_doc::ItemId(f)).cloned().unwrap();
+    s.execute("selection.set", &json!({"ids": [f]})).unwrap();
+    s.execute("object.textWrap", &json!({"mode": "boundingBox", "offset": 4})).unwrap();
+    // The graphic selected: the panel shows and edits the frame's wrap, which the graphic's
+    // absent one leaves to the canvas.
+    s.execute("selection.set", &json!({"ids": [f], "content": true})).unwrap();
+    s.execute("object.textWrap", &json!({"mode": null, "offset": 9})).unwrap();
+    let it = item(&s);
+    assert_eq!(it.wrap.offsets, [9.0; 4]);
+    assert_eq!(it.graphic().unwrap().wrap.mode, designcraft_doc::WrapMode::None, "the graphic's wrap stays off");
+}
+
+#[test]
 fn custom_wrap_path_follows_resize_and_yields_to_offsets() {
     let mut s = session();
     let r = s.execute("frame.create", &json!({"rect": [0, 0, 100, 100]})).unwrap();

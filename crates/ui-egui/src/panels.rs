@@ -242,9 +242,10 @@ pub fn sel_info(app: &DesignApp) -> Option<SelInfo> {
     let first = d.item(st.selection.items[0])?;
     let loc = d.find(first.id)?;
     let o = d.ruler_origin(loc.spread, b.center().x)?;
-    // With the graphic selected (Direct Selection), the Text Wrap panel shows its own wrap.
+    // With the graphic selected (Direct Selection), the Text Wrap panel shows its own wrap, unless
+    // the frame's is the one the canvas edits (the graphic doesn't wrap).
     let tw = match (&first.content, st.selection.content) {
-        (Content::Graphic(g), true) => &g.wrap,
+        (Content::Graphic(g), true) if first.wrap_edit_target(true) != Some(false) => &g.wrap,
         _ => &first.wrap,
     };
     let outline = first.graphic().and_then(|g| d.wrap_outline(g.asset, tw));

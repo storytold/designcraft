@@ -719,9 +719,6 @@ pub(super) fn wrap_cache_spread_ptr(ctx: &egui::Context, pane: u8, spread: desig
     })
 }
 
-/// Visual indicator for Text Wrap (the offset boundary around wrapping objects, groups, placed
-/// graphics, and wrapping anchored objects). Drawn in Normal mode when Frame Edges are on, or
-/// for selected items when Frame Edges are off.
 /// The anchor points of `path` (drawn through `m`), as Direct Selection shows them: the `chosen`
 /// (subpath, anchor) points solid and the others hollow (InDesign); with `some_handles`, only the
 /// direction handles [`designcraft_tools::select::handle_shown`] shows, else every handle.
@@ -752,6 +749,9 @@ fn draw_path_points(
     }
 }
 
+/// Visual indicator for Text Wrap (the offset boundary around wrapping objects, groups, placed
+/// graphics, and wrapping anchored objects). Drawn in Normal mode when Frame Edges are on, or
+/// for selected items when Frame Edges are off.
 pub(super) fn draw_text_wraps(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
     let Some(st) = app.session.active() else { return };
     let show_all = app.ui.frame_edges;
@@ -903,7 +903,7 @@ fn item_rough_in_view(doc: &Document, xf: &Xf, clip: Rect, slot_xf: Affine, it: 
     }
     match &it.content {
         Content::Graphic(g) if g.wrap.mode != designcraft_doc::WrapMode::None => {
-            in_view(xf, clip, slot_xf.transform_rect_bbox(rough_wrap_rect(item_bounds(), &g.wrap, item_xf)), EDGE_MARGIN)
+            in_view(xf, clip, slot_xf.transform_rect_bbox(rough_wrap_rect(item_bounds(), &g.wrap, item_xf * g.xf)), EDGE_MARGIN)
         }
         Content::Group { .. } => it.shown_children().any(|c| item_rough_in_view(doc, xf, clip, slot_xf, c, item_xf, depth + 1)),
         _ => false,
