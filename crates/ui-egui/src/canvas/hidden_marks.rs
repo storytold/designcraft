@@ -13,8 +13,8 @@ const MIN_EM: f32 = 12.0;
 /// 1024 px, so a bigger mark (zoomed far in on large text) would stop being drawn.
 const MAX_EM: f32 = 200.0;
 /// The hidden-character fonts: the same shapes at four stroke weights, for the mark sizes (px) they
-/// are designed for. A mark uses the weight nearest its size, so strokes stay about 1.75 px wide
-/// (not 1 px) at the sizes the weights are designed for. The font's ascent is 0.8 em.
+/// are designed for. A mark uses the weight nearest its size, so strokes stay at least about 1.3 px
+/// wide (not under 1 px) at the sizes the weights are designed for. The font's ascent is 0.8 em.
 const WEIGHT_SIZES: [f32; 4] = [37.0, 26.0, 18.0, 12.0];
 const ASCENT_EM: f32 = 0.8;
 
