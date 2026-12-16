@@ -48,6 +48,12 @@ pub fn wrap_segment_at(cx: &ToolContext, ids: &[ItemId], p: Point) -> Option<Ite
     })
 }
 
+/// Canvas point `p` in the coordinates of the spread holding item `id`, where its commands take
+/// points (the spread under the pointer may be another one).
+pub fn spread_point_of_item(cx: &ToolContext, id: ItemId, p: Point) -> Option<Point> {
+    Some(cx.layout.to_spread(cx.doc.find(id)?.spread, p))
+}
+
 /// The spread holding item `id`, and wrap anchor (`si`, `ai`) in that spread's coordinates.
 pub fn wrap_anchor_spread_point(cx: &ToolContext, id: u64, si: usize, ai: usize) -> Option<(SpreadRef, Point)> {
     let id = ItemId(id);

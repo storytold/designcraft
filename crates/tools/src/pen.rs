@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::anchors::segment_at;
 use crate::select::anchor_at_in;
-use crate::wrap_anchors::{wrap_anchor_at, wrap_params, wrap_segment_at};
+use crate::wrap_anchors::{spread_point_of_item, wrap_anchor_at, wrap_params, wrap_segment_at};
 use crate::{Action, Cursor, Mods, Overlay, PointerEvent, PointerKind, Tool, ToolContext, ToolKey, spread_json};
 
 #[derive(Default)]
@@ -262,7 +262,8 @@ impl Tool for PenTool {
                         return vec![Action::Exec("path.deleteAnchor".into(), params)];
                     }
                     Hover::WrapAdd(id) => {
-                        let params = wrap_params(cx, json!({"id": id.0, "at": [sp.x, sp.y], "tolerance": cx.tol(5.0)}));
+                        let at = spread_point_of_item(cx, id, ev.pos).unwrap_or(sp);
+                        let params = wrap_params(cx, json!({"id": id.0, "at": [at.x, at.y], "tolerance": cx.tol(5.0)}));
                         return vec![Action::Exec("path.addAnchor".into(), params)];
                     }
                     Hover::Place => {}

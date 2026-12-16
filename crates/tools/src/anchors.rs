@@ -7,7 +7,7 @@ use designcraft_geom::Point;
 use serde_json::json;
 
 use crate::select::anchor_at_in;
-use crate::wrap_anchors::{wrap_anchor_at, wrap_params, wrap_segment_at};
+use crate::wrap_anchors::{spread_point_of_item, wrap_anchor_at, wrap_params, wrap_segment_at};
 use crate::{Action, Cursor, Mods, PointerEvent, PointerKind, Tool, ToolContext};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -72,7 +72,11 @@ impl Tool for AnchorTool {
                 }
                 // A selected object's text wrap outline takes points too (the Scissors don't cut it).
                 match wrap_segment_at(cx, &cx.selection.items, p).filter(|_| self.kind == Kind::Add) {
-                    Some(id) => vec![Action::Exec("path.addAnchor".into(), wrap_params(cx, params(id)))],
+                    Some(id) => {
+                        let at = spread_point_of_item(cx, id, p).unwrap_or(sp);
+                        let params = json!({"id": id.0, "at": [at.x, at.y], "tolerance": cx.tol(5.0)});
+                        vec![Action::Exec("path.addAnchor".into(), wrap_params(cx, params))]
+                    }
                     None => vec![],
                 }
             }
