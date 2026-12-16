@@ -127,6 +127,13 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         app.ui.dialog = Some(crate::dialogs::Dialog::new("cmd:math.insert", json!({"id": one.0, "latex": latex, "size": size.to_string()})));
         return;
     }
+    // Move Pages to Document…: the page in view, to the first other open document. With a parent
+    // spread in view there is no page in view: the form opens with the pages left to type.
+    if params.is_null() && id == crate::dialogs::MOVE_PAGES_TO_DOCUMENT {
+        let pages: Vec<usize> = crate::canvas::current_page(app).into_iter().collect();
+        crate::dialogs::open_move_pages_to_document(app, pages);
+        return;
+    }
     if params.is_null()
         && ui_label(id).is_none()
         && let Some(c) = designcraft_engine::find_command(id)
@@ -143,6 +150,15 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
             && let Some(spread) = guide_spread(app)
         {
             let _ = app.run(id, json!({"spread": spread}));
+        }
+        return;
+    }
+    // Split Spread into Single Pages: the spread in view, when run without a selector (Quick Apply).
+    if params.is_null() && id == "layout.pages.splitSpread" {
+        if let Some(page) = crate::canvas::current_page(app) {
+            let _ = app.run(id, json!({"page": page + 1}));
+        } else {
+            app.status("select a document page");
         }
         return;
     }
@@ -200,7 +216,7 @@ pub fn activate_native(app: &mut DesignApp, ctx: &egui::Context, id: &str, param
 }
 
 /// Menu items that type a character at the canvas insertion point.
-const TEXT_INSERTS: [&str; 3] = ["app.insertCurrentPageNumber", "app.insertEmSpace", "app.insertEnSpace"];
+const TEXT_INSERTS: [&str; 4] = ["app.insertCurrentPageNumber", "app.insertEmSpace", "app.insertEnSpace", "app.insertIndentToHere"];
 
 /// Zoom In/Out from a key: the pointer's position (`at`), so the zoom keeps the point under it
 /// when it is over the canvas. `None` for other commands or with no pointer in the window.

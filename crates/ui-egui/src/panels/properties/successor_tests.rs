@@ -1778,3 +1778,19 @@ fn named_field<'h>(h: &'h Harness<'_, DesignApp>, name: &'h str) -> egui_kittest
         .last()
         .unwrap_or_else(|| panic!("no field named {name}"))
 }
+
+/// Properties › Object Style lists the document's object styles and applies the one chosen to the selected frame.
+#[test]
+fn properties_object_style_dropdown_applies_the_chosen_style() {
+    let mut app = ln::document();
+    let id = ln::rectangle(&mut app);
+    for name in ["Framed", "Plain"] {
+        app.run("style.object.create", json!({"name": name, "fromSelection": false})).unwrap();
+    }
+    let style_of = |app: &DesignApp| app.session.active().unwrap().doc.item(designcraft_doc::ids::ItemId(id)).unwrap().object_style.clone();
+    assert_ne!(style_of(&app), "Framed");
+    let mut h = ln::open(app, object_style_section);
+    ln::pick(&mut h, "Object Style", "Framed");
+    ln::steps(&mut h, 3);
+    assert_eq!(style_of(h.state()), "Framed");
+}
