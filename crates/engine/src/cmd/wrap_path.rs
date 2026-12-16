@@ -35,13 +35,15 @@ pub(super) fn wrap_param(p: &Value, cmd: &str) -> Result<Option<bool>> {
 }
 
 /// The wrap of `id` the anchor commands edit (see [`designcraft_doc::Item::wrap_edit_target`]):
-/// whether it is the placed graphic's, and the transform from its space to the spread.
-fn wrap_target(d: &Document, id: ItemId, content: bool, cmd: &str) -> Result<(bool, Affine)> {
+/// whether it is the placed graphic's, the transform from the item's parent space to the spread,
+/// and the one from the wrap's space to the spread.
+fn wrap_target(d: &Document, id: ItemId, content: bool, cmd: &str) -> Result<(bool, Affine, Affine)> {
     let loc = d.find(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
     let it = d.item_at(&loc).ok_or(designcraft_doc::DocError::NoItem(id))?;
     let target = it.wrap_edit_target(content).ok_or_else(|| bad(cmd, "the object has no text wrap"))?;
     let graphic = if target { it.graphic().map(|g| g.xf).unwrap_or_default() } else { Affine::IDENTITY };
-    Ok((target, d.parent_xf(&loc) * it.xf * graphic))
+    let parent = d.parent_xf(&loc);
+    Ok((target, parent, parent * it.xf * graphic))
 }
 
 /// The wrap outline of `id` to edit, stored as its custom boundary on the first edit, with the
@@ -49,11 +51,11 @@ fn wrap_target(d: &Document, id: ItemId, content: bool, cmd: &str) -> Result<(bo
 /// of its own.
 pub(super) fn wrap_path_mut<'a>(d: &'a mut Document, id: ItemId, content: bool, cmd: &str) -> Result<(&'a mut PathData, Affine)> {
     path_editable(d, id, cmd)?;
-    let (target, m) = wrap_target(d, id, content, cmd)?;
+    let (target, parent, m) = wrap_target(d, id, content, cmd)?;
     let it = d.item(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
     let seed = match it.wrap_of(target).path {
         Some(_) => None,
-        None => Some(designcraft_compose::wrap_edit_path(d, it, target).ok_or_else(|| bad(cmd, "the text wrap has no outline to edit"))?),
+        None => Some(designcraft_compose::wrap_edit_path(d, it, parent, target).ok_or_else(|| bad(cmd, "the text wrap has no outline to edit"))?),
     };
     let w = d.item_mut(id).ok_or(designcraft_doc::DocError::NoItem(id))?.wrap_of_mut(target);
     if let Some(p) = seed {
@@ -77,10 +79,10 @@ fn text_wrap_path(s: &mut Session, p: &Value) -> Result<Value> {
     match p.get("path") {
         None => {
             let d = &s.doc()?.doc;
-            let (target, m) = wrap_target(d, id, content, ID)?;
+            let (target, parent, m) = wrap_target(d, id, content, ID)?;
             let it = d.item(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
             let w = it.wrap_of(target);
-            let path = designcraft_compose::wrap_edit_path(d, it, target).unwrap_or_default();
+            let path = designcraft_compose::wrap_edit_path(d, it, parent, target).unwrap_or_default();
             let subpaths: Vec<Value> = path
                 .subpaths
                 .iter()
@@ -97,7 +99,7 @@ fn text_wrap_path(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Some(Value::Null) => s.edit(|d, sel| {
             path_editable(d, id, ID)?;
-            let (target, _) = wrap_target(d, id, content, ID)?;
+            let (target, ..) = wrap_target(d, id, content, ID)?;
             d.item_mut(id).ok_or(designcraft_doc::DocError::NoItem(id))?.wrap_of_mut(target).path = None;
             sel.wrap_anchors.retain(|a| a.0 != id);
             Ok(json!({}))
@@ -122,7 +124,7 @@ fn text_wrap_path(s: &mut Session, p: &Value) -> Result<Value> {
             }
             s.edit(|d, sel| {
                 path_editable(d, id, ID)?;
-                let (target, m) = wrap_target(d, id, content, ID)?;
+                let (target, _, m) = wrap_target(d, id, content, ID)?;
                 let w = d.item_mut(id).ok_or(designcraft_doc::DocError::NoItem(id))?.wrap_of_mut(target);
                 w.path = Some(PathData::new(subpaths).transformed(m.inverse()));
                 if w.mode == WrapMode::BoundingBox {
@@ -200,6 +202,41 @@ mod tests {
         s.execute("object.textWrap", &json!({"ids": [id], "contour": "graphicFrame"})).unwrap();
         assert_eq!(outline(&mut s, id)["custom"], false);
         assert!((widest_line(&s, story) - before).abs() < 1.0);
+    }
+
+    /// The spread bounds of the wrap outline `id` shows.
+    fn shown_outline_bounds(s: &Session, id: u64) -> designcraft_geom::Rect {
+        let d = &s.doc().unwrap().doc;
+        let loc = d.find(ItemId(id)).unwrap();
+        let rings = designcraft_compose::wrap_outline(d, d.item_at(&loc).unwrap(), d.parent_xf(&loc));
+        let mut pts = rings.iter().flatten();
+        let p0 = *pts.next().expect("an outline");
+        pts.fold(designcraft_geom::Rect::from_points(p0, p0), |r, &p| r.union_pt(p))
+    }
+
+    #[test]
+    fn the_first_edit_of_a_turned_and_scaled_wrap_keeps_the_outline_it_showed() {
+        let (mut s, id, story) = wrapped();
+        s.execute("object.textWrap", &json!({"ids": [id], "offset": [4, 8, 12, 16]})).unwrap();
+        // Turned 30° and doubled about its centre: the bounding box wrap stays upright on the
+        // spread, with its offsets in spread points.
+        s.edit(|d, _| {
+            let loc = d.find(ItemId(id)).unwrap();
+            let it = d.item_mut_at(&loc).unwrap();
+            let c = it.path.transformed(it.xf).bounds().unwrap().center().to_vec2();
+            let turn = designcraft_geom::Affine::rotate(30f64.to_radians()) * designcraft_geom::Affine::scale(2.0);
+            it.xf = designcraft_geom::Affine::translate(c) * turn * designcraft_geom::Affine::translate(-c) * it.xf;
+            Ok(())
+        })
+        .unwrap();
+        let before = shown_outline_bounds(&s, id);
+        let lines = widest_line(&s, story);
+        s.execute("path.moveAnchors", &json!({"id": id, "anchors": [[0, 0]], "dx": 0, "dy": 0, "wrap": true})).unwrap();
+        assert_eq!(outline(&mut s, id)["custom"], true);
+        let after = shown_outline_bounds(&s, id);
+        let gap = [before.x0 - after.x0, before.y0 - after.y0, before.x1 - after.x1, before.y1 - after.y1];
+        assert!(gap.iter().all(|g| g.abs() < 0.5), "{before:?} → {after:?}");
+        assert!((widest_line(&s, story) - lines).abs() < 1.0);
     }
 
     #[test]

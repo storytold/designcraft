@@ -989,8 +989,9 @@ fn graphic_wrap_in_frame(g: &designcraft_doc::Graphic) -> std::borrow::Cow<'_, d
 /// The outline a text wrap of `it` follows, as a path to edit in the wrap's own space: the item's
 /// inner space, or the placed graphic's for `content` (the graphic's wrap). That is the custom
 /// boundary when the wrap has one, else the outline it resolves to with its offsets, as corner
-/// points within a quarter point of it. None when that wrap is off or has no outline.
-pub fn wrap_edit_path(doc: &Document, it: &Item, content: bool) -> Option<designcraft_geom::PathData> {
+/// points within a quarter point of it on the spread. None when that wrap is off or has no
+/// outline. `parent` maps `it`'s parent space to the spread, as for [`wrap_outline`].
+pub fn wrap_edit_path(doc: &Document, it: &Item, parent: Affine, content: bool) -> Option<designcraft_geom::PathData> {
     use designcraft_geom::{PathData, SubPath};
     let wrap = it.wrap_of(content);
     if wrap.mode == WrapMode::None {
@@ -999,15 +1000,18 @@ pub fn wrap_edit_path(doc: &Document, it: &Item, content: bool) -> Option<design
     if let Some(p) = &wrap.path {
         return Some(p.clone());
     }
+    // Resolved on the spread, where composition applies the offsets and takes the bounding box,
+    // then carried into the wrap's space, which the custom boundary maps out of the same way.
+    let xf = parent * it.xf;
     let (b, to_wrap) = if content {
         let g = it.graphic()?;
-        (g.shown_bounds(it.inner_bounds()), g.xf.inverse())
+        (g.shown_bounds(it.inner_bounds()).map(|r| xf.transform_rect_bbox(r)), (xf * g.xf).inverse())
     } else if it.is_group() {
         return None;
     } else {
-        (it.path.bounds(), Affine::IDENTITY)
+        (it.path.transformed(xf).bounds(), xf.inverse())
     };
-    let rings = wrap_boundary_rings(doc, it, wrap, b, || Some(contour_path(doc, it, wrap)), Affine::IDENTITY);
+    let rings = wrap_boundary_rings(doc, it, wrap, b, || Some(contour_path(doc, it, wrap)), xf);
     let subpaths: Vec<SubPath> = rings
         .into_iter()
         .filter_map(|r| {

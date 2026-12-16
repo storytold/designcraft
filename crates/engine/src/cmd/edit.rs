@@ -34,7 +34,10 @@ fn wrap_anchors_param(doc: &designcraft_doc::Document, p: &Value, content: bool)
         let (Ok(si), Ok(ai)) = (usize::try_from(si), usize::try_from(ai)) else { continue };
         let a = (ItemId(id), si, ai);
         if !paths.iter().any(|(i, _)| *i == a.0) {
-            let path = doc.item(a.0).and_then(|it| designcraft_compose::wrap_edit_path(doc, it, it.wrap_edit_target(content)?));
+            let path = doc.find(a.0).and_then(|loc| {
+                let it = doc.item_at(&loc)?;
+                designcraft_compose::wrap_edit_path(doc, it, doc.parent_xf(&loc), it.wrap_edit_target(content)?)
+            });
             paths.push((a.0, path));
         }
         let exists = paths

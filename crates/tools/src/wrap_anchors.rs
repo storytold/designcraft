@@ -12,9 +12,10 @@ use crate::select::path_anchor_at;
 
 /// The outline of item `id`'s wrap to edit, and the transform from its space to the canvas.
 pub fn wrap_path(cx: &ToolContext, id: ItemId) -> Option<(PathData, Affine)> {
-    let it = cx.doc.item(id)?;
+    let loc = cx.doc.find(id)?;
+    let it = cx.doc.item_at(&loc)?;
     let target = it.wrap_edit_target(cx.selection.content)?;
-    let path = designcraft_compose::wrap_edit_path(cx.doc, it, target)?;
+    let path = designcraft_compose::wrap_edit_path(cx.doc, it, cx.doc.parent_xf(&loc), target)?;
     let g = if target { it.graphic()?.xf } else { Affine::IDENTITY };
     Some((path, cx.item_canvas_xf(id)? * it.xf * g))
 }
