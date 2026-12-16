@@ -24,6 +24,8 @@ pub const MIN_SIZE: [f32; 2] = [900.0, 560.0];
 /// Room a restored window leaves around itself for a taskbar, Dock or menu bar when it no longer
 /// fits its monitor (the system doesn't say how much of the screen they take).
 const SCREEN_ROOM: [f32; 2] = [64.0, 128.0];
+/// The height, in points, a title bar adds above a window's inner size (the system doesn't say).
+const TITLE_BAR: f32 = 32.0;
 
 /// The window's geometry between launches.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -79,13 +81,15 @@ impl Monitor {
         span(0).saturating_mul(span(1))
     }
 
-    /// The top-left corner nearest to `pos` (centred when none) that keeps a window of `size`
-    /// points on this monitor.
+    /// The outer top-left corner nearest to `pos` (centred when none) that keeps a window of inner
+    /// `size` points on this monitor: its title bar counted, and half of the room a taskbar or Dock
+    /// may take left free at the right and bottom edges.
     fn keep_on(&self, pos: Option<[i32; 2]>, size: [f32; 2]) -> [i32; 2] {
-        let px = self.pixels(size);
+        let px = self.pixels([size[0], size[1] + TITLE_BAR]);
+        let edge = self.pixels(SCREEN_ROOM.map(|r| r / 2.0));
         std::array::from_fn(|i| {
             let lo = self.pos[i];
-            let hi = lo.saturating_add(self.size[i].saturating_sub(px[i]).max(0));
+            let hi = lo.saturating_add(self.size[i].saturating_sub(px[i]).saturating_sub(edge[i]).max(0));
             let want = pos.map_or(lo + (hi - lo) / 2, |p| i64::from(p[i]));
             i32::try_from(want.clamp(lo, hi)).unwrap_or_default()
         })
@@ -462,6 +466,10 @@ mod tests {
         // One that fits the usable area is left as it is.
         let saved = geometry(Some([10, 10]), [1000.0, 700.0], false);
         assert_eq!(place(Some(saved), &[laptop], Some(0)), Some(saved));
+        // Saved half off the bottom: moved up until its title bar and frame clear the taskbar room.
+        let g = place(Some(geometry(Some([10, 600]), [1000.0, 700.0], false)), &[laptop], Some(0)).unwrap();
+        let bottom = g.pos.unwrap()[1] as f32 + g.size[1] + TITLE_BAR;
+        assert!(bottom <= laptop.points()[1] - SCREEN_ROOM[1] / 2.0 && !g.maximized);
     }
 
     /// On macOS the position goes to winit in points: whatever scale the new window has, it lands on
