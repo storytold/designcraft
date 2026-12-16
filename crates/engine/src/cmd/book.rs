@@ -425,6 +425,163 @@ fn sync_styles(_: &Session, _: &Value) -> Result<Value> {
 #[path = "book/safety_tests.rs"]
 mod safety_tests;
 
+/// `book.exportPdf` options a merge of several chapters would silently lose.
+fn refuse_unmergeable(p: &Value) -> Result<()> {
+    let on = |k: &str| p.get(k).and_then(Value::as_bool) == Some(true);
+    let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    let standard = str_param(p, "standard").and_then(designcraft_pdf::Standard::parse).unwrap_or_default();
+    let lost = [
+        ("standard", standard != designcraft_pdf::Standard::None),
+        ("tagged", on("tagged")),
+        ("media", on("media")),
+        ("author", given("author")),
+        ("created", given("created")),
+        ("view", given("view")),
+        ("pageLayout", given("pageLayout")),
+        ("fullScreen", on("fullScreen")),
+        ("bookmarksPanel", on("bookmarksPanel")),
+        ("advanceSeconds", p.get("advanceSeconds").and_then(Value::as_f64).is_some_and(|s| s > 0.0)),
+    ];
+    match lost.iter().find(|l| l.1) {
+        Some((name, _)) => Err(bad("book.exportPdf", format!("`{name}` isn't supported when pages of several chapters are merged"))),
+        None => Ok(()),
+    }
+}
+
+/// A chapter that contributes to an export, with its own 1-based pages (`None`: all of them).
+type Part = (usize, Option<Vec<usize>>);
+
+/// The chapters the pages `p` asks for (all of them without `pages`) come from, given each chapter's page count.
+fn export_parts(counts: &[usize], p: &Value) -> Result<Vec<Part>> {
+    const ID: &str = "book.exportPdf";
+    let total = counts.iter().sum();
+    Ok(match super::export::pages_param(ID, p, total)? {
+        None => (0..counts.len()).map(|i| (i, None)).collect(),
+        Some(pages) => {
+            let mut parts: Vec<Part> = Vec::new();
+            for page in pages {
+                let mut local = page;
+                let Some(chapter) = counts.iter().position(|n| {
+                    let here = local < *n;
+                    if !here {
+                        local -= n;
+                    }
+                    here
+                }) else {
+                    return Err(bad(ID, format!("bad page {}", page + 1)));
+                };
+                match parts.last_mut() {
+                    Some((last, Some(v))) if *last == chapter => v.push(local + 1),
+                    Some((last, _)) if *last > chapter => return Err(bad(ID, "`pages`: chapters can't be exported out of book order")),
+                    _ => parts.push((chapter, Some(vec![local + 1]))),
+                }
+            }
+            parts
+        }
+    })
+}
+
+/// Whether an export of `parts` merges the PDFs of several chapters, which keeps no standard, tags or
+/// document-level options except the title ([`refuse_unmergeable`]). One chapter is exported as the chapter's own file.
+fn merges(parts: &[Part]) -> bool {
+    parts.len() > 1
+}
+
+/// Whether `book.exportPdf` with the pages of `p` merges several chapters, for chapters of `counts` pages. The Export
+/// PDF dialog asks this as the page range is typed, so it offers what the export will accept.
+pub fn export_merges(counts: &[usize], p: &Value) -> Result<bool> {
+    export_parts(counts, p).map(|parts| merges(&parts))
+}
+
+/// The refusal `book.exportPdf` would give `p` for chapters of `counts` pages because it merges chapters, before any
+/// chapter is read. A range that does not parse is not this check's to report: the export itself says so.
+pub fn check_export_merge(counts: &[usize], p: &Value) -> Result<()> {
+    if export_merges(counts, p).unwrap_or(false) { refuse_unmergeable(p) } else { Ok(()) }
+}
+
+/// Every chapter's PDF, written with `file.exportPdf`'s options, as one file. `pages` counts
+/// through the whole book. Pages from a single chapter are that chapter's PDF as it is.
+#[cfg(not(target_arch = "wasm32"))]
+fn export_pdf(s: &Session, p: &Value) -> Result<(Vec<u8>, usize, Vec<String>)> {
+    export_pdf_with(s, p, load)
+}
+
+/// [`export_pdf`] reading chapters with `read`.
+#[cfg(not(target_arch = "wasm32"))]
+fn export_pdf_with(s: &Session, p: &Value, mut read: impl FnMut(&str) -> Result<designcraft_doc::Document>) -> Result<(Vec<u8>, usize, Vec<String>)> {
+    const ID: &str = "book.exportPdf";
+    let b = s.book.clone().ok_or_else(no_book)?;
+    // The same cap the staged updates use, which this path never applied (#1597).
+    if b.documents.len() > MAX_BATCH_CHAPTERS {
+        return Err(bad(ID, format!("a book export supports at most {MAX_BATCH_CHAPTERS} chapters")));
+    }
+    let paths = chapters(&b)?;
+    // One chapter's model at a time (#2154): count its pages and drop it, read it again to export.
+    let counts = paths.iter().map(|path| read(path).map(|d| d.page_count())).collect::<Result<Vec<_>>>()?;
+    let total = counts.iter().sum();
+    super::export::check_pdf_options(ID, p, total)?;
+    let parts = export_parts(&counts, p)?;
+    let merge = merges(&parts);
+    if merge {
+        refuse_unmergeable(p)?;
+    }
+    let mut warnings = Vec::new();
+    let mut files = Vec::new();
+    let mut held = 0usize;
+    for (i, pages) in parts {
+        let Some(path) = paths.get(i) else { continue };
+        let mut d = read(path)?;
+        // The chapter's own fonts, for this export (skipped font files are logged).
+        let _fonts = super::file::load_document_fonts(&mut d, path).0;
+        let mut options = p.as_object().cloned().unwrap_or_default();
+        if let Some(pages) = pages {
+            options.insert("pages".into(), json!(pages));
+        } else {
+            options.remove("pages");
+        }
+        let (options, cache) = (Value::Object(options), designcraft_compose::Cache::new());
+        let r = super::export::pdf_report(&d, &cache, &options)?;
+        let unfit = super::export::content_warnings(&d, &cache, &options)?;
+        warnings.extend(r.warnings.into_iter().chain(unfit).map(|w| format!("{path}: {w}")));
+        // The spreads this chapter exports, each read by its first page as `pdf_report` does.
+        let exported = designcraft_pdf::sheet_spreads(&d, &super::export::options(&options, d.page_count())?);
+        if merge && exported.iter().any(|si| d.spreads.get(*si).and_then(|sp| sp.pages.first()).is_some_and(|pg| pg.transition.is_some())) {
+            warnings.push(format!("{path}: page transitions are lost when chapters are merged"));
+        }
+        // A budget for what is held: every chapter's whole PDF is kept in memory to be merged, so a
+        // long book of heavy chapters was unbounded (#1597). Checked as soon as the chapter is
+        // exported; a chapter over the budget on its own is still generated once before it is
+        // refused, as the exporter answers with one buffer.
+        held = held.saturating_add(r.bytes.len());
+        if held > MAX_BOOK_CHAPTER_BYTES {
+            return Err(bad(
+                ID,
+                format!("the book's chapters are more than {} MiB of PDF: export them in parts", MAX_BOOK_CHAPTER_BYTES / (1 << 20)),
+            ));
+        }
+        files.push((r.bytes, r.pages));
+    }
+    if !merge && let Some((bytes, pages)) = files.pop() {
+        return Ok((bytes, pages, warnings));
+    }
+    // Every page's size from one opening of each chapter's PDF (not one per page).
+    let files: Vec<(Vec<u8>, Vec<(f32, f32)>)> = files
+        .into_iter()
+        .map(|(bytes, _)| {
+            let sizes = designcraft_render::pdf_page_sizes(&bytes).unwrap_or_default().into_iter().map(|(w, h)| (w as f32, h as f32)).collect();
+            (bytes, sizes)
+        })
+        .collect();
+    let pages = files.iter().map(|p| p.1.len()).sum();
+    let bytes = designcraft_pdf::merge_pdfs(&files, str_param(p, "title")).map_err(|e| EngineError::Other(e.to_string()))?;
+    Ok((bytes, pages, warnings))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn export_pdf(_: &Session, _: &Value) -> Result<(Vec<u8>, usize, Vec<String>)> {
+    Err(EngineError::Other("books need a file system".into()))
+}
+
 #[cfg(test)]
 #[path = "book/paginate_tests.rs"]
 mod paginate_tests;
@@ -552,47 +709,15 @@ pub fn specs() -> Vec<CommandSpec> {
             let chapters: Vec<String> = { let _ = b; Vec::new() };
             Ok(json!({"chapters": chapters}))
         }),
-        cmd!(noundo "book.exportPdf", "Export Book to PDF…", [], None, "{path?} — every document in order as one PDF → {path, bytes, pages} (no path: {base64, …})", has_book, |s, p| {
-            let b = s.book.clone().ok_or_else(no_book)?;
-            // The same cap the staged updates use, which this path never applied, plus a budget
-            // for what it holds: every chapter's whole PDF is kept in memory to be merged, so a
-            // long book of heavy chapters was unbounded (#1597).
-            #[cfg(not(target_arch = "wasm32"))]
-            if b.documents.len() > MAX_BATCH_CHAPTERS {
-                return Err(bad("book.exportPdf", format!("a book export supports at most {MAX_BATCH_CHAPTERS} chapters")));
-            }
-            let mut held = 0usize;
-            let mut parts = Vec::new();
-            for path in &chapters(&b)? {
-                let mut d = load(path)?;
-                // The chapter's own fonts, for this export (skipped font files are logged).
-                let _fonts = super::file::load_document_fonts(&mut d, path).0;
-                let cache = designcraft_compose::Cache::new();
-                let r = designcraft_pdf::export_pdf_with_report(&super::interchange::with_pdf_boxes(&d), &cache, &designcraft_pdf::PdfOptions::default()).map_err(|e| EngineError::Other(e.to_string()))?;
-                // Every page's size from one opening of the chapter's PDF (not one per page).
-                let sizes: Vec<(f32, f32)> =
-                    designcraft_render::pdf_page_sizes(&r.bytes).unwrap_or_default().into_iter().map(|(w, h)| (w as f32, h as f32)).collect();
-                held = held.saturating_add(r.bytes.len());
-                // Checked as soon as the chapter is exported. A chapter over the budget on its
-                // own is still generated once before it is refused: the exporter answers with one
-                // buffer, so there is no point before this one at which its size is known.
-                if held > MAX_BOOK_CHAPTER_BYTES {
-                    return Err(bad(
-                        "book.exportPdf",
-                        format!("the book's chapters are more than {} MiB of PDF: export them in parts", MAX_BOOK_CHAPTER_BYTES / (1 << 20)),
-                    ));
-                }
-                parts.push((r.bytes, sizes));
-            }
-            let pages: usize = parts.iter().map(|p| p.1.len()).sum();
-            let bytes = designcraft_pdf::merge_pdfs(&parts, None).map_err(|e| EngineError::Other(e.to_string()))?;
+        cmd!(noundo "book.exportPdf", "Export Book to PDF…", [], None, "{path?, pages?: \"1-3,5\" or [n] (counted through the book, in book order), …the options of file.exportPdf (bleed, marks, spreads, flatten, compressImages, title; standard, tagged, media, author, created, view, pageLayout, fullScreen, bookmarksPanel and advanceSeconds only when the pages come from one chapter)} — every document in order as one PDF → {path, bytes, pages, warnings} (no path: {base64, …})", has_book, |s, p| {
+            let (bytes, pages, warnings) = export_pdf(s, p)?;
             match str_param(p, "path") {
                 Some(path) => {
                     #[cfg(not(target_arch = "wasm32"))]
                     crate::io::write_file(path, &bytes).map_err(EngineError::Other)?;
-                    Ok(json!({"path": path, "bytes": bytes.len(), "pages": pages}))
+                    Ok(json!({"path": path, "bytes": bytes.len(), "pages": pages, "warnings": warnings}))
                 }
-                None => Ok(json!({"base64": super::file::base64_encode(&bytes), "bytes": bytes.len(), "pages": pages})),
+                None => Ok(json!({"base64": super::file::base64_encode(&bytes), "bytes": bytes.len(), "pages": pages, "warnings": warnings})),
             }
         }),
     ]
