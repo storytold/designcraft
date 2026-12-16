@@ -1700,18 +1700,28 @@ fn book_chapter_counts(d: &Dialog) -> Vec<usize> {
     d.fields.get("chapterPages").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).map(|n| n as usize).collect()
 }
 
-/// What a merge keeps off: the preset (it sets a standard), the standard and tagging. Whether anything changed.
+/// What a merge keeps off: the standard and tagging, and a preset that sets a standard (PDF/X-1a, PDF/X-4, PDF/A-2b),
+/// which goes to Custom. The other presets set no standard, which a merge takes. Whether anything changed.
 pub(super) fn keep_merge_options_off(d: &mut Dialog) -> bool {
     let before = d.fields.clone();
-    d.fields.insert("preset".into(), json!("Custom"));
+    if pdf_preset_sets_standard(&d.s("preset")) {
+        d.fields.insert("preset".into(), json!("Custom"));
+    }
     d.fields.insert("standard".into(), json!("none"));
     d.fields.insert("tagged".into(), json!(false));
     d.fields != before
 }
 
+/// Whether picking `preset` sets a PDF standard.
+pub(super) fn pdf_preset_sets_standard(preset: &str) -> bool {
+    let mut d = Dialog::new("pdfExport", json!({"standard": "none"}));
+    apply_pdf_preset(&mut d, preset);
+    d.s("standard") != "none"
+}
+
 /// Book panel › Export to PDF: the Export PDF dialog, confirming to `book.exportPdf`. A range across several documents
-/// merges them, which keeps no preset, standard or tagging: they start off then, and the form keeps them off while
-/// the range stays so.
+/// merges them, which keeps no standard or tagging, so no preset that sets one: they start off then, and the form keeps
+/// them off while the range stays so.
 pub fn open_book_pdf_export(app: &mut DesignApp) {
     open_pdf_export(app);
     let counts = book_chapter_pages(app).unwrap_or_default();

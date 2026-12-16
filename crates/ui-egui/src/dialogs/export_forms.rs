@@ -7,7 +7,7 @@ use super::frame_forms::{captioned, check, field, select, text, text_chars, text
 use super::framework::Form;
 use super::{
     Bound, Dialog, PDF_COLOR_CONVERSIONS, PDF_EXPORT_PRESETS, PDF_IMAGE_CLASSES, apply_pdf_preset, book_export_range, keep_merge_options_off,
-    pdf_images_error, set_epub_cover,
+    pdf_images_error, pdf_preset_sets_standard, set_epub_cover,
 };
 use crate::DesignApp;
 use craft_pdf::settings::{Choice, Downsample, ImageCodec, JpegQuality};
@@ -79,7 +79,6 @@ fn marks_and_bleeds_group(ui: &mut Ui, d: &mut Dialog, lang: &str, id_prefix: &s
 fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
-    let presets: Vec<(String, String)> = PDF_EXPORT_PRESETS.iter().map(|p| ((*p).to_owned(), tr(p))).collect();
     let standards = captioned(&lang, &[("none", "None"), ("x1a", "PDF/X-1a:2003"), ("x4", "PDF/X-4"), ("a2b", "PDF/A-2b")]);
     let flatteners = captioned(&lang, &[("", "None"), ("high", "High Resolution"), ("medium", "Medium Resolution"), ("low", "Low Resolution")]);
     let layouts = app.session.active().map(|st| st.doc.layouts()).unwrap_or_default();
@@ -89,7 +88,11 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
     // is not known to be one document's pages, so nothing is offered for it either.
     let range = book_export_range(d);
     let merges = matches!(range, Some(Ok(true)));
-    let locked = merges || matches!(range, Some(Err(_)));
+    let rejected = matches!(range, Some(Err(_)));
+    let locked = merges || rejected;
+    // A merge takes the presets that set no standard; the others are not offered while it merges.
+    let presets: Vec<(String, String)> =
+        PDF_EXPORT_PRESETS.iter().filter(|p| !merges || !pdf_preset_sets_standard(p)).map(|p| ((*p).to_owned(), tr(p))).collect();
     // The fields as they were, to see a manual edit after the controls ran.
     let before = d.fields.clone();
     let mut preset_clicked = false;
@@ -101,7 +104,7 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
             FieldGroup::new(tr("General")).id_salt("pdf_export_general_fields").show(ui, |ui, _| {
                 field(ui, &tr("Preset:"), "preset", |ui| {
                     let was = d.s("preset");
-                    select(ui, d, "preset", &tr("Preset:"), &presets, !locked);
+                    select(ui, d, "preset", &tr("Preset:"), &presets, !rejected);
                     if d.s("preset") != was {
                         apply_pdf_preset(d, &d.s("preset"));
                         preset_clicked = true;
@@ -249,10 +252,10 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
     None
 }
 
-/// Why a merge of documents is exported without a preset, a standard or tagging.
-pub(super) const MERGE_NOTE: &str = "Pages of several documents are merged, which can't be exported with a preset, a PDF standard or tagging.";
+/// Why a merge of documents is exported without a standard or tagging.
+pub(super) const MERGE_NOTE: &str = "Pages of several documents are merged, which can't be exported with a PDF standard or tagging.";
 /// The range is inside one document again.
-const MERGE_LIFTED: &str = "The pages come from one document: the preset, PDF standard and tagging can be chosen again.";
+const MERGE_LIFTED: &str = "The pages come from one document: the PDF standard, tagging and the presets that set a standard can be chosen again.";
 
 // ---------------------------------------------------------------------------------------------------------------------
 // EPUB Export Options
@@ -700,7 +703,7 @@ mod tests {
         crate::dialogs::open_book_pdf_export(&mut app);
         let mut h = kit::harness(app);
         let _ = h.get_by_label(MERGE_HINT);
-        assert!(kit::disabled(&h, COMBO, "Preset:", 0), "the export preset");
+        assert!(!kit::disabled(&h, COMBO, "Preset:", 0), "the presets that set no standard are still offered");
         assert!(kit::disabled(&h, COMBO, "Standard:", 0));
         assert!(kit::disabled(&h, CHECK, "Tagged PDF", 0));
         assert!(!kit::disabled(&h, COMBO, "Preset:", 1), "the flattener preset still works");
@@ -709,6 +712,28 @@ mod tests {
         assert!(std::fs::read(pdf).unwrap().starts_with(b"%PDF"));
         let kept = &h.state().ui.pdf_export;
         assert_eq!((kept.preset.as_str(), kept.standard.as_str()), ("PDF/X-4", "x4"));
+    }
+
+    /// A preset that sets no standard is exported with a merge of documents: the whole book of several documents takes
+    /// it, with the marks and compression it sets, and one that sets a standard is put off to Custom.
+    #[test]
+    fn book_export_of_several_documents_takes_a_preset_without_a_standard() {
+        let (_dir, mut app, pdf) = app_with_book(2);
+        crate::dialogs::open_book_pdf_export(&mut app);
+        let mut h = kit::harness(app);
+        let _ = h.get_by_label(MERGE_HINT);
+        kit::pick(&mut h, "Preset:", "Commercial Printing");
+        let d = kit::draft(&h);
+        assert_eq!((d.s("preset"), d.s("standard"), d.b("marksCrop")), ("Commercial Printing".to_owned(), "none".to_owned(), true));
+        let mut standard_preset = d.clone();
+        standard_preset.fields.insert("preset".into(), json!("PDF/X-4"));
+        assert!(crate::dialogs::keep_merge_options_off(&mut standard_preset));
+        assert_eq!(standard_preset.s("preset"), "Custom");
+        kit::click(&mut h, BUTTON, "OK", 0);
+        h.state_mut().settle_dialogs();
+        assert!(pdf.exists(), "the merge was exported");
+        let sent = sent(&h);
+        assert_eq!((sent["standard"].as_str(), sent["marks"]["crop"].as_bool()), (Some("none"), Some(true)));
     }
 
     const COMBO: &[Role] = &[Role::ComboBox];
@@ -804,7 +829,8 @@ mod tests {
         let _ = h.get_by_label(MERGE_HINT);
         let d = kit::draft(&h);
         assert_eq!((d.s("standard"), d.b("tagged"), d.s("preset")), ("none".to_owned(), false, "Custom".to_owned()), "a merge keeps neither");
-        assert!(kit::disabled(&h, COMBO, "Preset:", 0) && kit::disabled(&h, COMBO, "Standard:", 0) && kit::disabled(&h, CHECK, "Tagged PDF", 0));
+        assert!(!kit::disabled(&h, COMBO, "Preset:", 0), "a merge still takes the presets that set no standard");
+        assert!(kit::disabled(&h, COMBO, "Standard:", 0) && kit::disabled(&h, CHECK, "Tagged PDF", 0));
         for merging in ["1-4", "all", "", "1,3"] {
             range(&mut h, merging);
             assert!(kit::disabled(&h, COMBO, "Standard:", 0), "{merging:?} spans both documents");
