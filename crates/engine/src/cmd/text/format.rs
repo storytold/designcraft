@@ -431,6 +431,22 @@ pub(crate) fn apply_char_attrs(d: &mut designcraft_doc::Document, targets: &[Tar
     }
 }
 
+impl Session {
+    /// Whether every paragraph type.para applies to (the selected text, table cells or text frames)
+    /// has paragraph direction `direction`: what the Paragraph Direction menu rows check.
+    pub fn selection_has_para_direction(&self, direction: designcraft_doc::TextDirection) -> bool {
+        let targets = format_targets(self);
+        let Ok(st) = self.doc() else { return false };
+        !targets.is_empty()
+            && targets.iter().all(|t| {
+                st.doc.text_story(t.story, t.cell).is_some_and(|story| {
+                    let (a, b) = (story.para_at(t.range.start), story.para_at(t.range.end.max(t.range.start)));
+                    story.paras.get(a..=b).is_some_and(|ps| ps.iter().all(|pf| st.doc.styles.resolve_para(pf).0.direction == direction))
+                })
+            })
+    }
+}
+
 pub(crate) fn format_paras(s: &mut Session, attrs: &Value) -> Result<Value> {
     format_paras_with_options(s, attrs, false)
 }
@@ -463,9 +479,15 @@ pub(crate) fn format_paras_with_options(s: &mut Session, attrs: &Value, mirror_a
                     for (k, v) in obj {
                         let _ = a.set_json_over(k, v, &current);
                     }
+                    // Clearing the direction with null returns the paragraph to its style's direction.
+                    let new_dir = if obj.get("direction").is_some_and(Value::is_null) {
+                        Some(styles.resolve_para_style(&p.style).0.direction)
+                    } else {
+                        a.direction
+                    };
                     if mirror_align
                         && !explicit_align
-                        && let Some(new_dir) = a.direction
+                        && let Some(new_dir) = new_dir
                         && a.align.is_none()
                         && new_dir != current.direction
                     {
@@ -1721,5 +1743,20 @@ mod missing_font_tests {
         assert_eq!(resolved[1].align, designcraft_doc::Align::LeftJustified);
         assert_eq!(resolved[2].align, designcraft_doc::Align::Right);
         assert_eq!(resolved[3].align, designcraft_doc::Align::RightJustified);
+    }
+
+    #[test]
+    fn type_para_mirror_align_follows_a_direction_cleared_with_null() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [0, 0, 300, 200], "content": "text", "text": "one"})).unwrap();
+        let sid = designcraft_doc::StoryId(f["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"direction": "rightToLeft", "align": "left"}})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"direction": null}, "mirrorAlign": true})).unwrap();
+        let st = s.doc().unwrap().doc.story(sid).unwrap();
+        let resolved = s.doc().unwrap().doc.styles.resolve_para(&st.paras[0]).0;
+        assert_eq!(resolved.direction, designcraft_doc::TextDirection::LeftToRight);
+        assert_eq!(resolved.align, designcraft_doc::Align::Right);
     }
 }

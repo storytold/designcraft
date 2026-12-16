@@ -117,8 +117,9 @@ pub(super) fn selection_attrs(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
-/// The story options of `stories`, as story.options names them; a value that differs between
-/// the stories is null.
+/// The story options of `stories` (`opticalMargin` and `opticalMarginSize` as story.options names
+/// them, plus the story's `direction`, set by story.setDirection, and `vertical`, set by
+/// type.storyDirection); a value that differs between the stories is null.
 fn story_options_of(doc: &designcraft_doc::Document, stories: &[StoryId]) -> Value {
     let mut values = stories.iter().filter_map(|sid| doc.story(*sid));
     let Some(first) = values.next() else {

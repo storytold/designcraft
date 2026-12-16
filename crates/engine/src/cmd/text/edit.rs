@@ -748,6 +748,19 @@ mod arabic_tests {
         assert_eq!(s.doc().unwrap().doc.story(s1).unwrap().direction, designcraft_doc::TextDirection::LeftToRight);
         assert_eq!(s.doc().unwrap().doc.story(s2).unwrap().direction, designcraft_doc::TextDirection::RightToLeft);
     }
+
+    #[test]
+    fn story_set_direction_to_the_current_direction_adds_no_undo_step() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [0, 0, 100, 100], "content": "text", "text": "a"})).unwrap();
+        s.execute("selection.set", &json!({"ids": [r["id"].as_u64().unwrap()]})).unwrap();
+        let steps = s.doc().unwrap().history.undo.len();
+        s.execute("story.setDirection", &json!({"direction": "leftToRight"})).unwrap();
+        assert_eq!(s.doc().unwrap().history.undo.len(), steps);
+        s.execute("story.setDirection", &json!({"direction": "rightToLeft"})).unwrap();
+        assert_eq!(s.doc().unwrap().history.undo.len(), steps + 1);
+    }
 }
 
 #[cfg(test)]

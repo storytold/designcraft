@@ -1,7 +1,7 @@
 //! Hebrew (`he`) interface translations.
 //!
-//! Every key mirrors the English UI caption used as `i18n::tr`'s lookup key. Generated and
-//! kept aligned with the UI catalogs.
+//! Every key mirrors the English UI caption used as `i18n::tr`'s lookup key. Rows are written
+//! by hand; `missing_translations_report` lists the interface strings that still have none.
 
 #[rustfmt::skip]
 pub(super) const TABLE: &[(&str, &str)] = &[
@@ -1432,7 +1432,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Push", "דחיפה"),
     ("Split", "פיצול"),
     ("Uncover", "חשיפה"),
-    ("Wipe", "מחיקה"),
+    ("Wipe", "ניגוב"),
     ("Simple", "פשוט"),
     ("Simple - Wide", "פשוט - רחב"),
     ("Triangle - Wide", "משולש - רחב"),
@@ -1442,7 +1442,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Circle - Solid", "עיגול - מלא"),
     ("Square", "ריבוע"),
     ("Square - Solid", "ריבוע - מלא"),
-    ("Bar", "עמודות"),
+    ("Bar", "פס"),
     ("Fit Text", "התאמת טקסט"),
     ("Preview (W)", "תצוגה מקדימה (W)"),
     ("Normal (W)", "רגיל (W)"),
@@ -2862,7 +2862,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Replace All", "החלפת הכול"),
     (
         "Replace All updates this font throughout text and styles. Done keeps remaining fallback fonts.",
-        "״החלף הכול״ מעדכן גופן זה בכל הטקסטים והסגנונות. ״סיום״ משאיר את גופני הגיבוי הנותרים.",
+        "״החלפת הכול״ מעדכנת גופן זה בכל הטקסטים והסגנונות. ״בוצע״ משאיר את גופני הגיבוי הנותרים.",
     ),
     ("Replace Existing Table of Contents", "החלפת תוכן עניינים קיים"),
     ("Replace with:", "החלפה ב:"),
@@ -3289,12 +3289,27 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Use Custom Baseline Grid", "שימוש ברשת קווי בסיס מותאמת אישית"),
     ("Use File Defaults", "שימוש בברירות המחדל של הקובץ"),
     ("Version copied", "הגרסה הועתקה"),
+    ("Browse… isn't available on this page yet: type the folder's path.", "עיון… עדיין אינו זמין בעמוד זה: יש להקליד את נתיב התיקייה."),
+    ("Chapters Outside the Book's Folder", "פרקים מחוץ לתיקיית הספר"),
+    ("Duplicate Spreads", "שכפול כפולות עמודים"),
+    ("Duplicate Spreads at End of Document", "שכפול כפולות עמודים בסוף המסמך"),
+    ("Link Anchored Caption", "קישור כיתוב מעוגן"),
+    ("These settings are saved as you change them; Cancel doesn't undo them.", "ההגדרות נשמרות עם כל שינוי; ביטול אינו מבטל אותן."),
+    ("Transform Anchored Image Content", "שינוי צורה של תוכן תמונה מעוגנת"),
+    ("World-Ready Paragraph Composer", "מסדר פסקאות World-Ready"),
+    ("World-Ready Single-line Composer", "מסדר שורה יחידה World-Ready"),
     ("Zoom", "זום"),
     ("[Custom]", "[מותאם אישית]"),
 ];
 
-pub(super) const CONTEXT: &[(&str, &str, &str)] =
-    &[("Columns", "table", "עמודות"), ("Columns:", "grid", "עמודות:"), ("Group", "selection", "קבוצה"), ("Number:", "count", "כמות:")];
+pub(super) const CONTEXT: &[(&str, &str, &str)] = &[
+    ("Add", "dictionary", "הוספה"),
+    ("Columns", "table", "עמודות"),
+    ("Columns:", "grid", "עמודות:"),
+    ("Group", "selection", "קבוצה"),
+    ("Number:", "count", "כמות:"),
+    ("Type", "kind", "סוג"),
+];
 
 /// Singular forms for counts of exactly one ("1 עמוד", not "1 עמודים"); other counts use `TABLE`.
 pub(super) const SINGULARS: &[(&str, &str)] = &[

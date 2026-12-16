@@ -172,6 +172,17 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
                 .or_else(|| st.selection.items.iter().find_map(|i| st.doc.item(*i)?.text_frame().map(|t| t.story)))?;
             st.doc.story(sid)?.vertical == params.get("vertical").and_then(Value::as_bool)?
         }
+        // The rows that set a direction show the one the selection has.
+        "type.para" => {
+            let direction = serde_json::from_value(params.get("attrs")?.get("direction")?.clone()).ok()?;
+            app.session.selection_has_para_direction(direction)
+        }
+        "story.setDirection" => {
+            let direction: designcraft_doc::TextDirection = serde_json::from_value(params.get("direction")?.clone()).ok()?;
+            let st = app.session.active()?;
+            let stories = st.selected_story_ids();
+            !stories.is_empty() && stories.iter().all(|sid| st.doc.story(*sid).is_some_and(|story| story.direction == direction))
+        }
         _ => return None,
     })
 }
@@ -268,5 +279,24 @@ mod tests {
         assert!(menu_enabled(&app, "story.setDirection"));
         app.run("selection.set", json!({"ids": []})).unwrap();
         assert!(!menu_enabled(&app, "story.setDirection"));
+    }
+
+    #[test]
+    fn direction_menu_rows_check_the_direction_of_the_selection() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let frame = app.run("frame.create", json!({"rect": [0, 0, 100, 100], "content": "text", "text": "a"})).unwrap();
+        app.run("selection.set", json!({"ids": [frame["id"].as_u64().unwrap()]})).unwrap();
+        let (para, story) = (|dir: &str| json!({"attrs": {"direction": dir}, "mirrorAlign": true}), |dir: &str| json!({"direction": dir}));
+        assert_eq!(checked(&app, "type.para", &para("leftToRight")), Some(true));
+        assert_eq!(checked(&app, "type.para", &para("rightToLeft")), Some(false));
+        assert_eq!(checked(&app, "story.setDirection", &story("leftToRight")), Some(true));
+        app.run("story.setDirection", story("rightToLeft")).unwrap();
+        app.run("type.para", para("rightToLeft")).unwrap();
+        assert_eq!(checked(&app, "type.para", &para("rightToLeft")), Some(true));
+        assert_eq!(checked(&app, "type.para", &para("leftToRight")), Some(false));
+        assert_eq!(checked(&app, "story.setDirection", &story("rightToLeft")), Some(true));
+        assert_eq!(checked(&app, "story.setDirection", &story("leftToRight")), Some(false));
+        assert_eq!(checked(&app, "type.para", &json!({"attrs": {"align": "left"}})), None);
     }
 }

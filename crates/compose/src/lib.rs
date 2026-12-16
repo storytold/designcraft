@@ -6245,7 +6245,9 @@ fn layout_line(
     let justify_this = align.is_justified() && (!last || align == Align::FullyJustified || forced_mid) && seg_justifies;
     // How a line that isn't justified aligns: a justified paragraph's last line by its last-line
     // alignment. Justify All Lines has no last-line alignment of its own (its last line is
-    // justified too), so a line it leaves unjustified starts at the paragraph edge.
+    // justified too), so a line it leaves unjustified starts at the right edge in a right-to-left
+    // paragraph without a tab, and at the left edge otherwise (a line with a tab keeps its tab
+    // stops, in either direction).
     let last_align = last_line_align(align, last_tab.is_some(), pp.direction);
     // A justified paragraph's last line may have been composed with shrunk spaces: shrink it too.
     let squeeze_last = !justify_this

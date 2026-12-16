@@ -14,15 +14,9 @@ pub(crate) fn direction_icon(dir: &str) -> (&'static str, &'static str) {
     if dir == "rightToLeft" { ("pdir-rtl", "Right-to-Left Paragraph Direction") } else { ("pdir-ltr", "Left-to-Right Paragraph Direction") }
 }
 
-/// The paragraph attributes that switch paragraph `p` to direction `dir`: the direction, and its
-/// left or right alignment mirrored, as the Paragraph panel menu, the Control panel and Paragraph
-/// Style Options all switch it.
-pub(crate) fn direction_attrs(p: &Value, dir: &str) -> Value {
-    let align = mirrored_align(serde_json::from_value(p["align"].clone()).unwrap_or_default());
-    json!({"direction": dir, "align": align})
-}
-
 /// Left alignment for right, right for left (including justified last lines); other alignments stay.
+/// The Paragraph panel, Properties and Control bar switch a paragraph's direction through
+/// type.para's `mirrorAlign`, which applies the same mapping to each selected paragraph.
 pub(crate) fn mirrored_align(a: Align) -> Align {
     match a {
         Align::Left => Align::Right,
@@ -278,8 +272,8 @@ pub(crate) fn para_field_min(key: &str) -> f64 {
 mod framework {
     use super::{
         Align, DIGIT_OPTIONS, DesignApp, FIELD_H, GRID_BUTTONS, PANEL_FIELD_W, PARA_ALIGNS, PARA_DECORATIONS, PARA_ROWS, ParagraphAction,
-        SAME_STYLE_SPACING, Ui, Value, axis_step, block, caption_width, digit_label, direction_attrs, direction_icon, full_width, json,
-        para_field_min, paragraph_menu_rows, run_paragraph_action, show_typography_panel, sub, text_attrs, units, usable_axes, variable_font_style,
+        SAME_STYLE_SPACING, Ui, Value, axis_step, block, caption_width, digit_label, direction_icon, full_width, json, para_field_min,
+        paragraph_menu_rows, run_paragraph_action, show_typography_panel, sub, text_attrs, units, usable_axes, variable_font_style,
     };
     use crate::framework_transform::{
         Artwork, Letters, MenuRow, Number, Quantity, caption, check, choice, font_style_select, icon_button, icon_number, icon_toggle,
@@ -626,7 +620,7 @@ mod framework {
                 let (icon, tip) = direction_icon(dir);
                 let (at, id) = (sub(b, i as f32 * pitch, 0.0, pitch, 21.0), cid(ui, ("direction", i)));
                 if icon_toggle(ui, at, id, icon, &tr(tip), on) && !on {
-                    let _ = app.run("type.para", json!({"attrs": direction_attrs(&p, dir)}));
+                    let _ = app.run("type.para", json!({"attrs": {"direction": dir}, "mirrorAlign": true}));
                 }
             }
         }
