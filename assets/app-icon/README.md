@@ -44,7 +44,7 @@ The app ID is `ai.storyteller.designcraft`. It's used for the hicolor icon names
 
 ## Regenerate
 
-Edit `designcraft.svg` (or `designcraft-small.svg`), then run `packaging/icons.sh`. It needs `resvg`, and
+Edit `designcraft.svg`, then run `packaging/icons.sh`. It needs `resvg`, and
 `iconutil` for the `.icns` (macOS only). It packs the `.ico` with `cargo xtask ico`.
 
 ## Nightly channel
