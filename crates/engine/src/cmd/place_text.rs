@@ -333,7 +333,8 @@ fn same_rect(a: Rect, b: Rect) -> bool {
 /// the last frame's page, each with one frame on the live area with the page's columns instead.
 /// Empty frames it made at the end of the thread are removed again; a page it added that holds
 /// only such a frame goes with it. Returns pages added.
-/// Text no page can hold (a table row or inline graphic taller than the column) stays overset.
+/// Text no page can hold (a table row or inline graphic taller than the column, or any text when
+/// the default text frame style leaves the new frames no column with width) stays overset.
 /// A story on a parent spread doesn't autoflow: its frames thread only on that parent. Errors
 /// name `cmd`, the command that autoflows.
 pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str, primary: bool) -> Result<usize> {
@@ -413,7 +414,18 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         // Past the following pages, `page` is the document's last: autoflow adds pages at its end.
         let per_page = if vertical { 1 } else { d.page(page).map_or(1, |p| p.column_rects().len().max(1)) };
         let pages = if stalled > 0 { 1 } else { want.div_ceil(per_page).clamp(1, batch.min(max_pages - added)) };
-        new_pages.extend(add_flow_pages(d, page, pages, flow, prev, &mut made, cmd)?);
+        let first_frame = made.len();
+        let batch_pages = add_flow_pages(d, page, pages, flow, prev, &mut made, cmd)?;
+        if !usable_frames(d, sid, at, &made[first_frame..]) {
+            // The default text frame style leaves the new frames no room: take them and their
+            // pages out again and leave the rest overset.
+            for f in made.drain(first_frame..).rev() {
+                d.remove_item(f)?;
+            }
+            d.delete_pages(&(page + 1..=page + pages).collect::<Vec<_>>())?;
+            break;
+        }
+        new_pages.extend(batch_pages);
         added += pages;
     }
     let cs = designcraft_compose::compose_story(d, sid, &Default::default());
@@ -466,6 +478,19 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         return Err(bad(cmd, format!("autoflow stopped after {max_pages} pages")));
     }
     Ok(added)
+}
+
+/// Whether text from `at` on can be set in any of `frames`: one has a text area and a column with
+/// width. A paragraph that spans columns is set across them and their gutters, and a table takes
+/// at least a point of width, so either fits where every column has no width.
+fn usable_frames(d: &Document, sid: StoryId, at: usize, frames: &[designcraft_doc::ItemId]) -> bool {
+    let spans = |p: &ParaFormat| matches!(d.styles.resolve_para(p).0.span_columns, designcraft_doc::SpanColumns::Span(n) if n != 1);
+    let wide = d.story(sid).is_some_and(|st| !st.tables.is_empty() || st.paras.get(st.para_at(at)..).unwrap_or_default().iter().any(spans));
+    let positive = |r: &Rect| r.width() > 0.0 && r.height() > 0.0;
+    designcraft_compose::frame_specs(d, sid)
+        .iter()
+        .filter(|f| frames.contains(&f.id))
+        .any(|f| positive(&f.area) && (wide || f.columns().iter().any(positive)))
 }
 
 /// How autoflow sets the frames of a page.

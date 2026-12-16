@@ -791,9 +791,9 @@ fn redirect_style_refs(d: &mut designcraft_doc::Document, para: bool, from: &str
         rename(&mut st.default_paragraph);
         let (fo, eo) = (&mut d.footnote_options, &mut d.endnote_options);
         [&mut fo.para_style, &mut eo.para_style, &mut eo.heading_style].into_iter().for_each(rename);
-        d.toc.iter_mut().flat_map(|t| t.entries.iter_mut().map(|e| &mut e.style)).for_each(rename);
-        for t in d.toc.iter_mut() {
-            let formats = t.entries.iter_mut().map(|e| &mut e.entry_style).chain([&mut t.title_style]);
+        for (entries, title_style) in toc_settings(&mut d.tocs, &mut d.toc_styles) {
+            entries.iter_mut().map(|e| &mut e.style).for_each(rename);
+            let formats = entries.iter_mut().map(|e| &mut e.entry_style).chain([title_style]);
             for r in formats.filter(|r| r.as_deref() == Some(from)) {
                 *r = Some(to.to_string());
             }
@@ -814,9 +814,9 @@ fn redirect_style_refs(d: &mut designcraft_doc::Document, para: bool, from: &str
         rename(&mut st.default_character);
         rename(&mut d.footnote_options.ref_char_style);
     }
-    // The table of contents' character styles ([None] is stored as no style).
-    if !para && let Some(toc) = d.toc.as_mut() {
-        for e in &mut toc.entries {
+    // The tables of contents' and TOC styles' character styles ([None] is stored as no style).
+    if !para {
+        for e in toc_settings(&mut d.tocs, &mut d.toc_styles).flat_map(|(entries, _)| entries.iter_mut()) {
             for n in [&mut e.page_number_style, &mut e.separator_style] {
                 if n.as_deref() == Some(from) {
                     *n = Some(to.to_string()).filter(|t| t != designcraft_doc::NO_CHAR_STYLE);
@@ -843,6 +843,16 @@ fn redirect_style_refs(d: &mut designcraft_doc::Document, para: bool, from: &str
         });
     }
     rename_running_headers(d, para, from, to);
+}
+
+/// The entries and title style of every table of contents and saved TOC style, which name
+/// paragraph and character styles.
+fn toc_settings<'a>(
+    tocs: &'a mut [designcraft_doc::Toc],
+    styles: &'a mut [designcraft_doc::TocStyle],
+) -> impl Iterator<Item = (&'a mut Vec<designcraft_doc::TocEntry>, &'a mut Option<String>)> {
+    let tocs = tocs.iter_mut().map(|t| (&mut t.entries, &mut t.title_style));
+    tocs.chain(styles.iter_mut().map(|t| (&mut t.entries, &mut t.title_style)))
 }
 
 /// Point the Running Header variables that pick up paragraph (`para`) or character style `from`
@@ -1413,14 +1423,23 @@ mod delete_tests {
             d.settings.epub_split = designcraft_doc::EpubSplit::Style("Table Body".into());
             let kind = VarKind::RunningHeader { style: "Table Body".into(), use_: Default::default(), character: false };
             d.text_variables.push(TextVariable::new("Section", kind));
-            d.toc = Some(Toc {
+            d.tocs = vec![Toc {
                 story,
+                style: None,
                 title: "Contents".into(),
                 entries: vec![TocEntry { entry_style: Some("Table Body".into()), ..TocEntry::new("Table Body", 1) }],
                 page_numbers: false,
                 title_style: Some("Table Body".into()),
                 create_bookmarks: false,
-            });
+            }];
+            d.toc_styles = vec![designcraft_doc::TocStyle {
+                name: "Saved".into(),
+                title: "Contents".into(),
+                title_style: Some("Table Body".into()),
+                entries: vec![TocEntry { entry_style: Some("Table Body".into()), ..TocEntry::new("Table Body", 1) }],
+                page_numbers: true,
+                create_bookmarks: false,
+            }];
             Ok(())
         })
         .unwrap();
@@ -1434,6 +1453,12 @@ mod delete_tests {
         assert_eq!(d.endnote_options.heading_style, "Body");
         assert_eq!(d.settings.epub_split, designcraft_doc::EpubSplit::Style("Body".into()), "EPUB Split Document follows the replacement");
         assert_eq!(header(&s, "Section"), ("Body".into(), false));
+        let saved = &d.toc_styles[0];
+        assert_eq!(
+            (saved.entries[0].style.as_str(), saved.entries[0].entry_style.as_deref(), saved.title_style.as_deref()),
+            ("Body", Some("Body"), Some("Body")),
+            "saved TOC styles follow the replacement"
+        );
         let after = s.execute("preflight.run", &json!({})).unwrap();
         assert!(!after.to_string().contains("Table Body"), "{after}");
     }
