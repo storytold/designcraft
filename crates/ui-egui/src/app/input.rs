@@ -31,6 +31,8 @@ impl DesignApp {
         let contrast = if brightness == crate::theme::Brightness::HighContrast { ContrastChoice::High } else { ContrastChoice::Standard };
         let mut root = RootEnv::new().direction(direction).mode(if dark { ModeChoice::Dark } else { ModeChoice::Light });
         root.contrast = contrast;
+        // The framework sets egui's zoom from this each frame: it has to be the app's UI Size, which `ui_setup` sets too.
+        root.scale = craft_ui_widgets::runtime::env::Scale::new(self.ui.ui_scale.clamp(0.5, 3.0));
         // Document tabs cut a long name short (at most 22 digits wide) and shrink before they overflow, so a very long
         // file name never pushes the close button and the tabs after it out of the strip (#603).
         root.values.set(craft_ui_widgets::tabs::DocumentTabLook::Shrinking);
@@ -84,6 +86,15 @@ impl DesignApp {
             use craft_ui_widgets::runtime::frame::{set_input, take_output};
             let _fired = take_output(ctx);
             set_input(ctx, self.frame_input());
+        }
+
+        // Windows coming back to the front are seen here, every frame, whether or not the Links panel is drawn: a file
+        // edited meanwhile is then checked as soon as the panel (or a link badge) next asks.
+        #[cfg(not(target_arch = "wasm32"))]
+        for (window, info) in &raw.viewports {
+            if let Some(focused) = info.focused {
+                self.links_worker.note_focus(*window, focused);
+            }
         }
 
         // An undecorated window gets its caption back when the toolkit changes its flags

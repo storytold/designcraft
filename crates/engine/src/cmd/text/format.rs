@@ -84,6 +84,20 @@ pub(crate) struct TypingFormat {
     cleared: Vec<String>,
 }
 
+impl TypingFormat {
+    /// The typing sets or clears the position (superscript, subscript…) itself.
+    pub(super) fn sets_position(&self) -> bool {
+        self.attrs.position.is_some() || self.cleared.iter().any(|k| k == "position")
+    }
+
+    /// Its choice of position alone, for the typing going on at the caret `at`.
+    pub(super) fn position_at(&self, at: TextSel) -> Self {
+        let attrs = CharAttrs { position: self.attrs.position, ..CharAttrs::default() };
+        let cleared = self.cleared.iter().filter(|k| *k == "position").cloned().collect();
+        Self { doc: self.doc, at, attrs, cleared }
+    }
+}
+
 /// The typing format for the active document's caret, if it was chosen at this caret.
 pub(super) fn typing_format(s: &Session) -> Option<&TypingFormat> {
     let st = s.active()?;
@@ -122,6 +136,7 @@ pub(super) fn para_toggle(s: &mut Session, p: &Value, cmd: &str, attr: &str, get
 /// A character fill must name a swatch of the document.
 pub(crate) fn validate_char_fill(document: &designcraft_doc::Document, attrs: &CharAttrs, command_id: &str) -> Result<()> {
     validate_char_size(attrs, command_id)?;
+    validate_char_stroke_weight(attrs, command_id)?;
     match &attrs.fill {
         Some(fill) => crate::cmd::object::known_swatch(document, fill, command_id, "fill"),
         None => Ok(()),
@@ -139,6 +154,20 @@ pub(crate) fn validate_char_size(attrs: &CharAttrs, command_id: &str) -> Result<
         _ => Ok(()),
     }
 }
+
+/// Character stroke weight is 0 to 800 pt, the range of the character style's Weight field and of
+/// `type.ruby`'s stroke weight.
+pub(crate) fn validate_char_stroke_weight(attrs: &CharAttrs, command_id: &str) -> Result<()> {
+    match attrs.stroke_weight {
+        Some(weight) if !(0.0..=MAX_CHAR_STROKE_WEIGHT).contains(&weight) => {
+            Err(bad(command_id, format!("strokeWeight {weight}: 0 to {MAX_CHAR_STROKE_WEIGHT} pt")))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The largest character stroke weight, in points.
+pub(crate) const MAX_CHAR_STROKE_WEIGHT: f64 = 800.0;
 
 /// Type size limits (InDesign's, and the ones `type.ruby` already uses).
 pub(crate) const MIN_TYPE_SIZE: f64 = 0.1;
@@ -516,6 +545,71 @@ pub(super) fn step_size(s: &mut Session, delta: f64) -> Result<Value> {
     let cur = selection_attrs(s, &json!({}))?;
     let size = cur["chars"]["size"].as_f64().unwrap_or(12.0);
     format_chars(s, &json!({"size": (size + delta).clamp(0.1, 1296.0)}))
+}
+
+/// The selection's leading, stepped by `delta` points, each run from its own current leading
+/// (as [`kern_step`] steps tracking). Starts from the resolved value (size × the paragraph's Auto
+/// Leading percentage) when a run's leading was `Auto`, as a plain point value from then on
+/// (After Effects and InDesign both leave Auto once it is stepped).
+pub(super) fn leading_step(s: &mut Session, delta: f64) -> Result<Value> {
+    use designcraft_doc::Leading;
+    if !delta.is_finite() {
+        return Err(bad("type.leadingStep", "`amount` must be a number"));
+    }
+    let targets = format_targets(s);
+    if let [t] = targets.as_slice()
+        && t.range.is_empty()
+    {
+        // A caret: step the typing format from its own resolved leading, same as before.
+        let cur = selection_attrs(s, &json!({}))?;
+        let size = cur["chars"]["size"].as_f64().unwrap_or(12.0);
+        let auto_pct = cur["para"]["autoLeading"].as_f64().unwrap_or(1.2);
+        let current = match cur["chars"]["leading"]["kind"].as_str() {
+            Some("points") => cur["chars"]["leading"]["value"].as_f64().unwrap_or(size * auto_pct),
+            _ => size * auto_pct,
+        };
+        let value = (current + delta).clamp(0.0, 5000.0);
+        return format_chars(s, &json!({"leading": {"kind": "points", "value": value}}));
+    }
+    s.edit(|d, _| {
+        let styles = d.styles.clone();
+        let mut out = json!({});
+        for t in &targets {
+            let Some(st) = d.text_story_mut(t.story, t.cell) else { continue };
+            let step = |f: &mut designcraft_doc::CharFormat, pc: &designcraft_doc::CharProps, auto_pct: f64, out: &mut Value| {
+                let resolved = styles.resolve_char(pc, f);
+                let current = match resolved.leading {
+                    Leading::Points(v) => v,
+                    Leading::Auto => resolved.size * auto_pct,
+                };
+                let value = (current + delta).clamp(0.0, 5000.0);
+                f.over.leading = Some(Leading::Points(value));
+                *out = json!({"leading": value});
+            };
+            if st.is_empty() {
+                // An empty story (one of several selected frames): its one run is the format typing takes.
+                let (pp, pc) = styles.resolve_para(&st.paras.first().cloned().unwrap_or_default());
+                if let Some(run) = st.chars.first_mut() {
+                    step(&mut run.format, &pc, pp.auto_leading, &mut out);
+                    st.rev = st.rev.wrapping_add(1);
+                }
+                continue;
+            }
+            let text_len = st.text.len();
+            for (i, pr) in st.para_ranges().into_iter().enumerate() {
+                // A selected paragraph return belongs to its paragraph: an empty paragraph's mark alone sets that line's height.
+                let end = if pr.end < t.range.end && pr.end < text_len { pr.end + 1 } else { pr.end };
+                let r = pr.start.max(t.range.start)..end.min(t.range.end);
+                let Some(para) = st.paras.get(i).cloned() else { break };
+                if r.is_empty() {
+                    continue;
+                }
+                let (pp, pc) = styles.resolve_para(&para);
+                st.format_chars(r, |f| step(f, &pc, pp.auto_leading, &mut out));
+            }
+        }
+        Ok(out)
+    })
 }
 
 pub(super) fn break_link(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1272,6 +1366,39 @@ mod size_bounds_tests {
         }
     }
 
+    /// `type.char` set any number as the character stroke weight: -5 or 2000 pt went into the
+    /// text. Values outside 0 to 800 pt are refused, nothing changes, and the ends still apply.
+    #[test]
+    fn a_character_stroke_weight_outside_the_range_is_refused() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [20, 20, 400, 300], "content": "text", "text": "Hello world"})).unwrap();
+        let select = |s: &mut Session| {
+            s.execute("text.select", &json!({"story": f["story"].clone(), "anchor": 0, "focus": 5})).unwrap();
+        };
+        let weight = |s: &mut Session| s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["strokeWeight"].as_f64();
+        select(&mut s);
+        let before = weight(&mut s);
+        for value in [-5.0, -0.01, 800.5, 2000.0, 1e9] {
+            select(&mut s);
+            let e = s.execute("type.char", &json!({"attrs": {"strokeWeight": value}})).expect_err("refused").to_string();
+            assert!(e.contains("0 to 800 pt"), "{value}: {e}");
+            assert_eq!(weight(&mut s), before, "{value}");
+        }
+        for value in [0.0, 12.0, 800.0] {
+            select(&mut s);
+            s.execute("type.char", &json!({"attrs": {"strokeWeight": value}})).unwrap_or_else(|e| panic!("{value}: {e}"));
+            assert_eq!(weight(&mut s), Some(value));
+        }
+        for (command, params) in [
+            ("style.character.create", json!({"name": "Heavy", "chars": {"strokeWeight": 900}})),
+            ("style.paragraph.create", json!({"name": "Negative", "chars": {"strokeWeight": -1}})),
+        ] {
+            let e = s.execute(command, &params).expect_err("refused").to_string();
+            assert!(e.contains("0 to 800 pt"), "{command}: {e}");
+        }
+    }
+
     /// `type.para` set any number for paragraph indents, spacing and justification: a negative
     /// left indent or Space Before, word spacing of 5000% and a Minimum above Maximum all went into the paragraph,
     /// and Single Word Justification took any alignment. Values outside the ranges are refused,
@@ -1571,6 +1698,87 @@ mod missing_font_tests {
             if let Some(family) = attrs.get("fontFamily").filter(|_| !caret) {
                 assert_eq!(&s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["fontFamily"], family, "{name}");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod leading_step_tests {
+    use serde_json::json;
+
+    use crate::Session;
+
+    #[test]
+    fn steps_from_the_auto_leading_value_then_in_plain_points() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": "leading"})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 7})).unwrap();
+        // 12pt text at the default Auto Leading (120%) starts at 14.4pt.
+        let leading = |s: &mut Session| s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["leading"].clone();
+        let points = |v: &serde_json::Value| (v["kind"] == "points").then(|| v["value"].as_f64().unwrap());
+        assert_eq!(leading(&mut s), json!({"kind": "auto"}));
+        s.execute("type.leadingStep", &json!({"amount": 2.0})).unwrap();
+        assert!((points(&leading(&mut s)).unwrap() - 16.4).abs() < 1e-9);
+        s.execute("type.leadingStep", &json!({"amount": -2.0})).unwrap();
+        assert!((points(&leading(&mut s)).unwrap() - 14.4).abs() < 1e-9, "back to the resolved Auto value, now plain points");
+        s.execute("type.leadingStep", &json!({"amount": -20.0})).unwrap();
+        assert_eq!(leading(&mut s), json!({"kind": "points", "value": 0.0}), "clamped, never negative");
+    }
+
+    #[test]
+    fn a_mixed_selection_steps_each_run_from_its_own_leading() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": "tenptwenty"})).unwrap();
+        // "ten" (0..3) at 10pt leading, "pt" (3..5) stays Auto, "wenty" (5..10) at 20pt leading.
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 3})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"leading": {"kind": "points", "value": 10.0}}})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 5, "focus": 10})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"leading": {"kind": "points", "value": 20.0}}})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 10})).unwrap();
+        s.execute("type.leadingStep", &json!({"amount": 2.0})).unwrap();
+        let leading_at = |s: &mut Session, at: usize| {
+            s.execute("text.select", &json!({"story": r["story"], "anchor": at, "focus": at + 1})).unwrap();
+            s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["leading"].clone()
+        };
+        assert_eq!(leading_at(&mut s, 0), json!({"kind": "points", "value": 12.0}), "the 10pt run moved by 2, not to the first run's 12pt for both");
+        assert_eq!(leading_at(&mut s, 3), json!({"kind": "points", "value": 16.4}), "the Auto run resolved (12pt text at 120%) then stepped");
+        assert_eq!(leading_at(&mut s, 5), json!({"kind": "points", "value": 22.0}), "the 20pt run moved by 2, keeping its own value");
+    }
+
+    #[test]
+    fn a_non_numeric_amount_is_refused_not_defaulted() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": "leading"})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 7})).unwrap();
+        assert!(s.execute("type.leadingStep", &json!({"amount": "-2"})).is_err());
+        let l = s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["leading"].clone();
+        assert_eq!(l, json!({"kind": "auto"}), "nothing changed");
+    }
+
+    #[test]
+    fn a_selected_empty_paragraph_and_an_empty_story_step_too() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": "a\n\nb"})).unwrap();
+        let leading_at = |s: &mut Session, at: usize| {
+            s.execute("text.select", &json!({"story": r["story"], "anchor": at, "focus": at + 1})).unwrap();
+            s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["leading"].clone()
+        };
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 4})).unwrap();
+        s.execute("type.leadingStep", &json!({"amount": 2.0})).unwrap();
+        assert_eq!(leading_at(&mut s, 2), json!({"kind": "points", "value": 16.4}), "the empty paragraph's mark moved with its neighbours");
+        // Two empty frames selected together.
+        let e1 = s.execute("frame.create", &json!({"rect": [10, 10, 100, 100], "content": "text", "text": ""})).unwrap();
+        let e2 = s.execute("frame.create", &json!({"rect": [200, 10, 300, 100], "content": "text", "text": ""})).unwrap();
+        s.execute("selection.set", &json!({"ids": [e1["id"], e2["id"]]})).unwrap();
+        s.execute("type.leadingStep", &json!({"amount": 2.0})).unwrap();
+        for e in [&e1, &e2] {
+            s.execute("text.select", &json!({"story": e["story"], "anchor": 0, "focus": 0})).unwrap();
+            let l = s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["leading"].clone();
+            assert_eq!(l, json!({"kind": "points", "value": 16.4}));
         }
     }
 }

@@ -35,7 +35,8 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
     if params.is_null()
         && let Some(page) = crate::effects_dialog::page_of_command(id)
     {
-        crate::effects_dialog::open(app, page);
+        // A refusal is on the status line, except with no document open.
+        let _ = crate::effects_dialog::open(app, page);
         return;
     }
     if params.is_null() && id == "swatch.addColorTheme" {
@@ -48,6 +49,10 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
     }
     if params.is_null() && id == "layout.documentSetup" {
         crate::dialogs::open_document_setup(app);
+        return;
+    }
+    if params.is_null() && id == "layout.adjust" {
+        crate::dialogs::open_adjust_layout(app);
         return;
     }
     if params.is_null() && id == "file.info" {
@@ -75,6 +80,11 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         crate::dialogs::open_insert_pages(app, cur);
         return;
     }
+    if params.is_null() && id == "layout.pages.applyParent" {
+        let cur = crate::dialogs::apply_parent_target_page(app);
+        crate::dialogs::open_apply_parent(app, &[cur]);
+        return;
+    }
     if params.is_null() && id == "layout.createGuides" {
         crate::dialogs::open_create_guides(app);
         return;
@@ -84,7 +94,7 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         return;
     }
     if params.is_null() && id == "object.textFrameOptions" {
-        app.ui.dialog = Some(crate::dialogs::Dialog::new("textFrameOptions", json!({})));
+        crate::dialogs::replace_dialog(app, crate::dialogs::Dialog::new("textFrameOptions", json!({})));
         return;
     }
     if params.is_null() && id == "table.goToRow" {
@@ -105,6 +115,25 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
             return;
         }
     }
+    // Insert Math Expression… with one equation selected edits it: the dialog starts with its
+    // LaTeX and size, and OK replaces it in place.
+    if params.is_null()
+        && id == "math.insert"
+        && let Some(st) = app.session.active()
+        && st.selection.text.is_none()
+        && let [one] = st.selection.items[..]
+        && let Some((latex, size)) = designcraft_engine::math::equation(&st.doc, one)
+    {
+        app.ui.dialog = Some(crate::dialogs::Dialog::new("cmd:math.insert", json!({"id": one.0, "latex": latex, "size": size.to_string()})));
+        return;
+    }
+    // Move Pages to Document…: the page in view, to the first other open document. With a parent
+    // spread in view there is no page in view: the form opens with the pages left to type.
+    if params.is_null() && id == crate::dialogs::MOVE_PAGES_TO_DOCUMENT {
+        let pages: Vec<usize> = crate::canvas::current_page(app).into_iter().collect();
+        crate::dialogs::open_move_pages_to_document(app, pages);
+        return;
+    }
     if params.is_null()
         && ui_label(id).is_none()
         && let Some(c) = designcraft_engine::find_command(id)
@@ -121,6 +150,15 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
             && let Some(spread) = guide_spread(app)
         {
             let _ = app.run(id, json!({"spread": spread}));
+        }
+        return;
+    }
+    // Split Spread into Single Pages: the spread in view, when run without a selector (Quick Apply).
+    if params.is_null() && id == "layout.pages.splitSpread" {
+        if let Some(page) = crate::canvas::current_page(app) {
+            let _ = app.run(id, json!({"page": page + 1}));
+        } else {
+            app.status("select a document page");
         }
         return;
     }
@@ -178,7 +216,7 @@ pub fn activate_native(app: &mut DesignApp, ctx: &egui::Context, id: &str, param
 }
 
 /// Menu items that type a character at the canvas insertion point.
-const TEXT_INSERTS: [&str; 3] = ["app.insertCurrentPageNumber", "app.insertEmSpace", "app.insertEnSpace"];
+const TEXT_INSERTS: [&str; 4] = ["app.insertCurrentPageNumber", "app.insertEmSpace", "app.insertEnSpace", "app.insertIndentToHere"];
 
 /// Zoom In/Out from a key: the pointer's position (`at`), so the zoom keeps the point under it
 /// when it is over the canvas. `None` for other commands or with no pointer in the window.

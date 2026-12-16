@@ -256,6 +256,52 @@ fn imports_styles_runs_footnotes_and_tables() {
     assert_eq!(i.char_styles[0].chars.font_style.as_deref(), Some("Italic"));
 }
 
+/// Footnotes come in with their paragraph styles and character formatting, as the body does, and
+/// the styles they use come in with them: the footnote text style, the reference's character
+/// style, and the style of each footnote's own number. Footnotes were plain text in
+/// [Basic Paragraph], so none of their styles were used and all were left out.
+#[test]
+fn footnotes_keep_their_styles_and_formatting() {
+    let styles = format!(
+        r#"<w:styles {W}>
+              <w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+              <w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/><w:basedOn w:val="Normal"/>
+                <w:rPr><w:sz w:val="20"/></w:rPr></w:style>
+              <w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/>
+                <w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>
+              <w:style w:type="character" w:styleId="NoteNumber"><w:name w:val="Note Number"/><w:rPr><w:b/></w:rPr></w:style>
+            </w:styles>"#
+    );
+    let document = format!(
+        r#"<w:document {W}><w:body>
+              <w:p><w:r><w:t>Body</w:t></w:r><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="1"/></w:r>
+                <w:r><w:t xml:space="preserve"> more</w:t></w:r></w:p>
+            </w:body></w:document>"#
+    );
+    let notes = format!(
+        r#"<w:footnotes {W}><w:footnote w:id="0"><w:p/></w:footnote>
+              <w:footnote w:id="1"><w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr>
+                <w:r><w:rPr><w:rStyle w:val="NoteNumber"/></w:rPr><w:footnoteRef/></w:r>
+                <w:r><w:t xml:space="preserve"> The </w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>note</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+    );
+    let i = import(&docx(&document, &styles, &notes)).unwrap();
+    let st = &i.story;
+    st.check().unwrap();
+    assert_eq!(st.notes.len(), 1, "one footnote, not one inside another");
+    let note = &st.notes[0].text;
+    assert_eq!(note.text, " The note", "the footnote's own number mark is left to the footnote options");
+    assert!(note.notes.is_empty());
+    assert_eq!(note.paras[0].style, "Footnote Text");
+    assert_eq!(note.format_after(note.text.find("note").unwrap()).over.font_style.as_deref(), Some("Italic"));
+    let reference = st.text.find(designcraft_doc::FOOTNOTE_REF).unwrap();
+    assert_eq!(st.format_after(reference).style, "Footnote Reference", "the reference keeps its own style");
+    assert_eq!(st.format_after(0).style, NO_CHAR_STYLE, "the text before it keeps its own");
+    let paras: Vec<&str> = i.para_styles.iter().map(|s| s.name.as_str()).collect();
+    assert!(paras.contains(&"Footnote Text"), "{paras:?}");
+    let chars: Vec<&str> = i.char_styles.iter().map(|s| s.name.as_str()).collect();
+    assert!(chars.contains(&"Footnote Reference") && chars.contains(&"Note Number"), "{chars:?}");
+}
+
 /// Word stores its built-in heading names in lower case (`heading 1`); they come in under the
 /// name Word shows, `Heading 1`, as in v0.21.0.
 #[test]
@@ -385,7 +431,7 @@ fn lists_docx(numbering: &str, styles: &str, body: &[String]) -> Imported {
 }
 
 /// The label composition gives paragraph `i`: numbered paragraphs count per level on one
-/// counter that a paragraph outside a list restarts; bullets and empty paragraphs leave it.
+/// counter through the story; paragraphs outside a list, bullets and empty paragraphs leave it.
 fn label(st: &Story, i: usize) -> String {
     let mut counter = designcraft_doc::ListCounter::default();
     let mut label = String::new();
@@ -399,10 +445,7 @@ fn label(st: &Story, i: usize) -> String {
                 p.number_label_in(&counter)
             }
             ListType::Bullets => p.bullet_label(),
-            ListType::None => {
-                counter = designcraft_doc::ListCounter::default();
-                String::new()
-            }
+            ListType::None => String::new(),
         };
     }
     label
@@ -470,9 +513,9 @@ fn nested_levels_and_restarts() {
     let st = lists_docx(&numbering, "", &body).story;
     let start: Vec<Option<Option<u32>>> = st.paras.iter().map(|p| p.para.start_at).collect();
     // Word's numbers: 1, a, b, 1.b.I, 2, –, 3, 1 (own counter), 4 (shares numId 1's). The
-    // model numbers each level on its own, so only the paragraphs after the plain one need
-    // Start At.
-    assert_eq!(start, [None, None, None, None, None, None, Some(Some(3)), Some(Some(1)), Some(Some(4))]);
+    // model numbers each level on its own and carries on past the plain paragraph, as
+    // composition does, so only the restart and the return to numId 1's count need Start At.
+    assert_eq!(start, [None, None, None, None, None, None, None, Some(Some(1)), Some(Some(4))]);
     let levels: Vec<Option<u32>> = st.paras.iter().map(|p| p.para.list_level).collect();
     assert_eq!(levels, [Some(1), Some(2), Some(2), Some(3), Some(1), None, Some(1), Some(1), Some(1)]);
     assert_eq!(label(&st, 1), "a) ");
@@ -678,4 +721,128 @@ fn character_styles_do_not_take_the_document_defaults() {
     assert!(i.char_styles.iter().any(|s| s.name == "Body Text Char"), "the styles between keep their chain");
     let mono = i.char_styles.iter().find(|s| s.name == "Mono").unwrap();
     assert!(mono.chars.font_family.is_some(), "a character style keeps its own font");
+}
+
+/// What a footnote holds stays in its one frame: a page break there becomes a forced line break,
+/// so the text after it stays in the same numbered item; an empty paragraph keeps its line and its
+/// style; and a list that goes on from one footnote to the next keeps counting, though each
+/// footnote is composed on its own.
+#[test]
+fn footnote_breaks_empty_paragraphs_and_lists() {
+    let numbering = format!(
+        r#"<w:numbering {W}>
+              <w:abstractNum w:abstractNumId="991"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>
+                <w:pPr><w:ind w:left="480" w:hanging="480"/></w:pPr></w:lvl></w:abstractNum>
+              <w:num w:numId="1001"><w:abstractNumId w:val="991"/></w:num>
+            </w:numbering>"#
+    );
+    let styles = format!(
+        r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+              <w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/></w:style></w:styles>"#
+    );
+    let numbered = r#"<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1001"/></w:numPr></w:pPr>"#;
+    let document = format!(
+        r#"<w:document {W}><w:body><w:p><w:r><w:t>Body</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r>
+              <w:r><w:footnoteReference w:id="2"/></w:r></w:p></w:body></w:document>"#
+    );
+    let footnotes = format!(
+        r#"<w:footnotes {W}>
+              <w:footnote w:id="1"><w:p>{numbered}<w:r><w:footnoteRef/></w:r><w:r><w:t>One</w:t></w:r>
+                <w:r><w:br w:type="page"/><w:t>After</w:t></w:r></w:p></w:footnote>
+              <w:footnote w:id="2"><w:p>{numbered}<w:r><w:footnoteRef/></w:r><w:r><w:t>Two</w:t></w:r></w:p>
+                <w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr></w:p><w:p><w:r><w:t>Three</w:t></w:r></w:p></w:footnote>
+            </w:footnotes>"#
+    );
+    let i = import(&docx_parts(&[
+        ("word/document.xml", &document),
+        ("word/styles.xml", &styles),
+        ("word/numbering.xml", &numbering),
+        ("word/footnotes.xml", &footnotes),
+    ]))
+    .unwrap();
+    let st = &i.story;
+    st.check().unwrap();
+    assert_eq!(st.notes.len(), 2);
+    let (one, two) = (&st.notes[0].text, &st.notes[1].text);
+    let paras = |s: &Story| s.para_ranges().into_iter().map(|r| s.text[r].to_owned()).collect::<Vec<_>>();
+    for note in [one, two] {
+        note.check().unwrap();
+        assert!(!note.text.contains([designcraft_doc::PAGE_BREAK, designcraft_doc::COLUMN_BREAK]), "{:?}", note.text);
+    }
+    assert_eq!(paras(one), [format!("One{}After", designcraft_doc::FORCED_LINE_BREAK)], "one numbered item, one label");
+    assert_eq!(paras(two), ["Two", "", "Three"], "the empty paragraph keeps its line");
+    assert_ne!(two.paras[1].style, two.paras[2].style, "and its own style");
+    assert_eq!(label(one, 0), "1.\t");
+    assert_eq!(label(two, 0), "2.\t", "the list goes on in the second footnote");
+}
+
+/// A footnote past the size budget is imported to measure it and then left empty: that
+/// import must leave no trace, so the next footnote's list number and the imported styles
+/// are as if the big one had no text, however many times it is referenced (#3753 review).
+#[test]
+fn a_footnote_past_the_budget_changes_nothing_else() {
+    let numbering = format!(
+        r#"<w:numbering {W}>
+              <w:abstractNum w:abstractNumId="991"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+              <w:num w:numId="1001"><w:abstractNumId w:val="991"/></w:num>
+            </w:numbering>"#
+    );
+    let styles = format!(
+        r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+              <w:style w:type="character" w:styleId="BigMark"><w:name w:val="big mark"/><w:rPr><w:b/></w:rPr></w:style></w:styles>"#
+    );
+    let numbered = r#"<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1001"/></w:numPr></w:pPr>"#;
+    let big = "x".repeat(9 << 20);
+    let footnotes = format!(
+        r#"<w:footnotes {W}>
+              <w:footnote w:id="1"><w:p>{numbered}<w:r><w:t>small</w:t></w:r></w:p></w:footnote>
+              <w:footnote w:id="2"><w:p>{numbered}<w:r><w:rPr><w:rStyle w:val="BigMark"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t>{big}</w:t></w:r></w:p></w:footnote>
+              <w:footnote w:id="3"><w:p>{numbered}<w:r><w:t>after</w:t></w:r></w:p></w:footnote>
+            </w:footnotes>"#
+    );
+    let refs: String = [1, 2, 2, 3].iter().map(|id| format!(r#"<w:r><w:footnoteReference w:id="{id}"/></w:r>"#)).collect();
+    let document = format!(r#"<w:document {W}><w:body><w:p>{refs}</w:p></w:body></w:document>"#);
+    let i = import(&docx_parts(&[
+        ("word/document.xml", &document),
+        ("word/styles.xml", &styles),
+        ("word/numbering.xml", &numbering),
+        ("word/footnotes.xml", &footnotes),
+    ]))
+    .unwrap();
+    let notes = &i.story.notes;
+    assert_eq!(notes.len(), 4, "every reference is kept");
+    assert!(notes[1].text.text.is_empty() && notes[2].text.text.is_empty(), "the big footnote is left empty");
+    assert!(i.warnings.iter().any(|w| w.contains("longer than 8 MB")), "{:?}", i.warnings);
+    assert_eq!(label(&notes[0].text, 0), "1.\t");
+    assert_eq!(label(&notes[3].text, 0), "2.\t", "the left-out footnote's item doesn't count");
+    assert!(i.char_styles.iter().all(|s| s.name != "big mark"), "nor is its number mark's style imported");
+}
+
+/// The Word reader leaves out a footnote reference inside a footnote today, so the document
+/// is given one directly: it is left out whether or not the footnote it names was already
+/// imported, and isn't reported as a second reference (#3753 review).
+#[test]
+fn a_reference_inside_a_footnote_is_left_out_quietly() {
+    use craft_wordmodel::para::{InlineObject, NoteKind};
+    let footnotes = format!(
+        r#"<w:footnotes {W}>
+              <w:footnote w:id="1"><w:p><w:r><w:t>outer</w:t></w:r></w:p></w:footnote>
+              <w:footnote w:id="2"><w:p><w:r><w:t>inner</w:t></w:r></w:p></w:footnote>
+            </w:footnotes>"#
+    );
+    for order in [[1, 2], [2, 1]] {
+        let refs: String = order.iter().map(|id| format!(r#"<w:r><w:footnoteReference w:id="{id}"/></w:r>"#)).collect();
+        let document = format!(r#"<w:document {W}><w:body><w:p>{refs}</w:p></w:body></w:document>"#);
+        let mut doc = craft_docx::read(&docx(&document, "", &footnotes)).unwrap();
+        let Some(Block::Para(p)) = doc.parts.get_mut(&1).and_then(|part| part.blocks.first_mut()).map(std::sync::Arc::make_mut) else {
+            panic!("footnote 1 has a paragraph")
+        };
+        let end = p.text.len();
+        let props = Default::default();
+        p.insert_object(end, InlineObject::NoteRef { kind: NoteKind::Footnote, id: 2, custom: String::new() }, &props).unwrap();
+        let i = import_document(&doc);
+        assert_eq!(i.story.notes.len(), 2, "{order:?}");
+        assert!(i.story.notes.iter().all(|n| n.text.notes.is_empty()), "footnotes don't nest: {order:?}");
+        assert!(!i.warnings.iter().any(|w| w.contains("referenced more than once")), "{order:?}: {:?}", i.warnings);
+    }
 }

@@ -45,6 +45,7 @@ mod preflight_worker;
 mod prefs;
 pub mod render_worker;
 mod rtl;
+mod screen_picker;
 mod section_options;
 pub mod separations;
 mod shortcut_import;
@@ -55,6 +56,7 @@ pub mod theme;
 pub mod toolbar;
 pub mod updates_ui;
 pub mod widgets;
+pub mod windowing;
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
@@ -95,8 +97,8 @@ pub use app::opens_as_document;
 pub use clock::now_ms;
 pub use key_names::{drop_key_name_text, is_key_name};
 pub use services::{
-    ClipboardChangeFn, ClipboardFn, ClipboardImage, ClipboardImageFn, DownloadFn, Inbox, OpenAsyncFn, PointerFn, ReadFn, Services, WindowFrameFn,
-    WriteFn,
+    ClipboardChangeFn, ClipboardFn, ClipboardImage, ClipboardImageFn, DownloadFn, Inbox, OpenAsyncFn, PointerFn, ReadFn, ScreenCaptureFn, Services,
+    WindowFrameFn, WriteFn,
 };
 pub(crate) use state::second_window_viewport;
 pub use state::{CanvasCache, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, SavedWorkspace, ScreenMode, Shown, UiState, View};
@@ -165,6 +167,15 @@ struct ShotRequest {
     slot: Option<craft_ui::runtime::windows::ScreenshotSlot>,
 }
 
+/// What a document's remembered PDF export name is keyed by (#2712): the file the document was
+/// saved under, so closing and reopening it in the session finds the name again, or the document's
+/// uid while it has no file of its own.
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) enum PdfExportNameKey {
+    File(std::path::PathBuf),
+    Open(u64),
+}
+
 /// A save that waits for the checks of document `uid`'s linked files ([`DesignApp::waiting_save`]).
 pub(crate) struct WaitingSave {
     pub(crate) uid: u64,
@@ -196,6 +207,18 @@ pub struct DesignApp {
     pub views: HashMap<u64, View>,
     /// Layout ▸ Go Back / Go Forward, by view (like `views`).
     pub(crate) page_history: HashMap<u64, page_history::PageHistory>,
+    /// The file name each document's PDF export was last saved under (#2712): its next export
+    /// proposes that name instead of the document's. Keyed by the file the document was saved
+    /// under, so closing and reopening it in the session finds the name again; a document without
+    /// a file of its own is keyed by its uid, and a name remembered there moves to the file's key
+    /// when the document is first saved. Where a save is a download the name it went under is no
+    /// file, so there it stays keyed by the uid. Like `views` and `page_history`, session state, not
+    /// persisted.
+    pub(crate) pdf_export_names: HashMap<PdfExportNameKey, String>,
+    /// The canonical path each open document's file has, cached for `pdf_export_names`' key
+    /// (#2712): filled where the document was opened or saved, because resolving a path can block
+    /// on an unreachable share and the export-name proposal must not do that on the UI thread.
+    pub(crate) pdf_export_file_keys: HashMap<u64, std::path::PathBuf>,
     /// The canvas cache and rect of the pane in `pane` (the other pane's are in `other_pane`).
     pub canvas: CanvasCache,
     /// Native link checks run separately because an unavailable network share may block for an
@@ -205,10 +228,14 @@ pub struct DesignApp {
     /// Live preflight: the issues last found for the active document.
     pub(crate) preflight: preflight_worker::State,
     pub canvas_rect: Option<egui::Rect>,
+    /// The Color Picker eyedropper's screen pick: one at a time, ticked and shown once per pass.
+    pub(crate) screen_pick: screen_picker::Picks,
     /// Window › Arrange › Split Window: two views of the document side by side.
     pub split: bool,
     /// Window › Arrange › New Window: the second view in its own window (pane 1).
     pub second_window: bool,
+    /// Where that window opened: worked out when it opens and kept while it is open, so a later pass never moves it.
+    pub(crate) second_window_place: app::SecondWindowPlace,
     /// The current pane (0 or 1): views, cache and rect refer to it.
     pub pane: u8,
     /// The pane last clicked (menu zoom and scroll go there).
@@ -232,6 +259,8 @@ pub struct DesignApp {
     clipboard_guard_installed: bool,
     /// Story open in the Story Editor.
     pub story_editor: Option<story_editor::Target>,
+    /// The spelling section of the text context menu, worked out at the right-click.
+    pub spelling_context: Option<menus::SpellingContext>,
     control_rx: Option<Receiver<ControlRequest>>,
     /// Agents in the open window through the ArtCraft Launcher's switch ([`agents::Agents`]).
     #[cfg(not(target_arch = "wasm32"))]
@@ -287,6 +316,8 @@ pub struct DesignApp {
     /// The desktop host uses our caption controls and window drag/resize regions (Windows).
     pub custom_titlebar: bool,
     pub(crate) window_maximized: bool,
+    /// The main window was checked against its monitor (`fit_window_once`).
+    window_fitted: bool,
     pub(crate) pending_window_commands: Vec<egui::ViewportCommand>,
     /// The host installed a native menu bar (macOS): don't draw menus in the window.
     pub native_menu: bool,
@@ -375,6 +406,8 @@ pub struct DesignApp {
     /// the geometry a test needs to say whether the keyboard landed on the component or beside it.
     pub(crate) framework_opacity_component_stops: Vec<(usize, egui::Rect)>,
     pub(crate) updates_rt: updates_ui::Runtime,
+    /// What the Data Merge panel's last command reported (a refusal or warnings), shown in the panel.
+    pub(crate) data_merge_notice: Option<panels::datamerge::Notice>,
 }
 
 /// The preview a panel opened with `edit.preview`: it stays open while a panel holds it each frame.

@@ -859,6 +859,46 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Force", ["Erzwingen", "Forcer", "Forzar", "強制", "强制"]),
     ("Bunri-Kinshi", ["Bunri-Kinshi", "Bunri-Kinshi", "Bunri-Kinshi", "分離禁止処理", "分离禁止"]),
     ("Mojikumi Set:", ["Mojikumi-Satz:", "Jeu mojikumi:", "Conjunto mojikumi:", "文字組み:", "标点挤压集："]),
+    (
+        "Half-Width Line-End Punctuation",
+        [
+            "Satzzeichen am Zeilenende halbbreit",
+            "Ponctuation de fin de ligne demi-chasse",
+            "Puntuación de fin de línea de ancho medio",
+            "行末約物半角",
+            "行尾标点半角",
+        ],
+    ),
+    (
+        "Full-Width Line-End Punctuation",
+        [
+            "Satzzeichen am Zeilenende vollbreit",
+            "Ponctuation de fin de ligne pleine chasse",
+            "Puntuación de fin de línea de ancho completo",
+            "行末約物全角",
+            "行尾标点全角",
+        ],
+    ),
+    (
+        "Simplified Chinese Punctuation",
+        [
+            "Interpunktion für vereinfachtes Chinesisch",
+            "Ponctuation du chinois simplifié",
+            "Puntuación del chino simplificado",
+            "簡体字中国語約物",
+            "简体中文标点",
+        ],
+    ),
+    (
+        "Traditional Chinese Punctuation",
+        [
+            "Interpunktion für traditionelles Chinesisch",
+            "Ponctuation du chinois traditionnel",
+            "Puntuación del chino tradicional",
+            "繁体字中国語約物",
+            "繁体中文标点",
+        ],
+    ),
     ("Leading Model:", ["Zeilenabstandsmodell:", "Modèle d'interlignage:", "Modelo de interlineado:", "行送りの基準位置:", "行距基准位置："]),
     (
         "Em Box Top/Right",
@@ -3630,6 +3670,26 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("After First:", ["After First:", "Après les premières :", "After First:", "After First:", "连字符前最少字符数："]),
     ("Before Last:", ["Before Last:", "Avant les dernières :", "Before Last:", "Before Last:", "连字符后最少字符数："]),
     ("Hyphen Limit:", ["Hyphen Limit:", "Limite de césure :", "Hyphen Limit:", "Hyphen Limit:", "连字符限制："]),
+    (
+        "World-Ready Paragraph Composer",
+        [
+            "World-Ready-Absatzsetzer",
+            "Compositeur de paragraphe World-Ready",
+            "Componedor de párrafo World-Ready",
+            "World-Ready 段落単位の組版方式",
+            "全球通用段落排版器",
+        ],
+    ),
+    (
+        "World-Ready Single-line Composer",
+        [
+            "World-Ready-Einzeilensetzer",
+            "Compositeur ligne simple World-Ready",
+            "Componedor de línea única World-Ready",
+            "World-Ready 1行単位の組版方式",
+            "全球通用单行排版器",
+        ],
+    ),
     ("Word Spacing:", ["Word Spacing:", "Espacement des mots :", "Word Spacing:", "Word Spacing:", "单词间距："]),
     ("Letter Spacing:", ["Letter Spacing:", "Espacement des lettres :", "Letter Spacing:", "Letter Spacing:", "字母间距："]),
     ("Glyph Scaling:", ["Glyph Scaling:", "Échelle des glyphes :", "Glyph Scaling:", "Glyph Scaling:", "字形缩放比例："]),

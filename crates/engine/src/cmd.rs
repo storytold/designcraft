@@ -16,6 +16,7 @@ mod edit;
 mod editorial;
 mod endnotes;
 mod export;
+pub use export::booklet_spread_is_landscape;
 pub(crate) use export::print_pdf;
 pub mod export_batch;
 mod file;
@@ -165,6 +166,11 @@ pub fn has_selection_or_guides(s: &Session) -> std::result::Result<(), String> {
 pub fn has_text(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
     if s.active().is_some_and(|d| d.selection.text.is_some()) { Ok(()) } else { Err("no text insertion point".into()) }
+}
+/// Selected text or table cells, else selected objects.
+pub fn has_text_or_selection(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    if s.active().is_some_and(|d| d.selection.text.is_some() || d.selection.cells.is_some()) { Ok(()) } else { has_selection(s) }
 }
 pub fn has_text_or_frames(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;

@@ -1,4 +1,4 @@
-use super::export::{download_document, export_bytes, export_epub, export_idml, export_pdf, export_png, separations_view};
+use super::export::{download_document, export_bytes, export_epub, export_idml, export_pdf, export_pdf_named, export_png, separations_view};
 use super::invoke::guide_spread;
 use super::state::{is_window_control, menu_enabled, window_control_available};
 use super::tables::{CLASSIC_GROUPS, TYPOGRAPHY_GROUPS, workspace_open_panel};
@@ -61,7 +61,7 @@ pub(crate) enum LossyAnswer {
 pub(crate) type LossySave = Box<dyn FnOnce(&mut DesignApp, LossyAnswer) -> Result<Value, String>>;
 
 /// A save as IDML (`idml`) that would lose part of the active document (editorial notes,
-/// endnotes: `file.idmlLosses`) asks first, and `then` runs with the answer once it is given.
+/// endnotes, hyphenation exceptions: `file.idmlLosses`) asks first, and `then` runs with the answer once it is given.
 /// Otherwise `then` runs now, as Save Anyway: there is nothing to lose, or the losses were
 /// accepted for this document with Don't ask again (this session only). The engine refuses such
 /// a save without `allowLoss`, so nothing is lost without this question (CodeRabbit on #1105).
@@ -74,7 +74,7 @@ pub(super) fn guard_idml_loss(
     if idml && !uid.is_some_and(|uid| app.idml_loss_accepted.contains(&uid)) {
         let mut lost = app.run("file.idmlLosses", json!({}))?;
         let count = |k: &str| lost.get(k).and_then(Value::as_u64).unwrap_or(0);
-        if count("editorialNotes") > 0 || count("endnotes") > 0 {
+        if count("editorialNotes") > 0 || count("endnotes") > 0 || count("hyphenationExceptions") > 0 {
             lost["uid"] = json!(uid);
             lost["dontAskAgain"] = json!(false);
             app.ui.dialog = Some(crate::dialogs::Dialog::new("idmlLoss", lost));
@@ -391,18 +391,23 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                     o.entry(k).or_insert(v);
                 }
             }
-            export_pdf(app, &q)
+            // The interactive export keeps its own naming: it neither reads nor writes the name
+            // a regular PDF export remembered (#2712).
+            export_pdf_named(app, &q, false)
         }
         "app.exportFixedEpub" => export_bytes(app, p, "epub", "file.exportFixedEpub"),
         "app.exportHtml" => export_bytes(app, p, "html", "file.exportHtml"),
         "app.exportPptx" => export_bytes(app, p, "pptx", "file.exportPptx"),
         "app.exportXml" => export_bytes(app, p, "xml", "file.exportXml"),
-        "app.printBooklet" => export_bytes(app, p, "pdf", "file.printBooklet"),
+        // From the menu, the Print Booklet options first; with a path, straight to the file.
+        "app.printBooklet" if p.get("path").and_then(Value::as_str).is_some() => export_bytes(app, p, "pdf", "file.printBooklet"),
+        "app.printBooklet" => crate::dialogs::open_print_booklet(app, p).map(|()| Value::Null),
         "app.menus" => {
             app.ui.dialog = Some(crate::dialogs::Dialog::new("menus", json!({"query": ""})));
             Ok(Value::Null)
         }
         "app.cellOptionsDialog" => crate::dialogs::open_cell_options(app),
+        "app.alternatingFillsDialog" => crate::dialogs::open_alternating_fills(app),
         "app.diagonalLinesDialog" => crate::dialogs::open_diagonal_lines(app),
         "window.hideMenuItem" => {
             let Some(item) = p.get("item").and_then(Value::as_str) else { return Some(Err("missing item".into())) };
@@ -491,10 +496,7 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Some(path) => app.run("table.placeGraphic", json!({"path": path})),
             None => rerun_with_path(app, "place", id, p, "path"),
         },
-        "effects.dialog" => {
-            crate::effects_dialog::open(app, p.get("page").and_then(Value::as_str).unwrap_or("transparency"));
-            Ok(Value::Null)
-        }
+        "effects.dialog" => crate::effects_dialog::open(app, p.get("page").and_then(Value::as_str).unwrap_or("transparency")).map(|()| Value::Null),
         "objectStyle.dialog" => match p.get("name").and_then(Value::as_str) {
             Some(n) => crate::object_style_dialog::open_edit(app, n).map(|()| Value::Null),
             None => {
@@ -989,6 +991,21 @@ fn run_ui_part3(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             ));
             Ok(Value::Null)
         }
+        "app.pdfPage" => {
+            let info = match app.session.execute("object.pdfPageInfo", &json!({})) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e.to_string())),
+            };
+            let (ids, target, revision) = match app.session.active() {
+                Some(d) => (d.selection.items.iter().map(|id| id.0).collect::<Vec<_>>(), Some(d.uid), Some(d.revision)),
+                None => (Vec::new(), None, None),
+            };
+            app.ui.dialog = Some(crate::dialogs::Dialog::new(
+                "pdfImport",
+                json!({"replace": true, "page": info["page"].as_u64().unwrap_or(1).to_string(), "pages": info["pages"], "crop": info["crop"], "artboards": info["artboards"], "ids": ids, "target": target, "revision": revision}),
+            ));
+            Ok(Value::Null)
+        }
         "view.rotateSpread" => {
             // Turns the spread in the middle of the view (InDesign's Rotate Spread).
             let angle = p.get("angle").and_then(Value::as_i64).unwrap_or(90);
@@ -1074,17 +1091,24 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             }
             Ok(Value::Null)
         }
-        "app.characterPanel" | "app.paragraphPanel" | "app.glyphsPanel" | "app.characterStylesPanel" | "app.paragraphStylesPanel" => {
+        "app.characterPanel"
+        | "app.paragraphPanel"
+        | "app.glyphsPanel"
+        | "app.characterStylesPanel"
+        | "app.objectStylesPanel"
+        | "app.paragraphStylesPanel" => {
             let panel = match id {
                 "app.characterPanel" => "character",
                 "app.paragraphPanel" => "paragraph",
                 "app.glyphsPanel" => "glyphs",
                 "app.characterStylesPanel" => "characterStyles",
+                "app.objectStylesPanel" => "objectStyles",
                 _ => "paragraphStyles",
             };
             run_ui(app, "window.panel", &json!({"panel": panel})).unwrap_or(Ok(Value::Null))
         }
         "app.insertCurrentPageNumber" => app.run("text.insert", json!({"text": "\u{e000}", "raw": true})),
+        "app.insertIndentToHere" => app.run("text.insert", json!({"text": designcraft_doc::INDENT_HERE.to_string(), "raw": true})),
         "app.insertEmSpace" | "app.insertEnSpace" => {
             if !menu_enabled(app, id) {
                 return Some(Err("place the insertion point in text to insert a space".into()));
@@ -1449,6 +1473,11 @@ fn set_screen_mode(app: &mut DesignApp, mode: ScreenMode) {
         if let Some(view) = app.views.get_mut(&k) {
             *view = v;
         }
+    }
+    // Presentation takes the whole screen: no menu bar, dock or window frame around it.
+    let entering = mode == ScreenMode::Presentation;
+    if entering != presenting {
+        app.pending_window_commands.push(egui::ViewportCommand::Fullscreen(entering));
     }
     app.ui.screen_mode = mode;
 }

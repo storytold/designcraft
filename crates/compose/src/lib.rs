@@ -15,6 +15,7 @@ pub mod breaker;
 mod cache;
 pub mod grep;
 mod grid;
+pub mod hidden;
 pub mod hyphen;
 pub mod kenten;
 mod mojikumi;
@@ -45,6 +46,7 @@ use designcraft_doc::{
 };
 use designcraft_fonts::{FontDb, ScopedFonts};
 use designcraft_geom::{Affine, Point, Rect};
+use unicode_script::UnicodeScript;
 
 use crate::breaker::{Break, Spacing};
 pub use crate::cache::{Cache, ShownOn};
@@ -54,7 +56,10 @@ pub use crate::outline::FrameOutline;
 use crate::parabox::ParaBox;
 pub use crate::placed::Placement;
 use crate::shape::{Glyph, StyleTable, SubstCtx};
-pub use crate::table::{BorderHit, PlacedCell, StrokeSeg, TableFrag, cell_caret, find_cell, hit_border, hit_cell, hit_cell_with};
+pub use crate::table::{
+    BorderHit, PlacedCell, StrokeSeg, TableEdge, TableEdgeHit, TableFrag, cell_caret, find_cell, hit_border, hit_cell, hit_cell_with, hit_table_edge,
+    table_column_at_x, table_row_at_y,
+};
 
 /// Character appearance shared by many glyphs (indexed from [`PlacedGlyph::style`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +78,8 @@ pub struct RunStyle {
     pub strike_rule: Rule,
     pub skew: f64,
     pub size: f64,
+    /// Display capitalization is All Caps (PDF export maps transformed letters to their display form).
+    pub all_caps: bool,
     /// The run's font isn't installed (shown in a substitute; highlighted on screen).
     pub missing_font: bool,
     /// Tracking or manual kerning (Highlight Custom Tracking/Kerning).
@@ -169,6 +176,9 @@ pub struct PlacedGlyph {
     /// It carries the first character's offset and no length, so anything selecting glyphs by
     /// byte range has to leave it out or it reaches text outside the range.
     pub list_label: bool,
+    /// The stand-in of one character of hidden conditional text or a tracked deletion (see
+    /// [`shape::Glyph::hidden_text`]); a typed U+2060 is not one.
+    pub hidden_text: bool,
 }
 
 impl PlacedGlyph {
@@ -250,6 +260,12 @@ pub struct Line {
     /// The drop cap a paragraph's first line starts with (its first glyphs, set down to a later
     /// line's baseline).
     pub drop_cap: Option<DropCapBox>,
+    /// Centred or right-aligned but too wide for its measure, so it starts at the measure's start
+    /// and runs out past the end instead of past the start.
+    pub pinned_to_start: bool,
+    /// How far the line's text is moved in for a drop cap beside it, the drop cap's own line
+    /// included; 0 for every other line.
+    pub cap_indent: f64,
 }
 
 /// Where a drop cap sits (frame inner space).
@@ -275,6 +291,9 @@ pub struct Deco {
     pub nonprinting: bool,
     /// Set to overprint (paragraph shading or border); PDF export doesn't overprint yet.
     pub overprint: bool,
+    /// The paragraphs (story indices, as [`Line::para`]) a rule, shading or border belongs to;
+    /// `None` for the frame's own (column rules, the footnote separator).
+    pub paras: Option<Range<usize>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -420,13 +439,16 @@ impl Region<'_> {
 /// Points a contour outline may have; a larger outline wraps around its bounding box.
 pub const MAX_CONTOUR_POINTS: usize = 8192;
 /// Flattening tolerance (points) for a contour outline.
+#[cfg(test)]
 const CONTOUR_TOLERANCE: f64 = 0.25;
 /// Flattening tolerance as a share of the outline's extent, for an outline so large that the fixed
 /// tolerance would cut its curves into millions of points: the points a curve is cut into grow with
 /// the square root of its size over the tolerance, so this bounds them however large it is.
+#[cfg(test)]
 const CONTOUR_RELATIVE_TOLERANCE: f64 = 1e-4;
 /// Largest outline extent flattened at all: past this, kurbo's subdivision count (from squared
 /// distances) overflows to infinity and it tries to reserve that many pieces.
+#[cfg(test)]
 const MAX_CONTOUR_EXTENT: f64 = 1e100;
 
 /// Edge visits a clipped contour may take for one line band; past it, the line's spans come from
@@ -435,6 +457,7 @@ const MAX_CLIPPED_WORK: usize = 1 << 20;
 
 impl Contour {
     /// The outline of `path` (after `to_inner`), flattened; None if it is empty or too detailed.
+    #[cfg(test)]
     fn of(path: &designcraft_geom::BezPath, to_inner: designcraft_geom::Affine, offset: [f64; 2]) -> Option<Contour> {
         let rings = flatten_rings(path, to_inner)?;
         offset.iter().all(|o| o.is_finite()).then_some(Contour {
@@ -448,18 +471,10 @@ impl Contour {
 
     /// This outline counted only within `frame` (after `to_inner`); unclipped if the frame is
     /// empty or too detailed.
+    #[cfg(test)]
     fn within(self, frame: &designcraft_geom::BezPath, to_inner: designcraft_geom::Affine) -> Contour {
         match flatten_rings(frame, to_inner) {
             Some(clip) => Contour { clip, ..self },
-            None => self,
-        }
-    }
-
-    /// This outline counted only inside the graphic's clipping region `clip` (after `to_inner`),
-    /// filled even-odd when `even_odd` is set; unchanged if the region is empty or too detailed.
-    fn within_graphic_clip(self, clip: &designcraft_geom::BezPath, even_odd: bool, to_inner: designcraft_geom::Affine) -> Contour {
-        match flatten_rings(clip, to_inner) {
-            Some(graphic_clip) => Contour { graphic_clip, graphic_clip_even_odd: even_odd, ..self },
             None => self,
         }
     }
@@ -801,6 +816,7 @@ fn middle_spans(shape: Region, middle: f64) -> Vec<(f64, f64)> {
 }
 
 /// The closed polylines of `path` (after `to_inner`), flattened; None if it is empty or too detailed.
+#[cfg(test)]
 fn flatten_rings(path: &designcraft_geom::BezPath, to_inner: designcraft_geom::Affine) -> Option<Vec<Vec<Point>>> {
     // Every element flattens to at least one point.
     if path.elements().len() > MAX_CONTOUR_POINTS {
@@ -836,6 +852,7 @@ fn flatten_rings(path: &designcraft_geom::BezPath, to_inner: designcraft_geom::A
 }
 
 /// The larger side of the box around `path`'s end and control points (0 without any; infinite if any is not finite).
+#[cfg(test)]
 fn control_extent(path: &designcraft_geom::BezPath) -> f64 {
     use designcraft_geom::PathEl;
     let (mut lo, mut hi) = (Point::new(f64::INFINITY, f64::INFINITY), Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
@@ -903,13 +920,23 @@ fn rings_band_extent(rings: &[Vec<Point>], y0: f64, y1: f64) -> Option<(f64, f64
     (lo <= hi).then_some((lo, hi))
 }
 
+fn group_has_bounds(it: &Item, depth: usize) -> bool {
+    if depth > MAX_WRAP_DEPTH {
+        return false;
+    }
+    it.children().iter().any(|c| if c.shape == designcraft_doc::Shape::Group { group_has_bounds(c, depth + 1) } else { c.path.bounds().is_some() })
+}
+
 /// The wrap exclusion of `other` (an item whose inner space maps to the spread by `xf`) for a
 /// frame whose inner space is reached from the spread by `inv`. `left_page` places the object on
 /// a left page (for the spine sides).
 pub fn exclusion(doc: &Document, other: &Item, xf: Affine, inv: Affine, left_page: bool) -> Exclusion {
     let group = other.shape == designcraft_doc::Shape::Group;
-    let b =
-        if group { (xf * other.xf.inverse()).transform_rect_bbox(other.bounds()) } else { other.path.transformed(xf).bounds().unwrap_or(Rect::ZERO) };
+    let b = if group {
+        group_has_bounds(other, 0).then(|| (xf * other.xf.inverse()).transform_rect_bbox(other.bounds()))
+    } else {
+        other.path.transformed(xf).bounds()
+    };
     let e = wrap_exclusion(&other.wrap, b, || (!group).then(|| contour_path(doc, other, &other.wrap)), xf, inv, left_page);
     nothing_visible_wraps_nothing(doc, other, &other.wrap, e)
 }
@@ -919,22 +946,133 @@ pub fn exclusion(doc: &Document, other: &Item, xf: Affine, inv: Affine, left_pag
 pub fn graphic_exclusion(doc: &Document, it: &Item, xf: Affine, inv: Affine, left_page: bool) -> Option<Exclusion> {
     let g = it.graphic()?;
     let shown = g.shown_bounds(it.inner_bounds())?;
-    let e = wrap_exclusion(&g.wrap, xf.transform_rect_bbox(shown), || Some(contour_path(doc, it, &g.wrap)), xf, inv, left_page);
-    Some(nothing_visible_wraps_nothing(doc, it, &g.wrap, e))
+    // A custom boundary of a graphic is in the graphic's own space (InDesign stores it there).
+    let mut wrap = std::borrow::Cow::Borrowed(&g.wrap);
+    if let Some(path) = &g.wrap.path {
+        wrap.to_mut().path = Some(path.transformed(g.xf));
+    }
+    let e = wrap_exclusion(&wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &wrap)), xf, inv, left_page);
+    Some(nothing_visible_wraps_nothing(doc, it, &wrap, e))
 }
 
-/// An Alpha Channel contour around an image with no pixel more opaque than the threshold leaves
-/// the text alone (the exclusion's mode becomes None).
-fn nothing_visible_wraps_nothing(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap, mut e: Exclusion) -> Exclusion {
+/// Visual text-wrap boundary polylines for `it` in spread space (empty when `it.wrap.mode == None`
+/// or nothing visible wraps). `parent` maps `it`'s parent space to the spread.
+pub fn wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Vec<Point>> {
+    if it.wrap.mode == WrapMode::None {
+        return Vec::new();
+    }
+    let xf = parent * it.xf;
+    let group = it.shape == designcraft_doc::Shape::Group;
+    let b = if group { group_has_bounds(it, 0).then(|| parent.transform_rect_bbox(it.bounds())) } else { it.path.transformed(xf).bounds() };
+    wrap_boundary_rings(doc, it, &it.wrap, b, || (!group).then(|| contour_path(doc, it, &it.wrap)), xf)
+}
+
+/// Visual text-wrap boundary polylines for the graphic placed in `it` in spread space (empty when
+/// there is no graphic, none of it is shown, `g.wrap.mode == None`, or nothing visible wraps).
+pub fn graphic_wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Vec<Point>> {
+    let Some(g) = it.graphic() else { return Vec::new() };
+    if g.wrap.mode == WrapMode::None {
+        return Vec::new();
+    }
+    let Some(shown) = g.shown_bounds(it.inner_bounds()) else { return Vec::new() };
+    let xf = parent * it.xf;
+    wrap_boundary_rings(doc, it, &g.wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &g.wrap)), xf)
+}
+
+fn wrap_boundary_rings(
+    doc: &Document,
+    it: &Item,
+    wrap: &designcraft_doc::TextWrap,
+    b: Option<Rect>,
+    outline: impl FnOnce() -> Option<Outline>,
+    xf: Affine,
+) -> Vec<Vec<Point>> {
+    if is_empty_alpha_wrap(doc, it, wrap) {
+        return Vec::new();
+    }
+    // A custom boundary already includes the offsets.
+    if let Some(p) = &wrap.path {
+        return match resolve_custom_path(p, xf, wrap.mode) {
+            ResolvedContour::Rings(rings) => rings.into_iter().map(|r| r.points).collect(),
+            ResolvedContour::FallbackBox(fb) => rect_ring(fb),
+        };
+    }
+    let Some(b) = b else {
+        return Vec::new();
+    };
+    if !wrap.offsets.iter().all(|v| v.is_finite()) {
+        return Vec::new();
+    }
     if wrap.mode == WrapMode::Contour
-        && wrap.contour == designcraft_doc::ContourType::AlphaChannel
-        && wrap.path.is_none()
-        && let Some(g) = it.graphic()
-        && let Some(o) = doc.alpha_outline(g.asset, wrap.alpha_threshold)
-        && o.width > 0
-        && o.height > 0
-        && o.outer.subpaths.is_empty()
+        && let Some(src) = outline()
     {
+        return match resolve_contour(b, &src, xf, wrap.offsets) {
+            ResolvedContour::Rings(rings) => rings.into_iter().map(|r| r.points).collect(),
+            ResolvedContour::FallbackBox(fb) => rect_ring(fb),
+        };
+    }
+    let o = wrap.offsets;
+    rect_ring(Rect::new(b.x0 - o[1], b.y0 - o[0], b.x1 + o[3], b.y1 + o[2]))
+}
+
+enum ResolvedContour {
+    Rings(Vec<designcraft_geom::offset::Polyline>),
+    FallbackBox(Rect),
+}
+
+fn resolve_custom_path(p: &designcraft_geom::PathData, xf: Affine, mode: WrapMode) -> ResolvedContour {
+    if matches!(mode, WrapMode::BoundingBox | WrapMode::Contour)
+        && let Some(rings) = designcraft_geom::offset::outline_parts(&(xf * p.to_bezpath()), &[], 0.0)
+    {
+        return ResolvedContour::Rings(rings);
+    }
+    match p.transformed(xf).bounds() {
+        Some(fb) => ResolvedContour::FallbackBox(fb),
+        None => ResolvedContour::Rings(Vec::new()),
+    }
+}
+
+fn resolve_contour(b: Rect, src: &Outline, xf: Affine, offsets: [f64; 4]) -> ResolvedContour {
+    if !offsets.iter().all(|v| v.is_finite()) {
+        return ResolvedContour::Rings(Vec::new());
+    }
+    let d = offsets[0].max(0.0);
+    match contour_offset_rings(src, xf, d) {
+        Some(rings) => ResolvedContour::Rings(rings),
+        None => ResolvedContour::FallbackBox(Rect::new(b.x0 - offsets[1], b.y0 - offsets[0], b.x1 + offsets[3], b.y1 + offsets[2])),
+    }
+}
+
+fn contour_offset_rings(src: &Outline, xf: Affine, offset: f64) -> Option<Vec<designcraft_geom::offset::Polyline>> {
+    let path = xf * src.path.clone();
+    let frame_clip = src.frame.as_ref().map(|f| xf * f);
+    let graphic_clip = src.graphic_clip.as_ref().map(|(c, even_odd)| (xf * c, *even_odd));
+    let mut clips: Vec<(&designcraft_geom::BezPath, bool)> = Vec::new();
+    if let Some(f) = &frame_clip {
+        clips.push((f, false));
+    }
+    if let Some((c, even_odd)) = &graphic_clip {
+        clips.push((c, *even_odd));
+    }
+    designcraft_geom::offset::outline_parts(&path, &clips, offset.max(0.0))
+}
+
+fn rect_ring(r: Rect) -> Vec<Vec<Point>> {
+    if !r.is_finite() || r.x0 > r.x1 || r.y0 > r.y1 || (r.x0 == r.x1 && r.y0 == r.y1) {
+        return Vec::new();
+    }
+    vec![vec![Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1), Point::new(r.x0, r.y0)]]
+}
+
+/// An Alpha Channel or Detect Edges contour around an image with no pixel past the threshold
+/// leaves the text alone (the exclusion's mode becomes None).
+fn is_empty_alpha_wrap(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap) -> bool {
+    wrap.path.is_none()
+        && it.graphic().and_then(|g| doc.wrap_outline(g.asset, wrap)).is_some_and(|o| o.width > 0 && o.height > 0 && o.outer.subpaths.is_empty())
+}
+
+fn nothing_visible_wraps_nothing(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap, mut e: Exclusion) -> Exclusion {
+    if is_empty_alpha_wrap(doc, it, wrap) {
         e.mode = WrapMode::None;
         e.contour = None;
     }
@@ -945,14 +1083,12 @@ fn nothing_visible_wraps_nothing(doc: &Document, it: &Item, wrap: &designcraft_d
 /// contour in the inner space `xf` maps to the spread (None: around the bounds).
 fn wrap_exclusion(
     wrap: &designcraft_doc::TextWrap,
-    b: Rect,
+    b: Option<Rect>,
     outline: impl FnOnce() -> Option<Outline>,
     xf: Affine,
     inv: Affine,
     left_page: bool,
 ) -> Exclusion {
-    let o = wrap.offsets;
-    let r = Rect::new(b.x0 - o[1], b.y0 - o[0], b.x1 + o[3], b.y1 + o[2]);
     let side = match wrap.side {
         WrapSide::TowardsSpine if left_page => WrapSide::RightSide,
         WrapSide::TowardsSpine => WrapSide::LeftSide,
@@ -961,26 +1097,99 @@ fn wrap_exclusion(
         s => s,
     };
     // A custom boundary already includes the offsets.
-    if let Some(custom) = wrap.path.as_ref().and_then(|p| Contour::of(&p.to_bezpath(), inv * xf, [0.0; 2])) {
-        let rect = custom.bounds();
-        let contour = matches!(wrap.mode, WrapMode::BoundingBox | WrapMode::Contour).then_some(custom);
-        return Exclusion { rect, mode: wrap.mode, side, contour, after: None, anchor_baseline: None };
+    if let Some(p) = &wrap.path {
+        if matches!(wrap.mode, WrapMode::BoundingBox | WrapMode::Contour) {
+            return resolved_to_exclusion(resolve_custom_path(p, xf, wrap.mode), wrap.mode, side, inv);
+        }
+        if wrap.mode == WrapMode::None {
+            return Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None };
+        }
+        let to_inner = inv * xf;
+        if !to_inner.as_coeffs().iter().all(|v| v.is_finite()) {
+            return Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None };
+        }
+        return match p.transformed(to_inner).bounds() {
+            Some(rect) if rect.is_finite() && rect.x0 <= rect.x1 && rect.y0 <= rect.y1 && !(rect.x0 == rect.x1 && rect.y0 == rect.y1) => {
+                Exclusion { rect, mode: wrap.mode, side, contour: None, after: None, anchor_baseline: None }
+            }
+            _ => Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None },
+        };
     }
-    let contour = if wrap.mode == WrapMode::Contour { outline() } else { None }.and_then(|src| {
-        // The offset is measured on the spread. Project its reach onto each inner axis.
-        let [xx, yx, xy, yy, ..] = inv.as_coeffs();
-        let offset = [o[0] * xx.hypot(xy), o[0] * yx.hypot(yy)];
-        let mut c = Contour::of(&src.path, inv * xf, offset)?;
-        if let Some(frame) = &src.frame {
-            c = c.within(frame, inv * xf);
+    let Some(b) = b else {
+        return Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None };
+    };
+    if !wrap.offsets.iter().all(|v| v.is_finite()) {
+        return Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None };
+    }
+    let o = wrap.offsets;
+    let r = Rect::new(b.x0 - o[1], b.y0 - o[0], b.x1 + o[3], b.y1 + o[2]);
+    if wrap.mode == WrapMode::Contour
+        && let Some(src) = outline()
+    {
+        return resolved_to_exclusion(resolve_contour(b, &src, xf, o), wrap.mode, side, inv);
+    }
+    fallback_box_exclusion(r, wrap.mode, side, inv, false)
+}
+
+fn resolved_to_exclusion(resolved: ResolvedContour, mode: WrapMode, side: WrapSide, inv: Affine) -> Exclusion {
+    match resolved {
+        ResolvedContour::Rings(spread_rings) => {
+            let rings: Vec<Vec<Point>> = spread_rings
+                .into_iter()
+                .filter_map(|ring| {
+                    let mut pts: Vec<Point> = ring.points.into_iter().map(|p| inv * p).collect();
+                    if ring.closed {
+                        if pts.len() >= 4 && pts.first() == pts.last() {
+                            pts.pop();
+                        }
+                    } else if pts.len() >= 3 {
+                        // Retrace interior vertices back to the first so Region has zero
+                        // interior winding and closes along the open path instead of adding a
+                        // chord from end to start.
+                        for i in (1..pts.len() - 1).rev() {
+                            if let Some(&p) = pts.get(i) {
+                                pts.push(p);
+                            }
+                        }
+                    }
+                    (pts.len() >= 2 && pts.iter().all(|p| p.x.is_finite() && p.y.is_finite())).then_some(pts)
+                })
+                .collect();
+            if rings.is_empty() {
+                Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None }
+            } else {
+                let contour = Contour { rings, clip: Vec::new(), graphic_clip: Vec::new(), graphic_clip_even_odd: false, offset: [0.0; 2] };
+                let rect = contour.bounds();
+                let contour = matches!(mode, WrapMode::BoundingBox | WrapMode::Contour).then_some(contour);
+                Exclusion { rect, mode, side, contour, after: None, anchor_baseline: None }
+            }
         }
-        if let Some((clip, even_odd)) = &src.graphic_clip {
-            c = c.within_graphic_clip(clip, *even_odd, inv * xf);
+        ResolvedContour::FallbackBox(fb) => fallback_box_exclusion(fb, mode, side, inv, matches!(mode, WrapMode::BoundingBox | WrapMode::Contour)),
+    }
+}
+
+fn fallback_box_exclusion(fb: Rect, mode: WrapMode, side: WrapSide, inv: Affine, preserve_rotated: bool) -> Exclusion {
+    let c = inv.as_coeffs();
+    if !fb.is_finite() || fb.x0 > fb.x1 || fb.y0 > fb.y1 || (fb.x0 == fb.x1 && fb.y0 == fb.y1) || !c.iter().all(|v| v.is_finite()) {
+        Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None }
+    } else if !preserve_rotated || (c[1].abs() <= 1e-12 && c[2].abs() <= 1e-12) {
+        let rect = inv.transform_rect_bbox(fb);
+        if !rect.is_finite() {
+            Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None }
+        } else {
+            Exclusion { rect, mode, side, contour: None, after: None, anchor_baseline: None }
         }
-        Some(c)
-    });
-    let rect = contour.as_ref().map_or_else(|| inv.transform_rect_bbox(r), Contour::bounds);
-    Exclusion { rect, mode: wrap.mode, side, contour, after: None, anchor_baseline: None }
+    } else {
+        let corners =
+            vec![inv * Point::new(fb.x0, fb.y0), inv * Point::new(fb.x1, fb.y0), inv * Point::new(fb.x1, fb.y1), inv * Point::new(fb.x0, fb.y1)];
+        if !corners.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+            Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None }
+        } else {
+            let contour =
+                Contour { rings: vec![corners], clip: Vec::new(), graphic_clip: Vec::new(), graphic_clip_even_odd: false, offset: [0.0; 2] };
+            Exclusion { rect: contour.bounds(), mode, side, contour: Some(contour), after: None, anchor_baseline: None }
+        }
+    }
 }
 
 /// The outline a contour wrap follows, in the frame's inner space, with what clips it.
@@ -1001,15 +1210,14 @@ impl Outline {
 
 /// The outline a contour wrap of `kind` around frame `it` follows. Bounding Box follows the part
 /// of the placed graphic the frame shows; Same As Clipping follows the graphic's clipping path
-/// when it has one; Alpha Channel follows the image's traced outline when the engine has traced
-/// one, within the graphic's clipping path too; detected edges and image paths follow the frame's
+/// when it has one; Alpha Channel and Detect Edges follow the image's traced outline when the
+/// engine has traced one, within the graphic's clipping path too; image paths follow the frame's
 /// path (as other frames do).
 fn contour_path(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap) -> Outline {
     let frame = designcraft_geom::corners::apply(&it.path, &it.corners);
     let kind = wrap.contour;
-    if kind == designcraft_doc::ContourType::AlphaChannel
-        && let Some(g) = it.graphic()
-        && let Some(o) = doc.alpha_outline(g.asset, wrap.alpha_threshold)
+    if let Some(g) = it.graphic()
+        && let Some(o) = doc.wrap_outline(g.asset, wrap)
         && o.width > 0
         && o.height > 0
     {
@@ -1024,14 +1232,53 @@ fn contour_path(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap) -> 
     if kind == designcraft_doc::ContourType::SameAsClipping
         && let Some((path, _)) = it.graphic().and_then(|g| g.clip_region())
     {
-        return Outline::clipped_by(path, frame);
+        return Outline::clipped_by(close_open_subpaths(path), frame);
     }
     if kind == designcraft_doc::ContourType::BoundingBox
         && let Some(r) = it.graphic().and_then(|g| g.shown_bounds(it.inner_bounds()))
     {
         return Outline::clipped_by(designcraft_geom::kurbo::Shape::to_path(&r, 0.1), frame);
     }
-    Outline { path: frame, frame: None, graphic_clip: None }
+    let path = if it.fill.is_none() { frame } else { close_open_subpaths(frame) };
+    Outline { path, frame: None, graphic_clip: None }
+}
+
+fn close_open_subpaths(bp: designcraft_geom::BezPath) -> designcraft_geom::BezPath {
+    use designcraft_geom::PathEl;
+
+    let mut out = designcraft_geom::BezPath::new();
+    let mut segs = 0usize;
+    let mut closed = true;
+    for el in bp.elements().iter().copied() {
+        match el {
+            PathEl::MoveTo(_) => {
+                if !closed && segs >= 2 {
+                    out.close_path();
+                }
+                segs = 0;
+                closed = false;
+                out.push(el);
+            }
+            PathEl::LineTo(_) => {
+                segs += 1;
+                closed = false;
+                out.push(el);
+            }
+            PathEl::QuadTo(_, _) | PathEl::CurveTo(_, _, _) => {
+                segs += 2;
+                closed = false;
+                out.push(el);
+            }
+            PathEl::ClosePath => {
+                closed = true;
+                out.push(el);
+            }
+        }
+    }
+    if !closed && segs >= 2 {
+        out.close_path();
+    }
+    out
 }
 
 /// One frame of the thread, ready for composition.
@@ -1108,6 +1355,10 @@ pub struct ComposeOptions {
     pub running: Option<std::sync::Arc<vars::RunningIndex>>,
     /// Generated text before the first paragraph (a footnote's number and separator).
     pub label: Option<String>,
+    /// The character style part of the label takes on top of the paragraph's, and that part's
+    /// byte range in the label (a custom footnote mark's own style, which the prefix, suffix and
+    /// separator don't take).
+    pub label_style: Option<(String, std::ops::Range<usize>)>,
     /// Anchor pages for cross-references (needed when the story contains cross-references).
     pub xrefs: Option<Arc<xref::XrefIndex>>,
     /// Where the story's anchored frames sit on their spreads; an anchored frame not listed is
@@ -1115,6 +1366,9 @@ pub struct ComposeOptions {
     pub placed: Vec<(ItemId, Placement)>,
     /// Where document-wide numbering starts in each story (built from the document when absent).
     pub starts: Option<Arc<designcraft_doc::numbering::NumberStarts>>,
+    /// The story is a table cell's text: a paragraph without a tab of its own lines up on the tab
+    /// stop its first line reaches when that stop aligns on a character ([`aligns_on_cell_tab`]).
+    pub cell: bool,
 }
 
 /// Nesting depth past which wrap obstacles inside groups are not collected.
@@ -1408,7 +1662,7 @@ pub fn compose(doc: &Document, story: &Story, frames: &[FrameSpec], opts: &Compo
     compose_with_db(doc, story, frames, opts, FontDb::global())
 }
 
-struct SubstitutionInput<'a> {
+struct SubstitutionInput<'a, 's, 'd> {
     doc: &'a Document,
     story: &'a Story,
     range: Range<usize>,
@@ -1422,6 +1676,10 @@ struct SubstitutionInput<'a> {
     marks: MarkCounts,
     /// Where the story's endnote numbering starts (read only when it has endnotes).
     endnote_start: &'a dyn Fn() -> u32,
+    /// Where document-wide numbering starts (read only when a cross-reference needs them).
+    starts: &'a dyn Fn() -> &'s designcraft_doc::numbering::NumberStarts,
+    /// The cross-reference destinations read so far in this composition.
+    targets: &'a designcraft_doc::generated::XrefTargets<'d>,
 }
 
 /// Endnote references, anchored-object marks and cross-reference marks in a stretch of story text.
@@ -1475,8 +1733,22 @@ impl MarkCounts {
     }
 }
 
-fn paragraph_substitution(input: SubstitutionInput<'_>) -> SubstCtx {
-    let SubstitutionInput { doc, story, range: prange, props: pp, frame: cur_frame, opts, var_story, var_cache, notes, marks, endnote_start } = input;
+fn paragraph_substitution(input: SubstitutionInput<'_, '_, '_>) -> SubstCtx {
+    let SubstitutionInput {
+        doc,
+        story,
+        range: prange,
+        props: pp,
+        frame: cur_frame,
+        opts,
+        var_story,
+        var_cache,
+        notes,
+        marks,
+        endnote_start,
+        starts,
+        targets,
+    } = input;
     let var_values = if var_story {
         let page = opts.page.or_else(|| cur_frame.and_then(|f| f.page));
         // A parent page itself (not composed for one of the pages it applies to).
@@ -1517,7 +1789,7 @@ fn paragraph_substitution(input: SubstitutionInput<'_>) -> SubstCtx {
         }
     }
     if !story.xrefs.is_empty() {
-        sub.xrefs = xref::texts_after(doc, story, prange.clone(), marks.xrefs, opts.xrefs.as_deref());
+        sub.xrefs = xref::texts_after(targets, story, prange.clone(), marks.xrefs, opts.xrefs.as_deref(), starts);
     }
     if notes.active() {
         notes.number_refs(doc, prange.clone(), cur_frame.and_then(|f| f.page), &mut sub);
@@ -1817,7 +2089,6 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
         keep_first: 1,
         keep_last: 1,
     });
-    *list_counter = ListCounter::default();
     boxes[paragraph] = None;
     cursor.pending += props.space_after;
     TableParagraphResult::Placed
@@ -1847,6 +2118,9 @@ struct NestedLineStyleInput<'a, 'b, 'font> {
     style_table: &'a mut StyleTable<'b>,
     env: shape::TypeEnv,
     shaped: &'a mut shape::ShapedPara,
+    /// A table cell's paragraph that lines up on its stop without a tab of its own
+    /// ([`aligns_on_cell_tab`]): the tab layout adds is measured too.
+    cell_tab: bool,
 }
 
 fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
@@ -1873,13 +2147,14 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
         style_table: table,
         env,
         shaped: sp,
+        cell_tab,
     } = input;
-    if !pp.nested_line_styles.is_empty() && cur.fi < frames.len() {
+    if !pp.nested_line_styles.is_empty()
+        && cur.fi < frames.len()
+        && let Some(col) = paragraph_column(cols, cur, pp)
+    {
         // Nested line styles: find where the first lines end in this column, restyle them, and
         // look again (the style changes the widths) until the lines settle.
-        let cols_here = &cols[cur.fi];
-        let col = span_rect(cols_here, cols_here[cur.col.min(cols_here.len() - 1)], pp.span_columns);
-        let col = SplitCfg::of(pp).map_or(col, |c| c.sub_rect(col, 0));
         let spacing = spacing_for(pp, base_chars.size, story, cjk);
         let mut lines: Vec<(std::ops::Range<usize>, String)> = Vec::new();
         for _ in 0..3 {
@@ -1889,6 +2164,9 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
             // of the vector, and the drop cap's character still votes (#1688).
             let korean = hyphen::korean_paragraph(gl.iter().map(|g| (g.byte, g.ch, g.list_label || g.generated_text.is_some())));
             let dc = split_drop_cap(db, &mut gl, drop_end, pp.drop_cap_lines, base_leading, base_cap, drop_grid, drop_align, drop_tabs);
+            if cell_tab {
+                prepend_cell_tab(db, &mut gl, prange.start, base_chars, shape::TypeEnv { adv: Default::default(), ..env }, &mut *table);
+            }
             let width = |j: usize| {
                 let ind = match &dc {
                     Some(dc) if j < dc.lines => dc.indent(),
@@ -2000,6 +2278,8 @@ struct ParagraphLines<'a> {
     sub_objects: &'a HashMap<usize, shape::ObjectSpec>,
     spanning: bool,
     at_top: bool,
+    /// The start option a break character that ends the paragraph before it asks for.
+    after_break: Option<StartParagraph>,
     paragraph_count: usize,
     info: &'a [ParaInfo],
     label_aligned: usize,
@@ -2053,12 +2333,16 @@ struct PositionLineInput<'a, 'font> {
     mark_chars: &'a designcraft_doc::CharProps,
     mark_em: &'a MarkEm,
     last_line_mark: Option<f64>,
+    /// The line is set beside the drop cap, whose indent the breaker adds ([`line_indents`]).
+    beside_cap: bool,
 }
 
 struct LinePosition {
     x0: f64,
     x1: f64,
     baseline: f64,
+    /// The baseline before a text wrap pushed the line down.
+    natural: f64,
     grid_end: Option<f64>,
     continues: bool,
 }
@@ -2100,6 +2384,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         mark_chars,
         mark_em,
         last_line_mark,
+        beside_cap,
     } = input;
     let (mut x0, mut x1) = (col.x0, col.x1);
     let ind = pp.left_indent + pp.right_indent + if line_no == 0 { pp.first_line_indent } else { 0.0 };
@@ -2112,6 +2397,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
     let holds = |&(a, b): &(f64, f64)| b - a - ind + 0.01 >= need;
     let mut continues = false;
     let mut baseline = *carry_baseline;
+    let mut natural = baseline;
     let mut grid_end = None;
     if let Some(i) = carry.iter().position(holds) {
         continues = i == 0;
@@ -2190,13 +2476,22 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
             }
         }
         let on_grid = baseline;
+        natural = baseline;
         let snap = |y: f64| grid.map_or(y, |(_, inc)| on_grid + ((y - on_grid) / inc - 1e-6).ceil().max(0.0) * inc);
         if !f.exclusions.is_empty() || f.outline.is_some() {
             let jump = cur.jump(f, advance, asc, tops);
             let line_start = glyphs.get(s).map_or(range_start, |g| g.byte);
+            // How wide a segment of a shaped frame must be to hold the rest of the paragraph (see
+            // `free_slots`). A drop cap's indent is the breaker's to add, so its lines keep the
+            // minimum.
+            let rest = if f.outline.is_none() || beside_cap {
+                base_size * 1.5
+            } else {
+                rest_width(glyphs.get(s..).unwrap_or_default(), ind, base_size * 1.5)
+            };
             let mut tries = 0;
             loop {
-                let Some((next_baseline, segments)) = wrap_slot(f, col, baseline, asc, desc, jump, base_size, rtl, line_start, &holds) else {
+                let Some((next_baseline, segments)) = wrap_slot(f, col, baseline, asc, desc, jump, base_size, rest, rtl, line_start, &holds) else {
                     baseline = baseline.max(col.y1) + 1.0;
                     carry.clear();
                     break;
@@ -2218,7 +2513,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         *carry_baseline = baseline;
         *carry_grid = grid_end;
     }
-    LinePosition { x0, x1, baseline, grid_end, continues }
+    LinePosition { x0, x1, baseline, natural, grid_end, continues }
 }
 
 struct BreakInput<'a> {
@@ -2292,7 +2587,10 @@ struct LineFitInput<'a> {
     split_limits: &'a mut Rc<Vec<(SplitKey, f64)>>,
     split_runs: &'a mut usize,
     split_budget: usize,
-    balance_runs: usize,
+    trial: &'a mut Option<Trial>,
+    limits: &'a mut Rc<Vec<(BandKey, f64)>>,
+    balance_runs: &'a mut usize,
+    balance_budget: usize,
     hyph_relays: &'a mut usize,
     restores: &'a mut usize,
     paragraph_count: usize,
@@ -2307,6 +2605,7 @@ struct LineFitInput<'a> {
     column: Rect,
     line_glyphs: &'a [Glyph],
     baseline: f64,
+    natural: f64,
     descent: f64,
     hyphen_at: Option<usize>,
     sub_objects: &'a HashMap<usize, shape::ObjectSpec>,
@@ -2339,7 +2638,10 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
         split_limits,
         split_runs,
         split_budget,
+        trial,
+        limits,
         balance_runs,
+        balance_budget,
         restores,
         paragraph_count,
         info,
@@ -2353,6 +2655,7 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
         column: col,
         line_glyphs,
         baseline,
+        natural,
         descent: desc,
         hyph_relays,
         hyphen_at,
@@ -2418,9 +2721,24 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
             remaining: remaining_lines,
             here: (cur.fi, cur.col),
         };
-        if *restores < (4 * paragraph_count + 64) * (balance_runs + 1)
-            && let Some(action) = keep_violation(&ctx, pp, info, force_col, line_cap)
+        let action =
+            if *restores < (4 * paragraph_count + 64) * (*balance_runs + 1) { keep_violation(&ctx, pp, info, force_col, line_cap) } else { None };
+        // A balancing trial of this band (after a column break, of its tail) fails, and the band is
+        // laid out again lower, when its bottom is what breaks keep options: a text wrap pushed the
+        // line below the shortened column, though unpushed it fits there. (The pushed baseline
+        // says nothing more: past the shortened bottom it is always set 1 pt below it.) A line
+        // that doesn't fit for want of room moves on with its keep chain, as without balancing.
+        let trial_bottom_pushes = natural + fit_descent <= col.y1 - reserve + 0.01;
+        if action.is_some()
+            && trial_bottom_pushes
+            && trial.as_ref().is_some_and(|t| cur.in_band_trial(t.key))
+            && let Some(j) = trial_failed(trial, limits, *balance_runs < balance_budget)
         {
+            *balance_runs += 1;
+            rewind(j, snaps, note_snaps, notes, out, cur, list_counter, force_col, line_cap, no_hyph);
+            return LineFit::Restart(j);
+        }
+        if let Some(action) = action {
             let j = match action {
                 KeepAction::Force(j) => {
                     force_col[j] = true;
@@ -2595,6 +2913,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
         sub_objects,
         spanning,
         at_top,
+        after_break,
         paragraph_count: np,
         info,
         label_aligned,
@@ -2610,7 +2929,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
     let mut hyphen_at: Option<usize> = None;
     let has_tabs = glyphs.iter().any(|g| g.ch == '\t');
     let mut first_line_rect: Option<(usize, f64, f64, f64)> = None; // frame, baseline, ascent, x-span
-    let rtl = para_props.direction == designcraft_doc::TextDirection::RightToLeft;
+    let rtl = lines_rtl(para_props);
     // The paragraph's settings with the start-side indent an Indent to Here character set for
     // the lines after it (InDesign's ^i): those lines start where the character sits.
     let mut indented: Option<designcraft_doc::ParaProps> = None;
@@ -2662,7 +2981,15 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
         let est_tops = Tops { typo_ascent: est_asc, cap: est_asc * 0.72, xh: est_asc * 0.5, em: base_chars.size * 0.88 };
         let est_first = estimate_first_baseline(&carry, carry_baseline, base_leading, cur.next_baseline(f, col, base_leading, est_asc, est_tops, pp));
         let est_jump = cur.jump(f, base_leading, est_asc, est_tops);
-        let slots = estimate_slots(f, col, est_first, est_jump, base_leading, base_chars.size, est_band, &glyphs[g0..], rtl, &carry);
+        let floor = base_chars.size * 1.5;
+        // The pass's lines keep the minimum from its first beside the drop cap (see `position_line`).
+        let est_rest = if f.outline.is_none() || beside_cap.is_some_and(|dc| line_no < dc.lines && col_first_line == 0) {
+            floor
+        } else {
+            let ind = pp.left_indent + pp.right_indent + if line_no == 0 { pp.first_line_indent } else { 0.0 };
+            rest_width(&glyphs[g0..], ind, floor)
+        };
+        let slots = estimate_slots(f, col, est_first, est_jump, base_leading, base_chars.size, est_band, &glyphs[g0..], est_rest, rtl, &carry);
         let breaks = choose_paragraph_breaks(BreakInput {
             text: &story.text,
             glyphs: &glyphs[g0..],
@@ -2744,8 +3071,9 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 mark_chars,
                 mark_em,
                 last_line_mark,
+                beside_cap: beside_cap.is_some_and(|dc| line_no < dc.lines && col_first_line == 0),
             });
-            let LinePosition { x0, x1, baseline, grid_end, continues } = position;
+            let LinePosition { x0, x1, baseline, natural, grid_end, continues } = position;
             // The breaker set this line for another segment width: re-break the rest of the
             // paragraph from here, starting with this line's segments as they are. A pass
             // re-breaks at its first line only for a new line, whose segments it carries, so
@@ -2778,7 +3106,10 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 split_limits,
                 split_runs,
                 split_budget,
-                balance_runs: *balance_runs,
+                trial,
+                limits,
+                balance_runs,
+                balance_budget,
                 hyph_relays,
                 restores,
                 paragraph_count: np,
@@ -2793,6 +3124,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 column: col,
                 line_glyphs,
                 baseline,
+                natural,
                 descent: desc,
                 hyphen_at,
                 sub_objects,
@@ -2824,6 +3156,13 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 LineFit::NextColumn => {
                     g0 = s;
                     advance_placement_column(cur, spanning, cols);
+                    // The first line didn't fit where the start option put the paragraph: it still
+                    // has to start on a page of the asked parity, not on whatever frame comes next.
+                    if line_no == 0 {
+                        for start in after_break.into_iter().chain([para_props.start_paragraph]) {
+                            cur.start_at_top(start, frames, doc);
+                        }
+                    }
                     col_first_line = line_no;
                     moved = true;
                     break;
@@ -2845,13 +3184,15 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             // An overfull centred line hangs left of its slot only at the column's edge, not onto a drop cap or wrap.
             let beside = beside_cap.filter(|dc| line_no < dc.lines && col_first_line == 0).map(|dc| dc.indent());
             let hang_left = beside.is_none() && x0 <= col.x0;
-            let (mut placed, end_x, ratio) =
+            let (mut placed, end_x, ratio, pinned_to_start) =
                 layout_line(glyphs, s, e, b.hyphen, lx0, lx1, col.x0, pp, spacing, ends_para, forced_mid, f.left_page, hang_left, bidi_info);
             let end_x = if line_no == 0 && s == 0 { align_label(&mut placed, label_aligned, label_tab, list_align, end_x) } else { end_x };
             // Warichu runs before ruby so a reading is placed over the stacked note, and before
             // the trimmed spaces and the drop cap join the line, so neither is stacked.
             let end_x = end_x + warichu::place(styles_tab, &mut placed);
-            push_trailing_spaces(&mut placed, glyphs, e, (g0 + b.next).min(glyphs.len()), end_x, pp.direction);
+            // The lines' own direction: a paragraph that isn't World-Ready is set left to right.
+            let direction = if rtl { designcraft_doc::TextDirection::RightToLeft } else { designcraft_doc::TextDirection::LeftToRight };
+            push_trailing_spaces(&mut placed, glyphs, e, (g0 + b.next).min(glyphs.len()), end_x, direction);
             let mut drop_box = None;
             if line_no == 0
                 && let Some(dc) = &drop_cap
@@ -2907,6 +3248,8 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 hj: hj_severity(ratio, pp.word_space_min, pp.word_space_max),
                 keep_violation: false,
                 drop_cap: drop_box,
+                pinned_to_start,
+                cap_indent: beside.unwrap_or(0.0),
             });
             let placed_notes = !line_notes.is_empty();
             for k in line_notes {
@@ -3086,6 +3429,8 @@ struct ShapedParagraph {
     para_box: Option<ParaBox>,
 }
 
+/// Shape one paragraph of a story: its glyphs and pieces, with a footnote label (and the custom
+/// mark's own character style over its range) put before the text of a note's first paragraph.
 fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
     let ParagraphShapeInput {
         db,
@@ -3110,7 +3455,12 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
     } = input;
     let drop_end = drop_cap_end(&story.text, prange.clone(), pp, sub.vertical);
     let mut table = StyleTable { styles, missing: missing_fonts };
-    let env = shape::TypeEnv { auto_leading: pp.auto_leading, adv: doc.settings.advanced_type, glyph_fallback: doc.settings.glyph_fallback };
+    let env = shape::TypeEnv {
+        auto_leading: pp.auto_leading,
+        adv: doc.settings.advanced_type,
+        glyph_fallback: doc.settings.glyph_fallback,
+        unjoined: !pp.is_world_ready(),
+    };
     let mut sp = shape::shape_para(
         shape::ShapeInput {
             db,
@@ -3152,10 +3502,18 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
         face.cap_height * base_chars.size / face.upem * base_chars.v_scale
     };
     let drop_grid = cur_frame.and_then(FrameSpec::countable_grid).filter(|_| pp.grid_align == GridAlign::AllLines).map(|g| g.1);
-    // Align Left Edge (left-to-right paragraphs).
-    let drop_align = pp.drop_cap_align_left && pp.direction == designcraft_doc::TextDirection::LeftToRight;
+    // Align Left Edge (lines set left to right).
+    let drop_align = pp.drop_cap_align_left && !lines_rtl(pp);
     // Tab stops for the drop cap, with the start-side indent (the right one, right to left).
-    let drop_tab_indent = if pp.direction == designcraft_doc::TextDirection::RightToLeft { pp.right_indent } else { pp.left_indent };
+    let drop_tab_indent = if lines_rtl(pp) { pp.right_indent } else { pp.left_indent };
+    // In a table cell the Tab key moves to the next cell, so a decimal tab is rarely typed: a
+    // paragraph without one, a list label or a drop cap lines up on the character-aligned stop its
+    // first line reaches as if it began with a tab.
+    let cell_tab = opts.cell
+        && pp.list_type == designcraft_doc::ListType::None
+        && drop_end == prange.start
+        && aligns_on_cell_tab(pp, &story.text[prange.clone()], cur_frame.is_some_and(|f| f.left_page))
+        && paragraph_column(columns, cursor, pp).is_some_and(|col| cell_tab_fits(pp, &sp.glyphs, col.width()));
     apply_nested_line_styles(NestedLineStyleInput {
         db,
         doc,
@@ -3179,6 +3537,7 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
         style_table: &mut table,
         env,
         shaped: &mut sp,
+        cell_tab,
     });
     // Rules in Text Color: the colour of the paragraph's first character (rule above) and last
     // character (rule below).
@@ -3186,6 +3545,10 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
         g.and_then(|g| table.styles.get(g.style as usize)).map_or((base_chars.fill.clone(), base_chars.fill_tint), |s| (s.fill.clone(), s.fill_tint))
     };
     let (above, below) = (text_color(sp.glyphs.iter().find(|g| g.len > 0)), text_color(sp.glyphs.iter().rev().find(|g| g.len > 0)));
+    // The drop cap's mirrored characters resolve in the whole paragraph, before it's split off.
+    if sp.glyphs.first().is_some_and(|g| g.byte < drop_end) {
+        paragraph_bidi(&mut sp.glyphs, &story.text, pp);
+    }
     // Classified before the drop cap is split off (see the same call in the measuring loop above).
     let korean = hyphen::korean_paragraph(sp.glyphs.iter().map(|g| (g.byte, g.ch, g.list_label || g.generated_text.is_some())));
     let drop_cap = split_drop_cap(
@@ -3213,10 +3576,9 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
             Some(pp.number_label_in(list_counter))
         }
         designcraft_doc::ListType::Bullets => Some(pp.bullet_label()),
-        designcraft_doc::ListType::None => {
-            *list_counter = ListCounter::default();
-            None
-        }
+        // A paragraph outside the list doesn't end it: the next numbered paragraph carries on
+        // (only a start number or a higher level restarts it).
+        designcraft_doc::ListType::None => None,
     };
     // The label's glyphs at the paragraph start, and how many of them (up to its first tab)
     // the list alignment places.
@@ -3246,14 +3608,34 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
             pp.tabs.sort_by(|a, b| a.position.total_cmp(&b.position));
         }
     }
+    if cell_tab {
+        prepend_cell_tab(db, &mut sp.glyphs, prange.start, base_chars, label_env, &mut table);
+    }
     if paragraph == 0
         && let Some(label) = &opts.label
     {
-        prepend_label(db, &mut sp.glyphs, label, prange.start, base_chars, label_env, &mut table);
+        // A custom footnote mark's own character style, on top of the paragraph's, for the mark
+        // alone. The parts go on in reverse: each goes before what is there.
+        let styled = opts.label_style.as_ref().and_then(|(s, range)| {
+            let chars = doc.styles.resolve_char(base_chars, &designcraft_doc::CharFormat { style: s.clone(), ..Default::default() });
+            Some((chars, label.get(..range.start)?, label.get(range.clone())?, label.get(range.end..)?))
+        });
+        match &styled {
+            Some((chars, before, mark, after)) => {
+                for (part, chars) in [(*after, base_chars), (*mark, chars), (*before, base_chars)] {
+                    if !part.is_empty() {
+                        prepend_label(db, &mut sp.glyphs, part, prange.start, chars, label_env, &mut table);
+                    }
+                }
+            }
+            None => {
+                prepend_label(db, &mut sp.glyphs, label, prange.start, base_chars, label_env, &mut table);
+            }
+        }
         label_aligned = 0;
     }
     let list_align = match pp.list_type {
-        _ if label_aligned == 0 || pp.direction == designcraft_doc::TextDirection::RightToLeft => designcraft_doc::ListAlign::Left,
+        _ if label_aligned == 0 || lines_rtl(pp) => designcraft_doc::ListAlign::Left,
         designcraft_doc::ListType::Bullets => pp.bullet_align,
         _ => pp.number_align,
     };
@@ -3267,14 +3649,7 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
             g.character_alignment = designcraft_doc::cjk::CharacterAlignment::Baseline;
         }
     }
-    let bidi_text = bidi::paragraph_text(&mut glyphs, &story.text);
-    bidi::resolve_mirroring(
-        &mut glyphs,
-        &unicode_bidi::BidiInfo::new(
-            &bidi_text,
-            Some(if pp.direction == designcraft_doc::TextDirection::RightToLeft { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() }),
-        ),
-    );
+    let bidi_text = paragraph_bidi(&mut glyphs, &story.text, pp);
     apply_desired_spacing(&mut glyphs, pp);
     mojikumi::apply(&mut glyphs, &doc.styles, &pp.mojikumi);
     let mut hyph_after =
@@ -3450,7 +3825,7 @@ fn finish_paragraph(input: ParagraphFinishInput<'_>) -> ParagraphFinish {
             let top = frames.get(fi).map_or(f64::NEG_INFINITY, |f| f.area.y0 - if f.vertical { 0.0 } else { f.opts.inset[0] });
             let y = if r.keep_in_frame && y - r.weight < top { top + r.weight } else { y };
             let rect = Rect::new(col.0 + r.left_indent, y - r.weight, col.1 - r.right_indent, y);
-            ft.decos.extend(rule_decos(doc, r, rect, (color, tint), above));
+            ft.decos.extend(rule_decos(doc, r, rect, (color, tint), above).into_iter().map(|d| Deco { paras: Some(pi..pi + 1), ..d }));
         }
     }
     if pp.rule_below.on
@@ -3461,7 +3836,8 @@ fn finish_paragraph(input: ParagraphFinishInput<'_>) -> ParagraphFinish {
         let y = l.baseline + r.offset;
         let (x0, x1) = if r.column_width { (l.x0, l.x1) } else { (l.x0, l.end_x) };
         let (color, tint) = rule_color(r, below);
-        ft.decos.extend(rule_decos(doc, r, Rect::new(x0 + r.left_indent, y, x1 - r.right_indent, y + r.weight), (color, tint), below));
+        let rect = Rect::new(x0 + r.left_indent, y, x1 - r.right_indent, y + r.weight);
+        ft.decos.extend(rule_decos(doc, r, rect, (color, tint), below).into_iter().map(|d| Deco { paras: Some(pi..pi + 1), ..d }));
     }
     // The end of a split block: text after it continues below its deepest sub-column, which
     // are balanced first. A block that ends the story fills its sub-columns in turn.
@@ -3571,6 +3947,7 @@ fn compose_run(
     let hyph_exceptions = doc.hyphenation_exception_map();
     let mut list_counter = ListCounter::default();
     // Document-wide numbering starts: from the options, or built once when this story needs them.
+    let targets = designcraft_doc::generated::XrefTargets::new(doc);
     let starts_cell = std::cell::OnceCell::new();
     let starts = || -> &designcraft_doc::numbering::NumberStarts {
         starts_cell.get_or_init(|| opts.starts.clone().unwrap_or_else(|| Arc::new(doc.number_starts())))
@@ -3630,6 +4007,8 @@ fn compose_run(
     snaps.extend((0..pi).map(|_| Snapshot::take(&out, &cur, &list_counter)));
     note_snaps.resize(pi, (notes.num, notes.key, 0));
     'paras: while pi <= np {
+        drop_trial_after(&mut trial, &mut limits, pi);
+        drop_trial_after(&mut split_trial, &mut split_limits, pi);
         cur.pi = pi;
         cur.limits = Rc::clone(&limits);
         cur.split_limits = Rc::clone(&split_limits);
@@ -3742,6 +4121,8 @@ fn compose_run(
             notes: &mut notes,
             marks: marks_before.get(pi).copied().unwrap_or_default(),
             endnote_start: &|| starts().endnote(story.id),
+            starts: &starts,
+            targets: &targets,
         });
         sub.page_names_from = page_relays.from.get(pi).cloned().unwrap_or_default();
         #[cfg(test)]
@@ -3788,10 +4169,7 @@ fn compose_run(
             last_line_mark,
             para_box: _,
         } = shaped;
-        let bidi_info = unicode_bidi::BidiInfo::new(
-            &bidi_text,
-            Some(if pp.direction == designcraft_doc::TextDirection::RightToLeft { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() }),
-        );
+        let bidi_info = unicode_bidi::BidiInfo::new(&bidi_text, Some(bidi_level(&pp)));
         // A paragraph set across the columns moves on to the next frame where others move on to
         // the next column.
         let spanning = matches!(pp.span_columns, SpanColumns::Span(n) if n != 1);
@@ -3964,6 +4342,7 @@ fn compose_run(
                 sub_objects: &sub_objects,
                 spanning,
                 at_top,
+                after_break,
                 paragraph_count: np,
                 info: &info,
                 label_aligned,
@@ -4163,6 +4542,14 @@ fn finish_composition(input: FinishInput<'_>) -> ComposedStory {
     out.styles = styles_tab;
     mark_keep_violations(doc, story, out);
     std::mem::take(out)
+}
+
+/// The column a paragraph that starts at `cur` is first set in, across the columns it spans or in
+/// its first split column.
+fn paragraph_column(cols: &[Vec<Rect>], cur: &Cursor, pp: &ParaProps) -> Option<Rect> {
+    let here = cols.get(cur.fi)?;
+    let col = span_rect(here, *here.get(cur.col.min(here.len().checked_sub(1)?))?, pp.span_columns);
+    Some(SplitCfg::of(pp).map_or(col, |c| c.sub_rect(col, 0)))
 }
 
 /// The columns a spanning paragraph is set across, from `col`'s top to its bottom.
@@ -4515,31 +4902,9 @@ fn rewind(
     }
 }
 
-/// Paragraphs that tracked changes delete: all their text is deleted, and so is their return or
-/// the return before them (then they join a paragraph and add nothing to it). Composing skips them.
+/// Paragraphs that tracked changes delete ([`Story::deleted_paras`]). Composing skips them.
 pub fn deleted_paras(story: &Story, ranges: &[Range<usize>]) -> Vec<bool> {
-    let mut spans: Vec<Range<usize>> = Vec::new();
-    for (r, f) in story.runs() {
-        if f.over.change != Some(designcraft_doc::ChangeMark::Deleted) {
-            continue;
-        }
-        match spans.last_mut() {
-            Some(l) if l.end == r.start => l.end = r.end,
-            _ => spans.push(r),
-        }
-    }
-    if spans.is_empty() {
-        return vec![false; ranges.len()];
-    }
-    let covered = |r: Range<usize>| {
-        r.is_empty() || spans.get(spans.partition_point(|s| s.end <= r.start)).is_some_and(|s| s.start <= r.start && s.end >= r.end)
-    };
-    let return_deleted = |r: &Range<usize>| r.end < story.text.len() && covered(r.end..r.end + 1);
-    ranges
-        .iter()
-        .enumerate()
-        .map(|(i, r)| covered(r.clone()) && (return_deleted(r) || i.checked_sub(1).and_then(|p| ranges.get(p)).is_some_and(return_deleted)))
-        .collect()
+    story.deleted_paras(ranges)
 }
 
 /// Where a placed paragraph sits (for keep resolution).
@@ -4608,7 +4973,7 @@ fn keep_violation(ctx: &KeepCtx, pp: &ParaProps, info: &[ParaInfo], force_col: &
     let total_lines = ctx.line_no + ctx.remaining;
     // Keep with next: the previous paragraph's last line must share a column with our first lines.
     if ctx.started_here && ctx.pi > 0 {
-        let prev = &info[ctx.pi - 1];
+        let prev = info.get(ctx.pi - 1)?;
         let need = (prev.keep_with_next as usize).min(total_lines);
         if prev.keep_with_next > 0 && prev.end == ctx.here && ctx.line_no < need {
             let j = chain_start(ctx.pi);
@@ -4898,6 +5263,17 @@ fn balance_end(
     Some(key.1)
 }
 
+/// A rewind to before a balancing trial's paragraph (keep options) lays that paragraph out again:
+/// its trial and the bottoms it found are stale. Left in place, the trial would rewind forward to
+/// its paragraph when it fails, past paragraphs not laid out yet.
+fn drop_trial_after<K: TrialKey>(trial: &mut Option<Trial<K>>, limits: &mut Rc<Vec<(K, f64)>>, pi: usize) {
+    if trial.as_ref().is_some_and(|t| t.key.para() > pi)
+        && let Some(t) = trial.take()
+    {
+        set_limit(limits, t.key, None);
+    }
+}
+
 fn set_limit<K: TrialKey>(limits: &mut Rc<Vec<(K, f64)>>, key: K, bottom: Option<f64>) {
     let v = Rc::make_mut(limits);
     v.retain(|(k, _)| *k != key);
@@ -5034,13 +5410,20 @@ impl Cursor {
     fn band_key(&self) -> BandKey {
         (self.fi, self.band.para)
     }
+    /// The band's tail (the columns from its last column break on), keyed by its paragraph.
+    fn tail_key(&self) -> Option<BandKey> {
+        self.band.tail.filter(|&(_, c)| self.col >= c).map(|(p, _)| (self.fi, p))
+    }
+    /// Whether a balancing trial with this key limits the column the cursor is in.
+    fn in_band_trial(&self, key: BandKey) -> bool {
+        key == self.band_key() || self.tail_key() == Some(key)
+    }
     /// The current column of the frame (`col`) limited to the band: below the spanning paragraph
     /// above it and, while balancing, above the trial bottom (Balance Columns limits only the
     /// columns after the band's last column break).
     fn clip(&self, col: Rect) -> Rect {
         let y0 = self.band.above.map_or(col.y0, |a| a.top.max(col.y0).min(col.y1.max(col.y0)));
-        let tail = self.band.tail.filter(|&(_, c)| self.col >= c).map(|(p, _)| (self.fi, p));
-        let limit = limit_of(&self.limits, self.band_key()).or_else(|| tail.and_then(|k| limit_of(&self.limits, k)));
+        let limit = limit_of(&self.limits, self.band_key()).or_else(|| self.tail_key().and_then(|k| limit_of(&self.limits, k)));
         let y1 = limit.filter(|b| !b.is_nan()).map_or(col.y1, |b| b.min(col.y1).max(y0));
         Rect::new(col.x0, y0, col.x1, y1)
     }
@@ -5325,8 +5708,8 @@ const JUMP_EPS: f64 = 1e-6;
 /// The first baseline at or below `baseline` where a line with ascent `asc` has free segments in
 /// `col`, from its top to its baseline, one of which `holds` the line (its first word fits), and
 /// the segments from that one on (see [`free_slots`], never empty); None if there are none above
-/// the column bottom. `line_start` is the story byte the line starts at (see
-/// [`Exclusion::wraps_line`]).
+/// the column bottom. `size` and `rest` set the narrowest segment (see [`free_slots`]);
+/// `line_start` is the story byte the line starts at (see [`Exclusion::wraps_line`]).
 ///
 /// A line under a Jump Object wrap moves below it as `jump` says. Around a rectangular wrap the
 /// free space only grows where one in the line's band ends: the search jumps from one such bottom
@@ -5342,6 +5725,7 @@ fn wrap_slot(
     desc: f64,
     jump: Jump,
     size: f64,
+    rest: f64,
     rtl: bool,
     line_start: usize,
     holds: &dyn Fn(&(f64, f64)) -> bool,
@@ -5367,7 +5751,7 @@ fn wrap_slot(
         } else {
             // Segments before the first that `holds` the line's first word stay empty.
             let segs: Vec<(f64, f64)> =
-                free_slots(f, col, b - asc, b, desc, size, rtl, line_start).into_iter().skip_while(|seg| !holds(seg)).collect();
+                free_slots(f, col, b - asc, b, desc, size, rest, rtl, line_start).into_iter().skip_while(|seg| !holds(seg)).collect();
             if !segs.is_empty() {
                 return Some((b, segs));
             }
@@ -5401,9 +5785,12 @@ fn wrap_slot(
 /// object that lets text through on both sides has a segment on each side. When an object cuts
 /// the column, segments narrower than 1.5 em of `size` are skipped (slivers beside it); a column
 /// no object reaches is free however narrow (a one-character frame such as an article's closing
-/// tombstone). `line_start` is the story byte the line starts at (see [`Exclusion::wraps_line`]).
+/// tombstone). A shaped frame's outline is held to the same minimum, except by a segment as wide
+/// as `rest`, the rest of the paragraph: with nothing left to follow it, it isn't a sliver (a
+/// number in a small round frame). `line_start` is the story byte the line starts at (see
+/// [`Exclusion::wraps_line`]).
 #[allow(clippy::too_many_arguments)]
-fn free_slots(f: &FrameSpec, col: Rect, y0: f64, y1: f64, desc: f64, size: f64, rtl: bool, line_start: usize) -> Vec<(f64, f64)> {
+fn free_slots(f: &FrameSpec, col: Rect, y0: f64, y1: f64, desc: f64, size: f64, rest: f64, rtl: bool, line_start: usize) -> Vec<(f64, f64)> {
     // A shaped frame: the parts of the band its outline covers (a concave one can give several),
     // descenders included: they stay inside the frame. The part of the band above the column's
     // top is not tested, as in a rectangular frame: a Cap Height first line reaches above it. Nor,
@@ -5415,7 +5802,7 @@ fn free_slots(f: &FrameSpec, col: Rect, y0: f64, y1: f64, desc: f64, size: f64, 
         Some(o) => o.intervals(col.x0, col.x1, y0.max(col.y0).min(y1), (y1 + desc.max(0.0)).min(bottom)),
         None => vec![(col.x0, col.x1)],
     };
-    let mut cut = f.outline.is_some();
+    let mut cut = false;
     for ex in f.exclusions.iter().filter(|e| e.wraps_line(line_start)) {
         let r = ex.rect;
         let overlaps_band = r.y0 < y1 && r.y1 > y0;
@@ -5459,6 +5846,8 @@ fn free_slots(f: &FrameSpec, col: Rect, y0: f64, y1: f64, desc: f64, size: f64, 
     }
     if cut {
         free.retain(|(a, b)| b - a >= size * 1.5);
+    } else if f.outline.is_some() {
+        free.retain(|(a, b)| b - a >= (size * 1.5).min(rest));
     }
     if rtl {
         free.reverse();
@@ -5466,9 +5855,48 @@ fn free_slots(f: &FrameSpec, col: Rect, y0: f64, y1: f64, desc: f64, size: f64, 
     free
 }
 
+/// How wide a segment of a shaped frame's outline must be for the rest of a paragraph, `glyphs`
+/// set with indents `ind` (see [`free_slots`]): `floor`, or less when the rest ends before it is
+/// that wide. The width is the widest the line gets as the breaker sets it: each cut it weighs,
+/// after a glyph, with the mojikumi spacing the line's start takes and the spacing its end takes
+/// there ([`mojikumi::edges`]). So a negative advance doesn't give back width the breaker has
+/// already met, and a line end that takes space back is measured with it. Spaces the line may
+/// break at ([`breaker::is_break_space`]) count only once a glyph follows them: before the
+/// paragraph's end or a forced break they hang, taking no room on the line (`hangs` in the
+/// breaker's items). After a column, frame or page break the text goes
+/// on in the next column or frame, so no line follows in this one.
+///
+/// `floor` stays for a line with nothing to set (an empty paragraph, the line a trailing forced
+/// line break leaves): it has no text that a narrower segment would hold. It stays too for a tab,
+/// whose width only the line's layout finds, or a forced line break, after which more lines
+/// follow. The glyphs are read only until one of those decides it.
+fn rest_width(glyphs: &[Glyph], ind: f64, floor: f64) -> f64 {
+    let mut rest = ind + glyphs.first().map_or(0.0, |g| g.moji.start);
+    // None until a glyph that doesn't hang is measured.
+    let mut widest: Option<f64> = None;
+    let mut spaces = 0.0;
+    for g in glyphs {
+        if widest.is_some_and(|w| w >= floor) || g.ch == '\t' || g.ch == story::RIGHT_INDENT_TAB || g.ch == story::FORCED_LINE_BREAK {
+            return floor;
+        }
+        if story::is_break_char(g.ch) {
+            break;
+        }
+        if breaker::is_break_space(g) {
+            spaces += g.adv;
+            continue;
+        }
+        let before = widest.unwrap_or(rest);
+        rest += spaces + g.adv;
+        spaces = 0.0;
+        widest = Some(before.max(rest + g.moji.end));
+    }
+    widest.map_or(floor, |w| w.min(floor))
+}
+
 /// Line slots for the breaker: the free segments of each line from baseline `first` down, `lead`
 /// apart, for lines with `band` (ascent, descent); `carry` holds segments left on the line above
-/// (they come first).
+/// (they come first). `rest` is how wide a segment of a shaped frame must be ([`rest_width`]).
 #[allow(clippy::too_many_arguments)]
 fn estimate_slots(
     f: &FrameSpec,
@@ -5479,6 +5907,7 @@ fn estimate_slots(
     size: f64,
     band: (f64, f64),
     glyphs: &[Glyph],
+    rest: f64,
     rtl: bool,
     carry: &[(f64, f64)],
 ) -> Vec<(f64, f64)> {
@@ -5496,7 +5925,7 @@ fn estimate_slots(
     // rest is broken again once that line is set.
     let line_start = glyphs.first().map_or(0, |g| g.byte);
     while v.len() < n + carry.len() {
-        let slots = match wrap_slot(f, col, b, band.0, band.1, jump, size, rtl, line_start, &|_| true) {
+        let slots = match wrap_slot(f, col, b, band.0, band.1, jump, size, rest, rtl, line_start, &|_| true) {
             Some((nb, s)) => {
                 b = nb;
                 s
@@ -5532,15 +5961,22 @@ pub fn hj_severity(ratio: f64, min: f64, max: f64) -> u8 {
     }
 }
 
-/// Advance of a tab that starts `abs` from the tab origin and is followed by `after`, and the
-/// explicit tab stop it reaches (none: the left indent or the next default stop, left aligned).
-/// Right, centre and character alignment look at the text up to the next tab or forced break.
+/// The explicit tab stop a tab that starts `abs` from the tab origin reaches: the first past it
+/// (none: the left indent or the next default stop, left aligned).
 ///
 /// The left indent is a left stop of its own: in a hanging indent, the tab after a bullet or
 /// number reaches it unless an explicit stop comes first.
+fn tab_stop(tabs: &[designcraft_doc::TabStop], left_indent: f64, abs: f64) -> Option<&designcraft_doc::TabStop> {
+    let indent_ahead = left_indent > abs + 0.01;
+    tabs.iter().find(|t| t.position > abs + 0.01).filter(|t| !indent_ahead || t.position <= left_indent)
+}
+
+/// Advance of a tab that starts `abs` from the tab origin and is followed by `after`, and the
+/// explicit tab stop it reaches ([`tab_stop`]). Right, centre and character alignment look at the
+/// text up to the next tab or forced break.
 fn tab_advance<'a>(tabs: &'a [designcraft_doc::TabStop], left_indent: f64, abs: f64, after: &[Glyph]) -> (f64, Option<&'a designcraft_doc::TabStop>) {
     let indent_ahead = left_indent > abs + 0.01;
-    let stop = tabs.iter().find(|t| t.position > abs + 0.01).filter(|t| !indent_ahead || t.position <= left_indent);
+    let stop = tab_stop(tabs, left_indent, abs);
     let (pos, align) = match stop {
         Some(t) => (t.position, t.align),
         None if indent_ahead => (left_indent, TabAlign::Left),
@@ -5569,6 +6005,61 @@ struct TabMeasure {
     optical_right: f64,
     cjk_right: f64,
     regular_hang: bool,
+}
+
+/// Does paragraph `pp` with text `text`, in a table cell on a left page or not (`left_page`), line
+/// up on a tab stop without a tab of its own? It has text and no tab (nor a right indent tab), and
+/// it is left to right. Its first line is set flush left on this page (another alignment, such as
+/// centred, overrides the stop): it is left aligned, spine-relative alignment that resolves to
+/// left, or left justified or justified with a last line flush left, which a line with a character
+/// tab is set like. The stop a tab at the start of its first line reaches ([`tab_stop`], from its
+/// left and first-line indents) aligns on a character. The caller also leaves out a paragraph with
+/// a list label or a drop cap.
+fn aligns_on_cell_tab(pp: &ParaProps, text: &str, left_page: bool) -> bool {
+    !text.is_empty()
+        && !text.contains(['\t', story::RIGHT_INDENT_TAB])
+        && unjustified_alignment(page_alignment(pp.align, left_page)) == Align::Left
+        && pp.direction != designcraft_doc::TextDirection::RightToLeft
+        && tab_stop(&pp.tabs, pp.left_indent, pp.left_indent + pp.first_line_indent).is_some_and(|t| t.align == TabAlign::Char)
+}
+
+/// Does the first word of a table cell's paragraph (its `glyphs` up to the first space or break
+/// the breaker may take) fit on its first line, in a column `width` wide, once a tab at its start
+/// has lined it up on its stop ([`aligns_on_cell_tab`])? One that doesn't would leave the tab on a
+/// line of its own and push the number to the next.
+fn cell_tab_fits(pp: &ParaProps, glyphs: &[Glyph], width: f64) -> bool {
+    let start = pp.left_indent + pp.first_line_indent;
+    let measure = (width - start - pp.right_indent).max(1.0);
+    let tab = tab_advance(&pp.tabs, pp.left_indent, start, glyphs).0;
+    let breaks = |g: &&Glyph| (g.is_space() && !g.no_break && g.break_after != Some(false)) || breaker::is_forced(g.ch);
+    let word: f64 = glyphs.iter().take_while(|g| !breaks(g)).map(|g| g.adv).sum();
+    tab + word <= measure + 0.01
+}
+
+/// Put the tab that lines a table cell's paragraph up on its stop ([`aligns_on_cell_tab`]) before
+/// its glyphs. It only moves the text along the line, so it is set in the font, size and character
+/// style of the first character shown after it (hidden conditional text is passed over), as a tab
+/// typed in that character's formatting would be. The line's height and first baseline stay the
+/// text's, and the tab is underlined or struck through only when the text is. A paragraph whose
+/// text is all hidden gets no tab.
+fn prepend_cell_tab(
+    db: &ScopedFonts<'_>,
+    glyphs: &mut Vec<Glyph>,
+    at: usize,
+    base: &designcraft_doc::CharProps,
+    env: shape::TypeEnv,
+    table: &mut StyleTable<'_>,
+) {
+    let Some(next) = glyphs.iter().find(|g| g.ch != shape::HIDDEN) else { return };
+    let (face, gid) = (next.face, next.face.glyph_for(' '));
+    let scale = (next.sx, next.sy, next.space, next.style, next.character_alignment, next.leading_model);
+    let height = (next.size, next.ascent, next.typo_ascent, next.descent, next.leading, next.cap, next.xh, next.shift);
+    let n = prepend_label(db, glyphs, "\t", at, base, env, table);
+    for g in glyphs.iter_mut().take(n) {
+        (g.face, g.gid) = (face, gid);
+        (g.sx, g.sy, g.space, g.style, g.character_alignment, g.leading_model) = scale;
+        (g.size, g.ascent, g.typo_ascent, g.descent, g.leading, g.cap, g.xh, g.shift) = height;
+    }
 }
 
 /// Measure tabs left to right while preserving their stops across hanging margins.
@@ -5615,6 +6106,18 @@ fn layout_tabs(line: &mut [Glyph], pp: &ParaProps, geometry: TabMeasure) -> (Vec
     (leaders, last_tab)
 }
 
+/// How a line of a paragraph aligned `align` (resolved for its page) is set when it isn't
+/// justified: a justified paragraph's line by its last-line alignment. Justify All Lines has no
+/// last-line alignment of its own, so a line it leaves unjustified starts at the left edge.
+fn unjustified_alignment(align: Align) -> Align {
+    match align {
+        Align::LeftJustified | Align::FullyJustified => Align::Left,
+        Align::CenterJustified => Align::Center,
+        Align::RightJustified => Align::Right,
+        a => a,
+    }
+}
+
 /// Resolve spine-relative alignment to a physical edge for this page.
 fn page_alignment(align: Align, left_page: bool) -> Align {
     match align {
@@ -5638,7 +6141,8 @@ fn page_alignment(align: Align, left_page: bool) -> Align {
 
 /// Allocate justified Arabic elongation before distributing the remaining space.
 fn allocate_kashidas(line: &[Glyph], add: &mut [f64], pp: &ParaProps, seg: usize, extra: &mut f64) -> Vec<(usize, f64)> {
-    if !(*extra > 0.0 && pp.kashidas && pp.arabic_justification != "DefaultJustification") {
+    // Not World-Ready, Arabic letters stand unjoined: there are no joins to stretch.
+    if !(*extra > 0.0 && pp.is_world_ready() && pp.kashidas && pp.arabic_justification != "DefaultJustification") {
         return Vec::new();
     }
     let points: Vec<usize> = kashida_points(line).into_iter().filter(|&i| i >= seg).collect();
@@ -5697,7 +6201,20 @@ fn word_space_ratio(line: &[Glyph], add: &[f64], spaces: &[usize]) -> f64 {
     if ratio_n > 0 { ratio_sum / ratio_n as f64 } else { 1.0 }
 }
 
-/// Position glyphs `s..e` within `[x0, x1]`; returns (glyphs, end x, word-space ratio).
+/// Where a squeezed last line of `width` sits in a measure that may still be too narrow: the
+/// offset from the measure's start and whether it is set from that start though its alignment
+/// would put it elsewhere. A centred line hangs out on both sides like one with nothing to
+/// squeeze; a right-aligned one, or a centred one that can't hang left, starts at the measure's
+/// start.
+fn squeezed_placement(measure: f64, width: f64, last_align: Align, hang_left: bool) -> (f64, bool) {
+    if last_align == Align::Center && hang_left {
+        return (((measure - width) / 2.0).min(0.0), false);
+    }
+    (0.0, width > measure && matches!(last_align, Align::Center | Align::Right))
+}
+
+/// Position glyphs `s..e` within `[x0, x1]`; returns (glyphs, end x, word-space ratio, whether the
+/// line is set from the start of its measure though its alignment would put it elsewhere).
 ///
 /// Justified lines distribute the difference to the measure in priority order: word spaces up to
 /// their limit, then letter spacing, then glyph scaling, and anything left over to the word spaces
@@ -5718,7 +6235,7 @@ fn layout_line(
     left_page: bool,
     hang_left: bool,
     bidi_info: &unicode_bidi::BidiInfo<'_>,
-) -> (Vec<PlacedGlyph>, f64, f64) {
+) -> (Vec<PlacedGlyph>, f64, f64, bool) {
     let mut line: Vec<Glyph> = glyphs[s..e.max(s)].to_vec();
     mojikumi::edges(&mut line);
     let reference = line.iter().max_by(|a, b| a.size.total_cmp(&b.size)).cloned();
@@ -5767,16 +6284,8 @@ fn layout_line(
     let spaces: Vec<usize> = line.iter().enumerate().skip(seg).filter(|(_, g)| g.is_justify_space() && !g.locked_advance).map(|(i, _)| i).collect();
     let align = page_alignment(pp.align, left_page);
     let justify_this = align.is_justified() && (!last || align == Align::FullyJustified || forced_mid) && seg_justifies;
-    // How a line that isn't justified aligns: a justified paragraph's last line by its last-line
-    // alignment. Justify All Lines has no last-line alignment of its own (its last line is
-    // justified too), so a line it leaves unjustified starts at the left edge.
-    let last_align = match align {
-        Align::LeftJustified => Align::Left,
-        Align::CenterJustified => Align::Center,
-        Align::RightJustified => Align::Right,
-        Align::FullyJustified => Align::Left,
-        a => a,
-    };
+    // How a line that isn't justified aligns.
+    let last_align = unjustified_alignment(align);
     // A justified paragraph's last line may have been composed with shrunk spaces: shrink it too.
     let squeeze_last = !justify_this
         && seg_justifies
@@ -5786,6 +6295,7 @@ fn layout_line(
     let mut add = vec![0.0; line.len()];
     let mut scale = vec![1.0; line.len()];
     let mut offset = 0.0;
+    let mut pinned = false;
     // Kashidas: in justified Arabic, the joins of words take the extra length first.
     let kashidas = if justify_this { allocate_kashidas(&line, &mut add, pp, seg, &mut extra) } else { Vec::new() };
     if (justify_this || squeeze_last) && (extra >= 0.0 || !sp.push_out_only()) {
@@ -5796,11 +6306,9 @@ fn layout_line(
         let (seg_line, seg_add, seg_scale) =
             (line.get(seg..).unwrap_or(&[]), add.get_mut(seg..).unwrap_or(&mut []), scale.get_mut(seg..).unwrap_or(&mut []));
         distribute(seg_line, &rebased, extra, sp, seg_add, seg_scale);
-        // A squeezed centred line still wider than the measure is centred on it too, hanging out
-        // on both sides like one with nothing to squeeze.
-        if squeeze_last && last_align == Align::Center && hang_left {
+        if squeeze_last {
             let width: f64 = line.iter().zip(&add).zip(&scale).map(|((g, a), k)| g.adv * k + a).sum();
-            offset = ((measure - width) / 2.0).min(0.0);
+            (offset, pinned) = squeezed_placement(measure, width, last_align, hang_left);
         }
     } else if justify_this && spaces.is_empty() && line.len() > seg + 1 && !last && extra < 0.0 {
         // An overfull single word shrinks only as far as the minimum letter spacing and glyph scaling allow.
@@ -5816,7 +6324,7 @@ fn layout_line(
                     .enumerate()
                     .take(line.len() - 1)
                     .skip(seg)
-                    .filter(|(_, g)| !g.moji.active && (!g.locked_advance || g.break_after != Some(false)))
+                    .filter(|(i, g)| !g.moji.active && (!g.locked_advance || g.break_after != Some(false)) && !inside_tcy_group(&line, *i))
                     .map(|(i, _)| i)
                     .collect();
                 if !gaps.is_empty() {
@@ -5846,6 +6354,7 @@ fn layout_line(
         // centres it, hanging out on both sides.
         if offset < 0.0 && !(last_align == Align::Center && hang_left) {
             offset = 0.0;
+            pinned = true;
         }
     }
     let ratio = word_space_ratio(&line, &add, &spaces);
@@ -5889,7 +6398,32 @@ fn layout_line(
         }
     }
     append_kashidas(&line, &mut out, kashidas);
-    (out, x, ratio)
+    (out, x, ratio, pinned)
+}
+
+/// Whether the paragraph's lines run right to left: a World-Ready right-to-left paragraph. A
+/// paragraph that isn't World-Ready sets its lines left to right whatever its direction, as
+/// InDesign's Paragraph Composer does, so its start edge (first-line indent, drop cap, list label)
+/// is the left one and beside an object the left segment fills first.
+fn lines_rtl(pp: &designcraft_doc::ParaProps) -> bool {
+    pp.is_world_ready() && pp.direction == designcraft_doc::TextDirection::RightToLeft
+}
+
+/// The paragraph's base bidi level ([`lines_rtl`]).
+fn bidi_level(pp: &designcraft_doc::ParaProps) -> unicode_bidi::Level {
+    if lines_rtl(pp) { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() }
+}
+
+/// The paragraph's bidi input ([`bidi::paragraph_text`]), with its mirrored characters resolved
+/// at their levels. Not World-Ready, the line runs left to right in text order whatever the script:
+/// every glyph is set left to right and bidi controls in the text don't reorder it.
+fn paragraph_bidi(glyphs: &mut [Glyph], source: &str, pp: &designcraft_doc::ParaProps) -> String {
+    if !pp.is_world_ready() {
+        glyphs.iter_mut().for_each(|g| g.character_direction = designcraft_doc::arabic::CharacterDirection::LeftToRight);
+    }
+    let text = bidi::paragraph_text(glyphs, source, pp.is_world_ready());
+    bidi::resolve_mirroring(glyphs, &unicode_bidi::BidiInfo::new(&text, Some(bidi_level(pp))));
+    text
 }
 
 /// Arabic letters that join the following letter (dual-joining).
@@ -6052,6 +6586,7 @@ fn tab_leader(tab: &Glyph, leader: &str, x: f64, w: f64, origin: f64, out: &mut 
                 // starting at the first text character swept the leader positions into its
                 // rectangle (noted in review).
                 list_label: tab.list_label,
+                hidden_text: false,
                 rendered_char: '\t',
                 face: tab.face,
                 gid,
@@ -6076,6 +6611,13 @@ fn tab_leader(tab: &Glyph, leader: &str, x: f64, w: f64, origin: f64, out: &mut 
     }
 }
 
+/// Whether the gap after glyph `i` is inside a tate-chu-yoko group: its glyphs turn about one
+/// centre ([`shape::collapse_tcy`]), so justification adds nothing between them. The gap after
+/// the group's last glyph is an ordinary one.
+fn inside_tcy_group(line: &[Glyph], i: usize) -> bool {
+    line.get(i).is_some_and(|g| g.tcy.is_some()) && line.get(i + 1).is_some_and(|g| g.tcy.is_some())
+}
+
 /// Share `extra` points among word spaces, letter gaps and glyph scaling (see [`layout_line`]).
 fn distribute(line: &[Glyph], spaces: &[usize], extra: f64, sp: &Spacing, add: &mut [f64], scale: &mut [f64]) {
     let stretch = extra >= 0.0;
@@ -6094,7 +6636,9 @@ fn distribute(line: &[Glyph], spaces: &[usize], extra: f64, sp: &Spacing, add: &
         .collect();
     // Letter gaps: between visible glyphs (not after the line's last glyph).
     let last_box = line.iter().rposition(|g| !g.is_justify_space() && g.adv > 0.0).unwrap_or(0);
-    let is_box = |i: usize, g: &Glyph| i < last_box && !g.is_justify_space() && g.adv > 0.0 && (!g.locked_advance || g.break_after != Some(false));
+    let is_box = |i: usize, g: &Glyph| {
+        i < last_box && !g.is_justify_space() && g.adv > 0.0 && (!g.locked_advance || g.break_after != Some(false)) && !inside_tcy_group(line, i)
+    };
     let letter: Vec<f64> = line
         .iter()
         .enumerate()
@@ -6111,7 +6655,9 @@ fn distribute(line: &[Glyph], spaces: &[usize], extra: f64, sp: &Spacing, add: &
     let glyph: Vec<f64> = line
         .iter()
         .map(|g| {
-            if g.is_justify_space() || g.adv <= 0.0 || g.locked_advance {
+            // A tate-chu-yoko glyph keeps its advance: scaling it would move the glyphs after it
+            // in its group off their centre.
+            if g.is_justify_space() || g.adv <= 0.0 || g.locked_advance || g.tcy.is_some() {
                 0.0
             } else {
                 let natural = g.adv / sp.glyph_desired.max(0.01);
@@ -6203,7 +6749,8 @@ fn place(g: &Glyph, x: f64) -> PlacedGlyph {
         || g.ch == shape::SOFT_HYPHEN
         || g.ch == shape::HIDDEN);
     PlacedGlyph {
-        rendered_char: g.rendered_char,
+        // Hidden conditional text keeps its characters' bytes; its stand-in says it is hidden.
+        rendered_char: if g.ch == shape::HIDDEN { shape::HIDDEN } else { g.rendered_char },
         face: g.face,
         gid: g.gid,
         x: x + g.dx,
@@ -6217,6 +6764,7 @@ fn place(g: &Glyph, x: f64) -> PlacedGlyph {
         generated_text: g.generated_text.clone(),
         visible,
         list_label: g.list_label,
+        hidden_text: g.hidden_text,
         upright: g.upright,
         tcy: g.tcy,
         rtl: false,
@@ -6227,6 +6775,15 @@ fn place(g: &Glyph, x: f64) -> PlacedGlyph {
 /// Drop caps are at most this many lines and characters (larger values are capped).
 pub const MAX_DROP_CAP_LINES: u32 = 25;
 pub const MAX_DROP_CAP_CHARS: u32 = 150;
+
+/// The character-style ranges composition lays over paragraph `prange` of `text` under the
+/// text's own formatting: its drop cap's, nested and GREP styles, in application order (a later
+/// range wins where two set the same attribute). Nested line styles are left out: they follow
+/// the composed lines.
+pub fn paragraph_style_overlays(text: &str, prange: Range<usize>, pp: &ParaProps, vertical: bool) -> Vec<(Range<usize>, String)> {
+    let drop_end = drop_cap_end(text, prange.clone(), pp, vertical);
+    shape::style_overlays(text, prange, &pp.nested_styles, &pp.grep_styles, (drop_end, &pp.drop_cap_style))
+}
 
 /// Byte where paragraph `prange`'s drop cap ends: after its first `drop_cap_chars` characters
 /// (code points, as InDesign counts them, spaces included), extended to the end of the grapheme
@@ -6263,6 +6820,20 @@ struct DropCap {
     cap: f64,
 }
 
+/// Measure the top of the horizontal stroke at the glyph's centre so that serifs don't count.
+fn drop_cap_stroke_top(outline: &designcraft_geom::kurbo::BezPath) -> Option<f64> {
+    use designcraft_geom::kurbo::{Line, ParamCurve as _};
+
+    let ink = designcraft_geom::Shape::bounding_box(outline);
+    let x = (ink.x0 + ink.x1) / 2.0;
+    let column = Line::new((x, ink.y0 - 1.0), (x, ink.y1 + 1.0));
+    outline
+        .segments()
+        .flat_map(|seg| seg.intersect_line(column).into_iter().map(move |hit| seg.eval(hit.segment_t).y))
+        .filter(|y| y.is_finite())
+        .min_by(f64::total_cmp)
+}
+
 /// Take the drop cap (the glyphs before byte `end`) off the front of a paragraph's glyphs and scale
 /// it so its cap height reaches from the first line's cap height down to line `lines`' baseline,
 /// measured in the leading and cap height of the text after it: the size of a cap set at that text's
@@ -6294,15 +6865,47 @@ fn split_drop_cap(
     let spaces = glyphs.iter().take_while(|g| g.is_space()).count();
     let mut after: Vec<Glyph> = glyphs.drain(..spaces).collect();
     let end = after.last().map_or(end, |g| g.byte.saturating_add(g.len).max(end));
+    let is_hebrew = |glyphs: &[Glyph]| glyphs.iter().find(|g| g.ch.is_alphabetic()).is_some_and(|g| g.ch.script() == unicode_script::Script::Hebrew);
+    let hebrew = is_hebrew(&dc);
+    let body_hebrew = is_hebrew(glyphs);
+    // A glyph's Hebrew top-stroke height, if its face has a ה to measure.
+    let stroke = |g: &Glyph| {
+        let gid = g.face.glyph_for('ה');
+        if gid == 0 {
+            return None;
+        }
+        // Outlines are y-down in font units; cap heights are positive points.
+        let outline = db.outline(g.face.get(), gid);
+        if let Some(measured) = drop_cap_stroke_top(&outline).map(|y| -y * g.sy).filter(|h| h.is_finite() && *h > 0.0) {
+            return Some(measured);
+        }
+        let ink = designcraft_geom::Shape::bounding_box(&*outline);
+        let measured = -ink.y0 * g.sy;
+        (measured.is_finite() && measured > 0.0).then_some(measured)
+    };
+    let height = |g: &Glyph, hebrew: bool| if hebrew { stroke(g).unwrap_or(g.cap) } else { g.cap };
+    // The tallest glyph's height and point size. In a Hebrew run, glyphs from a face without ה
+    // (such as a quote from a Latin-only font) don't count while another glyph can be measured.
+    let tallest = |glyphs: &[Glyph], hebrew: bool| {
+        let measured = hebrew && glyphs.iter().any(|g| stroke(g).is_some());
+        glyphs.iter().filter(|g| !measured || stroke(g).is_some()).fold((0.0, 0.0), |(c, s), g| {
+            let h = height(g, hebrew);
+            if h > c { (h, g.size) } else { (c, s) }
+        })
+    };
     let body = glyphs.iter().find(|g| g.len > 0 && g.cap > 0.0);
-    let (lead, cap, body_size) = body.map_or((base_leading, base_cap, None), |g| (g.leading, g.cap, Some(g.size)));
+    let reference = if body_hebrew { glyphs.iter().find(|g| g.len > 0 && g.cap > 0.0 && g.ch.is_alphabetic()).or(body) } else { body };
+    let lead = body.map_or(base_leading, |g| g.leading);
+    // The size ratio compares the drop cap with the glyph its height is measured on.
+    let body_size = reference.map(|g| g.size);
+    let cap = reference.map_or(base_cap, |g| height(g, body_hebrew));
     let lead = match grid.map(|inc| (lead / inc - 1e-6).ceil().max(1.0) * inc) {
         Some(pitch) if pitch.is_finite() && pitch > 0.0 => pitch,
         _ => lead,
     };
     let drop = (lines - 1) as f64 * lead;
     // The cap's tallest glyph sets its height; its point size over the body's scales the fit.
-    let (own, own_size) = dc.iter().fold((0.0, 0.0), |(c, s), g| if g.cap > c { (g.cap, g.size) } else { (c, s) });
+    let (own, own_size) = tallest(&dc, hebrew);
     let ratio = match body_size {
         Some(b) if b > 0.0 && own_size > 0.0 && (own_size / b).is_finite() => own_size / b,
         _ => 1.0,
@@ -6348,8 +6951,9 @@ fn split_drop_cap(
         x += dc.get(i).map_or(0.0, |g| g.adv);
     }
     let width = dc.iter().map(|g| g.adv).sum();
+    // Measured before the spaces join: in a Hebrew run a space whose face has ה would set the height.
+    let cap = tallest(&dc, hebrew).0;
     dc.append(&mut after);
-    let cap = dc.iter().map(|g| g.cap).fold(0.0, f64::max);
     Some(DropCap { glyphs: dc, end, lines, width, drop, lsb, cap })
 }
 
@@ -6360,7 +6964,7 @@ impl DropCap {
     }
 }
 
-/// The drop cap's glyphs set from `at` (right to left: mirrored, its first character on the right).
+/// The drop cap's glyphs set from `at` (right to left: mirrored cluster by cluster, its first character on the right).
 fn place_drop_cap(dc: &DropCap, at: f64, rtl: bool) -> Vec<PlacedGlyph> {
     let mut x = at;
     // Right to left, the edge the next letter ends at and the tracking of the letter before it in
@@ -6368,21 +6972,29 @@ fn place_drop_cap(dc: &DropCap, at: f64, rtl: bool) -> Vec<PlacedGlyph> {
     let mut right = at + dc.width;
     let mut carried = 0.0;
     let mut out = Vec::with_capacity(dc.glyphs.len());
-    for g in &dc.glyphs {
-        let (pen, adv) = if rtl {
-            let adv = g.adv - g.track + carried;
-            carried = g.track;
+    for cluster in dc.glyphs.chunk_by(|a, b| a.byte == b.byte && a.bidi_offset == b.bidi_offset) {
+        let w: f64 = cluster.iter().map(|g| g.adv).sum();
+        let track: f64 = cluster.iter().map(|g| g.track).sum();
+        let (mut pen, adv) = if rtl {
+            let adv = w - track + carried;
+            carried = track;
             right -= adv;
             (right, adv)
         } else {
-            (x, g.adv)
+            (x, w)
         };
-        let mut p = place(g, pen);
-        p.adv = adv;
-        p.y += dc.drop;
-        p.rtl = rtl;
-        out.push(p);
-        x += g.adv;
+        for (i, g) in cluster.iter().enumerate() {
+            let mut p = place(g, pen);
+            // The cluster's first glyph takes the tracking moved to the left of the cluster.
+            if i == 0 {
+                p.adv = g.adv + adv - w;
+            }
+            p.y += dc.drop;
+            p.rtl = rtl;
+            out.push(p);
+            pen += g.adv;
+        }
+        x += w;
     }
     out
 }
@@ -6716,6 +7328,59 @@ fn rule_decos(doc: &Document, r: &designcraft_doc::Rule, rect: Rect, (color, tin
     out
 }
 
+/// The lowest last baseline of a column whose last line's descenders reach below `edge`, with the
+/// lowest ink bottom among those columns, or negative infinity for both when no column's do.
+fn lowest_held_baseline(lines: &[Line], edge: f64) -> (f64, f64) {
+    let mut ends = vec![(f64::NEG_INFINITY, 0.0f64); lines.iter().map(|l| l.column as usize + 1).max().unwrap_or(1)];
+    for l in lines {
+        let e = &mut ends[l.column as usize];
+        if l.baseline > e.0 + 1e-9 {
+            *e = (l.baseline, l.descent.max(0.0));
+        } else if (l.baseline - e.0).abs() <= 1e-9 {
+            e.1 = e.1.max(l.descent.max(0.0));
+        }
+    }
+    let held = ends.iter().filter(|&&(b, d)| b + d > edge + 1e-9);
+    (held.clone().map(|e| e.0).fold(f64::NEG_INFINITY, f64::max), held.map(|e| e.0 + e.1).fold(f64::NEG_INFINITY, f64::max))
+}
+
+/// The bottom lines of the lines `idx` (in rows `rows`), by line: in each column, the lines no
+/// lower line sits under. When a paragraph spans the columns, every column has one, not only the
+/// last line in list order; in split sub-columns, each sub-column's last line is one, as the lines
+/// of all of them share the frame column.
+fn bottom_lines(lines: &[Line], idx: &[usize], rows: &[usize]) -> Vec<bool> {
+    let mut by_col: Vec<Vec<(usize, usize)>> = vec![Vec::new(); lines.iter().map(|l| l.column as usize + 1).max().unwrap_or(1)];
+    for (&i, &k) in idx.iter().zip(rows) {
+        by_col[lines[i].column as usize].push((i, k));
+    }
+    let mut bottom = vec![false; lines.len()];
+    for entries in &by_col {
+        // The x ranges lower rows cover, merged; `row` holds the ranges of the row being tested.
+        let mut covered: Vec<(f64, f64)> = Vec::new();
+        let mut row: Vec<(f64, f64)> = Vec::new();
+        let mut row_k = None;
+        for &(i, k) in entries.iter().rev() {
+            if row_k != Some(k) {
+                covered.append(&mut row);
+                covered.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut merged: Vec<(f64, f64)> = Vec::new();
+                for &(a, z) in &covered {
+                    match merged.last_mut() {
+                        Some(m) if a <= m.1 => m.1 = m.1.max(z),
+                        _ => merged.push((a, z)),
+                    }
+                }
+                covered = merged;
+                row_k = Some(k);
+            }
+            let l = &lines[i];
+            bottom[i] = !covered.iter().any(|&(a, z)| l.x0 < z - 1e-6 && l.x1 > a + 1e-6);
+            row.push((l.x0, l.x1));
+        }
+    }
+    bottom
+}
+
 /// `spanned`: a paragraph spans the frame's columns, so the lines move together. `anchors`: the
 /// story byte of each anchored object's mark, by object index.
 /// `grid_aligns`: each paragraph's Align to Baseline Grid setting.
@@ -6733,6 +7398,11 @@ fn vertical_justify(
     if spanned && f.opts.vertical_justification == VerticalJustification::Justify {
         return;
     }
+    // The frame's bottom edge, with the bottom inset. A column whose last line Top already sets
+    // with its descenders past it can't move down, and holds the last baseline of the other
+    // columns no lower than its own, so the columns of a frame end on one baseline.
+    let edge = f.area.y1 + if f.opts.inset[2].is_finite() { f.opts.inset[2] } else { 0.0 };
+    let (held, held_ink) = lowest_held_baseline(&ft.lines, edge);
     // Per column (or all lines together).
     let ncols = if spanned { 1 } else { ft.columns.len().max(1) as u32 };
     for c in 0..ncols {
@@ -6752,12 +7422,19 @@ fn vertical_justify(
         let last_baseline = idx.iter().map(|&i| ft.lines[i].baseline).fold(tables, f64::max);
         let ink_bottom = idx.iter().map(|&i| ft.lines[i].baseline + ft.lines[i].descent).fold(tables, f64::max);
         // The bottom of the text is the last baseline, as the top is the first baseline: the
-        // descenders of the last line hang below it, into the bottom inset and past it, in shaped
-        // frames as in rectangular ones. Above footnotes, and in vertical frames, the descenders
-        // stay inside the text area, as when the lines are fitted.
+        // descenders of the last line hang below it, into the bottom inset. With Bottom and
+        // Justify they stay inside the frame when the text has room to move: above its bottom
+        // edge and, in a shaped frame, inside its outline, so the last baseline stays above the
+        // inset when the inset is smaller than the descent. When a column's last line is already
+        // past the edge, every column's last baseline stops on that column's. A last line that
+        // cannot move keeps its descenders where Top sets them, even past the edge. Above
+        // footnotes, and in vertical frames, the descenders stay inside the text area, as when
+        // the lines are fitted.
         // `space`: the room under the bottom of the text.
         let inside = f.vertical || note_top <= f.area.y1;
         let space = if inside { limit - ink_bottom } else { limit - last_baseline };
+        let last_inside = !inside && f.opts.vertical_justification != VerticalJustification::Center;
+        let bare = f.outline.as_ref().filter(|_| last_inside).map(|o| o.without_inset());
         // Center and Bottom move the lines together: the nearest text wrap under them is the
         // bottom of the room they move down into, so the room is the least any line has before a
         // wrap stops it. Justify checks each row's room below.
@@ -6781,6 +7458,16 @@ fn vertical_justify(
             })
             .collect();
         let n = rows.last().copied().unwrap_or(0);
+        // The lowest the last row's ink may reach: on the held baseline, but no lower than the
+        // frame's edge or the ink the held column already hangs to, so larger descenders in another
+        // column don't go further past the edge than the held column's.
+        let frame_bottom = if held.is_finite() {
+            let desc = idx.iter().zip(&rows).filter(|&(_, &k)| k == n).map(|(&i, _)| ft.lines[i].descent.max(0.0)).fold(0.0, f64::max);
+            (held + desc).min(edge.max(held_ink))
+        } else {
+            edge
+        };
+        let bottom = bottom_lines(&ft.lines, &idx, &rows);
         // Paragraph Spacing Limit: with Justify the space goes between paragraphs, up to the limit
         // each; what is left spreads over every line (all of it with no limit).
         let mut starts = vec![false; n + 1];
@@ -6811,15 +7498,21 @@ fn vertical_justify(
         // Only the last row's descenders hang below the bottom of the text: an earlier line whose
         // ink reaches below the last baseline (tight leading) isn't moved past the text area.
         // In a shaped frame each moved line's slot stays inside the outline from its top down to
-        // its baseline: a frame that narrows towards the bottom holds the text higher. Every moved
-        // line's descenders may cross the outline, as the last line's do below the bottom of the
-        // text; above footnotes, and in vertical frames, they stay inside.
-        let in_outline = |l: &Line, dy: f64| match &f.outline {
+        // its baseline: a frame that narrows towards the bottom holds the text higher. An earlier
+        // moved line's descenders may cross the outline; with Bottom and Justify the last row's
+        // descenders stay inside it (they may reach into its inset), and above footnotes, and in
+        // vertical frames, every line's do.
+        let in_outline = |l: &Line, dy: f64, last: bool| match &f.outline {
             Some(o) => {
                 let b = l.baseline + dy;
                 let desc = if inside { l.descent.max(0.0) } else { 0.0 };
                 let tol = 1e-6;
-                o.intervals(l.x0, l.x1, (b - l.ascent).max(f.area.y0).min(b), b + desc).iter().any(|&(a, z)| a <= l.x0 + tol && z >= l.x1 - tol)
+                let covers = |s: Vec<(f64, f64)>| s.iter().any(|&(a, z)| a <= l.x0 + tol && z >= l.x1 - tol);
+                covers(o.intervals(l.x0, l.x1, (b - l.ascent).max(f.area.y0).min(b), b + desc))
+                    && match bare.as_ref().filter(|_| last) {
+                        Some(bare) => covers(bare.intervals(l.x0, l.x1, b, b + l.descent.max(0.0))),
+                        None => true,
+                    }
             }
             None => true,
         };
@@ -6842,13 +7535,16 @@ fn vertical_justify(
         let fits = |shift: &[f64]| {
             idx.iter().zip(&rows).rev().all(|(&i, &k)| {
                 let l = &ft.lines[i];
-                shift[k] <= 0.0 || ((k == n || l.baseline + l.descent + shift[k] <= limit + 1e-9) && in_outline(l, shift[k]))
+                let ink = l.baseline + l.descent + shift[k];
+                let below = if k == n { !last_inside || ink <= frame_bottom + 1e-9 } else { ink <= limit + 1e-9 };
+                shift[k] <= 0.0 || (below && in_outline(l, shift[k], bottom[i]))
             }) && clear(shift)
         };
         // The room in 0..=`top` at which a moved line's band (from its top down to its baseline, or
-        // to its descent where `inside`), widened by the outline's inset, reaches one of the
-        // outline's corner heights: between two of these each line's fit changes only along the
-        // outline's straight edges. Empty when there are more than `MAX_BAND_BREAKS`.
+        // to its descent where `inside`), widened by the outline's inset, or the last row's
+        // descenders reach one of the outline's corner heights: between two of these each line's
+        // fit changes only along the outline's straight edges. Empty when there are more than `MAX_BAND_BREAKS`
+        // (the last row's descender breaks have a limit of their own, and are left out when over it).
         const MAX_BAND_BREAKS: usize = 256;
         let band_breaks = |o: &FrameOutline, top: f64| -> Vec<f64> {
             let corners = o.corner_heights();
@@ -6861,23 +7557,38 @@ fn vertical_justify(
                 knots.insert(1, turn);
             }
             let at: Vec<Vec<f64>> = knots.iter().map(|&c| shifts(c)).collect();
+            // The room at which row `k`'s shift reaches `v`.
+            let place = |v: f64, k: usize, sink: &mut Vec<f64>| {
+                for (c, s) in knots.windows(2).zip(at.windows(2)) {
+                    let (s0, s1) = (s[0][k], s[1][k]);
+                    if s1 > s0 && v > s0 && v < s1 {
+                        sink.push(c[0] + (v - s0) * (c[1] - c[0]) / (s1 - s0));
+                    }
+                }
+            };
+            // The breaks of the moved lines' bands, and apart from them the last row's descenders,
+            // tested against the outline itself: each has its own limit, so the second kind doesn't
+            // cost the first.
             let mut out = Vec::new();
+            let mut ink_out = Vec::new();
             for (&i, &k) in idx.iter().zip(&rows) {
                 let l = &ft.lines[i];
                 let desc = if inside { l.descent.max(0.0) } else { 0.0 };
+                let ink = (bare.is_some() && bottom[i]).then(|| l.baseline + l.descent.max(0.0));
                 for &y in &corners {
                     for v in [y + d - (l.baseline - l.ascent), y - d - (l.baseline + desc)] {
-                        for (c, s) in knots.windows(2).zip(at.windows(2)) {
-                            let (s0, s1) = (s[0][k], s[1][k]);
-                            if s1 > s0 && v > s0 && v < s1 {
-                                out.push(c[0] + (v - s0) * (c[1] - c[0]) / (s1 - s0));
-                            }
-                        }
+                        place(v, k, &mut out);
+                    }
+                    if let Some(e) = ink {
+                        place(y - e, k, &mut ink_out);
                     }
                     if out.len() > MAX_BAND_BREAKS {
                         return Vec::new();
                     }
                 }
+            }
+            if ink_out.len() <= MAX_BAND_BREAKS {
+                out.append(&mut ink_out);
             }
             out
         };
@@ -7239,6 +7950,18 @@ fn band_quad(x0: f64, x1: f64, top: f64, bot: f64) -> [Point; 4] {
     [Point::new(x0, top), Point::new(x1, top), Point::new(x1, bot), Point::new(x0, bot)]
 }
 
+/// The glyphs of line `l` in the selected range `s..e`, by index. A cluster's other glyphs (subscripts,
+/// marks, and in right-to-left text the base that follows its first mark) carry no length of their
+/// own but belong to it; generated ones (a list label, a line-end hyphen) are never selected.
+fn selected_cluster_glyphs(l: &Line, s: usize, e: usize) -> impl Iterator<Item = usize> {
+    // The byte of the cluster being walked, once its first glyph has been found.
+    let mut cluster = None;
+    l.glyphs.iter().enumerate().filter_map(move |(i, g)| {
+        cluster = if g.len > 0 { Some(g.byte) } else { cluster.filter(|byte| *byte == g.byte) };
+        (g.byte >= s && g.byte < e && cluster == Some(g.byte)).then_some(i)
+    })
+}
+
 /// Highlight rectangles for bytes `s..e` on `l`. `past_end` extends the line-end caret when the
 /// selection continues onto the next line. Stacked rows (warichu) each get their own band.
 pub fn highlight_quads(l: &Line, s: usize, e: usize, past_end: bool) -> Vec<[Point; 4]> {
@@ -7280,12 +8003,23 @@ pub fn highlight_quads(l: &Line, s: usize, e: usize, past_end: bool) -> Vec<[Poi
     let top = l.baseline - l.ascent;
     let bot = l.baseline + l.descent;
     if l.glyphs.iter().any(|g| g.rtl) {
-        let mut spans: Vec<(f64, f64)> = selected.iter().map(|g| (g.x, g.x + g.adv)).collect();
+        // By every glyph of a cluster: the first may be a mark with no advance of its own. Selected
+        // text is one band unless other text lies between: joined letters needn't touch, and a
+        // selection across a change of direction lands in separate places.
+        let chosen: std::collections::HashSet<usize> = selected_cluster_glyphs(l, s, e).collect();
+        let others: Vec<f64> = l
+            .glyphs
+            .iter()
+            .enumerate()
+            .filter(|(i, g)| !chosen.contains(i) && g.visible && g.adv > 0.0 && g.byte < l.range.end)
+            .map(|(_, g)| g.x + g.adv / 2.0)
+            .collect();
+        let mut spans: Vec<(f64, f64)> = chosen.iter().filter_map(|i| l.glyphs.get(*i)).map(|g| (g.x, g.x + g.adv)).collect();
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut merged: Vec<(f64, f64)> = Vec::new();
         for (a, b) in spans {
             match merged.last_mut() {
-                Some(m) if a <= m.1 + 0.5 => m.1 = m.1.max(b),
+                Some(m) if !others.iter().any(|x| *x > m.1 && *x < a) => m.1 = m.1.max(b),
                 _ => merged.push((a, b)),
             }
         }
@@ -7299,7 +8033,21 @@ pub fn highlight_quads(l: &Line, s: usize, e: usize, past_end: bool) -> Vec<[Poi
 /// Caret geometry for story byte `pos`: (frame index, x, baseline, ascent, descent).
 /// A stacked warichu row reports that row's baseline and em, not the parent line's.
 pub fn caret(cs: &ComposedStory, pos: usize) -> Option<(usize, f64, f64, f64, f64)> {
-    let (fi, l) = caret_line(cs, pos)?;
+    caret_held(cs, pos, false)
+}
+
+/// [`caret`], except that with `held` a caret at a soft line break stays on the line that ends
+/// there instead of moving to the start of the next one (End put it there).
+pub fn caret_held(cs: &ComposedStory, pos: usize, held: bool) -> Option<(usize, f64, f64, f64, f64)> {
+    let held_line = held
+        .then(|| {
+            cs.frames
+                .iter()
+                .enumerate()
+                .find_map(|(fi, ft)| ft.lines.iter().find(|l| l.range.end == pos && l.range.start < pos && !l.last_in_para).map(|l| (fi, l)))
+        })
+        .flatten();
+    let (fi, l) = held_line.or_else(|| caret_line(cs, pos))?;
     // In the drop cap the caret is as tall as it.
     if let Some(dc) = l.drop_cap
         && pos < dc.end

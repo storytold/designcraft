@@ -131,6 +131,16 @@ pub fn base_style(style: &str) -> &str {
     style.split('{').next().unwrap_or(style).trim()
 }
 
+/// InDesign's name for a variable font at an optical size it set (`Optical Size-37.860 ExtraBold`)
+/// as a named style with that axis value (`ExtraBold {opsz:37.86}`); `None` for any other style.
+pub fn indesign_optical_size(style: &str) -> Option<String> {
+    let rest = style.trim().strip_prefix("Optical Size-")?;
+    let (size, base) = rest.split_once(' ').unwrap_or((rest, ""));
+    let size: f32 = size.parse().ok().filter(|v: &f32| v.is_finite() && *v > 0.0)?;
+    let base = if base.trim().is_empty() { "Regular" } else { base.trim() };
+    Some(format!("{base} {{opsz:{size}}}"))
+}
+
 /// Do two style names name the same face? Spacing, punctuation and case don't count, as when a face
 /// is looked up (InDesign documents can carry `Regular ` with a trailing space).
 pub fn same_style(a: &str, b: &str) -> bool {

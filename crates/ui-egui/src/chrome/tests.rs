@@ -870,7 +870,8 @@ fn a_narrow_window_scrolls_the_control_bar() {
     let w = 700.0;
     let mut h = test_window::open(app_with_selection(), vec2(w, 600.0));
     let bar = test_window::panel_rect(&h, "control_bar");
-    assert!(rect(&h, LAST_CONTROL).max.x > w, "the controls are wider than the window");
+    // The layout, not the accessibility tree: AccessKit clips off-screen bounds to the window.
+    assert!(group(&h, "align").max.x > w, "the controls are wider than the window");
     // A plain mouse wheel scrolls the bar sideways.
     let first = rect(&h, FIRST_CONTROL).center();
     wheel(&mut h, first, vec2(0.0, -3000.0));
@@ -888,33 +889,6 @@ fn a_narrow_window_scrolls_the_control_bar() {
     h.run_steps(4);
     let item = rect(&h, "[Black]");
     assert!(item.min.y > fill.max.y && (item.min.x - chip.x).abs() < 120.0, "popup item at {item:?}, control at {chip:?}");
-}
-
-/// A window frame to run the application bar in: the runtime's own idea of the frame, so the shell's title bar draws what
-/// the platform's would (the caption buttons of an integrated frame, the room for the traffic lights of an inset one).
-fn framed_context(frame: Frame) -> egui::Context {
-    use craft_host::target::{ShellInfo, WindowChrome, WindowInfo, WindowKind};
-    use craft_window_sdk::policy::{Decision, Desktop, DesktopKind};
-    let chrome = match &frame {
-        Frame::Native => WindowChrome::Native,
-        Frame::Inset(_) => WindowChrome::Inset,
-        Frame::Integrated(_) => WindowChrome::Integrated,
-    };
-    let ctx = egui::Context::default();
-    ctx.set_embed_viewports(true);
-    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
-    let spec = craft_ui_widgets::InstallSpec::new(
-        ShellInfo::default().window(WindowInfo::new(WindowKind::Main).chrome(chrome)),
-        std::sync::Arc::new(craft_window_sdk::system::SystemWindows),
-    )
-    .frame(Decision { frame, overridden: None, desktop });
-    craft_ui_widgets::install(&ctx, spec).expect("the runtime installs on a new context");
-    crate::panel_docking::note_runtime(&ctx);
-    // The app's own root values, as `DesignApp::root_env` gives the shipping window.
-    let mut root = craft_ui_widgets::runtime::env::RootEnv::new();
-    root.values.set(craft_ui_widgets::tabs::DocumentTabLook::Shrinking);
-    craft_ui_widgets::runtime::frame::set_input(&ctx, craft_ui_widgets::runtime::frame::FrameInput::new(root));
-    ctx
 }
 
 /// The Windows frame the app draws itself: Minimize, Maximize and Close at the right end.
@@ -943,19 +917,22 @@ fn framed_window(mut app: DesignApp, frame: Frame, size: egui::Vec2) -> egui_kit
     if app.session.active().is_none() {
         app.run("file.new", serde_json::json!({})).unwrap();
     }
-    let mut h =
-        egui_kittest::Harness::builder().with_context(framed_context(frame)).with_size(size).with_max_steps(1000).with_step_dt(0.05).build_ui_state(
-            |ui, w: &mut Framed| {
-                // The builder runs a frame before the texture size can be raised: skip it.
-                if !w.ready {
-                    return;
-                }
-                let ctx = ui.ctx().clone();
-                w.app.logic(&ctx);
-                w.app.ui(ui);
-            },
-            Framed { app, ready: false },
-        );
+    let ctx = egui::Context::default();
+    ctx.set_embed_viewports(true);
+    app.install_framework(&ctx);
+    craft_ui_widgets::runtime::frame::set_input(&ctx, app.frame_input());
+    let mut h = egui_kittest::Harness::builder().with_context(ctx).with_size(size).with_max_steps(1000).with_step_dt(0.05).build_ui_state(
+        |ui, w: &mut Framed| {
+            // The builder runs a frame before the texture size can be raised: skip it.
+            if !w.ready {
+                return;
+            }
+            let ctx = ui.ctx().clone();
+            w.app.logic(&ctx);
+            w.app.ui(ui);
+        },
+        Framed { app, ready: false },
+    );
     h.input_mut().max_texture_side = Some(8192);
     h.state_mut().ready = true;
     h.run_steps(6);
@@ -1299,6 +1276,74 @@ fn caption_buttons_fit_the_minimum_window_width() {
         assert!(rect.left() >= 0.0 && rect.right() <= 900.0, "{label}: {rect:?}");
         assert!(!click_commands(&mut h, rect.center()).is_empty(), "{label} remains clickable");
     }
+}
+
+fn painted_textures_in<S>(h: &egui_kittest::Harness<'static, S>, clip: egui::Rect) -> Vec<egui::Rect> {
+    fn collect(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, clip, out)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|s| collect(&s.shape, clip, out)),
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                let bounds = mesh.calc_bounds();
+                if clip.contains(bounds.center()) {
+                    out.push(bounds);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &h.output().shapes {
+        collect(&clipped.shape, clip, &mut out);
+    }
+    out
+}
+
+#[test]
+fn app_bar_shows_the_app_icon_before_home_without_adding_an_image_node() {
+    let (_, lights) = inset();
+    for (name, frame, min_left) in
+        [("integrated", integrated(), None), ("inset", Frame::Inset(lights), Some(lights.leading)), ("native", Frame::Native, None)]
+    {
+        let mut h = framed_window(app(), frame, vec2(1400.0, 900.0));
+        let bar = title_bar(&h);
+        let home = in_bar(&h, "Home");
+        let textures = painted_textures_in(&h, bar);
+        let icon = textures
+            .iter()
+            .copied()
+            .find(|r| r.width() > 0.0 && r.right() <= home.left())
+            .unwrap_or_else(|| panic!("{name}: no textured app icon left of Home {home:?} in {bar:?} (textures: {textures:?})"));
+        assert!((icon.width() - icon.height()).abs() <= 0.5, "{name}: app icon {icon:?} is not square");
+        assert!(bar.contains_rect(icon), "{name}: app icon {icon:?} extends outside {bar:?}");
+        assert!((icon.center().y - bar.center().y).abs() <= 1.0, "{name}: app icon {icon:?} is not vertically centred in {bar:?}");
+        if let Some(leading) = min_left {
+            assert!(icon.min.x >= bar.min.x + leading - 0.5, "{name}: app icon {icon:?} overlaps traffic lights ({leading}) in {bar:?}");
+        }
+        assert!(
+            h.query_all_by(|n| n.role() == egui::accesskit::Role::Image).all(|n| !bar.contains(n.rect().center())),
+            "{name}: decorative app icon must not add an Image node in the title bar"
+        );
+        click_in(&mut h, home.center());
+        assert_eq!(h.state().app.ui.status, "Home", "{name}: Home stays clickable after the app icon");
+    }
+}
+
+#[test]
+fn app_bar_icon_decodes_distinct_rounded_tiles_for_stable_and_nightly() {
+    let stable = super::app_bar::app_icon_image(crate::channel::Channel::Stable);
+    let nightly = super::app_bar::app_icon_image(crate::channel::Channel::NightlyV1);
+    for (name, img) in [("stable", &stable), ("nightly", &nightly)] {
+        let [w, h] = img.size;
+        assert!(w > 1 && w == h, "{name}: unexpected icon dimensions {:?}", img.size);
+        assert_eq!(img.pixels[0].a(), 0, "{name}: rounded corner must remain transparent");
+        assert_eq!(img.pixels[(h / 2) * w + w / 2].a(), 255, "{name}: centre pixel must be opaque");
+    }
+    let stable_edge = stable.pixels[2 * stable.size[0] + stable.size[0] / 2];
+    let nightly_edge = nightly.pixels[2 * nightly.size[0] + nightly.size[0] / 2];
+    assert_eq!(stable_edge.a(), 255);
+    assert_eq!(nightly_edge.a(), 255);
+    assert_ne!(stable_edge, nightly_edge, "stable and nightly tiles must keep distinct background fields");
 }
 
 #[test]
