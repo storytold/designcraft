@@ -2545,6 +2545,7 @@ dependencies = [
  "craft-docpath",
  "craft-file-formats",
  "craft-indd",
+ "craft-keymap",
  "craft-mime",
  "craft-pdf",
  "craft-prepress",

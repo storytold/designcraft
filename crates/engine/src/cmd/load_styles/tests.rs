@@ -183,6 +183,64 @@ fn a_style_that_is_the_same_in_both_is_no_conflict() {
 }
 
 #[test]
+fn a_shortcut_is_no_part_of_the_definition_and_a_replace_keeps_the_documents_own() {
+    let mut s = doc_with_body_and_lead();
+    s.edit(|d, _| {
+        d.styles_mut().paragraph.iter_mut().find(|p| p.name == "Body").unwrap().shortcut = "Ctrl+Alt+1".into();
+        Ok(())
+    })
+    .unwrap();
+    let mut file = new_doc();
+    file.edit(|d, _| {
+        d.styles_mut().paragraph.push(para("Body", None, 8.0));
+        Ok(())
+    })
+    .unwrap();
+    // The file's copy differs only by its missing shortcut: no conflict, nothing to load.
+    let file = file_of(&file);
+    let listed = s.execute("style.load.list", &json!({"base64": file})).unwrap();
+    assert!(listed["paragraph"].as_array().unwrap().iter().all(|r| r["conflict"] == false), "{listed}");
+    // A real difference replaces the definition and leaves the shortcut.
+    let mut other = new_doc();
+    other
+        .edit(|d, _| {
+            d.styles_mut().paragraph.push(para("Body", None, 12.0));
+            Ok(())
+        })
+        .unwrap();
+    let r = s.execute("style.load", &json!({"base64": file_of(&other), "paragraph": ["Body"], "character": []})).unwrap();
+    assert_eq!(r["paragraph"]["replaced"], json!(["Body"]));
+    let body = styles(&s).para("Body").unwrap().clone();
+    assert_eq!((body.chars.size, body.shortcut.as_str()), (Some(12.0), "Ctrl+Alt+1"));
+}
+
+#[test]
+fn a_loaded_shortcut_another_style_holds_or_a_style_may_not_have_is_dropped_and_reported() {
+    let mut s = new_doc();
+    s.execute("style.paragraph.create", &json!({"name": "Mine", "shortcut": "Ctrl+Alt+1"})).unwrap();
+    let mut file = new_doc();
+    file.edit(|d, _| {
+        let st = d.styles_mut();
+        for (name, sc) in [("Taken", "Cmd+Alt+1"), ("Typing", "Shift+K"), ("Fine", "Ctrl+Alt+3")] {
+            let mut p = para(name, None, 9.0);
+            p.shortcut = sc.into();
+            st.paragraph.push(p);
+        }
+        Ok(())
+    })
+    .unwrap();
+    let r = s.execute("style.load", &json!({"base64": file_of(&file)})).unwrap();
+    let st = styles(&s);
+    assert_eq!(st.para("Mine").unwrap().shortcut, "Ctrl+Alt+1");
+    assert_eq!(st.para("Taken").unwrap().shortcut, "");
+    assert_eq!(st.para("Typing").unwrap().shortcut, "");
+    assert_eq!(st.para("Fine").unwrap().shortcut, "Ctrl+Alt+3");
+    let dropped = r["shortcutsDropped"].as_array().unwrap();
+    assert_eq!(dropped.len(), 2, "{r}");
+    assert!(dropped.iter().any(|m| m.as_str().unwrap().contains("Taken") && m.as_str().unwrap().contains("Mine")), "{r}");
+}
+
+#[test]
 fn loading_is_one_undo_step() {
     let mut s = doc_with_body_and_lead();
     let (before, swatches) = (styles(&s), s.doc().unwrap().doc.swatches.clone());

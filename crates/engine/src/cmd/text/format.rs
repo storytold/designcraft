@@ -82,20 +82,67 @@ pub(crate) struct TypingFormat {
     attrs: CharAttrs,
     /// Overrides removed (`null` in `type.char`).
     cleared: Vec<String>,
+    /// The character style chosen at the caret (`style.character.apply`), under `attrs`.
+    style: Option<String>,
+    /// `clearOverrides` at the caret: typing drops the overrides it would copy from the surrounding run.
+    clear_inherited: bool,
 }
 
 impl TypingFormat {
     /// The typing sets or clears the position (superscript, subscript…) itself.
-    pub(super) fn sets_position(&self) -> bool {
-        self.attrs.position.is_some() || self.cleared.iter().any(|k| k == "position")
+    /// Clearing the inherited overrides, or a chosen style that sets a position (itself or through its Based On),
+    /// counts as a choice.
+    pub(super) fn sets_position(&self, styles: &designcraft_doc::Styles) -> bool {
+        self.attrs.position.is_some()
+            || self.cleared.iter().any(|k| k == "position")
+            || self.clear_inherited
+            || self.style.as_deref().is_some_and(|n| styles.char_style_attrs(n).position.is_some())
     }
 
     /// Its choice of position alone, for the typing going on at the caret `at`.
     pub(super) fn position_at(&self, at: TextSel) -> Self {
         let attrs = CharAttrs { position: self.attrs.position, ..CharAttrs::default() };
         let cleared = self.cleared.iter().filter(|k| *k == "position").cloned().collect();
-        Self { doc: self.doc, at, attrs, cleared }
+        Self { doc: self.doc, at, attrs, cleared, style: None, clear_inherited: false }
     }
+}
+
+/// `style.character.apply` at a bare caret: the style is for the next typing there, as `type.char` keeps a caret's
+/// attributes. `clear` drops the overrides chosen there before. False when the selection isn't one caret in text.
+pub(crate) fn set_typing_char_style(s: &mut Session, name: &str, clear: bool) -> Result<bool> {
+    let targets = format_targets(s);
+    let ([t], Some(at)) = (targets.as_slice(), s.doc()?.selection.text) else { return Ok(false) };
+    if !t.range.is_empty() {
+        return Ok(false);
+    }
+    let doc = s.doc()?.uid;
+    let mut f = typing_format(s).cloned().unwrap_or(TypingFormat {
+        doc,
+        at,
+        attrs: CharAttrs::default(),
+        cleared: vec![],
+        style: None,
+        clear_inherited: false,
+    });
+    if clear {
+        f.attrs = CharAttrs::default();
+        f.cleared.clear();
+        f.clear_inherited = true;
+    }
+    f.style = Some(name.to_string());
+    s.typing_format = Some(f);
+    Ok(true)
+}
+
+/// [`typing_format`] without a character style the document no longer has (deleted since it was chosen), so typing
+/// never writes a run naming a missing style.
+pub(super) fn live_typing_format(s: &Session) -> Option<TypingFormat> {
+    let mut f = typing_format(s)?.clone();
+    let styles = &s.active()?.doc.styles;
+    if f.style.as_deref().is_some_and(|name| styles.char_style(name).is_none()) {
+        f.style = None;
+    }
+    Some(f)
 }
 
 /// The typing format for the active document's caret, if it was chosen at this caret.
@@ -305,17 +352,24 @@ pub(crate) fn format_chars(s: &mut Session, attrs: &Value) -> Result<Value> {
     let cleared: Vec<String> = attrs.as_object().map(|o| o.iter().filter(|(_, v)| v.is_null()).map(|(k, _)| k.clone()).collect()).unwrap_or_default();
     let sets_font = a.font_family.is_some() || a.font_style.is_some() || cleared.iter().any(|k| k == "fontFamily" || k == "fontStyle");
     let targets = format_targets(s);
-    // A caret in text: the format is for the next typing. On an empty paragraph's hidden mark it
-    // also formats the mark right away, since the mark alone sets that line's height; typing there
+    // A caret in text: the format is for the next typing. In an empty story, or on an empty paragraph's hidden mark, it
+    // also formats the empty run or the mark right away, since the mark alone sets that line's height; typing there
     // still needs the typing format, as new text takes the format of the run before the caret
     // (the previous paragraph's mark).
     if let [t] = targets.as_slice()
         && t.range.is_empty()
         && let Some(at) = s.doc()?.selection.text
-        && let Some(on_mark) = s.doc()?.doc.text_story(t.story, t.cell).filter(|st| !st.is_empty()).map(|st| empty_para_mark(st, t.range.start))
+        && let Some(on_mark) = s.doc()?.doc.text_story(t.story, t.cell).map(|st| st.is_empty() || empty_para_mark(st, t.range.start))
     {
         let doc = s.doc()?.uid;
-        let mut f = typing_format(s).cloned().unwrap_or(TypingFormat { doc, at, attrs: CharAttrs::default(), cleared: vec![] });
+        let mut f = typing_format(s).cloned().unwrap_or(TypingFormat {
+            doc,
+            at,
+            attrs: CharAttrs::default(),
+            cleared: vec![],
+            style: None,
+            clear_inherited: false,
+        });
         f.attrs.merge(&a);
         f.cleared.retain(|k| attrs.get(k).is_none_or(|v| v.is_null()) && !cleared.contains(k));
         f.cleared.extend(cleared.iter().cloned());
@@ -657,14 +711,36 @@ pub(crate) fn effective_char_format(s: &Session, target: &Target) -> Result<desi
     let story = s.doc()?.doc.text_story(target.story, target.cell).ok_or(designcraft_doc::DocError::NoStory(target.story))?;
     let mut format =
         if target.range.is_empty() { story.insert_format_at(target.range.start) } else { story.format_after(target.range.start) }.clone();
-    if let Some(pending) = typing_format(s)
+    if let Some(pending) = live_typing_format(s)
         && target.story == pending.at.story
         && target.cell == pending.at.cell
         && target.range == pending.at.range()
     {
-        apply_typing_format(&mut format, pending);
+        apply_typing_format(&mut format, &pending);
     }
     Ok(format)
+}
+
+/// A character style renamed while it waits at the caret: the next typing takes it under its new name.
+pub(crate) fn rename_typing_char_style(s: &mut Session, from: &str, to: &str) {
+    let Some(uid) = s.active().map(|st| st.uid) else { return };
+    if let Some(pending) = &mut s.typing_format
+        && pending.doc == uid
+        && pending.style.as_deref() == Some(from)
+    {
+        pending.style = Some(to.to_string());
+    }
+}
+
+/// A character style deleted while it waits at the caret: recreating the name must not revive the choice.
+pub(crate) fn drop_typing_char_style(s: &mut Session, name: &str) {
+    let Some(uid) = s.active().map(|st| st.uid) else { return };
+    if let Some(pending) = &mut s.typing_format
+        && pending.doc == uid
+        && pending.style.as_deref() == Some(name)
+    {
+        pending.style = None;
+    }
 }
 
 /// A swatch promoted to a named color keeps any not-yet-inserted text pointing at it.
@@ -757,6 +833,12 @@ pub(super) fn swap_fill_stroke(s: &mut Session, _p: &Value) -> Result<Value> {
 }
 
 pub(super) fn apply_typing_format(cf: &mut designcraft_doc::CharFormat, f: &TypingFormat) {
+    if let Some(style) = &f.style {
+        cf.style.clone_from(style);
+    }
+    if f.clear_inherited {
+        cf.over = CharAttrs::default();
+    }
     cf.over.merge(&f.attrs);
     for k in &f.cleared {
         let _ = cf.over.set_json(k, &Value::Null);
