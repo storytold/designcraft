@@ -720,7 +720,7 @@ fn handle_at(cx: &ToolContext, p: Point) -> Option<usize> {
 /// placed-graphic and bounding-box handles under Selection.
 pub fn handle_under(cx: &ToolContext, p: Point, direct: bool) -> bool {
     if direct {
-        anchor_at(cx, p).is_some() || crate::wrap_anchors::wrap_anchor_at(cx, &cx.selection.items, p).is_some() || content_handle_at(cx, p).is_some()
+        anchor_at(cx, p).is_some() || content_handle_at(cx, p).is_some() || crate::wrap_anchors::wrap_anchor_at(cx, &cx.selection.items, p).is_some()
     } else {
         content_handle_at(cx, p).is_some() || handle_at(cx, p).is_some()
     }
@@ -1102,9 +1102,15 @@ impl SelectionTool {
             self.drag = Drag::Bracket { id, end };
             return vec![Action::Begin("Move Bracket".into())];
         }
-        // The selected objects' own anchors come before their text wrap outlines' anchors.
+        // The selected objects' own anchors come first, then a selected graphic's handles, then
+        // the text wrap outlines' anchors: a box wrap with no offset has its corners on the
+        // graphic's handles.
         let hit = if self.direct {
-            anchor_at(cx, p).map(|h| (h, false)).or_else(|| crate::wrap_anchors::wrap_anchor_at(cx, &cx.selection.items, p).map(|h| (h, true)))
+            anchor_at(cx, p).map(|h| (h, false)).or_else(|| {
+                crate::wrap_anchors::wrap_anchor_at(cx, &cx.selection.items, p)
+                    .filter(|_| self.free || content_handle_at(cx, p).is_none())
+                    .map(|h| (h, true))
+            })
         } else {
             None
         };
