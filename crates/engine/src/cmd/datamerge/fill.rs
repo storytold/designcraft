@@ -583,7 +583,7 @@ fn create_link(doc: &mut designcraft_doc::Document, anchor: PlaceholderAnchor, d
     };
     let id = doc.alloc();
     let name = dest.label();
-    doc.hyperlinks.push(Hyperlink { id, name, source, dest });
+    doc.hyperlinks.push(Hyperlink { id, name, source, dest, visible: false });
     true
 }
 
@@ -677,8 +677,8 @@ fn inline_image(
     let asset = add_image_asset(doc, image, field, sources.options);
     let mut it = Item::new(ItemId(doc.alloc()), layer, Shape::Rectangle, shapes::rectangle(rect));
     it.object_style = doc.styles.default_graphic_frame.clone();
-    if let Some(e) = doc.styles.object_effects(&it.object_style) {
-        it.effects = e.clone();
+    if let Some(os) = doc.styles.object_style(&it.object_style) {
+        os.apply_to(&mut it);
     }
     it.content = Content::Graphic(Graphic {
         layer_options: None,

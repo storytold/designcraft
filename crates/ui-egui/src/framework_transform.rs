@@ -715,7 +715,7 @@ pub(crate) fn menu<K: Clone>(ui: &mut egui::Ui, id: egui::Id, label: &str, opene
 }
 
 /// The framework's unit for a document unit, or `None` when its number field cannot show it as the app does.
-fn unit_kind(unit: Unit) -> Option<UnitKind> {
+pub(crate) fn unit_kind(unit: Unit) -> Option<UnitKind> {
     Some(match unit {
         Unit::Points => UnitKind::Points,
         Unit::Inches | Unit::InchesDecimal => UnitKind::Inches,

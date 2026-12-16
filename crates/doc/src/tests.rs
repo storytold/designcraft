@@ -235,6 +235,42 @@ fn hit_testing_respects_layers() {
     assert_eq!(d.hit_item(0, designcraft_geom::Point::new(50.0, 50.0), 2.0), None);
 }
 
+/// Two stacked rectangles with no fill and no content type draw a double border: a selection
+/// click inside the front one reaches the one behind, while typing or placing into it still finds
+/// it by its area. A filled shape and an empty graphic frame stay picked across their area.
+#[test]
+fn a_selection_click_passes_through_an_empty_unfilled_frame() {
+    use designcraft_geom::Point;
+    let mut d = doc();
+    let lid = d.default_layer();
+    let rect = |d: &mut Document, r: Rect| {
+        let id = ItemId(d.alloc());
+        d.insert_item(SpreadRef::Doc(0), Item::new(id, lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(r)), None).unwrap()
+    };
+    let back = rect(&mut d, Rect::new(10.0, 10.0, 200.0, 200.0));
+    let front = rect(&mut d, Rect::new(30.0, 30.0, 180.0, 180.0));
+    let sr = SpreadRef::Doc(0);
+    let pick = |d: &Document, p| d.pick_stack(sr, p, 2.0, &[]).next();
+    let inside = Point::new(100.0, 100.0);
+    assert_eq!(pick(&d, inside), None, "inside both, away from their edges, nothing is picked");
+    assert_eq!(pick(&d, Point::new(11.0, 100.0)), Some(back), "near the back one's edge");
+    assert_eq!(pick(&d, Point::new(31.0, 100.0)), Some(front), "near the front one's edge");
+    assert_eq!(d.hit_stack(sr, inside, 2.0).next(), Some(front), "putting something in finds the front one");
+    assert_eq!(d.pick_stack(sr, inside, 2.0, &[front]).next(), Some(front), "a selected one is picked by its area");
+
+    d.item_mut(back).unwrap().fill = Fill::swatch("[Black]");
+    assert_eq!(pick(&d, inside), Some(back), "through the front one to the filled one behind");
+    d.item_mut(front).unwrap().object_style = BASIC_GRAPHICS_FRAME.into();
+    assert!(d.item(front).unwrap().is_empty_graphic_frame());
+    assert_eq!(pick(&d, inside), Some(front), "an empty graphic frame is picked by its area");
+
+    // A frame the file typed as a graphic frame is one, whatever its object style.
+    d.item_mut(front).unwrap().object_style = NO_OBJECT_STYLE.into();
+    assert_eq!(pick(&d, inside), Some(back));
+    d.item_mut(front).unwrap().graphic_type = true;
+    assert_eq!(pick(&d, inside), Some(front), "an empty frame typed as graphic is picked by its area");
+}
+
 #[test]
 fn parent_hit_testing_respects_layers() {
     let mut d = doc();
@@ -463,6 +499,7 @@ fn adjust_text_ranges_tracks_and_prunes_hyperlinks_and_placeholders() {
         name: "Link".into(),
         source: HyperlinkSource::Text { story: sid, start: 10, end: 20 },
         dest: HyperlinkDest::Url("https://example.com".into()),
+        visible: false,
     });
     d.data_merge.placeholders.push(crate::Placeholder {
         id: 20,
@@ -529,6 +566,7 @@ fn adjust_text_ranges_preserves_zero_length_ranges_and_drops_inverted() {
         name: "Inverted".into(),
         source: HyperlinkSource::Text { story: sid, start: 25, end: 15 },
         dest: HyperlinkDest::Url("https://example.com".into()),
+        visible: false,
     });
 
     // 1. Inverted range is pruned on edit
@@ -558,12 +596,14 @@ fn move_text_ranges_tracks_hyperlinks_and_placeholders() {
         name: "Inside".into(),
         source: HyperlinkSource::Text { story: sid, start: 22, end: 28 },
         dest: HyperlinkDest::Url("https://example.com/inside".into()),
+        visible: false,
     });
     d.hyperlinks.push(Hyperlink {
         id: 2,
         name: "Between".into(),
         source: HyperlinkSource::Text { story: sid, start: 5, end: 10 },
         dest: HyperlinkDest::Url("https://example.com/between".into()),
+        visible: false,
     });
 
     // Move block 20..30 to position 0 (before both links).
@@ -592,12 +632,14 @@ fn set_story_text_prunes_story_hyperlinks_and_placeholders() {
         name: "Link1".into(),
         source: HyperlinkSource::Text { story: sid1, start: 0, end: 7 },
         dest: HyperlinkDest::Url("https://example.com/1".into()),
+        visible: false,
     });
     d.hyperlinks.push(Hyperlink {
         id: 2,
         name: "Link2".into(),
         source: HyperlinkSource::Text { story: sid2, start: 0, end: 7 },
         dest: HyperlinkDest::Url("https://example.com/2".into()),
+        visible: false,
     });
     d.data_merge.placeholders.push(crate::Placeholder {
         id: 10,
@@ -817,4 +859,123 @@ fn move_pages_preserves_entire_moved_numbered_sections() {
     d.check().unwrap();
     assert_eq!(d.sections.len(), 3);
     assert_eq!(d.sections[0].start, 0);
+}
+
+/// Every page's guides as offsets from the page: (vertical, spread, offset), by page.
+fn guide_offsets(d: &Document) -> std::collections::BTreeMap<PageId, Vec<(bool, bool, f64)>> {
+    d.spreads
+        .iter()
+        .flat_map(|s| &s.pages)
+        .map(|p| {
+            let of = |g: &Guide| {
+                let vertical = g.orientation == Orientation::Vertical;
+                (vertical, g.spread, if vertical { g.position - p.x } else { g.position })
+            };
+            (p.id, p.guides.iter().map(of).collect())
+        })
+        .collect()
+}
+
+#[test]
+fn ruler_guides_keep_their_place_on_their_page_when_pages_change() {
+    // A page guide, a spread guide, one on the pasteboard and a horizontal one on every page.
+    let make = |pages: usize, facing: bool, rtl: bool| {
+        let mut d = Document::new(&NewDocument { pages, facing_pages: facing, ..Default::default() });
+        d.settings.right_to_left_binding = rtl;
+        d.repaginate();
+        for sp in &mut d.spreads {
+            for p in &mut Arc::make_mut(sp).pages {
+                for (orientation, offset, spread) in [
+                    (Orientation::Vertical, 50.0, false),
+                    (Orientation::Vertical, 80.0, true),
+                    (Orientation::Vertical, -30.0, false),
+                    (Orientation::Horizontal, 70.0, false),
+                ] {
+                    let position = if orientation == Orientation::Vertical { p.x + offset } else { offset };
+                    p.guides.push(Guide { orientation, position, spread, locked: false, layer: None, liquid: false });
+                }
+            }
+        }
+        d
+    };
+    let check = |d: &Document, before: &std::collections::BTreeMap<PageId, Vec<(bool, bool, f64)>>, what: String| {
+        for (id, guides) in guide_offsets(d) {
+            // Inserted pages have none.
+            if let Some(was) = before.get(&id) {
+                assert_eq!(&guides, was, "{what}, page {id:?}");
+            }
+        }
+    };
+    for (facing, rtl) in [(true, false), (true, true), (false, false)] {
+        for n in [3, 6] {
+            let d = make(n, facing, rtl);
+            let before = guide_offsets(&d);
+            let case = |op: &str| format!("{n} pages, facing {facing}, rtl {rtl}, {op}");
+            for count in 1..=4 {
+                for after in [None, Some(0), Some(1), Some(n / 2), Some(n - 1)] {
+                    let mut d = d.clone();
+                    d.insert_pages(after, count, None).unwrap();
+                    check(&d, &before, case(&format!("insert {count} after {after:?}")));
+                }
+            }
+            for gone in [vec![0], vec![1], vec![n / 2], vec![n - 1], vec![0, 1], vec![0, n - 1]] {
+                let mut d = d.clone();
+                d.delete_pages(&gone).unwrap();
+                check(&d, &before, case(&format!("delete {gone:?}")));
+            }
+            for from in 0..n {
+                for to in 0..n {
+                    let mut d = d.clone();
+                    d.move_page(from, to).unwrap();
+                    check(&d, &before, case(&format!("move {from} to {to}")));
+                }
+            }
+            for (pages, at) in [(vec![0, 2], n), (vec![n - 1], 0), (vec![1, 2], 0)] {
+                let mut d = d.clone();
+                d.move_pages(&pages, at).unwrap();
+                check(&d, &before, case(&format!("move {pages:?} before {at}")));
+            }
+            for abs in 0..n {
+                for to in 0..d.spreads.len() {
+                    let mut d = d.clone();
+                    d.page_to_spread(abs, to).unwrap();
+                    check(&d, &before, case(&format!("page {abs} to spread {to}")));
+                }
+            }
+            // A section start (and book pagination) renumbers, which moves pages across the spine.
+            for (start, number) in [(0, 2), (1, 1), (2, 2)] {
+                let mut d = d.clone();
+                d.sections = vec![Section {
+                    start,
+                    start_number: Some(number),
+                    style: Default::default(),
+                    prefix: String::new(),
+                    marker: String::new(),
+                    include_prefix: false,
+                    layout: None,
+                }];
+                d.repaginate();
+                check(&d, &before, case(&format!("page {start} numbered {number}")));
+            }
+        }
+    }
+}
+
+#[test]
+fn repaginating_only_when_pages_are_on_the_wrong_side_keeps_the_spreads_otherwise() {
+    let mut d = Document::new(&NewDocument { pages: 5, facing_pages: true, ..Default::default() });
+    d.repaginate();
+    let (ids, next) = (d.spreads.iter().map(|s| s.id).collect::<Vec<_>>(), d.alloc());
+    assert!(!d.repaginate_if_needed(), "pages 1 to 5 are where they belong");
+    assert_eq!(d.spreads.iter().map(|s| s.id).collect::<Vec<_>>(), ids, "spread ids");
+    assert_eq!(d.alloc(), next + 1, "no id was used up");
+    // Numbered from 2, the same pages are on the wrong side: the number is right, the layout isn't.
+    d.sections[0].start_number = Some(2);
+    let sides = |d: &Document| d.spreads.iter().flat_map(|s| s.pages.iter().map(|p| p.side)).collect::<Vec<_>>();
+    let wrong = sides(&d);
+    assert!(d.repaginate_if_needed());
+    assert_ne!(sides(&d), wrong);
+    let (ids, sides_now) = (d.spreads.iter().map(|s| s.id).collect::<Vec<_>>(), sides(&d));
+    assert!(!d.repaginate_if_needed());
+    assert_eq!((d.spreads.iter().map(|s| s.id).collect::<Vec<_>>(), sides(&d)), (ids, sides_now));
 }

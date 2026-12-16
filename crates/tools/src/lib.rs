@@ -242,7 +242,25 @@ impl ToolContext<'_> {
         px / self.zoom.max(1e-9)
     }
 
-    /// The frontmost item under a canvas point: the first of [`Self::hits`].
+    /// The frontmost item under a canvas point that a selection click picks: the first of
+    /// [`Self::picks`].
+    pub fn pick(&self, p: Point) -> Option<(SpreadRef, ItemId)> {
+        let (sr, sp) = self.layout.spread_at(p)?;
+        self.doc.pick_stack(sr, sp, self.tol(4.0), &self.selection.items).next().map(|id| (sr, id))
+    }
+
+    /// The items a selection click at a point can pick, frontmost first, on document and parent
+    /// spreads alike: a click takes the first, a Cmd-click steps through the rest
+    /// ([`designcraft_doc::Document::pick_stack`]). Unlike [`Self::hits`], a click inside an
+    /// empty unfilled shape with no content type reaches the objects behind it, unless that
+    /// shape is selected. Empty off the spreads.
+    pub fn picks(&self, p: Point) -> Vec<ItemId> {
+        let Some((sr, sp)) = self.layout.spread_at(p) else { return Vec::new() };
+        self.doc.pick_stack(sr, sp, self.tol(4.0), &self.selection.items).collect()
+    }
+
+    /// The frontmost item under a canvas point for putting something into it (typing, threading,
+    /// placing): the first of [`Self::hits`]. An empty closed shape counts by its whole area.
     pub fn hit(&self, p: Point) -> Option<(SpreadRef, ItemId)> {
         let (sr, sp) = self.layout.spread_at(p)?;
         self.doc.hit_stack(sr, sp, self.tol(4.0)).next().map(|id| (sr, id))
@@ -269,8 +287,8 @@ impl ToolContext<'_> {
         designcraft_doc::hit_descendant(it, sp, self.tol(4.0), &|c| c.is_text_frame()).map(|f| (sr, f))
     }
 
-    /// The parent item showing (not yet overridden) on the document page under `p`:
-    /// (absolute page, parent item).
+    /// The parent item showing (not yet overridden) on the document page under `p` that a
+    /// selection click picks (see [`designcraft_doc::edit_pick`]): (absolute page, parent item).
     pub fn hit_parent_on_page(&self, p: Point) -> Option<(usize, ItemId)> {
         let (SpreadRef::Doc(si), sp) = self.layout.spread_at(p)? else { return None };
         let spread = self.doc.spreads.get(si)?;
@@ -287,7 +305,7 @@ impl ToolContext<'_> {
                 let it = s.item;
                 let layer = self.doc.layer(it.layer);
                 let at = sp - designcraft_geom::Vec2::new(s.dx, 0.0);
-                !it.locked && !it.hidden && !layer.is_some_and(|l| !l.visible || l.locked) && designcraft_doc::edit_hit(it, at, self.tol(4.0))
+                !it.locked && !it.hidden && !layer.is_some_and(|l| !l.visible || l.locked) && designcraft_doc::edit_pick(it, at, self.tol(4.0))
             })
             .map(|s| (page, s.item.id))
     }
@@ -573,6 +591,7 @@ pub fn create(id: &str) -> Box<dyn Tool> {
     match id {
         "selection" => Box::new(select::SelectionTool::new(false)),
         "directSelection" => Box::new(select::SelectionTool::new(true)),
+        "freeTransform" => Box::new(select::SelectionTool::free_transform()),
         "rectangleFrame" | "ellipseFrame" | "polygonFrame" | "rectangle" | "ellipse" | "polygon" | "line" => Box::new(frame::FrameTool::new(id)),
         "type" => Box::new(text::TypeTool::default()),
         "verticalType" => Box::new(text::TypeTool::vertical()),
