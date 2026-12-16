@@ -350,3 +350,33 @@ fn change_case_leaves_georgian_without_initial_capitals() {
     s.execute("type.changeCase", &json!({"case": "upper"})).unwrap();
     assert_eq!(s.doc().unwrap().doc.story(a).unwrap().text, "ᲒᲐᲛᲐᲠᲯᲝᲑᲐ ᲛᲡᲝᲤᲚᲘᲝ. ᲐᲮᲐᲚᲘ WORD");
 }
+
+/// A footnote's or endnote's reference cut on its own pastes back with its note, as the system clipboard carries it: the
+/// copy puts text there (an empty clipboard gives no paste at all), and pasting that text back restores the reference
+/// and the note's text.
+#[test]
+fn a_note_reference_cut_on_its_own_pastes_back_with_its_note() {
+    for (insert, mark) in [("footnote.insert", designcraft_doc::FOOTNOTE_REF), ("endnote.insert", designcraft_doc::ENDNOTE_REF)] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let sid = frame(&mut s, "Alpha beta.");
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 5})).unwrap();
+        s.execute(insert, &json!({"text": "The note."})).unwrap();
+        let notes = |s: &Session| {
+            let st = &s.doc().unwrap().doc.stories[&sid];
+            st.notes.iter().chain(st.endnotes.iter()).map(|n| n.text.text.clone()).collect::<Vec<_>>()
+        };
+        let body = |s: &Session| s.doc().unwrap().doc.stories[&sid].text.clone();
+        let at = body(&s).find(mark).unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": at, "focus": at + mark.len_utf8()})).unwrap();
+        let cut = s.execute("edit.cut", &json!({})).unwrap();
+        assert_eq!(body(&s), "Alpha beta.", "{insert}: the reference is cut");
+        assert!(notes(&s).is_empty(), "{insert}: and its note with it");
+        let text = cut["text"].as_str().unwrap().to_string();
+        assert!(!text.is_empty(), "{insert}: the system clipboard gets text, or Paste never comes");
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 5})).unwrap();
+        s.execute("edit.paste", &json!({"text": text})).unwrap();
+        assert!(body(&s).contains(mark), "{insert}: the reference is back: {:?}", body(&s));
+        assert_eq!(notes(&s), vec!["The note.".to_string()], "{insert}: with its note's text");
+    }
+}

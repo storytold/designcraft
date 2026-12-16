@@ -1,12 +1,13 @@
-//! Text Wrap › Contour › Alpha Channel: the outline of a placed raster's visible pixels.
+//! Text Wrap › Contour › Alpha Channel, Detect Edges and Image Path: the outline of a placed
+//! raster's visible pixels, of its pixels darker than its light background, or a path saved in it.
 //!
-//! The outline is traced once per image and threshold, in the image's pixel space, and kept on
+//! The outline is read once per image, kind and threshold, in the image's pixel space, and kept on
 //! the document ([`designcraft_doc::AlphaOutline`]). Composition maps it through the graphic's
 //! current transform, so it follows the image when it is moved, scaled or refitted.
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use designcraft_doc::{AlphaOutline, AssetData, AssetId, ContourType, Document, Item, WrapMode};
+use designcraft_doc::{AlphaOutline, AssetData, AssetId, Document, Item, OutlineKind, PathFallback};
 use designcraft_geom::{BezPath, PathData, Point};
 
 /// Images larger than this many pixels aren't traced (their contour follows the frame).
@@ -15,25 +16,78 @@ const MAX_PIXELS: u64 = 40_000_000;
 const MAX_GRID: u32 = 256;
 /// Boundary edges an outline may have.
 const MAX_EDGES: usize = 1 << 16;
+/// The area (square pixels) below which a saved path's closed subpath encloses nothing to wrap.
+const MIN_PATH_AREA: f64 = 1e-6;
 
-/// Trace the outlines new Alpha Channel contours need and drop the ones nothing uses. Cheap when
-/// nothing changed: tracing happens only for an image and threshold not seen before.
+/// Trace the outlines new Alpha Channel, Detect Edges and Image Path contours need and drop the
+/// ones nothing uses. Cheap when nothing changed: tracing happens only for an image, kind and
+/// threshold not seen before.
 pub(crate) fn sync(doc: &mut Document) {
-    let mut wanted: BTreeSet<(AssetId, u8)> = BTreeSet::new();
+    if doc.assets.is_empty() && doc.alpha_outlines.is_empty() {
+        return;
+    }
+    let wanted = wanted(doc);
+    if wanted.is_empty() && doc.alpha_outlines.is_empty() {
+        return;
+    }
+    // An outline traced from data the asset no longer has (relinked or updated) is traced again,
+    // and so is one of an image's edges traced under other colour settings.
+    let assets = &doc.assets;
+    let colour = designcraft_color::cms::generation();
+    doc.alpha_outlines.retain(|o| {
+        wanted.contains(&(o.asset, o.kind.clone(), o.threshold))
+            && assets.get(&o.asset).is_some_and(|a| o.traced_from(&a.data))
+            && (o.kind != OutlineKind::Edges || o.colour == colour)
+    });
+    let traced: BTreeSet<(AssetId, &OutlineKind, u8)> = doc.alpha_outlines.iter().map(|o| (o.asset, &o.kind, o.threshold)).collect();
+    let mut new = Vec::new();
+    for (asset, kind, threshold) in wanted {
+        if traced.contains(&(asset, &kind, threshold)) {
+            continue;
+        }
+        let key = Key { asset, kind, threshold };
+        let Some(a) = doc.assets.get(&asset).filter(|a| a.is_raster()) else { continue };
+        // An image with no outline (unreadable, too large) is remembered as an empty
+        // one, so later edits don't decode it again; the contour is then the frame's.
+        // A linked image's original is not read here (a document opens without reading its
+        // links): its preview is traced, scaled to the original's size; with no preview, the
+        // image has no outline yet and is traced once its bytes are resident.
+        // A preview has no saved paths: an Image Path waits for the original.
+        let o = if a.data.is_linked() && a.data.resident().is_none() {
+            if matches!(key.kind, OutlineKind::Path(_)) {
+                continue;
+            }
+            let Some(proxy) = a.proxy.as_ref().and_then(|p| Some((p.data.load().ok()?, a.pixels?))) else { continue };
+            trace_bytes(&proxy.0, a.data.key(), Some(proxy.1), &key).unwrap_or_else(|| no_outline(a.data.key(), &key))
+        } else {
+            trace(&a.data, &key).unwrap_or_else(|| no_outline(a.data.key(), &key))
+        };
+        new.push(Arc::new(o));
+    }
+    // `Document::alpha_outline` finds an outline by binary search.
+    if !new.is_empty() {
+        doc.alpha_outlines.extend(new);
+        doc.alpha_outlines.sort_by(|a, b| (a.asset, &a.kind, a.threshold).cmp(&(b.asset, &b.kind, b.threshold)));
+    }
+}
+
+/// The outlines the document's contour wraps follow: image, kind and threshold.
+fn wanted(doc: &Document) -> BTreeSet<(AssetId, OutlineKind, u8)> {
+    let mut wanted: BTreeSet<(AssetId, OutlineKind, u8)> = BTreeSet::new();
     // Every frame, in groups and Paste Into containers too, with the wrap set on the frame or on
     // its placed graphic (Direct Selection sets the graphic's).
     let mut want = |it: &Item| {
         let Some(g) = it.graphic() else { return };
         for w in [&it.wrap, &g.wrap] {
-            if w.mode == WrapMode::Contour && w.contour == ContourType::AlphaChannel {
-                wanted.insert((g.asset, w.alpha_threshold));
+            if let Some((kind, threshold)) = w.traced() {
+                wanted.insert((g.asset, kind, threshold));
             }
         }
     };
     for sp in doc.spreads.iter().chain(doc.parents.iter()) {
-        for top in &sp.items {
+        sp.items.for_each_with_flag(designcraft_doc::ItemFlags::ALPHA_WRAP, |top| {
             top.walk(&mut want);
-        }
+        });
     }
     // Objects anchored in text wrap the lines after their anchor; anchored_items lists their
     // children too.
@@ -42,62 +96,130 @@ pub(crate) fn sync(doc: &mut Document) {
             want(it);
         }
     }
-    if wanted.is_empty() && doc.alpha_outlines.is_empty() {
-        return;
+    wanted
+}
+
+/// Whether [`sync`] would read an outline it couldn't before: a linked image a wrap needs, with
+/// no outline yet, whose bytes have since been loaded (for drawing it).
+pub(crate) fn pending(doc: &Document) -> bool {
+    if doc.assets.is_empty() {
+        return false;
     }
-    // An outline traced from data the asset no longer has (relinked or updated) is traced again.
-    let assets = &doc.assets;
-    doc.alpha_outlines.retain(|o| wanted.contains(&(o.asset, o.threshold)) && assets.get(&o.asset).is_some_and(|a| o.traced_from(&a.data)));
-    let traced: BTreeSet<(AssetId, u8)> = doc.alpha_outlines.iter().map(|o| (o.asset, o.threshold)).collect();
-    let kept = doc.alpha_outlines.len();
-    for (asset, threshold) in wanted {
-        if traced.contains(&(asset, threshold)) {
-            continue;
-        }
-        let Some(a) = doc.assets.get(&asset).filter(|a| a.is_raster()) else { continue };
-        // An image with no outline (unreadable, too large) is remembered as an empty
-        // one, so later edits don't decode it again; the contour is then the frame's.
-        // A linked image's original is not read here (a document opens without reading its
-        // links): its preview is traced, scaled to the original's size; with no preview, the
-        // image has no outline yet and is traced once its bytes are resident.
-        let o = if a.data.is_linked() && a.data.resident().is_none() {
-            let Some(proxy) = a.proxy.as_ref().and_then(|p| Some((p.data.load().ok()?, a.pixels?))) else { continue };
-            trace_bytes(&proxy.0, a.data.key(), Some(proxy.1), asset, threshold).unwrap_or_else(|| no_outline(&a.data, asset, threshold))
-        } else {
-            trace(&a.data, asset, threshold).unwrap_or_else(|| no_outline(&a.data, asset, threshold))
-        };
-        doc.alpha_outlines.push(Arc::new(o));
-    }
-    // `Document::alpha_outline` finds an outline by binary search.
-    if doc.alpha_outlines.len() > kept {
-        doc.alpha_outlines.sort_by_key(|o| (o.asset, o.threshold));
-    }
+    wanted(doc).iter().any(|(asset, kind, threshold)| {
+        doc.alpha_outline(*asset, kind, *threshold).is_none()
+            && doc.assets.get(asset).is_some_and(|a| a.is_raster() && a.data.is_linked() && a.data.resident().is_some())
+    })
+}
+
+/// What an outline is traced for: the image, what the outline follows, and the threshold.
+#[derive(Clone)]
+pub(crate) struct Key {
+    pub asset: AssetId,
+    pub kind: OutlineKind,
+    pub threshold: u8,
 }
 
 /// The empty outline standing for an image `trace` found none in: zero-size, which composition
 /// takes as no outline, and dropped like a traced one when the asset's data changes.
-fn no_outline(data: &AssetData, asset: AssetId, threshold: u8) -> AlphaOutline {
+fn no_outline(source: designcraft_doc::SourceKey, key: &Key) -> AlphaOutline {
     AlphaOutline {
-        asset,
-        threshold,
+        asset: key.asset,
+        kind: key.kind.clone(),
+        threshold: key.threshold,
+        colour: if key.kind == OutlineKind::Edges { designcraft_color::cms::generation() } else { 0 },
+        paths: Vec::new(),
+        clipping: None,
+        fallback: None,
         width: 0,
         height: 0,
         outer: Default::default(),
         holes: Default::default(),
-        source: data.key(),
+        source,
         serial: AlphaOutline::next_serial(),
     }
 }
 
-/// The outline of the pixels of `data` more opaque than `threshold`: an image with no
-/// transparency gives its rectangle. None for an image that can't be read or is too large.
-pub(crate) fn trace(data: &AssetData, asset: AssetId, threshold: u8) -> Option<AlphaOutline> {
-    trace_bytes(&data.load().ok()?, data.key(), None, asset, threshold)
+/// The outline of the pixels of `data` more opaque than the threshold (an image with no
+/// transparency gives its rectangle), of those darker than 255 minus the threshold over white
+/// (Edges), or the saved path the key names (Path). None for an image that can't be read or is
+/// too large to trace.
+pub(crate) fn trace(data: &AssetData, key: &Key) -> Option<AlphaOutline> {
+    let bytes = data.load();
+    if let OutlineKind::Path(name) = &key.kind {
+        return Some(match bytes {
+            Ok(b) => path_outline(&b, data.key(), key, name),
+            Err(e) => AlphaOutline { fallback: Some(PathFallback::Unreadable(e.to_string())), ..no_outline(data.key(), key) },
+        });
+    }
+    trace_bytes(&bytes.ok()?, data.key(), None, key)
+}
+
+/// The outline of the path saved in `bytes` under `name` (empty: the clipping path, else the
+/// first path), in pixels. When there is none to follow, the empty outline that says why.
+fn path_outline(bytes: &[u8], source: designcraft_doc::SourceKey, key: &Key, name: &str) -> AlphaOutline {
+    let mut o = no_outline(source, key);
+    let (paths, clipping) = match designcraft_images::saved_paths(bytes) {
+        Ok(p) => p,
+        Err(e) => {
+            o.fallback = Some(PathFallback::Unreadable(e));
+            return o;
+        }
+    };
+    o.paths = paths.iter().map(|p| p.name.clone()).collect();
+    o.clipping = clipping;
+    let chosen = if name.is_empty() { clipping.or(Some(0)) } else { paths.iter().position(|p| p.name == name) };
+    let Some(path) = chosen.and_then(|i| paths.get(i)) else {
+        o.fallback = Some(if paths.is_empty() { PathFallback::NoPaths } else { PathFallback::NoPathNamed(name.to_owned()) });
+        return o;
+    };
+    let Some((w, h)) = designcraft_images::pixel_size(bytes).filter(|&(w, h)| w > 0 && h > 0) else {
+        o.fallback = Some(PathFallback::Unreadable("the image's size can't be read".into()));
+        return o;
+    };
+    // Knots are fractions of the image's size.
+    let (sx, sy) = (f64::from(w), f64::from(h));
+    let pt = |(x, y): (f64, f64)| Point::new(x * sx, y * sy);
+    let mut p = BezPath::new();
+    for sub in path.subpaths.iter().filter(|s| s.closed) {
+        let Some((first, rest)) = sub.knots.split_first() else { continue };
+        let mut ring = BezPath::new();
+        ring.move_to(pt(first.anchor));
+        let mut prev = first;
+        for k in rest.iter().chain(std::iter::once(first)) {
+            ring.curve_to(pt(prev.post), pt(k.pre), pt(k.anchor));
+            prev = k;
+        }
+        ring.close_path();
+        // Each closed subpath blocks text on its own: all are wound one way, as traced outer
+        // boundaries are, so one drawn the other way doesn't cancel the one it overlaps. A
+        // subpath that encloses nothing (one knot, or knots on a line) is left out.
+        let area = designcraft_geom::kurbo::Shape::area(&ring);
+        if area.abs() < MIN_PATH_AREA {
+            continue;
+        }
+        p.extend(if area < 0.0 { ring.reverse_subpaths() } else { ring });
+    }
+    if p.elements().is_empty() {
+        o.fallback = Some(PathFallback::NotClosed(path.name.clone()));
+        return o;
+    }
+    if p.elements().len() > designcraft_geom::offset::MAX_INPUT_ELEMENTS {
+        o.fallback = Some(PathFallback::TooComplex(path.name.clone()));
+        return o;
+    }
+    o.width = w;
+    o.height = h;
+    o.outer = PathData::from_bezpath(&p);
+    o
 }
 
 /// [`trace`] of encoded `bytes` standing for the data under `source`. With `size`, the outline
 /// is scaled to an image of that size (a preview traced for the original it stands for).
-fn trace_bytes(bytes: &[u8], source: designcraft_doc::SourceKey, size: Option<(u32, u32)>, asset: AssetId, threshold: u8) -> Option<AlphaOutline> {
+fn trace_bytes(bytes: &[u8], source: designcraft_doc::SourceKey, size: Option<(u32, u32)>, key: &Key) -> Option<AlphaOutline> {
+    let Key { asset, threshold, .. } = *key;
+    let edges = key.kind == OutlineKind::Edges;
+    // Read before decoding: settings changed during the decode retrace at the next sync.
+    let colour = if edges { designcraft_color::cms::generation() } else { 0 };
     let (w, h) = designcraft_images::pixel_size(bytes)?;
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
         return None;
@@ -113,7 +235,7 @@ fn trace_bytes(bytes: &[u8], source: designcraft_doc::SourceKey, size: Option<(u
         let (cols, rows) = (w.min(grid), h.min(grid));
         let mask = match finer.as_ref().and_then(|(m, fc, fr)| coarsen(m, *fc, *fr, cols, rows)) {
             Some(m) => m,
-            None => occupancy(img.as_raw(), w, h, cols, rows, threshold),
+            None => occupancy(img.as_raw(), w, h, cols, rows, |px| if edges { is_dark(px, threshold) } else { px[3] > threshold }),
         };
         // Composition follows an outline of at most MAX_CONTOUR_POINTS path elements (holes
         // included, for Include Inside Edges): a ring of k points is k + 1 elements with its close.
@@ -137,7 +259,21 @@ fn trace_bytes(bytes: &[u8], source: designcraft_doc::SourceKey, size: Option<(u
                 PathData::from_bezpath(&p)
             };
             let serial = AlphaOutline::next_serial();
-            return Some(AlphaOutline { asset, threshold, width: tw, height: th, outer: path(&outer), holes: path(&holes), source, serial });
+            return Some(AlphaOutline {
+                asset,
+                kind: key.kind.clone(),
+                threshold,
+                width: tw,
+                height: th,
+                outer: path(&outer),
+                holes: path(&holes),
+                source,
+                colour,
+                paths: Vec::new(),
+                clipping: None,
+                fallback: None,
+                serial,
+            });
         }
         finer = Some((mask, cols, rows));
         grid /= 2;
@@ -166,9 +302,19 @@ fn coarsen(mask: &[bool], fc: u32, fr: u32, cols: u32, rows: u32) -> Option<Vec<
     Some(out)
 }
 
-/// Which cells of a `cols` × `rows` grid hold a pixel of the `w` × `h` RGBA image `rgba` more
-/// opaque than `threshold` (a cell is visible when any of its pixels is).
-fn occupancy(rgba: &[u8], w: u32, h: u32, cols: u32, rows: u32, threshold: u8) -> Vec<bool> {
+/// Whether the RGBA pixel `px`, shown over white, is darker than 255 − `threshold` (Detect Edges:
+/// the image is what stands out from a light background).
+fn is_dark(px: &[u8; 4], threshold: u8) -> bool {
+    let a = u32::from(px[3]);
+    // Luma (BT.601, weights out of 1000) over white, scaled by 255 × 1000.
+    let luma = 299 * u32::from(px[0]) + 587 * u32::from(px[1]) + 114 * u32::from(px[2]);
+    let over_white = a * luma + (255 - a) * 255 * 1000;
+    over_white < u32::from(255 - threshold) * 255 * 1000
+}
+
+/// Which cells of a `cols` × `rows` grid hold a pixel of the `w` × `h` RGBA image `rgba` that
+/// counts as the image (`inside`; a cell is visible when any of its pixels is).
+fn occupancy(rgba: &[u8], w: u32, h: u32, cols: u32, rows: u32, inside: impl Fn(&[u8; 4]) -> bool) -> Vec<bool> {
     let mut mask = vec![false; (cols as usize) * (rows as usize)];
     // A pixel's cell is (x * cols / w, y * rows / h). Along a row the column is counted up as x
     // passes each cell's edge (cols <= w, so at most one edge per pixel) instead of divided out.
@@ -181,7 +327,7 @@ fn occupancy(rgba: &[u8], w: u32, h: u32, cols: u32, rows: u32, threshold: u8) -
                 edge += u64::from(w);
             }
             acc += u64::from(cols);
-            if px[3] > threshold
+            if inside(px)
                 && let Some(c) = mask.get_mut(base + gx)
             {
                 *c = true;
@@ -264,6 +410,12 @@ mod tests {
 
     use crate::Session;
 
+    const ALPHA: Key = Key { asset: AssetId(1), kind: OutlineKind::Alpha, threshold: 25 };
+
+    fn opaque(px: &[u8; 4]) -> bool {
+        px[3] > 25
+    }
+
     /// A 64 × 64 PNG: visible where `on(x, y)`.
     fn png(on: impl Fn(usize, usize) -> bool) -> Vec<u8> {
         png_sized(64, on)
@@ -287,7 +439,7 @@ mod tests {
     #[test]
     fn a_fragmented_outline_is_traced_coarser_until_composition_can_follow_it() {
         let dots = png_sized(256, |x, y| x % 4 == 0 && y % 4 == 0);
-        let o = trace(&AssetData::embedded(dots), AssetId(1), 25).unwrap();
+        let o = trace(&AssetData::embedded(dots), &ALPHA).unwrap();
         let elements = o.outer.to_bezpath().elements().len() + o.holes.to_bezpath().elements().len();
         assert!(elements > 0 && elements <= designcraft_compose::MAX_CONTOUR_POINTS, "{elements} path elements");
     }
@@ -310,14 +462,14 @@ mod tests {
     fn traces_outer_boundaries_and_holes_apart() {
         // A ring: a square with a square hole.
         let data = png(|x, y| (8..56).contains(&x) && (8..56).contains(&y) && !((24..40).contains(&x) && (24..40).contains(&y)));
-        let o = trace(&AssetData::embedded(data), AssetId(1), 25).unwrap();
+        let o = trace(&AssetData::embedded(data), &ALPHA).unwrap();
         assert_eq!((o.width, o.height), (64, 64));
         assert_eq!((o.outer.subpaths.len(), o.holes.subpaths.len()), (1, 1));
         let (a, b) = (o.outer.bounds().unwrap(), o.holes.bounds().unwrap());
         assert_eq!((a.x0, a.y0, a.x1, a.y1), (8.0, 8.0, 56.0, 56.0));
         assert_eq!((b.x0, b.y0, b.x1, b.y1), (24.0, 24.0, 40.0, 40.0));
         // An opaque image's outline is its rectangle.
-        let o = trace(&AssetData::embedded(png(|_, _| true)), AssetId(1), 25).unwrap();
+        let o = trace(&AssetData::embedded(png(|_, _| true)), &ALPHA).unwrap();
         let a = o.outer.bounds().unwrap();
         assert_eq!((a.x0, a.y0, a.x1, a.y1, o.holes.subpaths.len()), (0.0, 0.0, 64.0, 64.0, 0));
     }
@@ -344,13 +496,13 @@ mod tests {
                     }
                 }
             }
-            assert_eq!(occupancy(&rgba, w, h, cols, rows, 25), expect, "{cols} x {rows}");
+            assert_eq!(occupancy(&rgba, w, h, cols, rows, opaque), expect, "{cols} x {rows}");
         }
-        let fine = occupancy(&rgba, w, h, 256, 256, 25);
-        assert_eq!(coarsen(&fine, 256, 256, 128, 128), Some(occupancy(&rgba, w, h, 128, 128, 25)));
+        let fine = occupancy(&rgba, w, h, 256, 256, opaque);
+        assert_eq!(coarsen(&fine, 256, 256, 128, 128), Some(occupancy(&rgba, w, h, 128, 128, opaque)));
         // Same count on one side, twice on the other.
-        let fine = occupancy(&rgba, w, h, 128, 256, 25);
-        assert_eq!(coarsen(&fine, 128, 256, 128, 128), Some(occupancy(&rgba, w, h, 128, 128, 25)));
+        let fine = occupancy(&rgba, w, h, 128, 256, opaque);
+        assert_eq!(coarsen(&fine, 128, 256, 128, 128), Some(occupancy(&rgba, w, h, 128, 128, opaque)));
         // Any other ratio is read from the pixels.
         assert_eq!(coarsen(&fine, 128, 256, 100, 128), None);
     }
@@ -427,7 +579,7 @@ mod tests {
         // The wrap on the graphic (Direct Selection), not the frame.
         s.execute("object.textWrap", &json!({"ids": [image], "content": true, "mode": "contour", "contour": "alphaChannel"})).unwrap();
         let frame_wrap = s.doc().unwrap().doc.item(designcraft_doc::ItemId(image)).unwrap().wrap.mode;
-        assert_eq!(frame_wrap, WrapMode::None, "the frame has no wrap of its own");
+        assert_eq!(frame_wrap, designcraft_doc::WrapMode::None, "the frame has no wrap of its own");
         assert_eq!(s.doc().unwrap().doc.alpha_outlines.len(), 1, "traced for the graphic's wrap");
         // In a group with another frame: still traced.
         let other = s.execute("frame.create", &json!({"rect": [300, 100, 350, 150]})).unwrap()["id"].as_u64().unwrap();
@@ -456,7 +608,7 @@ mod tests {
         })
         .unwrap();
         let d = &s.doc().unwrap().doc;
-        let o = d.alpha_outline(g.asset, designcraft_doc::DEFAULT_ALPHA_THRESHOLD).unwrap();
+        let o = d.alpha_outline(g.asset, &OutlineKind::Alpha, designcraft_doc::DEFAULT_ALPHA_THRESHOLD).unwrap();
         assert!(o.traced_from(&narrower));
         let b = o.outer.bounds().unwrap();
         assert_eq!((b.x0, b.x1), (24.0, 40.0), "the new image's outline");
@@ -481,10 +633,10 @@ mod tests {
         assert_eq!(d.alpha_outlines.len(), 2, "one outline for each threshold");
         let Some(g) = d.item(designcraft_doc::ItemId(image)).and_then(|it| it.graphic()) else { panic!("a graphic") };
         for threshold in [designcraft_doc::DEFAULT_ALPHA_THRESHOLD, 200] {
-            let o = d.alpha_outline(g.asset, threshold);
+            let o = d.alpha_outline(g.asset, &OutlineKind::Alpha, threshold);
             assert!(o.is_some_and(|o| o.threshold == threshold), "the outline at {threshold} is found");
         }
-        assert!(d.alpha_outline(g.asset, 100).is_none(), "no outline at a threshold nothing uses");
+        assert!(d.alpha_outline(g.asset, &OutlineKind::Alpha, 100).is_none(), "no outline at a threshold nothing uses");
     }
 
     /// A wrap with the default threshold saves as it did before thresholds were stored; another
@@ -579,6 +731,242 @@ mod tests {
         assert!(overset(&s, story), "the contour moved with the image");
         s.execute("edit.undo", &json!({})).unwrap();
         assert!(!overset(&s, story));
+    }
+
+    /// Detect Edges follows the dark parts of an opaque image on a white background, where Alpha
+    /// Channel sees one opaque rectangle; the two outlines are kept apart.
+    #[test]
+    fn a_detect_edges_contour_follows_dark_pixels_on_a_light_background() {
+        // Dark legs at pixels 8..20 and 44..56 (116..140 and 188..212 on the page), white around.
+        let size = 64;
+        let mut pixels = vec![255; size * size * 4];
+        for (i, px) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if (8..20).contains(&(i % size)) || (44..56).contains(&(i % size)) {
+                px[..3].fill(40);
+            }
+        }
+        let data = designcraft_render::Rendered { width: size as u32, height: size as u32, pixels }.to_png();
+        let (mut s, image, story) = page(&data, [150.0, 120.0, 178.0, 170.0]);
+        s.execute("object.textWrap", &json!({"ids": [image], "contour": "alphaChannel"})).unwrap();
+        assert!(overset(&s, story), "opaque everywhere: the alpha outline covers the gap");
+        s.execute("object.textWrap", &json!({"ids": [image], "contour": "detectEdges"})).unwrap();
+        assert!(!overset(&s, story), "the white between the legs is left to the text");
+        // A caption over the left leg is overset while the leg is wrapped.
+        let over_leg = s.execute("frame.create", &json!({"rect": [118, 120, 138, 170], "content": "text", "text": "Hi"})).unwrap();
+        s.execute("selection.set", &json!({"ids": [over_leg["id"]]})).unwrap();
+        s.execute("type.char", &json!({"size": 8})).unwrap();
+        let leg_story = over_leg["story"].as_u64().unwrap();
+        assert!(overset(&s, leg_story), "the dark leg covers the caption");
+        // A threshold so high that only black counts: nothing is dark enough, nothing wraps.
+        s.execute("object.textWrap", &json!({"ids": [image], "threshold": 254})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let asset = d.item(designcraft_doc::ItemId(image.as_u64().unwrap())).and_then(|it| it.graphic()).unwrap().asset;
+        let o = d.alpha_outline(asset, &OutlineKind::Edges, 254).expect("traced at the new threshold");
+        assert!(o.width > 0 && o.outer.subpaths.is_empty(), "no pixel past the threshold: the outline is empty");
+        assert!(!overset(&s, leg_story), "no pixel past the threshold: the text over the leg is left alone");
+    }
+
+    /// A 64 × 64 white RGB PSD with `paths` saved in it, and `clipping` naming its clipping path.
+    /// Each path is closed subpaths, rectangles `[x0, y0, x1, y1]` in fractions of the image,
+    /// drawn from (x0, y0) to (x1, y0): x0 > x1 draws one the other way round.
+    fn psd_with_paths(paths: &[(&str, &[[f64; 4]])], clipping: Option<&str>) -> Vec<u8> {
+        let resource = |res: &mut Vec<u8>, id: u16, name: &str, data: &[u8]| {
+            res.extend(b"8BIM");
+            res.extend(id.to_be_bytes());
+            res.push(name.len() as u8);
+            res.extend(name.as_bytes());
+            if name.len().is_multiple_of(2) {
+                res.push(0);
+            }
+            res.extend((data.len() as u32).to_be_bytes());
+            res.extend(data);
+            if !data.len().is_multiple_of(2) {
+                res.push(0);
+            }
+        };
+        let mut res = Vec::new();
+        for (i, (name, rects)) in paths.iter().enumerate() {
+            // Each a closed subpath of four corner knots, the control points on their anchors:
+            // records of a selector and 24 bytes, the coordinates 8.24 fixed, y first.
+            let mut records = Vec::new();
+            for [x0, y0, x1, y1] in rects.iter() {
+                let mut length = vec![0u8, 0, 0, 4];
+                length.resize(26, 0);
+                records.extend(length);
+                for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+                    records.extend(2u16.to_be_bytes());
+                    for _ in 0..3 {
+                        for v in [y, x] {
+                            records.extend(((v * 16_777_216.0) as i32).to_be_bytes());
+                        }
+                    }
+                }
+            }
+            resource(&mut res, 2000 + i as u16, name, &records);
+        }
+        if let Some(name) = clipping {
+            let mut data = vec![name.len() as u8];
+            data.extend(name.as_bytes());
+            data.extend([0; 4]);
+            resource(&mut res, 2999, "", &data);
+        }
+        let mut b = b"8BPS".to_vec();
+        b.extend(1u16.to_be_bytes());
+        b.extend([0; 6]);
+        b.extend(3u16.to_be_bytes());
+        b.extend(64u32.to_be_bytes());
+        b.extend(64u32.to_be_bytes());
+        b.extend(8u16.to_be_bytes());
+        b.extend(3u16.to_be_bytes());
+        b.extend(0u32.to_be_bytes());
+        b.extend((res.len() as u32).to_be_bytes());
+        b.extend(res);
+        b.extend(0u32.to_be_bytes());
+        // Raw image data: three planes of white.
+        b.extend(0u16.to_be_bytes());
+        b.resize(b.len() + 3 * 64 * 64, 255);
+        b
+    }
+
+    /// An Image Path contour follows a path saved in the image: its clipping path unless the
+    /// wrap names another. With no path of the name given, it follows the frame and the command
+    /// says so.
+    #[test]
+    fn an_image_path_contour_follows_a_path_saved_in_the_image() {
+        // "Leg" covers pixels 8..20 (116..140 on the page), "Wide" the whole image.
+        // "Ring" is the whole image with the middle (pixels 24..40) drawn the other way round;
+        // "Line" encloses nothing.
+        let data = psd_with_paths(
+            &[
+                ("Wide", &[[0.0, 0.0, 1.0, 1.0]]),
+                ("Leg", &[[8.0 / 64.0, 0.0, 20.0 / 64.0, 1.0]]),
+                ("Ring", &[[0.0, 0.0, 1.0, 1.0], [40.0 / 64.0, 0.0, 24.0 / 64.0, 1.0]]),
+                ("Line", &[[0.5, 0.0, 0.5, 1.0]]),
+            ],
+            Some("Leg"),
+        );
+        let (mut s, image, story) = page(&data, [150.0, 120.0, 178.0, 170.0]);
+        assert!(overset(&s, story), "the frame's contour covers the caption");
+        let r = s.execute("object.textWrap", &json!({"ids": [image], "contour": "photoshopPath"})).unwrap();
+        assert!(!overset(&s, story), "the clipping path, the leg, leaves the caption beside it alone");
+        assert_eq!(r["warnings"], json!([]));
+        let d = &s.doc().unwrap().doc;
+        let asset = d.item(designcraft_doc::ItemId(image.as_u64().unwrap())).and_then(|it| it.graphic()).unwrap().asset;
+        let o = d.alpha_outline(asset, &OutlineKind::Path(String::new()), 0).expect("the image's paths are read");
+        assert_eq!(o.paths, ["Wide", "Leg", "Ring", "Line"]);
+        assert!(o.outer.bounds().is_some_and(|b| b.width() < f64::from(o.width) / 2.0), "narrower than the image");
+        s.execute("object.textWrap", &json!({"ids": [image], "contourPath": "Wide"})).unwrap();
+        assert!(overset(&s, story), "the path named covers the caption");
+        s.execute("object.textWrap", &json!({"ids": [image], "contourPath": "Ring"})).unwrap();
+        assert!(overset(&s, story), "a subpath drawn the other way round blocks text too");
+        let r = s.execute("object.textWrap", &json!({"ids": [image], "contourPath": "Line"})).unwrap();
+        assert!(overset(&s, story) && r["warnings"].to_string().contains("Line"), "nothing enclosed: the frame, said why: {r}");
+        // No path of that name: the frame, and the command says why.
+        s.execute("object.textWrap", &json!({"ids": [image], "contourPath": "Leg"})).unwrap();
+        assert!(!overset(&s, story));
+        let r = s.execute("object.textWrap", &json!({"ids": [image], "contourPath": "Gone"})).unwrap();
+        assert!(overset(&s, story), "the frame's contour again");
+        assert!(r["warnings"].to_string().contains("Gone"), "{r}");
+    }
+
+    /// A damaged record after the paths in a PSD's image resources leaves the paths before it
+    /// readable.
+    #[test]
+    fn a_damaged_resource_after_the_saved_paths_keeps_them() {
+        let mut data = psd_with_paths(&[("Leg", &[[8.0 / 64.0, 0.0, 20.0 / 64.0, 1.0]])], Some("Leg"));
+        // The section's length is at 30, after the 26-byte header and the empty colour mode data.
+        let len = u32::from_be_bytes([data[30], data[31], data[32], data[33]]) as usize;
+        // A record that claims more data than the section holds.
+        let mut junk = b"8BIM".to_vec();
+        junk.extend(1005u16.to_be_bytes());
+        junk.extend([0, 0]);
+        junk.extend(1000u32.to_be_bytes());
+        let added = junk.len() as u32;
+        data.splice(34 + len..34 + len, junk);
+        data[30..34].copy_from_slice(&(len as u32 + added).to_be_bytes());
+        let (mut s, image, story) = page(&data, [150.0, 120.0, 178.0, 170.0]);
+        let r = s.execute("object.textWrap", &json!({"ids": [image], "contour": "photoshopPath"})).unwrap();
+        assert_eq!(r["warnings"], json!([]), "{r}");
+        assert!(!overset(&s, story), "the leg is followed");
+    }
+
+    /// An Image Path contour on a linked image whose bytes aren't in memory (a missing file)
+    /// follows the frame, and the command says the image isn't loaded.
+    #[test]
+    fn an_image_path_on_a_linked_image_that_is_not_loaded_says_so() {
+        let data = psd_with_paths(&[("Wide", &[[0.0, 0.0, 1.0, 1.0]])], None);
+        let (mut s, image, _) = page(&data, [150.0, 120.0, 178.0, 170.0]);
+        let id = designcraft_doc::ItemId(image.as_u64().unwrap());
+        let asset = s.doc().unwrap().doc.item(id).and_then(|it| it.graphic()).unwrap().asset;
+        let source = designcraft_doc::LinkedSource {
+            path: "/nonexistent/missing.psd".into(),
+            relative: None,
+            document: None,
+            len: data.len() as u64,
+            fingerprint: None,
+            hash: None,
+        };
+        s.edit(|d, _| {
+            let mut a = (**d.assets.get(&asset).unwrap()).clone();
+            a.data = AssetData::linked(source.clone());
+            d.assets.insert(asset, Arc::new(a));
+            Ok(())
+        })
+        .unwrap();
+        let r = s.execute("object.textWrap", &json!({"ids": [image], "contour": "photoshopPath"})).unwrap();
+        assert!(r["warnings"].to_string().contains("isn't loaded"), "{r}");
+    }
+
+    /// A path name edits only the Image Path wraps of the selection: another object's custom
+    /// boundary stays.
+    #[test]
+    fn a_path_name_keeps_the_custom_boundary_of_a_wrap_that_is_not_an_image_path() {
+        let data = psd_with_paths(&[("Wide", &[[0.0, 0.0, 1.0, 1.0]])], None);
+        let (mut s, image, _) = page(&data, [150.0, 120.0, 178.0, 170.0]);
+        s.execute("object.textWrap", &json!({"ids": [image], "contour": "photoshopPath"})).unwrap();
+        let other = s.execute("frame.create", &json!({"rect": [0, 0, 50, 50]})).unwrap()["id"].clone();
+        let other_id = designcraft_doc::ItemId(other.as_u64().unwrap());
+        let custom = designcraft_geom::PathData::single(designcraft_geom::SubPath::polyline(
+            &[Point::new(0.0, 0.0), Point::new(40.0, 0.0), Point::new(0.0, 50.0)],
+            true,
+        ));
+        s.edit(|d, _| {
+            if let Some(it) = d.item_mut(other_id) {
+                it.wrap.mode = designcraft_doc::WrapMode::Contour;
+                it.wrap.path = Some(Box::new(custom.clone()));
+            }
+            Ok(())
+        })
+        .unwrap();
+        s.execute("object.textWrap", &json!({"ids": [image, other], "contourPath": "Wide"})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert!(d.item(other_id).unwrap().wrap.path.is_some(), "the other frame keeps its boundary");
+        let img = d.item(designcraft_doc::ItemId(image.as_u64().unwrap())).unwrap();
+        assert_eq!(&*img.wrap.contour_path, "Wide");
+    }
+
+    /// Detect Edges outlines traced under other colour settings are traced again when the
+    /// settings change, with no document edit in between.
+    #[test]
+    fn a_detect_edges_outline_is_traced_again_when_the_colour_settings_change() {
+        let data = png(|_, _| true);
+        let (mut s, image, _) = page(&data, [150.0, 120.0, 178.0, 170.0]);
+        s.execute("object.textWrap", &json!({"ids": [image], "contour": "detectEdges"})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.alpha_outlines.len(), 1);
+        // The settings are process-wide, so tests don't change them: the outline is made to
+        // look as if traced under others.
+        let st = s.doc_mut().unwrap();
+        let mut d = (*st.doc).clone();
+        let mut stale = (*d.alpha_outlines[0]).clone();
+        stale.colour = u64::MAX;
+        d.alpha_outlines = vec![Arc::new(stale)];
+        st.doc = Arc::new(d);
+        let before = s.doc().unwrap().doc.alpha_outlines.clone();
+        s.refresh_outlines();
+        let after = &s.doc().unwrap().doc.alpha_outlines;
+        assert_eq!(after.len(), 1);
+        assert!(!Arc::ptr_eq(&before[0], &after[0]), "traced again under the new settings");
+        assert_ne!(after[0].colour, u64::MAX);
     }
 
     /// A hole enclosed by the image stays blocked unless Include Inside Edges is on.

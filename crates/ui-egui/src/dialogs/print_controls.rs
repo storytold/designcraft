@@ -3,7 +3,7 @@
 use super::{Dialog, print_job_params};
 use crate::DesignApp;
 use craft_print::ui::{Destination, DriverControls, Duplex, PrintPanel, Printer, Settings};
-use craft_ui_widgets::contract::{Bind, Props as _};
+use craft_ui_widgets::contract::Bind;
 use egui::Ui;
 use serde_json::{Value, json};
 
@@ -75,9 +75,9 @@ pub(super) fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     }
     if settings.duplex != before.duplex {
         let value = match settings.duplex {
-            Some(Duplex::Off) => "one-sided",
-            Some(Duplex::LongEdge) => "long-edge",
-            Some(Duplex::ShortEdge) => "short-edge",
+            Some(Duplex::Off) => "off",
+            Some(Duplex::LongEdge) => "longEdge",
+            Some(Duplex::ShortEdge) => "shortEdge",
             _ => "default",
         };
         d.fields.insert("duplex".into(), json!(value));

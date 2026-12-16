@@ -1,4 +1,7 @@
-use super::export::{download_document, export_bytes, export_epub, export_idml, export_pdf, export_png, separations_view};
+use super::export::{
+    download_document, export_book_pdf, export_bytes, export_epub, export_idml, export_images, export_pdf, export_pdf_named, export_png,
+    separations_view,
+};
 use super::invoke::guide_spread;
 use super::state::{is_window_control, menu_enabled, window_control_available};
 use super::tables::{CLASSIC_GROUPS, TYPOGRAPHY_GROUPS, workspace_open_panel};
@@ -21,6 +24,39 @@ pub(crate) fn with_save_extension(path: &str, ext: &str) -> String {
 
 /// Type › Tabs: float the Tabs panel (placed above the selected text frame) or close it. It is a floating window of
 /// the docking layout that never docks.
+/// `app.printBooklet`: `file.printBooklet`'s options, with a `path` straight to that file, with
+/// `print` straight to the printer, otherwise through the Print Booklet dialog (which the file's
+/// options fill). The two ways out can't be combined, and an option the route doesn't carry is
+/// refused, not dropped.
+fn print_booklet_route(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    const DIALOG: [&str; 5] = ["path", "type", "spaceBetween", "paper", "orientation"];
+    const PRINT: [&str; 9] = ["print", "printer", "copies", "collate", "duplex", "scaling", "grayscale", "driverOptions", "dryRun"];
+    let keys: Vec<&str> = p.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+    if let Some(k) = keys.iter().find(|k| !DIALOG.contains(k) && !PRINT.contains(k)) {
+        return Err(format!("app.printBooklet: unknown option `{k}`"));
+    }
+    let has_path = match p.get("path") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(_)) => true,
+        Some(v) => return Err(format!("app.printBooklet: `path` must be a string, not {v}")),
+    };
+    let print = match p.get("print") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(v) => return Err(format!("app.printBooklet: `print` must be a boolean, not {v}")),
+    };
+    if print && has_path {
+        return Err("app.printBooklet: `path` and `print` can't be combined".into());
+    }
+    if print {
+        return app.run("file.printBooklet", p.clone());
+    }
+    if let Some(k) = keys.iter().find(|k| PRINT.contains(k) && **k != "print") {
+        return Err(format!("app.printBooklet: `{k}` is for printing: add `print: true`"));
+    }
+    if has_path { export_bytes(app, p, "pdf", "file.printBooklet") } else { crate::dialogs::open_print_booklet(app, p).map(|()| Value::Null) }
+}
+
 fn toggle_tabs_panel(app: &mut DesignApp) {
     if crate::panel_docking::floating_panels(app).iter().any(|p| p == "tabs") {
         if app.ui.hidden_panels != 0 {
@@ -61,7 +97,7 @@ pub(crate) enum LossyAnswer {
 pub(crate) type LossySave = Box<dyn FnOnce(&mut DesignApp, LossyAnswer) -> Result<Value, String>>;
 
 /// A save as IDML (`idml`) that would lose part of the active document (editorial notes,
-/// endnotes: `file.idmlLosses`) asks first, and `then` runs with the answer once it is given.
+/// endnotes, hyphenation exceptions: `file.idmlLosses`) asks first, and `then` runs with the answer once it is given.
 /// Otherwise `then` runs now, as Save Anyway: there is nothing to lose, or the losses were
 /// accepted for this document with Don't ask again (this session only). The engine refuses such
 /// a save without `allowLoss`, so nothing is lost without this question (CodeRabbit on #1105).
@@ -74,7 +110,7 @@ pub(super) fn guard_idml_loss(
     if idml && !uid.is_some_and(|uid| app.idml_loss_accepted.contains(&uid)) {
         let mut lost = app.run("file.idmlLosses", json!({}))?;
         let count = |k: &str| lost.get(k).and_then(Value::as_u64).unwrap_or(0);
-        if count("editorialNotes") > 0 || count("endnotes") > 0 {
+        if count("editorialNotes") > 0 || count("endnotes") > 0 || count("hyphenationExceptions") > 0 {
             lost["uid"] = json!(uid);
             lost["dontAskAgain"] = json!(false);
             app.ui.dialog = Some(crate::dialogs::Dialog::new("idmlLoss", lost));
@@ -97,6 +133,22 @@ fn is_idml_path(path: &str) -> bool {
     designcraft_engine::SaveFormat::of_path(path) == designcraft_engine::SaveFormat::Idml
 }
 
+/// A native save failure needs to stay visible even if another action changes the status line.
+fn run_native_save(app: &mut DesignApp, command: &str, params: Value) -> Result<Value, String> {
+    let result = app.run(command, params);
+    // Quit owns its confirmation and retry flow. Its error stays in the status line.
+    if let Err(error) = &result
+        && app.quitting.is_none()
+    {
+        if app.ui.dialog.as_ref().is_some_and(|dialog| dialog.id == "findChange") {
+            app.session.reset_find_scope();
+        }
+        let document = app.session.active().map(|active| active.doc.title.as_str()).unwrap_or_default();
+        app.ui.dialog = Some(crate::dialogs::Dialog::new("alert", json!({"title": "Can't Save the File", "file": document, "message": error})));
+    }
+    result
+}
+
 /// File › Save As: asks where (suggesting the `ext` format), saves there, then runs `after`.
 #[track_caller]
 fn save_as_dialog(app: &mut DesignApp, ext: &str, after: After) -> Result<Value, String> {
@@ -108,7 +160,7 @@ fn save_as_dialog(app: &mut DesignApp, ext: &str, after: After) -> Result<Value,
 fn save_as_checked(app: &mut DesignApp, path: String, after: After) -> Result<Value, String> {
     guard_idml_loss(app, is_idml_path(&path), move |app, answer| match answer {
         LossyAnswer::SaveAnyway => save_when_checked(app, move |app| {
-            app.run("file.saveAs", json!({"path": path, "allowLoss": true}))?;
+            run_native_save(app, "file.saveAs", json!({"path": path, "allowLoss": true}))?;
             after(app)
         }),
         LossyAnswer::SaveAsDesigncraft => save_as_dialog(app, designcraft_engine::SaveFormat::Designcraft.extension(), after),
@@ -122,7 +174,7 @@ fn save_to_own_file(app: &mut DesignApp, after: After) -> Result<Value, String> 
     let idml = app.session.active().and_then(|d| d.path.as_deref()).is_some_and(is_idml_path);
     guard_idml_loss(app, idml, move |app, answer| match answer {
         LossyAnswer::SaveAnyway => save_when_checked(app, move |app| {
-            app.run("file.save", json!({"allowLoss": true}))?;
+            run_native_save(app, "file.save", json!({"allowLoss": true}))?;
             after(app)
         }),
         LossyAnswer::SaveAsDesigncraft => save_as_dialog(app, designcraft_engine::SaveFormat::Designcraft.extension(), after),
@@ -133,7 +185,9 @@ fn save_to_own_file(app: &mut DesignApp, after: After) -> Result<Value, String> 
 /// Save a Copy to `path`, asking first when that is an IDML save that would lose content.
 fn save_copy_checked(app: &mut DesignApp, path: String) -> Result<Value, String> {
     guard_idml_loss(app, is_idml_path(&path), move |app, answer| match answer {
-        LossyAnswer::SaveAnyway => save_when_checked(app, move |app| app.run("file.saveACopy", json!({"path": path, "allowLoss": true}))),
+        LossyAnswer::SaveAnyway => {
+            save_when_checked(app, move |app| run_native_save(app, "file.saveACopy", json!({"path": path, "allowLoss": true})))
+        }
         LossyAnswer::SaveAsDesigncraft => {
             let ext = designcraft_engine::SaveFormat::Designcraft.extension();
             let name = app.session.active().map(|d| format!("{} copy.{ext}", d.doc.title)).unwrap_or_default();
@@ -159,7 +213,9 @@ pub(crate) fn answer_idml_loss(app: &mut DesignApp, answer: LossyAnswer) -> Resu
 pub(crate) fn save_when_checked(app: &mut DesignApp, save: impl FnOnce(&mut DesignApp) -> Result<Value, String> + 'static) -> Result<Value, String> {
     let Some(st) = app.session.active().filter(|st| st.links.checking()) else { return save(app) };
     let (uid, remaining) = (st.uid, st.links.remaining());
-    app.waiting_save = Some(crate::WaitingSave { uid, save: Box::new(save) });
+    // An agent's save (its request, or a shortcut it queued) stays inside its folders when it runs later.
+    let roots = designcraft_engine::file_access::current();
+    app.waiting_save = Some(crate::WaitingSave { uid, roots, save: Box::new(save) });
     app.show_save_wait(remaining);
     Ok(json!({"waiting": true}))
 }
@@ -178,6 +234,25 @@ pub(crate) fn save_then(app: &mut DesignApp, after: impl FnOnce(&mut DesignApp) 
     save_as_dialog(app, ext, Box::new(after))
 }
 
+/// `app.agentSettings`: the agent settings of Preferences › AI Agents.
+#[cfg(not(target_arch = "wasm32"))]
+fn agent_settings(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    // Agent folders in force: an agent's request, or input it queued (clicks through Preferences).
+    // The agent settings choose those folders, so only the person changes them.
+    if p.as_object().is_some_and(|p| !p.is_empty()) && designcraft_engine::file_access::current().is_some() {
+        return Err("the agent settings choose the folders agents may use; only the person can change them, in Preferences › AI Agents".into());
+    }
+    match app.agents_mut() {
+        Some(agents) => agents.command(p),
+        None => Err("this window doesn't take agents: the ArtCraft Launcher lets agents into a Stable DesignCraft window".into()),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn agent_settings(_: &mut DesignApp, _: &Value) -> Result<Value, String> {
+    Err("agents work in the desktop app, not in the browser".into())
+}
+
 /// Run a UI command; `None` if `id` isn't one.
 pub fn run_ui(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
     let was_find = app.ui.dialog.as_ref().is_some_and(|d| d.id == "findChange");
@@ -189,6 +264,9 @@ pub fn run_ui(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value, 
 }
 
 fn run_ui_inner(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
+    if id == "app.agentSettings" {
+        return Some(agent_settings(app, p));
+    }
     if is_window_control(id) && !window_control_available(app, id) {
         return Some(Err("custom window controls are not available in this host".into()));
     }
@@ -285,10 +363,11 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(Value::Null)
         }
         "app.placeWithOptions" => {
-            // Word/RTF Import Options: style mapping and conflicts before the text lands.
+            // Word/RTF Import Options: style mapping and conflicts before the text lands. Any other
+            // file is placed as File › Place does, so a multi-page PDF asks which page.
             let Some(path) = p.get("path").and_then(Value::as_str) else { return Some(rerun_with_path(app, "place", id, p, "path")) };
             if !matches!(craft_file_formats::detect(path, &[]), Some(craft_file_formats::Format::Docx | craft_file_formats::Format::Rtf)) {
-                return Some(app.place_file(json!({"path": path})));
+                return Some(app.place_path(path, false));
             }
             let info = match app.run("place.styles", json!({"path": path})) {
                 Ok(v) => v,
@@ -326,7 +405,14 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                 app.ask_save(&name, Bound::Document, save_copy_checked)
             }
         },
+        "app.exportBookPdf" => export_book_pdf(app, p),
         "app.exportPng" => export_png(app, p),
+        // From the menu, the Export Images dialog first; with a path, straight to the files.
+        "app.exportImages" if p.get("path").is_some() => export_images(app, p),
+        "app.exportImages" => {
+            crate::dialogs::open_image_export(app);
+            Ok(Value::Null)
+        }
         "app.exportIdml" => export_idml(app, p),
         // From the menu, EPUB Export Options first; with a path, straight to the file.
         "app.exportEpub" if p.get("path").is_some() => export_epub(app, p),
@@ -348,18 +434,23 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                     o.entry(k).or_insert(v);
                 }
             }
-            export_pdf(app, &q)
+            // The interactive export keeps its own naming: it neither reads nor writes the name
+            // a regular PDF export remembered (#2712).
+            export_pdf_named(app, &q, false)
         }
         "app.exportFixedEpub" => export_bytes(app, p, "epub", "file.exportFixedEpub"),
         "app.exportHtml" => export_bytes(app, p, "html", "file.exportHtml"),
         "app.exportPptx" => export_bytes(app, p, "pptx", "file.exportPptx"),
         "app.exportXml" => export_bytes(app, p, "xml", "file.exportXml"),
-        "app.printBooklet" => export_bytes(app, p, "pdf", "file.printBooklet"),
+        // From the menu, the Print Booklet options first; with a path, straight to the file; with
+        // `print`, straight to the printer.
+        "app.printBooklet" => print_booklet_route(app, p),
         "app.menus" => {
             app.ui.dialog = Some(crate::dialogs::Dialog::new("menus", json!({"query": ""})));
             Ok(Value::Null)
         }
         "app.cellOptionsDialog" => crate::dialogs::open_cell_options(app),
+        "app.alternatingFillsDialog" => crate::dialogs::open_alternating_fills(app),
         "app.diagonalLinesDialog" => crate::dialogs::open_diagonal_lines(app),
         "window.hideMenuItem" => {
             let Some(item) = p.get("item").and_then(Value::as_str) else { return Some(Err("missing item".into())) };
@@ -448,10 +539,7 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Some(path) => app.run("table.placeGraphic", json!({"path": path})),
             None => rerun_with_path(app, "place", id, p, "path"),
         },
-        "effects.dialog" => {
-            crate::effects_dialog::open(app, p.get("page").and_then(Value::as_str).unwrap_or("transparency"));
-            Ok(Value::Null)
-        }
+        "effects.dialog" => crate::effects_dialog::open(app, p.get("page").and_then(Value::as_str).unwrap_or("transparency")).map(|()| Value::Null),
         "objectStyle.dialog" => match p.get("name").and_then(Value::as_str) {
             Some(n) => crate::object_style_dialog::open_edit(app, n).map(|()| Value::Null),
             None => {
@@ -946,6 +1034,21 @@ fn run_ui_part3(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             ));
             Ok(Value::Null)
         }
+        "app.pdfPage" => {
+            let info = match app.session.execute("object.pdfPageInfo", &json!({})) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e.to_string())),
+            };
+            let (ids, target, revision) = match app.session.active() {
+                Some(d) => (d.selection.items.iter().map(|id| id.0).collect::<Vec<_>>(), Some(d.uid), Some(d.revision)),
+                None => (Vec::new(), None, None),
+            };
+            app.ui.dialog = Some(crate::dialogs::Dialog::new(
+                "pdfImport",
+                json!({"replace": true, "page": info["page"].as_u64().unwrap_or(1).to_string(), "pages": info["pages"], "crop": info["crop"], "artboards": info["artboards"], "ids": ids, "target": target, "revision": revision}),
+            ));
+            Ok(Value::Null)
+        }
         "view.rotateSpread" => {
             // Turns the spread in the middle of the view (InDesign's Rotate Spread).
             let angle = p.get("angle").and_then(Value::as_i64).unwrap_or(90);
@@ -1031,17 +1134,31 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             }
             Ok(Value::Null)
         }
-        "app.characterPanel" | "app.paragraphPanel" | "app.glyphsPanel" | "app.characterStylesPanel" | "app.paragraphStylesPanel" => {
+        "app.characterPanel"
+        | "app.paragraphPanel"
+        | "app.glyphsPanel"
+        | "app.characterStylesPanel"
+        | "app.objectStylesPanel"
+        | "app.paragraphStylesPanel" => {
             let panel = match id {
                 "app.characterPanel" => "character",
                 "app.paragraphPanel" => "paragraph",
                 "app.glyphsPanel" => "glyphs",
                 "app.characterStylesPanel" => "characterStyles",
+                "app.objectStylesPanel" => "objectStyles",
                 _ => "paragraphStyles",
             };
             run_ui(app, "window.panel", &json!({"panel": panel})).unwrap_or(Ok(Value::Null))
         }
+        "window.specialCharactersView" => match crate::panels::special_characters::view_is_grid(p) {
+            Some(grid) => {
+                app.ui.special_characters_grid = grid;
+                Ok(Value::Null)
+            }
+            None => Err("`view` must be \"list\" or \"grid\"".into()),
+        },
         "app.insertCurrentPageNumber" => app.run("text.insert", json!({"text": "\u{e000}", "raw": true})),
+        "app.insertIndentToHere" => app.run("text.insert", json!({"text": designcraft_doc::INDENT_HERE.to_string(), "raw": true})),
         "app.insertEmSpace" | "app.insertEnSpace" => {
             if !menu_enabled(app, id) {
                 return Some(Err("place the insertion point in text to insert a space".into()));
@@ -1406,6 +1523,11 @@ fn set_screen_mode(app: &mut DesignApp, mode: ScreenMode) {
         if let Some(view) = app.views.get_mut(&k) {
             *view = v;
         }
+    }
+    // Presentation takes the whole screen: no menu bar, dock or window frame around it.
+    let entering = mode == ScreenMode::Presentation;
+    if entering != presenting {
+        app.pending_window_commands.push(egui::ViewportCommand::Fullscreen(entering));
     }
     app.ui.screen_mode = mode;
 }

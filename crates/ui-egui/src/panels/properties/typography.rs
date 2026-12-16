@@ -96,11 +96,10 @@ struct ParagraphRow {
 /// The Paragraph panel menu, in the order of InDesign's, in groups set off by separators.
 fn paragraph_menu_rows(app: &DesignApp, p: &Value) -> Vec<Vec<ParagraphRow>> {
     let row = |label, checked, enabled, action| ParagraphRow { label, checked, enabled, shortcut: None, action };
-    let (single, [paragraph, single_line]) = composer_choice(p["composer"].as_str());
-    let composers = vec![
-        row("Paragraph Composer", Some(!single), true, ParagraphAction::Attrs(json!({"composer": paragraph}))),
-        row("Single-line Composer", Some(single), true, ParagraphAction::Attrs(json!({"composer": single_line}))),
-    ];
+    let composers: Vec<ParagraphRow> = composer_entries(&p["composer"], &p["worldReady"])
+        .into_iter()
+        .map(|(label, selected, set)| row(label, Some(selected), true, ParagraphAction::Attrs(set)))
+        .collect();
     let grid = p["gridAlign"].as_str().unwrap_or("none");
     let balance = p["balanceRagged"].as_bool().unwrap_or(false);
     // Story-wide Optical Margin Alignment is in the Story panel.
@@ -221,9 +220,35 @@ fn caption_width(app: &DesignApp, ui: &Ui, labels: &[&str]) -> f32 {
         + 4.0
 }
 
+/// The composer choices for a paragraph's `composer` and `worldReady` attributes (null: mixed,
+/// which selects none), as InDesign offers them: the Paragraph and Single-line Composers and their
+/// World-Ready forms, each setting both attributes. Under a Japanese composer, which is always
+/// World-Ready (`ParaProps::is_world_ready`), its kind's two. Each: (label, selected, attributes).
+pub(crate) fn composer_entries(composer: &Value, world_ready: &Value) -> Vec<(&'static str, bool, Value)> {
+    let (single, [paragraph, single_line]) = composer_choice(composer.as_str());
+    let known = !composer.is_null();
+    if composer.as_str().is_some_and(|c| c.starts_with("japanese")) {
+        return vec![
+            ("Paragraph Composer", known && !single, json!({"composer": paragraph})),
+            ("Single-line Composer", known && single, json!({"composer": single_line})),
+        ];
+    }
+    let ready = world_ready.as_bool();
+    let entry = |label, is_single: bool, is_ready: bool| {
+        let selected = known && single == is_single && ready == Some(is_ready);
+        (label, selected, json!({"composer": if is_single { single_line } else { paragraph }, "worldReady": is_ready}))
+    };
+    vec![
+        entry("Paragraph Composer", false, false),
+        entry("Single-line Composer", true, false),
+        entry("World-Ready Paragraph Composer", false, true),
+        entry("World-Ready Single-line Composer", true, true),
+    ]
+}
+
 /// Whether `composer` (a paragraph's `composer` attribute) is a single-line composer, and the
 /// paragraph and single-line composers of its kind (Japanese or not), for the composer choice.
-pub(crate) fn composer_choice(composer: Option<&str>) -> (bool, [&'static str; 2]) {
+fn composer_choice(composer: Option<&str>) -> (bool, [&'static str; 2]) {
     let single = matches!(composer, Some("singleLine" | "japaneseSingleLine"));
     let kind = if composer.is_some_and(|c| c.starts_with("japanese")) { ["japanese", "japaneseSingleLine"] } else { ["paragraph", "singleLine"] };
     (single, kind)
@@ -247,12 +272,38 @@ pub(crate) fn para_field_min(key: &str) -> f64 {
     if matches!(key, "firstLineIndent" | "lastLineIndent") { -10_000.0 } else { 0.0 }
 }
 
+/// The paragraph attributes a drop cap field sets to `v`: lines set while the paragraphs have no drop cap
+/// characters (`no_chars`) also set one character, as lines alone set no drop cap.
+pub(crate) fn drop_cap_attrs(key: &str, v: u64, no_chars: bool) -> Value {
+    if key == "dropCapLines" && v > 0 && no_chars { json!({key: v, "dropCapChars": 1}) } else { json!({key: v}) }
+}
+
+/// What is announced when setting Lines also set the Characters: the field changes away from the focus.
+pub(crate) const DROP_CAP_CHARS_SET: &str = "Characters set to 1";
+
+/// Sets a drop cap field of the selected paragraphs to `v` through `type.para`; when that also sets Characters, says so
+/// through the live region.
+pub(crate) fn set_drop_cap(app: &mut DesignApp, ctx: &egui::Context, key: &str, v: u64) {
+    let attrs = drop_cap_attrs(key, v, no_drop_cap_chars(app));
+    let with_chars = key != "dropCapChars" && attrs.get("dropCapChars").is_some();
+    if app.run("type.para", json!({"attrs": attrs})).is_ok() && with_chars {
+        let message = crate::i18n::tr(&app.ui.language, DROP_CAP_CHARS_SET).to_string();
+        craft_ui_widgets::contract::announce(ctx, message, craft_ui_widgets::contract::Politeness::Polite);
+    }
+}
+
+/// Whether no selected paragraph has drop cap characters.
+pub(crate) fn no_drop_cap_chars(app: &DesignApp) -> bool {
+    app.session.selection_paras_all(|p| p.drop_cap_chars == 0)
+}
+
 /// The Character and Paragraph panels on the craft UI framework: every control a framework component over the engine commands.
 mod framework {
     use super::{
         Align, DIGIT_OPTIONS, DesignApp, FIELD_H, GRID_BUTTONS, PANEL_FIELD_W, PARA_ALIGNS, PARA_DECORATIONS, PARA_ROWS, ParagraphAction,
         SAME_STYLE_SPACING, Ui, Value, axis_step, block, caption_width, digit_label, direction_attrs, direction_icon, full_width, json,
-        para_field_min, paragraph_menu_rows, run_paragraph_action, show_typography_panel, sub, text_attrs, units, usable_axes, variable_font_style,
+        para_field_min, paragraph_menu_rows, run_paragraph_action, set_drop_cap, show_typography_panel, sub, text_attrs, units, usable_axes,
+        variable_font_style,
     };
     use crate::framework_transform::{
         Artwork, Letters, MenuRow, Number, Quantity, caption, check, choice, font_style_select, icon_button, icon_number, icon_toggle,
@@ -591,9 +642,9 @@ mod framework {
             .show_at(ui, sub(b, fw - 20.0, 0.0, 20.0, 21.0));
         paragraph_menu(app, ui, &opener, &p);
         // Paragraph Direction, right after alignment, under Show Right-to-Left Features or for a right-to-left
-        // paragraph (the panel menu has it either way).
+        // paragraph or one with right-to-left text (the panel menu has it either way).
         let rtl = p["direction"] == "rightToLeft";
-        if crate::show_rtl_control(app, rtl) {
+        if crate::show_rtl_control(app, rtl || a["rightToLeftText"] == true) {
             let b = block(ui, 21.0);
             for (i, (on, dir)) in [(!rtl, "leftToRight"), (rtl, "rightToLeft")].into_iter().enumerate() {
                 let (icon, tip) = direction_icon(dir);
@@ -644,7 +695,8 @@ mod framework {
             let label = tr(tip);
             let n = Number::new(&label, p[key].as_f64(), Quantity::Plain { decimals: 0 }).range(0.0, max as f64);
             if let Some(Some(v)) = icon_number(ui, icon_at, field_at, id, artwork, n) {
-                let _ = app.run("type.para", json!({"attrs": {key: (v.max(0.0) as u64).min(max as u64)}}));
+                let v = (v.max(0.0) as u64).min(max as u64);
+                set_drop_cap(app, ui.ctx(), key, v);
             }
         }
         // Shading and Border: on or off at the left; at the right the Paragraph Borders and Shading dialog on its tab

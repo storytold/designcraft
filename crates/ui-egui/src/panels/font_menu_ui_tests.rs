@@ -243,10 +243,12 @@ fn font_popups_stay_bounded_and_anchored_to_each_text_selection_field() {
         click_at(&mut h, at.center());
         h.run_steps(4);
         let input = h.get_by(|n| n.role() == egui::accesskit::Role::TextInput && n.is_focused()).rect();
+        assert!(h.query_by_label("Search fonts").is_some(), "the open picker exposes its search field");
         geometry.push((at, input));
         h.key_press(egui::Key::Escape);
         h.run_steps(4);
-        assert!(!h.ctx.text_edit_focused(), "Escape closes the font picker");
+        assert!(h.query_by_label("Search fonts").is_none(), "Escape removes the font picker search field");
+        assert!(!h.ctx.text_edit_focused(), "Escape leaves no text edit focused");
     }
     for (at, input) in &geometry {
         assert!(input.width() >= 350.0 && input.width() <= 600.0, "the search fits a main-sized dropdown: {geometry:?}");
@@ -347,7 +349,13 @@ fn rows_shown(h: &Harness<'static, Window>, search: egui::Rect) -> (usize, f32) 
         .filter(|r| r.min.y > search.min.y)
         .min_by(|a, b| a.min.y.total_cmp(&b.min.y));
     let rows: Vec<egui::Rect> = match list {
-        Some(list) => rows.into_iter().filter(|r| r.min.y >= list.min.y - 0.5 && r.max.y <= list.max.y + 0.5).collect(),
+        Some(list) => {
+            let in_list: Vec<egui::Rect> =
+                rows.into_iter().filter(|r| r.height() > 0.0 && r.min.y >= list.min.y - 0.5 && r.max.y <= list.max.y + 0.5).collect();
+            let full = in_list.iter().map(|r| r.height()).fold(0.0_f32, f32::max);
+            // AccessKit clips scrolled-out and partial edge rows into `list`, shrinking their height.
+            in_list.into_iter().filter(|r| r.height() >= full - 0.5).collect()
+        }
         None => rows,
     };
     // How far the menu reaches: a dialog's list ends where its box does (the whole rows in it stop short of that by however far
