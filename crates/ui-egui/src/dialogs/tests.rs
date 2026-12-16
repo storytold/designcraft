@@ -3772,6 +3772,8 @@ fn print_booklet_opened_by_a_script_reads_numbers_in_the_ruler_unit() {
     assert!((w - 595.3).abs() < 0.5 && (h - 841.9).abs() < 0.5, "an A4 sheet in points: {w} x {h}");
     open_print_booklet(&mut app, &json!({"spaceBetween": "10 mm"})).unwrap();
     assert_eq!(app.ui.dialog.as_ref().unwrap().s("spaceBetween"), "10 mm");
+    open_print_booklet(&mut app, &json!({"spaceBetween": "20000 pt"})).unwrap();
+    assert!(print_booklet_params(app.ui.dialog.as_ref().unwrap()).is_err(), "a gap past the engine's cap is refused before the save dialog");
     for gap in [json!(true), json!([1]), json!({})] {
         let e = open_print_booklet(&mut app, &json!({"spaceBetween": gap})).unwrap_err();
         assert!(e.contains("spaceBetween"), "{gap}: {e}");
@@ -3794,6 +3796,13 @@ fn print_booklet_dialog_refuses_a_malformed_paper() {
         let e = app.run("app.printBooklet", p).unwrap_err();
         assert!(e.contains(&key) && app.ui.dialog.is_none(), "{bad}: {e}");
     }
+    for bad in [json!({"paper": "Foolscap"}), json!({"spaceBetween": "wide"}), json!({"path": 42}), json!({"copies": 2}), json!({"colour": true})] {
+        let key = bad.as_object().unwrap().keys().next().unwrap().clone();
+        let e = app.run("app.printBooklet", bad.clone()).unwrap_err();
+        assert!(e.contains(&key) && app.ui.dialog.is_none(), "{bad}: {e}");
+    }
+    let e = app.run("app.printBooklet", json!({"path": "/tmp/zz.pdf", "print": true, "dryRun": true})).unwrap_err();
+    assert!(e.contains("can't be combined"), "{e}");
     app.run("app.printBooklet", json!({"path": null, "type": "twoUp", "orientation": null})).unwrap();
     assert_eq!(app.ui.dialog.as_ref().unwrap().s("type"), "twoUpConsecutive");
     app.run("app.printBooklet", json!({"path": null, "paper": [500, 400]})).unwrap();

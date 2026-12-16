@@ -81,7 +81,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "app.printBooklet",
         "Print Booklet…",
         None,
-        "{path?, type?, spaceBetween?, paper?, orientation?} — printer spreads as PDF, saved or sent to a printer (file.printBooklet's options); without a path, the Print Booklet dialog filled with the options given (Print To: a PDF file, then the save dialog, or a printer)",
+        "{path?, type?, spaceBetween?, paper?, orientation?, print?, printer?, copies?, collate?, duplex?, scaling?, grayscale?, driverOptions?, dryRun?} — printer spreads as PDF, saved or sent to a printer (file.printBooklet's options); with a path, saved there; with print: true, sent to the printer without the dialog (not with a path); otherwise the Print Booklet dialog filled with type, spaceBetween, paper and orientation (Print To: a PDF file, then the save dialog, or a printer)",
     ),
     ("app.qrCode", "Generate QR Code…", None, "{} — the QR Code dialog (object.qrCode does the work)"),
     ("app.userDictionary", "User Dictionary…", None, "{} — hyphenation exceptions (hyphenation.* commands)"),

@@ -7,7 +7,7 @@ pub(super) fn print_booklet(s: &mut Session, p: &Value) -> Result<Value> {
     {
         if booklet_print_requested(p)? {
             let title = s.doc()?.doc.title.clone();
-            crate::cmd::print::build_job(&booklet_job_params(p, false), title, craft_print::backend())?;
+            crate::cmd::print::build_job("file.printBooklet", &booklet_job_params(p, false), title, craft_print::backend())?;
             return Err(bad("file.printBooklet", "printing isn't available on the web: export a PDF and print it"));
         }
         print_booklet_with(s, p)
@@ -82,35 +82,48 @@ fn print_booklet_impl(s: &mut Session, p: &Value, #[cfg(not(target_arch = "wasm3
         return Err(bad(ID, "`spaceBetween` is at most 14400 pt"));
     }
     let paper = booklet_paper(p, &st.doc)?;
+    let mut notes = Vec::new();
+    let has = |key: &str| !matches!(p.get(key), None | Some(Value::Null));
+    if paper.is_none() && has("orientation") {
+        notes.push("`orientation` has no effect without `paper`: the sheet is the printer spread's own size".to_string());
+    }
     #[cfg(not(target_arch = "wasm32"))]
-    let job = if print {
+    let (job, dry_run) = if print {
+        let dry_run = crate::cmd::print::bool_opt(ID, p, "dryRun", false)?;
         let landscape = paper.map_or_else(|| booklet_spread_is_landscape(&st.doc, space_between), |(w, h)| w > h);
-        Some(crate::cmd::print::build_job(&booklet_job_params(p, landscape), st.doc.title.clone(), craft_print::backend())?)
+        let job = crate::cmd::print::build_job(ID, &booklet_job_params(p, landscape), st.doc.title.clone(), craft_print::backend())?;
+        // The job has no paper field: the printer feeds its own paper, whatever size the sheets are.
+        if paper.is_some() {
+            notes.push(
+                "the print job can't choose the paper: the printer uses its own paper setting, so set the same paper size on the printer".to_string(),
+            );
+        }
+        (Some(job), dry_run)
     } else {
-        None
+        (None, false)
     };
     let opts = designcraft_pdf::BookletOptions { kind, space_between, title: None, paper };
     let r = designcraft_pdf::export_booklet(&crate::cmd::interchange::with_pdf_boxes(&st.doc), &s.cache, &opts)
         .map_err(|e| EngineError::Other(e.to_string()))?;
+    let mut warnings = r.warnings.clone();
+    warnings.extend(notes);
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(job) = job {
         let command = craft_print::command_preview(&job).map_err(|e| bad(ID, e.to_string()))?;
-        if !p.get("dryRun").and_then(Value::as_bool).unwrap_or(false)
-            && let Some(submit) = submit
-        {
+        if !dry_run && let Some(submit) = submit {
             submit(&r.bytes, &job).map_err(|e| bad(ID, e.to_string()))?;
         }
         return Ok(
-            json!({"printer": job.printer, "copies": job.copies, "sheets": r.pages, "bytes": r.bytes.len(), "command": command, "warnings": r.warnings}),
+            json!({"printer": job.printer, "copies": job.copies, "sheets": r.pages, "bytes": r.bytes.len(), "command": command, "warnings": warnings}),
         );
     }
     match str_param(p, "path") {
         Some(path) => {
             #[cfg(not(target_arch = "wasm32"))]
             crate::io::write_file(path, &r.bytes).map_err(EngineError::Other)?;
-            Ok(json!({"path": path, "bytes": r.bytes.len(), "sheets": r.pages, "warnings": r.warnings}))
+            Ok(json!({"path": path, "bytes": r.bytes.len(), "sheets": r.pages, "warnings": warnings}))
         }
-        None => Ok(json!({"base64": crate::cmd::file::base64_encode(&r.bytes), "bytes": r.bytes.len(), "sheets": r.pages, "warnings": r.warnings})),
+        None => Ok(json!({"base64": crate::cmd::file::base64_encode(&r.bytes), "bytes": r.bytes.len(), "sheets": r.pages, "warnings": warnings})),
     }
 }
 
@@ -682,6 +695,19 @@ mod booklet_tests {
         assert_eq!(jobs[0].1.duplex, Some(craft_print::Duplex::Off));
         let (r, jobs) = print(&mut s, json!({"print": true, "dryRun": true}));
         assert!(jobs.is_empty() && r.unwrap()["command"].is_array(), "a dry run submits nothing");
+        for dry in [json!("true"), json!(1)] {
+            let (r, jobs) = print(&mut s, json!({"print": true, "dryRun": dry}));
+            assert!(r.is_err() && jobs.is_empty(), "a dryRun that isn't a boolean is refused, not read as false");
+        }
+        let (r, _) = print(&mut s, json!({"print": true, "dryRun": true, "duplex": "sideways"}));
+        let e = r.unwrap_err().to_string();
+        assert!(e.contains("file.printBooklet") && e.contains("auto"), "{e}");
+        let (r, _) = print(&mut s, json!({"print": true, "dryRun": true, "paper": "A4"}));
+        let warned =
+            |r: &serde_json::Value, what: &str| r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|w| w.contains(what)));
+        assert!(warned(&r.unwrap(), "paper"), "a paper size can't be sent to the printer");
+        let (r, _) = print(&mut s, json!({"orientation": "portrait"}));
+        assert!(warned(&r.unwrap(), "orientation"), "an orientation without a paper is said to do nothing");
         let (r, jobs) = print(&mut s, json!({"print": true, "path": "/tmp/x.pdf"}));
         assert!(r.is_err() && jobs.is_empty(), "print and path don't combine");
         let (r, jobs) = print(&mut s, json!({"print": true, "path": 42}));

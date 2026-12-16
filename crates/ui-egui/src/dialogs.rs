@@ -1679,7 +1679,8 @@ pub fn open_print_booklet(app: &mut DesignApp, p: &Value) -> Result<(), String> 
     match p.get("spaceBetween") {
         None | Some(Value::Null) => {}
         Some(Value::Number(gap)) => fields["spaceBetween"] = json!(format!("{} pt", gap.as_f64().unwrap_or(0.0))),
-        Some(Value::String(gap)) => fields["spaceBetween"] = json!(gap),
+        // A text is the dialog's field as typed: a measure ("10 mm"), or empty for none.
+        Some(Value::String(gap)) if gap.trim().is_empty() || parse_measure(gap, doc_unit(app)).is_ok() => fields["spaceBetween"] = json!(gap),
         Some(v) => return Err(format!("`spaceBetween`: a measure, not {v}")),
     }
     match p.get("paper") {
@@ -1694,8 +1695,10 @@ pub fn open_print_booklet(app: &mut DesignApp, p: &Value) -> Result<(), String> 
                 fields["paper"] = json!("custom");
                 fields["paperWidth"] = json!(pt(preset.width));
                 fields["paperHeight"] = json!(pt(preset.height));
+            } else if let Some(offered) = offered {
+                fields["paper"] = json!(offered);
             } else {
-                fields["paper"] = json!(offered.map_or(name.as_str(), |p| *p));
+                return Err(format!("`paper`: no paper size `{name}`"));
             }
         }
         Some(Value::Array(wh)) if wh.len() == 2 && wh.iter().all(Value::is_number) => {
@@ -1774,7 +1777,10 @@ const BOOKLET_PAPERS: &[&str] = &["Letter", "Legal", "Tabloid", "A5", "A4", "A3"
 fn print_booklet_params(d: &Dialog) -> Result<Value, String> {
     let gap = match d.s("spaceBetween").trim() {
         "" => 0.0,
-        _ => d.m("spaceBetween").filter(|g| g.is_finite() && *g >= 0.0).ok_or("Space Between Pages must be a measure of zero or more.")?,
+        _ => d
+            .m("spaceBetween")
+            .filter(|g| g.is_finite() && (0.0..=14_400.0).contains(g))
+            .ok_or("Space Between Pages must be a measure between 0 and 200 in.")?,
     };
     let kind = match d.s("type").as_str() {
         "saddleStitch" => "saddleStitch",

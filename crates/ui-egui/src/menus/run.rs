@@ -21,6 +21,39 @@ pub(crate) fn with_save_extension(path: &str, ext: &str) -> String {
 
 /// Type › Tabs: float the Tabs panel (placed above the selected text frame) or close it. It is a floating window of
 /// the docking layout that never docks.
+/// `app.printBooklet`: `file.printBooklet`'s options, with a `path` straight to that file, with
+/// `print` straight to the printer, otherwise through the Print Booklet dialog (which the file's
+/// options fill). The two ways out can't be combined, and an option the route doesn't carry is
+/// refused, not dropped.
+fn print_booklet_route(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    const DIALOG: [&str; 5] = ["path", "type", "spaceBetween", "paper", "orientation"];
+    const PRINT: [&str; 9] = ["print", "printer", "copies", "collate", "duplex", "scaling", "grayscale", "driverOptions", "dryRun"];
+    let keys: Vec<&str> = p.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+    if let Some(k) = keys.iter().find(|k| !DIALOG.contains(k) && !PRINT.contains(k)) {
+        return Err(format!("app.printBooklet: unknown option `{k}`"));
+    }
+    let has_path = match p.get("path") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(_)) => true,
+        Some(v) => return Err(format!("app.printBooklet: `path` must be a string, not {v}")),
+    };
+    let print = match p.get("print") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(v) => return Err(format!("app.printBooklet: `print` must be a boolean, not {v}")),
+    };
+    if print && has_path {
+        return Err("app.printBooklet: `path` and `print` can't be combined".into());
+    }
+    if print {
+        return app.run("file.printBooklet", p.clone());
+    }
+    if let Some(k) = keys.iter().find(|k| PRINT.contains(k) && **k != "print") {
+        return Err(format!("app.printBooklet: `{k}` is for printing: add `print: true`"));
+    }
+    if has_path { export_bytes(app, p, "pdf", "file.printBooklet") } else { crate::dialogs::open_print_booklet(app, p).map(|()| Value::Null) }
+}
+
 fn toggle_tabs_panel(app: &mut DesignApp) {
     if crate::panel_docking::floating_panels(app).iter().any(|p| p == "tabs") {
         if app.ui.hidden_panels != 0 {
@@ -399,9 +432,9 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         "app.exportHtml" => export_bytes(app, p, "html", "file.exportHtml"),
         "app.exportPptx" => export_bytes(app, p, "pptx", "file.exportPptx"),
         "app.exportXml" => export_bytes(app, p, "xml", "file.exportXml"),
-        // From the menu, the Print Booklet options first; with a path, straight to the file.
-        "app.printBooklet" if p.get("path").and_then(Value::as_str).is_some() => export_bytes(app, p, "pdf", "file.printBooklet"),
-        "app.printBooklet" => crate::dialogs::open_print_booklet(app, p).map(|()| Value::Null),
+        // From the menu, the Print Booklet options first; with a path, straight to the file; with
+        // `print`, straight to the printer.
+        "app.printBooklet" => print_booklet_route(app, p),
         "app.menus" => {
             app.ui.dialog = Some(crate::dialogs::Dialog::new("menus", json!({"query": ""})));
             Ok(Value::Null)
