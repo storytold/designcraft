@@ -333,7 +333,7 @@ mod tests {
         app.install_framework(&ctx);
         app.raw_input_hook(&ctx, &mut egui::RawInput::default());
         let mut ready = false;
-        let mut h = Harness::builder().with_context(ctx).with_size(vec2(1280.0, 860.0)).build_ui_state(
+        let mut h = Harness::builder().allow_missing_glyphs().with_context(ctx).with_size(vec2(1280.0, 860.0)).build_ui_state(
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);

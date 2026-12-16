@@ -19,6 +19,7 @@ pub mod about;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod agents;
 pub mod canvas;
+mod canvas_preview;
 pub mod channel;
 pub mod chrome;
 pub mod control;
@@ -26,6 +27,7 @@ pub mod credits;
 pub mod cursors;
 pub mod dialogs;
 pub mod dock;
+mod drag_preview;
 pub mod effects_dialog;
 pub mod export_batch_dialog;
 pub mod i18n;
@@ -375,6 +377,7 @@ pub struct DesignApp {
     /// What the canvas recorded for this pass's IME observation, applied at the end of the pass.
     pub(crate) ime_canvas: Option<canvas::CanvasIme>,
     /// Quit was chosen: close the window on the next frame, as its close button does.
+    native_close_approved: bool,
     quit_requested: bool,
     /// An OS close event deferred while a synthetic gesture or native action is pending.
     close_requested_pending: bool,

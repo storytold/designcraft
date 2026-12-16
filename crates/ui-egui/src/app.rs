@@ -191,6 +191,7 @@ impl DesignApp {
             ime_target: None,
             ime_interrupt: false,
             ime_canvas: None,
+            native_close_approved: false,
             quit_requested: false,
             close_requested_pending: false,
             quit_without_asking: false,

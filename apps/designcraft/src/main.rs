@@ -114,7 +114,9 @@ impl eframe::App for App {
     }
     fn on_exit(&mut self) {
         // A normal exit before the third frame is not a crash.
-        self.startup.presented();
+        if self.app.native_quit_approved() {
+            self.startup.presented();
+        }
         // The one exit path, including macOS Dock Quit (`with_close_requested_on_terminate`).
         nightly_session::finish_once(&self.session, self.unclean_notice_shown);
         if let Err(e) = preserve_documents_on_exit(&mut self.app) {
@@ -122,6 +124,14 @@ impl eframe::App for App {
             eprintln!("designcraft: couldn't preserve documents on exit: {e}");
         }
         save_prefs(&self.app);
+        #[cfg(target_os = "macos")]
+        if self.app.native_quit_approved() {
+            // A normal CloseRequested destroys the window before eframe asks winit to
+            // stop. AppKit can fault in that interval. Finish an approved quit here,
+            // after saving, while graphics errors still return their real result below.
+            let status = finish_native_run(Ok(Ok(())), &self.startup, apple_events::queued(&self.apple_events));
+            exit_macos(status);
+        }
     }
 }
 
@@ -525,6 +535,9 @@ fn main() -> std::process::ExitCode {
     }
     designcraft_engine::cmd::spelling::use_settings_dictionaries(profile::config_dir());
     let mut options = eframe::NativeOptions {
+        // Return actual graphics errors. An approved macOS quit finishes in on_exit,
+        // before AppKit destroys the window; errors retain the existing retry path.
+        run_and_return: true,
         viewport: egui::ViewportBuilder::default()
             .with_title(designcraft_ui_egui::channel::name())
             .with_inner_size([1440.0, 900.0])
@@ -733,11 +746,22 @@ fn main() -> std::process::ExitCode {
     // standard error and the log file, since a Windows start has no console to show it.
     // Documents that arrived after the last frame, for a start again to open too.
     #[cfg(target_os = "macos")]
-    startup.opening(apple_events.queued());
-    // Normally `on_exit` already finished it; a graphics failure or a start without a window
-    // reaches this path instead, and the second call does nothing.
+    let queued = apple_events.queued();
+    #[cfg(not(target_os = "macos"))]
+    let queued = Vec::new();
+    // The exit hook normally recorded this. A graphics failure can reach here without a window.
     nightly_session::finish_once(&exit_session, unclean_notice_shown);
-    match gpu::finish(run, &startup) {
+    let result = finish_native_run(run, &startup, queued);
+    #[cfg(target_os = "macos")]
+    exit_macos(result);
+    #[cfg(not(target_os = "macos"))]
+    result
+}
+
+/// Preserve queued documents and the actual graphics outcome before terminating the host.
+fn finish_native_run(run: Result<eframe::Result, String>, startup: &gpu::Startup, queued: Vec<String>) -> std::process::ExitCode {
+    startup.opening(queued);
+    match gpu::finish(run, startup) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             log::error!("DesignCraft stopped: {e}");
@@ -746,8 +770,22 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn exit_macos(status: std::process::ExitCode) -> ! {
+    log::logger().flush();
+    std::process::exit(if status == std::process::ExitCode::SUCCESS { 0 } else { 1 });
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_run_reports_graphics_errors_instead_of_success() {
+        let startup = super::gpu::Startup::new(None, Vec::new());
+        assert_eq!(super::finish_native_run(Ok(Ok(())), &startup, Vec::new()), std::process::ExitCode::SUCCESS);
+        let error = eframe::Error::Wgpu(eframe::egui_wgpu::WgpuError::CustomNativeAdapterSelectionError("synthetic unavailable adapter".into()));
+        assert_eq!(super::finish_native_run(Ok(Err(error)), &startup, vec!["queued-layout.designcraft".into()]), std::process::ExitCode::FAILURE);
+    }
+
     #[test]
     fn an_unreadable_ui_json_is_kept_beside_it() {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
