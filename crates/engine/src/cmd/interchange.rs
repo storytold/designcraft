@@ -200,6 +200,12 @@ fn with_pdf_layer_variants(doc: &Document, embed: bool) -> Result<Option<Documen
     Ok(Some(out))
 }
 
+/// The largest linked file a throwaway import ([`import_idml_confined`]) reads. It keeps every graphic
+/// embedded, and a Book panel repaint imports each chapter this way, so the bound is lower than
+/// [`designcraft_doc::asset_data::MAX_LINKED_BYTES`], which only a document that links its files may use (#4038).
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_THROWAWAY_LINK_BYTES: u64 = 256 * 1024 * 1024;
+
 /// [`designcraft_idml::import_idml`] with the linked images read through [`crate::io`] from
 /// beside `package` (the package's file, if it has one), so the automation read root applies to
 /// the paths the package names, and its PDF crops resolved. The graphics read stay embedded: the
@@ -209,7 +215,7 @@ pub(crate) fn import_idml_confined(bytes: &[u8], package: Option<&std::path::Pat
     let read = |link: &str| -> Option<Vec<u8>> {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            read_packaged_link(link, package, designcraft_doc::asset_data::MAX_LINKED_BYTES).map(|(_, data, _)| data)
+            read_packaged_link(link, package, MAX_THROWAWAY_LINK_BYTES).map(|(_, data, _)| data)
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -1274,6 +1280,19 @@ mod tests {
         let confined_asset = confined.assets.values().next().unwrap();
         assert_eq!(confined_asset.storage, designcraft_doc::Storage::Embedded);
         assert_eq!(confined_asset.data.embedded_bytes().map(|b| b.as_slice()), Some(png.as_slice()));
+
+        // A file over the throwaway limit stays unembedded: a Book repaint imports every chapter this way (#4038).
+        let big = dir.join("Links").join("big.png");
+        let mut file = std::fs::File::create(&big).unwrap();
+        std::io::Write::write_all(&mut file, &png).unwrap();
+        file.set_len(MAX_THROWAWAY_LINK_BYTES + 1).unwrap();
+        drop(file);
+        let (big_idml, _) = linked_idml("/original-computer/project/big.png", false).unwrap();
+        let big_confined = import_idml_confined(&big_idml, Some(&package)).unwrap();
+        let big_asset = big_confined.assets.values().next().unwrap();
+        assert_eq!(big_asset.storage, designcraft_doc::Storage::Embedded);
+        assert!(big_asset.data.is_empty());
+        std::fs::remove_file(&big).unwrap();
 
         // Over a small injected cap: `read_packaged_link` refuses via metadata without reading.
         assert!(read_packaged_link("Links/logo.png", Some(&package), (png.len() - 1) as u64).is_none());
