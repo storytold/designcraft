@@ -160,7 +160,8 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
                 // The destination is greyed out without a conversion.
                 let converting = d.s("colorConversion") != "none" && !d.s("colorConversion").is_empty();
                 field(ui, &tr("Destination:"), "destination", |ui| {
-                    // The working CMYK once, first; then the other CMYK profiles the colour settings know.
+                    // The working CMYK once, first; then the other CMYK profiles the colour settings know, and
+                    // sRGB for files read on screen.
                     let working_cmyk = designcraft_color::cms::active_settings().cmyk;
                     let working = format!("{} ({working_cmyk})", tr("Working CMYK"));
                     let destinations: Vec<(String, String)> = std::iter::once((String::new(), working))
@@ -170,6 +171,7 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
                                 .filter(|p| p.kind == designcraft_color::cms::ProfileKind::Cmyk && p.name != working_cmyk)
                                 .map(|p| (p.name.clone(), p.name)),
                         )
+                        .chain(std::iter::once((designcraft_color::cms::SRGB.to_owned(), designcraft_color::cms::SRGB.to_owned())))
                         .collect();
                     select(ui, d, "destination", &tr("Destination:"), &destinations, converting);
                 });

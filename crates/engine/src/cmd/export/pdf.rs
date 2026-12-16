@@ -105,7 +105,9 @@ fn compression_param(id: &str, p: &Value, legacy_jpeg: bool) -> Result<Compressi
 /// The `output` parameter (Output), craft-pdf's settings model: `conversion` and `destination`;
 /// the other keys are refused unless left at their defaults (see `designcraft_pdf::check_output`).
 /// The destination is a CMYK profile the colour settings already know (built in, or loaded with
-/// `color.loadProfile`): reading the options loads nothing.
+/// `color.loadProfile`), or sRGB, which writes every colour as RGB and no CMYK profile (placed
+/// PDF and SVG content keeps its own colours, and any CMYK profile they need): reading the
+/// options loads nothing.
 fn output_param(id: &str, p: &Value) -> Result<OutputSettings> {
     let v = match p.get("output") {
         None | Some(Value::Null) => return Ok(OutputSettings::default()),
@@ -115,13 +117,15 @@ fn output_param(id: &str, p: &Value) -> Result<OutputSettings> {
     let mut output: OutputSettings = settings_object(id, "output", &v)?;
     designcraft_pdf::check_output(&output).map_err(|e| bad(id, e.to_string()))?;
     let destination = output.destination.trim();
-    if !destination.is_empty() && destination != designcraft_pdf::DOCUMENT_CMYK {
+    if !destination.is_empty() && destination != designcraft_pdf::DOCUMENT_CMYK && destination != designcraft_color::cms::SRGB {
         let known =
             designcraft_color::cms::profiles().into_iter().any(|i| i.kind == designcraft_color::cms::ProfileKind::Cmyk && i.name == destination);
         if !known {
             return Err(bad(
                 id,
-                format!("`output.destination` `{destination}` is not a CMYK profile the colour settings know (load it with color.loadProfile first)"),
+                format!(
+                    "`output.destination` `{destination}` is not sRGB or a CMYK profile the colour settings know (load it with color.loadProfile first)"
+                ),
             ));
         }
     }
@@ -355,7 +359,9 @@ pub(crate) fn print_pdf(
     let spreads = designcraft_pdf::sheet_spreads(doc, opts);
     let blended: Vec<bool> = spreads.iter().map(|si| doc.spreads.get(*si).is_some_and(|sp| sp.items.iter().any(|it| transparent(it)))).collect();
     if !designcraft_pdf::print_color(doc, opts) && blended.iter().any(|b| *b) {
-        match designcraft_pdf::add_blend_space(&r.bytes, &blended, doc.settings.blend_space == designcraft_doc::BlendSpace::Cmyk) {
+        // An RGB export (PDF/A, sRGB Output) blends in RGB whatever the document's blend space.
+        let cmyk = doc.settings.blend_space == designcraft_doc::BlendSpace::Cmyk && !designcraft_pdf::rgb_output(opts);
+        match designcraft_pdf::add_blend_space(&r.bytes, &blended, cmyk) {
             Some(b) => r.bytes = b,
             None => r.warnings.push("the transparency blend space couldn't be set".into()),
         }
@@ -615,6 +621,26 @@ mod print_group_tests {
         s.execute("file.new", &json!({})).unwrap();
         s.execute("file.place", &json!({"base64": base64_encode(pdf), "name": "logo.pdf", "x": 72, "y": 72})).unwrap();
         s
+    }
+
+    /// RGB exports (Output into sRGB, PDF/A) blend in RGB, also in a document that blends in CMYK.
+    #[test]
+    fn rgb_exports_blend_in_rgb() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("edit.transparencyBlendSpace", &json!({"space": "cmyk"})).unwrap();
+        s.execute("frame.create", &json!({"rect": [10, 10, 90, 40]})).unwrap();
+        s.execute("object.fill", &json!({"swatch": "[Black]"})).unwrap();
+        s.execute("object.opacity", &json!({"opacity": 0.5})).unwrap();
+        let groups = |s: &mut Session, p: serde_json::Value| {
+            let r = s.execute("file.exportPdf", &p).unwrap();
+            let t = String::from_utf8_lossy(&base64_decode(r["base64"].as_str().unwrap())).into_owned();
+            (t.contains("/S/Transparency/CS/DeviceCMYK"), t.contains("/S/Transparency/CS/DeviceRGB"))
+        };
+        assert!(groups(&mut s, json!({})).0, "print output blends in CMYK");
+        let srgb = json!({"output": {"conversion": "destination", "destination": designcraft_color::cms::SRGB}});
+        assert_eq!(groups(&mut s, srgb), (false, true), "sRGB: (CMYK group, RGB group)");
+        assert_eq!(groups(&mut s, json!({"standard": "a2b"})), (false, true), "PDF/A: (CMYK group, RGB group)");
     }
 
     /// A placed PDF's transparency group blends in CMYK in a print document and in RGB in a
@@ -1161,13 +1187,15 @@ mod output_option_tests {
         // Spaces around a name are not part of it.
         let o = options(&json!({"output": {"conversion": "destination", "destination": format!(" {generic} ")}}), 1).unwrap();
         assert_eq!(o.output.destination, generic);
+        let srgb = designcraft_color::cms::SRGB;
+        let o = options(&json!({"output": {"conversion": "destination", "destination": srgb}}), 1).unwrap();
+        assert_eq!(o.output, output(ColorConversion::Destination, srgb));
         for bad in [
             json!({"destination": "Some CMYK profile that isn't loaded"}),
             json!({"conversion": "rgb"}),
             json!({"conversion": 1}),
             json!({"colorConversion": "destination"}),
             json!({"destination": "/tmp/some.icc"}),
-            json!({"destination": designcraft_color::cms::SRGB}),
             json!("destination"),
         ] {
             assert!(options(&json!({"output": bad}), 1).is_err(), "{bad}");

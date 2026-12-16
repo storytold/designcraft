@@ -924,6 +924,7 @@ mod image_content_cache_tests {
             fonts: HashMap::new(),
             reverse_cmaps: HashMap::new(),
             rgb_only: false,
+            srgb: false,
             to_cmyk: None,
             x1a_process: None,
             tags: Vec::new(),

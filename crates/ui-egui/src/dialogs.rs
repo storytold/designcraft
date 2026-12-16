@@ -1672,8 +1672,10 @@ pub fn open_pdf_export(app: &mut DesignApp) {
         // in an earlier session) falls back to the working CMYK rather than failing the export;
         // so does the working CMYK named, which the menu lists once, as the working CMYK.
         let destination = app.ui.pdf_export.destination.trim();
-        let loaded =
-            || designcraft_color::cms::profiles().iter().any(|p| p.kind == designcraft_color::cms::ProfileKind::Cmyk && p.name == destination);
+        let loaded = || {
+            destination == designcraft_color::cms::SRGB
+                || designcraft_color::cms::profiles().iter().any(|p| p.kind == designcraft_color::cms::ProfileKind::Cmyk && p.name == destination)
+        };
         if !destination.is_empty() && (destination == designcraft_color::cms::active_settings().cmyk || !loaded()) {
             m.insert("destination".into(), json!(""));
             if destination != designcraft_color::cms::active_settings().cmyk {
@@ -2140,6 +2142,8 @@ pub(crate) fn fill_legacy_pdf_compression(pdf: &mut Map<String, Value>) -> bool 
 
 /// Apply a preset's dependent fields. Every preset keeps live transparency (`flatten = ""`)
 /// except `"PDF/X-1a:2003"` (High Resolution); `"Custom"` (and any unknown value) changes nothing.
+/// Screen and Email converts every colour to sRGB, so the file carries no CMYK profile; the other
+/// presets turn that conversion off and leave a CMYK conversion as it is.
 fn apply_pdf_preset(d: &mut Dialog, preset: &str) {
     let (standard, crop, bleed, page_info, flatten) = match preset {
         "Desktop Printing" => ("none", false, false, false, ""),
@@ -2156,6 +2160,14 @@ fn apply_pdf_preset(d: &mut Dialog, preset: &str) {
     d.fields.insert("marksBleed".into(), json!(bleed));
     d.fields.insert("marksPageInfo".into(), json!(page_info));
     d.fields.insert("flatten".into(), json!(flatten));
+    let srgb = designcraft_color::cms::SRGB;
+    if preset == "Screen and Email" {
+        d.fields.insert("colorConversion".into(), json!("destination"));
+        d.fields.insert("destination".into(), json!(srgb));
+    } else if d.s("destination").trim() == srgb {
+        d.fields.insert("colorConversion".into(), json!("none"));
+        d.fields.insert("destination".into(), json!(""));
+    }
 }
 
 /// The first frame Text Frame Options changes: the first selected item, the frame that shows the

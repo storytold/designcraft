@@ -147,9 +147,9 @@ pub(crate) fn mark_start(opts: &PdfOptions, bleed: [f64; 4]) -> f64 {
 /// Whether an export is CMYK print output: transparency blends in CMYK, in the document's CMYK
 /// working space or the Output destination when converting (which PDF/X also carries as its
 /// output intent). True when the document blends in CMYK, in PDF/X, and with an Output colour
-/// conversion; PDF/A exports are RGB.
+/// conversion to CMYK; RGB exports ([`crate::rgb_output`]: PDF/A, sRGB Output) are not.
 pub fn print_color(doc: &Document, opts: &PdfOptions) -> bool {
-    opts.standard != Standard::PdfA2b
+    !crate::rgb_output(opts)
         && (doc.settings.blend_space == designcraft_doc::BlendSpace::Cmyk
             || opts.standard.is_pdfx()
             || opts.output.conversion != crate::ColorConversion::None)
@@ -226,13 +226,21 @@ fn export_with_form_fields(
     };
     let configuration = write::configuration(version, archival)?;
     let mut warnings = Vec::new();
-    // Output: colour conversion to a CMYK destination; PDF/A stays RGB.
+    // Output: colour conversion to a CMYK destination; PDF/A stays RGB. Into sRGB the export
+    // writes RGB only (`rgb_only`), which PDF/X can't be.
+    let srgb = crate::srgb_destination(&opts.output);
     let to_cmyk = match opts.standard {
-        Standard::PdfA2b if opts.output.conversion != crate::ColorConversion::None => {
+        Standard::PdfA2b if opts.output.conversion != crate::ColorConversion::None && !srgb => {
             warnings.push("PDF/A: Output colour conversion was left out (PDF/A exports are RGB)".to_string());
             None
         }
         Standard::PdfA2b => None,
+        s if srgb => {
+            if s.is_pdfx() {
+                warnings.push(format!("{}: the sRGB destination was left out (PDF/X output is CMYK)", s.label()));
+            }
+            None
+        }
         _ => crate::color_out::CmykConverter::with_source(&opts.output, std::sync::Arc::new(cms.clone()))?,
     };
     let mut x1a_process = None;
@@ -302,7 +310,8 @@ fn export_with_form_fields(
         svgs: HashMap::new(),
         fonts: HashMap::new(),
         reverse_cmaps: HashMap::new(),
-        rgb_only: archival.is_some(),
+        rgb_only: crate::rgb_output(opts),
+        srgb: srgb && crate::rgb_output(opts),
         to_cmyk,
         x1a_process,
         tags: Vec::new(),
@@ -315,7 +324,7 @@ fn export_with_form_fields(
     };
     let views: Vec<(usize, Rect)> = sheets.iter().map(|sh| (sh.spread, sh.bleed)).collect();
     ex.placed_widths = ex.placed_widths_on(&views);
-    if ex.rgb_only {
+    if archival.is_some() {
         ex.warn("PDF/A: CMYK colours were converted to RGB (no CMYK output intent profile is available yet)");
     }
     if let Some(o) = crate::links::outline(doc, &sheets) {

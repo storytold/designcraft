@@ -430,6 +430,28 @@ fn export_pdf_compression_of_earlier_settings_is_migrated() {
     assert_eq!(pdf.mono_ppi.as_str(), "1200");
 }
 
+/// Screen and Email settings saved before the preset converted to sRGB take its conversion, also
+/// over a CMYK conversion the preset used to leave as it was; Custom settings keep theirs.
+#[test]
+fn saved_screen_and_email_settings_convert_to_srgb() {
+    for old in [json!("none"), json!({"conversion": "preserveNumbers", "destination": designcraft_color::cms::GENERIC_CMYK})] {
+        let saved = match &old {
+            serde_json::Value::String(c) => json!({ "preset": "Screen and Email", "colorConversion": c }),
+            o => json!({ "preset": "Screen and Email", "colorConversion": o["conversion"], "destination": o["destination"] }),
+        };
+        let pdf = read_pdf_export(saved);
+        assert_eq!((pdf.color_conversion.as_str(), pdf.destination.as_str()), ("destination", designcraft_color::cms::SRGB), "{old}");
+    }
+    // The legacy `compressImages` marks the settings Custom, but the file named the preset.
+    let pdf = read_pdf_export(json!({ "preset": "Screen and Email", "compressImages": true }));
+    assert_eq!(
+        (pdf.preset.as_str(), pdf.color_conversion.as_str(), pdf.destination.as_str()),
+        ("Custom", "destination", designcraft_color::cms::SRGB)
+    );
+    let pdf = read_pdf_export(json!({ "preset": "Custom", "colorConversion": "none" }));
+    assert_eq!(pdf.color_conversion, "none");
+}
+
 /// A named preset whose values the legacy `compressImages` changes is migrated as Custom, so picking the preset again
 /// visibly changes the settings; without the flag the preset keeps its name.
 #[test]
