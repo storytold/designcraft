@@ -46,7 +46,7 @@ craft-opc = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e
 craft-pptx = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264", version = "=0.1.0" }
 # Shared keyboard bindings: chords, overrides, conflicts, key matching. On the next pin, so the framework's Keyboard
 # Shortcuts dialog (craft-menu) edits the same `Keymap` type the app dispatches from.
-craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264", version = "=0.1.0", features = ["egui"] }
+craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264", version = "=0.1.0" }
 craft-menu = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264" }
 # Separations, ink coverage and the ink manager; same revision as craft-pdf and the krilla patch.
 craft-prepress = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264", version = "=0.1.0", features = ["flatten"] }
