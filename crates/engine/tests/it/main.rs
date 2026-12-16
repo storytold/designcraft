@@ -30,6 +30,7 @@ mod save_readability;
 #[cfg(not(target_arch = "wasm32"))]
 mod save_state_atomicity;
 mod stroke_tint_range;
+mod table_fit_frame;
 mod text_decorations;
 mod text_frame_options_enabled;
 mod text_insert_memory;

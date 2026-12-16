@@ -182,8 +182,12 @@ mod framework {
         }
     }
 
-    fn check(ui: &mut Ui, identity: Identity, key: &str, label: String, value: bool) -> Option<bool> {
-        Checkbox::new(Bind::given(value)).id_salt(("table-option", identity, key)).label(label).show(ui).events.committed().copied()
+    fn check(ui: &mut Ui, identity: Identity, key: &str, label: String, value: bool, tooltip: Option<String>) -> Option<bool> {
+        let mut check = Checkbox::new(Bind::given(value)).id_salt(("table-option", identity, key)).label(label);
+        if let Some(tooltip) = tooltip {
+            check = check.tooltip(tooltip);
+        }
+        check.show(ui).events.committed().copied()
     }
 
     /// A whole number (rows, columns, header and footer rows), committed with Enter or when the field is left.
@@ -421,13 +425,18 @@ mod framework {
                 });
             }
             let alt = !info["options"]["altRows"].is_null();
-            if let Some(on) = check(ui, identity, "alternating-rows", tr("Alternating Row Fills"), alt) {
+            if let Some(on) = check(ui, identity, "alternating-rows", tr("Alternating Row Fills"), alt, None) {
                 let v = if on { json!({"first": 1, "firstColor": "[Black]", "firstTint": 0.1, "next": 1, "nextColor": "[None]"}) } else { Value::Null };
                 run("table.options", json!({"altRows": v}), false);
             }
             let repeat = info["options"]["repeatHeader"].as_bool().unwrap_or(true);
-            if let Some(on) = check(ui, identity, "repeat-header", tr("Repeat Header Rows"), repeat) {
+            if let Some(on) = check(ui, identity, "repeat-header", tr("Repeat Header Rows"), repeat, None) {
                 run("table.options", json!({"repeatHeader": on}), false);
+            }
+            let fit = info["options"]["fitToFrame"].as_bool().unwrap_or(false);
+            let tip = tr("Columns scale in proportion to fill the text column and follow its width when the frame is resized.");
+            if let Some(on) = check(ui, identity, "fit-to-frame", tr("Fit to Frame Width"), fit, Some(tip)) {
+                run("table.options", json!({"fitToFrame": on}), false);
             }
             Row::new().id_salt("header-footer").wrap(true).show(ui, |ui, _| {
                 for (label, key, option) in [("Header Rows", "header-rows", "headerRows"), ("Footer Rows", "footer-rows", "footerRows")] {
@@ -796,6 +805,20 @@ mod installed_action_tests {
         assert_eq!(calls(&h, journal, "table.options").len(), 1);
         undo_once(&mut h);
         assert_eq!(table(&h.state().app, &made).options.repeat_header, repeat);
+    }
+
+    #[test]
+    fn fit_to_frame_width_checkbox_turns_the_option_on_and_off() {
+        let (app, made) = table_app();
+        let mut h = harness(app);
+        let undo = undo_len(&h);
+        assert!(!table(&h.state().app, &made).options.fit_to_frame);
+        click(&mut h, "Checkbox", "Fit to Frame Width");
+        assert!(table(&h.state().app, &made).options.fit_to_frame);
+        assert_eq!(undo_len(&h), undo + 1);
+        tab_to(&mut h, "Checkbox", "Fit to Frame Width");
+        key(&mut h, Key::Space);
+        assert!(!table(&h.state().app, &made).options.fit_to_frame);
     }
 
     #[test]

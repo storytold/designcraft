@@ -1,9 +1,9 @@
 //! Table layout: a table anchored in a story is laid out at its anchor paragraph.
 //!
-//! Column widths are kept (a table wider than the text column runs past it); each cell's story is composed into its
-//! cell (insets applied) with the regular composer; a row is as tall as its tallest single-row
-//! cell (or its fixed height); rows that don't fit continue in the next column / frame, repeating
-//! header (and footer) rows. Rows tied together by row spans never split.
+//! Column widths are kept (a table wider than the text column runs past it), or scaled to fill the text column with
+//! Fit to Frame Width; each cell's story is composed into its cell (insets applied) with the regular composer; a row
+//! is as tall as its tallest single-row cell (or its fixed height); rows that don't fit continue in the next column /
+//! frame, repeating header (and footer) rows. Rows tied together by row spans never split.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -374,9 +374,9 @@ pub(crate) fn place_table(
     let col_rect = |cur: &Cursor| cur.clip(cols[cur.fi][cur.col.min(cols[cur.fi].len() - 1)]);
     let mut col = col_rect(cur);
     // Column widths as set: a table wider than the measure runs past the frame's edge, as in
-    // InDesign (it isn't overset and doesn't shrink).
+    // InDesign (it isn't overset and doesn't shrink), unless it fits its frame's width.
     let avail = (col.width() - pp.left_indent - pp.right_indent).max(1.0);
-    let widths: Vec<f64> = table.columns.iter().map(|c| c.width).collect();
+    let widths = table.drawn_widths(avail);
     let total_w: f64 = widths.iter().sum();
     let align_off = match pp.align {
         Align::Center | Align::CenterJustified => (avail - total_w) / 2.0,
@@ -1063,7 +1063,9 @@ pub fn hit_border(cs: &ComposedStory, fi: usize, tables: &std::collections::BTre
             let Some(cell) = table.cell(c.row, c.col) else { continue };
             let last_col = c.col.saturating_add((cell.col_span.max(1) - 1) as usize);
             let last_row = c.row.saturating_add((cell.row_span.max(1) - 1) as usize);
-            if (c.rect.y0..=c.rect.y1).contains(&p.y) {
+            // The end edge of a table that fits its frame stays at the frame's.
+            let fixed = table.options.fit_to_frame && last_col + 1 >= table.ncols();
+            if !fixed && (c.rect.y0..=c.rect.y1).contains(&p.y) {
                 let x = if rtl { c.rect.x0 } else { c.rect.x1 };
                 offer((p.x - x).abs(), BorderHit { table: t.table, column: true, index: last_col, mirrored: rtl });
             }
@@ -1110,8 +1112,8 @@ pub fn table_column_at_x(table: &Table, rect: Rect, x: f64, clamp: bool) -> Opti
         return None;
     }
     let mut acc = 0.0;
-    for (i, col) in table.columns.iter().enumerate() {
-        acc += col.width;
+    for (i, width) in table.drawn_widths(rect.width()).into_iter().enumerate() {
+        acc += width;
         if from_start < acc {
             return Some(i);
         }
@@ -1175,7 +1177,7 @@ pub fn hit_table_edge(
             .find(|(_, top, _)| (*top - t.rect.y0).abs() <= 0.01)
             .map(|(_, top, bottom)| bottom - top)
             .unwrap_or_else(|| t.rect.height());
-        let start_col_w = table.columns.first().map_or(0.0, |c| c.width);
+        let start_col_w = table.drawn_widths(t.rect.width()).first().copied().unwrap_or(0.0);
         let inner_y = (tol * 0.75).min((top_row_h * 0.25).max(0.0));
         let inner_x = (tol * 0.75).min((start_col_w * 0.25).max(0.0));
         let on_top = p.y >= t.rect.y0 - tol && p.y <= t.rect.y0 + inner_y;
