@@ -536,7 +536,8 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
     // Keyboard for the active tool. A field focused when the frame began keeps this frame's keys.
     let field_id = field_focused_id(ui.ctx());
     let field = ui.ctx().text_edit_focused() || ui.data(|d| d.get_temp::<bool>(field_id)).unwrap_or(false);
-    if menu_open || modal_open(app) || (field && !resp.has_focus()) || !keyboard_pane(app) {
+    let panel_cell = crate::panels::special_characters::cell_has_focus(ui.ctx());
+    if menu_open || modal_open(app) || (field && !resp.has_focus()) || panel_cell || !keyboard_pane(app) {
         return;
     }
     canvas_events(app, ui, wants_text, vi);

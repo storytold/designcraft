@@ -12,6 +12,7 @@ pub fn shown(app: &DesignApp, id: &str) -> bool {
 
 /// UI commands: (id, label, shortcut, params).
 pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
+    ("app.exportBookPdf", "Export Book to PDF…", None, "{path?} — choose a destination, export the open Book, and show any failure in an alert"),
     ("app.newDocumentDialog", "New Document…", Some("Cmd+N"), "{}"),
     ("app.openDialog", "Open…", Some("Cmd+O"), "{path?} — without a path, choose the file in a dialog"),
     ("app.openRecent", "Open Recent File", None, "{index} — file.openRecent, with an alert when the file can't be opened"),
@@ -87,7 +88,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "app.printBooklet",
         "Print Booklet…",
         None,
-        "{path?, type?, spaceBetween?, paper?, orientation?} — printer spreads as PDF (file.printBooklet's options); without a path, the Print Booklet dialog filled with the options given, then the save dialog",
+        "{path?, type?, spaceBetween?, paper?, orientation?, print?, printer?, copies?, collate?, duplex?, scaling?, grayscale?, driverOptions?, dryRun?} — printer spreads as PDF, saved or sent to a printer (file.printBooklet's options); with a path, saved there; with print: true, sent to the printer without the dialog (not with a path); otherwise the Print Booklet dialog filled with type, spaceBetween, paper and orientation (Print To: a PDF file, then the save dialog, or a printer)",
     ),
     ("app.qrCode", "Generate QR Code…", None, "{} — the QR Code dialog (object.qrCode does the work)"),
     ("app.userDictionary", "User Dictionary…", None, "{} — hyphenation exceptions (hyphenation.* commands)"),
@@ -242,6 +243,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("app.tabsPanel", "Tabs", Some("Cmd+Shift+T"), "{} — show or hide the Tabs panel (it opens above the selected text frame)"),
     ("app.characterPanel", "Character", Some("Cmd+T"), "{} — the Character panel"),
     ("app.paragraphPanel", "Paragraph", Some("Cmd+Alt+T"), "{} — the Paragraph panel"),
+    (
+        "window.specialCharactersView",
+        "Special Characters View",
+        None,
+        "{view: \"list\" | \"grid\"} — the Special Characters panel as a list with each character's name, or as a grid",
+    ),
     ("app.glyphsPanel", "Glyphs", Some("Alt+Shift+F11"), "{} — the Glyphs panel"),
     ("app.characterStylesPanel", "Character Styles", Some("Cmd+Shift+F11"), "{} — the Character Styles panel"),
     ("app.objectStylesPanel", "Object Styles", Some("Cmd+F7"), "{} — the Object Styles panel"),

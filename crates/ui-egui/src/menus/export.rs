@@ -1,6 +1,23 @@
 use super::{DesignApp, Value, json};
 use crate::app::file_dialogs::{Bound, with_path};
 
+/// Both the native Save continuation and explicit control paths use this same result handler.
+pub(super) fn export_book_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    let Some(path) = p.get("path").and_then(Value::as_str) else {
+        return app.ask_save("Book.pdf", Bound::App, |app, path| export_book_pdf(app, &json!({"path":path})));
+    };
+    let result = app.run("book.exportPdf", json!({"path":path}));
+    if let Err(error) = &result {
+        app.ui.dialog = Some(crate::dialogs::Dialog::new(
+            "alert",
+            json!({
+                "title":"Export Book to PDF…", "file":path, "message":error
+            }),
+        ));
+    }
+    result
+}
+
 /// Save in a browser: download the document in the Save documents as format, asking first when
 /// that is IDML and IDML can't keep all of it; then run `after`.
 pub(super) fn download_document(app: &mut DesignApp, after: super::run::After) -> Result<Value, String> {
@@ -206,9 +223,21 @@ pub(crate) fn export_epub(app: &mut DesignApp, p: &Value) -> Result<Value, Strin
     export_bytes(app, &q, "epub", "file.exportEpub")
 }
 
-/// Print Booklet's OK: `file.printBooklet` with the dialog's options, to a file the user picks.
-pub(crate) fn print_booklet(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
-    export_bytes(app, p, "pdf", "file.printBooklet")
+/// Print Booklet's OK: `file.printBooklet` with the dialog's options, to a file the user picks. A
+/// failure after the save dialog reopens `dialog` with the reason, so its options aren't lost.
+pub(crate) fn print_booklet(app: &mut DesignApp, p: &Value, dialog: crate::dialogs::Dialog) -> Result<Value, String> {
+    if p.get("path").and_then(Value::as_str).is_some() {
+        return export_bytes(app, p, "pdf", "file.printBooklet");
+    }
+    let name = format!("{}.pdf", app.session.active().ok_or("no document")?.doc.title);
+    ask_then_export(app, &name, p.clone(), move |app, q| {
+        export_bytes(app, q, "pdf", "file.printBooklet").inspect_err(|e| {
+            let mut d = dialog;
+            d.fields.insert("status".into(), json!(e));
+            d.announce_status = true;
+            app.ui.dialog = Some(d);
+        })
+    })
 }
 
 pub(super) fn export_bytes(app: &mut DesignApp, p: &Value, ext: &str, cmd: &str) -> Result<Value, String> {

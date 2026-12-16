@@ -648,14 +648,14 @@ fn load_styles(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use egui::{Event, Key, Modifiers, PointerButton, accesskit::Role, vec2};
     use egui_kittest::{Harness, kittest::Queryable};
 
-    type Window = Harness<'static, DesignApp>;
+    pub(crate) type Window = Harness<'static, DesignApp>;
 
-    fn app_of() -> DesignApp {
+    pub(crate) fn app_of() -> DesignApp {
         let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
         app.ui.language = "en".to_owned();
         app.run("file.new", json!({})).unwrap();
@@ -663,7 +663,7 @@ mod tests {
     }
 
     /// The app's dialog host with the framework installed, as the desktop shell runs it.
-    fn open(mut app: DesignApp) -> Window {
+    pub(crate) fn open(mut app: DesignApp) -> Window {
         let ctx = egui::Context::default();
         app.install_framework(&ctx);
         app.raw_input_hook(&ctx, &mut egui::RawInput::default());
@@ -720,7 +720,7 @@ mod tests {
     }
 
     /// Clicks the first control of `role` named `label`.
-    fn click(h: &mut Window, role: Role, label: &str) {
+    pub(crate) fn click(h: &mut Window, role: Role, label: &str) {
         let at = h.query_all_by_role_and_label(role, label).next().unwrap_or_else(|| panic!("no {role:?} named {label}")).rect().center();
         click_at(h, at);
     }
@@ -752,14 +752,14 @@ mod tests {
     }
 
     /// Chooses `option` in the menu named `label`.
-    fn choose(h: &mut Window, label: &str, option: &str) {
+    pub(crate) fn choose(h: &mut Window, label: &str, option: &str) {
         click(h, Role::ComboBox, label);
         let at = h.get_by_label(option).rect().center();
         click_at(h, at);
     }
 
     /// Types `text` over what the field named `label` of `role` holds, by real pointer and key events.
-    fn type_into(h: &mut Window, role: Role, label: &str, text: &str) {
+    pub(crate) fn type_into(h: &mut Window, role: Role, label: &str, text: &str) {
         click(h, role, label);
         for pressed in [true, false] {
             event(h, Event::Key { key: Key::A, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND });
@@ -769,15 +769,15 @@ mod tests {
         steps(h, 3);
     }
 
-    fn dialog(h: &Window) -> &Dialog {
+    pub(crate) fn dialog(h: &Window) -> &Dialog {
         h.state().ui.dialog.as_ref().expect("the dialog is open")
     }
 
-    fn shows(h: &Window, label: &str) -> bool {
+    pub(crate) fn shows(h: &Window, label: &str) -> bool {
         h.query_all_by_label(label).next().is_some()
     }
 
-    fn journal(h: &Window, command: &str) -> Vec<Value> {
+    pub(crate) fn journal(h: &Window, command: &str) -> Vec<Value> {
         h.state().session.journal.iter().filter(|(id, _)| id == command).map(|(_, params)| params.clone()).collect()
     }
 

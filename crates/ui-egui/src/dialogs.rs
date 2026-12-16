@@ -40,6 +40,7 @@ mod successor_tests;
 mod table_forms;
 #[cfg(test)]
 pub(crate) mod table_layout_kit;
+pub(crate) mod table_style_forms;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
 pub(crate) use table_forms::open_alternating_fills;
@@ -130,7 +131,7 @@ impl Dialog {
             }),
             "epubExport" => json!({"split": false, "mode": "style", "style": designcraft_doc::BASIC_PARAGRAPH, "coverImage": ""}),
             "printBooklet" => {
-                json!({"type": "saddleStitch", "spaceBetween": "0 pt", "paper": "", "paperWidth": "", "paperHeight": "", "orientation": "landscape"})
+                json!({"type": "saddleStitch", "spaceBetween": "0 pt", "paper": "", "paperWidth": "", "paperHeight": "", "orientation": "landscape", "destination": "", "copies": 1, "duplex": "auto"})
             }
             "qrCode" => json!({"type": "url", "content": "https://", "color": "[Black]"}),
             "insertTable" => json!({"bodyRows": 4, "columns": 4, "headerRows": 0, "footerRows": 0}),
@@ -1807,7 +1808,8 @@ pub fn open_print_booklet(app: &mut DesignApp, p: &Value) -> Result<(), String> 
     match p.get("spaceBetween") {
         None | Some(Value::Null) => {}
         Some(Value::Number(gap)) => fields["spaceBetween"] = json!(format!("{} pt", gap.as_f64().unwrap_or(0.0))),
-        Some(Value::String(gap)) => fields["spaceBetween"] = json!(gap),
+        // A text is the dialog's field as typed: a measure ("10 mm"), or empty for none.
+        Some(Value::String(gap)) if gap.trim().is_empty() || parse_measure(gap, doc_unit(app)).is_ok() => fields["spaceBetween"] = json!(gap),
         Some(v) => return Err(format!("`spaceBetween`: a measure, not {v}")),
     }
     match p.get("paper") {
@@ -1822,8 +1824,10 @@ pub fn open_print_booklet(app: &mut DesignApp, p: &Value) -> Result<(), String> 
                 fields["paper"] = json!("custom");
                 fields["paperWidth"] = json!(pt(preset.width));
                 fields["paperHeight"] = json!(pt(preset.height));
+            } else if let Some(offered) = offered {
+                fields["paper"] = json!(offered);
             } else {
-                fields["paper"] = json!(offered.map_or(name.as_str(), |p| *p));
+                return Err(format!("`paper`: no paper size `{name}`"));
             }
         }
         Some(Value::Array(wh)) if wh.len() == 2 && wh.iter().all(Value::is_number) => {
@@ -1843,7 +1847,7 @@ pub fn open_print_booklet(app: &mut DesignApp, p: &Value) -> Result<(), String> 
 /// menu and for `ui.dialog.open` alike (a JSON number is read as the text of that number). Without
 /// an `orientation`, the paper takes the printer spread's, as `file.printBooklet` does without one,
 /// for as long as the user hasn't picked one ([`sync_booklet_orientation`]).
-pub fn print_booklet_dialog(app: &DesignApp, mut fields: Value) -> Dialog {
+pub fn print_booklet_dialog(app: &mut DesignApp, mut fields: Value) -> Dialog {
     let chosen = fields.get("orientation").and_then(Value::as_str).is_some();
     for key in ["spaceBetween", "paperWidth", "paperHeight"] {
         if let Some(Value::Number(n)) = fields.get(key) {
@@ -1852,6 +1856,9 @@ pub fn print_booklet_dialog(app: &DesignApp, mut fields: Value) -> Dialog {
     }
     let mut d = Dialog::new("printBooklet", fields);
     d.unit = doc_unit(app);
+    // The printers the system knows, for Print To (the PDF file is the default destination).
+    let printers = app.session.execute("file.printers", &json!({})).unwrap_or_default();
+    d.fields.insert("printers".into(), printers["printers"].clone());
     if !chosen {
         d.fields.insert("_orientationAuto".into(), json!(true));
         d.fields.insert("_orientationAutoValue".into(), json!(d.s("orientation")));
@@ -1938,7 +1945,10 @@ const BOOKLET_PAPERS: &[&str] = &["Letter", "Legal", "Tabloid", "A5", "A4", "A3"
 fn print_booklet_params(d: &Dialog) -> Result<Value, String> {
     let gap = match d.s("spaceBetween").trim() {
         "" => 0.0,
-        _ => d.m("spaceBetween").filter(|g| g.is_finite() && *g >= 0.0).ok_or("Space Between Pages must be a measure of zero or more.")?,
+        _ => d
+            .m("spaceBetween")
+            .filter(|g| g.is_finite() && (0.0..=14_400.0).contains(g))
+            .ok_or("Space Between Pages must be a measure between 0 and 200 in.")?,
     };
     let kind = match d.s("type").as_str() {
         "saddleStitch" => "saddleStitch",
@@ -1968,6 +1978,15 @@ fn print_booklet_params(d: &Dialog) -> Result<Value, String> {
             }
             params["orientation"] = json!(orientation);
         }
+    }
+    let printer = d.s("destination");
+    if !printer.is_empty() {
+        let copies =
+            d.n("copies").filter(|n| n.fract() == 0.0 && (1.0..=999.0).contains(n)).ok_or("Copies must be a whole number from 1 to 999.")? as u32;
+        params["print"] = json!(true);
+        params["printer"] = json!(printer);
+        params["copies"] = json!(copies);
+        params["duplex"] = json!(d.s("duplex"));
     }
     Ok(params)
 }
@@ -3464,6 +3483,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "paragraphStyleOptions" if d.b("new") => crate::i18n::tr(&app.ui.language, "New Paragraph Style"),
         "paragraphStyleOptions" => crate::i18n::tr(&app.ui.language, "Paragraph Style Options"),
         "deleteParagraphStyle" => crate::i18n::tr(&app.ui.language, "Delete Paragraph Style"),
+        id if table_style_forms::IDS.contains(&id) => crate::i18n::tr(&app.ui.language, table_style_forms::title(id)),
         "characterStyleOptions" if d.b("new") => crate::i18n::tr(&app.ui.language, "New Character Style"),
         "characterStyleOptions" => crate::i18n::tr(&app.ui.language, "Character Style Options"),
         "deleteCharacterStyle" => crate::i18n::tr(&app.ui.language, "Delete Character Style"),
@@ -4176,6 +4196,7 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
+        id if table_style_forms::IDS.contains(&id) => table_style_forms::confirm(app, d),
         "deleteParagraphStyle" => {
             let name = d.s("name");
             let replace = d.s("replaceWith");
@@ -4499,7 +4520,27 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     return Err(e);
                 }
             };
-            crate::menus::print_booklet(app, &params)
+            if params["print"] != json!(true) {
+                return crate::menus::print_booklet(app, &params, d);
+            }
+            let r = match app.run("file.printBooklet", params) {
+                Ok(r) => r,
+                Err(e) => {
+                    // Keep the dialog open, saying why.
+                    let mut d = d;
+                    d.fields.insert("status".into(), json!(e));
+                    d.announce_status = true;
+                    app.ui.dialog = Some(d);
+                    return Err(e);
+                }
+            };
+            let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));
+            app.status(
+                crate::i18n::tr(&app.ui.language, "Sent {count} sheet(s) to {printer}")
+                    .replace("{count}", &r["sheets"].to_string())
+                    .replace("{printer}", printer),
+            );
+            Ok(r)
         }
         "epubExport" => {
             let split = epub_export_split(&d);
@@ -4811,7 +4852,7 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             json!({"name": d.s("name"), "panelLocations": d.b("panelLocations"), "menuCustomization": d.b("menuCustomization")}),
         ),
         "bookOutsideFolder" => match d.s("command").as_str() {
-            command @ ("book.paginate" | "book.syncStyles") => {
+            command @ ("book.paginate" | "book.syncStyles" | "book.refreshToc") => {
                 // The list was shown for one book: consent is not carried to another one opened
                 // meanwhile, even if it names the same paths.
                 let book = app.session.book.as_ref().map(|b| b.path.clone());
@@ -4826,7 +4867,11 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     app.status_error("Book", &why);
                     return Err(why);
                 }
-                app.run(command, json!({"allowOutside": true}))
+                let done = app.run(command, json!({"allowOutside": true}));
+                if done.is_ok() {
+                    crate::panels::library::book_updated(app, command);
+                }
+                done
             }
             other => {
                 let why = format!("not a book update: {other}");
@@ -6111,7 +6156,10 @@ pub fn open_toc(app: &mut DesignApp) {
     let toc = toc_in_view(st);
     let rows: Vec<TocRow> = toc.map(|t| toc_rows_of(&t.entries)).unwrap_or_default();
     let saved = toc.and_then(|t| t.style.clone()).filter(|n| d.toc_styles.iter().any(|s| s.name == *n));
-    let fields = json!({
+    let mut fields = json!({
+        "scope": toc.map_or(designcraft_doc::TocScope::CurrentDocument, |t| t.scope),
+        "localStyles": styles,
+        "_sourceScope": "currentDocument",
         "title": toc.map_or("Contents", |t| t.title.as_str()),
         "titleStyle": toc.and_then(|t| t.title_style.clone()).unwrap_or_default(),
         "included": rows,
@@ -6125,7 +6173,68 @@ pub fn open_toc(app: &mut DesignApp) {
         "tocStyle": saved.unwrap_or_default(),
         "styleName": "",
     });
-    app.ui.dialog = Some(Dialog::new(TOC, fields));
+    if let Ok(info) = app.session.execute("toc.sourceStyles", &json!({})) {
+        fields["bookAvailable"] = info["bookAvailable"].clone();
+        fields["bookError"] = info["bookError"].clone();
+    }
+    let mut dialog = Dialog::new(TOC, fields);
+    if dialog.s("scope") == "entireBook" {
+        refresh_toc_sources(app, &mut dialog);
+    }
+    app.ui.dialog = Some(dialog);
+}
+
+/// Source style names come from the engine; output styles always belong to the destination.
+fn refresh_toc_sources(app: &mut DesignApp, d: &mut Dialog) {
+    d.fields.insert("_sourceScope".into(), json!(d.s("scope")));
+    if d.s("scope") != "entireBook" {
+        d.fields.insert("styles".into(), d.fields.get("localStyles").cloned().unwrap_or_else(|| json!([])));
+        d.fields.remove("status");
+        return;
+    }
+    match app.session.execute("toc.sourceStyles", &json!({"scope": "entireBook"})) {
+        Ok(info) => {
+            d.fields.insert("styles".into(), info["styles"].clone());
+            d.fields.remove("status");
+        }
+        Err(e) => {
+            d.fields.insert("styles".into(), json!([]));
+            d.fields.insert("status".into(), json!(e.to_string()));
+            d.announce_status = true;
+        }
+    }
+}
+
+/// Change the dialog's scope. Entire Book needs the active document to be in the open Book; when
+/// it isn't, the scope stays and the status says why.
+fn toc_set_scope(app: &mut DesignApp, d: &mut Dialog, scope: &str) {
+    if toc_book_scope_refused(app, d, scope) {
+        return;
+    }
+    d.fields.insert("scope".into(), json!(scope));
+    d.fields.insert("other".into(), json!(""));
+    refresh_toc_sources(app, d);
+}
+
+/// Whether `scope` is Entire Book while no open Book holds the document; the status then says why and nothing else
+/// of the dialog changes.
+fn toc_book_scope_refused(app: &mut DesignApp, d: &mut Dialog, scope: &str) -> bool {
+    if scope != "entireBook" {
+        return false;
+    }
+    // The Book may have become available, or stopped holding the document, since the dialog opened.
+    if let Ok(info) = app.session.execute("toc.sourceStyles", &json!({})) {
+        d.fields.insert("bookAvailable".into(), info["bookAvailable"].clone());
+        d.fields.insert("bookError".into(), info["bookError"].clone());
+    }
+    if d.b("bookAvailable") {
+        return false;
+    }
+    let why = d.s("bookError");
+    let why = if why.is_empty() { "Entire Book needs an open Book that holds this document.".to_string() } else { why };
+    d.fields.insert("status".into(), json!(why));
+    d.announce_status = true;
+    true
 }
 
 /// The saved TOC styles' names.
@@ -6134,17 +6243,28 @@ fn toc_style_names(app: &DesignApp) -> Vec<String> {
 }
 
 /// Pick the saved TOC style `name` ("" is [Default]) in the dialog: a saved style's settings fill the form.
-fn toc_pick_style(app: &DesignApp, d: &mut Dialog, name: &str) {
+fn toc_pick_style(app: &mut DesignApp, d: &mut Dialog, name: &str) {
     let Some(st) = app.session.active() else { return };
-    if let Some(t) = st.doc.toc_styles.iter().find(|t| t.name == name) {
-        d.fields.insert("title".into(), json!(t.title));
-        d.fields.insert("titleStyle".into(), json!(t.title_style.clone().unwrap_or_default()));
-        d.fields.insert("included".into(), json!(toc_rows_of(&t.entries)));
-        d.fields.insert("selected".into(), json!(0));
-        d.fields.insert("createBookmarks".into(), json!(t.create_bookmarks));
-        d.fields.insert("pageNumbers".into(), json!(t.page_numbers));
+    let style = st.doc.toc_styles.iter().find(|t| t.name == name).cloned();
+    // A style of the Entire Book scope that can't be used here changes nothing: its settings and name would otherwise
+    // make a Current Document table or be saved as a local copy.
+    if let Some(t) = &style
+        && toc_book_scope_refused(app, d, if t.scope == designcraft_doc::TocScope::EntireBook { "entireBook" } else { "currentDocument" })
+    {
+        return;
     }
     d.fields.insert("tocStyle".into(), json!(name));
+    let Some(t) = style else { return };
+    d.fields.insert("title".into(), json!(t.title));
+    d.fields.insert("titleStyle".into(), json!(t.title_style.clone().unwrap_or_default()));
+    d.fields.insert("included".into(), json!(toc_rows_of(&t.entries)));
+    d.fields.insert("selected".into(), json!(0));
+    d.fields.insert("createBookmarks".into(), json!(t.create_bookmarks));
+    d.fields.insert("pageNumbers".into(), json!(t.page_numbers));
+    // The style's scope, with the source styles of that scope. Entire Book needs the document in
+    // the open Book, as when it is picked: otherwise the scope stays and the status says why.
+    let scope = json!(t.scope);
+    toc_set_scope(app, d, scope.as_str().unwrap_or("currentDocument"));
 }
 
 /// The dialog's TOC settings as `toc.style.save` takes them (without the name).
@@ -6165,17 +6285,26 @@ fn toc_settings_params(d: &Dialog) -> Value {
             if !r.separator_style.is_empty() {
                 e["separatorStyle"] = json!(r.separator_style);
             }
-            if r.sort {
+            if r.sort && d.s("scope") != "entireBook" {
                 e["sort"] = json!(true);
             }
             e
         })
         .collect();
+    let scope = if d.s("scope") == "entireBook" { "entireBook" } else { "currentDocument" };
     // The table's or style's own setting, which the dialog has no control for; a form without it (a dialog confirmed over
     // the control channel) has page numbers.
     let page_numbers = d.fields.get("pageNumbers").and_then(Value::as_bool).unwrap_or(true);
+    let mut p = json!({
+        "scope": scope,
+        "title": d.s("title"),
+        "entries": entries,
+        "pageNumbers": page_numbers,
+        "createBookmarks": scope == "currentDocument" && d.b("createBookmarks"),
+    });
     // An empty title style is sent too: it is the default, and must not fall back to a picked style's.
-    json!({"title": d.s("title"), "entries": entries, "pageNumbers": page_numbers, "createBookmarks": d.b("createBookmarks"), "titleStyle": d.s("titleStyle")})
+    p["titleStyle"] = json!(d.s("titleStyle"));
+    p
 }
 
 /// The dialog's fields as `toc.generate` params. A new frame goes on the page in view.

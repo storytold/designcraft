@@ -3261,6 +3261,88 @@ fn character_style_options_set_the_digits() {
     assert_eq!(char_style(&app, "Emphasis").unwrap().chars.digits, Some(designcraft_doc::Digits::Farsi));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn toc_dialog_scope_membership_remote_styles_and_saved_preselection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    open_toc(&mut app);
+    let d = app.ui.dialog.as_ref().unwrap();
+    assert_eq!(d.s("scope"), "currentDocument");
+    assert!(!d.b("bookAvailable"));
+    app.ui.dialog = None;
+    app.run("style.paragraph.create", json!({"name": "Remote Only"})).unwrap();
+    app.run("file.saveAs", json!({"path": dir.path().join("remote.designcraft")})).unwrap();
+    app.run("file.close", json!({})).unwrap();
+    app.run("file.new", json!({})).unwrap();
+    app.run("file.saveAs", json!({"path": dir.path().join("toc.designcraft")})).unwrap();
+    app.run("book.new", json!({"path": dir.path().join("test.dcbook")})).unwrap();
+    for name in ["toc.designcraft", "remote.designcraft"] {
+        app.run("book.add", json!({"path": dir.path().join(name)})).unwrap();
+    }
+    app.run("file.close", json!({})).unwrap();
+    app.run("book.paginate", json!({})).unwrap();
+    app.run("file.open", json!({"path": dir.path().join("toc.designcraft")})).unwrap();
+    open_toc(&mut app);
+    let mut d = app.ui.dialog.take().unwrap();
+    assert!(d.b("bookAvailable"));
+    assert!(!d.fields["styles"].as_array().unwrap().contains(&json!("Remote Only")));
+    d.fields.insert("scope".into(), json!("entireBook"));
+    refresh_toc_sources(&mut app, &mut d);
+    assert!(d.fields["styles"].as_array().unwrap().contains(&json!("Remote Only")));
+    assert!(!d.fields["localStyles"].as_array().unwrap().contains(&json!("Remote Only")), "output styles remain local");
+    d.fields.insert("included".into(), json!([{"style":"Remote Only", "level":2, "sort":true}]));
+    let params = toc_params(&app, &d);
+    assert_eq!(params["scope"], "entireBook");
+    assert_eq!(params["createBookmarks"], false, "chapter-local destinations cannot become bookmarks in the TOC document");
+    assert!(params["entries"][0].get("sort").is_none(), "UI cannot request global Book sorting");
+    app.ui.status = "previous failed attempt".into();
+    app.ui.dialog = Some(d);
+    assert_eq!(confirm(&mut app).unwrap()["pendingSave"], true);
+    assert!(app.ui.status.is_empty());
+    assert!(app.session.doc().unwrap().is_dirty());
+    open_toc(&mut app);
+    let mut d = app.ui.dialog.take().unwrap();
+    assert_eq!(d.s("scope"), "entireBook");
+    assert!(d.fields["styles"].as_array().unwrap().contains(&json!("Remote Only")));
+    d.fields.insert("scope".into(), json!("currentDocument"));
+    refresh_toc_sources(&mut app, &mut d);
+    assert!(!d.fields["styles"].as_array().unwrap().contains(&json!("Remote Only")));
+    app.run("book.close", json!({})).unwrap();
+    open_toc(&mut app);
+    let d = app.ui.dialog.as_ref().unwrap();
+    assert_eq!(d.s("scope"), "entireBook", "saved scope is retained even without its Book");
+    assert!(!d.b("bookAvailable"));
+    assert!(d.s("status").contains("Book"));
+}
+
+#[test]
+fn toc_dialog_keeps_its_draft_when_an_entire_book_style_is_picked_without_a_book() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let doc = std::sync::Arc::make_mut(&mut app.session.active_mut().unwrap().doc);
+    doc.toc_styles.push(designcraft_doc::TocStyle {
+        name: "Whole book".into(),
+        title: "Book contents".into(),
+        title_style: None,
+        entries: Vec::new(),
+        page_numbers: true,
+        create_bookmarks: false,
+        scope: designcraft_doc::TocScope::EntireBook,
+        idml_include_book_documents: None,
+    });
+    open_toc(&mut app);
+    let mut d = app.ui.dialog.take().unwrap();
+    assert!(!d.b("bookAvailable"));
+    d.fields.insert("title".into(), json!("My draft"));
+    toc_pick_style(&mut app, &mut d, "Whole book");
+    assert_eq!(d.s("title"), "My draft", "the draft stays");
+    assert_ne!(d.s("tocStyle"), "Whole book", "the style is not taken");
+    assert_eq!(d.s("scope"), "currentDocument");
+    assert!(!d.s("status").is_empty(), "and the status says why");
+}
+
 /// The course's chapter 40: Paragraph Border's four weights are linked as InDesign's, so a
 /// side typed in sets all four; with the link off ("Make all settings the same") a side is set
 /// alone, as the lesson gives the border only a thick left side. The corners link the same way.
@@ -3866,6 +3948,28 @@ fn dialog_number_fields_are_named_from_translated_captions() {
     }
 }
 
+#[test]
+fn imported_book_preference_does_not_select_entire_book_in_the_dialog() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.newSample", json!({})).unwrap();
+    app.run("toc.generate", json!({"styles":["Headline"]})).unwrap();
+    app.session
+        .edit(|d, _| {
+            d.tocs[0].idml_include_book_documents = Some(true);
+            Ok(())
+        })
+        .unwrap();
+    open_toc(&mut app);
+    let dialog = app.ui.dialog.as_ref().unwrap();
+    assert_eq!(dialog.s("scope"), "currentDocument");
+    assert!(!dialog.b("bookAvailable"));
+    assert_eq!(toc_params(&app, dialog)["scope"], "currentDocument");
+    confirm(&mut app).unwrap();
+    let toc = &app.session.doc().unwrap().doc.tocs[0];
+    assert_eq!(toc.scope, designcraft_doc::TocScope::CurrentDocument);
+    assert_eq!(toc.idml_include_book_documents, Some(true));
+}
+
 /// The booklet paper's orientation starts as the printer spread's (two tall pages stay portrait) and
 /// follows the Space Between Pages until the user picks one, unless the dialog was opened with one.
 #[test]
@@ -3903,12 +4007,12 @@ fn print_booklet_params_refuse_what_the_dialog_does_not_offer() {
     for fields in
         [json!({"paper": "Foo"}), json!({"paper": [500, 400]}), json!({"type": "perfectBound"}), json!({"paper": "A4", "orientation": "sideways"})]
     {
-        app.ui.dialog = Some(print_booklet_dialog(&app, fields.clone()));
+        app.ui.dialog = Some(print_booklet_dialog(&mut app, fields.clone()));
         assert!(confirm(&mut app).is_err(), "{fields}");
         let d = app.ui.dialog.as_ref().expect("the dialog stays open");
         assert!(!d.s("status").is_empty() && d.announce_status, "{fields}");
     }
-    app.ui.dialog = Some(print_booklet_dialog(&app, json!({"paper": "a4", "orientation": "portrait"})));
+    app.ui.dialog = Some(print_booklet_dialog(&mut app, json!({"paper": "a4", "orientation": "portrait"})));
     assert_eq!(print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap()["paper"], json!("A4"));
 }
 
@@ -3921,12 +4025,15 @@ fn print_booklet_opened_by_a_script_reads_numbers_in_the_ruler_unit() {
     assert!(app.ui.dialog.is_none());
     app.run("file.new", json!({"pages": 4})).unwrap();
     app.run("document.preferences", json!({"horizontalUnits": "millimeters"})).unwrap();
-    app.ui.dialog = Some(print_booklet_dialog(&app, json!({"paper": "custom", "paperWidth": 210, "paperHeight": "297", "orientation": "portrait"})));
+    app.ui.dialog =
+        Some(print_booklet_dialog(&mut app, json!({"paper": "custom", "paperWidth": 210, "paperHeight": "297", "orientation": "portrait"})));
     let p = print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap();
     let (w, h) = (p["paper"][0].as_f64().unwrap(), p["paper"][1].as_f64().unwrap());
     assert!((w - 595.3).abs() < 0.5 && (h - 841.9).abs() < 0.5, "an A4 sheet in points: {w} x {h}");
     open_print_booklet(&mut app, &json!({"spaceBetween": "10 mm"})).unwrap();
     assert_eq!(app.ui.dialog.as_ref().unwrap().s("spaceBetween"), "10 mm");
+    open_print_booklet(&mut app, &json!({"spaceBetween": "20000 pt"})).unwrap();
+    assert!(print_booklet_params(app.ui.dialog.as_ref().unwrap()).is_err(), "a gap past the engine's cap is refused before the save dialog");
     for gap in [json!(true), json!([1]), json!({})] {
         let e = open_print_booklet(&mut app, &json!({"spaceBetween": gap})).unwrap_err();
         assert!(e.contains("spaceBetween"), "{gap}: {e}");
@@ -3949,6 +4056,13 @@ fn print_booklet_dialog_refuses_a_malformed_paper() {
         let e = app.run("app.printBooklet", p).unwrap_err();
         assert!(e.contains(&key) && app.ui.dialog.is_none(), "{bad}: {e}");
     }
+    for bad in [json!({"paper": "Foolscap"}), json!({"spaceBetween": "wide"}), json!({"path": 42}), json!({"copies": 2}), json!({"colour": true})] {
+        let key = bad.as_object().unwrap().keys().next().unwrap().clone();
+        let e = app.run("app.printBooklet", bad.clone()).unwrap_err();
+        assert!(e.contains(&key) && app.ui.dialog.is_none(), "{bad}: {e}");
+    }
+    let e = app.run("app.printBooklet", json!({"path": "/tmp/zz.pdf", "print": true, "dryRun": true})).unwrap_err();
+    assert!(e.contains("can't be combined"), "{e}");
     app.run("app.printBooklet", json!({"path": null, "type": "twoUp", "orientation": null})).unwrap();
     assert_eq!(app.ui.dialog.as_ref().unwrap().s("type"), "twoUpConsecutive");
     app.run("app.printBooklet", json!({"path": null, "paper": [500, 400]})).unwrap();

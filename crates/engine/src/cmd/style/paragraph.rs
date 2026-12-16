@@ -1424,6 +1424,8 @@ mod delete_tests {
             let kind = VarKind::RunningHeader { style: "Table Body".into(), use_: Default::default(), character: false };
             d.text_variables.push(TextVariable::new("Section", kind));
             d.tocs = vec![Toc {
+                scope: Default::default(),
+                idml_include_book_documents: None,
                 story,
                 style: None,
                 title: "Contents".into(),
@@ -1439,6 +1441,8 @@ mod delete_tests {
                 entries: vec![TocEntry { entry_style: Some("Table Body".into()), ..TocEntry::new("Table Body", 1) }],
                 page_numbers: true,
                 create_bookmarks: false,
+                scope: Default::default(),
+                idml_include_book_documents: None,
             }];
             Ok(())
         })

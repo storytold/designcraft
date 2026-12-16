@@ -300,6 +300,13 @@ fn paint_tools(pen: &mut Pen, name: &str) -> bool {
         }
         "panel-effects" => pen.text(10.0, 10.0, "fx", 11.0),
         "panel-character" => pen.text(10.0, 10.5, "A", 15.0),
+        "panel-special-characters" => {
+            // A pilcrow over a baseline with a middle dot and a tab chevron: the marks the panel lists.
+            pen.text(7.0, 8.0, "\u{b6}", 13.0);
+            pen.fcircle(14.5, 7.0, 1.1);
+            pen.line(&[(3.5, 14.0), (6.5, 16.5), (3.5, 19.0)]);
+            pen.line(&[(9.0, 16.5), (17.0, 16.5)]);
+        }
         "panel-glyphs" => {
             // A 2×2 grid of cells with the top-left cell open, and a bold "A" in that corner.
             for (x0, y0, x1, y1) in [

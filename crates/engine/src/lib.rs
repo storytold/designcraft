@@ -603,6 +603,8 @@ pub struct Session {
     pub library: Option<cmd::library::Library>,
     /// The open book (File › Open Book).
     pub book: Option<cmd::book::Book>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) pending_book_toc: Option<cmd::book::PendingToc>,
     /// Content Collector conveyor: collected objects as snippets (name, bytes).
     pub conveyor: Vec<(String, Vec<u8>)>,
     /// New Document's Preview: the preview document's uid and the uid of the document that was
@@ -673,6 +675,8 @@ impl Session {
             library: None,
             conveyor: Vec::new(),
             book: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_book_toc: None,
             untitled: 0,
             new_document_preview: None,
         }
@@ -882,6 +886,9 @@ impl Session {
         // Preview restoration can replace the document before a Find handler resolves bounds.
         self.discard_stale_find_scope();
         let before = self.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
+        let before_revision = self.active().map(|d| d.revision);
+        let stabilized_toc = cmd::toc::stabilizes(self, id, params);
+        let find_before = if matches!(id, "toc.generate" | "toc.update") { self.find_context.clone() } else { None };
         // What an undoable command runs is part of its undo step.
         let nested = self.in_undo_step;
         self.in_undo_step = nested || spec.undoable;
@@ -920,24 +927,30 @@ impl Session {
                 st.active_layer = st.doc.working_layer();
             }
             self.record_transform(id, params);
-            if self.prefs.smart_text_reflow && spec.undoable {
-                let old = before.as_ref().filter(|(uid, _, _)| self.active().is_some_and(|st| st.uid == *uid)).map(|(_, doc, _)| doc.as_ref());
-                self.smart_reflow(old);
+            // A stabilized Entire Book TOC ran these passes on each candidate already.
+            if !stabilized_toc {
+                self.layout_after_edit(spec, before.as_ref());
             }
-            // Live captions follow their sources.
-            if spec.undoable
-                && let Some(st) = self.active_mut()
-                && st.interaction.is_none()
-                && cmd::captions::has_live(&st.doc)
+            // Whether an open Book lists the document: without one, no update of every table reaches the Entire Book table.
+            let listed = !stabilized_toc
+                && matches!(id, "toc.generate" | "toc.update")
+                && self.active().is_some_and(|st| cmd::toc::book_toc(&st.doc).is_some())
+                && cmd::book::lists_active(self);
+            if !stabilized_toc
+                && matches!(id, "toc.generate" | "toc.update")
+                && let (Some((_, old, selection)), Some(st)) = (before.as_ref(), self.active_mut())
+                && let Err(e) = cmd::toc::validate_book_layout(id, old, &st.doc, listed)
             {
-                let mut d = (*st.doc).clone();
-                if cmd::captions::refresh_live(&mut d) {
-                    cmd::captions::clamp_text_selection(&d, &mut st.selection);
-                    st.doc = Arc::new(d);
-                    st.bump_revision();
+                st.doc = old.clone();
+                st.selection = selection.clone();
+                if let Some(revision) = before_revision {
+                    st.revision = revision;
                 }
+                // The rejected edit reset the Find/Change domain; the restored document still has it.
+                self.find_context = find_before;
+                self.cache.clear();
+                return Err(e);
             }
-            self.autosize_changed(spec, before.as_ref());
             self.keep_guide_selection_valid(before.as_ref(), id);
             self.record_undo_step(spec, before, nested);
         }
@@ -986,6 +999,28 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// The same post-edit layout sequence for ordinary edits and isolated Book TOC candidates.
+    fn layout_after_edit(&mut self, spec: &CommandSpec, before: Option<&(u64, Arc<Document>, Selection)>) {
+        if self.prefs.smart_text_reflow && spec.undoable {
+            let old = before.filter(|(uid, _, _)| self.active().is_some_and(|st| st.uid == *uid)).map(|(_, doc, _)| doc.as_ref());
+            self.smart_reflow(old);
+        }
+        // Live captions follow their sources.
+        if spec.undoable
+            && let Some(st) = self.active_mut()
+            && st.interaction.is_none()
+            && cmd::captions::has_live(&st.doc)
+        {
+            let mut d = (*st.doc).clone();
+            if cmd::captions::refresh_live(&mut d) {
+                cmd::captions::clamp_text_selection(&d, &mut st.selection);
+                st.doc = Arc::new(d);
+                st.bump_revision();
+            }
+        }
+        self.autosize_changed(spec, before);
     }
 
     /// Auto-size frames fit the text the command changed, in the same undo step.

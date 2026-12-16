@@ -13,6 +13,7 @@ pub mod notes;
 pub mod pages;
 pub mod properties;
 pub mod separations;
+pub mod special_characters;
 pub mod story;
 pub mod styles;
 pub mod swatches;
@@ -20,6 +21,9 @@ pub mod table;
 pub mod tabs;
 pub mod typography;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
+mod book_toc_tests;
 #[cfg(test)]
 mod color_panel_tests;
 #[cfg(not(target_arch = "wasm32"))]
