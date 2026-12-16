@@ -131,6 +131,11 @@ pub struct Item {
     /// Flex Layout: this frame lays out the objects nested in it (see [`crate::flex`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flex: Option<crate::flex::FlexLayout>,
+    /// The file gave this frame the content type Graphic (IDML `ContentType="GraphicType"`), whatever
+    /// its object style: while it holds nothing it is a placeholder, picked by its whole area. Content ›
+    /// Unassigned clears it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub graphic_type: bool,
 }
 
 fn identity() -> Affine {
@@ -186,6 +191,7 @@ impl Item {
             isolate: false,
             knockout: false,
             flex: None,
+            graphic_type: false,
         }
     }
 
@@ -280,6 +286,12 @@ impl Item {
     /// A frame with items pasted into it (Edit › Paste Into): drawn clipped to its path.
     pub fn has_nested_items(&self) -> bool {
         self.shape != Shape::Group && matches!(&self.content, Content::Group { items } if !items.is_empty())
+    }
+
+    /// An empty graphic frame: a placeholder for a graphic, drawn with an X across it and picked
+    /// by its whole area.
+    pub fn is_empty_graphic_frame(&self) -> bool {
+        self.object_style == crate::styles::BASIC_GRAPHICS_FRAME && matches!(self.content, Content::Unassigned)
     }
 
     /// A frame a placed or dropped graphic fills: an empty one, one holding a graphic, or one

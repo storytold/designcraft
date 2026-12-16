@@ -32,7 +32,7 @@ pub(crate) use links::run_update_links;
 pub use links::{info_panel, links_panel, preflight_panel, update_links};
 #[cfg(test)]
 use object::align_to_icon;
-use object::{align_row, appearance_section, guide_section, quick_actions_object, transform_section, wrap_section};
+use object::{align_row, appearance_section, guide_section, object_style_section, quick_actions_object, transform_section, wrap_section};
 pub use object_panels::{align_panel, attributes_panel, effects_panel, pathfinder_panel, stroke_panel, wrap_panel};
 use object_panels::{anchor_point_sections, pathfinder_row};
 pub(crate) use text::LANGUAGES;
@@ -41,9 +41,9 @@ use text::{
     text_style_section,
 };
 pub use typography::{DIGIT_OPTIONS, character_panel, digit_label, paragraph_panel, show_typography_panel};
+pub(crate) use typography::{DROP_CAP_CHARS_SET, composer_entries, drop_cap_attrs, no_drop_cap_chars, para_field_min, set_drop_cap};
 #[cfg(test)]
 use typography::{axis_step, usable_axes, variable_font_style};
-pub(crate) use typography::{composer_entries, para_field_min};
 /// The framework versions of the kerning field, the language select, the reference-point picker and the stroke type and
 /// corner shape pickers, for the Control
 /// bar as well as this panel.
@@ -174,6 +174,9 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         anchor_point_sections(app, ui, &i);
         return;
     }
+    section(ui, crate::i18n::tr(&app.ui.language, "Object Style"), true);
+    object_style_section(app, ui);
+    divider(ui);
     section(ui, crate::i18n::tr(&app.ui.language, "Transform"), true);
     transform_section(app, ui, &i);
     divider(ui);
