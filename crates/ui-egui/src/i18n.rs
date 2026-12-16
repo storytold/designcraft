@@ -21,6 +21,7 @@ mod pt_br;
 mod ru;
 mod sv;
 mod uk;
+mod tr;
 
 /// Supported interface languages: (code, name in that language).
 pub const LANGUAGES: &[(&str, &str)] = &[
@@ -40,6 +41,7 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("ka", "ქართული"),
     ("hu", "Magyar"),
     ("sv", "Svenska"),
+    ("tr", "Türkçe"),
 ];
 
 /// Interface languages backed solely by the shared `craft-i18n` catalog (`CRAFT_I18N_DIR`),
