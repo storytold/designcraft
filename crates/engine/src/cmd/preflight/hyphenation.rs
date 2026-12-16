@@ -11,9 +11,10 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::Issue;
 
-/// By language without patterns: the first word found unhyphenated, the frame that shows it
-/// (`None`: a note's, a cell's or an unplaced story, which has no frame of its own) and the
-/// language's name there. Keyed so that "Russian" and "ru" are one language.
+/// By language without patterns: a word found unhyphenated, the frame that shows it (`None`: a
+/// note's, a cell's or an unplaced story, which has no frame of its own) and the language's name
+/// there. The first word found is kept, except that one with no frame may be replaced by a later
+/// one. Keyed so that "Russian" and "ru" are one language.
 pub(super) type Found = BTreeMap<String, (Option<ItemId>, String, String)>;
 
 /// A story with the byte ranges of it that composition shows (conditional text that is switched
