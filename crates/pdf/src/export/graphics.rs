@@ -116,7 +116,8 @@ impl Exporter<'_> {
                 self.images.insert(id, None);
                 return None;
             };
-            // PDF/A-2b forbids embedding a PDF page, so its EPS files always go in as the proxy.
+            // PDF/A-2b here is written in RGB only, and the converted page keeps CMYK and spot
+            // colours, so under it an EPS always goes in as the proxy.
             let converted = designcraft_images::eps_pdf(&source);
             let instead = match kind {
                 designcraft_images::EpsProxyKind::Preview => "its preview was exported instead",
@@ -320,13 +321,17 @@ impl Exporter<'_> {
         // An EPS has no layers and one page, the size of its bounding box.
         let (mut hidden, mut page) = (hidden, asset.page as usize);
         if !proxied && designcraft_images::is_eps(&bytes) {
-            // PDF/A-2b can't embed a PDF page: the EPS goes in as its proxy ([`Self::load_image`]).
+            // PDF/A-2b here is RGB only, and the converted page keeps CMYK and spot colours: the EPS
+            // goes in as its proxy ([`Self::load_image`]).
             if self.opts.standard == Standard::PdfA2b {
                 return false;
             }
             let Ok(converted) = designcraft_images::eps_pdf(&bytes) else { return false };
             for warning in &converted.warnings {
                 self.warn(format!("{}: part of the EPS was not drawn ({warning})", asset.name));
+            }
+            for font in &converted.stand_in_fonts {
+                self.warn(format!("{}: the font {font} isn't in the EPS; its text was drawn in a stand-in", asset.name));
             }
             (bytes, hidden, page) = (converted.pdf.clone(), None, 0);
         }

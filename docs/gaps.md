@@ -221,8 +221,8 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
   Embedded IDML applies variants inside table-cell and footnote text; endnote variants are prepared,
   but IDML endnote structures/artwork are not serialized yet. IDML layer variants are embedded
   copies; external-only export is rejected when choices would be lost.
-- **Missing:** text in fonts an EPS doesn't embed (not drawn; the preview isn't used
-  either); PSD layer comps beyond visibility; the Clipping Path Options dialog (tracing into a clip that keeps the
+- **Missing:** text in Symbol and dingbat fonts an EPS doesn't embed (the EPS draws from its
+  proxy instead; other unembedded fonts draw in a bundled stand-in); PSD layer comps beyond visibility; the Clipping Path Options dialog (tracing into a clip that keeps the
   frame, Threshold/Tolerance/Inset Frame preview, picking an alpha channel or a path saved in a
   TIFF/PSD); Text Wrap › Same As Clipping following an imported clipping path; Edit Original / Edit With; PDF placed as editable vectors (#227, #24);
   QuarkXPress import (#73); applying a swatch to a selected greyscale or bitmap image (Direct

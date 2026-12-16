@@ -36,10 +36,16 @@ pub(crate) fn preview(bytes: &[u8]) -> Option<(&[u8], (u32, u32))> {
     (w > 0 && h > 0 && u64::from(w) * u64::from(h) <= 256 * 1024 * 1024 / 4).then_some((tiff, (w, h)))
 }
 
-/// Proxy pixel dimensions, without encoding the placeholder just to read its size.
+/// The TIFF preview when it decodes: the one the proxy shows.
+fn decodable_preview(bytes: &[u8]) -> Option<(&[u8], (u32, u32))> {
+    preview(bytes).filter(|(tiff, _)| crate::decode_rgba(tiff).is_some())
+}
+
+/// Proxy pixel dimensions, without encoding the placeholder just to read its size. A preview that
+/// doesn't decode isn't drawn, so its size isn't the proxy's.
 pub fn eps_pixel_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let size = eps_size(bytes)?;
-    Some(preview(bytes).map_or_else(|| placeholder_pixels(size), |(_, px)| px))
+    Some(decodable_preview(bytes).map_or_else(|| placeholder_pixels(size), |(_, px)| px))
 }
 
 /// The placeholder's pixel size for an EPS of `(w, h)` points: 2 pixels per point, each side
@@ -81,7 +87,7 @@ pub fn eps_proxy(bytes: &[u8]) -> Option<(Vec<u8>, (f64, f64))> {
 pub fn eps_proxy_with_kind(bytes: &[u8]) -> Option<(Vec<u8>, (f64, f64), EpsProxyKind)> {
     let (w, h) = eps_size(bytes)?;
     // A preview that doesn't decode would draw nothing at all: the placeholder says more.
-    if let Some((tiff, _)) = preview(bytes).filter(|(tiff, _)| crate::decode_rgba(tiff).is_some()) {
+    if let Some((tiff, _)) = decodable_preview(bytes) {
         return Some((tiff.to_vec(), (w, h), EpsProxyKind::Preview));
     }
     // Simple PostScript drawn here: QR codes are coloured rectangles only.
@@ -118,6 +124,8 @@ pub struct EpsPdf {
     pub pdf: Arc<Vec<u8>>,
     /// What the program asked for that wasn't drawn, in the interpreter's words.
     pub warnings: Vec<String>,
+    /// Fonts the EPS doesn't embed, whose text was drawn in a bundled stand-in.
+    pub stand_in_fonts: Vec<String>,
 }
 
 /// Converted EPS files kept, and the most PDF bytes they hold together.
@@ -197,9 +205,21 @@ fn convert(bytes: &[u8]) -> Result<Arc<EpsPdf>, String> {
     if let Some(symbolic) = asked.iter().find(|n| is_symbolic(n)) {
         return Err(format!("uses the font {symbolic}, which it doesn't embed and which has no stand-in"));
     }
-    let mut warnings = converted.warnings;
-    warnings.extend(asked.iter().map(|n| format!("the font {n} isn't in the EPS; a stand-in was used")));
-    Ok(Arc::new(EpsPdf { pdf: Arc::new(converted.pdf), warnings }))
+    if paints_nothing(&converted) {
+        return Err("paints nothing".to_string());
+    }
+    Ok(Arc::new(EpsPdf { pdf: Arc::new(converted.pdf), warnings: converted.warnings, stand_in_fonts: asked }))
+}
+
+/// Whether a program that ran without error painted nothing (an EPS that only carries comments,
+/// or whose body is guarded by `stopped`): craft-ps gives such a run as an empty page, which
+/// would show instead of the preview. Its page is the same bytes as that of an EPS of the same
+/// bounding box with no program.
+fn paints_nothing(converted: &craft_ps::read::Converted) -> bool {
+    let [x0, y0, x1, y1] = converted.bbox;
+    let blank = format!("%!PS-Adobe-3.0 EPSF-3.0\n%%HiResBoundingBox: {x0} {y0} {x1} {y1}\n%%EndComments\n%%EOF\n");
+    craft_ps::read::eps_to_pdf(blank.as_bytes(), craft_ps::read::Limits::default())
+        .is_ok_and(|blank| blank.bbox == converted.bbox && blank.pdf == converted.pdf)
 }
 
 thread_local! {
@@ -208,13 +228,20 @@ thread_local! {
 }
 
 /// Fonts whose glyphs aren't Latin letters: the stand-ins' encoding would draw the wrong ones.
+/// Names are matched by their start, so a suffix (`Wingdings2`, `ZapfDingbatsITC`,
+/// `Webdings-Regular`) or a subset tag (`ABCDEF+Symbol`) doesn't hide them.
 fn is_symbolic(name: &str) -> bool {
+    let name = match name.split_once('+') {
+        Some((tag, rest)) if tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase()) => rest,
+        _ => name,
+    };
     let n = name.to_ascii_lowercase();
-    n.starts_with("symbol") || ["zapfdingbats", "dingbats", "wingdings", "webdings"].contains(&n.as_str())
+    ["symbol", "zapfdingbats", "dingbats", "wingdings", "webdings", "mt-extra", "mtextra"].iter().any(|prefix| n.starts_with(prefix))
 }
 
 /// A bundled font for a font the EPS doesn't embed: the serif for serif-looking names, else the
-/// sans, so that text still draws.
+/// sans, so that text still draws. "Roman" isn't a hint, as it is the regular-weight suffix of
+/// sans families too (`HelveticaNeue-Roman`); Century Gothic is a sans.
 fn stand_in_font(name: &[u8]) -> Option<&'static [u8]> {
     let shown = String::from_utf8_lossy(name).into_owned();
     ASKED_FONTS.with(|f| {
@@ -227,11 +254,11 @@ fn stand_in_font(name: &[u8]) -> Option<&'static [u8]> {
         return None;
     }
     let name = shown.to_ascii_lowercase();
-    let serif =
-        ["times", "serif", "roman", "georgia", "garamond", "minion", "palatino", "bookman", "century", "caslon", "baskerville", "didot", "bodoni"]
-            .iter()
-            .any(|hint| name.contains(hint))
-            && !name.contains("sans");
+    let serif = ["times", "serif", "georgia", "garamond", "minion", "palatino", "bookman", "century", "caslon", "baskerville", "didot", "bodoni"]
+        .iter()
+        .any(|hint| name.contains(hint))
+        && !name.contains("sans")
+        && !name.contains("gothic");
     Some(designcraft_fonts::stand_in_regular(serif))
 }
 
@@ -438,7 +465,59 @@ mod tests {
         assert!(err.contains("Symbol"), "{err}");
         assert!(eps_pdf(eps("ZapfDingbats").as_bytes()).is_err());
         let ok = eps_pdf(eps("Helvetica").as_bytes()).unwrap();
-        assert!(ok.warnings.iter().any(|w| w.contains("Helvetica")), "{:?}", ok.warnings);
+        assert!(ok.stand_in_fonts.iter().any(|f| f == "Helvetica"), "{:?}", ok.stand_in_fonts);
+        assert!(ok.warnings.is_empty(), "a stand-in is not something left undrawn: {:?}", ok.warnings);
+        for font in ["Wingdings-Regular", "Wingdings2", "ZapfDingbatsITC", "Webdings-Regular", "MT-Extra", "ABCDEF+Symbol"] {
+            assert!(eps_pdf(eps(font).as_bytes()).is_err(), "{font}");
+        }
+    }
+
+    /// "Roman" is the regular weight of sans families too, and Century Gothic is a sans.
+    #[test]
+    fn sans_names_with_roman_or_century_get_the_sans_stand_in() {
+        let sans = designcraft_fonts::stand_in_regular(false);
+        for name in ["HelveticaNeue-Roman", "Univers-Roman", "Avenir-Roman", "CenturyGothic"] {
+            assert_eq!(stand_in_font(name.as_bytes()), Some(sans), "{name}");
+        }
+        let serif = designcraft_fonts::stand_in_regular(true);
+        for name in ["Times-Roman", "TimesNewRomanPSMT", "Century-Regular"] {
+            assert_eq!(stand_in_font(name.as_bytes()), Some(serif), "{name}");
+        }
+    }
+
+    /// A program that runs cleanly but paints nothing (comments only, a body guarded by
+    /// `stopped`) draws from the preview, not as an empty page.
+    #[test]
+    fn an_eps_that_paints_nothing_is_not_converted() {
+        let eps = |body: &str| format!("%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 40\n%%EndComments\n{body}\n%%EOF\n");
+        for body in ["% only comments", "{ 1 0 div 5 5 20 20 rectfill } stopped pop"] {
+            assert!(eps_pdf(eps(body).as_bytes()).is_err(), "{body}");
+        }
+        assert!(eps_pdf(eps("5 5 20 20 rectfill").as_bytes()).is_ok());
+    }
+
+    /// The pixel size is that of the proxy drawn: a preview that doesn't decode isn't it.
+    #[test]
+    fn the_pixel_size_ignores_a_preview_that_does_not_decode() {
+        let ps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 40\n%%EndComments\n1 0 div\n%%EOF\n";
+        // A TIFF whose header reads (30 x 30 pixels) but whose single strip lies past the end.
+        let mut tiff = Vec::new();
+        image::RgbImage::new(30, 30).write_to(&mut std::io::Cursor::new(&mut tiff), image::ImageFormat::Tiff).unwrap();
+        let ifd = u32::from_le_bytes(tiff[4..8].try_into().unwrap()) as usize;
+        let entries = u16::from_le_bytes([tiff[ifd], tiff[ifd + 1]]) as usize;
+        let strip = (0..entries).map(|i| ifd + 2 + i * 12).find(|&e| u16::from_le_bytes([tiff[e], tiff[e + 1]]) == 273).expect("StripOffsets");
+        tiff[strip + 8..strip + 12].copy_from_slice(&0x7FFF_FF00u32.to_le_bytes());
+        let mut bytes = vec![0xC5, 0xD0, 0xD3, 0xC6];
+        let (ps_at, tiff_at) = (30u32, 30 + ps.len() as u32);
+        for n in [ps_at, ps.len() as u32, 0, 0, tiff_at, tiff.len() as u32] {
+            bytes.extend(n.to_le_bytes());
+        }
+        bytes.extend([0xFF, 0xFF]);
+        bytes.extend(ps);
+        bytes.extend(&tiff);
+        assert_eq!(preview(&bytes).map(|p| p.1), Some((30, 30)), "the header reads");
+        assert!(crate::decode_rgba(preview(&bytes).unwrap().0).is_none(), "the data doesn't");
+        assert_eq!(eps_pixel_size(&bytes), Some((200, 80)));
     }
 
     /// craft-ps widens a side under 1 pt without scaling the artwork, so such an EPS draws from its

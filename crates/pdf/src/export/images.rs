@@ -1167,7 +1167,7 @@ mod eps_tests {
     fn eps_text_in_an_unembedded_font_is_drawn() {
         let ps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 40\n%%EndComments\n/Helvetica findfont 24 scalefont setfont 10 10 moveto (Hello) show\n%%EOF\n";
         let converted = designcraft_images::eps_pdf(ps).unwrap();
-        assert!(converted.warnings.iter().any(|w| w.contains("Helvetica")), "{:?}", converted.warnings);
+        assert!(converted.stand_in_fonts.iter().any(|f| f == "Helvetica"), "{:?}", converted.stand_in_fonts);
         let pdf = craft_pdf::syntax::Pdf::new(converted.pdf.to_vec()).unwrap();
         let drawn = pdf.objects().into_iter().filter_map(|o| o.into_stream()).any(|s| {
             s.decoded()
