@@ -1,127 +1,94 @@
-//! Launcher-owned nightly-v1 bootstrap. Selected before logging, updates, fonts or saved state.
-//! Stable launches retain their original arguments and directory policy. No environment mutation.
+//! DesignCraft's `craft-nightly` isolation specification.
+//!
+//! Nightly builds self-isolate into `craft_nightly::canonical_profile_root("designcraft")` on
+//! direct launch and also accept ArtCraft Launcher's `--launch-profile nightly-v1 --profile-root`
+//! arguments, fenced away from stable settings, installs, and portable layouts.
 
 use std::ffi::OsString;
-use std::path::{Component, Path, PathBuf};
-use std::sync::OnceLock;
+use std::path::{Component, PathBuf};
 
-pub const VERSION: &str = "nightly-v1";
+use craft_nightly::AppProfileSpec;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Profile {
-    Stable,
-    NightlyV1(PathBuf),
+const FOLDER_ONLY_ENTRIES: &[&str] = &["Recovery", "logs"];
+
+/// Builds DesignCraft's [`AppProfileSpec`] for `craft-nightly` startup parsing and fencing.
+pub fn spec() -> AppProfileSpec {
+    AppProfileSpec {
+        app_id: "designcraft",
+        display_name: "DesignCraft",
+        stable_dir_names: &["DesignCraft", "designcraft"],
+        stable_package_id: designcraft_ui_egui::channel::APP_ID,
+        nightly_package_id: designcraft_ui_egui::channel::NIGHTLY_PACKAGE_ID,
+        profile_root_env: None,
+        forbidden_env_vars: &["DESIGNCRAFT_CONFIG_DIR"],
+        portable_markers: &[crate::profile::PORTABLE_MARKER],
+        folder_only_entries: FOLDER_ONLY_ENTRIES,
+        extra_forbidden_roots: extra_forbidden_roots_with(|key| std::env::var_os(key)),
+    }
 }
 
-impl Profile {
-    pub fn is_nightly(&self) -> bool {
-        matches!(self, Self::NightlyV1(_))
-    }
+fn abs_env(env: &impl Fn(&str) -> Option<OsString>, key: &str) -> Option<PathBuf> {
+    let value = env(key).filter(|v| !v.is_empty())?;
+    let path = PathBuf::from(value);
+    (path.is_absolute() && !path.components().any(|c| matches!(c, Component::ParentDir))).then_some(path)
+}
 
-    pub fn root(&self) -> Option<&Path> {
-        match self {
-            Self::Stable => None,
-            Self::NightlyV1(root) => Some(root),
+fn extra_forbidden_roots_with(env: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut roots = Vec::new();
+        if let Some(local) = abs_env(&env, "LOCALAPPDATA") {
+            roots.push(local.join("Programs").join("ArtCraft").join("DesignCraft"));
         }
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct Launch {
-    pub profile: Profile,
-    pub args: Vec<OsString>,
-}
-
-static PROFILE: OnceLock<Profile> = OnceLock::new();
-
-pub fn current() -> &'static Profile {
-    PROFILE.get().unwrap_or(&Profile::Stable)
-}
-
-pub fn install(profile: Profile) -> Result<(), String> {
-    PROFILE.set(profile).map_err(|_| "the launch profile was already selected".into())
-}
-
-/// Recognize only the agreed literal selector/root pair before `--`. Everything after it is
-/// a file, even when it looks like a profile flag. No filesystem or startup hook runs here.
-pub fn parse(args: Vec<OsString>) -> Result<Launch, String> {
-    let mut selector = None;
-    let mut root = None;
-    let mut other = Vec::new();
-    let mut files = Vec::new();
-    let mut iter = args.iter();
-    let mut delimiter = false;
-    while let Some(arg) = iter.next() {
-        if arg == "--" {
-            delimiter = true;
-            files.extend(iter.cloned());
-            break;
+        for key in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(base) = abs_env(&env, key) {
+                roots.push(base.join("ArtCraft").join("DesignCraft"));
+            }
         }
-        if arg == "--launch-profile" || arg == "--profile-root" {
-            let slot = if arg == "--launch-profile" { &mut selector } else { &mut root };
-            if slot.is_some() {
-                return Err("the profile selector and root must each occur exactly once".into());
-            }
-            let value = iter.next().filter(|v| !v.is_empty()).ok_or("the profile selector/root needs a value")?;
-            if value.to_string_lossy().starts_with("--") {
-                return Err("the profile selector/root needs a value".into());
-            }
-            *slot = Some(value.clone());
-        } else if arg.to_string_lossy().starts_with("--launch-profile=") || arg.to_string_lossy().starts_with("--profile-root=") {
-            return Err("the nightly protocol requires separate literal selector/root argument tokens".into());
-        } else {
-            other.push(arg.clone());
+        roots
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut roots = vec![PathBuf::from("/usr/bin/designcraft"), PathBuf::from("/usr/local/bin/designcraft"), PathBuf::from("/opt/designcraft")];
+        if let Some(home) = abs_env(&env, "HOME") {
+            roots.push(home.join(".var/app/ai.storyteller.designcraft"));
         }
+        roots
     }
-    match (selector, root) {
-        (None, None) => Ok(Launch { profile: Profile::Stable, args }),
-        (Some(version), Some(root)) if version == VERSION => {
-            if !delimiter || !other.is_empty() {
-                return Err("nightly-v1 accepts only its selector/root followed by -- and file names".into());
-            }
-            let root = PathBuf::from(root);
-            if !root.is_absolute() || root.components().any(|c| matches!(c, Component::ParentDir)) {
-                return Err("the nightly profile root must be absolute and contain no parent traversal".into());
-            }
-            Ok(Launch { profile: Profile::NightlyV1(root), args: std::iter::once(OsString::from("--")).chain(files).collect() })
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut roots = vec![PathBuf::from("/Applications/DesignCraft.app")];
+        if let Some(home) = abs_env(&env, "HOME") {
+            let library = home.join("Library");
+            roots.push(library.join("Preferences/DesignCraft.plist"));
+            roots.push(library.join("Preferences/ai.storyteller.designcraft.plist"));
+            roots.push(library.join("Saved Application State/ai.storyteller.designcraft.savedState"));
+            roots.push(home.join("Applications/DesignCraft.app"));
         }
-        (Some(_), Some(_)) => Err("unsupported launch profile (expected nightly-v1)".into()),
-        _ => Err("--launch-profile and --profile-root must be supplied together".into()),
+        roots
     }
-}
 
-/// The Launcher's version check: the selector/root pair followed by exactly `--version` (or `-V`),
-/// answered like a plain version query. Only [`parse`]'s lexical checks apply; the root is never
-/// validated or touched, and `-- --version` stays a file name.
-pub fn version_query(args: &[OsString]) -> bool {
-    let Some((last, pair)) = args.split_last() else { return false };
-    if last != "--version" && last != "-V" {
-        return false;
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        let _ = env;
+        Vec::new()
     }
-    let lexical = pair.iter().cloned().chain(std::iter::once(OsString::from("--"))).collect();
-    matches!(parse(lexical), Ok(Launch { profile: Profile::NightlyV1(_), args }) if args.len() == 1)
-}
-
-/// Validation finishes before the caller's first startup effect. Stable never calls the nightly
-/// root validator, so its old portable/config resolution stays unchanged.
-pub fn prepare(mut launch: Launch, validate: impl FnOnce(&Path) -> Result<PathBuf, String>) -> Result<Launch, String> {
-    if let Profile::NightlyV1(root) = &launch.profile {
-        launch.profile = Profile::NightlyV1(validate(root)?);
-    }
-    Ok(launch)
-}
-
-/// Resolve the selected private root before the caller's first startup effect. DesignCraft has no
-/// agent SDK folder of its own, so the stable boundary is its settings folder, install folders and
-/// portable data only.
-pub fn validate_root(root: &Path, env: impl Fn(&str) -> Option<OsString>, exe: Option<&Path>) -> Result<PathBuf, String> {
-    crate::profile_root::validate(root, env, exe, crate::profile::ensure_writable)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use std::cell::Cell;
+    use std::ffi::OsString;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use craft_nightly::{
+        BuildFlavor, NIGHTLY_V1_CONTRACT, Profile, ProfileError, StartupOptions, canonical_profile_root, launch_arguments, parse_startup,
+        validate_and_prepare_root,
+    };
+
+    use super::{FOLDER_ONLY_ENTRIES, spec};
 
     fn args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
@@ -131,87 +98,118 @@ mod tests {
         if cfg!(windows) { r"C:\NightlyData\profiles\designcraft" } else { "/nightly-data/profiles/designcraft" }
     }
 
-    fn nightly() -> Vec<OsString> {
-        args(&["--launch-profile", VERSION, "--profile-root", absolute(), "--"])
+    #[test]
+    fn spec_preserves_designcraft_isolation_boundaries() {
+        let s = spec();
+        assert_eq!(s.app_id, "designcraft");
+        assert_eq!(s.display_name, "DesignCraft");
+        assert_eq!(s.stable_dir_names, &["DesignCraft", "designcraft"]);
+        assert_eq!(s.stable_package_id, designcraft_ui_egui::channel::APP_ID);
+        assert_eq!(s.nightly_package_id, designcraft_ui_egui::channel::NIGHTLY_PACKAGE_ID);
+        assert_eq!(s.profile_root_env, None);
+        assert_eq!(s.forbidden_env_vars, &["DESIGNCRAFT_CONFIG_DIR"]);
+        assert_eq!(s.portable_markers, &[crate::profile::PORTABLE_MARKER]);
+        assert_eq!(s.folder_only_entries, FOLDER_ONLY_ENTRIES);
     }
 
     #[test]
-    fn stable_arguments_and_directory_policy_are_unchanged() {
+    fn direct_nightly_launch_self_isolates_into_canonical_profile_root() {
+        let s = spec();
+        let expected_root = canonical_profile_root("designcraft").unwrap();
+        let user_args = args(&["brochure.designcraft", "poster.idml"]);
+        let launch = parse_startup(BuildFlavor::NightlyV1, &s, user_args.clone(), &StartupOptions::new()).unwrap();
+        assert_eq!(launch.profile, Profile::NightlyV1(expected_root));
+        assert_eq!(launch.passthrough_args, user_args);
+        assert!(launch.leading_flags.is_empty());
+    }
+
+    #[test]
+    fn explicit_launcher_arguments_are_parsed_without_reinterpreting_file_names() {
+        let s = spec();
+        let root = Path::new(absolute());
+        let user_args = args(&["--profile-root", "design with spaces.designcraft"]);
+        let argv = launch_arguments(root, &user_args);
+        let launch = parse_startup(BuildFlavor::NightlyV1, &s, argv, &StartupOptions::new()).unwrap();
+        assert_eq!(launch.profile, Profile::NightlyV1(root.to_path_buf()));
+        assert_eq!(launch.passthrough_args, user_args);
+    }
+
+    #[test]
+    fn stable_build_keeps_normal_args_and_refuses_nightly_flags() {
+        let s = spec();
         for argv in [args(&[]), args(&["--sample", "a.idml"]), args(&["--", "--launch-profile", "file.designcraft"])] {
-            let launch = prepare(parse(argv.clone()).unwrap(), |_| panic!("stable must never validate a nightly root")).unwrap();
-            assert_eq!(launch, Launch { profile: Profile::Stable, args: argv });
+            let launch = parse_startup(BuildFlavor::Stable, &s, argv.clone(), &StartupOptions::new()).unwrap();
+            assert_eq!(launch.profile, Profile::Stable);
+            assert_eq!(launch.passthrough_args, argv);
         }
+        let nightly_argv = launch_arguments(Path::new(absolute()), &[]);
+        let err = parse_startup(BuildFlavor::Stable, &s, nightly_argv, &StartupOptions::new()).unwrap_err();
+        assert!(matches!(err, ProfileError::NightlyFlagsInStableBuild));
     }
 
     #[test]
-    fn exact_version_and_root_are_parsed_without_reinterpreting_file_names() {
-        let mut argv = nightly();
-        argv.extend(args(&["--profile-root", "design with spaces.designcraft"]));
-        let launch = parse(argv).unwrap();
-        assert_eq!(launch.profile, Profile::NightlyV1(PathBuf::from(absolute())));
-        assert_eq!(launch.args, args(&["--", "--profile-root", "design with spaces.designcraft"]));
-    }
-
-    #[test]
-    fn missing_duplicate_unknown_and_conflicting_profile_arguments_are_refused() {
-        for argv in [
-            args(&["--launch-profile", VERSION]),
-            args(&["--profile-root", absolute()]),
-            args(&["--launch-profile", "future-v2", "--profile-root", absolute(), "--"]),
-            args(&["--launch-profile", VERSION, "--launch-profile", VERSION, "--profile-root", absolute(), "--"]),
-            args(&["--launch-profile", VERSION, "--profile-root", absolute(), "--profile-root", absolute(), "--"]),
-            args(&["--launch-profile", VERSION, "--profile-root", "relative", "--"]),
-            args(&["--launch-profile", VERSION, "--profile-root", "", "--"]),
-            args(&["--launch-profile", VERSION, "--profile-root", absolute(), "--new-instance", "--"]),
-            args(&["--launch-profile", VERSION, "--profile-root", absolute()]),
-            args(&["--launch-profile=", VERSION, "--profile-root", absolute(), "--"]),
-        ] {
-            assert!(parse(argv).is_err());
-        }
-    }
-
-    #[test]
-    fn the_launcher_version_check_is_a_version_query_only_in_its_exact_form() {
-        let pair = &["--launch-profile", VERSION, "--profile-root", absolute()];
-        let reversed = &["--profile-root", absolute(), "--launch-profile", VERSION];
+    fn version_queries_are_recognized_for_plain_and_launcher_invocations() {
+        let s = spec();
+        let root = Path::new(absolute());
         for flag in ["--version", "-V"] {
-            for form in [pair, reversed] {
-                let mut argv = args(form);
-                argv.push(flag.into());
-                assert!(version_query(&argv), "{argv:?}");
-            }
+            let plain = parse_startup(BuildFlavor::NightlyV1, &s, args(&[flag]), &StartupOptions::new()).unwrap();
+            assert!(plain.is_version_query(), "plain {flag}");
+
+            let via_launcher = parse_startup(BuildFlavor::NightlyV1, &s, launch_arguments(root, &args(&[flag])), &StartupOptions::new()).unwrap();
+            assert!(via_launcher.is_version_query(), "launcher {flag}");
+
+            let without_sep = parse_startup(
+                BuildFlavor::NightlyV1,
+                &s,
+                args(&["--launch-profile", NIGHTLY_V1_CONTRACT, "--profile-root", absolute(), flag]),
+                &StartupOptions::new(),
+            )
+            .unwrap();
+            assert!(without_sep.is_version_query(), "launcher without separator {flag}");
         }
-        for argv in [
-            args(&["--version"]),
-            args(&["--launch-profile", VERSION, "--profile-root", absolute(), "--", "--version"]),
-            args(&["--launch-profile", VERSION, "--profile-root", absolute(), "--version", "--"]),
-            args(&["--launch-profile", VERSION, "--profile-root", absolute(), "--new-instance", "--version"]),
-            args(&["--launch-profile", VERSION, "--profile-root", absolute(), "--version", "--version"]),
-            args(&["--version", "--launch-profile", VERSION, "--profile-root", absolute()]),
-            args(&["--launch-profile", "future-v2", "--profile-root", absolute(), "--version"]),
-            args(&["--launch-profile", VERSION, "--profile-root", "relative", "--version"]),
-            args(&["--launch-profile", VERSION, "--version"]),
-            args(&["--launch-profile", VERSION, "--profile-root", absolute(), "--help"]),
-        ] {
-            assert!(!version_query(&argv), "{argv:?}");
-        }
-        // Outside the query the strict protocol still refuses the version flag.
-        assert!(parse(args(&["--launch-profile", VERSION, "--profile-root", absolute(), "--version"])).is_err());
+        let file_named_version = parse_startup(BuildFlavor::NightlyV1, &s, args(&["--", "--version"]), &StartupOptions::new()).unwrap();
+        assert!(!file_named_version.is_version_query());
     }
 
     #[test]
-    fn failed_root_validation_never_reaches_startup_or_falls_back_to_stable() {
-        let reached = Cell::new(false);
-        let result = prepare(parse(nightly()).unwrap(), |_| Err("read-only or unsafe profile".into())).map(|_| reached.set(true));
-        assert!(result.is_err());
-        assert!(!reached.get());
-    }
+    fn nightly_profile_reopens_after_saving_settings_and_session_state() {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let base = std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+        let root = base.join(format!("designcraft-nightly-reopen-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&root);
+        let s = spec();
 
-    #[test]
-    fn successful_root_validation_keeps_the_persistent_root_not_the_binary_tag() {
-        let checked = PathBuf::from(absolute()).join("checked");
-        let launch = prepare(parse(nightly()).unwrap(), |_| Ok(checked.clone())).unwrap();
-        assert_eq!(launch.profile.root(), Some(checked.as_path()));
-        assert!(launch.profile.is_nightly());
+        let confirmed = validate_and_prepare_root(&root, &s).unwrap();
+        assert_eq!(confirmed, root);
+        for name in ["ui.json", "prefs.json", "nightly-session.lock", "nightly-session.json"] {
+            std::fs::write(confirmed.join(name), b"saved profile data").unwrap();
+        }
+        for name in FOLDER_ONLY_ENTRIES {
+            std::fs::create_dir(confirmed.join(name)).unwrap();
+        }
+        assert_eq!(validate_and_prepare_root(&root, &s).unwrap(), confirmed);
+        for name in ["ui.json", "prefs.json", "nightly-session.lock", "nightly-session.json"] {
+            assert_eq!(std::fs::read(confirmed.join(name)).unwrap(), b"saved profile data", "{name} changed when reopening");
+        }
+
+        for name in FOLDER_ONLY_ENTRIES {
+            let path = confirmed.join(name);
+            std::fs::remove_dir(&path).unwrap();
+            std::fs::write(&path, b"not a directory").unwrap();
+            assert!(validate_and_prepare_root(&root, &s).is_err(), "{name} must stay a directory");
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+        }
+
+        let invalid = confirmed.join("ordinary-file");
+        std::fs::write(&invalid, b"existing file").unwrap();
+        let argv = launch_arguments(&invalid, &[]);
+        assert!(craft_nightly::current().is_none());
+        let result = craft_nightly::prepare_launch(BuildFlavor::NightlyV1, &s, argv, &StartupOptions::new());
+        assert!(matches!(result, Err(ProfileError::NotADirectory(_))));
+        assert!(craft_nightly::current().is_none());
+        assert_eq!(std::fs::read(invalid).unwrap(), b"existing file");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -5,15 +5,19 @@ use serde_json::Value;
 use crate::DesignApp;
 
 #[cfg(not(target_arch = "wasm32"))]
+use craft_ui_panels::dialog::DialogHost;
+#[cfg(not(target_arch = "wasm32"))]
+use craft_update::stack_dialogs::{CheckChoice, UpdateCheckDialog};
+#[cfg(not(target_arch = "wasm32"))]
 use craft_update::updater::Status;
 #[cfg(not(target_arch = "wasm32"))]
 use craft_update::updater::{Action, Updater};
-#[cfg(not(target_arch = "wasm32"))]
-use craft_update::{CheckResultDialog, CheckResultResponse};
 
 pub(crate) struct Runtime {
     #[cfg(not(target_arch = "wasm32"))]
     updater: Updater,
+    #[cfg(not(target_arch = "wasm32"))]
+    dialogs: DialogHost,
     /// The desktop app turns the check at start on; tests and the web build leave it off.
     #[cfg(not(target_arch = "wasm32"))]
     startup_check: bool,
@@ -39,6 +43,8 @@ impl Default for Runtime {
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             updater: Updater::new(&crate::UPDATE_APP, env!("CARGO_PKG_VERSION")),
+            #[cfg(not(target_arch = "wasm32"))]
+            dialogs: DialogHost::new(),
             #[cfg(not(target_arch = "wasm32"))]
             startup_check: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -114,9 +120,9 @@ pub(crate) fn tick(app: &mut DesignApp, ctx: &egui::Context) {
             return;
         }
         if std::mem::take(&mut rt.check_requested) {
-            rt.updater.check_now(ctx);
+            rt.updater.check_now();
         } else if rt.startup_check {
-            rt.updater.check_at_start(ctx);
+            rt.updater.check_at_start();
         }
         rt.updater.tick(ctx);
     }
@@ -124,85 +130,95 @@ pub(crate) fn tick(app: &mut DesignApp, ctx: &egui::Context) {
     let _ = (app, ctx);
 }
 
-/// Whether the check result window shows: for every status but idle (a requested check, and the
-/// first start after an update, which reports that it installed or why it failed), and never over
-/// the startup prompt.
+/// Show every non-idle check result (including the previous install's outcome), never over the update prompt.
 #[cfg(not(target_arch = "wasm32"))]
-fn result_window_shows(status: &Status, prompt_open: bool) -> bool {
-    !prompt_open && !matches!(status, Status::Idle)
+fn sync_result_dialog(dialogs: &mut DialogHost, ctx: &egui::Context, status: &Status, prompt_open: bool) {
+    if prompt_open || matches!(status, Status::Idle) {
+        if dialogs.cancel::<UpdateCheckDialog>(ctx) {
+            // Replacing the result with the prompt is not the user dismissing the updater's status.
+            let _ = dialogs.take::<UpdateCheckDialog>();
+        }
+    } else if let Some(dialog) = dialogs.get_mut::<UpdateCheckDialog>() {
+        dialog.set_status(status.clone());
+    } else {
+        // The separate prompt owns install eligibility; status-only dialogs need no install probe.
+        let mut dialog = UpdateCheckDialog::new(env!("CARGO_PKG_VERSION")).with_self_updating(false);
+        dialog.set_status(status.clone());
+        dialogs.open(dialog);
+    }
 }
 
-pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context) {
+pub(crate) fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if let Some(who) = app.updates_rt.managed
-            && app.updates_rt.managed_window_open
-        {
-            let mut open = true;
-            let title = crate::i18n::tr(&app.ui.language, "DesignCraft Updates");
-            let ok_label = crate::i18n::tr(&app.ui.language, "OK");
-            egui::Window::new(title)
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .pivot(egui::Align2::CENTER_CENTER)
-                .default_pos(ctx.content_rect().center())
-                .show(ctx, |ui| {
-                    ui.label(format!("Updates are managed by {who}."));
-                    ui.add_space(8.0);
-                    if ui.button(ok_label).clicked() {
-                        app.updates_rt.managed_window_open = false;
-                    }
-                });
-            if !open {
-                app.updates_rt.managed_window_open = false;
+        let rt = &mut app.updates_rt;
+        if let Some(who) = rt.managed {
+            if rt.managed_window_open {
+                let tr = |s: &str| crate::i18n::tr(&app.ui.language, s).to_string();
+                let message = tr("Updates are managed by {who}.").replace("{who}", who);
+                rt.managed_window_open = message_dialog(&ctx, "updates_managed_dialog", tr("DesignCraft Updates"), message, tr("OK"));
             }
-        }
-        if app.updates_rt.managed.is_some() {
             return;
         }
-        // The updater asks to close only when no document has unsaved changes; the install starts when the app exits.
+        // Start installing and ask to close only with no unsaved documents. The install helper starts at exit.
         let clean = !app.session.documents().iter().any(|d| d.is_dirty());
-        match app.updates_rt.updater.show_if(ctx, clean) {
+        let installing = rt.updater.is_installing();
+        match rt.updater.run(&mut rt.dialogs, clean) {
             Action::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
             Action::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Action::None => {}
+            _ => {}
         }
-        // Help ▸ Check for Updates answers in the shared dialog, which follows the updater's status.
-        if result_window_shows(app.updates_rt.updater.status(), app.updates_rt.updater.prompt_open()) {
-            let dialog = CheckResultDialog::new(&crate::UPDATE_APP, env!("CARGO_PKG_VERSION"));
-            match dialog.show(ctx, app.updates_rt.updater.status()) {
-                CheckResultResponse::None => {}
-                CheckResultResponse::Close => app.updates_rt.updater.dismiss_status(),
-                CheckResultResponse::CheckAgain => app.updates_rt.check_requested = true,
-                // The next `show_if` asks the window to close once no document has unsaved changes.
-                CheckResultResponse::RestartToUpdate => app.updates_rt.updater.restart_to_update(),
+        if !installing && rt.updater.is_installing() {
+            // The worker started after this frame's tick, so wake the tick that starts polling it.
+            ctx.request_repaint();
+        }
+        sync_result_dialog(&mut rt.dialogs, &ctx, rt.updater.status(), rt.updater.prompt_open());
+        rt.dialogs.run(ui);
+        if let Some(answer) = rt.dialogs.take::<UpdateCheckDialog>() {
+            match answer.ok() {
+                Some(CheckChoice::CheckNow | CheckChoice::CheckAgain) => rt.check_requested = true,
+                Some(CheckChoice::RestartToUpdate) => rt.updater.restart_to_update(),
+                Some(CheckChoice::Close) | None => rt.updater.dismiss_status(),
+                // Update and Download are choices of the separate update prompt, not this status dialog.
+                _ => {}
             }
+            ctx.request_repaint();
         }
     }
 
     #[cfg(target_arch = "wasm32")]
     if app.updates_rt.manual_window_open {
-        let mut open = true;
-        let title = crate::i18n::tr(&app.ui.language, "DesignCraft Updates");
-        let ok_label = crate::i18n::tr(&app.ui.language, "OK");
-        egui::Window::new(title)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
-            .show(ctx, |ui| {
-                ui.label(crate::i18n::tr(&app.ui.language, "Update check is not supported in the web browser."));
-                ui.add_space(8.0);
-                if ui.button(ok_label).clicked() {
-                    app.updates_rt.manual_window_open = false;
-                }
-            });
-        if !open {
-            app.updates_rt.manual_window_open = false;
-        }
+        let tr = |s: &str| crate::i18n::tr(&app.ui.language, s).to_string();
+        let message = tr("Update check is not supported in the web browser.");
+        app.updates_rt.manual_window_open = message_dialog(&ctx, "updates_web_dialog", tr("DesignCraft Updates"), message, tr("OK"));
     }
+}
+
+/// A message window of the updater: `title` over `message`, with one OK button, as a framework dialog in its own layer.
+/// Enter, Escape and OK close it. Returns whether it is still open.
+fn message_dialog(ctx: &egui::Context, salt: &'static str, title: String, message: String, ok_label: String) -> bool {
+    use craft_ui_panels::dialog::Dialog as FrameworkDialog;
+    use craft_ui_panels::sections::{DialogRole, FooterButton};
+    use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+    use craft_ui_widgets::display::Text;
+    use craft_ui_widgets::runtime::overlay::Backdrop;
+    let mut opened = true;
+    let shown = egui::Area::new(egui::Id::unique((salt, "host"))).order(egui::Order::Foreground).show(ctx, |ui| {
+        FrameworkDialog::new(title)
+            .id_salt(salt)
+            .opened(Bind::bound(&mut opened))
+            .backdrop(Backdrop::None)
+            .closable(false)
+            .outer_gesture(false)
+            .close_on_enter(true)
+            .buttons(vec![FooterButton::new(ok_label, DialogRole::Accept)])
+            .show(ui, |ui, _| {
+                Text::new(message.clone()).sizing(Sizing::FillWidth).show(ui);
+            })
+            .output
+    });
+    opened && shown.inner.closed.is_none() && shown.inner.picked.is_none()
 }
 
 #[cfg(test)]
@@ -226,6 +242,45 @@ mod tests {
         assert!(!app.updates_managed());
     }
 
+    /// Successor of the managed-copy window's egui `Window`: the framework dialog shows who updates this copy, stays open
+    /// while nothing answers it, and Enter (its OK) closes it.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn the_managed_copy_dialog_shows_who_updates_it_and_enter_closes_it() {
+        let mut app = DesignApp::new(Session::new(), Default::default());
+        app.set_updates_managed(Some("ArtCraft Launcher"));
+        check(&mut app).unwrap();
+        let ctx = crate::test_window::context();
+        ctx.enable_accesskit();
+        let frame = |app: &mut DesignApp, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| show(app, ui));
+            out.textures_delta.clear();
+            out.platform_output
+                .accesskit_update
+                .map(|update| update.nodes.iter().filter_map(|(_, node)| node.label().map(str::to_owned)).collect::<Vec<_>>())
+        };
+        let mut labels = Vec::new();
+        for _ in 0..3 {
+            labels = frame(&mut app, Vec::new()).unwrap_or_default();
+        }
+        assert!(app.updates_rt.managed_window_open, "the dialog stays open while nothing answers it");
+        assert!(labels.iter().any(|l| l == "Updates are managed by ArtCraft Launcher."), "the dialog says who updates this copy: {labels:?}");
+        assert!(labels.iter().any(|l| l == "DesignCraft Updates"), "the dialog has its title: {labels:?}");
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE }],
+            );
+        }
+        frame(&mut app, Vec::new());
+        assert!(!app.updates_rt.managed_window_open, "Enter, the dialog's OK, closes it");
+    }
+
     #[test]
     fn default_runtime_is_idle() {
         let rt = Runtime::default();
@@ -239,36 +294,31 @@ mod tests {
         }
     }
 
-    /// Offers `release` and returns once its prompt is open. The updater reads the installed files
-    /// for an offer on a thread of its own. That thread sends its answer and then asks the context
-    /// the updater keeps for an immediate repaint, and the next tick opens the prompt. The test
-    /// fails when the offer opens no prompt, for example when the launcher manages this copy.
+    /// The pinned updater polls its offer worker instead of asking it to repaint on completion.
     #[cfg(not(target_arch = "wasm32"))]
     fn offer_and_wait(updater: &mut Updater, release: craft_update::Release) {
         let ctx = egui::Context::default();
-        let (answered, wait) = std::sync::mpsc::channel();
-        ctx.set_request_repaint_callback(move |info| {
-            if info.delay.is_zero() {
-                let _ = answered.send(());
-            }
-        });
-        // Keeps `ctx` for the offer's thread.
-        updater.tick(&ctx);
         updater.offer(release);
         assert!(updater.managed().is_none(), "the launcher manages this copy, so it ignored the offer");
-        // Without its thread, the offer opens the prompt at once.
-        if !updater.prompt_open() {
-            wait.recv().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !updater.prompt_open() {
+            assert!(std::time::Instant::now() < deadline, "the offer opened no prompt");
             updater.tick(&ctx);
+            if !updater.prompt_open() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
         }
-        assert!(updater.prompt_open(), "the offer opened no prompt (launcher choice: {:?})", updater.managed());
     }
 
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn startup_prompt_shows_and_closes() {
+        use craft_update::stack_dialogs::UpdatePromptDialog;
+
         let mut app = DesignApp::new(Session::new(), Default::default());
-        let ctx = egui::Context::default();
+        let ctx = crate::test_window::context();
+        let scratch = tempfile::tempdir().unwrap();
+        app.updates_rt.updater = Updater::new(&crate::UPDATE_APP, env!("CARGO_PKG_VERSION")).with_pins_path(scratch.path().join("pins.json"));
         let release = craft_update::Release {
             tag: "v99.0.0".into(),
             version: craft_update::parse_version("99.0.0"),
@@ -278,20 +328,34 @@ mod tests {
         };
         offer_and_wait(&mut app.updates_rt.updater, release);
 
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            show(&mut app, ui.ctx());
-        });
-        output.textures_delta.clear();
-        assert!(app.updates_rt.updater.prompt_open());
+        let frame = |app: &mut DesignApp, events: Vec<egui::Event>| {
+            let raw = egui::RawInput { events, ..Default::default() };
+            let mut output = ctx.run_ui(raw, |ui| show(app, ui));
+            output.textures_delta.clear();
+        };
+        for _ in 0..3 {
+            frame(&mut app, Vec::new());
+        }
+        assert!(app.updates_rt.dialogs.is_open::<UpdatePromptDialog>());
+        frame(
+            &mut app,
+            vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        );
+        frame(&mut app, Vec::new());
+        assert!(!app.updates_rt.dialogs.is_open::<UpdatePromptDialog>());
+        assert!(!app.updates_rt.updater.prompt_open());
     }
 
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn result_window_shows_every_status_but_idle() {
+        let ctx = egui::Context::default();
+        let mut dialogs = DialogHost::new();
         let shown = [
             Status::Checking,
             Status::UpToDate,
             Status::Failed("no network".into()),
+            Status::RateLimited,
             Status::Installing,
             Status::Ready,
             Status::Managed,
@@ -299,9 +363,13 @@ mod tests {
             Status::InstallFailed("disk full".into()),
         ];
         for status in &shown {
-            assert!(result_window_shows(status, false), "{status:?}");
-            assert!(!result_window_shows(status, true), "{status:?} over the prompt");
+            sync_result_dialog(&mut dialogs, &ctx, status, false);
+            assert!(dialogs.is_open::<UpdateCheckDialog>(), "{status:?}");
+            sync_result_dialog(&mut dialogs, &ctx, status, true);
+            assert!(!dialogs.is_open::<UpdateCheckDialog>(), "{status:?} over the prompt");
         }
-        assert!(!result_window_shows(&Status::Idle, false));
+        sync_result_dialog(&mut dialogs, &ctx, &Status::Checking, false);
+        sync_result_dialog(&mut dialogs, &ctx, &Status::Idle, false);
+        assert!(!dialogs.is_open::<UpdateCheckDialog>());
     }
 }

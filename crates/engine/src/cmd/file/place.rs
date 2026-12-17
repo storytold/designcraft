@@ -65,13 +65,28 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
                 .ok_or_else(|| bad("file.place", "`width` must be a finite number greater than zero"))
         })
         .transpose()?;
-    // Image Import Options: which page of a PDF (1-based).
-    if format == Some(craft_file_formats::Format::Pdf) {
+    // Image Import Options: which page of a PDF (1-based). A PDF compatible .ai is a PDF too.
+    let is_pdf =
+        format == Some(craft_file_formats::Format::Pdf) || (format == Some(craft_file_formats::Format::Illustrator) && bytes.starts_with(b"%PDF"));
+    if is_pdf {
         designcraft_render::check_pdf_input_size(bytes.len()).map_err(|e| bad("file.place", e.to_string()))?;
     }
+    // A PDF that opens only with a password says so rather than looking corrupt.
+    let unreadable = |fallback: &str| match is_pdf && designcraft_render::pdf_needs_password(&bytes) {
+        true => bad("file.place", designcraft_render::PASSWORD_PROTECTED),
+        false => bad("file.place", fallback),
+    };
     let pdf_page = match p.get("pdfPage").and_then(Value::as_u64) {
-        Some(n) if format == Some(craft_file_formats::Format::Pdf) => {
-            let count = designcraft_render::pdf_page_count(&bytes).unwrap_or(1);
+        Some(n) if is_pdf => {
+            // A PDF compatible .ai the reader can't open has no page count to report: say it is
+            // unreadable, as before pdfPage applied to .ai files, not "1 page(s)". Real PDFs keep their count of 1.
+            let count = match designcraft_render::pdf_page_count(&bytes) {
+                Some(count) => count,
+                None if format == Some(craft_file_formats::Format::Illustrator) || designcraft_render::pdf_needs_password(&bytes) => {
+                    return Err(unreadable("unsupported or corrupt image"));
+                }
+                None => 1,
+            };
             let invalid_page = || bad("file.place", format!("the PDF has {count} page(s)"));
             let one_based = usize::try_from(n).map_err(|_| invalid_page())?;
             if one_based == 0 || one_based > count {
@@ -83,16 +98,15 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
         _ => 0,
     };
     let (pw, ph) = match pdf_page {
-        0 => designcraft_render::image_size(&bytes).ok_or_else(|| bad("file.place", "unsupported or corrupt image"))?,
+        0 => designcraft_render::image_size(&bytes).ok_or_else(|| unreadable("unsupported or corrupt image"))?,
         n => designcraft_render::pdf_page_size(&bytes, n as usize)
             .map(|(w, h)| (w.round().max(1.0) as u32, h.round().max(1.0) as u32))
-            .ok_or_else(|| bad("file.place", "can't read that PDF page"))?,
+            .ok_or_else(|| unreadable("can't read that PDF page"))?,
     };
     // 72 ppi by default unless the file says otherwise; scale so it fits the page when huge. PDF pages
     // and SVGs keep their exact size: rounding it to whole points would stretch them unevenly.
     let (nw, nh) = eps_size.or_else(|| designcraft_render::natural_size(&bytes, pdf_page as usize)).unwrap_or((pw as f64, ph as f64));
     // Image Import Options › Crop to: the graphic spans that box of the PDF page.
-    let is_pdf = format == Some(craft_file_formats::Format::Pdf);
     let pdf_crop = match str_param(p, "pdfCrop") {
         Some(k) if is_pdf => PdfCrop::from_name(k)
             .ok_or_else(|| bad("file.place", format!("unknown pdfCrop `{k}` (crop, art, trim, bleed, media, contentVisible, contentAll)")))?,
@@ -149,23 +163,14 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
         let id = if let Some(fid) = target_frame {
             let it = d.item_mut(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?;
             let r = it.inner_bounds();
-            // Fill the frame proportionally once. Auto-Fit stays off, so resizing the frame crops.
+            // Over the graphic it replaces, so the frame's crop and zoom carry over; else fill the
+            // frame proportionally once. Auto-Fit stays off, so resizing the frame crops.
             let k = (r.width() / bw).max(r.height() / bh);
             let (gw, gh) = (bw * k, bh * k);
-            let xf = Affine::translate((r.x0 + (r.width() - gw) / 2.0, r.y0 + (r.height() - gh) / 2.0)) * Affine::scale(k);
+            let fill = Affine::translate((r.x0 + (r.width() - gw) / 2.0, r.y0 + (r.height() - gh) / 2.0)) * Affine::scale(k);
+            let xf = in_place_of(it, (bw, bh)).unwrap_or(fill);
             validate_placement((bw, bh), r, xf, "file.place")?;
-            it.content = Content::Graphic(Graphic {
-                layer_options: None,
-                asset: aid,
-                size: (bw, bh),
-                xf,
-                clip: None,
-                auto_fit: Default::default(),
-                fit_align: 4,
-                crop: [0.0; 4],
-                wrap: Default::default(),
-                fill: Default::default(),
-            });
+            it.content = Content::Graphic(replacing_graphic(it, aid, (bw, bh), xf));
             fid
         } else {
             let sp = d.spread(spread).ok_or_else(|| bad("file.place", "no such spread"))?;
@@ -178,8 +183,8 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
             validate_placement((bw, bh), r, xf, "file.place")?;
             let mut it = Item::new(id, lid, Shape::Rectangle, shapes::rectangle(r));
             it.object_style = d.styles.default_graphic_frame.clone();
-            if let Some(e) = d.styles.object_effects(&it.object_style) {
-                it.effects = e.clone();
+            if let Some(os) = d.styles.object_style(&it.object_style) {
+                os.apply_to(&mut it);
             }
             it.content = Content::Graphic(Graphic {
                 layer_options: None,
@@ -201,6 +206,111 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     prepare_placed(s, pending);
     Ok(r)
+}
+
+/// The placed PDF `id` shows: its asset, and its bytes when they can be read as a PDF. `None`
+/// when the item shows no graphic or the graphic isn't a PDF.
+fn shown_pdf(d: &designcraft_doc::Document, id: ItemId) -> Option<(std::sync::Arc<Asset>, Option<std::sync::Arc<Vec<u8>>>)> {
+    let (g, _) = shown_graphic(d.item(id)?)?;
+    let a = d.assets.get(&g.asset)?;
+    if a.mime != "application/pdf" {
+        return None;
+    }
+    let bytes = a.data.load().ok().filter(|b| designcraft_render::is_pdf(b));
+    Some((a.clone(), bytes))
+}
+
+/// `object.pdfPageInfo`: the page, page count and crop of a placed PDF.
+pub(crate) fn pdf_page_info(s: &Session, p: &Value) -> Result<Value> {
+    const C: &str = "object.pdfPageInfo";
+    let st = s.doc()?;
+    let d = &st.doc;
+    let id = crate::cmd::id_param(p, "id")
+        .or_else(|| st.selection.items.iter().copied().find(|id| shown_pdf(d, *id).is_some()))
+        .ok_or_else(|| bad(C, "no selection"))?;
+    let (a, bytes) = shown_pdf(d, id).ok_or_else(|| bad(C, "not a placed PDF"))?;
+    let pages = bytes.as_deref().and_then(|b| designcraft_render::pdf_page_count(b)).ok_or_else(|| bad(C, "the placed PDF's file can't be read"))?;
+    let artboards = a.name.rsplit_once('.').is_some_and(|(_, e)| e.eq_ignore_ascii_case("ai"));
+    Ok(json!({"id": id.0, "page": a.page + 1, "pages": pages, "crop": a.pdf_crop.name(), "artboards": artboards}))
+}
+
+/// `object.pdfPage`: show another page (or artboard) of the selected placed PDFs, each in place of
+/// the page it showed. A target that fails any check refuses the whole call.
+pub(crate) fn pdf_page(s: &mut Session, p: &Value) -> Result<Value> {
+    const C: &str = "object.pdfPage";
+    let ids: Vec<ItemId> = {
+        let d = &s.doc()?.doc;
+        crate::cmd::targets(s, p)?.into_iter().filter(|id| shown_pdf(d, *id).is_some()).collect()
+    };
+    if ids.is_empty() {
+        return Err(bad(C, "select a placed PDF"));
+    }
+    let page = p
+        .get("page")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n >= 1)
+        .ok_or_else(|| bad(C, "`page` must be a whole number from 1"))?;
+    let crop = match str_param(p, "crop") {
+        Some(k) => Some(
+            PdfCrop::from_name(k)
+                .ok_or_else(|| bad(C, format!("unknown pdfCrop `{k}` (crop, art, trim, bleed, media, contentVisible, contentAll)")))?,
+        ),
+        None => None,
+    };
+    // Each target's new asset and natural size, built before the edit.
+    let mut next = Vec::new();
+    {
+        let d = &s.doc()?.doc;
+        for id in ids {
+            let Some((old, bytes)) = shown_pdf(d, id) else { continue };
+            let bytes = bytes.ok_or_else(|| bad(C, "the placed PDF's file can't be read"))?;
+            let count = designcraft_render::pdf_page_count(&bytes).ok_or_else(|| bad(C, "the placed PDF's file can't be read"))?;
+            if page > count {
+                return Err(bad(C, format!("the PDF has {count} page(s)")));
+            }
+            let (pw, ph) = designcraft_render::pdf_page_size(&bytes, page - 1).ok_or_else(|| bad(C, "can't read that PDF page"))?;
+            let mut asset = Asset {
+                page: (page - 1) as u32,
+                pixels: Some((pw.round().max(1.0) as u32, ph.round().max(1.0) as u32)),
+                pdf_crop: crop.unwrap_or(old.pdf_crop),
+                pdf_recorded_box: None,
+                proxy: None,
+                ..(*old).clone()
+            };
+            let size = match crop_pdf_from(&mut asset, &bytes) {
+                Some(size) => size,
+                None => {
+                    asset.pdf_crop = PdfCrop::Crop;
+                    designcraft_render::natural_size(&bytes, page - 1).unwrap_or((pw, ph))
+                }
+            };
+            next.push((id, asset, size));
+        }
+    }
+    let ids: Vec<u64> = next.iter().map(|(id, ..)| id.0).collect();
+    let shown_crop = next.first().map(|(_, a, _)| a.pdf_crop.name());
+    // `edit` keeps the document unchanged when the closure fails, so a placement that can't be
+    // validated leaves earlier targets unedited too.
+    s.edit(|d, _| {
+        for (id, asset, size) in next {
+            let fresh = AssetId(d.alloc());
+            let aid = d.add_asset(Asset { id: fresh, ..asset });
+            let it = d.item_mut(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
+            let (bw, bh) = size;
+            let r = it.inner_bounds();
+            let k = (r.width() / bw).max(r.height() / bh);
+            let (gw, gh) = (bw * k, bh * k);
+            let fill = Affine::translate((r.x0 + (r.width() - gw) / 2.0, r.y0 + (r.height() - gh) / 2.0)) * Affine::scale(k);
+            let xf = in_place_of(it, size).unwrap_or(fill);
+            validate_placement(size, r, xf, C)?;
+            // The same file, so its layer options still apply.
+            let layer_options = shown_graphic(it).and_then(|(g, _)| g.layer_options.clone());
+            it.content = Content::Graphic(Graphic { layer_options, ..replacing_graphic(it, aid, size, xf) });
+        }
+        Ok(())
+    })?;
+    Ok(json!({"ids": ids, "page": page, "crop": shown_crop}))
 }
 
 /// Have the hash and proxy of graphics just placed into the active document made in the
@@ -230,8 +340,18 @@ pub(crate) fn crop_pdf_from(a: &mut Asset, bytes: &[u8]) -> Option<(f64, f64)> {
     if !crops_pdf(a) || !designcraft_render::is_pdf(bytes) {
         return None;
     }
-    let (frac, size) = designcraft_render::pdf_crop_box(bytes, a.page as usize, a.pdf_crop)?;
+    let (frac, size) = designcraft_render::pdf_crop_box_recorded(bytes, a.page as usize, a.pdf_crop, a.pdf_recorded_box)?;
     a.pdf_box = Some(frac);
+    // A Bounding Box crop records the box it is drawn with, in the page's user space, as a package
+    // records it ([`Asset::pdf_recorded_box`]): a recorded box that was taken stays as it was, and
+    // otherwise the box measured replaces it. IDML export writes that box without reading the file
+    // again, so a link that is missing by then still gets the box it is drawn with.
+    if matches!(a.pdf_crop, PdfCrop::ContentVisible | PdfCrop::ContentAll)
+        && let Some(drawn) = designcraft_render::pdf_user_box(bytes, a.page as usize, frac)
+        && !a.pdf_recorded_box.is_some_and(|r| r.iter().zip(drawn).all(|(x, y)| (x - y).abs() < 1e-6))
+    {
+        a.pdf_recorded_box = Some(drawn);
+    }
     Some(size)
 }
 
@@ -290,6 +410,66 @@ fn eps_size(bytes: &[u8], command: &str) -> Result<Option<(f64, f64)>> {
         .ok_or_else(|| bad(command, "the EPS has a missing or invalid bounding box (dimensions must be 0.001–20,000 points)"))
 }
 
+/// The graphic `frame` shows (in it, or as the one graphic pasted into it) and the transform from
+/// that graphic's frame space into `frame`'s.
+fn shown_graphic(frame: &Item) -> Option<(&Graphic, Affine)> {
+    match &frame.content {
+        Content::Graphic(g) => Some((g, Affine::IDENTITY)),
+        Content::Group { items } if frame.has_nested_items() => match items.as_slice() {
+            [c] => match &c.content {
+                Content::Graphic(g) => Some((g, c.xf)),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A new graphic for `asset` placed with `xf` into a frame. Replacing the one `frame` shows, it
+/// keeps that one's Frame Fitting Options (Auto-Fit, Align From, Crop Amount) and its swatch. Its
+/// clipping path and its own text wrap are not kept: both can be traced from the old image.
+fn replacing_graphic(frame: &Item, asset: AssetId, size: (f64, f64), xf: Affine) -> Graphic {
+    let base = Graphic {
+        layer_options: None,
+        asset,
+        size,
+        xf,
+        clip: None,
+        auto_fit: Default::default(),
+        fit_align: 4,
+        crop: [0.0; 4],
+        wrap: Default::default(),
+        fill: Default::default(),
+    };
+    match shown_graphic(frame) {
+        Some((old, _)) => Graphic { auto_fit: old.auto_fit, fit_align: old.fit_align, crop: old.crop, fill: old.fill.clone(), ..base },
+        None => base,
+    }
+}
+
+/// Where a graphic of natural `size` goes when it replaces the one `frame` shows (in the frame, or
+/// as the one graphic pasted into it): over the same area, scaled to cover it and centred on it,
+/// so the frame's crop and zoom carry over. An edited copy of the same picture lands exactly where
+/// the old one was. With Auto-Fit on, the frame's fitting and Align From place it instead, as they
+/// would on the next resize. `None` when the frame shows no graphic, or the result isn't finite.
+fn in_place_of(frame: &Item, size: (f64, f64)) -> Option<Affine> {
+    let (old, outer) = shown_graphic(frame)?;
+    let ((ow, oh), (nw, nh)) = (old.size, size);
+    // Written so a NaN size fails too.
+    if !(ow > 0.0 && oh > 0.0 && nw > 0.0 && nh > 0.0) {
+        return None;
+    }
+    let k = (ow / nw).max(oh / nh);
+    let xf = outer * old.xf * Affine::translate(((ow - nw * k) / 2.0, (oh - nh * k) / 2.0)) * Affine::scale(k);
+    let xf = if old.auto_fit == designcraft_doc::Fitting::None {
+        xf
+    } else {
+        Graphic { size, xf, ..old.clone() }.fitted(frame.inner_bounds(), old.auto_fit)?
+    };
+    xf.as_coeffs().iter().all(|n| n.is_finite()).then_some(xf)
+}
+
 /// Fitting can overflow even with finite inputs. Never persist NaN/Inf as JSON nulls.
 pub(crate) fn validate_placement(size: (f64, f64), frame: Rect, xf: Affine, command: &str) -> Result<()> {
     let valid_rect = |r: Rect| [r.x0, r.y0, r.x1, r.y1, r.width(), r.height()].iter().all(|n| n.is_finite()) && r.width() >= 0.0 && r.height() >= 0.0;
@@ -314,7 +494,7 @@ pub(super) fn place_load(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("files").is_none() {
         let source = read_source(p)?;
         let bytes = &source.bytes;
-        let (pw, ph) = designcraft_render::image_size(bytes).ok_or_else(|| bad("place.load", "unsupported or corrupt image"))?;
+        let (pw, ph) = designcraft_render::image_size(bytes).ok_or_else(|| bad("place.load", designcraft_render::unreadable_reason(bytes)))?;
         let natural = eps_size(bytes, "place.load")?.or_else(|| designcraft_render::natural_size(bytes, 0)).unwrap_or((pw as f64, ph as f64));
         let mut asset = Asset {
             name: source.name.clone(),
@@ -338,8 +518,8 @@ pub(super) fn place_load(s: &mut Session, p: &Value) -> Result<Value> {
         let mut source = read_source(source)?;
         source.embed |= embed;
         let bytes = &source.bytes;
-        let (pw, ph) =
-            designcraft_render::image_size(bytes).ok_or_else(|| bad("place.load", format!("unsupported or corrupt image: {}", source.name)))?;
+        let (pw, ph) = designcraft_render::image_size(bytes)
+            .ok_or_else(|| bad("place.load", format!("{}: {}", designcraft_render::unreadable_reason(bytes), source.name)))?;
         let size = eps_size(bytes, "place.load")?.or_else(|| designcraft_render::natural_size(bytes, 0)).unwrap_or((pw as f64, ph as f64));
         validate_placement(size, Rect::new(0.0, 0.0, size.0, size.1), Affine::IDENTITY, "place.load")?;
         let mut asset = Asset {
@@ -433,11 +613,13 @@ pub(super) fn place_drop(s: &mut Session, p: &Value) -> Result<Value> {
     let (x, y) = (crate::cmd::f64_or(p, "x", 0.0), crate::cmd::f64_or(p, "y", 0.0));
     let d = &s.doc()?.doc;
     let (frame_rect, xf, auto_fit) = if let Some(fid) = frame {
-        let r = d.item(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?.inner_bounds();
+        let it = d.item(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?;
+        let r = it.inner_bounds();
         let k = (r.width() / nw).max(r.height() / nh);
-        let xf = Affine::translate((r.x0 + (r.width() - nw * k) / 2.0, r.y0 + (r.height() - nh * k) / 2.0)) * Affine::scale(k);
-        // Fill the frame proportionally once. Auto-Fit stays off, so resizing the frame crops.
-        (r, xf, Default::default())
+        let fill = Affine::translate((r.x0 + (r.width() - nw * k) / 2.0, r.y0 + (r.height() - nh * k) / 2.0)) * Affine::scale(k);
+        // Over the graphic it replaces (the frame's crop and zoom carry over), else fill the frame
+        // proportionally once. Auto-Fit stays off, so resizing the frame crops.
+        (r, in_place_of(it, (nw, nh)).unwrap_or(fill), Default::default())
     } else {
         if d.spread(sr).is_none() {
             return Err(bad("place.drop", "no such spread"));
@@ -467,14 +649,15 @@ pub(super) fn place_drop(s: &mut Session, p: &Value) -> Result<Value> {
             fill: Default::default(),
         });
         let id = if let Some(fid) = frame {
-            d.item_mut(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?.content = graphic;
+            let it = d.item_mut(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?;
+            it.content = Content::Graphic(replacing_graphic(it, aid, (nw, nh), xf));
             fid
         } else {
             let id = ItemId(d.alloc());
             let mut it = Item::new(id, lid, Shape::Rectangle, shapes::rectangle(frame_rect));
             it.object_style = d.styles.default_graphic_frame.clone();
-            if let Some(e) = d.styles.object_effects(&it.object_style) {
-                it.effects = e.clone();
+            if let Some(os) = d.styles.object_style(&it.object_style) {
+                os.apply_to(&mut it);
             }
             it.content = graphic;
             d.insert_item(sr, it, None)?;
@@ -520,8 +703,8 @@ pub(super) fn place_cycle(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"remaining": loaded_count(s)}))
 }
 
-/// Validate bounded grid dimensions and a finite nonnegative gutter.
-fn grid_dimensions(p: &Value, command: &str, default_columns: usize, default_rows: usize) -> Result<(usize, usize, f64)> {
+/// Validate bounded grid dimensions and finite nonnegative column and row gutters.
+fn grid_dimensions(p: &Value, command: &str, default_columns: usize, default_rows: usize) -> Result<(usize, usize, f64, f64)> {
     let dimension = |key, default| -> Result<usize> {
         match p.get(key) {
             None => Ok(default),
@@ -532,26 +715,35 @@ fn grid_dimensions(p: &Value, command: &str, default_columns: usize, default_row
                 .ok_or_else(|| bad(command, "rows and columns must be integers between 1 and 100")),
         }
     };
-    let gutter = crate::cmd::f64_or(p, "gutter", 6.0);
-    if !gutter.is_finite() || gutter < 0.0 {
-        return Err(bad(command, "gutter must be finite and nonnegative"));
-    }
-    Ok((dimension("columns", default_columns)?, dimension("rows", default_rows)?, gutter))
+    let gutter_param = |key: &str, default: f64| -> Result<f64> {
+        let value = match p.get(key) {
+            None | Some(Value::Null) => default,
+            Some(v) => v.as_f64().ok_or_else(|| bad(command, format!("{key} must be finite and nonnegative")))?,
+        };
+        if !value.is_finite() || value < 0.0 {
+            return Err(bad(command, format!("{key} must be finite and nonnegative")));
+        }
+        Ok(value)
+    };
+    let gutter = gutter_param("gutter", 6.0)?;
+    let column_gutter = gutter_param("columnGutter", gutter)?;
+    let row_gutter = gutter_param("rowGutter", gutter)?;
+    Ok((dimension("columns", default_columns)?, dimension("rows", default_rows)?, column_gutter, row_gutter))
 }
 
 /// Calculate row-major cells, rejecting gutters that leave no usable space.
-fn grid_cells(rect: Rect, columns: usize, rows: usize, gutter: f64, command: &str) -> Result<Vec<Rect>> {
+fn grid_cells(rect: Rect, columns: usize, rows: usize, column_gutter: f64, row_gutter: f64, command: &str) -> Result<Vec<Rect>> {
     let (columns, rows) = (columns.max(1), rows.max(1));
-    let w = (rect.width() - gutter * columns.saturating_sub(1) as f64) / columns as f64;
-    let h = (rect.height() - gutter * rows.saturating_sub(1) as f64) / rows as f64;
+    let w = (rect.width() - column_gutter * columns.saturating_sub(1) as f64) / columns as f64;
+    let h = (rect.height() - row_gutter * rows.saturating_sub(1) as f64) / rows as f64;
     if ![rect.x0, rect.y0, rect.x1, rect.y1, w, h].iter().all(|v| v.is_finite()) || w <= 0.0 || h <= 0.0 {
         return Err(bad(command, "the grid area is too small for its rows, columns and gutter"));
     }
     Ok((0..rows)
         .flat_map(|row| {
             (0..columns).map(move |column| {
-                let x = rect.x0 + column as f64 * (w + gutter);
-                let y = rect.y0 + row as f64 * (h + gutter);
+                let x = rect.x0 + column as f64 * (w + column_gutter);
+                let y = rect.y0 + row as f64 * (h + row_gutter);
                 Rect::new(x, y, x + w, y + h)
             })
         })
@@ -577,8 +769,8 @@ fn insert_grid_image(
     let id = ItemId(d.alloc());
     let mut item = Item::new(id, layer, Shape::Rectangle, shapes::rectangle(rect));
     item.object_style = d.styles.default_graphic_frame.clone();
-    if let Some(effects) = d.styles.object_effects(&item.object_style) {
-        item.effects = effects.clone();
+    if let Some(os) = d.styles.object_style(&item.object_style) {
+        os.apply_to(&mut item);
     }
     item.content = Content::Graphic(Graphic {
         layer_options: None,
@@ -600,9 +792,9 @@ fn insert_grid_image(
 pub(super) fn place_grid(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "place.grid";
     validate_place_cursor(s, ID)?;
-    let (columns, rows, gutter) = grid_dimensions(p, ID, 1, 1)?;
+    let (columns, rows, column_gutter, row_gutter) = grid_dimensions(p, ID, 1, 1)?;
     let rect = crate::cmd::rect_param(p, "rect").ok_or_else(|| bad(ID, "missing rect"))?;
-    let cells = grid_cells(rect, columns, rows, gutter, ID)?;
+    let cells = grid_cells(rect, columns, rows, column_gutter, row_gutter, ID)?;
     let images: Vec<_> = s.loaded.iter().chain(s.loaded_queue.iter()).copied().take(cells.len()).collect();
     if images.is_empty() {
         return Err(bad(ID, "nothing loaded in the place cursor"));
@@ -627,7 +819,7 @@ pub(super) fn place_grid(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn place_contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "place.contactSheet";
     validate_place_cursor(s, ID)?;
-    let (columns, rows, gutter) = grid_dimensions(p, ID, 3, 4)?;
+    let (columns, rows, column_gutter, row_gutter) = grid_dimensions(p, ID, 3, 4)?;
     let margin = crate::cmd::f64_or(p, "margin", 36.0);
     if !margin.is_finite() || margin < 0.0 {
         return Err(bad(ID, "invalid margin"));
@@ -647,7 +839,8 @@ pub(super) fn place_contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             let index = after.saturating_add(1).saturating_add(page_offset);
             let (si, pi) = d.page_loc(index).ok_or_else(|| bad(ID, "missing page"))?;
             let b = d.spreads.get(si).and_then(|sp| sp.pages.get(pi)).ok_or_else(|| bad(ID, "missing page"))?.bounds();
-            let cells = grid_cells(Rect::new(b.x0 + margin, b.y0 + margin, b.x1 - margin, b.y1 - margin), columns, rows, gutter, ID)?;
+            let cells =
+                grid_cells(Rect::new(b.x0 + margin, b.y0 + margin, b.x1 - margin, b.y1 - margin), columns, rows, column_gutter, row_gutter, ID)?;
             for (image, rect) in chunk.iter().zip(cells) {
                 ids.push(insert_grid_image(d, designcraft_doc::SpreadRef::Doc(si), layer, *image, rect, ID)?);
             }
@@ -665,8 +858,27 @@ pub(super) fn place_contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
 /// 1-based) grouped, top-left at x/y (default: the source position on the first page).
 fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<craft_file_formats::Format>) -> Result<Value> {
     const ID: &str = "file.place";
-    let src = if format == Some(craft_file_formats::Format::Idml) {
-        crate::cmd::interchange::import_idml_confined(bytes, str_param(p, "path").map(std::path::Path::new)).map_err(|e| bad(ID, e.to_string()))?
+    // The page's graphics link to the files the package names unless `embed`.
+    let embed = p.get("embed").and_then(Value::as_bool) == Some(true);
+    let src = if format == Some(craft_file_formats::Format::Idml) && embed {
+        crate::cmd::interchange::import_idml_confined(bytes, str_param(p, "path").map(std::path::Path::new), 0).map_err(|e| bad(ID, e.to_string()))?
+    } else if format == Some(craft_file_formats::Format::Idml) {
+        let mut src = crate::cmd::interchange::import_idml_linking(bytes, str_param(p, "path").map(std::path::Path::new))
+            .map_err(|e| bad(ID, e.to_string()))?;
+        let dst_doc = document_of(s);
+        for asset in src.assets.values_mut() {
+            if asset.storage == designcraft_doc::Storage::Linked {
+                let a = std::sync::Arc::make_mut(asset);
+                a.link_relative = a
+                    .link
+                    .as_deref()
+                    .and_then(|link| dst_doc.as_deref().and_then(|d| crate::cmd::native_links::relative_to(d, std::path::Path::new(link))));
+                if let Some(source) = designcraft_doc::LinkedSource::of(a, dst_doc.as_deref()) {
+                    a.data = designcraft_doc::AssetData::linked_under(a.data.key(), source);
+                }
+            }
+        }
+        src
     } else {
         from_bytes(bytes)?
     };
@@ -700,7 +912,18 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
             st.paragraph.extend(missing_p);
             st.character.extend(missing_c);
         }
-        let new = crate::cmd::object::duplicate_from(d, &src, &ids, to, off)?;
+        let (new, story_map) = crate::cmd::object::duplicate_from_with_story_map(d, &src, &ids, to, off)?;
+        if format == Some(craft_file_formats::Format::DesignCraft) {
+            // Reconnect stories imported together without changing their copied revisions.
+            for new_story in story_map.values() {
+                if let Some(story) = d.story_mut(*new_story)
+                    && let Some((parent, copied_rev)) = story.link
+                    && let Some(new_parent) = story_map.get(&parent)
+                {
+                    story.link = Some((*new_parent, copied_rev));
+                }
+            }
+        }
         *sel = Selection::items(new.clone());
         Ok(new)
     })?;
@@ -1221,6 +1444,38 @@ mod pdf_crop_tests {
 
     use crate::Session;
 
+    /// A PDF that opens only with a password is refused as password-protected, not as a corrupt
+    /// image; one with only an owner password (printing or copying restricted) places.
+    #[test]
+    fn a_password_protected_pdf_says_so() {
+        use craft_pdf::cos::{Document, SaveOptions, write_full};
+        use craft_pdf::crypt::{Algorithm, NewEncryption};
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let plain = crate::cmd::file::base64_decode(s.execute("file.exportPdf", &json!({})).unwrap()["base64"].as_str().unwrap());
+        let protect = |user: &str| {
+            let mut doc = Document::open(std::sync::Arc::new(plain.clone())).unwrap();
+            let params = NewEncryption {
+                algorithm: Algorithm::Aes256,
+                user_password: user,
+                owner_password: "owner",
+                permissions: -4,
+                encrypt_metadata: true,
+                seed: [7; 32],
+            };
+            doc.set_encryption(&params).unwrap();
+            crate::cmd::file::base64_encode(&write_full(&doc, &SaveOptions::default()).unwrap())
+        };
+        for page in [json!(null), json!(1)] {
+            let e = s.execute("file.place", &json!({"base64": protect("secret"), "name": "a.pdf", "pdfPage": page})).unwrap_err().to_string();
+            assert!(e.contains("password"), "{e}");
+        }
+        // Several files chosen in File › Place load the place cursor through `place.load`.
+        let e = s.execute("place.load", &json!({"files": [{"base64": protect("secret"), "name": "c.pdf"}]})).unwrap_err().to_string();
+        assert!(e.contains("password"), "{e}");
+        assert!(s.execute("file.place", &json!({"base64": protect(""), "name": "b.pdf"})).is_ok(), "an owner password alone doesn't stop placing");
+    }
+
     #[test]
     fn place_pdf_cropped_to_its_trim_box() {
         let mut s = Session::new();
@@ -1339,6 +1594,79 @@ mod layout_place_tests {
         assert!(d.stories.values().any(|st| st.text == "From page one"), "stories come along");
         assert!(b.execute("file.place", &json!({"base64": b64, "name": "src.idml", "layoutPage": 2})).is_err(), "page 2 is empty");
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn place_an_idml_page_with_a_linked_graphic_adopts_the_link() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (pkg_dir, dst_dir) = (dir.path().join("pkg"), dir.path().join("dst"));
+        std::fs::create_dir_all(pkg_dir.join("Links")).unwrap();
+        std::fs::create_dir_all(dst_dir.join("Links")).unwrap();
+        let red_png = designcraft_render::Rendered { width: 20, height: 20, pixels: [210, 20, 20, 255].repeat(400) }.to_png();
+        let blue_png = designcraft_render::Rendered { width: 20, height: 20, pixels: [20, 20, 210, 255].repeat(400) }.to_png();
+        let photo = pkg_dir.join("Links").join("photo.png");
+        std::fs::write(&photo, &red_png).unwrap();
+        std::fs::write(dst_dir.join("Links").join("photo.png"), &blue_png).unwrap();
+
+        let mut src = Session::new();
+        src.execute("file.new", &json!({})).unwrap();
+        src.execute("file.place", &json!({"path": photo, "width": 40, "x": 10, "y": 10})).unwrap();
+        let idml = designcraft_idml::export_idml_with(&src.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: false });
+        let idml_path = pkg_dir.join("src.idml");
+        std::fs::write(&idml_path, idml).unwrap();
+
+        let mut dst = Session::new();
+        dst.execute("file.new", &json!({})).unwrap();
+        let dst_path = dst_dir.join("out.designcraft");
+        dst.execute("file.saveAs", &json!({"path": dst_path})).unwrap();
+        let placed = dst.execute("file.place", &json!({"path": idml_path, "layoutPage": 1, "x": 50, "y": 50})).unwrap();
+        assert_eq!(placed["items"], 1);
+
+        let d = dst.doc().unwrap().doc.clone();
+        assert_eq!(d.assets.len(), 1);
+        let asset = d.assets.values().next().unwrap();
+        assert_eq!(asset.storage, designcraft_doc::Storage::Linked);
+        assert!(asset.data.embedded_bytes().is_none());
+        let expected_photo = std::path::absolute(&photo).unwrap();
+        assert_eq!(asset.link.as_deref(), expected_photo.to_str());
+        assert_eq!(asset.link_relative.as_deref(), Some("../pkg/Links/photo.png"), "relative link must be rebased to dst");
+        let list = dst.execute("links.list", &json!({})).unwrap();
+        assert_eq!(list[0]["storage"], "linked");
+        assert_eq!(list[0]["status"], "ok");
+
+        let mut renderer = designcraft_render::Renderer::new();
+        renderer.threads = 0;
+        let img = renderer.render_page(&d, &dst.cache, 0, 1.0, false, &Default::default()).unwrap();
+        let px = img.pixel(65, 65);
+        assert!(px[0] > 150 && px[2] < 80, "expected red linked graphic, got {px:?}");
+    }
+
+    #[test]
+    fn place_an_idml_page_with_embed_keeps_its_graphics_embedded() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(dir.path().join("Links")).unwrap();
+        let png = designcraft_render::Rendered { width: 20, height: 20, pixels: [210, 20, 20, 255].repeat(400) }.to_png();
+        let photo = dir.path().join("Links").join("photo.png");
+        std::fs::write(&photo, &png).unwrap();
+
+        let mut src = Session::new();
+        src.execute("file.new", &json!({})).unwrap();
+        src.execute("file.place", &json!({"path": photo, "width": 40, "x": 10, "y": 10})).unwrap();
+        let idml = designcraft_idml::export_idml_with(&src.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: false });
+        let idml_path = dir.path().join("src.idml");
+        std::fs::write(&idml_path, idml).unwrap();
+
+        let mut dst = Session::new();
+        dst.execute("file.new", &json!({})).unwrap();
+        let placed = dst.execute("file.place", &json!({"path": idml_path, "layoutPage": 1, "x": 50, "y": 50, "embed": true})).unwrap();
+        assert_eq!(placed["items"], 1);
+
+        let d = &dst.doc().unwrap().doc;
+        assert_eq!(d.assets.len(), 1);
+        let asset = d.assets.values().next().unwrap();
+        assert_eq!(asset.storage, designcraft_doc::Storage::Embedded, "embed: true keeps the page's graphic in the document");
+        assert_eq!(asset.data.embedded_bytes().map(|b| b.as_slice()), Some(png.as_slice()), "the file's bytes are embedded");
+    }
 }
 
 #[cfg(test)]
@@ -1385,6 +1713,235 @@ mod nested_frame_tests {
         assert_eq!(d.assets[&g.asset].name, "new.png");
         assert_eq!(it.inner_bounds(), Rect::new(0.0, 0.0, 60.0, 90.0), "the frame keeps its size");
         assert_eq!(d.spreads[0].items.len(), 1, "no new object");
+    }
+
+    /// An image placed into a new frame, with `file.place` or the loaded place cursor, takes the
+    /// default graphic frame style's fill, stroke, corners and effects.
+    #[test]
+    fn a_placed_image_takes_the_whole_default_graphic_frame_style() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute(
+            "style.object.edit",
+            &json!({"name": designcraft_doc::BASIC_GRAPHICS_FRAME, "fill": "[Paper]", "stroke": {"swatch": "[Black]", "weight": 2}, "corners": {"shape": "rounded", "size": 5}, "feather": 3}),
+        )
+        .unwrap();
+        let placed = s.execute("file.place", &json!({"base64": png(200), "name": "a.png", "x": 36, "y": 36})).unwrap();
+        s.execute("place.load", &json!({"base64": png(20), "name": "b.png"})).unwrap();
+        let dropped = s.execute("place.drop", &json!({"x": 300, "y": 36})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        for r in [placed, dropped] {
+            let it = d.item(ItemId(r["id"].as_u64().unwrap())).unwrap();
+            assert!(matches!(it.content, Content::Graphic(_)));
+            assert_eq!(
+                (it.fill.swatch.as_str(), it.stroke.swatch.as_str(), it.stroke.weight, it.effects.feather),
+                ("[Paper]", "[Black]", 2.0, 3.0),
+                "{r}"
+            );
+            assert!(!it.corners.is_none(), "the style's corners: {r}");
+        }
+    }
+
+    /// A document saved with the earlier built-in [Basic Graphics Frame] (a 1 pt [Black] stroke)
+    /// opens with no stroke in that style, so an image placed into it gets no border.
+    #[test]
+    fn an_image_placed_into_an_older_document_gets_no_border() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let styles = d.styles_mut();
+        styles.graphic_frame_stroke_current = false;
+        let os = styles.object.iter_mut().find(|o| o.name == designcraft_doc::BASIC_GRAPHICS_FRAME).unwrap();
+        os.stroke = Some(designcraft_doc::Stroke::default());
+        let file = tempfile::Builder::new().suffix(".designcraft").tempfile().unwrap();
+        s.execute("file.saveACopy", &json!({"path": file.path().to_string_lossy()})).unwrap();
+
+        let mut t = Session::new();
+        t.execute("file.open", &json!({"path": file.path().to_string_lossy()})).unwrap();
+        let r = t.execute("file.place", &json!({"base64": png(200), "name": "a.png", "x": 36, "y": 36})).unwrap();
+        let d = &t.doc().unwrap().doc;
+        let it = d.item(ItemId(r["id"].as_u64().unwrap())).unwrap();
+        assert!(it.stroke.is_none(), "{:?}", it.stroke);
+        assert_eq!(d.styles.object_style(designcraft_doc::BASIC_GRAPHICS_FRAME).unwrap().stroke, Some(designcraft_doc::Stroke::none()));
+    }
+
+    /// Images placed in a grid or on a contact sheet take the default graphic frame style's fill,
+    /// stroke, corners and effects, as a single placed image does.
+    #[test]
+    fn grid_and_contact_sheet_frames_take_the_whole_default_graphic_frame_style() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute(
+            "style.object.edit",
+            &json!({"name": designcraft_doc::BASIC_GRAPHICS_FRAME, "fill": "[Paper]", "stroke": {"swatch": "[Black]", "weight": 2}, "corners": {"shape": "rounded", "size": 5}, "feather": 3}),
+        )
+        .unwrap();
+        s.execute("place.load", &json!({"base64": png(20), "name": "a.png"})).unwrap();
+        s.execute("place.grid", &json!({"rect": [0, 0, 200, 100], "columns": 2, "rows": 1})).unwrap();
+        s.execute("place.load", &json!({"base64": png(20), "name": "b.png"})).unwrap();
+        let grid = s.doc().unwrap().selection.items.clone();
+        s.execute("place.contactSheet", &json!({})).unwrap();
+        let sheet = s.doc().unwrap().selection.items.clone();
+        assert_eq!((grid.len(), sheet.len()), (1, 1));
+        let d = &s.doc().unwrap().doc;
+        for id in grid.into_iter().chain(sheet) {
+            let it = d.item(id).unwrap();
+            assert!(matches!(it.content, Content::Graphic(_)));
+            assert_eq!((it.fill.swatch.as_str(), it.stroke.swatch.as_str(), it.stroke.weight, it.effects.feather), ("[Paper]", "[Black]", 2.0, 3.0));
+            assert!(!it.corners.is_none(), "the style's corners");
+        }
+    }
+
+    /// A graphic placed or dropped in place of the one a frame shows keeps its Frame Fitting
+    /// Options.
+    #[test]
+    fn a_replaced_graphic_keeps_the_fitting_options() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let frame = ItemId(s.execute("frame.create", &json!({"rect": [100, 100, 200, 160]})).unwrap()["id"].as_u64().unwrap());
+        s.execute("file.place", &json!({"base64": png(200), "name": "a.png", "frame": frame.0})).unwrap();
+        s.edit(|d, _| {
+            let Content::Graphic(g) = &mut d.item_mut(frame).unwrap().content else { panic!("a graphic") };
+            g.auto_fit = designcraft_doc::Fitting::FitProportionally;
+            g.fit_align = 0;
+            g.crop = [1.0, 2.0, 3.0, 4.0];
+            Ok(())
+        })
+        .unwrap();
+        for cmd in ["file.place", "place.drop"] {
+            if cmd == "place.drop" {
+                s.execute("place.load", &json!({"base64": png(40), "name": "c.png"})).unwrap();
+                s.execute(cmd, &json!({"frame": frame.0})).unwrap();
+            } else {
+                s.execute(cmd, &json!({"base64": png(20), "name": "b.png", "frame": frame.0})).unwrap();
+            }
+            let d = &s.doc().unwrap().doc;
+            let Content::Graphic(g) = &d.item(frame).unwrap().content else { panic!("a graphic") };
+            assert_eq!(g.auto_fit, designcraft_doc::Fitting::FitProportionally, "{cmd}");
+            assert_eq!((g.fit_align, g.crop), (0, [1.0, 2.0, 3.0, 4.0]), "{cmd}");
+        }
+    }
+
+    /// With Auto-Fit on, the frame's fitting and Align From place the new graphic, not the old one's
+    /// area: at once, not only on the next resize.
+    #[test]
+    fn a_replaced_graphic_follows_auto_fit_and_align_from() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let frame = ItemId(s.execute("frame.create", &json!({"rect": [100, 100, 200, 160]})).unwrap()["id"].as_u64().unwrap());
+        for cmd in ["file.place", "place.drop"] {
+            s.execute("file.place", &json!({"base64": png(200), "name": "a.png", "frame": frame.0})).unwrap();
+            s.edit(|d, _| {
+                let Content::Graphic(g) = &mut d.item_mut(frame).unwrap().content else { panic!("a graphic") };
+                g.auto_fit = designcraft_doc::Fitting::FitProportionally;
+                g.fit_align = 8;
+                g.xf = Affine::translate((90.0, 95.0)) * Affine::scale(5.0);
+                Ok(())
+            })
+            .unwrap();
+            if cmd == "place.drop" {
+                s.execute("place.load", &json!({"base64": png(40), "name": "c.png"})).unwrap();
+                s.execute(cmd, &json!({"frame": frame.0})).unwrap();
+            } else {
+                s.execute(cmd, &json!({"base64": png(20), "name": "b.png", "frame": frame.0})).unwrap();
+            }
+            let d = &s.doc().unwrap().doc;
+            let Content::Graphic(g) = &d.item(frame).unwrap().content else { panic!("a graphic") };
+            // 40×20 fitted in 100×60, against the bottom right.
+            let shown = g.xf.transform_rect_bbox(Rect::new(0.0, 0.0, g.size.0, g.size.1));
+            assert_eq!(shown, Rect::new(100.0, 110.0, 200.0, 160.0), "{cmd}");
+        }
+    }
+
+    /// A frame holding several pasted graphics isn't replaced by one placed with it selected.
+    #[test]
+    fn placing_with_a_frame_of_several_nested_images_selected_leaves_them() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let first = ItemId(s.execute("file.place", &json!({"base64": png(200), "name": "old.png", "x": 0, "y": 0})).unwrap()["id"].as_u64().unwrap());
+        let frame = s
+            .edit(|d, _| {
+                let image = (*d.item(first).unwrap()).clone();
+                d.remove_item(first)?;
+                let id = ItemId(d.alloc());
+                let mut second = image.clone();
+                second.id = ItemId(d.alloc());
+                let mut frame = Item::new(id, image.layer, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 60.0, 90.0)));
+                frame.content = Content::Group { items: vec![Arc::new(image), Arc::new(second)] };
+                d.insert_item(SpreadRef::Doc(0), frame, None)?;
+                Ok(id)
+            })
+            .unwrap();
+        s.execute("selection.set", &json!({"ids": [frame.0]})).unwrap();
+        s.execute("file.place", &json!({"base64": png(20), "name": "new.png"})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let Content::Group { items } = &d.item(frame).unwrap().content else { panic!("the frame keeps its images") };
+        assert_eq!(items.len(), 2);
+        assert_eq!(d.spreads[0].items.len(), 2, "the new graphic is its own object");
+    }
+
+    /// A graphic replacing the one a frame shows keeps the frame's crop and zoom: one of the same
+    /// proportions lands exactly over the old one (in the frame or pasted into it), another covers
+    /// the same area, centred on it.
+    #[test]
+    fn a_replaced_graphic_keeps_the_crop_and_zoom() {
+        let png_of = |w: u32, h: u32, red: u8| {
+            let png = designcraft_render::Rendered { width: w, height: h, pixels: [red, 90, 30, 255].repeat((w * h) as usize) }.to_png();
+            super::super::base64_encode(&png)
+        };
+        let graphic = |s: &Session, id: ItemId| match &s.doc().unwrap().doc.item(id).unwrap().content {
+            Content::Graphic(g) => g.clone(),
+            other => panic!("a graphic: {other:?}"),
+        };
+        let close = |a: Affine, b: Affine| a.as_coeffs().iter().zip(b.as_coeffs()).all(|(x, y)| (x - y).abs() < 1e-9);
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let frame = s.execute("frame.create", &json!({"rect": [100, 100, 200, 160]})).unwrap()["id"].as_u64().unwrap();
+        let frame = ItemId(frame);
+        s.execute("file.place", &json!({"base64": png_of(40, 20, 200), "name": "a.png", "frame": frame.0})).unwrap();
+        // Zoomed in and moved within the frame.
+        let zoomed = Affine::translate((90.0, 95.0)) * Affine::scale(5.0);
+        s.edit(|d, _| {
+            if let Content::Graphic(g) = &mut d.item_mut(frame).unwrap().content {
+                g.xf = zoomed;
+            }
+            Ok(())
+        })
+        .unwrap();
+        // Same proportions: exactly where the old one was.
+        s.execute("file.place", &json!({"base64": png_of(80, 40, 20), "name": "b.png", "frame": frame.0})).unwrap();
+        let g = graphic(&s, frame);
+        let shown = |g: &designcraft_doc::Graphic| g.xf.transform_rect_bbox(Rect::new(0.0, 0.0, g.size.0, g.size.1));
+        assert!(close(g.xf * Affine::scale(g.size.0 / 40.0), zoomed), "{:?}", g.xf);
+        assert_eq!(shown(&g), Rect::new(90.0, 95.0, 290.0, 195.0));
+        // Other proportions: covers the same area, centred.
+        s.execute("file.place", &json!({"base64": png_of(20, 20, 60), "name": "c.png", "frame": frame.0})).unwrap();
+        let c = shown(&graphic(&s, frame));
+        assert!((c.width() - 200.0).abs() < 1e-9 && (c.height() - 200.0).abs() < 1e-9, "{c:?}");
+        assert!((c.center().x - 190.0).abs() < 1e-9 && (c.center().y - 145.0).abs() < 1e-9, "{c:?}");
+        // Pasted into the frame: the nested image's own transform carries over too.
+        s.edit(|d, _| {
+            let it = d.item_mut(frame).unwrap();
+            let mut image = it.clone();
+            image.id = ItemId(d.alloc());
+            image.xf = Affine::translate((-7.0, 3.0));
+            let it = d.item_mut(frame).unwrap();
+            it.content = Content::Group { items: vec![Arc::new(image)] };
+            Ok(())
+        })
+        .unwrap();
+        let before = match &s.doc().unwrap().doc.item(frame).unwrap().content {
+            Content::Group { items } => match &items[0].content {
+                Content::Graphic(g) => items[0].xf.transform_rect_bbox(shown(g)),
+                other => panic!("a nested graphic: {other:?}"),
+            },
+            other => panic!("a frame with a nested image: {other:?}"),
+        };
+        s.execute("file.place", &json!({"base64": png_of(30, 30, 90), "name": "d.png", "frame": frame.0})).unwrap();
+        let after = shown(&graphic(&s, frame));
+        for (a, b) in [(after.x0, before.x0), (after.y0, before.y0), (after.x1, before.x1), (after.y1, before.y1)] {
+            assert!((a - b).abs() < 1e-9, "{after:?} is where the nested image was, {before:?}");
+        }
     }
 }
 

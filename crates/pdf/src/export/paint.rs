@@ -77,11 +77,26 @@ impl Exporter<'_> {
     /// A gradient's stops in device colors: CMYK, RGB or Gray, as one space.
     fn device_gradient_stops(&mut self, g: &designcraft_color::Gradient, swatch: &str) -> Vec<Stop> {
         let mut expanded = g.expanded_stops();
+        // Output conversion first: RGB stops become the destination's CMYK, so the stops stay in
+        // one space.
+        let out = self.color_out();
+        for (_, c, _) in &mut expanded {
+            *c = out.resolve(c);
+        }
         // Gray and CMYK stops blend as inks, so a gray stop beside a CMYK one is the K ink.
         if !self.rgb_only && expanded.iter().any(|(_, c, _)| matches!(c, Color::Cmyk { .. })) {
             for (_, c, _) in &mut expanded {
                 if let Color::Gray { k } = *c {
                     *c = Color::cmyk(0.0, 0.0, 0.0, k);
+                }
+            }
+        }
+        // Into sRGB every stop is RGB: a grey stop beside others is the same display grey in RGB,
+        // so the shading has one space and nothing to warn about.
+        if self.srgb && expanded.iter().any(|(_, c, _)| !matches!(c, Color::Gray { .. })) {
+            for (_, c, _) in &mut expanded {
+                if let Color::Gray { k } = *c {
+                    *c = Color::rgb(1.0 - k, 1.0 - k, 1.0 - k);
                 }
             }
         }
@@ -106,8 +121,10 @@ impl Exporter<'_> {
                 rgb::Color::new(q(r), q(g), q(b)).into()
             } else {
                 // Preserve RGB values, including already-interpolated display RGB, and
-                // leave every homogeneous gradient on its existing device-space path.
-                device(&c, self.rgb_only)
+                // leave every homogeneous gradient on its existing device-space path. The stops
+                // are already in the Output destination: converting them again would read
+                // destination CMYK as working CMYK.
+                device(&c, ColorOut { to_cmyk: None, ..self.color_out() })
             };
             stops.push(Stop { offset: norm(o), color, opacity: norm(a) });
         }
@@ -164,13 +181,13 @@ impl Exporter<'_> {
         // Viewers expand dashes too: a degenerate pattern draws solid, as on screen.
         let length = designcraft_doc::path_length_bound(bp);
         let dash = match &kind {
-            StrokeType::Dashed { pattern } if StrokeType::expandable_dashes(pattern, length) => {
+            StrokeType::Dashed { .. } => kind.dashes(st.weight).filter(|p| StrokeType::expandable_dashes(p, length)).map(|pattern| {
                 let mut pat: Vec<f32> = pattern.iter().map(|v| v.max(0.0) as f32).collect();
                 if pat.len() % 2 == 1 {
                     pat.extend(pat.clone());
                 }
-                Some(StrokeDash { array: pat, offset: 0.0 })
-            }
+                StrokeDash { array: pat, offset: 0.0 }
+            }),
             StrokeType::Dotted if StrokeType::expandable_dashes(&[0.0, st.weight * 2.0], length) => {
                 cap = krilla::paint::LineCap::Round;
                 Some(StrokeDash { array: vec![0.0, (st.weight * 2.0) as f32], offset: 0.0 })
