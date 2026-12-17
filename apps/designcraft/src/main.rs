@@ -325,11 +325,12 @@ fn open_path(path: &std::path::Path, reveal: bool) -> Result<(), String> {
     {
         use std::os::windows::process::CommandExt;
         cmd = std::process::Command::new("explorer");
+        // Explorer splits an unquoted path at its commas, so the path is always quoted, in one raw
+        // argument (a Windows path holds no `"`); `/select,` and the path go together.
         if reveal {
-            // Explorer reads `/select,` and the quoted path as one raw argument.
             cmd.raw_arg(format!("/select,\"{}\"", path.display()));
         } else {
-            cmd.arg(path);
+            cmd.raw_arg(format!("\"{}\"", path.display()));
         }
     }
     #[cfg(target_os = "macos")]
