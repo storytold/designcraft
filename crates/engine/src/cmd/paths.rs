@@ -328,31 +328,20 @@ pub(crate) struct OutlineLook {
 /// ([`Document::text_local`] maps it into the frame's inner space): one compound path per line and
 /// text look, as Create Outlines makes them. Type on a path has its glyphs placed along the path.
 pub(crate) fn frame_outlines(cs: &designcraft_compose::ComposedStory, it: &Item) -> Vec<(OutlineLook, BezPath)> {
-    let db = designcraft_fonts::FontDb::global();
     let Some(ft) = cs.frame(it.id) else { return Vec::new() };
-    let look = |line: usize, style: u32| {
-        let st = &cs.styles[style as usize];
-        OutlineLook {
-            line,
-            fill: st.fill.clone(),
-            fill_tint: st.fill_tint,
-            stroke: st.stroke.clone(),
-            stroke_tint: st.stroke_tint,
-            stroke_weight: st.stroke_weight,
-            behind: st.stroke_behind_fill,
-        }
-    };
+    let Some(pt) = it.text_frame().and_then(|t| t.options.path.as_ref()) else { return line_outlines(cs, ft) };
     let mut runs: Vec<(OutlineLook, BezPath)> = Vec::new();
-    let mut add = |key: OutlineLook, bp: &BezPath| match runs.iter_mut().find(|r| r.0 == key) {
-        Some(r) => r.1.extend(bp.elements().iter().copied()),
-        None => runs.push((key, bp.clone())),
-    };
-    if let Some(pt) = it.text_frame().and_then(|t| t.options.path.as_ref()) {
-        for (style, bp) in designcraft_compose::path_glyphs(cs, ft, &it.path.to_bezpath(), pt) {
-            add(look(0, style), &bp);
-        }
-        return runs;
+    for (style, bp) in designcraft_compose::path_glyphs(cs, ft, &it.path.to_bezpath(), pt) {
+        add_outline(&mut runs, outline_look(cs, 0, style), &bp);
     }
+    runs
+}
+
+/// The glyph outlines of the lines of `ft`, a frame of `cs`, in its text space: one compound path
+/// per line and text look. A table cell's text is a frame of the cell's own composed story.
+pub(crate) fn line_outlines(cs: &designcraft_compose::ComposedStory, ft: &designcraft_compose::FrameText) -> Vec<(OutlineLook, BezPath)> {
+    let db = designcraft_fonts::FontDb::global();
+    let mut runs: Vec<(OutlineLook, BezPath)> = Vec::new();
     for (li, l) in ft.lines.iter().enumerate() {
         for g in l.glyphs.iter().filter(|g| g.visible) {
             let st = &cs.styles[g.style as usize];
@@ -370,10 +359,31 @@ pub(crate) fn frame_outlines(cs: &designcraft_compose::ComposedStory, it: &Item)
             {
                 a = turn * a;
             }
-            add(look(li, g.style), &(a * outline.as_ref().clone()));
+            add_outline(&mut runs, outline_look(cs, li, g.style), &(a * outline.as_ref().clone()));
         }
     }
     runs
+}
+
+fn outline_look(cs: &designcraft_compose::ComposedStory, line: usize, style: u32) -> OutlineLook {
+    let st = &cs.styles[style as usize];
+    OutlineLook {
+        line,
+        fill: st.fill.clone(),
+        fill_tint: st.fill_tint,
+        stroke: st.stroke.clone(),
+        stroke_tint: st.stroke_tint,
+        stroke_weight: st.stroke_weight,
+        behind: st.stroke_behind_fill,
+    }
+}
+
+/// `bp` added to the compound path of `key`, or as a new one.
+fn add_outline(runs: &mut Vec<(OutlineLook, BezPath)>, key: OutlineLook, bp: &BezPath) {
+    match runs.iter_mut().find(|r| r.0 == key) {
+        Some(r) => r.1.extend(bp.elements().iter().copied()),
+        None => runs.push((key, bp.clone())),
+    }
 }
 
 fn split_path(s: &mut Session, p: &Value) -> Result<Value> {

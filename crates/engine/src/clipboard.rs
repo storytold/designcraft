@@ -74,6 +74,16 @@ pub fn text_from_objects_bundle(bytes: &[u8]) -> Option<TextClip> {
 /// styles, swatches and placed graphics come from.
 pub type TextClip = (Arc<designcraft_doc::Story>, String, Arc<Document>);
 
+/// A text copy that is exactly one table of a document story: the copied slice (the
+/// [`TextClip`]'s, which the copy is of while that clip is the session's), the document as it was
+/// at the copy, the story and the table.
+pub(crate) struct TableCopy {
+    pub(crate) slice: Arc<designcraft_doc::Story>,
+    pub(crate) doc: Arc<Document>,
+    pub(crate) story: designcraft_doc::StoryId,
+    pub(crate) table: Arc<designcraft_doc::Table>,
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

@@ -7,14 +7,16 @@
 //! style's attributes resolved (a character style over the defaults, as craft-objects' styles are
 //! complete). Markers are written by their plain meaning: tabs to the right indent become tabs,
 //! and page numbers, section markers, break characters (a paragraph separator follows each), and
-//! the anchors of tables, notes, anchored objects, cross-references and index entries are left
-//! out. DesignCraft frames are always area or on-path frames; there is no point text.
+//! the anchors of notes, anchored objects, cross-references and index entries are left out. A
+//! table goes in the text flow as an inline table ([`story_out`]). DesignCraft frames are always
+//! area or on-path frames; there is no point text.
 //!
 //! Only DesignCraft draws, and only its private flavour keeps: CJK and Arabic settings, the
-//! composer, nested, line and GREP styles, lists, tables, footnotes, anchored objects, drop caps,
-//! paragraph rules, shading and borders, skew, underline and strikethrough looks, manual kerning,
-//! last-line indents, vertical stories, fixed-width columns, column rules and the first baseline's
-//! minimum. Each frame carries its glyph outlines as a `{nodes}` fallback.
+//! composer, nested, line and GREP styles, lists, tables in table cells, footnotes, anchored
+//! objects, drop caps, paragraph rules, shading and borders, skew, underline and strikethrough
+//! looks, manual kerning, last-line indents, vertical stories, fixed-width columns, column rules
+//! and the first baseline's minimum. Each frame carries its glyph outlines and tables as a
+//! `{nodes}` fallback.
 //!
 //! Reading: named styles go into the clipping's styles with their attributes as their own (no
 //! Based On), so a paste uses the destination's style of the same name and adopts the rest. A run
@@ -26,18 +28,21 @@
 //! locally. Point text becomes an auto-sized frame without line breaks whose first baseline starts
 //! at the origin.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use craft_objects::model::{self as co, Feature};
+use designcraft_compose::{ComposedStory, FrameText};
 use designcraft_doc::{
     Align, AutoSize, Capitalization, CharAttrs, CharFormat, CharProps, CharRun, CharacterStyle, Content, FirstBaseline, Item, ItemId, Kerning,
-    Leading, ParaAttrs, ParaFormat, ParaProps, ParagraphStyle, PathAlign, PathType, Position, Shape, Story, StoryId, TabAlign, TabStop,
+    Leading, ParaAttrs, ParaFormat, ParaProps, ParagraphStyle, PathAlign, PathType, Position, Shape, Story, StoryId, TabAlign, TabStop, Table,
     TextDirection, TextFrame, TextFrameOptions, VerticalJustification,
 };
-use designcraft_geom::{Affine, PathData, Rect, Shape as _};
+use designcraft_geom::{Affine, BezPath, PathData, Rect, Shape as _};
 
 use super::read::Reader;
+use super::table::table_out;
 use super::write::{Writer, outline, subpaths};
 
 /// The stories, fonts and styles a payload has so far.
@@ -88,7 +93,7 @@ pub(super) fn write_text(w: &mut Writer, it: &Item, frame: &TextFrame) -> Option
     let sid = match w.text.stories.get(&frame.story) {
         Some(id) => *id,
         None => {
-            let out = story_out(w, story, bp.bounding_box());
+            let out = story_out(w, story, Some(frame.story), bp.bounding_box());
             let id = co::StoryId(w.payload.stories.len() as u32);
             w.payload.stories.push(out);
             w.text.stories.insert(frame.story, id);
@@ -131,15 +136,34 @@ pub(super) fn thread_written(w: &mut Writer) {
     }
 }
 
-/// Frame `it`'s glyph outlines as filled (and stroked) paths in its inner space, as Create
-/// Outlines makes them.
+/// Frame `it`'s tables and glyph outlines as filled (and stroked) paths in its inner space, as
+/// Create Outlines makes the glyphs.
 fn outlines(w: &mut Writer, it: &Item) -> Vec<co::Node> {
     let Some(tf) = it.text_frame() else { return Vec::new() };
     let cs = w.cache.get(w.doc, tf.story, None);
     let local = w.doc.text_local(it);
+    match cs.frame(it.id) {
+        Some(ft) if tf.options.path.is_none() => text_nodes(w, &cs, ft, local),
+        _ => glyph_nodes(w, crate::cmd::paths::frame_outlines(&cs, it), local),
+    }
+}
+
+/// Frame `ft` of `cs` as nodes of the format's 1.0 kinds: its tables, then its glyph outlines.
+/// `xf` maps the frame's text space into the nodes' space.
+pub(super) fn text_nodes(w: &mut Writer, cs: &ComposedStory, ft: &FrameText, xf: Affine) -> Vec<co::Node> {
     let mut nodes = Vec::new();
-    for (look, bp) in crate::cmd::paths::frame_outlines(&cs, it) {
-        let bp = local * bp;
+    for t in &ft.tables {
+        nodes.extend(super::table::drawn(w, t, xf));
+    }
+    nodes.extend(glyph_nodes(w, crate::cmd::paths::line_outlines(cs, ft), xf));
+    nodes
+}
+
+/// Glyph outlines in text space as filled (and stroked) paths, mapped by `xf`.
+fn glyph_nodes(w: &mut Writer, runs: Vec<(crate::cmd::paths::OutlineLook, BezPath)>, xf: Affine) -> Vec<co::Node> {
+    let mut nodes = Vec::new();
+    for (look, bp) in runs {
+        let bp = xf * bp;
         let bounds = bp.bounding_box();
         let fill = designcraft_doc::Fill { swatch: look.fill, tint: look.fill_tint, ..designcraft_doc::Fill::none() };
         let fills: Vec<co::Paint> = w.fill_paint(&fill, bounds).into_iter().collect();
@@ -164,11 +188,16 @@ fn outlines(w: &mut Writer, it: &Item) -> Vec<co::Node> {
 /// `text` with each character `f` maps replaced, and where each byte offset of `text` (and its
 /// end) lands in the result.
 fn map_text(text: &str, f: impl Fn(char) -> Option<&'static str>) -> (String, Vec<usize>) {
+    map_text_at(text, |_, c| f(c))
+}
+
+/// [`map_text`] with `f` also given each character's byte offset.
+fn map_text_at(text: &str, f: impl Fn(usize, char) -> Option<&'static str>) -> (String, Vec<usize>) {
     let mut out = String::with_capacity(text.len());
     let mut at = vec![0; text.len() + 1];
     for (i, c) in text.char_indices() {
         at[i..i + c.len_utf8()].fill(out.len());
-        match f(c) {
+        match f(i, c) {
             Some(s) => out.push_str(s),
             None => out.push(c),
         }
@@ -202,16 +231,43 @@ fn paragraphs(text: &str) -> Vec<std::ops::Range<usize>> {
 
 /// `story` as a craft-objects story without its frames. `bounds` (the first copied frame's, in its
 /// inner space) places gradient fills of the text.
-pub(super) fn story_out(w: &mut Writer, story: &Story, bounds: Rect) -> co::Story {
+///
+/// `host` is the story's id when it is a document story shown by frames: each of its tables,
+/// alone in its paragraph, goes in the text flow, as a `U+FFFC` paragraph naming a node of
+/// [`co::Payload::inline_tables`]. A table cell's story (`host` `None`) leaves its tables' anchors
+/// out, since the format holds no table in a cell. What a table loses ([`table_out`]'s flag) is
+/// drawn by the frames' outline fallbacks only: readers with tables draw the table without it.
+pub(super) fn story_out(w: &mut Writer, story: &Story, host: Option<StoryId>, bounds: Rect) -> co::Story {
     let styles = w.doc.styles.clone();
-    let (text, at) = map_text(&story.text, plain_marker);
+    let ranges = paragraphs(&story.text);
+    let tables: Vec<Option<Arc<Table>>> = ranges
+        .iter()
+        .enumerate()
+        .map(|(pi, r)| {
+            host?;
+            let id = story.paras.get(pi)?.table?;
+            let text = &story.text[r.clone()];
+            let alone = text.strip_suffix('\n').unwrap_or(text).chars().eq([designcraft_doc::TABLE_ANCHOR]);
+            story.tables.get(&id).filter(|_| alone).cloned()
+        })
+        .collect();
+    let anchors: HashSet<usize> = ranges.iter().zip(&tables).filter(|(_, t)| t.is_some()).map(|(r, _)| r.start).collect();
+    let (text, at) = map_text_at(&story.text, |i, c| if anchors.contains(&i) { Some(co::Paragraph::TABLE_TEXT) } else { plain_marker(c) });
     let mut out = co::Story { text, ..Default::default() };
     let runs: Vec<_> = story.runs().collect();
-    for (pi, range) in paragraphs(&story.text).into_iter().enumerate() {
+    for (pi, range) in ranges.into_iter().enumerate() {
         let pf = story.paras.get(pi).cloned().unwrap_or_default();
         let (pp, pc) = styles.resolve_para(&pf);
         let style = Some(w.para_style(&pf.style));
-        out.paragraphs.push(co::Paragraph { style, attrs: para_attrs_out(&pp), ..Default::default() });
+        let mut para = co::Paragraph { style, attrs: para_attrs_out(&pp), ..Default::default() };
+        if let (Some(host), Some(table)) = (host, &tables[pi]) {
+            let (written, _) = table_out(w, host, table);
+            table_para_attrs(&mut para.attrs, &pp, table);
+            let node = w.node(co::NodeKind::Table(written));
+            para.table = Some(node.id);
+            w.payload.inline_tables.push(node);
+        }
+        out.paragraphs.push(para);
         for (r, f) in &runs {
             let (s, e) = (r.start.max(range.start), r.end.min(range.end));
             let len = at[e.max(s)] - at[s];
@@ -355,6 +411,21 @@ fn char_attrs_out(w: &mut Writer, cp: &CharProps, bounds: Rect) -> co::CharAttrs
     }
     a.language = designcraft_doc::language_tag(&cp.language).unwrap_or_default().to_string();
     a
+}
+
+/// The attributes of a paragraph holding `table` as DesignCraft places the table: centred or
+/// right-aligned paragraphs centre it or put it at the right, any other alignment at the left,
+/// between the paragraph's indents; the table's own space before and after apply.
+fn table_para_attrs(attrs: &mut co::ParaAttrs, pp: &ParaProps, table: &Table) {
+    let rtl = pp.direction == TextDirection::RightToLeft;
+    let (left, right) = if rtl { (co::TextAlign::End, co::TextAlign::Start) } else { (co::TextAlign::Start, co::TextAlign::End) };
+    attrs.align = match pp.align {
+        Align::Center | Align::CenterJustified => co::TextAlign::Centre,
+        Align::Right | Align::RightJustified => right,
+        _ => left,
+    };
+    attrs.space_before = table.options.space_before;
+    attrs.space_after = table.options.space_after;
 }
 
 fn para_attrs_out(pp: &ParaProps) -> co::ParaAttrs {

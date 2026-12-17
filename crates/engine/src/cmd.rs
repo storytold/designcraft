@@ -22,7 +22,7 @@ mod file;
 mod file_info;
 pub(crate) mod find;
 pub(crate) use edit::png_size;
-pub use edit::{ClipboardFormats, CopiedObjects, copied_objects};
+pub use edit::{ClipboardFormats, CopiedObjects, CopiedTable, copied_objects, copied_table};
 pub use find::same_find_domain;
 pub(crate) mod flex;
 mod fonts;

@@ -65,8 +65,21 @@ fn copy_text(s: &mut Session) -> Result<Option<String>> {
     let text = Some(plain(&slice)).filter(|t| !t.is_empty() || slice.text.is_empty()).unwrap_or_else(|| '\u{FFFC}'.to_string());
     // Anchored text frames take their stories along, and graphics their files.
     let source = text_source(&st.doc, &slice);
-    s.text_clipboard = Some((Arc::new(slice), text.clone(), Arc::new(source)));
+    let slice = Arc::new(slice);
+    let table = lone_table(&slice).filter(|_| t.cell.is_none());
+    s.copied_table = table.map(|table| crate::clipboard::TableCopy { slice: slice.clone(), doc: st.doc.clone(), story: t.story, table });
+    s.text_clipboard = Some((slice, text.clone(), Arc::new(source)));
     Ok(Some(text))
+}
+
+/// The table a copied slice holds when it is exactly that table: its anchor's paragraph, with or
+/// without the paragraph's separator.
+fn lone_table(slice: &designcraft_doc::Story) -> Option<Arc<designcraft_doc::Table>> {
+    let text = slice.text.strip_suffix('\n').unwrap_or(&slice.text);
+    if !text.chars().eq([designcraft_doc::TABLE_ANCHOR]) {
+        return None;
+    }
+    slice.tables.get(&slice.paras.first()?.table?).cloned()
 }
 
 /// What pasting `slice` (text copied from `doc`) needs from `doc`, also in another document: the
@@ -455,6 +468,7 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             copy_items(s)?;
             s.text_clipboard = None;
+            s.copied_table = None;
             ok()
         }),
         cmd!("edit.cut", "Cut", ["Edit"], Some("Cmd+X"), "{}", has_selection_or_text, |s, p| {
@@ -472,6 +486,7 @@ pub fn specs() -> Vec<CommandSpec> {
             }?;
             // Only a successful object Cut replaces the earlier formatted text copy.
             s.text_clipboard = None;
+            s.copied_table = None;
             Ok(result)
         }),
         cmd!(
@@ -694,7 +709,7 @@ fn graphic_alone(frame: &designcraft_doc::Item, g: &designcraft_doc::Graphic, pa
 
 mod copy_formats;
 pub(crate) use copy_formats::png_size;
-pub use copy_formats::{ClipboardFormats, CopiedObjects, copied_objects};
+pub use copy_formats::{ClipboardFormats, CopiedObjects, CopiedTable, copied_objects, copied_table};
 
 #[cfg(test)]
 mod object_cut_clipboard_tests;

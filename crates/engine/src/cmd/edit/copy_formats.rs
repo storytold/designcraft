@@ -1,12 +1,13 @@
 //! What Copy of objects puts on the system clipboard for other processes: DesignCraft's own
 //! flavour (another DesignCraft pastes the objects exactly), craft-objects (the other Craft apps),
 //! a PDF of the objects on a page cropped to them (vector apps), a PNG picture of them (raster
-//! apps), and their stories' text when they hold any.
+//! apps), and their stories' text when they hold any. A text copy of exactly one table also puts
+//! the table on it as craft-objects ([`copied_table`]).
 
 use std::sync::Arc;
 
 use designcraft_compose::Cache;
-use designcraft_doc::{Document, SpreadRef};
+use designcraft_doc::{Document, SpreadRef, StoryId, Table};
 use designcraft_geom::{Affine, Rect};
 
 use crate::Session;
@@ -64,6 +65,43 @@ impl CopiedObjects {
             pdf: guarded("PDF", || pdf(doc, &cache)),
             png: guarded("PNG", || png(doc, &cache)),
             ..ClipboardFormats::unrendered(&self.clip)
+        }
+    }
+}
+
+/// A text copy that is exactly one table, with what making its flavours needs. Like
+/// [`CopiedObjects`] it can move to another thread.
+pub struct CopiedTable {
+    doc: Arc<Document>,
+    story: StoryId,
+    table: Arc<Table>,
+    cache: Arc<Cache>,
+    text: String,
+}
+
+/// The table the last copy took when it was a text selection of exactly one table in a story
+/// (its anchor's paragraph, with or without the separator); `None` for any other copy.
+pub fn copied_table(s: &Session) -> Option<CopiedTable> {
+    let (slice, text, _) = s.text_clipboard.as_ref()?;
+    let copy = s.copied_table.as_ref().filter(|c| Arc::ptr_eq(&c.slice, slice))?;
+    Some(CopiedTable { doc: copy.doc.clone(), story: copy.story, table: copy.table.clone(), cache: s.cache.clone(), text: text.clone() })
+}
+
+impl CopiedTable {
+    /// The copy's text and the table alone as craft-objects, placed where it is laid out, with a
+    /// rendered PNG as its fallback. Rendering takes a while for a large table. A paste at the
+    /// caret in this process takes the session's text clipboard instead, which keeps everything.
+    pub fn formats(&self) -> ClipboardFormats {
+        // Compositions made here stay here: the session's cache is only read.
+        let cache = Cache::over(self.cache.clone());
+        ClipboardFormats {
+            objects: guarded("craft-objects", || {
+                craft_objects::bundle::encode(&objects::table_to_objects(&self.doc, &cache, self.story, &self.table))
+                    .map_err(|e| log::warn!("the copied table's craft-objects flavour: {e}"))
+                    .ok()
+            }),
+            text: Some(self.text.clone()),
+            ..Default::default()
         }
     }
 }
@@ -273,6 +311,41 @@ mod tests {
         assert!(px[3] > 200 && px[0] < 50, "the fill shows: {px:?}");
         // The text frame has no fill: no page paper behind it.
         assert_eq!(img.get_pixel(side - 1, img.height() - 1)[3], 0, "transparent where nothing is drawn");
+    }
+
+    #[test]
+    fn a_text_copy_of_exactly_one_table_gives_other_apps_the_table_where_it_is_laid_out() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let story = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Before"})).unwrap()["story"].clone();
+        s.execute("text.select", &json!({"story": story, "anchor": 6, "focus": 6})).unwrap();
+        s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+        let sid = StoryId(story.as_u64().unwrap());
+        let text = s.doc().unwrap().doc.story(sid).unwrap().text.clone();
+        let at = text.find(designcraft_doc::TABLE_ANCHOR).expect("the table's anchor");
+        let end = (at + designcraft_doc::TABLE_ANCHOR.len_utf8() + 1).min(text.len());
+        s.execute("text.select", &json!({"story": story, "anchor": at, "focus": end})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        assert!(copied_objects(&s).is_none(), "a text copy");
+        let formats = copied_table(&s).expect("a copy of one table").formats();
+        assert!(formats.text.is_some());
+        let bytes = formats.objects.expect("a craft-objects flavour");
+        let p = craft_objects::bundle::decode(&bytes, &craft_objects::Limits::DEFAULT).expect("decodes").payload;
+        assert_eq!(p.nodes.len(), 1, "the table alone");
+        assert!(matches!(p.nodes[0].kind, craft_objects::model::NodeKind::Table(_)));
+        let Some(craft_objects::model::Fallback::Image { asset, .. }) = &p.nodes[0].fallback else { panic!("a rendered fallback") };
+        let png = p.assets.get(*asset).expect("the fallback's asset");
+        assert_eq!(png.mime, "image/png");
+        assert!(png_pixels(&png.bytes).pixels().any(|px| px[3] > 0), "the table is drawn");
+        // Where the frame lays it out: under the line before it, inside the frame.
+        let b = p.bounds.expect("bounds");
+        assert!(b.y0 > 72.0 && b.x0 >= 72.0 - 1.0 && b.x0 < 400.0, "{b:?}");
+        assert!(p.page.is_some());
+
+        // With the text before it, the selection is no table copy.
+        s.execute("text.select", &json!({"story": story, "anchor": 0, "focus": end})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        assert!(copied_table(&s).is_none());
     }
 
     #[test]

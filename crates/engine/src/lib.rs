@@ -576,6 +576,8 @@ pub struct Session {
     /// it needs from its document: a copy holding only the stories its anchored text frames show
     /// (and theirs) and the graphics the text and those stories place.
     pub text_clipboard: Option<clipboard::TextClip>,
+    /// The last text copy, when it was exactly one table: other apps get the table as objects.
+    pub(crate) copied_table: Option<clipboard::TableCopy>,
     /// Requests for the UI (dialogs, view changes) produced by tools/commands.
     pub ui_requests: Vec<UiRequest>,
     /// Graphic loaded in the place cursor.
@@ -651,6 +653,7 @@ impl Session {
             recovery_dir: None,
             recovery_owner: recovery::Owner::new(),
             text_clipboard: None,
+            copied_table: None,
             link_checks: Default::default(),
             guard_history: Vec::new(),
             ui_requests: vec![],

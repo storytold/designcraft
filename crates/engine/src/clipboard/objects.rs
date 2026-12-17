@@ -30,6 +30,17 @@ pub fn to_objects(snap: &ClipSnapshot, cache: &designcraft_compose::Cache) -> cr
     write::payload(snap, cache)
 }
 
+/// The payload for a copy of `table` alone, a table of story `host` of `doc`: one root table node
+/// at the table's place on its page as `cache` lays it out, with a rendered PNG as its fallback.
+pub fn table_to_objects(
+    doc: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    host: designcraft_doc::StoryId,
+    table: &designcraft_doc::Table,
+) -> craft_objects::Payload {
+    write::table_payload(doc, cache, host, table)
+}
+
 /// The clipping for a decoded payload, and the report of what the paste could not keep: the
 /// decode's report plus what DesignCraft cannot represent.
 pub fn from_objects(decoded: craft_objects::Decoded) -> Result<(ClipSnapshot, craft_objects::Report), String> {

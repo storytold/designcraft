@@ -7,6 +7,7 @@ use designcraft_color::swatch::{Swatch, SwatchValue};
 use designcraft_doc::build::NewDocument;
 use designcraft_doc::{CellRange, CellStroke, Document, ParaFormat, RowKind, SpreadRef, Table, TextDirection};
 use designcraft_geom::Rect;
+use std::sync::Arc;
 
 use super::read::Reader;
 use super::table::{table_in, table_out};
@@ -110,4 +111,65 @@ fn a_table_round_trips_with_merges_header_edges_fill_and_run_formatting() {
         assert_eq!(styles.first(), Some(&Some("Bold")));
         assert!(styles.len() >= 2 && styles[1] != Some("Bold"), "the second run is not bold: {styles:?}");
     }
+}
+
+/// Every node of `nodes` and of their groups.
+fn walk<'a>(nodes: &'a [co::Node], out: &mut Vec<&'a co::Node>) {
+    for n in nodes {
+        out.push(n);
+        if let co::NodeKind::Group(g) = &n.kind {
+            walk(&g.children, out);
+        }
+    }
+}
+
+#[test]
+fn a_copied_text_frame_writes_its_table_in_the_text_flow_and_outlines_it() {
+    let mut d = Document::new(&NewDocument::default());
+    d.swatches.push(swatch("Brand Red", Color::rgb(0.875, 0.125, 0.25)));
+    d.swatches.push(swatch("Sky", Color::rgb(0.25, 0.5, 1.0)));
+    let layer = d.default_layer();
+    let before = "Before the table.\n";
+    let (_, sid) = d
+        .add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 436.0, 436.0), layer, "Before the table.\nAfter the table.", ParaFormat::default())
+        .unwrap();
+    d.story_mut(sid).unwrap().insert_table(before.len(), table(false));
+    let snap = crate::clipboard::ClipSnapshot { doc: Arc::new(d), origin: 0.0 };
+    let payload = super::to_objects(&snap, &designcraft_compose::Cache::new());
+    let bytes = bundle::encode(&payload).expect("encodes");
+    let p = bundle::decode(&bytes, &Limits::DEFAULT).expect("decodes").payload;
+
+    let story = p.stories.iter().find(|s| !s.frames.is_empty()).expect("the frame's story");
+    assert_eq!(story.text.split('\n').collect::<Vec<_>>(), ["Before the table.", co::Paragraph::TABLE_TEXT, "After the table."]);
+    assert!(story.paragraphs[0].table.is_none() && story.paragraphs[2].table.is_none());
+    let id = story.paragraphs[1].table.expect("the table's paragraph names it");
+    let node = p.inline_tables.iter().find(|n| n.id == id).expect("an inline table");
+    assert!(node.transform.is_none());
+    let co::NodeKind::Table(t) = &node.kind else { panic!("a table node") };
+    assert_eq!((t.rows.len(), t.columns.len()), (3, 3));
+    assert_eq!(t.rows.iter().map(|r| r.header).collect::<Vec<_>>(), [true, false, false]);
+    let merged = t.cell(1, 0).unwrap();
+    assert_eq!((merged.row_span.get(), merged.col_span.get()), (2, 2));
+    assert!(t.cell(2, 1).unwrap().covered);
+    let cell_text = &p.stories[merged.story.expect("the merged cell's text").0 as usize];
+    assert_eq!(cell_text.text, "Bold plain");
+    assert!(cell_text.runs.len() >= 2, "the bold word keeps its own run");
+    let format = |r: usize, c: usize| t.cell(r, c).and_then(|c| c.format).map(|f| &t.formats[f.0 as usize]);
+    assert!(format(0, 0).is_some_and(|f| !f.fills.is_empty()), "the header cell's fill");
+    let top = |r, c| format(r, c).and_then(|f| f.borders.top.as_ref()).map_or(0.0, |s| s.width);
+    assert!(top(1, 2) > top(1, 1), "the heavier top edge stays on its cell");
+
+    // Readers without tables draw the frame's fallback: the table's fill, edges and cell text.
+    let mut all = Vec::new();
+    walk(&p.nodes, &mut all);
+    let text = all.iter().find(|n| matches!(n.kind, co::NodeKind::Text(_))).expect("the text node");
+    let Some(co::Fallback::Nodes(fallback)) = &text.fallback else { panic!("an outline fallback") };
+    let mut drawn = Vec::new();
+    walk(fallback, &mut drawn);
+    let paths: Vec<&co::Path> = drawn.iter().filter_map(|n| if let co::NodeKind::Path(p) = &n.kind { Some(p) } else { None }).collect();
+    let tinted = |p: &&co::Path| p.fills.iter().any(|f| matches!(f, co::Paint::Solid(s) if s.tint.is_some()));
+    assert!(paths.iter().any(tinted), "the header cell's tinted fill");
+    assert!(paths.iter().any(|p| !p.strokes.is_empty() && p.fills.is_empty()), "the edges");
+    let glyphs = paths.iter().filter(|p| !p.fills.is_empty() && p.strokes.is_empty() && !tinted(p)).count();
+    assert!(glyphs > 2, "the cell text is outlined beside the story's two lines ({glyphs} glyph paths)");
 }

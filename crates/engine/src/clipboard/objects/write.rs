@@ -14,7 +14,7 @@ use std::sync::Arc;
 use craft_objects::model as co;
 use designcraft_color::swatch::{Swatch, SwatchValue};
 use designcraft_color::{Color, ColorType, GradientKind};
-use designcraft_doc::{Content, Document, Fill, Item, ItemId, SpreadRef, StrokeType};
+use designcraft_doc::{Content, Document, Fill, Item, ItemId, Page, Spread, SpreadRef, StoryId, StrokeType, Table, TextFrame, TextFrameOptions};
 use designcraft_geom::{Affine, BezPath, PathData, Point, Rect, Shape as _, Size, Vec2};
 
 use super::super::ClipSnapshot;
@@ -37,19 +37,7 @@ pub(super) fn payload(snap: &ClipSnapshot, cache: &designcraft_compose::Cache) -
     let mut w = Writer::new(doc, cache, generator);
     let Some(sp) = doc.spreads.first() else { return w.payload };
     let bounds = sp.items.iter().filter(|it| it.is_group() || !it.path.is_empty()).map(|it| it.bounds()).reduce(|a, b| a.union(b));
-    // `page` and `bounds` are in the source page's points (design 3.2): the page the copied
-    // objects are on is the one they overlap most (the first on a tie), and pages start at y 0.
-    let overlap = |p: &designcraft_doc::Page| {
-        bounds.map_or(0.0, |b| {
-            let w = (b.max_x().min(p.x + p.width) - b.min_x().max(p.x)).max(0.0);
-            let h = (b.max_y().min(p.height) - b.min_y().max(0.0)).max(0.0);
-            w * h
-        })
-    };
-    let page = sp.pages.iter().fold(None, |best: Option<&designcraft_doc::Page>, p| match best {
-        Some(b) if overlap(p) <= overlap(b) => Some(b),
-        _ => Some(p),
-    });
+    let page = source_page(sp, bounds);
     let shift = Affine::translate((-page.map_or(snap.origin, |p| p.x), 0.0));
     w.payload.page = page.map(|p| Size::new(p.width, p.height));
     w.payload.bounds = bounds.map(|b| shift.transform_rect_bbox(b));
@@ -57,6 +45,97 @@ pub(super) fn payload(snap: &ClipSnapshot, cache: &designcraft_compose::Cache) -
     w.payload.nodes = nodes;
     super::text::thread_written(&mut w);
     w.payload
+}
+
+/// The page of `sp` that objects with `bounds` (spread coordinates) are on: the one they overlap
+/// most, the first on a tie. `page` and `bounds` are in its points (design 3.2); pages start at
+/// y 0.
+fn source_page(sp: &Spread, bounds: Option<Rect>) -> Option<&Page> {
+    let overlap = |p: &Page| {
+        bounds.map_or(0.0, |b| {
+            let w = (b.max_x().min(p.x + p.width) - b.min_x().max(p.x)).max(0.0);
+            let h = (b.max_y().min(p.height) - b.min_y().max(0.0)).max(0.0);
+            w * h
+        })
+    };
+    sp.pages.iter().fold(None, |best: Option<&Page>, p| match best {
+        Some(b) if overlap(p) <= overlap(b) => Some(b),
+        _ => Some(p),
+    })
+}
+
+/// The payload for a copy of `table`, a table of document story `host`, alone: one root table
+/// node with a rendered PNG as its fallback. The node sits where the table's first part is laid
+/// out, on the page it overlaps most, in that page's points; a table laid out in no frame sits at
+/// the origin with no page.
+pub(super) fn table_payload(doc: &Document, cache: &designcraft_compose::Cache, host: StoryId, table: &Table) -> co::Payload {
+    let generator = co::Generator { app: "DesignCraft".into(), version: env!("CARGO_PKG_VERSION").into() };
+    let mut w = Writer::new(doc, cache, generator);
+    let (written, _) = super::table::table_out(&mut w, host, table);
+    let size = Rect::new(0.0, 0.0, written.columns.iter().sum(), written.rows.iter().map(|r| r.height).sum());
+    let mut node = w.node(co::NodeKind::Table(written));
+    if let Some((sr, to_spread)) = laid_out(doc, cache, host, table.id) {
+        let bounds = to_spread.transform_rect_bbox(size);
+        let page = doc.spread(sr).and_then(|sp| source_page(sp, Some(bounds)));
+        let xf = Affine::translate((-page.map_or(0.0, |p| p.x), 0.0)) * to_spread;
+        w.payload.page = page.map(|p| Size::new(p.width, p.height));
+        w.payload.bounds = Some(xf.transform_rect_bbox(size));
+        node.transform = (xf != Affine::IDENTITY).then_some(xf);
+    } else {
+        w.payload.bounds = Some(size);
+    }
+    if let Some((png, transform)) = table_png(doc, cache, table) {
+        let asset = w.payload.add_asset("image/png", png);
+        node.fallback = Some(co::Fallback::Image { asset, transform });
+    }
+    w.payload.nodes = vec![node];
+    w.payload
+}
+
+/// Where table `id` of story `host` is first laid out: its spread, and the map from the table's
+/// own space (origin at its top left) into the spread.
+fn laid_out(doc: &Document, cache: &designcraft_compose::Cache, host: StoryId, id: u64) -> Option<(SpreadRef, Affine)> {
+    let cs = cache.get(doc, host, None);
+    let (frame, frag) = cs.frames.iter().find_map(|f| f.tables.iter().find(|t| t.table == id).map(|t| (f.frame, t)))?;
+    let loc = doc.find(frame)?;
+    let it = doc.item_at(&loc)?;
+    let to_spread = doc.parent_xf(&loc) * it.xf * doc.text_local(it);
+    Some((loc.spread, to_spread * Affine::translate(frag.rect.origin().to_vec2())))
+}
+
+/// `table` drawn alone at the copy PNG's resolution and limits, with the map from the PNG's pixels
+/// into the table's own space. It is laid out in a frame of its own, tall enough for every row, so
+/// a table split across frames shows whole.
+fn table_png(doc: &Document, cache: &designcraft_compose::Cache, table: &Table) -> Option<(Vec<u8>, Affine)> {
+    let mut d = doc.clone();
+    let first = d.spreads.first()?.clone();
+    let wide: f64 = table.columns.iter().map(|c| c.width).sum();
+    let tall: f64 = table.rows.iter().map(|r| r.height).sum();
+    let rect = Rect::new(0.0, 0.0, wide.max(1.0), 10.0 * tall + 10_000.0);
+    let page = Page { x: 0.0, width: rect.width(), height: rect.height(), parent: None, ..first.pages.first()?.clone() };
+    d.spreads = vec![Arc::new(Spread { pages: vec![page], items: Vec::new().into(), parent: None, ..(*first).clone() })];
+    let (id, sid) = (ItemId(d.alloc()), StoryId(d.alloc()));
+    let mut story = designcraft_doc::Story::new(sid);
+    story.insert_table(0, table.clone());
+    story.frames.push(id);
+    d.stories.insert(sid, Arc::new(story));
+    let mut frame = Item::new(id, d.default_layer(), designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(rect));
+    frame.content = Content::Text(TextFrame { story: sid, options: TextFrameOptions::default() });
+    let to_spread = d.text_local(&frame);
+    d.insert_item(SpreadRef::Doc(0), frame, None).ok()?;
+    let cs = cache.get(&d, sid, None);
+    let frag = cs.frames.first()?.tables.first()?;
+    // Edges are centred on the grid lines.
+    let half = frag.strokes.iter().map(|s| s.stroke.weight).fold(0.0, f64::max) / 2.0;
+    let bounds = to_spread.transform_rect_bbox(frag.rect.inflate(half, half));
+    let (w, h, scale) = crate::cmd::png_size(bounds)?;
+    let view = Affine::scale(scale) * Affine::translate(-bounds.origin().to_vec2());
+    let opts = designcraft_render::RenderOptions { printing_only: true, background: None, paper: false, ..Default::default() };
+    let placed = [designcraft_render::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }];
+    let img = designcraft_render::Renderer::new().render(&d, cache, &placed, (w, h), view, &opts);
+    let png = Some(img.to_png()).filter(|png| !png.is_empty())?;
+    let to_table = Affine::translate(-frag.rect.origin().to_vec2()) * to_spread.inverse() * view.inverse();
+    Some((png, to_table))
 }
 
 /// craft-objects lays text on a path along one subpath; DesignCraft along all of a compound path's.
@@ -193,7 +272,7 @@ impl<'a> Writer<'a> {
         co::Node::new(id, kind)
     }
 
-    fn path(&mut self, subpaths: Vec<co::SubPath>, fills: Vec<co::Paint>, strokes: Vec<co::Stroke>) -> co::Node {
+    pub(super) fn path(&mut self, subpaths: Vec<co::SubPath>, fills: Vec<co::Paint>, strokes: Vec<co::Stroke>) -> co::Node {
         self.node(co::NodeKind::Path(co::Path { subpaths, fill_rule: co::FillRule::NonZero, fills, strokes }))
     }
 
@@ -284,7 +363,7 @@ impl<'a> Writer<'a> {
 
     /// The frame's placed graphic as an image node in the frame's inner space, clipped by the
     /// frame (and by the graphic's own clipping path, when it has one).
-    fn image(&mut self, it: &Item) -> Option<co::Node> {
+    pub(super) fn image(&mut self, it: &Item) -> Option<co::Node> {
         let g = it.drawn_graphic(&self.doc.assets)?;
         let (gw, gh) = g.size;
         if !(gw > 0.0 && gh > 0.0) {

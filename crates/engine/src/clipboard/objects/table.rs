@@ -16,14 +16,16 @@ use std::num::NonZeroU32;
 use craft_objects::model::{self as co, Feature};
 use designcraft_color::GradientKind;
 use designcraft_color::swatch::SwatchValue;
+use designcraft_compose::{PlacedCell, StrokeSeg, TableFrag};
 use designcraft_doc::{
-    Cell, CellStroke, DiagonalLines, Fill, FirstBaseline, RowHeightMode, RowKind, StoryId, StrokeType, Table, TextDirection, VerticalJustification,
+    Cell, CellStroke, Content, DiagonalLines, Fill, FirstBaseline, Item, ItemId, RowHeightMode, RowKind, StoryId, StrokeType, Table, TextDirection,
+    VerticalJustification,
 };
-use designcraft_geom::{Point, Rect};
+use designcraft_geom::{Affine, BezPath, PathData, Point, Rect};
 
 use super::read::Reader;
-use super::text::{range, read_styles, story_in, story_out, within};
-use super::write::Writer;
+use super::text::{range, read_styles, story_in, story_out, text_nodes, within};
+use super::write::{Writer, subpaths};
 use crate::cmd::table::{MAX_TRACK, MIN_TRACK};
 
 /// `table`, a table of story `host`, as a craft-objects table; each cell with text adds its story
@@ -37,8 +39,9 @@ use crate::cmd::table::{MAX_TRACK, MIN_TRACK};
 /// edges, and a top or left edge of a merged cell whose neighbours there take different strokes
 /// (written with the first one). Footer rows are written as body rows and flagged too, since a
 /// table split across frames repeats them. Not flagged, as they change nothing drawn: table and
-/// cell style names, the header and footer repeat options, the space before and after, the
-/// formatting of empty cells and the edge priorities (written as resolved).
+/// cell style names, the header and footer repeat options, the formatting of empty cells and the
+/// edge priorities (written as resolved). The space before and after is the caller's: a table in a
+/// story's text flow carries it on its paragraph.
 pub(super) fn table_out(w: &mut Writer, host: StoryId, table: &Table) -> (co::Table, bool) {
     let (nr, nc) = (table.nrows(), table.ncols());
     let rtl = table.options.direction == TextDirection::RightToLeft;
@@ -108,14 +111,14 @@ pub(super) fn table_out(w: &mut Writer, host: StoryId, table: &Table) -> (co::Ta
             let [top, left, bottom, right] = cell.insets;
             format.insets = co::Insets { top, right, bottom, left };
             format.vertical_align = match cell.vj {
-                VerticalJustification::Top => co::VerticalAlign::Top,
                 VerticalJustification::Center => co::VerticalAlign::Centre,
                 VerticalJustification::Bottom => co::VerticalAlign::Bottom,
-                VerticalJustification::Justify => co::VerticalAlign::Justify,
+                // DesignCraft sets a justified cell's text from the top.
+                VerticalJustification::Top | VerticalJustification::Justify => co::VerticalAlign::Top,
             };
             let story = (cell.graphic.is_none() && !cell.text.text.is_empty()).then(|| {
                 let bounds = Rect::new(0.0, 0.0, xs[pc + cs] - xs[pc], ys[r + rs] - ys[r]);
-                let story = story_out(w, &cell.text, bounds);
+                let story = story_out(w, &cell.text, None, bounds);
                 let id = co::StoryId(w.payload.stories.len() as u32);
                 w.payload.stories.push(story);
                 id
@@ -144,6 +147,116 @@ pub(super) fn table_out(w: &mut Writer, host: StoryId, table: &Table) -> (co::Ta
         }
     }
     (out, lost)
+}
+
+/// Table fragment `frag` of a composed frame as nodes of the format's 1.0 kinds, as the renderer
+/// draws it: the cell fills, then each cell's diagonals, graphic or text, then the edges and the
+/// border. `xf` maps the frame's text space into the nodes' space. A text node's outline fallback
+/// draws its tables with these, so readers without tables see them as DesignCraft shows them.
+pub(super) fn drawn(w: &mut Writer, frag: &TableFrag, xf: Affine) -> Vec<co::Node> {
+    let mut nodes = Vec::new();
+    // The renderer fills every cell in the table's gradient space.
+    let table_box = xf.transform_rect_bbox(frag.rect);
+    for c in &frag.cells {
+        let Some((swatch, tint)) = &c.fill else { continue };
+        let fill = Fill { swatch: swatch.clone(), tint: *tint, ..Fill::none() };
+        if let Some(paint) = w.fill_paint(&fill, table_box) {
+            nodes.push(w.path(rect_subpaths(c.rect, xf), vec![paint], Vec::new()));
+        }
+    }
+    for c in &frag.cells {
+        if !c.diagonals_in_front {
+            diagonals(w, c, xf, &mut nodes);
+        }
+        if let Some(g) = &c.graphic {
+            nodes.extend(cell_graphic(w, g, c.clip, xf));
+        } else if let Some(cft) = c.text.frames.first() {
+            nodes.extend(text_nodes(w, &c.text, cft, xf * Affine::translate(c.origin.to_vec2())));
+        }
+        if c.diagonals_in_front {
+            diagonals(w, c, xf, &mut nodes);
+        }
+    }
+    for s in &frag.strokes {
+        edge(w, s, frag.corner_capped(s), xf, &mut nodes);
+    }
+    nodes
+}
+
+fn rect_subpaths(r: Rect, xf: Affine) -> Vec<co::SubPath> {
+    subpaths(&designcraft_geom::shapes::rectangle(r).transformed(xf))
+}
+
+fn line_subpaths(a: Point, b: Point, xf: Affine) -> Vec<co::SubPath> {
+    let mut bp = BezPath::new();
+    bp.move_to(a);
+    bp.line_to(b);
+    subpaths(&PathData::from_bezpath(&(xf * bp)))
+}
+
+/// Cell `c`'s diagonal lines, clipped to the cell.
+fn diagonals(w: &mut Writer, c: &PlacedCell, xf: Affine, nodes: &mut Vec<co::Node>) {
+    if c.diagonals.is_empty() {
+        return;
+    }
+    let mut children = vec![w.path(rect_subpaths(c.rect, xf), Vec::new(), Vec::new())];
+    for s in &c.diagonals {
+        edge(w, s, (s.a, s.b), xf, &mut children);
+    }
+    nodes.push(w.node(co::NodeKind::Group(co::Group { children, clip: co::ClipMode::Outline, ..Default::default() })));
+}
+
+/// A cell's graphic at the top left of its inset box `clip`, clipped to it.
+fn cell_graphic(w: &mut Writer, g: &designcraft_doc::Graphic, clip: Rect, xf: Affine) -> Option<co::Node> {
+    let doc = w.doc;
+    let path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, clip.width(), clip.height()));
+    let mut frame = Item::new(ItemId(0), doc.default_layer(), designcraft_doc::Shape::Rectangle, path);
+    frame.content = Content::Graphic(g.clone());
+    let mut node = w.image(&frame)?;
+    node.transform = Some(xf * Affine::translate((clip.x0, clip.y0)) * node.transform.unwrap_or(Affine::IDENTITY));
+    Some(node)
+}
+
+/// One cell edge or diagonal as the renderer draws it: the gap colour under dashes, dots and
+/// stripes, then the stroke type (stripes, wavy and hashed edges as fills). `capped` holds the
+/// ends the fills run between.
+fn edge(w: &mut Writer, s: &StrokeSeg, capped: (Point, Point), xf: Affine, nodes: &mut Vec<co::Node>) {
+    let doc = w.doc;
+    let st = &s.stroke;
+    let paint = w.solid(&st.color, st.tint);
+    if matches!(paint, co::Paint::None) {
+        return;
+    }
+    let kind = doc.stroke_kind(&st.kind);
+    if kind != StrokeType::Solid && doc.resolve_color(&st.gap_color, st.gap_tint).is_some() {
+        let mut gap = co::Stroke::new(w.solid(&st.gap_color, st.gap_tint), st.weight);
+        gap.cap = co::Cap::Butt;
+        nodes.push(w.path(line_subpaths(capped.0, capped.1, xf), Vec::new(), vec![gap]));
+    }
+    let mut along = BezPath::new();
+    along.move_to(capped.0);
+    along.line_to(capped.1);
+    if let Some(o) = kind.outline(&along, st.weight, 0.01) {
+        nodes.push(w.path(subpaths(&PathData::from_bezpath(&(xf * o))), vec![paint], Vec::new()));
+        return;
+    }
+    let length = s.a.distance(s.b);
+    let mut out = co::Stroke::new(paint, st.weight);
+    out.cap = co::Cap::Square;
+    match &kind {
+        StrokeType::Dashed { .. } => {
+            if let Some(p) = kind.dashes(st.weight).filter(|p| StrokeType::expandable_dashes(p, length)) {
+                out.dash = p;
+                out.cap = co::Cap::Butt;
+            }
+        }
+        StrokeType::Dotted if StrokeType::expandable_dashes(&[0.0, st.weight * 2.0], length) => {
+            out.dash = vec![0.0, st.weight * 2.0];
+            out.cap = co::Cap::Round;
+        }
+        _ => {}
+    }
+    nodes.push(w.path(line_subpaths(s.a, s.b, xf), Vec::new(), vec![out]));
 }
 
 /// The rows' heights as laid out in `host`, each row's stored height where none is.
