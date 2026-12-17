@@ -28,7 +28,7 @@ use designcraft_render::{EdgeLine, EdgeMark};
 use super::read::Reader;
 use super::text::{range, read_styles, story_in, story_out, text_nodes, within};
 use super::write::{Writer, subpaths};
-use crate::cmd::table::{MAX_TRACK, MIN_TRACK};
+use crate::cmd::table::{MAX_TRACK, MIN_TRACK, composed_row_heights};
 
 /// `table`, a table of story `host`, as a craft-objects table; each cell with text adds its story
 /// to the payload. Returns the table and whether it lost anything that changes what is drawn (the
@@ -49,7 +49,7 @@ pub(super) fn table_out(w: &mut Writer, host: StoryId, table: &Table) -> (co::Ta
     let rtl = table.options.direction == TextDirection::RightToLeft;
     // Logical and drawn columns map to each other the same way.
     let flip = |c: usize| if rtl { nc - 1 - c } else { c };
-    let heights = drawn_heights(w, host, table);
+    let heights = composed_row_heights(&w.cache.get(w.doc, host, None), table);
     let mut lost = false;
     let columns: Vec<f64> = (0..nc).map(|pc| table.columns[flip(pc)].width).collect();
     let rows = table
@@ -252,25 +252,6 @@ fn line_stroke(paint: co::Paint, weight: f64, line: &EdgeLine) -> co::Stroke {
         EdgeLine::Dotted => (co::Cap::Round, vec![0.0, weight * 2.0]),
     };
     out
-}
-
-/// The rows' heights as laid out in `host`, each row's stored height where none is.
-fn drawn_heights(w: &Writer, host: StoryId, table: &Table) -> Vec<f64> {
-    let mut heights: Vec<f64> = table.rows.iter().map(|r| r.height).collect();
-    if w.doc.story(host).is_none() {
-        return heights;
-    }
-    let composed = w.cache.get(w.doc, host, None);
-    let frags = composed.frames.iter().flat_map(|f| &f.tables).filter(|t| t.table == table.id);
-    for &(r, top, bottom) in frags.flat_map(|t| &t.rows) {
-        if let Some(h) = heights.get_mut(r)
-            && (bottom - top).is_finite()
-            && bottom > top
-        {
-            *h = bottom - top;
-        }
-    }
-    heights
 }
 
 /// Whether two edge strokes draw alike: both invisible, or equal.
