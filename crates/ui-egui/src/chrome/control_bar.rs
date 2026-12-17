@@ -526,7 +526,7 @@ mod framework {
         // The separator before each group and the spacing around it.
         let sep = 4.0 + 2.0 * ui.spacing().item_spacing.x;
         for group in 0..PARA_GROUPS {
-            let known: Option<f32> = ui.data(|d| d.get_temp(group_width_id(group, &app.ui.language)));
+            let known: Option<f32> = ui.data(|d| d.get_temp(group_width_id(app, attrs, para, group)));
             if known.is_some_and(|w| ui.cursor().min.x + sep + w > right) {
                 break;
             }
@@ -542,9 +542,11 @@ mod framework {
     }
 
     /// Where a group's width is kept: per interface language, since the labels set it (a width measured in another
-    /// language would hide a group that fits, or show one that doesn't).
-    fn group_width_id(group: usize, lang: &str) -> egui::Id {
-        egui::Id::unique(("ctl_para_group_width", group, lang))
+    /// language would hide a group that fits, or show one that doesn't), and for alignment per whether the paragraph
+    /// direction buttons show beside it.
+    fn group_width_id(app: &DesignApp, attrs: &Option<Value>, para: &Value, group: usize) -> egui::Id {
+        let direction = group == 0 && direction_shows(app, attrs, para);
+        egui::Id::unique(("ctl_para_group_width", group, app.ui.language.as_str(), direction))
     }
 
     /// One of the [`PARA_GROUPS`], remembering its width for [`trailing_paragraph_groups`]: its right edge.
@@ -557,7 +559,8 @@ mod framework {
         group: usize,
     ) -> f32 {
         let rect = ui.scope(|ui| paragraph_group(app, ui, attrs, para, tr, group)).response.rect;
-        ui.data_mut(|d| d.insert_temp(group_width_id(group, &app.ui.language), rect.width()));
+        let key = group_width_id(app, attrs, para, group);
+        ui.data_mut(|d| d.insert_temp(key, rect.width()));
         rect.right()
     }
 
@@ -570,6 +573,14 @@ mod framework {
             3 => shading_and_border(app, ui, para, tr),
             _ => style_and_hyphenation(app, ui, attrs, para, tr),
         }
+    }
+
+    /// Whether the paragraph direction buttons show after alignment: under Show Right-to-Left Features, or for a
+    /// right-to-left paragraph or one with right-to-left text.
+    fn direction_shows(app: &DesignApp, attrs: &Option<Value>, para: &Value) -> bool {
+        let rtl = para["direction"] == "rightToLeft";
+        let rtl_text = attrs.as_ref().is_some_and(|a| a["rightToLeftText"] == true);
+        crate::show_rtl_control(app, rtl || rtl_text)
     }
 
     /// The alignment buttons, then the paragraph direction where it shows.
@@ -603,11 +614,9 @@ mod framework {
         if let Some(a) = align {
             let _ = app.run("type.para", json!({"attrs": {"align": a}}));
         }
-        // Left-to-Right over Right-to-Left Paragraph Direction, right after alignment as in InDesign, under Show
-        // Right-to-Left Features or for a right-to-left paragraph or one with right-to-left text.
+        // Left-to-Right over Right-to-Left Paragraph Direction, right after alignment as in InDesign.
         let rtl = para["direction"] == "rightToLeft";
-        let rtl_text = attrs.as_ref().is_some_and(|a| a["rightToLeftText"] == true);
-        if crate::show_rtl_control(app, rtl || rtl_text) {
+        if direction_shows(app, attrs, para) {
             let mut dir = None;
             group(ui, "direction", 48.0, |ui, rect| {
                 for (row, (on, d)) in [(!rtl, "leftToRight"), (rtl, "rightToLeft")].into_iter().enumerate() {
