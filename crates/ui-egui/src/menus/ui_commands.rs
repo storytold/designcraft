@@ -455,6 +455,13 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("window.dockPanel", "Dock Panel", None, "{panel} — back to its place in the dock (window.panel.dock)"),
     ("window.controlBar", "Control", Some("Cmd+Alt+6"), "{}"),
     (
+        "window.controlBarMode",
+        "Control: Switch Character/Paragraph Controls",
+        Some("Cmd+Alt+7"),
+        "{mode?: character|paragraph (default: toggle)} → the text Control panel's mode (\"character\" or \"paragraph\")",
+    ),
+    ("window.controlBarFocus", "Control: Focus Control Panel", Some("Cmd+6"), "{} — shows the Control panel if hidden and moves keyboard focus into it"),
+    (
         "window.controlBarDock",
         "Control: Dock at Bottom",
         None,

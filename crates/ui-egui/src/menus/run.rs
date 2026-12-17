@@ -1305,6 +1305,22 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             };
             Ok(json!(app.ui.control_bar))
         }
+        "window.controlBarMode" => {
+            let next = match p.get("mode").and_then(Value::as_str) {
+                None => !app.ui.control_bar_para_mode,
+                Some("character") => false,
+                Some("paragraph") => true,
+                Some(_) => return Some(Err("window.controlBarMode: `mode` must be \"character\" or \"paragraph\"".into())),
+            };
+            app.ui.control_bar_para_mode = next;
+            Ok(json!(if next { "paragraph" } else { "character" }))
+        }
+        "window.controlBarFocus" => {
+            app.ui.hidden_panels = 0;
+            app.ui.control_bar = true;
+            app.ui.control_bar_focus_pending = true;
+            Ok(Value::Null)
+        }
         "window.controlBarDock" => {
             let next = match p.get("dock") {
                 None | Some(Value::Null) => app.ui.control_bar_dock.toggled(),
