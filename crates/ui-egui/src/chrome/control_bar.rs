@@ -350,7 +350,7 @@ mod framework {
                 let on = para_mode == mode;
                 let letters = Letters { text, struck: false };
                 if cell(ui, rect, 0.0, row, 24.0, true, |ui, r| kit::letters_button(ui, r, id(("text_mode", row)), letters, &tr(tip), on)) {
-                    app.ui.control_bar_para_mode = mode;
+                    let _ = app.run("window.controlBarMode", json!({"mode": if mode { "paragraph" } else { "character" }}));
                 }
             }
         });
