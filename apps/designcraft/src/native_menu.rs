@@ -41,9 +41,10 @@ struct RecentMenu {
     separator: Option<PredefinedMenuItem>,
 }
 
-/// Accelerator for "Cmd+Shift+]" (modifier-less shortcuts stay in the app so typing works).
+/// Accelerator for "Cmd+Shift+]". Shortcuts the bar would never see, such as modifier-less ones
+/// or Option on a character key, stay in the app (`menus::native_key_equivalent`).
 fn accel(sc: &str) -> Option<Accelerator> {
-    if !(sc.contains("Cmd") || sc.contains("Ctrl") || sc.contains("Alt")) {
+    if !menus::native_key_equivalent(sc) {
         return None;
     }
     Accelerator::from_str(&sc.replace("Cmd", "CMD").replace("Alt", "ALT").replace("Shift", "SHIFT").replace("Ctrl", "CTRL")).ok()
@@ -95,7 +96,7 @@ impl NativeMenu {
                 }
                 AppMenuItem::Language => {
                     let sub = Submenu::new(menu_title(app, "Language"), true);
-                    for (code, name) in designcraft_ui_egui::i18n::LANGUAGES {
+                    for (code, name) in designcraft_ui_egui::i18n::picker_languages() {
                         let id = format!("dc-language-{}", if code.is_empty() { "en" } else { code });
                         let params = serde_json::json!({ "lang": code });
                         let checked = menus::checked(app, "app.language", &params).unwrap_or(false);

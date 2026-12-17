@@ -6,8 +6,20 @@ three ways — pick whichever fits the agent:
 | Surface | Use it when | Entry point |
 |---|---|---|
 | **CLI** | One-shot jobs, shell pipelines, CI: build or edit a document and export it | `designcraft-cli run`, `script`, `app`, `describe`, `commands` |
-| **MCP** | Claude and other MCP clients; images of pages and the window come back as content | `designcraft-cli mcp` ([mcp.md](mcp.md)) |
+| **MCP** | Claude and other MCP clients; images of pages and the window come back as content. A stdio server the MCP client starts: in the open window once *Preferences › AI Agents › Let AI agents use this window* is on (with the suite's AI-MCP flag, the ArtCraft Launcher's *Settings › AI agents* switch), or headless, with the files it opens and saves inside the folders you give it | `designcraft-cli mcp` (open window) or `designcraft-cli mcp --headless --automation-read-root DIR --automation-write-root DIR` ([mcp.md](mcp.md#set-it-up)) |
 | **Control channel** | Your own client driving the running app (JSON lines over TCP) | `designcraft --control 7979` ([control-protocol.md](control-protocol.md)) |
+
+## Command line
+
+`designcraft-cli` follows [RFC-0018](https://github.com/storytold/craft-contrib/blob/main/rfcs/0018-cli-conventions.md)
+(command-line conventions), and `designcraft-cli --help` and `<subcommand> --help` are the reference for every flag; this page
+shows what they are for. Exit status: 0 success, 1 a command failed, 2 a usage error (an unknown or repeated flag, a bad
+value, flags a subcommand doesn't take, all checked before any file is touched), and 128 plus the signal number when a
+signal ends the process. Errors are `error: <message>` on stderr; results are on stdout. `--version`/`-V` work on every
+subcommand, and there is no `version` subcommand. The only text a program is meant to read is already JSON, so there is
+no `--json` flag. The Linux packages (deb, rpm and tar.gz) and the FreeBSD package install `designcraft-cli`'s man pages
+and its bash, zsh and fish completions; the macOS and Windows downloads do not carry them (RFC-0018 leaves those platforms
+out of scope).
 
 ## Discover commands
 
@@ -16,7 +28,7 @@ designcraft-cli commands footnote        # every command whose id/label/menu men
 designcraft-cli describe xref.insert     # label, menu path, shortcut and parameters of one command
 ```
 
-Parameters are documented on each command (`params`), e.g. `{anchor? | paragraph?: text to find | story? + para?, format?}`.
+Parameters are documented on each command (`params`), e.g. `{anchor? | paragraph?: text to find | story? + para?, format?}`. All numeric lengths and coordinates are in points (72 pt = 1 in, 72 / 25.4 pt = 1 mm); `units` on `file.new` sets the document's ruler units only.
 
 ## Scripts: several commands, later ones using earlier results
 
@@ -60,10 +72,22 @@ is a PNG of the page; another extension is an error, and nothing runs.
 included paragraph styles and their levels. `toc.update` refreshes their titles, hierarchy and
 destinations. Refresh keeps the generated outline at its previous position, preserving manual
 bookmarks before and after it; disabling the option removes only the generated
-bookmarks. Without `createBookmarks`, `toc.generate` keeps the document's existing TOC setting,
-which is off when there is no TOC yet, so a script that makes a new TOC gets no bookmarks unless
-it passes `createBookmarks: true`. The Table of Contents dialog differs: its Create PDF Bookmarks
-option is on by default for a new TOC, and for an existing one it shows the saved setting.
+bookmarks. Without `createBookmarks`, `toc.generate` takes the setting of the TOC style it names,
+else of the TOC it regenerates, which is off for a new TOC, so a script that makes a new TOC gets
+no bookmarks unless it passes `createBookmarks: true`. The Table of Contents dialog differs: its
+Create PDF Bookmarks option is on by default for a new TOC, and for an existing one it shows the
+saved setting. With several TOCs, the generated outline holds the bookmarks of each TOC that
+creates them, in the order the TOCs were made.
+
+## Several tables of contents and TOC styles
+
+A document holds any number of TOCs, for example contents and a list of figures.
+`toc.style.save {name, …}` saves TOC settings under a name, `toc.style.delete {name}` removes one
+(TOCs made from it keep their settings), and `toc.styles` lists them. `toc.generate {style}` starts
+from a saved style. With `replace` (the default) it regenerates the TOC made from the same style
+(or, without `style`, from none), preferring the one the selection is in, else it makes a new
+frame. `toc.update` regenerates the TOC the
+selection is in, else every TOC.
 
 ## Color themes
 
@@ -74,10 +98,15 @@ The image must contain at most 16 million pixels. PDF/SVG graphics are unsupport
 not Adobe's palette algorithm. In the UI, click an image with the Color Theme Tool (Shift+I), or choose Color Theme…
 in the Swatches panel menu with one image selected. Cancel keeps the document unchanged.
 
-## PDF/X-4 validation
+## PDF/X validation
 
-`designcraft-cli validate-pdf FILE.pdf` prints JSON with `valid` and `issues`, and exits non-zero
-when a built-in check fails. Checks cover PDF version, output intent and profile, Info and XMP
+`designcraft-cli validate-pdf FILE.pdf` uses the document's declared PDF/X standard. Use
+`--standard x4` or `--standard x1a` to select a check explicitly. The JSON report includes
+`standard`, `valid`, `issues` and `warnings`. With automatic selection, an unreadable PDF or a
+missing or unsupported declaration produces `standard: null`, `valid: false` and an issue
+explaining why no check ran. These cases and failed checks exit non-zero.
+
+PDF/X-4 checks cover PDF version, output intent and profile, Info and XMP
 identification, image interpolation, encryption, trim boxes, Type 3 fonts, device RGB under a CMYK
 output intent, and unembedded fonts drawing visible text (including placed PDF forms). Render
 mode 3 (invisible OCR text) is exempt from the font-embedding check. PDF/X-4 export reports these
@@ -88,8 +117,15 @@ external PDF/X certification.
 
 `data.source.select {path, sheet?}` links a CSV/TSV/`.xlsx` file to the document (`data.source.update` re-reads it,
 `data.source.remove` drops it); `data.fields` lists its fields. `data.placeholder.add {field, role?, story?, at?, end?, item?}`
-marks text or a frame as a field (`role`: text, image, qr, hyperlink); `data.options` sets records, tiling and image
-fitting; `data.preview {record}` / `data.preview.stop` show one record without saving it.
+marks text or a frame as a field (`role`: text, image, qr, hyperlink). An image field (a `@` column) inserted at a text
+insertion point, or typed there as `<<name>>`, merges as an inline image at its natural size, scaled down to fit the
+frame. The merge writes only text into a table cell or a note: an image field inserted there is refused unless `role`
+is `text`, and its `<<name>>` marker, inserted or typed, merges as the path. A QR field (a `#` column) or `role: "qr"`
+at a text insertion point is refused; bind it to a frame with `item` instead. A field inserted at the insertion point
+puts the caret after its marker. An image
+path is absolute or relative to the data file's folder, then the document's; a path that starts with one separator
+(`\Photos\a.jpg`) is tried from the drive's root first. `data.options` sets records, tiling and image fitting;
+`data.preview {record}` / `data.preview.stop` show one record without saving it.
 
 `data.merge` now **creates a new document** and leaves the template unchanged (the old `spread` parameter, which
 appended pages to the template, is an error). It uses the linked source, or inline `csv` / `rows` / `path` / `bytes`:
