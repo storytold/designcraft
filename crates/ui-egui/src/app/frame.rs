@@ -176,8 +176,9 @@ impl DesignApp {
         if !presenting {
             chrome::doc_tabs(self, ui);
         }
-        // Home shows the start screen under the tabs, so a tab click goes back to its document.
-        if self.home_visible() {
+        // Home shows the start screen under the tabs, so a tab click goes back to its document. Presentation has no
+        // tabs and shows the document itself.
+        if !presenting && self.home_visible() {
             chrome::start_screen(self, ui);
             return;
         }
