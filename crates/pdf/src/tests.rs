@@ -2371,21 +2371,32 @@ fn compression_downsamples_table_cell_graphics() {
             ..Default::default()
         }),
     );
-    let mut t = designcraft_doc::Table::new(1, 1, 1, 0, 0, 200.0);
-    t.rows[0].height = 40.0;
-    t.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
-    t.cell_mut(0, 0).unwrap().graphic = Some(Graphic {
+    let graphic = |scale: f64| Graphic {
         layer_options: None,
         asset,
         size: (8.0, 8.0),
-        xf: Affine::scale(50.0),
+        xf: Affine::scale(scale),
         clip: None,
         auto_fit: designcraft_doc::Fitting::FitProportionally,
         fit_align: 4,
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
-    });
+    };
+    let mut t = designcraft_doc::Table::new(1, 1, 1, 0, 0, 200.0);
+    t.rows[0].height = 100.0;
+    t.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+    // A graphic cell does not draw its text, so a wider graphic in a nested table must not
+    // count as a placement.
+    let mut nested = designcraft_doc::Table::new(2, 1, 1, 0, 0, 1600.0);
+    nested.rows[0].height = 40.0;
+    nested.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+    nested.cell_mut(0, 0).unwrap().graphic = Some(graphic(200.0));
+    {
+        let cell = t.cell_mut(0, 0).unwrap();
+        cell.graphic = Some(graphic(50.0));
+        cell.text.insert_table(0, nested);
+    }
     d.story_mut(sid).unwrap().insert_table(0, t);
     // 8 px over 400 pt at 0.72 ppi: downsampled to 4×4 (without a placed width it stays 8×8).
     assert_eq!(compressed(&d, colour(class(0.72, 1.2, None))), [(4, 4, "FlateDecode".into())]);

@@ -676,8 +676,7 @@ fn cell_graphics(ft: &designcraft_compose::FrameText, xf: Affine) -> Vec<(&desig
         for cell in frame.tables.iter().flat_map(|t| &t.cells) {
             if let Some(g) = &cell.graphic {
                 out.push((g, transform * Affine::translate((cell.clip.x0, cell.clip.y0))));
-            }
-            if let Some(frame) = cell.text.frames.first() {
+            } else if let Some(frame) = cell.text.frames.first() {
                 pending.push((frame, transform * Affine::translate(cell.origin.to_vec2())));
             }
         }
