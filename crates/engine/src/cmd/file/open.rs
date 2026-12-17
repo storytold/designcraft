@@ -186,6 +186,14 @@ fn install_document(s: &mut Session, read: ReadDocument) -> Result<Value> {
 /// (`d.font_scope`) → (the scope, for the document's state to hold; faces; a warning for each
 /// font file skipped). Nothing on the web (no folders).
 pub(crate) fn load_document_fonts(d: &mut Document, path: &str) -> (Option<Arc<crate::FontScope>>, usize, Vec<String>) {
+    let loaded = document_fonts(path);
+    d.font_scope = loaded.0.as_ref().map_or(0, |scope| scope.0);
+    loaded
+}
+
+/// [`load_document_fonts`] before there is a document to give them to: an import that reads the
+/// package's fonts (a bullet stored as a glyph of one) looks them up in the scope.
+pub(crate) fn document_fonts(path: &str) -> (Option<Arc<crate::FontScope>>, usize, Vec<String>) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use designcraft_fonts::DOCUMENT_FONTS_FOLDER;
@@ -194,13 +202,12 @@ pub(crate) fn load_document_fonts(d: &mut Document, path: &str) -> (Option<Arc<c
         // the fonts crate asks the automation roots about the folder and each font file, so fonts
         // outside the read root stay unloaded.
         let r = designcraft_fonts::FontDb::global().load_document_fonts(&folder, &|p| crate::file_access::check_read(p));
-        d.font_scope = r.scope;
         let scope = (r.scope != 0).then(|| Arc::new(crate::FontScope(r.scope)));
         (scope, r.faces, r.skipped.into_iter().map(|s| format!("{DOCUMENT_FONTS_FOLDER}: {s}")).collect())
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (d, path);
+        let _ = path;
         (None, 0, Vec::new())
     }
 }

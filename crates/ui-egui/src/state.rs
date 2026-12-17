@@ -340,7 +340,9 @@ pub struct UiState {
     pub color_picker_component: String,
     /// The Color panel shows the colour wheel under its channels instead of the spectrum.
     pub color_panel_wheel: bool,
-    /// Preferences › General › Interface Language: supported codes are listed in `i18n::LANGUAGES`.
+    /// Preferences › General › Interface Language: built-in codes are listed in `i18n::LANGUAGES`,
+    /// and optional `craft-i18n`-backed codes (such as `"tr"`) are accepted when their catalog is
+    /// embedded (`i18n::is_supported_language`).
     pub language: String,
     /// Edit › Transparency Flattener Presets: "" (none), "high", "medium" or "low" for PDF export.
     pub flattener: String,

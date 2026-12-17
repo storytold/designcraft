@@ -164,6 +164,8 @@ impl<'r> Importer<'r> {
                     Err(why) => log::warn!("IDML: custom text wrap boundary of {} dropped: {why}", model_item.self_id().unwrap_or("an item")),
                 }
             }
+            // A user-modified path without a stored boundary is not a user-modified path.
+            tw.user_modified &= tw.path.is_some();
             it.wrap = tw;
         }
         // Object Export Options: alt text, and whether the item is decorative (from the item, then
@@ -449,6 +451,7 @@ impl<'r> Importer<'r> {
                 Err(why) => log::warn!("IDML: custom text wrap boundary of {} dropped: {why}", model.self_id().unwrap_or("a graphic")),
             }
         }
+        wrap.user_modified &= wrap.path.is_some();
         let clip = clipping_path(g, Affine::translate((-l, -t)));
         let uri = model.link().and_then(|link| link.uri()).map(uri_to_path);
         let graphic = |asset, size| {

@@ -93,6 +93,10 @@ impl DesignApp {
             theme::apply(ctx, &theme::Tokens::for_brightness(self.ui.brightness));
             self.restyle = false;
         }
+        let rtl = crate::i18n::is_rtl(&self.ui.language);
+        if ctx.global_style().right_to_left != rtl {
+            ctx.all_styles_mut(|s| s.right_to_left = rtl);
+        }
     }
 
     /// Maximize the main window, once its monitor is known, when it doesn't fit the monitor less its taskbar. The start

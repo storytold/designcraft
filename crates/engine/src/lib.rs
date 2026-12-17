@@ -139,6 +139,20 @@ pub struct DocState {
     pub page_removed_floor: u64,
     /// Latest `page_removal_seq` at which each `PageId` was removed by undo/redo.
     pub page_removed_at: Arc<std::collections::HashMap<designcraft_doc::PageId, u64>>,
+    /// Ephemeral print options travel with a desktop worker's document snapshot.
+    #[cfg(windows)]
+    staged_print_driver_settings: StagedPrintDriverSettings,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Default)]
+struct StagedPrintDriverSettings(Option<craft_print::DriverSettings>);
+
+#[cfg(windows)]
+impl std::fmt::Debug for StagedPrintDriverSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StagedPrintDriverSettings").field("configured", &self.0.is_some()).finish_non_exhaustive()
+    }
 }
 
 /// A document's font scope ([`designcraft_fonts::FontDb::load_document_fonts`]): its fonts are
@@ -208,6 +222,8 @@ impl DocState {
             page_removal_seq: 0,
             page_removed_floor: 0,
             page_removed_at: Arc::new(std::collections::HashMap::new()),
+            #[cfg(windows)]
+            staged_print_driver_settings: Default::default(),
         }
     }
 
@@ -238,6 +254,8 @@ impl DocState {
             page_removal_seq: self.page_removal_seq,
             page_removed_floor: self.page_removed_floor,
             page_removed_at: Arc::clone(&self.page_removed_at),
+            #[cfg(windows)]
+            staged_print_driver_settings: self.staged_print_driver_settings.clone(),
         }
     }
     /// The stories of the text selection, selected cells, and selected text frames, in target order without duplicates.

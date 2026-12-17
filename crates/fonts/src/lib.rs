@@ -262,6 +262,69 @@ fn kasra_meem_clusters(text: &str) -> Vec<std::ops::Range<usize>> {
     clusters
 }
 
+/// Whether the shaper substitutes horizontal text with the face's AAT `morx` (or `mort`) table,
+/// which it does when it can read one that is not on its blocklist of broken tables. It then runs
+/// no script shaper (as HarfBuzz does), so the Arabic shaper never marks the joins where a
+/// tatweel may go. The system Arabic fonts on macOS are such fonts.
+fn shapes_with_morx(face: &FontFace) -> bool {
+    use skrifa::raw::TableProvider;
+    let Some(f) = face.skrifa() else { return false };
+    // The shaper's blocklist (HarfBuzz's): a morx table found broken, by the lengths of its
+    // `morx`, `GSUB` and `GDEF` tables (AALMAGHRIBI.ttf, harfbuzz issue 4108).
+    let blocked = f.morx().is_ok_and(|morx| {
+        let gsub = f.gsub().map_or(0, |t| t.offset_data().len());
+        let gdef = f.gdef().map_or(0, |t| t.offset_data().len());
+        (morx.offset_data().len(), gsub, gdef) == (19892, 2794, 340)
+    });
+    (f.morx().is_ok() && !blocked) || f.mort().is_ok()
+}
+
+/// Arabic letters that join the following letter (dual-joining).
+pub fn joins_next(c: char) -> bool {
+    matches!(c as u32,
+        0x0626 | 0x0628 | 0x062A..=0x062E | 0x0633..=0x063F | 0x0641..=0x0647 | 0x0649 | 0x064A | 0x066E | 0x066F
+        | 0x0678..=0x0687 | 0x069A..=0x06BF | 0x06C1 | 0x06CC | 0x06CE | 0x06D0 | 0x06D1 | 0x06FA..=0x06FC)
+}
+
+/// Arabic letters that join the preceding one (dual- or right-joining).
+pub fn joins_prev(c: char) -> bool {
+    joins_next(c)
+        || matches!(c as u32,
+            0x0622..=0x0625 | 0x0627 | 0x0629 | 0x062F..=0x0632 | 0x0648 | 0x0671..=0x0673 | 0x0675..=0x0677 | 0x0688..=0x0699
+            | 0x06C0 | 0x06C3..=0x06CB | 0x06CD | 0x06CF | 0x06D2 | 0x06D3)
+}
+
+/// Characters that joining passes over (joining type T in Unicode's `ArabicShaping.txt`, as the
+/// shaper takes it): the marks and format characters (general category Mn, Me, Cf) that the
+/// table doesn't list with a joining type of their own. Read off the bidi classes: the marks are
+/// NSM and the format characters mostly BN, with the few that have a class of their own listed.
+fn joining_transparent(c: char) -> bool {
+    use unicode_bidi::BidiClass::{BN, NSM};
+    // Listed as not joining (U) or as joining (the zero width joiner) though they are Cf.
+    if matches!(c as u32, 0x0600..=0x0605 | 0x06DD | 0x08E2 | 0x200C | 0x200D) {
+        return false;
+    }
+    match unicode_bidi::bidi_class(c) {
+        NSM => true,
+        BN => !c.is_control(),
+        // Format characters with a class of their own: the Arabic letter mark, the direction
+        // marks, embeddings and isolates, and the Syriac abbreviation mark.
+        _ => matches!(c as u32, 0x061C | 0x070F | 0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x2069),
+    }
+}
+
+/// Whether the letters on either side of byte `at` of `text` join: the last letter before it,
+/// past marks, joins forward and the one at it joins back. What the Arabic shaper marks as safe
+/// for a tatweel, for a face it doesn't shape (an AAT font): a ligature's last letter decides, so
+/// nothing goes after the alef of lam-alef. Only `text` counts: the shaper reads no letters
+/// before it (the text before a style run), so the first letter of the run is shaped unjoined,
+/// and a tatweel there would stretch two letter forms that are not joined.
+fn joined_at(text: &str, at: usize) -> bool {
+    let (Some(head), Some(next)) = (text.get(..at), text.get(at..).and_then(|t| t.chars().next())) else { return false };
+    let prev = head.chars().rev().find(|c| !joining_transparent(*c));
+    prev.is_some_and(joins_next) && joins_prev(next)
+}
+
 fn shape_dir(
     face: &FontFace,
     text: &str,
@@ -274,6 +337,7 @@ fn shape_dir(
     let mut out = Vec::with_capacity(text.len());
     let features = script_features(features, script, text, context.unjoined);
     let features = &features[..];
+    let aat = shapes_with_morx(face);
     let shaped = face.hb().map(|hb| {
         let shaper = face.shaper.shaper(&hb).instance(face.instance.as_ref()).build();
         let mut buf = UnicodeBuffer::new();
@@ -303,7 +367,8 @@ fn shape_dir(
                 y_advance: 0,
                 x_offset: pos.x_offset,
                 y_offset: pos.y_offset,
-                safe_tatweel_before: info.safe_to_insert_tatweel(),
+                // An AAT font gets no tatweel positions from the shaper: its letters decide.
+                safe_tatweel_before: info.safe_to_insert_tatweel() || (aat && joined_at(text, info.cluster as usize)),
                 rtl,
             });
         }
@@ -531,6 +596,18 @@ mod tests {
         assert_eq!(gid(Some("en-US")), face.glyph_for('i'));
         assert_ne!(gid(Some("tr")), face.glyph_for('i'));
         assert_eq!(gid(Some("not a tag")), face.glyph_for('i'));
+    }
+
+    #[test]
+    fn letters_join_past_marks_and_format_characters_but_only_within_the_run() {
+        // Kaf, lam: joined. Marks, U+061C and U+0897 between them don't stop the join.
+        let text = "\u{643}\u{64E}\u{61C}\u{897}\u{644}";
+        assert!(joined_at(text, text.rfind('\u{644}').unwrap()));
+        // U+06DD (end of ayah) joins nothing and is no mark to pass over.
+        let text = "\u{643}\u{6DD}\u{644}";
+        assert!(!joined_at(text, text.rfind('\u{644}').unwrap()));
+        // The first letter of a run is shaped unjoined, whatever the text before it ends in.
+        assert!(!joined_at("\u{644}", 0));
     }
 
     #[test]

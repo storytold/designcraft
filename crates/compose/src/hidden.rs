@@ -47,6 +47,10 @@ pub enum MarkKind {
     Note,
     /// A small square (table anchor).
     TableAnchor,
+    /// A small arrow pointing right (left-to-right mark).
+    LeftToRightMark,
+    /// A small arrow pointing left (right-to-left mark).
+    RightToLeftMark,
     /// A dotted caret (hidden conditional text).
     Hidden,
     /// A tint behind generated text (page numbers, references, variables).
@@ -85,7 +89,19 @@ impl MarkKind {
         use MarkKind::*;
         matches!(
             self,
-            NonJoiner | DiscretionaryHyphen | DottedLine | IndentHere | Break(_) | Anchored | Index | Destination | Note | TableAnchor | Hidden
+            NonJoiner
+                | DiscretionaryHyphen
+                | DottedLine
+                | IndentHere
+                | Break(_)
+                | Anchored
+                | Index
+                | Destination
+                | Note
+                | TableAnchor
+                | Hidden
+                | LeftToRightMark
+                | RightToLeftMark
         )
     }
 }
@@ -138,6 +154,8 @@ pub fn mark_for(c: char) -> Option<MarkKind> {
         '\u{200B}' => Some(DottedLine),
         shape::SOFT_HYPHEN => Some(DiscretionaryHyphen),
         '\u{200C}' => Some(NonJoiner),
+        '\u{200E}' => Some(LeftToRightMark),
+        '\u{200F}' => Some(RightToLeftMark),
         '\t' => Some(Tab),
         story::RIGHT_INDENT_TAB => Some(RightIndentTab),
         story::INDENT_HERE => Some(IndentHere),
@@ -337,6 +355,8 @@ mod tests {
             '\u{200B}',
             '\u{AD}',
             '\u{200C}',
+            '\u{200E}',
+            '\u{200F}',
             '\t',
             story::RIGHT_INDENT_TAB,
             story::INDENT_HERE,

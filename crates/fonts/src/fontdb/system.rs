@@ -222,7 +222,7 @@ pub fn system_font_dirs() -> Vec<std::path::PathBuf> {
     return Vec::new();
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mut dirs = font_dirs_in(&craft_font_catalog::FontEnv::from_process());
+        let mut dirs = font_dirs_in(&craft_font_catalog::FontEnv::from_process(), std::env::var_os("HOST_XDG_DATA_HOME").map(Into::into));
         // Microsoft Office bundles its fonts (Calibri, Cambria, …) inside each app on macOS; read
         // them in place from the first installed one (they share the same set).
         if cfg!(target_os = "macos") {
@@ -236,11 +236,22 @@ pub fn system_font_dirs() -> Vec<std::path::PathBuf> {
     }
 }
 
-/// The font folders and the font store of the system `env` describes.
+/// The font folders and the font store of the system `env` describes. In a Flatpak also the
+/// host's font store: the sandbox's `XDG_DATA_HOME` is the app's own, and the host's store is
+/// mounted at its host path (under `host_data_home`, the sandbox's `HOST_XDG_DATA_HOME`, else
+/// `~/.local/share`). A `CRAFT_FONT_STORE` replaces both.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn font_dirs_in(env: &craft_font_catalog::FontEnv) -> Vec<std::path::PathBuf> {
+pub(super) fn font_dirs_in(env: &craft_font_catalog::FontEnv, host_data_home: Option<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
     let mut dirs = craft_font_catalog::font_dirs(env);
     dirs.extend(craft_font_catalog::font_store_dir(env));
+    if env.flatpak && env.os == craft_font_catalog::Os::Unix && env.font_store.is_none() {
+        let data = host_data_home.filter(|p| p.is_absolute()).or_else(|| env.home.as_ref().map(|h| h.join(".local/share")));
+        if let Some(store) = data.map(|d| d.join("craft-fonts"))
+            && !dirs.contains(&store)
+        {
+            dirs.push(store);
+        }
+    }
     dirs
 }
 

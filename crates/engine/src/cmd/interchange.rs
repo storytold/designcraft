@@ -205,7 +205,8 @@ fn with_pdf_layer_variants(doc: &Document, embed: bool) -> Result<Option<Documen
 /// the paths the package names, and its PDF crops resolved. The graphics read stay embedded: the
 /// document is a throwaway one (revert, a book's chapter, a page to place), so its files are not
 /// hashed, proxied or kept in the linked-byte store ([`import_idml_linking`] links them).
-pub(crate) fn import_idml_confined(bytes: &[u8], package: Option<&std::path::Path>) -> designcraft_idml::Result<Document> {
+/// `font_scope` holds the package's Document Fonts ([`super::file::document_fonts`]), 0 for none.
+pub(crate) fn import_idml_confined(bytes: &[u8], package: Option<&std::path::Path>, font_scope: u32) -> designcraft_idml::Result<Document> {
     let read = |link: &str| -> Option<Vec<u8>> {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -217,7 +218,8 @@ pub(crate) fn import_idml_confined(bytes: &[u8], package: Option<&std::path::Pat
             None
         }
     };
-    let mut d = designcraft_idml::import_idml_report_with_fonts(bytes, &read, &std::collections::HashMap::new(), &glyph_char)?.document;
+    let glyph = |family: &str, style: &str, gid: u32| glyph_char_in(font_scope, family, style, gid);
+    let mut d = designcraft_idml::import_idml_report_with_fonts(bytes, &read, &std::collections::HashMap::new(), &glyph)?.document;
     resolve_pdf_crops(&mut d, &std::collections::HashMap::new());
     Ok(d)
 }
@@ -225,7 +227,7 @@ pub(crate) fn import_idml_confined(bytes: &[u8], package: Option<&std::path::Pat
 /// [`import_idml_confined`] with each graphic read from a file linked to it
 /// ([`designcraft_doc::Storage::Linked`]), as opening the package links them.
 pub(crate) fn import_idml_linking(bytes: &[u8], package: Option<&std::path::Path>) -> designcraft_idml::Result<Document> {
-    import_within(bytes, package, &std::collections::HashMap::new(), designcraft_doc::asset_data::MAX_LINKED_BYTES, false)
+    import_within(bytes, package, &std::collections::HashMap::new(), designcraft_doc::asset_data::MAX_LINKED_BYTES, false, 0)
         .map(|imported| imported.document)
 }
 
@@ -234,7 +236,13 @@ pub(crate) fn import_idml_linking(bytes: &[u8], package: Option<&std::path::Path
 /// file, so neither another style nor a substitute font may stand in. With no style named the
 /// bullet is drawn in the paragraph's style, so every style of the family must agree.
 pub(crate) fn glyph_char(family: &str, style: &str, gid: u32) -> Option<char> {
-    let fonts = designcraft_fonts::FontDb::global().scoped(0);
+    glyph_char_in(0, family, style, gid)
+}
+
+/// [`glyph_char`] in the fonts of `scope` too: a package's Document Fonts, loaded before it is
+/// imported, so a bullet font it ships finds its glyph.
+fn glyph_char_in(scope: u32, family: &str, style: &str, gid: u32) -> Option<char> {
+    let fonts = designcraft_fonts::FontDb::global().scoped(scope);
     let in_style = |style: &str| fonts.exact_face(family, style).and_then(|face| face.char_for_glyph(gid));
     if !style.is_empty() {
         return in_style(style);
@@ -266,7 +274,7 @@ fn import_report_with_previews(
     package: Option<&std::path::Path>,
     previews: &std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
 ) -> Result<(Document, Vec<String>, std::collections::HashMap<String, designcraft_doc::StoryId>)> {
-    import_within(bytes, package, previews, designcraft_doc::asset_data::MAX_LINKED_BYTES, false)
+    import_within(bytes, package, previews, designcraft_doc::asset_data::MAX_LINKED_BYTES, false, 0)
         .map(|imported| (imported.document, imported.warnings, imported.story_ids))
         .map_err(|e| EngineError::Other(e.to_string()))
 }
@@ -293,13 +301,15 @@ struct Within {
 /// a linked graphic's proxy is left for the links worker (`pending`), so a package with many
 /// large images opens without decoding each of them first; else it is made here. A graphic whose
 /// package preview shows only part of the image keeps its proxy made here even with
-/// `defer_proxies`, since the preview stands in only when no proxy can be made.
+/// `defer_proxies`, since the preview stands in only when no proxy can be made. Glyph bullets
+/// are looked up in the fonts of `font_scope` too (0: the shared fonts only).
 fn import_within(
     bytes: &[u8],
     package: Option<&std::path::Path>,
     previews: &std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
     cap: u64,
     defer_proxies: bool,
+    font_scope: u32,
 ) -> designcraft_idml::Result<Within> {
     crate::asset_io::install();
     let pending = std::cell::RefCell::new(Vec::<super::native_links::Pending>::new());
@@ -374,8 +384,13 @@ fn import_within(
         #[cfg(target_arch = "wasm32")]
         let _ = (link, asset);
     };
-    let designcraft_idml::Imported { mut document, warnings, story_ids, .. } =
-        designcraft_idml::import_idml_linked(bytes, &read, previews, &glyph_char, &link_asset)?;
+    let designcraft_idml::Imported { mut document, warnings, story_ids, .. } = designcraft_idml::import_idml_linked(
+        bytes,
+        &read,
+        previews,
+        &|family, style, gid| glyph_char_in(font_scope, family, style, gid),
+        &link_asset,
+    )?;
     #[cfg(not(target_arch = "wasm32"))]
     for asset in document.assets.values_mut() {
         if asset.storage != designcraft_doc::Storage::Linked
@@ -757,17 +772,20 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
     } else {
         bytes
     };
+    // The package's fonts first: a bullet stored as a glyph of a font it ships is read from it.
+    let (fonts, faces, font_warnings) = match package.and_then(std::path::Path::to_str) {
+        Some(path) => super::file::document_fonts(path),
+        None => (None, 0, Vec::new()),
+    };
+    let font_scope = fonts.as_ref().map_or(0, |scope| scope.0);
     let Within { document: mut d, warnings: import_warnings, story_ids, pending } =
-        import_within(&bytes, package, &previews, designcraft_doc::asset_data::MAX_LINKED_BYTES, true)
+        import_within(&bytes, package, &previews, designcraft_doc::asset_data::MAX_LINKED_BYTES, true, font_scope)
             .map_err(|e| EngineError::Other(e.to_string()))?;
+    d.font_scope = font_scope;
     warnings.extend(import_warnings);
     if !title.is_empty() {
         d.title = title;
     }
-    let (fonts, faces, font_warnings) = match package.and_then(std::path::Path::to_str) {
-        Some(path) => super::file::load_document_fonts(&mut d, path),
-        None => (None, 0, Vec::new()),
-    };
     warnings.extend(font_warnings);
     warnings.extend(super::style::grep_style_warnings(&d));
     let warning_items: Vec<Value> = warnings.iter().map(|w| warning_item(&d, &story_ids, w).map_or(Value::Null, |i| json!(i.0))).collect();
@@ -861,32 +879,60 @@ mod tests {
     /// that draws that glyph in the font, which a Webdings arrow needs (#2620).
     #[test]
     fn a_glyph_bullet_opens_as_the_character_of_that_glyph() {
-        use std::io::{Read, Write};
         let gid = designcraft_fonts::FontDb::global().face("Source Serif 4", "Regular").glyph_for('§');
         assert_ne!(gid, 0);
-        let mut session = Session::new();
-        session.execute("file.new", &json!({})).unwrap();
-        let idml = designcraft_idml::export_idml(&session.doc().unwrap().doc);
-        let style = format!(
-            r#"<ParagraphStyle Self="ParagraphStyle/Arrow" Name="Arrow" BulletsAndNumberingListType="BulletList"><Properties><BulletChar BulletCharacterType="GlyphWithFont" BulletCharacterValue="{gid}"/><BulletsFont type="string">Source Serif 4</BulletsFont><BulletsFontStyle type="string">Regular</BulletsFontStyle></Properties></ParagraphStyle></RootParagraphStyleGroup>"#
-        );
-        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(idml)).unwrap();
-        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        for i in 0..zip.len() {
-            let mut f = zip.by_index(i).unwrap();
-            let mut part = String::new();
-            f.read_to_string(&mut part).unwrap();
-            if f.name().unwrap() == "Resources/Styles.xml" {
-                assert!(part.contains("</RootParagraphStyleGroup>"));
-                part = part.replace("</RootParagraphStyleGroup>", &style);
-            }
-            out.start_file(f.name().unwrap(), zip::write::SimpleFileOptions::default()).unwrap();
-            out.write_all(part.as_bytes()).unwrap();
-        }
-        let (d, warnings) = import_report(&out.finish().unwrap().into_inner(), None).unwrap();
+        let (d, warnings) = import_report(&with_glyph_bullet("Source Serif 4", gid).unwrap(), None).unwrap();
         let (p, _) = d.styles.resolve_para_style("Arrow");
         assert_eq!((p.bullet_char.as_str(), p.bullet_font.as_str()), ("§", "Source Serif 4"));
         assert!(!warnings.iter().any(|w| w.contains("bullet glyph")), "{warnings:?}");
+    }
+
+    /// A glyph bullet in a font the package ships in its Document Fonts folder, and that isn't
+    /// installed, opens as the font's character: the folder's fonts are loaded before the import.
+    #[test]
+    fn a_glyph_bullet_finds_its_font_in_the_packages_document_fonts() {
+        let family = "DC Packaged Arrows";
+        let gid = designcraft_fonts::FontDb::global().face("Source Sans 3", "Regular").glyph_for('X');
+        assert_ne!(gid, 0);
+        let font = designcraft_fonts::testing::font_mapping(family, &[('➔', 'X')]).unwrap();
+        let dir = std::env::temp_dir().join(format!("dc-idml-packaged-bullet-font-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(designcraft_fonts::DOCUMENT_FONTS_FOLDER)).unwrap();
+        std::fs::write(dir.join(designcraft_fonts::DOCUMENT_FONTS_FOLDER).join("arrows.ttf"), font).unwrap();
+        let package = dir.join("x.idml");
+        std::fs::write(&package, with_glyph_bullet(family, gid).unwrap()).unwrap();
+
+        let mut s = Session::new();
+        s.execute("file.openIdml", &json!({"path": package.to_string_lossy()})).unwrap();
+        let (p, _) = s.doc().unwrap().doc.styles.resolve_para_style("Arrow");
+        assert_eq!((p.bullet_char.as_str(), p.bullet_font.as_str()), ("➔", family));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A new document's IDML with a paragraph style "Arrow" whose bullet is glyph `gid` of
+    /// `family` (Regular), as InDesign stores a bullet from a symbol font.
+    fn with_glyph_bullet(family: &str, gid: u32) -> std::result::Result<Vec<u8>, Box<dyn std::error::Error>> {
+        use std::io::{Read, Write};
+        let mut session = Session::new();
+        session.execute("file.new", &json!({}))?;
+        let idml = designcraft_idml::export_idml(&session.doc()?.doc);
+        let style = format!(
+            r#"<ParagraphStyle Self="ParagraphStyle/Arrow" Name="Arrow" BulletsAndNumberingListType="BulletList"><Properties><BulletChar BulletCharacterType="GlyphWithFont" BulletCharacterValue="{gid}"/><BulletsFont type="string">{family}</BulletsFont><BulletsFontStyle type="string">Regular</BulletsFontStyle></Properties></ParagraphStyle></RootParagraphStyleGroup>"#
+        );
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(idml))?;
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for i in 0..zip.len() {
+            let mut f = zip.by_index(i)?;
+            let mut part = String::new();
+            f.read_to_string(&mut part)?;
+            let name = f.name()?.to_string();
+            if name == "Resources/Styles.xml" {
+                assert!(part.contains("</RootParagraphStyleGroup>"));
+                part = part.replace("</RootParagraphStyleGroup>", &style);
+            }
+            out.start_file(name, zip::write::SimpleFileOptions::default())?;
+            out.write_all(part.as_bytes())?;
+        }
+        Ok(out.finish()?.into_inner())
     }
 
     #[test]
@@ -1257,20 +1303,20 @@ mod tests {
         let package = dir.join("x.idml");
 
         // Over the cap: read_packaged_link skips the file without reading its bytes.
-        let skipped = import_within(&idml, Some(&package), &Default::default(), (png.len() - 1) as u64, false).unwrap().document;
+        let skipped = import_within(&idml, Some(&package), &Default::default(), (png.len() - 1) as u64, false, 0).unwrap().document;
         let skipped_asset = skipped.assets.values().next().unwrap();
         assert_eq!(skipped_asset.storage, designcraft_doc::Storage::Embedded);
         assert!(skipped_asset.data.is_empty());
 
         // Within the cap: imported directly into Storage::Linked.
-        let linked = import_within(&idml, Some(&package), &Default::default(), png.len() as u64, false).unwrap().document;
+        let linked = import_within(&idml, Some(&package), &Default::default(), png.len() as u64, false, 0).unwrap().document;
         let asset = linked.assets.values().next().unwrap();
         assert_eq!(asset.storage, designcraft_doc::Storage::Linked);
         assert!(asset.data.embedded_bytes().is_none());
         assert_eq!(super::super::links::status_cached(asset, None, &mut Default::default()), "ok");
 
         // A throwaway confined import reads the file but keeps its bytes embedded.
-        let confined = import_idml_confined(&idml, Some(&package)).unwrap();
+        let confined = import_idml_confined(&idml, Some(&package), 0).unwrap();
         let confined_asset = confined.assets.values().next().unwrap();
         assert_eq!(confined_asset.storage, designcraft_doc::Storage::Embedded);
         assert_eq!(confined_asset.data.embedded_bytes().map(|b| b.as_slice()), Some(png.as_slice()));

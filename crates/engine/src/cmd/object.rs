@@ -751,7 +751,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Text Wrap",
             ["Window"],
             Some("Cmd+Alt+W"),
-            "{mode?: none|boundingBox|contour|jumpObject|jumpToNextColumn (boundingBox when absent, unless side, contour, contourPath, insideEdges or threshold is given; null or those: each object's own, unchanged), offset?: number|[t,l,b,r] (a null side keeps each object's own), invert?: bool, side?: bothSides|leftSide|rightSide|towardsSpine|awayFromSpine|largestArea, contour?: boundingBox|graphicFrame|sameAsClipping|alphaChannel|detectEdges|photoshopPath (Image Path: a path saved in a PSD, JPEG or TIFF image), contourPath?: string (photoshopPath: the saved path's name; empty: the image's clipping path, else its first path), insideEdges?: bool (alphaChannel, detectEdges: text may enter transparent or light holes), content?: bool (the placed graphic instead of its frame; default: whether the selection is the frame's content), threshold?: 0..254 (alphaChannel: pixels more opaque count; detectEdges: pixels darker than 255 − threshold over white count; default 25), ids?}; offset or contour drops an imported custom wrap boundary, and so does contourPath on an Image Path wrap (other wraps keep their boundary and path name); returns {changed, warnings}: warnings say why an Image Path contour follows the frame: the linked image isn't loaded, its paths can't be read, it has no saved paths or none of that name, or the path has no closed shape or is too complex to follow",
+            "{mode?: none|boundingBox|contour|jumpObject|jumpToNextColumn (boundingBox when absent, unless side, contour, contourPath, insideEdges or threshold is given; null or those: each object's own, unchanged), offset?: number|[t,l,b,r] (a null side keeps each object's own), invert?: bool, side?: bothSides|leftSide|rightSide|towardsSpine|awayFromSpine|largestArea, contour?: boundingBox|graphicFrame|sameAsClipping|alphaChannel|detectEdges|photoshopPath (Image Path: a path saved in a PSD, JPEG or TIFF image), contourPath?: string (photoshopPath: the saved path's name; empty: the image's clipping path, else its first path), insideEdges?: bool (alphaChannel, detectEdges: text may enter transparent or light holes), content?: bool (the placed graphic instead of its frame; default: whether the selection is the frame's content), threshold?: 0..254 (alphaChannel: pixels more opaque count; detectEdges: pixels darker than 255 − threshold over white count; default 25), ids?}; offset or contour drops a custom wrap boundary (imported, or a user-modified path), and so does contourPath on an Image Path wrap (other wraps keep their boundary and path name); another mode drops a user-modified path; returns {changed, warnings}: warnings say why an Image Path contour follows the frame: the linked image isn't loaded, its paths can't be read, it has no saved paths or none of that name, or the path has no closed shape or is too complex to follow",
             has_selection,
             text_wrap
         ),
@@ -829,7 +829,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Move Anchors",
             [],
             None,
-            "{id, anchors: [[subpath, index]], dx, dy, handle?: in|out} | {points: [[id, subpath, index, dx?, dy?]], dx?, dy?} (anchors of several paths, as Direct Selection drags them: one step; a point's own dx, dy win over the shared ones) — spread space",
+            "{id, anchors: [[subpath, index]], dx, dy, handle?: in|out, wrap?: bool, content?: bool} | {points: [[id, subpath, index, dx?, dy?]], dx?, dy?, wrap?: bool, content?: bool} (anchors of several paths, as Direct Selection drags them: one step; a point's own dx, dy win over the shared ones) — spread space; with wrap, the anchors of the objects' text wrap outlines (as object.textWrapPath lists them), which the first edit makes a user-modified path; content prefers a placed graphic's wrap",
             has_doc,
             path_move_anchors
         ),
@@ -2856,59 +2856,83 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
         Some(c) => c,
         None => p.get("ids").is_none() && p.get("id").is_none() && s.doc()?.selection.content,
     };
-    let mut r = set_flag(
-        s,
-        p,
-        move |i| {
-            let w = match &mut i.content {
-                Content::Graphic(g) if content => &mut g.wrap,
-                _ => &mut i.wrap,
-            };
-            if let Some(m) = mode {
-                w.mode = m;
+    // Whether the item's wrap outline may have changed: anything but Invert and Wrap To.
+    let apply = move |i: &mut Item| -> bool {
+        let plain = i.graphic().is_none();
+        let w = match &mut i.content {
+            Content::Graphic(g) if content => &mut g.wrap,
+            _ => &mut i.wrap,
+        };
+        let before = w.clone();
+        if let Some(m) = mode {
+            // An outline edited on the canvas belongs to the mode it was made in: Bounding Box
+            // after it is the plain box again. An imported boundary stays.
+            if m != w.mode && w.user_modified {
+                w.clear_path();
             }
-            if let Some(o) = off {
-                for (w, v) in w.offsets.iter_mut().zip(o) {
-                    if let Some(v) = v {
-                        *w = v;
-                    }
+            w.mode = m;
+        }
+        if let Some(o) = off {
+            for (w, v) in w.offsets.iter_mut().zip(o) {
+                if let Some(v) = v {
+                    *w = v;
                 }
             }
-            if let Some(v) = invert {
-                w.invert = v;
+        }
+        if let Some(v) = invert {
+            w.invert = v;
+        }
+        if let Some(v) = side {
+            w.side = v;
+        }
+        if let Some(c) = contour {
+            w.contour = c;
+            // Only a placed graphic's Contour wrap draws a box of its own; on any other object the
+            // Contour wrap of Bounding Box type would follow the frame's shape, so it goes back to
+            // the plain box (what an edited outline replaced).
+            if mode.is_none() && plain && c == ContourType::BoundingBox && w.mode == WrapMode::Contour {
+                w.mode = WrapMode::BoundingBox;
             }
-            if let Some(v) = side {
-                w.side = v;
-            }
-            if let Some(c) = contour {
-                w.contour = c;
-            }
-            if let Some(v) = inside_edges {
-                w.inside_edges = v;
-            }
-            if let Some(v) = threshold {
-                w.alpha_threshold = v;
-            }
-            // A path name concerns only Image Path wraps: the others keep their contour and boundary.
-            let image_path = w.contour == ContourType::PhotoshopPath;
-            if let Some(v) = &contour_path
-                && image_path
+        }
+        if let Some(v) = inside_edges {
+            w.inside_edges = v;
+        }
+        if let Some(v) = threshold {
+            w.alpha_threshold = v;
+        }
+        // A path name concerns only Image Path wraps: the others keep their contour and boundary.
+        let image_path = w.contour == ContourType::PhotoshopPath;
+        if let Some(v) = &contour_path
+            && image_path
+        {
+            w.contour_path = v.as_str().into();
+        }
+        // A custom boundary has the offsets built in and replaces the contour, so setting
+        // either one rebuilds the wrap from the frame.
+        if off.is_some() || contour.is_some() || (contour_path.is_some() && image_path) {
+            w.clear_path();
+        }
+        *w != designcraft_doc::TextWrap { invert: w.invert, side: w.side, ..before }
+    };
+    let ids = targets(s, p)?;
+    s.edit(|d, sel| {
+        for id in &ids {
+            let same = super::anchors::selected_wrap_is_edited(d, *id, content, sel.content);
+            if let Some(it) = d.item_mut(*id)
+                && apply(it)
+                && same
             {
-                w.contour_path = v.as_str().into();
+                // Its selected outline points were points of the outline it had.
+                sel.wrap_anchors.retain(|a| a.0 != *id);
             }
-            // A custom boundary has the offsets built in and replaces the contour, so setting
-            // either one rebuilds the wrap from the frame.
-            if off.is_some() || contour.is_some() || (contour_path.is_some() && image_path) {
-                w.path = None;
-            }
-        },
-        false,
-    )?;
+        }
+        Ok(())
+    })?;
     // An Image Path contour with no path to follow wraps around the frame: say so.
     let d = &s.doc()?.doc;
     let mut warnings: Vec<String> = Vec::new();
-    for id in targets(s, p)? {
-        let Some(it) = d.item(id) else { continue };
+    for id in &ids {
+        let Some(it) = d.item(*id) else { continue };
         let Some(g) = it.graphic() else { continue };
         let w = if content { &g.wrap } else { &it.wrap };
         if let Some(f) = d.image_path_fallback(g.asset, w) {
@@ -2918,8 +2942,7 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    r["warnings"] = json!(warnings);
-    Ok(r)
+    Ok(json!({"changed": ids.len(), "warnings": warnings}))
 }
 
 fn corner_options(s: &mut Session, p: &Value) -> Result<Value> {
@@ -4653,7 +4676,7 @@ fn move_along(s: &mut Session, moves: &[(ItemId, f64)], horizontal: bool) -> Res
     })
 }
 
-fn anchor_from(v: &Value) -> Option<designcraft_geom::Anchor> {
+pub(super) fn anchor_from(v: &Value) -> Option<designcraft_geom::Anchor> {
     let pt = |k: &str| -> Option<Point> {
         let a = v.get(k)?.as_array()?;
         Some(Point::new(a.first()?.as_f64()?, a.get(1)?.as_f64()?))
@@ -4886,43 +4909,69 @@ fn path_move_anchors(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let d0 = Vec2::new(f64_or(p, "dx", 0.0), f64_or(p, "dy", 0.0));
     let handle = str_param(p, "handle").map(str::to_string);
+    let wrap = super::wrap_path::wrap_param(p, "path.moveAnchors")?;
     s.edit(|d, _| {
         for (id, _) in &targets {
             path_editable(d, *id, "path.moveAnchors")?;
         }
         for (id, which) in &targets {
             let id = *id;
+            if let Some(content) = wrap {
+                // No anchor to move leaves the wrap as it was (not stored, not user-modified).
+                let before = d.item(id).ok_or(designcraft_doc::DocError::NoItem(id))?.clone();
+                let (path, inv) = super::wrap_path::wrap_path_mut(d, id, content, "path.moveAnchors")?;
+                let moved = move_path_anchors(path, which, inv, d0, handle.as_deref());
+                super::wrap_path::ensure_finite(path, "path.moveAnchors")?;
+                if !moved && let Some(it) = d.item_mut(id) {
+                    *it = before;
+                }
+                continue;
+            }
             let loc = d.find(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
             let m = d.parent_xf(&loc) * d.item_at(&loc).map(|i| i.xf).unwrap_or_default();
-            // Spread-space delta → inner-space delta (linear part only).
-            let inv = m.inverse();
-            let inner = |d: Vec2| (inv * Point::new(d.x, d.y)) - (inv * Point::ZERO);
             let it = d.item_mut(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
-            for (si, ai, own) in which {
-                let dv = inner(own.unwrap_or(d0));
-                let Some(a) = it.path.anchor_mut(*si, *ai) else { continue };
-                match handle.as_deref() {
-                    Some("in") => {
-                        a.h_in += dv;
-                        if a.kind == designcraft_geom::AnchorKind::Smooth {
-                            a.h_out = a.p - (a.h_in - a.p);
-                        }
-                    }
-                    Some("out") => {
-                        a.h_out += dv;
-                        if a.kind == designcraft_geom::AnchorKind::Smooth {
-                            a.h_in = a.p - (a.h_out - a.p);
-                        }
-                    }
-                    _ => a.translate(dv),
-                }
-            }
+            move_path_anchors(&mut it.path, which, m.inverse(), d0, handle.as_deref());
             if it.shape == Shape::Rectangle || it.shape == Shape::Oval || it.shape == Shape::Polygon {
                 it.shape = Shape::Path;
             }
         }
         ok()
     })
+}
+
+/// Moves anchors `which` of `path` (or their `handle`) by their own spread-space movement, else
+/// `d0`; `inv` maps the spread to the path's space. Whether any of the anchors exists.
+fn move_path_anchors(
+    path: &mut designcraft_geom::PathData,
+    which: &[(usize, usize, Option<Vec2>)],
+    inv: Affine,
+    d0: Vec2,
+    handle: Option<&str>,
+) -> bool {
+    let mut moved = false;
+    // Spread-space delta → path-space delta (linear part only).
+    let inner = |d: Vec2| (inv * Point::new(d.x, d.y)) - (inv * Point::ZERO);
+    for (si, ai, own) in which {
+        let dv = inner(own.unwrap_or(d0));
+        let Some(a) = path.anchor_mut(*si, *ai) else { continue };
+        moved = true;
+        match handle {
+            Some("in") => {
+                a.h_in += dv;
+                if a.kind == designcraft_geom::AnchorKind::Smooth {
+                    a.h_out = a.p - (a.h_in - a.p);
+                }
+            }
+            Some("out") => {
+                a.h_out += dv;
+                if a.kind == designcraft_geom::AnchorKind::Smooth {
+                    a.h_in = a.p - (a.h_out - a.p);
+                }
+            }
+            _ => a.translate(dv),
+        }
+    }
+    moved
 }
 
 const MAX_STEP_REPEAT_COPIES: u64 = 1000;
