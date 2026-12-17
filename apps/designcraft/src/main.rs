@@ -317,6 +317,9 @@ fn agent_scope(folders: &craft_control::agents::AgentFolders) -> Result<designcr
 /// Open `path` in its default application, or with `reveal` show it in the file manager, with
 /// the system's own opener (a browser would show an image instead of opening its editor).
 fn open_path(path: &std::path::Path, reveal: bool) -> Result<(), String> {
+    // An absolute path never starts with `-`, which the opener would read as an option.
+    let absolute = std::path::absolute(path).map_err(|e| format!("couldn't open {}: {e}", path.display()))?;
+    let path = absolute.as_path();
     let mut cmd;
     #[cfg(target_os = "windows")]
     {
