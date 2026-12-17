@@ -47,12 +47,23 @@ static READING: AtomicBool = AtomicBool::new(false);
 
 /// The window's handle on the system clipboard; clones share it.
 #[derive(Clone)]
-pub struct SystemClip(Rc<RefCell<Clipboard>>);
+pub struct SystemClip(Rc<RefCell<Held>>);
+
+struct Held {
+    clipboard: Clipboard,
+    /// After a copy from this window that could not be written: the earlier copy of this process the
+    /// clipboard still holds, and the copy that replaces it for Paste here while it does.
+    superseded: Option<(OwnCopy, OwnCopy)>,
+}
 
 impl SystemClip {
     pub fn new() -> Self {
         PRIVATE.register();
-        Self(Rc::new(RefCell::new(clipboard(SystemClipboard::new()))))
+        Self::over(SystemClipboard::new())
+    }
+
+    fn over(backend: impl ClipboardBackend + 'static) -> Self {
+        Self(Rc::new(RefCell::new(Held { clipboard: clipboard(backend), superseded: None })))
     }
 
     /// Replace the clipboard's contents with `formats`, best first, in one write, with what marks
@@ -79,21 +90,29 @@ impl SystemClip {
         .flatten()
         .map(CopyPart::from)
         .collect();
-        if parts.is_empty() {
-            return;
-        }
-        let mut copy = ClipCopy::new(parts);
-        if let Some(own) = own {
-            copy = copy.local(Arc::new(own));
-        }
-        if let Err(e) = self.0.borrow_mut().copy(copy) {
-            log::warn!("clipboard: the copy could not be written: {e}");
-        }
+        let held = &mut *self.0.borrow_mut();
+        let written = !parts.is_empty() && {
+            let mut copy = ClipCopy::new(parts);
+            if let Some(own) = own.clone() {
+                copy = copy.local(Arc::new(own));
+            }
+            held.clipboard.copy(copy).map_err(|e| log::warn!("clipboard: the copy could not be written: {e}")).is_ok()
+        };
+        // The clipboard keeps the copy before this one, and with it that copy's mark: Paste here takes
+        // this one instead while the clipboard holds it.
+        held.superseded = if written { None } else { held_copy(&mut held.clipboard).zip(own) };
     }
 
-    /// What marks the last copy made in this process as its own, while the clipboard still holds it.
+    /// What marks the last copy made in this process as its own, while the clipboard still holds it;
+    /// after a copy from this window that could not be written, that copy's mark while the clipboard
+    /// still holds the one before it.
     pub fn own(&self) -> Option<OwnCopy> {
-        self.0.borrow_mut().own_copy::<OwnCopy>().map(|own| OwnCopy::clone(&own))
+        let held = &mut *self.0.borrow_mut();
+        let copy = held_copy(&mut held.clipboard)?;
+        match &held.superseded {
+            Some((earlier, later)) if copy.is(earlier) => Some(later.clone()),
+            _ => Some(copy),
+        }
     }
 
     /// The first of `mimes` the clipboard holds, with its type.
@@ -103,7 +122,7 @@ impl SystemClip {
 
     /// The clipboard's text, `None` when it holds none.
     pub fn text(&self) -> Option<String> {
-        self.0.borrow_mut().read_text().ok().flatten()
+        self.0.borrow_mut().clipboard.read_text().ok().flatten()
     }
 
     /// The clipboard's SVG markup under its own type; `None` when it holds none or it is not SVG.
@@ -119,6 +138,11 @@ impl SystemClip {
         }
         within(&READING, wait, || read_image(&mut clipboard(SystemClipboard::new())))
     }
+}
+
+/// The copy of this process `clipboard` holds, by its mark.
+fn held_copy(clipboard: &mut Clipboard) -> Option<OwnCopy> {
+    clipboard.own_copy::<OwnCopy>().map(|own| OwnCopy::clone(&own))
 }
 
 /// A clipboard over `backend`, read within [`LIMITS`].
@@ -226,7 +250,7 @@ fn file_name(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use craft_platform::clipboard::{ClipboardError, RGBA8};
+    use craft_platform::clipboard::{ClipboardError, MemoryClipboard, RGBA8};
 
     use super::*;
 
@@ -315,6 +339,64 @@ mod tests {
             matches!(pasted(MAX_PASTED_BYTES as usize + 1), Some(ClipboardImage::Pixels { width: 2, height: 1, .. })),
             "one byte over the limit: the bitmap"
         );
+    }
+
+    /// The in-memory clipboard, whose writes fail while `fail` is set. Clones share it, so a test
+    /// copies on it as another app would.
+    #[derive(Clone, Default)]
+    struct Flaky {
+        held: Arc<std::sync::Mutex<MemoryClipboard>>,
+        fail: Arc<AtomicBool>,
+    }
+
+    impl ClipboardBackend for Flaky {
+        fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+            if self.fail.load(Ordering::Relaxed) {
+                return Err(ClipboardError::Busy);
+            }
+            self.held.lock().unwrap().write(flavors)
+        }
+
+        fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+            self.held.lock().unwrap().read(mimes, limit)
+        }
+
+        fn read_image(&mut self, limit: u64) -> Result<Option<craft_platform::clipboard::ClipboardImage>, ClipboardError> {
+            self.held.lock().unwrap().read_image(limit)
+        }
+
+        fn read_files(&mut self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+            self.held.lock().unwrap().read_files(limit)
+        }
+
+        fn has(&mut self, mimes: &[&str]) -> bool {
+            self.held.lock().unwrap().has(mimes)
+        }
+    }
+
+    #[test]
+    fn a_copy_that_could_not_be_written_replaces_the_one_before_it_for_paste_here() {
+        let mut s = designcraft_engine::Session::new();
+        s.execute("file.new", &serde_json::json!({})).unwrap();
+        let doc = s.doc().unwrap().doc.clone();
+        let copy = || OwnCopy::Objects(Arc::new(designcraft_engine::clipboard::ClipSnapshot { doc: doc.clone(), origin: 0.0 }));
+        let text = |t: &str| ClipboardFormats { text: Some(t.into()), ..Default::default() };
+        let backend = Flaky::default();
+        let clip = SystemClip::over(backend.clone());
+        let held = |clip: &SystemClip, copy: &OwnCopy| clip.own().is_some_and(|own| own.is(copy));
+
+        let (a, b, c) = (copy(), copy(), copy());
+        clip.write(text("A"), Some(a.clone()));
+        assert!(held(&clip, &a));
+        backend.fail.store(true, Ordering::Relaxed);
+        clip.write(text("B"), Some(b.clone()));
+        assert_eq!(clip.text().as_deref(), Some("A"), "the clipboard still holds A");
+        assert!(held(&clip, &b), "B, copied last, not A");
+        backend.fail.store(false, Ordering::Relaxed);
+        clip.write(text("C"), Some(c.clone()));
+        assert!(held(&clip, &c));
+        backend.held.lock().unwrap().write(&[Flavor::text("another app's")]).unwrap();
+        assert!(clip.own().is_none(), "another app copied since");
     }
 
     #[test]

@@ -58,7 +58,8 @@ pub type ClipboardWriteFn = Box<dyn FnMut(designcraft_engine::cmd::ClipboardForm
 
 /// The [`OwnCopy`](designcraft_engine::clipboard::OwnCopy) [`ClipboardWriteFn`] wrote last while
 /// the system clipboard still holds that write: nothing was copied since, here, in another window
-/// of this process or in another app.
+/// of this process or in another app. A write that failed leaves the clipboard with the write before
+/// it; while it does, its window answers the failed write's copy, the copy made last.
 pub type ClipboardOwnFn = Box<dyn FnMut() -> Option<designcraft_engine::clipboard::OwnCopy>>;
 
 /// The first of the given object flavours the system clipboard holds (DesignCraft's own,
