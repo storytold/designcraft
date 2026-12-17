@@ -34,7 +34,7 @@ pub(super) fn payload(snap: &ClipSnapshot, cache: &designcraft_compose::Cache) -
     let generator = co::Generator { app: "DesignCraft".into(), version: env!("CARGO_PKG_VERSION").into() };
     let doc = on_path_text_on_one_subpath(&snap.doc);
     let doc = doc.as_ref().unwrap_or(&snap.doc);
-    let mut w = Writer { doc, cache, payload: co::Payload::new(generator), next_id: 0, swatches: HashMap::new(), text: Default::default() };
+    let mut w = Writer::new(doc, cache, generator);
     let Some(sp) = doc.spreads.first() else { return w.payload };
     let bounds = sp.items.iter().filter(|it| it.is_group() || !it.path.is_empty()).map(|it| it.bounds()).reduce(|a, b| a.union(b));
     // `page` and `bounds` are in the source page's points (design 3.2): the page the copied
@@ -180,7 +180,12 @@ pub(super) fn outline(it: &Item) -> (PathData, BezPath) {
     (PathData::from_bezpath(&bp), bp)
 }
 
-impl Writer<'_> {
+impl<'a> Writer<'a> {
+    /// A writer of an empty payload from `generator` for objects of `doc`, laid out by `cache`.
+    pub(super) fn new(doc: &'a Document, cache: &'a designcraft_compose::Cache, generator: co::Generator) -> Self {
+        Writer { doc, cache, payload: co::Payload::new(generator), next_id: 0, swatches: HashMap::new(), text: Default::default() }
+    }
+
     /// A node of `kind` with a fresh id.
     pub(super) fn node(&mut self, kind: co::NodeKind) -> co::Node {
         let id = co::NodeId(self.next_id);

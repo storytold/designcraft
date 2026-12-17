@@ -7,14 +7,18 @@
 //! VectorCraft artboard or a DesignCraft page pastes at the same offset from the destination's
 //! spine or left edge.
 //!
-//! [`write`] makes the payload, [`read`] the clipping; [`text`] converts text frames and stories.
+//! [`write`] makes the payload, [`read`] the clipping; [`text`] converts text frames and stories,
+//! [`table`] tables.
 
 use super::ClipSnapshot;
 
 mod read;
+mod table;
 mod text;
 mod write;
 
+#[cfg(test)]
+mod table_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
