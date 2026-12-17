@@ -142,8 +142,12 @@ fn control_bar_menu(app: &mut DesignApp, ui: &mut egui::Ui, menu_rect: egui::Rec
     if let Some(paragraph) = picked_mode {
         let _ = app.run("window.controlBarMode", serde_json::json!({"mode": if paragraph { "paragraph" } else { "character" }}));
     }
-    if let Some(command) = picked_dialog {
-        let _ = app.run(command, serde_json::json!({}));
+    // A dialog item with no text to act on says so on the status line (a UI command's error
+    // doesn't reach it by itself).
+    if let Some(command) = picked_dialog
+        && let Err(e) = app.run(command, serde_json::json!({}))
+    {
+        app.status(crate::i18n::tr(&app.ui.language, &e).to_string());
     }
 }
 

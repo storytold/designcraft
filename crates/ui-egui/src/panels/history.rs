@@ -56,7 +56,9 @@ fn body(app: &mut DesignApp, ui: &mut egui::Ui, states: &[Value], current: u64, 
             let owned = raw.to_string();
             let shown = if kind == "file" { owned } else { crate::i18n::tr(&lang, &owned).to_string() };
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
-            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, shown.clone()));
+            // An undone state says so in its name: the dimmed colour alone would not reach a screen reader.
+            let name = if future { format!("{shown} ({})", crate::i18n::tr(&lang, "undone")) } else { shown.clone() };
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name.clone()));
             if response.gained_focus() {
                 response.scroll_to_me(None);
             }

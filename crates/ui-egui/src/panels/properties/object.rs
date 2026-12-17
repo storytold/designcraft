@@ -555,9 +555,9 @@ pub(super) mod framework {
         Link::new(label.to_owned()).id(id).show_at(ui, at).clicked()
     }
 
-    /// The `•••` button at the end of its own row under the section `section`, `shown` while the section's extras are:
-    /// whether it was clicked this pass.
-    fn more_options(app: &DesignApp, ui: &mut Ui, section: &'static str, shown: bool) -> bool {
+    /// The `•••` button at the end of its own row under the section `section`, `shown` while the section's extras are
+    /// (`None` when it opens a panel instead): whether it was clicked this pass.
+    fn more_options(app: &DesignApp, ui: &mut Ui, section: &'static str, shown: Option<bool>) -> bool {
         let id = control_id(ui, ("more-options", section));
         crate::framework_transform::more_options(ui, &app.ui.language, id, shown)
     }
@@ -649,7 +649,7 @@ pub(super) mod framework {
         if shown {
             transform_angles(app, ui, rp);
         }
-        if more_options(app, ui, "transform", shown) {
+        if more_options(app, ui, "transform", Some(shown)) {
             app.ui.properties_more.transform = !shown;
         }
     }
@@ -690,7 +690,7 @@ pub(super) mod framework {
         if !set.is_empty() {
             let _ = transform_anchors(app, &Value::Object(set));
         }
-        if more_options(app, ui, "anchors", false) {
+        if more_options(app, ui, "anchors", None) {
             show_panel(app, "info");
         }
     }
@@ -1218,7 +1218,7 @@ pub(super) mod framework {
             }
             wrap_offsets(app, ui, i);
         }
-        if more_options(app, ui, "wrap", shown) {
+        if more_options(app, ui, "wrap", Some(shown)) {
             app.ui.properties_more.text_wrap = !shown;
         }
     }

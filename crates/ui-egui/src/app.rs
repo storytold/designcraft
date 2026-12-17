@@ -321,6 +321,11 @@ impl DesignApp {
         if dbg {
             eprintln!("root start {:?}", ui.available_rect_before_wrap());
         }
+        // A focus request for a Control panel that isn't drawn this frame (the document closed or
+        // Presentation began first) lapses instead of taking focus later, unasked.
+        if presenting || !self.ui.control_bar || self.session.active().is_none() || self.ui.hidden_panels != 0 {
+            self.ui.control_bar_focus_pending = false;
+        }
         if !presenting {
             chrome::app_bar(self, ui);
             if dbg {

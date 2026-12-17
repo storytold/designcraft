@@ -308,6 +308,8 @@ fn control_click(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest)
     ok(Value::Null)
 }
 
+/// `ui.set`: each key given, in a fixed order (docs/control-protocol.md). The first key that fails
+/// ends the call with its error; the keys before it stay applied.
 fn control_ui_set(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
     let s = |k: &str| p.get(k).and_then(Value::as_str);
     let mut r = Value::Null;

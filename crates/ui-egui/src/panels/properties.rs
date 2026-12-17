@@ -276,7 +276,7 @@ fn frame_fitting_section(app: &mut DesignApp, ui: &mut Ui) {
         }
     }
     let id = ui.scope_id().with("frame-fitting-more");
-    if more_options(ui, &lang, id, shown) {
+    if more_options(ui, &lang, id, Some(shown)) {
         app.ui.properties_more.frame_fitting = !shown;
     }
 }
