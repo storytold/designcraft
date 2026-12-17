@@ -525,6 +525,60 @@ mod tests {
         assert!(h.state().ui.shortcuts.is_empty());
     }
 
+    const MAC_SHOW_SET: &str = "Shortcut Set : Studio Mac\r\rProduct area : File Menu\r\tClose --- Default: Shift+Cmd+W\r";
+
+    fn apply_reviewed_mac_set(h: &mut Harness<'_, DesignApp>) {
+        assert!(has(h, "Import “Studio Mac”"), "only the first line names the set");
+        assert_eq!(shortcut_of(h.state(), "file.close"), default_of("file.close"), "the review changes nothing");
+        click(h, "Import as New Set");
+        assert!(has_part(h, "Imported as “Studio Mac”"));
+        click(h, "Done");
+        kit::click(h, &[Role::Button], "OK", 0);
+        assert!(!open_now(h));
+        assert_eq!(h.state().ui.shortcut_sets.active(), "Studio Mac");
+        assert_eq!(shortcut_of(h.state(), "file.close").as_deref(), Some("Cmd+Shift+W"));
+        h.state_mut().run("window.shortcutSets", json!({"select": "Default"})).unwrap();
+        assert_eq!(shortcut_of(h.state(), "file.close"), default_of("file.close"));
+    }
+
+    #[test]
+    fn mac_show_set_with_cr_lines_imports_from_the_file_picker() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("studio-mac.txt");
+        std::fs::write(&path, MAC_SHOW_SET).unwrap();
+        let mut h = opened();
+        h.state_mut().answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(path.to_string_lossy().into_owned())));
+        click(&mut h, "Import…");
+        h.state_mut().settle_dialogs();
+        kit::steps(&mut h, 3);
+        apply_reviewed_mac_set(&mut h);
+    }
+
+    #[test]
+    fn mac_show_set_with_cr_lines_imports_from_browser_delivery() {
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend(MAC_SHOW_SET.encode_utf16().flat_map(u16::to_le_bytes));
+        let mut h = opened();
+        crate::shortcut_import::import_delivered(h.state_mut(), &bytes);
+        kit::steps(&mut h, 3);
+        apply_reviewed_mac_set(&mut h);
+    }
+
+    #[test]
+    fn shortcut_json_import_still_bypasses_the_show_set_review() {
+        let mut h = opened();
+        crate::shortcut_import::import_delivered(
+            h.state_mut(),
+            b"{\r\n\"format\":\"craft-keymap\",\r\"version\":1,\n\"name\":\"JSON Set\",\r\"overrides\":{\"file.close\":\"Cmd+Shift+W\"}\r}",
+        );
+        kit::steps(&mut h, 3);
+        assert!(!has(&h, "Import as New Set"));
+        kit::click(&mut h, &[Role::Button], "OK", 0);
+        assert!(!open_now(&h));
+        assert_eq!(h.state().ui.shortcut_sets.active(), "JSON Set");
+        assert_eq!(shortcut_of(h.state(), "file.close").as_deref(), Some("Cmd+Shift+W"));
+    }
+
     #[test]
     fn shortcuts_from_an_earlier_version_become_the_active_set() {
         // A ui.json without sets: its changes become Custom.
