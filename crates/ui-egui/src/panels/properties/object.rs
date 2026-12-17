@@ -1,6 +1,6 @@
 use super::{
-    CornerShape, DesignApp, FIELD_H, Rect, SelInfo, Stroke, StrokeKind, Tokens, Ui, Value, block, full_width, json, pos2, set_temp_bool, show_panel,
-    sub, temp_bool, units, vec2, widgets,
+    CornerShape, DesignApp, FIELD_H, Rect, SelInfo, Stroke, StrokeKind, Tokens, Ui, Value, block, frame_fitting_section_shown, full_width, json,
+    pos2, set_temp_bool, show_panel, sub, temp_bool, units, vec2, widgets,
 };
 #[cfg(test)]
 use egui::Sense;
@@ -483,9 +483,9 @@ pub(super) mod framework {
         ALIGN_EDGES, ALIGN_TO, ANGLE_ROWS, ARRANGE, CONVERT_SHAPES, CornerShape, DISTRIBUTE_EDGES, DISTRIBUTE_SPACING, DesignApp, FIELD_H, Rect,
         STROKE_TYPES, STROKE_WEIGHTS, SelInfo, Stroke, StrokeKind, Tokens, Ui, Value, WRAP_MODES, WRAP_OFFSETS, align_blocker, align_target,
         align_to_icon, all_text_frames, anchor_size, apply_swatch, apply_to_text_key, block, convert_shape, corner_shape_params, corner_size_params,
-        distribute_blocker, full_width, group_or_lock, json, open_color_picker, paint_corner_shape, paint_stroke_type, pick_align_to,
-        reference_position, rotate_flip, run_distribute, selected_count, set_temp_bool, show_panel, stroke_type_params, sub, swatch_target,
-        temp_bool, transform_anchors, units, vec2, widgets, wrap_link_key, wrap_offsets_set,
+        distribute_blocker, frame_fitting_section_shown, full_width, group_or_lock, json, open_color_picker, paint_corner_shape, paint_stroke_type,
+        pick_align_to, reference_position, rotate_flip, run_distribute, selected_count, set_temp_bool, show_panel, stroke_type_params, sub,
+        swatch_target, temp_bool, transform_anchors, units, vec2, widgets, wrap_link_key, wrap_offsets_set,
     };
     use crate::framework_transform::{
         Artwork, Length, check, guide_edit_target, icon, icon_button, length_field, length_field_for_target, object_edit_target, swatch_icon,
@@ -555,10 +555,11 @@ pub(super) mod framework {
         Link::new(label.to_owned()).id(id).show_at(ui, at).clicked()
     }
 
-    /// The `•••` button at the end of its own row under the section `section`: whether it was clicked this pass.
-    fn more_options(app: &DesignApp, ui: &mut Ui, section: &'static str) -> bool {
+    /// The `•••` button at the end of its own row under the section `section`, `shown` while the section's extras are:
+    /// whether it was clicked this pass.
+    fn more_options(app: &DesignApp, ui: &mut Ui, section: &'static str, shown: bool) -> bool {
         let id = control_id(ui, ("more-options", section));
-        crate::framework_transform::more_options(ui, &app.ui.language, id)
+        crate::framework_transform::more_options(ui, &app.ui.language, id, shown)
     }
 
     /// The reference-point picker at `at` with the id `id` over the point `current` (0..8, row-major), named in
@@ -644,9 +645,12 @@ pub(super) mod framework {
             set.insert("ref".into(), json!(rp));
             let _ = app.run("transform.set", Value::Object(set));
         }
-        transform_angles(app, ui, rp);
-        if more_options(app, ui, "transform") {
-            show_panel(app, "info");
+        let shown = app.ui.properties_more.transform;
+        if shown {
+            transform_angles(app, ui, rp);
+        }
+        if more_options(app, ui, "transform", shown) {
+            app.ui.properties_more.transform = !shown;
         }
     }
 
@@ -686,7 +690,7 @@ pub(super) mod framework {
         if !set.is_empty() {
             let _ = transform_anchors(app, &Value::Object(set));
         }
-        if more_options(app, ui, "anchors") {
+        if more_options(app, ui, "anchors", false) {
             show_panel(app, "info");
         }
     }
@@ -789,26 +793,28 @@ pub(super) mod framework {
         let id = control_id(ui, "stroke-type");
         stroke_type_select(app, ui, sub(b, 171.0, 0.0, 54.0, FIELD_H), id, &i.stroke_kind);
         ui.add_space(4.0);
-        // Corner.
-        let b = block(ui, FIELD_H);
-        Icon::new(IconSpec::glyph(&Artwork("corner"))).tone(Tone::Accent).show_at(ui, sub(b, 3.0, 1.0, 19.0, 19.0));
-        let id = control_id(ui, "corner-link");
-        if link(ui, sub(b, 34.0, 0.0, 56.0, FIELD_H), id, &tr("Corner")) {
-            // Corner Options, as Object › Corner Options… opens it.
-            crate::menus::activate(app, "object.cornerOptions", &Value::Null);
+        // Corner: lines and text frames have none.
+        if has_corners(app) {
+            let b = block(ui, FIELD_H);
+            Icon::new(IconSpec::glyph(&Artwork("corner"))).tone(Tone::Accent).show_at(ui, sub(b, 3.0, 1.0, 19.0, 19.0));
+            let id = control_id(ui, "corner-link");
+            if link(ui, sub(b, 34.0, 0.0, 56.0, FIELD_H), id, &tr("Corner")) {
+                // Corner Options, as Object › Corner Options… opens it.
+                crate::menus::activate(app, "object.cornerOptions", &Value::Null);
+            }
+            let (shape, size) = i.corner;
+            let corner = NumberField::length(tr("Corner Size"), Bind::given(Some(size)), LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0))
+                .id(control_id(ui, "corner-size"))
+                .range(0.0..=1000.0)
+                .step_arrows(StepArrows::Leading)
+                .show_at(ui, sub(b, 96.0, 0.0, 69.0, FIELD_H));
+            if let Some(v) = corner.edit.events.committed().copied().flatten().filter(|v| v.is_finite()) {
+                let _ = app.run("object.cornerOptions", corner_size_params(shape, v));
+            }
+            let id = control_id(ui, "corner-shape");
+            corner_shape_select(app, ui, sub(b, 171.0, 0.0, 54.0, FIELD_H), id, shape, size);
+            ui.add_space(4.0);
         }
-        let (shape, size) = i.corner;
-        let corner = NumberField::length(tr("Corner Size"), Bind::given(Some(size)), LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0))
-            .id(control_id(ui, "corner-size"))
-            .range(0.0..=1000.0)
-            .step_arrows(StepArrows::Leading)
-            .show_at(ui, sub(b, 96.0, 0.0, 69.0, FIELD_H));
-        if let Some(v) = corner.edit.events.committed().copied().flatten().filter(|v| v.is_finite()) {
-            let _ = app.run("object.cornerOptions", corner_size_params(shape, v));
-        }
-        let id = control_id(ui, "corner-shape");
-        corner_shape_select(app, ui, sub(b, 171.0, 0.0, 54.0, FIELD_H), id, shape, size);
-        ui.add_space(4.0);
         // Opacity.
         let b = block(ui, FIELD_H);
         icon(ui, sub(b, 3.0, 1.0, 19.0, 19.0), "opacity", None, true);
@@ -820,16 +826,27 @@ pub(super) mod framework {
             let _ = app.run("object.opacity", json!({"opacity": v}));
         }
         ui.add_space(6.0);
-        // Frame fitting and effects.
+        // Frame fitting and effects. The Frame Fitting section has the fitting buttons where it shows; elsewhere the
+        // icon opens Frame Fitting Options.
         let b = block(ui, FIELD_H);
-        let id = control_id(ui, "frame-fitting");
-        if icon_button(ui, sub(b, 0.0, 0.0, 23.0, 21.0), id, "frame-dashed", &tr("Frame Fitting"), false) {
-            show_panel(app, "textWrap");
+        let mut x = 0.0;
+        if !frame_fitting_section_shown(i) && i.kind != "<line>" {
+            let id = control_id(ui, "frame-fitting");
+            if icon_button(ui, sub(b, x, 0.0, 23.0, 21.0), id, "frame-dashed", &tr("Frame Fitting"), false) {
+                crate::menus::activate(app, "app.fittingOptions", &Value::Null);
+            }
+            x += 33.0;
         }
         let id = control_id(ui, "effects");
-        if icon_button(ui, sub(b, 33.0, 0.0, 23.0, 21.0), id, "fx", &tr("Effects: Drop Shadow"), i.shadow) {
+        if icon_button(ui, sub(b, x, 0.0, 23.0, 21.0), id, "fx", &tr("Effects: Drop Shadow"), i.shadow) {
             let _ = app.run("object.dropShadow", json!({"on": !i.shadow}));
         }
+    }
+
+    /// Whether a selected object has corners: a line or a text frame has none.
+    fn has_corners(app: &DesignApp) -> bool {
+        let Some(st) = app.session.active() else { return false };
+        st.selection.items.iter().filter_map(|id| st.doc.item(*id)).any(|it| !it.is_text_frame() && it.default_label() != "<line>")
     }
 
     /// The stroke type picker at `at` with the id `id`: the face is the current type's line, the list each type's line
@@ -1195,18 +1212,23 @@ pub(super) mod framework {
                 let _ = app.run("object.textWrap", json!({"mode": mode}));
             }
         }
-        let invert = Checkbox::new(Bind::given(i.wrap_invert))
-            .id(control_id(ui, "wrap-invert"))
-            .label(crate::i18n::tr(&lang, "Invert").to_owned())
-            .enabled(i.wrap != "none")
-            .show_at(ui, Rect::from_min_max(b.min + vec2(152.0, 0.0), b.max));
-        if let Some(&inv) = invert.events.committed().filter(|inv| **inv != i.wrap_invert) {
-            // Each object keeps its own mode.
-            let _ = app.run("object.textWrap", json!({"mode": null, "invert": inv}));
+        let shown = app.ui.properties_more.text_wrap;
+        if shown {
+            ui.add_space(4.0);
+            let b = block(ui, FIELD_H);
+            let invert = Checkbox::new(Bind::given(i.wrap_invert))
+                .id(control_id(ui, "wrap-invert"))
+                .label(crate::i18n::tr(&lang, "Invert").to_owned())
+                .enabled(i.wrap != "none")
+                .show_at(ui, b);
+            if let Some(&inv) = invert.events.committed().filter(|inv| **inv != i.wrap_invert) {
+                // Each object keeps its own mode.
+                let _ = app.run("object.textWrap", json!({"mode": null, "invert": inv}));
+            }
+            wrap_offsets(app, ui, i);
         }
-        wrap_offsets(app, ui, i);
-        if more_options(app, ui, "wrap") {
-            show_panel(app, "textWrap");
+        if more_options(app, ui, "wrap", shown) {
+            app.ui.properties_more.text_wrap = !shown;
         }
     }
 

@@ -1,8 +1,5 @@
 use super::typography::{para_field_min, set_drop_cap, show_typography_panel};
-use super::{
-    Align, DesignApp, FIELD_H, Rect, Ui, Value, block, full_width, json, section, set_temp_bool, show_panel, sub, temp_bool, text_attrs, units, vec2,
-    widgets,
-};
+use super::{Align, DesignApp, FIELD_H, Rect, Ui, Value, block, full_width, json, section, show_panel, sub, text_attrs, units, vec2, widgets};
 
 // ---------------------------------------------------------------- Text
 //
@@ -200,8 +197,7 @@ pub(crate) mod framework {
     use super::{
         Align, CHANGE_CASE, DesignApp, FIELD_H, INSET_FIELDS, LANGUAGES, PARA_ALIGN_BUTTONS, PARA_SPACING_ROWS, Rect, SCALES, TEXT_STROKE_WEIGHTS,
         TRACKING, TYPE_SIZES, Ui, VERTICAL_JUSTIFICATIONS, Value, block, full_width, inset_link, inset_set, json, para_field_min, section,
-        set_drop_cap, set_temp_bool, shaped_inset, show_panel, show_typography_panel, sub, temp_bool, text_attrs, text_frame_target, units, vec2,
-        widgets,
+        set_drop_cap, shaped_inset, show_panel, show_typography_panel, sub, text_attrs, text_frame_target, units, vec2, widgets,
     };
     use crate::framework_transform::{
         Letters, MenuRow, Number, Quantity, button, button_width, check, choice, font_style_select, icon_button, icon_number, icon_tip, icon_toggle,
@@ -220,10 +216,10 @@ pub(crate) mod framework {
         ui.scope_id().with(("properties-text", key))
     }
 
-    /// The `•••` toggle under a section: whether it was clicked this pass.
-    fn more(app: &DesignApp, ui: &mut Ui, section: &'static str) -> bool {
+    /// The `•••` toggle under a section, `shown` while the section's extras are: whether it was clicked this pass.
+    fn more(app: &DesignApp, ui: &mut Ui, section: &'static str, shown: bool) -> bool {
         let id = cid(ui, ("more-options", section));
-        more_options(ui, &app.ui.language, id)
+        more_options(ui, &app.ui.language, id, shown)
     }
 
     pub(in crate::panels::properties) fn text_style_section(app: &mut DesignApp, ui: &mut Ui) {
@@ -407,12 +403,12 @@ pub(crate) mod framework {
             let _ = app.run("type.char", json!({"attrs": {"tracking": v}}));
         }
         // ••• shows the rest in place, as InDesign's Properties panel does.
-        let shown = temp_bool(ui, "props_char_more", false);
+        let shown = app.ui.properties_more.character;
         if shown {
             character_more(app, ui, &c, fw);
         }
-        if more(app, ui, "character") {
-            set_temp_bool(ui, "props_char_more", !shown);
+        if more(app, ui, "character", shown) {
+            app.ui.properties_more.character = !shown;
         }
     }
 
@@ -519,12 +515,12 @@ pub(crate) mod framework {
                 }
             }
         }
-        let shown = temp_bool(ui, "props_para_more", false);
+        let shown = app.ui.properties_more.paragraph;
         if shown {
             paragraph_more(app, ui, &a["para"], fw);
         }
-        if more(app, ui, "paragraph") {
-            set_temp_bool(ui, "props_para_more", !shown);
+        if more(app, ui, "paragraph", shown) {
+            app.ui.properties_more.paragraph = !shown;
         }
     }
 

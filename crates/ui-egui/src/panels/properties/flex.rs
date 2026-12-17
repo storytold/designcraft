@@ -1,6 +1,6 @@
 use super::{
-    DesignApp, FIELD_H, Rect, Sense, Stroke, StrokeKind, Tokens, Ui, Value, block, icons, json, place, section, set_temp_bool, sub, temp_bool, units,
-    vec2,
+    DesignApp, FIELD_H, Rect, Sense, Stroke, StrokeKind, Tokens, Ui, Value, block, divider, icons, json, place, section, set_temp_bool, sub,
+    temp_bool, units, vec2,
 };
 
 // ---------------------------------------------------------------- Flex Layout
@@ -166,6 +166,22 @@ pub(super) fn flex_section(app: &mut DesignApp, ui: &mut Ui) {
     framework::flex_section(app, ui)
 }
 
+/// Flex Layout in Properties, where it applies: the whole section for a Flex Layout container, one Create Flex Layout
+/// button with several objects selected, nothing for one plain object. `objects` is how many are selected.
+pub(super) fn flex_properties(app: &mut DesignApp, ui: &mut Ui, objects: usize) {
+    let container = selected_container(app).is_some();
+    if !container && objects < 2 {
+        return;
+    }
+    section(ui, crate::i18n::tr(&app.ui.language, "Flex Layout"), true);
+    if container {
+        flex_section(app, ui);
+    } else {
+        framework::create_button(app, ui);
+    }
+    divider(ui);
+}
+
 /// Window › Flex Layout.
 pub fn flex_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
     ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
@@ -237,6 +253,17 @@ mod framework {
             }
         }
         picked
+    }
+
+    /// The Create Flex Layout button that stands for the section while the selection holds no container.
+    pub(super) fn create_button(app: &mut DesignApp, ui: &mut Ui) {
+        let label = crate::i18n::tr(&app.ui.language, "Create Flex Layout");
+        let b = block(ui, FIELD_H);
+        let owner = app.session.active().map(|st| (st.uid, st.identity_epoch, &st.selection.items));
+        let id = ui.make_persistent_id(("flex-create-button", owner));
+        if crate::framework_transform::icon_button(ui, sub(b, 0.0, 0.0, 23.0, FIELD_H), id, "panel-flex", label, false) {
+            let _ = app.run("flex.add", json!({}));
+        }
     }
 
     pub(super) fn flex_section(app: &mut DesignApp, ui: &mut Ui) {
