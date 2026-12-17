@@ -1,5 +1,5 @@
 use super::{
-    CornerShape, DesignApp, FIELD_H, Rect, SelInfo, Stroke, StrokeKind, Tokens, Ui, Value, block, frame_fitting_section_shown, full_width, json,
+    CornerShape, DesignApp, FIELD_H, Rect, SelInfo, Stroke, StrokeKind, Tokens, Ui, Value, block, full_width, json,
     pos2, set_temp_bool, show_panel, sub, temp_bool, units, vec2, widgets,
 };
 #[cfg(test)]
@@ -483,7 +483,7 @@ pub(super) mod framework {
         ALIGN_EDGES, ALIGN_TO, ANGLE_ROWS, ARRANGE, CONVERT_SHAPES, CornerShape, DISTRIBUTE_EDGES, DISTRIBUTE_SPACING, DesignApp, FIELD_H, Rect,
         STROKE_TYPES, STROKE_WEIGHTS, SelInfo, Stroke, StrokeKind, Tokens, Ui, Value, WRAP_MODES, WRAP_OFFSETS, align_blocker, align_target,
         align_to_icon, all_text_frames, anchor_size, apply_swatch, apply_to_text_key, block, convert_shape, corner_shape_params, corner_size_params,
-        distribute_blocker, frame_fitting_section_shown, full_width, group_or_lock, json, open_color_picker, paint_corner_shape, paint_stroke_type,
+        distribute_blocker, full_width, group_or_lock, json, open_color_picker, paint_corner_shape, paint_stroke_type,
         pick_align_to, reference_position, rotate_flip, run_distribute, selected_count, set_temp_bool, show_panel, stroke_type_params, sub,
         swatch_target, temp_bool, transform_anchors, units, vec2, widgets, wrap_link_key, wrap_offsets_set,
     };
@@ -826,19 +826,10 @@ pub(super) mod framework {
             let _ = app.run("object.opacity", json!({"opacity": v}));
         }
         ui.add_space(6.0);
-        // Frame fitting and effects. The Frame Fitting section has the fitting buttons where it shows; elsewhere the
-        // icon opens Frame Fitting Options.
+        // Effects. Frame Fitting Options sit in the Frame Fitting section's `•••`.
         let b = block(ui, FIELD_H);
-        let mut x = 0.0;
-        if !frame_fitting_section_shown(i) && i.kind != "<line>" {
-            let id = control_id(ui, "frame-fitting");
-            if icon_button(ui, sub(b, x, 0.0, 23.0, 21.0), id, "frame-dashed", &tr("Frame Fitting"), false) {
-                crate::menus::activate(app, "app.fittingOptions", &Value::Null);
-            }
-            x += 33.0;
-        }
         let id = control_id(ui, "effects");
-        if icon_button(ui, sub(b, x, 0.0, 23.0, 21.0), id, "fx", &tr("Effects: Drop Shadow"), i.shadow) {
+        if icon_button(ui, sub(b, 0.0, 0.0, 23.0, 21.0), id, "fx", &tr("Effects: Drop Shadow"), i.shadow) {
             let _ = app.run("object.dropShadow", json!({"on": !i.shadow}));
         }
     }
