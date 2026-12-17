@@ -179,3 +179,40 @@ fn a_fitted_table_fills_each_frame_it_runs_through() {
     s.execute("table.options", &json!({"story": sid, "table": tid, "fitToFrame": false})).unwrap();
     assert!(drawn(&s).iter().all(|part| close(part.0, 200.0)), "{:?}", drawn(&s));
 }
+
+/// A repeated header is taller in a narrower frame: a border drag starts from the row as drawn in the frame it is in.
+#[test]
+fn a_repeated_header_is_dragged_from_its_height_in_that_frame() {
+    let (mut s, frame, sid) = table_in_frame(472.0);
+    let tid = table_id(&mut s, sid);
+    let mut add = |from: u64, rect: Value| {
+        let id = s.execute("frame.create", &json!({"rect": rect, "content": "text", "text": ""})).unwrap()["id"].as_u64().unwrap();
+        s.execute("text.thread", &json!({"from": from, "to": id})).unwrap();
+        id
+    };
+    let next = add(frame, json!([72, 420, 172, 780]));
+    let empty = add(next, json!([200, 420, 300, 780]));
+    let at = |row: u64| json!({"story": sid, "table": tid, "row": row, "col": 1, "text": "one two three four five six seven"});
+    s.execute("table.setCell", &at(0)).unwrap();
+    s.execute("table.insertRow", &json!({"story": sid, "table": tid, "row": 0, "col": 0, "where": "below", "count": 14})).unwrap();
+    s.execute("table.setRowHeight", &json!({"story": sid, "table": tid, "rows": [1, 14], "height": 24, "mode": "exactly"})).unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "headerRows": 1, "repeatHeader": true, "fitToFrame": true})).unwrap();
+    // the header's height in each frame
+    let header = |s: &Session| -> Vec<f64> {
+        let cs = compose_story(&s.doc().unwrap().doc, StoryId(sid), &ComposeOptions::default());
+        let rows = cs.frames.iter().flat_map(|f| &f.tables).flat_map(|t| t.rows.iter().chain(&t.repeated_rows));
+        rows.filter(|r| r.0 == 0).map(|r| r.2 - r.1).collect()
+    };
+    let before = header(&s);
+    assert!(before.len() == 2 && before[1] > before[0] + 12.0, "taller in the narrow frame: {before:?}");
+    let drag = |frame: u64, axis: &str| json!({"frame": frame, "story": sid, "table": tid, "axis": axis, "index": 0, "delta": 10});
+    s.execute("table.resizeBorder", &drag(frame, "row")).unwrap();
+    assert!(close(header(&s)[0], before[0] + 10.0), "{:?} after {before:?}", header(&s));
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("table.resizeBorder", &drag(next, "row")).unwrap();
+    assert!(close(header(&s)[1], before[1] + 10.0), "{:?} after {before:?}", header(&s));
+    s.execute("edit.undo", &json!({})).unwrap();
+    // a frame that shows no part of the table: the column is measured where the table is first drawn
+    let r = s.execute("table.resizeBorder", &drag(empty, "column")).unwrap();
+    assert!(close(r["size"].as_f64().unwrap(), 130.0), "{r}");
+}

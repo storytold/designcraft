@@ -1,5 +1,6 @@
 use super::target::{edit_table, target};
 use super::{Result, RowHeightMode, Session, Table, Value, bad, compose, json, ok, str_param};
+use designcraft_doc::ItemId;
 
 pub(super) fn set_row_height(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, "table.setRowHeight")?;
@@ -42,19 +43,22 @@ const MIN_TRACK: f64 = 3.0;
 
 const MAX_TRACK: f64 = 10000.0;
 
-/// Composed height of `row` (laid out from cells that span only that row), else its model height.
-fn composed_row_height(cs: &compose::ComposedStory, t: &Table, row: usize) -> Option<f64> {
-    let laid_out = cs
-        .frames
-        .iter()
-        .flat_map(|f| &f.tables)
-        .filter(|f| f.table == t.id)
-        .flat_map(|f| &f.cells)
-        .filter(|c| c.row == row && t.cell(c.row, c.col).is_some_and(|x| x.row_span <= 1))
-        .map(|c| c.rect.height())
-        .filter(|h| h.is_finite() && *h > 0.0)
-        .reduce(f64::max);
-    laid_out.or_else(|| t.rows.get(row).map(|r| r.height))
+/// Composed height of `row` (laid out from cells that span only that row) in `frame`, else in any frame, else its model
+/// height. A repeated row of a table that fits its frame can be taller in a narrower one.
+fn composed_row_height(cs: &compose::ComposedStory, t: &Table, row: usize, frame: Option<ItemId>) -> Option<f64> {
+    let laid_out = |frame: Option<ItemId>| {
+        cs.frames
+            .iter()
+            .filter(|f| frame.is_none_or(|id| f.frame == id))
+            .flat_map(|f| &f.tables)
+            .filter(|f| f.table == t.id)
+            .flat_map(|f| &f.cells)
+            .filter(|c| c.row == row && t.cell(c.row, c.col).is_some_and(|x| x.row_span <= 1))
+            .map(|c| c.rect.height())
+            .filter(|h| h.is_finite() && *h > 0.0)
+            .reduce(f64::max)
+    };
+    laid_out(frame).or_else(|| laid_out(None)).or_else(|| t.rows.get(row).map(|r| r.height))
 }
 
 /// Move the border after `index` among `sizes` by `delta`. Returns the new sizes.
@@ -116,12 +120,13 @@ fn border_delta(p: &Value, cur: f64) -> Result<f64> {
     Ok(delta)
 }
 
-/// How much wider than its set widths `t` is drawn in `frame` (default: the first one it is in): 1, unless it fits its
-/// frame's width.
-fn drawn_scale(cs: &compose::ComposedStory, t: &Table, frame: Option<designcraft_doc::ItemId>) -> f64 {
-    let frames = cs.frames.iter().filter(|f| frame.is_none_or(|id| f.frame == id));
-    let drawn = frames.flat_map(|f| &f.tables).find(|f| f.table == t.id).map(|f| f.rect.width());
-    match drawn.map(|w| w / t.width()) {
+/// How much wider than its set widths `t` is drawn in `frame`, or in the first one it is in when `frame` shows none of
+/// it: 1, unless it fits its frame's width.
+fn drawn_scale(cs: &compose::ComposedStory, t: &Table, frame: Option<ItemId>) -> f64 {
+    let mut shown = cs.frames.iter().flat_map(|f| f.tables.iter().filter(|x| x.table == t.id).map(|x| (f.frame, x.rect.width())));
+    let first = shown.clone().next();
+    let drawn = shown.find(|(id, _)| Some(*id) == frame).or(first);
+    match drawn.map(|(_, w)| w / t.width()) {
         Some(k) if t.options.fit_to_frame && k.is_finite() && k > 0.0 => k,
         _ => 1.0,
     }
@@ -141,10 +146,11 @@ pub(super) fn resize_border(s: &mut Session, p: &Value) -> Result<Value> {
     check_border_frame(st, p, g.story)?;
     let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
     let cs = s.cache.get(&st.doc, g.story, None);
+    let frame = crate::cmd::id_param(p, "frame");
     let sizes: Vec<f64> = if column {
         t.columns.iter().map(|c| c.width).collect()
     } else {
-        (0..t.nrows()).map(|r| composed_row_height(&cs, t, r).unwrap_or(MIN_TRACK)).collect()
+        (0..t.nrows()).map(|r| composed_row_height(&cs, t, r, frame).unwrap_or(MIN_TRACK)).collect()
     };
     let cur = *sizes.get(index).ok_or_else(|| bad(ID, format!("index {index} out of range")))?;
     // The columns of a table that fits its frame always fill it, so a border moves between two of them.
@@ -153,7 +159,7 @@ pub(super) fn resize_border(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(ID, "the table fits its frame's width: resize the frame, or turn Fit to Frame Width off"));
     }
     let keep = keep || fit;
-    let drawn = if column { drawn_scale(&cs, t, crate::cmd::id_param(p, "frame")) } else { 1.0 };
+    let drawn = if column { drawn_scale(&cs, t, frame) } else { 1.0 };
     let delta = border_delta(p, cur * drawn)? / drawn;
     let new = resize_track(&sizes, index, delta, keep).ok_or_else(|| bad(ID, "invalid table geometry"))?;
     let size = new.get(index).copied().unwrap_or(cur);
