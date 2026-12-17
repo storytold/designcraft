@@ -146,28 +146,31 @@ pub(super) fn resize_border(s: &mut Session, p: &Value) -> Result<Value> {
     check_border_frame(st, p, g.story)?;
     let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
     let frame = crate::cmd::id_param(p, "frame");
+    // The columns of a table that fits its frame always fill it, so a border moves between two of them. They are sized
+    // as drawn.
+    let fit = column && t.options.fit_to_frame;
+    let drawn = if fit { drawn_scale(&s.cache.get(&st.doc, g.story, None), t, frame) } else { 1.0 };
     let sizes: Vec<f64> = if column {
-        t.columns.iter().map(|c| c.width).collect()
+        t.columns.iter().map(|c| c.width * drawn).collect()
     } else {
         let cs = s.cache.get(&st.doc, g.story, None);
         (0..t.nrows()).map(|r| composed_row_height(&cs, t, r, frame).unwrap_or(MIN_TRACK)).collect()
     };
     let cur = *sizes.get(index).ok_or_else(|| bad(ID, format!("index {index} out of range")))?;
-    // The columns of a table that fits its frame always fill it, so a border moves between two of them.
-    let fit = column && t.options.fit_to_frame;
     if fit && index + 1 == sizes.len() {
         return Err(bad(ID, "the table fits its frame's width: resize the frame, or turn Fit to Frame Width off"));
     }
     let keep = keep || fit;
-    let drawn = if fit { drawn_scale(&s.cache.get(&st.doc, g.story, None), t, frame) } else { 1.0 };
-    let delta = border_delta(p, cur * drawn)? / drawn;
+    let delta = border_delta(p, cur)?;
     let new = resize_track(&sizes, index, delta, keep).ok_or_else(|| bad(ID, "invalid table geometry"))?;
     let size = new.get(index).copied().unwrap_or(cur);
     let scaled = keep && index + 1 == sizes.len();
     edit_table(s, &g, ID, |t| {
         if column {
-            for (c, w) in t.columns.iter_mut().zip(&new) {
-                c.width = *w;
+            for ((c, w), was) in t.columns.iter_mut().zip(&new).zip(&sizes) {
+                if w != was {
+                    c.width = *w / drawn;
+                }
             }
         } else {
             for (i, (r, h)) in t.rows.iter_mut().zip(&new).enumerate() {
@@ -180,7 +183,7 @@ pub(super) fn resize_border(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
-        Ok(json!({"axis": if column { "column" } else { "row" }, "index": index, "size": size * drawn}))
+        Ok(json!({"axis": if column { "column" } else { "row" }, "index": index, "size": size}))
     })
 }
 

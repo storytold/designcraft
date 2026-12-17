@@ -216,3 +216,30 @@ fn a_repeated_header_is_dragged_from_its_height_in_that_frame() {
     let r = s.execute("table.resizeBorder", &drag(empty, "column")).unwrap();
     assert!(close(r["size"].as_f64().unwrap(), 130.0), "{r}");
 }
+
+/// Columns set narrower than the smallest a drag leaves: that limit is for the width drawn, not for the one set.
+#[test]
+fn narrow_columns_of_a_fitted_table_follow_the_drag() {
+    let (mut s, _, sid) = table_in_frame(472.0);
+    let all = json!({"story": sid, "rows": [0, 0], "cols": [0, 1]});
+    s.execute("table.select", &all).unwrap();
+    s.execute("table.setColumnWidth", &json!({"width": 3})).unwrap();
+    s.execute("table.splitVertically", &json!({"story": sid, "rows": [0, 0], "cols": [0, 0]})).unwrap();
+    s.execute("table.options", &json!({"story": sid, "fitToFrame": true})).unwrap();
+    // 1.5, 1.5 and 3 pt, drawn 100, 100 and 200 wide
+    let widths = |s: &Session| -> Vec<f64> {
+        let cs = compose_story(&s.doc().unwrap().doc, StoryId(sid), &ComposeOptions::default());
+        cs.frames[0].tables[0].cells.iter().map(|c| c.rect.width()).collect()
+    };
+    let drawn = |s: &Session, want: [f64; 3]| {
+        let got = widths(s);
+        assert!(got.len() == 3 && got.iter().zip(want).all(|(a, b)| close(*a, b)), "{got:?}, not {want:?}");
+    };
+    drawn(&s, [100.0, 100.0, 200.0]);
+    let r = s.execute("table.resizeBorder", &json!({"story": sid, "axis": "column", "index": 0, "delta": 16})).unwrap();
+    assert!(close(r["size"].as_f64().unwrap(), 116.0), "{r}");
+    drawn(&s, [116.0, 84.0, 200.0]);
+    // dragged past the next border, 3 pt of that column are left
+    s.execute("table.resizeBorder", &json!({"story": sid, "axis": "column", "index": 0, "delta": 500})).unwrap();
+    drawn(&s, [197.0, 3.0, 200.0]);
+}
