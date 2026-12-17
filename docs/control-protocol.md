@@ -111,7 +111,7 @@ The `canvas` panel never moves, floats, closes or takes tabs; a panel or tab gro
 over it floats there. Workspace saves retain its groups, active tabs, split sizes, floating
 geometry, and the positions of hidden panels. Panel and bar changes are saved to the workspace
 they are made in: choosing it again, even after a restart, brings them back. Resetting a workspace
-forgets them and restores its default layout (a custom workspace: what it captured). Preferences saved before the canvas joined the layout load with nothing lost:
+forgets them and restores its default layout (a custom workspace: what it captured). The Control bar's dock (top or bottom), the task bar's settings and the toolbox's columns are the same in every built-in workspace: switching workspaces or Reset keeps them as they are, and only a custom workspace brings back the values it captured. Preferences saved before the canvas joined the layout load with nothing lost:
 the classic dock becomes the workspace's default layout, and a customized dock-only layout
 becomes the dock's expanded columns (iconic if the dock was collapsed), with the remaining
 panels (or the workspace's named groups) in the iconic column and its floating windows and
