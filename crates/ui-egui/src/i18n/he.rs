@@ -3260,7 +3260,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Keep with Previous", "שמירה עם הקודם"),
     ("Layouts", "פריסות"),
     ("Layout…", "פריסה…"),
-    ("Lines", "קווים"),
+    ("Lines", "שורות"),
     ("Note", "הערה"),
     ("PDF settings", "הגדרות PDF"),
     ("PDF standard", "תקן PDF"),
@@ -3312,6 +3312,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
 ];
 
 pub(super) const CONTEXT: &[(&str, &str, &str)] = &[
+    ("Add", "article", "הוספה"),
     ("Add", "dictionary", "הוספה"),
     ("Columns", "table", "עמודות"),
     ("Columns:", "grid", "עמודות:"),
