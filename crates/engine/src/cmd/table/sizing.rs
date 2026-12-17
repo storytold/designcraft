@@ -121,13 +121,13 @@ fn border_delta(p: &Value, cur: f64) -> Result<f64> {
 }
 
 /// How much wider than its set widths `t` is drawn in `frame`, or in the first one it is in when `frame` shows none of
-/// it: 1, unless it fits its frame's width.
+/// it. For a table that fits its frame's width.
 fn drawn_scale(cs: &compose::ComposedStory, t: &Table, frame: Option<ItemId>) -> f64 {
     let mut shown = cs.frames.iter().flat_map(|f| f.tables.iter().filter(|x| x.table == t.id).map(|x| (f.frame, x.rect.width())));
     let first = shown.clone().next();
     let drawn = shown.find(|(id, _)| Some(*id) == frame).or(first);
     match drawn.map(|(_, w)| w / t.width()) {
-        Some(k) if t.options.fit_to_frame && k.is_finite() && k > 0.0 => k,
+        Some(k) if k.is_finite() && k > 0.0 => k,
         _ => 1.0,
     }
 }
@@ -145,11 +145,11 @@ pub(super) fn resize_border(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
     check_border_frame(st, p, g.story)?;
     let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
-    let cs = s.cache.get(&st.doc, g.story, None);
     let frame = crate::cmd::id_param(p, "frame");
     let sizes: Vec<f64> = if column {
         t.columns.iter().map(|c| c.width).collect()
     } else {
+        let cs = s.cache.get(&st.doc, g.story, None);
         (0..t.nrows()).map(|r| composed_row_height(&cs, t, r, frame).unwrap_or(MIN_TRACK)).collect()
     };
     let cur = *sizes.get(index).ok_or_else(|| bad(ID, format!("index {index} out of range")))?;
@@ -159,7 +159,7 @@ pub(super) fn resize_border(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(ID, "the table fits its frame's width: resize the frame, or turn Fit to Frame Width off"));
     }
     let keep = keep || fit;
-    let drawn = if column { drawn_scale(&cs, t, frame) } else { 1.0 };
+    let drawn = if fit { drawn_scale(&s.cache.get(&st.doc, g.story, None), t, frame) } else { 1.0 };
     let delta = border_delta(p, cur * drawn)? / drawn;
     let new = resize_track(&sizes, index, delta, keep).ok_or_else(|| bad(ID, "invalid table geometry"))?;
     let size = new.get(index).copied().unwrap_or(cur);
