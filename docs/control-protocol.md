@@ -103,8 +103,8 @@ The window is one panel layout: the protected `canvas` panel (the document area)
 dock at the logical end edge, the right in left-to-right languages and the left in
 right-to-left ones. Each built-in workspace has a default layout. Essentials and most others
 have an outer column with the Properties · Pages · Layers group and a short icon rail: Essentials'
-rail is Swatches, Stroke and Color, and the two style panels, and the others add their own
-panels below it. Essentials Classic and Typography have their named iconic groups only. A panel a
+rail is four groups, Swatches, Stroke and Color, the two style panels, and History, and the
+others add their own panels below it. Essentials Classic and Typography have their named iconic groups only. A panel a
 workspace opens (Printing and Proofing: Swatches) is a group below Properties · Pages · Layers.
 A panel on neither opens from the Window menu as a group of its own at the bottom of the rail.
 The `canvas` panel never moves, floats, closes or takes tabs; a panel or tab group dropped
