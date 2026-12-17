@@ -646,6 +646,17 @@ fn paint_panels(pen: &mut Pen, name: &str) -> bool {
                 pen.line(&[(x0, y), (x1, y)]);
             }
         }
+        // Story direction: two text columns with a bottom arrow showing column progression.
+        "story-dir-ltr" | "story-dir-rtl" => {
+            pen.rect(2.5, 3.0, 8.8, 12.0);
+            pen.rect(11.2, 3.0, 17.5, 12.0);
+            pen.line(&[(3.0, 16.0), (17.0, 16.0)]);
+            if name == "story-dir-rtl" {
+                pen.line(&[(6.0, 13.5), (3.0, 16.0), (6.0, 18.5)]);
+            } else {
+                pen.line(&[(14.0, 13.5), (17.0, 16.0), (14.0, 18.5)]);
+            }
+        }
         // Tab stops: a stem standing on a foot that runs the way the text runs from the stop.
         "tab-left" | "tab-center" | "tab-right" | "tab-char" => {
             pen.w = 1.8;

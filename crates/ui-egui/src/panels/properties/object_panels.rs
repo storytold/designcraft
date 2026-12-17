@@ -558,13 +558,14 @@ mod framework {
             k => tr(k.label()),
         };
         let id = cid(ui, "type").with(owner);
-        let picked = Select::new(tr("Type"), Bind::given(held.map_or(Mixed::Mixed, Mixed::Same)), &entries)
-            .id(id)
-            .placeholder(shown)
-            .show_at(ui, at)
-            .events
-            .committed()
-            .cloned();
+        let picked =
+            Select::new(crate::i18n::tr_context(&lang, "Type", "kind").to_owned(), Bind::given(held.map_or(Mixed::Mixed, Mixed::Same)), &entries)
+                .id(id)
+                .placeholder(shown)
+                .show_at(ui, at)
+                .events
+                .committed()
+                .cloned();
         if let Some(ty) = picked {
             let _ = app.run("object.stroke", json!({"type": ty}));
         }
