@@ -91,7 +91,7 @@ impl SpreadPreview {
 
 /// What `it` paints on the spread, moved by `dx` (a parent item shown on a page).
 fn painted(it: &Item, dx: f64) -> Rect {
-    let out = designcraft_render::effect_outset(it) + it.stroke.extent() / 2.0;
+    let out = designcraft_render::effect_outset(it) + it.stroke.extent();
     it.bounds().inflate(out, out) + designcraft_geom::Vec2::new(dx, 0.0)
 }
 

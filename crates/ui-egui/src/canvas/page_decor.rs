@@ -266,7 +266,7 @@ pub(super) fn draw_flattener_preview(
                 .iter()
                 .filter(|it| !it.hidden && it.involves_transparency())
                 .map(|it| {
-                    let out = designcraft_render::effect_outset(it) + it.stroke.extent() / 2.0;
+                    let out = designcraft_render::effect_outset(it) + it.stroke.extent();
                     it.bounds().inflate(out, out)
                 })
                 .collect(),
