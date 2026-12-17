@@ -601,6 +601,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:window.panel|Track Changes|{\"panel\": \"trackChanges\"}",
             "<",
             "ui:window.panel|Effects|{\"panel\": \"effects\"}",
+            "ui:window.panel|History|{\"panel\": \"history\"}",
             "ui:window.panel|Info|{\"panel\": \"info\"}",
             ">Interactive",
             "ui:window.panel|Bookmarks|{\"panel\": \"bookmarks\"}",

@@ -77,6 +77,8 @@ pub struct History {
     pub undo: Vec<HistoryEntry>,
     pub redo: Vec<HistoryEntry>,
     pub limit: usize,
+    /// Name of the oldest row after the undo limit drops it, or after Clear History.
+    pub origin: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1305,7 +1307,13 @@ fn follow_anchored(doc: &Document, a: designcraft_doc::AnchoredSel, id: designcr
 fn push_undo(st: &mut DocState, e: HistoryEntry) -> (Option<HistoryEntry>, Vec<HistoryEntry>) {
     st.history.undo.push(e);
     let old_redo = std::mem::take(&mut st.history.redo);
-    let evicted = (st.history.undo.len() > st.history.limit.max(1)).then(|| st.history.undo.remove(0));
+    let cap = st.history.limit.max(1);
+    let mut evicted = None;
+    while st.history.undo.len() > cap {
+        let dropped = st.history.undo.remove(0);
+        st.history.origin = Some(dropped.label.clone());
+        evicted.get_or_insert(dropped);
+    }
     (evicted, old_redo)
 }
 
