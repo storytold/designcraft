@@ -18,7 +18,7 @@ pub fn specs() -> Vec<CommandSpec> {
             [],
             None,
             "{index: integer}",
-            has_doc,
+            settled,
             |s, p| go(s, p)
         ),
         cmd!(
@@ -27,10 +27,10 @@ pub fn specs() -> Vec<CommandSpec> {
             [],
             None,
             "{index: integer (the state to delete; it and every later state go)}",
-            has_doc,
+            settled,
             |s, p| delete_state(s, p)
         ),
-        cmd!(noundo "edit.history.clear", "Clear History", [], None, "{}", has_doc, |s, _| clear(s)),
+        cmd!(noundo "edit.history.clear", "Clear History", [], None, "{}", settled, |s, _| clear(s)),
         cmd!(
             noundo "edit.history.newDocument",
             "New Document from History State",
@@ -42,6 +42,16 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(query "document.history.states", "History States", [], None, "{}", has_doc, |s, _| states(s)),
     ]
+}
+
+/// History can't move under an open preview: cancelling it would put back a document the undo
+/// stack no longer describes. A selection-only tool gesture is settled by `execute` instead.
+fn settled(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    if s.active().is_some_and(|st| st.interaction.is_some()) && !s.has_selection_interaction() {
+        return Err("a change is in progress: finish or cancel it first".into());
+    }
+    Ok(())
 }
 
 /// One undo step, shared with Edit › Undo and the History panel.
@@ -354,6 +364,23 @@ mod tests {
         assert!(err.to_string().contains("out of range"), "{err}");
         assert_eq!(items(&s), 0);
         assert_eq!(s.doc().unwrap().history.undo.len(), 0);
+    }
+
+    #[test]
+    fn history_stays_put_while_a_preview_is_open() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        frame(&mut s);
+        frame(&mut s);
+        s.execute("edit.preview", &json!({"label": "Move", "command": "transform.move", "params": {"dx": 10.0, "dy": 0.0}})).unwrap();
+        for (id, params) in [("edit.history.go", json!({"index": 0})), ("edit.history.delete", json!({"index": 1})), ("edit.history.clear", json!({}))] {
+            assert!(s.execute(id, &params).is_err(), "{id} runs under an open preview");
+        }
+        s.execute("edit.cancelPreview", &json!({})).unwrap();
+        assert_eq!(items(&s), 2);
+        assert_eq!(states(&mut s)["current"], 2);
+        s.execute("edit.history.go", &json!({"index": 0})).unwrap();
+        assert_eq!(items(&s), 0, "the cancelled preview left the undo stack describing the document");
     }
 
     #[test]
