@@ -116,9 +116,11 @@ fn border_delta(p: &Value, cur: f64) -> Result<f64> {
     Ok(delta)
 }
 
-/// How much wider than its set widths `t` is drawn: 1, unless it fits its frame's width.
-fn drawn_scale(cs: &compose::ComposedStory, t: &Table) -> f64 {
-    let drawn = cs.frames.iter().flat_map(|f| &f.tables).find(|f| f.table == t.id).map(|f| f.rect.width());
+/// How much wider than its set widths `t` is drawn in `frame` (default: the first one it is in): 1, unless it fits its
+/// frame's width.
+fn drawn_scale(cs: &compose::ComposedStory, t: &Table, frame: Option<designcraft_doc::ItemId>) -> f64 {
+    let frames = cs.frames.iter().filter(|f| frame.is_none_or(|id| f.frame == id));
+    let drawn = frames.flat_map(|f| &f.tables).find(|f| f.table == t.id).map(|f| f.rect.width());
     match drawn.map(|w| w / t.width()) {
         Some(k) if t.options.fit_to_frame && k.is_finite() && k > 0.0 => k,
         _ => 1.0,
@@ -151,7 +153,7 @@ pub(super) fn resize_border(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(ID, "the table fits its frame's width: resize the frame, or turn Fit to Frame Width off"));
     }
     let keep = keep || fit;
-    let drawn = if column { drawn_scale(&cs, t) } else { 1.0 };
+    let drawn = if column { drawn_scale(&cs, t, crate::cmd::id_param(p, "frame")) } else { 1.0 };
     let delta = border_delta(p, cur * drawn)? / drawn;
     let new = resize_track(&sizes, index, delta, keep).ok_or_else(|| bad(ID, "invalid table geometry"))?;
     let size = new.get(index).copied().unwrap_or(cur);

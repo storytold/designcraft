@@ -145,3 +145,37 @@ fn columns_of_a_fitted_table_are_hit_and_dragged_as_drawn() {
     s.execute("table.resizeBorder", &json!({"story": sid, "table": tid, "axis": "column", "index": 1, "delta": 10})).unwrap();
     assert!(close(composed(&mut s, sid).0, 210.0), "off, the end edge moves");
 }
+
+/// A table that runs on in a narrower frame fills that one too, and its rows are as tall as they need to be there.
+#[test]
+fn a_fitted_table_fills_each_frame_it_runs_through() {
+    let (mut s, frame, sid) = table_in_frame(472.0);
+    let tid = table_id(&mut s, sid);
+    let next = s.execute("frame.create", &json!({"rect": [72, 420, 172, 780], "content": "text", "text": ""})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.thread", &json!({"from": frame, "to": next})).unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "fitToFrame": true})).unwrap();
+    s.execute("table.insertRow", &json!({"story": sid, "table": tid, "row": 0, "col": 0, "where": "below"})).unwrap();
+    s.execute("table.setCell", &json!({"story": sid, "table": tid, "row": 1, "col": 1, "text": "one two three four five six seven"})).unwrap();
+    // each frame: the table's width, its last column's, and its last row's height
+    let drawn = |s: &Session| -> Vec<(f64, f64, f64)> {
+        let cs = compose_story(&s.doc().unwrap().doc, StoryId(sid), &ComposeOptions::default());
+        assert_eq!(cs.overset_at, None);
+        let parts = cs.frames.iter().flat_map(|f| &f.tables);
+        parts.map(|t| (t.rect.width(), t.cells.last().unwrap().rect.width(), t.rows.last().map(|r| r.2 - r.1).unwrap())).collect()
+    };
+    let whole = drawn(&s);
+    assert!(whole.len() == 1 && close(whole[0].0, 400.0), "{whole:?}");
+    // the first row fills the first frame, so the second one runs on
+    s.execute("table.setRowHeight", &json!({"story": sid, "table": tid, "rows": [0, 0], "height": 320, "mode": "exactly"})).unwrap();
+    let parts = drawn(&s);
+    assert!(parts.len() == 2 && close(parts[0].0, 400.0), "{parts:?}");
+    assert!(close(parts[1].0, 100.0) && close(parts[1].1, 70.0), "the narrow frame: {parts:?}");
+    assert!(parts[1].2 > whole[0].2 + 1.0, "more lines in a narrower column: {parts:?} after {whole:?}");
+    // a border dragged in the narrow frame moves by what the pointer does
+    let drag = json!({"frame": next, "story": sid, "table": tid, "axis": "column", "index": 0, "delta": 10});
+    s.execute("table.resizeBorder", &drag).unwrap();
+    assert!(close(drawn(&s)[1].1, 60.0), "{:?}", drawn(&s));
+    // off, it runs past the narrow frame as any table does
+    s.execute("table.options", &json!({"story": sid, "table": tid, "fitToFrame": false})).unwrap();
+    assert!(drawn(&s).iter().all(|part| close(part.0, 200.0)), "{:?}", drawn(&s));
+}
