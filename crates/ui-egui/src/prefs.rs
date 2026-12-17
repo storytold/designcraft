@@ -46,10 +46,8 @@ impl UiState {
         clear_stale_open_panels(&mut ui);
         let saved_preset = saved_preset.unwrap_or_else(|| crate::PdfExportSettings::default().preset);
         migrate_pdf_export(&mut ui.pdf_export, &saved_preset, &ui.flattener);
+        // Per-workspace layouts came with the rail, so only the window's own workspace can lack one.
         default_rail(&ui.workspace.clone(), &ui.icon_groups, &mut ui.rail);
-        for workspace in &mut ui.workspace_layouts {
-            default_rail(&workspace.name, &workspace.icon_groups, &mut workspace.rail);
-        }
         intact &= migrate(&mut ui.docking, &mut ui.floating, &ui.docking_hidden, ui.dock_expanded, ui.icon_groups.as_deref(), ui.rail.as_deref());
         for workspace in ui.custom_workspaces.iter_mut().chain(&mut ui.workspace_layouts) {
             let SavedWorkspace { docking, floating, docking_hidden, dock_expanded, icon_groups, rail, .. } = workspace;
