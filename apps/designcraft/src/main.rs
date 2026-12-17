@@ -347,7 +347,33 @@ fn open_path(path: &std::path::Path, reveal: bool) -> Result<(), String> {
         // No portable way to select the file: its folder opens.
         cmd.arg(if reveal { reveal_folder(path) } else { path });
     }
-    cmd.spawn().map(drop).map_err(|e| format!("couldn't open {}: {e}", path.display()))
+    let child = cmd.spawn().map_err(|e| format!("couldn't open {}: {e}", path.display()))?;
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    opener_status(child, path)?;
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    drop(child);
+    Ok(())
+}
+
+/// The status of `xdg-open`, which hands the file to the desktop's opener and exits, nonzero when
+/// nothing can open it. Without a desktop it can run the application itself until that quits, so
+/// the wait (on the UI thread) is bounded: still running after it counts as opened, and a thread
+/// reaps the process.
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn opener_status(mut child: std::process::Child, path: &std::path::Path) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("couldn't open {}: xdg-open {status}", path.display())),
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Ok(None) => {
+                std::thread::spawn(move || child.wait());
+                return Ok(());
+            }
+            Err(e) => return Err(format!("couldn't open {}: {e}", path.display())),
+        }
+    }
 }
 
 /// The folder a reveal opens where the file can't be selected (Linux): the file's own, or the
