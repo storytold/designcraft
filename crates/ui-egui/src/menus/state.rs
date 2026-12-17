@@ -179,7 +179,8 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
         }
         "story.setDirection" => {
             let direction: designcraft_doc::TextDirection = serde_json::from_value(params.get("direction")?.clone()).ok()?;
-            let st = app.session.active()?;
+            // No document yet: a check row all the same, so the native menu bar builds it as one.
+            let Some(st) = app.session.active() else { return Some(false) };
             let stories = st.selected_story_ids();
             !stories.is_empty() && stories.iter().all(|sid| st.doc.story(*sid).is_some_and(|story| story.direction == direction))
         }
@@ -279,6 +280,13 @@ mod tests {
         assert!(menu_enabled(&app, "story.setDirection"));
         app.run("selection.set", json!({"ids": []})).unwrap();
         assert!(!menu_enabled(&app, "story.setDirection"));
+    }
+
+    #[test]
+    fn direction_menu_rows_are_check_rows_without_a_document() {
+        let app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        assert_eq!(checked(&app, "story.setDirection", &json!({"direction": "rightToLeft"})), Some(false));
+        assert_eq!(checked(&app, "type.para", &json!({"attrs": {"direction": "rightToLeft"}, "mirrorAlign": true})), Some(false));
     }
 
     #[test]

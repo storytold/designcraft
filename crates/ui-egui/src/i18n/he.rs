@@ -2979,11 +2979,11 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("With Shortcut", "עם קיצור מקלדת"),
     (
         "With a Change Format and nothing in Change to, the found text stays and is only formatted",
-        "כאשר מוגדר עיצוב להחלפה ואין טקסט ב״החלף ב״, הטקסט שנמצא נשמר ומקבל עיצוב בלבד",
+        "כאשר מוגדר ״שינוי עיצוב״ ואין טקסט ב״שינוי ל״, הטקסט שנמצא נשמר ומקבל עיצוב בלבד",
     ),
     (
         "With a Find Format, only text that has it is found; with nothing in Find what, all text that has it",
-        "כאשר מוגדר עיצוב לחיפוש, יימצא רק טקסט בעל עיצוב זה; כאשר ״חפש את״ ריק, יימצא כל טקסט בעל עיצוב זה",
+        "כאשר מוגדר ״חיפוש עיצוב״, יימצא רק טקסט בעל עיצוב זה; כאשר ״חיפוש של״ ריק, יימצא כל טקסט בעל עיצוב זה",
     ),
     ("Word", "מילה"),
     ("X offset", "היסט X"),
@@ -3159,7 +3159,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Suffix", "סיומת"),
     (
         "This document uses unavailable fonts. Choose replacements, or select Done to continue with fallback fonts.",
-        "מסמך זה משתמש בגופנים שאינם זמינים. ניתן לבחור חלופות, או לבחור בסיום כדי להמשיך עם גופני גיבוי.",
+        "מסמך זה משתמש בגופנים שאינם זמינים. ניתן לבחור חלופות, או לבחור ב״בוצע״ כדי להמשיך עם גופני גיבוי.",
     ),
     ("Title", "כותרת"),
     ("Toggle Text and Cell Selection", "החלפה בין בחירת טקסט לבחירת תא"),
