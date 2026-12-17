@@ -269,7 +269,7 @@ impl Writer<'_> {
         }
         let (pp, _) = self.doc.styles.resolve_para_style(name);
         let id = co::ParaStyleId(self.payload.para_styles.len() as u32);
-        self.payload.para_styles.push(co::ParaStyle { name: name.to_string(), attrs: para_attrs_out(&pp) });
+        self.payload.para_styles.push(co::ParaStyle::new(name, para_attrs_out(&pp)));
         self.text.para_styles.insert(name.to_string(), id);
         id
     }
