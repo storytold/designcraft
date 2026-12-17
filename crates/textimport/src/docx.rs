@@ -322,7 +322,8 @@ fn plain_blocks(blocks: &[std::sync::Arc<Block>]) -> String {
                 }
                 first = false;
                 // The importer accepts tracked changes: deletions are left out, inline objects expanded.
-                let text = p.final_text();
+                // Private-use characters from the file are not markers (#4247).
+                let text = crate::drop_story_markers(&p.final_text());
                 let is_break = |c: char| matches!(c, designcraft_doc::PAGE_BREAK | designcraft_doc::COLUMN_BREAK);
                 out.push_str(&text.chars().map(|c| if is_break(c) { '\n' } else { c }).collect::<String>());
             }
@@ -408,10 +409,11 @@ fn para_pieces(p: &Paragraph, names: &HashMap<String, String>, out: &mut CellPie
         let format = current.map_or(&default, |(_, f)| f);
         if c == craft_wordmodel::para::OBJ {
             if !deleted && let Some(object) = p.objects.get(object_i) {
-                push_piece(out, &object.plain_text().chars().map(|c| if is_break(c) { '\n' } else { c }).collect::<String>(), format);
+                let text = crate::drop_story_markers(object.plain_text());
+                push_piece(out, &text.chars().map(|c| if is_break(c) { '\n' } else { c }).collect::<String>(), format);
             }
             object_i = object_i.saturating_add(1);
-        } else if !deleted {
+        } else if !deleted && !crate::is_story_marker(c) {
             push_piece(out, if is_break(c) { "\n" } else { c.encode_utf8(&mut buf) }, format);
         }
     }
@@ -523,6 +525,10 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
         }
     };
     for (at, c) in p.text.char_indices() {
+        // A private-use character from the file is not a marker the importer inserted (#4247).
+        if crate::is_story_marker(c) {
+            continue;
+        }
         let run = p
             .runs
             .iter()
@@ -609,14 +615,14 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
                         }
                     }
                     other => {
-                        let text = other.plain_text();
+                        let text = crate::drop_story_markers(other.plain_text());
                         if text.is_empty() {
                             // Bookmarks and other zero-width markers lose nothing.
                             if !other.is_marker() {
                                 ctx.warned_objects = true;
                             }
                         } else {
-                            st.insert_with(st.len(), text, last_format.clone().unwrap_or_default());
+                            st.insert_with(st.len(), &text, last_format.clone().unwrap_or_default());
                         }
                     }
                 }
