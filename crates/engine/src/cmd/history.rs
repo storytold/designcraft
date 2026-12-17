@@ -33,7 +33,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "edit.history.clear", "Clear History", [], None, "{}", has_doc, |s, _| clear(s)),
         cmd!(
             noundo "edit.history.newDocument",
-            "New Document",
+            "New Document from History State",
             [],
             None,
             "{index?: integer (default: the current state)}",
