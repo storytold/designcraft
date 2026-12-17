@@ -373,7 +373,9 @@ mod tests {
         frame(&mut s);
         frame(&mut s);
         s.execute("edit.preview", &json!({"label": "Move", "command": "transform.move", "params": {"dx": 10.0, "dy": 0.0}})).unwrap();
-        for (id, params) in [("edit.history.go", json!({"index": 0})), ("edit.history.delete", json!({"index": 1})), ("edit.history.clear", json!({}))] {
+        for (id, params) in
+            [("edit.history.go", json!({"index": 0})), ("edit.history.delete", json!({"index": 1})), ("edit.history.clear", json!({}))]
+        {
             assert!(s.execute(id, &params).is_err(), "{id} runs under an open preview");
         }
         s.execute("edit.cancelPreview", &json!({})).unwrap();
