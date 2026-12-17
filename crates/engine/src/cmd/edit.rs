@@ -75,11 +75,8 @@ fn copy_text(s: &mut Session) -> Result<Option<String>> {
 /// The table a copied slice holds when it is exactly that table: its anchor's paragraph, with or
 /// without the paragraph's separator.
 fn lone_table(slice: &designcraft_doc::Story) -> Option<Arc<designcraft_doc::Table>> {
-    let text = slice.text.strip_suffix('\n').unwrap_or(&slice.text);
-    if !text.chars().eq([designcraft_doc::TABLE_ANCHOR]) {
-        return None;
-    }
-    slice.tables.get(&slice.paras.first()?.table?).cloned()
+    let one_paragraph = slice.text.find('\n').is_none_or(|i| i + 1 == slice.text.len());
+    slice.lone_table(0).filter(|_| one_paragraph).cloned()
 }
 
 /// What pasting `slice` (text copied from `doc`) needs from `doc`, also in another document: the

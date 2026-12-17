@@ -237,17 +237,7 @@ fn paragraphs(text: &str) -> Vec<std::ops::Range<usize>> {
 pub(super) fn story_out(w: &mut Writer, story: &Story, host: Option<StoryId>, bounds: Rect) -> co::Story {
     let styles = w.doc.styles.clone();
     let ranges = paragraphs(&story.text);
-    let tables: Vec<Option<Arc<Table>>> = ranges
-        .iter()
-        .enumerate()
-        .map(|(pi, r)| {
-            host?;
-            let id = story.paras.get(pi)?.table?;
-            let text = &story.text[r.clone()];
-            let alone = text.strip_suffix('\n').unwrap_or(text).chars().eq([designcraft_doc::TABLE_ANCHOR]);
-            story.tables.get(&id).filter(|_| alone).cloned()
-        })
-        .collect();
+    let tables: Vec<Option<Arc<Table>>> = (0..ranges.len()).map(|pi| host.and_then(|_| story.lone_table(pi).cloned())).collect();
     let anchors: HashSet<usize> = ranges.iter().zip(&tables).filter(|(_, t)| t.is_some()).map(|(r, _)| r.start).collect();
     let (text, at) = map_text(&story.text, |i, c| if anchors.contains(&i) { Some(co::Paragraph::TABLE_TEXT) } else { plain_marker(c) });
     let mut out = co::Story { text, ..Default::default() };
