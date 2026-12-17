@@ -10,13 +10,16 @@ pub use craft_svg::tree::usvg;
 pub mod colour;
 mod eps;
 mod jpeg;
+mod paths;
 mod psd;
 mod resolution;
 mod tiff_reduced;
 mod tone;
+mod wmf;
 pub use craft_ps::read::is_eps;
 pub use eps::{bounding_box as eps_bounding_box, eps_pixel_size, eps_png, eps_proxy, eps_size};
 pub use tone::{Tone, is_bitmap, tone};
+pub use wmf::{WmfBitmap, is_wmf, wmf_bitmap};
 
 /// CSS pixels (SVG user units) → points.
 pub const PT_PER_PX: f64 = 0.75;
@@ -45,6 +48,8 @@ pub fn file_format(bytes: &[u8]) -> Option<craft_file_formats::Format> {
 /// MIME type of a placed graphic.
 pub fn mime(bytes: &[u8]) -> &'static str {
     match file_format(bytes) {
+        // A PDF-compatible Illustrator file is a PDF: placing it uses the PDF crop choices.
+        Some(craft_file_formats::Format::Illustrator) if bytes.starts_with(b"%PDF") => "application/pdf",
         Some(craft_file_formats::Format::Eps | craft_file_formats::Format::PostScript | craft_file_formats::Format::Illustrator) => {
             "application/postscript"
         }
@@ -319,7 +324,8 @@ pub fn svg_tree(bytes: &[u8]) -> Option<usvg::Tree> {
     craft_svg::tree::parse(&xml, &limits, &options).ok()
 }
 
-pub use resolution::raster_resolution;
+pub use paths::{PsdKnot, PsdSubpath, SavedPath, saved_paths};
+pub use resolution::{orientation, raster_resolution};
 
 /// Natural size of a placed graphic in points: rasters at their embedded resolution when sane
 /// (one pixel per point, 72 ppi, without usable metadata), PSDs likewise, SVGs from their
@@ -605,6 +611,40 @@ pub(crate) fn default_tiff_page(bytes: &[u8]) -> Option<craft_image_codecs::Tiff
     let mut info = craft_image_codecs::tiff_info(bytes).ok()?;
     let page = info.default_page()?;
     (page < info.pages.len()).then(|| info.pages.swap_remove(page))
+}
+
+/// A Photoshop document in CMYK mode: [`decode_cmyk_psd`] keeps its inks, which [`decode_rgba`]
+/// converts to RGB.
+pub fn is_cmyk_psd(bytes: &[u8]) -> bool {
+    psd::is_cmyk(bytes)
+}
+
+/// The ink values (0 = no ink) of a CMYK Photoshop document's composite, with straight alpha;
+/// `None` for other modes or a damaged file.
+pub fn decode_cmyk_psd(bytes: &[u8]) -> Option<CmykRaster> {
+    psd::decode_cmyk(bytes)
+}
+
+/// A grey or duotone Photoshop document's composite with its own grey values (its profile not
+/// applied, unlike [`decode_rgba`]) and the embedded profile; `None` for other modes or a
+/// document without a profile.
+pub fn decode_grey_psd_with_profile(bytes: &[u8]) -> Option<(image::RgbaImage, Vec<u8>)> {
+    psd::decode_grey_with_profile(bytes)
+}
+
+/// The ink values (0 = no ink) of a CMYK or YCCK JPEG; `None` for other JPEGs and anything that
+/// doesn't decode.
+pub fn decode_cmyk_jpeg(bytes: &[u8]) -> Option<CmykRaster> {
+    if !is_cmyk_jpeg(bytes) || too_large_to_decode(bytes) {
+        return None;
+    }
+    let image = craft_image_codecs::decode_with(bytes, &decode_options()).ok()?;
+    image.layout().is_cmyk().then(|| cmyk_raster(&image)).flatten()
+}
+
+/// A JPEG whose pixels are CMYK (or YCCK): four inks, which the `image` crate turns into RGB.
+pub fn is_cmyk_jpeg(bytes: &[u8]) -> bool {
+    jpeg::is_cmyk(bytes)
 }
 
 /// A TIFF whose pixels are CMYK (PhotometricInterpretation Separated, four inks).

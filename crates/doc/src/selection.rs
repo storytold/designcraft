@@ -92,6 +92,10 @@ pub struct Selection {
     /// Direct selection: selected anchors as (item, subpath, anchor).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub anchors: Vec<(ItemId, usize, usize)>,
+    /// Direct selection: selected anchors of text wrap outlines as (item, subpath, anchor), on the
+    /// wrap [`crate::Item::wrap_edit_target`] names for [`Selection::content`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wrap_anchors: Vec<(ItemId, usize, usize)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<TextSel>,
     /// Selected table cells.

@@ -32,6 +32,7 @@ mod nightly_session;
 mod pointer;
 mod process_identity;
 mod profile;
+mod window;
 mod window_frame;
 
 use designcraft_engine::Session;
@@ -52,6 +53,8 @@ struct App {
     /// (`gpu_limits::log_uncaptured_errors`). Until then wgpu's default handler panics, so a
     /// failing adapter still makes `gpu` start again on the next one.
     log_errors_after_startup: Option<eframe::wgpu::Device>,
+    /// The window's size and position, saved for the next launch.
+    window: window::Tracker,
     /// The Nightly session record's owner, finished on the one exit path (`on_exit`).
     session: nightly_session::Shared,
     /// Whether this window showed the previous Nightly session's unclean-exit notice.
@@ -108,6 +111,7 @@ impl eframe::App for App {
         if self.app.take_ime_discard() {
             discard_marked_text();
         }
+        self.window.frame(ui.ctx(), frame.winit_window().map(|window| window.as_ref()));
         // After the frame, never inside it: the dialog answers on a later frame. On macOS Save and
         // message boxes are sheets on this window.
         self.app.show_file_dialogs(Some(&*frame));
@@ -122,6 +126,7 @@ impl eframe::App for App {
             eprintln!("designcraft: couldn't preserve documents on exit: {e}");
         }
         save_prefs(&self.app);
+        self.window.save();
     }
 }
 
@@ -230,14 +235,20 @@ fn save_prefs(app: &DesignApp) {
         return;
     }
     if let Some(p) = prefs_path() {
-        let _ = std::fs::create_dir_all(p.parent().unwrap_or(std::path::Path::new(".")));
+        if let Err(e) = std::fs::create_dir_all(p.parent().unwrap_or(std::path::Path::new("."))) {
+            log::warn!("prefs: cannot create the folder for {}: {e}", p.display());
+        }
         if !KEEP_UI_PREFS.load(std::sync::atomic::Ordering::Relaxed)
             && let Ok(bytes) = serde_json::to_vec_pretty(&app.ui)
+            && let Err(e) = std::fs::write(&p, bytes)
         {
-            let _ = std::fs::write(&p, bytes);
+            log::warn!("prefs: cannot write {}: {e}", p.display());
         }
-        if let Ok(bytes) = serde_json::to_vec_pretty(&app.session.prefs) {
-            let _ = std::fs::write(p.with_file_name("prefs.json"), bytes);
+        let prefs = p.with_file_name("prefs.json");
+        if let Ok(bytes) = serde_json::to_vec_pretty(&app.session.prefs)
+            && let Err(e) = std::fs::write(&prefs, bytes)
+        {
+            log::warn!("prefs: cannot write {}: {e}", prefs.display());
         }
     }
 }
@@ -267,8 +278,8 @@ fn services() -> Services {
     }
 }
 
-/// The window's agents link: the ArtCraft Launcher's switch, the agent settings saved in the
-/// settings folder (where `designcraft-cli mcp` reads them) and the folders agent requests run in.
+/// The window's agents link: the person's consent (Let AI agents use this window; with the `AI-MCP` flag the
+/// ArtCraft Launcher's switch), the agent settings saved in the settings folder (where `designcraft-cli mcp` reads them) and the folders agent requests run in.
 fn agents(ctx: &egui::Context, control_port: Option<u16>) -> designcraft_ui_egui::agents::Agents {
     use designcraft_mcp::agents as cli;
     let dir = profile::config_dir();
@@ -281,13 +292,14 @@ fn agents(ctx: &egui::Context, control_port: Option<u16>) -> designcraft_ui_egui
         move || ctx.request_repaint()
     });
     let settings = dir.as_deref().map(cli::read_settings).unwrap_or_default();
+    let consent = dir.as_deref().is_some_and(cli::read_consent);
     let save_dir = dir.clone();
-    let save: designcraft_ui_egui::agents::SaveFn = Box::new(move |settings| match &save_dir {
-        Some(dir) => cli::write_settings(dir, settings).map_err(|e| format!("couldn't save the agent settings: {e}")),
+    let save: designcraft_ui_egui::agents::SaveFn = Box::new(move |settings, consent| match &save_dir {
+        Some(dir) => cli::write_settings(dir, settings, consent).map_err(|e| format!("couldn't save the agent settings: {e}")),
         None => Err("DesignCraft has no settings folder (no home folder), so the agent settings can't be saved".into()),
     });
     let app = format!("DesignCraft {}", env!("CARGO_PKG_VERSION"));
-    let agents = designcraft_ui_egui::agents::Agents::new(dir, app, switch, settings, save, Box::new(agent_scope));
+    let agents = designcraft_ui_egui::agents::Agents::new(dir, app, switch, settings, save, Box::new(agent_scope)).with_consent(consent);
     match control_port {
         Some(port) => agents.launched_with_control(port),
         None => agents,
@@ -516,11 +528,12 @@ fn main() -> std::process::ExitCode {
             Err(e) => log::warn!("no log file: {e}"),
         }
     }
+    designcraft_engine::cmd::spelling::use_settings_dictionaries(profile::config_dir());
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(designcraft_ui_egui::channel::name())
-            .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([900.0, 560.0])
+            .with_inner_size(window::DEFAULT_SIZE)
+            .with_min_inner_size(window::MIN_SIZE)
             .with_decorations(!cfg!(target_os = "windows"))
             .with_drag_and_drop(true)
             .with_fullsize_content_view(true)
@@ -572,9 +585,9 @@ fn main() -> std::process::ExitCode {
     gpu::watch_first_frame(startup.clone());
     // winit has no file drag-and-drop on Wayland (only on X11), so dropping images from the file
     // manager showed a "no" cursor. Run through XWayland when it's there; DESIGNCRAFT_WAYLAND=1
-    // keeps the native Wayland backend.
+    // keeps the native Wayland backend. The cursor faces read the same answer (`windowing::x11`).
     #[cfg(all(unix, not(target_os = "macos")))]
-    if std::env::var_os("DISPLAY").is_some() && std::env::var_os("DESIGNCRAFT_WAYLAND").is_none() {
+    if designcraft_ui_egui::windowing::x11() {
         options.event_loop_builder = Some(Box::new(|b| {
             use winit::platform::x11::EventLoopBuilderExtX11;
             b.with_x11();
@@ -596,6 +609,7 @@ fn main() -> std::process::ExitCode {
     #[cfg(target_os = "macos")]
     let events = &apple_events;
     let created = startup.clone();
+    let window_dir = if no_prefs() { None } else { profile::config_dir() };
     // What the app creator needs, copied out of `launch` so the closure does not borrow it.
     let nightly = launch.nightly;
     let session_unavailable = launch.session_unavailable;
@@ -644,6 +658,9 @@ fn main() -> std::process::ExitCode {
                         ));
                     }
                 }
+                // Put the window back where it was (still hidden); the first launch keeps the default.
+                let saved_window = window_dir.as_deref().and_then(window::load);
+                let opened = cc.winit_window().and_then(|w| window::restore(w, saved_window));
                 let mut session = Session::new();
                 // Crash recovery: reopen what a previous run left unsaved, then keep it current.
                 session.recovery_dir = profile::recovery_dir();
@@ -654,7 +671,7 @@ fn main() -> std::process::ExitCode {
                 app.custom_titlebar = cfg!(target_os = "windows");
                 // The craft UI framework's runtime, before the context's first pass (it refuses to install
                 // inside one): the whole interface is the framework's.
-                app.install_framework(&cc.egui_ctx);
+                app.install_native_framework(&cc.egui_ctx, cc);
                 if nightly {
                     // Installed and updated by the Launcher: never check the stable feed from here.
                     app.set_updates_managed(Some("ArtCraft Launcher"));
@@ -687,9 +704,10 @@ fn main() -> std::process::ExitCode {
                     let rx = control_server::start(port, cc.egui_ctx.clone());
                     app = app.with_control(rx);
                 }
-                // Agents in the open window: while the ArtCraft Launcher's switch (Settings › AI
-                // agents) names DesignCraft, the window serves agents and publishes where. Not in a
-                // Nightly session, which the launcher doesn't list. With `--control` the launch
+                // Agents in the open window: while the person lets agents in (Preferences › AI
+                // Agents › Let AI agents use this window; with the `AI-MCP` flag, the ArtCraft Launcher's
+                // switch), the window serves agents and publishes where. Not in a Nightly session,
+                // which the launcher doesn't list. With `--control` the launch
                 // options manage the connection for the whole run instead.
                 if !nightly {
                     app = app.with_agents(agents(&cc.egui_ctx, control_port));
@@ -713,6 +731,7 @@ fn main() -> std::process::ExitCode {
                     apple_events: events.connect(&cc.egui_ctx),
                     frames: 0,
                     log_errors_after_startup: device,
+                    window: window::Tracker::new(opened, saved_window, window_dir),
                     session: app_session,
                     unclean_notice_shown,
                 }))

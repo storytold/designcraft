@@ -12,9 +12,11 @@ mod clipping;
 mod decorations;
 mod facing_ltr;
 mod frame_grid;
+mod hostile;
 mod index_sort;
 mod liquid_guides;
 mod object_styles;
+mod override_pairs;
 mod rtl_binding;
 mod spread_rotation;
 mod variables;
@@ -324,7 +326,7 @@ fn indesign_text_defaults() -> Vec<AttrRow> {
         "DropCapCharacters": "0" => 0, "1" => 1, |r| r.0.drop_cap_chars;
         "DropcapDetail": "1" => (true, false), "2" => (false, true), |r| (r.0.drop_cap_align_left, r.0.drop_cap_scale_descenders);
         "GridAlignment": "None" => GridAlign::None, "AlignToBaseline" => GridAlign::AllLines, |r| r.0.grid_align;
-        "Composer": "HL Composer" => Composer::Paragraph, "HL Single" => Composer::SingleLine, |r| r.0.composer;
+        "Composer": "HL Composer" => (Composer::Paragraph, false), "HL Single Optyca" => (Composer::SingleLine, true), |r| (r.0.composer, r.0.world_ready);
         "Hyphenation": "true" => true, "false" => false, |r| r.0.hyphenate;
         "HyphenateWordsLongerThan": "5" => 5, "7" => 7, |r| r.0.hyph_min_word;
         "HyphenateAfterFirst": "2" => 2, "3" => 3, |r| r.0.hyph_after_first;
@@ -1016,7 +1018,7 @@ fn assert_fixture_items(d: &Document) {
 }
 
 /// Hand-written inset encodings, independent of the exporter's four-item list.
-fn inset_fixture(preference: &str, object_styles: &str) -> Document {
+fn inset_fixture_zip(preference: &str, object_styles: &str) -> Vec<u8> {
     let designmap = format!(
         r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
           <RootObjectStyleGroup Self="ro">{object_styles}</RootObjectStyleGroup>
@@ -1037,7 +1039,11 @@ fn inset_fixture(preference: &str, object_styles: &str) -> Document {
           </Spread>
         </idPkg:Spread>"#
     );
-    import_idml(&zip_files(&[("designmap.xml", &designmap), ("Spreads/Spread_s.xml", &spread)])).unwrap()
+    zip_files(&[("designmap.xml", &designmap), ("Spreads/Spread_s.xml", &spread)])
+}
+
+fn inset_fixture(preference: &str, object_styles: &str) -> Document {
+    import_idml(&inset_fixture_zip(preference, object_styles)).unwrap()
 }
 
 fn frame_inset(d: &Document) -> [f64; 4] {
@@ -1308,7 +1314,7 @@ fn round_trips_overridden_parent_items() {
 /// #2896: InDesign reads a page's `OverrideList` two ids at a time, the parent item and then the
 /// item that overrides it; a list of parent items alone crashed InDesign when it opened the file.
 /// Each overridden parent item is paired with its local copy on that page, and one whose
-/// override was deleted with an id nothing else in the package uses.
+/// override was deleted with n in the copy slot, as InDesign writes it.
 #[test]
 fn override_lists_pair_each_parent_item_with_its_override() {
     // Page 1 on a spread of its own, pages 2 and 3 facing.
@@ -1318,7 +1324,8 @@ fn override_lists_pair_each_parent_item_with_its_override() {
     let px = d.parents[ppi].pages[ppage].x;
     let parent = |d: &mut Document, y: f64| {
         let id = designcraft_doc::ItemId(d.alloc());
-        let item = designcraft_doc::Item::new(id, lid, Shape::Rectangle, shapes::rectangle(Rect::new(px + 40.0, y, px + 200.0, y + 60.0)));
+        let mut item = designcraft_doc::Item::new(id, lid, Shape::Rectangle, shapes::rectangle(Rect::new(px + 40.0, y, px + 200.0, y + 60.0)));
+        item.name = format!("parent-{y}");
         d.insert_item(SpreadRef::Parent(ppi), item.clone(), None).unwrap();
         item
     };
@@ -1333,6 +1340,7 @@ fn override_lists_pair_each_parent_item_with_its_override() {
         copy.id = designcraft_doc::ItemId(d.alloc());
         copy.xf = designcraft_geom::Affine::translate((d.spreads[si].pages[pi].x - px, 0.0)) * copy.xf;
         copy.overrides = Some(kept.id);
+        copy.name = format!("copy-{}", si + pi + 1);
         copies[si + pi] = format!("u{:x}", copy.id.0);
         d.insert_item(SpreadRef::Doc(si), copy, None).unwrap();
         std::sync::Arc::make_mut(&mut d.spreads[si]).pages[pi].overridden.push(kept.id);
@@ -1361,10 +1369,8 @@ fn override_lists_pair_each_parent_item_with_its_override() {
         let e = element(&spreads, copy).unwrap_or_else(|| panic!("page {page}: {copy} is an item on the spread"));
         assert!(e.contains(&format!("OverriddenPageItem=\"{}\"", list[0])), "page {page}: {e}");
     }
-    // The deleted override's id is used nowhere else in the package.
-    let all = zip_text(&bytes, "");
-    let orphan = &lists[0][3];
-    assert_eq!(all.matches(orphan.as_str()).count(), 1, "{orphan} appears only in the list");
+    // A deleted override uses InDesign's sentinel, not an unresolved copy id.
+    assert_eq!(lists[0][3], "n");
 
     // Read back, each page lists its parent items, as before.
     let back = import_idml(&bytes).unwrap();
@@ -1372,6 +1378,7 @@ fn override_lists_pair_each_parent_item_with_its_override() {
     assert_eq!(back.spreads[0].pages[0].overridden, ids);
     assert_eq!(back.spreads[1].pages[0].overridden, ids[..1]);
     assert_eq!(back.spreads[1].pages[1].overridden, ids[..1]);
+    assert_eq!(override_pairs::exported_pairs(&export_idml(&back)), override_pairs::exported_pairs(&bytes), "parent/copy pairs survive reallocation");
 }
 
 /// #2896: a copy inside a group is paired on the page under its own centre, not the group's, and a
@@ -1973,7 +1980,7 @@ fn round_trips_page_item_and_text_hyperlinks() {
         ("Plate", S::Text { story: sid, start: at, end: at + "the plate".len() }, D::Page(1)),
     ] {
         let id = d.alloc();
-        d.hyperlinks.push(Hyperlink { id, name: name.into(), source, dest });
+        d.hyperlinks.push(Hyperlink { id, name: name.into(), source, dest, visible: false });
     }
     d.check().unwrap();
 
@@ -2012,6 +2019,29 @@ fn round_trips_page_item_and_text_hyperlinks() {
     assert!(repeated.is_empty(), "no Self is written twice, but these are: {repeated:?}");
     assert_eq!(text.matches("<HyperlinkPageItemSource").count(), 3, "one per link on the frame: {text}");
     assert_eq!(text.matches("<HyperlinkPageDestination").count(), 1, "one for the page, not one per link to it: {text}");
+
+    // `Visible="true"` has InDesign draw a box round the link, and none of these links asked for one.
+    let tags: Vec<&str> = text.split("<Hyperlink ").skip(1).filter_map(|t| t.split('>').next()).collect();
+    assert!(!tags.is_empty() && tags.iter().all(|t| t.contains(r#"Visible="false""#)), "{tags:?}");
+}
+
+/// `Visible="true"` has InDesign draw a box round a link. A file's own choice is kept, and a
+/// link that never asked for the box does not get one.
+#[test]
+fn hyperlink_visibility_survives_the_round_trip() {
+    use designcraft_doc::{Hyperlink, HyperlinkDest as D, HyperlinkSource as S};
+    let mut d = Document::new(&NewDocument::default());
+    let photo = designcraft_doc::ItemId(d.alloc());
+    let frame = designcraft_doc::Item::new(photo, d.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(40.0, 40.0, 200.0, 120.0)));
+    d.insert_item(SpreadRef::Doc(0), frame, None).unwrap();
+    for (name, visible) in [("Boxed", true), ("Plain", false)] {
+        let id = d.alloc();
+        d.hyperlinks.push(Hyperlink { id, name: name.into(), source: S::Item { id: photo }, dest: D::Url("https://example.com".into()), visible });
+    }
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let mut got: Vec<(&str, bool)> = back.hyperlinks.iter().map(|h| (h.name.as_str(), h.visible)).collect();
+    got.sort_unstable();
+    assert_eq!(got, [("Boxed", true), ("Plain", false)]);
 }
 
 /// A link to an anchor whose text has been deleted names no element, so writing it put a
@@ -2033,7 +2063,7 @@ fn a_link_to_an_anchor_the_document_no_longer_has_is_not_written() {
     // An anchor id the document has never had, alongside a link that is fine.
     for (name, dest) in [("Dangling", D::Anchor(999_999)), ("Fine", D::Page(1))] {
         let id = d.alloc();
-        d.hyperlinks.push(Hyperlink { id, name: name.into(), source: S::Item { id: photo }, dest });
+        d.hyperlinks.push(Hyperlink { id, name: name.into(), source: S::Item { id: photo }, dest, visible: false });
     }
     assert!(d.find_anchor(999_999).is_none(), "the document really has no such anchor");
     d.check().unwrap();
@@ -2070,6 +2100,7 @@ fn a_hyperlink_across_a_paragraph_is_written_as_one_source_per_paragraph() {
         name: "Across".into(),
         source: S::Text { story: sid, start, end },
         dest: D::Url("https://example.com/".into()),
+        visible: false,
     });
     d.check().unwrap();
 
@@ -2181,6 +2212,34 @@ fn round_trips_index_references() {
     // on topics rather than in text, come back at the story start).
     assert_eq!(s.text.replace(designcraft_doc::INDEX_MARK, ""), "Kerning adjusts pairs.\nMore.");
     assert!(s.text.starts_with(&format!("{0}{0}Ke{0}rning", designcraft_doc::INDEX_MARK)), "{:?}", s.text);
+}
+
+/// A literal private-use character in a story's text is not one of our marks: read as one, it takes
+/// the entry of the real mark that follows it.
+#[test]
+fn literal_marker_characters_are_left_out_of_story_text() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), lid, "Alpha beta.", ParaFormat::default()).unwrap();
+    d.story_mut(sid).unwrap().insert_index_ref(6, designcraft_doc::IndexRef { topics: vec!["Beta".into()], ..Default::default() });
+    let clean = export_idml(&d);
+    let name = zip::ZipArchive::new(std::io::Cursor::new(&clean))
+        .unwrap()
+        .file_names()
+        .filter_map(|n| n.ok())
+        .find(|n| n.starts_with("Stories/"))
+        .unwrap()
+        .to_string();
+    let literal = rewrite_part(&clean, &name, |t| t.replace("Alpha ", "Al\u{E00D}ph\u{E00E}a "));
+    let want = import_idml_report(&clean, &|_| None).unwrap();
+    let got = import_idml_report(&literal, &|_| None).unwrap();
+    got.document.check().unwrap();
+    let story = |d: &Document| d.stories.values().next().unwrap().clone();
+    let (want_story, got_story) = (story(&want.document), story(&got.document));
+    assert_eq!(got_story.text, want_story.text);
+    assert_eq!(got_story.index_refs, want_story.index_refs);
+    assert!(got_story.objects.is_empty());
+    assert!(got.warnings.len() > want.warnings.len(), "{:?}", got.warnings);
 }
 
 #[test]
@@ -2451,6 +2510,80 @@ fn composers_import_by_kind_and_round_trip() {
         let got: Vec<_> = st.paras.iter().take(cases.len()).map(|p| p.para.composer).collect();
         assert_eq!(got, cases.iter().map(|(_, c)| Some(*c)).collect::<Vec<_>>());
     }
+}
+
+/// InDesign's Paragraph and Single-line Composers ("HL Composer", "HL Single") aren't World-Ready;
+/// the World-Ready ones end in "Optyca". Both come in and go back out.
+#[test]
+fn world_ready_composers_import_and_round_trip() {
+    let doc_with = |composer: &str| {
+        let story = format!(
+            r#"<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><Story Self="s1">
+      <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/[No paragraph style]" Composer="{composer}">
+        <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>text</Content></CharacterStyleRange>
+      </ParagraphStyleRange></Story></idPkg:Story>"#
+        );
+        import_idml(&fixture_with_story(&story)).unwrap()
+    };
+    let attrs = |doc: &Document| {
+        let st = doc.stories.values().find(|s| s.text.contains("text")).unwrap();
+        (st.paras[0].para.composer, st.paras[0].para.world_ready)
+    };
+    use designcraft_doc::Composer;
+    for (name, want) in [
+        ("HL Composer", (Composer::Paragraph, false)),
+        ("HL Single", (Composer::SingleLine, false)),
+        ("HL Composer Optyca", (Composer::Paragraph, true)),
+        ("HL Single Optyca", (Composer::SingleLine, true)),
+    ] {
+        let doc = doc_with(name);
+        assert_eq!(attrs(&doc), (Some(want.0), Some(want.1)), "{name}");
+        let back = import_idml(&export_idml(&doc)).unwrap();
+        assert_eq!(attrs(&back), (Some(want.0), Some(want.1)), "{name} round trip");
+    }
+}
+
+/// A Japanese composer with World-Ready off writes "HL Composer J", which reads back World-Ready:
+/// the Japanese composers are always World-Ready (`ParaProps::is_world_ready`), so the paragraph
+/// sets the same before and after the round trip.
+#[test]
+fn a_japanese_composer_round_trips_as_world_ready() {
+    use designcraft_doc::{Composer, ParaAttrs};
+    for composer in [Composer::Japanese, Composer::JapaneseSingleLine] {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let format =
+            ParaFormat { para: ParaAttrs { composer: Some(composer), world_ready: Some(false), ..Default::default() }, ..Default::default() };
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 100.0, 100.0), lid, "text", format).unwrap();
+        let props = |doc: &Document| {
+            let st = doc.stories.values().find(|s| s.text.contains("text")).unwrap();
+            doc.styles.resolve_para(&st.paras[0]).0
+        };
+        let before = props(&d);
+        let back = import_idml(&export_idml(&d)).unwrap();
+        let after = props(&back);
+        assert_eq!((after.composer, after.is_world_ready()), (before.composer, before.is_world_ready()), "{composer:?}");
+        assert!(after.is_world_ready());
+    }
+}
+
+/// A paragraph that only turns World-Ready off keeps its style's composer: the one Composer name
+/// it writes takes the composer from the style.
+#[test]
+fn world_ready_alone_keeps_the_styles_composer() {
+    use designcraft_doc::{Composer, ParaAttrs, ParagraphStyle};
+    let mut d = Document::new(&NewDocument::default());
+    let para = ParaAttrs { composer: Some(Composer::SingleLine), ..Default::default() };
+    let style = ParagraphStyle { name: "Single".into(), based_on: None, next_style: None, para, chars: Default::default(), shortcut: String::new() };
+    d.styles_mut().paragraph.push(style);
+    let lid = d.default_layer();
+    let format = ParaFormat { style: "Single".into(), para: ParaAttrs { world_ready: Some(false), ..Default::default() }, ..Default::default() };
+    d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 100.0, 100.0), lid, "text", format).unwrap();
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let st = back.stories.values().find(|s| s.text.contains("text")).unwrap();
+    let style = back.styles.resolve_para_style(&st.paras[0].style).0;
+    let para = &st.paras[0].para;
+    assert_eq!((para.composer.unwrap_or(style.composer), para.world_ready.unwrap_or(style.world_ready)), (Composer::SingleLine, false));
 }
 
 #[test]
@@ -2797,6 +2930,38 @@ fn drop_caps_import_and_round_trip() {
     assert_eq!(st.para.nested_styles, Some(vec![designcraft_doc::NestedStyle::drop_cap("Strong")]));
 }
 
+/// InDesign stores a paragraph style's line styles as `AllLineStyles` (each item with a `RepeatLast`,
+/// -1 for a style and the number of styles for a Repeat entry), not the `AllNestedLineStyles` the
+/// model reads: they are read from there, a Repeat entry is left out, and the export writes them back
+/// under InDesign's name.
+#[test]
+fn line_styles_are_read_and_written_under_indesigns_name() {
+    let lines = r#"<ParagraphStyle Self="ParagraphStyle/Lines" Name="Lines">
+        <Properties><AllLineStyles type="list">
+          <ListItem type="record"><AppliedCharacterStyle type="object">CharacterStyle/Strong</AppliedCharacterStyle><LineCount type="long">2</LineCount><RepeatLast type="long">-1</RepeatLast></ListItem>
+          <ListItem type="record"><AppliedCharacterStyle type="object">CharacterStyle/$ID/[No character style]</AppliedCharacterStyle><LineCount type="long">1</LineCount><RepeatLast type="long">1</RepeatLast></ListItem>
+        </AllLineStyles></Properties>
+      </ParagraphStyle>
+    </RootParagraphStyleGroup>"#;
+    let styles = STYLES.replace("</RootParagraphStyleGroup>", lines);
+    let bytes = zip_files(&[
+        ("designmap.xml", DESIGNMAP),
+        ("Resources/Graphic.xml", GRAPHIC),
+        ("Resources/Styles.xml", &styles),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+    ]);
+    let d = import_idml_with(&bytes, &|_| None).unwrap();
+    let want = Some(vec![designcraft_doc::NestedLineStyle { style: "Strong".into(), lines: 2 }]);
+    assert_eq!(d.styles.para("Lines").unwrap().para.nested_line_styles, want);
+    let out = export_idml(&d);
+    let xml = zip_text(&out, "Resources/Styles.xml");
+    assert!(xml.contains("<AllLineStyles") && xml.contains("RepeatLast"), "{xml}");
+    assert!(!xml.contains("AllNestedLineStyles"), "{xml}");
+    assert_eq!(import_idml(&out).unwrap().styles.para("Lines").unwrap().para.nested_line_styles, want);
+}
+
 /// IDML styles and stories with an `Opener` style whose drop cap style is `Strong`, plus `styles`
 /// (more paragraph styles) and `paras` (the story's paragraph ranges). `WORDS` in them stands for
 /// a nested style list of `Strong` through 1 word.
@@ -2831,6 +2996,44 @@ fn drop_cap_fixture(styles: &str, paras: &str) -> Vec<u8> {
         ("Spreads/Spread_sp1.xml", SPREAD),
         ("Stories/Story_s1.xml", &story),
     ])
+}
+
+/// Nested styles through an em or en space keep their delimiter (#3735). InDesign names them
+/// `EmSpace` and `EnSpace`; the reader knew only `EmSpaces` and `EnSpaces`, so a running header
+/// styled through the em space after its title was styled word by word instead.
+#[test]
+fn nested_styles_through_an_em_or_en_space_keep_their_delimiter() {
+    use designcraft_doc::{NestedStyle, NestedUntil};
+    let entry = |delim: &str| {
+        format!(
+            r#"<ListItem type="record"><AppliedCharacterStyle type="object">CharacterStyle/Strong</AppliedCharacterStyle><Delimiter type="enumeration">{delim}</Delimiter><Repetition type="long">1</Repetition><Inclusive type="boolean">true</Inclusive></ListItem>"#
+        )
+    };
+    let list = |delims: &[&str]| format!(r#"<AllNestedStyles type="list">{}</AllNestedStyles>"#, delims.iter().map(|d| entry(d)).collect::<String>());
+    // The singular is InDesign's; the plural is what DesignCraft wrote before.
+    let styles = format!(
+        r#"<ParagraphStyle Self="ParagraphStyle/Folio" Name="Folio"><Properties>{}</Properties></ParagraphStyle>
+    <ParagraphStyle Self="ParagraphStyle/Older" Name="Older"><Properties>{}</Properties></ParagraphStyle>"#,
+        list(&["EmSpace", "EnSpace"]),
+        list(&["EmSpaces", "EnSpaces"])
+    );
+    let paras = r#"<ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Folio">
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Title</Content></CharacterStyleRange>
+    </ParagraphStyleRange>"#;
+    let through = |until: NestedUntil| NestedStyle { style: "Strong".into(), through: true, count: 1, until };
+    let expected = Some(vec![through(NestedUntil::EmSpace), through(NestedUntil::EnSpace)]);
+    let d = import_idml_with(&drop_cap_fixture(&styles, paras), &|_| None).unwrap();
+    let nested = |d: &Document, name: &str| d.styles.para(name).unwrap().para.nested_styles.clone();
+    assert_eq!(nested(&d, "Folio"), expected, "not one word each");
+    assert_eq!(nested(&d, "Older"), expected);
+    // Written back under InDesign's names.
+    let bytes = export_idml(&d);
+    let xml = zip_text(&bytes, "Resources/Styles.xml");
+    for delim in ["EmSpace", "EnSpace"] {
+        assert!(xml.contains(&format!(r#"<Delimiter type="enumeration">{delim}</Delimiter>"#)), "{delim}");
+    }
+    assert!(!xml.contains("EmSpaces") && !xml.contains("EnSpaces"));
+    assert_eq!(nested(&import_idml(&bytes).unwrap(), "Folio"), expected);
 }
 
 /// A nested style list replaces the inherited one, drop cap style entry included: a style or
@@ -3806,6 +4009,161 @@ fn list_numbering_format_expression_and_bullet_import_and_round_trip() {
     check(&import_idml(&export_idml(&d)).unwrap());
 }
 
+/// A bullet InDesign stores as a glyph of a symbol font (`GlyphWithFont`, a Webdings arrow) is
+/// the character that draws that glyph; without the font it is not left as `•` in a font that
+/// has no `•`, an empty box (#2620).
+#[test]
+fn glyph_with_font_bullet_maps_to_its_character_or_falls_back_to_the_text_font() {
+    let styles = STYLES.replace(
+        "    </ParagraphStyleGroup>",
+        r#"      <ParagraphStyle Self="ParagraphStyle/Arrow" Name="Arrow" BulletsAndNumberingListType="BulletList">
+        <Properties>
+          <BulletChar BulletCharacterType="GlyphWithFont" BulletCharacterValue="23"/>
+          <BulletsFont type="string">$ID/Webdings</BulletsFont>
+          <BulletsFontStyle type="string">Regular</BulletsFontStyle>
+        </Properties>
+      </ParagraphStyle>
+      <ParagraphStyle Self="ParagraphStyle/Arrow2" Name="Arrow2">
+        <Properties>
+          <BasedOn type="object">ParagraphStyle/Arrow</BasedOn>
+          <BulletChar BulletCharacterType="GlyphWithFont" BulletCharacterValue="24"/>
+        </Properties>
+      </ParagraphStyle>
+      <ParagraphStyle Self="ParagraphStyle/Arrow3" Name="Arrow3">
+        <Properties>
+          <BasedOn type="object">ParagraphStyle/Arrow</BasedOn>
+          <BulletsFont type="string">Arial</BulletsFont>
+        </Properties>
+      </ParagraphStyle>
+    </ParagraphStyleGroup>"#,
+    );
+    let bytes = zip_files(&[
+        ("designmap.xml", DESIGNMAP),
+        ("Resources/Graphic.xml", GRAPHIC),
+        ("Resources/Styles.xml", &styles),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+        ("Stories/Story_s1.xml", STORY),
+    ]);
+    let bullet = |d: &Document, name: &str| {
+        let (p, _) = d.styles.resolve_para_style(name);
+        (p.bullet_char, p.bullet_font, p.bullet_font_style)
+    };
+    let webdings = |c: &str| (c.to_string(), "Webdings".to_string(), "Regular".to_string());
+
+    // Webdings available: glyph 23 is drawn by `4`. The base names it as InDesign can, with
+    // its `$ID/` prefix, which Arrow2 inherits.
+    let asked = std::cell::RefCell::new(Vec::new());
+    let fonts = |family: &str, style: &str, gid: u32| {
+        asked.borrow_mut().push((family.to_string(), style.to_string(), gid));
+        match (family, gid) {
+            ("Webdings", 23) => Some('4'),
+            ("Webdings", 24) => Some('5'),
+            ("Arial", 23) => Some('x'),
+            _ => None,
+        }
+    };
+    let r = crate::import_idml_report_with_fonts(&bytes, &|_| None, &std::collections::HashMap::new(), &fonts).unwrap();
+    assert_eq!(bullet(&r.document, "Arrow"), webdings("4"));
+    // A style that names no bullet font inherits the font; its own glyph is drawn in it.
+    assert_eq!(bullet(&r.document, "Arrow2"), webdings("5"));
+    // A style that names a bullet font but no bullet character inherits the glyph, and InDesign
+    // draws that glyph in the font this style names.
+    assert_eq!(bullet(&r.document, "Arrow3"), ("x".to_string(), "Arial".to_string(), "Regular".to_string()));
+    assert_eq!(
+        asked.borrow().as_slice(),
+        [
+            ("Webdings".to_string(), "Regular".to_string(), 23),
+            ("Webdings".to_string(), "Regular".to_string(), 24),
+            ("Arial".to_string(), "Regular".to_string(), 23)
+        ],
+        "each glyph is asked once"
+    );
+    assert!(!r.warnings.iter().any(|w| w.contains("bullet")), "{:?}", r.warnings);
+
+    // No font of the file is available: `•` in the text font, and the report says so once.
+    let r = import_idml_report(&bytes, &|_| None).unwrap();
+    let text_font = ("\u{2022}".to_string(), String::new(), String::new());
+    assert_eq!(bullet(&r.document, "Arrow"), text_font);
+    assert_eq!(bullet(&r.document, "Arrow2"), text_font);
+    assert_eq!(bullet(&r.document, "Arrow3"), text_font);
+    let warned: Vec<&String> = r.warnings.iter().filter(|w| w.contains("bullet glyph 23 of Webdings Regular")).collect();
+    assert_eq!(warned.len(), 1, "{:?}", r.warnings);
+    let warned: Vec<&String> = r.warnings.iter().filter(|w| w.contains("bullet glyph 23 of Arial Regular")).collect();
+    assert_eq!(warned.len(), 1, "{:?}", r.warnings);
+
+    // Only the derived style's glyph is found: the base style falls back to the text font, but
+    // the derived one is drawn in the font its glyph was found in.
+    let only_second = |_: &str, _: &str, gid: u32| (gid == 24).then_some('5');
+    let r = crate::import_idml_report_with_fonts(&bytes, &|_| None, &std::collections::HashMap::new(), &only_second).unwrap();
+    assert_eq!(bullet(&r.document, "Arrow"), text_font);
+    assert_eq!(bullet(&r.document, "Arrow2"), webdings("5"));
+    assert_eq!(bullet(&r.document, "Arrow3"), text_font);
+}
+
+/// A style based on a glyph bullet whose own bullet is Unicode keeps the bullet font it inherits,
+/// even when the base's glyph can't be read and the base falls back to the text font. A glyph
+/// bullet whose font is the text font (`$ID/`) becomes `•` with a warning, not the base's
+/// character in the text font. The warnings are also kept per style (#2620).
+#[test]
+fn styles_based_on_a_glyph_bullet_keep_their_own_bullet_and_font() {
+    let styles = STYLES.replace(
+        "    </ParagraphStyleGroup>",
+        r#"      <ParagraphStyle Self="ParagraphStyle/Arrow" Name="Arrow" BulletsAndNumberingListType="BulletList">
+        <Properties>
+          <BulletChar BulletCharacterType="GlyphWithFont" BulletCharacterValue="23"/>
+          <BulletsFont type="string">Webdings</BulletsFont>
+          <BulletsFontStyle type="string">Regular</BulletsFontStyle>
+        </Properties>
+      </ParagraphStyle>
+      <ParagraphStyle Self="ParagraphStyle/Dingbat" Name="Dingbat">
+        <Properties>
+          <BasedOn type="object">ParagraphStyle/Arrow</BasedOn>
+          <BulletChar BulletCharacterType="UnicodeOnly" BulletCharacterValue="56"/>
+        </Properties>
+      </ParagraphStyle>
+      <ParagraphStyle Self="ParagraphStyle/Plain" Name="Plain">
+        <Properties>
+          <BasedOn type="object">ParagraphStyle/Arrow</BasedOn>
+          <BulletChar BulletCharacterType="GlyphWithFont" BulletCharacterValue="24"/>
+          <BulletsFont type="string">$ID/</BulletsFont>
+        </Properties>
+      </ParagraphStyle>
+    </ParagraphStyleGroup>"#,
+    );
+    let bytes = zip_files(&[
+        ("designmap.xml", DESIGNMAP),
+        ("Resources/Graphic.xml", GRAPHIC),
+        ("Resources/Styles.xml", &styles),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+        ("Stories/Story_s1.xml", STORY),
+    ]);
+    let bullet = |d: &Document, name: &str| {
+        let (p, _) = d.styles.resolve_para_style(name);
+        (p.bullet_char, p.bullet_font, p.bullet_font_style)
+    };
+    let text_font = ("\u{2022}".to_string(), String::new(), String::new());
+    let dingbat = ("8".to_string(), "Webdings".to_string(), "Regular".to_string());
+
+    // Webdings available: the base resolves, the Unicode bullet is drawn in Webdings, and the
+    // glyph whose font is the text font is not the base's `4`.
+    let fonts = |family: &str, _: &str, gid: u32| (family == "Webdings" && gid == 23).then_some('4');
+    let r = crate::import_idml_report_with_fonts(&bytes, &|_| None, &std::collections::HashMap::new(), &fonts).unwrap();
+    assert_eq!(bullet(&r.document, "Dingbat"), dingbat);
+    assert_eq!(bullet(&r.document, "Plain"), text_font);
+    assert!(r.warnings.iter().any(|w| w.contains("bullet glyph 24")), "{:?}", r.warnings);
+    assert!(r.style_warnings.contains_key("Plain") && !r.style_warnings.contains_key("Arrow"), "{:?}", r.style_warnings);
+
+    // No fonts: the base falls back to the text font, the Unicode bullet based on it does not.
+    let r = import_idml_report(&bytes, &|_| None).unwrap();
+    assert_eq!(bullet(&r.document, "Arrow"), text_font);
+    assert_eq!(bullet(&r.document, "Dingbat"), dingbat);
+    assert!(r.style_warnings.contains_key("Arrow") && !r.style_warnings.contains_key("Dingbat"), "{:?}", r.style_warnings);
+}
+
 /// The items of a group, and those pasted into a frame, carry no ItemLayer in IDML: they sit on
 /// the group's or the frame's layer, not on the front layer (which may be hidden or locked and
 /// took their wrap and editing with it).
@@ -4253,6 +4611,129 @@ fn em_box_first_baseline_offset_round_trips() {
     assert_eq!(first(&unknown), FirstBaseline::Ascent);
 }
 
+/// The fixture with Object Export Options on its graphic frame (before its image) and its oval,
+/// written the way InDesign writes them: every option, `$ID/` for an empty string, and a
+/// `Properties` child.
+fn export_options_fixture(graphic: &str, oval: &str) -> Vec<u8> {
+    let options = |attrs: &str| {
+        format!(
+            r#"<ObjectExportOption {attrs} ActualTextSourceType="SourceXMLStructure" CustomActualText="$ID/" ImageConversionType="JPEG" ImageAlignment="AlignLeft" UseImagePageBreak="false" EpubType="$ID/"><Properties><AltMetadataProperty NamespacePrefix="$ID/" PropertyPath="$ID/"/></Properties></ObjectExportOption>"#
+        )
+    };
+    let oval_tag = r#"<Oval Self="o" ItemTransform="1 0 0 1 0 0" FillColor="Gradient/Fade" StrokeWeight="2" StrokeColor="Color/Brand">"#;
+    let spread = SPREAD
+        .replace(r#"<Image Self="im""#, &format!(r#"{}<Image Self="im""#, options(graphic)))
+        .replace(oval_tag, &format!("{oval_tag}{}", options(oval)));
+    assert!(spread.matches("ObjectExportOption ").count() == 2);
+    zip_files(&[
+        ("designmap.xml", DESIGNMAP),
+        ("Resources/Graphic.xml", GRAPHIC),
+        ("Resources/Styles.xml", STYLES),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", &spread),
+        ("Stories/Story_s1.xml", STORY),
+    ])
+}
+
+/// Each item's alt text and whether it is decorative (an artifact).
+fn alt_texts(d: &Document) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    fn walk<'a>(items: impl IntoIterator<Item = &'a std::sync::Arc<designcraft_doc::Item>>, out: &mut Vec<(String, bool)>) {
+        for it in items {
+            out.push((it.alt_text.clone(), it.export_options.artifact));
+            if let designcraft_doc::Content::Group { items } = &it.content {
+                walk(items, out);
+            }
+        }
+    }
+    for sp in &d.spreads {
+        walk(&sp.items, &mut out);
+    }
+    out
+}
+
+/// Alt text typed in InDesign, and a decorative image, come in from IDML and go back out (#2974).
+#[test]
+fn alt_text_and_decorative_images_round_trip_through_idml() {
+    let bytes = export_options_fixture(
+        r#"AltTextSourceType="SourceCustom" CustomAltText="Drawing of a gnome &amp; a page." ApplyTagType="TagFromStructure""#,
+        r#"AltTextSourceType="SourceDecorativeImage" CustomAltText="$ID/" ApplyTagType="TagArtifact""#,
+    );
+    let r = import_idml_report(&bytes, &|_| None).unwrap();
+    assert!(r.warnings.iter().all(|w| !w.contains("alt text")), "{:?}", r.warnings);
+    let d = r.document;
+    let mut got = alt_texts(&d);
+    got.retain(|(t, a)| !t.is_empty() || *a);
+    got.sort();
+    assert_eq!(got, [(String::new(), true), ("Drawing of a gnome & a page.".to_string(), false)]);
+    let mut back = alt_texts(&import_idml(&export_idml(&d)).unwrap());
+    back.retain(|(t, a)| !t.is_empty() || *a);
+    back.sort();
+    assert_eq!(back, got);
+}
+
+/// InDesign's empty string (`$ID/`) is no alt text, and the default source (XML structure) gives
+/// none; alt text InDesign takes from an image's metadata isn't read, and a warning says so.
+#[test]
+fn alt_text_idml_never_reads_id_slash_and_warns_for_metadata() {
+    let bytes = export_options_fixture(
+        r#"AltTextSourceType="SourceCustom" CustomAltText="$ID/" ApplyTagType="TagFromStructure""#,
+        r#"AltTextSourceType="SourceXMPDescription" CustomAltText="stale" ApplyTagType="TagFromStructure""#,
+    );
+    let r = import_idml_report(&bytes, &|_| None).unwrap();
+    assert!(alt_texts(&r.document).iter().all(|(t, a)| t.is_empty() && !a), "{:?}", alt_texts(&r.document));
+    let warned: Vec<_> = r.warnings.iter().filter(|w| w.contains("alt text")).collect();
+    assert_eq!(warned.len(), 1, "{:?}", r.warnings);
+    assert!(warned[0].contains("SourceXMPDescription"), "{warned:?}");
+    let structure = export_options_fixture(r#"AltTextSourceType="SourceXMLStructure" CustomAltText="$ID/""#, r#"CustomAltText="$ID/""#);
+    let r = import_idml_report(&structure, &|_| None).unwrap();
+    assert!(r.warnings.iter().all(|w| !w.contains("alt text")), "{:?}", r.warnings);
+}
+
+/// An image anchored in text keeps its alt text through IDML too.
+#[test]
+fn an_anchored_image_keeps_its_alt_text_through_idml() {
+    let story = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="16.0">
+  <Story Self="s1">
+    <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">
+        <Content>See </Content>
+        <Rectangle Self="inl" ItemTransform="1 0 0 1 0 0">
+          <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+            <PathPointType Anchor="0 0"/><PathPointType Anchor="0 10"/><PathPointType Anchor="10 10"/><PathPointType Anchor="10 0"/>
+          </PathPointArray></GeometryPathType></PathGeometry></Properties>
+          <AnchoredObjectSetting AnchoredPosition="InlinePosition"/>
+          <ObjectExportOption AltTextSourceType="SourceCustom" CustomAltText="A small map" ApplyTagType="TagFromStructure"/>
+        </Rectangle>
+        <Content> here.</Content>
+      </CharacterStyleRange>
+    </ParagraphStyleRange>
+  </Story>
+</idPkg:Story>"#;
+    let alt = |d: &Document| -> Vec<String> { d.stories.values().flat_map(|s| s.objects.iter().map(|o| o.item.alt_text.clone())).collect() };
+    let d = import_idml(&fixture_with_story(story)).unwrap();
+    assert_eq!(alt(&d), ["A small map"]);
+    assert_eq!(alt(&import_idml(&export_idml(&d)).unwrap()), ["A small map"]);
+}
+
+/// A document without alt text or decorative items is written without Object Export Options, as
+/// before; one with them gets InDesign's form.
+#[test]
+fn object_export_options_are_written_only_where_set() {
+    let d = import_idml(&fixture()).unwrap();
+    assert!(!zip_text(&export_idml(&d), "Spreads/").contains("ObjectExportOption"));
+    let mut d = d;
+    let id = d.spreads[0].items.iter().find(|i| i.graphic().is_some()).unwrap().id;
+    d.item_mut(id).unwrap().alt_text = "A harbour".into();
+    let spread = zip_text(&export_idml(&d), "Spreads/");
+    assert!(
+        spread.contains(r#"<ObjectExportOption AltTextSourceType="SourceCustom" CustomAltText="A harbour" ApplyTagType="TagFromStructure"/>"#),
+        "{spread}"
+    );
+}
+
 #[test]
 fn imports_and_round_trips_text_wrap_side_and_contour_type() {
     let wrap = r#"<TextWrapPreference TextWrapMode="Contour" TextWrapSide="LeftSide"><ContourOption ContourType="BoundingBox" IncludeInsideEdges="false"/></TextWrapPreference><Image Self="im""#;
@@ -4283,7 +4764,7 @@ fn imports_and_round_trips_text_wrap_side_and_contour_type() {
     assert_eq!((w.side, w.contour), (designcraft_doc::WrapSide::AwayFromSpine, designcraft_doc::ContourType::DetectEdges));
 }
 
-fn feather_fixture(transparency: &str) -> Document {
+fn feather_fixture_zip(transparency: &str) -> Vec<u8> {
     let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
           <idPkg:Spread src="Spreads/Spread_s.xml"/>
         </Document>"#;
@@ -4308,7 +4789,11 @@ fn feather_fixture(transparency: &str) -> Document {
         rect("a", transparency),
         rect("b", "")
     );
-    import_idml(&zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", &spread)])).unwrap()
+    zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", &spread)])
+}
+
+fn feather_fixture(transparency: &str) -> Document {
+    import_idml(&feather_fixture_zip(transparency)).unwrap()
 }
 
 #[test]
@@ -4371,6 +4856,280 @@ fn gradient_and_directional_feathers_round_trip() {
     let back = import_idml(&export_idml(&d)).unwrap();
     let effects: Vec<_> = back.spreads[0].items.iter().map(|i| i.effects.clone()).collect();
     assert_eq!(effects, [linear, radial, designcraft_doc::Effects::default()]);
+}
+
+#[test]
+fn drop_shadow_without_blend_mode_keeps_normal_for_legacy_exports_and_multiply_for_indesign() {
+    use designcraft_color::BlendMode;
+    use designcraft_doc::{DropShadow, Effects, Item, ItemId, ObjectStyle};
+    use std::io::Read;
+
+    // 1. Legacy DesignCraft export: real export_idml package with DropShadowSetting/@BlendMode
+    // stripped (as earlier DesignCraft versions wrote it, with DesignCraft's metadata.xml lacking
+    // xmp:CreatorTool). Reopening must keep Normal so existing documents do not change appearance.
+    let mut doc = Document::new(&NewDocument::default());
+    let lid = doc.default_layer();
+    let shadow = Effects { drop_shadow: DropShadow { on: true, size: 6.0, ..Default::default() }, ..Default::default() };
+    doc.styles_mut().object.push(ObjectStyle { name: "LegacyShadow".into(), effects: Some(shadow.clone()), ..Default::default() });
+    let mut it = Item::new(ItemId(doc.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(20.0, 20.0, 120.0, 100.0)));
+    it.effects = shadow;
+    doc.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    let exported = export_idml(&doc);
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&exported)).unwrap();
+    let mut stripped_parts: Vec<(String, String)> = Vec::new();
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).unwrap();
+        let name = f.name().unwrap().into_owned();
+        if name == "mimetype" {
+            continue;
+        }
+        let mut text = String::new();
+        f.read_to_string(&mut text).unwrap();
+        let text = text.replace(r#" BlendMode="Multiply""#, "").replace(r#" BlendMode="Normal""#, "");
+        stripped_parts.push((name, text));
+    }
+    let refs: Vec<(&str, &str)> = stripped_parts.iter().map(|(n, c)| (n.as_str(), c.as_str())).collect();
+    let legacy = import_idml(&zip_files(&refs)).unwrap();
+    assert_eq!(legacy.spreads[0].items[0].effects.drop_shadow.mode, BlendMode::Normal, "legacy DesignCraft item drop shadow stays Normal");
+    let legacy_style = legacy.styles.object.iter().find(|s| s.name == "LegacyShadow").unwrap().effects.as_ref().unwrap();
+    assert_eq!(legacy_style.drop_shadow.mode, BlendMode::Normal, "legacy DesignCraft style drop shadow stays Normal");
+    // Re-saving makes Normal explicit and keeps it on reopen.
+    let legacy_reopened = import_idml(&export_idml(&legacy)).unwrap();
+    assert_eq!(legacy_reopened.spreads[0].items[0].effects.drop_shadow.mode, BlendMode::Normal);
+
+    // 2. InDesign file omitting DropShadowSetting/@BlendMode (both element and attribute forms of
+    // xmp:CreatorTool): defaults to Multiply on items and object styles, while explicit Normal is
+    // still honored and Multiply survives re-export + reopen.
+    let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+          <idPkg:Styles src="Resources/Styles.xml"/>
+          <idPkg:Spread src="Spreads/Spread_s.xml"/>
+        </Document>"#;
+    let styles = r#"<idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+          <RootObjectStyleGroup Self="ro">
+            <ObjectStyle Self="ObjectStyle/InDesignShadow" Name="InDesignShadow">
+              <TransparencySetting><DropShadowSetting Mode="Drop" Size="4"/></TransparencySetting>
+              <ObjectStyleObjectEffectsCategorySettings EnableDropShadow="true"/>
+            </ObjectStyle>
+          </RootObjectStyleGroup>
+        </idPkg:Styles>"#;
+    let spread = r#"<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+          <Spread Self="s">
+            <Page Self="p" GeometricBounds="0 0 200 200" ItemTransform="1 0 0 1 0 0"/>
+            <Rectangle Self="a" ItemTransform="1 0 0 1 0 0">
+              <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+                <PathPointType Anchor="0 0"/><PathPointType Anchor="0 100"/>
+                <PathPointType Anchor="100 100"/><PathPointType Anchor="100 0"/>
+              </PathPointArray></GeometryPathType></PathGeometry></Properties>
+              <TransparencySetting><DropShadowSetting Mode="Drop" Size="4"/></TransparencySetting>
+            </Rectangle>
+            <Rectangle Self="b" ItemTransform="1 0 0 1 0 0">
+              <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+                <PathPointType Anchor="0 0"/><PathPointType Anchor="0 100"/>
+                <PathPointType Anchor="100 100"/><PathPointType Anchor="100 0"/>
+              </PathPointArray></GeometryPathType></PathGeometry></Properties>
+              <TransparencySetting><DropShadowSetting Mode="Drop" Size="4" BlendMode="Normal"/></TransparencySetting>
+            </Rectangle>
+          </Spread>
+        </idPkg:Spread>"#;
+    for xmp in [
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"><xmp:CreatorTool>Adobe InDesign 20.5 (Macintosh)</xmp:CreatorTool></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreatorTool="Adobe InDesign 20.5 (Windows)"/></rdf:RDF></x:xmpmeta>"#,
+    ] {
+        let indd = import_idml(&zip_files(&[
+            ("designmap.xml", designmap),
+            ("META-INF/metadata.xml", xmp),
+            ("Resources/Styles.xml", styles),
+            ("Spreads/Spread_s.xml", spread),
+        ]))
+        .unwrap();
+        assert_eq!(indd.spreads[0].items[0].effects.drop_shadow.mode, BlendMode::Multiply, "InDesign omits its default Multiply");
+        assert_eq!(indd.spreads[0].items[1].effects.drop_shadow.mode, BlendMode::Normal, "explicit Normal overrides InDesign default");
+        let style = indd.styles.object.iter().find(|s| s.name == "InDesignShadow").unwrap().effects.as_ref().unwrap();
+        assert_eq!(style.drop_shadow.mode, BlendMode::Multiply, "InDesign object style omits its default Multiply");
+        let reopened = import_idml(&export_idml(&indd)).unwrap();
+        assert_eq!(reopened.spreads[0].items[0].effects.drop_shadow.mode, BlendMode::Multiply);
+        assert_eq!(reopened.spreads[0].items[1].effects.drop_shadow.mode, BlendMode::Normal);
+    }
+}
+
+#[test]
+fn imports_shadows_glows_bevel_and_satin_with_indesign_defaults() {
+    // Each setting as InDesign writes it: only the values that differ from its defaults.
+    let d = feather_fixture(
+        r#"<TransparencySetting>
+             <InnerShadowSetting Applied="true" Size="8" Distance="7"/>
+             <OuterGlowSetting Applied="true" EffectColor="n" Spread="43" Size="22.677"/>
+             <InnerGlowSetting Applied="true" Size="15" Spread="25" Source="CenterSourced"/>
+             <BevelAndEmbossSetting Applied="true" Size="10"/>
+             <SatinSetting Applied="true" Size="15"/>
+           </TransparencySetting>"#,
+    );
+    let fx = &d.spreads[0].items[0].effects;
+    let def = designcraft_doc::Effects::default();
+    assert!(fx.inner_shadow.on && fx.outer_glow.on && fx.inner_glow.on && fx.bevel.on && fx.satin.on, "{fx:?}");
+    assert!(fx.outer_glow.size > def.outer_glow.size && fx.outer_glow.spread > def.outer_glow.spread, "{:?}", fx.outer_glow);
+    assert_eq!(fx.outer_glow.color, def.outer_glow.color);
+    assert_eq!(fx.inner_glow.choke, 25.0);
+    assert!(fx.inner_glow.center);
+    assert!(fx.inner_shadow.size > def.inner_shadow.size && fx.satin.size > def.satin.size && fx.bevel.size > def.bevel.size);
+    // What the file leaves out takes the defaults.
+    assert_eq!((fx.inner_shadow.mode, fx.outer_glow.mode, &fx.satin.color), (def.inner_shadow.mode, def.outer_glow.mode, &def.satin.color));
+    assert_eq!(d.spreads[0].items[1].effects, def);
+
+    let off =
+        feather_fixture(r#"<TransparencySetting><SatinSetting Applied="false" Size="15"/><OuterGlowSetting Applied="false"/></TransparencySetting>"#);
+    assert_eq!(off.spreads[0].items[0].effects, def);
+
+    let rep = import_idml_report(
+        &feather_fixture_zip(r#"<TransparencySetting><BevelAndEmbossSetting Applied="true" Style="Emboss" Size="10"/></TransparencySetting>"#),
+        &|_| None,
+    )
+    .unwrap();
+    assert!(rep.document.spreads[0].items[0].effects.bevel.on);
+    assert!(rep.warnings.iter().any(|w| w.contains("Emboss") && w.contains("Bevel")), "{:?}", rep.warnings);
+
+    // A satin blend mode or outer glow technique the model can't keep is reported, not dropped silently.
+    let warnings = |satin: &str, glow: &str| {
+        let t = format!(
+            r#"<TransparencySetting><OuterGlowSetting Applied="true" Technique="{glow}"/><SatinSetting Applied="true" BlendMode="{satin}"/></TransparencySetting>"#
+        );
+        let rep = import_idml_report(&feather_fixture_zip(&t), &|_| None).unwrap();
+        let fx = &rep.document.spreads[0].items[0].effects;
+        assert!(fx.outer_glow.on && fx.satin.on, "{fx:?}");
+        rep.warnings
+    };
+    let w = warnings("Screen", "Precise");
+    assert!(w.iter().any(|w| w.contains("Satin") && w.contains("Screen")), "{w:?}");
+    assert!(w.iter().any(|w| w.contains("Outer Glow") && w.contains("Precise")), "{w:?}");
+    let w = warnings("Multiply", "Softer");
+    assert!(!w.iter().any(|w| w.contains("Satin") || w.contains("Outer Glow")), "{w:?}");
+
+    // Non-default Bevel highlight/shadow blend modes and nonzero Soften warn; defaults do not.
+    let bevel_warnings = |hi: &str, sh: &str, soften: &str| {
+        let t = format!(
+            r#"<TransparencySetting><BevelAndEmbossSetting Applied="true" Style="InnerBevel" HighlightBlendMode="{hi}" ShadowBlendMode="{sh}" Soften="{soften}"/></TransparencySetting>"#
+        );
+        let rep = import_idml_report(&feather_fixture_zip(&t), &|_| None).unwrap();
+        assert!(rep.document.spreads[0].items[0].effects.bevel.on);
+        rep.warnings
+    };
+    let w = bevel_warnings("Multiply", "Screen", "4");
+    assert!(w.iter().any(|w| w.contains("Bevel") && w.contains("highlight") && w.contains("Multiply")), "{w:?}");
+    assert!(w.iter().any(|w| w.contains("Bevel") && w.contains("shadow") && w.contains("Screen")), "{w:?}");
+    assert!(w.iter().any(|w| w.contains("Bevel") && w.contains("soften")), "{w:?}");
+    let w = bevel_warnings("Screen", "Multiply", "0");
+    assert!(!w.iter().any(|w| w.contains("Bevel")), "{w:?}");
+}
+
+#[test]
+fn shadows_glows_bevel_and_satin_round_trip() {
+    use designcraft_doc::{Bevel, GlowTechnique, InnerGlow, InnerShadow, Item, ItemId, OuterGlow, Satin};
+    let mut d = Document::new(&NewDocument::default());
+    d.settings.global_light = 45.0;
+    let lid = d.default_layer();
+    let effects = designcraft_doc::Effects {
+        inner_shadow: InnerShadow { on: true, distance: 3.0, size: 8.0, choke: 20.0, angle: 120.0, global_light: true, ..Default::default() },
+        outer_glow: OuterGlow { on: true, size: 22.5, spread: 43.0, opacity: 0.5, ..Default::default() },
+        inner_glow: InnerGlow { on: true, size: 15.0, choke: 25.0, center: true, technique: GlowTechnique::Precise, ..Default::default() },
+        bevel: Bevel { on: true, size: 10.0, depth: 250.0, angle: 120.0, global_light: true, ..Default::default() },
+        satin: Satin { on: true, size: 15.0, invert: true, ..Default::default() },
+        ..Default::default()
+    };
+    let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(40.0, 40.0, 140.0, 120.0)));
+    it.effects = effects.clone();
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let mut expected = effects;
+    expected.inner_shadow.angle = 45.0;
+    expected.inner_shadow.global_light = false;
+    expected.bevel.angle = 45.0;
+    expected.bevel.global_light = false;
+    assert_eq!(back.spreads[0].items[0].effects, expected);
+}
+
+#[test]
+fn imports_global_light_for_inner_shadow_and_bevel() {
+    let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+          <idPkg:Preferences src="Resources/Preferences.xml"/>
+          <idPkg:Spread src="Spreads/Spread_s.xml"/>
+        </Document>"#;
+    let prefs = r#"<idPkg:Preferences xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+          <TransparencyPreference BlendingSpace="RGB" GlobalLightAngle="45"/>
+        </idPkg:Preferences>"#;
+    let rect = |id: &str, inner: &str| {
+        format!(
+            r#"<Rectangle Self="{id}" ItemTransform="1 0 0 1 0 0">
+              <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+                <PathPointType Anchor="0 0"/><PathPointType Anchor="0 100"/>
+                <PathPointType Anchor="100 100"/><PathPointType Anchor="100 0"/>
+              </PathPointArray></GeometryPathType></PathGeometry></Properties>
+              <TransparencySetting>{inner}</TransparencySetting>
+            </Rectangle>"#
+        )
+    };
+    let spread = format!(
+        r#"<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+          <Spread Self="s">
+            <Page Self="p" GeometricBounds="0 0 200 200" ItemTransform="1 0 0 1 0 0"/>
+            {}{}{}
+          </Spread>
+        </idPkg:Spread>"#,
+        rect(
+            "global",
+            r#"<InnerShadowSetting Applied="true" UseGlobalLight="true" Angle="120"/>
+               <BevelAndEmbossSetting Applied="true" UseGlobalLight="true" Angle="120"/>"#,
+        ),
+        rect(
+            "local",
+            r#"<InnerShadowSetting Applied="true" UseGlobalLight="false" Angle="120"/>
+               <BevelAndEmbossSetting Applied="true" UseGlobalLight="false" Angle="35"/>"#,
+        ),
+        rect(
+            "default_flag",
+            r#"<InnerShadowSetting Applied="true" Angle="120"/>
+               <BevelAndEmbossSetting Applied="true" Angle="120"/>"#,
+        ),
+    );
+    let zip = zip_files(&[("designmap.xml", designmap), ("Resources/Preferences.xml", prefs), ("Spreads/Spread_s.xml", &spread)]);
+    let d = import_idml(&zip).unwrap();
+    assert_eq!(d.settings.global_light, 45.0);
+    let global_fx = &d.spreads[0].items[0].effects;
+    assert_eq!(global_fx.inner_shadow.angle, 45.0);
+    assert!(!global_fx.inner_shadow.global_light);
+    assert_eq!(global_fx.bevel.angle, 45.0);
+    assert!(!global_fx.bevel.global_light);
+    let local_fx = &d.spreads[0].items[1].effects;
+    assert_eq!(local_fx.inner_shadow.angle, 120.0);
+    assert!(!local_fx.inner_shadow.global_light);
+    assert_eq!(local_fx.bevel.angle, 35.0);
+    assert!(!local_fx.bevel.global_light);
+    let default_fx = &d.spreads[0].items[2].effects;
+    assert_eq!(default_fx.inner_shadow.angle, 120.0);
+    assert_eq!(default_fx.bevel.angle, 45.0);
+    assert!(!default_fx.bevel.global_light);
+}
+
+#[test]
+fn object_style_warns_when_five_effects_are_dropped() {
+    use designcraft_doc::{Effects, ObjectStyle, OuterGlow};
+    let styles = r#"
+      <ObjectStyle Self="ObjectStyle/Enabled" Name="Enabled">
+        <TransparencySetting><InnerShadowSetting Applied="true" Size="8"/></TransparencySetting>
+        <ObjectStyleObjectEffectsCategorySettings EnableInnerShadow="true"/>
+      </ObjectStyle>
+      <ObjectStyle Self="ObjectStyle/Disabled" Name="Disabled">
+        <TransparencySetting><InnerShadowSetting Applied="true" Size="8"/></TransparencySetting>
+        <ObjectStyleObjectEffectsCategorySettings EnableInnerShadow="false"/>
+      </ObjectStyle>"#;
+    let rep = import_idml_report(&inset_fixture_zip("", styles), &|_| None).unwrap();
+    assert!(rep.warnings.iter().any(|w| w.contains("Enabled") && w.contains("Inner Shadow")), "{:?}", rep.warnings);
+    assert!(!rep.warnings.iter().any(|w| w.contains("Disabled")), "{:?}", rep.warnings);
+
+    let mut d = Document::new(&NewDocument::default());
+    let effects = Effects { outer_glow: OuterGlow { on: true, ..Default::default() }, ..Default::default() };
+    d.styles_mut().object.push(ObjectStyle { name: "GlowStyle".into(), effects: Some(effects), ..Default::default() });
+    let (_, export_warnings) = export_idml_report(&d, &ExportOptions::default());
+    assert!(export_warnings.iter().any(|w| w.contains("GlowStyle") && w.contains("Outer Glow")), "{export_warnings:?}");
 }
 
 /// One single-column text frame at (0, 0)-(300, 200) on page 1, beside a 100 pt wide rectangle
@@ -4751,6 +5510,274 @@ fn type_on_a_path_keeps_its_start_and_end_brackets() {
         assert!((pt.start - 30.0).abs() < 1e-6, "{pt:?}");
         assert_eq!(pt.end.map(|e| e.round()), end, "an end bracket at the path's end is no end bracket");
     }
+}
+
+/// A `.indd` whose text-on-path the converter writes as a `TextFrame` item (its own
+/// `ParentStory` an empty story) with the real text in a nested `TextPath` child: the text
+/// must survive import, not be dropped with the empty `ParentStory` (#3522).
+#[test]
+fn text_on_a_path_written_as_a_text_frame_keeps_its_text() {
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_empty.xml"/>
+  <idPkg:Story src="Stories/Story_text.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <TextFrame Self="f" ParentStory="empty">
+      <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="300 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp" ParentStory="text" PathAlignment="CenterPathAlignment" StartBracket="12" EndBracket="200"/>
+    </TextFrame>
+  </Spread>
+</idPkg:Spread>"#;
+    let empty = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="empty"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"/>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="text"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Along the curve</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let d = import_idml(&zip_files(&[
+        ("designmap.xml", designmap),
+        ("Spreads/Spread_s.xml", spread),
+        ("Stories/Story_empty.xml", empty),
+        ("Stories/Story_text.xml", text),
+    ]))
+    .unwrap();
+    let item = &d.spreads[0].items[0];
+    let tf = item.text_frame().expect("the path is a text frame");
+    let pt = tf.options.path.as_ref().expect("the text follows the path");
+    assert!((pt.start - 12.0).abs() < 1e-6, "{pt:?}");
+    assert_eq!(d.stories[&tf.story].text, "Along the curve", "the TextPath's story is kept, not the empty ParentStory");
+    assert!(d.stories[&tf.story].frames.contains(&item.id), "the frame is threaded into the path story");
+    assert!(d.stories.values().all(|s| !s.text.is_empty()), "the frame's empty own story is not left behind without a frame");
+}
+
+/// An anchored frame is read while its host story is parsed, before the frame's own empty
+/// story and the path story (listed after the host) are: the path text must still be used,
+/// without a warning that body text was dropped.
+#[test]
+fn anchored_text_on_a_path_listed_before_its_stories_keeps_its_text() {
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_host.xml"/>
+  <idPkg:Story src="Stories/Story_empty.xml"/>
+  <idPkg:Story src="Stories/Story_text.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <TextFrame Self="hostframe" ParentStory="host" ItemTransform="1 0 0 1 0 0">
+      <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="0 100"/><PathPointType Anchor="100 100"/><PathPointType Anchor="100 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+    </TextFrame>
+  </Spread>
+</idPkg:Spread>"#;
+    let host = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="host"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">
+      <Content>See </Content>
+      <TextFrame Self="inl" ParentStory="empty" ItemTransform="1 0 0 1 0 0">
+        <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+          <PathPointType Anchor="0 0"/><PathPointType Anchor="60 0"/>
+        </PathPointArray></GeometryPathType></PathGeometry></Properties>
+        <AnchoredObjectSetting AnchoredPosition="InlinePosition"/>
+        <TextPath Self="tp" ParentStory="text" PathAlignment="CenterPathAlignment" StartBracket="3"/>
+      </TextFrame>
+    </CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let empty = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="empty"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"/>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="text"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Along</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let r = import_idml_report(
+        &zip_files(&[
+            ("designmap.xml", designmap),
+            ("Spreads/Spread_s.xml", spread),
+            ("Stories/Story_host.xml", host),
+            ("Stories/Story_empty.xml", empty),
+            ("Stories/Story_text.xml", text),
+        ]),
+        &|_| None,
+    )
+    .unwrap();
+    let d = r.document;
+    d.check().unwrap();
+    let anchored = d.stories.values().flat_map(|s| s.objects.iter()).find(|o| o.item.text_frame().is_some()).expect("the anchored frame");
+    let tf = anchored.item.text_frame().unwrap();
+    let pt = tf.options.path.as_ref().expect("the anchored frame's text follows the path");
+    assert!((pt.start - 3.0).abs() < 1e-6, "{pt:?}");
+    assert_eq!(d.stories[&tf.story].text, "Along");
+    assert!(!r.warnings.iter().any(|w| w.contains("type on path")), "no false body-text warning: {:?}", r.warnings);
+}
+
+/// A TextFrame that has body text in its ParentStory AND a TextPath child: the body
+/// text is kept and the path text is dropped with a warning, rather than losing either
+/// silently.
+#[test]
+fn text_frame_with_both_body_and_path_text_keeps_body() {
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_body.xml"/>
+  <idPkg:Story src="Stories/Story_path.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <TextFrame Self="f" ParentStory="body">
+      <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="300 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp" ParentStory="path" PathAlignment="CenterPathAlignment" StartBracket="12" EndBracket="200"/>
+    </TextFrame>
+  </Spread>
+</idPkg:Spread>"#;
+    let body = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="body"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Body text here</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let path_text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="path"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Along the curve</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let imported = import_idml_report(
+        &zip_files(&[
+            ("designmap.xml", designmap),
+            ("Spreads/Spread_s.xml", spread),
+            ("Stories/Story_body.xml", body),
+            ("Stories/Story_path.xml", path_text),
+        ]),
+        &|_| None,
+    )
+    .unwrap();
+    let d = imported.document;
+    let warnings = imported.warnings;
+    // Body text should be kept
+    let item = &d.spreads[0].items[0];
+    let tf = item.text_frame().expect("the path is a text frame");
+    assert_eq!(d.stories[&tf.story].text, "Body text here", "body text is kept");
+    // ...and the frame is threaded into the body story.
+    assert!(d.stories[&tf.story].frames.contains(&item.id), "the frame is threaded into the body story");
+    // When body text is kept, the path options should NOT be present (path text was dropped)
+    assert!(tf.options.path.is_none(), "path options should not be kept when body text is kept");
+    // Warning should be in import report
+    assert!(warnings.iter().any(|w| w.contains("type on path") && w.contains("dropping path text")), "warns about dropped path text: {:?}", warnings);
+}
+
+/// A TextFrame whose own story holds only a table, with a TextPath child naming another story:
+/// the table is body content, so the frame keeps it and the path text is dropped with a warning.
+#[test]
+fn text_frame_with_only_a_table_and_a_text_path_keeps_the_table() {
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_body.xml"/>
+  <idPkg:Story src="Stories/Story_path.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <TextFrame Self="f" ParentStory="body">
+      <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="300 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp" ParentStory="path" PathAlignment="CenterPathAlignment" StartBracket="12"/>
+    </TextFrame>
+  </Spread>
+</idPkg:Spread>"#;
+    let body = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="body"><ParagraphStyleRange><CharacterStyleRange><Table Self="tb" StartRowFillCount="1">
+    <Row Self="r0" Name="0"/><Column Self="c0" Name="0"/><Cell Self="ce" Name="0:0"/></Table></CharacterStyleRange></ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let path_text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="path"><ParagraphStyleRange><CharacterStyleRange><Content>Along</Content></CharacterStyleRange></ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let imported = import_idml_report(
+        &zip_files(&[
+            ("designmap.xml", designmap),
+            ("Spreads/Spread_s.xml", spread),
+            ("Stories/Story_body.xml", body),
+            ("Stories/Story_path.xml", path_text),
+        ]),
+        &|_| None,
+    )
+    .unwrap();
+    let d = imported.document;
+    let item = &d.spreads[0].items[0];
+    let tf = item.text_frame().expect("the frame is a text frame");
+    let story = &d.stories[&tf.story];
+    assert!(!story.tables.is_empty(), "the frame keeps its table");
+    assert!(story.frames.contains(&item.id), "the frame is threaded into the body story");
+    assert!(tf.options.path.is_none(), "the path text is dropped");
+    assert!(imported.warnings.iter().any(|w| w.contains("type on path") && w.contains("dropping path text")), "{:?}", imported.warnings);
+}
+
+/// A TextFrame whose TextPath child names the frame's own, non-empty story: the text is
+/// set along the path, not in the frame's rectangle, and the frame stays in the thread.
+#[test]
+fn text_frame_and_text_path_sharing_a_story_keep_the_path() {
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_text.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <TextFrame Self="f" ParentStory="text">
+      <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="300 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp" ParentStory="text" PathAlignment="CenterPathAlignment" StartBracket="12" EndBracket="200"/>
+    </TextFrame>
+  </Spread>
+</idPkg:Spread>"#;
+    let text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="text"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Along the curve</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let d = import_idml(&zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", spread), ("Stories/Story_text.xml", text)])).unwrap();
+    let item = &d.spreads[0].items[0];
+    let tf = item.text_frame().expect("the path is a text frame");
+    let pt = tf.options.path.as_ref().expect("the text follows the path");
+    assert!((pt.start - 12.0).abs() < 1e-6, "{pt:?}");
+    assert_eq!(d.stories[&tf.story].text, "Along the curve", "the shared story is kept");
+    assert!(d.stories[&tf.story].frames.contains(&item.id), "the frame is threaded into the shared story");
 }
 
 /// Based on Parent travels as the parent pages' `AppliedMaster`; a cycle in a file is broken on
@@ -5694,12 +6721,40 @@ const TOC_STORY: &str = r#"<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeIn
 #[test]
 fn toc_style_entries_read_id_prefixed_separators_and_styles() {
     let d = import_idml(&fixture_with_table_styles(TOC_STYLES, TOC_STORY)).unwrap();
-    let toc = d.toc.as_ref().expect("the story's TOC style is imported");
+    let toc = d.tocs.first().expect("the story's TOC style is imported");
     let entry = toc.entries.iter().find(|e| e.style == "Heading 1").unwrap();
     assert_eq!(entry.separator.as_deref(), Some("\u{E006}"), "right-indent tabs must not become ordinary tab stops");
     assert_eq!(entry.entry_style.as_deref(), Some("TOC/TOC body text"));
     assert_eq!(entry.page_number_style.as_deref(), Some("TOC Page Number"));
     assert_eq!(toc.title_style.as_deref(), Some("TOC/TOC Header"));
+}
+
+/// Older exports wrote the one table's own TOC style as `TOCStyle/Table of Contents`, unlabelled: it
+/// stays the table's settings, not a saved style.
+#[test]
+fn toc_style_of_older_exports_is_not_a_saved_style() {
+    let styles = TOC_STYLES
+        .replace("TOCStyle/$ID/DefaultTOCStyleName", "TOCStyle/Table of Contents")
+        .replace(r#"Name="$ID/DefaultTOCStyleName""#, r#"Name="Table of Contents""#);
+    let story = TOC_STORY.replace("TOCStyle/$ID/DefaultTOCStyleName", "TOCStyle/Table of Contents");
+    let d = import_idml(&fixture_with_table_styles(&styles, &story)).unwrap();
+    assert!(d.toc_styles.is_empty());
+    assert_eq!(d.tocs.iter().map(|t| t.style.as_deref()).collect::<Vec<_>>(), [None]);
+}
+
+/// A TOC style another program saved under the name "Table of Contents" has the id older exports
+/// used, but with the default style beside it it is a saved style the table was made from.
+#[test]
+fn toc_style_named_table_of_contents_beside_the_default_is_a_saved_style() {
+    let own = TOC_STYLES
+        .replace("TOCStyle/$ID/DefaultTOCStyleName", "TOCStyle/Table of Contents")
+        .replace(r#"Name="$ID/DefaultTOCStyleName""#, r#"Name="Table of Contents""#);
+    let own = own.split_once("<TOCStyle ").unwrap().1.replace("</idPkg:Styles>", "");
+    let styles = TOC_STYLES.replace("</idPkg:Styles>", &format!("<TOCStyle {own}</idPkg:Styles>"));
+    let story = TOC_STORY.replace("TOCStyle/$ID/DefaultTOCStyleName", "TOCStyle/Table of Contents");
+    let d = import_idml(&fixture_with_table_styles(&styles, &story)).unwrap();
+    assert_eq!(d.toc_styles.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Table of Contents"]);
+    assert_eq!(d.tocs.iter().map(|t| t.style.as_deref()).collect::<Vec<_>>(), [Some("Table of Contents")]);
 }
 
 #[test]
@@ -5721,7 +6776,7 @@ fn toc_style_entries_fall_back_on_malformed_and_unsupported_values() {
         .replace(r#"TitleStyle="ParagraphStyle/TOC%3aTOC Header""#, r#"TitleStyle="ParagraphStyle/Missing""#);
     let d = import_idml(&fixture_with_table_styles(&styles, TOC_STORY)).unwrap();
     d.check().unwrap();
-    let toc = d.toc.as_ref().expect("the TOC style is still imported");
+    let toc = d.tocs.first().expect("the TOC style is still imported");
     assert_eq!(toc.title_style, None, "a title style the document lacks is dropped");
     assert_eq!(toc.entries.len(), 3, "an entry without a style name is skipped: {:?}", toc.entries);
     let e1 = &toc.entries[0];
@@ -5757,7 +6812,7 @@ fn toc_style_references_in_indented_properties_resolve() {
     <",
         );
     let d = import_idml(&fixture_with_table_styles(&styles, TOC_STORY)).unwrap();
-    let entry = d.toc.as_ref().unwrap().entries.iter().find(|e| e.style == "Heading 1").unwrap();
+    let entry = d.tocs[0].entries.iter().find(|e| e.style == "Heading 1").unwrap();
     assert_eq!(entry.entry_style.as_deref(), Some("TOC/TOC body text"));
     assert_eq!(entry.page_number_style.as_deref(), Some("TOC Page Number"));
 }
@@ -5993,6 +7048,151 @@ fn epub_split_document_round_trips() {
     }
 }
 
+/// Custom footnote marks, which InDesign has no setting for: export writes its Symbols style and
+/// keeps the marks in a document label, which import reads back (a mark naming a character style
+/// the file lacks keeps the reference's style alone).
+#[test]
+fn custom_footnote_marks_round_trip_through_a_document_label() {
+    use designcraft_doc::{CustomMarks, MarksAfter, NoteMark};
+    let mut d = Document::new(&NewDocument::default());
+    std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+        name: "Music".into(),
+        based_on: None,
+        chars: Default::default(),
+        shortcut: String::new(),
+    });
+    let marks = CustomMarks {
+        marks: vec![NoteMark { text: "\u{266A}".into(), char_style: "Music".into() }, NoteMark { text: "[\"x\"]".into(), ..Default::default() }],
+        after: MarksAfter::Counter,
+    };
+    d.footnote_options.custom_marks = Some(marks.clone());
+    let bytes = export_idml(&d);
+    let designmap = zip_text(&bytes, "designmap.xml");
+    assert!(designmap.contains("designcraft.footnoteMarks"), "the label: {designmap}");
+    let prefs = zip_text(&bytes, "Resources/Preferences.xml");
+    assert!(prefs.contains(r#"<FootnoteNumberingStyle type="enumeration">Symbols</FootnoteNumberingStyle>"#), "InDesign's nearest style: {prefs}");
+    let back = import_idml(&bytes).unwrap();
+    assert_eq!(back.footnote_options.custom_marks, Some(marks));
+    // Without the character style in the file, the mark stays and takes the reference's style.
+    std::sync::Arc::make_mut(&mut d.styles).character.retain(|s| s.name != "Music");
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let got = back.footnote_options.custom_marks.unwrap();
+    assert_eq!(got.marks[0].text, "\u{266A}");
+    assert_eq!(got.marks[0].char_style, designcraft_doc::NO_CHAR_STYLE);
+    // No custom marks: no label.
+    assert!(!zip_text(&export_idml(&Document::new(&NewDocument::default())), "designmap.xml").contains("footnoteMarks"));
+}
+
+/// The package `bytes` with part `name` rewritten by `f` (every part of an exported package is text).
+fn rewrite_part(bytes: &[u8], name: &str, f: impl Fn(String) -> String) -> Vec<u8> {
+    use std::io::Read;
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut parts = Vec::new();
+    for i in 0..z.len() {
+        let mut e = z.by_index(i).unwrap();
+        let mut text = String::new();
+        e.read_to_string(&mut text).unwrap();
+        let n = e.name().unwrap().to_string();
+        if n != "mimetype" {
+            let text = if n == name { f(text) } else { text };
+            parts.push((n, text));
+        }
+    }
+    let parts: Vec<(&str, &str)> = parts.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
+    zip_files(&parts)
+}
+
+/// A document with custom footnote marks over numbering style `style`.
+fn custom_marks_doc(style: designcraft_doc::NumberStyle) -> Document {
+    let mut d = Document::new(&NewDocument::default());
+    d.footnote_options.style = style;
+    d.footnote_options.custom_marks = Some(designcraft_doc::CustomMarks {
+        marks: vec![designcraft_doc::NoteMark { text: "\u{2726}".into(), ..Default::default() }],
+        after: designcraft_doc::MarksAfter::Repeat,
+    });
+    d
+}
+
+/// The numbering style under custom marks comes back with them: clearing the marks after a
+/// round trip gives the footnotes that style again, not the Symbols written for InDesign.
+#[test]
+fn custom_footnote_marks_keep_the_style_under_them() {
+    let d = custom_marks_doc(designcraft_doc::NumberStyle::LowerRoman);
+    let back = import_idml(&export_idml(&d)).unwrap();
+    assert_eq!(back.footnote_options.custom_marks, d.footnote_options.custom_marks);
+    assert_eq!(back.footnote_options.style, designcraft_doc::NumberStyle::LowerRoman);
+}
+
+/// InDesign keeps the label when its numbering style is changed there: the marks then don't
+/// come back over the style chosen.
+#[test]
+fn custom_footnote_marks_count_only_while_the_style_is_symbols() {
+    let bytes = export_idml(&custom_marks_doc(designcraft_doc::NumberStyle::Arabic));
+    let symbols = r#"<FootnoteNumberingStyle type="enumeration">Symbols</FootnoteNumberingStyle>"#;
+    let changed = rewrite_part(&bytes, "Resources/Preferences.xml", |t| {
+        assert!(t.contains(symbols));
+        t.replace(symbols, r#"<FootnoteNumberingStyle type="enumeration">Arabic</FootnoteNumberingStyle>"#)
+    });
+    let back = import_idml(&changed).unwrap();
+    assert_eq!(back.footnote_options.custom_marks, None);
+    assert_eq!(back.footnote_options.style, designcraft_doc::NumberStyle::Arabic);
+}
+
+/// A custom marks label past its size cap isn't parsed: a file can't make import build marks
+/// of any size before their limits apply.
+#[test]
+fn an_oversized_footnote_marks_label_is_not_read() {
+    let bytes = export_idml(&custom_marks_doc(designcraft_doc::NumberStyle::Arabic));
+    let padded = rewrite_part(&bytes, "designmap.xml", |t| {
+        assert!(t.contains(r#"Value="{"#));
+        // Still valid JSON, only larger than the cap.
+        t.replacen(r#"Value="{"#, &format!(r#"Value="{{{}"#, " ".repeat(crate::names::MAX_FOOTNOTE_MARKS_LABEL)), 1)
+    });
+    assert!(import_idml(&padded).unwrap().footnote_options.custom_marks.is_none());
+    // Within the cap the same label is read.
+    assert!(import_idml(&bytes).unwrap().footnote_options.custom_marks.is_some());
+}
+
+/// The largest marks the limits allow (every mark at its longest, each with a character style of
+/// the longest name a mark takes) come back from IDML: the label export writes always fits what
+/// import reads.
+#[test]
+fn the_largest_custom_marks_survive_idml() {
+    let mut d = Document::new(&NewDocument::default());
+    let name = "\u{1F3B5}".repeat(designcraft_doc::MAX_MARK_STYLE_CHARS);
+    std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+        name: name.clone(),
+        based_on: None,
+        chars: Default::default(),
+        shortcut: String::new(),
+    });
+    let mark = designcraft_doc::NoteMark { text: "\u{1F3B6}".repeat(designcraft_doc::MAX_MARK_CHARS), char_style: name };
+    d.footnote_options.custom_marks =
+        Some(designcraft_doc::CustomMarks { marks: vec![mark; designcraft_doc::MAX_CUSTOM_MARKS], after: designcraft_doc::MarksAfter::Repeat });
+    let back = import_idml(&export_idml(&d)).unwrap();
+    assert_eq!(back.footnote_options.custom_marks, d.footnote_options.custom_marks);
+}
+
+/// A mark whose character style has a longer name than a mark takes (only a hand-made file can
+/// hold one) is written without it, so the label still fits.
+#[test]
+fn a_mark_style_name_past_the_cap_is_left_out_of_the_label() {
+    let mut d = custom_marks_doc(designcraft_doc::NumberStyle::Arabic);
+    let name = "s".repeat(designcraft_doc::MAX_MARK_STYLE_CHARS + 1);
+    std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+        name: name.clone(),
+        based_on: None,
+        chars: Default::default(),
+        shortcut: String::new(),
+    });
+    if let Some(c) = d.footnote_options.custom_marks.as_mut() {
+        c.marks[0].char_style = name;
+    }
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let marks = back.footnote_options.custom_marks.unwrap().marks;
+    assert_eq!(marks[0].char_style, designcraft_doc::NO_CHAR_STYLE);
+}
+
 /// Text typed over a cross-reference's generated text is kept as shown, its page number live
 /// (InDesign's cross-reference page number variable, found by its `AssociatedTextVariable`),
 /// tracked insertions in and deletions out. The edits survive export and import.
@@ -6083,5 +7283,38 @@ fn anchored_text_frames_with_unknown_stories_import_with_empty_ones() {
         let shown = d.story(frame.text_frame().unwrap().story).unwrap();
         assert!(shown.text.is_empty(), "{attrs}");
         assert_eq!(shown.frames, vec![frame.id], "{attrs}");
+    }
+}
+
+#[test]
+fn hyperlink_visible_accepts_both_spellings_of_true() {
+    use crate::import::xsd_true;
+    assert!(xsd_true(Some("true")) && xsd_true(Some("1")) && xsd_true(Some(" 1 ")) && xsd_true(Some("true\n")));
+    assert!(!xsd_true(Some("false")) && !xsd_true(Some("0")) && !xsd_true(None));
+}
+
+#[test]
+fn toc_import_retains_book_preference_without_activating_book_scope() {
+    use designcraft_doc::TocScope;
+    for preference in [None, Some(false), Some(true)] {
+        let attribute = preference.map_or(String::new(), |value| format!(" IncludeBookDocuments=\"{value}\""));
+        let styles = TOC_STYLES.replace("<TOCStyle Self=", &format!("<TOCStyle{attribute} Self="));
+        let doc = import_idml(&fixture_with_table_styles(&styles, TOC_STORY)).unwrap();
+        let toc = &doc.tocs[0];
+        assert_eq!(toc.scope, TocScope::CurrentDocument);
+        assert_eq!(toc.idml_include_book_documents, preference);
+        let exported = export_idml(&doc);
+        let back = import_idml(&exported).unwrap();
+        assert_eq!(back.tocs[0].scope, TocScope::CurrentDocument);
+        assert_eq!(back.tocs[0].idml_include_book_documents, Some(preference.unwrap_or(false)));
+    }
+}
+
+#[test]
+fn toc_import_reads_the_book_preference_in_either_xsd_boolean_spelling() {
+    for (written, expected) in [("1", true), ("0", false)] {
+        let styles = TOC_STYLES.replace("<TOCStyle Self=", &format!("<TOCStyle IncludeBookDocuments=\"{written}\" Self="));
+        let doc = import_idml(&fixture_with_table_styles(&styles, TOC_STORY)).unwrap();
+        assert_eq!(doc.tocs[0].idml_include_book_documents, Some(expected), "{written}");
     }
 }

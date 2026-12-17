@@ -260,6 +260,73 @@ impl DesignApp {
         }
     }
 
+    /// The key the active document's remembered PDF export name lives under (#2712): the file it
+    /// was saved under, so closing and reopening it in the session finds the name again; the
+    /// document's uid while it has no file of its own, or while its file has no identity cached for
+    /// it. None without an active document.
+    ///
+    /// A pure lookup: the proposal runs on the UI thread, with the document possibly open from a
+    /// network share that is currently unreachable, so the path is never resolved here —
+    /// [`DesignApp::cache_pdf_export_file_key`] did that where the I/O already was.
+    fn pdf_export_name_key(&self) -> Option<crate::PdfExportNameKey> {
+        let st = self.session.active()?;
+        match self.pdf_export_file_keys.get(&st.uid) {
+            Some(path) => Some(crate::PdfExportNameKey::File(path.clone())),
+            None => Some(crate::PdfExportNameKey::Open(st.uid)),
+        }
+    }
+
+    /// Caches the canonical path of the active document's file, the key its remembered PDF export
+    /// name goes by (#2712). Call it only where the document was just opened or saved: resolving a
+    /// path can block for as long as an unavailable share takes to time out, and the name proposal
+    /// must not pay that on the UI thread — it reads the cache alone. Best effort, as before: a
+    /// path that cannot be resolved keys as the document's own path. Where a save is a download
+    /// (`Services::download`) there is no file to key by: that name comes from the document's title,
+    /// which two different documents share, so such a document keys by its open alone and never
+    /// lends another document its export name.
+    pub(crate) fn cache_pdf_export_file_key(&mut self) {
+        let Some((uid, path)) = self.session.active().map(|st| (st.uid, st.path.clone())) else { return };
+        let file = match path.filter(|p| !p.is_empty()).filter(|_| self.services.download.is_none()) {
+            Some(path) => pdf_export_file_key(&path),
+            None => {
+                self.pdf_export_file_keys.remove(&uid);
+                return;
+            }
+        };
+        self.pdf_export_file_keys.insert(uid, file);
+    }
+
+    /// Settles the PDF export name remembered for the active document's open when a save gives the
+    /// document its file (#2712): the name an export chose before there was a file stays with that
+    /// file, so the next export and a reopen propose it. A file that already has a remembered name
+    /// keeps it, and the uid entry goes either way: a Save As to a second file inherits nothing,
+    /// and no name is left to be found when the document is saved somewhere else first.
+    pub(crate) fn settle_pdf_export_name(&mut self) {
+        let Some(uid) = self.session.active().map(|st| st.uid) else { return };
+        let Some(crate::PdfExportNameKey::File(file)) = self.pdf_export_name_key() else { return };
+        if let Some(name) = self.pdf_export_names.remove(&crate::PdfExportNameKey::Open(uid)) {
+            self.pdf_export_names.entry(crate::PdfExportNameKey::File(file)).or_insert(name);
+        }
+    }
+
+    /// The file name the active document's PDF export was last saved under (#2712): its next
+    /// export proposes that name instead of the document's. None until the document has been
+    /// exported under a name of its own.
+    pub(crate) fn pdf_export_name(&self) -> Option<&str> {
+        let key = self.pdf_export_name_key()?;
+        self.pdf_export_names.get(&key).map(String::as_str)
+    }
+
+    /// Remembers the file name of `path`, the name a PDF export saved under, for the active
+    /// document (#2712): its next export proposes that name. A path without a usable file name is
+    /// not remembered.
+    pub(crate) fn remember_pdf_export_name(&mut self, path: &str) {
+        let Some(key) = self.pdf_export_name_key() else { return };
+        if let Some(name) = std::path::Path::new(path).file_name().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty()) {
+            self.pdf_export_names.insert(key, name);
+        }
+    }
+
     /// Queues `dialog` unless the same code already asked for the same one for the same document
     /// and it is still showing or waiting: choosing File › Open again while its panel is up brings
     /// that panel to the front instead of showing a second one.
@@ -297,6 +364,14 @@ impl DesignApp {
     /// window: on macOS Save and message boxes are sheets on it.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn show_file_dialogs<W: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle>(&mut self, parent: Option<&W>) {
+        #[cfg(windows)]
+        crate::dialogs::print_controls::show_driver_dialog(
+            self,
+            parent.and_then(|window| match window.window_handle().ok()?.as_raw() {
+                raw_window_handle::RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+                _ => None,
+            }),
+        );
         self.file_dialogs.show_pending(parent);
     }
 
@@ -376,6 +451,63 @@ impl DesignApp {
         self.file_dialogs.ask_message(message, Asked { key, dialog, step: Step::Replace { path, then } });
     }
 
+    /// Asks once before a save replaces those of the `files` it is about to write that exist, files
+    /// the Save panel never asked about (the numbered files an export of several images makes
+    /// beside the name chosen). Yes runs `then`; No or Cancel runs nothing. With none existing, it
+    /// runs now. A browser download has no file to replace.
+    #[track_caller]
+    pub(crate) fn ask_replace_files(
+        &mut self,
+        bound: Bound,
+        files: &[String],
+        then: impl FnOnce(&mut DesignApp, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let existing: Vec<String> = files.iter().filter(|f| std::path::Path::new(f).exists()).cloned().collect();
+            let Some(first) = existing.first() else { return then(self, String::new()) };
+            let lang = &self.ui.language;
+            let (title, description) = match existing.as_slice() {
+                [_] => {
+                    let file = std::path::Path::new(first).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    (
+                        crate::i18n::tr(lang, "Replace File?").to_string(),
+                        crate::i18n::tr(lang, "“{file}” already exists. Do you want to replace it?").replace("{file}", &file),
+                    )
+                }
+                _ => (
+                    crate::i18n::tr(lang, "Replace Files?").to_string(),
+                    crate::i18n::tr(lang, "{count} of the files to be written already exist. Do you want to replace them?")
+                        .replace("{count}", &existing.len().to_string()),
+                ),
+            };
+            let message = craft_dialogs::Message {
+                level: craft_dialogs::MessageLevel::Warning,
+                title,
+                description,
+                buttons: craft_dialogs::MessageButtons::YesNo,
+            };
+            let key = AskKey {
+                request: craft_dialogs::Request::Message(message.clone()),
+                doc: self.bound_doc(bound),
+                origin: std::panic::Location::caller(),
+            };
+            if self.asked.contains(&key) {
+                self.file_dialogs.raise();
+                return Ok(Value::Null);
+            }
+            self.asked.push(key.clone());
+            let dialog = self.ui.dialog.as_ref().map(|d| d.id.clone());
+            self.file_dialogs.ask_message(message, Asked { key, dialog, step: Step::Replace { path: first.clone(), then: Box::new(then) } });
+            Ok(Value::Null)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (bound, files);
+            then(self, String::new())
+        }
+    }
+
     /// A save path chosen: its folder is where the next save dialog starts.
     #[cfg(not(target_arch = "wasm32"))]
     fn saved_to(&mut self, answer: Held) {
@@ -423,6 +555,15 @@ pub(crate) fn with_path(p: &Value, key: &str, path: String) -> Value {
     let mut q = if p.is_object() { p.clone() } else { json!({}) };
     q[key] = json!(path);
     q
+}
+
+/// The key form of a saved document's path (#2712): its canonical path, so a symlinked folder, a
+/// `.` segment or the spelling a case-insensitive file system reads back key alike, and the path as
+/// typed when it cannot be resolved. Only called where the document was just opened or saved: this
+/// is a file-system call, and it may block on an unreachable share.
+fn pdf_export_file_key(path: &str) -> std::path::PathBuf {
+    let path = std::path::Path::new(path);
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -475,7 +616,10 @@ fn open_filters(purpose: &str) -> &'static [OpenFilter] {
                     "docx",
                     "rtf",
                     "md",
+                    "markdown",
                     "xlsx",
+                    "xls",
+                    "ods",
                     "idml",
                     "designcraft",
                     "mp4",
@@ -489,7 +633,7 @@ fn open_filters(purpose: &str) -> &'static [OpenFilter] {
                 ],
             },
             OpenFilter { name: "Graphics", extensions: GRAPHICS },
-            OpenFilter { name: "Text (Word, RTF, plain, Excel)", extensions: &["docx", "rtf", "txt", "md", "xlsx"] },
+            OpenFilter { name: "Text (Word, RTF, plain, Excel, ODS)", extensions: &["docx", "rtf", "txt", "md", "markdown", "xlsx", "xls", "ods"] },
             OpenFilter { name: "Video and sound", extensions: &["mp4", "m4v", "mov", "webm", "mp3", "m4a", "wav", "ogg"] },
         ],
         // A document the Book panel adds, or a document to load styles from: a book is not one.
@@ -635,6 +779,13 @@ mod tests {
         let place = open_filters("place");
         assert!(place.len() > 1, "the place dialog keeps a filter for each kind of file");
         assert!(place.iter().any(|filter| filter.extensions.contains(&"png")));
+        assert!(place.first().is_some_and(|filter| filter.extensions.contains(&"ods")), "ods is missing from the first Place filter");
+        assert!(
+            place.iter().find(|filter| filter.name.starts_with("Text")).is_some_and(|filter| filter.extensions.contains(&"ods")),
+            "ods is missing from the Text Place filter"
+        );
+        assert!(place.first().is_some_and(|filter| filter.extensions.contains(&"xls")));
+        assert!(place.iter().any(|filter| filter.name.contains("Excel") && filter.extensions.contains(&"xls")));
         let documents = open_filters("");
         for ext in ["designcraft", "idml", "indd", "indt"] {
             assert!(documents.first().is_some_and(|filter| filter.extensions.contains(&ext)), "{ext} is missing from the first Open filter");

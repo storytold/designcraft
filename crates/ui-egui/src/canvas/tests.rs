@@ -2,7 +2,7 @@ use designcraft_geom::Unit;
 use egui_kittest::{Harness, kittest::Queryable};
 
 use super::rulers::{RULER_UNITS, ruler_units};
-use super::text_overlay::inverse_under;
+use super::text_overlay::{ProofScope, dynamic_misspellings, inverse_under};
 use super::*;
 
 /// H (歯) joins the ruler menus with Show CJK Features only, as in InDesign's Japanese ruler
@@ -90,6 +90,79 @@ fn a_short_place_cursor_drag_places_the_frame_it_previews() {
     let shown = slot.inverse().transform_rect_bbox(preview);
     for (a, b) in [(placed.x0, shown.x0), (placed.y0, shown.y0), (placed.x1, shown.x1), (placed.y1, shown.y1)] {
         assert!((a - b).abs() < 0.01, "placed {placed:?}, previewed {shown:?}");
+    }
+}
+
+/// Dragging with several images loaded lets arrow keys add rows and columns and Cmd/Ctrl+arrow
+/// keys adjust column and row gaps; the previewed grid matches the placed frames on release.
+#[test]
+fn place_cursor_grid_drag_adjusts_rows_columns_and_spacing_in_canvas() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let files: Vec<_> = (0..4)
+        .map(|i| {
+            let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![50 + i * 40; 40 * 20 * 4] }.to_png();
+            json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": format!("{i}.png")})
+        })
+        .collect();
+    app.run("place.load", json!({"files": files})).unwrap();
+    let mut h = crate::test_window::builder().with_size(vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut DesignApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(6);
+    let (from, to, slot) = {
+        let app = h.state();
+        let layout = CanvasLayout::new(&app.session.doc().unwrap().doc, false);
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        (xf.to_screen(layout.slots[0].xf * Point::new(100.0, 100.0)), xf.to_screen(layout.slots[0].xf * Point::new(300.0, 300.0)), layout.slots[0].xf)
+    };
+    let send_key = |h: &mut egui_kittest::Harness<'_, DesignApp>, key: egui::Key, modifiers: egui::Modifiers| {
+        h.event(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+        h.event(egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers });
+        h.run_steps(1);
+    };
+    h.hover_at(from);
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(to));
+    h.run_steps(2);
+    // Add one column and one row (2x2 grid), then widen column gap and narrow row gap with Cmd/Ctrl.
+    send_key(&mut h, egui::Key::ArrowRight, egui::Modifiers::NONE);
+    send_key(&mut h, egui::Key::ArrowUp, egui::Modifiers::NONE);
+    for _ in 0..4 {
+        send_key(&mut h, egui::Key::ArrowRight, egui::Modifiers::COMMAND);
+    }
+    for _ in 0..2 {
+        send_key(&mut h, egui::Key::ArrowDown, egui::Modifiers::COMMAND);
+    }
+    let vi = h.state().view_info();
+    let preview: Vec<_> = h
+        .state_mut()
+        .session
+        .overlays(vi)
+        .into_iter()
+        .filter_map(|o| match o {
+            designcraft_tools::Overlay::Marquee(r) => Some(slot.inverse().transform_rect_bbox(r)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(preview.len(), 4, "expected 2x2 grid preview");
+    assert!(preview[1].x0 - preview[0].x1 > preview[2].y0 - preview[0].y1, "column gap widened beyond row gap");
+
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(3);
+    let items = &h.state().session.doc().unwrap().doc.spreads[0].items;
+    assert_eq!(items.len(), 4);
+    for (item, shown) in items.iter().zip(&preview) {
+        let placed = item.bounds();
+        for (a, b) in [(placed.x0, shown.x0), (placed.y0, shown.y0), (placed.x1, shown.x1), (placed.y1, shown.y1)] {
+            assert!((a - b).abs() < 0.01, "placed {placed:?}, previewed {shown:?}");
+        }
     }
 }
 
@@ -673,11 +746,89 @@ fn finished_image_decodes_rerender_the_canvas_in_batches() {
     assert_eq!(image_generation(&mut seen, 9, 1000.0 + IMAGE_BATCH_MS, false), (9, None), "all taken by one render");
 }
 
+/// The canvas renders again for the images it drew while they decoded, and only for those: a
+/// decode for another view (a Pages panel thumbnail of a page out of view) leaves it alone.
+#[test]
+fn only_decodes_the_canvas_drew_as_pending_render_it_again() {
+    // Bytes of this test's own, so no other test has them decoded, and larger than the canvas
+    // draws them, so the level it draws isn't the one placing decoded.
+    let png = |seed: u8| {
+        let pixels = (0..2400 * 1600).flat_map(|i: u32| [seed, (i % 251) as u8, (i % 241) as u8, 255]).collect();
+        designcraft_render::Rendered { width: 2400, height: 1600, pixels }.to_png()
+    };
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", serde_json::json!({})).unwrap();
+    let mut h = crate::test_window::open(app, vec2(900.0, 600.0));
+    let settled = |h: &Harness<'_, crate::test_window::Window>| {
+        let canvas = &h.state().app.canvas;
+        canvas.pending.is_none() && canvas.shown.is_some_and(|s| !s.images_pending)
+    };
+    let drew_pending = |h: &Harness<'_, crate::test_window::Window>| h.state().app.canvas.shown.is_some_and(|s| s.images_pending);
+    // Placed into the open window, so the frames that draw it while it decodes can be seen.
+    let b64 = designcraft_engine::cmd::base64_encode(&png(31));
+    h.state_mut().app.run("file.place", serde_json::json!({"base64": b64, "name": "in-view.png", "x": 72, "y": 72, "width": 300})).unwrap();
+    let mut seen_pending = false;
+    for _ in 0..1000 {
+        h.run_steps(1);
+        seen_pending |= drew_pending(&h);
+        if settled(&h) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(seen_pending, "the first render drew the image still decoding");
+    assert!(settled(&h), "the canvas renders the placed image again once it has decoded");
+
+    // A link check in a test running beside this one renders the canvas again, rightly (the link
+    // generation is process-wide). Measure again, with the canvas settled, until the link
+    // generation held still over the whole window.
+    for attempt in 0..20u8 {
+        for _ in 0..1000 {
+            if settled(&h) {
+                break;
+            }
+            h.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(settled(&h), "the canvas settles before the measurement");
+        let token = h.state().app.canvas.token;
+        let links = h.state().app.canvas.shown.map(|s| s.links);
+        let before = designcraft_render::images::generation();
+        let elsewhere = designcraft_doc::AssetData::embedded(png(97 + attempt));
+        let _ = designcraft_render::images::mip_now(&elsewhere, 0, 100.0, 1.0);
+        for _ in 0..1000 {
+            if designcraft_render::images::generation() != before {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_ne!(designcraft_render::images::generation(), before, "the other image decoded");
+        // Past the batching delay, so a canvas following every decode would have rendered by now.
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(render::IMAGE_BATCH_MS as u64 / 5));
+            h.run_steps(1);
+        }
+        if Some(designcraft_doc::asset_data::link_generation()) == links {
+            assert_eq!(h.state().app.canvas.token, token, "no render for an image the canvas doesn't show");
+            return;
+        }
+    }
+    panic!("the link generation kept moving, so the canvas was never measured");
+}
+
 #[test]
 fn display_option_change_drops_the_render_in_flight() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
-    let shown =
-        crate::Shown { doc: (1, 2, 3, false), origin: Point::new(0.0, 0.0), zoom: 1.0, size: (10.0, 10.0), editing_parents: false, images: 0 };
+    let shown = crate::Shown {
+        doc: (1, 2, 3, false),
+        origin: Point::new(0.0, 0.0),
+        zoom: 1.0,
+        size: (10.0, 10.0),
+        editing_parents: false,
+        images: 0,
+        images_pending: false,
+        links: 0,
+    };
     invalidate_on_display_change(&mut app);
     app.canvas.shown = Some(shown);
     app.canvas.pending = Some((7, shown));
@@ -1198,6 +1349,83 @@ fn parent_guides_on_a_page_are_not_picked_there() {
     h.state_mut().run("guide.add", json!({"orientation": "vertical", "position": 100})).unwrap();
     h.run_steps(2);
     assert!(matches!(at(h.state()), Some((SpreadRef::Doc(0), 0, 0, _))), "the page's own guide is");
+}
+
+/// A new document with a guide added by `guide` (JSON for `guide.add`) on the base layer.
+fn app_with_guide(guide: serde_json::Value) -> (DesignApp, u64) {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.run("guide.add", guide).unwrap();
+    let layer = app.session.doc().unwrap().doc.layers[0].id.0;
+    (app, layer)
+}
+
+/// What stops the guides found at `at` (spread coordinates on spread 0) from being grabbed.
+fn blocks_at(app: &DesignApp, at: Point) -> Vec<Option<guides::GuideBlock>> {
+    let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+    let layout = CanvasLayout::new(&app.session.active().unwrap().doc, false);
+    let slot = layout.slots.iter().find(|s| s.spread == SpreadRef::Doc(0)).unwrap();
+    guides::guides_near(app, &xf, xf.to_screen(slot.xf * at)).into_iter().map(|g| g.block).collect()
+}
+
+#[test]
+fn a_guide_on_a_layer_that_locks_guides_says_so_apart_from_a_locked_layer() {
+    let (mut app, layer) = app_with_guide(json!({"orientation": "vertical", "position": 100}));
+    app.run("layer.set", json!({"id": layer, "lockGuides": true})).unwrap();
+    let mut h = harness(app);
+    let blocks = blocks_at(h.state(), Point::new(100.0, 300.0));
+    assert_eq!(blocks, vec![Some(guides::GuideBlock::LayerGuides)]);
+    h.state_mut().run("layer.set", json!({"id": layer, "locked": true})).unwrap();
+    h.run_steps(2);
+    assert_eq!(blocks_at(h.state(), Point::new(100.0, 300.0)), vec![Some(guides::GuideBlock::Layer)]);
+    assert_ne!(guides::GuideBlock::Layer.message(), guides::GuideBlock::LayerGuides.message());
+}
+
+#[test]
+fn a_spread_guide_from_a_parent_page_is_found_across_the_pasteboard() {
+    let (app, _) = app_with_guide(
+        json!({"spread": {"kind": "parent", "index": 0}, "page": 1, "orientation": "horizontal", "position": 300, "spreadGuide": true}),
+    );
+    let h = harness(app);
+    let page = h.state().session.active().unwrap().doc.spread(SpreadRef::Doc(0)).unwrap().pages[0].bounds();
+    let beyond_page = Point::new(page.x0 - 30.0, 300.0);
+    let blocks = blocks_at(h.state(), beyond_page);
+    assert_eq!(blocks, vec![Some(guides::GuideBlock::Parent)], "pasteboard part of the inherited guide");
+}
+
+#[test]
+fn a_vertical_spread_guide_is_found_only_where_it_is_drawn() {
+    let (app, _) = app_with_guide(json!({"orientation": "vertical", "position": 100, "spreadGuide": true}));
+    let h = harness(app);
+    let sp = h.state().session.active().unwrap().doc.spread(SpreadRef::Doc(0)).unwrap().bounds();
+    let found = |y: f64| !blocks_at(h.state(), Point::new(100.0, y)).is_empty();
+    assert!(found(sp.y1 + 20.0), "drawn just below the spread");
+    assert!(!found(sp.y1 + 60.0), "blank pasteboard beyond the drawn end");
+    assert!(!found(sp.y0 - 60.0));
+}
+
+#[test]
+fn pressing_a_guide_in_a_preview_mode_explains_nothing() {
+    let (mut app, layer) = app_with_guide(json!({"orientation": "vertical", "position": 100}));
+    app.run("layer.set", json!({"id": layer, "locked": true})).unwrap();
+    let mut h = harness(app);
+    let xf = Xf::new(h.state().canvas_rect.unwrap(), h.state().view().unwrap());
+    let layout = CanvasLayout::new(&h.state().session.active().unwrap().doc, false);
+    let slot = layout.slots.iter().find(|s| s.spread == SpreadRef::Doc(0)).unwrap();
+    let p = xf.to_screen(slot.xf * Point::new(100.0, 300.0));
+    let press_guide = |h: &mut Harness<'static, DesignApp>, mode| {
+        h.state_mut().ui.screen_mode = mode;
+        h.state_mut().ui.status.clear();
+        h.hover_at(p);
+        h.step();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            h.step();
+        }
+        h.state().ui.status.clone()
+    };
+    assert!(!press_guide(&mut h, ScreenMode::Normal).is_empty(), "explained in the normal view");
+    assert!(press_guide(&mut h, ScreenMode::Preview).is_empty(), "guides are not drawn in Preview");
 }
 
 #[test]
@@ -3926,34 +4154,204 @@ fn trailing_spaces_show_dots_before_the_paragraph_mark() {
     let cs = compose::compose_story(&d, sid, &compose::ComposeOptions::default());
     let lines: Vec<_> = cs.frames.iter().flat_map(|f| &f.lines).collect();
     assert_eq!(lines.len(), 2);
-    for (l, end_mark) in lines.iter().zip(["¶", "#"]) {
-        let marks = hidden_marks(text, l);
-        let dots: Vec<f64> = marks.iter().filter(|m| m.1 == "·").map(|m| m.0).collect();
+    for (l, end_mark) in lines.iter().zip([MarkKind::Pilcrow, MarkKind::StoryEnd]) {
+        let marks = compose::hidden::line_marks(text, l);
+        let dots: Vec<f64> = marks.iter().filter(|m| m.kind == DOT).map(|m| m.x + m.adv / 2.0).collect();
         assert_eq!(dots.len(), 2, "a dot for each trailing space: {marks:?}");
-        let &(para_x, mark, _) = marks.last().unwrap();
-        assert_eq!(mark, end_mark);
+        let (para_x, mark) = marks.last().map(|m| (m.x, &m.kind)).unwrap();
+        assert_eq!(mark, &end_mark);
         // The dots sit past the last letter, and the mark comes after both spaces.
         let space = l.glyphs.iter().rev().find(|g| g.len > 0).unwrap();
-        assert!(dots.iter().all(|&x| x > l.end_x && x < para_x), "{dots:?} then {mark} at {para_x}");
-        assert!(para_x >= space.x + space.adv, "{mark} at {para_x} overlaps the last space");
+        assert!(dots.iter().all(|&x| x > l.end_x && x < para_x), "{dots:?} then {mark:?} at {para_x}");
+        assert!(para_x >= space.x + space.adv, "{mark:?} at {para_x} overlaps the last space");
     }
 }
 
-/// Capture the text shapes emitted by the hidden-character painter for the supplied canvas.
-fn painted_hidden_character_marks(app: &DesignApp, doc: &Document, layout: &CanvasLayout) -> Vec<String> {
-    let ctx = egui::Context::default();
+use compose::hidden::MarkKind;
+const DOT: MarkKind = MarkKind::Dot;
+const TAB: MarkKind = MarkKind::Tab;
+const PILCROW: MarkKind = MarkKind::Pilcrow;
+
+/// The kinds of the marks the hidden-character painter draws on the supplied canvas.
+fn painted_hidden_character_marks(app: &DesignApp, doc: &Document, layout: &CanvasLayout) -> Vec<MarkKind> {
     let xf = Xf::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)), &View::default());
-    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-        draw_hidden_characters(app, ui.painter(), &xf, doc, layout);
-    });
-    out.textures_delta.clear();
-    out.shapes
-        .iter()
-        .filter_map(|s| match &s.shape {
-            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
-            _ => None,
-        })
-        .collect()
+    hidden_character_marks(app, &xf, doc, layout).into_iter().map(|m| m.kind).collect()
+}
+
+/// Every mark kind paints finite shapes, zoomed far out (the size floor) and far in, and the
+/// marks that come from the mark fonts lay out a real glyph of them.
+#[test]
+fn hidden_marks_paint_at_any_zoom() {
+    use designcraft_doc::story;
+    let app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let mut doc = Document::new(&designcraft_doc::build::NewDocument::default());
+    let layer = doc.default_layer();
+    let mut text = String::new();
+    for c in [
+        ' ',
+        '\u{2003}',
+        '\u{2002}',
+        '\u{3000}',
+        '\u{2004}',
+        '\u{2005}',
+        '\u{2006}',
+        '\u{2009}',
+        '\u{200A}',
+        '\u{2007}',
+        '\u{2008}',
+        '\u{2001}',
+        '\u{A0}',
+        '\u{202F}',
+        '\u{2011}',
+        '\u{200B}',
+        '\u{AD}',
+        '\u{200C}',
+        '\u{200E}',
+        '\u{200F}',
+        '\t',
+        story::RIGHT_INDENT_TAB,
+        story::INDENT_HERE,
+        story::FORCED_LINE_BREAK,
+        designcraft_doc::OBJECT_MARK,
+        designcraft_doc::INDEX_MARK,
+        designcraft_doc::ANCHOR_MARK,
+        designcraft_doc::NOTE_MARK,
+        story::TABLE_ANCHOR,
+        story::PAGE_NUMBER,
+    ] {
+        text.push('a');
+        text.push(c);
+    }
+    text.push_str("\npqr");
+    let (_, sid) = doc.add_text_frame(SpreadRef::Doc(0), DRect::new(36.0, 36.0, 336.0, 336.0), layer, &text, Default::default()).unwrap();
+    // Tracked-deleted text is drawn as hidden text.
+    let q = text.find("pqr").unwrap() + 1;
+    doc.story_mut(sid).unwrap().format_chars(q..q + 2, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+    for (i, c) in [story::COLUMN_BREAK, story::FRAME_BREAK, story::PAGE_BREAK, story::ODD_PAGE_BREAK, story::EVEN_PAGE_BREAK].into_iter().enumerate()
+    {
+        let rect = DRect::new(380.0, 36.0 + 60.0 * i as f64, 530.0, 86.0 + 60.0 * i as f64);
+        doc.add_text_frame(SpreadRef::Doc(0), rect, layer, &format!("a{c}\nb"), Default::default()).unwrap();
+    }
+    let layout = CanvasLayout::new(&doc, false);
+
+    // Every kind is drawn.
+    let xf = Xf::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)), &View::default());
+    let kinds: Vec<MarkKind> = hidden_character_marks(&app, &xf, &doc, &layout).into_iter().map(|m| m.kind).collect();
+    use compose::hidden::{BreakKind, FixedSpace};
+    let mut wanted = vec![
+        MarkKind::Dot,
+        MarkKind::Caret { dot: false },
+        MarkKind::Caret { dot: true },
+        MarkKind::HyphenBar,
+        MarkKind::DiscretionaryHyphen,
+        MarkKind::DottedLine,
+        MarkKind::NonJoiner,
+        MarkKind::Tab,
+        MarkKind::RightIndentTab,
+        MarkKind::IndentHere,
+        MarkKind::ForcedBreak,
+        MarkKind::Pilcrow,
+        MarkKind::StoryEnd,
+        MarkKind::Anchored,
+        MarkKind::Index,
+        MarkKind::Destination,
+        MarkKind::Note,
+        MarkKind::TableAnchor,
+        MarkKind::LeftToRightMark,
+        MarkKind::RightToLeftMark,
+        MarkKind::Hidden,
+        MarkKind::Tint,
+    ];
+    wanted.extend(
+        [
+            FixedSpace::Em,
+            FixedSpace::En,
+            FixedSpace::Ideographic,
+            FixedSpace::Third,
+            FixedSpace::Quarter,
+            FixedSpace::Sixth,
+            FixedSpace::Thin,
+            FixedSpace::Hair,
+            FixedSpace::Figure,
+            FixedSpace::Punctuation,
+            FixedSpace::Flush,
+        ]
+        .map(MarkKind::FixedSpace),
+    );
+    wanted.extend([BreakKind::Column, BreakKind::Frame, BreakKind::Page, BreakKind::OddPage, BreakKind::EvenPage].map(MarkKind::Break));
+    for k in &wanted {
+        assert!(kinds.contains(k), "{k:?} is not drawn: {kinds:?}");
+    }
+
+    // The mark fonts are loaded, as in the app, so the glyphs are laid out for real.
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::theme::font_definitions(&[], "en"));
+    // Marks drawn in code, not from a font glyph.
+    let in_code = |k: &MarkKind| {
+        matches!(
+            k,
+            MarkKind::HyphenBar
+                | MarkKind::Pilcrow
+                | MarkKind::DottedLine
+                | MarkKind::TableAnchor
+                | MarkKind::LeftToRightMark
+                | MarkKind::RightToLeftMark
+                | MarkKind::Tint
+        )
+    };
+    for zoom in [0.02, 1.0, 16.0] {
+        let xf = Xf::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)), &View { zoom, ..View::default() });
+        let from_font = hidden_character_marks(&app, &xf, &doc, &layout).iter().filter(|m| !in_code(&m.kind)).count();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| draw_hidden_characters(&app, ui.painter(), &xf, &doc, &layout));
+        out.textures_delta.clear();
+        let mut glyphs = 0;
+        for s in &out.shapes {
+            let r = s.shape.visual_bounding_rect();
+            assert!(r.min.is_finite() && r.max.is_finite(), "{:?}", s.shape);
+            if let egui::Shape::Text(t) = &s.shape {
+                let g = t.galley.rows.first().and_then(|r| r.glyphs.first());
+                if g.is_some_and(|g| ('\u{F100}'..='\u{F1FF}').contains(&g.chr)) {
+                    assert!(g.is_some_and(|g| !g.uv_rect.is_nothing()), "a mark glyph without a shape: {:?}", t.galley.job.text);
+                    glyphs += 1;
+                }
+            }
+        }
+        assert_eq!(glyphs, from_font, "zoom {zoom}: every font mark lays out a glyph of its own");
+    }
+}
+
+/// The left-to-right and right-to-left marks each show a small arrow (and only that) with Show Hidden Characters on, the two
+/// arrows differ, and nothing extra is drawn with it off.
+#[test]
+fn direction_marks_show_arrows_only_with_hidden_characters_on() {
+    // The line and circle shapes the canvas draws for a frame with `text`, with the marks on or off. Text shapes are left out:
+    // the text itself and the font-drawn marks are those.
+    let shapes = |text: &str, on: bool| -> Vec<String> {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [36, 36, 336, 136], "content": "text", "text": text})).unwrap();
+        app.run("edit.deselectAll", json!({})).unwrap();
+        app.ui.hidden_characters = on;
+        let ctx = crate::test_window::context();
+        let mut out = Vec::new();
+        for _ in 0..2 {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))), ..Default::default() };
+            let mut run = ctx.run_ui(raw, |ui| show(&mut app, ui));
+            run.textures_delta.clear();
+            out = run.shapes.iter().filter(|s| !matches!(s.shape, egui::Shape::Text(_))).map(|s| format!("{:?}", s.shape)).collect();
+        }
+        out
+    };
+    let added = |text: &str| -> Vec<String> {
+        let plain = shapes("ab", true);
+        shapes(text, true).into_iter().filter(|s| !plain.contains(s)).collect()
+    };
+    let (ltr, rtl) = (added("a\u{200E}b"), added("a\u{200F}b"));
+    assert!(!ltr.is_empty() && !rtl.is_empty(), "each direction mark draws something: {ltr:?} {rtl:?}");
+    assert_ne!(ltr, rtl, "the two arrows differ");
+    for text in ["a\u{200E}b", "a\u{200F}b"] {
+        assert_eq!(shapes(text, false).len(), shapes("ab", false).len(), "{text:?} draws nothing extra with the marks off");
+    }
 }
 
 /// #1994: hiding a frame or its layer must also hide the separately painted marks.
@@ -3967,8 +4365,8 @@ fn hidden_characters_follow_frame_layer_and_group_visibility() {
     let layer = doc.item(id).unwrap().layer;
     let marks = |app: &DesignApp, doc: &Document| painted_hidden_character_marks(app, doc, &CanvasLayout::new(doc, false));
     let expected = marks(&app, &doc);
-    for mark in ["·", "»", "¶", "#"] {
-        assert!(expected.iter().any(|m| m == mark), "visible text draws {mark}: {expected:?}");
+    for mark in [DOT, TAB, PILCROW, MarkKind::StoryEnd] {
+        assert!(expected.contains(&mark), "visible text draws {mark:?}: {expected:?}");
     }
     doc.layer_mut(layer).unwrap().visible = false;
     assert!(marks(&app, &doc).is_empty(), "hidden layers draw no marks");
@@ -3991,6 +4389,44 @@ fn hidden_characters_follow_frame_layer_and_group_visibility() {
     assert!(marks(&app, &grouped).is_empty(), "hidden groups draw no child marks");
 }
 
+/// Type on a path: the marks follow the path with the text, not the straight line it is set on.
+#[test]
+fn hidden_characters_follow_type_on_a_path() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    // An arch: up from (100, 400) over (300, 200) and down to (500, 400).
+    let anchors =
+        json!([{"p": [100, 400], "out": [100, 250]}, {"p": [300, 200], "in": [200, 200], "out": [400, 200]}, {"p": [500, 400], "in": [500, 250]}]);
+    let id = app.run("path.create", json!({"anchors": anchors})).unwrap()["id"].as_u64().unwrap();
+    app.run("type.onPath", json!({"id": id, "text": "AAAA BBBB CCCC DDDD EEEE"})).unwrap();
+    let doc = (*app.session.active().unwrap().doc).clone();
+    let layout = CanvasLayout::new(&doc, false);
+    let xf = Xf::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)), &View::default());
+    // Where each mark is anchored on its baseline: its centre (spaces) or its start.
+    let marks: Vec<(MarkKind, Pos2)> = hidden_character_marks(&app, &xf, &doc, &layout)
+        .into_iter()
+        .map(|m| {
+            let at = if m.kind == DOT { m.start + (m.end - m.start) / 2.0 } else { m.start };
+            (m.kind, at)
+        })
+        .collect();
+    assert_eq!(marks.iter().filter(|(m, _)| *m == DOT).count(), 4, "{marks:?}");
+    assert!(marks.iter().any(|(m, _)| *m == MarkKind::StoryEnd), "{marks:?}");
+    // The arch on screen, finely sampled.
+    let it = doc.item(designcraft_doc::ItemId(id)).unwrap();
+    let a = layout.slots[0].xf * it.xf;
+    let warp = designcraft_geom::warp::PathWarp::new(&it.path.to_bezpath(), false);
+    let n = 400;
+    let arch: Vec<Pos2> = (0..=n).filter_map(|k| warp.at(warp.length() * f64::from(k) / f64::from(n))).map(|(p, _)| xf.to_screen(a * p)).collect();
+    // Every mark sits on the arch (within its own height), and the spaces climb and fall with it.
+    for (mark, p) in &marks {
+        let d = arch.iter().map(|q| q.distance(*p)).fold(f32::INFINITY, f32::min);
+        assert!(d < 12.0, "{mark:?} at {p:?} is {d} px off the path");
+    }
+    let ys: Vec<f32> = marks.iter().filter(|(m, _)| *m == DOT).map(|(_, p)| p.y).collect();
+    assert!(ys.iter().fold(f32::INFINITY, |a, &b| a.min(b)) < ys.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b)) - 20.0, "{ys:?}");
+}
+
 /// Parent editing and viewport culling must not paint marks for a spread absent from the layout.
 #[test]
 fn hidden_characters_only_paint_laid_out_spreads() {
@@ -4006,8 +4442,8 @@ fn hidden_characters_only_paint_laid_out_spreads() {
     doc.add_text_frame(SpreadRef::Parent(0), rect, layer, "a\tb", Default::default()).unwrap();
     let document_marks = painted_hidden_character_marks(&app, &doc, &document_layout);
     let parent_marks = painted_hidden_character_marks(&app, &doc, &parent_layout);
-    assert_eq!(document_marks, ["·", "#"], "parent marks stay off the document canvas");
-    assert_eq!(parent_marks, ["»", "#"], "only the parent frame is painted while editing parents");
+    assert_eq!(document_marks, [DOT, MarkKind::StoryEnd], "parent marks stay off the document canvas");
+    assert_eq!(parent_marks, [TAB, MarkKind::StoryEnd], "only the parent frame is painted while editing parents");
     let mut culled = document_layout;
     culled.slots.clear();
     assert!(painted_hidden_character_marks(&app, &doc, &culled).is_empty(), "culled spreads have no marks");
@@ -4025,10 +4461,10 @@ fn hidden_characters_in_table_cells_follow_frame_visibility() {
     doc.story_mut(story).unwrap().insert_table(0, table);
     let layout = CanvasLayout::new(&doc, false);
     let expected = painted_hidden_character_marks(&app, &doc, &layout);
-    for mark in ["·", "»", "¶", "#"] {
-        assert!(expected.iter().any(|m| m == mark), "visible table cells draw {mark}: {expected:?}");
+    for mark in [DOT, TAB, PILCROW, MarkKind::StoryEnd] {
+        assert!(expected.contains(&mark), "visible table cells draw {mark:?}: {expected:?}");
     }
-    assert!(expected.iter().filter(|m| *m == "#").count() >= 2, "including the empty cell's end mark");
+    assert!(expected.iter().filter(|m| **m == MarkKind::StoryEnd).count() >= 2, "including the empty cell's end mark");
     doc.item_mut(frame).unwrap().hidden = true;
     assert!(painted_hidden_character_marks(&app, &doc, &layout).is_empty(), "hidden frames hide cell marks too");
     doc.item_mut(frame).unwrap().hidden = false;
@@ -4053,21 +4489,22 @@ fn table_cells_show_their_hidden_characters() {
     // The whole frame: the table's own line adds no second ¶; the story's last paragraph
     // (after the table) has its #.
     let story = d.story(sid).unwrap().text.clone();
-    let all = frame_hidden_marks(&story, &cs.frames[0]);
-    let marks: Vec<_> = all.iter().filter(|m| frag.rect.inflate(2.0, 2.0).contains(m.0)).cloned().collect();
-    let ends = |m: &str| marks.iter().filter(|x| x.1 == m).count();
-    assert_eq!(ends("#"), 4, "one per cell: {marks:?}");
-    assert_eq!(ends("¶"), 2, "the cell's first paragraph and the table's, once: {marks:?}");
-    assert_eq!(all.iter().filter(|m| m.1 == "¶" && m.3 > 20.0).count(), 0, "no ¶ the size of the table: {all:?}");
-    // Each # is inside its cell, after the cell's text.
+    let all = compose::hidden::frame_marks(&story, &cs.frames[0]);
+    let at = |m: &compose::hidden::HiddenMark| designcraft_geom::Point::new(m.x, m.baseline);
+    let marks: Vec<_> = all.iter().filter(|m| frag.rect.inflate(2.0, 2.0).contains(at(m))).cloned().collect();
+    let ends = |k: &MarkKind| marks.iter().filter(|x| x.kind == *k).count();
+    assert_eq!(ends(&MarkKind::StoryEnd), 4, "one per cell: {marks:?}");
+    assert_eq!(ends(&PILCROW), 2, "the cell's first paragraph and the table's, once: {marks:?}");
+    assert_eq!(all.iter().filter(|m| m.kind == PILCROW && m.em > 20.0).count(), 0, "no ¶ the size of the table: {all:?}");
+    // Each end square is inside its cell, after the cell's text.
     for c in &frag.cells {
-        let inside = marks.iter().filter(|m| m.1 == "#" && c.rect.contains(m.0)).count();
+        let inside = marks.iter().filter(|m| m.kind == MarkKind::StoryEnd && c.rect.contains(at(m))).count();
         assert_eq!(inside, 1, "cell {},{}: {marks:?}", c.row, c.col);
     }
     let name = frag.cell(0, 0).unwrap();
-    assert!(marks.iter().any(|m| m.1 == "#" && name.rect.contains(m.0) && m.0.x > name.origin.x + 20.0), "after Name:");
+    assert!(marks.iter().any(|m| m.kind == MarkKind::StoryEnd && name.rect.contains(at(m)) && m.x > name.origin.x + 20.0), "after Name:");
     let last = marks.last().unwrap();
-    assert_eq!((last.0, last.1), (designcraft_geom::Point::new(frag.rect.x1 + 1.0, frag.rect.y1), "¶"));
+    assert_eq!((at(last), &last.kind), (designcraft_geom::Point::new(frag.rect.x1 + 1.0, frag.rect.y1), &PILCROW));
 }
 
 #[test]
@@ -4174,6 +4611,36 @@ fn space_follows_the_selected_input_source() {
     assert_eq!(story_text(&mut app, &sid), "\u{3000}     a\u{3000}");
 }
 
+/// Typing in one story must not re-proof the others; a language or dictionary change must.
+#[test]
+fn dynamic_spelling_reproofs_only_after_a_relevant_change() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let ctx = egui::Context::default();
+    let mut doc = (*app.session.active().unwrap().doc).clone();
+    let layer = doc.default_layer();
+    let rect = designcraft_geom::Rect::new(0.0, 0.0, 200.0, 100.0);
+    let add = |doc: &mut designcraft_doc::Document, text: &str| {
+        doc.add_text_frame(designcraft_doc::SpreadRef::Doc(0), rect, layer, text, Default::default()).unwrap().1
+    };
+    let (edited, other) = (add(&mut doc, "jumpd"), add(&mut doc, "lazzy zqcached"));
+    let marks = |doc: &designcraft_doc::Document, id| dynamic_misspellings(&ctx, ProofScope::new(1, doc), doc, doc.stories.get(&id).unwrap());
+    let (first, unrelated) = (marks(&doc, edited), marks(&doc, other));
+    assert!(!first.is_empty());
+    assert!(std::sync::Arc::ptr_eq(&first, &marks(&doc, edited)), "unchanged: cached");
+    doc.story_mut(edited).unwrap().replace(0..0, "wrng ");
+    assert!(marks(&doc, edited).len() > first.len(), "the edited story is checked again");
+    assert!(std::sync::Arc::ptr_eq(&unrelated, &marks(&doc, other)), "the other story stays cached");
+    doc.user_words.push("lazzy".into());
+    assert!(marks(&doc, other).len() < unrelated.len(), "the user dictionary counts at once");
+    app.run("spelling.ignoreWord", json!({"word": "zqcached"})).unwrap();
+    assert!(marks(&doc, other).is_empty(), "Ignore All counts at once");
+    for style in &mut std::sync::Arc::make_mut(&mut doc.styles).paragraph {
+        style.chars.language = Some("[No Language]".into());
+    }
+    assert!(marks(&doc, edited).is_empty(), "a style's language counts at once");
+}
+
 /// Selected text shows what lies under it inverted: paper turns black, black turns white,
 /// and a half-covered pixel is half inverted.
 #[test]
@@ -4243,6 +4710,24 @@ fn the_text_highlight_follows_the_display_options() {
     app.run("edit.selectAll", serde_json::json!({})).unwrap();
     let mut h = crate::test_window::open(app, vec2(900.0, 600.0));
     h.run_steps(6);
+    // The canvas's pixels come from the render worker, and the highlight is drawn again whenever new ones arrive (they are in
+    // its cache key): a render that lands between the two samples below is not "a changed display option". Wait for the last.
+    let mut quiet = 0;
+    let mut seen = h.state().app.canvas.pixels_generation;
+    for _ in 0..1000 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+        let canvas = &h.state().app.canvas;
+        // The canvas takes a newer image generation up to 250 ms late, without a render pending in between: only a canvas
+        // that has taken the current one is quiet.
+        let adopted = canvas.images.0 == designcraft_render::images::generation();
+        quiet = if canvas.pixels_generation == seen && canvas.pending.is_none() && adopted { quiet + 1 } else { 0 };
+        seen = canvas.pixels_generation;
+        if quiet == 10 {
+            break;
+        }
+    }
+    assert_eq!(quiet, 10, "the canvas's render settles");
     let cached = |h: &Harness<'_, crate::test_window::Window>| {
         h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(egui::Id::unique("inverse_sel_tex"))).map(|(k, _)| k)
     };
@@ -4661,4 +5146,903 @@ fn selected_frame_handle_wins_over_overlapping_ruler_and_column_guides() {
     assert!((guide2 - anchor_x).abs() < 1e-6, "guide under direct-selection anchor did not move");
     let tl_x = h.state().app.session.doc().unwrap().doc.item(id).unwrap().path.subpaths[0].anchors[0].p.x;
     assert!(tl_x > anchor_x + 5.0, "direct-selection anchor moved over the guide: {tl_x} vs {anchor_x}");
+}
+
+fn wrap_outline_paths(app: &mut DesignApp, window: Rect) -> Vec<Vec<Pos2>> {
+    let col = {
+        let doc = &app.session.active().unwrap().doc;
+        doc.spreads.first().and_then(|sp| sp.items.first()).map_or(Color32::from_rgb(79, 153, 255), |it| frames::layer_color(doc, it.as_ref()))
+    };
+    wrap_outline_paths_for_color(app, window, col)
+}
+
+fn wrap_outline_paths_for_color(app: &mut DesignApp, window: Rect, col: Color32) -> Vec<Vec<Pos2>> {
+    let ctx = crate::test_window::context();
+    let mut shapes = Vec::new();
+    for _ in 0..2 {
+        let raw = egui::RawInput { screen_rect: Some(window), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| show(app, ui));
+        out.textures_delta.clear();
+        shapes = out.shapes;
+    }
+    let want = egui::epaint::ColorMode::Solid(col.gamma_multiply(0.65));
+    shapes
+        .into_iter()
+        .filter_map(|s| match s.shape {
+            egui::Shape::Path(p) if p.stroke.color == want && p.points.len() >= 2 => Some(p.points),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn text_wrap_bounding_box_paints_asymmetric_offset_outline_and_clears_on_none() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [120, 120, 220, 220]})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textWrap", json!({"ids": [id], "mode": "boundingBox", "offset": [10, 15, 20, 25]})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+    let paths = wrap_outline_paths(&mut app, window);
+    assert_eq!(paths.len(), 1, "one wrap outline path: {paths:?}");
+    let doc = app.session.doc().unwrap().doc.clone();
+    let layout = CanvasLayout::new(&doc, false);
+    let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+    let (a, _) = item_canvas_xf(&doc, &layout, designcraft_doc::ItemId(id)).unwrap();
+    let item_screen = xf.rect(a.transform_rect_bbox(out_frame(&doc, id).bounds()));
+    let wrap_screen = Rect::from_points(&paths[0]);
+    let z = xf.zoom as f32;
+    assert!((item_screen.min.y - wrap_screen.min.y - 10.0 * z).abs() < 0.75);
+    assert!((item_screen.min.x - wrap_screen.min.x - 15.0 * z).abs() < 0.75);
+    assert!((wrap_screen.max.y - item_screen.max.y - 20.0 * z).abs() < 0.75);
+    assert!((wrap_screen.max.x - item_screen.max.x - 25.0 * z).abs() < 0.75);
+
+    app.run("object.textWrap", json!({"ids": [id], "mode": "none"})).unwrap();
+    assert!(wrap_outline_paths(&mut app, window).is_empty(), "WrapMode::None removes wrap outline");
+}
+
+#[test]
+fn text_wrap_contour_around_concave_shape_preserves_concavity() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let pts: Vec<Value> = [[100, 100], [260, 100], [260, 160], [160, 160], [160, 260], [100, 260]].iter().map(|p| json!({"p": p})).collect();
+    let id = app.run("path.create", json!({"anchors": pts, "closed": true})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textWrap", json!({"ids": [id], "mode": "contour", "offset": 12})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+    let paths = wrap_outline_paths(&mut app, window);
+    assert_eq!(paths.len(), 1);
+    let doc = app.session.doc().unwrap().doc.clone();
+    let layout = CanvasLayout::new(&doc, false);
+    let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+    let (a, _) = item_canvas_xf(&doc, &layout, designcraft_doc::ItemId(id)).unwrap();
+    let item_screen = xf.rect(a.transform_rect_bbox(out_frame(&doc, id).bounds()));
+    let wrap_screen = Rect::from_points(&paths[0]);
+    let z = xf.zoom as f32;
+    assert!((item_screen.min.x - wrap_screen.min.x - 12.0 * z).abs() < 0.75);
+    assert!((wrap_screen.max.x - item_screen.max.x - 12.0 * z).abs() < 0.75);
+
+    // Point (230, 230) in spread space sits inside the concave notch outside the 12pt offset.
+    let notch = xf.to_screen(layout.slots[0].xf * Point::new(230.0, 230.0));
+    let mut winding = 0i32;
+    for w in paths[0].windows(2) {
+        let [p0, p1] = w else { continue };
+        if (p0.y <= notch.y && notch.y < p1.y) || (p1.y <= notch.y && notch.y < p0.y) {
+            let x = p0.x + (notch.y - p0.y) / (p1.y - p0.y) * (p1.x - p0.x);
+            if x > notch.x {
+                winding += if p1.y > p0.y { 1 } else { -1 };
+            }
+        }
+    }
+    assert_eq!(winding, 0, "concave notch must stay outside painted wrap outline");
+}
+
+#[test]
+fn text_wrap_outline_respects_preview_and_frame_edges_visibility() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [120, 120, 220, 220]})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textWrap", json!({"ids": [id], "mode": "boundingBox", "offset": 10})).unwrap();
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+
+    // Frame Edges off hides unselected wrap outlines, but shows selected item's wrap outline.
+    app.ui.frame_edges = false;
+    app.run("edit.deselectAll", json!({})).unwrap();
+    assert!(wrap_outline_paths(&mut app, window).is_empty(), "unselected hidden when Frame Edges off");
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    assert_eq!(wrap_outline_paths(&mut app, window).len(), 1, "selected still shows when Frame Edges off");
+
+    // Preview mode hides wrap outlines even when selected and Frame Edges on.
+    app.ui.frame_edges = true;
+    app.ui.screen_mode = ScreenMode::Preview;
+    assert!(wrap_outline_paths(&mut app, window).is_empty(), "Preview hides wrap outline even when selected");
+}
+
+#[test]
+fn offscreen_item_whose_wrap_offset_reaches_into_view_still_paints_outline() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [-160, 100, -60, 200]})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textWrap", json!({"ids": [id], "mode": "boundingBox", "offset": [0, 0, 0, 120]})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0));
+    let spread_origin = CanvasLayout::new(&app.session.doc().unwrap().doc, false).slots[0].to_canvas(Point::new(0.0, 0.0));
+    *app.view_mut().unwrap() = crate::state::View { zoom: 1.0, origin: spread_origin, fitted: true, rotation: 0 };
+    let paths = wrap_outline_paths(&mut app, window);
+    assert_eq!(paths.len(), 1, "wrap offset extending into viewport from offscreen item must paint");
+    let wrap_screen = Rect::from_points(&paths[0]);
+    assert!(wrap_screen.max.x > 40.0, "right edge of wrap reaches into viewport: {wrap_screen:?}");
+}
+
+#[test]
+fn text_wrap_outline_covers_groups_graphics_anchored_and_skips_hidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("photo.png");
+    std::fs::write(&png, designcraft_render::Rendered { width: 100, height: 100, pixels: vec![90; 100 * 100 * 4] }.to_png()).unwrap();
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0));
+
+    // 1) Group with wrap.
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let a = app.run("frame.create", json!({"rect": [100, 100, 180, 180]})).unwrap()["id"].as_u64().unwrap();
+    let b = app.run("frame.create", json!({"rect": [180, 100, 260, 180]})).unwrap()["id"].as_u64().unwrap();
+    let g = app.run("object.group", json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textWrap", json!({"ids": [g], "mode": "boundingBox", "offset": 8})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+    let col = frames::layer_color(&app.session.doc().unwrap().doc, out_frame(&app.session.doc().unwrap().doc, g));
+    assert_eq!(wrap_outline_paths_for_color(&mut app, window, col).len(), 1, "group wrap outline");
+
+    // 2) Placed graphic with g.wrap.
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let gf = app.run("frame.create", json!({"rect": [100, 100, 220, 220]})).unwrap()["id"].as_u64().unwrap();
+    app.run("file.place", json!({"path": png.to_string_lossy(), "frame": gf})).unwrap();
+    app.run("object.textWrap", json!({"ids": [gf], "content": true, "mode": "boundingBox", "offset": 10})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+    let col = frames::layer_color(&app.session.doc().unwrap().doc, out_frame(&app.session.doc().unwrap().doc, gf));
+    assert_eq!(wrap_outline_paths_for_color(&mut app, window, col).len(), 1, "graphic wrap outline");
+
+    // 3) Hidden item and hidden layer draw no wrap outline.
+    app.run("object.hide", json!({"ids": [gf]})).unwrap();
+    assert!(wrap_outline_paths_for_color(&mut app, window, col).is_empty(), "hidden item hides wrap outline");
+    app.run("object.showAll", json!({})).unwrap();
+    let lid = app.session.doc().unwrap().doc.default_layer();
+    app.run("layer.set", json!({"id": lid.0, "visible": false})).unwrap();
+    assert!(wrap_outline_paths_for_color(&mut app, window, col).is_empty(), "hidden layer hides wrap outline");
+
+    // 4) Wrapping anchored object draws its wrap outline.
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let tf =
+        app.run("frame.create", json!({"rect": [100, 100, 400, 400], "content": "text", "text": "Hello world"})).unwrap()["id"].as_u64().unwrap();
+    let box_id = app.run("frame.create", json!({"rect": [0, 0, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textWrap", json!({"ids": [box_id], "mode": "boundingBox", "offset": 6})).unwrap();
+    let sid = out_frame(&app.session.doc().unwrap().doc, tf).text_frame().unwrap().story;
+    app.run("anchored.insert", json!({"ids": [box_id], "story": sid.0, "pos": 5})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+    let col = frames::layer_color(&app.session.doc().unwrap().doc, out_frame(&app.session.doc().unwrap().doc, tf));
+    assert_eq!(wrap_outline_paths_for_color(&mut app, window, col).len(), 1, "anchored object wrap outline");
+    app.ui.frame_edges = false;
+    assert!(wrap_outline_paths_for_color(&mut app, window, col).is_empty(), "unselected anchored hidden when Frame Edges off");
+    app.run("anchored.select", json!({"story": sid.0, "index": 0})).unwrap();
+    assert_eq!(wrap_outline_paths_for_color(&mut app, window, col).len(), 1, "selected anchored shows when Frame Edges off");
+}
+
+#[test]
+fn text_wrap_outline_skips_footnote_and_table_objects_and_hidden_enclosing_group() {
+    use designcraft_doc::{AnchoredObject, Item, Shape, WrapMode};
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0));
+
+    // 1) Wrapping object inside a footnote draws no wrap outline (compose never wraps around footnote objects).
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let tf = app.run("frame.create", json!({"rect": [100, 100, 420, 400], "content": "text", "text": "Body text"})).unwrap()["id"].as_u64().unwrap();
+    let sid = out_frame(&app.session.doc().unwrap().doc, tf).text_frame().unwrap().story;
+    app.run("text.select", json!({"story": sid.0, "anchor": 4, "focus": 4})).unwrap();
+    app.run("footnote.insert", json!({"text": "Note text"})).unwrap();
+    {
+        let st = app.session.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let lid = doc.default_layer();
+        let mut obj_item = Item::new(
+            designcraft_doc::ItemId(doc.alloc()),
+            lid,
+            Shape::Rectangle,
+            designcraft_geom::shapes::rectangle(DRect::new(0.0, 0.0, 40.0, 30.0)),
+        );
+        obj_item.wrap.mode = WrapMode::BoundingBox;
+        obj_item.wrap.offsets = [5.0; 4];
+        let obj = AnchoredObject::new(obj_item, Default::default());
+        let note = std::sync::Arc::make_mut(&mut doc.story_mut(sid).unwrap().notes[0]);
+        note.text.insert_object(4, obj);
+        st.revision += 1;
+    }
+    app.run("edit.deselectAll", json!({})).unwrap();
+    let doc = app.session.doc().unwrap().doc.clone();
+    let col = frames::layer_color(&doc, out_frame(&doc, tf));
+    assert!(wrap_outline_paths_for_color(&mut app, window, col).is_empty(), "footnote anchored object must not draw wrap outline");
+
+    // 2) Wrapping object inside a table cell draws no wrap outline (compose never wraps around cell objects).
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let tf = app.run("frame.create", json!({"rect": [100, 100, 420, 320], "content": "text", "text": "Header"})).unwrap()["id"].as_u64().unwrap();
+    let sid = out_frame(&app.session.doc().unwrap().doc, tf).text_frame().unwrap().story;
+    app.run("text.select", json!({"story": sid.0, "anchor": 6, "focus": 6})).unwrap();
+    let tid = app.run("table.insert", json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    {
+        let st = app.session.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let lid = doc.default_layer();
+        let mut obj_item = Item::new(
+            designcraft_doc::ItemId(doc.alloc()),
+            lid,
+            Shape::Rectangle,
+            designcraft_geom::shapes::rectangle(DRect::new(0.0, 0.0, 30.0, 20.0)),
+        );
+        obj_item.wrap.mode = WrapMode::BoundingBox;
+        obj_item.wrap.offsets = [5.0; 4];
+        let obj = AnchoredObject::new(obj_item, Default::default());
+        let table = std::sync::Arc::make_mut(doc.story_mut(sid).unwrap().tables.get_mut(&tid).unwrap());
+        table.cell_mut(0, 0).unwrap().text.insert_object(0, obj);
+        st.revision += 1;
+    }
+    app.run("edit.deselectAll", json!({})).unwrap();
+    let col = frames::layer_color(&app.session.doc().unwrap().doc, out_frame(&app.session.doc().unwrap().doc, tf));
+    assert!(wrap_outline_paths_for_color(&mut app, window, col).is_empty(), "table cell object must not draw wrap outline");
+
+    // 3) Top-level anchored wrapping object inside a text frame hides when its enclosing group is hidden.
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let tf =
+        app.run("frame.create", json!({"rect": [100, 100, 400, 300], "content": "text", "text": "Hello world"})).unwrap()["id"].as_u64().unwrap();
+    let box_id = app.run("frame.create", json!({"rect": [0, 0, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textWrap", json!({"ids": [box_id], "mode": "boundingBox", "offset": 6})).unwrap();
+    let sid = out_frame(&app.session.doc().unwrap().doc, tf).text_frame().unwrap().story;
+    app.run("anchored.insert", json!({"ids": [box_id], "story": sid.0, "pos": 5})).unwrap();
+    let other = app.run("frame.create", json!({"rect": [420, 100, 500, 200]})).unwrap()["id"].as_u64().unwrap();
+    let gid = app.run("object.group", json!({"ids": [tf, other]})).unwrap()["id"].as_u64().unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+    let col = frames::layer_color(&app.session.doc().unwrap().doc, out_frame(&app.session.doc().unwrap().doc, tf));
+    assert_eq!(wrap_outline_paths_for_color(&mut app, window, col).len(), 1, "visible grouped frame shows anchored wrap");
+    app.run("object.hide", json!({"ids": [gid]})).unwrap();
+    assert!(!out_frame(&app.session.doc().unwrap().doc, tf).hidden, "child frame keeps its own hidden=false");
+    assert!(wrap_outline_paths_for_color(&mut app, window, col).is_empty(), "hiding enclosing group hides anchored wrap");
+}
+
+#[test]
+fn text_wrap_cache_hits_across_frames_and_selection_changes_and_invalidates_on_edit() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [120, 120, 220, 220]})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textWrap", json!({"ids": [id], "mode": "boundingBox", "offset": 10})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+    let ctx = crate::test_window::context();
+    let spread = designcraft_doc::SpreadRef::Doc(0);
+    let step = |app: &mut DesignApp| {
+        let raw = egui::RawInput { screen_rect: Some(window), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| show(app, ui));
+        out.textures_delta.clear();
+    };
+
+    step(&mut app);
+    let ptr1 = frames::wrap_cache_spread_ptr(&ctx, app.pane, spread).expect("cache populated on frame 1");
+    step(&mut app);
+    let ptr2 = frames::wrap_cache_spread_ptr(&ctx, app.pane, spread).expect("cache retained on frame 2");
+    assert_eq!(ptr2, ptr1, "WrapCache must hit across consecutive frames with deterministic Id::unique");
+
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    step(&mut app);
+    let ptr3 = frames::wrap_cache_spread_ptr(&ctx, app.pane, spread).expect("cache retained on selection.set");
+    assert_eq!(ptr3, ptr1, "selection.set must not rebuild WrapCache");
+
+    app.run("edit.deselectAll", json!({})).unwrap();
+    step(&mut app);
+    let ptr4 = frames::wrap_cache_spread_ptr(&ctx, app.pane, spread).expect("cache retained on deselectAll");
+    assert_eq!(ptr4, ptr1, "edit.deselectAll must not rebuild WrapCache");
+
+    app.run("object.textWrap", json!({"ids": [id], "mode": "boundingBox", "offset": 24})).unwrap();
+    step(&mut app);
+    let ptr5 = frames::wrap_cache_spread_ptr(&ctx, app.pane, spread).expect("cache rebuilt after document edit");
+    assert_ne!(ptr5, ptr1, "editing document wrap offset must invalidate WrapCache");
+}
+
+#[test]
+fn type_tool_table_edge_hover_and_click_selects_tracks_with_arrow_cursor() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let fid =
+        designcraft_doc::ItemId(app.run("frame.create", json!({"rect": [72, 72, 432, 400], "content": "text"})).unwrap()["id"].as_u64().unwrap());
+    app.run("table.insert", json!({"rows": 3, "cols": 3})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+    app.session.set_tool("type");
+
+    let mut h = crate::test_window::open(app, vec2(1400.0, 900.0));
+    h.run_steps(4);
+
+    let (col_pos, row_pos, corner_pos) = {
+        let app = &h.state().app;
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        let loc = st.doc.find(fid).unwrap();
+        let it = st.doc.item_at(&loc).unwrap();
+        let sid = it.text_frame().unwrap().story;
+        let cs = app.session.cache.get(&st.doc, sid, None);
+        let frag = &cs.frames[0].tables[0];
+        let to_canvas = layout.xf(loc.spread) * st.doc.parent_xf(&loc) * st.doc.text_xf(it);
+        let col1 = frag.cell(0, 1).unwrap().rect.center().x;
+        let row2 = frag.cell(2, 0).unwrap().rect.center().y;
+        (
+            xf.to_screen(to_canvas * Point::new(col1, frag.rect.y0 - 2.0)),
+            xf.to_screen(to_canvas * Point::new(frag.rect.x0 - 2.0, row2)),
+            xf.to_screen(to_canvas * Point::new(frag.rect.x0 - 2.5, frag.rect.y0 - 2.5)),
+        )
+    };
+
+    let click_at = |h: &mut Harness<'_, crate::test_window::Window>, p: Pos2| {
+        h.hover_at(p);
+        h.run_steps(2);
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.step();
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.run_steps(2);
+    };
+
+    // Hovering and clicking top edge of column 1 shows downward arrow and selects column 1.
+    h.hover_at(col_pos);
+    h.run_steps(2);
+    let ppp = h.ctx.pixels_per_point();
+    let expected_col_cursor = h.state_mut().app.cursors.get(Cursor::TableSelectS, ppp);
+    match crate::cursors::mode() {
+        crate::cursors::Mode::Os => {
+            let out = &h.output().platform_output;
+            assert_eq!(out.cursor_icon, egui::CursorIcon::ResizeSouth);
+            assert_eq!(out.cursor_image, expected_col_cursor);
+        }
+        crate::cursors::Mode::Painted => assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::None),
+        crate::cursors::Mode::System => assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::ResizeSouth),
+    }
+    click_at(&mut h, col_pos);
+    assert_eq!(h.state().app.session.doc().unwrap().selection.cells.unwrap().range, designcraft_doc::CellRange::new(0, 1, 2, 1));
+
+    // Hovering and clicking left edge of row 2 shows rightward arrow and selects row 2.
+    h.hover_at(row_pos);
+    h.run_steps(2);
+    let expected_row_cursor = h.state_mut().app.cursors.get(Cursor::TableSelectE, ppp);
+    if crate::cursors::mode() == crate::cursors::Mode::Os {
+        let out = &h.output().platform_output;
+        assert_eq!(out.cursor_icon, egui::CursorIcon::ResizeEast);
+        assert_eq!(out.cursor_image, expected_row_cursor);
+    }
+    click_at(&mut h, row_pos);
+    assert_eq!(h.state().app.session.doc().unwrap().selection.cells.unwrap().range, designcraft_doc::CellRange::new(2, 0, 2, 2));
+
+    // Clicking top-left corner selects the whole table.
+    click_at(&mut h, corner_pos);
+    assert_eq!(h.state().app.session.doc().unwrap().selection.cells.unwrap().range, designcraft_doc::CellRange::new(0, 0, 2, 2));
+}
+
+/// A swatch dragged from the Swatches panel onto the canvas, through the installed framework (#3955).
+mod swatch_drop_tests {
+    use egui::accesskit::Role;
+    use egui::{Event, Modifiers, PointerButton};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    use super::*;
+
+    const CYAN: &str = "C=100 M=0 Y=0 K=0";
+
+    /// A document with one empty rectangle frame, nothing selected.
+    fn app() -> (DesignApp, designcraft_doc::ItemId) {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let id = app.run("frame.create", json!({"rect": [72, 72, 300, 300], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        (app, designcraft_doc::ItemId(id))
+    }
+
+    /// The Swatches panel on the left and the canvas on the right, on the installed framework.
+    fn harness(mut app: DesignApp) -> Harness<'static, DesignApp> {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx, "");
+        app.install_framework(&ctx);
+        app.raw_input_hook(&ctx, &mut egui::RawInput::default());
+        let mut h = Harness::builder().with_context(ctx).with_size(vec2(1200.0, 800.0)).with_step_dt(0.05).build_ui_state(
+            |ui, app: &mut DesignApp| {
+                let full = ui.max_rect();
+                let (left, right) = full.split_left_right_at_x(full.left() + 320.0);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| crate::panels::swatches::show(app, ui));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| super::show(app, ui));
+            },
+            app,
+        );
+        h.input_mut().max_texture_side = Some(8192);
+        steps(&mut h, 4);
+        h
+    }
+
+    fn steps(h: &mut Harness<'_, DesignApp>, count: usize) {
+        for _ in 0..count {
+            let mut raw = std::mem::take(h.input_mut());
+            let ctx = h.ctx.clone();
+            h.state_mut().raw_input_hook(&ctx, &mut raw);
+            *h.input_mut() = raw;
+            h.step();
+        }
+    }
+
+    fn event(h: &mut Harness<'_, DesignApp>, event: Event) {
+        h.input_mut().events.push(event);
+        steps(h, 1);
+    }
+
+    /// A press on `name`'s row in the Swatches list, a drag in steps to `to` and the release there.
+    fn drag_swatch(h: &mut Harness<'_, DesignApp>, name: &str, to: Pos2) {
+        let row = h
+            .query_by(|n| n.role() == Role::TreeItem && n.label().is_some_and(|l| crate::panels::swatches::names_swatch(&l, name)))
+            .expect("the swatch's row")
+            .rect();
+        let from = pos2(row.left() + 10.0, row.center().y);
+        event(h, Event::PointerMoved(from));
+        event(h, Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        for i in 1..=12 {
+            event(h, Event::PointerMoved(from + (to - from) * (i as f32 / 12.0)));
+        }
+        event(h, Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        steps(h, 4);
+    }
+
+    /// Where the spread point `p` of the first spread shows.
+    fn on_screen(h: &Harness<'_, DesignApp>, p: Point) -> Pos2 {
+        let app = h.state();
+        let layout = CanvasLayout::new(&app.session.doc().unwrap().doc, false);
+        Xf::new(app.canvas_rect.unwrap(), app.view().unwrap()).to_screen(layout.slots[0].xf * p)
+    }
+
+    fn item(h: &Harness<'_, DesignApp>, id: designcraft_doc::ItemId) -> Item {
+        h.state().session.doc().unwrap().doc.item(id).unwrap().clone()
+    }
+
+    fn undo_len(h: &Harness<'_, DesignApp>) -> usize {
+        h.state().session.active().unwrap().history.undo.len()
+    }
+
+    /// A group's member on a hidden layer is painted through the group, so a drop on it colours it: the preview marks it
+    /// and the committed fill lands on it. The control hides the member itself, which is not painted, so the drop falls
+    /// through to the member behind it.
+    #[test]
+    fn a_swatch_dropped_on_a_group_member_on_a_hidden_layer_colours_it() {
+        // Two frames over the same box in one group, the front one being the group's last child. The steps assert the
+        // group is hittable at all before any layer is hidden, so a failure says which rule broke.
+        let build = |step: &str| {
+            let (mut app, under) = app();
+            // The frame made second is in front; it is the one that goes on the hidden layer, so the group keeps the
+            // document layer (a group takes its backmost member's layer).
+            let over = designcraft_doc::ItemId(
+                app.run("frame.create", json!({"rect": [72, 72, 300, 300], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap(),
+            );
+            app.run("object.fill", json!({"ids": [under.0, over.0], "swatch": "[Black]"})).unwrap();
+            let layer = app.run("layer.new", json!({"name": "Hidden"})).unwrap()["id"].as_u64().unwrap();
+            if step != "visible" {
+                app.run("object.setLayer", json!({"ids": [over.0], "layer": layer})).unwrap();
+                app.run("layer.set", json!({"id": layer, "visible": false})).unwrap();
+            }
+            let group = designcraft_doc::ItemId(app.run("object.group", json!({"ids": [under.0, over.0]})).unwrap()["id"].as_u64().unwrap());
+            let doc = app.session.doc().unwrap().doc.clone();
+            assert!(doc.layer(doc.item(group).unwrap().layer).is_some_and(|l| l.visible), "the group's own layer is visible");
+            let children: Vec<designcraft_doc::ItemId> = doc.item(group).unwrap().children().iter().map(|c| c.id).collect();
+            let front = *children.last().expect("the group holds both frames");
+            assert_eq!(front, over, "the frame made second is the group's front member");
+            if step != "visible" {
+                assert!(doc.layer(doc.item(front).unwrap().layer).is_some_and(|l| !l.visible), "its own layer is hidden");
+            }
+            if step == "member-hidden" {
+                app.run("object.hide", json!({"ids": [front.0]})).unwrap();
+            }
+            app.run("selection.set", json!({"ids": []})).unwrap();
+            (app, front, under)
+        };
+        let land = |h: &Harness<'_, DesignApp>, at: Pos2| {
+            let state = h.state();
+            let rect = state.canvas_rect.unwrap();
+            super::swatch_drop::landing(state, rect, rect, at)
+        };
+        // 1. Both members on the visible layer: the group is a target, and the front member is the one.
+        let (app, front, _back) = build("visible");
+        let h = harness(app);
+        let to = on_screen(&h, Point::new(186.0, 186.0));
+        let landed = land(&h, to).expect("the group is under the pointer");
+        assert_eq!(landed.id, front, "the front member, the group's last child");
+        // 2. The front member's own layer hidden: still the target, because the group paints it.
+        let (app, front, back) = build("layer-hidden");
+        let mut h = harness(app);
+        let to = on_screen(&h, Point::new(186.0, 186.0));
+        let landed = land(&h, to).expect("the member on the hidden layer is under the pointer");
+        assert_eq!(landed.id, front, "the preview marks the member painted through its group");
+        assert!(!landed.stroke, "inside the box, so its fill");
+        assert!(landed.mark.contains(to), "the preview rectangle surrounds the pointer: {landed:?}");
+        // Both frames share the same box, so the mark's geometry cannot say which one it is; the landing's id does,
+        // and the committed fill proves which member took the drop.
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, front).fill.swatch, CYAN, "the member on the hidden layer takes the fill");
+        assert_ne!(item(&h, back).fill.swatch, CYAN, "not the member behind it");
+        // 3. The control: hidden itself, it takes nothing and the drop falls through to the member behind.
+        let (app, front, back) = build("member-hidden");
+        let mut h = harness(app);
+        let to = on_screen(&h, Point::new(186.0, 186.0));
+        let landed = land(&h, to).expect("the member behind is under the pointer");
+        assert_eq!(landed.id, back, "a hidden member is not a target");
+        drag_swatch(&mut h, CYAN, to);
+        assert_ne!(item(&h, front).fill.swatch, CYAN, "a hidden member takes nothing");
+        assert_eq!(item(&h, back).fill.swatch, CYAN, "the drop falls through to the member behind");
+    }
+
+    /// Let go inside an object, the swatch is its fill: one undo step, the stroke and the selection as they were.
+    #[test]
+    fn a_swatch_dropped_inside_an_object_becomes_its_fill() {
+        let (app, id) = app();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let undo = undo_len(&h);
+        let to = on_screen(&h, before.bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.fill.swatch, CYAN, "the fill");
+        assert_eq!(after.stroke, before.stroke, "the stroke stays");
+        assert_eq!(undo_len(&h), undo + 1, "one undo step");
+        assert!(h.state().session.active().unwrap().selection.items.is_empty(), "the selection stays as it was");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(item(&h, id).fill, before.fill, "Undo takes the fill back");
+    }
+
+    /// Let go over an object's edge, the swatch is its stroke; the fill stays.
+    #[test]
+    fn a_swatch_dropped_on_an_objects_edge_becomes_its_stroke() {
+        let (app, id) = app();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let undo = undo_len(&h);
+        let b = before.bounds();
+        let to = on_screen(&h, Point::new(b.x0, b.center().y));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the stroke");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+        assert_eq!(undo_len(&h), undo + 1, "one undo step");
+    }
+
+    /// Let go over a member of a group, the swatch colours that member: a group's own fill never shows.
+    #[test]
+    fn a_swatch_dropped_on_a_grouped_object_colours_that_member() {
+        let (mut app, id) = app();
+        let other = app.run("frame.create", json!({"rect": [400, 72, 500, 172], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let group = app.run("object.group", json!({"ids": [id.0, other]})).unwrap()["id"].as_u64().unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let to = on_screen(&h, before.bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, id).fill.swatch, CYAN, "the member under the pointer");
+        let doc = &h.state().session.doc().unwrap().doc;
+        assert_ne!(doc.item(designcraft_doc::ItemId(other)).unwrap().fill.swatch, CYAN, "not the other member");
+        assert_ne!(doc.item(designcraft_doc::ItemId(group)).unwrap().fill.swatch, CYAN, "not the group's own fill");
+    }
+
+    /// A member of a locked group is locked with it, and a group whose member under the pointer is hidden takes nothing:
+    /// neither drop changes the document.
+    #[test]
+    fn a_swatch_dropped_through_a_locked_group_or_on_a_hidden_member_changes_nothing() {
+        let (mut app, id) = app();
+        let b = app.run("frame.create", json!({"rect": [320, 72, 400, 152], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let c = app.run("frame.create", json!({"rect": [420, 72, 500, 152], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let inner = app.run("object.group", json!({"ids": [id.0, b]})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.group", json!({"ids": [inner, c]})).unwrap();
+        app.run("object.setFlags", json!({"ids": [inner], "locked": true})).unwrap();
+        app.run("object.setFlags", json!({"ids": [c], "hidden": true})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let undo = undo_len(&h);
+        let (a_before, c_before) = (item(&h, id), item(&h, designcraft_doc::ItemId(c)));
+        let to = on_screen(&h, a_before.bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        let to = on_screen(&h, c_before.bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, id).fill, a_before.fill, "the locked group's member stays");
+        assert_eq!(item(&h, designcraft_doc::ItemId(c)).fill, c_before.fill, "the hidden member stays");
+        assert_eq!(undo_len(&h), undo, "no undo step");
+    }
+
+    /// An inside-aligned stroke is drawn inside the outline: a drop on it, well inside the edge, colours the stroke.
+    #[test]
+    fn a_swatch_dropped_on_an_inside_aligned_stroke_becomes_the_stroke() {
+        let (mut app, id) = app();
+        app.run("object.stroke", json!({"ids": [id.0], "swatch": "[Black]", "weight": 40, "align": "inside"})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let b = before.bounds();
+        let to = on_screen(&h, Point::new(b.x0 + 30.0, b.center().y));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the stroke, 30 pt inside a 40 pt inside stroke");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// A group member on a locked layer is locked, even where the group itself sits on an unlocked layer.
+    #[test]
+    fn a_swatch_dropped_on_a_member_of_a_locked_layer_changes_nothing() {
+        let (mut app, id) = app();
+        let b = app.run("frame.create", json!({"rect": [320, 72, 400, 152], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let layer = app.run("layer.new", json!({"name": "Locked"})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.setLayer", json!({"ids": [b], "layer": layer})).unwrap();
+        app.run("object.group", json!({"ids": [id.0, b]})).unwrap();
+        app.run("layer.set", json!({"id": layer, "locked": true})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let undo = undo_len(&h);
+        let before = item(&h, designcraft_doc::ItemId(b));
+        let to = on_screen(&h, before.bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, designcraft_doc::ItemId(b)).fill, before.fill, "the member on the locked layer stays");
+        assert_eq!(undo_len(&h), undo, "no undo step");
+    }
+
+    /// An outside-aligned stroke lies beyond the outline: a drop on it, further out than a click reaches, colours the
+    /// stroke.
+    #[test]
+    fn a_swatch_dropped_on_an_outside_stroke_colours_the_stroke() {
+        let (mut app, id) = app();
+        app.run("object.stroke", json!({"ids": [id.0], "swatch": "[Black]", "weight": 40, "align": "outside"})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let b = before.bounds();
+        let to = on_screen(&h, Point::new(b.x0 - 30.0, b.center().y));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the stroke, 30 pt out in a 40 pt outside stroke");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// A striped stroke is centred whatever its alignment: a drop beyond its bands is the fill, not the stroke.
+    #[test]
+    fn a_swatch_dropped_beyond_a_thin_thin_strokes_bands_is_the_fill() {
+        let (mut app, id) = app();
+        app.run("object.stroke", json!({"ids": [id.0], "swatch": "[Black]", "weight": 40, "align": "inside", "type": {"kind": "thinThin"}})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let b = before.bounds();
+        let to = on_screen(&h, Point::new(b.x0 + 30.0, b.center().y));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.fill.swatch, CYAN, "the fill, 30 pt inside the edge, beyond the stroke's bands");
+        assert_eq!(after.stroke, before.stroke, "the stroke stays");
+    }
+
+    /// A miter join reaches past the corner: a drop on it colours the stroke.
+    #[test]
+    fn a_swatch_dropped_on_a_miter_corner_colours_the_stroke() {
+        let (mut app, id) = app();
+        app.run("object.stroke", json!({"ids": [id.0], "swatch": "[Black]", "weight": 20, "join": "miter"})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let b = before.bounds();
+        let to = on_screen(&h, Point::new(b.x0 - 8.0, b.y0 - 8.0));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the stroke, on a 20 pt miter corner");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// A sharp corner's miter tip reaches well past the stroke's weight beyond the path's box: a drop on the tip colours
+    /// the stroke, and does not fall through to the object behind.
+    #[test]
+    fn a_swatch_dropped_on_a_sharp_miter_tip_colours_the_stroke() {
+        let (mut app, behind) = app();
+        // A triangle pointing up, its apex about 20 degrees wide: a 40 pt stroke's miter tip reaches about 115 pt past it.
+        let anchors = json!([{"p": [200, 100]}, {"p": [235, 300]}, {"p": [165, 300]}]);
+        let id = app.run("path.create", json!({"anchors": anchors, "closed": true})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.stroke", json!({"ids": [id], "swatch": "[Black]", "weight": 40, "join": "miter", "miterLimit": 10})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let b = item(&h, designcraft_doc::ItemId(id)).bounds();
+        let to = on_screen(&h, Point::new(b.center().x, b.y0 - 90.0));
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, designcraft_doc::ItemId(id)).stroke.swatch, CYAN, "the stroke, on the miter tip");
+        assert_ne!(item(&h, behind).fill.swatch, CYAN, "not the object behind it");
+    }
+
+    /// A multi-state object's inactive states aren't drawn: a drop colours the active state, never the one on top.
+    #[test]
+    fn a_swatch_dropped_on_a_multi_state_object_colours_the_active_state() {
+        let (mut app, id) = app();
+        let b = app.run("frame.create", json!({"rect": [72, 72, 300, 300], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        app.run("states.create", json!({"ids": [id.0, b]})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, designcraft_doc::ItemId(b));
+        let to = on_screen(&h, item(&h, id).bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, id).fill.swatch, CYAN, "the active state");
+        assert_eq!(item(&h, designcraft_doc::ItemId(b)).fill, before.fill, "not the inactive state");
+    }
+
+    /// A moved object's transform is applied once: a drop in its middle is its fill.
+    #[test]
+    fn a_swatch_dropped_in_the_middle_of_a_moved_object_is_its_fill() {
+        let (mut app, id) = app();
+        app.run("transform.move", json!({"ids": [id.0], "dx": 400.0, "dy": 0.0})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let to = on_screen(&h, before.bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, id).fill.swatch, CYAN, "the moved object's middle");
+    }
+
+    /// A stroke with a gap colour paints its whole band undashed, so a drop in a gap is still the stroke.
+    #[test]
+    fn a_swatch_dropped_in_a_dashed_strokes_gap_is_the_stroke() {
+        let (mut app, id) = app();
+        app.run(
+            "object.stroke",
+            json!({"ids": [id.0], "swatch": "[Black]", "weight": 40, "gapSwatch": "[Paper]", "type": {"kind": "dashed", "pattern": [4, 4000]}}),
+        )
+        .unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let b = before.bounds();
+        let to = on_screen(&h, Point::new(b.x0 + 15.0, b.center().y));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the gap band, 15 pt inside a 40 pt stroke");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// A dotted stroke is round dots: a drop on a dot at the path's start is the stroke.
+    #[test]
+    fn a_swatch_dropped_on_a_dotted_strokes_dot_is_the_stroke() {
+        let (mut app, id) = app();
+        app.run("object.stroke", json!({"ids": [id.0], "swatch": "[Black]", "weight": 40, "type": {"kind": "dotted"}})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let b = before.bounds();
+        let to = on_screen(&h, Point::new(b.x0 - 12.0, b.y0 - 12.0));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the first dot, 12 pt off the corner, past the edge tolerance");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// A rounded corner's stroke follows the rounded outline: a drop on it is the stroke, not the fill.
+    #[test]
+    fn a_swatch_dropped_on_a_rounded_corners_stroke_is_the_stroke() {
+        let (mut app, id) = app();
+        app.run("object.cornerOptions", json!({"ids": [id.0], "shape": "rounded", "size": 40})).unwrap();
+        app.run("object.stroke", json!({"ids": [id.0], "swatch": "[Black]", "weight": 20})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let to = on_screen(&h, Point::new(84.0, 84.0));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the stroke on the rounded corner");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// A rounded corner's outline is the rounded one, not the rectangle's: a drop on the arc, 12 pt from the square corner's
+    /// outline, is on the edge even where the stroke is none, so it colours the stroke.
+    #[test]
+    fn a_swatch_dropped_on_a_rounded_corners_arc_without_a_stroke_is_the_stroke() {
+        let (mut app, id) = app();
+        app.run("object.cornerOptions", json!({"ids": [id.0], "shape": "rounded", "size": 40})).unwrap();
+        app.run("object.stroke", json!({"ids": [id.0], "swatch": "[None]"})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let to = on_screen(&h, Point::new(84.0, 84.0));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the stroke: the drop is on the rounded outline");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// An arrowhead is painted past the path's end: a drop on it is the stroke.
+    #[test]
+    fn a_swatch_dropped_on_an_arrowhead_is_the_stroke() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let id = app.run("line.create", json!({"a": [72, 186], "b": [300, 186]})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.stroke", json!({"ids": [id], "swatch": "[Black]", "weight": 10, "end": "triangle"})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, designcraft_doc::ItemId(id));
+        let to = on_screen(&h, Point::new(260.0, 201.0));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, designcraft_doc::ItemId(id));
+        assert_eq!(after.stroke.swatch, CYAN, "the stroke, on the arrowhead");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// An open path's fill is painted as if the path were closed, so a drop in it, where the missing side is not a
+    /// horizontal chord, lands on the path and not on the object behind it.
+    #[test]
+    fn a_swatch_dropped_on_the_painted_fill_of_an_open_path_lands_on_the_path() {
+        let (mut app, behind) = app();
+        // A three-sided path (100, 100) -> (250, 100) -> (250, 250) -> (100, 250), open on its left.
+        let anchors = json!([{"p": [100, 100]}, {"p": [250, 100]}, {"p": [250, 250]}, {"p": [100, 250]}]);
+        let id = app.run("path.create", json!({"anchors": anchors})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.fill", json!({"ids": [id], "swatch": "[Black]"})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let to = on_screen(&h, Point::new(175.0, 175.0));
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, designcraft_doc::ItemId(id)).stroke.swatch, CYAN, "the path, an open one, takes it as its stroke");
+        assert_ne!(item(&h, behind).fill.swatch, CYAN, "not the object behind it");
+        assert_ne!(item(&h, behind).stroke.swatch, CYAN, "not the object behind it");
+    }
+
+    /// A grouped object's outside stroke reaches as far as it does alone: a drop on it, past the outline, colours that
+    /// member's stroke.
+    #[test]
+    fn a_swatch_dropped_on_a_grouped_objects_outside_stroke_colours_the_stroke() {
+        let (mut app, id) = app();
+        let other = app.run("frame.create", json!({"rect": [400, 72, 500, 172], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.stroke", json!({"ids": [id.0], "swatch": "[Black]", "weight": 40, "align": "outside"})).unwrap();
+        app.run("object.group", json!({"ids": [id.0, other]})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let b = before.bounds();
+        let to = on_screen(&h, Point::new(b.x0 - 30.0, b.center().y));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the member's stroke, 30 pt out in its 40 pt outside stroke");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// A group's hidden member isn't drawn, so it doesn't stand in front of the object behind the group: that object takes
+    /// the drop.
+    #[test]
+    fn a_swatch_dropped_through_a_groups_hidden_member_colours_the_object_behind() {
+        let (mut app, id) = app();
+        let hidden = app.run("frame.create", json!({"rect": [72, 72, 300, 300], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let shown = app.run("frame.create", json!({"rect": [400, 72, 500, 172], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.group", json!({"ids": [hidden, shown]})).unwrap();
+        app.run("object.setFlags", json!({"ids": [hidden], "hidden": true})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, designcraft_doc::ItemId(hidden));
+        let to = on_screen(&h, item(&h, id).bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, id).fill.swatch, CYAN, "the object behind the group");
+        assert_eq!(item(&h, designcraft_doc::ItemId(hidden)).fill, before.fill, "not the hidden member");
+    }
+
+    /// Let go over the page where there is no object, nothing changes.
+    #[test]
+    fn a_swatch_dropped_on_empty_canvas_changes_nothing() {
+        let (app, id) = app();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let undo = undo_len(&h);
+        let journal = h.state().session.journal.len();
+        let to = on_screen(&h, Point::new(before.bounds().x1 + 100.0, before.bounds().y1 + 100.0));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!((after.fill, after.stroke), (before.fill, before.stroke), "the object is as it was");
+        assert_eq!(undo_len(&h), undo, "no undo step");
+        let ran: Vec<&str> = h.state().session.journal[journal..].iter().map(|(c, _)| c.as_str()).collect();
+        assert!(!ran.iter().any(|c| c.starts_with("object.")), "no object command ran: {ran:?}");
+    }
 }

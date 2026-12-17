@@ -560,7 +560,7 @@ mod tests {
         {
             use craft_menu::shortcuts::ShortcutWords;
             use craft_ui_widgets::runtime::env::WordSet as _;
-            assert_eq!(ShortcutWords::COUNTS.len(), 11);
+            assert_eq!(ShortcutWords::COUNTS.len(), 12);
         }
         // One `Words` per language: a new one is a new generation, which builds every view that reads it again.
         let (a, b) = (crate::framework_host::words("fr"), crate::framework_host::words("fr"));

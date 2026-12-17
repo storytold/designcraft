@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use designcraft_doc::{Document, FieldKind, FormField, Item, MediaOptions};
 
 use crate::export::Sheet;
-use crate::transitions::{bracketed, int_after, object, rfind};
+use crate::transitions::{Xref, int_after, object, page_kids, rfind};
 
 /// A field placed on an output page: (page index, PDF rectangle, field, border width, 0 when the
 /// item has no stroke).
@@ -175,13 +175,9 @@ fn add_fields_to(pdf: &[u8], fields: &[Placed], media: &[PlacedMedia]) -> Option
     let prev = int_after(&trailer, "startxref")?;
     let info = int_after(&trailer, "/Info");
     let id = trailer.find("/ID").and_then(|i| trailer[i..].find(']').map(|j| trailer[i..i + j + 1].to_string()));
-    let cat = String::from_utf8_lossy(&pdf[object(pdf, root)?]).to_string();
-    let pages_id = int_after(&cat, "/Pages")?;
-    let pages = String::from_utf8_lossy(&pdf[object(pdf, pages_id)?]).to_string();
-    let kids_str = &pages[pages.find("/Kids")? + 5..];
-    let kids_str = bracketed(kids_str)?;
-    let nums: Vec<usize> = kids_str.split_whitespace().filter_map(|t| t.parse().ok()).collect();
-    let kids: Vec<usize> = nums.chunks(2).map(|c| c[0]).collect();
+    let xref = Xref::read(pdf)?;
+    let cat = String::from_utf8_lossy(&pdf[object(pdf, &xref, root)?]).to_string();
+    let kids = page_kids(pdf, &xref, root)?;
 
     let mut out = pdf.to_vec();
     if !out.ends_with(b"\n") {
@@ -312,13 +308,13 @@ fn add_fields_to(pdf: &[u8], fields: &[Placed], media: &[PlacedMedia]) -> Option
             continue;
         }
         let refs: String = ids.iter().map(|i| format!(" {i} 0 R")).collect();
-        let body = String::from_utf8_lossy(&pdf[object(pdf, kids[k])?]).to_string();
+        let body = String::from_utf8_lossy(&pdf[object(pdf, &xref, kids[k])?]).to_string();
         let new = if let Some(a) = body.find("/Annots[") {
             let close = a + body[a..].find(']')?;
             format!("{}{refs}{}", &body[..close], &body[close..])
         } else if let Some(arr_id) = int_after(&body, "/Annots") {
             // An indirect array: re-state it with the widgets added.
-            let arr = String::from_utf8_lossy(&pdf[object(pdf, arr_id)?]).to_string();
+            let arr = String::from_utf8_lossy(&pdf[object(pdf, &xref, arr_id)?]).to_string();
             let close = arr.rfind(']')?;
             put(&mut out, arr_id, format!("{}{refs}{}", arr[..close].trim(), &arr[close..]).trim().as_bytes());
             body.clone()
@@ -373,9 +369,18 @@ mod tests {
     /// Placements of one asset share one embedded file (`/EmbeddedFile`), each with its own screen annotation.
     #[test]
     fn placements_of_one_asset_embed_it_once() {
-        let mut pdf = b"%PDF-1.4\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>\nendobj\n".to_vec();
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut table = String::from("xref\n0 4\n0000000000 65535 f \n");
+        for (id, body) in
+            ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>", "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>"]
+                .iter()
+                .enumerate()
+        {
+            table.push_str(&format!("{:010} 00000 n \n", pdf.len()));
+            pdf.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", id + 1).as_bytes());
+        }
         let xref = pdf.len();
-        pdf.extend_from_slice(format!("xref\n0 4\n0000000000 65535 f \ntrailer\n<</Size 4/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+        pdf.extend_from_slice(format!("{table}trailer\n<</Size 4/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
         let data = std::sync::Arc::new(vec![7u8; 5000]);
         let other = std::sync::Arc::new(vec![9u8; 3000]);
         let m = |d: &std::sync::Arc<Vec<u8>>| {

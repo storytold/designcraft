@@ -134,7 +134,12 @@ pub(super) fn create_object(s: &mut Session, p: &Value) -> Result<Value> {
     const CREATE: &str = "style.object.create";
     check_swatches(CREATE, s, p)?;
     let from_sel = bool_param(CREATE, p, "fromSelection")?.unwrap_or(true);
-    let src = if from_sel { s.doc()?.selection.items.first().and_then(|i| s.doc().ok()?.doc.item(*i).cloned()) } else { None };
+    let src = if from_sel {
+        let d = s.doc()?;
+        d.selection.items.first().and_then(|i| d.doc.item(*i).cloned())
+    } else {
+        None
+    };
     let mut os = ObjectStyle::default();
     if let Some(it) = &src {
         os.fill = Some(it.fill.clone());
@@ -146,7 +151,7 @@ pub(super) fn create_object(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(f) = fill_param(CREATE, p, os.fill.as_ref())? {
         os.fill = f;
     }
-    if let Some(st) = stroke_param(CREATE, p, os.stroke.as_ref())? {
+    if let Some(st) = stroke_param(CREATE, s, p, os.stroke.as_ref(), false)? {
         os.stroke = st;
     }
     if let Some(c) = corners_param(CREATE, p, os.corners.unwrap_or_default())? {
@@ -244,8 +249,16 @@ fn bool_param(cmd: &str, p: &Value, key: &str) -> Result<Option<bool>> {
 }
 
 /// `p.stroke` merged over `base` (as [`group_param`]), refused when the weight isn't a number ≥ 0,
-/// the tint or gap tint isn't 0–1, or the type has a field its kind doesn't take.
-fn stroke_param(cmd: &str, p: &Value, base: Option<&designcraft_doc::Stroke>) -> Result<Option<Option<designcraft_doc::Stroke>>> {
+/// the tint or gap tint isn't 0–1, the type has a field its kind doesn't take, or a type isn't one
+/// `object.stroke` accepts. With `keep_kind` (`base` is the style's own stroke), a type equal to
+/// the base's passes unchecked.
+fn stroke_param(
+    cmd: &str,
+    s: &Session,
+    p: &Value,
+    base: Option<&designcraft_doc::Stroke>,
+    keep_kind: bool,
+) -> Result<Option<Option<designcraft_doc::Stroke>>> {
     let optional = ["gapOverprint", "gradientAngle", "gradientVector"];
     let base = base.cloned().unwrap_or_default();
     // A type without `kind` keeps the style's kind, so it takes that kind's fields.
@@ -263,6 +276,12 @@ fn stroke_param(cmd: &str, p: &Value, base: Option<&designcraft_doc::Stroke>) ->
         }
         if !(0.0..=1.0).contains(&st.gap_tint) {
             return Err(bad(cmd, "stroke gap tint must be 0..1"));
+        }
+        // A type the style already has passes, even one naming a stroke style deleted since. A type
+        // given when creating a style is checked, even when the selected object already has it.
+        let type_given = p.get("stroke").and_then(|s| s.get("type")).is_some();
+        if st.kind != base.kind || (type_given && !keep_kind) {
+            crate::cmd::object::check_stroke_kind(&s.doc()?.doc, &st.kind, cmd)?;
         }
     }
     Ok(st)
@@ -361,7 +380,7 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(f) = fill_param(CMD, p, old.fill.as_ref())? {
         new.fill = f;
     }
-    if let Some(st) = stroke_param(CMD, p, old.stroke.as_ref())? {
+    if let Some(st) = stroke_param(CMD, s, p, old.stroke.as_ref(), true)? {
         new.stroke = st;
     }
     if let Some(c) = corners_param(CMD, p, old.corners.unwrap_or_default())? {
@@ -381,8 +400,7 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let rename = str_param(p, "rename").map(str::trim).filter(|r| *r != name).map(str::to_string);
     if let Some(r) = &rename {
-        let builtin = name.starts_with('[') && name.ends_with(']');
-        if builtin || r.is_empty() || (r.starts_with('[') && r.ends_with(']')) {
+        if designcraft_doc::is_builtin_object_style(&name) || r.is_empty() || designcraft_doc::is_builtin_object_style(r) {
             return Err(bad(CMD, format!("`{name}` can't be renamed to `{r}`")));
         }
         if s.doc()?.doc.styles.object_style(r).is_some() {
@@ -496,5 +514,84 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         Ok(json!({"name": new.name, "updated": updated, "restyled": restyled}))
+    })
+}
+
+/// `style.object.delete`: the items using the style take `replaceWith` (default [None], which
+/// keeps their look); styles based on it take its own base; a default frame style naming it
+/// falls back to the replacement (or the built-in default when that is [None]).
+pub(super) fn delete_object(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "style.object.delete";
+    let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(CMD, "missing name"))?.to_string();
+    let repl = str_param(p, "replaceWith").unwrap_or(designcraft_doc::NO_OBJECT_STYLE).to_string();
+    if designcraft_doc::is_builtin_object_style(&name) {
+        return Err(bad(CMD, "built-in styles can't be deleted"));
+    }
+    if repl == name {
+        return Err(bad(CMD, "`replaceWith` can't be the deleted style"));
+    }
+    let d = &s.doc()?.doc;
+    let parent = d.styles.object_style(&name).ok_or_else(|| bad(CMD, format!("no object style `{name}`")))?.based_on.clone();
+    let os = d.styles.object_style(&repl).cloned().ok_or_else(|| bad(CMD, format!("no object style `{repl}`")))?;
+    s.edit(|d, _| {
+        let mut stories = Vec::new();
+        let none = repl == designcraft_doc::NO_OBJECT_STYLE;
+        let restyled = d.update_placed_items(
+            |it| it.object_style == name,
+            |it| {
+                it.object_style = repl.clone();
+                if !none {
+                    os.apply_to(it);
+                    if let Some(tf) = it.text_frame() {
+                        stories.push(tf.story);
+                    }
+                }
+            },
+        );
+        let styles = d.styles.clone();
+        for sid in stories {
+            if let Some(st) = d.story_mut(sid) {
+                os.restyle(&styles, st);
+            }
+        }
+        let st = d.styles_mut();
+        st.object.retain(|o| o.name != name);
+        for o in &mut st.object {
+            if o.based_on.as_deref() == Some(name.as_str()) {
+                o.based_on = parent.clone();
+            }
+        }
+        let fallback = |builtin: &str| if none { builtin.to_string() } else { repl.clone() };
+        if st.default_text_frame == name {
+            st.default_text_frame = fallback(designcraft_doc::BASIC_TEXT_FRAME);
+        }
+        if st.default_graphic_frame == name {
+            st.default_graphic_frame = fallback(designcraft_doc::BASIC_GRAPHICS_FRAME);
+        }
+        Ok(json!({"name": name, "replacedWith": repl, "restyled": restyled}))
+    })
+}
+
+/// `style.object.duplicate`: a copy of an object style, under `to` or "<name> copy" (made unique).
+pub(super) fn duplicate_object(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "style.object.duplicate";
+    let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(CMD, "missing name"))?.to_string();
+    if name == designcraft_doc::NO_OBJECT_STYLE {
+        return Err(bad(CMD, format!("`{name}` can't be duplicated")));
+    }
+    let to = str_param(p, "to").map(str::trim).filter(|n| !n.is_empty());
+    if to.is_some_and(designcraft_doc::is_builtin_object_style) {
+        return Err(bad(CMD, "can't copy to a built-in name"));
+    }
+    let base = to.map_or_else(
+        || format!("{} copy", if designcraft_doc::is_builtin_object_style(&name) { name.trim_matches(['[', ']']) } else { name.as_str() }),
+        str::to_string,
+    );
+    s.edit(|d, _| {
+        let mut copy = d.styles.object_style(&name).cloned().ok_or_else(|| bad(CMD, format!("no object style `{name}`")))?;
+        copy.name = Styles::unique_name(|n| d.styles.object_style(n).is_some(), &base);
+        let made = copy.name.clone();
+        d.styles_mut().object.push(copy);
+        Ok(json!({"name": made}))
     })
 }
