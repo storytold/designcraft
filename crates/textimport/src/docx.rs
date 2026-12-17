@@ -322,9 +322,10 @@ fn plain_blocks(blocks: &[std::sync::Arc<Block>]) -> String {
                 }
                 first = false;
                 // The importer accepts tracked changes: deletions are left out, inline objects expanded.
-                // Private-use characters from the file are not markers (#4247).
+                // Private-use characters from the file are not markers (#4247); the Word model's
+                // own page and column break characters become line breaks in the cell.
                 let text = crate::drop_story_markers(&p.final_text());
-                let is_break = |c: char| matches!(c, designcraft_doc::PAGE_BREAK | designcraft_doc::COLUMN_BREAK);
+                let is_break = |c: char| matches!(c, craft_wordmodel::para::PAGE_BREAK | craft_wordmodel::para::COLUMN_BREAK);
                 out.push_str(&text.chars().map(|c| if is_break(c) { '\n' } else { c }).collect::<String>());
             }
             Block::Table(t) => {
@@ -395,7 +396,7 @@ fn plain_pieces(blocks: &[std::sync::Arc<Block>], names: &HashMap<String, String
 fn para_pieces(p: &Paragraph, names: &HashMap<String, String>, out: &mut CellPieces) {
     let runs: Vec<(std::ops::Range<usize>, &WordCharProps)> = p.run_ranges().collect();
     let formats: Vec<CharFormat> = runs.iter().map(|(_, props)| char_format(props, names)).collect();
-    let is_break = |c: char| matches!(c, designcraft_doc::PAGE_BREAK | designcraft_doc::COLUMN_BREAK);
+    let is_break = |c: char| matches!(c, craft_wordmodel::para::PAGE_BREAK | craft_wordmodel::para::COLUMN_BREAK);
     let mut run = 0usize;
     let mut object_i = 0usize;
     let mut buf = [0u8; 4];
