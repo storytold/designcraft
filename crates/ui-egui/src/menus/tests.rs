@@ -3284,6 +3284,8 @@ fn new_workspace_captures_panel_locations_and_menu_customization() {
     // Panels only: the menus stay as they are.
     app.ui.dock_tab = "layers".into();
     run_ui(&mut app, "window.newWorkspace", &json!({"name": "Panels", "menuCustomization": false})).unwrap().unwrap();
+    // Panel changes stay with the workspace they are made in, so these are made in Essentials.
+    run_ui(&mut app, "window.workspace", &json!({"name": "Essentials"})).unwrap().unwrap();
     app.ui.dock_tab = "properties".into();
     app.ui.hidden_menu_items.clear();
     run_ui(&mut app, "window.workspace", &json!({"name": "Menus"})).unwrap().unwrap();
@@ -3295,6 +3297,42 @@ fn new_workspace_captures_panel_locations_and_menu_customization() {
     // A workspace saved before the options existed restores its panels.
     let old: crate::SavedWorkspace = serde_json::from_value(json!({"name": "Old", "dockTab": "pages"})).unwrap();
     assert!(!old.keep_panels && old.hidden_menu_items.is_none());
+}
+
+/// Panel changes are saved to the workspace they are made in: choosing it again, even after a
+/// restart, brings them back, and Reset brings back its defaults. Built-in and custom alike.
+#[test]
+fn panel_changes_stay_with_their_workspace_until_reset() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let has = |app: &crate::DesignApp, panel: &str| app.ui.docking.as_ref().is_some_and(|l| l.contains(&panel.to_string()));
+    let switch = |app: &mut crate::DesignApp, name: &str| run_ui(app, "window.workspace", &json!({"name": name})).unwrap().unwrap();
+    let control_bar_default = app.ui.control_bar;
+    run_ui(&mut app, "window.panel", &json!({"panel": "glyphs"})).unwrap().unwrap();
+    run_ui(&mut app, "window.controlBar", &json!({})).unwrap().unwrap();
+    assert!(has(&app, "glyphs") && app.ui.control_bar != control_bar_default);
+    switch(&mut app, "Book");
+    assert!(!has(&app, "glyphs"));
+    // Saved preferences keep the arrangement.
+    let saved = serde_json::to_vec(&app.ui).unwrap();
+    app.ui = crate::UiState::from_preferences_json(&saved).unwrap();
+    switch(&mut app, "Essentials");
+    assert!(has(&app, "glyphs"), "Essentials comes back as the user left it");
+    assert_ne!(app.ui.control_bar, control_bar_default);
+    run_ui(&mut app, "window.resetWorkspace", &json!({})).unwrap().unwrap();
+    assert!(!has(&app, "glyphs"));
+    assert_eq!(app.ui.control_bar, control_bar_default);
+    switch(&mut app, "Book");
+    switch(&mut app, "Essentials");
+    assert!(!has(&app, "glyphs"), "Reset forgot the change");
+    // A custom workspace keeps its changes too, and Reset goes back to what it captured.
+    run_ui(&mut app, "window.newWorkspace", &json!({"name": "Mine"})).unwrap().unwrap();
+    run_ui(&mut app, "window.panel", &json!({"panel": "info"})).unwrap().unwrap();
+    switch(&mut app, "Essentials");
+    assert!(!has(&app, "info"));
+    switch(&mut app, "Mine");
+    assert!(has(&app, "info"));
+    run_ui(&mut app, "window.resetWorkspace", &json!({})).unwrap().unwrap();
+    assert!(!has(&app, "info"));
 }
 
 #[test]
@@ -3316,7 +3354,7 @@ fn essentials_classic_is_the_control_panel_and_iconic_groups() {
     // A workspace saved from it keeps the groups.
     run_ui(&mut app, "window.newWorkspace", &json!({"name": "Mine"})).unwrap().unwrap();
     run_ui(&mut app, "window.workspace", &json!({"name": "Essentials"})).unwrap().unwrap();
-    assert_eq!((app.ui.icon_groups.as_ref(), app.ui.dock_expanded, app.ui.control_bar), (None, true, false));
+    assert_eq!((app.ui.icon_groups.as_ref(), app.ui.dock_expanded, app.ui.control_bar), (None, true, true));
     run_ui(&mut app, "window.workspace", &json!({"name": "Mine"})).unwrap().unwrap();
     assert_eq!(app.ui.icon_groups, Some(groups));
 }

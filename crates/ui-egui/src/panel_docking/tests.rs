@@ -1,5 +1,5 @@
 use super::{
-    Action, Axis, CANVAS, Column, DOCK_LABELS, DesignApp, DockEdge, ICON_GROUPS, Layout, Node, PanelState, Placed, SplitSize, apply, cancel_gesture,
+    Action, Axis, CANVAS, Column, DOCK_LABELS, DesignApp, DockEdge, Layout, Node, PanelState, Placed, SplitSize, apply, cancel_gesture,
     close_visible, default_layout, dock_columns, icon_column, in_iconic_column, json, layout_of, modal_open, open_window_drops, set_iconic, showing,
     tab_group, valid, window_groups,
 };
@@ -203,6 +203,8 @@ fn saved_workspace_restores_the_custom_tree_and_hidden_panel_placement() {
     let hidden = app.ui.docking_hidden.clone();
     app.run("window.newWorkspace", json!({"name":"Custom docking"})).unwrap();
     app.run("window.workspace", json!({"name":"Essentials"})).unwrap();
+    assert_eq!(app.ui.docking, layout, "Essentials keeps the changes made in it");
+    app.run("window.resetWorkspace", json!({})).unwrap();
     assert!(app.ui.docking.is_none());
     app.run("window.workspace", json!({"name":"Custom docking"})).unwrap();
     assert_eq!(app.ui.docking, layout);
@@ -1090,8 +1092,8 @@ fn default_workspaces_are_the_canvas_beside_an_end_dock() {
     assert_eq!(outer.groups[0].panels, ["properties", "pages", "layers"]);
     assert!(icons.iconic);
     let groups: Vec<Vec<&str>> = icons.groups.iter().map(|g| g.panels.iter().map(String::as_str).collect()).collect();
-    let expected: Vec<Vec<&str>> = ICON_GROUPS.iter().map(|g| g.to_vec()).collect();
-    assert_eq!(groups, expected, "the iconic column groups InDesign's panel families");
+    let expected: Vec<Vec<&str>> = crate::menus::ESSENTIALS_RAIL.iter().map(|g| g.to_vec()).collect();
+    assert_eq!(groups, expected, "the iconic column is Essentials' rail");
     // Essentials Classic: only its named icon groups, in one iconic column.
     app.run("window.workspace", json!({"name": "Essentials Classic"})).unwrap();
     let layout = default_layout(&app.ui);
@@ -1105,16 +1107,50 @@ fn default_workspaces_are_the_canvas_beside_an_end_dock() {
     assert!(groups.iter().flatten().all(|p| expected.iter().flatten().any(|e| e == p)));
 }
 
-/// Every dock panel that starts in the iconic column has one place in [`ICON_GROUPS`], so a new
-/// panel is not left as a group of its own.
+/// Every panel a built-in workspace puts on its icon rail is a dock panel, once: a misspelt or
+/// float-only id would leave the rail without it.
 #[test]
-fn every_icon_panel_is_in_one_default_icon_group() {
-    for (id, _, _) in crate::dock::ICON_PANELS {
-        assert_eq!(ICON_GROUPS.iter().flat_map(|g| g.iter()).filter(|p| *p == id).count(), 1, "{id}");
+fn every_rail_panel_is_a_dock_panel_once() {
+    let dock_panel = |id: &str| crate::dock::DOCK_TABS.iter().chain(crate::dock::ICON_PANELS).any(|p| p.0 == id);
+    let named = |groups: &[&[&str]]| -> Vec<Vec<String>> { groups.iter().map(|g| g.iter().map(ToString::to_string).collect()).collect() };
+    let mut rails: Vec<(String, Vec<Vec<String>>)> =
+        crate::menus::WORKSPACES.iter().map(|name| ((*name).to_string(), crate::menus::workspace_rail(name))).collect();
+    rails.push(("Essentials Classic".into(), named(crate::menus::CLASSIC_GROUPS)));
+    rails.push(("Typography".into(), named(crate::menus::TYPOGRAPHY_GROUPS)));
+    for (name, rail) in rails {
+        let ids: Vec<&String> = rail.iter().flatten().collect();
+        for id in &ids {
+            assert!(dock_panel(id), "{name}: {id} is not a dock panel");
+            assert_eq!(ids.iter().filter(|p| *p == id).count(), 1, "{name}: {id}");
+        }
     }
-    for id in ICON_GROUPS.iter().flat_map(|g| g.iter()) {
-        assert!(crate::dock::ICON_PANELS.iter().any(|p| p.0 == *id), "{id} is not a dock panel");
-    }
+}
+
+/// Essentials' rail holds a few panels, as the reference's default workspace does, with Swatches
+/// among them; every other panel opens from the Window menu.
+#[test]
+fn the_essentials_rail_is_short_and_holds_swatches() {
+    let app = app();
+    let layout = default_layout(&app.ui);
+    let rail: Vec<&String> = dock_columns(&layout).into_iter().filter(|c| c.iconic).flat_map(|c| &c.groups).flat_map(|g| &g.panels).collect();
+    assert!(rail.iter().any(|p| *p == "swatches"), "{rail:?}");
+    assert!(rail.len() * 4 < crate::dock::ICON_PANELS.len(), "{rail:?}");
+}
+
+/// Window › a panel on neither the Properties column nor the rail docks it in the rail as a group of
+/// its own, open as a flyout, and leaves the Properties column as it was.
+#[test]
+fn a_panel_off_the_rail_opens_docked_in_the_rail() {
+    let mut app = app();
+    assert!(!layout_of(&app).contains(&"effects".to_string()));
+    let outer_before = dock_columns(&layout_of(&app)).into_iter().find(|c| !c.iconic).cloned().unwrap();
+    app.run("window.panel", json!({"panel": "effects"})).unwrap();
+    let layout = layout_of(&app);
+    assert!(in_iconic_column(&layout, "effects"));
+    assert_eq!(tab_group(&layout, "effects"), ["effects"], "a group of its own");
+    assert!(showing(&app, "effects"));
+    let outer_after = dock_columns(&layout).into_iter().find(|c| !c.iconic).cloned().unwrap();
+    assert_eq!(outer_after.groups, outer_before.groups);
 }
 
 /// A panel the workspace places elsewhere leaves its icon group; a group it empties goes.
@@ -1124,11 +1160,11 @@ fn placed_panels_leave_their_icon_groups() {
     for id in ["properties", "pages", "layers", "swatches", "effects"] {
         placed.take(id);
     }
-    let column = icon_column(None, &mut placed).unwrap();
+    let column = icon_column(None, None, &mut placed).unwrap();
     let groups: Vec<Vec<&str>> = column.groups.iter().map(|g| g.panels.iter().map(String::as_str).collect()).collect();
-    assert_eq!(groups.first().unwrap(), &["stroke", "color", "gradient"]);
+    assert_eq!(groups.first().unwrap(), &["stroke", "color"]);
     assert_eq!(groups.get(1).unwrap(), &["characterStyles", "paragraphStyles"]);
-    assert_eq!(groups.len(), ICON_GROUPS.len() - 1);
+    assert_eq!(groups.len(), crate::menus::ESSENTIALS_RAIL.len() - 1);
 }
 
 #[test]
@@ -1807,7 +1843,8 @@ fn the_window_menu_brings_a_floating_panels_window_to_the_front() {
 fn special_characters_panel_menu_has_list_and_grid() {
     let mut app = app();
     app.run("file.new", json!({})).unwrap();
-    app.run("window.panel.float", json!({"panel": "specialCharacters", "x": 50, "y": 70, "width": 330, "height": 410})).unwrap();
+    // Clear of the toolbox and the Control bar, so the window is drawn where the layout puts it.
+    app.run("window.panel.float", json!({"panel": "specialCharacters", "x": 150, "y": 170, "width": 330, "height": 410})).unwrap();
     // The whole window, whose frames hand the framework the app's command catalog the rows are resolved from.
     let mut h = crate::test_window::open(app, vec2(1280.0, 800.0));
     h.run_steps(6);

@@ -170,30 +170,6 @@ impl Placed {
     }
 }
 
-/// The iconic column's groups, top to bottom, in a workspace without its own `icon_groups`:
-/// InDesign's panel families, with a separator only between families.
-const ICON_GROUPS: &[&[&str]] = &[
-    &["stroke", "color", "swatches", "gradient"],
-    &["effects"],
-    &["characterStyles", "paragraphStyles"],
-    &["objectStyles"],
-    &["character", "paragraph", "typography"],
-    &["glyphs", "specialCharacters", "story"],
-    &["table"],
-    &["textWrap"],
-    &["align", "pathfinder"],
-    &["flexLayout", "liquid"],
-    &["links", "library"],
-    &["info"],
-    &["attributes", "preflight", "separations"],
-    &["notes", "trackChanges", "conditions"],
-    &["hyperlinks", "bookmarks"],
-    &["buttons", "states"],
-    &["media", "transitions"],
-    &["articles", "tags"],
-    &["book", "dataMerge", "scripts"],
-];
-
 /// A dock column of `groups`, `COLUMN_WIDTH` wide when expanded, collapsed to icons `iconic_width` wide when `iconic`.
 fn column(groups: Vec<Group<String>>, iconic: bool, iconic_width: f32) -> Column<String> {
     let mut column = Column::new(groups).with_width(COLUMN_WIDTH).with_iconic(iconic);
@@ -202,18 +178,13 @@ fn column(groups: Vec<Group<String>>, iconic: bool, iconic_width: f32) -> Column
 }
 
 /// A workspace's iconic column of the panels not placed yet: its named `icon_groups`
-/// (Essentials Classic, Typography), or [`ICON_GROUPS`] followed by any other dock panel as a
-/// group of its own.
-fn icon_column(icon_groups: Option<&[Vec<String>]>, placed: &mut Placed) -> Option<Column<String>> {
-    let (groups, width): (Vec<Group<String>>, f32) = match icon_groups {
-        Some(groups) => (groups.iter().filter_map(|g| placed.group(g, 0)).collect(), NAMED_ICON_WIDTH),
-        None => {
-            let mut groups: Vec<Group<String>> = ICON_GROUPS.iter().filter_map(|g| placed.group(g, 0)).collect();
-            groups.extend(
-                crate::dock::DOCK_TABS.iter().chain(crate::dock::ICON_PANELS).filter_map(|p| placed.take(p.0)).map(|id| Group::new(vec![id], 0)),
-            );
-            (groups, ICON_WIDTH)
-        }
+/// (Essentials Classic, Typography), else its icon `rail` beside the Properties column, Essentials'
+/// rail when `None`. The panels on neither open from the Window menu.
+fn icon_column(icon_groups: Option<&[Vec<String>]>, rail: Option<&[Vec<String>]>, placed: &mut Placed) -> Option<Column<String>> {
+    let (groups, width): (Vec<Group<String>>, f32) = match (icon_groups, rail) {
+        (Some(groups), _) => (groups.iter().filter_map(|g| placed.group(g, 0)).collect(), NAMED_ICON_WIDTH),
+        (None, Some(rail)) => (rail.iter().filter_map(|g| placed.group(g, 0)).collect(), ICON_WIDTH),
+        (None, None) => (crate::menus::ESSENTIALS_RAIL.iter().filter_map(|g| placed.group(g, 0)).collect(), ICON_WIDTH),
     };
     (!groups.is_empty()).then(|| column(groups, true, width))
 }
@@ -265,7 +236,7 @@ pub(crate) fn default_layout(ui: &crate::UiState) -> Layout<String> {
             columns.push(column(groups, !ui.dock_expanded, ICON_WIDTH));
         }
     }
-    columns.extend(icon_column(ui.icon_groups.as_deref(), &mut placed));
+    columns.extend(icon_column(ui.icon_groups.as_deref(), ui.rail.as_deref(), &mut placed));
     with_canvas(columns, floating)
 }
 
@@ -322,7 +293,7 @@ pub(crate) fn from_dock_only<'a>(
     for panel in hidden {
         let _ = placed.take(panel);
     }
-    columns.extend(icon_column(icon_groups, &mut placed));
+    columns.extend(icon_column(icon_groups, None, &mut placed));
     let layout = with_canvas(columns, floating);
     valid(&layout).then_some(layout)
 }
@@ -501,6 +472,11 @@ fn first_dock_panel(layout: &Layout<String>, except: &str) -> Option<String> {
     in_columns(false).or_else(|| in_columns(true)).or_else(|| docked(layout).panels().into_iter().find(usable).cloned())
 }
 
+/// The last panel of the icon rail: the last group of the innermost dock column collapsed to icons.
+fn rail_end(layout: &Layout<String>) -> Option<String> {
+    dock_columns(layout).into_iter().filter(|c| c.iconic).filter_map(|c| c.groups.last()).filter_map(|g| g.panels.last()).last().cloned()
+}
+
 fn apply(layout: &mut Layout<String>, action: Action<String>) -> Result<Vec<String>, String> {
     layout.apply_with_permissions(action, model_permissions).map_err(|e| e.to_string())
 }
@@ -632,8 +608,23 @@ fn shared_command(app: &mut DesignApp, id: &str, params: &Value) -> Result<Value
     };
     let mut shown = false;
     if let Some(panel) = shows.as_ref().filter(|p| !txn.workspace.layout().contains(p)) {
-        let fallback = first_dock_panel(txn.workspace.layout(), panel);
-        txn.workspace.set_visible(panel.clone(), true, fallback, false, model_permissions).map_err(|e| e.to_string())?;
+        // Opened with no place to go back to, a panel joins the icon rail as a group of its own, below the others, so
+        // it opens as a flyout and leaves the expanded column's panels in front. A move, float or dock shows it in
+        // the first dock group, then puts it where it says.
+        let opens = matches!(
+            &command,
+            DockCommand::Activate { .. } | DockCommand::UiDock(UiDock::Operation(DockOperation::Open { .. } | DockOperation::Activate { .. }))
+        );
+        let remembered = txn.workspace.hidden().iter().any(|(p, _)| p == panel);
+        match rail_end(txn.workspace.layout()).filter(|_| opens && !remembered) {
+            Some(anchor) => {
+                txn.apply(Action::open_at(panel.clone(), anchor, DockPlacement::group(true, None)))?;
+            }
+            None => {
+                let fallback = first_dock_panel(txn.workspace.layout(), panel);
+                txn.workspace.set_visible(panel.clone(), true, fallback, false, model_permissions).map_err(|e| e.to_string())?;
+            }
+        }
         shown = true;
     }
     // Dock Panel with no destination returns a group that floated as one to its dock place as a whole; a floating

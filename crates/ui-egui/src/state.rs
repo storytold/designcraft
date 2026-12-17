@@ -162,6 +162,9 @@ pub struct SavedWorkspace {
     /// The workspace's own iconic column (see [`UiState::icon_groups`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_groups: Option<Vec<Vec<String>>>,
+    /// The icon rail beside the Properties column (see [`UiState::rail`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rail: Option<Vec<Vec<String>>>,
     /// Saved with New Workspace › Capture › Panel Locations off: choosing the workspace leaves the
     /// bars and panels where they are.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -169,6 +172,47 @@ pub struct SavedWorkspace {
     /// New Workspace › Capture › Menu Customization: the menu items hidden with Edit › Menus.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden_menu_items: Option<Vec<String>>,
+}
+
+impl SavedWorkspace {
+    /// The bars and panels `ui` shows, as workspace `name`.
+    pub fn capture(ui: &UiState, name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            control_bar: ui.control_bar,
+            control_bar_dock: ui.control_bar_dock,
+            task_bar: ui.task_bar,
+            task_bar_pin: ui.task_bar_pin,
+            tools_double_column: ui.tools_double_column,
+            dock_tab: ui.dock_tab.clone(),
+            dock_expanded: ui.dock_expanded,
+            open_panel: ui.open_panel.clone(),
+            floating: ui.floating.clone(),
+            docking: ui.docking.clone(),
+            docking_hidden: ui.docking_hidden.clone(),
+            icon_groups: ui.icon_groups.clone(),
+            rail: ui.rail.clone(),
+            keep_panels: false,
+            hidden_menu_items: None,
+        }
+    }
+
+    /// Show the bars and panels this workspace holds.
+    pub fn apply_panels(self, ui: &mut UiState) {
+        ui.control_bar = self.control_bar;
+        ui.control_bar_dock = self.control_bar_dock;
+        ui.task_bar = self.task_bar;
+        ui.task_bar_pin = self.task_bar_pin;
+        ui.tools_double_column = self.tools_double_column;
+        ui.dock_tab = self.dock_tab;
+        ui.dock_expanded = self.dock_expanded;
+        ui.open_panel = self.open_panel;
+        ui.floating = self.floating;
+        ui.docking = self.docking;
+        ui.docking_hidden = self.docking_hidden;
+        ui.icon_groups = self.icon_groups;
+        ui.rail = self.rail;
+    }
 }
 
 /// A missing on-by-default bool stays on. `bool::default` is false.
@@ -430,7 +474,7 @@ pub struct UiState {
     pub control_bar_focus_pending: bool,
     pub tools_double_column: bool,
     /// The front tab of the default layout's Properties · Pages · Layers group. `dock_tab`,
-    /// `open_panel`, `floating`, `dock_expanded` and `icon_groups` describe a workspace's
+    /// `open_panel`, `floating`, `dock_expanded`, `icon_groups` and `rail` describe a workspace's
     /// default layout (`panel_docking::default_layout`).
     pub dock_tab: String,
     /// The panel it opens below that group (Printing and Proofing: Swatches).
@@ -469,13 +513,22 @@ pub struct UiState {
     /// Whether the default layout's outer column is expanded (false: collapsed to icons).
     pub dock_expanded: bool,
     /// A workspace's iconic panel groups (Essentials Classic), shown with their names in the
-    /// iconic column instead of every panel; `None` is one icon per panel.
+    /// iconic column, with no Properties column; `None` is the Properties column beside the icon
+    /// rail of `rail`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_groups: Option<Vec<Vec<String>>>,
+    /// The icon rail beside the Properties column, top to bottom (`menus::workspace_rail`); `None`
+    /// is Essentials' rail (`menus::ESSENTIALS_RAIL`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rail: Option<Vec<Vec<String>>>,
     pub units: Unit,
     pub workspace: String,
     /// Window › Workspace › New Workspace: saved panel arrangements.
     pub custom_workspaces: Vec<SavedWorkspace>,
+    /// The user's panel arrangement of each workspace left since its last reset, by workspace
+    /// name: choosing the workspace again brings it back, and Reset forgets it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspace_layouts: Vec<SavedWorkspace>,
     /// File › New › Document › Recent: the settings of the last documents made, newest first.
     pub recent_new_documents: Vec<designcraft_doc::build::NewDocument>,
     /// The folder of the last file saved or exported: where the save dialog starts for a
@@ -618,7 +671,7 @@ impl Default for UiState {
             overprint_preview: false,
             shortcuts: Default::default(),
             shortcut_sets: Default::default(),
-            control_bar: false,
+            control_bar: true,
             control_bar_dock: ControlBarDock::Top,
             control_bar_para_mode: false,
             control_bar_focus_pending: false,
@@ -636,9 +689,11 @@ impl Default for UiState {
             docking_focused: None,
             dock_expanded: true,
             icon_groups: None,
+            rail: None,
             units: Unit::Picas,
             workspace: "Essentials".into(),
             custom_workspaces: Vec::new(),
+            workspace_layouts: Vec::new(),
             recent_new_documents: Vec::new(),
             last_save_folder: None,
             font_sample: "selected".into(),

@@ -102,13 +102,16 @@ the application viewport.
 The window is one panel layout: the protected `canvas` panel (the document area) beside a
 dock at the logical end edge, the right in left-to-right languages and the left in
 right-to-left ones. Each built-in workspace has a default layout. Essentials and most others
-have an outer column with the Properties · Pages · Layers group and an iconic column with the
-other panels; Essentials Classic and Typography have their named iconic groups only. A panel a
+have an outer column with the Properties · Pages · Layers group and a short icon rail: Essentials'
+rail is Swatches, Stroke and Color, and the two style panels, and the others add their own
+panels below it. Essentials Classic and Typography have their named iconic groups only. A panel a
 workspace opens (Printing and Proofing: Swatches) is a group below Properties · Pages · Layers.
+A panel on neither opens from the Window menu as a group of its own at the bottom of the rail.
 The `canvas` panel never moves, floats, closes or takes tabs; a panel or tab group dropped
 over it floats there. Workspace saves retain its groups, active tabs, split sizes, floating
-geometry, and the positions of hidden panels. Resetting a built-in workspace restores its
-default dock. Preferences saved before the canvas joined the layout load with nothing lost:
+geometry, and the positions of hidden panels. Panel and bar changes are saved to the workspace
+they are made in: choosing it again, even after a restart, brings them back. Resetting a workspace
+forgets them and restores its default layout (a custom workspace: what it captured). Preferences saved before the canvas joined the layout load with nothing lost:
 the classic dock becomes the workspace's default layout, and a customized dock-only layout
 becomes the dock's expanded columns (iconic if the dock was collapsed), with the remaining
 panels (or the workspace's named groups) in the iconic column and its floating windows and

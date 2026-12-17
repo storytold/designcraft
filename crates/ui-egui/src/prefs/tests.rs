@@ -164,7 +164,7 @@ fn dock_only_layout_becomes_the_main_column() {
     assert_eq!(columns[0].groups[0].active, 3);
     assert!(!columns[0].iconic);
     let icons = &columns[1];
-    assert!(icons.iconic && icons.groups.iter().any(|g| g.panels == ["stroke", "color", "gradient"]));
+    assert!(icons.iconic && icons.groups.iter().any(|g| g.panels == ["stroke", "color"]));
     assert!(icons.groups.iter().all(|g| !g.panels.iter().any(|p| p == "swatches")), "each panel appears once");
 
     // Splits: a vertical split stacks groups in one column, a horizontal one adds a column
