@@ -311,3 +311,67 @@ fn a_pasted_table_arrives_at_the_caret_or_in_a_new_frame() {
     let sid = d.item(frames[0]).and_then(|it| it.text_frame()).unwrap().story;
     assert!(!designcraft_compose::compose_story(d, sid, &Default::default()).is_overset(), "the frame holds every row as DesignCraft sets them");
 }
+
+/// A payload of `table` placed at the origin, encoded and decoded as a paste reads it.
+fn decoded_table(payload_of: impl FnOnce(&mut co::Payload) -> co::Table) -> craft_objects::Decoded {
+    let mut payload = co::Payload::new(co::Generator { app: "test".into(), version: "1".into() });
+    let table = payload_of(&mut payload);
+    payload.nodes.push(co::Node::new(co::NodeId(1), co::NodeKind::Table(table)));
+    let bytes = bundle::encode(&payload).expect("encodes");
+    bundle::decode(&bytes, &Limits::DEFAULT).expect("decodes")
+}
+
+/// craft-objects takes tables far bigger than DesignCraft holds: the sample's placed table one
+/// column over DesignCraft's limit pastes nothing of the table and says so; the rest pastes.
+#[test]
+fn a_table_over_designcrafts_limits_pastes_as_a_reported_loss() {
+    let mut payload = fixtures::vector();
+    let node = payload.nodes.iter_mut().find(|n| matches!(n.kind, co::NodeKind::Table(_))).expect("the placed table");
+    node.kind = co::NodeKind::Table(co::Table::new(vec![2.0; designcraft_doc::MAX_TABLE_COLS + 1], vec![co::TableRow::new(10.0)]));
+    let bytes = bundle::encode(&payload).expect("encodes");
+    let (snap, report) = from_objects(bundle::decode(&bytes, &Limits::DEFAULT).expect("decodes")).expect("converts");
+    assert!(report.dropped().contains(&co::Feature::Table), "{:?}", report.dropped());
+    let tables: Vec<&Arc<Table>> = snap.doc.stories.values().flat_map(|st| st.tables.values()).collect();
+    assert_eq!(tables.len(), 1, "only the inline table pastes");
+    assert!(tables[0].ncols() <= designcraft_doc::MAX_TABLE_COLS);
+}
+
+/// A right-to-left table from another app, with a cell spanning two columns, reads in DesignCraft's
+/// reading order: columns and cells reversed, the merged cell keeping its spans.
+#[test]
+fn a_foreign_right_to_left_table_with_a_merged_cell_reads_in_reading_order() {
+    let decoded = decoded_table(|p| {
+        p.fonts.push(co::Font::new("Helvetica", "Regular"));
+        let mut story = |text: &str| {
+            p.stories.push(co::Story {
+                text: text.into(),
+                paragraphs: vec![co::Paragraph::default()],
+                runs: vec![co::Run::new(text.len(), co::CharAttrs::new(co::FontId(0), 10.0))],
+                ..Default::default()
+            });
+            Some(co::StoryId(p.stories.len() as u32 - 1))
+        };
+        // As drawn, left to right: "Wide" over the first two columns, then "B"; "C", "D", "E".
+        let mut t = co::Table::new(vec![10.0, 20.0, 30.0], vec![co::TableRow::new(12.0), co::TableRow::new(12.0)]);
+        t.direction = co::Direction::Rtl;
+        let texts = [story("Wide"), None, story("B"), story("C"), story("D"), story("E")];
+        for (cell, text) in t.cells.iter_mut().zip(texts) {
+            cell.story = text;
+        }
+        t.cells[0].col_span = std::num::NonZeroU32::new(2).unwrap();
+        t.cells[1].covered = true;
+        t
+    });
+    let mut r = Reader::new(Document::new(&NewDocument::default()), &decoded.payload, decoded.report.clone());
+    let co::NodeKind::Table(pasted) = &decoded.payload.nodes[0].kind else { panic!("a table node") };
+    let t = table_in(&mut r, pasted, 9).expect("reads");
+    t.check().unwrap();
+    assert_eq!(t.options.direction, TextDirection::RightToLeft);
+    assert_eq!(t.columns.iter().map(|c| c.width).collect::<Vec<_>>(), [30.0, 20.0, 10.0], "columns in reading order");
+    let text = |r: usize, c: usize| t.cell(r, c).map(|x| x.text.text.clone()).unwrap_or_default();
+    assert_eq!((text(0, 0), text(0, 1)), ("B".to_string(), "Wide".to_string()));
+    let wide = t.cell(0, 1).unwrap();
+    assert_eq!((wide.row_span, wide.col_span), (1, 2), "the merged cell spans the last two columns in reading order");
+    assert_eq!(t.owner(0, 2), (0, 1));
+    assert_eq!([text(1, 0), text(1, 1), text(1, 2)], ["E", "D", "C"]);
+}
