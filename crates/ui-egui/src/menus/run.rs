@@ -1439,8 +1439,9 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                 return Some(Err(format!("no saved workspace `{name}`")));
             }
             app.ui.workspace_layouts.retain(|x| x.name != name);
+            // Not `remember_workspace`: the deleted workspace's panels are not Essentials'.
             if app.ui.workspace == name {
-                app.ui.workspace = "Essentials".into();
+                show_workspace(app, "Essentials");
             }
             Ok(Value::Null)
         }

@@ -3260,6 +3260,11 @@ fn custom_workspaces_save_apply_and_delete() {
     run_ui(&mut app, "window.deleteWorkspace", &json!({"name": "Mine"})).unwrap().unwrap();
     assert!(app.ui.custom_workspaces.is_empty());
     assert_eq!(app.ui.workspace, "Essentials");
+    // Essentials shows its own panels, and the deleted workspace's aren't remembered as Essentials'.
+    assert_eq!(app.ui.dock_tab, "properties");
+    run_ui(&mut app, "window.workspace", &json!({"name": "Book"})).unwrap().unwrap();
+    run_ui(&mut app, "window.workspace", &json!({"name": "Essentials"})).unwrap().unwrap();
+    assert_eq!(app.ui.dock_tab, "properties");
 }
 
 /// New Workspace › Capture (Learn Skills Daily's InDesign course, 11:40): Panel Locations and
