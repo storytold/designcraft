@@ -196,7 +196,7 @@ const PNG_SCALE: f64 = 300.0 / 72.0;
 /// The picture's size in pixels for items with `bounds`, and the scale: 300 ppi, scaled down to
 /// the renderer's longest side and to the pixels DesignCraft's own Paste takes
 /// ([`MAX_PASTED_PIXELS`](crate::cmd::MAX_PASTED_PIXELS)).
-pub(crate) fn png_size(bounds: Rect) -> Option<(u32, u32, f64)> {
+fn png_size(bounds: Rect) -> Option<(u32, u32, f64)> {
     let (bw, bh) = (bounds.width().max(1.0), bounds.height().max(1.0));
     // A touch under the budget's square root, so rounding the sides up never crosses it.
     let budget = (crate::cmd::MAX_PASTED_PIXELS as f64 / (bw * bh)).sqrt() * 0.999;
@@ -209,14 +209,21 @@ pub(crate) fn png_size(bounds: Rect) -> Option<(u32, u32, f64)> {
 /// A PNG picture of the copied objects on a transparent background, cropped to their visible
 /// bounds wherever they sit on their spread (on a facing page too).
 fn png(clip: &Document, cache: &Cache) -> Option<Vec<u8>> {
-    let bounds = copied_bounds(clip)?;
+    spread_png(clip, cache, copied_bounds(clip)?).map(|(png, ..)| png)
+}
+
+/// `bounds` of `doc`'s first spread as a PNG on a transparent background, printing items only, at
+/// the copy PNG's resolution and limits ([`png_size`]): the PNG, its size in pixels, and the map
+/// from the spread into its pixels.
+pub(crate) fn spread_png(doc: &Document, cache: &Cache, bounds: Rect) -> Option<(Vec<u8>, (u32, u32), Affine)> {
     let (w, h, scale) = png_size(bounds)?;
     let view = Affine::scale(scale) * Affine::translate(-bounds.origin().to_vec2());
     // No paper: the page's white would hide where the objects are transparent.
     let opts = designcraft_render::RenderOptions { printing_only: true, background: None, paper: false, ..Default::default() };
     let placed = [designcraft_render::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }];
-    let img = designcraft_render::Renderer::new().render(clip, cache, &placed, (w, h), view, &opts);
-    Some(img.to_png()).filter(|png| !png.is_empty())
+    let img = designcraft_render::Renderer::new().render(doc, cache, &placed, (w, h), view, &opts);
+    let png = Some(img.to_png()).filter(|png| !png.is_empty())?;
+    Some((png, (w, h), view))
 }
 
 #[cfg(test)]

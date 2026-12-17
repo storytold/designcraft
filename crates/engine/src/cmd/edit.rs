@@ -731,7 +731,7 @@ fn graphic_alone(frame: &designcraft_doc::Item, g: &designcraft_doc::Graphic, pa
 }
 
 mod copy_formats;
-pub(crate) use copy_formats::png_size;
+pub(crate) use copy_formats::spread_png;
 pub use copy_formats::{ClipboardFormats, CopiedObjects, CopiedTable, copied_objects, copied_table};
 
 #[cfg(test)]

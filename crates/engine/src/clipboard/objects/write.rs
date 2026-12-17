@@ -138,12 +138,7 @@ fn table_png(doc: &Document, cache: &designcraft_compose::Cache, table: &Table, 
     // Edges are centred on the grid lines.
     let half = frag.strokes.iter().map(|s| s.stroke.weight).fold(0.0, f64::max) / 2.0;
     let bounds = to_spread.transform_rect_bbox(frag.rect.inflate(half, half));
-    let (w, h, scale) = crate::cmd::png_size(bounds)?;
-    let view = Affine::scale(scale) * Affine::translate(-bounds.origin().to_vec2());
-    let opts = designcraft_render::RenderOptions { printing_only: true, background: None, paper: false, ..Default::default() };
-    let placed = [designcraft_render::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }];
-    let img = designcraft_render::Renderer::new().render(&d, cache, &placed, (w, h), view, &opts);
-    let png = Some(img.to_png()).filter(|png| !png.is_empty())?;
+    let (png, _, view) = crate::cmd::spread_png(&d, cache, bounds)?;
     let to_table = Affine::translate(-frag.rect.origin().to_vec2()) * to_spread.inverse() * view.inverse();
     Some((png, to_table))
 }
@@ -432,17 +427,14 @@ impl<'a> Writer<'a> {
     /// A vector graphic drawn at its natural size, at the copy PNG's resolution and limits.
     fn drawn(&self, g: &designcraft_doc::Graphic) -> Option<(Vec<u8>, u32, u32)> {
         let natural = Rect::new(0.0, 0.0, g.size.0, g.size.1);
-        let (w, h, scale) = crate::cmd::png_size(natural)?;
         let mut d = self.doc.clone();
         let mut frame =
             Item::new(ItemId(d.alloc()), d.default_layer(), designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(natural));
         frame.content = Content::Graphic(designcraft_doc::Graphic { xf: Affine::IDENTITY, clip: None, ..g.clone() });
         let sp = d.spreads.first_mut()?;
         Arc::make_mut(sp).items = vec![Arc::new(frame)].into();
-        let opts = designcraft_render::RenderOptions { printing_only: true, background: None, paper: false, ..Default::default() };
-        let placed = [designcraft_render::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }];
-        let img = designcraft_render::Renderer::new().render(&d, self.cache, &placed, (w, h), Affine::scale(scale), &opts);
-        Some(img.to_png()).filter(|png| !png.is_empty()).map(|png| (png, w, h))
+        let (png, (w, h), _) = crate::cmd::spread_png(&d, self.cache, natural)?;
+        Some((png, w, h))
     }
 
     /// The swatch table entry for `s`, added on first use.

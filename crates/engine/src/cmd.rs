@@ -21,7 +21,7 @@ pub mod export_batch;
 mod file;
 mod file_info;
 pub(crate) mod find;
-pub(crate) use edit::png_size;
+pub(crate) use edit::spread_png;
 pub use edit::{ClipboardFormats, CopiedObjects, CopiedTable, copied_objects, copied_table};
 pub use find::same_find_domain;
 pub(crate) mod flex;
