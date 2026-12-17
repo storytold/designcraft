@@ -32,9 +32,9 @@ pub fn enabled(app: &DesignApp, id: &str) -> bool {
     if matches!(id, "links.editOriginal" | "links.reveal") {
         return app.services.open_path.is_some() && app.session.active().is_some();
     }
-    // The Control panel is drawn only over a document.
+    // The Control panel is drawn only over a document, and not in Presentation mode.
     if id == "window.controlBarFocus" {
-        return app.session.active().is_some();
+        return app.session.active().is_some() && app.ui.screen_mode != crate::ScreenMode::Presentation;
     }
     if waits_for_ime(app, id) {
         return false;

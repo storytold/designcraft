@@ -1321,6 +1321,9 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             if app.session.active().is_none() {
                 return Some(Err("window.controlBarFocus: the Control panel shows only while a document is open".into()));
             }
+            if app.ui.screen_mode == crate::ScreenMode::Presentation {
+                return Some(Err("window.controlBarFocus: the Control panel is hidden in Presentation mode".into()));
+            }
             app.ui.hidden_panels = 0;
             app.ui.control_bar = true;
             app.ui.control_bar_focus_pending = true;

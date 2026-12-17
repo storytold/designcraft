@@ -1013,6 +1013,15 @@ mod framework_tests {
     }
 
     #[test]
+    fn control_panel_focus_command_refuses_in_presentation_mode() {
+        let (mut app, _) = text_app("Bulbs");
+        app.ui.screen_mode = crate::ScreenMode::Presentation;
+        assert!(!crate::menus::enabled(&app, "window.controlBarFocus"));
+        assert!(app.run("window.controlBarFocus", json!({})).is_err(), "Presentation mode draws no Control panel");
+        assert!(!app.ui.control_bar_focus_pending, "no focus request waits for the end of the presentation");
+    }
+
+    #[test]
     fn control_panel_focus_command_works_with_the_object_controls_too() {
         let mut session = designcraft_engine::Session::new();
         session.execute("file.new", &json!({})).unwrap();
