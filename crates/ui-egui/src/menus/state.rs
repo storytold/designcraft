@@ -29,6 +29,10 @@ pub fn enabled(app: &DesignApp, id: &str) -> bool {
     if id == "app.exportBookPdf" {
         return app.session.book.is_some();
     }
+    // The Control panel is drawn only over a document.
+    if id == "window.controlBarFocus" {
+        return app.session.active().is_some();
+    }
     if waits_for_ime(app, id) {
         return false;
     }

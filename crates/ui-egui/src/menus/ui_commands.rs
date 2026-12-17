@@ -464,7 +464,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "window.controlBarFocus",
         "Control: Focus Control Panel",
         Some("Cmd+6"),
-        "{} — shows the Control panel if hidden and moves keyboard focus into it",
+        "{} — shows the Control panel if hidden and moves keyboard focus into it; an error with no document open",
     ),
     (
         "window.controlBarDock",

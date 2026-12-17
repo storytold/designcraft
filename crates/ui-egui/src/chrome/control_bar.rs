@@ -1003,6 +1003,14 @@ mod framework_tests {
     }
 
     #[test]
+    fn control_panel_focus_command_refuses_with_no_document() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        assert!(!crate::menus::enabled(&app, "window.controlBarFocus"));
+        assert!(app.run("window.controlBarFocus", json!({})).is_err(), "no Control panel is drawn to take the focus");
+        assert!(!app.ui.control_bar_focus_pending, "no focus request waits for a later document");
+    }
+
+    #[test]
     fn control_panel_focus_command_works_with_the_object_controls_too() {
         let mut session = designcraft_engine::Session::new();
         session.execute("file.new", &json!({})).unwrap();
