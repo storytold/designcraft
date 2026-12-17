@@ -108,6 +108,10 @@ fn body(app: &mut DesignApp, ui: &mut egui::Ui, states: &[Value], current: u64, 
             let text = crate::i18n::tr(&lang, label).to_string();
             let mut button = ui.add_enabled(enabled, egui::Button::new(crate::rtl::widget(ui, &text)).small());
             button = button.on_hover_text(text);
+            // At the minimum panel size the footer can sit below the visible area.
+            if button.gained_focus() {
+                button.scroll_to_me(None);
+            }
             if button.clicked()
                 && let Err(error) = app.run(id, params)
             {

@@ -297,14 +297,14 @@ impl DesignApp {
         if request.purpose == "place"
             && let Some(ids) = &request.selection
         {
-            // An object locked or deleted while the file was on its way keeps its graphic: the file
-            // goes to the place cursor instead.
+            // An object locked or deleted while the file was on its way keeps its graphic; the import
+            // goes on without it as a target (a PDF may still wait on Import Options).
             let doc = &self.session.doc().map_err(|e| e.to_string())?.doc;
             let usable: Vec<u64> = ids.iter().copied().filter(|id| doc.item(designcraft_doc::ItemId(*id)).is_some_and(|it| !it.locked)).collect();
             let locked = ids.iter().any(|id| doc.item(designcraft_doc::ItemId(*id)).is_some_and(|it| it.locked));
             self.run("selection.set", json!({ "ids": usable }))?;
             if locked {
-                self.status(crate::i18n::tr(&self.ui.language, "The frame is locked: the file is in the place cursor"));
+                self.status(crate::i18n::tr(&self.ui.language, "The frame is locked, so the file is not placed into it"));
             }
         }
         Ok(())
