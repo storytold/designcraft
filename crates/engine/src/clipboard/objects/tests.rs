@@ -195,6 +195,8 @@ fn the_sample_payload_pastes_with_its_fallbacks_and_reports_its_losses() {
             "Point text with outlines: text",
             ": text",
             ": text",
+            ": text",
+            "Price table: text",
             ": text"
         ]
     );
@@ -230,7 +232,9 @@ fn the_sample_payload_pastes_with_its_fallbacks_and_reports_its_losses() {
     ] {
         assert!(report.dropped().contains(&f), "{f:?} not in {:?}", report.dropped());
     }
-    assert!(!report.dropped().contains(&Feature::FillRule) && !report.dropped().contains(&Feature::Text));
+    for f in [Feature::FillRule, Feature::Text, Feature::Table] {
+        assert!(!report.dropped().contains(&f), "{f:?} in {:?}", report.dropped());
+    }
 }
 
 /// A path filled even-odd with a hole: the pasted path fills non-zero, with its hole.

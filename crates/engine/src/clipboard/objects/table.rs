@@ -12,14 +12,15 @@
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use craft_objects::model::{self as co, Feature};
 use designcraft_color::GradientKind;
 use designcraft_color::swatch::SwatchValue;
 use designcraft_compose::{PlacedCell, StrokeSeg, TableFrag};
 use designcraft_doc::{
-    Cell, CellStroke, Content, DiagonalLines, Fill, FirstBaseline, Item, ItemId, RowHeightMode, RowKind, StoryId, StrokeType, Table, TextDirection,
-    VerticalJustification,
+    Cell, CellStroke, Content, DiagonalLines, Fill, FirstBaseline, Item, ItemId, ParaFormat, RowHeightMode, RowKind, Shape, Story, StoryId,
+    StrokeType, Table, TextDirection, TextFrame, TextFrameOptions, VerticalJustification,
 };
 use designcraft_geom::{Affine, BezPath, PathData, Point, Rect};
 
@@ -457,6 +458,32 @@ pub(super) fn table_in(r: &mut Reader, t: &co::Table, id: u64) -> Option<Table> 
         return None;
     }
     Some(table)
+}
+
+/// A table placed as a node, `xf` being the node's transform into its parent's space: a text frame
+/// at the table's size whose story holds only the table. DesignCraft's frames take any transform,
+/// rotated and skewed ones included. `None` when [`table_in`] refuses the table.
+pub(super) fn table_frame(r: &mut Reader, t: &co::Table, xf: Affine) -> Option<Item> {
+    let id = r.doc.alloc();
+    let table = table_in(r, t, id)?;
+    let width: f64 = table.columns.iter().map(|c| c.width).sum();
+    let height: f64 = table.rows.iter().map(|row| row.height).sum();
+    let mut st = table_story(table);
+    st.id = StoryId(r.doc.alloc());
+    let mut it = r.new_item(Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, width, height)));
+    it.xf = xf;
+    st.frames = vec![it.id];
+    it.content = Content::Text(TextFrame { story: st.id, options: TextFrameOptions::default() });
+    r.doc.stories.insert(st.id, Arc::new(st));
+    Some(it)
+}
+
+/// A frameless story whose only paragraph holds `table`.
+pub(super) fn table_story(table: Table) -> Story {
+    let mut st = Story::with_text(StoryId(0), &designcraft_doc::TABLE_ANCHOR.to_string(), ParaFormat::default());
+    st.paras[0].table = Some(table.id);
+    st.tables.insert(table.id, Arc::new(table));
+    st
 }
 
 /// Edge stroke `s` (`None` for no stroke) as a DesignCraft edge.

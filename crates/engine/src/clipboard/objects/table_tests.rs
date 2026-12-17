@@ -1,17 +1,20 @@
 //! Tables through craft-objects.
 
 use craft_objects::model as co;
-use craft_objects::{Limits, bundle};
+use craft_objects::{Limits, bundle, fixtures};
 use designcraft_color::Color;
 use designcraft_color::swatch::{Swatch, SwatchValue};
 use designcraft_doc::build::NewDocument;
-use designcraft_doc::{CellRange, CellStroke, Document, ParaFormat, RowKind, SpreadRef, Table, TextDirection};
+use designcraft_doc::{Align, CellRange, CellStroke, Document, ItemId, ParaFormat, RowKind, SpreadRef, Story, TABLE_ANCHOR, Table, TextDirection};
 use designcraft_geom::Rect;
+use serde_json::json;
 use std::sync::Arc;
 
 use super::read::Reader;
 use super::table::{table_in, table_out};
 use super::write::Writer;
+use super::{from_objects, text_from_objects};
+use crate::clipboard::ClipSnapshot;
 
 fn swatch(name: &str, color: Color) -> Swatch {
     Swatch {
@@ -172,4 +175,95 @@ fn a_copied_text_frame_writes_its_table_in_the_text_flow_and_outlines_it() {
     assert!(paths.iter().any(|p| !p.strokes.is_empty() && p.fills.is_empty()), "the edges");
     let glyphs = paths.iter().filter(|p| !p.fills.is_empty() && p.strokes.is_empty() && !tinted(p)).count();
     assert!(glyphs > 2, "the cell text is outlined beside the story's two lines ({glyphs} glyph paths)");
+}
+
+/// The craft-libs sample, pasted as objects.
+fn sample_clipping() -> (ClipSnapshot, co::Report) {
+    let bytes = bundle::encode(&fixtures::vector()).expect("encodes");
+    from_objects(bundle::decode(&bytes, &Limits::DEFAULT).expect("decodes")).expect("converts")
+}
+
+/// The text of a table's cells that have some, in grid order.
+fn cell_text(t: &Table) -> Vec<&str> {
+    t.cells.iter().map(|c| c.text.text.as_str()).filter(|s| !s.is_empty()).collect()
+}
+
+/// The sample's 3 x 3 price table (merged header and body cells, right to left).
+fn is_price_table(t: &Table) -> bool {
+    let mut text = cell_text(t);
+    text.sort_unstable();
+    (t.nrows(), t.ncols()) == (3, 3)
+        && text == ["2.50", "Item", "Price", "Tea"]
+        && (0..3).any(|c| t.cell(0, c).is_some_and(|x| x.col_span == 2))
+        && (0..3).any(|c| t.cell(1, c).is_some_and(|x| x.row_span == 2))
+}
+
+/// The placed table becomes a frame of its size holding only the table, the inline one stays in
+/// its story's flow with its paragraph's placement, and the cells' paragraph style comes along with
+/// its character settings.
+#[test]
+fn the_sample_payloads_tables_paste_as_tables() {
+    let (snap, report) = sample_clipping();
+    assert!(!report.dropped().contains(&co::Feature::Table), "{:?}", report.dropped());
+    let d = &snap.doc;
+    let frames: Vec<(_, &Story)> = d.spreads[0].items.iter().filter_map(|it| Some((it, d.story(it.text_frame()?.story)?))).collect();
+
+    let (frame, st) = frames.iter().find(|(_, st)| st.text == TABLE_ANCHOR.to_string()).expect("a frame holding only the placed table");
+    st.check().unwrap();
+    assert_eq!((st.paras.len(), st.frames.as_slice()), (1, [frame.id].as_slice()));
+    let t = st.para_table(0).expect("its paragraph holds the table");
+    assert!(is_price_table(t), "{:?}", cell_text(t));
+    let size = frame.path.bounds().unwrap();
+    let width: f64 = t.columns.iter().map(|c| c.width).sum();
+    let height: f64 = t.rows.iter().map(|r| r.height).sum();
+    assert!((size.width() - width).abs() < 1e-6 && (size.height() - height).abs() < 1e-6, "the frame is the table's size: {size:?}");
+    let placed = fixtures::vector().nodes.iter().find(|n| matches!(n.kind, co::NodeKind::Table(_))).and_then(|n| n.transform).unwrap();
+    assert_eq!(frame.xf, placed, "the frame sits where the table node was");
+    let head = t.cells.iter().find(|c| c.text.text == "Item").unwrap();
+    assert_eq!(head.text.paras[0].style, "Table Head");
+    let style = d.styles.para("Table Head").expect("the cells' paragraph style comes along");
+    assert!(style.chars.size.is_some() && style.chars.fill.is_some(), "with its character settings: {:?}", style.chars);
+
+    let (_, st) = frames.iter().find(|(_, st)| st.text.starts_with("Before the table.")).expect("the story with the inline table");
+    st.check().unwrap();
+    assert_eq!(st.text, format!("Before the table.\n{TABLE_ANCHOR}\nAfter the table."));
+    let t = st.para_table(1).expect("the middle paragraph holds the table");
+    assert_eq!((t.nrows(), t.ncols(), cell_text(t)), (1, 2, vec!["Size", "A4"]));
+    let (placement, _) = d.styles.resolve_para(&st.paras[1]);
+    assert_eq!(placement.align, Align::Center);
+    assert!(placement.left_indent > 0.0 && placement.space_before > 0.0, "{placement:?}");
+    assert_eq!(st.tables.len(), 1);
+}
+
+/// With an insertion point the sample's tables paste into the story there, the placed one in a
+/// paragraph of its own; without one the placed table pastes as a new frame holding it.
+#[test]
+fn a_pasted_table_arrives_at_the_caret_or_in_a_new_frame() {
+    let mut s = crate::Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let id = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "XY"})).unwrap()["id"].as_u64().unwrap();
+    let sid = s.doc().unwrap().doc.item(ItemId(id)).unwrap().text_frame().unwrap().story;
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 1, "focus": 1})).unwrap();
+    s.text_clipboard = text_from_objects(&fixtures::vector_decoded());
+    s.execute("edit.paste", &json!({})).unwrap();
+    let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
+    st.check().unwrap();
+    let paras: Vec<&str> = st.text.split('\n').collect();
+    assert_eq!((paras.first(), paras.last()), (Some(&"XPoint text"), Some(&"Y")), "{paras:?}");
+    let placed = paras.len() - 2;
+    assert_eq!(paras[placed], TABLE_ANCHOR.to_string());
+    assert!(st.para_table(placed).is_some_and(|t| is_price_table(t)));
+    assert_eq!(st.tables.len(), 2, "the inline table comes too");
+
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    assert!(s.doc().unwrap().selection.text.is_none());
+    s.clipboard = Some(sample_clipping().0);
+    s.text_clipboard = None;
+    let ids = s.execute("edit.paste", &json!({})).unwrap()["ids"].clone();
+    let d = &s.doc().unwrap().doc;
+    let holds_table = |id: &serde_json::Value| {
+        let story = d.item(ItemId(id.as_u64().unwrap())).and_then(|it| d.story(it.text_frame()?.story));
+        story.is_some_and(|st| st.text == TABLE_ANCHOR.to_string() && st.para_table(0).is_some_and(|t| is_price_table(t)))
+    };
+    assert_eq!(ids.as_array().unwrap().iter().filter(|id| holds_table(id)).count(), 1, "one new frame holds the table");
 }

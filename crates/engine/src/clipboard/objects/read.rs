@@ -185,6 +185,11 @@ impl<'a> Reader<'a> {
                     self.fallback(n, xf)?
                 }
             },
+            // `table_frame` reports a table it can't hold.
+            co::NodeKind::Table(t) => match super::table::table_frame(self, t, xf) {
+                Some(it) => it,
+                None => self.fallback(n, xf)?,
+            },
             _ => return None,
         };
         it.name = n.name.clone();
