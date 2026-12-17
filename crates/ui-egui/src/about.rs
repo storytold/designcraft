@@ -350,6 +350,103 @@ mod tests {
         assert!(app.session.active().unwrap().selection.items.is_empty(), "native Select All must not select canvas items behind About");
     }
 
+    thread_local! {
+        /// The window About opened in, the events its next pass gets, and what its last pass put on the clipboard and in
+        /// the accessibility tree.
+        static WINDOW: std::cell::RefCell<(Option<egui::ViewportId>, Vec<Event>, Vec<String>, Option<egui::FullOutput>)> =
+            const { std::cell::RefCell::new((None, Vec::new(), Vec::new(), None)) };
+    }
+
+    /// Every window's facts, as eframe gives them: the dialog's window, once open, has the keyboard.
+    fn windows(child: Option<egui::ViewportId>) -> egui::ViewportIdMap<egui::ViewportInfo> {
+        let mut all = egui::ViewportIdMap::default();
+        all.insert(egui::ViewportId::ROOT, egui::ViewportInfo { focused: Some(child.is_none()), ..Default::default() });
+        if let Some(child) = child {
+            all.insert(child, egui::ViewportInfo { focused: Some(true), ..Default::default() });
+        }
+        all
+    }
+
+    /// The menu bar's Select All and Copy act on the focused Version text of About in an OS window of its own, whose
+    /// focus and input are that window's, and leave the document behind it alone.
+    #[test]
+    fn menu_bar_select_all_and_copy_reach_a_field_in_a_dialogs_own_window() {
+        let ctx = crate::test_window::context();
+        ctx.set_embed_viewports(false);
+        ctx.enable_accesskit();
+        // A renderer like eframe's: the dialog window's pass runs inside the main window's, with that window's input.
+        egui::Context::set_immediate_viewport_renderer(|ctx, viewport| {
+            let this = viewport.ids.this;
+            let events = WINDOW.with(|w| {
+                let mut w = w.borrow_mut();
+                w.0 = Some(this);
+                std::mem::take(&mut w.1)
+            });
+            let mut raw = egui::RawInput {
+                viewport_id: this,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(700.0, 600.0))),
+                max_texture_side: Some(8192),
+                events,
+                ..Default::default()
+            };
+            raw.viewports = windows(Some(this));
+            let mut cb = viewport.viewport_ui_cb;
+            let mut out = ctx.run_ui(raw, |ui| cb(ui));
+            out.textures_delta.clear();
+            WINDOW.with(|w| {
+                let mut w = w.borrow_mut();
+                w.2.extend(copied_texts(&out));
+                w.3 = Some(out);
+            });
+        });
+        let frame = |app: &mut DesignApp, native_menu_cmd: Option<&str>| {
+            let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 900.0))), ..Default::default() };
+            input.viewports = windows(WINDOW.with(|w| w.borrow().0));
+            app.raw_input_hook(&ctx, &mut input);
+            let mut cmd = native_menu_cmd;
+            ctx.run_ui(input, |ui| {
+                let ctx = ui.ctx().clone();
+                if let Some(id) = cmd.take() {
+                    crate::menus::activate_native(app, &ctx, id, &serde_json::Value::Null);
+                }
+                app.logic(&ctx);
+                app.ui(ui);
+            })
+            .drop_without_applying_deltas();
+        };
+        let in_window = |app: &mut DesignApp, events: Vec<Event>| {
+            WINDOW.with(|w| w.borrow_mut().1 = events);
+            frame(app, None);
+        };
+
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [36, 36, 200, 200]})).unwrap();
+        app.run("edit.deselectAll", json!({})).unwrap();
+        app.run("help.about", json!({})).unwrap();
+        for _ in 0..6 {
+            frame(&mut app, None);
+        }
+        assert!(WINDOW.with(|w| w.borrow().0.is_some()), "About opens in a window of its own");
+        let expected = format!("Version {}", crate::channel::version());
+        let rect = WINDOW
+            .with(|w| w.borrow().3.as_ref().and_then(|out| version_node_rect(out, &expected)))
+            .expect("About's window exposes the Version label with bounds");
+
+        let at = pos2(rect.left() + 8.0, rect.center().y);
+        in_window(&mut app, vec![Event::PointerMoved(at)]);
+        in_window(&mut app, vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        in_window(&mut app, vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+        WINDOW.with(|w| w.borrow_mut().2.clear());
+
+        frame(&mut app, Some("edit.selectAll"));
+        frame(&mut app, None);
+        frame(&mut app, Some("edit.copy"));
+        frame(&mut app, None);
+        assert_eq!(WINDOW.with(|w| w.borrow().2.clone()), vec![expected], "Copy copies the whole Version text");
+        assert!(app.session.active().unwrap().selection.items.is_empty(), "Select All leaves the canvas behind About alone");
+    }
+
     #[test]
     fn about_version_accessible_and_tab_passes_over() {
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
