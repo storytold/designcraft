@@ -185,6 +185,12 @@ impl DesignApp {
         if !presenting {
             chrome::doc_tabs(self, ui);
         }
+        // Home shows the start screen under the tabs, so a tab click goes back to its document. Presentation has no
+        // tabs and shows the document itself.
+        if !presenting && self.home_visible() {
+            chrome::start_screen(self, ui);
+            return;
+        }
         let split_layout = (self.split && !presenting).then(|| split_panes(ui.available_rect_before_wrap())).flatten();
         if let Some((first, divider, second)) = split_layout {
             // Two panes with a divider; each has its own view (zoom, scroll) and render cache.
