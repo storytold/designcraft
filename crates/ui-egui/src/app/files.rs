@@ -214,7 +214,9 @@ impl DesignApp {
         ImportRequest {
             purpose: purpose.into(),
             target: self.session.active().map(|d| d.uid),
-            selection: self.session.active().map(|d| d.selection.items.iter().map(|id| id.0).collect()),
+            // Only selected objects: a text caret or content selection stays as it is when the file
+            // arrives, so a placed text file goes in at the caret.
+            selection: self.session.active().filter(|d| !d.selection.items.is_empty()).map(|d| d.selection.items.iter().map(|id| id.0).collect()),
             ..Default::default()
         }
     }
@@ -302,7 +304,11 @@ impl DesignApp {
             let doc = &self.session.doc().map_err(|e| e.to_string())?.doc;
             let usable: Vec<u64> = ids.iter().copied().filter(|id| doc.item(designcraft_doc::ItemId(*id)).is_some_and(|it| !it.locked)).collect();
             let locked = ids.iter().any(|id| doc.item(designcraft_doc::ItemId(*id)).is_some_and(|it| it.locked));
-            self.run("selection.set", json!({ "ids": usable }))?;
+            let current: Vec<u64> = self.session.doc().map_err(|e| e.to_string())?.selection.items.iter().map(|id| id.0).collect();
+            // An unchanged selection keeps its content and anchor parts.
+            if current != usable {
+                self.run("selection.set", json!({ "ids": usable }))?;
+            }
             if locked {
                 self.status(crate::i18n::tr(&self.ui.language, "The frame is locked, so the file is not placed into it"));
             }
@@ -1169,6 +1175,18 @@ pub(crate) mod browser_import_tests {
         deliver(&mut app, request, "red.svg", image());
         let doc = &app.session.doc().unwrap().doc;
         assert!(doc.item(designcraft_doc::ItemId(f)).unwrap().graphic().is_some(), "the frame selected at the time holds the image");
+    }
+
+    /// A text file placed with the caret in a story goes in at the caret, even when it arrives later.
+    #[test]
+    fn delayed_place_of_text_goes_in_at_the_caret() {
+        let mut app = app();
+        let f = app.run("frame.create", json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Hello world"})).unwrap();
+        app.run("text.select", json!({"story": f["story"], "anchor": 5, "focus": 5})).unwrap();
+        let request = app.import_request("place");
+        deliver(&mut app, request, "a.txt", b"PLACED".to_vec());
+        let text = app.session.execute("story.get", &json!({"story": f["story"]})).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(text.starts_with("HelloPLACED"), "the text went in at the caret: {text:?}");
     }
 
     /// A frame locked while the file was on its way keeps its graphic; the file waits in the place cursor.
