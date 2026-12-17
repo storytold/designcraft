@@ -23,6 +23,8 @@ mod layout_forms;
 mod options;
 pub(crate) mod paragraph_forms;
 mod preferences;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod print_controls;
 mod special_forms;
 pub(crate) mod style_cjk;
 #[cfg(not(target_arch = "wasm32"))]
@@ -112,6 +114,12 @@ pub struct Dialog {
     /// documents or reordering pages rejects cleanly without touching another target.
     #[serde(skip)]
     pub(crate) move_pages_source: Option<MovePagesSource>,
+    #[cfg(windows)]
+    #[serde(skip)]
+    print_driver: print_controls::DriverDraft,
+    #[cfg(unix)]
+    #[serde(skip)]
+    print_paper: print_controls::PaperDraft,
 }
 
 impl Dialog {
@@ -222,12 +230,29 @@ impl Dialog {
             document: None,
             announce_status: false,
             move_pages_source: None,
+            #[cfg(windows)]
+            print_driver: Default::default(),
+            #[cfg(unix)]
+            print_paper: Default::default(),
         }
     }
+    /// A new queue starts with no driver settings and no refusal from the old one.
+    #[cfg(windows)]
+    pub(crate) fn forget_printer_driver(&mut self) {
+        if self.print_driver.error.is_some() {
+            self.fields.remove("status");
+        }
+        self.print_driver = Default::default();
+    }
+
     /// Set a field and report a genuine Find domain/mode transition to the caller.
     pub(crate) fn set_field(&mut self, key: &str, value: Value) -> bool {
         let before =
             (self.id == "findChange" && matches!(key, "scope" | "story" | "objectMode")).then(|| (self.b("objectMode"), find_change_params(self)));
+        #[cfg(windows)]
+        if self.id == "print" && key == "printer" && self.fields.get(key) != Some(&value) {
+            self.forget_printer_driver();
+        }
         if self.id == "applyParent" && matches!(key, "parent" | "pages") && self.fields.get(key) != Some(&value) {
             self.fields.remove("status");
             self.announce_status = false;
@@ -1634,8 +1659,11 @@ pub fn open_print(app: &mut DesignApp) {
         "print",
         json!({
             "printers": p["printers"],
+            "defaultPrinter": p["default"],
             "printer": printer,
             "copies": 1,
+            "collate": true,
+            "grayscale": false,
             "range": "all",
             "pages": "1",
             "sequence": "all",
@@ -1654,6 +1682,19 @@ pub fn open_print(app: &mut DesignApp) {
             "compressImages": false,
         }),
     ));
+}
+
+/// Queue choices common to the print command and the Windows properties dialog.
+fn print_job_params(d: &Dialog) -> Value {
+    let printer = d.s("printer");
+    json!({
+        "printer": if printer.is_empty() { Value::Null } else { json!(printer) },
+        "copies": d.n("copies").unwrap_or(1.0).max(1.0) as u64,
+        "collate": d.fields.get("collate").filter(|v| !v.is_null()).cloned().unwrap_or(json!(true)),
+        "duplex": print_choice(d, "duplex", json!("default")),
+        "grayscale": d.b("grayscale"),
+        "media": d.fields.get("media").filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null),
+    })
 }
 
 /// File › Export PDF…: the "Export PDF" options dialog, seeded from the persisted settings
@@ -2158,7 +2199,6 @@ fn print_choice(d: &Dialog, k: &str, fallback: Value) -> Value {
 /// The `file.print` options the Print dialog's fields stand for (alternate-layout choices aside).
 pub(crate) fn print_params(d: &Dialog) -> Value {
     let pages = if d.s("range") == "range" { json!(d.s("pages")) } else { Value::Null };
-    let printer = d.s("printer");
     // A draft that sets the legacy boolean `marks: true` directly, with no individual mark, has all three marks on.
     let mut marks = marks_params(d);
     if !(d.b("marksCrop") || d.b("marksBleed") || d.b("marksPageInfo")) && d.b("marks") {
@@ -2167,21 +2207,18 @@ pub(crate) fn print_params(d: &Dialog) -> Value {
         }
     }
     let spreads = d.b("spreads");
-    json!({
-        "printer": if printer.is_empty() { Value::Null } else { json!(printer) },
-        "copies": d.n("copies").unwrap_or(1.0).max(1.0) as u64,
-        "pages": pages,
-        "sequence": if spreads { json!("all") } else { print_choice(d, "sequence", json!("all")) },
-        "reverseOrder": d.b("reverseOrder"),
-        "spreads": spreads,
-        "scaling": print_choice(d, "scaling", json!("shrinkToFit")),
-        "duplex": print_choice(d, "duplex", json!("default")),
-        "bleed": d.b("bleed"),
-        "marks": marks,
-        "standard": print_choice(d, "standard", json!("none")),
-        "flatten": print_choice(d, "flatten", json!(false)),
-        "compressImages": d.b("compressImages"),
-    })
+    let mut params = print_job_params(d);
+    params["pages"] = pages;
+    params["sequence"] = if spreads { json!("all") } else { print_choice(d, "sequence", json!("all")) };
+    params["reverseOrder"] = json!(d.b("reverseOrder"));
+    params["spreads"] = json!(spreads);
+    params["scaling"] = print_choice(d, "scaling", json!("shrinkToFit"));
+    params["bleed"] = json!(d.b("bleed"));
+    params["marks"] = marks;
+    params["standard"] = print_choice(d, "standard", json!("none"));
+    params["flatten"] = print_choice(d, "flatten", json!(false));
+    params["compressImages"] = json!(d.b("compressImages"));
+    params
 }
 
 /// The PDF presets a document can be exported with, by name (Custom aside).
@@ -4497,7 +4534,17 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 params["layouts"] = chosen;
                 params["separateJobs"] = json!(d.b("separateJobs"));
             }
-            let r = match app.run("file.print", params) {
+            #[cfg(windows)]
+            if let Some(error) = d.print_driver.error.clone() {
+                app.ui.dialog = Some(d);
+                return Err(error);
+            }
+            #[cfg(windows)]
+            app.session.stage_print_driver_settings(d.print_driver.settings.clone());
+            let result = app.run("file.print", params);
+            #[cfg(windows)]
+            app.session.stage_print_driver_settings(None);
+            let r = match result {
                 Ok(r) => r,
                 Err(e) => {
                     // Keep the dialog (and the layouts chosen) open, saying why.
@@ -4509,7 +4556,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             };
             let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));
             app.status(
-                crate::i18n::tr(&app.ui.language, "Sent {count} page(s) to {printer}")
+                crate::i18n::tr(&app.ui.language, "Submitted {count} page(s) to {printer}")
                     .replace("{count}", &r["pages"].to_string())
                     .replace("{printer}", printer),
             );

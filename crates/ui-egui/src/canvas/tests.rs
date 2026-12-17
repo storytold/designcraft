@@ -4206,6 +4206,8 @@ fn hidden_marks_paint_at_any_zoom() {
         '\u{200B}',
         '\u{AD}',
         '\u{200C}',
+        '\u{200E}',
+        '\u{200F}',
         '\t',
         story::RIGHT_INDENT_TAB,
         story::INDENT_HERE,
@@ -4255,6 +4257,8 @@ fn hidden_marks_paint_at_any_zoom() {
         MarkKind::Destination,
         MarkKind::Note,
         MarkKind::TableAnchor,
+        MarkKind::LeftToRightMark,
+        MarkKind::RightToLeftMark,
         MarkKind::Hidden,
         MarkKind::Tint,
     ];
@@ -4283,7 +4287,18 @@ fn hidden_marks_paint_at_any_zoom() {
     let ctx = egui::Context::default();
     ctx.set_fonts(crate::theme::font_definitions(&[], "en"));
     // Marks drawn in code, not from a font glyph.
-    let in_code = |k: &MarkKind| matches!(k, MarkKind::HyphenBar | MarkKind::Pilcrow | MarkKind::DottedLine | MarkKind::TableAnchor | MarkKind::Tint);
+    let in_code = |k: &MarkKind| {
+        matches!(
+            k,
+            MarkKind::HyphenBar
+                | MarkKind::Pilcrow
+                | MarkKind::DottedLine
+                | MarkKind::TableAnchor
+                | MarkKind::LeftToRightMark
+                | MarkKind::RightToLeftMark
+                | MarkKind::Tint
+        )
+    };
     for zoom in [0.02, 1.0, 16.0] {
         let xf = Xf::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)), &View { zoom, ..View::default() });
         let from_font = hidden_character_marks(&app, &xf, &doc, &layout).iter().filter(|m| !in_code(&m.kind)).count();
@@ -4302,6 +4317,40 @@ fn hidden_marks_paint_at_any_zoom() {
             }
         }
         assert_eq!(glyphs, from_font, "zoom {zoom}: every font mark lays out a glyph of its own");
+    }
+}
+
+/// The left-to-right and right-to-left marks each show a small arrow (and only that) with Show Hidden Characters on, the two
+/// arrows differ, and nothing extra is drawn with it off.
+#[test]
+fn direction_marks_show_arrows_only_with_hidden_characters_on() {
+    // The line and circle shapes the canvas draws for a frame with `text`, with the marks on or off. Text shapes are left out:
+    // the text itself and the font-drawn marks are those.
+    let shapes = |text: &str, on: bool| -> Vec<String> {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [36, 36, 336, 136], "content": "text", "text": text})).unwrap();
+        app.run("edit.deselectAll", json!({})).unwrap();
+        app.ui.hidden_characters = on;
+        let ctx = crate::test_window::context();
+        let mut out = Vec::new();
+        for _ in 0..2 {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))), ..Default::default() };
+            let mut run = ctx.run_ui(raw, |ui| show(&mut app, ui));
+            run.textures_delta.clear();
+            out = run.shapes.iter().filter(|s| !matches!(s.shape, egui::Shape::Text(_))).map(|s| format!("{:?}", s.shape)).collect();
+        }
+        out
+    };
+    let added = |text: &str| -> Vec<String> {
+        let plain = shapes("ab", true);
+        shapes(text, true).into_iter().filter(|s| !plain.contains(s)).collect()
+    };
+    let (ltr, rtl) = (added("a\u{200E}b"), added("a\u{200F}b"));
+    assert!(!ltr.is_empty() && !rtl.is_empty(), "each direction mark draws something: {ltr:?} {rtl:?}");
+    assert_ne!(ltr, rtl, "the two arrows differ");
+    for text in ["a\u{200E}b", "a\u{200F}b"] {
+        assert_eq!(shapes(text, false).len(), shapes("ab", false).len(), "{text:?} draws nothing extra with the marks off");
     }
 }
 
