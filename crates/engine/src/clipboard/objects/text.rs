@@ -211,7 +211,7 @@ pub(super) fn story_out(w: &mut Writer, story: &Story, bounds: Rect) -> co::Stor
         let pf = story.paras.get(pi).cloned().unwrap_or_default();
         let (pp, pc) = styles.resolve_para(&pf);
         let style = Some(w.para_style(&pf.style));
-        out.paragraphs.push(co::Paragraph { style, attrs: para_attrs_out(&pp) });
+        out.paragraphs.push(co::Paragraph { style, attrs: para_attrs_out(&pp), ..Default::default() });
         for (r, f) in &runs {
             let (s, e) = (r.start.max(range.start), r.end.min(range.end));
             let len = at[e.max(s)] - at[s];
