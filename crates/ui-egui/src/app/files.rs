@@ -314,6 +314,10 @@ impl DesignApp {
     pub(crate) fn confirm_pdf_import(&mut self, page: u64, crop: String, append: bool) -> Result<Value, String> {
         let file = self.pending_pdf.take().ok_or("PDF import cancelled: no pending file")?;
         let rest = std::mem::take(&mut self.pending_pdf_rest);
+        let pages = designcraft_render::pdf_page_count(&file.bytes).unwrap_or(0) as u64;
+        if let Some(e) = crate::dialogs::pdf_page_error(page, pages) {
+            return Err(e);
+        }
         self.activate_import_target(&file.request)?;
         let params = json!({"name": file.name, "base64": designcraft_engine::cmd::base64_encode(&file.bytes), "pdfPage": page, "pdfCrop": crop, "append": append});
         if file.request.purpose != "place" {
@@ -1275,6 +1279,63 @@ pub(crate) mod browser_import_tests {
         app.ui.dialog.as_mut().unwrap().fields.insert("page".into(), json!("2"));
         dialogs::confirm(&mut app).unwrap();
         assert_eq!(app.session.doc().unwrap().doc.assets.values().next().unwrap().page, 1);
+    }
+
+    /// A refused page in either PDF dialog keeps the active document and its place cursor:
+    /// the dialog checks the page before activating the document it was opened for.
+    #[test]
+    fn refused_pdf_page_keeps_the_active_document_and_place_cursor() {
+        // Place PDF (delivered from the browser): the dialog targets A; B is active with a cursor.
+        let make_app = app;
+        let mut app = app();
+        let request = app.import_request("place");
+        deliver(&mut app, request, "three.pdf", pdf());
+        let d = app.ui.dialog.as_mut().expect("the dialog asks which page");
+        assert!(d.b("async"));
+        d.fields.insert("page".into(), json!("4"));
+        app.run("file.new", json!({"title": "B"})).unwrap();
+        let red = designcraft_engine::cmd::base64_encode(&image());
+        app.run("file.place", json!({"name": "red.svg", "base64": red, "loadCursor": true})).unwrap();
+        assert!(app.session.loaded.is_some());
+        assert!(dialogs::confirm(&mut app).is_err());
+        assert_eq!(app.session.active_index(), Some(1), "the refused page keeps B active");
+        assert!(app.session.loaded.is_some(), "B's place cursor stays");
+        assert!(app.session.documents()[0].doc.assets.is_empty(), "A is unchanged");
+
+        // Place PDF (a native batch's path dialog): A is the target, B is active with a cursor.
+        {
+            let mut app = make_app();
+            let uid = app.session.doc().unwrap().uid;
+            app.run("file.new", json!({"title": "B"})).unwrap();
+            let red = designcraft_engine::cmd::base64_encode(&image());
+            app.run("file.place", json!({"name": "red.svg", "base64": red, "loadCursor": true})).unwrap();
+            assert!(app.session.loaded.is_some());
+            app.ui.dialog =
+                Some(dialogs::Dialog::new("pdfImport", json!({"path": "/tmp/three.pdf", "page": "4", "pages": 3, "target": uid, "crop": "crop"})));
+            assert!(dialogs::confirm(&mut app).is_err());
+            assert_eq!(app.session.active_index(), Some(1), "the refused page keeps B active");
+            assert!(app.session.loaded.is_some(), "B's place cursor stays");
+            assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("pdfImport"), "the dialog stays open");
+        }
+
+        // Placed PDF Page dialog: opened for A's placed PDF; B is active with a cursor.
+        {
+            let mut app = make_app();
+            let b64 = designcraft_engine::cmd::base64_encode(&pdf());
+            app.run("file.place", json!({"name": "three.pdf", "base64": b64, "x": 50, "y": 50})).unwrap();
+            app.run("app.pdfPage", json!({})).unwrap();
+            let d = app.ui.dialog.as_mut().expect("the dialog offers the placed file's pages");
+            assert!(d.b("replace"));
+            d.fields.insert("page".into(), json!("4"));
+            app.run("file.new", json!({"title": "B"})).unwrap();
+            let red = designcraft_engine::cmd::base64_encode(&image());
+            app.run("file.place", json!({"name": "red.svg", "base64": red, "loadCursor": true})).unwrap();
+            assert!(app.session.loaded.is_some());
+            assert!(dialogs::confirm(&mut app).is_err());
+            assert_eq!(app.session.active_index(), Some(1), "the refused page keeps B active");
+            assert!(app.session.loaded.is_some(), "B's place cursor stays");
+            assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("pdfImport"), "the dialog stays open");
+        }
     }
 
     #[test]

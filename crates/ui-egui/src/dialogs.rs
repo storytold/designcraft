@@ -2866,6 +2866,16 @@ fn text_frame_targets(app: &DesignApp, d: &Dialog) -> Result<Option<Value>, &'st
 /// In a native batch's `pdfImport` dialog: the paths chosen after its PDF, placed once it is confirmed.
 pub(crate) const PDF_IMPORT_REST: &str = "rest";
 
+/// Why a PDF page number can't be used for a file with `pages` pages. The Place PDF and Placed PDF
+/// Page dialogs check this before activating their document, which would empty another document's
+/// place cursor.
+pub(crate) fn pdf_page_error(page: u64, pages: u64) -> Option<String> {
+    if page == 0 {
+        return Some("`page` must be a whole number from 1".into());
+    }
+    (page > pages).then(|| format!("the PDF has {pages} page(s)"))
+}
+
 /// File › Document Setup, filled from the document.
 /// The active document's ruler unit (picas without a document).
 fn doc_unit(app: &DesignApp) -> Unit {
@@ -4439,6 +4449,8 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                         let revision = d.fields.get("revision").and_then(Value::as_u64);
                         if revision.is_some() && revision != app.session.documents().get(index).map(|doc| doc.revision) {
                             Err("The document changed while the dialog was open".to_string())
+                        } else if let Some(e) = d.fields.get("pages").and_then(Value::as_u64).and_then(|pages| pdf_page_error(page, pages)) {
+                            Err(e)
                         } else {
                             app.run("file.activate", json!({"index": index})).and_then(|_| app.run("object.pdfPage", params))
                         }
@@ -4457,6 +4469,12 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             if d.b("async") {
                 return app.confirm_pdf_import(page, if crop.is_empty() { "crop".into() } else { crop }, d.b("append"));
+            }
+            if let Some(e) = d.fields.get("pages").and_then(Value::as_u64).and_then(|pages| pdf_page_error(page, pages)) {
+                let mut d = d;
+                d.fields.insert("status".into(), json!(e));
+                app.ui.dialog = Some(d);
+                return Err(e);
             }
             if let Some(target) = d.fields.get("target").and_then(Value::as_u64) {
                 app.activate_import_target(&crate::ImportRequest { purpose: "place".into(), target: Some(target), ..Default::default() })?;
