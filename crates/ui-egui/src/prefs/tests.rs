@@ -13,8 +13,12 @@ fn populated() -> UiState {
         SavedWorkspace { name: "Print".into(), docking: app.ui.docking.clone(), docking_hidden: app.ui.docking_hidden.clone(), ..Default::default() },
         SavedWorkspace { name: "Proof".into(), docking: app.ui.docking.clone(), ..Default::default() },
     ];
-    app.ui.workspace_layouts =
-        vec![SavedWorkspace { name: "Book".into(), docking: app.ui.docking.clone(), docking_hidden: app.ui.docking_hidden.clone(), ..Default::default() }];
+    app.ui.workspace_layouts = vec![SavedWorkspace {
+        name: "Book".into(),
+        docking: app.ui.docking.clone(),
+        docking_hidden: app.ui.docking_hidden.clone(),
+        ..Default::default()
+    }];
     app.ui
 }
 

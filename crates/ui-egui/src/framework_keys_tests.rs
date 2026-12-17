@@ -270,10 +270,7 @@ fn tab_from_the_chevron_goes_on_to_the_rows_effects_button() {
     let rect = keyboard_rect(&h).expect("the stop that took the keyboard is an identified control");
     assert_ne!(rect, chevron, "the keyboard left the chevron");
     let effects = h.get_by_role_and_label(egui::accesskit::Role::Button, "Effects: Drop Shadow").rect();
-    assert!(
-        (rect.center() - effects.center()).length() < 1.5_f32,
-        "the keyboard went on to the Effects button at {effects:?}, not {rect:?}"
-    );
+    assert!((rect.center() - effects.center()).length() < 1.5_f32, "the keyboard went on to the Effects button at {effects:?}, not {rect:?}");
     // A frame with no placed graphic has no Frame Fitting Options to open, so no Frame Fitting button.
     assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Frame Fitting").is_none());
 }

@@ -1,6 +1,6 @@
 use super::{
-    CornerShape, DesignApp, FIELD_H, Rect, SelInfo, Stroke, StrokeKind, Tokens, Ui, Value, block, full_width, json,
-    pos2, set_temp_bool, show_panel, sub, temp_bool, units, vec2, widgets,
+    CornerShape, DesignApp, FIELD_H, Rect, SelInfo, Stroke, StrokeKind, Tokens, Ui, Value, block, full_width, json, pos2, set_temp_bool, show_panel,
+    sub, temp_bool, units, vec2, widgets,
 };
 #[cfg(test)]
 use egui::Sense;
@@ -483,9 +483,9 @@ pub(super) mod framework {
         ALIGN_EDGES, ALIGN_TO, ANGLE_ROWS, ARRANGE, CONVERT_SHAPES, CornerShape, DISTRIBUTE_EDGES, DISTRIBUTE_SPACING, DesignApp, FIELD_H, Rect,
         STROKE_TYPES, STROKE_WEIGHTS, SelInfo, Stroke, StrokeKind, Tokens, Ui, Value, WRAP_MODES, WRAP_OFFSETS, align_blocker, align_target,
         align_to_icon, all_text_frames, anchor_size, apply_swatch, apply_to_text_key, block, convert_shape, corner_shape_params, corner_size_params,
-        distribute_blocker, full_width, group_or_lock, json, open_color_picker, paint_corner_shape, paint_stroke_type,
-        pick_align_to, reference_position, rotate_flip, run_distribute, selected_count, set_temp_bool, show_panel, stroke_type_params, sub,
-        swatch_target, temp_bool, transform_anchors, units, vec2, widgets, wrap_link_key, wrap_offsets_set,
+        distribute_blocker, full_width, group_or_lock, json, open_color_picker, paint_corner_shape, paint_stroke_type, pick_align_to,
+        reference_position, rotate_flip, run_distribute, selected_count, set_temp_bool, show_panel, stroke_type_params, sub, swatch_target,
+        temp_bool, transform_anchors, units, vec2, widgets, wrap_link_key, wrap_offsets_set,
     };
     use crate::framework_transform::{
         Artwork, Length, check, guide_edit_target, icon, icon_button, length_field, length_field_for_target, object_edit_target, swatch_icon,
