@@ -95,7 +95,7 @@ fn selection_title(app: &DesignApp, info: &Option<SelInfo>) -> String {
     if st.selection.text.is_some() {
         return crate::i18n::tr(&app.ui.language, "Characters").into();
     }
-    if !st.selection.anchors.is_empty() {
+    if !st.selection.anchors.is_empty() || !st.selection.wrap_anchors.is_empty() {
         return crate::i18n::tr(&app.ui.language, "Anchor Point(s)").into();
     }
     if info.is_none() && !st.selection.guides.is_empty() {
@@ -170,7 +170,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         document_sections(app, ui);
         return;
     };
-    if app.session.active().is_some_and(|st| !st.selection.anchors.is_empty()) {
+    if app.session.active().is_some_and(|st| !st.selection.anchors.is_empty() || !st.selection.wrap_anchors.is_empty()) {
         anchor_point_sections(app, ui, &i);
         return;
     }

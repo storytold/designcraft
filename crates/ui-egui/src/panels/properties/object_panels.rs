@@ -60,7 +60,8 @@ const WRAP_SIDES: [(&str, &str); 6] = [
     ("awayFromSpine", "Side Away from Spine"),
     ("largestArea", "Largest Area"),
 ];
-/// The contour types offered.
+/// The contour types offered for a graphic frame. An outline edited on the canvas (User-Modified Path) shows by name
+/// ([`CONTOUR_SHOWN_ONLY`]); choosing a type rebuilds the outline from it.
 const CONTOUR_TYPES: [(&str, &str); 6] = [
     ("boundingBox", "Bounding Box"),
     ("detectEdges", "Detect Edges"),
@@ -69,6 +70,9 @@ const CONTOUR_TYPES: [(&str, &str); 6] = [
     ("graphicFrame", "Graphic Frame"),
     ("sameAsClipping", "Same as Clipping"),
 ];
+/// The contour types offered for another object with an edited outline: those that need no placed graphic.
+const FRAME_CONTOUR_TYPES: [(&str, &str); 2] = [("boundingBox", "Bounding Box"), ("graphicFrame", "Graphic Frame")];
+const CONTOUR_SHOWN_ONLY: [(&str, &str); 1] = [("userModifiedPath", "User-Modified Path")];
 
 /// The Attributes panel's rows: attribute and label, with the selected object's value.
 fn attribute_rows(it: &designcraft_doc::Item) -> [(&'static str, &'static str, bool); 4] {
@@ -268,7 +272,8 @@ const CONVERT_SHAPE: [(&str, &str, &str); 9] = [
 ];
 
 /// Points selected with Direct Selection, as InDesign's Properties shows them: Transform,
-/// Appearance, Convert Points (the point type of the selected points) and Delete Point(s).
+/// Appearance, Convert Points (the point type of the selected points) and Delete Point(s); text wrap outline points
+/// get Delete Point(s).
 pub(super) fn anchor_point_sections(app: &mut DesignApp, ui: &mut Ui, i: &SelInfo) {
     framework::anchor_point_sections(app, ui, i);
 }
@@ -363,9 +368,10 @@ mod framework {
     const SHADOW_FIELD_W: f32 = 66.0;
 
     use super::{
-        Arrowhead, BLEND_MODES, BUILT_IN_STROKES, CAPS, CONTOUR_TYPES, CONVERT_POINT, CONVERT_SHAPE, DesignApp, JOINS, PATHFINDER, PATHS,
-        STROKE_ALIGNS, SelInfo, StrokeType, Tokens, Ui, Value, WRAP_SIDES, anchor_transform_section, appearance_section, built_in_stroke, divider,
-        full_width, json, paint_arrow, rule, section, text_attrs, units, widgets, wrap_link_id, wrap_linked, wrap_offsets_set,
+        Arrowhead, BLEND_MODES, BUILT_IN_STROKES, CAPS, CONTOUR_SHOWN_ONLY, CONTOUR_TYPES, CONVERT_POINT, CONVERT_SHAPE, DesignApp,
+        FRAME_CONTOUR_TYPES, JOINS, PATHFINDER, PATHS, STROKE_ALIGNS, SelInfo, StrokeType, Tokens, Ui, Value, WRAP_SIDES, anchor_transform_section,
+        appearance_section, built_in_stroke, divider, full_width, json, paint_arrow, rule, section, text_attrs, units, widgets, wrap_link_id,
+        wrap_linked, wrap_offsets_set,
     };
     use crate::framework_transform::{Letters, MenuRow, Number, Quantity, button, caption as text, check, choice, menu, number_field, swatch_select};
     use crate::panels::properties::{block, sub};
@@ -614,7 +620,7 @@ mod framework {
     }
 
     /// The Text Wrap panel under its mode buttons and Invert: the four offsets with their link, Wrap To, and for a
-    /// graphic's contour the Contour Type and Include Inside Edges.
+    /// graphic's contour or an outline edited on the canvas the Contour Type and Include Inside Edges.
     pub(super) fn wrap_options(app: &mut DesignApp, ui: &mut egui::Ui, info: Option<&SelInfo>, mode: &str) {
         let lang = app.ui.language.clone();
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
@@ -663,10 +669,15 @@ mod framework {
             let _ = app.run("object.textWrap", json!({"mode": null, "offset": o}));
         }
         ui.add_space(6.0);
-        let Some(i) = info.filter(|i| i.wrap == "boundingBox" || i.wrap == "contour") else { return };
-        wrap_choice(app, ui, "Wrap To", &WRAP_SIDES, &i.wrap_side, "side");
-        if i.wrap == "contour" && i.is_graphic {
-            wrap_choice(app, ui, "Contour Type", &CONTOUR_TYPES, &i.wrap_contour, "contour");
+        let Some(i) = info.filter(|i| i.wrap != "none") else { return };
+        if i.wrap == "boundingBox" || i.wrap == "contour" {
+            wrap_choice(app, ui, "Wrap To", &WRAP_SIDES, &[], &i.wrap_side, "side");
+        }
+        // A graphic's contour, and any wrap whose outline was edited on the canvas: choosing a type there gives the
+        // outline back to it.
+        if (i.wrap == "contour" && i.is_graphic) || i.wrap_contour == "userModifiedPath" {
+            let types: &[(&str, &str)] = if i.is_graphic { &CONTOUR_TYPES } else { &FRAME_CONTOUR_TYPES };
+            wrap_choice(app, ui, "Contour Type", types, &CONTOUR_SHOWN_ONLY, &i.wrap_contour, "contour");
             if i.wrap_contour == "photoshopPath" {
                 image_path_choice(app, ui, i);
             }
@@ -724,14 +735,22 @@ mod framework {
     }
 
     /// A Text Wrap choice of `opts`, `cur` chosen.
-    fn wrap_choice(app: &mut DesignApp, ui: &mut Ui, caption: &str, opts: &[(&'static str, &str)], cur: &str, key: &str) {
+    fn wrap_choice(
+        app: &mut DesignApp,
+        ui: &mut Ui,
+        caption: &str,
+        opts: &[(&'static str, &str)],
+        shown_only: &[(&str, &str)],
+        cur: &str,
+        key: &str,
+    ) {
         let lang = app.ui.language.clone();
         let name = crate::i18n::tr(&lang, caption).to_owned();
         let label_w = caption_width(app, ui, &["Wrap To", "Contour Type", "Path"]);
         let at = labelled(ui, &name, label_w, 170.0);
         let choices: Vec<(&'static str, String)> = opts.iter().map(|(v, l)| (*v, crate::i18n::tr(&lang, l).to_owned())).collect();
         let held = opts.iter().map(|o| o.0).find(|v| *v == cur);
-        let shown = opts.iter().find(|o| o.0 == cur).map_or(cur, |o| o.1);
+        let shown = opts.iter().chain(shown_only).find(|o| o.0 == cur).map_or(cur, |o| o.1);
         let id = cid(ui, ("wrap-choice", key));
         if let Some(v) = choice(ui, Some(at), id, &name, held, &choices, Some(crate::i18n::tr(&lang, shown))) {
             // Choosing Image Path may leave the wrap on the frame: the status bar says why.
@@ -771,6 +790,12 @@ mod framework {
 
     pub(super) fn anchor_point_sections(app: &mut DesignApp, ui: &mut Ui, i: &SelInfo) {
         let lang = app.ui.language.clone();
+        // Points of a text wrap outline: only Delete Point(s) acts on them; the other sections act on path points.
+        let wrap = app.session.active().is_some_and(|st| st.selection.anchors.is_empty() && !st.selection.wrap_anchors.is_empty());
+        if wrap {
+            delete_points_action(app, ui);
+            return;
+        }
         section(ui, crate::i18n::tr(&lang, "Transform"), true);
         anchor_transform_section(app, ui, i);
         divider(ui);
@@ -790,6 +815,12 @@ mod framework {
         }
         ui.add_space(6.0);
         rule(ui);
+        delete_points_action(app, ui);
+    }
+
+    /// Quick Actions › Delete Point(s), on the selected points.
+    fn delete_points_action(app: &mut DesignApp, ui: &mut Ui) {
+        let lang = app.ui.language.clone();
         section(ui, crate::i18n::tr(&lang, "Quick Actions"), true);
         let fw = full_width(ui);
         let b = block(ui, widgets::BUTTON_H);

@@ -44,7 +44,7 @@ use designcraft_doc::{
     Align, Content, Document, FirstBaseline, GridAlign, Item, ItemId, ListAlign, ListCounter, ParaProps, SpanColumns, StartParagraph, Story, StoryId,
     TabAlign, TextFrameOptions, VerticalJustification, WrapMode, WrapSide, story,
 };
-use designcraft_fonts::{FontDb, ScopedFonts};
+use designcraft_fonts::{FontDb, ScopedFonts, joins_next, joins_prev};
 use designcraft_geom::{Affine, Point, Rect};
 use unicode_script::UnicodeScript;
 
@@ -946,11 +946,7 @@ pub fn exclusion(doc: &Document, other: &Item, xf: Affine, inv: Affine, left_pag
 pub fn graphic_exclusion(doc: &Document, it: &Item, xf: Affine, inv: Affine, left_page: bool) -> Option<Exclusion> {
     let g = it.graphic()?;
     let shown = g.shown_bounds(it.inner_bounds())?;
-    // A custom boundary of a graphic is in the graphic's own space (InDesign stores it there).
-    let mut wrap = std::borrow::Cow::Borrowed(&g.wrap);
-    if let Some(path) = &g.wrap.path {
-        wrap.to_mut().path = Some(Box::new(path.transformed(g.xf)));
-    }
+    let wrap = graphic_wrap_in_frame(g);
     let e = wrap_exclusion(&wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &wrap)), xf, inv, left_page);
     Some(nothing_visible_wraps_nothing(doc, it, &wrap, e))
 }
@@ -964,7 +960,7 @@ pub fn wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Vec<Point>
     let xf = parent * it.xf;
     let group = it.shape == designcraft_doc::Shape::Group;
     let b = if group { group_has_bounds(it, 0).then(|| parent.transform_rect_bbox(it.bounds())) } else { it.path.transformed(xf).bounds() };
-    wrap_boundary_rings(doc, it, &it.wrap, b, || (!group).then(|| contour_path(doc, it, &it.wrap)), xf)
+    ring_points(wrap_boundary_rings(doc, it, &it.wrap, b, || (!group).then(|| contour_path(doc, it, &it.wrap)), xf))
 }
 
 /// Visual text-wrap boundary polylines for the graphic placed in `it` in spread space (empty when
@@ -976,7 +972,67 @@ pub fn graphic_wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Ve
     }
     let Some(shown) = g.shown_bounds(it.inner_bounds()) else { return Vec::new() };
     let xf = parent * it.xf;
-    wrap_boundary_rings(doc, it, &g.wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &g.wrap)), xf)
+    let wrap = graphic_wrap_in_frame(g);
+    ring_points(wrap_boundary_rings(doc, it, &wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &wrap)), xf))
+}
+
+/// The wrap of graphic `g`, its custom boundary moved from the graphic's own space (InDesign
+/// stores it there) into the frame's inner space.
+fn graphic_wrap_in_frame(g: &designcraft_doc::Graphic) -> std::borrow::Cow<'_, designcraft_doc::TextWrap> {
+    let mut wrap = std::borrow::Cow::Borrowed(&g.wrap);
+    if let Some(path) = &g.wrap.path {
+        wrap.to_mut().path = Some(Box::new(path.transformed(g.xf)));
+    }
+    wrap
+}
+
+/// The outline a text wrap of `it` follows, as a path to edit in the wrap's own space: the item's
+/// inner space, or the placed graphic's for `content` (the graphic's wrap). That is the custom
+/// boundary when the wrap has one, else the outline it resolves to with its offsets, as corner
+/// points within a quarter point of it on the spread. None when that wrap is off or has no
+/// outline. `parent` maps `it`'s parent space to the spread, as for [`wrap_outline`].
+pub fn wrap_edit_path(doc: &Document, it: &Item, parent: Affine, content: bool) -> Option<designcraft_geom::PathData> {
+    use designcraft_geom::{PathData, SubPath};
+    let wrap = it.wrap_of(content);
+    if wrap.mode == WrapMode::None {
+        return None;
+    }
+    if let Some(p) = &wrap.path {
+        return Some(PathData::clone(p));
+    }
+    // Resolved on the spread, where composition applies the offsets and takes the bounding box,
+    // then carried into the wrap's space, which the custom boundary maps out of the same way.
+    let xf = parent * it.xf;
+    let (b, to_wrap) = if content {
+        let g = it.graphic()?;
+        (g.shown_bounds(it.inner_bounds()).map(|r| xf.transform_rect_bbox(r)), (xf * g.xf).inverse())
+    } else if it.is_group() {
+        return None;
+    } else {
+        (it.path.transformed(xf).bounds(), xf.inverse())
+    };
+    let rings = wrap_boundary_rings(doc, it, wrap, b, || Some(contour_path(doc, it, wrap)), xf);
+    let subpaths: Vec<SubPath> = rings
+        .into_iter()
+        .filter_map(|r| {
+            let mut pts = r.points;
+            if r.closed && pts.len() > 1 && pts.first().zip(pts.last()).is_some_and(|(a, b)| (*a - *b).hypot() < 1e-9) {
+                pts.pop();
+            }
+            let mut simple = designcraft_geom::freehand::simplify(&pts, 0.25);
+            if r.closed && simple.len() < 3 {
+                simple = pts;
+            }
+            let pts: Vec<Point> = simple.into_iter().map(|p| to_wrap * p).collect();
+            (pts.len() >= if r.closed { 3 } else { 2 } && pts.iter().all(|p| p.x.is_finite() && p.y.is_finite()))
+                .then(|| SubPath::polyline(&pts, r.closed))
+        })
+        .collect();
+    (!subpaths.is_empty()).then(|| PathData::new(subpaths))
+}
+
+fn ring_points(rings: Vec<designcraft_geom::offset::Polyline>) -> Vec<Vec<Point>> {
+    rings.into_iter().map(|r| r.points).collect()
 }
 
 fn wrap_boundary_rings(
@@ -986,14 +1042,14 @@ fn wrap_boundary_rings(
     b: Option<Rect>,
     outline: impl FnOnce() -> Option<Outline>,
     xf: Affine,
-) -> Vec<Vec<Point>> {
+) -> Vec<designcraft_geom::offset::Polyline> {
     if is_empty_alpha_wrap(doc, it, wrap) {
         return Vec::new();
     }
     // A custom boundary already includes the offsets.
     if let Some(p) = &wrap.path {
         return match resolve_custom_path(p, xf, wrap.mode) {
-            ResolvedContour::Rings(rings) => rings.into_iter().map(|r| r.points).collect(),
+            ResolvedContour::Rings(rings) => rings,
             ResolvedContour::FallbackBox(fb) => rect_ring(fb),
         };
     }
@@ -1007,7 +1063,7 @@ fn wrap_boundary_rings(
         && let Some(src) = outline()
     {
         return match resolve_contour(b, &src, xf, wrap.offsets) {
-            ResolvedContour::Rings(rings) => rings.into_iter().map(|r| r.points).collect(),
+            ResolvedContour::Rings(rings) => rings,
             ResolvedContour::FallbackBox(fb) => rect_ring(fb),
         };
     }
@@ -1057,11 +1113,12 @@ fn contour_offset_rings(src: &Outline, xf: Affine, offset: f64) -> Option<Vec<de
     designcraft_geom::offset::outline_parts(&path, &clips, offset.max(0.0))
 }
 
-fn rect_ring(r: Rect) -> Vec<Vec<Point>> {
+fn rect_ring(r: Rect) -> Vec<designcraft_geom::offset::Polyline> {
     if !r.is_finite() || r.x0 > r.x1 || r.y0 > r.y1 || (r.x0 == r.x1 && r.y0 == r.y1) {
         return Vec::new();
     }
-    vec![vec![Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1), Point::new(r.x0, r.y0)]]
+    let points = vec![Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1), Point::new(r.x0, r.y0)];
+    vec![designcraft_geom::offset::Polyline { points, closed: true }]
 }
 
 /// An Alpha Channel or Detect Edges contour around an image with no pixel past the threshold
@@ -3203,7 +3260,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                     end: dc.end,
                     baseline: baseline + dc.drop,
                     // From its line's top, or its own top when it rises above that line.
-                    rect: Rect::new(at, (baseline - asc).min(baseline + dc.drop - dc.cap), at + dc.width, baseline + dc.drop + desc),
+                    rect: Rect::new(at, (baseline - asc).min(baseline + dc.drop - dc.cap), at + dc.width, baseline + dc.drop + desc.max(dc.below)),
                 });
             }
             ruby::annotate(db, styles_tab, &story.text, &mut placed, doc.settings.glyph_fallback, f.vertical);
@@ -6426,21 +6483,6 @@ fn paragraph_bidi(glyphs: &mut [Glyph], source: &str, pp: &designcraft_doc::Para
     text
 }
 
-/// Arabic letters that join the following letter (dual-joining).
-fn joins_next(c: char) -> bool {
-    matches!(c as u32,
-        0x0626 | 0x0628 | 0x062A..=0x062E | 0x0633..=0x063F | 0x0641..=0x0647 | 0x0649 | 0x064A | 0x066E | 0x066F
-        | 0x0678..=0x0687 | 0x069A..=0x06BF | 0x06C1 | 0x06CC | 0x06CE | 0x06D0 | 0x06D1 | 0x06FA..=0x06FC)
-}
-
-/// Arabic letters that join the preceding one (dual- or right-joining).
-fn joins_prev(c: char) -> bool {
-    joins_next(c)
-        || matches!(c as u32,
-            0x0622..=0x0625 | 0x0627 | 0x0629 | 0x062F..=0x0632 | 0x0648 | 0x0671..=0x0673 | 0x0675..=0x0677 | 0x0688..=0x0699
-            | 0x06C0 | 0x06C3..=0x06CB | 0x06CD | 0x06CF | 0x06D2 | 0x06D3)
-}
-
 /// Arabic combining marks, which sit on a letter and never take part in a join.
 fn is_arabic_mark(c: char) -> bool {
     matches!(c as u32, 0x064B..=0x065F | 0x0670)
@@ -6802,22 +6844,25 @@ fn drop_cap_end(text: &str, prange: Range<usize>, pp: &ParaProps, vertical: bool
     prange.start + para.grapheme_indices(true).map(|(i, _)| i).find(|i| *i >= end).unwrap_or(para.len())
 }
 
-/// A paragraph's drop cap: its first glyphs, enlarged to reach down `lines` lines.
+/// A paragraph's drop cap: its first glyphs, enlarged to reach down a number of lines.
 struct DropCap {
     glyphs: Vec<Glyph>,
     /// Story byte it ends at.
     end: usize,
+    /// The lines set beside it: as many as it drops, more when its marks hang into the lines below.
     lines: usize,
     /// Its advance.
     width: f64,
     /// How far its origin sits left of the indent: its first letter's left side bearing with
     /// Align Left Edge, else 0.
     lsb: f64,
-    /// Its baseline below the first line's: `lines − 1` leadings of the text after it (grid steps
-    /// on a baseline grid), wherever line `lines` is set.
+    /// Its baseline below the first line's: one leading of the text after it (a grid step on a
+    /// baseline grid) less than the lines it drops, wherever its last line is set.
     drop: f64,
     /// Its cap height as set (how far its top sits above its baseline).
     cap: f64,
+    /// How far its marks reach below its baseline; 0 without marks there.
+    below: f64,
 }
 
 /// Measure the top of the horizontal stroke at the glyph's centre so that serifs don't count.
@@ -6840,7 +6885,8 @@ fn drop_cap_stroke_top(outline: &designcraft_geom::kurbo::BezPath) -> Option<f64
 /// size. As in InDesign, a cap set larger (or smaller) is scaled by its size over that text's,
 /// keeping its baseline, so it rises above the first line (or falls short of it). A one-line drop cap keeps its own
 /// size when that is smaller. On a baseline grid of increment `grid`, lines are that many grid
-/// steps apart. With `align_left` its ink starts at the indent (see [`DropCap::lsb`]). Tabs inside
+/// steps apart. With `align_left` its first letter's ink starts at the indent (see [`DropCap::lsb`]); marks below it
+/// also take the lines they reach beside it (see [`DropCap::lines`]). Tabs inside
 /// it advance to the stops of `tabs` (stops and the start-side indent; in right-to-left paragraphs
 /// both measured from the column's right edge). Spaces right after it join it at its size without
 /// widening it.
@@ -6928,10 +6974,60 @@ fn split_drop_cap(
         g.size *= k;
         g.space *= k;
     }
-    let lsb = match dc.first() {
+    // Its combining marks: glyphs with ink (not tabs or other controls) classed as marks by the
+    // font, set without an advance, or, in a font that classes no glyphs (it may give marks an
+    // advance), beside a wider glyph of their character. The shaper puts a right-to-left letter's
+    // marks before it.
+    let inks: Vec<designcraft_geom::Rect> = dc.iter().map(|g| designcraft_geom::Shape::bounding_box(&*db.outline(g.face.get(), g.gid))).collect();
+    let mut marks = Vec::with_capacity(dc.len());
+    for cluster in dc.chunk_by(|a, b| a.byte == b.byte && a.bidi_offset == b.bidi_offset) {
+        // The cluster's base: its first widest glyph, leaving out glyphs of combining marks while another remains.
+        let first_widest = |bases: bool| {
+            let pick = |best: Option<(usize, f64)>, (i, g): (usize, &Glyph)| match best {
+                Some((_, w)) if w >= g.adv => best,
+                _ => Some((i, g.adv)),
+            };
+            let combining = |g: &Glyph| {
+                g.face.char_for_glyph(g.gid).is_some_and(|c| {
+                    unicode_properties::UnicodeGeneralCategory::general_category_group(c) == unicode_properties::GeneralCategoryGroup::Mark
+                })
+            };
+            cluster.iter().enumerate().filter(|(_, g)| !bases || !combining(g)).fold(None, pick).map(|(i, _)| i)
+        };
+        let widest = first_widest(true).or_else(|| first_widest(false)).unwrap_or(0);
+        for (i, g) in cluster.iter().enumerate() {
+            let inked = inks.get(marks.len()).is_some_and(|r| r.height() > 0.0);
+            marks.push(inked && (g.adv == 0.0 || g.face.glyph_is_mark(g.gid) || (i != widest && !g.face.has_glyph_classes())));
+        }
+    }
+    let is_mark = |i: usize| marks.get(i).copied().unwrap_or(false);
+    // Marks hanging below its baseline (Hebrew vowel points) reach the lines under it: every line
+    // whose letters' tops they reach is set beside it too.
+    let below = dc
+        .iter()
+        .zip(&inks)
+        .enumerate()
+        .filter(|(i, _)| is_mark(*i))
+        .map(|(_, (g, ink))| -g.shift + g.dy + ink.y1 * g.sy)
+        .filter(|y| y.is_finite())
+        .fold(0.0, f64::max);
+    let reach = ((drop + below + cap) / lead - 1e-6).ceil();
+    let lines = if below > 0.0 && reach.is_finite() && reach > lines as f64 { (reach as usize).min(MAX_DROP_CAP_LINES as usize) } else { lines };
+    // Align Left Edge measures the first letter, not a mark set before it; the advance of the
+    // marks before the letter in its cluster moves it from the edge too.
+    let letter = (0..dc.len()).find(|&i| !is_mark(i)).unwrap_or(0);
+    let lsb = match dc.get(letter) {
         Some(g) if align_left => {
             let ink = designcraft_geom::Shape::bounding_box(&*db.outline(g.face.get(), g.gid));
-            let lsb = g.dx + ink.x0 * g.sx;
+            let before: f64 = dc
+                .get(..letter)
+                .unwrap_or_default()
+                .iter()
+                .rev()
+                .take_while(|m| m.byte == g.byte && m.bidi_offset == g.bidi_offset)
+                .map(|m| m.adv)
+                .sum();
+            let lsb = before + g.dx + ink.x0 * g.sx;
             if ink.width() > 0.0 && lsb.is_finite() { lsb } else { 0.0 }
         }
         _ => 0.0,
@@ -6954,7 +7050,7 @@ fn split_drop_cap(
     // Measured before the spaces join: in a Hebrew run a space whose face has ה would set the height.
     let cap = tallest(&dc, hebrew).0;
     dc.append(&mut after);
-    Some(DropCap { glyphs: dc, end, lines, width, drop, lsb, cap })
+    Some(DropCap { glyphs: dc, end, lines, width, drop, lsb, cap, below })
 }
 
 impl DropCap {

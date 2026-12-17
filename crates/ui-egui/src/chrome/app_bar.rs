@@ -24,7 +24,7 @@ struct SearchState {
     previous_focus: Option<egui::Id>,
 }
 
-/// Lay out the application bar: the shell's title bar with the app icon, Home, menus, command search and the workspace, Share and Discord controls.
+/// Lay out the application bar: the shell's title bar with the app icon, Home, menus, command search and the workspace and Share controls.
 pub fn app_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::app_bar(app, ui);
 }
@@ -61,7 +61,7 @@ pub(crate) fn resize_borders(app: &mut DesignApp, ui: &mut egui::Ui) {
 
 /// The application bar on the framework: the shell's title bar (the window's move band, caption buttons and the room for the
 /// traffic lights follow the window's frame), the app icon, Home, the menu bar, and the command search, workspace menu,
-/// Share and Discord buttons, with the same commands.
+/// and Share buttons, with the same commands.
 mod framework {
     use super::{DesignApp, SearchState, json, search_id};
     use crate::menus::{self, Item};
@@ -439,10 +439,6 @@ mod framework {
                     }
                 },
                 |ui, _| {
-                    // Always one click away: the ArtCraft community Discord.
-                    if crate::about::discord_framework(ui, "Discord".to_owned(), "app_bar_discord") {
-                        asks.borrow_mut().push(Ask::Run("help.discord", json!({})));
-                    }
                     let share = {
                         let face = TabGlyph("share");
                         IconButton::new(IconSpec::glyph(&face)).id_salt("app_bar_share").label(tr("Share")).tooltip(tr("Share")).show(ui)

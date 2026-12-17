@@ -360,6 +360,10 @@ pub struct TextWrap {
     /// stack as nested imports recurse.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<Box<PathData>>,
+    /// `path` is a User-Modified Path: edited on the canvas or set whole, rather than an outline
+    /// stored with the contour type it was traced or taken from (as IDML stores one).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub user_modified: bool,
     /// Contour Options › Include Inside Edges: an Alpha Channel or Detect Edges contour also lets
     /// text into the transparent (or light) holes it encloses (off: holes are blocked with the
     /// shape around them).
@@ -399,6 +403,7 @@ impl Default for TextWrap {
             side: WrapSide::default(),
             contour: ContourType::default(),
             path: None,
+            user_modified: false,
             inside_edges: false,
             alpha_threshold: DEFAULT_ALPHA_THRESHOLD,
             contour_path: Box::default(),
@@ -409,6 +414,12 @@ impl Default for TextWrap {
 impl TextWrap {
     pub fn is_default(&self) -> bool {
         *self == TextWrap::default()
+    }
+
+    /// Drops the custom boundary, so the wrap follows its contour type again.
+    pub fn clear_path(&mut self) {
+        self.path = None;
+        self.user_modified = false;
     }
 
     /// For a contour wrap that follows an outline the engine reads from a raster (Alpha Channel,
