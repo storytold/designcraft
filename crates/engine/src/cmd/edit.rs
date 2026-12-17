@@ -163,14 +163,15 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
         let mut slice = if t.cell.is_some() { strip_objects(&slice) } else { (*slice).clone() };
         return s.edit(|d, sel| {
             adopt_text(d, &mut slice, &source);
-            let slice_len = slice.text.len();
-            let (end, r) = {
+            let (end, r, slice_len) = {
                 let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
                 let r = t.range();
                 let r = r.start.min(st.len())..r.end.min(st.len());
                 st.delete(r.clone());
+                let caret = st.paras.get(st.para_at(r.start)).cloned().unwrap_or_default();
+                pad_end_tables(&mut slice, &caret);
                 let end = st.insert_story(r.start, &slice);
-                (end, r)
+                (end, r, slice.text.len())
             };
             if t.cell.is_none() {
                 d.adjust_text_ranges(t.story, r, slice_len);
@@ -183,6 +184,28 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
     let text = text.or_else(|| clip.map(|(_, p, _)| p)).ok_or_else(|| super::bad("edit.paste", "clipboard is empty"))?;
     let text = outside_text(&text)?;
     s.execute("text.insert", &json!({"text": text, "raw": true}))
+}
+
+/// `slice` made ready to paste at a caret in a paragraph formatted `caret`. The paste merges the
+/// slice's first and last paragraphs into the caret's paragraph, and a table paragraph shows only
+/// its table, so a table there gets an empty paragraph before or after it. The one after takes the
+/// caret paragraph's format, which the text after the caret keeps.
+fn pad_end_tables(slice: &mut designcraft_doc::Story, caret: &designcraft_doc::ParaFormat) {
+    let plain = designcraft_doc::ParaFormat { table: None, ..caret.clone() };
+    if slice.paras.first().is_some_and(|p| p.table.is_some()) {
+        slice.text.insert(0, '\n');
+        slice.paras.insert(0, plain.clone());
+        if let Some(first) = slice.chars.first_mut() {
+            first.len += 1;
+        }
+    }
+    if slice.paras.last().is_some_and(|p| p.table.is_some()) {
+        slice.text.push('\n');
+        slice.paras.push(plain);
+        if let Some(last) = slice.chars.last_mut() {
+            last.len += 1;
+        }
+    }
 }
 
 /// Text from the system clipboard as story text: Unix line ends, and none of the private-use

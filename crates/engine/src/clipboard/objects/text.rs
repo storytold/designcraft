@@ -187,14 +187,9 @@ fn glyph_nodes(w: &mut Writer, runs: Vec<(crate::cmd::paths::OutlineLook, BezPat
     nodes
 }
 
-/// `text` with each character `f` maps replaced, and where each byte offset of `text` (and its
-/// end) lands in the result.
-fn map_text(text: &str, f: impl Fn(char) -> Option<&'static str>) -> (String, Vec<usize>) {
-    map_text_at(text, |_, c| f(c))
-}
-
-/// [`map_text`] with `f` also given each character's byte offset.
-fn map_text_at(text: &str, f: impl Fn(usize, char) -> Option<&'static str>) -> (String, Vec<usize>) {
+/// `text` with each character `f` maps (given its byte offset) replaced, and where each byte
+/// offset of `text` (and its end) lands in the result.
+fn map_text<'a>(text: &str, f: impl Fn(usize, char) -> Option<&'a str>) -> (String, Vec<usize>) {
     let mut out = String::with_capacity(text.len());
     let mut at = vec![0; text.len() + 1];
     for (i, c) in text.char_indices() {
@@ -254,7 +249,7 @@ pub(super) fn story_out(w: &mut Writer, story: &Story, host: Option<StoryId>, bo
         })
         .collect();
     let anchors: HashSet<usize> = ranges.iter().zip(&tables).filter(|(_, t)| t.is_some()).map(|(r, _)| r.start).collect();
-    let (text, at) = map_text_at(&story.text, |i, c| if anchors.contains(&i) { Some(co::Paragraph::TABLE_TEXT) } else { plain_marker(c) });
+    let (text, at) = map_text(&story.text, |i, c| if anchors.contains(&i) { Some(co::Paragraph::TABLE_TEXT) } else { plain_marker(c) });
     let mut out = co::Story { text, ..Default::default() };
     let runs: Vec<_> = story.runs().collect();
     for (pi, range) in ranges.into_iter().enumerate() {
@@ -620,11 +615,9 @@ pub(super) fn read_styles(r: &mut Reader) {
 /// fills of the text sit.
 ///
 /// Each table in the text flow becomes a table anchor in its paragraph, which keeps the
-/// paragraph's alignment, indents and spacing. A table DesignCraft can't hold leaves its paragraph
+/// paragraph's alignment and indents; the paragraph's space before and after become the table's. A table DesignCraft can't hold leaves its paragraph
 /// empty (and [`super::table::table_in`] reports it).
 pub(super) fn story_in(r: &mut Reader, story: &co::Story, bounds: Rect) -> Story {
-    // `designcraft_doc::TABLE_ANCHOR` as text.
-    const ANCHOR: &str = "\u{E009}";
     let payload = r.payload;
     // The U+FFFC of each table paragraph, by byte offset: the paragraph and its table.
     let mut tables: HashMap<usize, (usize, Option<Table>)> = HashMap::new();
@@ -644,15 +637,20 @@ pub(super) fn story_in(r: &mut Reader, story: &co::Story, bounds: Rect) -> Story
     }
     // DesignCraft reads its private-use characters as markers with side lists; text from
     // elsewhere has none of those.
-    let (text, at) = map_text_at(&story.text, |i, c| match tables.get(&i) {
-        Some((_, Some(_))) => Some(ANCHOR),
+    let anchor = designcraft_doc::TABLE_ANCHOR.to_string();
+    let (text, at) = map_text(&story.text, |i, c| match tables.get(&i) {
+        Some((_, Some(_))) => Some(anchor.as_str()),
         Some((_, None)) => Some(""),
         None => ('\u{E000}'..='\u{E1FF}').contains(&c).then_some("\u{FFFD}"),
     });
     let mut st = Story::new(StoryId(0));
     st.paras = story.paragraphs.iter().map(|p| para_format_in(r, p)).collect();
     for (pi, table) in tables.into_values() {
-        if let (Some(table), Some(p)) = (table, st.paras.get_mut(pi)) {
+        if let (Some(mut table), Some(p)) = (table, st.paras.get_mut(pi)) {
+            // DesignCraft spaces a table paragraph by its table's options alone.
+            let (pp, _) = r.doc.styles.resolve_para(p);
+            table.options.space_before = within(pp.space_before, 0.0, range::MAX_PARA_SPACE);
+            table.options.space_after = within(pp.space_after, 0.0, range::MAX_PARA_SPACE);
             p.table = Some(table.id);
             st.tables.insert(table.id, Arc::new(table));
         }
@@ -907,7 +905,7 @@ pub(super) fn text_from_objects(payload: &co::Payload) -> Option<crate::clipboar
             pieces.push(super::table::table_story(table));
         }
     }
-    let mut slice = pieces.into_iter().reduce(|mut all, st| {
+    let slice = pieces.into_iter().reduce(|mut all, st| {
         // Stories follow each other as paragraphs.
         all.text.push('\n');
         match all.chars.last_mut() {
@@ -921,22 +919,6 @@ pub(super) fn text_from_objects(payload: &co::Payload) -> Option<crate::clipboar
         all.tables.extend(st.tables);
         all
     })?;
-    // A table paragraph shows only its table, and a caret paste merges the slice's first and last
-    // paragraphs into the paragraph at the caret: a table there keeps a paragraph of its own.
-    if slice.paras.first().is_some_and(|p| p.table.is_some()) {
-        slice.text.insert(0, '\n');
-        slice.paras.insert(0, ParaFormat::default());
-        if let Some(first) = slice.chars.first_mut() {
-            first.len += 1;
-        }
-    }
-    if slice.paras.last().is_some_and(|p| p.table.is_some()) {
-        slice.text.push('\n');
-        slice.paras.push(ParaFormat::default());
-        if let Some(last) = slice.chars.last_mut() {
-            last.len += 1;
-        }
-    }
     // As DesignCraft's own text copies: markers (table anchors) left out.
     let plain: String =
         slice.text.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).map(|c| if c == '\u{2028}' { '\n' } else { c }).collect();

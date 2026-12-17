@@ -237,11 +237,11 @@ fn text_from_objects_gives_the_plain_text_and_its_formatting() {
     // The inline table stays in its story; the placed table follows the stories, in a paragraph of
     // its own. Cells' stories are no paragraphs of the slice.
     let text = format!(
-        "Point text\nRich text: bold, light, shifted.\nPrice\t12.50\nשלום עולם\nAlong a curve\nBefore the table.\n{a}\nAfter the table.\n{a}\n"
+        "Point text\nRich text: bold, light, shifted.\nPrice\t12.50\nשלום עולם\nAlong a curve\nBefore the table.\n{a}\nAfter the table.\n{a}"
     );
     assert_eq!(slice.text, text);
     assert_eq!(plain, text.replace(a, ""), "the plain text leaves the table anchors out");
-    assert_eq!(slice.paras.len(), 10);
+    assert_eq!(slice.paras.len(), 9);
     assert!(slice.frames.is_empty());
     slice.check().unwrap();
     let tables: Vec<_> = slice.paras.iter().filter_map(|p| p.table).map(|id| &slice.tables[&id]).collect();

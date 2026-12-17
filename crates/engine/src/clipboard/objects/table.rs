@@ -19,7 +19,7 @@ use designcraft_color::GradientKind;
 use designcraft_color::swatch::SwatchValue;
 use designcraft_compose::{PlacedCell, StrokeSeg, TableFrag};
 use designcraft_doc::{
-    Cell, CellStroke, Content, DiagonalLines, Fill, FirstBaseline, Item, ItemId, ParaFormat, RowHeightMode, RowKind, Shape, Story, StoryId,
+    AutoSize, Cell, CellStroke, Content, DiagonalLines, Fill, FirstBaseline, Item, ItemId, ParaFormat, RowHeightMode, RowKind, Shape, Story, StoryId,
     StrokeType, Table, TextDirection, TextFrame, TextFrameOptions, VerticalJustification,
 };
 use designcraft_geom::{Affine, BezPath, PathData, Point, Rect};
@@ -461,8 +461,9 @@ pub(super) fn table_in(r: &mut Reader, t: &co::Table, id: u64) -> Option<Table> 
 }
 
 /// A table placed as a node, `xf` being the node's transform into its parent's space: a text frame
-/// at the table's size whose story holds only the table. DesignCraft's frames take any transform,
-/// rotated and skewed ones included. `None` when [`table_in`] refuses the table.
+/// at the table's size whose story holds only the table. The frame auto-sizes its height from the
+/// top, so rows DesignCraft sets taller than the payload's stay in it. DesignCraft's frames take any
+/// transform, rotated and skewed ones included. `None` when [`table_in`] refuses the table.
 pub(super) fn table_frame(r: &mut Reader, t: &co::Table, xf: Affine) -> Option<Item> {
     let id = r.doc.alloc();
     let table = table_in(r, t, id)?;
@@ -473,7 +474,9 @@ pub(super) fn table_frame(r: &mut Reader, t: &co::Table, xf: Affine) -> Option<I
     let mut it = r.new_item(Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, width, height)));
     it.xf = xf;
     st.frames = vec![it.id];
-    it.content = Content::Text(TextFrame { story: st.id, options: TextFrameOptions::default() });
+    // Auto-size reference 1: the top centre.
+    let options = TextFrameOptions { auto_size: AutoSize::HeightOnly, auto_size_ref: 1, ..TextFrameOptions::default() };
+    it.content = Content::Text(TextFrame { story: st.id, options });
     r.doc.stories.insert(st.id, Arc::new(st));
     Some(it)
 }

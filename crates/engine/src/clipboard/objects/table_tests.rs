@@ -215,10 +215,9 @@ fn the_sample_payloads_tables_paste_as_tables() {
     assert!(is_price_table(t), "{:?}", cell_text(t));
     let size = frame.path.bounds().unwrap();
     let width: f64 = t.columns.iter().map(|c| c.width).sum();
-    let height: f64 = t.rows.iter().map(|r| r.height).sum();
-    assert!((size.width() - width).abs() < 1e-6 && (size.height() - height).abs() < 1e-6, "the frame is the table's size: {size:?}");
+    assert!((size.width() - width).abs() < 1e-6 && size.x0.abs() < 1e-6 && size.y0.abs() < 1e-6, "the table's width, from its top left: {size:?}");
     let placed = fixtures::vector().nodes.iter().find(|n| matches!(n.kind, co::NodeKind::Table(_))).and_then(|n| n.transform).unwrap();
-    assert_eq!(frame.xf, placed, "the frame sits where the table node was");
+    assert_eq!(frame.xf, placed, "the frame's top left sits where the table node's was");
     let head = t.cells.iter().find(|c| c.text.text == "Item").unwrap();
     assert_eq!(head.text.paras[0].style, "Table Head");
     let style = d.styles.para("Table Head").expect("the cells' paragraph style comes along");
@@ -231,8 +230,42 @@ fn the_sample_payloads_tables_paste_as_tables() {
     assert_eq!((t.nrows(), t.ncols(), cell_text(t)), (1, 2, vec!["Size", "A4"]));
     let (placement, _) = d.styles.resolve_para(&st.paras[1]);
     assert_eq!(placement.align, Align::Center);
-    assert!(placement.left_indent > 0.0 && placement.space_before > 0.0, "{placement:?}");
+    assert!(placement.left_indent > 0.0, "{placement:?}");
+    assert!(t.options.space_before > 0.0, "the paragraph's space before is the table's: {:?}", t.options);
     assert_eq!(st.tables.len(), 1);
+}
+
+/// A table pasted inside a paragraph gets a paragraph of its own, and the text on both sides of the
+/// caret keeps the paragraph's style.
+#[test]
+fn a_table_pasted_inside_a_paragraph_keeps_its_style_on_both_sides() {
+    let mut s = crate::Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let id = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "XY"})).unwrap()["id"].as_u64().unwrap();
+    let sid = s.doc().unwrap().doc.item(ItemId(id)).unwrap().text_frame().unwrap().story;
+    s.edit(|d, _| {
+        let para = designcraft_doc::ParaAttrs { space_after: Some(9.0), ..Default::default() };
+        let body = designcraft_doc::ParagraphStyle {
+            name: "Body".into(),
+            based_on: None,
+            next_style: None,
+            para,
+            chars: Default::default(),
+            shortcut: String::new(),
+        };
+        d.styles_mut().paragraph.push(body);
+        d.story_mut(sid).unwrap().paras[0].style = "Body".into();
+        Ok(())
+    })
+    .unwrap();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 1, "focus": 1})).unwrap();
+    s.text_clipboard = text_from_objects(&fixtures::vector_decoded());
+    s.execute("edit.paste", &json!({})).unwrap();
+    let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
+    st.check().unwrap();
+    assert!(st.text.starts_with('X') && st.text.ends_with(&format!("{TABLE_ANCHOR}\nY")), "{:?}", st.text);
+    let styles: Vec<&str> = st.paras.iter().map(|p| p.style.as_str()).collect();
+    assert_eq!((styles.first(), styles.last()), (Some(&"Body"), Some(&"Body")), "{styles:?}");
 }
 
 /// With an insertion point the sample's tables paste into the story there, the placed one in a
@@ -257,7 +290,15 @@ fn a_pasted_table_arrives_at_the_caret_or_in_a_new_frame() {
 
     s.execute("edit.deselectAll", &json!({})).unwrap();
     assert!(s.doc().unwrap().selection.text.is_none());
-    s.clipboard = Some(sample_clipping().0);
+    // Rows shorter than their text: DesignCraft sets them taller.
+    let mut payload = fixtures::vector();
+    for n in &mut payload.nodes {
+        if let co::NodeKind::Table(t) = &mut n.kind {
+            t.rows.iter_mut().for_each(|r| r.height = 1.0);
+        }
+    }
+    let bytes = bundle::encode(&payload).expect("encodes");
+    s.clipboard = Some(from_objects(bundle::decode(&bytes, &Limits::DEFAULT).expect("decodes")).expect("converts").0);
     s.text_clipboard = None;
     let ids = s.execute("edit.paste", &json!({})).unwrap()["ids"].clone();
     let d = &s.doc().unwrap().doc;
@@ -265,5 +306,8 @@ fn a_pasted_table_arrives_at_the_caret_or_in_a_new_frame() {
         let story = d.item(ItemId(id.as_u64().unwrap())).and_then(|it| d.story(it.text_frame()?.story));
         story.is_some_and(|st| st.text == TABLE_ANCHOR.to_string() && st.para_table(0).is_some_and(|t| is_price_table(t)))
     };
-    assert_eq!(ids.as_array().unwrap().iter().filter(|id| holds_table(id)).count(), 1, "one new frame holds the table");
+    let frames: Vec<ItemId> = ids.as_array().unwrap().iter().filter(|id| holds_table(id)).map(|id| ItemId(id.as_u64().unwrap())).collect();
+    assert_eq!(frames.len(), 1, "one new frame holds the table");
+    let sid = d.item(frames[0]).and_then(|it| it.text_frame()).unwrap().story;
+    assert!(!designcraft_compose::compose_story(d, sid, &Default::default()).is_overset(), "the frame holds every row as DesignCraft sets them");
 }

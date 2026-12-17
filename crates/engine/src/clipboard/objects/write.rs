@@ -84,7 +84,7 @@ pub(super) fn table_payload(doc: &Document, cache: &designcraft_compose::Cache, 
     } else {
         w.payload.bounds = Some(size);
     }
-    if let Some((png, transform)) = table_png(doc, cache, table) {
+    if let Some((png, transform)) = table_png(doc, cache, table, size.height()) {
         let asset = w.payload.add_asset("image/png", png);
         node.fallback = Some(co::Fallback::Image { asset, transform });
     }
@@ -104,26 +104,36 @@ fn laid_out(doc: &Document, cache: &designcraft_compose::Cache, host: StoryId, i
 }
 
 /// `table` drawn alone at the copy PNG's resolution and limits, with the map from the PNG's pixels
-/// into the table's own space. It is laid out in a frame of its own, tall enough for every row, so
-/// a table split across frames shows whole.
-fn table_png(doc: &Document, cache: &designcraft_compose::Cache, table: &Table) -> Option<(Vec<u8>, Affine)> {
-    let mut d = doc.clone();
-    let first = d.spreads.first()?.clone();
+/// into the table's own space. It is laid out in a frame of its own sized for `tall`, the rows'
+/// height as the source lays them out, so a table split across frames shows whole; rows the source
+/// never laid out may set taller, and the frame grows until every row fits.
+fn table_png(doc: &Document, cache: &designcraft_compose::Cache, table: &Table, tall: f64) -> Option<(Vec<u8>, Affine)> {
+    let first = doc.spreads.first()?.clone();
     let wide: f64 = table.columns.iter().map(|c| c.width).sum();
-    let tall: f64 = table.rows.iter().map(|r| r.height).sum();
-    let rect = Rect::new(0.0, 0.0, wide.max(1.0), 10.0 * tall + 10_000.0);
-    let page = Page { x: 0.0, width: rect.width(), height: rect.height(), parent: None, ..first.pages.first()?.clone() };
-    d.spreads = vec![Arc::new(Spread { pages: vec![page], items: Vec::new().into(), parent: None, ..(*first).clone() })];
-    let (id, sid) = (ItemId(d.alloc()), StoryId(d.alloc()));
-    let mut story = designcraft_doc::Story::new(sid);
-    story.insert_table(0, table.clone());
-    story.frames.push(id);
-    d.stories.insert(sid, Arc::new(story));
-    let mut frame = Item::new(id, d.default_layer(), designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(rect));
-    frame.content = Content::Text(TextFrame { story: sid, options: TextFrameOptions::default() });
-    let to_spread = d.text_local(&frame);
-    d.insert_item(SpreadRef::Doc(0), frame, None).ok()?;
-    let cs = cache.get(&d, sid, None);
+    let o = &table.options;
+    let mut height = tall + o.space_before.max(0.0) + o.space_after.max(0.0) + 1.0;
+    let mut tries = 0;
+    let (d, cs, to_spread) = loop {
+        let rect = Rect::new(0.0, 0.0, wide.max(1.0), height);
+        let mut d = doc.clone();
+        let page = Page { x: 0.0, width: rect.width(), height: rect.height(), parent: None, ..first.pages.first()?.clone() };
+        d.spreads = vec![Arc::new(Spread { pages: vec![page], items: Vec::new().into(), parent: None, ..(*first).clone() })];
+        let (id, sid) = (ItemId(d.alloc()), StoryId(d.alloc()));
+        let mut story = designcraft_doc::Story::new(sid);
+        story.insert_table(0, table.clone());
+        story.frames.push(id);
+        d.stories.insert(sid, Arc::new(story));
+        let mut frame = Item::new(id, d.default_layer(), designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(rect));
+        frame.content = Content::Text(TextFrame { story: sid, options: TextFrameOptions::default() });
+        let to_spread = d.text_local(&frame);
+        d.insert_item(SpreadRef::Doc(0), frame, None).ok()?;
+        let cs = cache.get(&d, sid, None);
+        tries += 1;
+        if !cs.is_overset() || tries == 4 {
+            break (d, cs, to_spread);
+        }
+        height *= 2.0;
+    };
     let frag = cs.frames.first()?.tables.first()?;
     // Edges are centred on the grid lines.
     let half = frag.strokes.iter().map(|s| s.stroke.weight).fold(0.0, f64::max) / 2.0;
