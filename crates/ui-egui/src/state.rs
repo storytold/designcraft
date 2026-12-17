@@ -288,6 +288,17 @@ pub(crate) fn second_window_viewport() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("designcraft_second_window")
 }
 
+/// Which Properties sections show their `•••` extras, kept between sessions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PropertiesMore {
+    pub transform: bool,
+    pub text_wrap: bool,
+    pub frame_fitting: bool,
+    pub character: bool,
+    pub paragraph: bool,
+}
+
 /// Persisted UI state.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -487,6 +498,8 @@ pub struct UiState {
     pub object_spacing: f64,
     /// Properties > Text Style tab: 0 = Paragraph Styles, 1 = Character Styles.
     pub text_style_tab: u8,
+    /// Properties: the sections whose `•••` extras are shown.
+    pub properties_more: PropertiesMore,
     /// View › Grids & Guides › Lock Guides: ruler guides can't be dragged.
     pub guides_locked: bool,
     pub smart_guides: bool,
@@ -634,6 +647,7 @@ impl Default for UiState {
             use_object_spacing: false,
             object_spacing: 0.0,
             text_style_tab: 0,
+            properties_more: PropertiesMore::default(),
             guides_locked: false,
             smart_guides: true,
             snap_to_guides: true,

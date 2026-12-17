@@ -878,6 +878,18 @@ fn double_clicking_a_fill_chip_opens_the_color_picker() {
     assert_eq!((d.id.as_str(), d.s("target"), d.b("text")), ("colorPicker", "fill".into(), true));
 }
 
+/// Presses the `•••` that ends the section headed `heading`: the first More Options button below that heading.
+fn press_more_below(h: &mut Harness<'_, DesignApp>, heading: &str) {
+    let top = h.get_by_label(heading).rect().bottom();
+    let more = h
+        .get_all_by_label("More Options")
+        .filter(|n| n.rect().top() >= top)
+        .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .unwrap_or_else(|| panic!("a More Options button below {heading}"));
+    more.click();
+    h.run_steps(3);
+}
+
 fn panel(app: DesignApp) -> Harness<'static, DesignApp> {
     let mut h = crate::test_window::builder::<DesignApp>().with_size(vec2(320.0, 1400.0)).build_ui_state(
         |ui, app: &mut DesignApp| {
@@ -1054,6 +1066,8 @@ fn properties_frame_fitting_sets_auto_fit_and_opens_its_options() {
     let graphic = |app: &DesignApp| app.session.active().unwrap().doc.item(designcraft_doc::ids::ItemId(id)).unwrap().graphic().unwrap().clone();
     assert_eq!(graphic(&app).auto_fit, designcraft_doc::Fitting::None);
     let mut h = panel(app);
+    // Invert is behind Text Wrap's •••.
+    press_more_below(&mut h, "Text Wrap");
     // A checkbox its section disables says so: Invert, with no text wrap.
     use egui_kittest::kittest::NodeT;
     assert!(h.get_by_label("Invert").accesskit_node().is_disabled());
@@ -1066,6 +1080,9 @@ fn properties_frame_fitting_sets_auto_fit_and_opens_its_options() {
     let g = graphic(h.state());
     let r = g.xf.transform_rect_bbox(designcraft_geom::Rect::new(0.0, 0.0, g.size.0, g.size.1));
     assert!(r.width() > 250.0, "refitted to the larger frame: {r:?}");
+    // Options is behind Frame Fitting's •••.
+    assert!(h.query_by_label("Options").is_none(), "Options hidden until •••");
+    press_more_below(&mut h, "Frame Fitting");
     h.get_by_label("Options").click();
     h.run_steps(3);
     assert!(h.state().ui.dialog.is_some(), "Frame Fitting Options opens");
@@ -1083,6 +1100,8 @@ fn properties_text_wrap_shows_and_sets_the_offsets() {
     app.run("object.textWrap", json!({"mode": "boundingBox", "offset": 0})).unwrap();
     let offsets = |app: &DesignApp| app.session.active().unwrap().doc.item(designcraft_doc::ids::ItemId(id)).unwrap().wrap.offsets;
     let mut h = panel(app);
+    // The offsets are behind Text Wrap's •••.
+    press_more_below(&mut h, "Text Wrap");
     // The fields between the Text Wrap heading and Quick Actions: Top, Left, Bottom, Right.
     let fields = |h: &Harness<'_, DesignApp>| {
         let (top, bottom) = (h.get_by_label("Text Wrap").rect().bottom(), h.get_by_label("Quick Actions").rect().top());
@@ -1335,6 +1354,8 @@ fn transform_flips_and_rotates_from_properties() {
     let id = app.run("frame.create", json!({"rect": [72, 72, 300, 200]})).unwrap()["id"].as_u64().unwrap();
     app.run("selection.set", json!({"ids": [id]})).unwrap();
     let mut h = panel(app);
+    // The flips and quarter turns are behind Transform's •••.
+    press_more_below(&mut h, "Transform");
     let xf = |h: &Harness<'_, DesignApp>| h.state().session.active().unwrap().doc.item(designcraft_doc::ids::ItemId(id)).unwrap().xf;
     // Flip Horizontal mirrors the frame (a negative determinant); Flip Vertical as well brings it
     // back to a half turn, as in the tutorial's petal.
@@ -1793,4 +1814,62 @@ fn properties_object_style_dropdown_applies_the_chosen_style() {
     ln::pick(&mut h, "Object Style", "Framed");
     ln::steps(&mut h, 3);
     assert_eq!(style_of(h.state()), "Framed");
+}
+
+/// The sections' `•••` state is part of the saved UI state: a panel reopened with it restored shows the extras
+/// without a click, and a state saved before the setting existed loads with every section folded.
+#[test]
+fn properties_more_state_survives_a_save_and_load_of_the_ui_state() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [72, 72, 300, 200]})).unwrap()["id"].as_u64().unwrap();
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    let mut h = panel(app);
+    assert!(h.query_by_label("Flip Horizontal").is_none(), "Transform's extras are folded at first");
+    press_more_below(&mut h, "Transform");
+    assert!(h.state().ui.properties_more.transform, "the press is kept in the UI state");
+    let saved = serde_json::to_vec(&h.state().ui).unwrap();
+
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui = crate::UiState::from_preferences_json(&saved).unwrap();
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [72, 72, 300, 200]})).unwrap()["id"].as_u64().unwrap();
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    let h = panel(app);
+    h.get_by_label("Flip Horizontal");
+
+    let old: crate::UiState = serde_json::from_str("{}").unwrap();
+    assert_eq!(old.properties_more, crate::PropertiesMore::default());
+}
+
+/// Flex Layout is in Properties only where it applies: nothing for one plain object, one Create Flex Layout button
+/// for several, the whole section for a Flex Layout container.
+#[test]
+fn properties_shows_flex_layout_only_where_it_applies() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let ids: Vec<u64> =
+        [72, 172].into_iter().map(|x| app.run("frame.create", json!({"rect": [x, 72, x + 60, 132]})).unwrap()["id"].as_u64().unwrap()).collect();
+    app.run("selection.set", json!({"ids": [ids[0]]})).unwrap();
+    let mut h = panel(app);
+    assert!(h.query_by_label("Flex Layout").is_none() && h.query_by_label("Create Flex Layout").is_none(), "one plain object: nothing");
+
+    h.state_mut().run("selection.set", json!({"ids": ids})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("Flex Layout").is_some(), "several objects: the section");
+    assert!(h.query_by_label("Direction").is_none() && h.query_by_label("Row").is_none(), "but only the create button");
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Create Flex Layout").click();
+    h.run_steps(3);
+    assert!(
+        h.state().session.active().unwrap().selection.items.iter().any(|i| h
+            .state()
+            .session
+            .active()
+            .unwrap()
+            .doc
+            .item(*i)
+            .is_some_and(|it| it.flex.is_some()))
+    );
+    h.run_steps(3);
+    assert!(h.query_by_label("Row").is_some(), "a container: the whole section");
 }
