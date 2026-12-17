@@ -2794,6 +2794,7 @@ dependencies = [
  "craft-i18n",
  "craft-keymap",
  "craft-menu",
+ "craft-objects",
  "craft-pdf",
  "craft-prepress",
  "craft-theme",

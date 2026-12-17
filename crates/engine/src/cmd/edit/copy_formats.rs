@@ -1,6 +1,7 @@
-//! What Copy of objects puts on the system clipboard for other apps: a PDF of the objects on a
-//! page cropped to them (vector apps such as VectorCraft read it as editable objects), a PNG
-//! picture of them (raster apps), and their stories' text when they hold any.
+//! What Copy of objects puts on the system clipboard for other processes: DesignCraft's own
+//! flavour (another DesignCraft pastes the objects exactly), craft-objects (the other Craft apps),
+//! a PDF of the objects on a page cropped to them (vector apps), a PNG picture of them (raster
+//! apps), and their stories' text when they hold any.
 
 use std::sync::Arc;
 
@@ -9,10 +10,14 @@ use designcraft_doc::{Document, SpreadRef};
 use designcraft_geom::{Affine, Rect};
 
 use crate::Session;
+use crate::clipboard::{ClipSnapshot, objects};
 
-/// The system clipboard's formats for one copy, best first: PDF, PNG, text.
+/// The system clipboard's formats for one copy, best first: DesignCraft's own flavour
+/// ([`PRIVATE_MIME`](crate::clipboard::PRIVATE_MIME)), craft-objects, PDF, PNG, text.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClipboardFormats {
+    pub private: Option<Vec<u8>>,
+    pub objects: Option<Vec<u8>>,
     pub pdf: Option<Vec<u8>>,
     pub png: Option<Vec<u8>>,
     pub text: Option<String>,
@@ -21,7 +26,7 @@ pub struct ClipboardFormats {
 /// The objects the last copy took, with what rendering them needs. It can move to another
 /// thread, where [`formats`](Self::formats) makes the clipboard formats without the session.
 pub struct CopiedObjects {
-    clip: Arc<Document>,
+    clip: Arc<ClipSnapshot>,
     cache: Arc<Cache>,
 }
 
@@ -30,20 +35,34 @@ pub fn copied_objects(s: &Session) -> Option<CopiedObjects> {
     if s.text_clipboard.is_some() {
         return None;
     }
-    Some(CopiedObjects { clip: s.clipboard.clone()?, cache: s.cache.clone() })
+    Some(CopiedObjects { clip: Arc::new(s.clipboard.clone()?), cache: s.cache.clone() })
 }
 
 impl CopiedObjects {
-    /// The copied text frames' stories, one paragraph each; `None` when none has text.
-    pub fn text(&self) -> Option<String> {
-        copied_text(&self.clip)
+    /// The copy itself: what Paste takes while the system clipboard still holds this copy.
+    pub fn snapshot(&self) -> Arc<ClipSnapshot> {
+        self.clip.clone()
     }
 
-    /// The PDF, the PNG and the text. Rendering takes a while for many objects or large ones.
+    /// The copied text frames' stories, one paragraph each; `None` when none has text.
+    pub fn text(&self) -> Option<String> {
+        copied_text(&self.clip.doc)
+    }
+
+    /// Every flavour. Rendering takes a while for many objects or large ones.
     pub fn formats(&self) -> ClipboardFormats {
         // Compositions made here stay here: the session's cache is only read.
         let cache = Cache::over(self.cache.clone());
-        ClipboardFormats { pdf: pdf(&self.clip, &cache), png: png(&self.clip, &cache), text: self.text() }
+        let doc = &self.clip.doc;
+        ClipboardFormats {
+            private: crate::clipboard::encode_private(&self.clip),
+            objects: craft_objects::bundle::encode(&objects::to_objects(&self.clip, &cache))
+                .map_err(|e| log::warn!("the copied objects' craft-objects flavour: {e}"))
+                .ok(),
+            pdf: pdf(doc, &cache),
+            png: png(doc, &cache),
+            text: self.text(),
+        }
     }
 }
 

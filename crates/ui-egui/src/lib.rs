@@ -97,8 +97,8 @@ pub use app::opens_as_document;
 pub use clock::now_ms;
 pub use key_names::{drop_key_name_text, is_key_name};
 pub use services::{
-    CLIPBOARD_WAIT, ClipboardFn, ClipboardImage, ClipboardImageFn, ClipboardOursFn, ClipboardSvgFn, ClipboardWriteFn, DownloadFn, Inbox, OpenAsyncFn,
-    PointerFn, ReadFn, ScreenCaptureFn, Services, WindowFrameFn, WriteFn,
+    CLIPBOARD_WAIT, ClipboardFn, ClipboardImage, ClipboardImageFn, ClipboardObjectsFn, ClipboardOwnFn, ClipboardSvgFn, ClipboardWriteFn, DownloadFn,
+    Inbox, OpenAsyncFn, PointerFn, ReadFn, ScreenCaptureFn, Services, WindowFrameFn, WriteFn,
 };
 pub(crate) use state::second_window_viewport;
 pub use state::{CanvasCache, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, SavedWorkspace, ScreenMode, Shown, UiState, View};
@@ -342,9 +342,10 @@ pub struct DesignApp {
     /// A control-channel request is being handled: commands it runs never read or write the
     /// user's system clipboard (a control client must not see or replace it).
     pub(crate) in_control: bool,
-    /// The clipboard formats of the last object copy, being made on a worker thread; they are
-    /// written when they arrive ([`DesignApp::poll_copy`]).
-    copying: Option<std::sync::mpsc::Receiver<designcraft_engine::cmd::ClipboardFormats>>,
+    /// The clipboard formats of the last object copy, being made on a worker thread, and the
+    /// copy's snapshot; they are written when they arrive ([`DesignApp::poll_copy`]).
+    copying:
+        Option<(std::sync::mpsc::Receiver<designcraft_engine::cmd::ClipboardFormats>, std::sync::Arc<designcraft_engine::clipboard::ClipSnapshot>)>,
     /// Web only: the text the last object copy put on the browser clipboard, which has no owner
     /// signal. Paste with exactly this text pastes the copied objects. Stands in until the shared
     /// clipboard covers the web.

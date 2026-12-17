@@ -106,7 +106,7 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
     let own = formatted && clip.is_none() && s.clipboard.is_some() && text.is_none();
     if own
         && t.cell.is_none()
-        && let Some(items) = s.clipboard.clone()
+        && let Some(items) = s.clipboard.as_ref().map(|c| c.doc.clone())
     {
         let list: Vec<designcraft_doc::Item> = items.spreads.first().map(|sp| sp.items.iter().map(|i| (**i).clone()).collect()).unwrap_or_default();
         if !list.is_empty() {
@@ -158,7 +158,7 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
             Ok(json!({"pos": end, "formatted": true}))
         });
     }
-    let text = if own { s.clipboard.as_deref().and_then(copy_formats::copied_text) } else { text };
+    let text = if own { s.clipboard.as_ref().and_then(|c| copy_formats::copied_text(&c.doc)) } else { text };
     let text = text.or_else(|| clip.map(|(_, p, _)| p)).ok_or_else(|| super::bad("edit.paste", "clipboard is empty"))?;
     let text = outside_text(&text)?;
     s.execute("text.insert", &json!({"text": text, "raw": true}))
@@ -480,7 +480,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste",
             ["Edit"],
             Some("Cmd+V"),
-            "{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out while it still holds an object copy made here; formatted when it is the text copied here; with no insertion point it becomes a new text frame), at?: [x, y] (spread coords: the new text frame's centre)}",
+            "{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), at?: [x, y] (spread coords: the new text frame's centre)}",
             // The system clipboard may hold text from another app, so Paste is always available.
             has_doc,
             |s, p| {
@@ -494,12 +494,11 @@ pub fn specs() -> Vec<CommandSpec> {
                     let clip = s.text_clipboard.clone().filter(|(_, plain, _)| text.replace("\r\n", "\n") == *plain);
                     return paste_text_frame(s, p, text, clip.as_ref().map(|(slice, _, source)| (&**slice, &**source)));
                 }
-                let Some(clip) = s.clipboard.clone() else {
+                let Some(crate::clipboard::ClipSnapshot { doc: clip, origin: from }) = s.clipboard.clone() else {
                     return Err(super::bad("edit.paste", "clipboard is empty"));
                 };
                 let off = if bool_or(p, "inPlace", false) { 0.0 } else { 12.0 };
                 let to = super::spread_param(p, "edit.paste")?;
-                let from = s.clipboard_origin;
                 let ids: Vec<ItemId> = clip.spreads.first().map(|sp| sp.items.iter().map(|i| i.id).collect()).unwrap_or_default();
                 s.edit(|d, sel| {
                     // The same place on another spread is the same distance from its spine or left edge.
@@ -550,8 +549,8 @@ fn copy_items(s: &mut Session) -> Result<()> {
     let clip = clip_doc(s)?;
     let st = s.doc()?;
     let spread = st.selection.items.iter().find_map(|id| st.doc.find(*id)).and_then(|loc| st.doc.spread(loc.spread));
-    s.clipboard_origin = spread.map_or(0.0, paste_origin);
-    s.clipboard = Some(Arc::new(clip));
+    let origin = spread.map_or(0.0, paste_origin);
+    s.clipboard = Some(crate::clipboard::ClipSnapshot { doc: Arc::new(clip), origin });
     Ok(())
 }
 
@@ -688,7 +687,7 @@ mod text_clipboard_tests;
 
 fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
     use super::object::RemoveKeep;
-    let clip = s.clipboard.clone().ok_or_else(|| super::bad("edit.pasteInto", "the clipboard holds no objects"))?;
+    let clip = s.clipboard.as_ref().map(|c| c.doc.clone()).ok_or_else(|| super::bad("edit.pasteInto", "the clipboard holds no objects"))?;
     let target = match super::id_param(p, "id") {
         Some(id) => id,
         None => {
@@ -780,7 +779,7 @@ mod paste_into_tests {
         // Direct Selection on the photo, Copy: the whole photo, where it is, without the frame's stroke.
         s.execute("selection.set", &json!({"ids": [frame], "content": true})).unwrap();
         s.execute("edit.copy", &json!({})).unwrap();
-        let clip = s.clipboard.clone().unwrap();
+        let clip = s.clipboard.clone().unwrap().doc;
         let it = &clip.spreads[0].items[0];
         assert!(matches!(&it.content, designcraft_doc::Content::Graphic(g) if g.crop == [0.0; 4]));
         assert_eq!(it.bounds(), designcraft_geom::Rect::new(50.0, 100.0, 250.0, 200.0));
@@ -1023,7 +1022,7 @@ mod paste_tests {
         .unwrap();
         s.execute("selection.set", &json!({"ids": [f.0]})).unwrap();
         s.execute("edit.copy", &json!({})).unwrap();
-        let clip = s.clipboard.clone().unwrap();
+        let clip = s.clipboard.clone().unwrap().doc;
         assert_eq!(clip.assets.keys().copied().collect::<Vec<_>>(), [aid]);
     }
 

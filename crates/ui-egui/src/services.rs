@@ -47,12 +47,19 @@ pub type ClipboardSvgFn = Box<dyn FnMut(std::time::Duration) -> Option<String>>;
 /// [`CLIPBOARD_WAIT`]; `None` when it holds none or does not answer in time.
 pub type ClipboardImageFn = Box<dyn FnMut(std::time::Duration) -> Option<ClipboardImage>>;
 
-/// Replaces the system clipboard's contents with a copy's formats, all in one write.
-pub type ClipboardWriteFn = Box<dyn FnMut(designcraft_engine::cmd::ClipboardFormats)>;
+/// Replaces the system clipboard's contents with a copy's formats, all in one write, and the
+/// copy's snapshot for [`ClipboardOwnFn`] (an object copy's; `None` for text).
+pub type ClipboardWriteFn =
+    Box<dyn FnMut(designcraft_engine::cmd::ClipboardFormats, Option<std::sync::Arc<designcraft_engine::clipboard::ClipSnapshot>>)>;
 
-/// Whether the system clipboard still holds what [`ClipboardWriteFn`] wrote last: nothing was
-/// copied since, here or in another app.
-pub type ClipboardOursFn = Box<dyn FnMut() -> bool>;
+/// The snapshot [`ClipboardWriteFn`] wrote last while the system clipboard still holds that copy:
+/// nothing was copied since, here, in another window of this process or in another app.
+pub type ClipboardOwnFn = Box<dyn FnMut() -> Option<std::sync::Arc<designcraft_engine::clipboard::ClipSnapshot>>>;
+
+/// The first of the given object flavours the system clipboard holds (DesignCraft's own,
+/// craft-objects), with its MIME type, read within what is left of [`CLIPBOARD_WAIT`] (the
+/// duration); `None` when it holds none or does not answer in time.
+pub type ClipboardObjectsFn = Box<dyn FnMut(&'static [&'static str], std::time::Duration) -> Option<(String, Vec<u8>)>>;
 
 /// Keeps the window's frame as the app needs it; called once per frame, before it is laid out.
 pub type WindowFrameFn = Box<dyn FnMut()>;
@@ -93,11 +100,13 @@ pub struct Services {
     /// copied file list), for Paste when the clipboard holds no text or only an image's address.
     pub clipboard_image: Option<ClipboardImageFn>,
     /// Copy and Cut put their formats on the system clipboard through it: text, or the copied
-    /// objects as PDF, PNG and their stories' text. `None`: Copy leaves the system clipboard alone.
+    /// objects in every flavour with their snapshot. `None`: Copy leaves the system clipboard alone.
     pub clipboard_write: Option<ClipboardWriteFn>,
-    /// Whether the system clipboard still holds the last copy written here, so Paste pastes the
-    /// copied objects themselves rather than their PDF, picture or text.
-    pub clipboard_holds_ours: Option<ClipboardOursFn>,
+    /// The objects copied in this process, while the system clipboard still holds that copy, so
+    /// Paste pastes them exactly rather than one of their flavours.
+    pub clipboard_own: Option<ClipboardOwnFn>,
+    /// Objects another DesignCraft or another Craft app copied, read before the public formats.
+    pub clipboard_objects: Option<ClipboardObjectsFn>,
     /// Keeps the undecorated window borderless, so the content and the pointer stay aligned
     /// (Windows custom title bar, #1295). `None` when the window is decorated or the platform
     /// needs no fixing.

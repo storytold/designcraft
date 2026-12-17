@@ -1,22 +1,31 @@
 //! The system clipboard, through craft-platform. Copy writes through one long-lived handle
-//! (`Services::clipboard_write`), which also tells whether the clipboard still holds that copy
-//! (`clipboard_holds_ours`). Edit › Paste (`clipboard_text`, `clipboard_svg`, `clipboard_image`)
-//! reads SVG under its own type, text, then a PDF or EPS, a bitmap or copied files. Every read except the text's, formats included, runs on its own
-//! thread with its own clipboard handle, and Paste waits for it at most the wait it has left
-//! (`designcraft_ui_egui::CLIPBOARD_WAIT` in all), so an application that is slow to hand over the
-//! clipboard does not freeze the window. While a read that timed out is still waiting, Paste starts
-//! no other.
+//! (`Services::clipboard_write`): an object copy goes with its snapshot, which Paste takes back
+//! (`clipboard_own`) while the clipboard still holds that copy, in any window of the process. Edit ›
+//! Paste otherwise reads another DesignCraft's or Craft app's objects (`clipboard_objects`: the
+//! private flavour, else craft-objects), then SVG under its own type, text, a PDF or EPS, a bitmap or
+//! copied files (`clipboard_svg`, `clipboard_text`, `clipboard_image`). Every read except the text's,
+//! formats included, runs on its own thread with its own clipboard handle, and Paste waits for it at
+//! most the wait it has left (`designcraft_ui_egui::CLIPBOARD_WAIT` in all), so an application that is
+//! slow to hand over the clipboard does not freeze the window. While a read that timed out is still
+//! waiting, Paste starts no other.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use craft_platform::clipboard::{BITMAP, Clipboard, EPS, Flavor, PDF, PNG, SVG, SystemClipboard};
+use craft_platform::clipboard::{
+    BITMAP, CRAFT_OBJECTS, ClipCopy, ClipFormat, Clipboard, ClipboardLimits, CopyPart, EPS, Flavor, PDF, PNG, SVG, SystemClipboard,
+};
+use designcraft_engine::clipboard::{ClipSnapshot, PRIVATE_MIME};
 use designcraft_engine::cmd::ClipboardFormats;
 use designcraft_ui_egui::ClipboardImage;
+
+/// DesignCraft's own clipboard flavour: another DesignCraft pastes the copy exactly.
+pub static PRIVATE: ClipFormat = ClipFormat { mime: PRIVATE_MIME, macos: "com.storytold.designcraft.clip.v1", windows: "DesignCraft Clip v1" };
 
 /// The largest image file Paste reads from a copied file list, in bytes.
 const MAX_FILE_BYTES: u64 = 256 << 20;
@@ -30,27 +39,54 @@ pub struct SystemClip(Rc<RefCell<Clipboard>>);
 
 impl SystemClip {
     pub fn new() -> Self {
+        PRIVATE.register();
         Self(Rc::new(RefCell::new(Clipboard::new(SystemClipboard::new()))))
     }
 
-    /// Replace the clipboard's contents with `formats`, best first (PDF, PNG, text), in one write.
-    pub fn write(&self, formats: ClipboardFormats) {
-        let ClipboardFormats { pdf, png, text } = formats;
-        let flavors: Vec<Flavor> = [pdf.map(|pdf| Flavor::new(PDF, pdf)), png.map(|png| Flavor::new(PNG, png)), text.as_deref().map(Flavor::text)]
-            .into_iter()
-            .flatten()
-            .collect();
-        if flavors.is_empty() {
+    /// Replace the clipboard's contents with `formats`, best first, in one write, with an object
+    /// copy's `snapshot` for [`own`](Self::own).
+    pub fn write(&self, formats: ClipboardFormats, snapshot: Option<Arc<ClipSnapshot>>) {
+        let ClipboardFormats { private, objects, pdf, png, text } = formats;
+        // A copy with an app flavour over the limit would be refused whole: leave that flavour out,
+        // so the others still go. Paste in this process takes the snapshot anyway.
+        let within = |mime: &'static str, bytes: Vec<u8>| {
+            let fits = bytes.len() as u64 <= ClipboardLimits::DEFAULT.app_bytes;
+            if !fits {
+                log::warn!("clipboard: the copy's {mime} is too large to put on the clipboard");
+            }
+            fits.then(|| Flavor::new(mime, bytes))
+        };
+        let parts: Vec<CopyPart> = [
+            private.and_then(|bytes| within(PRIVATE.mime, bytes)),
+            objects.and_then(|bytes| within(CRAFT_OBJECTS.mime, bytes)),
+            pdf.map(|pdf| Flavor::new(PDF, pdf)),
+            png.map(|png| Flavor::new(PNG, png)),
+            text.as_deref().map(Flavor::text),
+        ]
+        .into_iter()
+        .flatten()
+        .map(CopyPart::from)
+        .collect();
+        if parts.is_empty() {
             return;
         }
-        if let Err(e) = self.0.borrow_mut().write(&flavors) {
+        let mut copy = ClipCopy::new(parts);
+        if let Some(snapshot) = snapshot {
+            copy = copy.local(snapshot);
+        }
+        if let Err(e) = self.0.borrow_mut().copy(copy) {
             log::warn!("clipboard: the copy could not be written: {e}");
         }
     }
 
-    /// Nothing was copied since the last [`write`](Self::write), here or in another app.
-    pub fn holds_ours(&self) -> bool {
-        self.0.borrow_mut().holds_ours()
+    /// The snapshot of the last object copy made in this process, while the clipboard still holds it.
+    pub fn own(&self) -> Option<Arc<ClipSnapshot>> {
+        self.0.borrow_mut().own_copy::<ClipSnapshot>()
+    }
+
+    /// The first of `mimes` the clipboard holds, with its type.
+    pub fn objects(&self, mimes: &'static [&'static str], wait: Duration) -> Option<(String, Vec<u8>)> {
+        read_flavor(mimes, wait).map(|flavor| (flavor.mime.into_owned(), flavor.data))
     }
 
     /// The clipboard's text, `None` when it holds none.
@@ -188,6 +224,12 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(within(&BUSY, Duration::from_secs(60), || Some(3)), Some(3), "an answer is taken as soon as it comes");
+    }
+
+    #[test]
+    fn the_object_flavours_go_under_the_types_paste_reads() {
+        assert_eq!(CRAFT_OBJECTS.mime, designcraft_engine::clipboard::OBJECTS_MIME);
+        assert_eq!(PRIVATE.mime, PRIVATE_MIME);
     }
 
     #[test]
