@@ -297,7 +297,15 @@ impl DesignApp {
         if request.purpose == "place"
             && let Some(ids) = &request.selection
         {
-            self.run("selection.set", json!({ "ids": ids }))?;
+            // An object locked or deleted while the file was on its way keeps its graphic: the file
+            // goes to the place cursor instead.
+            let doc = &self.session.doc().map_err(|e| e.to_string())?.doc;
+            let usable: Vec<u64> = ids.iter().copied().filter(|id| doc.item(designcraft_doc::ItemId(*id)).is_some_and(|it| !it.locked)).collect();
+            let locked = ids.iter().any(|id| doc.item(designcraft_doc::ItemId(*id)).is_some_and(|it| it.locked));
+            self.run("selection.set", json!({ "ids": usable }))?;
+            if locked {
+                self.status(crate::i18n::tr(&self.ui.language, "The frame is locked: the file is in the place cursor"));
+            }
         }
         Ok(())
     }
@@ -1161,6 +1169,20 @@ pub(crate) mod browser_import_tests {
         deliver(&mut app, request, "red.svg", image());
         let doc = &app.session.doc().unwrap().doc;
         assert!(doc.item(designcraft_doc::ItemId(f)).unwrap().graphic().is_some(), "the frame selected at the time holds the image");
+    }
+
+    /// A frame locked while the file was on its way keeps its graphic; the file waits in the place cursor.
+    #[test]
+    fn delayed_place_leaves_a_frame_locked_meanwhile_alone() {
+        let mut app = app();
+        let f = app.run("frame.create", json!({"rect": [72, 72, 272, 172]})).unwrap()["id"].as_u64().unwrap();
+        app.run("selection.set", json!({"ids": [f]})).unwrap();
+        let request = app.import_request("place");
+        app.run("object.lock", json!({"ids": [f]})).unwrap();
+        deliver(&mut app, request, "red.svg", image());
+        let doc = &app.session.doc().unwrap().doc;
+        assert!(doc.item(designcraft_doc::ItemId(f)).unwrap().graphic().is_none(), "the locked frame stays empty");
+        assert!(app.session.loaded.is_some(), "the file is in the place cursor");
     }
 
     #[test]
