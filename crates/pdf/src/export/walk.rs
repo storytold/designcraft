@@ -643,7 +643,7 @@ fn spread_items(doc: &Document, si: usize) -> Vec<(Affine, &Item, Option<usize>)
 
 /// Whether `it` under `parent`, with its stroke and drop shadow, reaches into `clip`: the export
 /// leaves out an item that doesn't.
-fn reaches(it: &Item, parent: Affine, clip: Rect) -> bool {
+pub(crate) fn reaches(it: &Item, parent: Affine, clip: Rect) -> bool {
     let ds = &it.effects.drop_shadow;
     let grow = it.stroke.extent() + 2.0 + if ds.on { ds.distance.abs() + ds.size.abs() } else { 0.0 };
     rects_overlap(parent.transform_rect_bbox(it.bounds()).inflate(grow, grow), clip)

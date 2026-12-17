@@ -933,3 +933,82 @@ fn separate_tables_keep_their_own_entries_and_title_links() {
         assert_eq!(ordered(links(&mut s, params)), expected);
     }
 }
+
+fn moved_heading(x: f64, xf: designcraft_geom::Affine, path: bool, nested: bool, numbers: bool) -> Vec<usize> {
+    use designcraft_geom::Affine;
+    let mut d = Document::new(&NewDocument { pages: 3, width: 500., height: 700., facing_pages: true, ..Default::default() });
+    let style = ParagraphStyle { name: "Heading".into(), ..d.styles.paragraph[0].clone() };
+    d.styles_mut().paragraph.push(style);
+    let format = ParaFormat { style: "Heading".into(), ..Default::default() };
+    let (heading, _) = d.add_text_frame(SpreadRef::Doc(1), Rect::new(x, 89., x + 160., 154.), d.default_layer(), "TEST07", format).unwrap();
+    if path {
+        d.item_mut(heading).unwrap().text_frame_mut().unwrap().options.path =
+            Some(designcraft_doc::PathType { align: designcraft_doc::PathAlign::Descender, ..Default::default() });
+    }
+    let mut s = Session::new();
+    s.add_document(DocState::new(d, None));
+    let mut child = heading;
+    let inner = Affine::translate((120., -32.)) * Affine::rotate(-0.3);
+    for transform in if nested { vec![inner, xf * inner.inverse()] } else { vec![xf] } {
+        let rect =
+            s.execute("frame.create", &json!({"spread": 1, "rect": [22, 150, 32, 160], "shape": "rectangle"})).unwrap()["id"].as_u64().unwrap();
+        child = group(&mut s, &[child.0, rect]);
+        doc_mut(&mut s).item_mut(child).unwrap().xf = transform;
+    }
+    s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1, "title": "", "pageNumbers": numbers})).unwrap();
+    destinations(&mut s, json!({}))
+}
+
+#[test]
+fn grouped_heading_matches_the_generated_label_but_links_to_the_painted_page() {
+    for numbers in [false, true] {
+        assert_eq!(moved_heading(40., designcraft_geom::Affine::translate((500., 0.)), false, false, numbers), [2]);
+    }
+}
+
+#[test]
+fn grouped_heading_ignores_empty_margins_and_keeps_split_ink_on_its_original_page() {
+    use designcraft_geom::Affine;
+    let targets = [(40., 310.), (540., 310.), (40., 440.), (540., -190.), (40., 810.)]
+        .map(|(x, dx)| moved_heading(x, Affine::translate((dx, 0.)), false, false, false));
+    assert_eq!(targets, [vec![1], vec![2], vec![1], vec![1], vec![2]]);
+}
+
+#[test]
+fn grouped_heading_on_rotated_path_can_paint_entirely_outside_the_path_box() {
+    use designcraft_geom::Affine;
+    // The path starts on the right, but the descender alignment puts all the letters on the left.
+    for nested in [false, true] {
+        let targets = [40., 540.].map(|x| {
+            let xf = Affine::translate((500.25, 330.)) * Affine::new([0., -1., 1., 0., 0., 0.]) * Affine::translate((-x, -89.));
+            moved_heading(x, xf, true, nested, false)
+        });
+        assert_eq!(targets, [vec![1], vec![1]]);
+    }
+}
+
+#[test]
+fn grouped_heading_counts_the_ink_in_a_stationary_continuation() {
+    let targets = [40., 540.].map(|x| {
+        let mut d = Document::new(&NewDocument { pages: 3, width: 500., height: 700., facing_pages: true, ..Default::default() });
+        let style = ParagraphStyle { name: "Heading".into(), ..d.styles.paragraph[0].clone() };
+        d.styles_mut().paragraph.push(style);
+        let format = ParaFormat { style: "Heading".into(), ..Default::default() };
+        let spread = SpreadRef::Doc(1);
+        let (start, _) =
+            d.add_text_frame(spread, Rect::new(40., 82., 110., 98.), d.default_layer(), "Start and continuation of heading", format).unwrap();
+        let (end, _) = d.add_text_frame(spread, Rect::new(x, 250., x + 415., 400.), d.default_layer(), "", Default::default()).unwrap();
+        d.thread(start, end).unwrap();
+        let mut s = Session::new();
+        s.add_document(DocState::new(d, None));
+        let rect =
+            s.execute("frame.create", &json!({"spread": 1, "rect": [22, 150, 32, 160], "shape": "rectangle"})).unwrap()["id"].as_u64().unwrap();
+        let g = group(&mut s, &[start.0, rect]);
+        doc_mut(&mut s).item_mut(g).unwrap().xf = designcraft_geom::Affine::translate((500., 0.));
+        s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1, "title": "", "pageNumbers": false})).unwrap();
+        destinations(&mut s, json!({}))
+    });
+    // With ink on both pages keep the original destination. With all ink
+    // on the right, follow the group.
+    assert_eq!(targets, [vec![1], vec![2]]);
+}

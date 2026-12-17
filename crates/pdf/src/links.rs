@@ -614,51 +614,30 @@ impl TocLinks {
     }
 }
 
-/// The page each text frame on a document spread is on, by the frame's id.
-fn text_frame_pages(doc: &Document) -> HashMap<designcraft_doc::ItemId, usize> {
-    fn walk<'a>(
-        spread: &designcraft_doc::Spread,
-        first: usize,
-        items: impl Iterator<Item = &'a std::sync::Arc<designcraft_doc::Item>>,
-        out: &mut HashMap<designcraft_doc::ItemId, usize>,
-    ) {
-        for it in items {
-            if it.is_text_frame() {
-                out.entry(it.id).or_insert_with(|| first + spread.page_at_x(it.bounds().center().x).unwrap_or(0));
-            }
-            walk(spread, first, it.children().iter(), out);
-        }
-    }
-    let mut out = HashMap::new();
-    let mut first = 0;
-    for spread in &doc.spreads {
-        walk(spread, first, spread.items.iter(), &mut out);
-        first += spread.pages.len();
-    }
-    out
-}
+mod heading;
 
 /// A TOC row gets a generated link only if its full text (including any displayed page
 /// number) identifies exactly one heading. Row order and the number of copies are irrelevant.
-pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> Vec<TocLinks> {
+pub(crate) fn toc_links(ex: &crate::export::Exporter, sheets: &[Sheet], index: &PageSheets) -> Vec<TocLinks> {
+    let doc = ex.doc;
     let toc_stories: HashSet<_> = doc.tocs.iter().map(|toc| toc.story).collect();
-    let mut frame_pages = None;
+    let frame_pages = std::cell::OnceCell::new();
     doc.tocs
         .iter()
         .filter_map(|toc| {
             let story = doc.story(toc.story)?;
-            Some(links_for_toc(doc, cache, toc, story, &toc_stories, &mut frame_pages))
+            Some(links_for_toc(doc, ex.cache, toc, story, &toc_stories, || frame_pages.get_or_init(|| heading::Headings::new(ex, sheets, index))))
         })
         .collect()
 }
 
-fn links_for_toc(
+fn links_for_toc<'a>(
     doc: &Document,
     cache: &designcraft_compose::Cache,
     toc: &designcraft_doc::Toc,
     story: &designcraft_doc::Story,
     toc_stories: &HashSet<designcraft_doc::StoryId>,
-    frame_pages: &mut Option<HashMap<designcraft_doc::ItemId, usize>>,
+    headings: impl Fn() -> &'a heading::Headings<'a>,
 ) -> TocLinks {
     let mut out = TocLinks::default();
     let mut entries = HashMap::new();
@@ -691,14 +670,19 @@ fn links_for_toc(
                 continue;
             };
             let Some(frame) = frame_spans.overlapping(range.start, range.start + 1).first().and_then(|&at| composed.frames.get(at)) else { continue };
-            let Some(&abs) = frame_pages.get_or_insert_with(|| text_frame_pages(doc)).get(&frame.frame) else { continue };
+            let frame_pages = headings();
+            let Some(placement) = frame_pages.pages.get(&frame.frame) else { continue };
+            let abs = placement.local;
             let separator = e.separator.as_deref().unwrap_or("\t");
             let line = match e.page_number {
                 TocPageNumber::After if toc.page_numbers => format!("{text}{separator}{}", doc.page_name(abs)),
                 TocPageNumber::Before if toc.page_numbers => format!("{}{separator}{text}", doc.page_name(abs)),
                 _ => text,
             };
-            lines.entry(line).and_modify(|page| *page = None).or_insert(Some(abs));
+            lines
+                .entry(line)
+                .and_modify(|page| *page = None)
+                .or_insert_with(|| frame_pages.destination(doc, placement, &composed, &frame_spans, range));
         }
     }
     // A hyperlink the document already has on a line wins.
