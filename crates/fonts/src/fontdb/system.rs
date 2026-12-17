@@ -214,14 +214,15 @@ pub(super) fn file_face_names(path: &std::path::Path) -> Vec<ScannedFace> {
 /// (on Linux and the BSDs also the Flatpak host folders, `~/.local/share/fonts`,
 /// `$XDG_DATA_DIRS/*/fonts` and fontconfig's `<dir>` entries), the suite's font store, and on
 /// macOS the Microsoft Office app fonts folder, which the shared list does not have. Fonts the
-/// system's font lookup lists on Linux, and the font files Windows lists outside its font
-/// folders, are not read. Empty on wasm.
+/// system's font lookup lists on Linux are not read. The font files the platform lists outside
+/// these folders (macOS, Windows) are read by the scan too, see [`platform_font_files`]. Empty
+/// on wasm.
 pub fn system_font_dirs() -> Vec<std::path::PathBuf> {
     #[cfg(target_arch = "wasm32")]
     return Vec::new();
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mut dirs = font_dirs_in(&craft_font_catalog::FontEnv::from_process());
+        let mut dirs = font_dirs_in(&craft_font_catalog::FontEnv::from_process(), std::env::var_os("HOST_XDG_DATA_HOME").map(Into::into));
         // Microsoft Office bundles its fonts (Calibri, Cambria, …) inside each app on macOS; read
         // them in place from the first installed one (they share the same set).
         if cfg!(target_os = "macos") {
@@ -235,28 +236,50 @@ pub fn system_font_dirs() -> Vec<std::path::PathBuf> {
     }
 }
 
-/// The font folders and the font store of the system `env` describes.
+/// The font folders and the font store of the system `env` describes. In a Flatpak also the
+/// host's font store: the sandbox's `XDG_DATA_HOME` is the app's own, and the host's store is
+/// mounted at its host path (under `host_data_home`, the sandbox's `HOST_XDG_DATA_HOME`, else
+/// `~/.local/share`). A `CRAFT_FONT_STORE` replaces both.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn font_dirs_in(env: &craft_font_catalog::FontEnv) -> Vec<std::path::PathBuf> {
+pub(super) fn font_dirs_in(env: &craft_font_catalog::FontEnv, host_data_home: Option<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
     let mut dirs = craft_font_catalog::font_dirs(env);
     dirs.extend(craft_font_catalog::font_store_dir(env));
+    if env.flatpak && env.os == craft_font_catalog::Os::Unix && env.font_store.is_none() {
+        let data = host_data_home.filter(|p| p.is_absolute()).or_else(|| env.home.as_ref().map(|h| h.join(".local/share")));
+        if let Some(store) = data.map(|d| d.join("craft-fonts"))
+            && !dirs.contains(&store)
+        {
+            dirs.push(store);
+        }
+    }
     dirs
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub(super) fn platform_font_files() -> Vec<std::path::PathBuf> {
+    // Asked again on every scan, so a rescan finds fonts a font service loaded since.
+    craft_font_catalog::listed_font_files(true)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub(super) fn platform_font_files() -> Vec<std::path::PathBuf> {
     Vec::new()
 }
 
 /// The files in `listed` that aren't in `scanned` (canonical paths), each once and added to
-/// `scanned`; paths that don't lead to a file (gone, unreadable folder) are left out.
+/// `scanned`; paths that don't lead to a file (gone, unreadable folder) and files under one of
+/// the `skipped` folders (canonical paths) are left out.
 #[cfg(not(target_arch = "wasm32"))]
-fn unscanned_font_files(listed: Vec<std::path::PathBuf>, scanned: &mut std::collections::HashSet<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
+fn unscanned_font_files(
+    listed: Vec<std::path::PathBuf>,
+    scanned: &mut std::collections::HashSet<std::path::PathBuf>,
+    skipped: &[std::path::PathBuf],
+) -> Vec<std::path::PathBuf> {
     listed
         .into_iter()
         .filter(|p| {
             let Ok(canonical) = std::fs::canonicalize(p) else { return false };
-            canonical.is_file() && scanned.insert(canonical)
+            canonical.is_file() && !skipped.iter().any(|s| canonical.starts_with(s)) && scanned.insert(canonical)
         })
         .collect()
 }
@@ -423,7 +446,9 @@ impl FontDb {
         }
         // Font services name their files as they like (no extension, say): the face names read
         // decide what is a font.
-        for p in unscanned_font_files((self.font_files)(), &mut scanned) {
+        // The `.staging` folders the walk skipped are not installed fonts either, whoever lists them.
+        let staging: Vec<_> = self.font_dirs.iter().filter_map(|d| std::fs::canonicalize(d.join(".staging")).ok()).collect();
+        for p in unscanned_font_files((self.font_files)(), &mut scanned, &staging) {
             for f in file_face_names(&p) {
                 found.push(CatalogEntry {
                     family: f.family,

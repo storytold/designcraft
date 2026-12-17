@@ -197,8 +197,10 @@ pub(super) fn ruler_tick_of(doc: &Document, slot: &SpreadSlot, orientation: desi
 pub(super) enum GuideBlock {
     /// The guide itself is locked.
     Locked,
-    /// Its layer is locked, or locks its guides.
+    /// Its layer is locked.
     Layer,
+    /// Its layer is not locked but has Lock Guides on.
+    LayerGuides,
     /// A parent page's guide, shown on a document page: it is edited on the parent page.
     Parent,
 }
@@ -209,6 +211,7 @@ impl GuideBlock {
         match self {
             GuideBlock::Locked => "This ruler guide is locked, so it can't be selected or moved.",
             GuideBlock::Layer => "This ruler guide's layer is locked, so the guide can't be selected or moved.",
+            GuideBlock::LayerGuides => "This ruler guide's layer locks its guides, so the guide can't be selected or moved.",
             GuideBlock::Parent => "This ruler guide comes from the parent page. Edit it on the parent page.",
         }
     }
@@ -232,14 +235,21 @@ pub(super) fn guides_near(app: &DesignApp, xf: &Xf, p: Pos2) -> Vec<GuideNear> {
         let Some(sp) = st.doc.spread(slot.spread) else { continue };
         let local = slot.to_spread(cp);
         for (pi, pg) in sp.pages.iter().enumerate() {
-            let pr = if pg.guides.iter().any(|g| g.spread) { slot.xf.inverse().transform_rect_bbox(layout.pasteboard) } else { pg.bounds() };
+            // A spread guide, the page's own or a parent page's, is drawn across the pasteboard
+            // (horizontal) or a fixed distance beyond the spread (vertical).
+            let pasteboard = slot.xf.inverse().transform_rect_bbox(layout.pasteboard);
+            let spread_tall = sp.bounds().inflate(0.0, super::page_decor::SPREAD_GUIDE_OVERHANG);
             let own = pg.guides.len();
             // The page's own guides, then the ones it shows from its parent page (drawn, never grabbed).
             for (gi, g) in pg.guides.iter().cloned().chain(st.doc.parent_guides(pg)).enumerate() {
                 if !g.visible_in(&st.doc) {
                     continue;
                 }
-                let r = if g.spread { pr } else { pg.bounds() };
+                let r = match (g.spread, g.orientation) {
+                    (false, _) => pg.bounds(),
+                    (true, designcraft_doc::Orientation::Horizontal) => pasteboard,
+                    (true, designcraft_doc::Orientation::Vertical) => spread_tall,
+                };
                 let hit = match g.orientation {
                     designcraft_doc::Orientation::Horizontal => (local.y - g.position).abs() <= tol && local.x >= r.x0 && local.x <= r.x1,
                     designcraft_doc::Orientation::Vertical => (local.x - g.position).abs() <= tol && local.y >= r.y0 - tol && local.y <= r.y1 + tol,
@@ -252,7 +262,8 @@ pub(super) fn guides_near(app: &DesignApp, xf: &Xf, p: Pos2) -> Vec<GuideNear> {
                 } else if g.locked {
                     Some(GuideBlock::Locked)
                 } else if !g.editable_in(&st.doc) {
-                    Some(GuideBlock::Layer)
+                    let layer = g.layer.and_then(|l| st.doc.layer(l));
+                    Some(if layer.is_some_and(|l| !l.locked && l.lock_guides) { GuideBlock::LayerGuides } else { GuideBlock::Layer })
                 } else {
                     None
                 };
@@ -269,7 +280,7 @@ pub(super) fn guide_at(app: &DesignApp, xf: &Xf, p: Pos2) -> Option<(designcraft
 }
 
 /// Tells the user, in the status bar, why the guide under screen point `p` can't be grabbed: it is
-/// locked, its layer is, or it comes from a parent page. With View › Lock Guides on, any guide
+/// locked, its layer is locked or locks its guides, or it comes from a parent page. With View › Lock Guides on, any guide
 /// there is the reason.
 fn explain_blocked_guide(app: &mut DesignApp, xf: &Xf, p: Pos2) {
     let near = guides_near(app, xf, p);
@@ -341,6 +352,7 @@ pub(super) fn guide_drag(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Re
         && pressed
         && resp.hovered()
         && app.ui.guides
+        && app.ui.screen_mode == crate::ScreenMode::Normal
         && let Some(o) = origin
         && rect.contains(o)
         && matches!(app.session.tool_id(), "selection" | "directSelection")

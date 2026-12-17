@@ -101,7 +101,10 @@ pub use services::{
     Inbox, OpenAsyncFn, PointerFn, ReadFn, ScreenCaptureFn, Services, WindowFrameFn, WriteFn,
 };
 pub(crate) use state::second_window_viewport;
-pub use state::{CanvasCache, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, SavedWorkspace, ScreenMode, Shown, UiState, View};
+pub use state::{
+    CanvasCache, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, SavedWorkspace, ScreenMode, Shown, UiState, View,
+    next_import_batch,
+};
 
 /// The bounded admission policy for `ui.screenshot` captures.
 pub(crate) const SCREENSHOT_MAX_REQUESTS: usize = 4;
@@ -240,6 +243,9 @@ pub struct DesignApp {
     pub pane: u8,
     /// The pane last clicked (menu zoom and scroll go there).
     pub focus_pane: u8,
+    /// The document that was active when Home was pressed: the start screen shows over it until another document is
+    /// opened or a tab is picked.
+    pub(crate) home_over: Option<u64>,
     pub other_pane: Option<(CanvasCache, Option<egui::Rect>)>,
     /// Power Zoom in progress: the zoom to return to and the canvas point it will centre on.
     pub power_zoom: Option<(f64, designcraft_geom::Point)>,
@@ -259,6 +265,8 @@ pub struct DesignApp {
     clipboard_guard_installed: bool,
     /// Story open in the Story Editor.
     pub story_editor: Option<story_editor::Target>,
+    /// The spelling section of the text context menu, worked out at the right-click.
+    pub spelling_context: Option<menus::SpellingContext>,
     control_rx: Option<Receiver<ControlRequest>>,
     /// Agents in the open window through the ArtCraft Launcher's switch ([`agents::Agents`]).
     #[cfg(not(target_arch = "wasm32"))]
@@ -451,7 +459,8 @@ pub fn rtl_features(app: &DesignApp) -> bool {
 
 /// Whether a right-to-left control is shown: under [`rtl_features`], or when what it sets is
 /// already right to left (a right-to-left bound document, table or paragraph), so the preference
-/// never hides a setting the document uses.
+/// never hides a setting the document uses. Paragraph direction also shows for a paragraph that
+/// holds right-to-left text, where someone typing Arabic or Hebrew looks for it.
 pub fn show_rtl_control(app: &DesignApp, already_right_to_left: bool) -> bool {
     already_right_to_left || rtl_features(app)
 }

@@ -4755,8 +4755,7 @@ fn imports_and_round_trips_text_wrap_side_and_contour_type() {
         (w.mode, w.side, w.contour),
         (designcraft_doc::WrapMode::Contour, designcraft_doc::WrapSide::LeftSide, designcraft_doc::ContourType::BoundingBox)
     );
-    // Every side and contour type survives export and import (detected edges included, which
-    // composition follows as the frame's path).
+    // The IDML round trip preserves the wrap side and the Detect Edges contour type.
     d.item_mut(id).unwrap().wrap.side = designcraft_doc::WrapSide::AwayFromSpine;
     d.item_mut(id).unwrap().wrap.contour = designcraft_doc::ContourType::DetectEdges;
     let back = import_idml(&export_idml(&d)).unwrap();
@@ -7291,4 +7290,30 @@ fn hyperlink_visible_accepts_both_spellings_of_true() {
     use crate::import::xsd_true;
     assert!(xsd_true(Some("true")) && xsd_true(Some("1")) && xsd_true(Some(" 1 ")) && xsd_true(Some("true\n")));
     assert!(!xsd_true(Some("false")) && !xsd_true(Some("0")) && !xsd_true(None));
+}
+
+#[test]
+fn toc_import_retains_book_preference_without_activating_book_scope() {
+    use designcraft_doc::TocScope;
+    for preference in [None, Some(false), Some(true)] {
+        let attribute = preference.map_or(String::new(), |value| format!(" IncludeBookDocuments=\"{value}\""));
+        let styles = TOC_STYLES.replace("<TOCStyle Self=", &format!("<TOCStyle{attribute} Self="));
+        let doc = import_idml(&fixture_with_table_styles(&styles, TOC_STORY)).unwrap();
+        let toc = &doc.tocs[0];
+        assert_eq!(toc.scope, TocScope::CurrentDocument);
+        assert_eq!(toc.idml_include_book_documents, preference);
+        let exported = export_idml(&doc);
+        let back = import_idml(&exported).unwrap();
+        assert_eq!(back.tocs[0].scope, TocScope::CurrentDocument);
+        assert_eq!(back.tocs[0].idml_include_book_documents, Some(preference.unwrap_or(false)));
+    }
+}
+
+#[test]
+fn toc_import_reads_the_book_preference_in_either_xsd_boolean_spelling() {
+    for (written, expected) in [("1", true), ("0", false)] {
+        let styles = TOC_STYLES.replace("<TOCStyle Self=", &format!("<TOCStyle IncludeBookDocuments=\"{written}\" Self="));
+        let doc = import_idml(&fixture_with_table_styles(&styles, TOC_STORY)).unwrap();
+        assert_eq!(doc.tocs[0].idml_include_book_documents, Some(expected), "{written}");
+    }
 }

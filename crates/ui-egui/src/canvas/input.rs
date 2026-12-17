@@ -157,6 +157,10 @@ fn context_target(app: &mut DesignApp, p: Point, zoom: f64) -> crate::menus::Con
             if app.run("text.placeCaret", json!({"frame": id.0, "point": [sp.x, sp.y]})).is_ok_and(|r| r["dragging"] == json!(true)) {
                 let _ = app.run("text.release", json!({"frame": id.0, "point": [sp.x, sp.y], "moved": true}));
             }
+            crate::menus::prepare_spelling_context(app);
+        } else {
+            // Not on text: the caret may be anywhere, off screen too.
+            app.spelling_context = None;
         }
         return ContextMenu::Text;
     }
@@ -532,7 +536,8 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
     // Keyboard for the active tool. A field focused when the frame began keeps this frame's keys.
     let field_id = field_focused_id(ui.ctx());
     let field = ui.ctx().text_edit_focused() || ui.data(|d| d.get_temp::<bool>(field_id)).unwrap_or(false);
-    if menu_open || modal_open(app) || (field && !resp.has_focus()) || !keyboard_pane(app) {
+    let panel_cell = crate::panels::special_characters::cell_has_focus(ui.ctx());
+    if menu_open || modal_open(app) || (field && !resp.has_focus()) || panel_cell || !keyboard_pane(app) {
         return;
     }
     canvas_events(app, ui, wants_text, vi);

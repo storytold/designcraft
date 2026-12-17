@@ -98,6 +98,21 @@ mod framework {
         } else {
             st.doc.styles.character.iter().map(|s| s.name.clone()).collect()
         };
+        // Each style's shortcut as menus show it and as a screen reader names it, by style name.
+        let platform = app.keymap.platform();
+        let held: Vec<(&String, &String)> = if para {
+            st.doc.styles.paragraph.iter().map(|s| (&s.name, &s.shortcut)).collect()
+        } else {
+            st.doc.styles.character.iter().map(|s| (&s.name, &s.shortcut)).collect()
+        };
+        let shortcuts: std::collections::HashMap<String, (String, String)> = held
+            .into_iter()
+            .filter(|(_, sc)| !sc.is_empty())
+            .map(|(n, sc)| {
+                let texts = craft_keymap::Chord::parse(sc).map_or_else(|_| (sc.clone(), sc.clone()), |c| (c.display(platform), c.spoken(platform)));
+                (n.clone(), texts)
+            })
+            .collect();
         let attrs = crate::panels::text_attrs(app);
         let current = attrs.as_ref().and_then(|a| a[if para { "paragraphStyle" } else { "characterStyle" }].as_str().map(str::to_string));
         let overrides = attrs
@@ -133,12 +148,12 @@ mod framework {
                     if para && n == designcraft_doc::NO_PARA_STYLE {
                         continue;
                     }
-                    text_row(&lang, ui, para, n, state, &groups, &mut acts);
+                    text_row(&lang, ui, para, (n.as_str(), shortcuts.get(n)), state, &groups, &mut acts);
                 }
                 for g in &groups {
                     Section::new(g.clone()).id_salt(("style_group", para, g)).show(ui, |ui, _| {
                         for n in names.iter().filter(|n| n.rsplit_once('/').is_some_and(|(x, _)| x == g)) {
-                            text_row(&lang, ui, para, n, state, &groups, &mut acts);
+                            text_row(&lang, ui, para, (n.as_str(), shortcuts.get(n)), state, &groups, &mut acts);
                         }
                     });
                 }
@@ -187,12 +202,13 @@ mod framework {
     }
 
     /// One text style: a click applies it (⌥ clears overrides), a double click edits it, and the context menu holds
-    /// edit, apply, redefine, break link, move to group and delete.
+    /// edit, apply, redefine, break link, move to group and delete. Its shortcut, as (shown, spoken), is dimmed at the
+    /// row's end, as a menu row shows one.
     fn text_row(
         lang: &str,
         ui: &mut egui::Ui,
         para: bool,
-        n: &str,
+        (n, shortcut): (&str, Option<&(String, String)>),
         (current, overridden): (Option<&str>, bool),
         groups: &[String],
         acts: &mut Vec<Act>,
@@ -205,12 +221,31 @@ mod framework {
         let editable = n != if para { designcraft_doc::NO_PARA_STYLE } else { designcraft_doc::NO_CHAR_STYLE };
         let apply = if para { "style.paragraph.apply" } else { "style.character.apply" };
         let kind = if para { "paragraph" } else { "character" };
-        let out = Button::new(row_label.clone())
-            .id_salt(("style_row", para, n.to_owned()))
-            .variant(if is_current { CURRENT } else { Variant::GHOST })
-            .align(HAlign::Start)
-            .sizing(Sizing::FillWidth)
-            .show(ui);
+        let button = || {
+            let b = Button::new(row_label.clone())
+                .id_salt(("style_row", para, n.to_owned()))
+                .variant(if is_current { CURRENT } else { Variant::GHOST })
+                .align(HAlign::Start)
+                .sizing(Sizing::FillWidth);
+            match shortcut {
+                Some((_, spoken)) => b.description(format!("{} {spoken}", tr("Shortcut"))),
+                None => b,
+            }
+        };
+        let out = match shortcut {
+            Some((shown, _)) => {
+                let line = Row::new().id_salt(("style_row_line", para, n.to_owned())).fill_width().show(ui, |ui, _| {
+                    let out = button().show(ui);
+                    Text::new(shown.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                    out
+                });
+                match line.inner {
+                    Some(out) => out,
+                    None => return,
+                }
+            }
+            None => button().show(ui),
+        };
         if out.clicks >= 2 && editable {
             acts.push(Act::Options(para, n.to_owned()));
         } else if out.clicked() {

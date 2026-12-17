@@ -22,7 +22,7 @@ mod object;
 mod object_panels;
 mod text;
 mod typography;
-pub(crate) use typography::{direction_attrs, direction_icon, mirrored_align};
+pub(crate) use typography::{direction_icon, mirrored_align};
 
 pub(crate) use document::{PAGE_PRESETS, preset_name};
 use document::{document_sections, page_sections};
@@ -41,9 +41,9 @@ use text::{
     text_style_section,
 };
 pub use typography::{DIGIT_OPTIONS, character_panel, digit_label, paragraph_panel, show_typography_panel};
+pub(crate) use typography::{DROP_CAP_CHARS_SET, composer_entries, drop_cap_attrs, no_drop_cap_chars, para_field_min, set_drop_cap};
 #[cfg(test)]
 use typography::{axis_step, usable_axes, variable_font_style};
-pub(crate) use typography::{composer_entries, para_field_min};
 /// The framework versions of the kerning field, the language select, the reference-point picker and the stroke type and
 /// corner shape pickers, for the Control
 /// bar as well as this panel.
@@ -95,7 +95,7 @@ fn selection_title(app: &DesignApp, info: &Option<SelInfo>) -> String {
     if st.selection.text.is_some() {
         return crate::i18n::tr(&app.ui.language, "Characters").into();
     }
-    if !st.selection.anchors.is_empty() {
+    if !st.selection.anchors.is_empty() || !st.selection.wrap_anchors.is_empty() {
         return crate::i18n::tr(&app.ui.language, "Anchor Point(s)").into();
     }
     if info.is_none() && !st.selection.guides.is_empty() {
@@ -170,7 +170,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         document_sections(app, ui);
         return;
     };
-    if app.session.active().is_some_and(|st| !st.selection.anchors.is_empty()) {
+    if app.session.active().is_some_and(|st| !st.selection.anchors.is_empty() || !st.selection.wrap_anchors.is_empty()) {
         anchor_point_sections(app, ui, &i);
         return;
     }

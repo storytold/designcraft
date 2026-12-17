@@ -293,14 +293,23 @@ impl<'r> Importer<'r> {
         let mut saved: Vec<designcraft_doc::TocStyle> = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
         // Self id → (the saved style its tables were made from, settings).
-        let mut by_id: HashMap<String, (Option<String>, designcraft_doc::TocStyle)> = HashMap::new();
+        let mut by_id: HashMap<String, (Option<String>, designcraft_doc::TocStyle, Option<bool>)> = HashMap::new();
         // Older exports wrote one TOC style and nothing else, so a style of their id next to
         // others is a saved style that has that name.
         let only_style = top.iter().filter(|node| node.kind == TopKind::TocStyle).count() == 1;
         for node in top.iter().filter(|node| node.kind == TopKind::TocStyle) {
             let values = craft_idml::model::TocStyleValues::from_el(&node.to_el());
             let attrs = node.values();
-            let (Some(id), Some((settings, truncated))) = (attrs.self_id(), self.toc_settings(&values)) else { continue };
+            let (Some(id), Some((mut settings, truncated))) = (attrs.self_id(), self.toc_settings(&values)) else { continue };
+            // An InDesign preference, kept for export; it doesn't make a table book-wide here. A
+            // table keeps it as written; a saved style keeps only `true`, as false is what an
+            // export writes when there is none.
+            let book = attrs.get("IncludeBookDocuments").and_then(|v| match v.trim() {
+                "true" | "1" => Some(true),
+                "false" | "0" => Some(false),
+                _ => None,
+            });
+            settings.idml_include_book_documents = book.filter(|b| *b);
             // A style export made for one table's own settings names the saved style it came from.
             let generated = attrs
                 .properties
@@ -340,17 +349,19 @@ impl<'r> Importer<'r> {
                     Some(name.to_string())
                 }
             };
-            by_id.entry(id.to_string()).or_insert((name, settings));
+            by_id.entry(id.to_string()).or_insert((name, settings, book));
         }
         let mut tocs = Vec::new();
         for node in top.iter().filter(|node| node.kind == TopKind::Story) {
             let attrs = node.values();
-            let Some((style, t)) = attrs.get("AppliedTOCStyle").and_then(|id| by_id.get(id)) else { continue };
+            let Some((style, t, book)) = attrs.get("AppliedTOCStyle").and_then(|id| by_id.get(id)) else { continue };
             let Some(story) = attrs.self_id().and_then(|id| self.story_ids.get(id)) else { continue };
             if tocs.iter().any(|toc: &designcraft_doc::Toc| toc.story == *story) {
                 continue;
             }
             tocs.push(designcraft_doc::Toc {
+                scope: designcraft_doc::TocScope::CurrentDocument,
+                idml_include_book_documents: *book,
                 story: *story,
                 // A label may name a style the file doesn't keep.
                 style: style.clone().filter(|n| saved.iter().any(|t| t.name == *n)),
@@ -414,6 +425,18 @@ impl<'r> Importer<'r> {
         let title: String = toc.title.as_deref().unwrap_or("").chars().filter(|c| !matches!(c, '\n' | '\r' | '\u{2029}')).take(1024).collect();
         let title_style = known(toc.title_style.as_deref()).filter(|n| n != "TOC Title");
         let create_bookmarks = toc.create_bookmarks == Some(true);
-        Some((designcraft_doc::TocStyle { name: String::new(), title, title_style, entries, page_numbers, create_bookmarks }, truncated))
+        Some((
+            designcraft_doc::TocStyle {
+                name: String::new(),
+                title,
+                title_style,
+                entries,
+                page_numbers,
+                create_bookmarks,
+                scope: designcraft_doc::TocScope::CurrentDocument,
+                idml_include_book_documents: None,
+            },
+            truncated,
+        ))
     }
 }
