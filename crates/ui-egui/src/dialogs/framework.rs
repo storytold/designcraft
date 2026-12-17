@@ -42,6 +42,9 @@ pub(crate) struct Form {
     /// What takes the keyboard focus when the dialog opens: the framework's default (the first text or number field)
     /// when `None`. `Initial::Keep` leaves it to the form's own widgets (the Color Picker focuses its hex digits).
     pub(crate) initial_focus: Option<Initial>,
+    /// The dialog keeps its content size in a window of its own: a short message or a yes/no prompt, which has nothing
+    /// that more room would show.
+    pub(crate) fixed_size: bool,
 }
 
 impl Form {
@@ -55,6 +58,7 @@ impl Form {
             button_place: ButtonPlace::Foot,
             actions: &[],
             initial_focus: None,
+            fixed_size: false,
         }
     }
 
@@ -80,6 +84,11 @@ impl Form {
 
     pub(crate) const fn initial_focus(mut self, initial: Initial) -> Self {
         self.initial_focus = Some(initial);
+        self
+    }
+
+    pub(crate) const fn fixed_size(mut self) -> Self {
+        self.fixed_size = true;
         self
     }
 }
@@ -146,9 +155,14 @@ pub(crate) fn own_windows(app: &DesignApp) -> bool {
 
 /// `dialog` in an OS window of its own when `own` ([`own_windows`]): a window that can leave the main window, where the
 /// platform has such windows, and the dialog's layer inside the main window otherwise (the web build, a full-screen
-/// window, a maximized one on Wayland).
-pub(crate) fn in_own_window(dialog: craft_ui_panels::dialog::Dialog<'_>, own: bool) -> craft_ui_panels::dialog::Dialog<'_> {
-    if own { dialog.viewport() } else { dialog }
+/// window, a maximized one on Wayland). The window opens at the dialog's content size; a `resizable` one can then be
+/// enlarged, never made smaller than that.
+pub(crate) fn in_own_window(dialog: craft_ui_panels::dialog::Dialog<'_>, own: bool, resizable: bool) -> craft_ui_panels::dialog::Dialog<'_> {
+    match (own, resizable) {
+        (true, true) => dialog.resizable(true).viewport(),
+        (true, false) => dialog.viewport(),
+        (false, _) => dialog,
+    }
 }
 
 /// The main window's content rect, which a dialog sizes itself against: a dialog in a window of its own is in another
@@ -346,7 +360,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
             .close_on_enter(enabled)
             .button_place(form.button_place)
             .buttons(buttons);
-        let dialog = in_own_window(dialog, own);
+        let dialog = in_own_window(dialog, own, !form.fixed_size);
         let dialog = match least {
             Some(least) => dialog.least_width(least),
             None => dialog,

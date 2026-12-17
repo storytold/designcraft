@@ -214,7 +214,7 @@ fn message_dialog(ctx: &egui::Context, own: bool, salt: &'static str, title: Str
             .outer_gesture(false)
             .close_on_enter(true)
             .buttons(vec![FooterButton::new(ok_label, DialogRole::Accept)]);
-        crate::dialogs::framework::in_own_window(dialog, own)
+        crate::dialogs::framework::in_own_window(dialog, own, true)
             .show(ui, |ui, _| {
                 Text::new(message.clone()).sizing(Sizing::FillWidth).show(ui);
             })
