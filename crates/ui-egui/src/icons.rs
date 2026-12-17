@@ -423,6 +423,12 @@ fn paint_panels(pen: &mut Pen, name: &str) -> bool {
             pen.circle(10.0, 10.0, 7.0);
             pen.text(10.0, 10.5, "i", 11.0);
         }
+        "panel-history" => {
+            pen.rect(3.0, 3.0, 17.0, 17.0);
+            pen.line(&[(6.0, 7.0), (14.0, 7.0)]);
+            pen.line(&[(6.0, 10.5), (14.0, 10.5)]);
+            pen.line(&[(6.0, 14.0), (11.0, 14.0)]);
+        }
         "panel-preflight" => {
             pen.circle(10.0, 10.0, 7.0);
             pen.line(&[(6.5, 10.0), (9.0, 12.5), (13.5, 7.5)]);

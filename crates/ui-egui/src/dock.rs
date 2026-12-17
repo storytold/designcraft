@@ -29,6 +29,7 @@ pub const ICON_PANELS: &[(&str, &str, &str)] = &[
     ("pathfinder", "Pathfinder", "tool-scissors"),
     ("flexLayout", "Flex Layout", "panel-flex"),
     ("links", "Links", "panel-links"),
+    ("history", "History", "panel-history"),
     ("info", "Info", "panel-info"),
     ("preflight", "Preflight", "panel-preflight"),
     ("separations", "Separations Preview", "panel-separations"),
@@ -80,10 +81,10 @@ pub fn panel_titles(app: &DesignApp) -> Vec<(String, String)> {
     all_panels().filter_map(|(id, _, _)| panel_title(app, id).map(|title| ((*id).to_owned(), title))).collect()
 }
 
-/// Panels that lay out their own scrolling parts (the Pages panel: parents, pages, footer; the Special Characters panel:
+/// Panels that lay out their own scrolling parts (the Pages and History panels: their rows over a footer; the Special Characters panel:
 /// the characters over a footer; the Story Editor, whose text scrolls inside it).
 pub fn scrolls_itself(id: &str) -> bool {
-    matches!(id, "pages" | "specialCharacters" | crate::story_editor::PANEL)
+    matches!(id, "pages" | "history" | "specialCharacters" | crate::story_editor::PANEL)
 }
 
 /// The contents of an icon-column panel.
@@ -93,6 +94,7 @@ pub fn panel_body(app: &mut DesignApp, ui: &mut egui::Ui, id: &str) {
         crate::story_editor::PANEL => crate::story_editor::body(app, ui),
         "pages" => panels::pages::show(app, ui),
         "layers" => panels::layers::show(app, ui),
+        "history" => panels::history::show(app, ui),
         "swatches" => panels::swatches::show(app, ui),
         "paragraphStyles" => panels::styles::paragraph(app, ui),
         "characterStyles" => panels::styles::character(app, ui),
