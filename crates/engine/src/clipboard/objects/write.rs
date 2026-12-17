@@ -26,11 +26,14 @@ pub(super) struct Writer<'a> {
     pub(super) payload: co::Payload,
     next_id: u32,
     swatches: HashMap<String, co::SwatchId>,
+    /// The stories, fonts and styles written so far.
+    pub(super) text: super::text::Tables,
 }
 
 pub(super) fn payload(snap: &ClipSnapshot, cache: &designcraft_compose::Cache) -> co::Payload {
     let generator = co::Generator { app: "DesignCraft".into(), version: env!("CARGO_PKG_VERSION").into() };
-    let mut w = Writer { doc: &snap.doc, cache, payload: co::Payload::new(generator), next_id: 0, swatches: HashMap::new() };
+    let mut w =
+        Writer { doc: &snap.doc, cache, payload: co::Payload::new(generator), next_id: 0, swatches: HashMap::new(), text: Default::default() };
     let Some(sp) = snap.doc.spreads.first() else { return w.payload };
     let shift = Affine::translate((-snap.origin, 0.0));
     // Coordinates start at the origin, so the page there (the right-hand page of a facing spread,
@@ -41,6 +44,7 @@ pub(super) fn payload(snap: &ClipSnapshot, cache: &designcraft_compose::Cache) -
         sp.items.iter().filter(|it| it.is_group() || !it.path.is_empty()).map(|it| shift.transform_rect_bbox(it.bounds())).reduce(|a, b| a.union(b));
     let nodes: Vec<co::Node> = sp.items.iter().filter_map(|it| w.item(it, shift)).collect();
     w.payload.nodes = nodes;
+    super::text::thread_written(&mut w);
     w.payload
 }
 

@@ -27,6 +27,8 @@ pub(super) struct Reader<'a> {
     pub(super) report: co::Report,
     pub(super) layer: LayerId,
     swatches: PasteSwatches,
+    /// The stories and styles read so far.
+    pub(super) text: super::text::ReadState,
 }
 
 pub(super) fn clipping(decoded: craft_objects::Decoded) -> Result<(ClipSnapshot, co::Report), String> {
@@ -41,13 +43,9 @@ pub(super) fn clipping(decoded: craft_objects::Decoded) -> Result<(ClipSnapshot,
         primary_text_frame: false,
         ..Default::default()
     };
-    let mut doc = Document::new(&new);
-    doc.spreads.truncate(1);
-    // Only the swatches the objects use, so Paste brings no others along.
-    doc.swatches.retain(|w| w.is_special());
-    let layer = doc.default_layer();
-    let mut r = Reader { swatches: PasteSwatches::new(&doc), doc, payload: &payload, report, layer };
+    let mut r = Reader::new(Document::new(&new), &payload, report);
     let items: Vec<Item> = payload.nodes.iter().filter_map(|n| r.node(n)).collect();
+    super::text::thread_read(&mut r);
     let Reader { mut doc, report, .. } = r;
     if items.is_empty() {
         return Err("the copied objects hold nothing DesignCraft can paste".into());
@@ -55,6 +53,9 @@ pub(super) fn clipping(decoded: craft_objects::Decoded) -> Result<(ClipSnapshot,
     for it in items {
         doc.insert_item(SpreadRef::Doc(0), it, None).map_err(|e| e.to_string())?;
     }
+    // Point text pastes as auto-sized frames: fit them to their text now.
+    let fit = crate::autosize::candidates(&doc, None);
+    crate::autosize::fit(&mut doc, fit);
     Ok((ClipSnapshot { doc: Arc::new(doc), origin: 0.0 }, report))
 }
 
@@ -95,7 +96,7 @@ fn arrowhead(a: Option<co::Arrowhead>) -> designcraft_doc::Arrowhead {
     }
 }
 
-fn path_data(subpaths: &[co::SubPath]) -> PathData {
+pub(super) fn path_data(subpaths: &[co::SubPath]) -> PathData {
     PathData::new(
         subpaths
             .iter()
@@ -136,12 +137,21 @@ fn box_aspect(b: Rect) -> f64 {
     if b.width() > 1e-9 && b.height() > 1e-9 { b.height() / b.width() } else { 1.0 }
 }
 
-impl Reader<'_> {
-    fn drop(&mut self, f: Feature) {
+impl<'a> Reader<'a> {
+    /// A reader into `doc` (its first spread, with only the special swatches) for `payload`.
+    pub(super) fn new(mut doc: Document, payload: &'a co::Payload, report: co::Report) -> Self {
+        doc.spreads.truncate(1);
+        // Only the swatches the objects use, so Paste brings no others along.
+        doc.swatches.retain(|w| w.is_special());
+        let layer = doc.default_layer();
+        Reader { swatches: PasteSwatches::new(&doc), doc, payload, report, layer, text: Default::default() }
+    }
+
+    pub(super) fn drop(&mut self, f: Feature) {
         self.report.drop_feature(f);
     }
 
-    fn new_item(&mut self, shape: Shape, path: PathData) -> Item {
+    pub(super) fn new_item(&mut self, shape: Shape, path: PathData) -> Item {
         let mut it = Item::new(ItemId(self.doc.alloc()), self.layer, shape, path);
         it.stroke = Stroke::none();
         it
@@ -323,7 +333,7 @@ impl Reader<'_> {
 
     /// `paint` as a fill (swatch, tint, gradient vector) on an object with `bounds`, and the
     /// paint's opacity.
-    fn paint(&mut self, paint: &co::Paint, bounds: Rect) -> Option<(Fill, f64)> {
+    pub(super) fn paint(&mut self, paint: &co::Paint, bounds: Rect) -> Option<(Fill, f64)> {
         match paint {
             co::Paint::Solid(s) => {
                 let (swatch, tint) = self.solid(s);

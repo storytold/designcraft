@@ -186,10 +186,17 @@ fn the_sample_payload_pastes_with_its_fallbacks_and_reports_its_losses() {
         })
         .collect();
     let names: Vec<String> = kinds.iter().map(|(n, k)| format!("{n}: {k}")).collect();
-    // The point text pastes as its outlines; the three text frames without fallbacks are left out.
     assert_eq!(
         names,
-        ["Artwork: group", "Effect with vector fallback: group", "Effect with rendered fallback: path", "Point text with outlines: group"]
+        [
+            "Artwork: group",
+            "Effect with vector fallback: group",
+            "Effect with rendered fallback: path",
+            "Point text with outlines: text",
+            ": text",
+            ": text",
+            ": text"
+        ]
     );
     let art = out[0].children();
     let parts: Vec<&str> = art
@@ -212,12 +219,18 @@ fn the_sample_payload_pastes_with_its_fallbacks_and_reports_its_losses() {
         assert_eq!(compound.winding(Point::new(60.0, 40.0)), 0);
         assert_ne!(compound.winding(Point::new(10.0, 10.0)), 0);
     }
-    for f in
-        [Feature::Text, Feature::MultipleFills, Feature::RadialGradient, Feature::Profile, Feature::Dash, Feature::Arrowheads, Feature::ImageLink]
-    {
+    for f in [
+        Feature::VariationAxes,
+        Feature::MultipleFills,
+        Feature::RadialGradient,
+        Feature::Profile,
+        Feature::Dash,
+        Feature::Arrowheads,
+        Feature::ImageLink,
+    ] {
         assert!(report.dropped().contains(&f), "{f:?} not in {:?}", report.dropped());
     }
-    assert!(!report.dropped().contains(&Feature::FillRule));
+    assert!(!report.dropped().contains(&Feature::FillRule) && !report.dropped().contains(&Feature::Text));
 }
 
 /// A path filled even-odd with a hole: the pasted path fills non-zero, with its hole.

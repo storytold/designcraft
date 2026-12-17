@@ -16,6 +16,8 @@ mod write;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod text_tests;
 
 /// The payload for `snap`'s objects. `cache` lays out their text (text frames carry their
 /// outlines as a fallback) and is only read.
