@@ -217,9 +217,14 @@ mod tests {
     /// Runs `body` inside one egui pass, with a UI the way the dialog gets one.
     fn with_ui(body: impl FnOnce(&mut Ui)) {
         let ctx = egui::Context::default();
-        ctx.begin_pass(egui::RawInput::default());
-        egui::CentralPanel::default().show(&ctx, body);
-        let _ = ctx.end_pass();
+        let mut body = Some(body);
+        let _ = ctx.run_ui(egui::RawInput::default(), |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                if let Some(body) = body.take() {
+                    body(ui);
+                }
+            });
+        });
     }
 
     #[test]
