@@ -26,7 +26,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete History State",
             [],
             None,
-            "{index: integer (the state to delete; it and every later state go)}",
+            "{index: integer, 1 or more (the state to delete; it and every later state go; state 0, the starting state, can't be deleted)}",
             settled,
             |s, p| delete_state(s, p)
         ),
@@ -37,7 +37,7 @@ pub fn specs() -> Vec<CommandSpec> {
             [],
             None,
             "{index?: integer (default: the current state)}",
-            has_doc,
+            settled,
             |s, p| new_document(s, p)
         ),
         cmd!(query "document.history.states", "History States", [], None, "{}", has_doc, |s, _| states(s)),
@@ -120,6 +120,7 @@ fn go(s: &mut Session, p: &Value) -> Result<Value> {
     if index > max {
         return Err(bad("edit.history.go", "history state is out of range"));
     }
+    s.stop_data_preview();
     if index < current {
         for _ in index..current {
             undo_once(s)?;
@@ -141,6 +142,7 @@ fn delete_state(s: &mut Session, p: &Value) -> Result<Value> {
     if index > max {
         return Err(bad("edit.history.delete", "history state is out of range"));
     }
+    s.stop_data_preview();
     let target = index - 1;
     let uid = s.doc()?.uid;
     s.guard_save_doc_history(uid);
@@ -181,8 +183,12 @@ fn clear(s: &mut Session) -> Result<Value> {
 }
 
 fn new_document(s: &mut Session, p: &Value) -> Result<Value> {
-    let (current, _) = lengths(s)?;
+    let (current, max) = lengths(s)?;
     let index = optional_index("edit.history.newDocument", p, current)?;
+    if index > max {
+        return Err(bad("edit.history.newDocument", "history state is out of range"));
+    }
+    s.stop_data_preview();
     let (doc, selection, fonts) = {
         let st = s.doc()?;
         let (mut doc, selection) = snapshot(st, index).ok_or_else(|| bad("edit.history.newDocument", "history state is out of range"))?;
@@ -237,8 +243,9 @@ fn states(s: &Session) -> Result<Value> {
     Ok(json!({"current": current, "states": rows}))
 }
 
-fn lengths(s: &mut Session) -> Result<(usize, usize)> {
-    s.stop_data_preview();
+/// The current state's index and the last one. Callers check their index against these before
+/// they end a data-merge preview, so a refused call leaves the preview showing.
+fn lengths(s: &Session) -> Result<(usize, usize)> {
     let st = s.doc()?;
     Ok((st.history.undo.len(), st.history.undo.len().saturating_add(st.history.redo.len())))
 }
@@ -373,9 +380,12 @@ mod tests {
         frame(&mut s);
         frame(&mut s);
         s.execute("edit.preview", &json!({"label": "Move", "command": "transform.move", "params": {"dx": 10.0, "dy": 0.0}})).unwrap();
-        for (id, params) in
-            [("edit.history.go", json!({"index": 0})), ("edit.history.delete", json!({"index": 1})), ("edit.history.clear", json!({}))]
-        {
+        for (id, params) in [
+            ("edit.history.go", json!({"index": 0})),
+            ("edit.history.delete", json!({"index": 1})),
+            ("edit.history.clear", json!({})),
+            ("edit.history.newDocument", json!({})),
+        ] {
             assert!(s.execute(id, &params).is_err(), "{id} runs under an open preview");
         }
         s.execute("edit.cancelPreview", &json!({})).unwrap();
