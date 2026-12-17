@@ -26,7 +26,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     };
     // The footer's height as drawn last frame (before the first frame, about two rows of buttons): the list takes the
     // rest, and the footer, drawn after it, keeps its place in the Tab order.
-    let footer_id = ui.id().with("history-footer-height");
+    let footer_id = ui.scope_id().with("history-footer-height");
     let estimate = 2.0 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y) + 1.0;
     let footer_h = ui.data(|d| d.get_temp::<f32>(footer_id)).unwrap_or(estimate);
     let list_h = (ui.available_height() - footer_h).max(ROW_H * 2.0);
@@ -116,6 +116,7 @@ mod tests {
 
     use crate::DesignApp;
     use crate::dialogs::table_layout_kit::{panel_harness, steps};
+    use egui_kittest::kittest::Queryable as _;
 
     /// A narrow panel wraps the footer's buttons onto more rows; the list gives up the room, so every button stays in
     /// the panel while the list is longer than it.
