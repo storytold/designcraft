@@ -3353,16 +3353,16 @@ fn essentials_classic_is_the_control_panel_and_iconic_groups() {
     run_ui(&mut app, "window.workspace", &json!({"name": "Essentials Classic"})).unwrap().unwrap();
     assert!(app.ui.control_bar && !app.ui.dock_expanded);
     let groups = app.ui.icon_groups.clone().unwrap();
-    assert_eq!(groups[0], ["pages", "layers", "links"]);
-    assert_eq!(groups.last().unwrap(), &["gradient"]);
+    assert_eq!(groups[1], ["pages", "links", "layers"]);
+    assert_eq!(groups.last().unwrap(), &["properties"]);
     assert_eq!(checked(&app, "window.workspace", &json!({"name": "Essentials Classic"})), Some(true));
     assert_eq!(checked(&app, "window.workspace", &json!({"name": "Essentials"})), Some(false));
     // Window › Pages opens Pages from its icon group, not the Properties stack.
     run_ui(&mut app, "window.panel", &json!({"panel": "pages"})).unwrap().unwrap();
     assert!(crate::panel_docking::showing(&app, "pages"));
     let layout = app.ui.docking.clone().unwrap();
-    assert!(!layout.contains(&"properties".to_string()));
-    assert_eq!(crate::panel_docking::tab_group(&layout, "pages"), ["pages", "layers", "links"]);
+    assert_eq!(crate::panel_docking::tab_group(&layout, "properties"), ["properties"], "Properties is an icon group, not a column");
+    assert_eq!(crate::panel_docking::tab_group(&layout, "pages"), ["pages", "links", "layers"]);
     // A workspace saved from it keeps the groups.
     run_ui(&mut app, "window.newWorkspace", &json!({"name": "Mine"})).unwrap().unwrap();
     run_ui(&mut app, "window.workspace", &json!({"name": "Essentials"})).unwrap().unwrap();

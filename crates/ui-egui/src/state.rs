@@ -477,7 +477,7 @@ pub struct UiState {
     /// `open_panel`, `floating`, `dock_expanded`, `icon_groups` and `rail` describe a workspace's
     /// default layout (`panel_docking::default_layout`).
     pub dock_tab: String,
-    /// The panel it opens below that group (Printing and Proofing: Swatches).
+    /// The panel it opens below that group (no built-in workspace opens one).
     pub open_panel: Option<String>,
     /// Its floating panels, and the float-only panels' windows (Type › Tabs): (panel id,
     /// top-left position). A customized layout holds its own floating panels.
@@ -512,7 +512,7 @@ pub struct UiState {
     pub dock_auto_collapse: bool,
     /// Whether the default layout's outer column is expanded (false: collapsed to icons).
     pub dock_expanded: bool,
-    /// A workspace's iconic panel groups (Essentials Classic), shown with their names in the
+    /// A workspace's iconic panel groups (`menus::workspace_groups`), shown with their names in the
     /// iconic column, with no Properties column; `None` is the Properties column beside the icon
     /// rail of `rail`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

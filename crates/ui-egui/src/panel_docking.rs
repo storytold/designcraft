@@ -227,7 +227,7 @@ pub(crate) fn default_layout(ui: &crate::UiState) -> Layout<String> {
         if !panels.is_empty() {
             groups.push(Group::new(panels, active));
         }
-        // The panel a workspace opens (Printing and Proofing: Swatches) goes below, where it fills the rest of the
+        // The panel a workspace opens goes below, where it fills the rest of the
         // column at `OPEN_PANEL_HEIGHT` and Properties keeps most of it: the panels' `DockHeights` (`Specs::spec`).
         if let Some(id) = ui.open_panel.as_deref().and_then(|id| placed.take(id)) {
             groups.push(Group::new(vec![id], 0));
