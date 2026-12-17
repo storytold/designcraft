@@ -410,7 +410,7 @@ pub struct UiState {
     pub control_bar_dock: ControlBarDock,
     /// Whether the text Control panel shows Paragraph Formatting Controls (¶) rather than Character Formatting Controls (A).
     pub control_bar_para_mode: bool,
-    /// Set by Control Panel Focus: the Control panel moves keyboard focus to its first control on its next pass.
+    /// Set by Control Panel Focus: the Control panel moves keyboard focus to its first focusable control on its next pass.
     #[serde(skip)]
     pub control_bar_focus_pending: bool,
     pub tools_double_column: bool,

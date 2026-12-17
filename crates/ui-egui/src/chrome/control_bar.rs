@@ -44,15 +44,33 @@ pub fn control_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
                     } else {
                         crate::object_control::show(app, ui);
                     }
-                    // Only the text controls take Control Panel Focus.
-                    app.ui.control_bar_focus_pending = false;
                 });
             });
+            if std::mem::take(&mut app.ui.control_bar_focus_pending) {
+                focus_first_control(&scroll_ui, scroll_rect, rtl);
+            }
             if let Some(menu_rect) = menu_rect {
                 control_bar_menu(app, ui, menu_rect);
             }
             ui.advance_cursor_after_rect(full);
         });
+}
+
+/// Moves keyboard focus to the first focusable control drawn in `area` this pass: the top row's start-most one.
+fn focus_first_control(ui: &egui::Ui, area: egui::Rect, rtl: bool) {
+    let layer = ui.layer_id();
+    let first = ui.ctx().viewport(|v| {
+        v.this_pass
+            .widgets
+            .get_layer(layer)
+            .filter(|w| w.sense.is_focusable() && area.contains(w.rect.center()))
+            .map(|w| (w.id, w.rect.min.y.round(), if rtl { -w.rect.max.x } else { w.rect.min.x }))
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)))
+            .map(|w| w.0)
+    });
+    if let Some(id) = first {
+        ui.memory_mut(|m| m.request_focus(id));
+    }
 }
 
 /// Whether the bar shows the text controls (A / ¶).
@@ -331,9 +349,6 @@ mod framework {
                 }
             }
         });
-        if std::mem::take(&mut app.ui.control_bar_focus_pending) {
-            ui.memory_mut(|m| m.request_focus(id(("text_mode", 0))));
-        }
         separator(ui);
         if para_mode {
             paragraph(app, ui, &attrs, &para, &tr);
@@ -971,6 +986,21 @@ mod framework_tests {
         assert!(h.query_all_by_label("Character Formatting Controls").any(|n| n.is_focused()), "the first control has focus");
         h.state_mut().app.run("window.controlBarMode", json!({})).unwrap();
         assert!(h.state().app.ui.control_bar_para_mode, "the mode command toggles");
+    }
+
+    #[test]
+    fn control_panel_focus_command_works_with_the_object_controls_too() {
+        let mut session = designcraft_engine::Session::new();
+        session.execute("file.new", &json!({})).unwrap();
+        session.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "none"})).unwrap();
+        session.set_tool("select");
+        let mut h = harness(DesignApp::new_for_panel_tests(session, crate::Services::default()));
+        let bar = h.state().bar.unwrap();
+        assert!(!h.query_all_by_label("Character Formatting Controls").any(|_| true), "the object controls are showing");
+        h.state_mut().app.run("window.controlBarFocus", json!({})).unwrap();
+        idle(&mut h, 3);
+        let focused = h.ctx.memory(|m| m.focused()).expect("some control has focus");
+        assert!(h.ctx.viewport(|v| v.prev_pass.widgets.get(focused).is_some_and(|w| bar.contains(w.rect.center()))), "focus is inside the bar");
     }
 
     #[test]
