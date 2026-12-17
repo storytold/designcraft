@@ -33,8 +33,10 @@ pub(super) fn payload(snap: &ClipSnapshot, cache: &designcraft_compose::Cache) -
     let mut w = Writer { doc: &snap.doc, cache, payload: co::Payload::new(generator), next_id: 0, swatches: HashMap::new() };
     let Some(sp) = snap.doc.spreads.first() else { return w.payload };
     let shift = Affine::translate((-snap.origin, 0.0));
-    let page = sp.bounds();
-    w.payload.page = Some(Size::new(page.width(), page.height()));
+    // Coordinates start at the origin, so the page there (the right-hand page of a facing spread,
+    // the first of single-sided pages) is the page they are in.
+    let page = sp.pages.iter().find(|p| (p.x - snap.origin).abs() < 1e-6).or(sp.pages.first());
+    w.payload.page = page.map(|p| Size::new(p.width, p.height));
     w.payload.bounds =
         sp.items.iter().filter(|it| it.is_group() || !it.path.is_empty()).map(|it| shift.transform_rect_bbox(it.bounds())).reduce(|a, b| a.union(b));
     let nodes: Vec<co::Node> = sp.items.iter().filter_map(|it| w.item(it, shift)).collect();

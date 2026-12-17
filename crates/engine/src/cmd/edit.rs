@@ -615,8 +615,15 @@ pub(crate) fn clip_doc(s: &Session) -> Result<designcraft_doc::Document> {
             }
         });
     }
+    // Spread 0 takes the pages of the spread the selection is on, so the items' spread
+    // coordinates are measured against the pages they sat on (Paste in Place, the craft-objects page).
+    let source = keep.iter().find_map(|id| st.doc.find(*id)).and_then(|loc| st.doc.spread(loc.spread)).map(|sp| sp.pages.clone());
     if let Some(sp) = d.spreads.first_mut() {
-        Arc::make_mut(sp).items = items.into();
+        let sp = Arc::make_mut(sp);
+        sp.items = items.into();
+        if let Some(pages) = source {
+            sp.pages = pages;
+        }
     }
     // A text frame anchored in a copied frame's text (as IDML import makes them) is in its host's
     // story, not among the items: keep it, and the ones anchored in its text in turn, or the copy

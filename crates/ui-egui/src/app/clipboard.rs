@@ -428,7 +428,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the converter"]
     fn paste_order_puts_craft_objects_before_svg_and_text() {
         let (mut app, clip) = app_over(Some("Plain words"));
         {
