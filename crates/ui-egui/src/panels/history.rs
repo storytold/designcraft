@@ -29,8 +29,24 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let footer_id = ui.scope_id().with("history-footer-height");
     let estimate = 2.0 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y) + 1.0;
     let footer_h = ui.data(|d| d.get_temp::<f32>(footer_id)).unwrap_or(estimate);
-    let list_h = (ui.available_height() - footer_h).max(ROW_H * 2.0);
-    egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(list_h).show(ui, |ui| {
+    let list_h = ui.available_height() - footer_h - ui.spacing().item_spacing.y;
+    if list_h >= ROW_H {
+        body(app, ui, states, current, list_h, footer_id, footer_h);
+    } else {
+        // A footer wrapped onto rows that leave the list less than one row (the panel's minimum size): the panel
+        // scrolls, the list keeps one row, and the footer still follows it.
+        egui::ScrollArea::vertical().id_salt("history-panel").auto_shrink([false, false]).show(ui, |ui| {
+            body(app, ui, states, current, ROW_H, footer_id, footer_h);
+        });
+    }
+}
+
+/// The list of states at `list_h` points, then the footer; `footer_h` is the footer's height as drawn last frame,
+/// kept at `footer_id`.
+fn body(app: &mut DesignApp, ui: &mut egui::Ui, states: &[Value], current: u64, list_h: f32, footer_id: egui::Id, footer_h: f32) {
+    let t = Tokens::get(ui.ctx());
+    let lang = app.ui.language.clone();
+    egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(list_h).min_scrolled_height(ROW_H).show(ui, |ui| {
         for state in states {
             let index = state.get("index").and_then(Value::as_u64).unwrap_or(0);
             let raw = state.get("label").and_then(Value::as_str).unwrap_or("");
@@ -119,7 +135,7 @@ mod tests {
     use egui_kittest::kittest::Queryable as _;
 
     /// A narrow panel wraps the footer's buttons onto more rows; the list gives up the room, so every button stays in
-    /// the panel while the list is longer than it.
+    /// the panel while the list is longer than it; at the panel's minimum size the panel scrolls to them.
     #[test]
     fn a_narrow_panel_keeps_every_footer_button_inside_it() {
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
@@ -133,6 +149,24 @@ mod tests {
         let step_back = h.get_by_label("Step Backward").rect();
         let new_document = h.get_by_label("New Document").rect();
         assert!(new_document.min.y > step_back.max.y, "the buttons wrapped onto more than one row");
+        assert!(new_document.max.y <= size.y, "New Document at {new_document:?} is inside the {size:?} panel");
+
+        // The panel's minimum size (`SizeLimits::at_least` in `panel_docking`).
+        let app = std::mem::replace(h.state_mut(), DesignApp::new(designcraft_engine::Session::new(), crate::Services::default()));
+        let size = egui::vec2(220.0, 80.0);
+        let mut h = panel_harness(app, size, super::show);
+        steps(&mut h, 3);
+        // The footer's rows don't all fit: the panel scrolls to the last of them.
+        h.hover_at(egui::pos2(size.x / 2.0, size.y - 12.0));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -400.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        steps(&mut h, 10);
+        let new_document = h.get_by_label("New Document").rect();
         assert!(new_document.max.y <= size.y, "New Document at {new_document:?} is inside the {size:?} panel");
     }
 }
