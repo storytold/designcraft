@@ -202,7 +202,7 @@ fn paragraphs(text: &str) -> Vec<std::ops::Range<usize>> {
 
 /// `story` as a craft-objects story without its frames. `bounds` (the first copied frame's, in its
 /// inner space) places gradient fills of the text.
-fn story_out(w: &mut Writer, story: &Story, bounds: Rect) -> co::Story {
+pub(super) fn story_out(w: &mut Writer, story: &Story, bounds: Rect) -> co::Story {
     let styles = w.doc.styles.clone();
     let (text, at) = map_text(&story.text, plain_marker);
     let mut out = co::Story { text, ..Default::default() };
@@ -506,7 +506,7 @@ pub(super) fn thread_read(r: &mut Reader) {
 }
 
 /// The payload's named styles in the clipping, once: each with its attributes as its own.
-fn read_styles(r: &mut Reader) {
+pub(super) fn read_styles(r: &mut Reader) {
     if std::mem::replace(&mut r.text.styles_read, true) {
         return;
     }
@@ -545,7 +545,7 @@ fn read_styles(r: &mut Reader) {
 
 /// `story` as a frameless DesignCraft story; `bounds` (of the first frame) is where gradient
 /// fills of the text sit.
-fn story_in(r: &mut Reader, story: &co::Story, bounds: Rect) -> Story {
+pub(super) fn story_in(r: &mut Reader, story: &co::Story, bounds: Rect) -> Story {
     // DesignCraft reads its private-use characters as markers with side lists; text from
     // elsewhere has none of those.
     let (text, at) = map_text(&story.text, |c| ('\u{E000}'..='\u{E1FF}').contains(&c).then_some("\u{FFFD}"));
@@ -625,7 +625,7 @@ fn text_paint_in(r: &mut Reader, p: &co::Paint, bounds: Rect) -> (String, f32) {
 /// The ranges a pasted value is clamped to: DesignCraft's own (the commands' checks and the
 /// Properties fields'), so a payload from elsewhere can't put a value in the document that
 /// DesignCraft itself would refuse.
-mod range {
+pub(super) mod range {
     pub(super) use crate::cmd::text::format::{MAX_CHAR_STROKE_WEIGHT, MAX_PARA_SPACE, MAX_TYPE_SIZE, MIN_TYPE_SIZE};
     /// The Leading field's.
     pub(super) const MAX_LEADING: f64 = 5000.0;
@@ -639,7 +639,7 @@ mod range {
     /// The Gutter field's.
     pub(super) const MAX_GUTTER: f64 = 1440.0;
     /// The Inset fields'.
-    pub(super) const MAX_INSET: f64 = 15552.0;
+    pub(in super::super) const MAX_INSET: f64 = 15552.0;
 }
 
 /// `v` within `lo..=hi`; NaN becomes `lo`.
