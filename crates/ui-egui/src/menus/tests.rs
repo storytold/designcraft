@@ -3324,6 +3324,13 @@ fn panel_changes_stay_with_their_workspace_until_reset() {
     switch(&mut app, "Book");
     switch(&mut app, "Essentials");
     assert!(!has(&app, "glyphs"), "Reset forgot the change");
+    // Bars a built-in workspace doesn't choose stay as they were set while it was away.
+    run_ui(&mut app, "window.panel", &json!({"panel": "glyphs"})).unwrap().unwrap();
+    switch(&mut app, "Book");
+    run_ui(&mut app, "window.controlBarDock", &json!({"dock": "bottom"})).unwrap().unwrap();
+    switch(&mut app, "Essentials");
+    assert!(has(&app, "glyphs"));
+    assert_eq!(app.ui.control_bar_dock, crate::ControlBarDock::Bottom, "the remembered arrangement keeps the dock set in Book");
     // A custom workspace keeps its changes too, and Reset goes back to what it captured.
     run_ui(&mut app, "window.newWorkspace", &json!({"name": "Mine"})).unwrap().unwrap();
     run_ui(&mut app, "window.panel", &json!({"panel": "info"})).unwrap().unwrap();

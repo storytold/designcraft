@@ -1528,8 +1528,18 @@ fn show_workspace(app: &mut DesignApp, name: &str) {
     if !defaults.keep_panels {
         let had_layout = app.ui.docking.is_some();
         let saved = app.ui.workspace_layouts.iter().find(|w| w.name == name).cloned();
-        let built_in = saved.is_none() && !app.ui.custom_workspaces.iter().any(|w| w.name == name);
-        saved.unwrap_or(defaults).apply_panels(&mut app.ui);
+        let custom = app.ui.custom_workspaces.iter().any(|w| w.name == name);
+        let built_in = saved.is_none() && !custom;
+        let mut chosen = saved.unwrap_or(defaults);
+        // A built-in workspace doesn't choose these bars (see `workspace_defaults`), so the
+        // arrangement remembered for it doesn't either: Preferences may have changed them since.
+        if !custom {
+            chosen.control_bar_dock = app.ui.control_bar_dock;
+            chosen.task_bar = app.ui.task_bar;
+            chosen.task_bar_pin = app.ui.task_bar_pin;
+            chosen.tools_double_column = app.ui.tools_double_column;
+        }
+        chosen.apply_panels(&mut app.ui);
         // A built-in workspace's default layout keeps the float-only panels' windows while no
         // customized layout held them.
         if built_in && had_layout {
