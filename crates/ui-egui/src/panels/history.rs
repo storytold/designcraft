@@ -57,6 +57,9 @@ fn body(app: &mut DesignApp, ui: &mut egui::Ui, states: &[Value], current: u64, 
             let shown = if kind == "file" { owned } else { crate::i18n::tr(&lang, &owned).to_string() };
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, shown.clone()));
+            if response.gained_focus() {
+                response.scroll_to_me(None);
+            }
             if selected {
                 ui.painter().rect_filled(rect, 2.0, t.row_selected);
             } else if response.hovered() {
