@@ -1000,6 +1000,8 @@ mod framework_tests {
         assert!(h.query_all_by_label("Character Formatting Controls").any(|n| n.is_focused()), "the first control has focus");
         h.state_mut().app.run("window.controlBarMode", json!({})).unwrap();
         assert!(h.state().app.ui.control_bar_para_mode, "the mode command toggles");
+        assert!(h.state_mut().app.run("window.controlBarMode", json!({"mode": 123})).is_err());
+        assert!(h.state().app.ui.control_bar_para_mode, "a mode that isn't one leaves the mode alone");
     }
 
     #[test]

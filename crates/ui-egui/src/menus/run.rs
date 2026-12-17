@@ -1306,10 +1306,10 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(json!(app.ui.control_bar))
         }
         "window.controlBarMode" => {
-            let next = match p.get("mode").and_then(Value::as_str) {
-                None => !app.ui.control_bar_para_mode,
-                Some("character") => false,
-                Some("paragraph") => true,
+            let next = match p.get("mode") {
+                None | Some(Value::Null) => !app.ui.control_bar_para_mode,
+                Some(v) if v == "character" => false,
+                Some(v) if v == "paragraph" => true,
                 Some(_) => return Some(Err("window.controlBarMode: `mode` must be \"character\" or \"paragraph\"".into())),
             };
             app.ui.control_bar_para_mode = next;
