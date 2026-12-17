@@ -629,6 +629,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:window.panel|Attributes|{\"panel\": \"attributes\"}",
             "ui:window.panel|Preflight|{\"panel\": \"preflight\"}",
             "ui:window.panel|Separations Preview|{\"panel\": \"separations\"}",
+            "ui:window.panel|Flattener Preview|{\"panel\": \"flattener\"}",
             "<",
             "ui:window.panel|Pages|{\"panel\": \"pages\"}",
             "ui:window.panel|Properties|{\"panel\": \"properties\"}",
