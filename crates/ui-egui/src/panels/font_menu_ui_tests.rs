@@ -261,11 +261,12 @@ fn font_popups_stay_bounded_and_anchored_to_each_text_selection_field() {
 /// window with the macOS window chrome.
 #[test]
 fn every_font_field_searches_in_every_workspace() {
-    for (name, size, mac, panel) in [
-        ("Advanced", vec2(1440.0, 900.0), false, None),
-        ("Printing and Proofing", vec2(1440.0, 900.0), false, None),
-        ("Essentials", vec2(1440.0, 900.0), false, Some("character")),
-        ("Printing and Proofing", vec2(900.0, 560.0), true, None),
+    // Control bar, Contextual Task Bar and Properties fields, and in Essentials the Character panel's.
+    for (name, size, mac, panel, shown) in [
+        ("Advanced", vec2(1440.0, 900.0), false, None, 3),
+        ("Printing and Proofing", vec2(1440.0, 900.0), false, None, 3),
+        ("Essentials", vec2(1440.0, 900.0), false, Some("character"), 4),
+        ("Printing and Proofing", vec2(900.0, 560.0), true, None, 3),
     ] {
         let (mut h, story) = typing_on(name, size, mac);
         if panel.is_some() {
@@ -275,7 +276,7 @@ fn every_font_field_searches_in_every_workspace() {
         let name = &format!("{name} {size:?} {panel:?}");
         let before = story_text(&mut h, story);
         let count = fields(&h, designcraft_fonts::DEFAULT_FAMILY).len();
-        assert_eq!(count, 3, "{name}: the font fields are shown");
+        assert_eq!(count, shown, "{name}: the font fields are shown");
         for k in 0..count {
             h.state_mut().app.run("type.char", json!({"attrs": {"fontFamily": designcraft_fonts::DEFAULT_FAMILY}})).unwrap();
             h.run_steps(4);

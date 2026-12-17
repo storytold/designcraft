@@ -690,6 +690,26 @@ pub fn workspace_open_panel(name: &str) -> Option<&'static str> {
     WORKSPACE_OPEN_PANELS.iter().find(|(workspace, _)| *workspace == name).map(|(_, panel)| *panel)
 }
 
+/// Essentials' icon rail beside the Properties · Pages · Layers column, top to bottom, as the
+/// reference's default workspace shows it. Every other panel opens from the Window menu.
+pub const ESSENTIALS_RAIL: &[&[&str]] = &[&["swatches"], &["stroke", "color"], &["characterStyles", "paragraphStyles"]];
+
+/// The icon groups each built-in workspace with a Properties column adds below [`ESSENTIALS_RAIL`].
+pub const WORKSPACE_RAILS: &[(&str, &[&[&str]])] = &[
+    ("Advanced", &[&["character", "paragraph"], &["effects"], &["align"], &["links"]]),
+    ("Book", &[&["book"]]),
+    ("Digital Publishing", &[&["liquid"], &["articles"]]),
+    ("Interactive for PDF", &[&["buttons", "states"], &["hyperlinks", "bookmarks"]]),
+    ("Printing and Proofing", &[&["separations", "preflight", "attributes"]]),
+];
+
+/// The icon rail of the built-in workspace `name`: [`ESSENTIALS_RAIL`] and the workspace's own
+/// groups. The layout leaves out a panel the workspace opens below Properties (`workspace_open_panel`).
+pub fn workspace_rail(name: &str) -> Vec<Vec<String>> {
+    let own = WORKSPACE_RAILS.iter().find(|(workspace, _)| *workspace == name).map_or(&[][..], |(_, groups)| *groups);
+    ESSENTIALS_RAIL.iter().chain(own).map(|g| g.iter().map(ToString::to_string).collect()).collect()
+}
+
 /// Essentials Classic's iconic column: InDesign's iconic panel groups, top to bottom.
 pub const CLASSIC_GROUPS: &[&[&str]] = &[
     &["pages", "layers", "links"],

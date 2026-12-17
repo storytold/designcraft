@@ -4,7 +4,7 @@ use super::export::{
 };
 use super::invoke::guide_spread;
 use super::state::{is_window_control, menu_enabled, window_control_available};
-use super::tables::{CLASSIC_GROUPS, TYPOGRAPHY_GROUPS, workspace_open_panel};
+use super::tables::{CLASSIC_GROUPS, TYPOGRAPHY_GROUPS, workspace_open_panel, workspace_rail};
 use super::tree::recent_label;
 use super::{DesignApp, ScreenMode, Value, json};
 use crate::app::file_dialogs::{Bound, with_path};
@@ -1405,26 +1405,13 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                     Some(crate::dialogs::Dialog::new("newWorkspace", json!({"name": "", "panelLocations": true, "menuCustomization": true})));
                 return Some(Ok(Value::Null));
             };
-            let u = &app.ui;
-            let w = crate::SavedWorkspace {
-                name: name.to_string(),
-                control_bar: u.control_bar,
-                control_bar_dock: u.control_bar_dock,
-                task_bar: u.task_bar,
-                task_bar_pin: u.task_bar_pin,
-                tools_double_column: u.tools_double_column,
-                dock_tab: u.dock_tab.clone(),
-                dock_expanded: u.dock_expanded,
-                open_panel: u.open_panel.clone(),
-                floating: u.floating.clone(),
-                docking: u.docking.clone(),
-                docking_hidden: u.docking_hidden.clone(),
-                icon_groups: u.icon_groups.clone(),
-                keep_panels: !p.get("panelLocations").and_then(Value::as_bool).unwrap_or(true),
-                hidden_menu_items: p.get("menuCustomization").and_then(Value::as_bool).unwrap_or(true).then(|| u.hidden_menu_items.clone()),
-            };
+            remember_workspace(app);
+            let mut w = crate::SavedWorkspace::capture(&app.ui, name);
+            w.keep_panels = !p.get("panelLocations").and_then(Value::as_bool).unwrap_or(true);
+            w.hidden_menu_items = p.get("menuCustomization").and_then(Value::as_bool).unwrap_or(true).then(|| app.ui.hidden_menu_items.clone());
             app.ui.custom_workspaces.retain(|x| x.name != name);
             app.ui.custom_workspaces.push(w);
+            app.ui.workspace_layouts.retain(|x| x.name != name);
             app.ui.workspace = name.to_string();
             Ok(Value::Null)
         }
@@ -1435,6 +1422,7 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             if app.ui.custom_workspaces.len() == n {
                 return Some(Err(format!("no saved workspace `{name}`")));
             }
+            app.ui.workspace_layouts.retain(|x| x.name != name);
             if app.ui.workspace == name {
                 app.ui.workspace = "Essentials".into();
             }
@@ -1442,62 +1430,14 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         }
         "window.resetWorkspace" => {
             let name = app.ui.workspace.clone();
-            return run_ui(app, "window.workspace", &json!({"name": name}));
+            app.ui.workspace_layouts.retain(|w| w.name != name);
+            show_workspace(app, &name);
+            Ok(Value::Null)
         }
         "window.workspace" => {
-            app.ui.docking_generation = app.ui.docking_generation.wrapping_add(1);
-            crate::panel_docking::forget_panels(app);
-            app.ui.hidden_panels = 0;
-            let name = p.get("name").and_then(Value::as_str).unwrap_or("Essentials");
-            if let Some(w) = app.ui.custom_workspaces.iter().find(|w| w.name == name).cloned() {
-                if let Some(hidden) = w.hidden_menu_items {
-                    app.ui.hidden_menu_items = hidden;
-                }
-                if w.keep_panels {
-                    app.ui.workspace = w.name;
-                    return Some(Ok(Value::Null));
-                }
-                app.ui.control_bar = w.control_bar;
-                app.ui.control_bar_dock = w.control_bar_dock;
-                app.ui.task_bar = w.task_bar;
-                app.ui.task_bar_pin = w.task_bar_pin;
-                app.ui.tools_double_column = w.tools_double_column;
-                app.ui.dock_tab = w.dock_tab;
-                app.ui.dock_expanded = w.dock_expanded;
-                app.ui.open_panel = w.open_panel;
-                app.ui.floating = w.floating;
-                app.ui.docking = w.docking;
-                app.ui.docking_hidden = w.docking_hidden;
-                app.ui.icon_groups = w.icon_groups;
-                app.ui.workspace = w.name;
-                return Some(Ok(Value::Null));
-            }
-            // Workspaces choose which bars and panels are visible.
-            if app.ui.docking.is_some() {
-                app.ui.floating.clear();
-            }
-            app.ui.docking = None;
-            app.ui.docking_hidden.clear();
-            app.ui.control_bar = matches!(name, "Advanced" | "Typography" | "Printing and Proofing" | "Book" | "Essentials Classic");
-            // Essentials Classic: the Control panel and an iconic column of grouped panels, no
-            // Properties stack.
-            let groups = match name {
-                "Essentials Classic" => Some(CLASSIC_GROUPS),
-                "Typography" => Some(TYPOGRAPHY_GROUPS),
-                _ => None,
-            };
-            app.ui.icon_groups = groups.map(|groups| groups.iter().map(|g| g.iter().map(ToString::to_string).collect()).collect());
-            app.ui.dock_expanded = groups.is_none();
-            let dock_tab = match name {
-                "Interactive for PDF" | "Digital Publishing" => Some("pages"),
-                _ => None,
-            };
-            if let Some(tab) = dock_tab {
-                app.ui.dock_tab = tab.into();
-                app.ui.dock_expanded = true;
-            }
-            app.ui.open_panel = workspace_open_panel(name).map(str::to_string);
-            app.ui.workspace = name.to_string();
+            let name = p.get("name").and_then(Value::as_str).unwrap_or("Essentials").to_string();
+            remember_workspace(app);
+            show_workspace(app, &name);
             Ok(Value::Null)
         }
         "window.brightness" => {
@@ -1508,6 +1448,79 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         }
         _ => return None,
     })
+}
+
+/// The bars and panels workspace `name` starts with, or comes back to with Reset: what a custom
+/// workspace captured, else the built-in workspace's own. Bars a built-in workspace does not
+/// choose (the Control bar's dock, the task bar, the toolbox's columns) stay as `ui` has them.
+fn workspace_defaults(ui: &crate::UiState, name: &str) -> crate::SavedWorkspace {
+    if let Some(w) = ui.custom_workspaces.iter().find(|w| w.name == name) {
+        return w.clone();
+    }
+    let mut ui = ui.clone();
+    ui.docking = None;
+    ui.docking_hidden.clear();
+    ui.control_bar = matches!(name, "Essentials" | "Advanced" | "Typography" | "Printing and Proofing" | "Book" | "Essentials Classic");
+    // Essentials Classic and Typography: an iconic column of named panel groups, no Properties column.
+    let groups = match name {
+        "Essentials Classic" => Some(CLASSIC_GROUPS),
+        "Typography" => Some(TYPOGRAPHY_GROUPS),
+        _ => None,
+    };
+    ui.icon_groups = groups.map(|groups| groups.iter().map(|g| g.iter().map(ToString::to_string).collect()).collect());
+    ui.rail = (groups.is_none() && name != "Essentials").then(|| workspace_rail(name));
+    ui.dock_expanded = groups.is_none();
+    ui.dock_tab = match name {
+        "Interactive for PDF" | "Digital Publishing" => "pages",
+        _ => "properties",
+    }
+    .into();
+    ui.open_panel = workspace_open_panel(name).map(str::to_string);
+    crate::SavedWorkspace::capture(&ui, name)
+}
+
+/// Keep the current workspace's panel arrangement, if the user changed it, for when the workspace
+/// is chosen again (until Reset). A custom workspace saved without panel locations has none.
+fn remember_workspace(app: &mut DesignApp) {
+    let name = app.ui.workspace.clone();
+    app.ui.workspace_layouts.retain(|w| w.name != name);
+    let defaults = workspace_defaults(&app.ui, &name);
+    if defaults.keep_panels {
+        return;
+    }
+    let current = crate::SavedWorkspace::capture(&app.ui, &name);
+    let comparable = |mut w: crate::SavedWorkspace| {
+        (w.keep_panels, w.hidden_menu_items) = (false, None);
+        serde_json::to_value(w).ok()
+    };
+    if comparable(current.clone()) != comparable(defaults) {
+        app.ui.workspace_layouts.push(current);
+    }
+}
+
+/// Show workspace `name`: the arrangement the user left it in, else its defaults
+/// ([`workspace_defaults`]). A custom workspace also brings back the menu items it hides; one saved
+/// without panel locations leaves the bars and panels as they are.
+fn show_workspace(app: &mut DesignApp, name: &str) {
+    app.ui.docking_generation = app.ui.docking_generation.wrapping_add(1);
+    crate::panel_docking::forget_panels(app);
+    app.ui.hidden_panels = 0;
+    let defaults = workspace_defaults(&app.ui, name);
+    if let Some(hidden) = defaults.hidden_menu_items.clone() {
+        app.ui.hidden_menu_items = hidden;
+    }
+    if !defaults.keep_panels {
+        let had_layout = app.ui.docking.is_some();
+        let saved = app.ui.workspace_layouts.iter().find(|w| w.name == name).cloned();
+        let built_in = saved.is_none() && !app.ui.custom_workspaces.iter().any(|w| w.name == name);
+        saved.unwrap_or(defaults).apply_panels(&mut app.ui);
+        // A built-in workspace's default layout keeps the float-only panels' windows while no
+        // customized layout held them.
+        if built_in && had_layout {
+            app.ui.floating.clear();
+        }
+    }
+    app.ui.workspace = name.to_string();
 }
 
 /// Save by handing the serialized document to the host as a download (web).
