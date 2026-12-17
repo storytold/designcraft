@@ -699,9 +699,9 @@ fn cell_diagonal_lines_draw_in_front_of_or_behind_the_cell_text() {
 fn degenerate_dash_patterns_draw_solid_and_fill_types_close_table_corners() {
     let fine = designcraft_doc::StrokeType::Dashed { pattern: vec![1e-6, 1e-6] };
     // Expanding these would take ~10^8 dashes per edge.
-    assert!(text::cell_stroke(&fine, 4.0, 200.0).dash_pattern.is_empty());
-    assert!(text::cell_stroke(&designcraft_doc::StrokeType::Dotted, 1e-6, 200.0).dash_pattern.is_empty());
-    assert!(!text::cell_stroke(&designcraft_doc::StrokeType::Dashed { pattern: vec![3.0, 2.0] }, 1.0, 200.0).dash_pattern.is_empty());
+    assert!(crate::EdgeLine::of(&fine, 4.0, 200.0).stroke(4.0).dash_pattern.is_empty());
+    assert!(crate::EdgeLine::of(&designcraft_doc::StrokeType::Dotted, 1e-6, 200.0).stroke(1e-6).dash_pattern.is_empty());
+    assert!(!crate::EdgeLine::of(&designcraft_doc::StrokeType::Dashed { pattern: vec![3.0, 2.0] }, 1.0, 200.0).stroke(1.0).dash_pattern.is_empty());
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
     let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 400.0), lid, "", ParaFormat::default()).unwrap();
@@ -945,7 +945,7 @@ fn dotted_strokes_draw_every_dot() {
         }
     }
     // Table and paragraph rules: one round dot per period.
-    let stroke = text::cell_stroke(&designcraft_doc::StrokeType::Dotted, 4.0, 96.0);
+    let stroke = crate::EdgeLine::of(&designcraft_doc::StrokeType::Dotted, 4.0, 96.0).stroke(4.0);
     let edge = kurbo::Line::new((0.0, 0.0), (96.0, 0.0));
     let outline = kurbo::stroke(kurbo::Shape::path_elements(&edge, 0.01), &stroke, &kurbo::StrokeOpts::default(), 0.01);
     let dots = outline.elements().iter().filter(|e| matches!(e, kurbo::PathEl::MoveTo(_))).count();

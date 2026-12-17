@@ -23,6 +23,7 @@ use designcraft_doc::{
     StrokeType, Table, TextDirection, TextFrame, TextFrameOptions, VerticalJustification,
 };
 use designcraft_geom::{Affine, BezPath, PathData, Point, Rect};
+use designcraft_render::{EdgeLine, EdgeMark};
 
 use super::read::Reader;
 use super::text::{range, read_styles, story_in, story_out, text_nodes, within};
@@ -102,7 +103,8 @@ pub(super) fn table_out(w: &mut Writer, host: StoryId, table: &Table) -> (co::Ta
                 if (s == 0 || s == 1) && strokes.iter().any(|o| !same_look(o.stroke, first)) {
                     *lost = true;
                 }
-                border_out(w, first, lost)
+                let length = if s % 2 == 0 { xs[pc + cs] - xs[pc] } else { ys[r + rs] - ys[r] };
+                border_out(w, first, length, lost)
             };
             let top = side(0, &mut lost);
             let left = side(1, &mut lost);
@@ -218,46 +220,38 @@ fn cell_graphic(w: &mut Writer, g: &designcraft_doc::Graphic, clip: Rect, xf: Af
     Some(node)
 }
 
-/// One cell edge or diagonal as the renderer draws it: the gap colour under dashes, dots and
-/// stripes, then the stroke type (stripes, wavy and hashed edges as fills). `capped` holds the
-/// ends the fills run between.
+/// One cell edge or diagonal as the renderer draws it ([`designcraft_render::edge_marks`]).
+/// `capped` holds the ends the fills run between.
 fn edge(w: &mut Writer, s: &StrokeSeg, capped: (Point, Point), xf: Affine, nodes: &mut Vec<co::Node>) {
-    let doc = w.doc;
     let st = &s.stroke;
     let paint = w.solid(&st.color, st.tint);
     if matches!(paint, co::Paint::None) {
         return;
     }
-    let kind = doc.stroke_kind(&st.kind);
-    if kind != StrokeType::Solid && doc.resolve_color(&st.gap_color, st.gap_tint).is_some() {
-        let mut gap = co::Stroke::new(w.solid(&st.gap_color, st.gap_tint), st.weight);
-        gap.cap = co::Cap::Butt;
-        nodes.push(w.path(line_subpaths(capped.0, capped.1, xf), Vec::new(), vec![gap]));
-    }
-    let mut along = BezPath::new();
-    along.move_to(capped.0);
-    along.line_to(capped.1);
-    if let Some(o) = kind.outline(&along, st.weight, 0.01) {
-        nodes.push(w.path(subpaths(&PathData::from_bezpath(&(xf * o))), vec![paint], Vec::new()));
-        return;
-    }
-    let length = s.a.distance(s.b);
-    let mut out = co::Stroke::new(paint, st.weight);
-    out.cap = co::Cap::Square;
-    match &kind {
-        StrokeType::Dashed { .. } => {
-            if let Some(p) = kind.dashes(st.weight).filter(|p| StrokeType::expandable_dashes(p, length)) {
-                out.dash = p;
-                out.cap = co::Cap::Butt;
+    for mark in designcraft_render::edge_marks(w.doc, s, capped, 0.01) {
+        let node = match mark {
+            EdgeMark::Gap(a, b) => {
+                let mut gap = co::Stroke::new(w.solid(&st.gap_color, st.gap_tint), st.weight);
+                gap.cap = co::Cap::Butt;
+                w.path(line_subpaths(a, b, xf), Vec::new(), vec![gap])
             }
-        }
-        StrokeType::Dotted if StrokeType::expandable_dashes(&[0.0, st.weight * 2.0], length) => {
-            out.dash = vec![0.0, st.weight * 2.0];
-            out.cap = co::Cap::Round;
-        }
-        _ => {}
+            EdgeMark::Fill(o) => w.path(subpaths(&PathData::from_bezpath(&(xf * o))), vec![paint.clone()], Vec::new()),
+            EdgeMark::Line(a, b, line) => w.path(line_subpaths(a, b, xf), Vec::new(), vec![line_stroke(paint.clone(), st.weight, &line)]),
+        };
+        nodes.push(node);
     }
-    nodes.push(w.path(line_subpaths(s.a, s.b, xf), Vec::new(), vec![out]));
+}
+
+/// Edge line `line`, `weight` wide in `paint`, as a craft-objects stroke: dots as round-capped
+/// zero-length dashes.
+fn line_stroke(paint: co::Paint, weight: f64, line: &EdgeLine) -> co::Stroke {
+    let mut out = co::Stroke::new(paint, weight);
+    (out.cap, out.dash) = match line {
+        EdgeLine::Solid => (co::Cap::Square, Vec::new()),
+        EdgeLine::Dashed(p) => (co::Cap::Butt, p.clone()),
+        EdgeLine::Dotted => (co::Cap::Round, vec![0.0, weight * 2.0]),
+    };
+    out
 }
 
 /// The rows' heights as laid out in `host`, each row's stored height where none is.
@@ -284,9 +278,10 @@ fn same_look(a: &CellStroke, b: &CellStroke) -> bool {
     (!a.is_visible() && !b.is_visible()) || a == b
 }
 
-/// Edge stroke `s` as drawn: solid edges square-capped, dashes butt-capped, dots as round-capped
-/// zero-length dashes, one every two weights.
-fn border_out(w: &mut Writer, s: &CellStroke, lost: &mut bool) -> Option<co::Stroke> {
+/// Edge stroke `s` of an edge `length` points long, drawn as the renderer draws it
+/// ([`EdgeLine::of`]). Stripes, wavy and hashed edges are written solid, and they and a gap colour
+/// set `lost`.
+fn border_out(w: &mut Writer, s: &CellStroke, length: f64, lost: &mut bool) -> Option<co::Stroke> {
     if !s.is_visible() {
         return None;
     }
@@ -294,25 +289,10 @@ fn border_out(w: &mut Writer, s: &CellStroke, lost: &mut bool) -> Option<co::Str
     if matches!(paint, co::Paint::None) {
         return None;
     }
-    let mut out = co::Stroke::new(paint, s.weight);
-    out.cap = co::Cap::Square;
     let kind = w.doc.stroke_kind(&s.kind);
-    match &kind {
-        StrokeType::Solid => {}
-        StrokeType::Dashed { .. } => {
-            out.dash = kind.dashes(s.weight).unwrap_or_default();
-            out.cap = co::Cap::Butt;
-        }
-        StrokeType::Dotted => {
-            out.dash = vec![0.0, s.weight * 2.0];
-            out.cap = co::Cap::Round;
-        }
-        _ => *lost = true,
-    }
-    if kind != StrokeType::Solid && w.doc.resolve_color(&s.gap_color, s.gap_tint).is_some() {
-        *lost = true;
-    }
-    Some(out)
+    *lost |= !matches!(kind, StrokeType::Solid | StrokeType::Dashed { .. } | StrokeType::Dotted);
+    *lost |= kind != StrokeType::Solid && w.doc.resolve_color(&s.gap_color, s.gap_tint).is_some();
+    Some(line_stroke(paint, s.weight, &EdgeLine::of(&kind, s.weight, length)))
 }
 
 /// The grid line positions: 0, then each running total of `sizes`.
