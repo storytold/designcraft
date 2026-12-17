@@ -288,27 +288,23 @@ impl ToolContext<'_> {
         designcraft_doc::hit_descendant(it, sp, self.tol(4.0), &|c| c.is_text_frame()).map(|f| (sr, f))
     }
 
-    /// The parent item showing (not yet overridden) on the document page under `p` that a
-    /// selection click picks (see [`designcraft_doc::edit_pick`]): (absolute page, parent item).
+    /// The visible parent item a selection click picks (see [`designcraft_doc::edit_pick`]),
+    /// returning its owning absolute page and item id, even when the click is across the spine.
     pub fn hit_parent_on_page(&self, p: Point) -> Option<(usize, ItemId)> {
-        let (SpreadRef::Doc(si), sp) = self.layout.spread_at(p)? else { return None };
-        let spread = self.doc.spreads.get(si)?;
-        let pi = spread.page_at_x(sp.x)?;
-        let page = self.doc.first_page_of_spread(si) + pi;
-        // What the renderer draws on this page, in its order: by layer, then the parent's bases
-        // before the parent. The last hit is the topmost.
-        let mut shown = self.doc.shown_parent_items(SpreadRef::Doc(si), pi);
-        shown.sort_by_key(|s| self.doc.layer_rank(s.item.layer));
+        let (sr @ SpreadRef::Doc(si), sp) = self.layout.spread_at(p)? else { return None };
+        let first = self.doc.first_page_of_spread(si);
+        let mut shown = self.doc.shown_parent_artwork(sr);
+        shown.sort_by_key(|(_, s)| self.doc.layer_rank(s.item.layer));
         shown
             .into_iter()
             .rev()
-            .find(|s| {
+            .find(|(_, s)| {
                 let it = s.item;
                 let layer = self.doc.layer(it.layer);
                 let at = sp - designcraft_geom::Vec2::new(s.dx, 0.0);
                 !it.locked && !it.hidden && !layer.is_some_and(|l| !l.visible || l.locked) && designcraft_doc::edit_pick(it, at, self.tol(4.0))
             })
-            .map(|s| (page, s.item.id))
+            .map(|(page, s)| (first + page, s.item.id))
     }
 
     /// Spread-space → canvas transform of the spread holding item `id`.
