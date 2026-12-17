@@ -543,7 +543,14 @@ mod framework {
     }
 
     /// One of the [`PARA_GROUPS`], remembering its width for [`trailing_paragraph_groups`]: its right edge.
-    fn paragraph_group_measured(app: &mut DesignApp, ui: &mut Ui, attrs: &Option<Value>, para: &Value, tr: &dyn Fn(&str) -> String, group: usize) -> f32 {
+    fn paragraph_group_measured(
+        app: &mut DesignApp,
+        ui: &mut Ui,
+        attrs: &Option<Value>,
+        para: &Value,
+        tr: &dyn Fn(&str) -> String,
+        group: usize,
+    ) -> f32 {
         let rect = ui.scope(|ui| paragraph_group(app, ui, attrs, para, tr, group)).response.rect;
         ui.data_mut(|d| d.insert_temp(group_width_id(group, &app.ui.language), rect.width()));
         rect.right()

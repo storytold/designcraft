@@ -1280,6 +1280,71 @@ pub(super) mod framework {
         Button::new(label.to_owned()).id(id).show_at(ui, at)
     }
 
+    /// Quick Actions for a placed image: Import File (place another file in the frame), Embed, Edit Original (the
+    /// linked file in its default application) and a reveal in the file manager. The linked-file
+    /// actions are greyed without a link, and Embed once the image is embedded.
+    fn image_actions(app: &mut DesignApp, ui: &mut Ui, half: f32) {
+        let lang = app.ui.language.clone();
+        let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
+        let asset = app.session.active().and_then(|st| {
+            let g = st.selection.items.first().and_then(|id| st.doc.item(*id)).and_then(|it| it.graphic())?;
+            st.doc.assets.get(&g.asset).map(|a| (a.id, a.link.clone(), a.storage == designcraft_doc::Storage::Linked))
+        });
+        let link = asset.as_ref().and_then(|(_, l, _)| l.clone()).filter(|l| !l.is_empty());
+        // Edit Original and Reveal need the system's opener: a browser won't open file:// URLs, so the web build greys
+        // them out.
+        let can_open = link.is_some() && app.services.open_path.is_some();
+        let h = widgets::BUTTON_H;
+        let mut clicked = [false; 4];
+        let b = block(ui, h);
+        clicked[0] = action(ui, sub(b, 0.0, 0.0, half, h), "import-file", &tr("Import File")).clicked();
+        ui.add_enabled_ui(link.is_some() && asset.as_ref().is_some_and(|a| a.2), |ui| {
+            clicked[1] = action(ui, sub(b, half + 10.0, 0.0, half, h), "embed", &tr("Embed")).clicked();
+        });
+        ui.add_space(4.0);
+        let b = block(ui, h);
+        ui.add_enabled_ui(can_open, |ui| {
+            clicked[2] = action(ui, sub(b, 0.0, 0.0, half, h), "edit-original", &tr("Edit Original")).clicked();
+            clicked[3] = action(ui, sub(b, half + 10.0, 0.0, half, h), "reveal", &tr("Reveal in File Manager")).clicked();
+        });
+        if clicked[0] {
+            // With the frame selected, the file placed replaces the image (File › Place).
+            if let Err(e) = app.pick_and_open("place") {
+                app.status(e);
+            }
+        }
+        if clicked[1]
+            && let Some((id, _, _)) = asset
+        {
+            let _ = app.run("links.embed", json!({"asset": id.0}));
+        }
+        if let Some(path) = link.filter(|_| clicked[2] || clicked[3]) {
+            // A relative link belongs to the document: resolved against its folder, not the app's working directory. A
+            // link that can't be followed (another computer, a device) says so.
+            let document = app.session.active().and_then(|st| st.path.clone());
+            let file = match designcraft_engine::io::document_path(&path, document.as_deref().map(std::path::Path::new)) {
+                Ok(file) => file,
+                Err(e) => {
+                    app.status(e.to_string());
+                    return;
+                }
+            };
+            // The link comes from the document, so it isn't trusted: only an existing file goes to the system's opener,
+            // and Edit Original only opens what File › Place takes (not a program).
+            if let Err(e) = super::super::text::openable(&file, clicked[3]) {
+                let msg = crate::i18n::tr(&app.ui.language, e).to_string();
+                app.status(msg);
+                return;
+            }
+            // The system's opener: the file in its application, or selected in the file manager.
+            if let Some(open) = app.services.open_path.as_mut()
+                && let Err(e) = open(&file, clicked[3])
+            {
+                app.status(e);
+            }
+        }
+    }
+
     /// The Arrange menu hung from `opener`.
     fn arrange_menu(app: &mut DesignApp, ui: &mut Ui, opener: &ButtonOutput) {
         let lang = app.ui.language.clone();
@@ -1330,6 +1395,10 @@ pub(super) mod framework {
         let full = full_width(ui);
         let half = (full - 10.0) / 2.0;
         let h = widgets::BUTTON_H;
+        if i.is_graphic && i.count == 1 {
+            image_actions(app, ui, half);
+            return;
+        }
         if i.is_text {
             let b = block(ui, h);
             let convert = action(ui, sub(b, 0.0, 0.0, half, h), "convert-shape", &tr("Convert Shape"));
