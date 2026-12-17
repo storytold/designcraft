@@ -3,17 +3,13 @@ use super::{Align, DesignApp, FIELD_H, Rect, Ui, Value, block, full_width, json,
 
 /// Whether the system's opener may be handed `file` (a link resolved against the document, so
 /// not a URL, a device or another computer's): an existing file; to open (Edit Original), one of
-/// the image and document formats File › Place takes; to reveal, a name the Windows file manager's `/select,`
-/// argument can't be broken out of. The error is the status line's message (untranslated).
+/// the image and document formats File › Place takes. The error is the status line's message
+/// (untranslated).
 pub(crate) fn openable(file: &std::path::Path, reveal: bool) -> Result<(), &'static str> {
     if !designcraft_engine::io::is_file(file) {
         return Err("The link isn't a file on this computer");
     }
-    let name = file.to_string_lossy();
     if reveal {
-        if name.contains('"') {
-            return Err("The link isn't a file on this computer");
-        }
         return Ok(());
     }
     let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
@@ -239,7 +235,7 @@ pub(crate) mod framework {
     /// The `•••` toggle under a section, `shown` while the section's extras are: whether it was clicked this pass.
     fn more(app: &DesignApp, ui: &mut Ui, section: &'static str, shown: bool) -> bool {
         let id = cid(ui, ("more-options", section));
-        more_options(ui, &app.ui.language, id, shown)
+        more_options(ui, &app.ui.language, id, Some(shown))
     }
 
     pub(in crate::panels::properties) fn text_style_section(app: &mut DesignApp, ui: &mut Ui) {

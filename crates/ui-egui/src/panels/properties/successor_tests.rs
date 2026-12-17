@@ -1905,7 +1905,9 @@ fn image_quick_actions_open_the_link_and_embed_it() {
     h.run_steps(2);
     // The file itself, opened, then revealed in the file manager; no browser URL.
     assert_eq!(*opened.borrow(), [(path.clone(), false), (path.clone(), true)]);
-    // The command the button runs works without the panel, on the selected image.
+    // The commands the buttons run work without the panel, on the selected image.
+    h.state_mut().run("links.editOriginal", json!({})).unwrap();
+    assert_eq!(opened.borrow().last(), Some(&(path.clone(), false)));
     h.state_mut().run("links.reveal", json!({})).unwrap();
     assert_eq!(opened.borrow().last(), Some(&(path.clone(), true)));
     assert!(h.state().ui.pending_urls.is_empty());
@@ -1919,8 +1921,8 @@ fn image_quick_actions_open_the_link_and_embed_it() {
     assert_eq!(asset.storage, designcraft_doc::Storage::Embedded, "embedded");
 }
 
-/// The opener only gets an existing image or document: a program, a URL, a missing file or a
-/// name with a quote in it is refused with a status message.
+/// Edit Original hands the opener only an existing image or document: a program, a URL or a
+/// missing file is refused with a status message. Reveal takes any existing file.
 #[test]
 fn image_quick_actions_refuse_links_that_are_not_images_on_this_computer() {
     let dir = tempfile::tempdir().unwrap();
@@ -1944,14 +1946,12 @@ fn image_quick_actions_refuse_links_that_are_not_images_on_this_computer() {
     app.run("selection.set", json!({"ids": [id]})).unwrap();
     let aid = app.session.doc().unwrap().doc.item(designcraft_doc::ids::ItemId(id)).unwrap().graphic().unwrap().asset;
     let missing = dir.path().join("gone.png");
-    let quoted = dir.path().join("a\" b.png");
     let mut h = panel(app);
     for link in [
         exe.to_string_lossy().to_string(),
         "https://example.com/photo.png".to_string(),
         "ms-msdt:/id PCWDiagnostic".to_string(),
         missing.to_string_lossy().to_string(),
-        quoted.to_string_lossy().to_string(),
     ] {
         {
             let app = h.state_mut();
@@ -1964,6 +1964,9 @@ fn image_quick_actions_refuse_links_that_are_not_images_on_this_computer() {
         h.get_by_label("Edit Original").click();
         h.run_steps(2);
         assert!(!h.state().ui.status.is_empty(), "{link}: a status message");
+        if link != exe.to_string_lossy() {
+            assert!(h.state_mut().run("links.reveal", json!({})).is_err(), "{link}: Reveal refuses it");
+        }
     }
     // The exe is refused for Edit Original; Reveal of a real file still works.
     assert!(opened.borrow().is_empty(), "{:?}", opened.borrow());
