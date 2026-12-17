@@ -3442,14 +3442,51 @@ fn the_window_menu_is_in_indesigns_order_and_reaches_every_panel() {
     }
 }
 
+/// The panels of the four reference workspaces that are one iconic column of named groups: no
+/// Properties column and no rail beside it, the Control bar on, and exactly the reference's panels.
 #[test]
-fn interactive_workspaces_show_their_panels() {
+fn reference_workspaces_show_exactly_their_panels() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
-    app.ui.dock_expanded = false;
-    run_ui(&mut app, "window.workspace", &json!({"name": "Interactive for PDF"})).unwrap().unwrap();
-    assert_eq!((app.ui.dock_tab.as_str(), app.ui.dock_expanded, app.ui.open_panel.as_deref()), ("pages", true, Some("buttons")));
-    run_ui(&mut app, "window.workspace", &json!({"name": "Digital Publishing"})).unwrap().unwrap();
-    assert_eq!((app.ui.dock_tab.as_str(), app.ui.open_panel.as_deref()), ("pages", Some("liquid")));
+    for (name, expected) in [
+        ("Printing and Proofing", &["history", "preflight", "links", "pages", "info", "layers", "separations", "attributes", "effects"][..]),
+        (
+            "Interactive for PDF",
+            &[
+                "history",
+                "pages",
+                "transitions",
+                "links",
+                "layers",
+                "color",
+                "stroke",
+                "gradient",
+                "swatches",
+                "hyperlinks",
+                "bookmarks",
+                "buttons",
+                "media",
+            ],
+        ),
+        ("Essentials Classic", &["history", "pages", "links", "layers", "color", "stroke", "swatches", "properties"]),
+        (
+            "Digital Publishing",
+            &["states", "buttons", "hyperlinks", "liquid", "pages", "links", "layers", "color", "stroke", "gradient", "swatches", "preflight"],
+        ),
+    ] {
+        run_ui(&mut app, "window.workspace", &json!({"name": name})).unwrap().unwrap();
+        assert!(app.ui.control_bar, "{name}: the Control bar is on");
+        assert!(!app.ui.dock_expanded && app.ui.open_panel.is_none(), "{name}: only an iconic column");
+        let mut shown: Vec<&str> = app.ui.icon_groups.as_ref().unwrap().iter().flatten().map(String::as_str).collect();
+        // The layout holds those panels and no others.
+        let layout = app.ui.docking.clone().unwrap_or_else(|| crate::panel_docking::default_layout(&app.ui));
+        let mut laid_out: Vec<&str> = layout.panels().iter().map(|p| p.as_str()).filter(|p| *p != "canvas").collect();
+        shown.sort_unstable();
+        laid_out.sort_unstable();
+        let mut want = expected.to_vec();
+        want.sort_unstable();
+        assert_eq!(shown, want, "{name}");
+        assert_eq!(laid_out, want, "{name}: the layout");
+    }
     run_ui(&mut app, "window.workspace", &json!({"name": "Essentials"})).unwrap().unwrap();
     assert_eq!(app.ui.open_panel, None);
 }

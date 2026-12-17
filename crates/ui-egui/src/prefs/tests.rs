@@ -119,18 +119,18 @@ fn load(saved: serde_json::Value) -> UiState {
 #[test]
 fn classic_dock_file_loads_as_its_workspace_default_layout() {
     let ui = load(json!({
-        "workspace": "Printing and Proofing", "dockTab": "layers", "dockExpanded": true, "openPanel": "swatches",
+        "workspace": "Advanced", "dockTab": "layers", "dockExpanded": true, "openPanel": "swatches",
         "floating": [["glyphs", [100.0, 120.0]]],
     }));
     assert!(ui.docking.is_none());
     let layout = crate::panel_docking::default_layout(&ui);
     let columns = dock(&layout);
-    assert_eq!(panels(&columns[0]), [vec!["properties", "pages", "layers"], vec!["swatches"]]);
+    assert_eq!(panels(&columns[0]), [vec!["properties", "pages", "layers"]], "the saved flyout is not docked");
     assert_eq!(columns[0].groups[0].active, 2, "Layers stays in front");
     assert!(!columns[0].iconic && columns[1].iconic);
-    assert!(columns[1].groups.iter().all(|g| !g.panels.iter().any(|p| p == "glyphs" || p == "swatches")));
+    assert!(columns[1].groups.iter().all(|g| !g.panels.iter().any(|p| p == "glyphs")));
     // A file from before workspaces had their own rail: the workspace's rail, not Essentials'.
-    assert!(columns[1].groups.iter().any(|g| g.panels.iter().any(|p| p == "separations")), "{:?}", panels(&columns[1]));
+    assert!(columns[1].groups.iter().any(|g| g.panels.iter().any(|p| p == "align")), "{:?}", panels(&columns[1]));
     assert_eq!(layout.floating.len(), 1);
     assert_eq!(crate::panel_docking::window_groups(&layout.floating[0])[0].panels, ["glyphs"]);
     assert_eq!(layout.floating[0].rect.min, egui::pos2(100.0, 120.0));
@@ -149,10 +149,9 @@ fn a_flyout_open_at_quit_is_not_docked() {
     assert_eq!(ui.open_panel, None);
     let layout = crate::panel_docking::default_layout(&ui);
     assert_eq!(panels(&dock(&layout)[0]), [vec!["properties", "pages", "layers"]], "Stroke stays in its icon group");
-    assert_eq!(ui.custom_workspaces[0].open_panel, None);
-    assert_eq!(ui.custom_workspaces[1].open_panel.as_deref(), Some("swatches"), "saved from Printing and Proofing");
+    assert!(ui.custom_workspaces.iter().all(|w| w.open_panel.is_none()));
     let ui = load(json!({"workspace": "Proof", "openPanel": "swatches", "customWorkspaces": [{"name": "Proof", "openPanel": "swatches"}]}));
-    assert_eq!(ui.open_panel.as_deref(), Some("swatches"), "the saved workspace's own panel");
+    assert_eq!(ui.open_panel, None);
 }
 
 #[test]

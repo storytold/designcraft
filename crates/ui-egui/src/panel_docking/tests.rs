@@ -1113,10 +1113,10 @@ fn default_workspaces_are_the_canvas_beside_an_end_dock() {
 fn every_rail_panel_is_a_dock_panel_once() {
     let dock_panel = |id: &str| crate::dock::DOCK_TABS.iter().chain(crate::dock::ICON_PANELS).any(|p| p.0 == id);
     let named = |groups: &[&[&str]]| -> Vec<Vec<String>> { groups.iter().map(|g| g.iter().map(ToString::to_string).collect()).collect() };
-    let mut rails: Vec<(String, Vec<Vec<String>>)> =
-        crate::menus::WORKSPACES.iter().map(|name| ((*name).to_string(), crate::menus::workspace_rail(name))).collect();
-    rails.push(("Essentials Classic".into(), named(crate::menus::CLASSIC_GROUPS)));
-    rails.push(("Typography".into(), named(crate::menus::TYPOGRAPHY_GROUPS)));
+    let rails: Vec<(String, Vec<Vec<String>>)> = crate::menus::WORKSPACES
+        .iter()
+        .map(|name| ((*name).to_string(), crate::menus::workspace_groups(name).map_or_else(|| crate::menus::workspace_rail(name), named)))
+        .collect();
     for (name, rail) in rails {
         let ids: Vec<&String> = rail.iter().flatten().collect();
         for id in &ids {

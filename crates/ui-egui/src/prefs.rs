@@ -133,24 +133,13 @@ pub(crate) fn lenient_sets<'de, D: serde::Deserializer<'de>>(deserializer: D) ->
 }
 
 /// Files from before the canvas joined the panel layout saved the flyout open at quit as
-/// `openPanel`, which is the panel a workspace opens below Properties · Pages · Layers. Only a
-/// workspace's own panel stays: a built-in workspace's (Printing and Proofing: Swatches), and in a
-/// saved workspace one a built-in workspace opens (saving copies it). The current workspace keeps
-/// a saved workspace's panel.
+/// `openPanel`. No built-in workspace opens a panel below Properties · Pages · Layers, so none
+/// stays.
 fn clear_stale_open_panels(ui: &mut UiState) {
-    let built_in = |panel: &str| crate::menus::WORKSPACE_OPEN_PANELS.iter().any(|(_, p)| *p == panel);
     for workspace in &mut ui.custom_workspaces {
-        if workspace.open_panel.as_deref().is_some_and(|panel| !built_in(panel)) {
-            workspace.open_panel = None;
-        }
+        workspace.open_panel = None;
     }
-    let own = match ui.custom_workspaces.iter().find(|w| w.name == ui.workspace) {
-        Some(saved) => saved.open_panel.as_deref(),
-        None => crate::menus::workspace_open_panel(&ui.workspace),
-    };
-    if ui.open_panel.as_deref() != own {
-        ui.open_panel = None;
-    }
+    ui.open_panel = None;
 }
 
 /// Export PDF settings saved with an earlier Compression shape: a boolean Bicubic Downsampling becomes `bicubic` or

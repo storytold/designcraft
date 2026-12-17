@@ -234,7 +234,7 @@ fn search_in_menu(h: &mut Harness<'static, Window>, at: egui::Rect, what: &str) 
 /// A font popup hangs from its field, rather than expanding its search row across the work surface.
 #[test]
 fn font_popups_stay_bounded_and_anchored_to_each_text_selection_field() {
-    let (mut h, _) = typing_on("Printing and Proofing", vec2(1440.0, 900.0), true);
+    let (mut h, _) = typing_on("Advanced", vec2(1440.0, 900.0), true);
     let family = designcraft_fonts::DEFAULT_FAMILY;
     let anchors = fields(&h, family);
     assert_eq!(anchors.len(), 3, "Control bar, Contextual Task Bar and Properties fields");
@@ -261,12 +261,12 @@ fn font_popups_stay_bounded_and_anchored_to_each_text_selection_field() {
 /// window with the macOS window chrome.
 #[test]
 fn every_font_field_searches_in_every_workspace() {
-    // Control bar, Contextual Task Bar and Properties fields, and in Essentials the Character panel's.
+    // Control bar, Contextual Task Bar and Properties fields (Printing and Proofing has no Properties), and in Essentials the Character panel's.
     for (name, size, mac, panel, shown) in [
         ("Advanced", vec2(1440.0, 900.0), false, None, 3),
-        ("Printing and Proofing", vec2(1440.0, 900.0), false, None, 3),
+        ("Book", vec2(1440.0, 900.0), false, None, 3),
         ("Essentials", vec2(1440.0, 900.0), false, Some("character"), 4),
-        ("Printing and Proofing", vec2(900.0, 560.0), true, None, 3),
+        ("Printing and Proofing", vec2(900.0, 560.0), true, None, 2),
     ] {
         let (mut h, story) = typing_on(name, size, mac);
         if panel.is_some() {
@@ -280,7 +280,7 @@ fn every_font_field_searches_in_every_workspace() {
         for k in 0..count {
             h.state_mut().app.run("type.char", json!({"attrs": {"fontFamily": designcraft_fonts::DEFAULT_FAMILY}})).unwrap();
             h.run_steps(4);
-            // A short Properties group (below it, the workspace's open panel) scrolls to the field.
+            // A short Properties group scrolls to the field.
             let mut nodes: Vec<_> = h
                 .query_all_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.value().as_deref() == Some(designcraft_fonts::DEFAULT_FAMILY))
                 .collect();

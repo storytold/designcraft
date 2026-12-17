@@ -689,45 +689,51 @@ pub const MENUS: &[(&str, &[&str])] = &[
 pub const WORKSPACES: &[&str] =
     &["Advanced", "Book", "Digital Publishing", "Essentials", "Essentials Classic", "Interactive for PDF", "Printing and Proofing", "Typography"];
 
-/// The built-in workspaces that open a panel below the Properties · Pages · Layers group.
-pub const WORKSPACE_OPEN_PANELS: &[(&str, &str)] =
-    &[("Printing and Proofing", "swatches"), ("Interactive for PDF", "buttons"), ("Digital Publishing", "liquid")];
-
-/// The panel the built-in workspace `name` opens below the Properties · Pages · Layers group.
-pub fn workspace_open_panel(name: &str) -> Option<&'static str> {
-    WORKSPACE_OPEN_PANELS.iter().find(|(workspace, _)| *workspace == name).map(|(_, panel)| *panel)
-}
-
 /// Essentials' icon rail beside the Properties · Pages · Layers column, top to bottom, as the
 /// reference's default workspace shows it, plus History. Every other panel opens from the Window menu.
 pub const ESSENTIALS_RAIL: &[&[&str]] = &[&["swatches"], &["stroke", "color"], &["characterStyles", "paragraphStyles"], &["history"]];
 
 /// The icon groups each built-in workspace with a Properties column adds below [`ESSENTIALS_RAIL`].
-pub const WORKSPACE_RAILS: &[(&str, &[&[&str]])] = &[
-    ("Advanced", &[&["character", "paragraph"], &["effects"], &["align"], &["links"]]),
-    ("Book", &[&["book"]]),
-    ("Digital Publishing", &[&["liquid"], &["articles"]]),
-    ("Interactive for PDF", &[&["buttons", "states"], &["hyperlinks", "bookmarks"]]),
-    ("Printing and Proofing", &[&["separations", "preflight", "attributes"]]),
-];
+pub const WORKSPACE_RAILS: &[(&str, &[&[&str]])] =
+    &[("Advanced", &[&["character", "paragraph"], &["effects"], &["align"], &["links"]]), ("Book", &[&["book"]])];
 
 /// The icon rail of the built-in workspace `name`: [`ESSENTIALS_RAIL`] and the workspace's own
-/// groups. The layout leaves out a panel the workspace opens below Properties (`workspace_open_panel`).
+/// groups.
 pub fn workspace_rail(name: &str) -> Vec<Vec<String>> {
     let own = WORKSPACE_RAILS.iter().find(|(workspace, _)| *workspace == name).map_or(&[][..], |(_, groups)| *groups);
     ESSENTIALS_RAIL.iter().chain(own).map(|g| g.iter().map(ToString::to_string).collect()).collect()
 }
 
-/// Essentials Classic's iconic column: InDesign's iconic panel groups, top to bottom.
-pub const CLASSIC_GROUPS: &[&[&str]] = &[
-    &["pages", "layers", "links"],
-    &["stroke", "color"],
+/// Essentials Classic's iconic column: its panels in the reference's order, with Pages, Links and
+/// Layers in one group and Color and Stroke in another.
+pub const CLASSIC_GROUPS: &[&[&str]] = &[&["history"], &["pages", "links", "layers"], &["color", "stroke"], &["swatches"], &["properties"]];
+
+/// Printing and Proofing's iconic column: its panels in the reference's order.
+pub const PRINTING_GROUPS: &[&[&str]] =
+    &[&["history"], &["preflight"], &["links", "pages"], &["info"], &["layers"], &["separations", "attributes"], &["effects"]];
+
+/// Interactive for PDF's iconic column: its panels in the reference's order.
+pub const INTERACTIVE_GROUPS: &[&[&str]] = &[
+    &["history"],
+    &["pages", "transitions"],
+    &["links"],
+    &["layers"],
+    &["color", "stroke", "gradient"],
     &["swatches"],
-    &["effects"],
-    &["paragraph"],
-    &["textWrap"],
-    &["characterStyles", "paragraphStyles"],
-    &["gradient"],
+    &["hyperlinks", "bookmarks"],
+    &["buttons"],
+    &["media"],
+];
+
+/// Digital Publishing's iconic column: its panels in the reference's order.
+pub const DIGITAL_GROUPS: &[&[&str]] = &[
+    &["states", "buttons"],
+    &["hyperlinks"],
+    &["liquid"],
+    &["pages", "links", "layers"],
+    &["color", "stroke", "gradient"],
+    &["swatches"],
+    &["preflight"],
 ];
 
 /// The Typography preset's available panels in the order observed in InDesign's workspace.
@@ -741,3 +747,17 @@ pub const TYPOGRAPHY_GROUPS: &[&[&str]] = &[
     &["paragraph", "paragraphStyles"],
     &["character", "characterStyles"],
 ];
+
+/// The named iconic groups of the built-in workspace `name`, which has no Properties column and no
+/// rail: Essentials Classic, Typography, Printing and Proofing, Interactive for PDF and Digital
+/// Publishing. `None` for the others.
+pub fn workspace_groups(name: &str) -> Option<&'static [&'static [&'static str]]> {
+    match name {
+        "Essentials Classic" => Some(CLASSIC_GROUPS),
+        "Typography" => Some(TYPOGRAPHY_GROUPS),
+        "Printing and Proofing" => Some(PRINTING_GROUPS),
+        "Interactive for PDF" => Some(INTERACTIVE_GROUPS),
+        "Digital Publishing" => Some(DIGITAL_GROUPS),
+        _ => None,
+    }
+}
