@@ -267,9 +267,13 @@ impl Writer<'_> {
         if let Some(id) = self.text.para_styles.get(name) {
             return *id;
         }
-        let (pp, _) = self.doc.styles.resolve_para_style(name);
+        let (pp, cp) = self.doc.styles.resolve_para_style(name);
+        let gives_chars = self.doc.styles.para_chain(name).iter().any(|s| !s.chars.is_empty());
+        let chars = gives_chars.then(|| char_attrs_out(self, &cp, Rect::ZERO));
         let id = co::ParaStyleId(self.payload.para_styles.len() as u32);
-        self.payload.para_styles.push(co::ParaStyle::new(name, para_attrs_out(&pp)));
+        let mut style = co::ParaStyle::new(name, para_attrs_out(&pp));
+        style.char = chars;
+        self.payload.para_styles.push(style);
         self.text.para_styles.insert(name.to_string(), id);
         id
     }
@@ -513,21 +517,17 @@ fn read_styles(r: &mut Reader) {
     let payload = r.payload;
     for s in &payload.para_styles {
         let para = para_attrs_in(&s.attrs);
+        let chars = s.char.as_ref().map(|c| char_attrs_in(r, c, Rect::ZERO)).unwrap_or_default();
         let styles = r.doc.styles_mut();
         match styles.para_mut(&s.name) {
             Some(own) => {
                 own.para = para;
-                own.chars = CharAttrs::default();
+                own.chars = chars;
                 own.based_on = None;
             }
-            None => styles.paragraph.push(ParagraphStyle {
-                name: s.name.clone(),
-                based_on: None,
-                next_style: None,
-                para,
-                chars: CharAttrs::default(),
-                shortcut: String::new(),
-            }),
+            None => {
+                styles.paragraph.push(ParagraphStyle { name: s.name.clone(), based_on: None, next_style: None, para, chars, shortcut: String::new() })
+            }
         }
     }
     for s in payload.char_styles.iter().filter(|s| s.name != designcraft_doc::NO_CHAR_STYLE) {
@@ -560,14 +560,15 @@ fn story_in(r: &mut Reader, story: &co::Story, bounds: Rect) -> Story {
         if len == 0 {
             continue;
         }
-        let format = char_format_in(r, run, bounds);
+        let para = story.text[..s].matches('\n').count();
+        let format = char_format_in(r, run, story.paragraphs.get(para), bounds);
         match st.chars.last_mut() {
             Some(last) if last.format == format => last.len += len,
             _ => st.chars.push(CharRun { len, format }),
         }
     }
     if st.chars.is_empty() {
-        let format = story.runs.first().map(|run| char_format_in(r, run, bounds)).unwrap_or_default();
+        let format = story.runs.first().map(|run| char_format_in(r, run, story.paragraphs.first(), bounds)).unwrap_or_default();
         st.chars.push(CharRun { len: 0, format });
     }
     st.text = text;
@@ -586,7 +587,9 @@ fn para_format_in(r: &mut Reader, p: &co::Paragraph) -> ParaFormat {
     }
 }
 
-fn char_format_in(r: &mut Reader, run: &co::Run, bounds: Rect) -> CharFormat {
+/// `run` as a format: its attributes that differ from its character style's, or, with none, from
+/// its paragraph `para`'s style `char`, are the local overrides.
+fn char_format_in(r: &mut Reader, run: &co::Run, para: Option<&co::Paragraph>, bounds: Rect) -> CharFormat {
     let attrs = char_attrs_in(r, &run.attrs, bounds);
     let payload = r.payload;
     match run.style.and_then(|id| payload.char_styles.get(id.0 as usize)).filter(|s| s.name != designcraft_doc::NO_CHAR_STYLE) {
@@ -596,7 +599,13 @@ fn char_format_in(r: &mut Reader, run: &co::Run, bounds: Rect) -> CharFormat {
             base.apply(&own);
             CharFormat { style: style.name.clone(), over: attrs.diff_from(&base) }
         }
-        None => CharFormat { style: designcraft_doc::NO_CHAR_STYLE.into(), over: attrs },
+        None => {
+            let mut base = CharProps::default();
+            if let Some(chars) = para.and_then(|p| p.style).and_then(|id| payload.para_styles.get(id.0 as usize)).and_then(|s| s.char.as_ref()) {
+                base.apply(&char_attrs_in(r, chars, bounds));
+            }
+            CharFormat { style: designcraft_doc::NO_CHAR_STYLE.into(), over: attrs.diff_from(&base) }
+        }
     }
 }
 

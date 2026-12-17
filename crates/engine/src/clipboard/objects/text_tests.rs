@@ -233,9 +233,9 @@ fn a_story_dropped_by_decode_pastes_as_its_outlines() {
 fn text_from_objects_gives_the_plain_text_and_its_formatting() {
     let payload = fixtures::vector_decoded();
     let (slice, plain, source) = text_from_objects(&payload).expect("the payload has text");
-    assert_eq!(plain, "Point text\nRich text: bold, light, shifted.\nPrice\t12.50\nשלום עולם\nAlong a curve");
+    assert_eq!(plain, "Point text\nRich text: bold, light, shifted.\nPrice\t12.50\nשלום עולם\nAlong a curve\nItem\nPrice\nTea\n2.50");
     assert_eq!(slice.text, plain);
-    assert_eq!(slice.paras.len(), 5);
+    assert_eq!(slice.paras.len(), 9);
     assert!(slice.frames.is_empty());
     let mut at = 0;
     let mut pieces = Vec::new();
@@ -332,4 +332,36 @@ fn values_outside_designcraft_s_ranges_paste_clamped() {
     assert_eq!((para.first_line_indent, para.left_indent.unwrap_or(0.0), para.space_before), (Some(-15552.0), 0.0, Some(15552.0)));
     let path = pasted.spreads[0].items.iter().find(|it| !matches!(it.content, Content::Text(_))).expect("the path");
     assert_eq!((path.stroke.weight, path.stroke.miter_limit), (1000.0, 1.0));
+}
+
+/// A paragraph style's character settings travel with it, and a run keeps as local overrides only
+/// what differs from them.
+#[test]
+fn a_paragraph_styles_character_settings_round_trip_and_leave_only_true_overrides_local() {
+    let mut d = Document::new(&NewDocument::default());
+    d.swatches.push(Swatch {
+        name: "Brand Red".into(),
+        value: SwatchValue::Color { color: Color::rgb(0.875, 0.125, 0.25), color_type: ColorType::Process },
+        locked: false,
+        named: true,
+        hidden: false,
+    });
+    let mut heading = body_style(0.0, Align::Left);
+    heading.name = "Heading".into();
+    heading.chars.font_family = Some("Helvetica".into());
+    heading.chars.size = Some(24.0);
+    heading.chars.fill = Some("Brand Red".into());
+    d.styles_mut().paragraph.push(heading);
+    let layer = d.default_layer();
+    let style = ParaFormat { style: "Heading".into(), ..Default::default() };
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 100.0), layer, "Plain big", style).unwrap();
+    d.story_mut(sid).unwrap().format_chars(6..9, |f| f.over.size = Some(40.0));
+
+    let (pasted, _) = round_trip(&payload_of(d));
+    let own = pasted.styles.para("Heading").expect("the style comes along");
+    assert_eq!((own.chars.font_family.as_deref(), own.chars.size, own.chars.fill.as_deref()), (Some("Helvetica"), Some(24.0), Some("Brand Red")));
+    let st = pasted.story(story_of(&text_items(&pasted)[0])).unwrap();
+    assert_eq!(st.paras[0].style, "Heading");
+    let overs: Vec<_> = st.chars.iter().map(|c| (c.len, c.format.over.size, c.format.over.font_family.clone(), c.format.over.fill.clone())).collect();
+    assert_eq!(overs, [(6, None, None, None), (3, Some(40.0), None, None)]);
 }
