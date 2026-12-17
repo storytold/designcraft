@@ -419,8 +419,9 @@ mod framework {
             }
             separator(ui);
             let end = paragraph_group_measured(app, ui, attrs, para, tr, group);
-            // A group drawn before its width was known that doesn't fit: lay the pass out again without it.
-            if known.is_none() && end > right {
+            // A group drawn before its width was known (or after it grew) that doesn't fit: lay the pass out again
+            // without it.
+            if end > right {
                 ui.ctx().request_discard("the Control panel measured a paragraph group");
                 break;
             }
