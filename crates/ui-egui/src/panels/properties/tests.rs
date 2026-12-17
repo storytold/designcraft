@@ -94,7 +94,9 @@ fn edit_page_shows_the_page_and_sets_its_size_alone() {
     // The Page Size section's heading and its preset select share the name.
     assert!(h.query_all_by_label("Page Size").next().is_some(), "Page Size");
     let _ = h.get_by_label("Margins and Columns");
-    h.get_by_label("Landscape").click();
+    // The Control bar has its own Landscape button for the page; this test is about Properties'.
+    let bar = crate::test_window::panel_rect(&h, "control_bar");
+    h.query_all_by_label("Landscape").find(|n| !bar.contains(n.rect().center())).expect("Properties' Landscape").click();
     h.run_steps(3);
     let doc = &h.state().app.session.active().unwrap().doc;
     let size = |abs: usize| doc.page(abs).map(|p| (p.width, p.height)).unwrap();
