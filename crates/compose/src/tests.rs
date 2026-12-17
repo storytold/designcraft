@@ -6413,6 +6413,44 @@ fn a_cjk_drop_cap_ends_at_the_ink_bottom_of_the_text_beside_it() {
     assert!((top - body(0).0).abs() < 0.01, "ink top {top}, the text's on line 1 {}", body(0).0);
 }
 
+/// The text's ink is measured on its first CJK characters (up to 16) and stands for every line:
+/// line N isn't set until the cap's size is known, so its own characters don't move the cap. With
+/// shallow text first and deep text only later (and the other way round), the cap's ink bottom
+/// sits the sample's depth below line 3's baseline, not at line 3's own ink bottom.
+#[test]
+fn a_cjk_drop_cap_is_fitted_to_the_ink_of_the_first_characters_after_it() {
+    // 나 is drawn as H (no ink below the baseline), 다 as p (ink below it).
+    let map = [('가', 'g'), ('나', 'H'), ('다', 'p'), (' ', ' ')];
+    let font = designcraft_fonts::testing::font_mapping("DC Test Drop Hangul Sample", &map).unwrap();
+    designcraft_fonts::FontDb::global().add_font(font);
+    for (first, later) in [('나', '다'), ('다', '나')] {
+        // 16 characters of `first` (the sample), then `later` to the end.
+        let word = |c: char| c.to_string().repeat(4);
+        let mut words = vec![word(first); 4];
+        words.extend(std::iter::repeat_n(word(later), 60));
+        let text = format!("가{}", words.join(" "));
+        let (mut d, sid, _) = drop_doc(&text, drop_cap(3, 1));
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("DC Test Drop Hangul Sample".into()));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        let (_, bottom) = ink_span(&lines[0].glyphs[0], lines[0].baseline);
+        let depth = |l: usize, c: char| {
+            let line = lines[l];
+            let of_c = |g: &&PlacedGlyph| g.byte > 0 && text.get(g.byte..).is_some_and(|s| s.starts_with(c));
+            line.glyphs.iter().filter(of_c).map(|g| ink_span(g, line.baseline).1 - line.baseline).fold(f64::MIN, f64::max)
+        };
+        let sample = depth(0, first);
+        let line_3 = depth(2, later);
+        assert!(line_3 > f64::MIN, "{first}…{later}: line 3 holds {later}");
+        assert!((sample - line_3).abs() > 1.0, "{first}…{later}: line 3's ink depth {line_3} differs from the sample's {sample}");
+        assert!(
+            (bottom - (lines[2].baseline + sample)).abs() < 0.01,
+            "{first}…{later}: ink bottom {bottom}, the sample's depth below line 3's baseline {}",
+            lines[2].baseline + sample
+        );
+    }
+}
+
 /// A space among a CJK drop cap's characters (가 and a space, two characters) keeps it CJK.
 #[test]
 fn a_space_in_a_cjk_drop_cap_keeps_it_sized_by_its_ink() {

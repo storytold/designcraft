@@ -6967,8 +6967,11 @@ fn split_drop_cap(
     // A CJK drop cap (Hangul, Han, kana) has no cap height: its ink runs above the cap line and
     // below the baseline. It's sized by its ink instead, ink to ink as a Latin cap is (the body's
     // capitals are inked from the cap line down to the baseline): from the ink top of the CJK text
-    // after it down to that text's ink bottom on line `lines`, and raised (or, inked only above
-    // it, lowered) so its ink bottom sits there. Spaces and punctuation (CJK punctuation too)
+    // after it down to that text's ink depth below line `lines`' baseline, and raised (or, inked
+    // only above it, lowered) so its ink bottom sits there. The text's ink is measured on its
+    // first CJK characters (up to 16) and stands for every line: line `lines` isn't set until the
+    // cap's size is known, so a character deeper or shallower than the sample there doesn't move
+    // the cap (body text of one font and size is inked alike). Spaces and punctuation (CJK punctuation too)
     // don't count, neither for whether it's CJK nor for its ink or the text's (a quote or a
     // bracket may reach past it); a letter or a digit that isn't CJK (Latin, fullwidth Ａ or １
     // too) makes it a mixed cap, sized by the cap height.
