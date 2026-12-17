@@ -1,6 +1,6 @@
-//! History panel: one row per undo state, with New Document and Delete in the footer.
+//! History panel: one row per undo state, with step, clear, delete and New Document buttons below.
 
-use egui::{Color32, Sense, Stroke, vec2};
+use egui::{Sense, Stroke, vec2};
 use serde_json::{Value, json};
 
 use crate::DesignApp;
@@ -22,7 +22,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         dim(ui, &t, crate::i18n::tr(&lang, "No document"));
         return;
     };
-    let footer_h = 28.0;
+    let footer_h = 56.0;
     let list_h = (ui.available_height() - footer_h).max(48.0);
     egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(list_h).show(ui, |ui| {
         for state in states {
@@ -34,6 +34,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             let owned = raw.to_string();
             let shown = if kind == "file" { owned } else { crate::i18n::tr(&lang, &owned).to_string() };
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+            response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, shown.clone()));
             if selected {
                 ui.painter().rect_filled(rect, 2.0, t.row_selected);
             } else if response.hovered() {
@@ -65,49 +66,31 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     });
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().line_segment([line.left_center(), line.right_center()], Stroke::new(1.0, t.border));
-    ui.horizontal(|ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(6.0);
-            if footer_button(ui, &t, &lang, "Delete", current > 0, true).clicked()
-                && let Err(error) = app.run("edit.history.delete", json!({}))
+    let (can_back, can_forward, has_doc) = match app.session.active() {
+        Some(st) => (!st.history.undo.is_empty(), !st.history.redo.is_empty(), true),
+        None => (false, false, false),
+    };
+    let steps = [
+        ("Step Backward", can_back, "edit.undo", json!({})),
+        ("Step Forward", can_forward, "edit.redo", json!({})),
+        ("Clear History", can_back || can_forward, "edit.history.clear", json!({})),
+        ("Delete", current > 0, "edit.history.delete", json!({"index": current})),
+        ("New Document", has_doc, "edit.history.newDocument", json!({})),
+    ];
+    ui.horizontal_wrapped(|ui| {
+        for (label, enabled, id, params) in steps {
+            let text = crate::i18n::tr(&lang, label).to_string();
+            let mut button = ui.add_enabled(enabled, egui::Button::new(crate::rtl::widget(ui, &text)).small());
+            button = button.on_hover_text(text);
+            if button.clicked()
+                && let Err(error) = app.run(id, params)
             {
                 app.status_error("History", error);
             }
-            if footer_button(ui, &t, &lang, "New Document", true, false).clicked()
-                && let Err(error) = app.run("edit.history.newDocument", json!({}))
-            {
-                app.status_error("History", error);
-            }
-        });
+        }
     });
 }
 
 fn dim(ui: &mut egui::Ui, t: &Tokens, text: &str) {
     ui.label(egui::RichText::new(text).color(t.text_dim));
-}
-
-/// Footer icon. `trash` paints the trash can; otherwise a page with a plus.
-fn footer_button(ui: &mut egui::Ui, t: &Tokens, lang: &str, tip: &str, enabled: bool, trash: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(26.0, 22.0), if enabled { Sense::click() } else { Sense::hover() });
-    if enabled && response.hovered() {
-        ui.painter().rect_filled(rect, 3.0, t.hover);
-    }
-    let color = if enabled { t.icon } else { t.text_disabled };
-    if trash {
-        crate::icons::paint(ui.painter(), rect.shrink(3.0), "trash", color);
-    } else {
-        page_plus(ui.painter(), rect, color);
-    }
-    let tip = crate::i18n::tr(lang, tip).to_string();
-    response.on_hover_ui(move |ui| {
-        crate::rtl::label(ui, tip);
-    })
-}
-
-fn page_plus(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
-    let page = egui::Rect::from_center_size(rect.center() + vec2(-2.0, 0.0), vec2(10.0, 12.0));
-    painter.rect_stroke(page, 1.0, Stroke::new(1.0, color), egui::StrokeKind::Middle);
-    let center = page.right_bottom() + vec2(-1.0, -1.0);
-    painter.line_segment([center + vec2(-3.5, 0.0), center + vec2(3.5, 0.0)], Stroke::new(1.2, color));
-    painter.line_segment([center + vec2(0.0, -3.5), center + vec2(0.0, 3.5)], Stroke::new(1.2, color));
 }

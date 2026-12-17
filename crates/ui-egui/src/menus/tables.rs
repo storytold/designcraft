@@ -692,8 +692,8 @@ pub fn workspace_open_panel(name: &str) -> Option<&'static str> {
 }
 
 /// Essentials' icon rail beside the Properties · Pages · Layers column, top to bottom, as the
-/// reference's default workspace shows it. Every other panel opens from the Window menu.
-pub const ESSENTIALS_RAIL: &[&[&str]] = &[&["swatches"], &["stroke", "color"], &["characterStyles", "paragraphStyles"]];
+/// reference's default workspace shows it, plus History. Every other panel opens from the Window menu.
+pub const ESSENTIALS_RAIL: &[&[&str]] = &[&["swatches"], &["stroke", "color"], &["characterStyles", "paragraphStyles"], &["history"]];
 
 /// The icon groups each built-in workspace with a Properties column adds below [`ESSENTIALS_RAIL`].
 pub const WORKSPACE_RAILS: &[(&str, &[&[&str]])] = &[

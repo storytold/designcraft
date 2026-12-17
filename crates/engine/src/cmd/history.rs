@@ -17,7 +17,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Go to History State",
             [],
             None,
-            "{index: number}",
+            "{index: integer}",
             has_doc,
             |s, p| go(s, p)
         ),
@@ -26,7 +26,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete History State",
             [],
             None,
-            "{index?: number}",
+            "{index: integer (the state to delete; it and every later state go)}",
             has_doc,
             |s, p| delete_state(s, p)
         ),
@@ -36,7 +36,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Document",
             [],
             None,
-            "{index?: number}",
+            "{index?: integer (default: the current state)}",
             has_doc,
             |s, p| new_document(s, p)
         ),
@@ -124,7 +124,7 @@ fn go(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn delete_state(s: &mut Session, p: &Value) -> Result<Value> {
     let (current, max) = lengths(s)?;
-    let index = optional_index("edit.history.delete", p, current)?;
+    let index = required_index("edit.history.delete", p)?;
     if index == 0 {
         return Err(bad("edit.history.delete", "the first history state stays"));
     }
@@ -173,18 +173,21 @@ fn clear(s: &mut Session) -> Result<Value> {
 fn new_document(s: &mut Session, p: &Value) -> Result<Value> {
     let (current, _) = lengths(s)?;
     let index = optional_index("edit.history.newDocument", p, current)?;
-    let (doc, selection) = {
+    let (doc, selection, fonts) = {
         let st = s.doc()?;
-        snapshot(st, index).ok_or_else(|| bad("edit.history.newDocument", "history state is out of range"))?
+        let (mut doc, selection) = snapshot(st, index).ok_or_else(|| bad("edit.history.newDocument", "history state is out of range"))?;
+        super::file::keep_font_scope(&st.doc, &mut doc);
+        (doc, selection, st.fonts.clone())
     };
     s.untitled += 1;
     let mut inner = (*doc).clone();
     inner.title = format!("Untitled-{}", s.untitled);
     let mut state = DocState::new(inner, None);
     state.selection = selection;
+    state.fonts = fonts;
     state.saved_doc = Arc::new((*state.doc).clone());
     let i = s.add_document(state);
-    Ok(json!({"index": i}))
+    Ok(json!({"documentIndex": i}))
 }
 
 fn states(s: &Session) -> Result<Value> {
@@ -427,7 +430,7 @@ mod tests {
         frame(&mut s);
         let untitled = s.untitled;
         let made = s.execute("edit.history.newDocument", &json!({"index": 1})).unwrap();
-        assert_eq!(made["index"], 1);
+        assert_eq!(made["documentIndex"], 1);
         assert_eq!(s.active_index(), Some(1));
         assert_eq!(s.untitled, untitled + 1);
         let new_doc = &s.documents()[1];
@@ -493,6 +496,7 @@ mod tests {
             ("edit.history.go", json!({"index": 1.5})),
             ("edit.history.go", json!({"index": u64::MAX})),
             ("edit.history.go", json!({})),
+            ("edit.history.delete", json!({})),
             ("edit.history.delete", json!({"index": -1})),
             ("edit.history.delete", json!({"index": 1.5})),
         ] {
@@ -500,5 +504,37 @@ mod tests {
         }
         assert_eq!(s.doc().unwrap().history.undo.len(), 1);
         assert_eq!(items(&s), 1);
+    }
+
+    #[test]
+    fn delete_of_the_current_state_when_it_is_the_last_removes_only_it() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        frame(&mut s);
+        frame(&mut s);
+        frame(&mut s);
+        s.execute("edit.history.go", &json!({"index": 2})).unwrap();
+        s.execute("edit.history.delete", &json!({"index": 2})).unwrap();
+        let v = states(&mut s);
+        assert_eq!(labels(&v), ["New", "Create Frame"]);
+        assert_eq!(v["current"], 1);
+        assert_eq!(items(&s), 1);
+    }
+
+    #[test]
+    fn new_document_from_a_future_state_and_redo_rows_keep_their_order() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        frame(&mut s);
+        frame(&mut s);
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        let v = states(&mut s);
+        assert_eq!(v["current"], 0);
+        assert_eq!(v["states"][1]["future"], true);
+        assert_eq!(v["states"][2]["future"], true);
+        s.execute("edit.history.newDocument", &json!({"index": 2})).unwrap();
+        assert_eq!(s.documents()[1].doc.spreads[0].items.len(), 2);
+        assert_eq!(s.documents()[0].doc.spreads[0].items.len(), 0);
     }
 }
