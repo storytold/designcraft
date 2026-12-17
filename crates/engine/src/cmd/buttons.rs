@@ -186,6 +186,74 @@ mod tests {
         assert!(s.execute("button.list", &json!({})).unwrap().as_array().unwrap().is_empty());
     }
 
+    /// Viewers fill every field of one name together, so a copy that kept its name was linked to the original in
+    /// the exported PDF.
+    #[test]
+    fn copies_of_a_form_field_get_names_of_their_own() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [72, 72, 200, 120]})).unwrap()["id"].clone();
+        s.execute("form.set", &json!({"ids": [id], "kind": "textField", "name": "Email"})).unwrap();
+        s.execute("selection.set", &json!({"ids": [id]})).unwrap();
+        s.execute("edit.duplicate", &json!({})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        s.execute("edit.paste", &json!({})).unwrap();
+        s.execute("edit.stepAndRepeat", &json!({"count": 2, "dx": 150, "dy": 0})).unwrap();
+        let names: Vec<String> =
+            s.execute("form.list", &json!({})).unwrap().as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names.len(), 5);
+        assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), names.len(), "{names:?}");
+        assert!(names.contains(&"Email".to_string()), "the original keeps its name: {names:?}");
+    }
+
+    /// Fields linked on purpose by one name are copied as a linked pair: the copies share one new name.
+    #[test]
+    fn copies_of_fields_that_share_a_name_share_a_new_name() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 200, 120]})).unwrap()["id"].clone();
+        let b = s.execute("frame.create", &json!({"rect": [72, 150, 200, 198]})).unwrap()["id"].clone();
+        for id in [&a, &b] {
+            s.execute("form.set", &json!({"ids": [id], "kind": "textField", "name": "Email"})).unwrap();
+        }
+        s.execute("selection.set", &json!({"ids": [a, b]})).unwrap();
+        s.execute("edit.duplicate", &json!({})).unwrap();
+        let mut names: Vec<String> =
+            s.execute("form.list", &json!({})).unwrap().as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect();
+        names.sort();
+        assert_eq!(names, ["Email", "Email", "Email 2", "Email 2"]);
+    }
+
+    #[test]
+    fn duplicate_layer_renames_copied_form_fields() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [72, 72, 200, 120]})).unwrap()["id"].clone();
+        s.execute("form.set", &json!({"ids": [id], "kind": "textField", "name": "Email"})).unwrap();
+        let layer_id = s.doc().unwrap().doc.default_layer().0;
+        s.execute("layer.duplicate", &json!({"id": layer_id})).unwrap();
+        let mut names: Vec<String> =
+            s.execute("form.list", &json!({})).unwrap().as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect();
+        names.sort();
+        assert_eq!(names, ["Email", "Email 2"]);
+    }
+
+    #[test]
+    fn a_copied_field_name_counts_on_from_its_number() {
+        let taken: std::collections::HashSet<String> = ["text_1", "text_2", "Name"].map(String::from).into();
+        assert_eq!(super::super::object::unique_field_name("text_1", &taken), "text_3");
+        assert_eq!(super::super::object::unique_field_name("Name", &taken), "Name 2");
+        assert_eq!(super::super::object::unique_field_name("Fresh", &taken), "Fresh");
+    }
+
+    #[test]
+    fn a_copied_field_name_at_the_counter_limit_still_gets_a_free_name() {
+        let name = "text_18446744073709551615";
+        let taken: std::collections::HashSet<String> = [name].map(String::from).into();
+        let new = super::super::object::unique_field_name(name, &taken);
+        assert!(!taken.contains(&new));
+    }
+
     #[test]
     fn buttons_refuse_non_web_schemes() {
         let mut s = Session::new();

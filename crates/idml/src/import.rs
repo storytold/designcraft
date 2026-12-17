@@ -148,6 +148,9 @@ pub fn import_idml_linked(
     if let Some(m) = package.metadata {
         im.created = xmp_date(&m, "xmp:CreateDate");
         im.modified = xmp_date(&m, "xmp:ModifyDate");
+        im.indesign_creator = craft_idml::value::xmp_value(&m, "xmp:CreatorTool")
+            .or_else(|| craft_idml::value::xmp_value(&m, "xap:CreatorTool"))
+            .is_some_and(|v| v.contains("InDesign"));
     }
     im.run(&root, &top)?;
     if im.repaired_tab_lists > 0 {
@@ -308,7 +311,7 @@ struct Importer<'r> {
     /// Destination Self → element name, for the kinds this importer does not read.
     other_dests: HashMap<String, String>,
     /// Each `Hyperlink`: its name, its source's Self and its destination's Self.
-    links: Vec<(String, String, String)>,
+    links: Vec<(String, String, String, bool)>,
     /// Cross-reference format Self → name.
     xref_format_names: HashMap<String, String>,
     xref_formats: Vec<designcraft_doc::XrefFormat>,
@@ -323,9 +326,12 @@ struct Importer<'r> {
     /// Creation and modification times (Unix seconds) from the package metadata.
     created: Option<i64>,
     modified: Option<i64>,
+    /// Whether `META-INF/metadata.xml` names InDesign as `CreatorTool`.
+    indesign_creator: bool,
     /// Tab lists [`TabStop::sanitized_list`] had to repair (an import warning).
     repaired_tab_lists: usize,
-    toc: Option<designcraft_doc::Toc>,
+    tocs: Vec<designcraft_doc::Toc>,
+    toc_styles: Vec<designcraft_doc::TocStyle>,
 }
 
 impl<'r> Importer<'r> {
@@ -419,8 +425,10 @@ impl<'r> Importer<'r> {
             xref_page_vars: HashSet::new(),
             created: None,
             modified: None,
+            indesign_creator: false,
             repaired_tab_lists: 0,
-            toc: None,
+            tocs: Vec::new(),
+            toc_styles: Vec::new(),
         }
     }
 
@@ -438,6 +446,9 @@ impl<'r> Importer<'r> {
                 TopKind::TransparencyPreference => {
                     if let Some(v) = e.get("BlendingSpace") {
                         self.settings.blend_space = if v == "RGB" { designcraft_doc::BlendSpace::Rgb } else { designcraft_doc::BlendSpace::Cmyk };
+                    }
+                    if let Some(a) = e.num("GlobalLightAngle") {
+                        self.settings.global_light = a;
                     }
                 }
                 TopKind::TextPreference => {
@@ -659,7 +670,7 @@ impl<'r> Importer<'r> {
             let story = self.story_from_model(id, source, ParaFormat::default());
             self.stories.insert(id, story);
         }
-        self.toc = self.toc_of(top);
+        (self.toc_styles, self.tocs) = self.tocs_of(top);
         self.place_index_xrefs();
         // Cross-references point at their hyperlink's destination.
         for h in top_els_of(top, TopKind::Hyperlink) {
@@ -773,7 +784,7 @@ impl<'r> Importer<'r> {
                 TopKind::Hyperlink => {
                     if let (Some(src), Some(dest)) = (attr_or_prop(&e, "Source"), attr_or_prop(&e, "Destination")) {
                         let name = e.get("Name").unwrap_or("").trim().to_string();
-                        self.links.push((name, src, dest));
+                        self.links.push((name, src, dest, xsd_true(e.get("Visible"))));
                     }
                 }
                 // A destination kind this importer does not read (an external page, say): kept
@@ -822,7 +833,7 @@ impl<'r> Importer<'r> {
     fn hyperlink_list(&mut self) -> Vec<designcraft_doc::Hyperlink> {
         use designcraft_doc::{HyperlinkDest as D, HyperlinkSource as S};
         let mut out: Vec<designcraft_doc::Hyperlink> = Vec::new();
-        for (name, src, dest) in std::mem::take(&mut self.links) {
+        for (name, src, dest, visible) in std::mem::take(&mut self.links) {
             // A cross-reference's source is its own kind and is joined to its anchor elsewhere.
             if self.xref_srcs.contains_key(&src) {
                 continue;
@@ -884,7 +895,7 @@ impl<'r> Importer<'r> {
                 },
             };
             let name = if name.is_empty() { dest.label() } else { name };
-            out.push(designcraft_doc::Hyperlink { id: self.alloc(), name, source, dest });
+            out.push(designcraft_doc::Hyperlink { id: self.alloc(), name, source, dest, visible });
         }
         out
     }
@@ -923,7 +934,8 @@ impl<'r> Importer<'r> {
             bookmarks: vec![],
             user_words: vec![],
             hyphenation_exceptions: vec![],
-            toc: self.toc.take(),
+            tocs: std::mem::take(&mut self.tocs),
+            toc_styles: std::mem::take(&mut self.toc_styles),
             text_variables: self.text_vars.take().unwrap_or_else(designcraft_doc::vars::defaults),
             footnote_options: std::mem::take(&mut self.footnote_options),
             xref_formats: std::mem::take(&mut self.xref_formats),
@@ -957,4 +969,9 @@ impl<'r> Importer<'r> {
         d.drop_generated_xref_text();
         Ok((d, std::mem::take(&mut self.warnings)))
     }
+}
+
+/// `xsd:boolean` writes true as `true` or `1`, with whitespace around it collapsed.
+pub(crate) fn xsd_true(v: Option<&str>) -> bool {
+    matches!(v.map(str::trim), Some("true" | "1"))
 }

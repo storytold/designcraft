@@ -15,6 +15,7 @@ pub mod breaker;
 mod cache;
 pub mod grep;
 mod grid;
+pub mod hidden;
 pub mod hyphen;
 pub mod kenten;
 mod mojikumi;
@@ -43,8 +44,9 @@ use designcraft_doc::{
     Align, Content, Document, FirstBaseline, GridAlign, Item, ItemId, ListAlign, ListCounter, ParaProps, SpanColumns, StartParagraph, Story, StoryId,
     TabAlign, TextFrameOptions, VerticalJustification, WrapMode, WrapSide, story,
 };
-use designcraft_fonts::{FontDb, ScopedFonts};
+use designcraft_fonts::{FontDb, ScopedFonts, joins_next, joins_prev};
 use designcraft_geom::{Affine, Point, Rect};
+use unicode_script::UnicodeScript;
 
 use crate::breaker::{Break, Spacing};
 pub use crate::cache::{Cache, ShownOn};
@@ -174,6 +176,9 @@ pub struct PlacedGlyph {
     /// It carries the first character's offset and no length, so anything selecting glyphs by
     /// byte range has to leave it out or it reaches text outside the range.
     pub list_label: bool,
+    /// The stand-in of one character of hidden conditional text or a tracked deletion (see
+    /// [`shape::Glyph::hidden_text`]); a typed U+2060 is not one.
+    pub hidden_text: bool,
 }
 
 impl PlacedGlyph {
@@ -255,6 +260,12 @@ pub struct Line {
     /// The drop cap a paragraph's first line starts with (its first glyphs, set down to a later
     /// line's baseline).
     pub drop_cap: Option<DropCapBox>,
+    /// Centred or right-aligned but too wide for its measure, so it starts at the measure's start
+    /// and runs out past the end instead of past the start.
+    pub pinned_to_start: bool,
+    /// How far the line's text is moved in for a drop cap beside it, the drop cap's own line
+    /// included; 0 for every other line.
+    pub cap_indent: f64,
 }
 
 /// Where a drop cap sits (frame inner space).
@@ -935,11 +946,7 @@ pub fn exclusion(doc: &Document, other: &Item, xf: Affine, inv: Affine, left_pag
 pub fn graphic_exclusion(doc: &Document, it: &Item, xf: Affine, inv: Affine, left_page: bool) -> Option<Exclusion> {
     let g = it.graphic()?;
     let shown = g.shown_bounds(it.inner_bounds())?;
-    // A custom boundary of a graphic is in the graphic's own space (InDesign stores it there).
-    let mut wrap = std::borrow::Cow::Borrowed(&g.wrap);
-    if let Some(path) = &g.wrap.path {
-        wrap.to_mut().path = Some(path.transformed(g.xf));
-    }
+    let wrap = graphic_wrap_in_frame(g);
     let e = wrap_exclusion(&wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &wrap)), xf, inv, left_page);
     Some(nothing_visible_wraps_nothing(doc, it, &wrap, e))
 }
@@ -953,7 +960,7 @@ pub fn wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Vec<Point>
     let xf = parent * it.xf;
     let group = it.shape == designcraft_doc::Shape::Group;
     let b = if group { group_has_bounds(it, 0).then(|| parent.transform_rect_bbox(it.bounds())) } else { it.path.transformed(xf).bounds() };
-    wrap_boundary_rings(doc, it, &it.wrap, b, || (!group).then(|| contour_path(doc, it, &it.wrap)), xf)
+    ring_points(wrap_boundary_rings(doc, it, &it.wrap, b, || (!group).then(|| contour_path(doc, it, &it.wrap)), xf))
 }
 
 /// Visual text-wrap boundary polylines for the graphic placed in `it` in spread space (empty when
@@ -965,7 +972,67 @@ pub fn graphic_wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Ve
     }
     let Some(shown) = g.shown_bounds(it.inner_bounds()) else { return Vec::new() };
     let xf = parent * it.xf;
-    wrap_boundary_rings(doc, it, &g.wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &g.wrap)), xf)
+    let wrap = graphic_wrap_in_frame(g);
+    ring_points(wrap_boundary_rings(doc, it, &wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &wrap)), xf))
+}
+
+/// The wrap of graphic `g`, its custom boundary moved from the graphic's own space (InDesign
+/// stores it there) into the frame's inner space.
+fn graphic_wrap_in_frame(g: &designcraft_doc::Graphic) -> std::borrow::Cow<'_, designcraft_doc::TextWrap> {
+    let mut wrap = std::borrow::Cow::Borrowed(&g.wrap);
+    if let Some(path) = &g.wrap.path {
+        wrap.to_mut().path = Some(Box::new(path.transformed(g.xf)));
+    }
+    wrap
+}
+
+/// The outline a text wrap of `it` follows, as a path to edit in the wrap's own space: the item's
+/// inner space, or the placed graphic's for `content` (the graphic's wrap). That is the custom
+/// boundary when the wrap has one, else the outline it resolves to with its offsets, as corner
+/// points within a quarter point of it on the spread. None when that wrap is off or has no
+/// outline. `parent` maps `it`'s parent space to the spread, as for [`wrap_outline`].
+pub fn wrap_edit_path(doc: &Document, it: &Item, parent: Affine, content: bool) -> Option<designcraft_geom::PathData> {
+    use designcraft_geom::{PathData, SubPath};
+    let wrap = it.wrap_of(content);
+    if wrap.mode == WrapMode::None {
+        return None;
+    }
+    if let Some(p) = &wrap.path {
+        return Some(PathData::clone(p));
+    }
+    // Resolved on the spread, where composition applies the offsets and takes the bounding box,
+    // then carried into the wrap's space, which the custom boundary maps out of the same way.
+    let xf = parent * it.xf;
+    let (b, to_wrap) = if content {
+        let g = it.graphic()?;
+        (g.shown_bounds(it.inner_bounds()).map(|r| xf.transform_rect_bbox(r)), (xf * g.xf).inverse())
+    } else if it.is_group() {
+        return None;
+    } else {
+        (it.path.transformed(xf).bounds(), xf.inverse())
+    };
+    let rings = wrap_boundary_rings(doc, it, wrap, b, || Some(contour_path(doc, it, wrap)), xf);
+    let subpaths: Vec<SubPath> = rings
+        .into_iter()
+        .filter_map(|r| {
+            let mut pts = r.points;
+            if r.closed && pts.len() > 1 && pts.first().zip(pts.last()).is_some_and(|(a, b)| (*a - *b).hypot() < 1e-9) {
+                pts.pop();
+            }
+            let mut simple = designcraft_geom::freehand::simplify(&pts, 0.25);
+            if r.closed && simple.len() < 3 {
+                simple = pts;
+            }
+            let pts: Vec<Point> = simple.into_iter().map(|p| to_wrap * p).collect();
+            (pts.len() >= if r.closed { 3 } else { 2 } && pts.iter().all(|p| p.x.is_finite() && p.y.is_finite()))
+                .then(|| SubPath::polyline(&pts, r.closed))
+        })
+        .collect();
+    (!subpaths.is_empty()).then(|| PathData::new(subpaths))
+}
+
+fn ring_points(rings: Vec<designcraft_geom::offset::Polyline>) -> Vec<Vec<Point>> {
+    rings.into_iter().map(|r| r.points).collect()
 }
 
 fn wrap_boundary_rings(
@@ -975,14 +1042,14 @@ fn wrap_boundary_rings(
     b: Option<Rect>,
     outline: impl FnOnce() -> Option<Outline>,
     xf: Affine,
-) -> Vec<Vec<Point>> {
+) -> Vec<designcraft_geom::offset::Polyline> {
     if is_empty_alpha_wrap(doc, it, wrap) {
         return Vec::new();
     }
     // A custom boundary already includes the offsets.
     if let Some(p) = &wrap.path {
         return match resolve_custom_path(p, xf, wrap.mode) {
-            ResolvedContour::Rings(rings) => rings.into_iter().map(|r| r.points).collect(),
+            ResolvedContour::Rings(rings) => rings,
             ResolvedContour::FallbackBox(fb) => rect_ring(fb),
         };
     }
@@ -996,7 +1063,7 @@ fn wrap_boundary_rings(
         && let Some(src) = outline()
     {
         return match resolve_contour(b, &src, xf, wrap.offsets) {
-            ResolvedContour::Rings(rings) => rings.into_iter().map(|r| r.points).collect(),
+            ResolvedContour::Rings(rings) => rings,
             ResolvedContour::FallbackBox(fb) => rect_ring(fb),
         };
     }
@@ -1046,23 +1113,19 @@ fn contour_offset_rings(src: &Outline, xf: Affine, offset: f64) -> Option<Vec<de
     designcraft_geom::offset::outline_parts(&path, &clips, offset.max(0.0))
 }
 
-fn rect_ring(r: Rect) -> Vec<Vec<Point>> {
+fn rect_ring(r: Rect) -> Vec<designcraft_geom::offset::Polyline> {
     if !r.is_finite() || r.x0 > r.x1 || r.y0 > r.y1 || (r.x0 == r.x1 && r.y0 == r.y1) {
         return Vec::new();
     }
-    vec![vec![Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1), Point::new(r.x0, r.y0)]]
+    let points = vec![Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1), Point::new(r.x0, r.y0)];
+    vec![designcraft_geom::offset::Polyline { points, closed: true }]
 }
 
-/// An Alpha Channel contour around an image with no pixel more opaque than the threshold leaves
-/// the text alone (the exclusion's mode becomes None).
+/// An Alpha Channel or Detect Edges contour around an image with no pixel past the threshold
+/// leaves the text alone (the exclusion's mode becomes None).
 fn is_empty_alpha_wrap(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap) -> bool {
-    wrap.mode == WrapMode::Contour
-        && wrap.contour == designcraft_doc::ContourType::AlphaChannel
-        && wrap.path.is_none()
-        && it
-            .graphic()
-            .and_then(|g| doc.alpha_outline(g.asset, wrap.alpha_threshold))
-            .is_some_and(|o| o.width > 0 && o.height > 0 && o.outer.subpaths.is_empty())
+    wrap.path.is_none()
+        && it.graphic().and_then(|g| doc.wrap_outline(g.asset, wrap)).is_some_and(|o| o.width > 0 && o.height > 0 && o.outer.subpaths.is_empty())
 }
 
 fn nothing_visible_wraps_nothing(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap, mut e: Exclusion) -> Exclusion {
@@ -1204,15 +1267,14 @@ impl Outline {
 
 /// The outline a contour wrap of `kind` around frame `it` follows. Bounding Box follows the part
 /// of the placed graphic the frame shows; Same As Clipping follows the graphic's clipping path
-/// when it has one; Alpha Channel follows the image's traced outline when the engine has traced
-/// one, within the graphic's clipping path too; detected edges and image paths follow the frame's
-/// path (as other frames do).
+/// when it has one; Alpha Channel, Detect Edges and Image Path follow the outline the engine
+/// read from the image when it has read one, within the graphic's clipping path too; otherwise
+/// the frame's path (as other frames do).
 fn contour_path(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap) -> Outline {
     let frame = designcraft_geom::corners::apply(&it.path, &it.corners);
     let kind = wrap.contour;
-    if kind == designcraft_doc::ContourType::AlphaChannel
-        && let Some(g) = it.graphic()
-        && let Some(o) = doc.alpha_outline(g.asset, wrap.alpha_threshold)
+    if let Some(g) = it.graphic()
+        && let Some(o) = doc.wrap_outline(g.asset, wrap)
         && o.width > 0
         && o.height > 0
     {
@@ -2273,6 +2335,8 @@ struct ParagraphLines<'a> {
     sub_objects: &'a HashMap<usize, shape::ObjectSpec>,
     spanning: bool,
     at_top: bool,
+    /// The start option a break character that ends the paragraph before it asks for.
+    after_break: Option<StartParagraph>,
     paragraph_count: usize,
     info: &'a [ParaInfo],
     label_aligned: usize,
@@ -2906,6 +2970,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
         sub_objects,
         spanning,
         at_top,
+        after_break,
         paragraph_count: np,
         info,
         label_aligned,
@@ -3148,6 +3213,13 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 LineFit::NextColumn => {
                     g0 = s;
                     advance_placement_column(cur, spanning, cols);
+                    // The first line didn't fit where the start option put the paragraph: it still
+                    // has to start on a page of the asked parity, not on whatever frame comes next.
+                    if line_no == 0 {
+                        for start in after_break.into_iter().chain([para_props.start_paragraph]) {
+                            cur.start_at_top(start, frames, doc);
+                        }
+                    }
                     col_first_line = line_no;
                     moved = true;
                     break;
@@ -3169,7 +3241,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             // An overfull centred line hangs left of its slot only at the column's edge, not onto a drop cap or wrap.
             let beside = beside_cap.filter(|dc| line_no < dc.lines && col_first_line == 0).map(|dc| dc.indent());
             let hang_left = beside.is_none() && x0 <= col.x0;
-            let (mut placed, end_x, ratio) =
+            let (mut placed, end_x, ratio, pinned_to_start) =
                 layout_line(glyphs, s, e, b.hyphen, lx0, lx1, col.x0, pp, spacing, ends_para, forced_mid, f.left_page, hang_left, bidi_info);
             let end_x = if line_no == 0 && s == 0 { align_label(&mut placed, label_aligned, label_tab, list_align, end_x) } else { end_x };
             // Warichu runs before ruby so a reading is placed over the stacked note, and before
@@ -3188,7 +3260,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                     end: dc.end,
                     baseline: baseline + dc.drop,
                     // From its line's top, or its own top when it rises above that line.
-                    rect: Rect::new(at, (baseline - asc).min(baseline + dc.drop - dc.cap), at + dc.width, baseline + dc.drop + desc),
+                    rect: Rect::new(at, (baseline - asc).min(baseline + dc.drop - dc.cap), at + dc.width, baseline + dc.drop + desc.max(dc.below)),
                 });
             }
             ruby::annotate(db, styles_tab, &story.text, &mut placed, doc.settings.glyph_fallback, f.vertical);
@@ -3233,6 +3305,8 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 hj: hj_severity(ratio, pp.word_space_min, pp.word_space_max),
                 keep_violation: false,
                 drop_cap: drop_box,
+                pinned_to_start,
+                cap_indent: beside.unwrap_or(0.0),
             });
             let placed_notes = !line_notes.is_empty();
             for k in line_notes {
@@ -4325,6 +4399,7 @@ fn compose_run(
                 sub_objects: &sub_objects,
                 spanning,
                 at_top,
+                after_break,
                 paragraph_count: np,
                 info: &info,
                 label_aligned,
@@ -6183,7 +6258,32 @@ fn word_space_ratio(line: &[Glyph], add: &[f64], spaces: &[usize]) -> f64 {
     if ratio_n > 0 { ratio_sum / ratio_n as f64 } else { 1.0 }
 }
 
-/// Position glyphs `s..e` within `[x0, x1]`; returns (glyphs, end x, word-space ratio).
+/// Alignment for an unjustified line in `align`, preserving tab stops when `has_tab` is set.
+fn last_line_align(align: Align, has_tab: bool, direction: designcraft_doc::TextDirection) -> Align {
+    match align {
+        Align::LeftJustified => Align::Left,
+        Align::CenterJustified => Align::Center,
+        Align::RightJustified => Align::Right,
+        Align::FullyJustified if !has_tab && direction == designcraft_doc::TextDirection::RightToLeft => Align::Right,
+        Align::FullyJustified => Align::Left,
+        a => a,
+    }
+}
+
+/// Where a squeezed last line of `width` sits in a measure that may still be too narrow: the
+/// offset from the measure's start and whether it is set from that start though its alignment
+/// would put it elsewhere. A centred line hangs out on both sides like one with nothing to
+/// squeeze; a right-aligned one, or a centred one that can't hang left, starts at the measure's
+/// start.
+fn squeezed_placement(measure: f64, width: f64, last_align: Align, hang_left: bool) -> (f64, bool) {
+    if last_align == Align::Center && hang_left {
+        return (((measure - width) / 2.0).min(0.0), false);
+    }
+    (0.0, width > measure && matches!(last_align, Align::Center | Align::Right))
+}
+
+/// Position glyphs `s..e` within `[x0, x1]`; returns (glyphs, end x, word-space ratio, whether the
+/// line is set from the start of its measure though its alignment would put it elsewhere).
 ///
 /// Justified lines distribute the difference to the measure in priority order: word spaces up to
 /// their limit, then letter spacing, then glyph scaling, and anything left over to the word spaces
@@ -6204,7 +6304,7 @@ fn layout_line(
     left_page: bool,
     hang_left: bool,
     bidi_info: &unicode_bidi::BidiInfo<'_>,
-) -> (Vec<PlacedGlyph>, f64, f64) {
+) -> (Vec<PlacedGlyph>, f64, f64, bool) {
     let mut line: Vec<Glyph> = glyphs[s..e.max(s)].to_vec();
     mojikumi::edges(&mut line);
     let reference = line.iter().max_by(|a, b| a.size.total_cmp(&b.size)).cloned();
@@ -6253,8 +6353,12 @@ fn layout_line(
     let spaces: Vec<usize> = line.iter().enumerate().skip(seg).filter(|(_, g)| g.is_justify_space() && !g.locked_advance).map(|(i, _)| i).collect();
     let align = page_alignment(pp.align, left_page);
     let justify_this = align.is_justified() && (!last || align == Align::FullyJustified || forced_mid) && seg_justifies;
-    // How a line that isn't justified aligns.
-    let last_align = unjustified_alignment(align);
+    // How a line that isn't justified aligns: a justified paragraph's last line by its last-line
+    // alignment. Justify All Lines has no last-line alignment of its own (its last line is
+    // justified too), so a line it leaves unjustified starts at the right edge in a right-to-left
+    // paragraph without a tab, and at the left edge otherwise (a line with a tab keeps its tab
+    // stops, in either direction).
+    let last_align = last_line_align(align, last_tab.is_some(), pp.direction);
     // A justified paragraph's last line may have been composed with shrunk spaces: shrink it too.
     let squeeze_last = !justify_this
         && seg_justifies
@@ -6264,6 +6368,7 @@ fn layout_line(
     let mut add = vec![0.0; line.len()];
     let mut scale = vec![1.0; line.len()];
     let mut offset = 0.0;
+    let mut pinned = false;
     // Kashidas: in justified Arabic, the joins of words take the extra length first.
     let kashidas = if justify_this { allocate_kashidas(&line, &mut add, pp, seg, &mut extra) } else { Vec::new() };
     if (justify_this || squeeze_last) && (extra >= 0.0 || !sp.push_out_only()) {
@@ -6274,11 +6379,9 @@ fn layout_line(
         let (seg_line, seg_add, seg_scale) =
             (line.get(seg..).unwrap_or(&[]), add.get_mut(seg..).unwrap_or(&mut []), scale.get_mut(seg..).unwrap_or(&mut []));
         distribute(seg_line, &rebased, extra, sp, seg_add, seg_scale);
-        // A squeezed centred line still wider than the measure is centred on it too, hanging out
-        // on both sides like one with nothing to squeeze.
-        if squeeze_last && last_align == Align::Center && hang_left {
+        if squeeze_last {
             let width: f64 = line.iter().zip(&add).zip(&scale).map(|((g, a), k)| g.adv * k + a).sum();
-            offset = ((measure - width) / 2.0).min(0.0);
+            (offset, pinned) = squeezed_placement(measure, width, last_align, hang_left);
         }
     } else if justify_this && spaces.is_empty() && line.len() > seg + 1 && !last && extra < 0.0 {
         // An overfull single word shrinks only as far as the minimum letter spacing and glyph scaling allow.
@@ -6324,6 +6427,7 @@ fn layout_line(
         // centres it, hanging out on both sides.
         if offset < 0.0 && !(last_align == Align::Center && hang_left) {
             offset = 0.0;
+            pinned = true;
         }
     }
     let ratio = word_space_ratio(&line, &add, &spaces);
@@ -6367,7 +6471,7 @@ fn layout_line(
         }
     }
     append_kashidas(&line, &mut out, kashidas);
-    (out, x, ratio)
+    (out, x, ratio, pinned)
 }
 
 /// Whether the paragraph's lines run right to left: a World-Ready right-to-left paragraph. A
@@ -6393,21 +6497,6 @@ fn paragraph_bidi(glyphs: &mut [Glyph], source: &str, pp: &designcraft_doc::Para
     let text = bidi::paragraph_text(glyphs, source, pp.is_world_ready());
     bidi::resolve_mirroring(glyphs, &unicode_bidi::BidiInfo::new(&text, Some(bidi_level(pp))));
     text
-}
-
-/// Arabic letters that join the following letter (dual-joining).
-fn joins_next(c: char) -> bool {
-    matches!(c as u32,
-        0x0626 | 0x0628 | 0x062A..=0x062E | 0x0633..=0x063F | 0x0641..=0x0647 | 0x0649 | 0x064A | 0x066E | 0x066F
-        | 0x0678..=0x0687 | 0x069A..=0x06BF | 0x06C1 | 0x06CC | 0x06CE | 0x06D0 | 0x06D1 | 0x06FA..=0x06FC)
-}
-
-/// Arabic letters that join the preceding one (dual- or right-joining).
-fn joins_prev(c: char) -> bool {
-    joins_next(c)
-        || matches!(c as u32,
-            0x0622..=0x0625 | 0x0627 | 0x0629 | 0x062F..=0x0632 | 0x0648 | 0x0671..=0x0673 | 0x0675..=0x0677 | 0x0688..=0x0699
-            | 0x06C0 | 0x06C3..=0x06CB | 0x06CD | 0x06CF | 0x06D2 | 0x06D3)
 }
 
 /// Arabic combining marks, which sit on a letter and never take part in a join.
@@ -6555,6 +6644,7 @@ fn tab_leader(tab: &Glyph, leader: &str, x: f64, w: f64, origin: f64, out: &mut 
                 // starting at the first text character swept the leader positions into its
                 // rectangle (noted in review).
                 list_label: tab.list_label,
+                hidden_text: false,
                 rendered_char: '\t',
                 face: tab.face,
                 gid,
@@ -6717,7 +6807,8 @@ fn place(g: &Glyph, x: f64) -> PlacedGlyph {
         || g.ch == shape::SOFT_HYPHEN
         || g.ch == shape::HIDDEN);
     PlacedGlyph {
-        rendered_char: g.rendered_char,
+        // Hidden conditional text keeps its characters' bytes; its stand-in says it is hidden.
+        rendered_char: if g.ch == shape::HIDDEN { shape::HIDDEN } else { g.rendered_char },
         face: g.face,
         gid: g.gid,
         x: x + g.dx,
@@ -6731,6 +6822,7 @@ fn place(g: &Glyph, x: f64) -> PlacedGlyph {
         generated_text: g.generated_text.clone(),
         visible,
         list_label: g.list_label,
+        hidden_text: g.hidden_text,
         upright: g.upright,
         tcy: g.tcy,
         rtl: false,
@@ -6768,22 +6860,39 @@ fn drop_cap_end(text: &str, prange: Range<usize>, pp: &ParaProps, vertical: bool
     prange.start + para.grapheme_indices(true).map(|(i, _)| i).find(|i| *i >= end).unwrap_or(para.len())
 }
 
-/// A paragraph's drop cap: its first glyphs, enlarged to reach down `lines` lines.
+/// A paragraph's drop cap: its first glyphs, enlarged to reach down a number of lines.
 struct DropCap {
     glyphs: Vec<Glyph>,
     /// Story byte it ends at.
     end: usize,
+    /// The lines set beside it: as many as it drops, more when its marks hang into the lines below.
     lines: usize,
     /// Its advance.
     width: f64,
     /// How far its origin sits left of the indent: its first letter's left side bearing with
     /// Align Left Edge, else 0.
     lsb: f64,
-    /// Its baseline below the first line's: `lines − 1` leadings of the text after it (grid steps
-    /// on a baseline grid), wherever line `lines` is set.
+    /// Its baseline below the first line's: one leading of the text after it (a grid step on a
+    /// baseline grid) less than the lines it drops, wherever its last line is set.
     drop: f64,
     /// Its cap height as set (how far its top sits above its baseline).
     cap: f64,
+    /// How far its marks reach below its baseline; 0 without marks there.
+    below: f64,
+}
+
+/// Measure the top of the horizontal stroke at the glyph's centre so that serifs don't count.
+fn drop_cap_stroke_top(outline: &designcraft_geom::kurbo::BezPath) -> Option<f64> {
+    use designcraft_geom::kurbo::{Line, ParamCurve as _};
+
+    let ink = designcraft_geom::Shape::bounding_box(outline);
+    let x = (ink.x0 + ink.x1) / 2.0;
+    let column = Line::new((x, ink.y0 - 1.0), (x, ink.y1 + 1.0));
+    outline
+        .segments()
+        .flat_map(|seg| seg.intersect_line(column).into_iter().map(move |hit| seg.eval(hit.segment_t).y))
+        .filter(|y| y.is_finite())
+        .min_by(f64::total_cmp)
 }
 
 /// Take the drop cap (the glyphs before byte `end`) off the front of a paragraph's glyphs and scale
@@ -6792,7 +6901,8 @@ struct DropCap {
 /// size. As in InDesign, a cap set larger (or smaller) is scaled by its size over that text's,
 /// keeping its baseline, so it rises above the first line (or falls short of it). A one-line drop cap keeps its own
 /// size when that is smaller. On a baseline grid of increment `grid`, lines are that many grid
-/// steps apart. With `align_left` its ink starts at the indent (see [`DropCap::lsb`]). Tabs inside
+/// steps apart. With `align_left` its first letter's ink starts at the indent (see [`DropCap::lsb`]); marks below it
+/// also take the lines they reach beside it (see [`DropCap::lines`]). Tabs inside
 /// it advance to the stops of `tabs` (stops and the start-side indent; in right-to-left paragraphs
 /// both measured from the column's right edge). Spaces right after it join it at its size without
 /// widening it.
@@ -6817,15 +6927,47 @@ fn split_drop_cap(
     let spaces = glyphs.iter().take_while(|g| g.is_space()).count();
     let mut after: Vec<Glyph> = glyphs.drain(..spaces).collect();
     let end = after.last().map_or(end, |g| g.byte.saturating_add(g.len).max(end));
+    let is_hebrew = |glyphs: &[Glyph]| glyphs.iter().find(|g| g.ch.is_alphabetic()).is_some_and(|g| g.ch.script() == unicode_script::Script::Hebrew);
+    let hebrew = is_hebrew(&dc);
+    let body_hebrew = is_hebrew(glyphs);
+    // A glyph's Hebrew top-stroke height, if its face has a ה to measure.
+    let stroke = |g: &Glyph| {
+        let gid = g.face.glyph_for('ה');
+        if gid == 0 {
+            return None;
+        }
+        // Outlines are y-down in font units; cap heights are positive points.
+        let outline = db.outline(g.face.get(), gid);
+        if let Some(measured) = drop_cap_stroke_top(&outline).map(|y| -y * g.sy).filter(|h| h.is_finite() && *h > 0.0) {
+            return Some(measured);
+        }
+        let ink = designcraft_geom::Shape::bounding_box(&*outline);
+        let measured = -ink.y0 * g.sy;
+        (measured.is_finite() && measured > 0.0).then_some(measured)
+    };
+    let height = |g: &Glyph, hebrew: bool| if hebrew { stroke(g).unwrap_or(g.cap) } else { g.cap };
+    // The tallest glyph's height and point size. In a Hebrew run, glyphs from a face without ה
+    // (such as a quote from a Latin-only font) don't count while another glyph can be measured.
+    let tallest = |glyphs: &[Glyph], hebrew: bool| {
+        let measured = hebrew && glyphs.iter().any(|g| stroke(g).is_some());
+        glyphs.iter().filter(|g| !measured || stroke(g).is_some()).fold((0.0, 0.0), |(c, s), g| {
+            let h = height(g, hebrew);
+            if h > c { (h, g.size) } else { (c, s) }
+        })
+    };
     let body = glyphs.iter().find(|g| g.len > 0 && g.cap > 0.0);
-    let (lead, cap, body_size) = body.map_or((base_leading, base_cap, None), |g| (g.leading, g.cap, Some(g.size)));
+    let reference = if body_hebrew { glyphs.iter().find(|g| g.len > 0 && g.cap > 0.0 && g.ch.is_alphabetic()).or(body) } else { body };
+    let lead = body.map_or(base_leading, |g| g.leading);
+    // The size ratio compares the drop cap with the glyph its height is measured on.
+    let body_size = reference.map(|g| g.size);
+    let cap = reference.map_or(base_cap, |g| height(g, body_hebrew));
     let lead = match grid.map(|inc| (lead / inc - 1e-6).ceil().max(1.0) * inc) {
         Some(pitch) if pitch.is_finite() && pitch > 0.0 => pitch,
         _ => lead,
     };
     let drop = (lines - 1) as f64 * lead;
     // The cap's tallest glyph sets its height; its point size over the body's scales the fit.
-    let (own, own_size) = dc.iter().fold((0.0, 0.0), |(c, s), g| if g.cap > c { (g.cap, g.size) } else { (c, s) });
+    let (own, own_size) = tallest(&dc, hebrew);
     let ratio = match body_size {
         Some(b) if b > 0.0 && own_size > 0.0 && (own_size / b).is_finite() => own_size / b,
         _ => 1.0,
@@ -6848,10 +6990,60 @@ fn split_drop_cap(
         g.size *= k;
         g.space *= k;
     }
-    let lsb = match dc.first() {
+    // Its combining marks: glyphs with ink (not tabs or other controls) classed as marks by the
+    // font, set without an advance, or, in a font that classes no glyphs (it may give marks an
+    // advance), beside a wider glyph of their character. The shaper puts a right-to-left letter's
+    // marks before it.
+    let inks: Vec<designcraft_geom::Rect> = dc.iter().map(|g| designcraft_geom::Shape::bounding_box(&*db.outline(g.face.get(), g.gid))).collect();
+    let mut marks = Vec::with_capacity(dc.len());
+    for cluster in dc.chunk_by(|a, b| a.byte == b.byte && a.bidi_offset == b.bidi_offset) {
+        // The cluster's base: its first widest glyph, leaving out glyphs of combining marks while another remains.
+        let first_widest = |bases: bool| {
+            let pick = |best: Option<(usize, f64)>, (i, g): (usize, &Glyph)| match best {
+                Some((_, w)) if w >= g.adv => best,
+                _ => Some((i, g.adv)),
+            };
+            let combining = |g: &Glyph| {
+                g.face.char_for_glyph(g.gid).is_some_and(|c| {
+                    unicode_properties::UnicodeGeneralCategory::general_category_group(c) == unicode_properties::GeneralCategoryGroup::Mark
+                })
+            };
+            cluster.iter().enumerate().filter(|(_, g)| !bases || !combining(g)).fold(None, pick).map(|(i, _)| i)
+        };
+        let widest = first_widest(true).or_else(|| first_widest(false)).unwrap_or(0);
+        for (i, g) in cluster.iter().enumerate() {
+            let inked = inks.get(marks.len()).is_some_and(|r| r.height() > 0.0);
+            marks.push(inked && (g.adv == 0.0 || g.face.glyph_is_mark(g.gid) || (i != widest && !g.face.has_glyph_classes())));
+        }
+    }
+    let is_mark = |i: usize| marks.get(i).copied().unwrap_or(false);
+    // Marks hanging below its baseline (Hebrew vowel points) reach the lines under it: every line
+    // whose letters' tops they reach is set beside it too.
+    let below = dc
+        .iter()
+        .zip(&inks)
+        .enumerate()
+        .filter(|(i, _)| is_mark(*i))
+        .map(|(_, (g, ink))| -g.shift + g.dy + ink.y1 * g.sy)
+        .filter(|y| y.is_finite())
+        .fold(0.0, f64::max);
+    let reach = ((drop + below + cap) / lead - 1e-6).ceil();
+    let lines = if below > 0.0 && reach.is_finite() && reach > lines as f64 { (reach as usize).min(MAX_DROP_CAP_LINES as usize) } else { lines };
+    // Align Left Edge measures the first letter, not a mark set before it; the advance of the
+    // marks before the letter in its cluster moves it from the edge too.
+    let letter = (0..dc.len()).find(|&i| !is_mark(i)).unwrap_or(0);
+    let lsb = match dc.get(letter) {
         Some(g) if align_left => {
             let ink = designcraft_geom::Shape::bounding_box(&*db.outline(g.face.get(), g.gid));
-            let lsb = g.dx + ink.x0 * g.sx;
+            let before: f64 = dc
+                .get(..letter)
+                .unwrap_or_default()
+                .iter()
+                .rev()
+                .take_while(|m| m.byte == g.byte && m.bidi_offset == g.bidi_offset)
+                .map(|m| m.adv)
+                .sum();
+            let lsb = before + g.dx + ink.x0 * g.sx;
             if ink.width() > 0.0 && lsb.is_finite() { lsb } else { 0.0 }
         }
         _ => 0.0,
@@ -6871,9 +7063,10 @@ fn split_drop_cap(
         x += dc.get(i).map_or(0.0, |g| g.adv);
     }
     let width = dc.iter().map(|g| g.adv).sum();
+    // Measured before the spaces join: in a Hebrew run a space whose face has ה would set the height.
+    let cap = tallest(&dc, hebrew).0;
     dc.append(&mut after);
-    let cap = dc.iter().map(|g| g.cap).fold(0.0, f64::max);
-    Some(DropCap { glyphs: dc, end, lines, width, drop, lsb, cap })
+    Some(DropCap { glyphs: dc, end, lines, width, drop, lsb, cap, below })
 }
 
 impl DropCap {
@@ -6883,7 +7076,7 @@ impl DropCap {
     }
 }
 
-/// The drop cap's glyphs set from `at` (right to left: mirrored, its first character on the right).
+/// The drop cap's glyphs set from `at` (right to left: mirrored cluster by cluster, its first character on the right).
 fn place_drop_cap(dc: &DropCap, at: f64, rtl: bool) -> Vec<PlacedGlyph> {
     let mut x = at;
     // Right to left, the edge the next letter ends at and the tracking of the letter before it in
@@ -6891,21 +7084,29 @@ fn place_drop_cap(dc: &DropCap, at: f64, rtl: bool) -> Vec<PlacedGlyph> {
     let mut right = at + dc.width;
     let mut carried = 0.0;
     let mut out = Vec::with_capacity(dc.glyphs.len());
-    for g in &dc.glyphs {
-        let (pen, adv) = if rtl {
-            let adv = g.adv - g.track + carried;
-            carried = g.track;
+    for cluster in dc.glyphs.chunk_by(|a, b| a.byte == b.byte && a.bidi_offset == b.bidi_offset) {
+        let w: f64 = cluster.iter().map(|g| g.adv).sum();
+        let track: f64 = cluster.iter().map(|g| g.track).sum();
+        let (mut pen, adv) = if rtl {
+            let adv = w - track + carried;
+            carried = track;
             right -= adv;
             (right, adv)
         } else {
-            (x, g.adv)
+            (x, w)
         };
-        let mut p = place(g, pen);
-        p.adv = adv;
-        p.y += dc.drop;
-        p.rtl = rtl;
-        out.push(p);
-        x += g.adv;
+        for (i, g) in cluster.iter().enumerate() {
+            let mut p = place(g, pen);
+            // The cluster's first glyph takes the tracking moved to the left of the cluster.
+            if i == 0 {
+                p.adv = g.adv + adv - w;
+            }
+            p.y += dc.drop;
+            p.rtl = rtl;
+            out.push(p);
+            pen += g.adv;
+        }
+        x += w;
     }
     out
 }
@@ -7112,21 +7313,12 @@ fn hyphenation_points(
     let mut token: Option<(usize, usize, bool)> = None;
     let mut i = 0;
     while i < glyphs.len() {
-        if !glyphs[i].is_letter() || glyphs[i].len == 0 {
+        let item = |k: usize| glyphs.get(k).map(|g| (g.ch, g.len == 0, g.no_break));
+        let Some(j) = hyphen::word_end(i, item) else {
             i += 1;
             continue;
-        }
-        let mut j = i;
-        while j < glyphs.len() && (glyphs[j].is_letter() || glyphs[j].len == 0 || glyphs[j].ch == shape::SOFT_HYPHEN) && !glyphs[j].no_break {
-            j += 1;
-        }
-        // A no-break letter can't start a hyphenatable word.
-        if j == i {
-            i += 1;
-            continue;
-        }
-        // A discretionary hyphen in a word (or right before it) replaces automatic hyphenation.
-        let discretionary = glyphs[i..j].iter().any(|g| g.ch == shape::SOFT_HYPHEN) || (i > 0 && glyphs[i - 1].ch == shape::SOFT_HYPHEN);
+        };
+        let discretionary = hyphen::discretionary(i, j, item);
         let (a, b) = (glyphs[i].byte, glyphs[i..j].iter().map(|g| g.byte + g.len).max().unwrap_or(glyphs[i].byte));
         if !discretionary && b > a && b <= text.len() && text.is_char_boundary(a) && text.is_char_boundary(b) {
             let word = &text[a..b];
@@ -7137,8 +7329,7 @@ fn hyphenation_points(
             let keep = match token {
                 Some((start, end, keep)) if start <= a && b <= end => keep,
                 _ => {
-                    let start = text[..a].rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
-                    let end = text[b..].find(char::is_whitespace).map_or(text.len(), |i| b + i);
+                    let std::ops::Range { start, end } = hyphen::token_around(text, a..b);
                     let keep = hyphen::keep_whole(&text[start..end]);
                     token = Some((start, end, keep));
                     keep

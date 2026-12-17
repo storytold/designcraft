@@ -167,7 +167,65 @@ pub(super) fn rasterize_effects(
     cache: &designcraft_compose::Cache,
     skip: &std::collections::HashMap<designcraft_doc::ItemId, designcraft_pdf::ShadowMask>,
 ) -> (Option<designcraft_doc::Document>, usize) {
-    rasterize_where_with_links(d, cache, 300.0, true, true, |it| raster_effects(it) && !threaded(d, it) && !skip.contains_key(&it.id))
+    rasterize_where_with_links(d, cache, 300.0, true, true, |it| effects_image(d, skip, it))
+}
+
+fn effects_image(
+    d: &designcraft_doc::Document,
+    skip: &std::collections::HashMap<designcraft_doc::ItemId, designcraft_pdf::ShadowMask>,
+    it: &designcraft_doc::Item,
+) -> bool {
+    raster_effects(it) && !threaded(d, it) && !skip.contains_key(&it.id)
+}
+
+/// Whether the renderer draws `asset` into an effects image: a raster too large to decode in full
+/// is drawn from a reduced decode (JPEGs and TIFFs), else from the asset's preview image.
+fn drawn_by_renderer(asset: &designcraft_doc::Asset, bytes: &[u8]) -> bool {
+    if !designcraft_images::too_large_to_decode(bytes) {
+        return true;
+    }
+    let reduced = designcraft_images::supports_reduced_decode(bytes)
+        && (1..=designcraft_images::MAX_REDUCED_SHRINK).any(|shrink| designcraft_images::reduced_estimate(bytes, shrink).is_some());
+    reduced || asset.proxy.as_ref().is_some_and(|p| p.data.load().is_ok_and(|b| !designcraft_images::too_large_to_decode(&b)))
+}
+
+/// The names of placed images in the objects [`rasterize_effects`] draws that the renderer can't
+/// draw: too large to decode, with no reduced decode or preview to draw instead. The PDF writer
+/// reports such an image it draws itself; inside an effects image it would go unsaid.
+pub(super) fn undecodable_in_effects(
+    d: &designcraft_doc::Document,
+    skip: &std::collections::HashMap<designcraft_doc::ItemId, designcraft_pdf::ShadowMask>,
+) -> Vec<String> {
+    let mut names = std::collections::BTreeSet::new();
+    for it in d
+        .spreads
+        .iter()
+        .flat_map(|sp| sp.items.iter())
+        .filter(|it| !it.hidden && d.layer(it.layer).is_some_and(designcraft_pdf::layer_exported) && effects_image(d, skip, it))
+    {
+        walk_printed(it, &mut |x| {
+            if let Some(a) = x.graphic().and_then(|g| d.assets.get(&g.asset))
+                && a.data.load().is_ok_and(|b| !drawn_by_renderer(a, &b))
+            {
+                names.insert(a.name.clone());
+            }
+        });
+    }
+    names.into_iter().collect()
+}
+
+/// `it` and the descendants a printing render draws: not hidden, not nonprinting, and only the
+/// active state of a multi-state group (a frame draws every object pasted into it).
+fn walk_printed<'a>(it: &'a designcraft_doc::Item, f: &mut impl FnMut(&'a designcraft_doc::Item)) {
+    if it.hidden || it.nonprinting {
+        return;
+    }
+    f(it);
+    let kids: Box<dyn Iterator<Item = &'a std::sync::Arc<designcraft_doc::Item>>> =
+        if it.has_nested_items() { Box::new(it.children().iter()) } else { Box::new(it.shown_children()) };
+    for c in kids {
+        walk_printed(c, f);
+    }
 }
 
 /// A drop shadow is the object's only soft effect, and the PDF writer draws its shadow itself
@@ -277,6 +335,9 @@ pub(super) fn rasterize_where(
     rasterize_where_with_links(d, cache, ppi, keep_wrap, false, pred)
 }
 
+/// The most pixels in one object's image.
+const MAX_EFFECT_PIXELS: f64 = 60_000_000.0;
+
 fn rasterize_where_with_links(
     d: &designcraft_doc::Document,
     cache: &designcraft_compose::Cache,
@@ -309,8 +370,20 @@ fn rasterize_where_with_links(
         for pg in &mut sp.pages {
             pg.show_parent_items = false;
         }
+        // Skipped, the PDF would draw a soft shadow as the frame's hard outline: too big an
+        // object is an image at a lower resolution instead.
+        let side = f64::from(designcraft_render::MAX_SIDE);
+        let fit =
+            (MAX_EFFECT_PIXELS / (reach.width() * reach.height() * k * k)).sqrt().min(side / (reach.width() * k)).min(side / (reach.height() * k));
+        let k = if fit >= 1.0 {
+            k
+        } else if fit > 0.0 {
+            k * fit * 0.99
+        } else {
+            continue;
+        };
         let (w, h) = ((reach.width() * k).ceil().max(1.0) as u32, (reach.height() * k).ceil().max(1.0) as u32);
-        if w as u64 * h as u64 > 60_000_000 {
+        if w > designcraft_render::MAX_SIDE || h > designcraft_render::MAX_SIDE || w as u64 * h as u64 > MAX_EFFECT_PIXELS as u64 {
             continue;
         }
         let view = designcraft_geom::Affine::scale(k) * designcraft_geom::Affine::translate((-reach.x0, -reach.y0));

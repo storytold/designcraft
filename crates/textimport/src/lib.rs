@@ -10,8 +10,11 @@
 
 mod docx;
 pub mod export;
+mod markdown;
+mod ods;
 mod rtf;
 pub mod tagged;
+mod xls;
 mod xlsx;
 
 /// Data-merge row cap (header not included). More than this is an error.
@@ -43,6 +46,8 @@ pub struct Imported {
     pub story: Story,
     pub para_styles: Vec<ImportedStyle>,
     pub char_styles: Vec<ImportedStyle>,
+    /// The paragraph style the file gives a paragraph that names none, when it has one of its own.
+    pub default_para: Option<String>,
     /// Anything the import couldn't keep (images, fields, …).
     pub warnings: Vec<String>,
 }
@@ -50,6 +55,7 @@ pub struct Imported {
 #[derive(Debug, PartialEq)]
 pub enum ImportError {
     Unsupported(String),
+    TooLarge(String),
     Corrupt(String),
 }
 
@@ -57,34 +63,55 @@ impl std::fmt::Display for ImportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ImportError::Unsupported(s) => write!(f, "unsupported text file: {s}"),
+            ImportError::TooLarge(s) => write!(f, "file is too large: {s}"),
             ImportError::Corrupt(s) => write!(f, "can't read the file: {s}"),
         }
     }
 }
 
+fn is_ods_name(name: &str) -> bool {
+    std::path::Path::new(name).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("ods"))
+}
+
+/// `craft_file_formats::Format::LegacyExcel` covers both `.xls` and `.xlsm`; only `.xls` is BIFF8.
+fn is_xls_extension(name: &str) -> bool {
+    name.rsplit(['/', '\\']).next().and_then(|file| file.rsplit_once('.')).is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xls"))
+}
+
 /// Text files this crate reads, by extension.
 pub fn is_text_file(name: &str) -> bool {
-    matches!(
-        craft_file_formats::detect(name, &[]),
-        Some(
-            craft_file_formats::Format::PlainText
-                | craft_file_formats::Format::Docx
-                | craft_file_formats::Format::Rtf
-                | craft_file_formats::Format::Xlsx
+    is_ods_name(name)
+        || markdown::is_markdown(name)
+        || is_xls_extension(name)
+        || matches!(
+            craft_file_formats::detect(name, &[]),
+            Some(
+                craft_file_formats::Format::PlainText
+                    | craft_file_formats::Format::Docx
+                    | craft_file_formats::Format::Rtf
+                    | craft_file_formats::Format::Xlsx
+            )
         )
-    )
 }
 
 /// Import `bytes` (format from the file name, else sniffed).
 pub fn import(name: &str, bytes: &[u8]) -> Result<Imported, ImportError> {
+    if is_ods_name(name) || (bytes.starts_with(b"PK") && craft_ods::is_ods(bytes)) {
+        return ods::import(bytes);
+    }
+    if markdown::is_markdown(name) {
+        return markdown::import(bytes);
+    }
     match craft_file_formats::detect(name, bytes) {
         Some(craft_file_formats::Format::Xlsx) => return xlsx::import(bytes),
+        Some(craft_file_formats::Format::LegacyExcel) if is_xls_extension(name) => return xls::import(bytes),
         Some(craft_file_formats::Format::Docx) => return docx::import(bytes),
         Some(craft_file_formats::Format::Rtf) => return rtf::import(bytes),
         Some(craft_file_formats::Format::TaggedText) => return tagged::import(bytes),
         Some(craft_file_formats::Format::LegacyDoc) => {
             return Err(ImportError::Unsupported("legacy Word .doc (save it as .docx)".into()));
         }
+        None if craft_xls::is_xls(bytes) => return xls::import(bytes),
         _ => {}
     }
     Ok(plain(&tagged::decode(bytes)))
@@ -95,9 +122,15 @@ pub fn import(name: &str, bytes: &[u8]) -> Result<Imported, ImportError> {
 /// marker without its payload.
 pub fn plain(text: &str) -> Imported {
     let t = text.trim_start_matches('\u{FEFF}').replace("\r\n", "\n").replace('\r', "\n");
-    let t: String = t.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect();
+    let t = drop_story_markers(&t);
     let story = Story::with_text(designcraft_doc::StoryId(0), &t, Default::default());
-    Imported { story, para_styles: vec![], char_styles: vec![], warnings: vec![] }
+    Imported { story, para_styles: vec![], char_styles: vec![], default_para: None, warnings: vec![] }
+}
+
+/// `text` without the private-use characters (U+E000–U+E1FF) that stories use as markers: a
+/// stray one in a source file would be read as a marker without its payload.
+pub(crate) fn drop_story_markers(text: &str) -> String {
+    text.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect()
 }
 
 #[cfg(test)]
@@ -110,13 +143,85 @@ mod tests {
         assert_eq!(i.story.text, "One\nTwo\nThree");
         assert_eq!(i.story.paras.len(), 3);
         assert!(is_text_file("Report.DOCX") && !is_text_file("a.png"));
+        assert!(is_text_file("Budget.XLS") && !is_text_file("Macros.xlsm"));
         assert!(matches!(import("x.doc", b"\xD0\xCF"), Err(ImportError::Unsupported(_))));
+    }
+
+    #[test]
+    fn xls_dispatches_by_extension_and_sniffing() {
+        let book = craft_xls::testing::workbook(&[("Sheet1", vec![vec!["Item".into(), "4.5".into()]])]).unwrap();
+        for name in ["prices.xls", "PRICES.XLS", "prices"] {
+            let imp = import(name, &book).unwrap();
+            let table = imp.story.tables.values().next().expect("a table");
+            assert_eq!(table.cell(0, 0).unwrap().text.text, "Item");
+            assert_eq!(table.cell(0, 1).unwrap().text.text, "4.5");
+        }
+        assert!(matches!(import("broken.xls", b"not an xls"), Err(ImportError::Corrupt(_))));
     }
 
     #[test]
     fn plain_text_drops_story_markers() {
         let i = import("a.txt", "a\u{E009}b\u{E000}c\u{E002}d".as_bytes()).unwrap();
         assert_eq!(i.story.text, "abcd");
+    }
+
+    #[test]
+    fn markdown_headings_emphasis_tables_and_quotes() {
+        let md = "# Capítulo\n\nTexto com **negrito** e *itálico*.\n\n> Citação.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n";
+        let i = import("cap.md", md.as_bytes()).unwrap();
+        assert!(!i.story.text.contains('#') && !i.story.text.contains("**") && !i.story.text.contains('|'), "{}", i.story.text);
+        assert!(i.story.text.starts_with("Capítulo"));
+        let names: Vec<&str> = i.para_styles.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.iter().any(|n| n.contains("Heading")), "{names:?}");
+        let style_of = |word: &str| i.story.text.find(word).map(|at| i.story.paras[i.story.para_at(at)].style.clone());
+        assert!(style_of("Capítulo").is_some_and(|s| s.contains("Heading")), "{:?}", style_of("Capítulo"));
+        let at = i.story.text.find("negrito").unwrap();
+        assert_eq!(i.story.format_after(at).over.font_style.as_deref(), Some("Bold"));
+        assert_eq!(style_of("Citação").as_deref(), Some("Quote"), "{names:?}");
+        assert_eq!(i.story.tables.len(), 1, "the pipe table is a table, not text");
+        let table = i.story.tables.values().next().unwrap();
+        assert_eq!(table.cell(0, 1).unwrap().text.text.trim(), "B");
+        assert_eq!(table.cell(1, 0).unwrap().text.text.trim(), "1");
+        assert_eq!(import("cap.MARKDOWN", b"# T").unwrap().story.text.trim(), "T");
+    }
+
+    #[test]
+    fn markdown_extension_story_markers_and_cr_lines() {
+        assert!(is_text_file("notes.markdown") && is_text_file("NOTES.MD"));
+        let md = "a\u{E002}b\n\n| A | B\u{E000} |\n|---|---|\n| 1\u{E009} | 2 |\n";
+        let i = import("m.md", md.as_bytes()).unwrap();
+        let table = i.story.tables.values().next().unwrap();
+        let cells = [table.cell(0, 1).unwrap(), table.cell(1, 0).unwrap()];
+        assert!(i.story.text.starts_with("ab"), "{:?}", i.story.text);
+        assert!(cells.iter().all(|c| !c.text.text.chars().any(|ch| ('\u{E000}'..='\u{E1FF}').contains(&ch))));
+        let headings = import("m.md", b"# One\r\r# Two\r").unwrap();
+        assert!(headings.story.paras.len() >= 2, "a CR ends a line: {:?}", headings.story.text);
+    }
+
+    #[test]
+    fn markdown_character_references_cannot_make_story_markers() {
+        let md = "a&#xE002;b\n\n| A | B |\n|---|---|\n| x&#xE000;y | 2 |\n";
+        let i = import("m.md", md.as_bytes()).unwrap();
+        let table = i.story.tables.values().next().unwrap();
+        assert!(i.story.text.starts_with("ab"), "{:?}", i.story.text);
+        assert_eq!(table.cell(1, 0).unwrap().text.text.trim(), "xy");
+    }
+
+    #[test]
+    fn markdown_tells_what_it_leaves_out() {
+        let wide = format!("|{}\n|{}\n|{}\n", " c |".repeat(70), "---|".repeat(70), " d |".repeat(70));
+        let i = import("wide.md", wide.as_bytes()).unwrap();
+        assert!(i.warnings.iter().any(|w| w.contains("Markdown tables")), "{:?}", i.warnings);
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        for md in [format!("Hi ![alt](data:image/png;base64,{png}) there"), format!("| A |\n|---|\n| ![alt](data:image/png;base64,{png}) |\n")] {
+            let i = import("pic.md", md.as_bytes()).unwrap();
+            assert!(i.warnings.iter().any(|w| w.contains("Markdown file") && !w.contains("Word")), "{md}: {:?}", i.warnings);
+        }
+        assert!(import("plain.md", b"Just text").unwrap().warnings.is_empty());
+        let i = import("link.md", b"See [the site](https://example.com) now").unwrap();
+        assert!(i.warnings.iter().any(|w| w.contains("Link targets")), "{:?}", i.warnings);
+        let i = import("anchor.md", b"<a id=\"top\"></a>\n\nJust text\n\n| A |\n|---|\n| <a name=\"x\"></a>b |\n").unwrap();
+        assert!(i.warnings.is_empty(), "an anchor loses nothing: {:?}", i.warnings);
     }
 
     #[test]
