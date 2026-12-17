@@ -301,13 +301,16 @@ mod tests {
     fn with_ui(body: impl FnOnce(&mut Ui)) {
         let ctx = egui::Context::default();
         let mut body = Some(body);
-        let _ = ctx.run_ui(egui::RawInput::default(), |root| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |root| {
             egui::CentralPanel::default().show(root, |ui| {
                 if let Some(body) = body.take() {
                     body(ui);
                 }
             });
         });
+        // Nothing uploads these textures in a test. egui's TexturesDelta asserts
+        // on drop unless it is empty, so clear it the way the other UI tests do.
+        out.textures_delta.clear();
     }
 
     #[test]
