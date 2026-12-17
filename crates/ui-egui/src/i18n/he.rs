@@ -3300,6 +3300,15 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("World-Ready Single-line Composer", "מסדר שורה יחידה World-Ready"),
     ("Zoom", "זום"),
     ("[Custom]", "[מותאם אישית]"),
+    ("Adjust Layout…", "התאמת פריסה…"),
+    ("Export Images…", "ייצוא תמונות…"),
+    ("Open Package Folder…", "פתיחת תיקיית האריזה…"),
+    ("Move Pages to Document…", "העברת עמודים למסמך…"),
+    ("Right-to-Left Mark", "סימן מימין לשמאל"),
+    ("Left-to-Right Mark", "סימן משמאל לימין"),
+    ("Special Characters", "תווים מיוחדים"),
+    ("Placed PDF Page…", "עמוד PDF ממוקם…"),
+    ("Alternating Fills…", "מילויים לסירוגין…"),
 ];
 
 pub(super) const CONTEXT: &[(&str, &str, &str)] = &[
