@@ -29,11 +29,36 @@ pub(crate) fn ppi(app: &DesignApp) -> f64 {
     preset_ppi(preset(app)).unwrap_or(150.0)
 }
 
+/// The flattener preview of document spread `si` at `ppi`, worked out once for each version of
+/// the document and kept in `ctx` (the canvas and the panel ask for it every frame).
+pub(crate) fn spread_preview(
+    ctx: &egui::Context,
+    doc: &std::sync::Arc<designcraft_doc::Document>,
+    si: usize,
+    ppi: f64,
+) -> std::sync::Arc<designcraft_engine::flattener::SpreadPreview> {
+    type Kept = (std::sync::Weak<designcraft_doc::Document>, std::sync::Arc<designcraft_engine::flattener::SpreadPreview>);
+    let id = egui::Id::unique(("flattener_preview", si, ppi.to_bits()));
+    // The weak reference keeps the document's allocation, so another document can't take its address.
+    if let Some((kept, p)) = ctx.data(|d| d.get_temp::<Kept>(id))
+        && kept.upgrade().is_some_and(|d| std::sync::Arc::ptr_eq(&d, doc))
+    {
+        return p;
+    }
+    let p = std::sync::Arc::new(designcraft_engine::flattener::preview_spread(doc, si, ppi));
+    ctx.data_mut(|d| d.insert_temp::<Kept>(id, (std::sync::Arc::downgrade(doc), p.clone())));
+    p
+}
+
 /// `view.flattenerPreview`: `highlight` and `preset` set what the canvas highlights and the
 /// preset it follows; `on` alone (or nothing) turns the highlight of objects that involve
 /// transparency on or off, keeping another highlight that is already on.
 pub(crate) fn run(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
     let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+    let on = match given("on") {
+        Some(v) => Some(v.as_bool().ok_or_else(|| format!("{ID}: `on` is true or false, not {v}"))?),
+        None => None,
+    };
     let preset = match given("preset") {
         Some(v) => Some(v.as_str().filter(|n| preset_ppi(n).is_some()).ok_or_else(|| format!("{ID}: unknown preset {v} (high, medium, low)"))?),
         None => None,
@@ -44,14 +69,17 @@ pub(crate) fn run(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
         }
         None => None,
     };
+    if on == Some(false) && highlight.is_some_and(|h| h != H::None) {
+        return Err(format!("{ID}: `on: false` with a highlight other than none"));
+    }
     if let Some(name) = preset {
         app.ui.flattener_preset = name.to_owned();
     }
     let now = app.ui.flattener_highlight;
     app.ui.flattener_highlight = match highlight {
         Some(h) => h,
-        None if preset.is_some() && given("on").is_none() => now,
-        None => match given("on").and_then(Value::as_bool).unwrap_or(now == H::None) {
+        None if preset.is_some() && on.is_none() => now,
+        None => match on.unwrap_or(now == H::None) {
             false => H::None,
             true if now == H::None => H::Transparent,
             true => now,
@@ -76,11 +104,11 @@ fn describe(mode: H) -> &'static str {
 }
 
 /// What the flattener does to the spread in view.
-fn summary(app: &DesignApp, lang: &str) -> Option<String> {
+fn summary(app: &DesignApp, ctx: &egui::Context, lang: &str) -> Option<String> {
     let Some(designcraft_doc::SpreadRef::Doc(si)) = crate::canvas::current_spread(app) else { return None };
     let doc = &app.session.active()?.doc;
     let ppi = ppi(app);
-    let p = designcraft_engine::flattener::preview_spread(doc, si, ppi);
+    let p = spread_preview(ctx, doc, si, ppi);
     let ppi = format!("{ppi:.0}");
     Some(if p.whole {
         tr(lang, "Each page of this spread becomes one image at {ppi} ppi: parent items on it involve transparency.").replace("{ppi}", &ppi)
@@ -90,7 +118,7 @@ fn summary(app: &DesignApp, lang: &str) -> Option<String> {
         tr(lang, "On this spread: rasterized areas: {areas} (at {ppi} ppi); affected objects: {objects}.")
             .replace("{areas}", &p.regions.len().to_string())
             .replace("{ppi}", &ppi)
-            .replace("{objects}", &p.affected.len().to_string())
+            .replace("{objects}", &p.affected_objects().to_string())
     })
 }
 
@@ -107,7 +135,17 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let mode = app.ui.flattener_highlight;
     let current_preset = preset(app).to_owned();
     let live = app.ui.pdf_export.resolved_flatten(&app.ui.flattener).is_empty() || app.ui.pdf_export.standard == "x1a";
-    let summary = (mode != H::None).then(|| summary(app, &lang)).flatten();
+    let summary = (mode != H::None).then(|| summary(app, ui.ctx(), &lang)).flatten();
+    // The summary changes away from the focused choice (after a pick, or as the view moves on).
+    let said = egui::Id::unique("flattener_summary_said");
+    if ui.ctx().data(|d| d.get_temp::<Option<String>>(said)) != Some(summary.clone()) {
+        ui.ctx().data_mut(|d| d.insert_temp(said, summary.clone()));
+        if let Some(s) = &summary {
+            craft_ui_widgets::contract::announce(ui.ctx(), s.as_str(), craft_ui_widgets::contract::Politeness::Polite);
+        }
+    }
+    let export = app.ui.pdf_export.resolved_flatten(&app.ui.flattener).to_owned();
+    let other_preset = !live && preset_ppi(&export).is_some() && export != current_preset;
     let note = |ui: &mut egui::Ui, text: &str| {
         Text::new(text.to_owned()).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
     };
@@ -142,6 +180,9 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
                 "PDF export keeps transparency with the current settings; this shows what the preset would rasterize."
             };
             note(ui, tr(&lang, text));
+        }
+        if other_preset && mode != H::None {
+            note(ui, tr(&lang, "PDF export uses another preset with the current settings."));
         }
     });
     if let Some(p) = run

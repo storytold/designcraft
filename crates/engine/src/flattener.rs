@@ -53,8 +53,9 @@ pub fn plan_spread(d: &Document, si: usize, ppi: f64) -> SpreadPlan {
         .filter(|(_, it)| !it.hidden && it.involves_transparency())
         .map(|(idx, it)| (idx, region_reach(it)))
         .filter(|(_, r)| {
-            let (w, h) = ((r.width() * k).ceil().max(1.0) as u64, (r.height() * k).ceil().max(1.0) as u64);
-            w * h <= MAX_REGION_PIXELS
+            // `as u32` saturates, so the product fits in a u64 however large the area.
+            let (w, h) = ((r.width() * k).ceil().max(1.0) as u32, (r.height() * k).ceil().max(1.0) as u32);
+            u64::from(w) * u64::from(h) <= MAX_REGION_PIXELS
         })
         .collect();
     SpreadPlan { whole: false, regions }
@@ -66,7 +67,8 @@ pub fn plan_spread(d: &Document, si: usize, ppi: f64) -> SpreadPlan {
 pub struct SpreadPreview {
     /// Every page of the spread is rasterised, for the parent items that show on it.
     pub whole: bool,
-    /// The areas export rasterises (each page's bounds when `whole`).
+    /// The areas export rasterises (each page's bounds when `whole`). An object on a layer that
+    /// doesn't print is left out: export's image of it doesn't print either.
     pub regions: Vec<Rect>,
     /// The objects that involve transparency and what each paints.
     pub transparent: Vec<(ItemId, Rect)>,
@@ -79,6 +81,11 @@ impl SpreadPreview {
     /// Nothing on the spread is rasterised.
     pub fn is_empty(&self) -> bool {
         self.regions.is_empty()
+    }
+
+    /// How many different objects are affected (a parent item shown on two pages counts once).
+    pub fn affected_objects(&self) -> usize {
+        self.affected.iter().map(|(id, _)| *id).collect::<HashSet<_>>().len()
     }
 }
 

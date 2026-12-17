@@ -229,7 +229,14 @@ fn draw_guide(cx: &GuideCtx, pr: DRect, g: &designcraft_doc::Guide, selected: bo
 /// Flattener Preview (View menu and Window › Output): the highlight the panel picks over each
 /// spread in view: objects that involve transparency, the objects export draws into the
 /// flattener's images, or the areas it rasterises, at the panel's preset.
-pub(super) fn draw_flattener_preview(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout, t: &Tokens) {
+pub(super) fn draw_flattener_preview(
+    app: &DesignApp,
+    painter: &egui::Painter,
+    xf: &Xf,
+    doc: &std::sync::Arc<Document>,
+    layout: &CanvasLayout,
+    t: &Tokens,
+) {
     use crate::state::FlattenerHighlight as H;
     let mode = app.ui.flattener_highlight;
     let ppi = crate::panels::flattener::ppi(app);
@@ -246,11 +253,11 @@ pub(super) fn draw_flattener_preview(app: &DesignApp, painter: &egui::Painter, x
         let rects: Vec<DRect> = match (mode, slot.spread) {
             (H::None, _) => return,
             (_, SpreadRef::Doc(si)) => {
-                let p = designcraft_engine::flattener::preview_spread(doc, si, ppi);
+                let p = crate::panels::flattener::spread_preview(painter.ctx(), doc, si, ppi);
                 match mode {
-                    H::Transparent => p.transparent.into_iter().map(|(_, r)| r).collect(),
-                    H::Affected => p.affected.into_iter().map(|(_, r)| r).collect(),
-                    _ => p.regions,
+                    H::Transparent => p.transparent.iter().map(|(_, r)| *r).collect(),
+                    H::Affected => p.affected.iter().map(|(_, r)| *r).collect(),
+                    _ => p.regions.clone(),
                 }
             }
             // A parent spread isn't exported: only its objects that involve transparency.
