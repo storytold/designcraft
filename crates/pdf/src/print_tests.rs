@@ -511,9 +511,8 @@ fn black_table_edges_and_paragraph_rules_overprint() {
         let mut d = Document::new(&NewDocument::default());
         d.settings.overprint_black = overprint_black;
         let lid = d.default_layer();
-        let (_, sid) = d
-            .add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", designcraft_doc::ParaFormat::default())
-            .unwrap();
+        let (_, sid) =
+            d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", designcraft_doc::ParaFormat::default()).unwrap();
         let mut t = designcraft_doc::Table::new(1, 1, 2, 0, 0, 200.0);
         t.rows[0].height = 40.0;
         t.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
@@ -532,8 +531,14 @@ fn black_table_edges_and_paragraph_rules_overprint() {
         let lid = d.default_layer();
         let r = designcraft_doc::Rule { on: true, weight: 1.0, offset: 12.0, color: black.into(), tint: 1.0, ..Default::default() };
         let para = designcraft_doc::ParaAttrs { rule_above: Some(r), ..Default::default() };
-        d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 100.0, 336.0, 300.0), lid, "", designcraft_doc::ParaFormat { para, ..Default::default() })
-            .unwrap();
+        d.add_text_frame(
+            SpreadRef::Doc(0),
+            Rect::new(36.0, 100.0, 336.0, 300.0),
+            lid,
+            "",
+            designcraft_doc::ParaFormat { para, ..Default::default() },
+        )
+        .unwrap();
         exported(&d)
     };
     assert_eq!(overprint_states(&rule(false)), [], "off in the preferences");
