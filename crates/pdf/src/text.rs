@@ -336,7 +336,12 @@ impl Exporter<'_> {
             self.as_artifact(s, |me, s| {
                 for (rule, r) in underlines {
                     if let Some(c) = me.swatch_color(&rule.color, rule.tint) {
+                        let op = me.overprints(&rule.color, rule.tint, false);
+                        let pushed = me.push_overprint(s, op, false);
                         me.fill_rect(s, r, c);
+                        if pushed {
+                            s.pop();
+                        }
                     }
                 }
             });
@@ -347,7 +352,12 @@ impl Exporter<'_> {
         self.as_artifact(s, |me, s| {
             for (rule, r) in text_rules(cs, ft, false) {
                 if let Some(c) = me.swatch_color(&rule.color, rule.tint) {
+                    let op = me.overprints(&rule.color, rule.tint, false);
+                    let pushed = me.push_overprint(s, op, false);
                     me.fill_rect(s, r, c);
+                    if pushed {
+                        s.pop();
+                    }
                 }
             }
             for n in &ft.notes {
