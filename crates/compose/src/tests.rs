@@ -8301,6 +8301,54 @@ fn arabic_kashida_moves_marks_with_their_cluster_and_respects_nonjoiners() {
 }
 
 #[test]
+fn rtl_fully_justified_last_line_without_tab_ends_at_the_right_edge() {
+    let right_edge = |direction| {
+        let pa = ParaAttrs { direction: Some(direction), align: Some(Align::FullyJustified), ..Default::default() };
+        let (d, sid, _) = doc_with("Name", Rect::new(0.0, 0.0, 200.0, 100.0), pa);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let g = cs.frames[0].lines[0].glyphs.iter().filter(|g| g.visible && g.adv > 0.0).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap().clone();
+        g.x + g.adv
+    };
+    let rtl = right_edge(designcraft_doc::TextDirection::RightToLeft);
+    let ltr = right_edge(designcraft_doc::TextDirection::LeftToRight);
+    assert!((rtl - 200.0).abs() < 2.0, "an RTL last line without a tab ends at the right edge, got {rtl}");
+    assert!(ltr < rtl - 100.0, "an LTR last line starts at the left edge: ltr={ltr} rtl={rtl}");
+}
+
+#[test]
+fn rtl_fully_justified_with_non_left_tab_keeps_tab_stop_fixed() {
+    let pa = ParaAttrs {
+        direction: Some(designcraft_doc::TextDirection::RightToLeft),
+        align: Some(Align::FullyJustified),
+        tabs: Some(vec![designcraft_doc::TabStop { position: 100.0, align: TabAlign::Right, leader: String::new(), align_on: String::new() }]),
+        ..Default::default()
+    };
+    let (d, sid, _) = doc_with("Name\t42", Rect::new(0.0, 0.0, 200.0, 100.0), pa);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let l = &cs.frames[0].lines[0];
+    let last_g = l.glyphs.iter().filter(|g| g.visible && g.adv > 0.0).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    let right_edge = last_g.x + last_g.adv;
+    assert!((right_edge - 100.0).abs() < 2.0, "right tab stop should remain near 100.0, got right_edge={right_edge}");
+}
+
+#[test]
+fn rtl_fully_justified_with_left_tab_keeps_tab_stop_fixed() {
+    let pa = ParaAttrs {
+        direction: Some(designcraft_doc::TextDirection::RightToLeft),
+        align: Some(Align::FullyJustified),
+        tabs: Some(vec![designcraft_doc::TabStop { position: 100.0, align: TabAlign::Left, leader: String::new(), align_on: String::new() }]),
+        ..Default::default()
+    };
+    let (d, sid, _) = doc_with("Name\t42", Rect::new(0.0, 0.0, 200.0, 100.0), pa);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let l = &cs.frames[0].lines[0];
+    let after_tab: Vec<_> = l.glyphs.iter().filter(|g| g.visible && g.adv > 0.0 && g.x >= 95.0).collect();
+    assert!(!after_tab.is_empty(), "expected glyphs after left tab near 100.0, got {:?}", l.glyphs.iter().map(|g| g.x).collect::<Vec<_>>());
+    let tab_x = after_tab.iter().map(|g| g.x).reduce(f64::min).unwrap();
+    assert!((tab_x - 100.0).abs() < 2.0, "left tab stop should remain near 100.0, got tab_x={tab_x}");
+}
+
+#[test]
 fn arabic_explicit_isolated_forms_disable_contextual_joining() {
     let text = "بب";
     let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 180.0, 100.0), ParaAttrs::default());
@@ -15598,4 +15646,28 @@ fn rotated_frame_custom_jump_wrap_uses_frame_local_bounds() {
     assert!(col0_only.iter().all(|l| l.baseline <= 50.0), "JumpToNextColumn must leave nothing below y=50 in col 0: {col0_only:?}");
     assert!(!col1.is_empty(), "text must jump to col 1");
     assert!(col1[0].baseline < 25.0, "jumped text must start near top of col 1: {:?}", col1[0]);
+}
+
+#[test]
+fn wrap_edit_path_keeps_a_narrow_ring_and_a_backtracking_open_path() {
+    use designcraft_doc::{Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 100.0)));
+    it.wrap.mode = WrapMode::BoundingBox;
+    it.wrap.offsets = [0.0, -49.875, 0.0, -49.875];
+    let path = wrap_edit_path(&d, &it, Affine::IDENTITY, false).expect("a thin ring is still an outline");
+    let b = path.bounds().unwrap();
+    assert!(b.height() > 99.0 && b.width() > 0.2, "the thin outline keeps its extent: {b:?}");
+
+    let mut open = Item::new(
+        ItemId(d.alloc()),
+        lid,
+        Shape::Polygon,
+        PathData::new(vec![SubPath::polyline(&[Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(50.0, 0.0)], false)]),
+    );
+    open.wrap.mode = WrapMode::Contour;
+    let path = wrap_edit_path(&d, &open, Affine::IDENTITY, false).expect("an open path has an outline");
+    assert!(path.bounds().unwrap().x1 >= 99.0, "the far end of a doubling-back path survives");
 }

@@ -1782,8 +1782,11 @@ impl Document {
                             .iter()
                             .find(|candidate| candidate.item.id == caption)
                             .ok_or_else(|| DocError::Invalid(format!("caption {caption} not in story {sid}")))?;
-                        if !matches!(target.item.content, crate::Content::Text(_)) || !claimed_captions.insert(caption) {
-                            return Err(DocError::Invalid(format!("caption {caption} is not unique anchored text")));
+                        if !matches!(target.item.content, crate::Content::Text(_)) {
+                            return Err(DocError::Invalid(format!("caption {caption} is not anchored text")));
+                        }
+                        if !claimed_captions.insert(caption) {
+                            return Err(DocError::Invalid(format!("caption {caption} is claimed by more than one object")));
                         }
                     }
                 }

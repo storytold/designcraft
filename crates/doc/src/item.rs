@@ -214,6 +214,35 @@ impl Item {
     pub fn has_wrap(&self) -> bool {
         self.wrap.mode != WrapMode::None || self.graphic().is_some_and(|g| g.wrap.mode != WrapMode::None)
     }
+    /// The text wrap whose outline Direct Selection, the Pen tool and automation edit: the placed
+    /// graphic's when `content` prefers it and it wraps, else the item's own when it wraps (a
+    /// group's own wrap is never chosen), else the graphic's. `Some(true)` names the graphic's
+    /// wrap; None when neither wraps.
+    pub fn wrap_edit_target(&self, content: bool) -> Option<bool> {
+        let graphic = self.graphic().is_some_and(|g| g.wrap.mode != WrapMode::None);
+        let own = self.wrap.mode != WrapMode::None && !self.is_group();
+        if content && graphic {
+            Some(true)
+        } else if own {
+            Some(false)
+        } else {
+            graphic.then_some(true)
+        }
+    }
+    /// The wrap [`Item::wrap_edit_target`] names: the item's own or its graphic's.
+    pub fn wrap_of(&self, content: bool) -> &TextWrap {
+        match &self.content {
+            Content::Graphic(g) if content => &g.wrap,
+            _ => &self.wrap,
+        }
+    }
+    /// Mutable [`Item::wrap_of`].
+    pub fn wrap_of_mut(&mut self, content: bool) -> &mut TextWrap {
+        match &mut self.content {
+            Content::Graphic(g) if content => &mut g.wrap,
+            _ => &mut self.wrap,
+        }
+    }
     pub fn graphic(&self) -> Option<&Graphic> {
         match &self.content {
             Content::Graphic(g) => Some(g),

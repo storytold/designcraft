@@ -2063,7 +2063,7 @@ mod framework {
                     } else {
                         "linear"
                     };
-                    if let Some(kind) = Select::new(tr(&lang, "Type").to_owned(), Bind::given(kind), &entries)
+                    if let Some(kind) = Select::new(crate::i18n::tr_context(&lang, "Type", "kind").to_owned(), Bind::given(kind), &entries)
                         .id_salt("grad_type")
                         .enabled(has_item)
                         .show(ui)

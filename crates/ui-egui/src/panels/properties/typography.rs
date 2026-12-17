@@ -14,19 +14,15 @@ pub(crate) fn direction_icon(dir: &str) -> (&'static str, &'static str) {
     if dir == "rightToLeft" { ("pdir-rtl", "Right-to-Left Paragraph Direction") } else { ("pdir-ltr", "Left-to-Right Paragraph Direction") }
 }
 
-/// The paragraph attributes that switch paragraph `p` to direction `dir`: the direction, and its
-/// left or right alignment mirrored, as the Paragraph panel menu, the Control panel and Paragraph
-/// Style Options all switch it.
-pub(crate) fn direction_attrs(p: &Value, dir: &str) -> Value {
-    let align = mirrored_align(serde_json::from_value(p["align"].clone()).unwrap_or_default());
-    json!({"direction": dir, "align": align})
-}
-
-/// Left alignment for right, right for left; other alignments stay.
+/// Left alignment for right, right for left (including justified last lines); other alignments stay.
+/// The Paragraph panel, Properties and Control bar switch a paragraph's direction through
+/// type.para's `mirrorAlign`, which applies the same mapping to each selected paragraph.
 pub(crate) fn mirrored_align(a: Align) -> Align {
     match a {
         Align::Left => Align::Right,
         Align::Right => Align::Left,
+        Align::LeftJustified => Align::RightJustified,
+        Align::RightJustified => Align::LeftJustified,
         a => a,
     }
 }
@@ -78,6 +74,8 @@ pub fn paragraph_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
 enum ParagraphAction {
     /// `type.para` with these attributes.
     Attrs(Value),
+    /// `type.para` setting this paragraph direction, mirroring each selected paragraph's alignment.
+    Direction(&'static str),
     /// The menu command with this id.
     Command(&'static str),
     /// Nothing (a row the app does not do yet).
@@ -147,17 +145,12 @@ fn paragraph_menu_rows(app: &DesignApp, p: &Value) -> Vec<Vec<ParagraphRow>> {
         row("Convert Bullets and Numbering to Text", None, false, ParagraphAction::Nothing),
         row("Define Lists…", None, true, ParagraphAction::Command("list.define")),
     ];
-    // Paragraph Direction (World-Ready): switching also mirrors left and right alignment.
+    // Paragraph Direction (World-Ready): switching also mirrors each selected paragraph's alignment.
     let rtl = p["direction"] == "rightToLeft";
-    let mirrored = match serde_json::from_value(p["align"].clone()).unwrap_or_default() {
-        Align::Left => Align::Right,
-        Align::Right => Align::Left,
-        a => a,
-    };
     let direction = [(!rtl, "Left to Right", "leftToRight"), (rtl, "Right to Left", "rightToLeft")]
         .into_iter()
         .map(|(on, label, dir)| {
-            let action = if on { ParagraphAction::Nothing } else { ParagraphAction::Attrs(json!({"direction": dir, "align": mirrored})) };
+            let action = if on { ParagraphAction::Nothing } else { ParagraphAction::Direction(dir) };
             row(label, Some(on), true, action)
         })
         .collect();
@@ -169,6 +162,9 @@ fn run_paragraph_action(app: &mut DesignApp, action: ParagraphAction) {
     match action {
         ParagraphAction::Attrs(attrs) => {
             let _ = app.run("type.para", json!({"attrs": attrs}));
+        }
+        ParagraphAction::Direction(dir) => {
+            let _ = app.run("type.para", json!({"attrs": {"direction": dir}, "mirrorAlign": true}));
         }
         ParagraphAction::Command(id) => crate::menus::activate(app, id, &Value::Null),
         ParagraphAction::Nothing => {}
@@ -301,9 +297,8 @@ pub(crate) fn no_drop_cap_chars(app: &DesignApp) -> bool {
 mod framework {
     use super::{
         Align, DIGIT_OPTIONS, DesignApp, FIELD_H, GRID_BUTTONS, PANEL_FIELD_W, PARA_ALIGNS, PARA_DECORATIONS, PARA_ROWS, ParagraphAction,
-        SAME_STYLE_SPACING, Ui, Value, axis_step, block, caption_width, digit_label, direction_attrs, direction_icon, full_width, json,
-        para_field_min, paragraph_menu_rows, run_paragraph_action, set_drop_cap, show_typography_panel, sub, text_attrs, units, usable_axes,
-        variable_font_style,
+        SAME_STYLE_SPACING, Ui, Value, axis_step, block, caption_width, digit_label, direction_icon, full_width, json, para_field_min,
+        paragraph_menu_rows, run_paragraph_action, set_drop_cap, show_typography_panel, sub, text_attrs, units, usable_axes, variable_font_style,
     };
     use crate::framework_transform::{
         Artwork, Letters, MenuRow, Number, Quantity, caption, check, choice, font_style_select, icon_button, icon_number, icon_toggle,
@@ -650,7 +645,7 @@ mod framework {
                 let (icon, tip) = direction_icon(dir);
                 let (at, id) = (sub(b, i as f32 * pitch, 0.0, pitch, 21.0), cid(ui, ("direction", i)));
                 if icon_toggle(ui, at, id, icon, &tr(tip), on) && !on {
-                    let _ = app.run("type.para", json!({"attrs": direction_attrs(&p, dir)}));
+                    let _ = app.run("type.para", json!({"attrs": {"direction": dir}, "mirrorAlign": true}));
                 }
             }
         }
@@ -800,6 +795,17 @@ mod framework_tests {
         let at = h.query_all_by_label("Balance Ragged Lines").last().expect("the panel menu lists Balance Ragged Lines").rect().center();
         click_at(&mut h, at);
         assert_eq!(journal(&h, "type.para").last(), Some(&json!({"attrs": {"balanceRagged": true}})));
+    }
+
+    #[test]
+    fn the_paragraph_panel_menus_direction_rows_mirror_each_paragraphs_alignment() {
+        let mut app = document();
+        text_frame(&mut app, "Hello");
+        let mut h = open(app, crate::panels::properties::paragraph_panel);
+        click(&mut h, Role::Button, "Paragraph");
+        let at = h.query_all_by_label("Right to Left").last().expect("the panel menu lists Right to Left").rect().center();
+        click_at(&mut h, at);
+        assert_eq!(journal(&h, "type.para").last(), Some(&json!({"attrs": {"direction": "rightToLeft"}, "mirrorAlign": true})));
     }
 
     #[test]
