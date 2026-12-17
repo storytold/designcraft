@@ -437,7 +437,7 @@ mod framework {
                 }
             });
             if let Some(d) = dir {
-                let _ = app.run("type.para", json!({"attrs": panels::properties::direction_attrs(para, d)}));
+                let _ = app.run("type.para", json!({"attrs": {"direction": d}, "mirrorAlign": true}));
             }
             separator(ui);
         }

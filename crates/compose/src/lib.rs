@@ -6258,6 +6258,18 @@ fn word_space_ratio(line: &[Glyph], add: &[f64], spaces: &[usize]) -> f64 {
     if ratio_n > 0 { ratio_sum / ratio_n as f64 } else { 1.0 }
 }
 
+/// Alignment for an unjustified line in `align`, preserving tab stops when `has_tab` is set.
+fn last_line_align(align: Align, has_tab: bool, direction: designcraft_doc::TextDirection) -> Align {
+    match align {
+        Align::LeftJustified => Align::Left,
+        Align::CenterJustified => Align::Center,
+        Align::RightJustified => Align::Right,
+        Align::FullyJustified if !has_tab && direction == designcraft_doc::TextDirection::RightToLeft => Align::Right,
+        Align::FullyJustified => Align::Left,
+        a => a,
+    }
+}
+
 /// Where a squeezed last line of `width` sits in a measure that may still be too narrow: the
 /// offset from the measure's start and whether it is set from that start though its alignment
 /// would put it elsewhere. A centred line hangs out on both sides like one with nothing to
@@ -6341,8 +6353,12 @@ fn layout_line(
     let spaces: Vec<usize> = line.iter().enumerate().skip(seg).filter(|(_, g)| g.is_justify_space() && !g.locked_advance).map(|(i, _)| i).collect();
     let align = page_alignment(pp.align, left_page);
     let justify_this = align.is_justified() && (!last || align == Align::FullyJustified || forced_mid) && seg_justifies;
-    // How a line that isn't justified aligns.
-    let last_align = unjustified_alignment(align);
+    // How a line that isn't justified aligns: a justified paragraph's last line by its last-line
+    // alignment. Justify All Lines has no last-line alignment of its own (its last line is
+    // justified too), so a line it leaves unjustified starts at the right edge in a right-to-left
+    // paragraph without a tab, and at the left edge otherwise (a line with a tab keeps its tab
+    // stops, in either direction).
+    let last_align = last_line_align(align, last_tab.is_some(), pp.direction);
     // A justified paragraph's last line may have been composed with shrunk spaces: shrink it too.
     let squeeze_last = !justify_this
         && seg_justifies

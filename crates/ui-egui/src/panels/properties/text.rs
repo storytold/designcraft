@@ -515,7 +515,7 @@ pub(crate) mod framework {
                 let (icon, tip) = crate::panels::properties::direction_icon(dir);
                 let (at, id) = (sub(b, k as f32 * pitch, 0.0, pitch.min(23.0), 21.0), cid(ui, ("direction", k)));
                 if icon_toggle(ui, at, id, icon, crate::i18n::tr(&lang, tip), on) && !on {
-                    let _ = app.run("type.para", json!({"attrs": crate::panels::properties::direction_attrs(&para, dir)}));
+                    let _ = app.run("type.para", json!({"attrs": {"direction": dir}, "mirrorAlign": true}));
                 }
             }
         }
