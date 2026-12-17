@@ -122,6 +122,8 @@ enum Drag {
         at: Option<(SpreadRef, Point)>,
         /// The other selected anchor points, which move with it: (item, subpath, anchor).
         others: Vec<(u64, usize, usize)>,
+        /// The points are on the items' text wrap outlines ([`crate::wrap_anchors`]).
+        wrap: bool,
     },
 }
 
@@ -196,22 +198,34 @@ pub fn handle_shown(n: usize, closed: bool, ai: usize, out: bool, chosen: impl F
 /// shows are found.
 pub fn anchor_at_in(cx: &ToolContext, ids: &[designcraft_doc::ItemId], p: Point) -> Option<(u64, usize, usize, Option<&'static str>)> {
     let tol = cx.tol(5.0);
-    for id in ids {
-        let (Some(it), Some(xf)) = (cx.doc.item(*id), cx.item_canvas_xf(*id)) else { continue };
-        let m = xf * it.xf;
-        for (si, sp) in it.path.subpaths.iter().enumerate() {
-            let chosen = |a: usize| cx.selection.anchors.contains(&(*id, si, a));
-            for (ai, a) in sp.anchors.iter().enumerate() {
-                if ((m * a.p) - p).hypot() <= tol {
-                    return Some((id.0, si, ai, None));
-                }
-                let shown = |out: bool| handle_shown(sp.anchors.len(), sp.closed, ai, out, chosen);
-                if a.has_in() && shown(false) && ((m * a.h_in) - p).hypot() <= tol {
-                    return Some((id.0, si, ai, Some("in")));
-                }
-                if a.has_out() && shown(true) && ((m * a.h_out) - p).hypot() <= tol {
-                    return Some((id.0, si, ai, Some("out")));
-                }
+    ids.iter().find_map(|id| {
+        let (it, xf) = (cx.doc.item(*id)?, cx.item_canvas_xf(*id)?);
+        let (si, ai, h) = path_anchor_at(&it.path, xf * it.xf, p, tol, |si, a| cx.selection.anchors.contains(&(*id, si, a)))?;
+        Some((id.0, si, ai, h))
+    })
+}
+
+/// The anchor of `path` (drawn on the canvas through `m`) within `tol` of canvas point `p`, or a
+/// direction handle [`handle_shown`] shows with the anchors `chosen` (subpath, anchor) selected:
+/// (subpath, anchor, handle).
+pub fn path_anchor_at(
+    path: &designcraft_geom::PathData,
+    m: Affine,
+    p: Point,
+    tol: f64,
+    chosen: impl Fn(usize, usize) -> bool,
+) -> Option<(usize, usize, Option<&'static str>)> {
+    for (si, sp) in path.subpaths.iter().enumerate() {
+        for (ai, a) in sp.anchors.iter().enumerate() {
+            if ((m * a.p) - p).hypot() <= tol {
+                return Some((si, ai, None));
+            }
+            let shown = |out: bool| handle_shown(sp.anchors.len(), sp.closed, ai, out, |a| chosen(si, a));
+            if a.has_in() && shown(false) && ((m * a.h_in) - p).hypot() <= tol {
+                return Some((si, ai, Some("in")));
+            }
+            if a.has_out() && shown(true) && ((m * a.h_out) - p).hypot() <= tol {
+                return Some((si, ai, Some("out")));
             }
         }
     }
@@ -313,6 +327,27 @@ fn anchor_selection(cx: &ToolContext, points: &[(ItemId, usize, usize)], keep: b
     }
     let anchors: Vec<Value> = points.iter().map(|(i, s, a)| json!([i.0, s, a])).collect();
     json!({"ids": ids, "anchors": anchors})
+}
+
+/// `selection.set` params for a Shift-click that takes `point` away from the selected points
+/// (`wrap`: the text wrap outline points).
+fn released_point_selection(cx: &ToolContext, wrap: bool, point: Option<(ItemId, usize, usize)>) -> Value {
+    let selected = if wrap { &cx.selection.wrap_anchors } else { &cx.selection.anchors };
+    let points: Vec<_> = selected.iter().copied().filter(|a| Some(*a) != point).collect();
+    if wrap { wrap_anchor_selection(cx, &points, true) } else { anchor_selection(cx, &points, true) }
+}
+
+/// `selection.set` params selecting text wrap outline `points` (see [`anchor_selection`]); the
+/// selection's content flag stays, so the points stay on the same wraps.
+fn wrap_anchor_selection(cx: &ToolContext, points: &[(ItemId, usize, usize)], keep: bool) -> Value {
+    let mut ids: Vec<u64> = if keep { cx.selection.items.iter().map(|i| i.0).collect() } else { Vec::new() };
+    for (i, _, _) in points {
+        if !ids.contains(&i.0) {
+            ids.push(i.0);
+        }
+    }
+    let anchors: Vec<Value> = points.iter().map(|(i, s, a)| json!([i.0, s, a])).collect();
+    json!({"ids": ids, "content": cx.selection.content, "wrapAnchors": anchors})
 }
 
 /// `path.moveAnchors` points for `points` moved `d` on the canvas: each with its own movement in
@@ -685,7 +720,7 @@ fn handle_at(cx: &ToolContext, p: Point) -> Option<usize> {
 /// placed-graphic and bounding-box handles under Selection.
 pub fn handle_under(cx: &ToolContext, p: Point, direct: bool) -> bool {
     if direct {
-        anchor_at(cx, p).is_some() || content_handle_at(cx, p).is_some()
+        anchor_at(cx, p).is_some() || content_handle_at(cx, p).is_some() || crate::wrap_anchors::wrap_anchor_at(cx, &cx.selection.items, p).is_some()
     } else {
         content_handle_at(cx, p).is_some() || handle_at(cx, p).is_some()
     }
@@ -1067,17 +1102,28 @@ impl SelectionTool {
             self.drag = Drag::Bracket { id, end };
             return vec![Action::Begin("Move Bracket".into())];
         }
-        if self.direct
-            && let Some((id, si, ai, handle)) = anchor_at(cx, p)
-        {
-            let at = anchor_spread_point(cx, id, si, ai);
+        // The selected objects' own anchors come first, then a selected graphic's handles, then
+        // the text wrap outlines' anchors: a box wrap with no offset has its corners on the
+        // graphic's handles.
+        let hit = if self.direct {
+            anchor_at(cx, p).map(|h| (h, false)).or_else(|| {
+                crate::wrap_anchors::wrap_anchor_at(cx, &cx.selection.items, p)
+                    .filter(|_| self.free || content_handle_at(cx, p).is_none())
+                    .map(|h| (h, true))
+            })
+        } else {
+            None
+        };
+        if let Some(((id, si, ai, handle), wrap)) = hit {
+            let at = if wrap { crate::wrap_anchors::wrap_anchor_spread_point(cx, id, si, ai) } else { anchor_spread_point(cx, id, si, ai) };
             let mut out = vec![];
             let mut others = vec![];
             if handle.is_none() {
                 // InDesign's anchor point selection: a click selects the point, Shift+click
                 // adds it or takes it away, and dragging a selected point moves all of them.
                 let me = (ItemId(id), si, ai);
-                let mut points = cx.selection.anchors.clone();
+                let selected = if wrap { &cx.selection.wrap_anchors } else { &cx.selection.anchors };
+                let mut points = selected.clone();
                 let was = points.contains(&me);
                 if ev.mods.shift && was {
                     // Kept selected so a Shift-drag can constrain it; a click still takes it
@@ -1088,8 +1134,9 @@ impl SelectionTool {
                 } else if !was {
                     points = vec![me];
                 }
-                if points != cx.selection.anchors {
-                    out.push(Action::Exec("selection.set".into(), anchor_selection(cx, &points, ev.mods.shift)));
+                if points != *selected {
+                    let params = if wrap { wrap_anchor_selection(cx, &points, ev.mods.shift) } else { anchor_selection(cx, &points, ev.mods.shift) };
+                    out.push(Action::Exec("selection.set".into(), params));
                 }
                 others = points.iter().filter(|a| **a != me).map(|(i, s, a)| (i.0, *s, *a)).collect();
             }
@@ -1100,7 +1147,7 @@ impl SelectionTool {
             } else {
                 "Move Anchors"
             };
-            self.drag = Drag::Anchor { id, si, ai, handle, start: p, at, others };
+            self.drag = Drag::Anchor { id, si, ai, handle, start: p, at, others, wrap };
             out.push(Action::Begin(label.into()));
             return out;
         }
@@ -1114,7 +1161,7 @@ impl SelectionTool {
             && let Some((id, si, ai, None)) = anchor_at_in(cx, &[hit], p)
         {
             let at = anchor_spread_point(cx, id, si, ai);
-            self.drag = Drag::Anchor { id, si, ai, handle: None, start: p, at, others: vec![] };
+            self.drag = Drag::Anchor { id, si, ai, handle: None, start: p, at, others: vec![], wrap: false };
             // The point pressed is selected too, so it draws solid like any selected point.
             let points = json!({"ids": [id], "content": false, "anchors": [[id, si, ai]]});
             return vec![Action::Exec("selection.set".into(), points), Action::Begin("Move Anchor".into())];
@@ -1551,7 +1598,7 @@ impl SelectionTool {
                 // Screen y points down: a positive screen angle is clockwise.
                 vec![Action::Preview("transform.rotate".into(), json!({"angle": -a}))]
             }
-            Drag::Anchor { id, si, ai, handle, start, at, others } => {
+            Drag::Anchor { id, si, ai, handle, start, at, others, wrap } => {
                 let mut d = p - start;
                 if d.hypot() >= cx.tol(3.0) {
                     self.anchor_release = None;
@@ -1609,6 +1656,9 @@ impl SelectionTool {
                 } else if !others.is_empty() {
                     let points = std::iter::once((id, si, ai)).chain(others).map(|(i, s, a)| (ItemId(i), s, a));
                     params = json!({"points": moved_points(cx, points, Vec2::new(dx, dy))});
+                }
+                if wrap {
+                    params = crate::wrap_anchors::wrap_params(cx, params);
                 }
                 vec![Action::Preview("path.moveAnchors".into(), params)]
             }
@@ -1755,9 +1805,8 @@ impl Tool for SelectionTool {
                 let d = std::mem::replace(&mut self.drag, Drag::None);
                 match d {
                     // A Shift-click on a selected point that never became a drag takes it away.
-                    Drag::Anchor { .. } if anchor_release.is_some() => {
-                        let points: Vec<_> = cx.selection.anchors.iter().copied().filter(|a| Some(*a) != anchor_release).collect();
-                        vec![Action::Commit, Action::Exec("selection.set".into(), anchor_selection(cx, &points, true))]
+                    Drag::Anchor { wrap, .. } if anchor_release.is_some() => {
+                        vec![Action::Commit, Action::Exec("selection.set".into(), released_point_selection(cx, wrap, anchor_release))]
                     }
                     Drag::Move { .. }
                     | Drag::AnchoredContent { .. }
@@ -1858,6 +1907,7 @@ impl Tool for SelectionTool {
             return vec![Action::Handled];
         }
         let direct_points = self.direct && !cx.selection.anchors.is_empty();
+        let wrap_points = self.direct && !direct_points && !cx.selection.wrap_anchors.is_empty();
         let mv = |dx: f64, dy: f64| {
             // Direct Selection with anchor points selected: the arrow keys move the points, each
             // the way the arrow points on screen.
@@ -1865,11 +1915,19 @@ impl Tool for SelectionTool {
                 let points = moved_points(cx, cx.selection.anchors.iter().copied(), Vec2::new(dx, dy));
                 return vec![Action::Exec("path.moveAnchors".into(), json!({"points": points}))];
             }
+            if wrap_points {
+                let points = moved_points(cx, cx.selection.wrap_anchors.iter().copied(), Vec2::new(dx, dy));
+                return vec![Action::Exec("path.moveAnchors".into(), crate::wrap_anchors::wrap_params(cx, json!({"points": points})))];
+            }
             vec![Action::Exec("transform.move".into(), json!({"dx": dx, "dy": dy, "copy": mods.alt}))]
         };
-        // Selected points: Delete and Backspace delete them, not their paths.
+        // Selected points: Delete and Backspace delete them, not their paths. Clear deletes the
+        // wrap outline points still on their outlines, or the objects when none is.
         if direct_points && matches!(key, ToolKey::Delete | ToolKey::Backspace) {
             return vec![Action::Exec("path.deletePoints".into(), json!({}))];
+        }
+        if wrap_points && matches!(key, ToolKey::Delete | ToolKey::Backspace) {
+            return vec![Action::Exec("edit.clear".into(), json!({}))];
         }
         if key == ToolKey::Escape && matches!(self.drag, Drag::AnchoredContent { .. }) {
             self.drag = Drag::None;

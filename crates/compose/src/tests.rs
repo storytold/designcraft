@@ -6729,6 +6729,88 @@ fn hebrew_drop_cap_scale_ignores_a_larger_quote_after_it() {
     assert!((same - with_quote).abs() < 1e-6 * same.abs().max(1.0), "plain scale {same}, with larger quote {with_quote}");
 }
 
+/// A Hebrew drop cap whose bet carries a sheva (drawn as Source Sans 3's n and combining dot
+/// below), in a paragraph of `direction`: its first line.
+fn pointed_drop_cap(direction: designcraft_doc::TextDirection) -> (ComposedStory, &'static str) {
+    const FAMILY: &str = "DC Test Hebrew Pointed Drop";
+    designcraft_fonts::FontDb::global()
+        .add_font(designcraft_fonts::testing::font_mapping(FAMILY, &[('ב', 'n'), ('\u{5B0}', '\u{323}'), (' ', ' ')]).unwrap());
+    let first = "ב\u{5B0}";
+    let text = format!("{first}{}", " בבב".repeat(60));
+    let para = ParaAttrs { direction: Some(direction), align: Some(Align::Right), ..drop_cap(3, 1) };
+    let (mut d, sid, _) = drop_doc_in(&text, Rect::new(0.0, 0.0, 120.0, 1000.0), para);
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+    (compose_story(&d, sid, &ComposeOptions::default()), first)
+}
+
+/// A placed glyph's ink in frame space, on a line at `baseline`.
+fn ink_of(g: &PlacedGlyph, baseline: f64) -> Rect {
+    let ink = designcraft_geom::Shape::bounding_box(&*designcraft_fonts::FontDb::global().outline(&g.face, g.gid));
+    Rect::new(g.x + ink.x0 * g.sx, baseline + g.y + ink.y0 * g.sy, g.x + ink.x1 * g.sx, baseline + g.y + ink.y1 * g.sy)
+}
+
+/// A vowel point under a drop cap hangs below the lines it drops: the line under them is set
+/// beside it too, clear of the point.
+#[test]
+fn hebrew_drop_cap_point_below_it_keeps_the_next_line_clear() {
+    let (cs, first) = pointed_drop_cap(designcraft_doc::TextDirection::RightToLeft);
+    let lines = all_lines(&cs);
+    assert!(lines.len() > 5);
+    let point = lines[0]
+        .glyphs
+        .iter()
+        .filter(|g| g.byte < first.len() && g.adv == 0.0)
+        .map(|g| ink_of(g, lines[0].baseline))
+        .find(|r| r.width() > 0.0)
+        .unwrap();
+    let tops = lines[3].glyphs.iter().filter(|g| g.visible).map(|g| ink_of(g, lines[3].baseline).y0).fold(f64::INFINITY, f64::min);
+    assert!(point.y1 > tops, "the point must reach down past the tops of line 4's letters");
+    for l in &lines[3..5] {
+        for g in l.glyphs.iter().filter(|g| g.byte >= first.len() && g.visible) {
+            let ink = ink_of(g, l.baseline);
+            let overlaps = ink.x0 < point.x1 && point.x0 < ink.x1 && ink.y0 < point.y1 && point.y0 < ink.y1;
+            assert!(!overlaps, "glyph at byte {} {ink:?} overlaps the point {point:?}", g.byte);
+        }
+    }
+}
+
+/// Align Left Edge measures a Hebrew drop cap's letter, not a vowel point the shaper sets before
+/// it, so in a left-to-right paragraph the letter starts at the frame edge.
+#[test]
+fn pointed_hebrew_drop_cap_starts_inside_a_left_to_right_frame() {
+    let (cs, first) = pointed_drop_cap(designcraft_doc::TextDirection::LeftToRight);
+    let line = &all_lines(&cs)[0];
+    let letter = line.glyphs.iter().find(|g| g.byte < first.len() && g.adv > 0.0).unwrap();
+    let ink = ink_of(letter, line.baseline);
+    assert!(ink.x0 >= -0.01 && ink.x0 < 0.5, "the letter's ink starts at {}", ink.x0);
+}
+
+/// A drop cap `first` (one cluster: a letter and a spacing mark that has an advance, as in an AAT
+/// font) set from a copy of the fixture font without its GDEF table, so no glyph is classed as a
+/// mark. `letters` maps the characters to Source Sans 3 glyphs.
+fn unclassed_drop_cap(family: &str, first: &str, letters: &[(char, char)]) -> ComposedStory {
+    let font = designcraft_fonts::testing::font_mapping(family, letters).unwrap();
+    designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::without_table(&font, *b"GDEF").unwrap());
+    let text = format!("{first}{}", " n".repeat(120));
+    let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::LeftToRight), align: Some(Align::Left), ..drop_cap(3, 1) };
+    let (mut d, sid, _) = drop_doc_in(&text, Rect::new(0.0, 0.0, 120.0, 1000.0), para);
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(family.into()));
+    compose_story(&d, sid, &ComposeOptions::default())
+}
+
+/// Without glyph classes the letter, not a mark of the same width after it, is the cluster's base:
+/// the letter's own descender doesn't widen the lines set beside the drop cap.
+#[test]
+fn drop_cap_in_an_unclassed_font_keeps_its_letters_descender_out_of_the_indent() {
+    let cs = unclassed_drop_cap("DC Test Unclassed Tie", "क\u{903}", &[('क', 'p'), ('\u{903}', 'd'), ('n', 'n'), (' ', ' ')]);
+    let lines = all_lines(&cs);
+    let cluster: Vec<_> = lines[0].glyphs.iter().filter(|g| g.byte == 0).collect();
+    assert_eq!(cluster.len(), 2);
+    assert!((cluster[0].adv - cluster[1].adv).abs() < 1e-9, "the letter and the mark tie in width");
+    let beside = |l: &Line| l.glyphs.iter().filter(|g| g.byte > 0 && g.visible).map(|g| g.x).fold(f64::INFINITY, f64::min);
+    assert!(beside(lines[3]) < 1.0, "line 4 starts at {}, beside the drop cap", beside(lines[3]));
+}
+
 #[test]
 fn hebrew_drop_cap_box_ignores_the_spaces_after_it() {
     const FAMILY: &str = "DC Test Hebrew Drop Spaced";
@@ -13965,6 +14047,55 @@ fn cross_reference_text_breaks_at_its_spaces() {
     }
 }
 
+/// A font database whose one font is a host Arabic font with a tatweel, made an AAT font by an
+/// empty `morx` table (version 2, no chains), and that font's family. `None` without such a font.
+fn aat_arabic_font(d: &Document, sid: StoryId) -> Option<(FontDb, String)> {
+    let probe = compose_story(d, sid, &ComposeOptions::default());
+    let face = probe.frames[0].lines[0].glyphs.iter().map(|g| g.face).find(|f| f.covers('ب') && f.glyph_for('\u{0640}') != 0)?;
+    let bytes = face.data();
+    if face.index() != 0 || bytes.get(..4) == Some(b"ttcf".as_slice()) || face.hb().is_none() {
+        return None;
+    }
+    let db = FontDb::with_font_dirs(Vec::new());
+    db.set_system_fallback(false);
+    db.add_font(designcraft_fonts::testing::with_morx(bytes)?);
+    Some((db, face.family.clone()))
+}
+
+#[test]
+fn kashidas_stretch_justified_arabic_in_aat_fonts() {
+    // The shaper runs no Arabic shaper for a font with a `morx` table (the macOS system Arabic
+    // fonts), so it marks no tatweel positions; justified lines must still take kashidas.
+    let text = "بسم الله الرحمن الرحيم الحمد لله رب العالمين الرحمن الرحيم مالك يوم الدين اياك نعبد واياك نستعين";
+    let para = ParaAttrs { align: Some(Align::RightJustified), direction: Some(designcraft_doc::TextDirection::RightToLeft), ..Default::default() };
+    let (mut d, sid, _) = doc_with(text, Rect::new(100.0, 100.0, 260.0, 400.0), para);
+    d.settings.glyph_fallback = true;
+    let Some((db, family)) = aat_arabic_font(&d, sid) else { return };
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(family.clone()));
+    let cs = compose_with_db(&d, d.story(sid).unwrap(), &frame_specs(&d, sid), &ComposeOptions::default(), &db);
+    let line = &cs.frames[0].lines[0];
+    assert_eq!(line.glyphs.iter().find(|g| g.len > 0 && !text[g.byte..].starts_with(' ')).map(|g| g.face.family.as_str()), Some(family.as_str()));
+    let tatweels = line.glyphs.iter().filter(|g| g.len == 0 && g.gid != 0 && g.gid == g.face.glyph_for('\u{0640}')).count();
+    assert!(tatweels > 0, "a justified Arabic line in an AAT font took no kashidas");
+}
+
+#[test]
+fn aat_fonts_take_tatweels_only_where_letters_join() {
+    // In كلام the kaf joins the lam, but the alef joins nothing after it: whatever the shaper
+    // makes of lam-alef (one ligature cluster in a real AAT font), no tatweel goes before the meem.
+    let text = "كلام";
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 200.0, 100.0), ParaAttrs::default());
+    d.settings.glyph_fallback = true;
+    let Some((db, family)) = aat_arabic_font(&d, sid) else { return };
+    let face = db.face(&family, "Regular");
+    assert_eq!(face.family, family);
+    let shaped = designcraft_fonts::shape(&face, text, &[], |c| c);
+    let safe = |ch: char| shaped.iter().filter(|g| g.cluster == text.find(ch).unwrap()).any(|g| g.safe_tatweel_before);
+    assert!(safe('ل'), "kaf joins lam: {shaped:?}");
+    assert!(!safe('م'), "alef doesn't join meem: {shaped:?}");
+    assert!(!safe('ك'), "nothing before the word: {shaped:?}");
+}
+
 /// A page number in a table cell of a frame on a document page shows that page's number, as the
 /// frame's own text does. The cell took its page only from a story composed for a page (a parent
 /// item), so a footer table on a document page (an overridden parent item) showed `#` (#3730).
@@ -15467,4 +15598,28 @@ fn rotated_frame_custom_jump_wrap_uses_frame_local_bounds() {
     assert!(col0_only.iter().all(|l| l.baseline <= 50.0), "JumpToNextColumn must leave nothing below y=50 in col 0: {col0_only:?}");
     assert!(!col1.is_empty(), "text must jump to col 1");
     assert!(col1[0].baseline < 25.0, "jumped text must start near top of col 1: {:?}", col1[0]);
+}
+
+#[test]
+fn wrap_edit_path_keeps_a_narrow_ring_and_a_backtracking_open_path() {
+    use designcraft_doc::{Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 100.0)));
+    it.wrap.mode = WrapMode::BoundingBox;
+    it.wrap.offsets = [0.0, -49.875, 0.0, -49.875];
+    let path = wrap_edit_path(&d, &it, Affine::IDENTITY, false).expect("a thin ring is still an outline");
+    let b = path.bounds().unwrap();
+    assert!(b.height() > 99.0 && b.width() > 0.2, "the thin outline keeps its extent: {b:?}");
+
+    let mut open = Item::new(
+        ItemId(d.alloc()),
+        lid,
+        Shape::Polygon,
+        PathData::new(vec![SubPath::polyline(&[Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(50.0, 0.0)], false)]),
+    );
+    open.wrap.mode = WrapMode::Contour;
+    let path = wrap_edit_path(&d, &open, Affine::IDENTITY, false).expect("an open path has an outline");
+    assert!(path.bounds().unwrap().x1 >= 99.0, "the far end of a doubling-back path survives");
 }

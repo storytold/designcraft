@@ -331,6 +331,9 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Some(path) => app.open_picked("open", path.to_string()),
             None => app.pick_and_open("open"),
         },
+        // The desktop app looks beside the file it opens: Open… does it all there.
+        "app.openPackageFolder" if app.services.pick_folder.is_none() => return run_ui(app, "app.openDialog", &json!({})),
+        "app.openPackageFolder" => app.pick_folder("package"),
         "app.openRecent" => {
             let index = p.get("index").cloned().unwrap_or(Value::Null);
             let path = index.as_u64().and_then(|i| usize::try_from(i).ok()).and_then(|i| app.session.prefs.recent_files.get(i)).cloned();
@@ -516,8 +519,8 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         }
         "app.language" => {
             let Some(v) = p.get("lang").and_then(Value::as_str) else { return Some(app.run("app.preferences", json!({}))) };
-            if !crate::i18n::LANGUAGES.iter().any(|(c, _)| *c == v) {
-                return Some(Err(format!("unknown language `{v}`")));
+            if let Err(err) = crate::i18n::validate_language(v) {
+                return Some(Err(err));
             }
             app.ui.language = v.to_string();
             Ok(json!(v))

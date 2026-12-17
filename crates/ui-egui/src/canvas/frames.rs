@@ -507,30 +507,20 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
     if direct {
         // Looked up once per anchor drawn: a large marquee selection stays linear.
         let chosen_set: std::collections::HashSet<(designcraft_doc::ItemId, usize, usize)> = sel.anchors.iter().copied().collect();
+        let wrap_chosen: std::collections::HashSet<(designcraft_doc::ItemId, usize, usize)> = sel.wrap_anchors.iter().copied().collect();
+        // The Convert Direction Point tool works on paths only, not on text wrap outlines.
+        let wrap_points = app.session.tool_id() != "convertDirection";
         for id in &sel.items {
             let (Some(it), Some((a, _))) = (doc.item(*id), item_canvas_xf(doc, layout, *id)) else { continue };
             let m = a * it.xf;
             let col = layer_color(doc, it);
-            for (si, sp) in it.path.subpaths.iter().enumerate() {
-                for (ai, an) in sp.anchors.iter().enumerate() {
-                    let p = xf.to_screen(m * an.p);
-                    // A selected anchor point is solid, the others hollow (InDesign).
-                    let chosen = chosen_set.contains(&(*id, si, ai));
-                    let shown = |out: bool| {
-                        !some_handles
-                            || designcraft_tools::select::handle_shown(sp.anchors.len(), sp.closed, ai, out, |a| chosen_set.contains(&(*id, si, a)))
-                    };
-                    for (h, has) in [(an.h_in, an.has_in() && shown(false)), (an.h_out, an.has_out() && shown(true))] {
-                        if has {
-                            let hp = xf.to_screen(m * h);
-                            painter.line_segment([p, hp], Stroke::new(1.0, col));
-                            painter.circle_filled(hp, 2.5, col);
-                        }
-                    }
-                    let r = Rect::from_center_size(p, vec2(5.0, 5.0));
-                    painter.rect_filled(r, 0.0, if chosen { col } else { Color32::WHITE });
-                    painter.rect_stroke(r, 0.0, Stroke::new(1.0, col), StrokeKind::Inside);
-                }
+            draw_path_points(painter, xf, &it.path, m, col, some_handles, |si, ai| chosen_set.contains(&(*id, si, ai)));
+            // The text wrap outline's points, which the tool edits too.
+            if let Some(target) = it.wrap_edit_target(sel.content).filter(|_| wrap_points)
+                && let Some(path) = app.session.cache.wrap_edit_path(doc, *id, target)
+            {
+                let g = if target { it.graphic().map(|g| g.xf).unwrap_or_default() } else { Affine::IDENTITY };
+                draw_path_points(painter, xf, &path, m * g, col, some_handles, |si, ai| wrap_chosen.contains(&(*id, si, ai)));
             }
         }
     }
@@ -729,6 +719,36 @@ pub(super) fn wrap_cache_spread_ptr(ctx: &egui::Context, pane: u8, spread: desig
     })
 }
 
+/// The anchor points of `path` (drawn through `m`), as Direct Selection shows them: the `chosen`
+/// (subpath, anchor) points solid and the others hollow (InDesign); with `some_handles`, only the
+/// direction handles [`designcraft_tools::select::handle_shown`] shows, else every handle.
+fn draw_path_points(
+    painter: &egui::Painter,
+    xf: &Xf,
+    path: &designcraft_geom::PathData,
+    m: Affine,
+    col: Color32,
+    some_handles: bool,
+    chosen: impl Fn(usize, usize) -> bool,
+) {
+    for (si, sp) in path.subpaths.iter().enumerate() {
+        for (ai, an) in sp.anchors.iter().enumerate() {
+            let p = xf.to_screen(m * an.p);
+            let shown = |out: bool| !some_handles || designcraft_tools::select::handle_shown(sp.anchors.len(), sp.closed, ai, out, |a| chosen(si, a));
+            for (h, has) in [(an.h_in, an.has_in() && shown(false)), (an.h_out, an.has_out() && shown(true))] {
+                if has {
+                    let hp = xf.to_screen(m * h);
+                    painter.line_segment([p, hp], Stroke::new(1.0, col));
+                    painter.circle_filled(hp, 2.5, col);
+                }
+            }
+            let r = Rect::from_center_size(p, vec2(5.0, 5.0));
+            painter.rect_filled(r, 0.0, if chosen(si, ai) { col } else { Color32::WHITE });
+            painter.rect_stroke(r, 0.0, Stroke::new(1.0, col), StrokeKind::Inside);
+        }
+    }
+}
+
 /// Visual indicator for Text Wrap (the offset boundary around wrapping objects, groups, placed
 /// graphics, and wrapping anchored objects). Drawn in Normal mode when Frame Edges are on, or
 /// for selected items when Frame Edges are off.
@@ -883,7 +903,7 @@ fn item_rough_in_view(doc: &Document, xf: &Xf, clip: Rect, slot_xf: Affine, it: 
     }
     match &it.content {
         Content::Graphic(g) if g.wrap.mode != designcraft_doc::WrapMode::None => {
-            in_view(xf, clip, slot_xf.transform_rect_bbox(rough_wrap_rect(item_bounds(), &g.wrap, item_xf)), EDGE_MARGIN)
+            in_view(xf, clip, slot_xf.transform_rect_bbox(rough_wrap_rect(item_bounds(), &g.wrap, item_xf * g.xf)), EDGE_MARGIN)
         }
         Content::Group { .. } => it.shown_children().any(|c| item_rough_in_view(doc, xf, clip, slot_xf, c, item_xf, depth + 1)),
         _ => false,

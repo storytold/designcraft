@@ -977,6 +977,41 @@ fn every_interface_language_is_selectable_persisted_and_keeps_document_data() {
     }
 }
 
+/// Checks that `app.language` gates Turkish (`tr`) on the same catalog-availability check as the
+/// Preferences picker and native menu: rejecting `tr` without altering the stored language when
+/// absent, and accepting and translating when embedded.
+#[test]
+fn turkish_app_language_gates_on_embedded_catalog() {
+    const SHARED_TSV: &str = "\tFile\tDosya\n";
+    const APP_TSV: &str = "count\tNumber:\tSayı:\n";
+    static EMBEDDED: &[(&str, &str, &str)] = &[("tr", SHARED_TSV, APP_TSV)];
+    static CATALOG: std::sync::OnceLock<crate::i18n::SharedCatalog> = std::sync::OnceLock::new();
+
+    crate::i18n::with_test_turkish_catalog(None, || {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        run_ui(&mut app, "app.language", &json!({"lang": "de"})).unwrap().unwrap();
+        assert_eq!(app.ui.language, "de");
+        assert!(!crate::i18n::picker_languages().iter().any(|(c, _)| *c == "tr"));
+        assert!(!crate::i18n::is_supported_language("tr"));
+        assert!(run_ui(&mut app, "app.language", &json!({"lang": "tr"})).unwrap().is_err());
+        assert_eq!(app.ui.language, "de");
+        assert_eq!(checked(&app, "app.language", &json!({"lang": "de"})), Some(true));
+        assert_eq!(checked(&app, "app.language", &json!({"lang": "tr"})), Some(false));
+    });
+
+    let catalog = CATALOG.get_or_init(|| crate::i18n::SharedCatalog::new(EMBEDDED, "tr"));
+    crate::i18n::with_test_turkish_catalog(Some(catalog), || {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        assert!(crate::i18n::picker_languages().iter().any(|(c, _)| *c == "tr"));
+        assert!(crate::i18n::is_supported_language("tr"));
+        assert_eq!(run_ui(&mut app, "app.language", &json!({"lang": "tr"})).unwrap().unwrap(), json!("tr"));
+        assert_eq!(app.ui.language, "tr");
+        assert_eq!(checked(&app, "app.language", &json!({"lang": "tr"})), Some(true));
+        assert_eq!(crate::i18n::tr(&app.ui.language, "File"), "Dosya");
+        assert_eq!(crate::i18n::tr_context(&app.ui.language, "Number:", "count"), "Sayı:");
+    });
+}
+
 #[test]
 fn arabic_dialog_and_language_switch_keep_finite_widget_geometry() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
@@ -3035,6 +3070,43 @@ fn press(app: &mut crate::DesignApp, ctx: &egui::Context, key: egui::Key, modifi
 fn story_text(app: &crate::DesignApp, story: &Value) -> String {
     let d = &app.session.doc().unwrap().doc;
     d.story(designcraft_doc::StoryId(story.as_u64().unwrap())).unwrap().text.clone()
+}
+
+/// With the caret in a paragraph, a paragraph style's shortcut applies that style to it and types nothing.
+#[test]
+fn a_paragraph_style_shortcut_applies_the_style_at_the_caret() {
+    use egui::{Key, Modifiers};
+    let ctx = egui::Context::default();
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let frame = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "ab"})).unwrap();
+    let story = frame["story"].clone();
+    app.run("style.paragraph.create", json!({"name": "Caption", "shortcut": "Cmd+Alt+Shift+7"})).unwrap();
+    app.run("text.select", json!({"story": story, "anchor": 1, "focus": 1})).unwrap();
+    let style = |app: &mut crate::DesignApp| app.run("type.selectionAttrs", json!({})).unwrap()["paragraphStyle"].clone();
+    assert_ne!(style(&mut app), "Caption");
+    // The first frame installs the fonts and reads no keys.
+    native_frame(&mut app, &ctx, Vec::new(), None);
+    press(&mut app, &ctx, Key::Num7, Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT);
+    assert_eq!(style(&mut app), "Caption", "the shortcut applied the style");
+    assert_eq!(story_text(&app, &story), "ab", "the press typed nothing");
+}
+
+/// A style given a chord an app command holds doesn't take it: the press runs the command (⇧⌘F, Justify All Lines).
+#[test]
+fn an_app_command_chord_runs_the_command_not_the_style() {
+    use egui::{Key, Modifiers};
+    let ctx = egui::Context::default();
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let frame = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "ab"})).unwrap();
+    app.run("style.paragraph.create", json!({"name": "Caption", "shortcut": "Cmd+Shift+F"})).unwrap();
+    app.run("text.select", json!({"story": frame["story"], "anchor": 1, "focus": 1})).unwrap();
+    native_frame(&mut app, &ctx, Vec::new(), None);
+    press(&mut app, &ctx, Key::F, Modifiers::COMMAND | Modifiers::SHIFT);
+    let attrs = app.run("type.selectionAttrs", json!({})).unwrap();
+    assert_eq!(attrs["para"]["align"], "fullyJustified", "the command ran");
+    assert_ne!(attrs["paragraphStyle"], "Caption", "the style was not applied");
 }
 
 #[test]
