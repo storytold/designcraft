@@ -1281,38 +1281,31 @@ pub(super) mod framework {
     }
 
     /// Quick Actions for a placed image: Import File (place another file in the frame), Embed, Edit Original (the
-    /// linked file in its default application) and Reveal in Explorer / Finder (the folder it's in). The linked-file
-    /// actions are greyed without a link.
+    /// linked file in its default application) and a reveal in the file manager. The linked-file
+    /// actions are greyed without a link, and Embed once the image is embedded.
     fn image_actions(app: &mut DesignApp, ui: &mut Ui, half: f32) {
         let lang = app.ui.language.clone();
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
         let asset = app.session.active().and_then(|st| {
             let g = st.selection.items.first().and_then(|id| st.doc.item(*id)).and_then(|it| it.graphic())?;
-            st.doc.assets.get(&g.asset).map(|a| (a.id, a.link.clone()))
+            st.doc.assets.get(&g.asset).map(|a| (a.id, a.link.clone(), a.storage == designcraft_doc::Storage::Linked))
         });
-        let link = asset.as_ref().and_then(|(_, l)| l.clone()).filter(|l| !l.is_empty());
+        let link = asset.as_ref().and_then(|(_, l, _)| l.clone()).filter(|l| !l.is_empty());
         // Edit Original and Reveal need the system's opener: a browser won't open file:// URLs, so the web build greys
         // them out.
         let can_open = link.is_some() && app.services.open_path.is_some();
-        let reveal = if cfg!(target_os = "macos") {
-            "Reveal in Finder"
-        } else if cfg!(target_os = "windows") {
-            "Reveal in Explorer"
-        } else {
-            "Show in Folder"
-        };
         let h = widgets::BUTTON_H;
         let mut clicked = [false; 4];
         let b = block(ui, h);
         clicked[0] = action(ui, sub(b, 0.0, 0.0, half, h), "import-file", &tr("Import File")).clicked();
-        ui.add_enabled_ui(link.is_some(), |ui| {
+        ui.add_enabled_ui(link.is_some() && asset.as_ref().is_some_and(|a| a.2), |ui| {
             clicked[1] = action(ui, sub(b, half + 10.0, 0.0, half, h), "embed", &tr("Embed")).clicked();
         });
         ui.add_space(4.0);
         let b = block(ui, h);
         ui.add_enabled_ui(can_open, |ui| {
             clicked[2] = action(ui, sub(b, 0.0, 0.0, half, h), "edit-original", &tr("Edit Original")).clicked();
-            clicked[3] = action(ui, sub(b, half + 10.0, 0.0, half, h), "reveal", &tr(reveal)).clicked();
+            clicked[3] = action(ui, sub(b, half + 10.0, 0.0, half, h), "reveal", &tr("Reveal in File Manager")).clicked();
         });
         if clicked[0] {
             // With the frame selected, the file placed replaces the image (File › Place).
@@ -1321,7 +1314,7 @@ pub(super) mod framework {
             }
         }
         if clicked[1]
-            && let Some((id, _)) = asset
+            && let Some((id, _, _)) = asset
         {
             let _ = app.run("links.embed", json!({"asset": id.0}));
         }

@@ -1875,7 +1875,7 @@ fn properties_shows_flex_layout_only_where_it_applies() {
     assert!(h.query_by_label("Row").is_some(), "a container: the whole section");
 }
 
-/// A placed image's Quick Actions, as InDesign's: Edit Original and Reveal open the linked file
+/// A placed image's Quick Actions: Edit Original and Reveal open the linked file
 /// and its folder; Embed copies the file into the document and keeps the link for Unembed.
 #[test]
 fn image_quick_actions_open_the_link_and_embed_it() {
@@ -1899,16 +1899,9 @@ fn image_quick_actions_open_the_link_and_embed_it() {
     app.run("selection.set", json!({"ids": [id]})).unwrap();
     let mut h = panel(app);
     let _ = h.get_by_label("Import File");
-    let reveal = if cfg!(target_os = "macos") {
-        "Reveal in Finder"
-    } else if cfg!(target_os = "windows") {
-        "Reveal in Explorer"
-    } else {
-        "Show in Folder"
-    };
     h.get_by_label("Edit Original").click();
     h.run_steps(2);
-    h.get_by_label(reveal).click();
+    h.get_by_label("Reveal in File Manager").click();
     h.run_steps(2);
     // The file itself, opened, then revealed in the file manager; no browser URL.
     assert_eq!(*opened.borrow(), [(path.clone(), false), (path.clone(), true)]);

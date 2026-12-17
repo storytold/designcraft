@@ -349,12 +349,6 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
             "“编辑原稿”只能打开链接的图像和文档",
         ],
     ),
-    (
-        "Reveal in Explorer",
-        ["Reveal in Explorer", "Afficher dans l'Explorateur", "Mostrar en el Explorador", "Reveal in Explorer", "在资源管理器中显示"],
-    ),
-    ("Reveal in Finder", ["Reveal in Finder", "Afficher dans le Finder", "Mostrar en el Finder", "Reveal in Finder", "在 Finder 中显示"]),
-    ("Show in Folder", ["Show in Folder", "Afficher dans le dossier", "Mostrar en la carpeta", "Show in Folder", "在文件夹中显示"]),
     ("Stroke Type", ["Stroke Type", "Type de contour", "Tipo de trazo", "Stroke Type", "描边类型"]),
     ("Corner Shape", ["Corner Shape", "Forme d'angle", "Forma de esquina", "Corner Shape", "角形状"]),
     (

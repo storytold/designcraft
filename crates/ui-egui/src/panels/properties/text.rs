@@ -3,7 +3,7 @@ use super::{Align, DesignApp, FIELD_H, Rect, Ui, Value, block, full_width, json,
 
 /// Whether the system's opener may be handed `file` (a link resolved against the document, so
 /// not a URL, a device or another computer's): an existing file; to open (Edit Original), one of
-/// the image and document formats File › Place takes; to reveal, a name Explorer's `/select,`
+/// the image and document formats File › Place takes; to reveal, a name the Windows file manager's `/select,`
 /// argument can't be broken out of. The error is the status line's message (untranslated).
 pub(super) fn openable(file: &std::path::Path, reveal: bool) -> Result<(), &'static str> {
     if !designcraft_engine::io::is_file(file) {
