@@ -4,8 +4,8 @@
 use flo_curves::bezier::path::{SimpleBezierPath, path_add, path_intersect, path_sub};
 use flo_curves::geo::Coord2;
 
-use crate::Point;
 use crate::path::{Anchor, AnchorKind, PathData, SubPath};
+use crate::{BezPath, ParamCurve, Point};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
@@ -154,8 +154,35 @@ pub fn combine(op: Op, shapes: &[PathData]) -> Option<PathData> {
             acc
         }
     };
-    let r = from_flo(&out);
+    let mut r = from_flo(&out);
+    orient_for_nonzero(&mut r);
     if r.subpaths.is_empty() { None } else { Some(r) }
+}
+
+/// Wind each subpath of a boolean result so the path fills by the non-zero rule as the result's
+/// regions are: an outline inside an even number of others runs clockwise, inside an odd number
+/// (a hole) anticlockwise. flo_curves returns holes wound either way, and DesignCraft fills
+/// non-zero. The outlines of a result never cross, so one point tells whether an outline lies
+/// inside another.
+fn orient_for_nonzero(path: &mut PathData) {
+    use kurbo::Shape;
+    let shapes: Vec<(BezPath, kurbo::Rect)> = path
+        .subpaths
+        .iter()
+        .map(|sp| {
+            let mut bp = BezPath::new();
+            sp.to_bezpath_into(&mut bp);
+            let bounds = bp.bounding_box();
+            (bp, bounds)
+        })
+        .collect();
+    for (i, sp) in path.subpaths.iter_mut().enumerate() {
+        let Some(probe) = sp.anchors.first().map(|_| sp.segment(0).eval(0.5)) else { continue };
+        let depth = shapes.iter().enumerate().filter(|(j, (bp, b))| *j != i && b.contains(probe) && bp.winding(probe) != 0).count();
+        if (sp.area() > 0.0) == (depth % 2 == 1) {
+            sp.reverse();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -199,6 +226,19 @@ mod tests {
         assert_eq!(ex.subpaths.len(), 2);
         let far = shapes::rectangle(Rect::new(500.0, 500.0, 510.0, 510.0));
         assert!(combine(Op::Intersect, &[a, far]).is_none());
+    }
+
+    /// A shape cut out of the middle of another leaves a hole the non-zero rule keeps empty.
+    #[test]
+    fn a_hole_stays_empty_when_filled_non_zero() {
+        use kurbo::Shape;
+        let outer = shapes::ellipse(Rect::new(0.0, 0.0, 80.0, 80.0));
+        let inner = shapes::ellipse(Rect::new(20.0, 20.0, 60.0, 60.0));
+        for (op, shapes) in [(Op::Subtract, [outer.clone(), inner.clone()]), (Op::Exclude, [outer, inner])] {
+            let bp = combine(op, &shapes).unwrap().to_bezpath();
+            assert_eq!(bp.winding(Point::new(40.0, 40.0)), 0, "{op:?}: the hole is filled");
+            assert_ne!(bp.winding(Point::new(10.0, 40.0)), 0, "{op:?}: the ring is empty");
+        }
     }
 
     #[test]
