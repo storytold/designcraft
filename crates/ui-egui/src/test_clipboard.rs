@@ -1,8 +1,6 @@
 //! A fake system clipboard for tests: what another app copied, and what Copy wrote here.
 
-use std::sync::Arc;
-
-use designcraft_engine::clipboard::{ClipSnapshot, OBJECTS_MIME, PRIVATE_MIME};
+use designcraft_engine::clipboard::{OBJECTS_MIME, OwnCopy, PRIVATE_MIME};
 use designcraft_engine::cmd::ClipboardFormats;
 
 #[derive(Default)]
@@ -18,8 +16,8 @@ pub struct FakeClip {
     pub private: Option<Vec<u8>>,
     /// A craft-objects bundle.
     pub objects: Option<Vec<u8>>,
-    /// The snapshot of the last object copy from here, while the clipboard still holds it.
-    pub snapshot: Option<Arc<ClipSnapshot>>,
+    /// What marks the last copy from here as this process's, while the clipboard still holds it.
+    pub own: Option<OwnCopy>,
     /// How many times Paste read the object flavours.
     pub object_reads: usize,
     /// Every write from here, in order.
@@ -31,7 +29,7 @@ pub type FakeClipboard = std::rc::Rc<std::cell::RefCell<FakeClip>>;
 /// Another application copies `text` and an image of `image` pixels.
 pub fn copy_elsewhere(clip: &FakeClipboard, text: Option<&str>, image: Option<(u32, u32)>) {
     let mut c = clip.borrow_mut();
-    (c.text, c.image, c.svg, c.graphic, c.private, c.objects, c.snapshot) = (text.map(str::to_string), image, None, None, None, None, None);
+    (c.text, c.image, c.svg, c.graphic, c.private, c.objects, c.own) = (text.map(str::to_string), image, None, None, None, None, None);
 }
 
 /// Services over a fake clipboard that holds `text` and an image of `image` pixels.
@@ -51,15 +49,15 @@ pub fn fake_clipboard(text: Option<&str>, image: Option<(u32, u32)>) -> (FakeCli
             let len = if u64::from(width) * u64::from(height) > designcraft_engine::cmd::MAX_PASTED_PIXELS { 0 } else { width * height * 4 };
             Some(crate::ClipboardImage::Pixels { width, height, rgba: vec![90; len as usize] })
         })),
-        clipboard_write: Some(Box::new(move |formats: ClipboardFormats, snapshot| {
+        clipboard_write: Some(Box::new(move |formats: ClipboardFormats, own| {
             let mut c = w.borrow_mut();
             c.text = formats.text.clone();
             c.graphic = formats.pdf.clone().map(|pdf| ("Pasted graphic.pdf".to_string(), pdf));
             (c.private, c.objects) = (formats.private.clone(), formats.objects.clone());
-            (c.image, c.svg, c.snapshot) = (None, None, snapshot);
+            (c.image, c.svg, c.own) = (None, None, own);
             c.written.push(formats);
         })),
-        clipboard_own: Some(Box::new(move || o.borrow().snapshot.clone())),
+        clipboard_own: Some(Box::new(move || o.borrow().own.clone())),
         clipboard_objects: Some(Box::new(move |mimes, _| {
             let mut c = b.borrow_mut();
             c.object_reads += 1;

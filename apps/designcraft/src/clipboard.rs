@@ -1,6 +1,7 @@
 //! The system clipboard, through craft-platform. Copy writes through one long-lived handle
-//! (`Services::clipboard_write`): an object copy goes with its snapshot, which Paste takes back
-//! (`clipboard_own`) while the clipboard still holds that copy, in any window of the process. Edit ›
+//! (`Services::clipboard_write`): a copy goes with what marks it as this process's (an object copy's
+//! snapshot, a text copy's slice), which Paste takes back (`clipboard_own`) while the clipboard still
+//! holds that copy, in any window of the process. Edit ›
 //! Paste otherwise reads another DesignCraft's or Craft app's objects (`clipboard_objects`: the
 //! private flavour, else craft-objects), then SVG under its own type, text, a PDF or EPS, a bitmap or
 //! copied files (`clipboard_svg`, `clipboard_text`, `clipboard_image`). Every read except the text's,
@@ -20,7 +21,7 @@ use std::time::Duration;
 use craft_platform::clipboard::{
     BITMAP, CRAFT_OBJECTS, ClipCopy, ClipFormat, Clipboard, ClipboardLimits, CopyPart, EPS, Flavor, PDF, PNG, SVG, SystemClipboard,
 };
-use designcraft_engine::clipboard::{ClipSnapshot, PRIVATE_MIME};
+use designcraft_engine::clipboard::{OwnCopy, PRIVATE_MIME};
 use designcraft_engine::cmd::ClipboardFormats;
 use designcraft_ui_egui::ClipboardImage;
 
@@ -43,9 +44,9 @@ impl SystemClip {
         Self(Rc::new(RefCell::new(Clipboard::new(SystemClipboard::new()))))
     }
 
-    /// Replace the clipboard's contents with `formats`, best first, in one write, with an object
-    /// copy's `snapshot` for [`own`](Self::own).
-    pub fn write(&self, formats: ClipboardFormats, snapshot: Option<Arc<ClipSnapshot>>) {
+    /// Replace the clipboard's contents with `formats`, best first, in one write, with what marks
+    /// the copy as this process's (`own`) for [`own`](Self::own).
+    pub fn write(&self, formats: ClipboardFormats, own: Option<OwnCopy>) {
         let ClipboardFormats { private, objects, pdf, png, text } = formats;
         // A copy with an app flavour over the limit would be refused whole: leave that flavour out,
         // so the others still go. Paste in this process takes the snapshot anyway.
@@ -71,17 +72,17 @@ impl SystemClip {
             return;
         }
         let mut copy = ClipCopy::new(parts);
-        if let Some(snapshot) = snapshot {
-            copy = copy.local(snapshot);
+        if let Some(own) = own {
+            copy = copy.local(Arc::new(own));
         }
         if let Err(e) = self.0.borrow_mut().copy(copy) {
             log::warn!("clipboard: the copy could not be written: {e}");
         }
     }
 
-    /// The snapshot of the last object copy made in this process, while the clipboard still holds it.
-    pub fn own(&self) -> Option<Arc<ClipSnapshot>> {
-        self.0.borrow_mut().own_copy::<ClipSnapshot>()
+    /// What marks the last copy made in this process as its own, while the clipboard still holds it.
+    pub fn own(&self) -> Option<OwnCopy> {
+        self.0.borrow_mut().own_copy::<OwnCopy>().map(|own| OwnCopy::clone(&own))
     }
 
     /// The first of `mimes` the clipboard holds, with its type.

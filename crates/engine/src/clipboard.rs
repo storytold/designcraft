@@ -74,6 +74,26 @@ pub fn text_from_objects_bundle(bytes: &[u8]) -> Option<TextClip> {
 /// styles, swatches and placed graphics come from.
 pub type TextClip = (Arc<designcraft_doc::Story>, String, Arc<Document>);
 
+/// What a copy made in this process leaves with the system clipboard, by which Paste knows the
+/// clipboard still holds that copy: an object copy's snapshot, or a text copy's slice (the
+/// [`TextClip`]'s).
+#[derive(Clone, Debug)]
+pub enum OwnCopy {
+    Objects(Arc<ClipSnapshot>),
+    Text(Arc<designcraft_doc::Story>),
+}
+
+impl OwnCopy {
+    /// Whether both are the same copy.
+    pub fn is(&self, other: &OwnCopy) -> bool {
+        match (self, other) {
+            (OwnCopy::Objects(a), OwnCopy::Objects(b)) => Arc::ptr_eq(a, b),
+            (OwnCopy::Text(a), OwnCopy::Text(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
 /// A text copy that is exactly one table of a document story: the copied slice (the
 /// [`TextClip`]'s, which the copy is of while that clip is the session's), the document as it was
 /// at the copy, the story and the table.

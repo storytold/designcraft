@@ -277,7 +277,7 @@ fn services() -> Services {
         })),
         clipboard_write: Some(Box::new({
             let clip = clip.clone();
-            move |formats, snapshot| clip.write(formats, snapshot)
+            move |formats, own| clip.write(formats, own)
         })),
         clipboard_own: Some(Box::new({
             let clip = clip.clone();

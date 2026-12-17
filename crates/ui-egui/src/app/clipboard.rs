@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use designcraft_engine::clipboard::{ClipSnapshot, OBJECTS_MIME, PRIVATE_MIME};
+use designcraft_doc::Story;
+use designcraft_engine::clipboard::{ClipSnapshot, OBJECTS_MIME, OwnCopy, PRIVATE_MIME};
 use designcraft_engine::cmd::ClipboardFormats;
 
 use super::{DesignApp, Value, canvas, json};
@@ -37,7 +38,8 @@ impl DesignApp {
     /// the paste keys didn't bring it (a menu); with no insertion point, SVG pastes as paths, text
     /// becomes a new text frame centered in the view, and an image (when there is no text, or the
     /// text is only an address) becomes a placed image. At an insertion point, Paste takes the
-    /// objects copied here as anchored objects, and formatted text from another Craft app.
+    /// objects copied here as anchored objects, the text copied here while the clipboard still
+    /// holds it, and formatted text from another Craft app.
     pub(super) fn with_system_clipboard(&mut self, id: &str, mut params: Value) -> Pasted {
         let started = web_time::Instant::now();
         let typing = self.session.active().is_some_and(|d| d.selection.text.is_some());
@@ -52,7 +54,7 @@ impl DesignApp {
         // The copied objects themselves, not their text, PDF or picture.
         let dropped = if self.take_own_copy() {
             Some(Vec::new())
-        } else if !elsewhere || self.own_table_copy(&mut params) {
+        } else if !elsewhere || (typing && self.own_text_copy()) {
             None
         } else if typing {
             self.take_objects_at_caret(left()).then(Vec::new)
@@ -120,31 +122,26 @@ impl DesignApp {
     /// while their formats are still being made.
     fn take_own_copy(&mut self) -> bool {
         let own = match &self.copying {
-            Some((_, snapshot)) => snapshot.clone(),
+            Some((_, own)) => Some(own.clone()),
             None => self.services.clipboard_own.as_mut().and_then(|own| own()),
         };
-        let Some(snapshot) = own else { return false };
+        let Some(OwnCopy::Objects(snapshot)) = own else { return false };
         self.session.clipboard = Some(ClipSnapshot::clone(&snapshot));
         self.session.text_clipboard = None;
         true
     }
 
-    /// Whether the clipboard still holds this session's text copy of exactly one table (its text is
-    /// the copy's). Paste then takes the session's text clipboard, as for other text copied here,
-    /// not the table objects the copy adds for other apps. Reads the clipboard's text into `params`
-    /// when the paste keys didn't bring it.
-    fn own_table_copy(&mut self, params: &mut Value) -> bool {
-        let Some(plain) = self.session.text_clipboard.as_ref().map(|(_, plain, _)| plain.clone()) else { return false };
-        if designcraft_engine::cmd::copied_table(&self.session).is_none() {
-            return false;
-        }
-        if params.get("text").is_none()
-            && let Some(text) = self.services.clipboard_text.as_mut().and_then(|f| f()).filter(|t| !t.is_empty())
-            && let Some(o) = params.as_object_mut()
-        {
-            o.insert("text".into(), Value::String(text));
-        }
-        params.get("text").and_then(Value::as_str).is_some_and(|t| t.replace("\r\n", "\n") == plain)
+    /// Whether the clipboard still holds the session's text clipboard as this process copied it.
+    /// A paste at the insertion point then takes it, with everything it keeps, rather than the
+    /// objects the copy adds for other apps (a table's).
+    fn own_text_copy(&mut self) -> bool {
+        let Some(slice) = self.session.text_clipboard.as_ref().map(|(slice, _, _)| slice.clone()) else { return false };
+        self.clipboard_holds_text(&slice)
+    }
+
+    /// Whether the system clipboard still holds the text copy of `slice` made in this process.
+    fn clipboard_holds_text(&mut self, slice: &Arc<Story>) -> bool {
+        matches!(self.services.clipboard_own.as_mut().and_then(|own| own()), Some(OwnCopy::Text(held)) if Arc::ptr_eq(&held, slice))
     }
 
     /// The first object flavour on the clipboard that `take` makes something of, read within
@@ -218,7 +215,8 @@ impl DesignApp {
     /// Put what `edit.copy` or `edit.cut` copied (`copied`, the command's result) on the system
     /// clipboard: copied text at once; copied objects in every flavour, made on a worker thread
     /// and written with the copy's snapshot when they arrive ([`Self::poll_copy`]). A text copy of
-    /// exactly one table is written again with the table as objects once the worker has made them.
+    /// exactly one table is written again with the table as objects once the worker has made them,
+    /// while the clipboard still holds its text.
     pub(super) fn copy_to_system_clipboard(&mut self, copied: &Value) {
         if self.services.clipboard_write.is_none() {
             return;
@@ -230,12 +228,15 @@ impl DesignApp {
             self.object_clip_text = None;
         }
         if let Some(text) = copied.get("text").and_then(Value::as_str) {
-            self.write_clipboard(ClipboardFormats { text: Some(text.to_string()), ..Default::default() }, None);
+            let own = self.session.text_clipboard.as_ref().map(|(slice, _, _)| OwnCopy::Text(slice.clone()));
+            self.write_clipboard(ClipboardFormats { text: Some(text.to_string()), ..Default::default() }, own.clone());
             // The web's clipboard takes text only.
             #[cfg(not(target_arch = "wasm32"))]
-            if let Some(table) = designcraft_engine::cmd::copied_table(&self.session) {
+            if let Some(own) = own
+                && let Some(table) = designcraft_engine::cmd::copied_table(&self.session)
+            {
                 // Without a thread the table stays text: rendering it would hold up the UI.
-                self.copy_on_worker(move || table.formats(), None);
+                self.copy_on_worker(move || table.formats(), own);
             }
             return;
         }
@@ -251,18 +252,18 @@ impl DesignApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let snapshot = objects.snapshot();
-            if !self.copy_on_worker(move || objects.formats(), Some(snapshot.clone()))
+            if !self.copy_on_worker(move || objects.formats(), OwnCopy::Objects(snapshot.clone()))
                 && let Some(objects) = designcraft_engine::cmd::copied_objects(&self.session)
             {
-                self.write_clipboard(objects.formats(), Some(snapshot));
+                self.write_clipboard(objects.formats(), Some(OwnCopy::Objects(snapshot)));
             }
         }
     }
 
-    /// Make a copy's formats on a worker thread; they are written with `snapshot` when they arrive
+    /// Make a copy's formats on a worker thread; they are written with `own` when they arrive
     /// ([`Self::poll_copy`]). `false` when no thread could be started.
     #[cfg(not(target_arch = "wasm32"))]
-    fn copy_on_worker(&mut self, make: impl FnOnce() -> ClipboardFormats + Send + 'static, snapshot: Option<Arc<ClipSnapshot>>) -> bool {
+    fn copy_on_worker(&mut self, make: impl FnOnce() -> ClipboardFormats + Send + 'static, own: OwnCopy) -> bool {
         let (send, made) = std::sync::mpsc::channel();
         let wake = self.egui_ctx.clone();
         let spawned = std::thread::Builder::new().name("designcraft-copy".into()).spawn(move || {
@@ -275,7 +276,7 @@ impl DesignApp {
         });
         match spawned {
             Ok(_) => {
-                self.copying = Some((made, snapshot));
+                self.copying = Some((made, own));
                 true
             }
             Err(e) => {
@@ -291,16 +292,16 @@ impl DesignApp {
         let Some((made, _)) = &self.copying else { return };
         match made.try_recv() {
             Ok(formats) => {
-                if let Some((_, snapshot)) = self.copying.take() {
-                    self.write_clipboard(formats, snapshot);
+                if let Some((_, own)) = self.copying.take() {
+                    self.write_made(formats, own);
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
             // The worker was lost: an object copy still replaces the clipboard's, in the flavours
             // made here. A table's text is on the clipboard already.
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                if let Some((_, Some(snapshot))) = self.copying.take() {
-                    self.write_clipboard(ClipboardFormats::unrendered(&snapshot), Some(snapshot));
+                if let Some((_, OwnCopy::Objects(snapshot))) = self.copying.take() {
+                    self.write_clipboard(ClipboardFormats::unrendered(&snapshot), Some(OwnCopy::Objects(snapshot)));
                 }
             }
         }
@@ -309,18 +310,33 @@ impl DesignApp {
     /// Wait for the copied objects' formats and write them (tests).
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) fn finish_copy(&mut self) {
-        if let Some((made, snapshot)) = self.copying.take() {
-            match (made.recv(), snapshot) {
-                (Ok(formats), snapshot) => self.write_clipboard(formats, snapshot),
-                (Err(_), Some(snapshot)) => self.write_clipboard(ClipboardFormats::unrendered(&snapshot), Some(snapshot)),
-                (Err(_), None) => {}
+        if let Some((made, own)) = self.copying.take() {
+            match (made.recv(), own) {
+                (Ok(formats), own) => self.write_made(formats, own),
+                (Err(_), OwnCopy::Objects(snapshot)) => {
+                    self.write_clipboard(ClipboardFormats::unrendered(&snapshot), Some(OwnCopy::Objects(snapshot)))
+                }
+                (Err(_), OwnCopy::Text(_)) => {}
             }
         }
     }
 
-    fn write_clipboard(&mut self, formats: ClipboardFormats, snapshot: Option<Arc<ClipSnapshot>>) {
+    /// Write the formats a worker made for the copy `own`. A text copy's text went to the
+    /// clipboard before them: they replace it only while the clipboard still holds that write, so a
+    /// copy made since, here or in another app, stays.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_made(&mut self, formats: ClipboardFormats, own: OwnCopy) {
+        if let OwnCopy::Text(slice) = &own
+            && !self.clipboard_holds_text(slice)
+        {
+            return;
+        }
+        self.write_clipboard(formats, Some(own));
+    }
+
+    fn write_clipboard(&mut self, formats: ClipboardFormats, own: Option<OwnCopy>) {
         if let Some(write) = self.services.clipboard_write.as_mut() {
-            write(formats, snapshot);
+            write(formats, own);
         }
     }
 
@@ -435,10 +451,10 @@ mod tests {
         r["ids"].as_array().unwrap().iter().map(|id| id.as_u64().unwrap()).collect()
     }
 
-    /// Another DesignCraft process copied: the clipboard holds the flavours, and no snapshot of
-    /// this process's.
+    /// Another DesignCraft process copied: the clipboard holds the flavours, and nothing marks the
+    /// copy as this process's.
     fn as_if_from_another_process(app: &mut DesignApp, clip: &FakeClipboard) {
-        clip.borrow_mut().snapshot = None;
+        clip.borrow_mut().own = None;
         app.session.clipboard = None;
     }
 
@@ -498,10 +514,10 @@ mod tests {
         let b = designcraft_engine::cmd::copied_objects(&app.session).unwrap().snapshot();
         let (send, made) = std::sync::mpsc::channel();
         drop(send);
-        app.copying = Some((made, Some(b.clone())));
+        app.copying = Some((made, super::OwnCopy::Objects(b.clone())));
         app.poll_copy();
         let c = clip.borrow();
-        assert!(c.snapshot.as_ref().is_some_and(|s| std::sync::Arc::ptr_eq(s, &b)), "the clipboard holds copy B");
+        assert!(c.own.as_ref().is_some_and(|own| own.is(&super::OwnCopy::Objects(b.clone()))), "the clipboard holds copy B");
         let private = designcraft_engine::clipboard::decode_private(c.private.as_deref().unwrap()).unwrap();
         assert_eq!(private.doc.spreads[0].items.len(), 1, "B's own flavour");
         assert_eq!(c.text.as_deref(), Some("Copied words"));
@@ -537,6 +553,84 @@ mod tests {
         assert!(doc.stories.values().any(|st| st.text == "Plain words"), "the text pastes as a text frame");
         assert!(app.session.clipboard.is_none());
         assert_eq!(clip.borrow().object_reads, 2, "DesignCraft's flavour, then craft-objects");
+    }
+
+    /// A text frame at `y` holding a table of `rows` rows, selected as text; its story.
+    fn select_table(app: &mut DesignApp, rows: u32, y: f64) -> u64 {
+        let frame = json!({"rect": [72.0, y, 400.0, y + 200.0], "content": "text", "text": "Before"});
+        let story = app.session.execute("frame.create", &frame).unwrap()["story"].as_u64().unwrap();
+        app.session.execute("text.select", &json!({"story": story, "anchor": 6, "focus": 6})).unwrap();
+        app.session.execute("table.insert", &json!({"rows": rows, "cols": 2})).unwrap();
+        let text = app.session.active().unwrap().doc.story(designcraft_doc::StoryId(story)).unwrap().text.clone();
+        let at = text.find(designcraft_doc::TABLE_ANCHOR).expect("the table's anchor");
+        let end = (at + designcraft_doc::TABLE_ANCHOR.len_utf8() + 1).min(text.len());
+        app.session.execute("text.select", &json!({"story": story, "anchor": at, "focus": end})).unwrap();
+        story
+    }
+
+    /// Paste at the start of a new text frame; the row counts of the tables it then holds.
+    fn paste_at_caret(app: &mut DesignApp) -> Vec<usize> {
+        let target = app.session.execute("frame.create", &json!({"rect": [72, 600, 400, 700], "content": "text", "text": "target"})).unwrap();
+        let target = designcraft_doc::StoryId(target["story"].as_u64().unwrap());
+        app.session.execute("tool.select", &json!({"tool": "type"})).unwrap();
+        app.session.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+        app.run("edit.paste", json!({})).unwrap();
+        app.session.active().unwrap().doc.story(target).unwrap().tables.values().map(|t| t.nrows()).collect()
+    }
+
+    #[test]
+    fn paste_at_a_caret_of_a_table_copied_here_takes_the_formatted_copy() {
+        let (mut app, clip) = app_over(None);
+        select_table(&mut app, 3, 72.0);
+        app.run("edit.copy", json!({})).unwrap();
+        app.finish_copy();
+        assert!(clip.borrow().objects.is_some(), "the worker wrote the table for other apps");
+        assert_eq!(paste_at_caret(&mut app), [3]);
+        assert_eq!(clip.borrow().object_reads, 0, "the copy's own slice, not its craft-objects");
+    }
+
+    #[test]
+    fn a_table_s_pending_formats_never_replace_a_later_copy() {
+        let (mut app, clip) = app_over(None);
+        let other = app.session.execute("frame.create", &json!({"rect": [72, 400, 400, 500], "content": "text", "text": "Other words"})).unwrap();
+        let table = select_table(&mut app, 2, 72.0);
+        app.run("edit.copy", json!({})).unwrap();
+        // A later copy here, before the worker is done.
+        app.session.execute("text.select", &json!({"story": other["story"], "anchor": 0, "focus": 5})).unwrap();
+        app.run("edit.copy", json!({})).unwrap();
+        app.finish_copy();
+        assert_eq!(clip.borrow().text.as_deref(), Some("Other"));
+        assert!(clip.borrow().objects.is_none(), "no table on the clipboard");
+        // A later copy in another app.
+        let text = app.session.active().unwrap().doc.story(designcraft_doc::StoryId(table)).unwrap().text.clone();
+        let at = text.find(designcraft_doc::TABLE_ANCHOR).unwrap();
+        app.session
+            .execute("text.select", &json!({"story": table, "anchor": at, "focus": at + designcraft_doc::TABLE_ANCHOR.len_utf8() + 1}))
+            .unwrap();
+        app.run("edit.copy", json!({})).unwrap();
+        crate::test_clipboard::copy_elsewhere(&clip, Some("Elsewhere"), None);
+        app.finish_copy();
+        assert_eq!(clip.borrow().text.as_deref(), Some("Elsewhere"));
+        assert!(clip.borrow().objects.is_none(), "no table on the clipboard");
+    }
+
+    #[test]
+    fn paste_at_a_caret_of_another_process_s_table_takes_that_table() {
+        let (mut app, clip) = app_over(None);
+        select_table(&mut app, 3, 72.0);
+        app.run("edit.copy", json!({})).unwrap();
+        app.finish_copy();
+        let (text, objects) = (clip.borrow().text.clone(), clip.borrow().objects.clone());
+        // This process copies a table too; then another process's table copy replaces it.
+        select_table(&mut app, 2, 300.0);
+        app.run("edit.copy", json!({})).unwrap();
+        app.finish_copy();
+        as_if_from_another_process(&mut app, &clip);
+        {
+            let mut c = clip.borrow_mut();
+            (c.text, c.objects) = (text, objects);
+        }
+        assert_eq!(paste_at_caret(&mut app), [3], "the other process's table");
     }
 
     fn objects_bundle() -> Vec<u8> {
