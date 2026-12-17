@@ -1151,6 +1151,21 @@ fn a_panel_off_the_rail_opens_docked_in_the_rail() {
     assert!(showing(&app, "effects"));
     let outer_after = dock_columns(&layout).into_iter().find(|c| !c.iconic).cloned().unwrap();
     assert_eq!(outer_after.groups, outer_before.groups);
+
+    // The same with the rail expanded: the panel joins the rail, not the Properties column.
+    let mut app = self::app();
+    let mut layout = layout_of(&app);
+    apply(&mut layout, Action::set_iconic("swatches".to_string(), false)).unwrap();
+    app.ui.docking = Some(layout);
+    let holds = |c: &&Column<String>, panel: &str| c.groups.iter().any(|g| g.panels.iter().any(|p| p == panel));
+    let properties_before = dock_columns(&layout_of(&app)).into_iter().find(|c| holds(c, "properties")).cloned().unwrap();
+    app.run("window.panel", json!({"panel": "effects"})).unwrap();
+    let layout = layout_of(&app);
+    let rail = dock_columns(&layout).into_iter().find(|c| holds(c, "effects")).unwrap();
+    assert!(!rail.iconic && holds(&rail, "swatches"), "the expanded rail holds it");
+    assert_eq!(tab_group(&layout, "effects"), ["effects"], "a group of its own");
+    let properties_after = dock_columns(&layout).into_iter().find(|c| holds(c, "properties")).cloned().unwrap();
+    assert_eq!(properties_after.groups, properties_before.groups);
 }
 
 /// A panel the workspace places elsewhere leaves its icon group; a group it empties goes.

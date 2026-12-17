@@ -472,9 +472,25 @@ fn first_dock_panel(layout: &Layout<String>, except: &str) -> Option<String> {
     in_columns(false).or_else(|| in_columns(true)).or_else(|| docked(layout).panels().into_iter().find(usable).cloned())
 }
 
-/// The last panel of the icon rail: the last group of the innermost dock column collapsed to icons.
-fn rail_end(layout: &Layout<String>) -> Option<String> {
-    dock_columns(layout).into_iter().filter(|c| c.iconic).filter_map(|c| c.groups.last()).filter_map(|g| g.panels.last()).next_back().cloned()
+/// The last panel of the icon rail, collapsed or expanded: the last group of the innermost dock
+/// column that holds one of the workspace's rail panels and not Properties, else of the innermost
+/// column collapsed to icons.
+fn rail_end(layout: &Layout<String>, ui: &crate::UiState) -> Option<String> {
+    let rail: Vec<&str> = match (ui.icon_groups.as_deref(), ui.rail.as_deref()) {
+        (Some(groups), _) | (None, Some(groups)) => groups.iter().flatten().map(String::as_str).collect(),
+        (None, None) => crate::menus::ESSENTIALS_RAIL.iter().flat_map(|g| g.iter().copied()).collect(),
+    };
+    fn panels(c: &Column<String>) -> impl Iterator<Item = &str> {
+        c.groups.iter().flat_map(|g| g.panels.iter().map(String::as_str))
+    }
+    let columns = dock_columns(layout);
+    let end = |c: &&Column<String>| c.groups.last().and_then(|g| g.panels.last()).cloned();
+    columns
+        .iter()
+        .filter(|c| panels(c).any(|p| rail.contains(&p)) && !panels(c).any(|p| p == "properties"))
+        .filter_map(end)
+        .next_back()
+        .or_else(|| columns.iter().filter(|c| c.iconic).filter_map(end).next_back())
 }
 
 fn apply(layout: &mut Layout<String>, action: Action<String>) -> Result<Vec<String>, String> {
@@ -616,7 +632,7 @@ fn shared_command(app: &mut DesignApp, id: &str, params: &Value) -> Result<Value
             DockCommand::Activate { .. } | DockCommand::UiDock(UiDock::Operation(DockOperation::Open { .. } | DockOperation::Activate { .. }))
         );
         let remembered = txn.workspace.hidden().iter().any(|(p, _)| p == panel);
-        match rail_end(txn.workspace.layout()).filter(|_| opens && !remembered) {
+        match rail_end(txn.workspace.layout(), &app.ui).filter(|_| opens && !remembered) {
             Some(anchor) => {
                 txn.apply(Action::open_at(panel.clone(), anchor, DockPlacement::group(true, None)))?;
             }
