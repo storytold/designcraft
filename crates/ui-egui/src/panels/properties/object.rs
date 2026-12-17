@@ -1309,30 +1309,18 @@ pub(super) mod framework {
         {
             let _ = app.run("links.embed", json!({"asset": id.0}));
         }
-        if let Some(path) = link.filter(|_| clicked[2] || clicked[3]) {
-            // A relative link belongs to the document: resolved against its folder, not the app's working directory. A
-            // link that can't be followed (another computer, a device) says so.
-            let document = app.session.active().and_then(|st| st.path.clone());
-            let file = match designcraft_engine::io::document_path(&path, document.as_deref().map(std::path::Path::new)) {
-                Ok(file) => file,
-                Err(e) => {
-                    app.status(e.to_string());
-                    return;
-                }
-            };
-            // The link comes from the document, so it isn't trusted: only an existing file goes to the system's opener,
-            // and Edit Original only opens what File › Place takes (not a program).
-            if let Err(e) = super::super::text::openable(&file, clicked[3]) {
-                let msg = crate::i18n::tr(&app.ui.language, e).to_string();
-                app.status(msg);
-                return;
-            }
-            // The system's opener: the file in its application, or selected in the file manager.
-            if let Some(open) = app.services.open_path.as_mut()
-                && let Err(e) = open(&file, clicked[3])
-            {
-                app.status(e);
-            }
+        let open = if clicked[2] {
+            Some("links.editOriginal")
+        } else if clicked[3] {
+            Some("links.reveal")
+        } else {
+            None
+        };
+        if let Some(cmd) = open
+            && let Some((id, _, _)) = asset.as_ref()
+            && let Err(e) = app.run(cmd, json!({"asset": id.0}))
+        {
+            app.status(e);
         }
     }
 

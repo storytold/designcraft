@@ -1315,6 +1315,8 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.ui.control_bar_para_mode = next;
             Ok(json!(if next { "paragraph" } else { "character" }))
         }
+        "links.editOriginal" => open_link(app, p, false),
+        "links.reveal" => open_link(app, p, true),
         "window.controlBarFocus" => {
             if app.session.active().is_none() {
                 return Some(Err("window.controlBarFocus: the Control panel shows only while a document is open".into()));
@@ -1468,6 +1470,39 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         }
         _ => return None,
     })
+}
+
+/// `links.editOriginal` (the linked file in its default application) or, with `reveal`, `links.reveal` (the file in
+/// the file manager), for asset `asset` or else the selected placed image's.
+fn open_link(app: &mut DesignApp, p: &Value, reveal: bool) -> Result<Value, String> {
+    let cmd = if reveal { "links.reveal" } else { "links.editOriginal" };
+    let st = app.session.active().ok_or_else(|| format!("{cmd}: no document is open"))?;
+    let asset = match p.get("asset") {
+        None | Some(Value::Null) => st
+            .selection
+            .items
+            .first()
+            .and_then(|id| st.doc.item(*id))
+            .and_then(|it| it.graphic())
+            .map(|g| g.asset)
+            .ok_or_else(|| format!("{cmd}: select a placed image or give `asset`"))?,
+        Some(v) => designcraft_doc::AssetId(v.as_u64().ok_or_else(|| format!("{cmd}: `asset` is an asset id"))?),
+    };
+    let a = st.doc.assets.get(&asset).ok_or_else(|| format!("{cmd}: no asset {}", asset.0))?;
+    let link = a.link.clone().filter(|l| !l.is_empty()).ok_or_else(|| format!("{cmd}: {} has no linked file", a.name))?;
+    // A relative link belongs to the document: resolved against its folder, not the app's working directory. A link
+    // that can't be followed (another computer, a device) says so.
+    let document = st.path.clone();
+    let file = designcraft_engine::io::document_path(&link, document.as_deref().map(std::path::Path::new)).map_err(|e| e.to_string())?;
+    // The link comes from the document, so it isn't trusted: only an existing file goes to the system's opener, and
+    // Edit Original only opens what File › Place takes (not a program).
+    crate::panels::properties::openable(&file, reveal).map_err(|e| crate::i18n::tr(&app.ui.language, e).to_string())?;
+    // An agent's request opens only files inside its folders.
+    designcraft_engine::file_access::check_read(&file)?;
+    // A browser won't open file:// URLs, so the web build has no opener.
+    let open = app.services.open_path.as_mut().ok_or_else(|| format!("{cmd}: files can't be opened with the system's opener here"))?;
+    open(&file, reveal)?;
+    Ok(json!({"path": file.to_string_lossy()}))
 }
 
 /// The bars and panels workspace `name` starts with, or comes back to with Reset: what a custom

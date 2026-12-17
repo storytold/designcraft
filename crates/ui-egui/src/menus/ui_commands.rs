@@ -453,6 +453,18 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("ui.dock.reset", "Reset Workspace", None, "{} — window.workspace.reset"),
     ("window.collapseToIcons", "Collapse to Icons", None, "{} — the panel dock shrinks to its column of icons"),
     ("window.dockPanel", "Dock Panel", None, "{panel} — back to its place in the dock (window.panel.dock)"),
+    (
+        "links.editOriginal",
+        "Edit Original",
+        None,
+        "{asset?: id (default: the selected placed image's)} → {path}: the linked file in its default application; an error when it isn't an image or document file on this computer, or there is no system opener (the web)",
+    ),
+    (
+        "links.reveal",
+        "Reveal in File Manager",
+        None,
+        "{asset?: id (default: the selected placed image's)} → {path}: the linked file shown in the file manager; an error when it isn't a file on this computer, or there is no system opener (the web)",
+    ),
     ("window.controlBar", "Control", Some("Cmd+Alt+6"), "{}"),
     (
         "window.controlBarMode",

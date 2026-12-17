@@ -1905,6 +1905,9 @@ fn image_quick_actions_open_the_link_and_embed_it() {
     h.run_steps(2);
     // The file itself, opened, then revealed in the file manager; no browser URL.
     assert_eq!(*opened.borrow(), [(path.clone(), false), (path.clone(), true)]);
+    // The command the button runs works without the panel, on the selected image.
+    h.state_mut().run("links.reveal", json!({})).unwrap();
+    assert_eq!(opened.borrow().last(), Some(&(path.clone(), true)));
     assert!(h.state().ui.pending_urls.is_empty());
     // Embedding keeps the link for Unembed, and a save writes the bytes into the document.
     h.get_by_label("Embed").click();
@@ -2014,6 +2017,9 @@ fn without_an_opener_the_linked_file_actions_grey_out() {
     let id = app.run("frame.create", json!({"rect": [72, 72, 272, 172]})).unwrap()["id"].as_u64().unwrap();
     app.run("file.place", json!({"path": path.to_string_lossy(), "frame": id, "link": true})).unwrap();
     app.run("selection.set", json!({"ids": [id]})).unwrap();
+    // The commands the buttons run say so too, for a script or an agent.
+    assert!(!crate::menus::enabled(&app, "links.editOriginal"));
+    assert!(app.run("links.editOriginal", json!({})).is_err() && app.run("links.reveal", json!({})).is_err());
     let h = panel(app);
     use egui_kittest::kittest::NodeT;
     assert!(h.get_by_label("Edit Original").accesskit_node().is_disabled());

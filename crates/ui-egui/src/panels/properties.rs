@@ -21,6 +21,7 @@ mod links;
 mod object;
 mod object_panels;
 mod text;
+pub(crate) use text::openable;
 mod typography;
 pub(crate) use typography::{direction_attrs, direction_icon, mirrored_align};
 
