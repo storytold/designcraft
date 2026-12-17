@@ -1,6 +1,26 @@
 use super::typography::{para_field_min, set_drop_cap, show_typography_panel};
 use super::{Align, DesignApp, FIELD_H, Rect, Ui, Value, block, full_width, json, section, show_panel, sub, text_attrs, units, vec2, widgets};
 
+/// Whether the system's opener may be handed `file` (a link resolved against the document, so
+/// not a URL, a device or another computer's): an existing file; to open (Edit Original), one of
+/// the image and document formats File › Place takes; to reveal, a name Explorer's `/select,`
+/// argument can't be broken out of. The error is the status line's message (untranslated).
+pub(super) fn openable(file: &std::path::Path, reveal: bool) -> Result<(), &'static str> {
+    if !designcraft_engine::io::is_file(file) {
+        return Err("The link isn't a file on this computer");
+    }
+    let name = file.to_string_lossy();
+    if reveal {
+        if name.contains('"') {
+            return Err("The link isn't a file on this computer");
+        }
+        return Ok(());
+    }
+    let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    const PLACEABLE: [&str; 13] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "svg", "psd", "eps", "ai", "pdf"];
+    if PLACEABLE.contains(&ext.as_str()) { Ok(()) } else { Err("Edit Original opens only linked images and documents") }
+}
+
 // ---------------------------------------------------------------- Text
 //
 // Each section here is a framework body (`framework` below) over the engine commands.
