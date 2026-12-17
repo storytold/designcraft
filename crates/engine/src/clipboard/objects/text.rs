@@ -553,15 +553,18 @@ fn story_in(r: &mut Reader, story: &co::Story, bounds: Rect) -> Story {
     st.paras = story.paragraphs.iter().map(|p| para_format_in(r, p)).collect();
     st.chars.clear();
     let mut offset = 0;
+    // The paragraph each run starts in: the separators before it.
+    let mut para = 0;
     for run in &story.runs {
         let (s, e) = (offset, (offset + run.len).min(story.text.len()));
         offset = e;
         let len = at[e] - at[s];
+        let first = para;
+        para += story.text.as_bytes()[s..e].iter().filter(|&&b| b == b'\n').count();
         if len == 0 {
             continue;
         }
-        let para = story.text[..s].matches('\n').count();
-        let format = char_format_in(r, run, story.paragraphs.get(para), bounds);
+        let format = char_format_in(r, run, story.paragraphs.get(first), bounds);
         match st.chars.last_mut() {
             Some(last) if last.format == format => last.len += len,
             _ => st.chars.push(CharRun { len, format }),
