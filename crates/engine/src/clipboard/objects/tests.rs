@@ -185,10 +185,33 @@ fn the_sample_payload_pastes_with_its_fallbacks_and_reports_its_losses() {
             (it.name.clone(), kind)
         })
         .collect();
-    eprintln!("{kinds:?}\n{:?}", report.dropped());
-    // The artwork group: compound path, Paste Into frame, arrow, image, hidden group.
-    let art = &out[0];
-    assert_eq!(art.name, "Artwork");
+    let names: Vec<String> = kinds.iter().map(|(n, k)| format!("{n}: {k}")).collect();
+    // The point text pastes as its outlines; the three text frames without fallbacks are left out.
+    assert_eq!(
+        names,
+        ["Artwork: group", "Effect with vector fallback: group", "Effect with rendered fallback: path", "Point text with outlines: group"]
+    );
+    let art = out[0].children();
+    let parts: Vec<&str> = art
+        .iter()
+        .map(|c| match &c.content {
+            Content::Group { .. } if c.is_group() => "group",
+            Content::Group { .. } => "frame",
+            Content::Graphic(_) => "graphic",
+            _ => "path",
+        })
+        .collect();
+    assert_eq!(parts, ["path", "frame", "path", "graphic", "group"]);
+    assert!(out[0].isolate && art[3].locked && art[4].hidden && art[4].knockout);
+    assert_eq!(art[1].children().len(), 1, "the Paste Into frame holds the clipped rectangle");
+    assert_eq!(art[2].shape, Shape::GraphicLine);
+    // The even-odd compound path keeps its hole.
+    {
+        use designcraft_geom::Shape as _;
+        let compound = art[0].path.to_bezpath();
+        assert_eq!(compound.winding(Point::new(60.0, 40.0)), 0);
+        assert_ne!(compound.winding(Point::new(10.0, 10.0)), 0);
+    }
     for f in
         [Feature::Text, Feature::MultipleFills, Feature::RadialGradient, Feature::Profile, Feature::Dash, Feature::Arrowheads, Feature::ImageLink]
     {
