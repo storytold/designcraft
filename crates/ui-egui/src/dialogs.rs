@@ -236,10 +236,23 @@ impl Dialog {
             print_paper: Default::default(),
         }
     }
+    /// A new queue starts with no driver settings and no refusal from the old one.
+    #[cfg(windows)]
+    pub(crate) fn forget_printer_driver(&mut self) {
+        if self.print_driver.error.is_some() {
+            self.fields.remove("status");
+        }
+        self.print_driver = Default::default();
+    }
+
     /// Set a field and report a genuine Find domain/mode transition to the caller.
     pub(crate) fn set_field(&mut self, key: &str, value: Value) -> bool {
         let before =
             (self.id == "findChange" && matches!(key, "scope" | "story" | "objectMode")).then(|| (self.b("objectMode"), find_change_params(self)));
+        #[cfg(windows)]
+        if self.id == "print" && key == "printer" && self.fields.get(key) != Some(&value) {
+            self.forget_printer_driver();
+        }
         if self.id == "applyParent" && matches!(key, "parent" | "pages") && self.fields.get(key) != Some(&value) {
             self.fields.remove("status");
             self.announce_status = false;
@@ -4520,6 +4533,11 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 }
                 params["layouts"] = chosen;
                 params["separateJobs"] = json!(d.b("separateJobs"));
+            }
+            #[cfg(windows)]
+            if let Some(error) = d.print_driver.error.clone() {
+                app.ui.dialog = Some(d);
+                return Err(error);
             }
             #[cfg(windows)]
             app.session.stage_print_driver_settings(d.print_driver.settings.clone());
