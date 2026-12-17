@@ -474,7 +474,7 @@ fn first_dock_panel(layout: &Layout<String>, except: &str) -> Option<String> {
 
 /// The last panel of the icon rail: the last group of the innermost dock column collapsed to icons.
 fn rail_end(layout: &Layout<String>) -> Option<String> {
-    dock_columns(layout).into_iter().filter(|c| c.iconic).filter_map(|c| c.groups.last()).filter_map(|g| g.panels.last()).last().cloned()
+    dock_columns(layout).into_iter().filter(|c| c.iconic).filter_map(|c| c.groups.last()).filter_map(|g| g.panels.last()).next_back().cloned()
 }
 
 fn apply(layout: &mut Layout<String>, action: Action<String>) -> Result<Vec<String>, String> {
