@@ -129,6 +129,8 @@ fn classic_dock_file_loads_as_its_workspace_default_layout() {
     assert_eq!(columns[0].groups[0].active, 2, "Layers stays in front");
     assert!(!columns[0].iconic && columns[1].iconic);
     assert!(columns[1].groups.iter().all(|g| !g.panels.iter().any(|p| p == "glyphs" || p == "swatches")));
+    // A file from before workspaces had their own rail: the workspace's rail, not Essentials'.
+    assert!(columns[1].groups.iter().any(|g| g.panels.iter().any(|p| p == "separations")), "{:?}", panels(&columns[1]));
     assert_eq!(layout.floating.len(), 1);
     assert_eq!(crate::panel_docking::window_groups(&layout.floating[0])[0].panels, ["glyphs"]);
     assert_eq!(layout.floating[0].rect.min, egui::pos2(100.0, 120.0));

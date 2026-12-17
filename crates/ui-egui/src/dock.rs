@@ -7,7 +7,7 @@ use crate::{DesignApp, panels};
 pub const DOCK_TABS: &[(&str, &str, &str)] =
     &[("properties", "Properties", "panel-properties"), ("pages", "Pages", "panel-pages"), ("layers", "Layers", "panel-layers")];
 
-/// (id, label, icon) of the other dock panels, which start in the iconic column.
+/// (id, label, icon) of the other dock panels: on a workspace's icon rail, or opened from the Window menu.
 pub const ICON_PANELS: &[(&str, &str, &str)] = &[
     ("stroke", "Stroke", "panel-stroke"),
     ("swatches", "Swatches", "panel-swatches"),

@@ -256,14 +256,16 @@ pub(crate) fn dock_only(layout: &Layout<String>) -> bool {
 }
 
 /// A [`dock_only`] layout in the current shape: its tab groups, accordions and splits become
-/// the dock's expanded columns (collapsed to icons when the dock was), the panels it does not
-/// hold form the iconic column, and its floating windows stay. Panels closed with a remembered
+/// the dock's expanded columns (collapsed to icons when the dock was), the workspace's icon column
+/// (its named `icon_groups`, else its `rail`) takes the panels of it the layout does not hold, and
+/// its floating windows stay. Panels closed with a remembered
 /// place (`hidden`) stay closed. None when the layout is invalid.
 pub(crate) fn from_dock_only<'a>(
     old: &Layout<String>,
     hidden: impl IntoIterator<Item = &'a String>,
     dock_expanded: bool,
     icon_groups: Option<&[Vec<String>]>,
+    rail: Option<&[Vec<String>]>,
 ) -> Option<Layout<String>> {
     old.validate().ok()?;
     let mut placed = Placed::default();
@@ -293,7 +295,7 @@ pub(crate) fn from_dock_only<'a>(
     for panel in hidden {
         let _ = placed.take(panel);
     }
-    columns.extend(icon_column(icon_groups, None, &mut placed));
+    columns.extend(icon_column(icon_groups, rail, &mut placed));
     let layout = with_canvas(columns, floating);
     valid(&layout).then_some(layout)
 }

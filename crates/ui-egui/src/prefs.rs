@@ -46,10 +46,14 @@ impl UiState {
         clear_stale_open_panels(&mut ui);
         let saved_preset = saved_preset.unwrap_or_else(|| crate::PdfExportSettings::default().preset);
         migrate_pdf_export(&mut ui.pdf_export, &saved_preset, &ui.flattener);
-        intact &= migrate(&mut ui.docking, &mut ui.floating, &ui.docking_hidden, ui.dock_expanded, ui.icon_groups.as_deref());
+        default_rail(&ui.workspace.clone(), &ui.icon_groups, &mut ui.rail);
+        for workspace in &mut ui.workspace_layouts {
+            default_rail(&workspace.name, &workspace.icon_groups, &mut workspace.rail);
+        }
+        intact &= migrate(&mut ui.docking, &mut ui.floating, &ui.docking_hidden, ui.dock_expanded, ui.icon_groups.as_deref(), ui.rail.as_deref());
         for workspace in ui.custom_workspaces.iter_mut().chain(&mut ui.workspace_layouts) {
-            let SavedWorkspace { docking, floating, docking_hidden, dock_expanded, icon_groups, .. } = workspace;
-            intact &= migrate(docking, floating, docking_hidden, *dock_expanded, icon_groups.as_deref());
+            let SavedWorkspace { docking, floating, docking_hidden, dock_expanded, icon_groups, rail, .. } = workspace;
+            intact &= migrate(docking, floating, docking_hidden, *dock_expanded, icon_groups.as_deref(), rail.as_deref());
         }
         Ok(ReadPreferences { ui, intact })
     }
@@ -232,9 +236,17 @@ fn recover_docking(saved: &mut Value) -> bool {
     intact
 }
 
+/// A built-in workspace saved before workspaces had their own icon rail (no `rail`, no named icon
+/// groups) gets its own rail, not Essentials'. A saved rail is always kept.
+fn default_rail(workspace: &str, icon_groups: &Option<Vec<Vec<String>>>, rail: &mut Option<Vec<Vec<String>>>) {
+    if rail.is_none() && icon_groups.is_none() && crate::menus::WORKSPACE_RAILS.iter().any(|(name, _)| *name == workspace) {
+        *rail = Some(crate::menus::workspace_rail(workspace));
+    }
+}
+
 /// Convert a layout saved before the canvas joined the panel layout. One that cannot be
 /// converted gives way to the workspace's default layout, which the workspace fields
-/// (`dockTab`, `openPanel`, `floating`, `dockExpanded`, `iconGroups`) still describe. False when
+/// (`dockTab`, `openPanel`, `floating`, `dockExpanded`, `iconGroups`, `rail`) still describe. False when
 /// a layout was dropped that way.
 fn migrate(
     docking: &mut Option<Layout<String>>,
@@ -242,9 +254,10 @@ fn migrate(
     hidden: &HiddenPanels,
     dock_expanded: bool,
     icon_groups: Option<&[Vec<String>]>,
+    rail: Option<&[Vec<String>]>,
 ) -> bool {
     let Some(old) = docking.as_ref().filter(|layout| panel_docking::dock_only(layout)) else { return true };
-    *docking = panel_docking::from_dock_only(old, hidden.keys(), dock_expanded, icon_groups);
+    *docking = panel_docking::from_dock_only(old, hidden.keys(), dock_expanded, icon_groups, rail);
     if docking.is_some() {
         // The converted layout holds the floating dock panels.
         floating.retain(|(id, _)| crate::dock::float_only(id));

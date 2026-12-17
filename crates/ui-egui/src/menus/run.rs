@@ -1461,6 +1461,10 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         }
         "window.workspace" => {
             let name = p.get("name").and_then(Value::as_str).unwrap_or("Essentials").to_string();
+            // Each workspace left keeps its panels in ui.json, so only real workspaces are taken.
+            if !crate::menus::WORKSPACES.contains(&name.as_str()) && !app.ui.custom_workspaces.iter().any(|w| w.name == name) {
+                return Some(Err(format!("window.workspace: there is no workspace named “{name}”")));
+            }
             remember_workspace(app);
             show_workspace(app, &name);
             Ok(Value::Null)
