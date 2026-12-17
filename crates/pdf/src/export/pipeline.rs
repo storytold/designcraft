@@ -140,16 +140,19 @@ fn sheets(doc: &Document, opts: &PdfOptions) -> Result<Vec<Sheet>> {
     }
     let b = doc.settings.bleed.map(|v| if opts.bleed { v.max(0.0) } else { 0.0 });
     let mut out: Vec<Sheet> = Vec::new();
-    let mut seen_spreads: Vec<usize> = Vec::new();
+    // Selection order can be arbitrary. Index once instead of walking all
+    // preceding spreads again for each selected page.
+    let locations: Vec<_> = doc.spreads.iter().enumerate().flat_map(|(si, sp)| (0..sp.pages.len()).map(move |pi| (si, pi))).collect();
+    let mut seen_spreads = vec![false; doc.spreads.len()];
     for abs in pages {
-        let (si, pi) = doc.page_loc(abs).ok_or(PdfError::BadPage(abs.saturating_add(1)))?;
+        let (si, pi) = locations[abs];
         let sp: &Spread = &doc.spreads[si];
         let (trim, l, r, label, on) = if opts.spreads {
-            if seen_spreads.contains(&si) {
+            if seen_spreads[si] {
                 continue;
             }
-            seen_spreads.push(si);
-            let first = doc.first_page_of_spread(si);
+            seen_spreads[si] = true;
+            let first = abs - pi;
             // The outer edges by position: a right-to-left spread lists its right page first.
             let outer = sp.outer_page_indices();
             let (l, _) = outer.and_then(|(l, _)| sp.pages.get(l)).map(|p| bleed_lr(p.side, b)).unwrap_or((b[2], b[3]));

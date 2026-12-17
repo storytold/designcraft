@@ -5,7 +5,7 @@
 use designcraft_compose::{Cache, ComposedStory};
 use designcraft_doc::{Content, Document, Intent, Item, ItemId, ItemLoc, ItemPath, SpreadRef};
 use designcraft_fonts::FaceRef;
-use designcraft_geom::{Affine, Shape};
+use designcraft_geom::{Affine, BezPath, Line, ParamCurve, Point, Rect, Shape};
 use designcraft_pdf::{drawn_children, item_exported, layer_exported};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -262,10 +262,8 @@ impl<'a> Locator<'a> {
         self.anchored_item(id).map(|(owner, _)| owner)
     }
 
-    /// The frame's bounds in the same local coordinates as its composed text.
-    fn text_frame_bounds(&self, id: ItemId) -> Option<designcraft_geom::Rect> {
-        let item = self.find(id).and_then(|loc| self.d.item_at(loc)).or_else(|| self.anchored_item(id).map(|(_, it)| it))?;
-        Some(self.d.text_local(item).inverse().transform_rect_bbox(item.local_bounds()))
+    fn text_item(&self, id: ItemId) -> Option<&'a Item> {
+        self.find(id).and_then(|loc| self.d.item_at(loc)).or_else(|| self.anchored_item(id).map(|(_, it)| it))
     }
 
     /// Whether the PDF skips `id`, an item anchored in text, because it or an object around it in
@@ -449,6 +447,42 @@ fn text_host(locs: &Locator, cache: &Cache, frame: ItemId, page: Option<usize>) 
     None
 }
 
+/// A curve can cross a sheet corner without either endpoint entering the sheet.
+/// Split at the four edges and sample each open interval. A sheet enclosed by a
+/// filled path has no crossing, so also check its winding at the centre.
+fn path_reaches(path: &BezPath, xf: Affine, sheet: Rect, filled: bool) -> bool {
+    let inside = |p: Point| sheet.x0 < p.x && p.x < sheet.x1 && sheet.y0 < p.y && p.y < sheet.y1;
+    let a = sheet.origin();
+    let b = Point::new(sheet.x1, sheet.y0);
+    let c = Point::new(sheet.x1, sheet.y1);
+    let d = Point::new(sheet.x0, sheet.y1);
+    for seg in path.segments() {
+        let seg = xf * seg;
+        if inside(seg.start()) || inside(seg.end()) {
+            return true;
+        }
+        let bounds = seg.bounding_box();
+        if bounds.x1 <= sheet.x0 || bounds.x0 >= sheet.x1 || bounds.y1 <= sheet.y0 || bounds.y0 >= sheet.y1 {
+            continue;
+        }
+        // A cubic has at most three intersections per edge.
+        let mut cuts = [0.0; 14];
+        cuts[1] = 1.0;
+        let mut n = 2;
+        for edge in [Line::new(a, b), Line::new(b, c), Line::new(c, d), Line::new(d, a)] {
+            for hit in seg.intersect_line(edge) {
+                cuts[n] = hit.segment_t.clamp(0.0, 1.0);
+                n += 1;
+            }
+        }
+        cuts[..n].sort_unstable_by(f64::total_cmp);
+        if cuts[..n].windows(2).any(|ts| ts[0] < ts[1] && inside(seg.eval((ts[0] + ts[1]) * 0.5))) {
+            return true;
+        }
+    }
+    filled && xf.determinant() != 0.0 && path.contains(xf.inverse() * sheet.center())
+}
+
 /// Test the placed glyph ink bounds. Even a sliver of a glyph can be on the sheet
 /// while its centre is past the trim or bleed edge.
 fn text_reaches(cs: &ComposedStory, frame: &designcraft_compose::FrameText, xf: Affine, sheet: designcraft_geom::Rect) -> bool {
@@ -471,7 +505,20 @@ fn text_reaches(cs: &ComposedStory, frame: &designcraft_compose::FrameText, xf: 
                 0.0
             };
             let ink = (skew * Affine::scale_non_uniform(g.sx, g.sy)).transform_rect_bbox(ink).inflate(stroke, stroke);
-            (xf * turn * slant * pos).transform_rect_bbox(ink).intersect(sheet).area() > 0.0
+            let placed = xf * turn * slant * pos;
+            if placed.transform_rect_bbox(ink).intersect(sheet).area() <= 0.0 {
+                return false;
+            }
+            let local = skew * Affine::scale_non_uniform(g.sx, g.sy);
+            if path_reaches(&outline, placed * local, sheet, true) {
+                return true;
+            }
+            if stroke <= 0.0 {
+                return false;
+            }
+            use designcraft_geom::kurbo::{Stroke, StrokeOpts, stroke as expand};
+            let edge = expand(local * outline.as_ref(), &Stroke::new(stroke * 2.0), &StrokeOpts::default(), 0.01);
+            path_reaches(&edge, placed, sheet, true)
         })
     }) || frame
         .notes
@@ -487,15 +534,30 @@ fn text_reaches(cs: &ComposedStory, frame: &designcraft_compose::FrameText, xf: 
 struct SheetText<'a> {
     story: &'a ComposedStory,
     frame: &'a designcraft_compose::FrameText,
-    overset_bounds: Option<designcraft_geom::Rect>,
+    item: Option<&'a Item>,
+    overset: bool,
 }
 
 impl SheetText<'_> {
-    fn reaches(&self, xf: Affine, sheet: designcraft_geom::Rect) -> bool {
-        // Overset describes text the frame could not place. The frame can be on the sheet
-        // even when composition produced no ink, including when its first line did not fit.
-        self.overset_bounds.is_some_and(|bounds| xf.transform_rect_bbox(bounds).intersect(sheet).area() > 0.0)
-            || text_reaches(self.story, self.frame, xf, sheet)
+    fn reaches(&self, doc: &Document, xf: Affine, sheet: Rect) -> bool {
+        if let Some(item) = self.item {
+            let on_path = item.text_frame().and_then(|t| t.options.path.as_ref());
+            if self.overset || on_path.is_some() {
+                let path = if item.corners.is_none() { item.path.to_bezpath() } else { designcraft_geom::corners::apply(&item.path, &item.corners) };
+                // The caller already composed all ancestor and anchor transforms.
+                // Undo only the text-space quarter turn for the frame itself.
+                let placed = xf * doc.text_local(item).inverse();
+                if self.overset && path_reaches(&path, placed, sheet, on_path.is_none()) {
+                    return true;
+                }
+                if let Some(options) = on_path {
+                    return designcraft_compose::path_glyphs(self.story, self.frame, &path, options)
+                        .iter()
+                        .any(|(_, ink)| path_reaches(ink, placed, sheet, true));
+                }
+            }
+        }
+        text_reaches(self.story, self.frame, xf, sheet)
     }
 }
 
@@ -510,7 +572,7 @@ fn document_text_pages(locs: &Locator, host: ItemId, relative: Affine, text: &Sh
     let bounds = parent.transform_rect_bbox(it.bounds()).inflate(2.0 + it.stroke.extent(), 2.0 + it.stroke.extent());
     let starts = locs.spread_starts();
     (starts[si]..starts[si + 1])
-        .filter(|page| locs.reach.get(page).is_some_and(|sheet| bounds.intersect(*sheet).area() > 0.0 && text.reaches(xf, *sheet)))
+        .filter(|page| locs.reach.get(page).is_some_and(|sheet| bounds.intersect(*sheet).area() > 0.0 && text.reaches(locs.d, xf, *sheet)))
         .collect()
 }
 
@@ -629,7 +691,7 @@ fn shown_at(locs: &Locator, cache: &Cache, text: &SheetText<'_>, page: usize) ->
     on_host(&ps, page)
         .iter()
         .map(|(_, on)| *on)
-        .filter(|on| locs.reach.is_empty() || locs.reach.get(on).is_some_and(|sheet| text.reaches(xf * relative, *sheet)))
+        .filter(|on| locs.reach.is_empty() || locs.reach.get(on).is_some_and(|sheet| text.reaches(locs.d, xf * relative, *sheet)))
         .collect()
 }
 
@@ -676,7 +738,7 @@ impl MissingGlyphs {
                 let on = match text_host(locs, cache, item, None) {
                     Some((host, relative)) if !locs.reach.is_empty() && doc_frame_drawn(locs, host) => {
                         frames.get(&item).map_or_else(Vec::new, |frame| {
-                            document_text_pages(locs, host, relative, &SheetText { story: &cs, frame, overset_bounds: None })
+                            document_text_pages(locs, host, relative, &SheetText { story: &cs, frame, item: locs.text_item(item), overset: false })
                         })
                     }
                     Some(_) if locs.reach.is_empty() => overset_location(locs, cache, item).map_or_else(Vec::new, |(_, _, ps)| ps),
@@ -702,7 +764,7 @@ impl MissingGlyphs {
             let frames: HashMap<_, _> = cs.frames.iter().map(|f| (f.frame, f)).collect();
             for (face, chars, item) in missing {
                 let Some(frame) = frames.get(&item) else { continue };
-                let text = SheetText { story: cs, frame, overset_bounds: None };
+                let text = SheetText { story: cs, frame, item: locs.text_item(item), overset: false };
                 let mut on: Vec<usize> = copies.iter().flat_map(|page| shown_at(locs, cache, &text, *page)).filter(exported).collect();
                 on.sort_unstable();
                 on.dedup();
@@ -944,7 +1006,7 @@ fn parent_overset(
             if !frame_pages.contains_key(&frame.frame) {
                 continue;
             }
-            let text = SheetText { story: &cs, frame, overset_bounds: locs.text_frame_bounds(frame.frame) };
+            let text = SheetText { story: &cs, frame, item: locs.text_item(frame.frame), overset: true };
             by_count
                 .entry(n)
                 .or_default()
@@ -1009,7 +1071,7 @@ fn overset_story(
             continue;
         }
         let on = if !locs.reach.is_empty() && locs.find(host).is_some_and(|loc| matches!(loc.spread, SpreadRef::Doc(_))) {
-            let text = SheetText { story: &cs, frame, overset_bounds: locs.text_frame_bounds(frame.frame) };
+            let text = SheetText { story: &cs, frame, item: locs.text_item(frame.frame), overset: true };
             document_text_pages(locs, host, relative, &text)
         } else {
             let Some((_, _, on)) = overset_location(locs, cache, frame.frame) else {

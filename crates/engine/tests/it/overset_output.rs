@@ -113,3 +113,20 @@ fn fully_overset_anchors_in_body_notes_and_cells_warn_on_the_hosts_sheet() {
         assert_overset_output(&mut s, text, &host["id"], &["page 1"]);
     }
 }
+
+#[test]
+fn overset_thread_must_cross_the_sheet_even_when_its_box_overlaps() {
+    use designcraft_doc::{ItemId, geom::Affine};
+    for (offset, warn) in [(550.0, false), (535.0, true)] {
+        let mut s = two_pages();
+        let text = "The first line cannot fit.";
+        let first = run(&mut s, "frame.create", json!({"spread":0,"rect":[0,0,108,4],"content":"text","text":text}));
+        let last = run(&mut s, "frame.create", json!({"spread":1,"rect":[40,40,240,44],"content":"text"}));
+        run(&mut s, "text.thread", json!({"from":first["id"],"to":last["id"]}));
+        let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        // The sheet ends at x + y = 540. Shear the short edge while preserving the minimum.
+        d.item_mut(ItemId(first["id"].as_u64().unwrap())).unwrap().xf = Affine::new([1.0, -1.0, 0.3, 1.0, 270.0, offset - 270.0]);
+        d.item_mut(ItemId(last["id"].as_u64().unwrap())).unwrap().nonprinting = true;
+        assert_overset_output(&mut s, text, &last["id"], if warn { &["page 1"] } else { &[] });
+    }
+}
