@@ -1168,17 +1168,53 @@ impl Document {
     /// wherever B shows). Empty when the page hides parent items.
     /// Drawing, export, hit testing, snapping and overriding all go through this list.
     pub fn shown_parent_items(&self, sr: SpreadRef, page: usize) -> Vec<ShownParentItem<'_>> {
-        let Some(pg) = self.spread(sr).and_then(|sp| sp.pages.get(page)) else { return Vec::new() };
+        let mut out = Vec::new();
+        self.visit_shown_parent_items(sr, page, |_, _, shown| out.push(shown));
+        out
+    }
+
+    /// Parent artwork drawn behind a whole spread, with its destination page index.
+    /// Two sides of the same aligned parent spread keep their shared stacking order.
+    /// The page that owns each object still determines its placement, overrides and text.
+    pub fn shown_parent_artwork(&self, sr: SpreadRef) -> Vec<(usize, ShownParentItem<'_>)> {
+        let Some(spread) = self.spread(sr) else { return Vec::new() };
+        let mut artwork = Vec::new();
+        let mut groups = HashMap::<(usize, u64), Vec<usize>>::new();
+        for page in 0..spread.pages.len() {
+            self.visit_shown_parent_items(sr, page, |parent, order, shown| {
+                if spread.pages.len() > 1 && self.parents[parent].pages.len() > 1 {
+                    let offset = if shown.dx == 0.0 { 0 } else { shown.dx.to_bits() };
+                    groups.entry((parent, offset)).or_default().push(artwork.len());
+                }
+                artwork.push((order, page, shown));
+            });
+        }
+        // Reorder within each placement's slots only. Unrelated parents and repeat
+        // placements keep their existing order.
+        for slots in groups.values().filter(|slots| slots.len() > 1) {
+            if slots.windows(2).all(|pair| artwork[pair[0]].0 <= artwork[pair[1]].0) {
+                continue;
+            }
+            let mut ordered: Vec<_> = slots.iter().map(|&i| artwork[i]).collect();
+            ordered.sort_by_key(|entry| entry.0);
+            for (&slot, entry) in slots.iter().zip(ordered) {
+                artwork[slot] = entry;
+            }
+        }
+        artwork.into_iter().map(|(_, page, shown)| (page, shown)).collect()
+    }
+
+    fn visit_shown_parent_items<'a>(&'a self, sr: SpreadRef, page: usize, mut visit: impl FnMut(usize, usize, ShownParentItem<'a>)) {
+        let Some(pg) = self.spread(sr).and_then(|sp| sp.pages.get(page)) else { return };
         if !pg.show_parent_items {
-            return Vec::new();
+            return;
         }
         let overridden = self.overridden_parent_items(sr, page);
-        let mut out = Vec::new();
         for (ppi, ppage) in self.shown_parent_pages(sr, page) {
             let Some(parent) = self.parents.get(ppi) else { continue };
             let Some(ppg) = parent.pages.get(ppage) else { continue };
             let dx = pg.x - ppg.x;
-            for it in &parent.items {
+            for (order, it) in parent.items.iter().enumerate() {
                 // Parent items belong to the parent page they sit on.
                 if parent.pages.len() > 1 && parent.page_at_x(it.bounds().center().x) != Some(ppage) {
                     continue;
@@ -1186,10 +1222,9 @@ impl Document {
                 if overridden.contains(&it.id) {
                     continue;
                 }
-                out.push(ShownParentItem { item: it, dx });
+                visit(ppi, order, ShownParentItem { item: it, dx });
             }
         }
-        out
     }
 
     /// The parent items page `page` of spread `sr` leaves out because they are overridden: the
