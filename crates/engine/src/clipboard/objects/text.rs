@@ -26,13 +26,14 @@
 //! locally. Point text becomes an auto-sized frame without line breaks whose first baseline starts
 //! at the origin.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use craft_objects::model::{self as co, Feature};
 use designcraft_doc::{
     Align, AutoSize, Capitalization, CharAttrs, CharFormat, CharProps, CharRun, CharacterStyle, Content, FirstBaseline, Item, ItemId, Kerning,
-    Leading, ParaAttrs, ParaFormat, ParaProps, ParagraphStyle, PathAlign, PathType, Position, Shape, Story, StoryId, TabAlign, TabStop,
+    Leading, ParaAttrs, ParaFormat, ParaProps, ParagraphStyle, PathAlign, PathType, Position, Shape, Story, StoryId, TabAlign, TabStop, Table,
     TextDirection, TextFrame, TextFrameOptions, VerticalJustification,
 };
 use designcraft_geom::{Affine, PathData, Rect, Shape as _};
@@ -58,6 +59,8 @@ pub(super) struct ReadState {
     stories: HashMap<u32, StoryId>,
     /// Each text node's frame.
     frames: HashMap<co::NodeId, ItemId>,
+    /// The inline tables a story's paragraph has taken.
+    inline_tables: HashSet<co::NodeId>,
 }
 
 /// The node for text frame `it`: a text node of its story, with its outlines as a `{nodes}`
@@ -164,11 +167,16 @@ fn outlines(w: &mut Writer, it: &Item) -> Vec<co::Node> {
 /// `text` with each character `f` maps replaced, and where each byte offset of `text` (and its
 /// end) lands in the result.
 fn map_text(text: &str, f: impl Fn(char) -> Option<&'static str>) -> (String, Vec<usize>) {
+    map_text_at(text, |_, c| f(c))
+}
+
+/// [`map_text`] with each character's byte offset.
+fn map_text_at(text: &str, f: impl Fn(usize, char) -> Option<&'static str>) -> (String, Vec<usize>) {
     let mut out = String::with_capacity(text.len());
     let mut at = vec![0; text.len() + 1];
     for (i, c) in text.char_indices() {
         at[i..i + c.len_utf8()].fill(out.len());
-        match f(c) {
+        match f(i, c) {
             Some(s) => out.push_str(s),
             None => out.push(c),
         }
@@ -545,12 +553,45 @@ pub(super) fn read_styles(r: &mut Reader) {
 
 /// `story` as a frameless DesignCraft story; `bounds` (of the first frame) is where gradient
 /// fills of the text sit.
+///
+/// Each table in the text flow becomes a table anchor in its paragraph, which keeps the
+/// paragraph's alignment, indents and spacing. A table DesignCraft can't hold leaves its paragraph
+/// empty (and [`super::table::table_in`] reports it).
 pub(super) fn story_in(r: &mut Reader, story: &co::Story, bounds: Rect) -> Story {
+    // `designcraft_doc::TABLE_ANCHOR` as text.
+    const ANCHOR: &str = "\u{E009}";
+    let payload = r.payload;
+    // The U+FFFC of each table paragraph, by byte offset: the paragraph and its table.
+    let mut tables: HashMap<usize, (usize, Option<Table>)> = HashMap::new();
+    for (pi, (p, range)) in story.paragraphs.iter().zip(paragraphs(&story.text)).enumerate() {
+        let Some(id) = p.table else { continue };
+        let own = &story.text[range.clone()];
+        if own.strip_suffix('\n').unwrap_or(own) != co::Paragraph::TABLE_TEXT {
+            continue;
+        }
+        let Some(co::NodeKind::Table(t)) = payload.inline_tables.iter().find(|n| n.id == id).map(|n| &n.kind) else { continue };
+        // Each table once, as the format has it, so no story can take a table twice or hold itself.
+        if !r.text.inline_tables.insert(id) {
+            continue;
+        }
+        let tid = r.doc.alloc();
+        tables.insert(range.start, (pi, super::table::table_in(r, t, tid)));
+    }
     // DesignCraft reads its private-use characters as markers with side lists; text from
     // elsewhere has none of those.
-    let (text, at) = map_text(&story.text, |c| ('\u{E000}'..='\u{E1FF}').contains(&c).then_some("\u{FFFD}"));
+    let (text, at) = map_text_at(&story.text, |i, c| match tables.get(&i) {
+        Some((_, Some(_))) => Some(ANCHOR),
+        Some((_, None)) => Some(""),
+        None => ('\u{E000}'..='\u{E1FF}').contains(&c).then_some("\u{FFFD}"),
+    });
     let mut st = Story::new(StoryId(0));
     st.paras = story.paragraphs.iter().map(|p| para_format_in(r, p)).collect();
+    for (pi, table) in tables.into_values() {
+        if let (Some(table), Some(p)) = (table, st.paras.get_mut(pi)) {
+            p.table = Some(table.id);
+            st.tables.insert(table.id, Arc::new(table));
+        }
+    }
     st.chars.clear();
     let mut offset = 0;
     // The paragraph each run starts in: the separators before it.
@@ -767,50 +808,72 @@ fn para_attrs_in(a: &co::ParaAttrs) -> ParaAttrs {
     }
 }
 
-/// See [`super::text_from_objects`].
+/// See [`super::text_from_objects`]. The stories come in the order their first frames come in the
+/// node tree, then any without a frame, and the tables placed as nodes follow as paragraphs of
+/// their own, in node order. Cells' stories are their tables' text.
 pub(super) fn text_from_objects(payload: &co::Payload) -> Option<crate::clipboard::TextClip> {
-    if payload.stories.is_empty() {
-        return None;
-    }
-    // The stories in the order their first frames come in the node tree, then any without one.
     let mut order: Vec<usize> = Vec::new();
-    fn walk(nodes: &[co::Node], order: &mut Vec<usize>) {
+    let mut tables: Vec<&co::Table> = Vec::new();
+    fn walk<'p>(nodes: &'p [co::Node], order: &mut Vec<usize>, tables: &mut Vec<&'p co::Table>) {
         for n in nodes {
             match &n.kind {
                 co::NodeKind::Text(t) if !order.contains(&(t.story.0 as usize)) => order.push(t.story.0 as usize),
-                co::NodeKind::Group(g) => walk(&g.children, order),
+                co::NodeKind::Group(g) => walk(&g.children, order, tables),
+                co::NodeKind::Table(t) => tables.push(t),
                 _ => {}
             }
         }
     }
-    walk(&payload.nodes, &mut order);
-    let unreached: Vec<usize> = (0..payload.stories.len()).filter(|i| !order.contains(i)).collect();
+    walk(&payload.nodes, &mut order, &mut tables);
+    let inline = payload.inline_tables.iter().filter_map(|n| match &n.kind {
+        co::NodeKind::Table(t) => Some(t),
+        _ => None,
+    });
+    let cells: HashSet<usize> = tables.iter().copied().chain(inline).flat_map(|t| &t.cells).filter_map(|c| c.story).map(|s| s.0 as usize).collect();
+    let unreached: Vec<usize> = (0..payload.stories.len()).filter(|i| !order.contains(i) && !cells.contains(i)).collect();
     order.extend(unreached);
     let new = designcraft_doc::build::NewDocument { pages: 1, primary_text_frame: false, ..Default::default() };
     let mut r = Reader::new(designcraft_doc::Document::new(&new), payload, co::Report::default());
     read_styles(&mut r);
-    let mut joined: Option<Story> = None;
-    for i in order {
-        let Some(story) = payload.stories.get(i) else { continue };
-        let st = story_in(&mut r, story, Rect::ZERO);
-        joined = Some(match joined {
-            None => st,
-            // Stories follow each other as paragraphs.
-            Some(mut all) => {
-                all.text.push('\n');
-                match all.chars.last_mut() {
-                    Some(last) => last.len += 1,
-                    None => all.chars.push(CharRun { len: 1, format: CharFormat::default() }),
-                }
-                all.chars.retain(|c| c.len > 0);
-                all.text.push_str(&st.text);
-                all.paras.extend(st.paras);
-                all.chars.extend(st.chars.into_iter().filter(|c| c.len > 0));
-                all
-            }
-        });
+    let mut pieces: Vec<Story> = order.iter().filter_map(|&i| payload.stories.get(i)).map(|story| story_in(&mut r, story, Rect::ZERO)).collect();
+    for t in tables {
+        let id = r.doc.alloc();
+        if let Some(table) = super::table::table_in(&mut r, t, id) {
+            pieces.push(super::table::table_story(table));
+        }
     }
-    let slice = joined?;
-    let plain: String = slice.text.chars().map(|c| if c == '\u{2028}' { '\n' } else { c }).collect();
-    Some((std::sync::Arc::new(slice), plain, std::sync::Arc::new(r.doc)))
+    let mut slice = pieces.into_iter().reduce(|mut all, st| {
+        // Stories follow each other as paragraphs.
+        all.text.push('\n');
+        match all.chars.last_mut() {
+            Some(last) => last.len += 1,
+            None => all.chars.push(CharRun { len: 1, format: CharFormat::default() }),
+        }
+        all.chars.retain(|c| c.len > 0);
+        all.text.push_str(&st.text);
+        all.paras.extend(st.paras);
+        all.chars.extend(st.chars.into_iter().filter(|c| c.len > 0));
+        all.tables.extend(st.tables);
+        all
+    })?;
+    // A table paragraph shows only its table, and a caret paste merges the slice's first and last
+    // paragraphs into the paragraph at the caret: a table there keeps a paragraph of its own.
+    if slice.paras.first().is_some_and(|p| p.table.is_some()) {
+        slice.text.insert(0, '\n');
+        slice.paras.insert(0, ParaFormat::default());
+        if let Some(first) = slice.chars.first_mut() {
+            first.len += 1;
+        }
+    }
+    if slice.paras.last().is_some_and(|p| p.table.is_some()) {
+        slice.text.push('\n');
+        slice.paras.push(ParaFormat::default());
+        if let Some(last) = slice.chars.last_mut() {
+            last.len += 1;
+        }
+    }
+    // As DesignCraft's own text copies: markers (table anchors) left out.
+    let plain: String =
+        slice.text.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).map(|c| if c == '\u{2028}' { '\n' } else { c }).collect();
+    Some((Arc::new(slice), plain, Arc::new(r.doc)))
 }
