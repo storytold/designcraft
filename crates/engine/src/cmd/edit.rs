@@ -80,7 +80,8 @@ fn text_source(doc: &designcraft_doc::Document, slice: &designcraft_doc::Story) 
 
 /// Copied text `slice` pasted into `d`: the graphics it places (from `src`, its
 /// [`text_source`]) under `d`'s ids, since `src`'s may name other files in another document;
-/// fresh ids for its anchored items and copies of the stories its anchored text frames show.
+/// fresh ids for its anchored items and copies of the stories its anchored text frames show; the
+/// styles and swatches it names that `d` lacks.
 fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::Story, src: &designcraft_doc::Document) {
     let refs: std::collections::BTreeSet<designcraft_doc::AssetId> = designcraft_doc::story_asset_refs(slice).into_iter().collect();
     let mut map = std::collections::HashMap::new();
@@ -93,6 +94,7 @@ fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::St
     }
     designcraft_doc::remap_story_assets(slice, &map);
     d.adopt_anchored_from(slice, src);
+    d.adopt_text_styles_and_swatches(src, slice);
 }
 
 /// Paste text at the insertion point: the formatted copy when the system clipboard still holds
@@ -129,7 +131,7 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
                 }
                 super::object::retarget_copied_xrefs(d, &items, &stories);
                 // Objects from another document keep their colours here too (#1743).
-                d.adopt_item_swatches(&items, &fresh);
+                d.adopt_item_styles_and_swatches(&items, &mut fresh);
                 let end = super::anchored::anchor_items(d, t.story, r.start, fresh, &Default::default())?;
                 sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
                 Ok(json!({"pos": end, "anchored": list.len()}))
