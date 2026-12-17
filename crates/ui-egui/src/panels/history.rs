@@ -34,7 +34,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             let owned = raw.to_string();
             let shown = if kind == "file" { owned } else { crate::i18n::tr(&lang, &owned).to_string() };
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-            response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, shown.clone()));
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, shown.clone()));
             if selected {
                 ui.painter().rect_filled(rect, 2.0, t.row_selected);
             } else if response.hovered() {
