@@ -13,8 +13,8 @@ const ID: &str = "edit.pasteImage";
 /// The most pixels a pasted image may have (8,000 × 8,000).
 pub const MAX_PASTED_PIXELS: u64 = 64_000_000;
 
-/// The largest pasted image file, in bytes.
-const MAX_PASTED_BYTES: usize = 256 << 20;
+/// The largest pasted image, PDF or EPS file, in bytes.
+pub const MAX_PASTED_BYTES: usize = 256 << 20;
 
 /// The extensions a pasted image's name may end in.
 pub const IMAGE_EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", "bmp"];

@@ -4,7 +4,8 @@
 //! holds that copy, in any window of the process. Edit ›
 //! Paste otherwise reads another DesignCraft's or Craft app's objects (`clipboard_objects`: the
 //! private flavour, else craft-objects), then SVG under its own type, text, a PDF or EPS, a bitmap or
-//! copied files (`clipboard_svg`, `clipboard_text`, `clipboard_image`). Every read except the text's,
+//! copied files (`clipboard_svg`, `clipboard_text`, `clipboard_image`), none of them larger than Paste
+//! takes ([`LIMITS`]). Every read except the text's,
 //! formats included, runs on its own thread with its own clipboard handle, and Paste waits for it at
 //! most the wait it has left (`designcraft_ui_egui::CLIPBOARD_WAIT` in all), so an application that is
 //! slow to hand over the clipboard does not freeze the window. While a read that timed out is still
@@ -19,7 +20,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use craft_platform::clipboard::{
-    BITMAP, CRAFT_OBJECTS, ClipCopy, ClipFormat, Clipboard, ClipboardLimits, CopyPart, EPS, Flavor, PDF, PNG, SVG, SystemClipboard,
+    BITMAP, CRAFT_OBJECTS, ClipCopy, ClipFormat, Clipboard, ClipboardBackend, ClipboardLimits, CopyPart, EPS, Flavor, PDF, PNG, SVG, SystemClipboard,
 };
 use designcraft_engine::clipboard::{OwnCopy, PRIVATE_MIME};
 use designcraft_engine::cmd::ClipboardFormats;
@@ -28,8 +29,18 @@ use designcraft_ui_egui::ClipboardImage;
 /// DesignCraft's own clipboard flavour: another DesignCraft pastes the copy exactly.
 pub static PRIVATE: ClipFormat = ClipFormat { mime: PRIVATE_MIME, macos: "com.storytold.designcraft.clip.v1", windows: "DesignCraft Clip v1" };
 
-/// The largest image file Paste reads from a copied file list, in bytes.
-const MAX_FILE_BYTES: u64 = 256 << 20;
+/// The largest image, PDF or EPS Paste reads from the clipboard or a copied file list, in bytes: the most
+/// Paste takes.
+const MAX_PASTED_BYTES: u64 = designcraft_engine::cmd::MAX_PASTED_BYTES as u64;
+
+/// What the clipboard is read within: craft-platform's limits, but no image, PDF or EPS larger than
+/// Paste takes ([`MAX_PASTED_BYTES`]). The app flavours keep craft-platform's limit, which every Craft
+/// app writes and reads them within.
+const LIMITS: ClipboardLimits = {
+    let mut limits = ClipboardLimits::DEFAULT;
+    limits.image_bytes = MAX_PASTED_BYTES;
+    limits
+};
 
 /// A clipboard read is running.
 static READING: AtomicBool = AtomicBool::new(false);
@@ -41,7 +52,7 @@ pub struct SystemClip(Rc<RefCell<Clipboard>>);
 impl SystemClip {
     pub fn new() -> Self {
         PRIVATE.register();
-        Self(Rc::new(RefCell::new(Clipboard::new(SystemClipboard::new()))))
+        Self(Rc::new(RefCell::new(clipboard(SystemClipboard::new()))))
     }
 
     /// Replace the clipboard's contents with `formats`, best first, in one write, with what marks
@@ -51,7 +62,7 @@ impl SystemClip {
         // A copy with an app flavour over the limit would be refused whole: leave that flavour out,
         // so the others still go. Paste in this process takes the snapshot anyway.
         let within = |mime: &'static str, bytes: Vec<u8>| {
-            let fits = bytes.len() as u64 <= ClipboardLimits::DEFAULT.app_bytes;
+            let fits = bytes.len() as u64 <= LIMITS.app_bytes;
             if !fits {
                 log::warn!("clipboard: the copy's {mime} is too large to put on the clipboard");
             }
@@ -106,26 +117,33 @@ impl SystemClip {
         if wait.is_zero() {
             return None;
         }
-        within(&READING, wait, || {
-            let mut clipboard = Clipboard::new(SystemClipboard::new());
-            // A PDF or EPS that can't be read leaves the bitmap beside it to paste.
-            let flavor = [&[PDF, EPS, BITMAP][..], &[BITMAP]].into_iter().find_map(|mimes| {
-                let read = clipboard.try_read_later(mimes).map_err(|e| log::warn!("clipboard image: {e}")).ok().flatten()?;
-                read().map_err(|e| log::warn!("clipboard image: {e}")).ok().flatten()
-            });
-            if let Some(flavor) = flavor {
-                match &*flavor.mime {
-                    PDF => return Some(ClipboardImage::File { name: "Pasted graphic.pdf".into(), bytes: flavor.data }),
-                    EPS => return Some(ClipboardImage::File { name: "Pasted graphic.eps".into(), bytes: flavor.data }),
-                    _ => {
-                        let image = flavor.rgba8_image()?;
-                        return Some(ClipboardImage::Pixels { width: image.width, height: image.height, rgba: image.rgba });
-                    }
-                }
-            }
-            first_image_file(&clipboard.read_files().ok().flatten()?)
-        })
+        within(&READING, wait, || read_image(&mut clipboard(SystemClipboard::new())))
     }
+}
+
+/// A clipboard over `backend`, read within [`LIMITS`].
+fn clipboard(backend: impl ClipboardBackend + 'static) -> Clipboard {
+    Clipboard::new(backend).limits(LIMITS)
+}
+
+/// The clipboard's PDF, else EPS, else bitmap, else the first image file of copied files.
+fn read_image(clipboard: &mut Clipboard) -> Option<ClipboardImage> {
+    // A PDF or EPS that can't be read (also one too large) leaves the bitmap beside it to paste.
+    let flavor = [&[PDF, EPS, BITMAP][..], &[BITMAP]].into_iter().find_map(|mimes| {
+        let read = clipboard.try_read_later(mimes).map_err(|e| log::warn!("clipboard image: {e}")).ok().flatten()?;
+        read().map_err(|e| log::warn!("clipboard image: {e}")).ok().flatten()
+    });
+    if let Some(flavor) = flavor {
+        return match &*flavor.mime {
+            PDF => Some(ClipboardImage::File { name: "Pasted graphic.pdf".into(), bytes: flavor.data }),
+            EPS => Some(ClipboardImage::File { name: "Pasted graphic.eps".into(), bytes: flavor.data }),
+            _ => {
+                let image = flavor.rgba8_image()?;
+                Some(ClipboardImage::Pixels { width: image.width, height: image.height, rgba: image.rgba })
+            }
+        };
+    }
+    first_image_file(&clipboard.read_files().ok().flatten()?)
 }
 
 /// The first of `mimes` the clipboard holds, read on a thread of its own within `wait`.
@@ -134,7 +152,7 @@ fn read_flavor(mimes: &'static [&'static str], wait: Duration) -> Option<craft_p
         return None;
     }
     within(&READING, wait, move || {
-        let read = Clipboard::new(SystemClipboard::new()).try_read_later(mimes).map_err(|e| log::warn!("clipboard: {e}")).ok().flatten()?;
+        let read = clipboard(SystemClipboard::new()).try_read_later(mimes).map_err(|e| log::warn!("clipboard: {e}")).ok().flatten()?;
         read().map_err(|e| log::warn!("clipboard: {e}")).ok().flatten()
     })
 }
@@ -189,15 +207,15 @@ fn within<T: Send + 'static>(busy: &'static AtomicBool, wait: Duration, read: im
     }
 }
 
-/// The first of `paths` that is an image file no larger than [`MAX_FILE_BYTES`], with its name.
+/// The first of `paths` that is an image file no larger than [`MAX_PASTED_BYTES`], with its name.
 fn first_image_file(paths: &[PathBuf]) -> Option<ClipboardImage> {
     paths.iter().find_map(|path| {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-        if !designcraft_engine::cmd::IMAGE_EXTENSIONS.contains(&ext.as_str()) || std::fs::metadata(path).ok()?.len() > MAX_FILE_BYTES {
+        if !designcraft_engine::cmd::IMAGE_EXTENSIONS.contains(&ext.as_str()) || std::fs::metadata(path).ok()?.len() > MAX_PASTED_BYTES {
             return None;
         }
         // At most one byte past the limit is read, should the file grow after the size check.
-        let bytes = designcraft_engine::io::read_capped(path, MAX_FILE_BYTES).ok().filter(|b| b.len() as u64 <= MAX_FILE_BYTES)?;
+        let bytes = designcraft_engine::io::read_capped(path, MAX_PASTED_BYTES).ok().filter(|b| b.len() as u64 <= MAX_PASTED_BYTES)?;
         Some(ClipboardImage::File { name: file_name(path), bytes })
     })
 }
@@ -208,6 +226,8 @@ fn file_name(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    use craft_platform::clipboard::{ClipboardError, RGBA8};
+
     use super::*;
 
     #[test]
@@ -254,6 +274,47 @@ mod tests {
         // Without a byte order mark the NUL after the first character says so.
         assert_eq!(svg_text(&utf16[2..]).as_deref(), Some(svg));
         assert_eq!(svg_text(&[0xff, 0xff, 0xff]), None);
+    }
+
+    /// Another app's copy: a PDF of this many bytes beside a 2 × 1 bitmap.
+    struct PdfAndBitmap(usize);
+
+    impl ClipboardBackend for PdfAndBitmap {
+        fn write(&mut self, _: &[Flavor]) -> Result<usize, ClipboardError> {
+            Err(ClipboardError::Unavailable)
+        }
+
+        fn read(&mut self, mimes: &[&str], _: u64) -> Result<Option<Flavor>, ClipboardError> {
+            if mimes.contains(&PDF) {
+                // Zeroed, so the pages of a large one are never touched.
+                return Ok(Some(Flavor::new(PDF, vec![0; self.0])));
+            }
+            let mut rgba8 = [2u32.to_le_bytes(), 1u32.to_le_bytes()].concat();
+            rgba8.extend([255; 8]);
+            Ok(mimes.contains(&BITMAP).then(|| Flavor::new(RGBA8, rgba8)))
+        }
+
+        fn read_image(&mut self, _: u64) -> Result<Option<craft_platform::clipboard::ClipboardImage>, ClipboardError> {
+            Ok(None)
+        }
+
+        fn read_files(&mut self, _: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+            Ok(None)
+        }
+
+        fn has(&mut self, mimes: &[&str]) -> bool {
+            mimes.contains(&PDF) || mimes.contains(&BITMAP)
+        }
+    }
+
+    #[test]
+    fn a_pdf_larger_than_paste_takes_is_not_read_and_the_bitmap_beside_it_pastes() {
+        let pasted = |pdf| read_image(&mut clipboard(PdfAndBitmap(pdf)));
+        assert!(matches!(pasted(1000), Some(ClipboardImage::File { bytes, .. }) if bytes.len() == 1000), "a PDF Paste takes");
+        assert!(
+            matches!(pasted(MAX_PASTED_BYTES as usize + 1), Some(ClipboardImage::Pixels { width: 2, height: 1, .. })),
+            "one byte over the limit: the bitmap"
+        );
     }
 
     #[test]
