@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 use crate::DesignApp;
 use crate::theme::Tokens;
 
+const ROW_H: f32 = 22.0;
+
 /// The list of states. The footer stays put while the list scrolls.
 pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
@@ -22,8 +24,12 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         dim(ui, &t, crate::i18n::tr(&lang, "No document"));
         return;
     };
-    let footer_h = 56.0;
-    let list_h = (ui.available_height() - footer_h).max(48.0);
+    // The footer's height as drawn last frame (before the first frame, about two rows of buttons): the list takes the
+    // rest, and the footer, drawn after it, keeps its place in the Tab order.
+    let footer_id = ui.id().with("history-footer-height");
+    let estimate = 2.0 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y) + 1.0;
+    let footer_h = ui.data(|d| d.get_temp::<f32>(footer_id)).unwrap_or(estimate);
+    let list_h = (ui.available_height() - footer_h).max(ROW_H * 2.0);
     egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(list_h).show(ui, |ui| {
         for state in states {
             let index = state.get("index").and_then(Value::as_u64).unwrap_or(0);
@@ -33,12 +39,15 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             let selected = state.get("current").and_then(Value::as_bool).unwrap_or(false);
             let owned = raw.to_string();
             let shown = if kind == "file" { owned } else { crate::i18n::tr(&lang, &owned).to_string() };
-            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, shown.clone()));
             if selected {
                 ui.painter().rect_filled(rect, 2.0, t.row_selected);
             } else if response.hovered() {
                 ui.painter().rect_filled(rect, 2.0, t.hover);
+            }
+            if response.has_focus() {
+                ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
             }
             let icon = egui::Rect::from_min_size(rect.min + vec2(4.0, 3.0), vec2(16.0, 16.0));
             let color = if future {
@@ -64,6 +73,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             }
         }
     });
+    let footer_top = ui.cursor().min.y;
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().line_segment([line.left_center(), line.right_center()], Stroke::new(1.0, t.border));
     let (can_back, can_forward, has_doc) = match app.session.active() {
@@ -89,8 +99,39 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             }
         }
     });
+    let drawn = ui.cursor().min.y - footer_top;
+    if (drawn - footer_h).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(footer_id, drawn));
+        ui.ctx().request_repaint();
+    }
 }
 
 fn dim(ui: &mut egui::Ui, t: &Tokens, text: &str) {
     ui.label(egui::RichText::new(text).color(t.text_dim));
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::DesignApp;
+    use crate::dialogs::table_layout_kit::{panel_harness, steps};
+
+    /// A narrow panel wraps the footer's buttons onto more rows; the list gives up the room, so every button stays in
+    /// the panel while the list is longer than it.
+    #[test]
+    fn a_narrow_panel_keeps_every_footer_button_inside_it() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        for k in 0..20 {
+            app.run("frame.create", json!({"rect": [10 + k * 5, 10, 50 + k * 5, 50]})).unwrap();
+        }
+        let size = egui::vec2(110.0, 260.0);
+        let mut h = panel_harness(app, size, super::show);
+        steps(&mut h, 3);
+        let step_back = h.get_by_label("Step Backward").rect();
+        let new_document = h.get_by_label("New Document").rect();
+        assert!(new_document.min.y > step_back.max.y, "the buttons wrapped onto more than one row");
+        assert!(new_document.max.y <= size.y, "New Document at {new_document:?} is inside the {size:?} panel");
+    }
 }
