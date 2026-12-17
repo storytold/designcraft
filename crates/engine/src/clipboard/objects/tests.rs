@@ -1,0 +1,251 @@
+use std::sync::Arc;
+
+use craft_objects::model::{self as co, Feature};
+use craft_objects::{Limits, bundle, fixtures};
+use designcraft_color::swatch::{Swatch, SwatchValue};
+use designcraft_color::{Color, ColorType, Gradient, GradientKind, GradientStop};
+use designcraft_doc::build::NewDocument;
+use designcraft_doc::{Arrowhead, Asset, AssetData, AssetId, Content, Document, Fill, Item, ItemId, Shape, SpreadRef, Stroke, StrokeType};
+use designcraft_geom::{Affine, PathData, Point, Rect, shapes};
+use serde_json::json;
+
+use super::{from_objects, to_objects};
+use crate::clipboard::ClipSnapshot;
+
+fn swatch(name: &str, value: SwatchValue) -> Swatch {
+    Swatch { name: name.into(), value, locked: false, named: true, hidden: false }
+}
+
+fn item(d: &mut Document, shape: Shape, path: PathData, xf: Affine) -> Item {
+    let mut it = Item::new(ItemId(d.alloc()), d.default_layer(), shape, path);
+    it.xf = xf;
+    it
+}
+
+/// Encode and decode as another process would, then read back.
+fn round_trip(payload: &co::Payload) -> (Arc<Document>, craft_objects::Report) {
+    let bytes = bundle::encode(payload).expect("encodes");
+    let decoded = bundle::decode(&bytes, &Limits::DEFAULT).expect("decodes");
+    let (snap, report) = from_objects(decoded).expect("converts");
+    assert_eq!(snap.origin, 0.0);
+    (snap.doc, report)
+}
+
+fn items(d: &Document) -> Vec<Arc<Item>> {
+    d.spreads[0].items.iter().cloned().collect()
+}
+
+/// The item's path in its parent's space, anchor by anchor.
+fn assert_same_geometry(a: &Item, b: &Item) {
+    let (pa, pb) = (a.path.transformed(a.xf), b.path.transformed(b.xf));
+    assert_eq!(pa.subpaths.len(), pb.subpaths.len());
+    for (sa, sb) in pa.subpaths.iter().zip(&pb.subpaths) {
+        assert_eq!(sa.closed, sb.closed);
+        assert_eq!(sa.anchors.len(), sb.anchors.len());
+        for (x, y) in sa.anchors.iter().zip(&sb.anchors) {
+            for (p, q) in [(x.p, y.p), (x.h_in, y.h_in), (x.h_out, y.h_out)] {
+                assert!((p - q).hypot() < 1e-6, "{p:?} != {q:?}");
+            }
+        }
+    }
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+#[test]
+fn objects_survive_a_round_trip_through_the_payload() {
+    let mut d = Document::new(&NewDocument::default());
+    d.swatches.push(swatch("Brand CMYK", SwatchValue::Color { color: Color::cmyk(0.25, 0.5, 0.75, 0.125), color_type: ColorType::Process }));
+    let glow = Gradient {
+        kind: GradientKind::Radial,
+        stops: vec![
+            GradientStop { midpoint: 0.25, ..GradientStop::new(0.0, Color::rgb(1.0, 0.5, 0.0)) },
+            GradientStop { opacity: 0.5, ..GradientStop::new(1.0, Color::rgb(0.0, 0.0, 0.5)) },
+        ],
+    };
+    d.swatches.push(swatch("Glow", SwatchValue::Gradient { gradient: glow.clone() }));
+    d.swatches.push(Swatch {
+        hidden: true,
+        named: false,
+        ..swatch("R=0 G=128 B=0", SwatchValue::Color { color: Color::rgb(0.0, 0.5, 0.0), color_type: ColorType::Process })
+    });
+
+    let mut rect = item(&mut d, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 50.0)), Affine::translate((36.0, 72.0)));
+    rect.fill = Fill::swatch("Brand CMYK");
+    rect.stroke = Stroke {
+        weight: 2.0,
+        kind: StrokeType::Dashed { pattern: vec![6.0, 3.0] },
+        start: Arrowhead::Triangle,
+        end: Arrowhead::CircleSolid,
+        ..Stroke::default()
+    };
+    rect.opacity = 0.5;
+    rect.name = "Box".into();
+
+    let mut oval = item(&mut d, Shape::Oval, shapes::ellipse(Rect::new(0.0, 0.0, 80.0, 40.0)), Affine::translate((10.0, 10.0)));
+    oval.fill = Fill::swatch("Glow");
+    let mut group = item(&mut d, Shape::Group, PathData::default(), Affine::translate((200.0, 100.0)));
+    group.content = Content::Group { items: vec![Arc::new(oval)] };
+
+    let mut inner = item(&mut d, Shape::Rectangle, shapes::rectangle(Rect::new(-20.0, -20.0, 100.0, 100.0)), Affine::IDENTITY);
+    inner.fill = Fill::swatch("R=0 G=128 B=0");
+    let mut frame = item(&mut d, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 60.0, 60.0)), Affine::translate((300.0, 50.0)));
+    frame.content = Content::Group { items: vec![Arc::new(inner)] };
+
+    let asset = AssetId(d.alloc());
+    let asset = d.add_asset(Asset {
+        id: asset,
+        name: "grid.png".into(),
+        mime: "image/png".into(),
+        data: AssetData::embedded(fixtures::PNG_2X2.to_vec()),
+        pixels: Some((2, 2)),
+        ..Default::default()
+    });
+    let mut picture = item(&mut d, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 40.0)), Affine::translate((400.0, 300.0)));
+    picture.content = Content::Graphic(designcraft_doc::Graphic {
+        layer_options: None,
+        asset,
+        size: (48.0, 48.0),
+        xf: Affine::translate((-4.0, -4.0)),
+        clip: None,
+        auto_fit: Default::default(),
+        fit_align: 4,
+        crop: [0.0; 4],
+        wrap: Default::default(),
+        fill: Fill::none(),
+    });
+
+    for it in [rect, group, frame, picture] {
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    }
+    let source = Arc::new(d);
+    let payload = to_objects(&ClipSnapshot { doc: source.clone(), origin: 0.0 }, &designcraft_compose::Cache::new());
+    assert_eq!(payload.swatches.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Brand CMYK", "[Black]", "Glow"]);
+    let (pasted, report) = round_trip(&payload);
+    assert!(report.is_empty(), "{:?}", report.dropped());
+    let (src, out) = (items(&source), items(&pasted));
+    assert_eq!(out.len(), 4);
+
+    // The rectangle: geometry, CMYK fill by its swatch, dashed stroke with arrowheads.
+    assert_same_geometry(&src[0], &out[0]);
+    let r = &out[0];
+    assert_eq!((r.name.as_str(), r.opacity), ("Box", 0.5));
+    assert_eq!(r.fill.swatch, "Brand CMYK");
+    assert_eq!(pasted.resolve_color(&r.fill.swatch, r.fill.tint), Some(Color::cmyk(0.25, 0.5, 0.75, 0.125)));
+    assert_eq!(r.stroke.swatch, "[Black]");
+    assert_eq!((r.stroke.weight, &r.stroke.kind), (2.0, &StrokeType::Dashed { pattern: vec![6.0, 3.0] }));
+    assert_eq!((r.stroke.start, r.stroke.end), (Arrowhead::Triangle, Arrowhead::CircleSolid));
+
+    // The group and its radial gradient, placed as before.
+    assert!(out[1].is_group());
+    assert!(close(out[1].xf.translation().x, 200.0));
+    let (a, b) = (&src[1].children()[0], &out[1].children()[0]);
+    assert_same_geometry(a, b);
+    assert_eq!(b.fill.swatch, "Glow");
+    assert_eq!(designcraft_color::swatch::resolve_gradient(&pasted.swatches, "Glow"), Some(&glow));
+    let bounds = b.path.bounds().unwrap();
+    let ((c1, rx1, ry1), (c2, rx2, ry2)) = (a.fill.radial_ellipse(bounds), b.fill.radial_ellipse(bounds));
+    assert!((c1 - c2).hypot() < 1e-6 && close(rx1, rx2) && close(ry1, ry2), "{c1:?} {rx1} {ry1} / {c2:?} {rx2} {ry2}");
+
+    // Paste Into: the frame holds its object, clipped.
+    assert_same_geometry(&src[2], &out[2]);
+    let Content::Group { items: held } = &out[2].content else { panic!("not a frame with content: {:?}", out[2].content) };
+    assert!(!out[2].is_group() && held.len() == 1);
+    assert_same_geometry(&src[2].children()[0], &held[0]);
+    assert_eq!(pasted.resolve_color(&held[0].fill.swatch, 1.0), Some(Color::rgb(0.0, 0.5, 0.0)));
+    assert!(pasted.swatch(&held[0].fill.swatch).unwrap().hidden);
+
+    // The image: its bytes, its frame and where its pixels land.
+    assert_same_geometry(&src[3], &out[3]);
+    let (Content::Graphic(g0), Content::Graphic(g1)) = (&src[3].content, &out[3].content) else { panic!("not a graphic") };
+    assert_eq!(pasted.assets[&g1.asset].data.embedded_bytes().unwrap().as_slice(), fixtures::PNG_2X2);
+    let pixels = |it: &Item, g: &designcraft_doc::Graphic| it.xf * g.xf * Affine::scale_non_uniform(g.size.0 / 2.0, g.size.1 / 2.0);
+    for (x, y) in pixels(&src[3], g0).as_coeffs().iter().zip(pixels(&out[3], g1).as_coeffs()) {
+        assert!(close(*x, y), "{:?} / {:?}", pixels(&src[3], g0), pixels(&out[3], g1));
+    }
+}
+
+#[test]
+fn the_sample_payload_pastes_with_its_fallbacks_and_reports_its_losses() {
+    let decoded = bundle::decode(fixtures::VECTOR_V1_0, &Limits::DEFAULT).unwrap();
+    let (snap, report) = from_objects(decoded).unwrap();
+    let out = items(&snap.doc);
+    let kinds: Vec<(String, &'static str)> = out
+        .iter()
+        .map(|it| {
+            let kind = match &it.content {
+                Content::Group { .. } if it.is_group() => "group",
+                Content::Group { .. } => "frame",
+                Content::Graphic(_) => "graphic",
+                Content::Text(_) => "text",
+                Content::Unassigned => "path",
+            };
+            (it.name.clone(), kind)
+        })
+        .collect();
+    eprintln!("{kinds:?}\n{:?}", report.dropped());
+    // The artwork group: compound path, Paste Into frame, arrow, image, hidden group.
+    let art = &out[0];
+    assert_eq!(art.name, "Artwork");
+    for f in
+        [Feature::Text, Feature::MultipleFills, Feature::RadialGradient, Feature::Profile, Feature::Dash, Feature::Arrowheads, Feature::ImageLink]
+    {
+        assert!(report.dropped().contains(&f), "{f:?} not in {:?}", report.dropped());
+    }
+    assert!(!report.dropped().contains(&Feature::FillRule));
+}
+
+/// A path filled even-odd with a hole: the pasted path fills non-zero, with its hole.
+#[test]
+fn an_even_odd_donut_keeps_its_hole() {
+    use designcraft_geom::Shape as _;
+    let circle = |r: f64| super::write::subpaths(&shapes::ellipse(Rect::new(100.0 - r, 100.0 - r, 100.0 + r, 100.0 + r)));
+    let mut subpaths = circle(40.0);
+    subpaths.extend(circle(20.0));
+    let red = co::Paint::Solid(co::Solid { colour: super::write::colour(Color::rgb(1.0, 0.0, 0.0)), ..Default::default() });
+    let mut payload = co::Payload::new(co::Generator::default());
+    payload.nodes = vec![co::Node::new(
+        co::NodeId(0),
+        co::NodeKind::Path(co::Path { subpaths, fill_rule: co::FillRule::EvenOdd, fills: vec![red], strokes: vec![] }),
+    )];
+    let (pasted, report) = round_trip(&payload);
+    assert!(report.is_empty(), "{:?}", report.dropped());
+    let donut = items(&pasted)[0].path.to_bezpath();
+    assert_eq!(donut.winding(Point::new(100.0, 100.0)), 0, "the hole is filled");
+    assert_ne!(donut.winding(Point::new(130.0, 100.0)), 0, "the ring is empty");
+}
+
+/// A swatch name the destination has keeps the destination's definition.
+#[test]
+fn a_clashing_swatch_name_keeps_the_destinations_colour() {
+    let mut payload = co::Payload::new(co::Generator::default());
+    let red = super::write::colour(Color::rgb(1.0, 0.0, 0.0));
+    payload.swatches = vec![co::Swatch {
+        name: "Brand".into(),
+        paint: co::Paint::Solid(co::Solid { colour: red.clone(), ..Default::default() }),
+        global: true,
+        spot: false,
+    }];
+    let fill = co::Paint::Solid(co::Solid { colour: red, swatch: Some(co::SwatchId(0)), ..Default::default() });
+    let square = super::write::subpaths(&shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)));
+    payload.nodes = vec![co::Node::new(co::NodeId(0), co::NodeKind::Path(co::Path { subpaths: square, fills: vec![fill], ..Default::default() }))];
+    let (clip, _) = round_trip(&payload);
+
+    let mut s = crate::Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.edit(|d, _| {
+        d.swatches.push(swatch("Brand", SwatchValue::Color { color: Color::rgb(0.0, 0.0, 1.0), color_type: ColorType::Process }));
+        Ok(())
+    })
+    .unwrap();
+    s.clipboard = Some(clip);
+    s.clipboard_origin = 0.0;
+    let ids = s.execute("edit.paste", &json!({})).unwrap()["ids"].clone();
+    let d = &s.doc().unwrap().doc;
+    let it = d.item(ItemId(ids[0].as_u64().unwrap())).unwrap();
+    assert_eq!(it.fill.swatch, "Brand");
+    assert_eq!(d.resolve_color("Brand", 1.0), Some(Color::rgb(0.0, 0.0, 1.0)));
+    assert_eq!(d.swatches.iter().filter(|w| w.name == "Brand").count(), 1);
+}

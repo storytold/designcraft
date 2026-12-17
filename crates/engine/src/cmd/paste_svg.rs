@@ -3,13 +3,12 @@
 //! clipboard as SVG markup; each path becomes a DesignCraft path with its fill and stroke, groups
 //! stay groups, and text comes in as outlines.
 
-use std::collections::{HashMap, HashSet};
-
 use craft_svg::tree::document::{Document as SvgDocument, LineCap, LineJoin, Node as SvgNode, Paint as SvgPaint, Segment};
 use designcraft_doc::{Content, Fill, Item, ItemId, Selection, Shape, Stroke, StrokeType};
 use designcraft_geom::{Affine, BezPath, PathData, Point, Rect};
 use serde_json::{Value, json};
 
+use super::paste_swatches::PasteSwatches;
 use super::{CommandSpec, Result, Session, bad, cmd, has_doc, spread_param, str_param};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -224,102 +223,25 @@ fn bounds(art: &[Art]) -> Option<Rect> {
         .reduce(|a, b| a.union(b))
 }
 
-/// The document's RGB colour swatches by colour and its swatch names, looked up once per paste
-/// (a pasted SVG can hold tens of thousands of colours).
-struct PasteSwatches {
-    by_rgb: HashMap<[u32; 3], String>,
-    names: HashSet<String>,
-    /// Gradient swatches by definition (existing ones and those this paste made).
-    gradients: Vec<(designcraft_color::Gradient, String)>,
-    /// Radial gradients whose ellipse differs from the object's box (they stretch with the box).
-    stretched: usize,
-}
-
-impl PasteSwatches {
-    /// An RGB colour as a key: equal colours, equal keys (`+ 0.0` makes -0 and 0 one key).
-    fn key(r: f32, g: f32, b: f32) -> [u32; 3] {
-        [(r + 0.0).to_bits(), (g + 0.0).to_bits(), (b + 0.0).to_bits()]
-    }
-
-    fn new(d: &designcraft_doc::Document) -> Self {
-        use designcraft_color::swatch::SwatchValue;
-        let mut by_rgb = HashMap::new();
-        let mut gradients = Vec::new();
-        for w in &d.swatches {
-            match &w.value {
-                // The first swatch of a colour is the one, as a search from the start finds it.
-                SwatchValue::Color { color: designcraft_color::Color::Rgb { r, g, b }, .. } => {
-                    by_rgb.entry(Self::key(*r, *g, *b)).or_insert_with(|| w.name.clone());
-                }
-                SwatchValue::Gradient { gradient } => gradients.push((gradient.clone(), w.name.clone())),
-                _ => {}
-            }
-        }
-        Self { by_rgb, names: d.swatches.iter().map(|w| w.name.clone()).collect(), gradients, stretched: 0 }
-    }
-}
-
-/// The swatch holding exactly `rgb`: an existing process colour, else a new unnamed one (hidden
-/// from the Swatches panel until Add to Swatches), as InDesign does for pasted colours.
-fn swatch_for(d: &mut designcraft_doc::Document, known: &mut PasteSwatches, rgb: [u8; 3]) -> String {
-    use designcraft_color::swatch::{Swatch, SwatchValue};
-    let color = designcraft_color::Color::rgb8(rgb[0], rgb[1], rgb[2]);
-    let designcraft_color::Color::Rgb { r, g, b } = color else { return String::new() };
-    let key = PasteSwatches::key(r, g, b);
-    if let Some(name) = known.by_rgb.get(&key) {
-        return name.clone();
-    }
-    let base = format!("R={} G={} B={}", rgb[0], rgb[1], rgb[2]);
-    let name = designcraft_doc::Styles::unique_name(|n| known.names.contains(n), &base);
-    known.names.insert(name.clone());
-    known.by_rgb.insert(key, name.clone());
-    d.swatches.push(Swatch {
-        name: name.clone(),
-        value: SwatchValue::Color { color, color_type: designcraft_color::ColorType::Process },
-        locked: false,
-        named: false,
-        hidden: true,
-    });
-    name
-}
-
-/// The gradient swatch holding `gradient`: an existing one, else a new unnamed one (as for colours).
-fn gradient_swatch_for(d: &mut designcraft_doc::Document, known: &mut PasteSwatches, gradient: &designcraft_color::Gradient) -> String {
-    use designcraft_color::swatch::{Swatch, SwatchValue};
-    if let Some((_, name)) = known.gradients.iter().find(|(g, _)| g == gradient) {
-        return name.clone();
-    }
-    let name = designcraft_doc::Styles::unique_name(|n| known.names.contains(n), "Gradient");
-    known.names.insert(name.clone());
-    known.gradients.push((gradient.clone(), name.clone()));
-    d.swatches.push(Swatch {
-        name: name.clone(),
-        value: SwatchValue::Gradient { gradient: gradient.clone() },
-        locked: false,
-        named: false,
-        hidden: true,
-    });
-    name
-}
-
 /// A paint's swatch and its gradient vector in the item's space (`shift` moves it with the path).
-fn paint_swatch(
-    d: &mut designcraft_doc::Document,
-    known: &mut PasteSwatches,
-    p: &Paint,
-    shift: Affine,
-    box_aspect: f64,
-) -> (String, Option<[f64; 4]>) {
-    let Some(g) = &p.gradient else { return (swatch_for(d, known, p.rgb), None) };
+fn paint_swatch(d: &mut designcraft_doc::Document, known: &mut Known, p: &Paint, shift: Affine, box_aspect: f64) -> (String, Option<[f64; 4]>) {
+    let Some(g) = &p.gradient else { return (known.swatches.color(d, designcraft_color::Color::rgb8(p.rgb[0], p.rgb[1], p.rgb[2])), None) };
     let a = shift * Point::new(g.vector[0], g.vector[1]);
     let b = shift * Point::new(g.vector[2], g.vector[3]);
     if g.gradient.kind == designcraft_color::GradientKind::Radial && box_aspect > 0.0 && (g.aspect / box_aspect - 1.0).abs() > 0.05 {
         known.stretched += 1;
     }
-    (gradient_swatch_for(d, known, &g.gradient), Some([a.x, a.y, b.x, b.y]))
+    (known.swatches.gradient(d, &g.gradient), Some([a.x, a.y, b.x, b.y]))
 }
 
-fn build(d: &mut designcraft_doc::Document, known: &mut PasteSwatches, art: Vec<Art>, layer: designcraft_doc::LayerId, shift: Affine) -> Vec<Item> {
+/// The paste's swatches, and how many radial gradients differ from their object's box (they
+/// stretch with the box).
+struct Known {
+    swatches: PasteSwatches,
+    stretched: usize,
+}
+
+fn build(d: &mut designcraft_doc::Document, known: &mut Known, art: Vec<Art>, layer: designcraft_doc::LayerId, shift: Affine) -> Vec<Item> {
     let mut out = Vec::new();
     for a in art {
         match a {
@@ -428,7 +350,7 @@ fn paste_svg(s: &mut Session, p: &Value) -> Result<Value> {
         warnings.push(format!("{} embedded image(s) left out (place images with File › Place)", notes.images));
     }
     s.edit(|d, sel| {
-        let mut known = PasteSwatches::new(d);
+        let mut known = Known { swatches: PasteSwatches::new(d), stretched: 0 };
         let items = build(d, &mut known, art, layer, shift);
         if known.stretched > 0 {
             warnings.push(format!("{} radial gradient(s) stretch to the shape of their object", known.stretched));

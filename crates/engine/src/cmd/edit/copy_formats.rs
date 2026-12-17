@@ -136,7 +136,7 @@ const PNG_SCALE: f64 = 300.0 / 72.0;
 /// The picture's size in pixels for items with `bounds`, and the scale: 300 ppi, scaled down to
 /// the renderer's longest side and to the pixels DesignCraft's own Paste takes
 /// ([`MAX_PASTED_PIXELS`](crate::cmd::MAX_PASTED_PIXELS)).
-fn png_size(bounds: Rect) -> Option<(u32, u32, f64)> {
+pub(crate) fn png_size(bounds: Rect) -> Option<(u32, u32, f64)> {
     let (bw, bh) = (bounds.width().max(1.0), bounds.height().max(1.0));
     // A touch under the budget's square root, so rounding the sides up never crosses it.
     let budget = (crate::cmd::MAX_PASTED_PIXELS as f64 / (bw * bh)).sqrt() * 0.999;
