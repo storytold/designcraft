@@ -947,6 +947,10 @@ impl Session {
             {
                 return Ok(());
             }
+            // Paste Into's `id` names the frame, so the selection doesn't matter; the handler checks the frame.
+            if id == "edit.pasteInto" && self.active().is_some() && params.get("id").is_some_and(|v| !v.is_null()) {
+                return Ok(());
+            }
             // A table command that takes `story` and `table` acts on the table the call names, so
             // the selection doesn't matter: with nothing selected, the caret outside a table, or
             // selected rows the command can't act on, `{"table": 3}` still runs.

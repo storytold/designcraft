@@ -55,7 +55,7 @@ impl DesignApp {
         } else if !elsewhere {
             None
         } else if typing {
-            self.take_objects_text(left()).then(Vec::new)
+            self.take_objects_at_caret(left()).then(Vec::new)
         } else {
             self.take_objects_from_elsewhere(left())
         };
@@ -129,41 +129,71 @@ impl DesignApp {
         true
     }
 
-    /// Objects another DesignCraft or another Craft app copied become the session's clipboard,
-    /// read within `wait`: DesignCraft's own flavour, else craft-objects. A flavour that can't be
-    /// read leaves the next one to try. → what the paste loses, when one was read.
-    fn take_objects_from_elsewhere(&mut self, wait: std::time::Duration) -> Option<Vec<String>> {
+    /// The first object flavour on the clipboard that `take` makes something of, read within
+    /// `wait`: DesignCraft's own flavour (`take` gets `true`), else craft-objects. A flavour that
+    /// can't be read leaves the next one to try.
+    fn read_objects<T>(&mut self, wait: std::time::Duration, mut take: impl FnMut(bool, &[u8]) -> Option<T>) -> Option<T> {
         let started = web_time::Instant::now();
-        let read = self.services.clipboard_objects.as_mut()?;
         let mut flavours = OBJECT_FLAVOURS;
-        let (snapshot, dropped) = loop {
+        loop {
+            let read = self.services.clipboard_objects.as_mut()?;
             let (mime, bytes) = read(flavours, wait.saturating_sub(started.elapsed()))?;
             let private = mime.eq_ignore_ascii_case(PRIVATE_MIME);
-            let decoded = if private {
-                designcraft_engine::clipboard::decode_private(&bytes).map(|snapshot| (snapshot, Vec::new()))
-            } else {
-                designcraft_engine::clipboard::decode_objects(&bytes)
-            };
-            match decoded {
-                Ok(decoded) => break decoded,
-                Err(e) => log::warn!("paste: the clipboard's {mime} could not be read: {e}"),
+            if let Some(taken) = take(private, &bytes) {
+                return Some(taken);
             }
             if !private {
                 return None;
             }
             flavours = &OBJECT_FLAVOURS[1..];
-        };
+        }
+    }
+
+    /// Objects another DesignCraft or another Craft app copied become the session's clipboard,
+    /// read within `wait`. → what the paste loses, when one was read.
+    fn take_objects_from_elsewhere(&mut self, wait: std::time::Duration) -> Option<Vec<String>> {
+        let (snapshot, dropped) = self.read_objects(wait, |private, bytes| {
+            let decoded = if private {
+                designcraft_engine::clipboard::decode_private(bytes).map(|snapshot| (snapshot, Vec::new()))
+            } else {
+                designcraft_engine::clipboard::decode_objects(bytes)
+            };
+            decoded
+                .map_err(|e| log::warn!("paste: the clipboard's {} could not be read: {e}", if private { PRIVATE_MIME } else { OBJECTS_MIME }))
+                .ok()
+        })?;
         self.session.clipboard = Some(snapshot);
         self.session.text_clipboard = None;
         Some(dropped)
     }
 
-    /// Formatted text another Craft app copied (craft-objects), read within `wait`, becomes the
-    /// session's text clipboard for a paste at the insertion point.
-    fn take_objects_text(&mut self, wait: std::time::Duration) -> bool {
-        let Some((_, bytes)) = self.services.clipboard_objects.as_mut().and_then(|read| read(&OBJECT_FLAVOURS[1..], wait)) else { return false };
-        let Some(text) = designcraft_engine::clipboard::text_from_objects_bundle(&bytes) else { return false };
-        self.session.text_clipboard = Some(text);
+    /// What another process copied, read within `wait`, for a paste at the insertion point: the
+    /// objects another DesignCraft copied become the session's clipboard (they paste as anchored
+    /// objects, as the objects copied here do), else another Craft app's formatted text becomes the
+    /// session's text clipboard.
+    fn take_objects_at_caret(&mut self, wait: std::time::Duration) -> bool {
+        enum AtCaret {
+            Objects(ClipSnapshot),
+            Text(designcraft_engine::clipboard::TextClip),
+        }
+        let taken = self.read_objects(wait, |private, bytes| {
+            if private {
+                designcraft_engine::clipboard::decode_private(bytes)
+                    .map_err(|e| log::warn!("paste: the clipboard's {PRIVATE_MIME} could not be read: {e}"))
+                    .ok()
+                    .map(AtCaret::Objects)
+            } else {
+                designcraft_engine::clipboard::text_from_objects_bundle(bytes).map(AtCaret::Text)
+            }
+        });
+        match taken {
+            Some(AtCaret::Objects(snapshot)) => {
+                self.session.clipboard = Some(snapshot);
+                self.session.text_clipboard = None;
+            }
+            Some(AtCaret::Text(text)) => self.session.text_clipboard = Some(text),
+            None => return false,
+        }
         true
     }
 
@@ -199,8 +229,7 @@ impl DesignApp {
             let (send, made) = std::sync::mpsc::channel();
             let wake = self.egui_ctx.clone();
             let spawned = std::thread::Builder::new().name("designcraft-copy".into()).spawn(move || {
-                let formats = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| objects.formats()))
-                    .unwrap_or_else(|_| ClipboardFormats { text: objects.text(), ..Default::default() });
+                let formats = objects.formats();
                 // A later copy may have replaced this one: nobody to tell then.
                 let _ = send.send(formats);
                 if let Some(ctx) = wake {
@@ -230,16 +259,20 @@ impl DesignApp {
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.copying = None,
+            // The worker was lost: the copy still replaces the clipboard's, in the flavours made here.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                if let Some((_, snapshot)) = self.copying.take() {
+                    self.write_clipboard(ClipboardFormats::unrendered(&snapshot), Some(snapshot));
+                }
+            }
         }
     }
 
     /// Wait for the copied objects' formats and write them (tests).
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) fn finish_copy(&mut self) {
-        if let Some((made, snapshot)) = self.copying.take()
-            && let Ok(formats) = made.recv()
-        {
+        if let Some((made, snapshot)) = self.copying.take() {
+            let formats = made.recv().unwrap_or_else(|_| ClipboardFormats::unrendered(&snapshot));
             self.write_clipboard(formats, Some(snapshot));
         }
     }
@@ -393,6 +426,61 @@ mod tests {
         let graphic = items.iter().find_map(|it| it.graphic()).expect("the image");
         assert_eq!(doc.assets[&graphic.asset].data.load().unwrap().as_slice(), png.as_slice(), "the image's bytes");
         assert_eq!(clip.borrow().object_reads, 1);
+    }
+
+    #[test]
+    fn paste_in_place_and_paste_into_are_available_for_another_process_s_copy() {
+        let (mut app, clip, ids, _) = copied();
+        as_if_from_another_process(&mut app, &clip);
+        assert!(crate::menus::enabled(&app, "edit.pasteInPlace"), "the session's clipboard is empty, the system's isn't");
+        assert!(!crate::menus::enabled(&app, "edit.pasteInto"), "two objects selected: no frame to paste into");
+        app.session.execute("selection.set", &json!({"ids": [ids[1]]})).unwrap();
+        assert!(crate::menus::enabled(&app, "edit.pasteInto"), "the placed image's frame");
+        app.session.clipboard = None;
+        let r = app.run("edit.pasteInPlace", json!({})).unwrap();
+        let new = pasted(&r);
+        assert_eq!(new.len(), 2, "{r}");
+        let doc = &app.session.active().unwrap().doc;
+        let at = |id: u64| doc.item(ItemId(id)).unwrap().bounds();
+        assert_eq!(at(new[0]), at(ids[0]), "in place");
+        // A frame named by `id` takes the paste whatever is selected.
+        app.session.execute("selection.set", &json!({"ids": []})).unwrap();
+        app.session.execute("edit.pasteInto", &json!({"id": ids[1]})).unwrap();
+    }
+
+    #[test]
+    fn a_lost_copy_worker_still_writes_the_new_copy() {
+        let (mut app, clip, ids, _) = copied();
+        // Copy B: the text frame alone, its worker lost before it sent anything.
+        app.session.execute("selection.set", &json!({"ids": [ids[0]]})).unwrap();
+        app.session.execute("edit.copy", &json!({})).unwrap();
+        let b = designcraft_engine::cmd::copied_objects(&app.session).unwrap().snapshot();
+        let (send, made) = std::sync::mpsc::channel();
+        drop(send);
+        app.copying = Some((made, b.clone()));
+        app.poll_copy();
+        let c = clip.borrow();
+        assert!(c.snapshot.as_ref().is_some_and(|s| std::sync::Arc::ptr_eq(s, &b)), "the clipboard holds copy B");
+        let private = designcraft_engine::clipboard::decode_private(c.private.as_deref().unwrap()).unwrap();
+        assert_eq!(private.doc.spreads[0].items.len(), 1, "B's own flavour");
+        assert_eq!(c.text.as_deref(), Some("Copied words"));
+        assert!(c.written.last().is_some_and(|w| w.pdf.is_none() && w.png.is_none()), "nothing rendered");
+    }
+
+    #[test]
+    fn paste_at_a_caret_anchors_another_designcraft_process_s_copied_objects() {
+        let (mut app, clip, _, _) = copied();
+        as_if_from_another_process(&mut app, &clip);
+        let target = app.session.execute("frame.create", &json!({"rect": [72, 300, 400, 400], "content": "text", "text": "target"})).unwrap();
+        let target = designcraft_doc::StoryId(target["story"].as_u64().unwrap());
+        app.session.execute("tool.select", &json!({"tool": "type"})).unwrap();
+        app.session.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+        // The paste keys bring the copy's text too.
+        app.run("edit.paste", json!({"text": "Copied words"})).unwrap();
+        let story = app.session.active().unwrap().doc.story(target).unwrap();
+        assert_eq!(story.objects.len(), 2, "the text frame and the image are anchored: {:?}", story.text);
+        assert!(story.text.ends_with("target") && !story.text.contains("Copied words"), "{:?}", story.text);
+        assert_eq!(clip.borrow().object_reads, 1, "DesignCraft's own flavour");
     }
 
     #[test]

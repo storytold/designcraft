@@ -1,10 +1,11 @@
 //! DesignCraft objects to and from craft-objects, the Craft apps' shared clipboard payload.
 //!
-//! Coordinates: nodes are in the copy's spread coordinates moved so that the x Paste measures from
-//! (the snapshot's `origin`: the spine, or the left edge of single-sided pages) is 0, y from the
-//! spread's top. `bounds` are the copied objects' geometric bounds in that space and `page` is the
-//! clipping's spread 0 size. A paste reads the nodes back into a clipping whose origin is 0, so Paste
-//! in Place puts them at the same distance from the destination's spine or left edge.
+//! Coordinates: nodes, `bounds` and `page` are in the points of the source page the copied objects
+//! are on (the page of their spread they overlap most), x from that page's left edge and y from its
+//! top (design 3.2). A paste reads the nodes back into a clipping whose origin is 0, the x Paste
+//! measures from on the destination (its spine, or the left edge of single-sided pages), so a
+//! VectorCraft artboard or a DesignCraft page pastes at the same offset from the destination's
+//! spine or left edge.
 //!
 //! [`write`] makes the payload, [`read`] the clipping; [`text`] converts text frames and stories.
 

@@ -29,10 +29,16 @@ fn can_undo(s: &Session) -> std::result::Result<(), String> {
 fn can_redo(s: &Session) -> std::result::Result<(), String> {
     s.active().filter(|d| !d.history.redo.is_empty()).map(|_| ()).ok_or_else(|| "nothing to redo".into())
 }
-fn has_clip(s: &Session) -> std::result::Result<(), String> {
-    has_doc(s)?;
-    let text = s.text_clipboard.is_some() && s.active().is_some_and(|d| d.selection.text.is_some());
-    if s.clipboard.is_some() || text { Ok(()) } else { Err("clipboard is empty".into()) }
+/// Paste Into needs one selected graphic or empty frame. The system clipboard may hold objects
+/// from another app or process, which the caller reads only when the command runs, so the
+/// clipboard itself isn't checked (as for Paste).
+fn has_paste_into_target(s: &Session) -> std::result::Result<(), String> {
+    let st = s.active().ok_or_else(|| "no document open".to_string())?;
+    let [id] = st.selection.items.as_slice() else { return Err("select one frame to paste into".into()) };
+    match st.doc.find(*id).and_then(|loc| st.doc.item_at(&loc)) {
+        Some(it) if !it.is_group() && !it.is_text_frame() => Ok(()),
+        _ => Err("paste into a graphic or empty frame (not a group or text frame)".into()),
+    }
 }
 
 fn has_selection_or_text(s: &Session) -> std::result::Result<(), String> {
@@ -517,10 +523,10 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Edit"],
             Some("Cmd+Alt+V"),
             "{id?} — the copied objects become the content of the selected frame (or `id`), clipped by it",
-            has_clip,
+            has_paste_into_target,
             paste_into
         ),
-        cmd!("edit.pasteInPlace", "Paste in Place", ["Edit"], Some("Cmd+Alt+Shift+V"), "{spread?: index (0)}", has_clip, |s, p| s
+        cmd!("edit.pasteInPlace", "Paste in Place", ["Edit"], Some("Cmd+Alt+Shift+V"), "{spread?: index (0)}", has_doc, |s, p| s
             .execute("edit.paste", &json!({"inPlace": true, "spread": p.get("spread")}))),
         cmd!("edit.duplicate", "Duplicate", ["Edit"], Some("Cmd+Alt+Shift+D"), "{}", has_selection, |s, _| s
             .execute("transform.move", &json!({"dx": 12.0, "dy": 12.0, "copy": true}))),

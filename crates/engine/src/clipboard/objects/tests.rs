@@ -253,6 +253,39 @@ fn an_even_odd_donut_keeps_its_hole() {
     assert_ne!(donut.winding(Point::new(130.0, 100.0)), 0, "the ring is empty");
 }
 
+#[test]
+fn an_even_odd_path_of_many_rings_converts_quickly_and_keeps_its_holes() {
+    use designcraft_geom::Shape as _;
+    let circle = |cx: f64, cy: f64, r: f64| super::write::subpaths(&shapes::ellipse(Rect::new(cx - r, cy - r, cx + r, cy + r)));
+    let centre = |i: usize| (f64::from((i % 25) as u32) * 30.0, f64::from((i / 25) as u32) * 30.0);
+    let mut subpaths = Vec::new();
+    for i in 0..500 {
+        let (x, y) = centre(i);
+        subpaths.extend(circle(x, y, 12.0));
+        subpaths.extend(circle(x, y, 6.0));
+    }
+    let mut payload = co::Payload::new(co::Generator::default());
+    payload.nodes = vec![co::Node::new(
+        co::NodeId(0),
+        co::NodeKind::Path(co::Path {
+            subpaths,
+            fill_rule: co::FillRule::EvenOdd,
+            fills: vec![co::Paint::Solid(co::Solid::default())],
+            strokes: vec![],
+        }),
+    )];
+    let started = std::time::Instant::now();
+    let (pasted, report) = round_trip(&payload);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+    assert!(report.is_empty(), "{:?}", report.dropped());
+    let rings = items(&pasted)[0].path.to_bezpath();
+    for i in [0, 137, 499] {
+        let (x, y) = centre(i);
+        assert_eq!(rings.winding(Point::new(x, y)), 0, "ring {i}'s hole is empty");
+        assert_ne!(rings.winding(Point::new(x + 9.0, y)), 0, "ring {i} is filled");
+    }
+}
+
 /// A swatch name the destination has keeps the destination's definition.
 #[test]
 fn a_clashing_swatch_name_keeps_the_destinations_colour() {
@@ -283,4 +316,23 @@ fn a_clashing_swatch_name_keeps_the_destinations_colour() {
     assert_eq!(it.fill.swatch, "Brand");
     assert_eq!(d.resolve_color("Brand", 1.0), Some(Color::rgb(0.0, 0.0, 1.0)));
     assert_eq!(d.swatches.iter().filter(|w| w.name == "Brand").count(), 1);
+}
+
+#[test]
+fn page_and_bounds_are_in_the_points_of_the_page_the_objects_are_on() {
+    let mut s = crate::Session::new();
+    s.execute("file.new", &json!({"pages": 4, "facingPages": true})).unwrap();
+    let cache = designcraft_compose::Cache::new();
+    // Spread 1 is pages 2 and 3 (the copy is on the left one), spread 2 page 4 alone on the left.
+    for spread in [1, 2] {
+        let left = s.doc().unwrap().doc.spreads[spread].pages[0].x;
+        let sr = serde_json::to_value(designcraft_doc::SpreadRef::Doc(spread)).unwrap();
+        let id = s.execute("frame.create", &json!({"spread": sr, "rect": [left + 20.0, 30.0, left + 120.0, 90.0]})).unwrap()["id"].clone();
+        s.execute("selection.set", &json!({"ids": [id]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        let payload = to_objects(s.clipboard.as_ref().unwrap(), &cache);
+        let (page, b) = (payload.page.unwrap(), payload.bounds.unwrap());
+        assert!(b.x0 >= 0.0 && b.y0 >= 0.0 && b.x1 <= page.width && b.y1 <= page.height, "spread {spread}: {b:?} in {page:?}");
+        assert!(close(b.x0, 20.0) && close(b.y0, 30.0), "spread {spread}: {b:?}");
+    }
 }

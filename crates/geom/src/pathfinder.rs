@@ -159,6 +159,93 @@ pub fn combine(op: Op, shapes: &[PathData]) -> Option<PathData> {
     if r.subpaths.is_empty() { None } else { Some(r) }
 }
 
+/// `path` (closed subpaths filled by the even-odd rule) as a path that fills the same regions by
+/// the non-zero rule. Subpaths that cross nothing (glyphs, rings: the common case) only get
+/// wound by how deeply they nest; only those that cross another or themselves go through Exclude
+/// Overlap, which is slow for many subpaths. `None` when that boolean fails.
+pub fn even_odd_to_nonzero(path: &PathData) -> Option<PathData> {
+    let crossing = crossing_subpaths(path);
+    let mut out = PathData { subpaths: Vec::with_capacity(path.subpaths.len()) };
+    if crossing.iter().any(|c| *c) {
+        let shapes: Vec<PathData> = path.subpaths.iter().zip(&crossing).filter(|(_, c)| **c).map(|(sp, _)| PathData::single(sp.clone())).collect();
+        out.subpaths.extend(combine(Op::Exclude, &shapes)?.subpaths);
+    }
+    // The boolean's outlines run along the crossing subpaths, so they cross none of the others.
+    out.subpaths.extend(path.subpaths.iter().zip(&crossing).filter(|(_, c)| !**c).map(|(sp, _)| sp.clone()));
+    orient_for_nonzero(&mut out);
+    Some(out)
+}
+
+/// Which subpaths cross another subpath or themselves, on their flattened outlines. Touching or
+/// overlapping edges count as crossing, so the boolean decides those.
+fn crossing_subpaths(path: &PathData) -> Vec<bool> {
+    // Every edge of every flattened subpath: (subpath, edge index, edge count of its subpath, ends).
+    let mut edges: Vec<(usize, usize, usize, Point, Point)> = Vec::new();
+    for (i, sp) in path.subpaths.iter().enumerate() {
+        let mut bp = BezPath::new();
+        sp.to_bezpath_into(&mut bp);
+        let mut pts: Vec<Point> = Vec::new();
+        kurbo::flatten(bp.iter(), ACCURACY, |el| match el {
+            kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => pts.push(p),
+            _ => {}
+        });
+        if let (Some(&first), Some(&last)) = (pts.first(), pts.last())
+            && first != last
+        {
+            pts.push(first);
+        }
+        pts.dedup();
+        let n = pts.len().saturating_sub(1);
+        edges.extend(pts.windows(2).enumerate().map(|(k, w)| (i, k, n, w[0], w[1])));
+    }
+    // A sweep along x: each edge meets only the edges whose x span starts before its own ends.
+    edges.sort_by(|a, b| a.3.x.min(a.4.x).total_cmp(&b.3.x.min(b.4.x)));
+    let mut crossing = vec![false; path.subpaths.len()];
+    for (k, &(i, ki, n, a0, a1)) in edges.iter().enumerate() {
+        let max_x = a0.x.max(a1.x);
+        for &(j, kj, _, b0, b1) in &edges[k + 1..] {
+            if b0.x.min(b1.x) > max_x {
+                break;
+            }
+            if crossing[i] && crossing[j] {
+                continue;
+            }
+            // Neighbouring edges of one subpath share an end.
+            if i == j && (ki.abs_diff(kj) == 1 || ki.abs_diff(kj) + 1 == n) {
+                continue;
+            }
+            if a0.y.max(a1.y) < b0.y.min(b1.y) || b0.y.max(b1.y) < a0.y.min(a1.y) {
+                continue;
+            }
+            if edges_meet(a0, a1, b0, b1) {
+                crossing[i] = true;
+                crossing[j] = true;
+            }
+        }
+    }
+    crossing
+}
+
+/// Whether two line segments cross or touch.
+fn edges_meet(a0: Point, a1: Point, b0: Point, b1: Point) -> bool {
+    let side = |p: Point, q: Point, r: Point| {
+        let c = (q - p).cross(r - p);
+        if c > 0.0 {
+            1.0
+        } else if c < 0.0 {
+            -1.0
+        } else {
+            0.0
+        }
+    };
+    let (d1, d2, d3, d4) = (side(b0, b1, a0), side(b0, b1, a1), side(a0, a1, b0), side(a0, a1, b1));
+    if d1 * d2 < 0.0 && d3 * d4 < 0.0 {
+        return true;
+    }
+    let within = |p: Point, q: Point, r: Point| r.x >= p.x.min(q.x) && r.x <= p.x.max(q.x) && r.y >= p.y.min(q.y) && r.y <= p.y.max(q.y);
+    (d1 == 0.0 && within(b0, b1, a0)) || (d2 == 0.0 && within(b0, b1, a1)) || (d3 == 0.0 && within(a0, a1, b0)) || (d4 == 0.0 && within(a0, a1, b1))
+}
+
 /// Wind each subpath of a boolean result so the path fills by the non-zero rule as the result's
 /// regions are: an outline inside an even number of others runs clockwise, inside an odd number
 /// (a hole) anticlockwise. flo_curves returns holes wound either way, and DesignCraft fills
@@ -192,6 +279,21 @@ mod tests {
 
     fn area(p: &PathData) -> f64 {
         p.subpaths.iter().map(|s| s.area()).sum::<f64>().abs()
+    }
+
+    #[test]
+    fn even_odd_to_nonzero_excludes_the_overlap_of_crossing_subpaths_and_keeps_nested_holes() {
+        use kurbo::Shape;
+        let mut path = shapes::rectangle(Rect::new(0.0, 0.0, 20.0, 20.0));
+        path.subpaths.extend(shapes::rectangle(Rect::new(10.0, 10.0, 30.0, 30.0)).subpaths);
+        // A frame far away, wound the same way as its hole.
+        path.subpaths.extend(shapes::rectangle(Rect::new(100.0, 0.0, 140.0, 40.0)).subpaths);
+        path.subpaths.extend(shapes::rectangle(Rect::new(110.0, 10.0, 130.0, 30.0)).subpaths);
+        let out = even_odd_to_nonzero(&path).unwrap().to_bezpath();
+        let filled = |x: f64, y: f64| out.winding(Point::new(x, y)) != 0;
+        assert!(filled(5.0, 5.0) && filled(25.0, 25.0), "the squares");
+        assert!(!filled(15.0, 15.0), "their overlap");
+        assert!(filled(105.0, 5.0) && !filled(120.0, 20.0), "the frame and its hole");
     }
 
     #[test]

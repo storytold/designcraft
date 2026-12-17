@@ -44,6 +44,7 @@ mod mathexpr;
 mod media;
 mod notes;
 mod object;
+pub(crate) use object::MAX_FRAME_COLUMNS;
 pub use object::text_frame_options_frames;
 mod overrides;
 mod package;

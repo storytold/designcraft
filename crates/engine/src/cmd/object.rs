@@ -3270,7 +3270,7 @@ fn takes_graphic_x(it: &Item) -> bool {
 }
 
 /// The most columns a text frame takes.
-const MAX_FRAME_COLUMNS: u64 = 40;
+pub(crate) const MAX_FRAME_COLUMNS: u64 = 40;
 /// The frames `object.textFrameOptions` changes when the call names none: the selected objects,
 /// or with the Type tool the frame that shows the caret or every frame holding part of the
 /// selected text.

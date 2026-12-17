@@ -1,5 +1,6 @@
 //! Text through craft-objects: stories, styles, threads, on-path text, fallbacks and caret paste.
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use craft_objects::model::{self as co, Feature};
@@ -148,6 +149,37 @@ fn text_on_a_path_keeps_its_start_and_end() {
     assert_eq!(pasted.story(story_of(frame)).unwrap().text, "Along");
 }
 
+#[test]
+fn text_on_a_compound_path_is_measured_and_outlined_along_the_subpath_written() {
+    let mut d = Document::new(&NewDocument::default());
+    let layer = d.default_layer();
+    let (id, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 100.0, 20.0), layer, "Along", ParaFormat::default()).unwrap();
+    let it = d.item_mut(id).unwrap();
+    // The text fits on the first subpath; the second, three times as long, lies far below it.
+    let mut path = shapes::line(Point::new(0.0, 0.0), Point::new(100.0, 0.0));
+    path.subpaths.extend(shapes::line(Point::new(0.0, 200.0), Point::new(300.0, 200.0)).subpaths);
+    it.path = path;
+    it.text_frame_mut().unwrap().options.path = Some(PathType { start: 10.0, end: Some(80.0), ..Default::default() });
+    let payload = payload_of(d);
+    let node = &payload.nodes[0];
+    let co::NodeKind::Text(t) = &node.kind else { panic!("{:?}", node.kind) };
+    let co::Frame::OnPath { start, end, .. } = &t.frame else { panic!("{:?}", t.frame) };
+    assert!((start - 0.1).abs() < 1e-9 && (end - 0.8).abs() < 1e-9, "fractions of the first subpath: {start} {end}");
+    let Some(co::Fallback::Nodes(outlines)) = &node.fallback else { panic!("outlines: {:?}", node.fallback) };
+    let glyphs: Vec<Point> = outlines
+        .iter()
+        .flat_map(|n| match &n.kind {
+            co::NodeKind::Path(p) => p.subpaths.iter().flat_map(|sp| sp.anchors.iter().map(|a| a.p)).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert!(!glyphs.is_empty() && glyphs.iter().all(|p| p.y < 100.0), "along the first subpath: {glyphs:?}");
+
+    let (pasted, _) = round_trip(&payload);
+    let pt = text_items(&pasted)[0].text_frame().unwrap().options.path.clone().unwrap();
+    assert!((pt.start - 10.0).abs() < 1e-6 && pt.end.is_some_and(|e| (e - 80.0).abs() < 1e-6), "{pt:?}");
+}
+
 /// The destination's Body wins; the copied paragraph's own alignment and the copied run's look stay.
 #[test]
 fn pasted_text_takes_the_destinations_style_and_keeps_its_local_look() {
@@ -263,4 +295,41 @@ fn a_pasted_gradient_keeps_its_stops_beside_a_hidden_gradient_of_the_same_name()
     assert!(
         matches!(d.swatch("Gradient").map(|w| &w.value), Some(SwatchValue::Gradient { gradient }) if gradient.stops[0].color == Color::rgb(0.0, 1.0, 0.0))
     );
+}
+
+#[test]
+fn values_outside_designcraft_s_ranges_paste_clamped() {
+    let mut d = Document::new(&NewDocument::default());
+    let layer = d.default_layer();
+    d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 100.0, 20.0), layer, "Huge", ParaFormat::default()).unwrap();
+    let mut payload = payload_of(d);
+    let co::NodeKind::Text(t) = &mut payload.nodes[0].kind else { panic!() };
+    (t.columns, t.gutter) = (NonZeroU32::new(1000).unwrap(), 1e9);
+    t.insets = co::Insets { top: 1e9, right: -5.0, bottom: 0.0, left: 0.0 };
+    let a = &mut payload.stories[0].runs[0].attrs;
+    (a.size, a.leading, a.tracking, a.baseline_shift) = (1e6, co::Leading::Points(1e7), -1e6, 1e9);
+    (a.horizontal_scale, a.vertical_scale, a.stroke_width) = (0.0, 1e3, 1e5);
+    let p = &mut payload.stories[0].paragraphs[0].attrs;
+    (p.first_indent, p.start_indent, p.space_before) = (-1e9, -50.0, 1e9);
+    let square = super::write::subpaths(&shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)));
+    let mut stroke = co::Stroke::new(co::Paint::Solid(co::Solid::default()), 1e9);
+    stroke.miter = 0.0;
+    payload.nodes.push(co::Node::new(co::NodeId(99), co::NodeKind::Path(co::Path { subpaths: square, strokes: vec![stroke], ..Default::default() })));
+
+    let (pasted, _) = round_trip(&payload);
+    let frame = &text_items(&pasted)[0];
+    let opts = &frame.text_frame().unwrap().options;
+    assert_eq!((opts.columns, opts.gutter, opts.inset), (40, 1440.0, [15552.0, 0.0, 0.0, 0.0]));
+    let story = pasted.story(story_of(frame)).unwrap();
+    let c = &story.chars[0].format.over;
+    assert_eq!(
+        (c.size, c.leading, c.tracking, c.baseline_shift),
+        (Some(1296.0), Some(designcraft_doc::Leading::Points(5000.0)), Some(-1000.0), Some(5000.0))
+    );
+    assert_eq!((c.h_scale, c.v_scale, c.stroke_weight), (Some(0.01), Some(10.0), Some(800.0)));
+    let para = &story.paras[0].para;
+    // 0 is the default, so the paragraph leaves the clamped left indent out.
+    assert_eq!((para.first_line_indent, para.left_indent.unwrap_or(0.0), para.space_before), (Some(-15552.0), 0.0, Some(15552.0)));
+    let path = pasted.spreads[0].items.iter().find(|it| !matches!(it.content, Content::Text(_))).expect("the path");
+    assert_eq!((path.stroke.weight, path.stroke.miter_limit), (1000.0, 1.0));
 }

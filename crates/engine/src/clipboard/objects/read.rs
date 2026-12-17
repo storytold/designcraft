@@ -255,11 +255,10 @@ impl<'a> Reader<'a> {
         if rule != co::FillRule::EvenOdd || !filled || data.subpaths.len() < 2 {
             return data;
         }
-        if data.subpaths.iter().all(|s| s.closed) {
-            let shapes: Vec<PathData> = data.subpaths.iter().map(|s| PathData::single(s.clone())).collect();
-            if let Some(nonzero) = designcraft_geom::pathfinder::combine(designcraft_geom::pathfinder::Op::Exclude, &shapes) {
-                return nonzero;
-            }
+        if data.subpaths.iter().all(|s| s.closed)
+            && let Some(nonzero) = designcraft_geom::pathfinder::even_odd_to_nonzero(&data)
+        {
+            return nonzero;
         }
         self.drop(Feature::FillRule);
         data
@@ -425,7 +424,8 @@ impl<'a> Reader<'a> {
 
     fn stroke(&mut self, s: &co::Stroke, bounds: Rect, open: bool) -> Option<(Stroke, f64)> {
         let (fill, opacity) = self.paint(&s.paint, bounds)?;
-        let w = s.width;
+        // The Stroke weight field's range.
+        let w = super::text::within(s.width, 0.0, 1000.0);
         let dotted = s.dash.len() == 2 && s.dash[0] == 0.0 && (s.dash[1] - 2.0 * w).abs() <= 1e-6 * w.max(1.0) && s.cap == co::Cap::Round;
         let kind = if s.dash.is_empty() {
             StrokeType::Solid
@@ -462,7 +462,8 @@ impl<'a> Reader<'a> {
                 co::Join::Bevel => designcraft_doc::Join::Bevel,
                 _ => designcraft_doc::Join::Miter,
             },
-            miter_limit: s.miter,
+            // The Miter Limit field's range.
+            miter_limit: super::text::within(s.miter, 1.0, 500.0),
             start: arrowhead(s.arrowheads.start),
             end: arrowhead(s.arrowheads.end),
             ..Stroke::default()

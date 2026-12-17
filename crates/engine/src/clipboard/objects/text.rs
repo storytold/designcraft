@@ -71,6 +71,7 @@ pub(super) fn write_text(w: &mut Writer, it: &Item, frame: &TextFrame) -> Option
     let (path, bp) = outline(it);
     let shape = match &opts.path {
         Some(pt) => {
+            // One subpath: the payload's clipping cut compound on-path frames to their first.
             let sp = it.path.subpaths.first()?;
             let length = designcraft_geom::warp::PathWarp::new(&it.path.to_bezpath(), pt.flip).length();
             let fraction = |d: f64| if length > 0.0 { (d / length).clamp(0.0, 1.0) } else { 0.0 };
@@ -405,9 +406,10 @@ pub(super) fn read_text(r: &mut Reader, n: &co::Node, text: &co::Text, xf: Affin
     let payload = r.payload;
     let story = payload.stories.get(text.story.0 as usize)?;
     read_styles(r);
-    let mut options = TextFrameOptions { columns: text.columns.get(), gutter: text.gutter, ..Default::default() };
+    let columns = text.columns.get().min(range::MAX_FRAME_COLUMNS as u32);
+    let mut options = TextFrameOptions { columns, gutter: within(text.gutter, 0.0, range::MAX_GUTTER), ..Default::default() };
     let co::Insets { top, right, bottom, left } = text.insets;
-    options.inset = [top, left, bottom, right];
+    options.inset = [top, left, bottom, right].map(|v| within(v, 0.0, range::MAX_INSET));
     options.vertical_justification = match text.vertical_align {
         co::VerticalAlign::Centre => VerticalJustification::Center,
         co::VerticalAlign::Bottom => VerticalJustification::Bottom,
@@ -620,6 +622,31 @@ fn text_paint_in(r: &mut Reader, p: &co::Paint, bounds: Rect) -> (String, f32) {
     }
 }
 
+/// The ranges a pasted value is clamped to: DesignCraft's own (the commands' checks and the
+/// Properties fields'), so a payload from elsewhere can't put a value in the document that
+/// DesignCraft itself would refuse.
+mod range {
+    pub(super) use crate::cmd::text::format::{MAX_CHAR_STROKE_WEIGHT, MAX_PARA_SPACE, MAX_TYPE_SIZE, MIN_TYPE_SIZE};
+    /// The Leading field's.
+    pub(super) const MAX_LEADING: f64 = 5000.0;
+    /// The Tracking field's, in thousandths of an em.
+    pub(super) const TRACKING: (f64, f64) = (-1000.0, 10000.0);
+    /// The Baseline Shift field's.
+    pub(super) const MAX_BASELINE_SHIFT: f64 = 5000.0;
+    /// The Horizontal and Vertical Scale fields' 1% to 1000%.
+    pub(super) const SCALE: (f64, f64) = (0.01, 10.0);
+    pub(super) use crate::cmd::MAX_FRAME_COLUMNS;
+    /// The Gutter field's.
+    pub(super) const MAX_GUTTER: f64 = 1440.0;
+    /// The Inset fields'.
+    pub(super) const MAX_INSET: f64 = 15552.0;
+}
+
+/// `v` within `lo..=hi`; NaN becomes `lo`.
+pub(super) fn within(v: f64, lo: f64, hi: f64) -> f64 {
+    v.max(lo).min(hi)
+}
+
 /// Every core attribute of `a`, as DesignCraft character attributes.
 fn char_attrs_in(r: &mut Reader, a: &co::CharAttrs, bounds: Rect) -> CharAttrs {
     let (family, style) = font_in(r.payload, a.font);
@@ -642,9 +669,9 @@ fn char_attrs_in(r: &mut Reader, a: &co::CharAttrs, bounds: Rect) -> CharAttrs {
     CharAttrs {
         font_family: Some(family),
         font_style: Some(style),
-        size: Some(a.size),
+        size: Some(within(a.size, range::MIN_TYPE_SIZE, range::MAX_TYPE_SIZE)),
         leading: Some(match a.leading {
-            co::Leading::Points(pt) => Leading::Points(pt),
+            co::Leading::Points(pt) => Leading::Points(within(pt, 0.0, range::MAX_LEADING)),
             _ => Leading::Auto,
         }),
         kerning: Some(match a.kerning {
@@ -652,15 +679,15 @@ fn char_attrs_in(r: &mut Reader, a: &co::CharAttrs, bounds: Rect) -> CharAttrs {
             co::Kerning::None => Kerning::None,
             _ => Kerning::Metrics,
         }),
-        tracking: Some(a.tracking),
-        h_scale: Some(a.horizontal_scale),
-        v_scale: Some(a.vertical_scale),
-        baseline_shift: Some(a.baseline_shift),
+        tracking: Some(within(a.tracking, range::TRACKING.0, range::TRACKING.1)),
+        h_scale: Some(within(a.horizontal_scale, range::SCALE.0, range::SCALE.1)),
+        v_scale: Some(within(a.vertical_scale, range::SCALE.0, range::SCALE.1)),
+        baseline_shift: Some(within(a.baseline_shift, -range::MAX_BASELINE_SHIFT, range::MAX_BASELINE_SHIFT)),
         fill: Some(fill),
         fill_tint: Some(fill_tint),
         stroke: Some(stroke),
         stroke_tint: Some(stroke_tint),
-        stroke_weight: Some(a.stroke_width),
+        stroke_weight: Some(within(a.stroke_width, 0.0, range::MAX_CHAR_STROKE_WEIGHT)),
         underline: Some(a.underline),
         strikethrough: Some(a.strikethrough),
         capitalization: Some(match a.caps {
@@ -717,11 +744,11 @@ fn para_attrs_in(a: &co::ParaAttrs) -> ParaAttrs {
     ParaAttrs {
         align: Some(align),
         direction: Some(if rtl { TextDirection::RightToLeft } else { TextDirection::LeftToRight }),
-        left_indent: Some(left),
-        right_indent: Some(right),
-        first_line_indent: Some(a.first_indent),
-        space_before: Some(a.space_before),
-        space_after: Some(a.space_after),
+        left_indent: Some(within(left, 0.0, range::MAX_PARA_SPACE)),
+        right_indent: Some(within(right, 0.0, range::MAX_PARA_SPACE)),
+        first_line_indent: Some(within(a.first_indent, -range::MAX_PARA_SPACE, range::MAX_PARA_SPACE)),
+        space_before: Some(within(a.space_before, 0.0, range::MAX_PARA_SPACE)),
+        space_after: Some(within(a.space_after, 0.0, range::MAX_PARA_SPACE)),
         tabs: Some(TabStop::sanitized_list(tabs)),
         hyphenate: Some(a.hyphenation),
         ..Default::default()

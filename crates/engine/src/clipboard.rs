@@ -105,4 +105,28 @@ mod tests {
         assert!(decode_private(&bytes[..bytes.len() - 20]).is_err(), "cut short");
         assert!(decode_private(b"DCCLIP").is_err());
     }
+
+    #[test]
+    fn the_private_flavour_of_a_copy_from_a_later_spread_pastes_in_place_there() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 4, "facingPages": true})).unwrap();
+        let spread = serde_json::to_value(designcraft_doc::SpreadRef::Doc(1)).unwrap();
+        // On the right-hand page of spread 1 (pages 2 and 3).
+        let spine = s.doc().unwrap().doc.spreads[1].pages[1].x;
+        let rect = [spine + 40.0, 60.0, spine + 140.0, 160.0];
+        let id = s.execute("frame.create", &json!({"spread": spread, "rect": rect})).unwrap()["id"].clone();
+        s.execute("selection.set", &json!({"ids": [id]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        let bytes = encode_private(s.clipboard.as_ref().unwrap()).expect("the flavour");
+
+        // Another process: the decoded copy is all it has.
+        let mut other = Session::new();
+        other.execute("file.new", &json!({"pages": 4, "facingPages": true})).unwrap();
+        other.clipboard = Some(decode_private(&bytes).expect("it decodes"));
+        let ids = other.execute("edit.pasteInPlace", &json!({"spread": spread})).unwrap()["ids"].clone();
+        let d = &other.doc().unwrap().doc;
+        let it = d.spreads[1].items.iter().find(|i| json!(i.id.0) == ids[0]).expect("pasted on spread 1");
+        let b = it.bounds();
+        assert!((b.x0 - rect[0]).abs() < 1e-6 && (b.y0 - rect[1]).abs() < 1e-6, "{b:?} for {rect:?}");
+    }
 }

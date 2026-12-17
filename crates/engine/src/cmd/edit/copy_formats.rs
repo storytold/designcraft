@@ -49,21 +49,43 @@ impl CopiedObjects {
         copied_text(&self.clip.doc)
     }
 
-    /// Every flavour. Rendering takes a while for many objects or large ones.
+    /// Every flavour. Rendering takes a while for many objects or large ones. A flavour whose
+    /// making fails (also by a panic) is left out; the others still go.
     pub fn formats(&self) -> ClipboardFormats {
         // Compositions made here stay here: the session's cache is only read.
         let cache = Cache::over(self.cache.clone());
         let doc = &self.clip.doc;
         ClipboardFormats {
-            private: crate::clipboard::encode_private(&self.clip),
-            objects: craft_objects::bundle::encode(&objects::to_objects(&self.clip, &cache))
-                .map_err(|e| log::warn!("the copied objects' craft-objects flavour: {e}"))
-                .ok(),
-            pdf: pdf(doc, &cache),
-            png: png(doc, &cache),
-            text: self.text(),
+            objects: guarded("craft-objects", || {
+                craft_objects::bundle::encode(&objects::to_objects(&self.clip, &cache))
+                    .map_err(|e| log::warn!("the copied objects' craft-objects flavour: {e}"))
+                    .ok()
+            }),
+            pdf: guarded("PDF", || pdf(doc, &cache)),
+            png: guarded("PNG", || png(doc, &cache)),
+            ..ClipboardFormats::unrendered(&self.clip)
         }
     }
+}
+
+impl ClipboardFormats {
+    /// The flavours made without composing or rendering: DesignCraft's own and the text. Quick
+    /// enough for the UI thread, so a copy whose worker was lost still writes the copy it is.
+    pub fn unrendered(clip: &ClipSnapshot) -> Self {
+        ClipboardFormats {
+            private: guarded("DesignCraft's own flavour", || crate::clipboard::encode_private(clip)),
+            text: guarded("text", || copied_text(&clip.doc)),
+            ..Default::default()
+        }
+    }
+}
+
+/// `make` one flavour; a panic in it leaves that flavour out.
+fn guarded<T>(flavour: &str, make: impl FnOnce() -> Option<T>) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)).unwrap_or_else(|_| {
+        log::warn!("the copied objects' {flavour} failed");
+        None
+    })
 }
 
 /// Plain text of the copied text frames' stories (the clipping's spread 0), `None` when none has

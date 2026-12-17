@@ -32,20 +32,68 @@ pub(super) struct Writer<'a> {
 
 pub(super) fn payload(snap: &ClipSnapshot, cache: &designcraft_compose::Cache) -> co::Payload {
     let generator = co::Generator { app: "DesignCraft".into(), version: env!("CARGO_PKG_VERSION").into() };
-    let mut w =
-        Writer { doc: &snap.doc, cache, payload: co::Payload::new(generator), next_id: 0, swatches: HashMap::new(), text: Default::default() };
-    let Some(sp) = snap.doc.spreads.first() else { return w.payload };
-    let shift = Affine::translate((-snap.origin, 0.0));
-    // Coordinates start at the origin, so the page there (the right-hand page of a facing spread,
-    // the first of single-sided pages) is the page they are in.
-    let page = sp.pages.iter().find(|p| (p.x - snap.origin).abs() < 1e-6).or(sp.pages.first());
+    let doc = on_path_text_on_one_subpath(&snap.doc);
+    let doc = doc.as_ref().unwrap_or(&snap.doc);
+    let mut w = Writer { doc, cache, payload: co::Payload::new(generator), next_id: 0, swatches: HashMap::new(), text: Default::default() };
+    let Some(sp) = doc.spreads.first() else { return w.payload };
+    let bounds = sp.items.iter().filter(|it| it.is_group() || !it.path.is_empty()).map(|it| it.bounds()).reduce(|a, b| a.union(b));
+    // `page` and `bounds` are in the source page's points (design 3.2): the page the copied
+    // objects are on is the one they overlap most (the first on a tie), and pages start at y 0.
+    let overlap = |p: &designcraft_doc::Page| {
+        bounds.map_or(0.0, |b| {
+            let w = (b.max_x().min(p.x + p.width) - b.min_x().max(p.x)).max(0.0);
+            let h = (b.max_y().min(p.height) - b.min_y().max(0.0)).max(0.0);
+            w * h
+        })
+    };
+    let page = sp.pages.iter().fold(None, |best: Option<&designcraft_doc::Page>, p| match best {
+        Some(b) if overlap(p) <= overlap(b) => Some(b),
+        _ => Some(p),
+    });
+    let shift = Affine::translate((-page.map_or(snap.origin, |p| p.x), 0.0));
     w.payload.page = page.map(|p| Size::new(p.width, p.height));
-    w.payload.bounds =
-        sp.items.iter().filter(|it| it.is_group() || !it.path.is_empty()).map(|it| shift.transform_rect_bbox(it.bounds())).reduce(|a, b| a.union(b));
+    w.payload.bounds = bounds.map(|b| shift.transform_rect_bbox(b));
     let nodes: Vec<co::Node> = sp.items.iter().filter_map(|it| w.item(it, shift)).collect();
     w.payload.nodes = nodes;
     super::text::thread_written(&mut w);
     w.payload
+}
+
+/// craft-objects lays text on a path along one subpath; DesignCraft along all of a compound path's.
+/// The clipping with each on-path text frame cut to its first subpath, so the frame written, the
+/// start and end measured on it and the outlines composed along it agree; `None` when no on-path
+/// text frame has more than one subpath.
+fn on_path_text_on_one_subpath(doc: &Document) -> Option<Document> {
+    fn compound_on_path(it: &Item) -> bool {
+        it.text_frame().is_some_and(|tf| tf.options.path.is_some()) && it.path.subpaths.len() > 1
+    }
+    fn needs_cut(it: &Arc<Item>) -> bool {
+        let mut found = false;
+        it.walk(&mut |i| found |= compound_on_path(i));
+        found
+    }
+    fn cut(it: &mut Arc<Item>) {
+        if !needs_cut(it) {
+            return;
+        }
+        let it = Arc::make_mut(it);
+        if compound_on_path(it) {
+            it.path.subpaths.truncate(1);
+        }
+        for c in it.children_mut().into_iter().flatten() {
+            cut(c);
+        }
+    }
+    let sp = doc.spreads.first()?;
+    if !sp.items.iter().any(needs_cut) {
+        return None;
+    }
+    let mut d = doc.clone();
+    let sp = Arc::make_mut(&mut d.spreads[0]);
+    for it in sp.items.iter_mut() {
+        cut(it);
+    }
+    Some(d)
 }
 
 pub(super) fn blend(b: designcraft_color::BlendMode) -> co::BlendMode {
