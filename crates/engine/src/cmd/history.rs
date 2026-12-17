@@ -26,7 +26,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete History State",
             [],
             None,
-            "{index: integer, 1 or more (the state to delete; it and every later state go; state 0, the starting state, can't be deleted)}",
+            "{index: integer from 1 (the state to delete; it and every later state go; the starting state 0 can't be deleted)}",
             settled,
             |s, p| delete_state(s, p)
         ),
