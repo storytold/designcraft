@@ -188,6 +188,10 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
 /// its table, so a table there gets an empty paragraph before or after it. The one after takes the
 /// caret paragraph's format, which the text after the caret keeps.
 fn pad_end_tables(slice: &mut designcraft_doc::Story, caret: &designcraft_doc::ParaFormat) {
+    // At a table's own paragraph the story's table fix-up already gives each table its paragraph.
+    if caret.table.is_some() {
+        return;
+    }
     let plain = designcraft_doc::ParaFormat { table: None, ..caret.clone() };
     if slice.paras.first().is_some_and(|p| p.table.is_some()) {
         slice.text.insert(0, '\n');
