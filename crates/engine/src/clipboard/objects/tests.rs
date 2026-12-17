@@ -263,8 +263,7 @@ fn a_clashing_swatch_name_keeps_the_destinations_colour() {
         Ok(())
     })
     .unwrap();
-    s.clipboard = Some(clip);
-    s.clipboard_origin = 0.0;
+    s.clipboard = Some(ClipSnapshot { doc: clip, origin: 0.0 });
     let ids = s.execute("edit.paste", &json!({})).unwrap()["ids"].clone();
     let d = &s.doc().unwrap().doc;
     let it = d.item(ItemId(ids[0].as_u64().unwrap())).unwrap();
