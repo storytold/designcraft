@@ -26,6 +26,9 @@ pub(super) fn window_control_available(app: &DesignApp, id: &str) -> bool {
 
 /// Is a command enabled (for menu greying)?
 pub fn enabled(app: &DesignApp, id: &str) -> bool {
+    if id == "app.exportBookPdf" {
+        return app.session.book.is_some();
+    }
     if waits_for_ime(app, id) {
         return false;
     }
@@ -116,10 +119,12 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
         "view.baselineGrid" => app.ui.baseline_grid,
         "view.documentGrid" => app.ui.document_grid,
         "view.textThreads" => app.ui.text_threads,
+        "view.linkBadge" => app.ui.link_badge,
         "view.hiddenCharacters" => app.ui.hidden_characters,
         "view.taggedFrames" => app.ui.tagged_frames,
         "view.storyEditorStyleColumn" => app.ui.story_editor_style_column,
         "view.storyEditorDepthRuler" => app.ui.story_editor_depth_ruler,
+        "view.storyEditorParagraphMarks" => app.ui.story_editor_paragraph_marks,
         "changes.track" => app.session.active().is_some_and(|d| d.doc.settings.track_changes),
         // Pressed, as the Bulleted and Numbered List buttons: every paragraph the command applies
         // to (selected text, cells or text frames) has it.
@@ -154,7 +159,7 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
         },
         "edit.dynamicSpelling" => app.ui.dynamic_spelling,
         "app.language" => app.ui.language == params.get("lang").and_then(Value::as_str).unwrap_or(""),
-        "app.flattener" => app.ui.flattener == params.get("preset").and_then(Value::as_str).unwrap_or(""),
+        "app.flattener" => app.ui.pdf_export.resolved_flatten(&app.ui.flattener) == params.get("preset").and_then(Value::as_str).unwrap_or(""),
         "window.taskBar" => app.ui.task_bar,
         "window.taskBarPin" => app.ui.task_bar_pin.is_some(),
         "window.toolsDoubleColumn" => app.ui.tools_double_column,
@@ -169,6 +174,18 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
                 .map(|t| t.story)
                 .or_else(|| st.selection.items.iter().find_map(|i| st.doc.item(*i)?.text_frame().map(|t| t.story)))?;
             st.doc.story(sid)?.vertical == params.get("vertical").and_then(Value::as_bool)?
+        }
+        // The rows that set a direction show the one the selection has.
+        "type.para" => {
+            let direction = serde_json::from_value(params.get("attrs")?.get("direction")?.clone()).ok()?;
+            app.session.selection_has_para_direction(direction)
+        }
+        "story.setDirection" => {
+            let direction: designcraft_doc::TextDirection = serde_json::from_value(params.get("direction")?.clone()).ok()?;
+            // No document yet: a check row all the same, so the native menu bar builds it as one.
+            let Some(st) = app.session.active() else { return Some(false) };
+            let stories = st.selected_story_ids();
+            !stories.is_empty() && stories.iter().all(|sid| st.doc.story(*sid).is_some_and(|story| story.direction == direction))
         }
         _ => return None,
     })
@@ -188,11 +205,33 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     if matches!(id, "app.cellOptionsDialog" | "app.diagonalLinesDialog") {
         return enabled(app, "table.setCell");
     }
+    if id == "app.insertIndentToHere" {
+        return enabled(app, "text.insert");
+    }
+    if id == "app.alternatingFillsDialog" {
+        return enabled(app, "table.options");
+    }
     if id == "app.graphicCell" {
         return enabled(app, "table.placeGraphic");
     }
-    if id.starts_with("fit.") {
-        return enabled(app, "object.fit");
+    if id == "app.fittingOptions" {
+        // The dialog reads the first selected item. The other graphic commands look at the whole selection.
+        return app.session.active().is_some_and(|st| {
+            let first = st.selection.items.first().and_then(|id| st.doc.item(*id));
+            first.is_some_and(|it| it.graphic().is_some() && !it.locked && st.doc.layer(it.layer).is_none_or(|layer| !layer.locked))
+        });
+    }
+    if id.starts_with("fit.") || id == "object.clearFittingOptions" {
+        let command = if id == "object.clearFittingOptions" { id } else { "object.fit" };
+        return enabled(app, command)
+            && (id == "fit.frameToContent"
+                || app.session.active().is_some_and(|st| {
+                    st.selection
+                        .items
+                        .iter()
+                        .filter_map(|id| st.doc.item(*id))
+                        .any(|it| it.graphic().is_some() && !it.locked && st.doc.layer(it.layer).is_none_or(|layer| !layer.locked))
+                }));
     }
     // Em Space and En Space go in at an insertion point only; they do not replace selected text.
     if matches!(id, "app.insertEmSpace" | "app.insertEnSpace") {
@@ -202,6 +241,10 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     // Go to Row runs on a named table from anywhere; the menu item needs the selection in a table.
     if id == "table.goToRow" {
         return enabled(app, "table.selectColumn");
+    }
+    // Story Direction runs on a named story/frame from anywhere; the menu items need selected text or a text frame.
+    if id == "story.setDirection" {
+        return enabled(app, "type.storyDirection");
     }
     if id == "guide.selectAll" && (!app.ui.guides || app.ui.guides_locked) {
         return false;
@@ -228,4 +271,49 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
 /// commands a focused text field takes are always available to it.
 pub fn native_menu_enabled(app: &DesignApp, ctx: &egui::Context, id: &str) -> bool {
     (ctx.text_edit_focused() && TEXT_FIELD_COMMANDS.contains(&id)) || menu_enabled(app, id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn story_set_direction_menu_requires_text_or_frame_selection() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        assert!(!menu_enabled(&app, "story.setDirection"));
+        let frame = app.run("frame.create", json!({"rect": [0, 0, 100, 100], "content": "text", "text": "a"})).unwrap();
+        let fid = frame["id"].as_u64().unwrap();
+        app.run("selection.set", json!({"ids": [fid]})).unwrap();
+        assert!(menu_enabled(&app, "story.setDirection"));
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        assert!(!menu_enabled(&app, "story.setDirection"));
+    }
+
+    #[test]
+    fn direction_menu_rows_are_check_rows_without_a_document() {
+        let app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        assert_eq!(checked(&app, "story.setDirection", &json!({"direction": "rightToLeft"})), Some(false));
+        assert_eq!(checked(&app, "type.para", &json!({"attrs": {"direction": "rightToLeft"}, "mirrorAlign": true})), Some(false));
+    }
+
+    #[test]
+    fn direction_menu_rows_check_the_direction_of_the_selection() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let frame = app.run("frame.create", json!({"rect": [0, 0, 100, 100], "content": "text", "text": "a"})).unwrap();
+        app.run("selection.set", json!({"ids": [frame["id"].as_u64().unwrap()]})).unwrap();
+        let (para, story) = (|dir: &str| json!({"attrs": {"direction": dir}, "mirrorAlign": true}), |dir: &str| json!({"direction": dir}));
+        assert_eq!(checked(&app, "type.para", &para("leftToRight")), Some(true));
+        assert_eq!(checked(&app, "type.para", &para("rightToLeft")), Some(false));
+        assert_eq!(checked(&app, "story.setDirection", &story("leftToRight")), Some(true));
+        app.run("story.setDirection", story("rightToLeft")).unwrap();
+        app.run("type.para", para("rightToLeft")).unwrap();
+        assert_eq!(checked(&app, "type.para", &para("rightToLeft")), Some(true));
+        assert_eq!(checked(&app, "type.para", &para("leftToRight")), Some(false));
+        assert_eq!(checked(&app, "story.setDirection", &story("rightToLeft")), Some(true));
+        assert_eq!(checked(&app, "story.setDirection", &story("leftToRight")), Some(false));
+        assert_eq!(checked(&app, "type.para", &json!({"attrs": {"align": "left"}})), None);
+    }
 }

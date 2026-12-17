@@ -1,6 +1,7 @@
 //! Live preflight (the Preflight panel and the status-bar indicator): overset text, missing
 //! fonts and glyphs, missing or low-resolution graphics, RGB content in print documents, empty
-//! text frames, white or [Paper] set to overprint.
+//! text frames, white or [Paper] set to overprint, hyphenation asked for in a language with no
+//! patterns, ruby and kenten that some exports leave out; and, when asked for, total ink over a limit.
 
 use designcraft_compose::{Cache, ComposedStory};
 use designcraft_doc::{Content, Document, Intent, Item, SpreadRef};
@@ -9,9 +10,11 @@ use designcraft_geom::Affine;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{CommandSpec, LinkListChecks, cmd, has_doc};
+use super::{CommandSpec, LinkListChecks, bad, cmd, has_doc};
 use crate::{Result, Session};
 
+mod hyphenation;
+mod ink_limit;
 mod white_overprint;
 
 #[derive(Clone, Debug, Serialize)]
@@ -29,7 +32,7 @@ pub struct Issue {
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![cmd!(query "preflight.run", "Preflight Document", ["Window", "Output", "Preflight"], None,
-        "{minPpi?: 150} → issues [{severity, kind, message, item?, page?}]", has_doc, run)]
+        "{minPpi?: 150, inkLimit?: percent (total ink; each spread is separated at 72 dpi as ink.separations does)} → issues [{severity, kind, message, item?, page?}]", has_doc, run)]
 }
 
 fn page_of(d: &Document, sr: SpreadRef, it: &Item, parent: Affine) -> Option<usize> {
@@ -93,6 +96,111 @@ fn missing_glyphs(
             missing_glyphs(&n.text, Some(owner), depth + 1, out);
         }
     }
+}
+
+/// `chars` as a missing-glyph report names them: the first [`MISSING_GLYPHS_LISTED`], then
+/// "and N more".
+fn listed_chars(chars: &[char]) -> String {
+    let listed: Vec<String> = chars.iter().take(MISSING_GLYPHS_LISTED).map(char::to_string).collect();
+    let more = chars.len().saturating_sub(MISSING_GLYPHS_LISTED);
+    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+    format!("{}{more}", listed.join(" "))
+}
+
+/// The document pages that draw `item`, an item on a parent page or in a group there: the pages
+/// based on its parent page that show parent items and don't override it. `None` for an item that
+/// is not on a parent page.
+fn parent_item_pages(d: &Document, item: designcraft_doc::ItemId) -> Option<Vec<usize>> {
+    let parent = parent_page_of(d, item)?;
+    let drawn = |page: &usize| {
+        d.page_loc(*page).is_some_and(|(si, pi)| {
+            d.shown_parent_items(SpreadRef::Doc(si), pi).iter().any(|shown| {
+                let mut found = false;
+                shown.item.walk(&mut |it| found |= it.id == item);
+                found
+            })
+        })
+    };
+    Some(pages_showing(d, parent).into_iter().filter(drawn).collect())
+}
+
+/// Characters an export draws as the font's missing-glyph box, the ones preflight lists as
+/// `missingGlyphs`, said in the export's warnings so a script sees them (#3339). `pages`: the
+/// pages the export has (0-based), `None` for all. Only frames the PDF draws are reported: one that
+/// is hidden or nonprinting (itself, a group around it or its layer), or on no exported page, puts
+/// no box in the file. A frame anchored in text is on the pages of the frame that holds it, and a
+/// frame on a parent page is checked on each page that shows it, as that page composes it.
+pub fn missing_glyph_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<String> {
+    s.active().map(|st| missing_glyph_warnings_in(&st.doc, &s.cache, pages)).unwrap_or_default()
+}
+
+/// [`missing_glyph_warnings`] for a document that need not be open.
+pub(crate) fn missing_glyph_warnings_in(d: &Document, cache: &Cache, pages: Option<&[usize]>) -> Vec<String> {
+    type Found = Vec<(FaceRef, Vec<char>, designcraft_doc::ItemId, Vec<usize>)>;
+    // One report per frame, font and characters, with every page it is on.
+    fn add(found: &mut Found, face: FaceRef, chars: Vec<char>, item: designcraft_doc::ItemId, on: &[usize]) {
+        if on.is_empty() {
+            return;
+        }
+        match found.iter_mut().find(|(f, c, i, _)| *f == face && *c == chars && *i == item) {
+            Some((_, _, _, ps)) => {
+                ps.extend_from_slice(on);
+                ps.sort_unstable();
+                ps.dedup();
+            }
+            None => found.push((face, chars, item, on.to_vec())),
+        }
+    }
+    let exported = |p: &usize| pages.is_none_or(|sel| sel.contains(p));
+    // The text frames PDF export draws, anchored ones included.
+    let (_, printed) = white_overprint::printed(cache, d);
+    let mut found = Found::new();
+    for story in d.stories.values() {
+        let parents: Vec<_> = story.frames.iter().filter_map(|f| parent_item_pages(d, *f).map(|ps| (*f, ps))).collect();
+        if parents.is_empty() {
+            let mut missing = Vec::new();
+            missing_glyphs(&cache.get(d, story.id, None), None, 0, &mut missing);
+            for (face, chars, item) in missing.into_iter().filter(|(_, _, item)| printed.contains_key(item)) {
+                // `Document::find` has no anchored frames: they are found through their host, which
+                // can itself be on a parent page.
+                let on = match overset_location(d, cache, item) {
+                    Some((host, _, ps)) => parent_item_pages(d, host).unwrap_or(ps),
+                    None => vec![],
+                };
+                let on: Vec<usize> = on.into_iter().filter(exported).collect();
+                add(&mut found, face, chars, item, &on);
+            }
+            continue;
+        }
+        // Each page composes its own copy: a page number or a section marker there is that
+        // page's text, which can have characters the font lacks where the parent's has none.
+        let mut showing: Vec<usize> = parents.iter().flat_map(|(_, ps)| ps.iter().copied()).filter(exported).collect();
+        showing.sort_unstable();
+        showing.dedup();
+        for page in showing {
+            let mut missing = Vec::new();
+            missing_glyphs(&cache.get(d, story.id, Some(page)), None, 0, &mut missing);
+            for (face, chars, item) in missing {
+                let on_page = parents.iter().any(|(f, ps)| *f == item && ps.contains(&page));
+                if on_page && printed.contains_key(&item) {
+                    add(&mut found, face, chars, item, &[page]);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (face, chars, item, shown) in found {
+        out.push(format!(
+            "{}: frame {} draws {} character(s) that {} {} lacks as missing-glyph boxes: {} (Preferences › Composition › Draw Missing Glyphs from Fallback Fonts draws them from other fonts)",
+            page_list(&shown),
+            item.0,
+            chars.len(),
+            face.family,
+            face.style,
+            listed_chars(&chars),
+        ));
+    }
+    out
 }
 
 /// Locate an embedded frame at the outer page frame that actually renders it: the frame, the page
@@ -185,8 +293,11 @@ fn overset_chars(story: &designcraft_doc::Story, cs: &ComposedStory) -> usize {
 }
 
 pub fn overset_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<String> {
-    let Some(st) = s.active() else { return vec![] };
-    let d = &st.doc;
+    s.active().map(|st| overset_warnings_in(&st.doc, &s.cache, pages)).unwrap_or_default()
+}
+
+/// [`overset_warnings`] for a document that need not be open.
+pub(crate) fn overset_warnings_in(d: &Document, cache: &Cache, pages: Option<&[usize]>) -> Vec<String> {
     let mut out = Vec::new();
     for story in d.stories.values() {
         let last = story.frames.last().copied();
@@ -200,7 +311,7 @@ pub fn overset_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<String> {
                 if pages.is_some_and(|sel| !sel.contains(&page)) {
                     continue;
                 }
-                let cs = s.cache.get(d, story.id, Some(page));
+                let cs = cache.get(d, story.id, Some(page));
                 let n = overset_chars(story, &cs);
                 if cs.is_overset() && n > 0 {
                     by_count.entry(n).or_default().push(page);
@@ -214,7 +325,7 @@ pub fn overset_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<String> {
             );
             continue;
         }
-        let cs = s.cache.get(d, story.id, None);
+        let cs = cache.get(d, story.id, None);
         if !cs.is_overset() {
             continue;
         }
@@ -226,7 +337,7 @@ pub fn overset_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<String> {
             out.push(format!("a story with no text frame: {n} character(s) of it are not in the export"));
             continue;
         }
-        let location = last.and_then(|f| overset_location(d, &s.cache, f));
+        let location = last.and_then(|f| overset_location(d, cache, f));
         let centre = location.as_ref().and_then(|(_, page, _)| *page);
         let touched: &[usize] = location.as_ref().map(|(_, _, ps)| ps.as_slice()).unwrap_or_default();
         // A sheet draws its spread's items without asking which page they are on, so a frame
@@ -292,6 +403,25 @@ fn modified_link(d: &Document, it: &Item, page: Option<usize>, document: Option<
     })
 }
 
+/// The warning that the exports without ruby or kenten leave out the ones the document uses.
+fn ruby_kenten_issue(ruby: bool, kenten: bool) -> Option<Issue> {
+    let (what, it) = match (ruby, kenten) {
+        (true, true) => ("Ruby and kenten are", "them"),
+        (true, false) => ("Ruby is", "it"),
+        (false, true) => ("Kenten is", "it"),
+        (false, false) => return None,
+    };
+    Some(Issue {
+        severity: "warning",
+        kind: "rubyKentenExport",
+        message: format!(
+            "{what} left out of EPUB (reflowable), HTML, RTF and text exports; PowerPoint export may lose or alter {it}; PDF export draws {it}"
+        ),
+        item: None,
+        page: None,
+    })
+}
+
 pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::Path>, min_ppi: f64, links: &mut LinkListChecks) -> Vec<Issue> {
     let mut out = Vec::new();
     // Stories: overset and fonts.
@@ -301,6 +431,8 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
     // Ruby and kenten set to overprint in white, by the frame that shows them (`None`: a note's,
     // a cell's or an unplaced story, which has no frame of its own).
     let mut white_text: std::collections::BTreeMap<Option<designcraft_doc::ItemId>, Vec<&'static str>> = std::collections::BTreeMap::new();
+    // Ruby and kenten in any text: the reflowable EPUB, HTML, RTF and text exports write neither, and PowerPoint may lose or alter them.
+    let (mut has_ruby, mut has_kenten) = (false, false);
     for story in d.stories.values() {
         let cs = cache.get(d, story.id, None);
         missing_glyphs(&cs, None, 0, &mut missing);
@@ -322,10 +454,27 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
             });
         }
     }
+    let mut unhyphenated = hyphenation::Found::new();
+    // Footnotes and cells composition leaves out, filled when their story is walked, which is
+    // before them.
+    let mut unshown = std::collections::HashSet::new();
     // Nested note and cell text uses paragraph rules too.
     super::fonts::for_each_story(d, &mut |story| {
         let ranges = story.para_ranges();
-        // The byte ranges its frames show, asked for at the first white ruby or kenten.
+        let runs: Vec<_> = story.runs().collect();
+        let story_text = hyphenation::StoryText::new(d, story);
+        unshown.extend(story_text.unshown_notes().map(std::ptr::from_ref));
+        let set = !unshown.contains(&std::ptr::from_ref(story));
+        // What a left-out story holds (cells, notes) is left out with it.
+        if !set {
+            let held = story.tables.values().flat_map(|t| t.cells.iter().map(|c| &c.text));
+            unshown.extend(held.chain(story.notes.iter().chain(&story.endnotes).map(|n| &n.text)).map(std::ptr::from_ref));
+        }
+        // Composition skips paragraphs that tracked changes delete, with their tables.
+        let deleted = story.deleted_paras(&ranges);
+        let skipped = deleted.iter().enumerate().filter(|(_, gone)| **gone).filter_map(|(pi, _)| story.para_table(pi));
+        unshown.extend(skipped.flat_map(|t| t.cells.iter().map(|c| std::ptr::from_ref(&c.text))));
+        // The byte ranges its frames show, asked for at the first warning that names a frame.
         let mut shown = None;
         for (pi, pf) in story.paras.iter().enumerate() {
             let (para, base) = d.styles.resolve_para(pf);
@@ -360,8 +509,19 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
                 unsupported_typography
                     .insert(format!("Kinsoku priority `{}` is preserved, but push-in/push-out priority is not applied", para.kinsoku_type));
             }
-            for (run, f) in story.runs().filter(|(run, _)| run.start < range.end && run.end > range.start) {
+            let mut hyphenated = (set && para.hyphenate).then(|| hyphenation::Paragraph::new(range, &para, &base));
+            // The runs this paragraph touches, found from the story's run list rather than by walking it again.
+            let first_run = runs.partition_point(|(run, _)| run.end <= range.start);
+            for (run, f) in runs.get(first_run..).unwrap_or_default().iter().take_while(|(run, _)| run.start < range.end) {
                 let props = d.styles.resolve_char(&base, f);
+                has_ruby |= !props.ruby.is_empty();
+                has_kenten |= props.kenten;
+                if let Some(p) = &mut hyphenated {
+                    p.check(&mut unhyphenated, &story_text, &props, run.start.max(range.start)..run.end.min(range.end), &mut |at| {
+                        let shown = shown.get_or_insert_with(|| white_overprint::frame_ranges(cache, d, story));
+                        white_overprint::frames_showing(story, shown, at)
+                    });
+                }
                 let white = white_overprint::adornments(d, &props);
                 if !white.is_empty() {
                     let shown = shown.get_or_insert_with(|| white_overprint::frame_ranges(cache, d, story));
@@ -391,6 +551,7 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
             }
         }
     });
+    out.extend(ruby_kenten_issue(has_ruby, has_kenten));
     // Use the same effective character-to-font mapping as Find Font, including
     // anonymous note/cell stories. Unused composite entries are not missing text.
     for font in super::fonts::used_fonts(d) {
@@ -414,6 +575,7 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
     for message in unsupported_typography {
         out.push(Issue { severity: "warning", kind: "unsupportedTypography", message, item: None, page: None });
     }
+    hyphenation::report(d, unhyphenated, &mut out);
     let (white_items, printed_frames) = white_overprint::printed(cache, d);
     for (item, parts) in white_text {
         // A frame PDF export leaves out (hidden, nonprinting, on a hidden or nonprintable layer,
@@ -429,13 +591,10 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
     }
     out.extend(white_items);
     for (face, chars, item) in missing {
-        let listed: Vec<String> = chars.iter().take(MISSING_GLYPHS_LISTED).map(char::to_string).collect();
-        let more = chars.len().saturating_sub(MISSING_GLYPHS_LISTED);
-        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
         out.push(Issue {
             severity: "error",
             kind: "missingGlyphs",
-            message: format!("Missing glyphs in {} {}: {}{more}", face.family, face.style, listed.join(" ")),
+            message: format!("Missing glyphs in {} {}: {}", face.family, face.style, listed_chars(&chars)),
             item: Some(item.0),
             page: d.find(item).zip(d.item(item)).and_then(|(loc, it)| page_of(d, loc.spread, it, d.parent_xf(&loc))),
         });
@@ -533,7 +692,15 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let min = p.get("minPpi").and_then(Value::as_f64).unwrap_or(150.0);
-    let issues = check(s, min);
+    let limit = match p.get("inkLimit") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_f64().filter(|v| v.is_finite() && *v >= 0.0).ok_or_else(|| bad("preflight.run", "`inkLimit`: a percentage"))? as f32),
+    };
+    let mut issues = check(s, min);
+    if let Some(limit) = limit {
+        let st = s.doc()?;
+        issues.extend(ink_limit::check(&st.doc, &s.cache, limit)?);
+    }
     let errors = issues.iter().filter(|i| i.severity == "error").count();
     Ok(json!({"errors": errors, "warnings": issues.len() - errors, "issues": issues}))
 }
@@ -722,5 +889,56 @@ mod overset_page_tests {
         assert_eq!(overset_page(&mut s), 1);
         s.execute("transform.move", &json!({"dx": 612, "dy": 0, "ids": [g]})).unwrap();
         assert_eq!(overset_page(&mut s), 2);
+    }
+}
+
+#[cfg(test)]
+mod ruby_kenten_export_tests {
+    use super::*;
+
+    fn kinds(s: &mut Session) -> Vec<String> {
+        check(s, 150.0).into_iter().filter(|i| i.kind == "rubyKentenExport").map(|i| i.message).collect()
+    }
+
+    fn doc_with(text: &str, attrs: Value) -> Session {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [0, 0, 300, 200], "content": "text", "text": text})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": text.len()})).unwrap();
+        s.execute("type.char", &json!({"attrs": attrs})).unwrap();
+        s
+    }
+
+    /// The HTML, reflowable EPUB, RTF and text exports write no ruby or kenten, and PowerPoint writes their characters as text
+    /// where it can (a mark in mid-line, out of place); preflight said nothing.
+    #[test]
+    fn ruby_and_kenten_the_other_exports_drop_are_reported() {
+        let mut s = doc_with("漢字です", json!({}));
+        assert!(kinds(&mut s).is_empty());
+        let mut s = doc_with("漢字です", json!({"ruby": "かんじ"}));
+        assert_eq!(
+            kinds(&mut s),
+            ["Ruby is left out of EPUB (reflowable), HTML, RTF and text exports; PowerPoint export may lose or alter it; PDF export draws it"]
+        );
+        let mut s = doc_with("漢字です", json!({"kenten": true}));
+        assert_eq!(
+            kinds(&mut s),
+            ["Kenten is left out of EPUB (reflowable), HTML, RTF and text exports; PowerPoint export may lose or alter it; PDF export draws it"]
+        );
+        let mut s = doc_with("漢字です", json!({"ruby": "かんじ", "kenten": true}));
+        assert_eq!(
+            kinds(&mut s),
+            [
+                "Ruby and kenten are left out of EPUB (reflowable), HTML, RTF and text exports; PowerPoint export may lose or alter them; PDF export draws them"
+            ]
+        );
+    }
+
+    /// Ruby on paragraphs is one finding, and the check grows with the text, not with its square.
+    #[test]
+    fn many_paragraphs_with_ruby_give_one_finding() {
+        let text = "漢字\n".repeat(2000);
+        let mut s = doc_with(&text, json!({"ruby": "かんじ"}));
+        assert_eq!(kinds(&mut s).len(), 1);
     }
 }
