@@ -125,7 +125,12 @@ fn control_bar_menu(app: &mut DesignApp, ui: &mut egui::Ui, menu_rect: egui::Rec
                 ("app.keepOptionsDialog", "Keep Options…"),
                 ("app.spanColumnsDialog", "Span Columns…"),
             ] {
-                if MenuItem::new(tr(item_label)).id_salt(("control_bar_text_extra", command)).enabled(crate::menus::enabled(app, command)).show(ui).ran {
+                if MenuItem::new(tr(item_label))
+                    .id_salt(("control_bar_text_extra", command))
+                    .enabled(crate::menus::enabled(app, command))
+                    .show(ui)
+                    .ran
+                {
                     picked_dialog = Some(command);
                 }
             }
@@ -969,7 +974,9 @@ mod framework_tests {
         for label in ["Bullets and Numbering…", "Justification…", "Keep Options…", "Span Columns…"] {
             assert!(item(&h, Role::MenuItem, label).is_some(), "{label} is in the menu");
         }
-        let radio = |h: &Harness<'_, Rig>, label: &str| h.query_all_by_role_and_label(Role::MenuItemRadio, label).next().map(|n| n.accesskit_node().toggled());
+        let radio = |h: &Harness<'_, Rig>, label: &str| {
+            h.query_all_by_role_and_label(Role::MenuItemRadio, label).next().map(|n| n.accesskit_node().toggled())
+        };
         assert_eq!(radio(&h, "Character Formatting Controls"), Some(Some(Toggled::True)));
         assert_eq!(radio(&h, "Paragraph Formatting Controls"), Some(Some(Toggled::False)));
 
