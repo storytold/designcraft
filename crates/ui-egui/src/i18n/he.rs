@@ -576,6 +576,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Directional Feather", "ריכוך קצוות כיווני"),
     ("Distribute", "פיזור"),
     ("Dock Panel", "עגן חלונית"),
+    ("Control: Dock at Bottom", "בקרה: עיגון בתחתית"),
     ("Document Endnote Options…", "אפשרויות הערות סיום במסמך…"),
     ("Document Footnote Options…", "אפשרויות הערות שוליים במסמך…"),
     ("Document Preferences", "העדפות מסמך"),
