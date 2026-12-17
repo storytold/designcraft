@@ -340,3 +340,27 @@ fn page_and_bounds_are_in_the_points_of_the_page_the_objects_are_on() {
         assert!(close(b.x0, 20.0) && close(b.y0, 30.0), "spread {spread}: {b:?}");
     }
 }
+
+/// The format's grey is light (0 black, 1 white) and DesignCraft's is ink (0 white). The payload is
+/// built by hand, so a conversion left out of both the writer and the reader can't pass.
+#[test]
+fn grey_is_light_in_the_payload_and_ink_in_the_document() {
+    let grey = co::Colour { space: co::ColourSpace::Gray, components: vec![0.25], profile: None, spot: None };
+    let square = super::write::subpaths(&shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)));
+    let fill = co::Paint::Solid(co::Solid { colour: grey, ..Default::default() });
+    let mut payload = co::Payload::new(co::Generator::default());
+    payload.nodes = vec![co::Node::new(co::NodeId(0), co::NodeKind::Path(co::Path { subpaths: square, fills: vec![fill], ..Default::default() }))];
+    let (pasted, _) = round_trip(&payload);
+    let it = &items(&pasted)[0];
+    assert_eq!(pasted.resolve_color(&it.fill.swatch, it.fill.tint), Some(Color::gray(0.75)), "a dark grey is three quarters ink");
+
+    let mut d = Document::new(&NewDocument::default());
+    d.swatches.push(swatch("Ink", SwatchValue::Color { color: Color::gray(1.0), color_type: ColorType::Process }));
+    let mut black = item(&mut d, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)), Affine::IDENTITY);
+    black.fill = Fill::swatch("Ink");
+    d.insert_item(SpreadRef::Doc(0), black, None).unwrap();
+    let payload = to_objects(&ClipSnapshot { doc: Arc::new(d), origin: 0.0 }, &designcraft_compose::Cache::new());
+    let co::NodeKind::Path(p) = &payload.nodes[0].kind else { panic!("a path: {:?}", payload.nodes[0].kind) };
+    let co::Paint::Solid(s) = &p.fills[0] else { panic!("a solid fill: {:?}", p.fills) };
+    assert_eq!((s.colour.space, s.colour.components.as_slice()), (co::ColourSpace::Gray, [0.0].as_slice()), "full ink is black");
+}
