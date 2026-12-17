@@ -4729,7 +4729,8 @@ fn the_text_highlight_follows_the_display_options() {
     }
     assert_eq!(quiet, 10, "the canvas's render settles");
     let cached = |h: &Harness<'_, crate::test_window::Window>| {
-        h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(egui::Id::unique("inverse_sel_tex"))).map(|(k, _)| k)
+        let cache_id = super::text_overlay::inverse_selection_texture_id(&h.state().app);
+        h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(cache_id)).map(|(k, _)| k)
     };
     let before = cached(&h).expect("the highlight is drawn");
     h.run_steps(2);
@@ -4792,11 +4793,13 @@ fn page_left(h: &Harness<'_, crate::test_window::Window>) -> f32 {
 fn a_turned_view_draws_the_plain_highlight_while_zooming() {
     let mut h = crate::test_window::open(text_past_the_page_edge(), vec2(900.0, 600.0));
     let rendered = |h: &Harness<'_, crate::test_window::Window>| {
-        h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(egui::Id::unique("inverse_sel_tex"))).is_some()
+        let cache_id = super::text_overlay::inverse_selection_texture_id(&h.state().app);
+        h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(cache_id)).is_some()
     };
     h.state_mut().app.view_mut().unwrap().rotation = 1;
     // What the unturned view drew when the window opened goes; a turned view adds nothing.
-    h.ctx.data_mut(|d| d.remove::<(egui::Id, egui::TextureHandle)>(egui::Id::unique("inverse_sel_tex")));
+    let cache_id = super::text_overlay::inverse_selection_texture_id(&h.state().app);
+    h.ctx.data_mut(|d| d.remove::<(egui::Id, egui::TextureHandle)>(cache_id));
     h.run_steps(6);
     assert!(!rendered(&h), "selected in a turned view: nothing rendered");
     for zoom in [1.0, 1.5, 2.0] {

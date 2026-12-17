@@ -272,7 +272,7 @@ fn draw_inverse_highlight(
         .with((runs.iter().map(|r| r.1.len()).sum::<usize>(), w, h, preview))
         .with((at, app.canvas.pixels_generation, xf.zoom.to_bits(), xf.rot, st.selection.text.map(|t| (t.anchor, t.focus))))
         .with(view.as_coeffs().map(|coefficient| (coefficient + 0.0).to_bits()));
-    let cache_id = egui::Id::unique(("inverse_sel_tex", app.pane));
+    let cache_id = inverse_selection_texture_id(app);
     let cached: Option<(egui::Id, egui::TextureHandle)> = ctx.data(|d| d.get_temp(cache_id));
     let tex = match cached {
         Some((k, t)) if k == key => t,
@@ -330,6 +330,11 @@ fn draw_inverse_highlight(
     for clip in &clips {
         painter.with_clip_rect(*clip).image(tex.id(), bbox, uv, Color32::WHITE);
     }
+}
+
+/// Cache slot for the inverse selection texture belonging to this canvas pane.
+pub(super) fn inverse_selection_texture_id(app: &DesignApp) -> egui::Id {
+    egui::Id::unique(("inverse_sel_tex", app.pane))
 }
 
 /// The highlight where the inverse of what lies under it isn't at hand.
