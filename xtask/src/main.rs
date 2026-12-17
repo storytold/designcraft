@@ -301,6 +301,25 @@ fn expands_within(tgz: &Path, max: u64) -> Result<bool, String> {
     if status.success() { Ok(true) } else { Err(format!("tar -xzOf {} failed ({status}); archive refused", tgz.display())) }
 }
 
+/// Why a tar listing can't be extracted safely, if it can't: `names` is the `tar -tzf` output (one
+/// member name per line) and `verbose` the `tar -tvzf` output, whose first character on each line is the
+/// member type. Only regular files (`-`) and directories (`d`) with relative names that never climb
+/// out of the target (`..`) are allowed, so a symlink, hard link or device can't be planted.
+fn unsafe_tar_member(names: &str, verbose: &str) -> Option<String> {
+    for name in names.lines() {
+        let climbs = name.split(['/', '\\']).any(|part| part == "..");
+        if climbs || name.starts_with(['/', '\\']) || name.as_bytes().get(1) == Some(&b':') {
+            return Some(format!("name {name:?}"));
+        }
+    }
+    for line in verbose.lines() {
+        if !matches!(line.chars().next(), Some('-' | 'd')) {
+            return Some(format!("entry type in {line:?}"));
+        }
+    }
+    None
+}
+
 fn cmd_corpus(download: bool) -> Result<(), String> {
     let corpus = root().join("corpus");
     println!(
@@ -336,6 +355,13 @@ Tests that use a corpus skip cleanly when it is absent.
     let listing = Command::new("tar").arg("-tzf").arg(&tgz).output().map_err(|e| format!("tar -tzf: failed to spawn: {e}"))?;
     if !listing.status.success() || listing.stdout.iter().filter(|b| **b == b'\n').count() > PNGSUITE_MAX_ENTRIES {
         return refuse(format!("the PngSuite download isn't a tar.gz of at most {PNGSUITE_MAX_ENTRIES} entries"));
+    }
+    let verbose = Command::new("tar").arg("-tvzf").arg(&tgz).output().map_err(|e| format!("tar -tvzf: failed to spawn: {e}"))?;
+    if !verbose.status.success() {
+        return refuse("the PngSuite download isn't a readable tar.gz".into());
+    }
+    if let Some(why) = unsafe_tar_member(&String::from_utf8_lossy(&listing.stdout), &String::from_utf8_lossy(&verbose.stdout)) {
+        return refuse(format!("the PngSuite archive has an unsafe member ({why}); nothing was extracted"));
     }
     match expands_within(&tgz, PNGSUITE_MAX_EXTRACTED) {
         Ok(true) => {}
@@ -378,5 +404,17 @@ mod corpus_tests {
             assert!(expands_within(&tgz, 1 << 20).is_err());
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unsafe_tar_members_are_refused() {
+        let ok_names = "PngSuite/\nPngSuite/basn0g01.png\n";
+        let ok_verbose = "drwxr-xr-x 0/0 0 2017-07-19 00:00 PngSuite/\n-rw-r--r-- 0/0 164 2017-07-19 00:00 PngSuite/basn0g01.png\n";
+        assert_eq!(unsafe_tar_member(ok_names, ok_verbose), None);
+        assert!(unsafe_tar_member("../evil.png\n", "-rw-r--r-- 0/0 1 2017-07-19 00:00 ../evil.png\n").is_some());
+        assert!(unsafe_tar_member("a/../../evil.png\n", "-rw-r--r-- 0/0 1 2017-07-19 00:00 a/../../evil.png\n").is_some());
+        assert!(unsafe_tar_member("/etc/evil.png\n", "-rw-r--r-- 0/0 1 2017-07-19 00:00 /etc/evil.png\n").is_some());
+        assert!(unsafe_tar_member("link\n", "lrwxrwxrwx 0/0 0 2017-07-19 00:00 link -> /etc\n").is_some());
+        assert!(unsafe_tar_member("dev\n", "crw-r--r-- 0/0 0 2017-07-19 00:00 dev\n").is_some());
     }
 }
