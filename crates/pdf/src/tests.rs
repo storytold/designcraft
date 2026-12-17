@@ -2348,6 +2348,49 @@ fn compression_effective_resolution_follows_the_placed_width() {
     assert_eq!(compressed(&d, colour(class(0.72, 1.2, None))), [(4, 4, "FlateDecode".into())]);
 }
 
+/// A raster that is only a table cell's graphic is measured like any other placement, so
+/// compression downsampling applies to it (#4331).
+#[test]
+fn compression_downsamples_table_cell_graphics() {
+    use designcraft_doc::Graphic;
+    use designcraft_geom::Affine;
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", ParaFormat::default()).unwrap();
+    let asset = designcraft_doc::AssetId(d.alloc());
+    let data = raster(image::ImageFormat::Png, false);
+    let mime = designcraft_images::mime(&data).into();
+    d.assets.insert(
+        asset,
+        std::sync::Arc::new(designcraft_doc::Asset {
+            id: asset,
+            name: "cell.png".into(),
+            mime,
+            data: data.into(),
+            pixels: Some((8, 8)),
+            ..Default::default()
+        }),
+    );
+    let mut t = designcraft_doc::Table::new(1, 1, 1, 0, 0, 200.0);
+    t.rows[0].height = 40.0;
+    t.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+    t.cell_mut(0, 0).unwrap().graphic = Some(Graphic {
+        layer_options: None,
+        asset,
+        size: (8.0, 8.0),
+        xf: Affine::scale(50.0),
+        clip: None,
+        auto_fit: designcraft_doc::Fitting::FitProportionally,
+        fit_align: 4,
+        crop: [0.0; 4],
+        wrap: Default::default(),
+        fill: Default::default(),
+    });
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    // 8 px over 400 pt at 0.72 ppi: downsampled to 4×4 (without a placed width it stays 8×8).
+    assert_eq!(compressed(&d, colour(class(0.72, 1.2, None))), [(4, 4, "FlateDecode".into())]);
+}
+
 /// A greyscale image coloured by a swatch is downsampled as it would be without the swatch: its
 /// coverage gets the grey class's size. A bitmap image (coloured black by default) follows the
 /// monochrome class and stays lossless.

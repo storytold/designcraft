@@ -599,17 +599,19 @@ impl Exporter<'_> {
             match &it.content {
                 Content::Graphic(g) => {
                     let g = drawn_graphic(it, g, self.doc);
-                    let [a, b, ..] = (xf * g.xf).as_coeffs();
-                    let w = g.size.0 * a.hypot(b);
-                    if w.is_finite() && w > 0.0 {
-                        out.entry(g.asset).and_modify(|v: &mut f64| *v = v.max(w)).or_insert(w);
-                    }
+                    record_width(&g, xf, out);
                 }
                 Content::Text(tfr) => {
                     let cs = self.composed(tfr.story, page);
                     if let Some(ft) = cs.frame(it.id) {
-                        for (object, transform, _) in anchored_objects(ft, xf * self.doc.text_local(it)) {
+                        let text_xf = xf * self.doc.text_local(it);
+                        for (object, transform, _) in anchored_objects(ft, text_xf) {
                             self.measure(object, transform, page, clip, stack, out);
+                        }
+                        // A table cell's own graphic is not an item; `table_cell` draws it clipped
+                        // to the cell, so it is measured like any other placed graphic (#4331).
+                        for (g, transform) in cell_graphics(ft, text_xf) {
+                            record_width(g, transform, out);
                         }
                     }
                 }
@@ -652,6 +654,40 @@ fn reaches(it: &Item, parent: Affine, clip: Rect) -> bool {
 /// The graphic the export draws for `it`'s graphic `g`: a media frame's poster, else `g`.
 fn drawn_graphic(it: &Item, g: &designcraft_doc::Graphic, doc: &Document) -> designcraft_doc::Graphic {
     if it.media.is_some() { it.drawn_graphic(&doc.assets).unwrap_or_else(|| g.clone()) } else { g.clone() }
+}
+
+/// The widest width (points) `g` is drawn at under `xf`, recorded for its asset: the length of
+/// the image's transformed x axis.
+fn record_width(g: &designcraft_doc::Graphic, xf: Affine, out: &mut HashMap<AssetId, f64>) {
+    let [a, b, ..] = (xf * g.xf).as_coeffs();
+    let w = g.size.0 * a.hypot(b);
+    if w.is_finite() && w > 0.0 {
+        out.entry(g.asset).and_modify(|v: &mut f64| *v = v.max(w)).or_insert(w);
+    }
+}
+
+/// The graphic cells of `ft` and of its footnotes' and cells' text, each with its transform
+/// (`xf`: `ft`'s text space → spread; translated to the cell's inset box as `table_cell` draws
+/// it).
+fn cell_graphics(ft: &designcraft_compose::FrameText, xf: Affine) -> Vec<(&designcraft_doc::Graphic, Affine)> {
+    let mut out = Vec::new();
+    let mut pending = vec![(ft, xf)];
+    while let Some((frame, transform)) = pending.pop() {
+        for cell in frame.tables.iter().flat_map(|t| &t.cells) {
+            if let Some(g) = &cell.graphic {
+                out.push((g, transform * Affine::translate((cell.clip.x0, cell.clip.y0))));
+            }
+            if let Some(frame) = cell.text.frames.first() {
+                pending.push((frame, transform * Affine::translate(cell.origin.to_vec2())));
+            }
+        }
+        for note in &frame.notes {
+            if let Some(frame) = note.text.frames.first() {
+                pending.push((frame, transform * Affine::translate(note.origin.to_vec2())));
+            }
+        }
+    }
+    out
 }
 
 /// The objects anchored in `ft` and in its footnotes' and table cells' text, each with its
