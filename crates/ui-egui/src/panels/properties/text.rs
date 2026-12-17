@@ -810,6 +810,7 @@ pub(crate) mod framework {
 mod framework_tests {
     use super::super::framework_test_kit::*;
     use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable as _;
     use serde_json::json;
 
     fn properties(app: &mut crate::DesignApp, ui: &mut egui::Ui) {
@@ -890,6 +891,11 @@ mod framework_tests {
         assert_eq!(journal(&h, "object.fittingOptions").last(), Some(&json!({"autoFit": true})));
         assert!(item(&h, id).graphic().is_some_and(|g| g.auto_fit != designcraft_doc::Fitting::None));
         assert!(undo_steps(&h) > steps, "the edits are undoable");
-        assert!(has(&h, Role::Button, "Options"), "Frame Fitting Options… is beside the buttons");
+        assert!(!has(&h, Role::Button, "Options"), "Frame Fitting Options… is behind •••");
+        // Transform's ••• comes first, Frame Fitting's second.
+        let mut more: Vec<_> = h.query_all_by_role_and_label(Role::Button, "More Options").map(|n| n.rect()).collect();
+        more.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        click_at(&mut h, more[1].center());
+        assert!(has(&h, Role::Button, "Options"), "Frame Fitting Options… shows after •••");
     }
 }

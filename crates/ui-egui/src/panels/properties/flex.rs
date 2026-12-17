@@ -809,7 +809,14 @@ mod application_flex_create_direction_wrap {
             let mut h = harness(app, parent, 380.0);
             let untouched = item(&h.state().app, made.untouched).clone();
             let before = quiet(&h.state().app);
-            click_choice(&mut h, CREATE);
+            if matches!(parent, Parent::Properties) {
+                // Properties offers Create Flex Layout as an icon button while the selection holds no container.
+                let name = translated(&h, CREATE);
+                let at = h.get_by_role_and_label(egui::accesskit::Role::Button, &name).rect().center();
+                click_at(&mut h, at);
+            } else {
+                click_choice(&mut h, CREATE);
+            }
             assert_command(&h.state().app, &before, "flex.add", json!({}), true);
             let container = selected(&h.state().app);
             assert_eq!(child_ids(&h.state().app, container), made.ids);
