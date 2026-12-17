@@ -34,9 +34,11 @@ impl UiState {
         migrate_pdf_compression(&mut saved);
         // Shortcut sets this version cannot read load as none (`lenient_sets`): keep the file.
         intact &= saved.get("shortcutSets").is_none_or(|v| v.is_null() || serde_json::from_value::<craft_keymap::Profiles>(v.clone()).is_ok());
-        if let Some(workspaces) = saved.get_mut("customWorkspaces").and_then(Value::as_array_mut) {
-            for workspace in workspaces {
-                intact &= recover_docking(workspace);
+        for list in ["customWorkspaces", "workspaceLayouts"] {
+            if let Some(workspaces) = saved.get_mut(list).and_then(Value::as_array_mut) {
+                for workspace in workspaces {
+                    intact &= recover_docking(workspace);
+                }
             }
         }
         let mut ui: UiState = serde_json::from_value(saved)?;
@@ -45,7 +47,7 @@ impl UiState {
         let saved_preset = saved_preset.unwrap_or_else(|| crate::PdfExportSettings::default().preset);
         migrate_pdf_export(&mut ui.pdf_export, &saved_preset, &ui.flattener);
         intact &= migrate(&mut ui.docking, &mut ui.floating, &ui.docking_hidden, ui.dock_expanded, ui.icon_groups.as_deref());
-        for workspace in &mut ui.custom_workspaces {
+        for workspace in ui.custom_workspaces.iter_mut().chain(&mut ui.workspace_layouts) {
             let SavedWorkspace { docking, floating, docking_hidden, dock_expanded, icon_groups, .. } = workspace;
             intact &= migrate(docking, floating, docking_hidden, *dock_expanded, icon_groups.as_deref());
         }

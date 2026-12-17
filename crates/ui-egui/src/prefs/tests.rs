@@ -13,6 +13,8 @@ fn populated() -> UiState {
         SavedWorkspace { name: "Print".into(), docking: app.ui.docking.clone(), docking_hidden: app.ui.docking_hidden.clone(), ..Default::default() },
         SavedWorkspace { name: "Proof".into(), docking: app.ui.docking.clone(), ..Default::default() },
     ];
+    app.ui.workspace_layouts =
+        vec![SavedWorkspace { name: "Book".into(), docking: app.ui.docking.clone(), docking_hidden: app.ui.docking_hidden.clone(), ..Default::default() }];
     app.ui
 }
 
@@ -31,7 +33,8 @@ fn future_layouts_recover_independently_without_resetting_preferences_or_workspa
         for invalid in [json!({"root":{"FutureLayout":{}}}), json!(false)] {
             let mut saved = serde_json::to_value(&original).unwrap();
             saved[field] = invalid.clone();
-            saved["customWorkspaces"][0][field] = invalid;
+            saved["customWorkspaces"][0][field] = invalid.clone();
+            saved["workspaceLayouts"][0][field] = invalid;
             assert!(serde_json::from_value::<UiState>(saved.clone()).is_err(), "command parsing remains strict");
             let loaded = UiState::from_preferences_json(&serde_json::to_vec(&saved).unwrap()).unwrap();
             assert_eq!(loaded.ui_scale, 1.5);
@@ -40,14 +43,18 @@ fn future_layouts_recover_independently_without_resetting_preferences_or_workspa
             assert_eq!(loaded.custom_workspaces[0].name, "Print");
             assert_eq!(loaded.custom_workspaces[1].name, "Proof");
             assert_eq!(loaded.custom_workspaces[1].docking, original.custom_workspaces[1].docking);
+            assert_eq!(loaded.workspace_layouts.len(), 1, "a remembered workspace arrangement keeps its readable parts");
+            assert_eq!(loaded.workspace_layouts[0].name, "Book");
             if field == "docking" {
                 assert!(loaded.docking.is_none());
                 assert!(loaded.custom_workspaces[0].docking.is_none());
+                assert!(loaded.workspace_layouts[0].docking.is_none());
                 assert_eq!(loaded.docking_hidden, original.docking_hidden);
                 assert_eq!(loaded.custom_workspaces[0].docking_hidden, original.custom_workspaces[0].docking_hidden);
             } else {
                 assert!(loaded.docking_hidden.is_empty());
                 assert!(loaded.custom_workspaces[0].docking_hidden.is_empty());
+                assert!(loaded.workspace_layouts[0].docking_hidden.is_empty());
                 assert_eq!(loaded.docking, original.docking);
                 assert_eq!(loaded.custom_workspaces[0].docking, original.custom_workspaces[0].docking);
             }
