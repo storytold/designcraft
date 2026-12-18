@@ -135,6 +135,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "{layouts?: [names]} — the Export Layouts and Versions dialog (several formats and layouts at once, presets)",
     ),
     ("app.palette", "Quick Apply…", Some("Cmd+Return"), "{} — search styles and commands"),
+    (
+        "window.quickApplyTypes",
+        "Quick Apply Types",
+        None,
+        "{types?: [paragraphStyles|characterStyles|objectStyles|tableStyles|cellStyles|commands]} or {type, on?} — the kinds of item Quick Apply lists; {type} alone toggles one; at least one stays listed; answers {types}",
+    ),
     ("app.preferences", "Preferences…", Some("Cmd+K"), "{}"),
     (
         "app.agentSettings",

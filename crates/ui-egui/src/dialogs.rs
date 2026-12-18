@@ -4947,6 +4947,11 @@ fn confirm_part4(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             if let Some(v) = d.n("uiScale") {
                 app.run("window.uiScale", json!({"scale": v / 100.0}))?;
             }
+            let quick_apply: Vec<&str> =
+                crate::menus::QuickType::ALL.into_iter().filter(|kind| d.b(&format!("quickApply.{}", kind.key()))).map(|kind| kind.key()).collect();
+            if d.fields.contains_key("quickApply.commands") {
+                app.run("window.quickApplyTypes", json!({ "types": quick_apply }))?;
+            }
             if let Some(on) = d.fields.get("autoCollapseIconicPanels").and_then(Value::as_bool) {
                 app.ui.dock_auto_collapse = on;
             }

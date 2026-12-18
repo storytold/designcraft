@@ -585,6 +585,12 @@ pub struct UiState {
     pub workspace_layouts: Vec<SavedWorkspace>,
     /// File › New › Document › Recent: the settings of the last documents made, newest first.
     pub recent_new_documents: Vec<designcraft_doc::build::NewDocument>,
+    /// The kinds of item Quick Apply leaves out (`QuickType::key`); a kind a later version adds is listed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quick_apply_hidden: Vec<String>,
+    /// The commands last picked in Quick Apply, newest first, by id (a style's names the style).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quick_apply_recent: Vec<String>,
     /// The folder of the last file saved or exported: where the save dialog starts for a
     /// document never saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -753,6 +759,8 @@ impl Default for UiState {
             custom_workspaces: Vec::new(),
             workspace_layouts: Vec::new(),
             recent_new_documents: Vec::new(),
+            quick_apply_hidden: Vec::new(),
+            quick_apply_recent: Vec::new(),
             last_save_folder: None,
             font_sample: "selected".into(),
             font_preview_size: 1,

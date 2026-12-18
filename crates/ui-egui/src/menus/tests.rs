@@ -4703,3 +4703,78 @@ fn ui_set_preserves_control_bar_dock_error_when_combined_with_close_panel() {
     assert_eq!(app.ui.control_bar_dock, ControlBarDock::Top);
     assert!(app.ui.docking_opened.is_none());
 }
+
+/// The y of the text that reads `label` in Quick Apply's rows, which all start at `row_x` (`label_x` of a row): the same
+/// text elsewhere in the window (a panel showing the selection's style) starts elsewhere.
+fn row_y(shapes: &[egui::epaint::ClippedShape], label: &str, row_x: f32) -> Option<f32> {
+    shapes.iter().rev().find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text() == label && (t.pos.x - row_x).abs() < 0.5 && s.clip_rect.contains(t.pos) => Some(t.pos.y),
+        _ => None,
+    })
+}
+
+/// Quick Apply lists what was picked last above the other rows of an empty query, keeps it in the saved preferences,
+/// lists only the kinds the user leaves on, and gives every row its kind's icon.
+#[test]
+fn quick_apply_lists_recent_picks_first_and_only_the_kinds_it_is_told() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({})).unwrap();
+    app.session.execute("frame.create", &json!({"rect": [36, 36, 136, 136], "content": "unassigned"})).unwrap();
+    app.session.execute("style.object.create", &json!({"name": "Magenta Box"})).unwrap();
+    app.session.execute("style.table.create", &json!({"name": "Grid Table"})).unwrap();
+    let ctx = crate::test_window::context();
+    let frames = |app: &mut crate::DesignApp, n: usize| {
+        let mut shapes = Vec::new();
+        for _ in 0..n {
+            shapes = quick_apply_frame(app, &ctx, vec![]).shapes;
+        }
+        shapes
+    };
+    let enter = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+
+    // Every kind is listed, each row with an icon.
+    let all = palette_entries(&app, &QuickType::ALL);
+    assert!(all.iter().any(|e| e.command() == &style_command("style.table.apply", "Grid Table")), "table styles are listed");
+    assert!(all.iter().all(|e| e.icon().is_some()), "every row shows its kind's icon");
+
+    // An empty query lists commands only; the style needs a query.
+    app.ui.palette = Some(String::new());
+    let shapes = frames(&mut app, 3);
+    let first_command = quick_apply_items(&app.session, "", false).first().map(|it| crate::i18n::tr(&app.ui.language, &it.label).to_owned()).unwrap();
+    let row_x = label_x(&shapes, &first_command).expect("the first suggested command");
+    assert!(row_y(&shapes, "Magenta Box", row_x).is_none());
+
+    // Pick the style.
+    quick_apply_frame(&mut app, &ctx, vec![egui::Event::Text("magenta".into())]);
+    quick_apply_frame(&mut app, &ctx, vec![]);
+    quick_apply_frame(&mut app, &ctx, vec![enter(true), enter(false)]);
+    quick_apply_frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.ui.palette, None, "picking closes Quick Apply");
+    assert_eq!(app.ui.quick_apply_recent.first(), Some(&style_command("style.object.apply", "Magenta Box").id));
+
+    // The saved preferences keep it, and the next empty query lists it above the commands.
+    let saved = serde_json::to_vec(&app.ui).unwrap();
+    app.ui = crate::UiState::from_preferences_json(&saved).unwrap();
+    app.ui.palette = Some(String::new());
+    let shapes = frames(&mut app, 3);
+    let recent_y = row_y(&shapes, "Magenta Box", row_x).expect("the style picked last is listed on an empty query");
+    let command_y = row_y(&shapes, &first_command, row_x).expect("the commands follow");
+    assert!(recent_y < command_y, "the recent pick ({recent_y}) is above the commands ({command_y})");
+    app.ui.palette = None;
+    frames(&mut app, 1);
+
+    // Leave object styles out: a query that matches the style no longer lists it, nor does the empty query.
+    let r = app.run("window.quickApplyTypes", json!({"type": "objectStyles", "on": false})).unwrap();
+    assert!(!r["types"].as_array().unwrap().iter().any(|t| t == "objectStyles"));
+    assert!(palette_entries(&app, &shown_types(&app.ui)).iter().all(|e| e.command() != &style_command("style.object.apply", "Magenta Box")));
+    app.ui.palette = Some(String::new());
+    let shapes = frames(&mut app, 3);
+    // The search field's hint names the kinds listed, which can widen the box: its rows start elsewhere.
+    let row_x = label_x(&shapes, &first_command).expect("the commands are still listed");
+    assert!(row_y(&shapes, "Magenta Box", row_x).is_none(), "a left-out kind's recent pick is not listed");
+    assert_eq!(checked(&app, "window.quickApplyTypes", &json!({"type": "objectStyles"})), Some(false));
+    assert_eq!(checked(&app, "window.quickApplyTypes", &json!({"type": "tableStyles"})), Some(true));
+    // Quick Apply always lists something.
+    assert!(app.run("window.quickApplyTypes", json!({"types": []})).is_err());
+    assert_eq!(shown_types(&app.ui).len(), QuickType::ALL.len() - 1);
+}
