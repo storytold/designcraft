@@ -219,6 +219,55 @@ fn wrap_offsets_are_measured_from_the_outer_edge_of_the_stroke() {
     assert!(near(first_line_x_beside_stroked_wrap(Some((6.0, Inside))), 126.0));
 }
 
+/// Where the first line starts beside the object `path` (a `shape`, drawn through `xf`, no
+/// offsets) with `stroke`.
+fn first_line_x_beside_stroked(
+    path: designcraft_geom::PathData,
+    shape: designcraft_doc::Shape,
+    stroke: designcraft_doc::Stroke,
+    xf: designcraft_geom::Affine,
+    mode: WrapMode,
+) -> f64 {
+    let (mut d, sid, _) = doc_with(&[LOREM; 2].join(" "), Rect::new(0.0, 0.0, 300.0, 800.0), ParaAttrs::default());
+    let lid = d.default_layer();
+    let mut it = designcraft_doc::Item::new(ItemId(d.alloc()), lid, shape, path);
+    it.xf = xf;
+    it.wrap.mode = mode;
+    it.wrap.side = WrapSide::RightSide;
+    it.wrap.offsets = [0.0; 4];
+    it.stroke = stroke;
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[0].x0
+}
+
+#[test]
+fn an_arrowhead_does_not_push_wrapped_text_beyond_the_stroke() {
+    use designcraft_doc::{Arrowhead, Stroke};
+    let stroke = |end| Stroke { swatch: "Black".into(), weight: 2.0, end, ..Default::default() };
+    // A vertical line at x = 120, 60 pt long, as the text's right-hand neighbour is the line's one side.
+    let line = || designcraft_geom::shapes::line(designcraft_geom::Point::new(120.0, 0.0), designcraft_geom::Point::new(120.0, 60.0));
+    for mode in [WrapMode::BoundingBox, WrapMode::Contour] {
+        let beside =
+            |end| first_line_x_beside_stroked(line(), designcraft_doc::Shape::GraphicLine, stroke(end), designcraft_geom::Affine::IDENTITY, mode);
+        let (plain, arrowed) = (beside(Arrowhead::None), beside(Arrowhead::Triangle));
+        assert!(near(plain, arrowed), "{mode:?}: {plain} without an arrowhead, {arrowed} with one");
+    }
+}
+
+#[test]
+fn an_absurd_stroke_weight_does_not_drop_a_bounding_box_wrap() {
+    use designcraft_doc::{Stroke, StrokeAlign};
+    // An outside stroke of the largest weight drawn twice as large: its reach on the spread is
+    // beyond a number, and the wrap goes on without it, as a contour wrap does.
+    let stroke = Stroke { swatch: "Black".into(), weight: f64::MAX, align: StrokeAlign::Outside, ..Default::default() };
+    let xf = designcraft_geom::Affine::scale(2.0);
+    let rect = || designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 60.0, 30.0));
+    let bbox = first_line_x_beside_stroked(rect(), designcraft_doc::Shape::Rectangle, stroke.clone(), xf, WrapMode::BoundingBox);
+    let contour = first_line_x_beside_stroked(rect(), designcraft_doc::Shape::Rectangle, stroke, xf, WrapMode::Contour);
+    assert!(near(bbox, 120.0), "bounding box: {bbox}");
+    assert!(near(contour, bbox), "contour {contour} against bounding box {bbox}");
+}
+
 /// Where the first line starts beside a wrap object (rectangle `path`, drawn through `xf`, with a
 /// 4 pt centred stroke and no offsets) in a text frame drawn through `frame_xf`, in the frame's own
 /// units.

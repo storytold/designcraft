@@ -383,7 +383,7 @@ impl Exclusion {
 }
 
 /// An object outline for contour wrap: closed polylines in the frame's inner space and the
-/// distance text keeps from them.
+/// distance text keeps from them: the wrap offset plus the reach of the object's stroke.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Contour {
     pub rings: Vec<Vec<Point>>,
@@ -398,7 +398,9 @@ pub struct Contour {
     pub offset: f64,
     /// How much further text keeps from the outline along x and along y: the reach of the object's
     /// stroke, which a transform that scales one axis more than the other stretches the same way
-    /// ([`Contour::with_reach`]). Added to the offset on each axis.
+    /// ([`Contour::with_reach`]). Added to the offset on each axis. [`Contour::transformed`] maps
+    /// it as a box, which is exact only for a transform that keeps the axes (scales, flips and
+    /// quarter turns).
     pub reach: [f64; 2],
 }
 
@@ -418,6 +420,12 @@ impl Region<'_> {
     fn fills(self, winding: i32) -> bool {
         if self.even_odd { winding % 2 != 0 } else { winding != 0 }
     }
+}
+
+/// A stroke's reach as the wrap uses it: never negative, and none when it is not a finite number
+/// (an absurd stroke weight), so the wrap goes on without the stroke instead of vanishing.
+fn finite_reach(r: f64) -> f64 {
+    if r.is_finite() { r.max(0.0) } else { 0.0 }
 }
 
 /// Points a contour outline may have; a larger outline wraps around its bounding box.
@@ -443,7 +451,7 @@ impl Contour {
 
     /// This outline with text kept `reach` further from it along x and along y.
     fn with_reach(self, reach: [f64; 2]) -> Contour {
-        Contour { reach: reach.map(|r| if r.is_finite() { r.max(0.0) } else { 0.0 }), ..self }
+        Contour { reach: reach.map(finite_reach), ..self }
     }
 
     /// The distance text keeps from the outline along x and along y.
@@ -478,7 +486,9 @@ impl Contour {
             graphic_clip: map(self.graphic_clip),
             graphic_clip_even_odd: self.graphic_clip_even_odd,
             offset: self.offset,
-            // The box the reach spans, mapped by `a` (the offset has always stayed as it was).
+            // The box the reach spans, mapped by `a` (the offset has always stayed as it was). The
+            // reach is a disk's extent, so this is exact for a transform that keeps the axes
+            // (scales, flips, quarter turns) and overstates it under any other rotation.
             reach: {
                 let [xa, xb, xc, xd, ..] = a.as_coeffs();
                 [xa.abs() * self.reach[0] + xc.abs() * self.reach[1], xb.abs() * self.reach[0] + xd.abs() * self.reach[1]]
@@ -504,9 +514,10 @@ impl Contour {
         r.inflate(ox, oy)
     }
 
-    /// Horizontal extent of the outline (offset included) within the band `y0..y1`: the band is
-    /// widened by the offset, the outline's x-range there is limited to the clip's x-range there,
-    /// then widened by the offset too.
+    /// Horizontal extent of the outline (offset and stroke reach included) within the band
+    /// `y0..y1`: the band is widened by the distance text keeps off ([`Contour::keep_off`], along
+    /// y), the outline's x-range there is limited to the clip's x-range there, then widened by
+    /// that distance along x too.
     fn band_extent(&self, y0: f64, y1: f64) -> Option<(f64, f64)> {
         let (ox, oy) = self.keep_off();
         let (y0, y1) = (y0 - oy, y1 + oy);
@@ -923,7 +934,8 @@ fn wrap_exclusion(
     // How far the stroke reaches on the spread along x and along y: the extent of the transformed
     // disk the stroke's round reach sweeps.
     let [xa, xb, xc, xd, ..] = xf.as_coeffs();
-    let (reach_x, reach_y) = (outset * xa.hypot(xc), outset * xb.hypot(xd));
+    // A reach that is not finite (an absurd stroke weight) counts as none, as for a contour.
+    let (reach_x, reach_y) = (finite_reach(outset * xa.hypot(xc)), finite_reach(outset * xb.hypot(xd)));
     let r = Rect::new(b.x0 - o[1] - reach_x, b.y0 - o[0] - reach_y, b.x1 + o[3] + reach_x, b.y1 + o[2] + reach_y);
     let side = match wrap.side {
         WrapSide::TowardsSpine if left_page => WrapSide::RightSide,
