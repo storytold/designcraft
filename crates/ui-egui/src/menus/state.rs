@@ -190,16 +190,16 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
         "view.togglePresentation" => app.ui.screen_mode == crate::ScreenMode::Presentation,
         "window.brightness" => params.get("brightness").and_then(Value::as_str) == Some(app.ui.brightness.id()),
         "window.theme" => {
-            let look = app.appearance.look();
-            let shows = params.get("theme").and_then(Value::as_str) == Some(look.theme.as_str());
-            match params.get("mode").and_then(Value::as_str) {
-                // An Appearance row: the theme shown in the mode shown, while a mode is chosen (Sync with System is
-                // the checked row while the system's is).
-                Some(mode) => {
-                    let system = app.appearance.selection().is_some_and(|sel| sel.mode == craft_theme::ModeChoice::System);
-                    shows && !system && (mode == "dark") == (look.mode == craft_theme::Mode::Dark)
+            let theme = params.get("theme").and_then(Value::as_str);
+            match params.get("slot").and_then(Value::as_str) {
+                // An Appearance row: the theme its mode's slot holds, whichever mode shows.
+                Some(slot @ ("light" | "dark")) => {
+                    // Unchecked until the first sync, so a native menu built before it makes the row checkable.
+                    let Some(selection) = app.appearance.selection() else { return Some(false) };
+                    let pair = &selection.theme;
+                    theme == Some(if slot == "dark" { pair.dark.as_str() } else { pair.light.as_str() })
                 }
-                None => shows,
+                _ => theme == Some(app.appearance.look().theme.as_str()),
             }
         }
         // The Appearance menu's mode toggle is a plain row.

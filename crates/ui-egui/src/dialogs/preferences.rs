@@ -419,8 +419,8 @@ fn general(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     group(ui, &tr("Page Numbering"), |ui| check(ui, d, "absolutePageNumbers", &tr("Absolute Numbering (instead of Section Numbering)")));
 }
 
-/// Interface: the Appearance page over the suite's themes (a pick shows at once; OK keeps it, Cancel goes back to what
-/// Preferences opened with), then the Tools panel's columns.
+/// Interface: the suite's Appearance group (a pick shows at once; OK keeps it, Cancel goes back to what Preferences
+/// opened with), then the Tools panel's columns.
 fn interface(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
@@ -438,41 +438,23 @@ fn interface(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     });
 }
 
-/// The Appearance page. Its picks go into the appearance draft ([`crate::appearance::Draft`]), which the app shows at
-/// once; OK writes it and Cancel drops it.
+/// The suite's Appearance group. Its edits go into the appearance draft ([`AppearanceDraft`](craft_theme_store::AppearanceDraft)),
+/// which the app shows at once; OK writes it and Cancel drops it. Import Theme…, Remove… and favourites change the
+/// suite's library at once.
 fn appearance(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
-    use craft_theme::ThemeId;
     use craft_theme::variant::Tone;
-    use craft_theme_store::ui::AppearancePage;
+    use craft_ui::patterns::preferences::appearance::AppearanceGroup;
     use craft_ui_widgets::notices::{Notice, NoticeAction, NoticeLayout};
     let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
-    app.appearance.draft_mut(&app.ui.theme);
 
-    // Whose choice the page edits: the suite's, or DesignCraft's alone.
-    let own = app.appearance.own_on(&app.ui.theme);
-    let label = tr("Use a different theme in DesignCraft");
-    let out = Checkbox::new(Bind::given(own)).label(label).id_salt("preferences_theme_own").show(ui);
-    if let Some(on) = edited(out.events, own) {
-        app.appearance.set_draft_own(on, &app.ui.theme);
+    let view = app.appearance.view(&app.ui.theme);
+    let out = AppearanceGroup::new(&view, Bind::bound(app.appearance.draft_mut())).show(ui);
+    if out.changed {
+        app.appearance.draft_changed();
         d.fields.remove("status");
     }
-
-    let view = app.appearance.page_view(&app.ui.theme);
-    let favorites: Vec<ThemeId> = app.ui.theme.favorite_themes.iter().filter_map(|id| ThemeId::parse(id).ok()).collect();
-    // Unknown OS answer previews as the other mode does at start (dark), which is what Auto resolves to then.
-    let system_dark = craft_ui_widgets::runtime::env::system_appearance(ui.ctx()).appearance.mode != Some(craft_theme::Mode::Light);
-    let mut change = craft_theme_store::SelectionChange::default();
-    let page =
-        AppearancePage::new(&view, Bind::bound(&mut change)).favorites(&favorites).size(false).text_size(false).system_dark(system_dark).show(ui);
-    app.appearance.edit_draft(change, &app.ui.theme);
-    if let Some(id) = page.favorite_toggled {
-        let saved = &mut app.ui.theme.favorite_themes;
-        match saved.iter().position(|f| f == id.as_str()) {
-            Some(at) => {
-                saved.remove(at);
-            }
-            None => saved.push(id.as_str().to_owned()),
-        }
+    if let Some(action) = out.action {
+        app.appearance.run(action);
     }
 
     // The suite's own news, under the rows.
@@ -767,6 +749,9 @@ mod tests {
 
     /// Chooses `option` in the select named `label`: opens it, then clicks the listed entry.
     fn pick(h: &mut Window, label: &str, option: &str) {
+        // A page taller than the window scrolls the select into view first.
+        h.get_by_role_and_label(Role::ComboBox, label).scroll_to_me();
+        steps(h, 2);
         click(h, Role::ComboBox, label);
         let at = h.query_all_by_label(option).last().unwrap_or_else(|| panic!("{option} is listed")).rect().center();
         click_at(h, at);
@@ -829,27 +814,28 @@ mod tests {
         assert_eq!(h.state().session.prefs.scale_strokes, !before);
     }
 
-    /// Picks the theme chip named `name` in the Dark Theme row (the last such chip: the Light Theme row comes first).
-    fn pick_dark_chip(h: &mut Window, name: &str) {
-        let at = h.query_all_by_role_and_label(Role::RadioButton, name).last().unwrap_or_else(|| panic!("no chip named {name}")).rect().center();
+    /// Picks the theme named `name` in the Appearance group's theme list.
+    fn pick_theme(h: &mut Window, name: &str) {
+        let at = h.query_all_by_label(name).last().unwrap_or_else(|| panic!("no theme row named {name}")).rect().center();
         click_at(h, at);
     }
 
-    /// The Appearance page: a chip pick shows its theme at once without a suite write, Cancel goes back, OK writes
-    /// one suite change; with "Use a different theme in DesignCraft" on, OK keeps the pick for DesignCraft alone.
+    /// The Appearance group: a theme pick shows at once without a suite write, Cancel goes back; OK writes
+    /// DesignCraft's own choice (Apply to starts on DesignCraft), or the suite's with All Apps.
     #[test]
-    fn an_appearance_pick_shows_at_once_cancel_goes_back_and_ok_writes_the_suite_or_the_app_choice_with_the_tools_columns() {
+    fn an_appearance_pick_shows_at_once_cancel_goes_back_and_ok_writes_the_app_or_the_suite_choice_with_the_tools_columns() {
+        use craft_theme_store::Scope;
         let mut h = open(with_preferences("interface"));
-        for label in ["Appearance", "Use a different theme in DesignCraft", "Panels", "Tools Panel:"] {
+        for label in ["Appearance", "Apply to", "All Apps", "Panels", "Tools Panel:"] {
             assert!(shows(&h, label), "{label}");
         }
         steps(&mut h, 3);
         let opened = h.state().appearance.look().theme.clone();
-        let suite = h.state().appearance.client().accepted().suite.clone();
+        let accepted = h.state().appearance.client().accepted().clone();
         let name = if opened.as_str() == "craft.graphite" { "Pro" } else { "Graphite" };
-        pick_dark_chip(&mut h, name);
+        pick_theme(&mut h, name);
         assert_ne!(h.state().appearance.look().theme, opened, "a pick shows at once");
-        assert_eq!(h.state().appearance.client().accepted().suite, suite, "nothing reaches the suite before OK");
+        assert_eq!(h.state().appearance.client().accepted().suite, accepted.suite, "nothing reaches the suite before OK");
         click(&mut h, Role::Button, "Cancel");
         assert!(h.state().ui.dialog.is_none());
         steps(&mut h, 2);
@@ -857,21 +843,23 @@ mod tests {
 
         let mut h = open(with_preferences("interface"));
         steps(&mut h, 3);
-        pick_dark_chip(&mut h, name);
+        pick_theme(&mut h, name);
         pick(&mut h, "Tools Panel:", "Double Column");
         click(&mut h, Role::Button, "OK");
         assert!(h.state().ui.dialog.is_none());
-        assert_ne!(h.state().appearance.client().accepted().suite, suite, "OK writes the pick to the suite");
+        let app = Scope::App(crate::appearance::designcraft());
+        assert_eq!(h.state().appearance.client().accepted().suite, accepted.suite, "for DesignCraft the suite is unchanged");
+        assert_ne!(h.state().appearance.client().accepted().entry(&app), accepted.entry(&app), "OK writes DesignCraft's own choice");
         assert!(h.state().ui.tools_double_column);
 
         let mut h = open(with_preferences("interface"));
         steps(&mut h, 3);
         let suite = h.state().appearance.client().accepted().suite.clone();
-        click(&mut h, Role::CheckBox, "Use a different theme in DesignCraft");
-        pick_dark_chip(&mut h, name);
+        let at = h.query_all_by_label("All Apps").last().expect("Apply to › All Apps").rect().center();
+        click_at(&mut h, at);
+        pick_theme(&mut h, name);
         click(&mut h, Role::Button, "OK");
-        assert_eq!(h.state().appearance.client().accepted().suite, suite, "with the switch on the suite is unchanged");
-        assert!(h.state().ui.theme.app_theme.is_some(), "DesignCraft keeps the pick");
+        assert_ne!(h.state().appearance.client().accepted().suite, suite, "with All Apps OK writes the suite's choice");
     }
 
     #[test]

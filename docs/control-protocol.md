@@ -105,19 +105,20 @@ has a draft or a Cancel.
 |---|---|---|
 | `window.theme` | `{theme, slot?: light\|dark\|both, mode?: light\|dark\|system, scope?: suite\|app}` | Picks theme `theme` (an id from `window.appearance`'s `themes`). Without `slot`, a theme with both variants goes in both slots and a single-variant theme in its own, and the mode (in the same scope) switches to that variant when the other one shows, so the pick shows. `mode` sets the mode in the same pick: an Appearance menu row is `{theme, slot: "dark", mode: "dark"}` (or light). A slot the theme has no variant for, an unknown id or a library theme that can't be loaded is an error that names it, and nothing changes |
 | `window.appearanceMode` | `{mode: light\|dark\|system\|next, scope?}` | The mode. `next` is the other of light and dark from the mode shown (Appearance › Next Mode) |
-| `window.contrast` | `{contrast: standard\|high\|system\|toggle}` | The contrast, always for the suite: `scope: "app"` is an error. `toggle` sets high, or standard while high is chosen |
-| `window.motion` | `{motion: full\|reduced\|system}` | Motion, always for the suite: `scope: "app"` is an error |
-| `window.appearance` | — | `{suite, app, applies, shown, notices, conflict, themes}`: the suite's choice with defaults filled in (`themeLight`, `themeDark`, `mode`, `contrast`, `motion`); DesignCraft's own choice (`themeLight`, `themeDark`, `mode`, each null when not set) or null; `applies` (`app` while DesignCraft has its own choice); what shows (`theme`, `name`, `mode`, `contrast`, `motion`); `notices` (`unknownTheme`, `onlyVariant`, `systemSilent`: why the theme or mode shown differs from the choice); `conflict` (another Craft app's choice blocked the last change); `themes` (`id`, `name`, `variants`, `source: builtin\|library`) |
+| `window.contrast` | `{contrast: standard\|high\|system\|toggle, scope?}` | The contrast (scope as below). `toggle` sets high, or standard while high is chosen |
+| `window.motion` | `{motion: full\|reduced\|system, scope?}` | Motion (scope as below) |
+| `window.appearance` | — | `{suite, app, applies, shown, notices, conflict, themes}`: the suite's choice with defaults filled in (`themeLight`, `themeDark`, `mode`, `contrast`, `motion`); DesignCraft's own choice (`themeLight`, `themeDark`, `mode`, `contrast`, `motion`, each null when not set) or null; `applies` (`app` while DesignCraft has its own choice); what shows (`theme`, `name`, `mode`, `contrast`, `motion`); `notices` (`unknownTheme`, `onlyVariant`, `systemSilent`: why the theme or mode shown differs from the choice); `conflict` (another Craft app's choice blocked the last change); `favorites` (the suite's favourite theme ids, shared by every Craft app); `themes` (`id`, `name`, `variants`, `source: builtin\|library`) |
 | `window.appearanceApplyMine` | — | Sends the change another app's choice blocked again, as Preferences' Apply Mine does; an error when nothing was blocked |
-| `window.brightness` | `{brightness: dark\|mediumDark\|mediumLight\|light\|highContrast, scope?}` | The earlier interface levels: each picks its theme and mode, and the suite's contrast (with `scope: "app"`, contrast is written only when the level needs another one than shows). An unknown level is an error |
+| `window.brightness` | `{brightness: dark\|mediumDark\|mediumLight\|light\|highContrast, scope?}` | The earlier interface levels: each picks its theme, mode and contrast. An unknown level is an error |
 
-`scope: "suite"` changes every Craft app that follows the suite. `scope: "app"` changes DesignCraft alone: its own
-theme and mode lie over the suite's, and a field it doesn't set follows the suite. Without `scope`, `window.theme`,
+`scope: "suite"` changes every Craft app that follows the suite, and clears the fields it sets from every app's own
+choice. `scope: "app"` changes DesignCraft alone: its own choice is its entry in the suite's selection, its fields lie
+over the suite's, and a field it doesn't set follows the suite. Without `scope`, `window.theme`,
 `window.appearanceMode` and `window.brightness` change DesignCraft's own choice while it has one (`window.appearance`
-reports `applies: "app"`, Preferences' "Use a different theme in DesignCraft" is on), so a pick always shows; else the
-suite's. The Window menu and `ui.set` follow the same rule.
-`window.theme {theme: null, scope: "app"}` turns DesignCraft's own choice off again, so it follows the suite.
-Contrast and motion have no app scope.
+reports `applies: "app"`), so a pick always shows; else the suite's. `window.contrast` and `window.motion` change
+DesignCraft's own field while it sets one, else the suite's. `ui.set` follows the same rule. The Appearance menu's rows always change DesignCraft's own choice
+(`scope: "app"`); Preferences' Appearance group chooses with its Apply to row.
+`window.theme {theme: null, scope: "app"}` clears DesignCraft's own choice, so it follows the suite in every field.
 
 ## Shared panel docking
 

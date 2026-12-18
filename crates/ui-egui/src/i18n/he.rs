@@ -1026,6 +1026,8 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("System default", "ברירת מחדל של המערכת"),
     ("Sync with System", "סנכרון עם המערכת"),
     ("Next Mode", "המצב הבא"),
+    ("Light Theme", "ערכת נושא בהירה"),
+    ("Dark Theme", "ערכת נושא כהה"),
     ("Table Dimensions", "ממדי טבלה"),
     ("Text Display Options", "אפשרויות תצוגת טקסט"),
     ("The fill isn't a gradient.", "המילוי אינו מעבר צבע."),

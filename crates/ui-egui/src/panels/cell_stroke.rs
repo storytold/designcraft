@@ -424,7 +424,7 @@ pub(crate) mod framework {
                 paper: Stateful::new(StyleColor(paper.fill)),
                 // A chosen line is the saturated accent of a check mark; a line not chosen is faint ink, so the two tell
                 // apart at a glance on the dark cells as on light ones.
-                on: look(cx.color(colors.accent.solid)),
+                on: look(cx.color(colors.accent.indicator)),
                 off: look(cx.color(colors.text.faint)),
             }
         }
