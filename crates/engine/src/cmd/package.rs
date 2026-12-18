@@ -393,8 +393,11 @@ fn write_links(
         out.assets.insert(id, Arc::new(na));
         written.push(path);
     }
-    if metadata_changed && super::captions::has_live(&out) {
-        super::captions::refresh_live(&mut out);
+    if metadata_changed && super::captions::has_live(&out) && super::captions::refresh_live(&mut out) {
+        let todo = crate::autosize::candidates(&out, Some(d));
+        if !todo.is_empty() {
+            crate::autosize::fit(&mut out, todo);
+        }
     }
     Ok((out, written, warnings))
 }
@@ -516,8 +519,8 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Fallback fonts: the faces that draw characters the named fonts lack.
     let mut drawn = Vec::new();
-    for sid in d.stories.keys() {
-        drawn_faces(&s.cache.get(&d, *sid, None), 0, &mut drawn);
+    for sid in packed.stories.keys() {
+        drawn_faces(&s.cache.get(&packed, *sid, None), 0, &mut drawn);
     }
     drawn.retain(|f| !named.contains(&f.id()));
     drawn.sort_by(|a, b| (&a.family, &a.style).cmp(&(&b.family, &b.style)));

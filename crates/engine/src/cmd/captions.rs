@@ -52,6 +52,12 @@ fn variable(d: &Document, it: &Item, xf: designcraft_geom::Affine, name: &str) -
     }
 }
 
+/// Drop DesignCraft's private-use story marker range (`U+E000..=U+E1FF`) at the story boundary so
+/// external image metadata cannot inject page numbers or document text variables.
+fn strip_story_markers(s: String) -> String {
+    if s.chars().any(|c| ('\u{E000}'..='\u{E1FF}').contains(&c)) { s.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect() } else { s }
+}
+
 pub(crate) fn fill(d: &Document, it: &Item, xf: designcraft_geom::Affine, template: &str) -> String {
     let mut out = String::new();
     let mut rest = template;
@@ -59,7 +65,7 @@ pub(crate) fn fill(d: &Document, it: &Item, xf: designcraft_geom::Affine, templa
         out.push_str(&rest[..i]);
         match rest[i..].find('}') {
             Some(j) => {
-                out.push_str(&variable(d, it, xf, &rest[i + 1..i + j]));
+                out.push_str(&strip_story_markers(variable(d, it, xf, &rest[i + 1..i + j])));
                 rest = &rest[i + j + 1..];
             }
             None => {
@@ -431,7 +437,8 @@ mod tests {
         let img_path = dir.join("photo.png");
 
         let v1 = png_with_xmp(Some(&xmp_packet("Dawn", "First Light", "Alice", "Early shot", "© Alice", "2026-05-01T06:00:00", &[])));
-        let v2 = png_with_xmp(Some(&xmp_packet("Noon", "High Sun", "Bob", "Updated shot", "© Bob", "2026-05-02T12:00:00", &[])));
+        let long_copyright = "© Bob — Extended attribution text long enough to wrap onto multiple lines inside the caption frame";
+        let v2 = png_with_xmp(Some(&xmp_packet("Noon", "High Sun", "Bob", "Updated shot", long_copyright, "2026-05-02T12:00:00", &[])));
         std::fs::write(&img_path, &v1).unwrap();
 
         let mut s = Session::new();
@@ -439,13 +446,18 @@ mod tests {
         let placed = s.execute("file.place", &json!({"path": img_path.to_string_lossy(), "x": 72, "y": 72})).unwrap();
         let id = placed["id"].as_u64().unwrap();
         let aid = placed["asset"].as_u64().unwrap();
-        let live = s.execute("object.caption", &json!({"ids": [id], "text": "{creator} ({copyright})", "live": true})).unwrap();
+        let live = s.execute("object.caption", &json!({"ids": [id], "text": "{creator} ({copyright})", "live": true, "height": 18})).unwrap();
         let live_id = designcraft_doc::ItemId(live["ids"][0].as_u64().unwrap());
+        s.execute("object.textFrameOptions", &json!({"ids": [live_id.0], "autoSize": "heightOnly"})).unwrap();
         let live_text = |s: &Session| {
             let d = &s.doc().unwrap().doc;
             d.stories[&d.item(live_id).unwrap().text_frame().unwrap().story].text.clone()
         };
+        let live_height = |s: &Session| s.doc().unwrap().doc.item(live_id).unwrap().bounds().height();
+        let orig_height = live_height(&s);
         assert_eq!(live_text(&s), "Alice (© Alice)");
+
+        let expected_v2 = format!("Bob ({long_copyright})");
 
         // Modify the linked image on disk without calling links.update.
         std::fs::write(&img_path, &v2).unwrap();
@@ -453,7 +465,7 @@ mod tests {
         // HTML export uses the modified bytes and pairs them with refreshed live captions,
         // without mutating the open document.
         let html = s.execute("file.exportHtml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
-        assert!(html.contains("Bob (© Bob)") && !html.contains("Alice (© Alice)"), "{html}");
+        assert!(html.contains(&expected_v2) && !html.contains("Alice (© Alice)"), "{html}");
         assert_eq!(live_text(&s), "Alice (© Alice)");
 
         // Reflowable EPUB export also pairs the modified image with refreshed live captions.
@@ -462,9 +474,34 @@ mod tests {
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(epub_bytes)).unwrap();
         let mut xhtml = String::new();
         std::io::Read::read_to_string(&mut zip.by_name("OEBPS/content.xhtml").unwrap(), &mut xhtml).unwrap();
-        assert!(xhtml.contains("Bob (© Bob)") && !xhtml.contains("Alice (© Alice)"), "{xhtml}");
+        assert!(xhtml.contains(&expected_v2) && !xhtml.contains("Alice (© Alice)"), "{xhtml}");
 
-        // Package writes the modified image alongside refreshed metadata and live captions.
+        // Rasterized live captions in EPUB render the refreshed caption pixels, not the stale ones.
+        std::fs::write(&img_path, &v1).unwrap();
+        s.execute("object.exportOptions", &json!({"ids": [live_id.0], "rasterize": true})).unwrap();
+        let epub_r1 = crate::cmd::file::base64_decode(s.execute("file.exportEpub", &json!({})).unwrap()["base64"].as_str().unwrap());
+        std::fs::write(&img_path, &v2).unwrap();
+        let epub_r2 = crate::cmd::file::base64_decode(s.execute("file.exportEpub", &json!({})).unwrap()["base64"].as_str().unwrap());
+        s.execute("edit.undo", &json!({})).unwrap();
+        let caption_png = |bytes: Vec<u8>, photo: &[u8]| -> Vec<u8> {
+            let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+            (0..z.len())
+                .find_map(|i| {
+                    let mut f = z.by_index(i).ok()?;
+                    let name = f.name().ok()?;
+                    if name.starts_with("OEBPS/images/") && name.ends_with(".png") {
+                        let mut buf = Vec::new();
+                        std::io::Read::read_to_end(&mut f, &mut buf).ok()?;
+                        (buf != photo).then_some(buf)
+                    } else {
+                        None
+                    }
+                })
+                .expect("rasterized caption PNG")
+        };
+        assert_ne!(caption_png(epub_r1, &v1), caption_png(epub_r2, &v2), "rasterized caption reflects modified link");
+
+        // Package writes the modified image alongside refreshed metadata, live captions, and auto-sized height.
         let pkg_dir = dir.join("pkg");
         let pkg = s.execute("file.package", &json!({"dir": pkg_dir.to_string_lossy(), "idml": false, "pdf": false})).unwrap();
         let pkg_doc_path = pkg["files"][0].as_str().unwrap();
@@ -473,8 +510,9 @@ mod tests {
         let pkg_links = pkg_session.execute("links.list", &json!({})).unwrap();
         let pkg_row = pkg_links.as_array().unwrap().iter().find(|r| r["asset"] == aid).unwrap();
         assert_eq!(pkg_row["metadata"]["creator"], "Bob");
-        assert_eq!(pkg_row["metadata"]["copyright"], "© Bob");
-        assert_eq!(live_text(&pkg_session), "Bob (© Bob)");
+        assert_eq!(pkg_row["metadata"]["copyright"], long_copyright);
+        assert_eq!(live_text(&pkg_session), expected_v2);
+        assert!(live_height(&pkg_session) > orig_height, "packaged heightOnly caption grew for longer metadata");
 
         // Copy Link(s) To refreshes metadata and live captions on the open document too.
         let copy_dir = dir.join("copies");
@@ -482,9 +520,30 @@ mod tests {
         let copied_links = s.execute("links.list", &json!({})).unwrap();
         let copied_row = copied_links.as_array().unwrap().iter().find(|r| r["asset"] == aid).unwrap();
         assert_eq!(copied_row["metadata"]["creator"], "Bob");
-        assert_eq!(copied_row["metadata"]["copyright"], "© Bob");
-        assert_eq!(live_text(&s), "Bob (© Bob)");
+        assert_eq!(copied_row["metadata"]["copyright"], long_copyright);
+        assert_eq!(live_text(&s), expected_v2);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn metadata_captions_strip_reserved_story_markers() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"title": "SecretDocTitle"})).unwrap();
+        let tainted_creator = "Ada\u{E100}\u{E000}Lovelace";
+        let xmp = xmp_packet("Title", "Headline", tainted_creator, "Desc", "Rights", "2026-05-01T00:00:00", &[]);
+        let img = png_with_xmp(Some(&xmp));
+        let placed = s.execute("file.place", &json!({"name": "tainted.png", "base64": crate::cmd::base64_encode(&img)})).unwrap();
+        let id = placed["id"].as_u64().unwrap();
+
+        // Metadata values strip U+E000..=U+E1FF markers, while intentional template markers stay intact.
+        let cap = s.execute("object.caption", &json!({"ids": [id], "text": "By {creator} (\u{E100})", "live": true})).unwrap();
+        let cap_id = designcraft_doc::ItemId(cap["ids"][0].as_u64().unwrap());
+        let story_id = s.doc().unwrap().doc.item(cap_id).unwrap().text_frame().unwrap().story;
+        assert_eq!(s.doc().unwrap().doc.stories[&story_id].text, "By AdaLovelace (\u{E100})");
+
+        let html = s.execute("file.exportHtml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(html.contains("By AdaLovelace ("), "{html}");
+        assert!(!html.contains("AdaSecretDocTitle"), "metadata must not expand document text variables: {html}");
     }
 }

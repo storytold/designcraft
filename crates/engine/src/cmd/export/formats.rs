@@ -148,8 +148,11 @@ fn eps_previews(d: &designcraft_doc::Document) -> (Cow<'_, designcraft_doc::Docu
             a.data = designcraft_doc::AssetData::embedded(data);
         }
     }
-    if metadata_changed && crate::cmd::captions::has_live(&out) {
-        crate::cmd::captions::refresh_live(out.to_mut());
+    if metadata_changed && crate::cmd::captions::has_live(&out) && crate::cmd::captions::refresh_live(out.to_mut()) {
+        let todo = crate::autosize::candidates(&out, Some(d));
+        if !todo.is_empty() {
+            crate::autosize::fit(out.to_mut(), todo);
+        }
     }
     (out, warnings)
 }
@@ -345,9 +348,6 @@ pub(crate) fn epub_split_param(id: &str, doc: &designcraft_doc::Document, v: &Va
 pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
     let split = p.get("split").map(|v| epub_split_param("file.exportEpub", &st.doc, v)).transpose()?;
-    // Object Export Options › Rasterize: those objects go in as images.
-    let (raster, _) = rasterize_where(&st.doc, &s.cache, 144.0, false, |it| it.export_options.rasterize && !threaded(&st.doc, it));
-    let epub_doc: &designcraft_doc::Document = raster.as_ref().unwrap_or(&st.doc);
     let fixed = p.get("fixedLayout").and_then(Value::as_bool).unwrap_or(false);
     let want_cover = p.get("cover").and_then(Value::as_bool).unwrap_or(false);
     let mut rr = designcraft_render::Renderer::new();
@@ -408,9 +408,12 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
             None => Ok(serde_json::json!({"base64": crate::cmd::base64_encode(&bytes), "bytes": bytes.len(), "pages": pages.len()})),
         };
     }
-    let paged = with_xref_pages(epub_doc, &st.doc, &s.cache);
-    let (epub_doc, eps_warnings) = eps_previews(&paged);
+    let (prepped, eps_warnings) = eps_previews(&st.doc);
     warnings.extend(eps_warnings);
+    // Object Export Options › Rasterize: those objects go in as images (after live captions refresh).
+    let (raster, _) = rasterize_where(&prepped, &s.cache, 144.0, false, |it| it.export_options.rasterize && !threaded(&prepped, it));
+    let epub_doc: &designcraft_doc::Document = raster.as_ref().unwrap_or(prepped.as_ref());
+    let epub_doc = with_xref_pages(epub_doc, &prepped, &s.cache);
     let bytes = designcraft_epub::export_epub(&epub_doc, &opts).map_err(|e| crate::EngineError::Other(e.to_string()))?;
     warnings.extend(
         designcraft_epub::images_without_alt(&epub_doc)
