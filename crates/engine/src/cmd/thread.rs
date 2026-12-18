@@ -1,8 +1,11 @@
 //! Threading text frames: thread a frame after another (their stories merge), break a thread,
 //! take a frame out of its thread. The Selection tool's loaded text cursor runs these.
 
-use designcraft_doc::{Document, ItemId, ParaFormat, Selection, StoryId};
-use designcraft_geom::Rect;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use designcraft_doc::{ColumnsKind, Content, Document, Item, ItemId, ItemLoc, ParaFormat, Selection, Shape, StoryId, TextDirection, TextFrame};
+use designcraft_geom::{Rect, shapes};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, bool_or, cmd, has_doc, id_param, rect_param, spread_param, str_param};
@@ -39,6 +42,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{frame?} — takes `frame` (default: the selected text frame) out of its thread: the frames before and after it join up and keep the text, `frame` stays empty",
             has_doc,
             remove_from_thread
+        ),
+        cmd!(
+            "object.splitColumns",
+            "Split Text Frame into Columns",
+            ["Object"],
+            None,
+            "{id? | ids?} — splits each multi-column text frame into threaded single-column text frames, one per column (default: the selected text frames, or the frames holding the text caret or selection) → {frames, created}",
+            can_split_columns,
+            split_columns
         ),
     ]
 }
@@ -143,6 +155,270 @@ fn remove_from_thread(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, _| {
         d.remove_from_thread(frame)?;
         Ok(json!({}))
+    })
+}
+
+fn can_split_columns(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    let st = s.doc().map_err(|e| e.to_string())?;
+    let ids = super::text_frame_options_frames(s);
+    if ids.is_empty() {
+        return Err(super::NOTHING_SELECTED.into());
+    }
+    if ids.iter().any(|&id| plan_split_frame(&st.doc, id).is_ok()) { Ok(()) } else { Err(super::CANT_SPLIT_COLUMNS_SELECTION.into()) }
+}
+
+/// Reason a candidate item was not split: `Skip` for items that aren't multi-column text frames
+/// (ignored when mixed with splittable frames in a selection), `Refuse` for multi-column frames
+/// that cannot be edited or split.
+enum SplitRejection {
+    Skip(String),
+    Refuse(String),
+}
+
+/// Validates `id` and computes its single-column inner-space rects in reading (thread) order.
+fn plan_split_frame(d: &Document, id: ItemId) -> std::result::Result<Vec<Rect>, SplitRejection> {
+    let Some(loc) = d.find(id) else {
+        return match d.anchored_item(id) {
+            Some(it) if it.text_frame().is_some_and(|tf| tf.options.path.is_none() && tf.options.columns > 1) => {
+                Err(SplitRejection::Refuse(format!("cannot split anchored text frame {id}")))
+            }
+            Some(_) => Err(SplitRejection::Skip(format!("cannot split anchored object {id}"))),
+            None => Err(SplitRejection::Refuse(format!("no object with id {id}"))),
+        };
+    };
+    let Some(item) = d.item_at(&loc) else {
+        return Err(SplitRejection::Refuse(format!("no object with id {id}")));
+    };
+    let Some(tf) = item.text_frame() else {
+        return Err(SplitRejection::Skip(format!("{id} is not a text frame")));
+    };
+    if tf.options.path.is_some() {
+        return Err(SplitRejection::Skip(format!("cannot split type on a path ({id})")));
+    }
+    let n = tf.options.columns.clamp(1, designcraft_doc::page::MAX_COLUMNS);
+    if n < 2 {
+        return Err(SplitRejection::Skip(format!("frame {id} has only 1 column")));
+    }
+    if let Some(sp) = d.spread(loc.spread) {
+        let Some(mut cur) = sp.items.get(loc.path[0]) else {
+            return Err(SplitRejection::Refuse(format!("no object with id {id}")));
+        };
+        if d.layer(cur.layer).is_some_and(|l| l.locked) {
+            return Err(SplitRejection::Refuse(format!("{id} is on a locked layer")));
+        }
+        for (depth, &child_idx) in loc.path[1..].iter().enumerate() {
+            if cur.locked {
+                return Err(SplitRejection::Refuse(format!("{id} is inside a locked group")));
+            }
+            // Object states keep one child per state name; inserting sibling frames would corrupt them.
+            if depth + 2 == loc.path.len() && !cur.states.is_empty() {
+                return Err(SplitRejection::Refuse(format!("cannot split a text frame that is an object state ({id})")));
+            }
+            let Some(next) = cur.children().get(child_idx) else {
+                return Err(SplitRejection::Refuse(format!("no object with id {id}")));
+            };
+            cur = next;
+        }
+    }
+    if item.locked || d.layer(item.layer).is_some_and(|l| l.locked) {
+        return Err(SplitRejection::Refuse(format!("{id} is locked or on a locked layer")));
+    }
+    if !item.geometry_is_finite() {
+        return Err(SplitRejection::Refuse(format!("frame {id} has non-finite geometry")));
+    }
+    if !d.story(tf.story).is_some_and(|st| st.frames.contains(&id)) {
+        return Err(SplitRejection::Refuse(format!("frame {id} is missing from its story")));
+    }
+    split_column_rects(d, item, tf).map_err(SplitRejection::Refuse)
+}
+
+/// Inner-space rectangles for each column of `item` in reading (thread) order: left to right for
+/// horizontal LTR, right to left for horizontal RTL, top to bottom for vertical stories.
+fn split_column_rects(d: &Document, item: &Item, tf: &TextFrame) -> std::result::Result<Vec<Rect>, String> {
+    let n = tf.options.columns.clamp(1, designcraft_doc::page::MAX_COLUMNS);
+    let r = item.inner_bounds();
+    if ![r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()) {
+        return Err(format!("frame {} has non-finite bounds", item.id));
+    }
+    let gutter = if tf.options.gutter.is_finite() && tf.options.gutter >= 0.0 { tf.options.gutter } else { 0.0 };
+    let finite_nonneg = |v: f64| if v.is_finite() && v >= 0.0 { v } else { 0.0 };
+    let fixed_width = tf.options.columns_kind == ColumnsKind::FixedWidth && tf.options.column_width.is_finite() && tf.options.column_width > 0.0;
+    let vertical = d.frame_vertical(item);
+    let mut cols = if vertical {
+        let h = if fixed_width {
+            let inset_y = finite_nonneg(tf.options.inset[0]) + finite_nonneg(tf.options.inset[2]);
+            tf.options.column_width + inset_y / f64::from(n)
+        } else {
+            (r.height() - gutter * f64::from(n - 1)) / f64::from(n)
+        };
+        if !h.is_finite() || h <= 0.0 || r.width() <= 0.0 {
+            return Err(format!("frame {} is too short to split its columns", item.id));
+        }
+        (0..n as usize)
+            .map(|i| {
+                let y0 = r.y0 + i as f64 * (h + gutter);
+                Rect::new(r.x0, y0, r.x1, y0 + h)
+            })
+            .collect::<Vec<_>>()
+    } else if fixed_width {
+        let inset_x = finite_nonneg(tf.options.inset[1]) + finite_nonneg(tf.options.inset[3]);
+        let w = tf.options.column_width + inset_x / f64::from(n);
+        if !w.is_finite() || w <= 0.0 || r.height() <= 0.0 {
+            return Err(format!("frame {} is too narrow to split its columns", item.id));
+        }
+        (0..n as usize)
+            .map(|i| {
+                let x0 = r.x0 + i as f64 * (w + gutter);
+                Rect::new(x0, r.y0, x0 + w, r.y1)
+            })
+            .collect::<Vec<_>>()
+    } else {
+        let w = (r.width() - gutter * f64::from(n - 1)) / f64::from(n);
+        if !w.is_finite() || w <= 0.0 || r.height() <= 0.0 {
+            return Err(format!("frame {} is too narrow to split its columns", item.id));
+        }
+        designcraft_doc::page::column_rects(r, n, gutter)
+    };
+    if !vertical && d.story(tf.story).is_some_and(|st| st.direction == TextDirection::RightToLeft) {
+        cols.reverse();
+    }
+    if cols.iter().any(|c| ![c.x0, c.y0, c.x1, c.y1].iter().all(|v| v.is_finite()) || c.width() <= 0.0 || c.height() <= 0.0) {
+        return Err(format!("frame {} cannot be split into valid column rects", item.id));
+    }
+    Ok(cols)
+}
+
+fn split_columns(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "object.splitColumns";
+    let (raw_ids, from_selection) = match (p.get("ids"), p.get("id")) {
+        (Some(v), _) => (
+            v.as_array()
+                .and_then(|a| a.iter().map(|x| x.as_u64().map(ItemId)).collect::<Option<Vec<_>>>())
+                .ok_or_else(|| bad(ID, format!("ids must be a list of object ids, not {v}")))?,
+            false,
+        ),
+        (None, Some(v)) => (vec![v.as_u64().map(ItemId).ok_or_else(|| bad(ID, format!("id must be an object id, not {v}")))?], false),
+        (None, None) => (super::text_frame_options_frames(s), true),
+    };
+    if raw_ids.is_empty() {
+        return Err(bad(ID, super::NOTHING_SELECTED));
+    }
+    let mut seen = HashSet::new();
+    let ids: Vec<ItemId> = raw_ids.into_iter().filter(|id| seen.insert(*id)).collect();
+    let mut plans: Vec<(ItemId, Vec<Rect>)> = Vec::new();
+    let mut first_skip: Option<String> = None;
+    {
+        let st = s.doc()?;
+        for &id in &ids {
+            match plan_split_frame(&st.doc, id) {
+                Ok(rects) => plans.push((id, rects)),
+                Err(SplitRejection::Refuse(msg)) => return Err(bad(ID, msg)),
+                Err(SplitRejection::Skip(msg)) => {
+                    if first_skip.is_none() {
+                        first_skip = Some(msg);
+                    }
+                }
+            }
+        }
+    }
+    if plans.is_empty() {
+        return Err(bad(ID, first_skip.unwrap_or_else(|| super::CANT_SPLIT_COLUMNS_SELECTION.into())));
+    }
+    s.edit(|d, sel| {
+        let mut all_frames: Vec<ItemId> = Vec::new();
+        let mut created: Vec<ItemId> = Vec::new();
+        let mut expanded: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
+        for (fid, rects) in &plans {
+            // Re-locate on each step because earlier splits on the same spread/group shift sibling indices.
+            let loc = d.find(*fid).ok_or(designcraft_doc::DocError::NoItem(*fid))?;
+            let orig = d.item_at(&loc).ok_or(designcraft_doc::DocError::NoItem(*fid))?.clone();
+            let orig_tf = orig.text_frame().ok_or(designcraft_doc::DocError::NoItem(*fid))?;
+            let story_id = orig_tf.story;
+            let mut single_opts = orig_tf.options.clone();
+            single_opts.columns = 1;
+            single_opts.columns_kind = ColumnsKind::FixedNumber;
+            let (&first_rect, rest_rects) = rects.split_first().ok_or_else(|| bad(ID, "no columns to split"))?;
+            let new_ids: Vec<ItemId> = (0..rest_rects.len()).map(|_| ItemId(d.alloc())).collect();
+            {
+                let it = d.item_mut_at(&loc).ok_or(designcraft_doc::DocError::NoItem(*fid))?;
+                it.shape = Shape::Rectangle;
+                it.path = shapes::rectangle(first_rect);
+                it.wrap.clear_path();
+                if let Some(tf) = it.text_frame_mut() {
+                    tf.options = single_opts.clone();
+                }
+            }
+            let new_items: Vec<Item> = new_ids
+                .iter()
+                .zip(rest_rects)
+                .map(|(&new_id, &rect)| {
+                    let mut copy = orig.clone();
+                    copy.id = new_id;
+                    copy.shape = Shape::Rectangle;
+                    copy.path = shapes::rectangle(rect);
+                    copy.wrap.clear_path();
+                    copy.overrides = None;
+                    copy.live_caption = None;
+                    copy.form_field = None;
+                    copy.button = None;
+                    copy.media = None;
+                    copy.flex = None;
+                    copy.states.clear();
+                    copy.active_state = 0;
+                    copy.content = Content::Text(TextFrame { story: story_id, options: single_opts.clone() });
+                    copy
+                })
+                .collect();
+            if loc.path.len() == 1 {
+                let insert_at = loc.path[0] + 1;
+                for (k, item) in new_items.into_iter().enumerate() {
+                    d.insert_item(loc.spread, item, Some(insert_at + k))?;
+                }
+            } else {
+                let parent_loc = ItemLoc { spread: loc.spread, path: loc.path[..loc.path.len() - 1].to_vec() };
+                let insert_at = loc.path.last().copied().ok_or(designcraft_doc::DocError::NoItem(*fid))? + 1;
+                let parent = d.item_mut_at(&parent_loc).ok_or(designcraft_doc::DocError::NoItem(*fid))?;
+                let kids = parent.children_mut().ok_or(designcraft_doc::DocError::NoItem(*fid))?;
+                for (k, item) in new_items.into_iter().enumerate() {
+                    let idx = (insert_at + k).min(kids.len());
+                    kids.insert(idx, Arc::new(item));
+                }
+            }
+            {
+                let st = d.story_mut(story_id).ok_or(designcraft_doc::DocError::NoStory(story_id))?;
+                let pos = st.frames.iter().position(|f| *f == *fid).ok_or(designcraft_doc::DocError::NoItem(*fid))?;
+                for (k, &nid) in new_ids.iter().enumerate() {
+                    st.frames.insert(pos + 1 + k, nid);
+                }
+                st.rev = st.rev.wrapping_add(1);
+            }
+            let mut group = Vec::with_capacity(1 + new_ids.len());
+            group.push(*fid);
+            group.extend_from_slice(&new_ids);
+            all_frames.extend_from_slice(&group);
+            created.extend_from_slice(&new_ids);
+            expanded.insert(*fid, group);
+        }
+        if from_selection {
+            if !(sel.text.is_some() && sel.items.is_empty()) {
+                let mut next_items = Vec::with_capacity(sel.items.len() + created.len());
+                for id in &sel.items {
+                    if let Some(group) = expanded.get(id) {
+                        next_items.extend_from_slice(group);
+                    } else {
+                        next_items.push(*id);
+                    }
+                }
+                *sel = Selection::items(next_items);
+            }
+        } else {
+            *sel = Selection::items(all_frames.clone());
+        }
+        Ok(json!({
+            "frames": all_frames.iter().map(|id| id.0).collect::<Vec<_>>(),
+            "created": created.iter().map(|id| id.0).collect::<Vec<_>>(),
+        }))
     })
 }
 
@@ -392,5 +668,222 @@ mod tests {
         assert_eq!(frames(&mut s, a), [a, c]);
         assert_eq!(story(&mut s, a)["text"], text);
         s.doc().unwrap().doc.check().unwrap();
+    }
+
+    #[test]
+    fn split_columns_creates_threaded_single_column_frames_matching_columns_and_undoes() {
+        let mut s = session();
+        let text = LONG.repeat(24);
+        let (f, sid) = text_frame(&mut s, [72.0, 72.0, 456.0, 272.0], &text);
+        s.execute("object.fill", &json!({"ids": [f], "swatch": "[Paper]"})).unwrap();
+        s.execute("object.stroke", &json!({"ids": [f], "swatch": "[Black]", "weight": 2.0})).unwrap();
+        s.execute("object.textFrameOptions", &json!({"ids": [f], "columns": 3, "gutter": 12.0, "verticalJustification": "center"})).unwrap();
+        s.execute("selection.set", &json!({"ids": [f]})).unwrap();
+
+        let before_doc = s.doc().unwrap().doc.clone();
+        let before_cs = designcraft_compose::compose_story(&before_doc, designcraft_doc::StoryId(sid), &Default::default());
+        let before_cols = before_cs.frame(designcraft_doc::ItemId(f)).unwrap().columns.clone();
+        assert_eq!(before_cols.len(), 3);
+
+        let r = s.execute("object.splitColumns", &json!({})).unwrap();
+        let out: Vec<u64> = r["frames"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+        let created: Vec<u64> = r["created"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0], f);
+        assert_eq!(created, &out[1..]);
+        assert_eq!(frames(&mut s, f), out);
+        assert_eq!(story(&mut s, f)["text"], text);
+
+        let st = s.doc().unwrap();
+        assert_eq!(st.selection.items, out.iter().copied().map(designcraft_doc::ItemId).collect::<Vec<_>>());
+        st.doc.check().unwrap();
+
+        // Each resulting frame is single-column, preserves styling, matches the original column positions and gutter.
+        let rects: Vec<Rect> = out.iter().map(|&id| st.doc.item(designcraft_doc::ItemId(id)).unwrap().inner_bounds()).collect();
+        for (i, &id) in out.iter().enumerate() {
+            let it = st.doc.item(designcraft_doc::ItemId(id)).unwrap();
+            let tf = it.text_frame().unwrap();
+            assert_eq!(tf.options.columns, 1);
+            assert_eq!(tf.options.columns_kind, designcraft_doc::ColumnsKind::FixedNumber);
+            assert_eq!(tf.options.vertical_justification, designcraft_doc::VerticalJustification::Center);
+            assert_eq!(it.stroke.weight, 2.0);
+            assert_eq!(rects[i].y0, 72.0);
+            assert_eq!(rects[i].y1, 272.0);
+            if i > 0 {
+                assert!((rects[i].x0 - rects[i - 1].x1 - 12.0).abs() < 1e-9, "gutter preserved between columns");
+                assert!((rects[i].width() - rects[0].width()).abs() < 1e-9, "equal column widths");
+            }
+        }
+        assert!((rects[0].x0 - 72.0).abs() < 1e-9);
+        assert!((rects[2].x1 - 456.0).abs() < 1e-9);
+
+        // Text flows into all three single-column frames.
+        let after_cs = designcraft_compose::compose_story(&st.doc, designcraft_doc::StoryId(sid), &Default::default());
+        assert!(out.iter().all(|&id| after_cs.frame(designcraft_doc::ItemId(id)).is_some_and(|ft| !ft.range.is_empty())));
+
+        // One undo step restores the original 3-column frame and selection.
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(frames(&mut s, f), [f]);
+        assert_eq!(s.doc().unwrap().doc.item(designcraft_doc::ItemId(f)).unwrap().text_frame().unwrap().options.columns, 3);
+        assert_eq!(s.doc().unwrap().selection.items, [designcraft_doc::ItemId(f)]);
+        assert_eq!(*s.doc().unwrap().doc, *before_doc);
+    }
+
+    #[test]
+    fn split_columns_splices_into_existing_thread_and_preserves_z_order() {
+        let mut s = session();
+        let (a, _) = text_frame(&mut s, [36.0, 36.0, 200.0, 120.0], &LONG.repeat(20));
+        let (b, _) = text_frame(&mut s, [36.0, 140.0, 348.0, 260.0], "");
+        let (c, _) = text_frame(&mut s, [36.0, 280.0, 200.0, 360.0], "");
+        s.execute("text.thread", &json!({"from": a, "to": b})).unwrap();
+        s.execute("text.thread", &json!({"from": b, "to": c})).unwrap();
+        s.execute("object.textFrameOptions", &json!({"ids": [b], "columns": 3, "gutter": 12.0})).unwrap();
+
+        let r = s.execute("object.splitColumns", &json!({"id": b})).unwrap();
+        let created: Vec<u64> = r["created"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+        assert_eq!(created.len(), 2);
+        assert_eq!(frames(&mut s, a), [a, b, created[0], created[1], c]);
+
+        // Z-order: the new frames sit directly after b and before c.
+        let spread_ids: Vec<u64> = s.doc().unwrap().doc.spreads[0].items.iter().map(|i| i.id.0).collect();
+        assert_eq!(spread_ids, [a, b, created[0], created[1], c]);
+        s.doc().unwrap().doc.check().unwrap();
+    }
+
+    #[test]
+    fn split_columns_orders_rtl_right_to_left_and_vertical_top_to_bottom() {
+        let mut s = session();
+        let (rtl_f, _) = text_frame(&mut s, [50.0, 50.0, 350.0, 200.0], "مرحبا بالعالم");
+        s.execute("story.setDirection", &json!({"frame": rtl_f, "direction": "rightToLeft"})).unwrap();
+        s.execute("object.textFrameOptions", &json!({"ids": [rtl_f], "columns": 3, "gutter": 15.0})).unwrap();
+        let r = s.execute("object.splitColumns", &json!({"id": rtl_f})).unwrap();
+        let rtl_ids: Vec<u64> = r["frames"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+        assert_eq!(frames(&mut s, rtl_f), rtl_ids);
+        let d = &s.doc().unwrap().doc;
+        let xs: Vec<f64> = rtl_ids.iter().map(|&id| d.item(designcraft_doc::ItemId(id)).unwrap().inner_bounds().x0).collect();
+        assert!(xs[0] > xs[1] && xs[1] > xs[2], "RTL thread must proceed right to left: {xs:?}");
+        d.check().unwrap();
+
+        let (vert_f, _) = text_frame(&mut s, [50.0, 250.0, 250.0, 560.0], "縦書きテキスト");
+        s.execute("object.textFrameOptions", &json!({"ids": [vert_f], "vertical": true, "columns": 2, "gutter": 10.0})).unwrap();
+        let r = s.execute("object.splitColumns", &json!({"id": vert_f})).unwrap();
+        let vert_ids: Vec<u64> = r["frames"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+        assert_eq!(frames(&mut s, vert_f), vert_ids);
+        let d = &s.doc().unwrap().doc;
+        let b0 = d.item(designcraft_doc::ItemId(vert_ids[0])).unwrap().inner_bounds();
+        let b1 = d.item(designcraft_doc::ItemId(vert_ids[1])).unwrap().inner_bounds();
+        assert_eq!((b0.x0, b0.x1), (50.0, 250.0));
+        assert_eq!((b1.x0, b1.x1), (50.0, 250.0));
+        assert!((b1.y0 - b0.y1 - 10.0).abs() < 1e-9, "vertical columns stack top to bottom with gutter");
+        assert!((b0.height() - b1.height()).abs() < 1e-9);
+        d.check().unwrap();
+    }
+
+    #[test]
+    fn split_columns_handles_fixed_width_rotation_groups_parents_caret_and_mixed_selection() {
+        let mut s = session();
+        // FixedWidth + rotation.
+        let (rot, _) = text_frame(&mut s, [100.0, 100.0, 400.0, 250.0], "Rotated fixed-width columns");
+        s.execute("object.textFrameOptions", &json!({"ids": [rot], "columns": 2, "columnsKind": "fixedWidth", "columnWidth": 80.0, "gutter": 12.0}))
+            .unwrap();
+        s.execute("transform.rotate", &json!({"ids": [rot], "angle": 30.0})).unwrap();
+        let expected_xf = s.doc().unwrap().doc.item(designcraft_doc::ItemId(rot)).unwrap().xf;
+        let r = s.execute("object.splitColumns", &json!({"ids": [rot, rot]})).unwrap();
+        let split_rot: Vec<u64> = r["frames"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+        assert_eq!(split_rot.len(), 2, "duplicate ids are split once");
+        for &id in &split_rot {
+            let it = s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap();
+            assert_eq!(it.xf, expected_xf, "rotation transform preserved");
+            assert!((it.inner_bounds().width() - 80.0).abs() < 1e-9);
+            assert_eq!(it.text_frame().unwrap().options.columns_kind, designcraft_doc::ColumnsKind::FixedNumber);
+        }
+
+        // Frame inside a group stays inside the group with its new sibling.
+        let (gf, _) = text_frame(&mut s, [40.0, 300.0, 240.0, 400.0], "Grouped");
+        let rect = s.execute("frame.create", &json!({"rect": [260, 300, 320, 400], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.textFrameOptions", &json!({"ids": [gf], "columns": 2, "gutter": 10.0})).unwrap();
+        let group_id = s.execute("object.group", &json!({"ids": [gf, rect]})).unwrap()["id"].as_u64().unwrap();
+        let r = s.execute("object.splitColumns", &json!({"id": gf})).unwrap();
+        let gf_new = r["created"][0].as_u64().unwrap();
+        let kids: Vec<u64> = s.doc().unwrap().doc.item(designcraft_doc::ItemId(group_id)).unwrap().children().iter().map(|c| c.id.0).collect();
+        assert_eq!(kids, [gf, gf_new, rect]);
+
+        // Frame on a parent spread.
+        let parent = json!({"kind": "parent", "index": 0});
+        let pf =
+            s.execute("frame.create", &json!({"rect": [36, 36, 300, 120], "content": "text", "text": "Header", "spread": parent})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+        s.execute("object.textFrameOptions", &json!({"ids": [pf], "columns": 2, "gutter": 12.0})).unwrap();
+        let r = s.execute("object.splitColumns", &json!({"id": pf})).unwrap();
+        let pf_new = r["created"][0].as_u64().unwrap();
+        assert_eq!(s.doc().unwrap().doc.find(designcraft_doc::ItemId(pf_new)).unwrap().spread, designcraft_doc::SpreadRef::Parent(0));
+
+        // Caret inside a multi-column frame splits it and keeps the caret in the story.
+        let (cf, csid) = text_frame(&mut s, [40.0, 440.0, 340.0, 540.0], "Caret story text");
+        s.execute("object.textFrameOptions", &json!({"ids": [cf], "columns": 2, "gutter": 12.0})).unwrap();
+        s.execute("text.select", &json!({"story": csid, "anchor": 5, "focus": 5})).unwrap();
+        let r = s.execute("object.splitColumns", &json!({})).unwrap();
+        assert_eq!(r["frames"].as_array().unwrap().len(), 2);
+        let text_sel = s.doc().unwrap().selection.text.expect("caret preserved");
+        assert_eq!(text_sel.story, designcraft_doc::StoryId(csid));
+        assert_eq!((text_sel.anchor, text_sel.focus), (5, 5));
+
+        // Mixed object selection splits the multi-column frame and keeps the other item selected.
+        let (mf, _) = text_frame(&mut s, [40.0, 560.0, 340.0, 660.0], "Mixed");
+        let other = s.execute("frame.create", &json!({"rect": [360, 560, 420, 660], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.textFrameOptions", &json!({"ids": [mf], "columns": 2, "gutter": 12.0})).unwrap();
+        s.execute("selection.set", &json!({"ids": [other, mf]})).unwrap();
+        let r = s.execute("object.splitColumns", &json!({})).unwrap();
+        let mf_new = r["created"][0].as_u64().unwrap();
+        assert_eq!(s.doc().unwrap().selection.items, [designcraft_doc::ItemId(other), designcraft_doc::ItemId(mf), designcraft_doc::ItemId(mf_new)]);
+        s.doc().unwrap().doc.check().unwrap();
+    }
+
+    #[test]
+    fn split_columns_refuses_invalid_targets_without_changing_document() {
+        let mut s = session();
+        let (one_col, _) = text_frame(&mut s, [36.0, 36.0, 200.0, 120.0], "Single");
+        let (multi, _) = text_frame(&mut s, [36.0, 140.0, 200.0, 220.0], "Multi");
+        s.execute("object.textFrameOptions", &json!({"ids": [multi], "columns": 2, "gutter": 12.0})).unwrap();
+        let rect = s.execute("frame.create", &json!({"rect": [220, 36, 300, 120], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let (narrow, _) = text_frame(&mut s, [220.0, 140.0, 260.0, 220.0], "Too narrow");
+        s.execute("object.textFrameOptions", &json!({"ids": [narrow], "columns": 3, "gutter": 30.0})).unwrap();
+        let (path_tf, _) = text_frame(&mut s, [220.0, 240.0, 380.0, 320.0], "On a path");
+        {
+            let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            let tf = d.item_mut(designcraft_doc::ItemId(path_tf)).unwrap().text_frame_mut().unwrap();
+            tf.options.columns = 2;
+            tf.options.path = Some(designcraft_doc::PathType::default());
+        }
+        s.execute("edit.deselectAll", &json!({})).unwrap();
+        let undo = s.doc().unwrap().history.undo.len();
+        let doc = s.doc().unwrap().doc.clone();
+
+        for p in [
+            json!({}),
+            json!({"id": one_col}),
+            json!({"id": rect}),
+            json!({"id": path_tf}),
+            json!({"id": narrow}),
+            json!({"id": 999_999}),
+            json!({"ids": []}),
+            json!({"ids": "bad"}),
+        ] {
+            assert!(s.execute("object.splitColumns", &p).is_err(), "{p}");
+        }
+
+        // Locked frame and locked layer.
+        s.execute("object.lock", &json!({"ids": [multi]})).unwrap();
+        assert!(s.execute("object.splitColumns", &json!({"id": multi})).is_err());
+        s.execute("edit.undo", &json!({})).unwrap();
+
+        let layer = s.doc().unwrap().active_layer.0;
+        s.execute("layer.set", &json!({"id": layer, "locked": true})).unwrap();
+        assert!(s.execute("object.splitColumns", &json!({"id": multi})).is_err());
+        s.execute("edit.undo", &json!({})).unwrap();
+
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+        assert_eq!(*s.doc().unwrap().doc, *doc);
     }
 }
