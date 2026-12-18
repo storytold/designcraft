@@ -8,7 +8,17 @@ use egui::accesskit::Role;
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 use egui_kittest::{Harness, kittest::NodeT as _, kittest::Queryable};
 
+/// The default window with a rail of several groups beside the Properties column, as these tests' docking needs;
+/// Essentials' own rail is Links alone (`essentials`).
 fn app() -> DesignApp {
+    let mut app = essentials();
+    let rail: &[&[&str]] = &[&["swatches"], &["stroke", "color"], &["characterStyles", "paragraphStyles"], &["history"]];
+    app.ui.rail = Some(rail.iter().map(|g| g.iter().map(ToString::to_string).collect()).collect());
+    app
+}
+
+/// The default window: Essentials.
+fn essentials() -> DesignApp {
     DesignApp::new(designcraft_engine::Session::new(), Default::default())
 }
 
@@ -1081,7 +1091,7 @@ fn dock_of(layout: &Layout<String>) -> (DockEdge, &[Column<String>]) {
 
 #[test]
 fn default_workspaces_are_the_canvas_beside_an_end_dock() {
-    let mut app = app();
+    let mut app = essentials();
     let layout = default_layout(&app.ui);
     assert!(valid(&layout));
     let (side, columns) = dock_of(&layout);
@@ -1126,15 +1136,18 @@ fn every_rail_panel_is_a_dock_panel_once() {
     }
 }
 
-/// Essentials' rail holds a few panels, as the reference's default workspace does, with Swatches
-/// among them; every other panel opens from the Window menu.
+/// Essentials' rail beside the open Properties · Pages · Layers column holds only Links, wide enough
+/// to show its name; every other panel opens from the Window menu.
 #[test]
-fn the_essentials_rail_is_short_and_holds_swatches() {
-    let app = app();
+fn the_essentials_rail_is_links_with_its_name() {
+    let app = essentials();
     let layout = default_layout(&app.ui);
-    let rail: Vec<&String> = dock_columns(&layout).into_iter().filter(|c| c.iconic).flat_map(|c| &c.groups).flat_map(|g| &g.panels).collect();
-    assert!(rail.iter().any(|p| *p == "swatches"), "{rail:?}");
-    assert!(rail.len() * 4 < crate::dock::ICON_PANELS.len(), "{rail:?}");
+    let columns = dock_columns(&layout);
+    assert!(columns.iter().any(|c| !c.iconic && c.groups.iter().any(|g| g.panels.iter().any(|p| p == "properties"))));
+    let rails: Vec<&&Column<String>> = columns.iter().filter(|c| c.iconic).collect();
+    let rail: Vec<&String> = rails.iter().flat_map(|c| &c.groups).flat_map(|g| &g.panels).collect();
+    assert_eq!(rail, ["links"]);
+    assert!(rails.iter().all(|c| c.iconic_width.unwrap_or(0.0) > super::ICON_WIDTH), "the rail shows names");
 }
 
 /// Window › a panel on neither the Properties column nor the rail docks it in the rail as a group of
@@ -1175,11 +1188,14 @@ fn placed_panels_leave_their_icon_groups() {
     for id in ["properties", "pages", "layers", "swatches", "effects"] {
         placed.take(id);
     }
-    let column = icon_column(None, None, &mut placed).unwrap();
+    let rail: Vec<Vec<String>> =
+        [&["swatches"][..], &["stroke", "color"], &["effects"]].iter().map(|g| g.iter().map(ToString::to_string).collect()).collect();
+    let column = icon_column(None, Some(&rail), &[], &mut placed).unwrap();
     let groups: Vec<Vec<&str>> = column.groups.iter().map(|g| g.panels.iter().map(String::as_str).collect()).collect();
-    assert_eq!(groups.first().unwrap(), &["stroke", "color"]);
-    assert_eq!(groups.get(1).unwrap(), &["characterStyles", "paragraphStyles"]);
-    assert_eq!(groups.len(), crate::menus::ESSENTIALS_RAIL.len() - 1);
+    assert_eq!(groups, [["stroke", "color"]]);
+    // Essentials' rail is Links alone: placing it elsewhere leaves no rail.
+    placed.take("links");
+    assert!(icon_column(None, None, &[], &mut placed).is_none());
 }
 
 #[test]
@@ -1886,4 +1902,28 @@ fn special_characters_panel_menu_has_list_and_grid() {
     assert!(!h.state().app.ui.special_characters_grid, "the list is the default view");
     crate::menus::run_ui(&mut h.state_mut().app, "window.specialCharactersView", &json!({"view": "grid"})).unwrap().unwrap();
     assert!(h.state().app.ui.special_characters_grid);
+}
+/// A column of named icon groups is wide enough to show its longest panel name in full, in a language whose names are
+/// longer than English's.
+#[test]
+fn named_icon_groups_show_their_longest_name_in_full() {
+    fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, out)),
+            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            _ => {}
+        }
+    }
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "de".into();
+    app.run("window.workspace", json!({"name": "Digital Publishing"})).unwrap();
+    let mut h = crate::test_window::open(app, vec2(1440.0, 900.0));
+    h.run_steps(4);
+    let mut shown = Vec::new();
+    for clipped in &h.output().shapes {
+        texts(&clipped.shape, &mut shown);
+    }
+    let longest = crate::i18n::tr("de", "Buttons and Forms");
+    assert!(longest.len() > "Buttons and Forms".len(), "the German name is the longer one: {longest}");
+    assert!(shown.iter().any(|t| t == longest), "{longest} is shown in full: {shown:?}");
 }

@@ -180,7 +180,7 @@ fn dock_only_layout_becomes_the_main_column() {
     assert_eq!(columns[0].groups[0].active, 3);
     assert!(!columns[0].iconic);
     let icons = &columns[1];
-    assert!(icons.iconic && icons.groups.iter().any(|g| g.panels == ["stroke", "color"]));
+    assert!(icons.iconic && icons.groups.iter().any(|g| g.panels == ["links"]));
     assert!(icons.groups.iter().all(|g| !g.panels.iter().any(|p| p == "swatches")), "each panel appears once");
 
     // Splits: a vertical split stacks groups in one column, a horizontal one adds a column
@@ -190,7 +190,7 @@ fn dock_only_layout_becomes_the_main_column() {
     assert_eq!(columns[0].groups[0].active, 1);
     assert!(columns[0].groups[2].minimized && columns[0].groups[2].height == Some(120.0), "a closed accordion entry stays minimized");
     assert_eq!(panels(&columns[1]), [vec!["links"]]);
-    assert!(columns[2].iconic);
+    assert_eq!(columns.len(), 2, "Essentials' rail holds Links alone, which this layout already places");
 }
 
 #[test]

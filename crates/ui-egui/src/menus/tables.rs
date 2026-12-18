@@ -630,6 +630,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:window.panel|Attributes|{\"panel\": \"attributes\"}",
             "ui:window.panel|Preflight|{\"panel\": \"preflight\"}",
             "ui:window.panel|Separations Preview|{\"panel\": \"separations\"}",
+            "ui:window.panel|Flattener Preview|{\"panel\": \"flattener\"}",
             "<",
             "ui:window.panel|Pages|{\"panel\": \"pages\"}",
             "ui:window.panel|Properties|{\"panel\": \"properties\"}",
@@ -689,9 +690,9 @@ pub const MENUS: &[(&str, &[&str])] = &[
 pub const WORKSPACES: &[&str] =
     &["Advanced", "Book", "Digital Publishing", "Essentials", "Essentials Classic", "Interactive for PDF", "Printing and Proofing", "Typography"];
 
-/// Essentials' icon rail beside the Properties · Pages · Layers column, top to bottom, as the
-/// reference's default workspace shows it, plus History. Every other panel opens from the Window menu.
-pub const ESSENTIALS_RAIL: &[&[&str]] = &[&["swatches"], &["stroke", "color"], &["characterStyles", "paragraphStyles"], &["history"]];
+/// Essentials' icon rail beside the Properties · Pages · Layers column: Links, the one other panel
+/// of the reference list. Every other panel opens from the Window menu.
+pub const ESSENTIALS_RAIL: &[&[&str]] = &[&["links"]];
 
 /// Essentials Classic's iconic column: its panels in the reference's order, with Pages, Links and
 /// Layers in one group and Color and Stroke in another.
@@ -712,7 +713,7 @@ pub const ADVANCED_GROUPS: &[&[&str]] = &[
 
 /// Printing and Proofing's iconic column: its panels in the reference's order.
 pub const PRINTING_GROUPS: &[&[&str]] =
-    &[&["history"], &["preflight"], &["links", "pages"], &["info"], &["layers"], &["separations", "attributes"], &["effects"]];
+    &[&["history"], &["preflight"], &["links", "pages"], &["info"], &["layers"], &["separations", "flattener", "attributes"], &["effects"]];
 
 /// Interactive for PDF's iconic column: its panels in the reference's order.
 pub const INTERACTIVE_GROUPS: &[&[&str]] = &[
@@ -738,13 +739,12 @@ pub const DIGITAL_GROUPS: &[&[&str]] = &[
     &["preflight"],
 ];
 
-/// Typography's iconic column: its panels in the reference's order. CC Libraries, Index and
-/// Cross-References are not dockable panels here.
+/// Typography's iconic column, grouped as the reference workspace shows it. CC Libraries, Index
+/// and Cross-References are not dockable panels here.
 pub const TYPOGRAPHY_GROUPS: &[&[&str]] = &[
-    &["pages", "layers"],
-    &["swatches"],
-    &["glyphs", "story"],
-    &["hyperlinks", "articles"],
+    &["pages", "layers", "swatches"],
+    &["glyphs"],
+    &["story", "hyperlinks", "articles"],
     &["scripts"],
     &["paragraph", "paragraphStyles"],
     &["character", "characterStyles"],

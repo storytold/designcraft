@@ -289,7 +289,7 @@ pub struct Deco {
     pub path: Option<designcraft_geom::BezPath>,
     /// Shown on screen only (not printed or exported).
     pub nonprinting: bool,
-    /// Set to overprint (paragraph shading or border); PDF export doesn't overprint yet.
+    /// Set to overprint (paragraph shading or border).
     pub overprint: bool,
     /// The paragraphs (story indices, as [`Line::para`]) a rule, shading or border belongs to;
     /// `None` for the frame's own (column rules, the footnote separator).

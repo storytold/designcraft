@@ -3366,7 +3366,7 @@ fn essentials_classic_is_the_control_panel_and_iconic_groups() {
     // A workspace saved from it keeps the groups.
     run_ui(&mut app, "window.newWorkspace", &json!({"name": "Mine"})).unwrap().unwrap();
     run_ui(&mut app, "window.workspace", &json!({"name": "Essentials"})).unwrap().unwrap();
-    assert_eq!((app.ui.icon_groups.as_ref(), app.ui.dock_expanded, app.ui.control_bar), (None, true, true));
+    assert_eq!((app.ui.icon_groups.as_ref(), app.ui.dock_expanded, app.ui.control_bar), (None, true, false));
     run_ui(&mut app, "window.workspace", &json!({"name": "Mine"})).unwrap().unwrap();
     assert_eq!(app.ui.icon_groups, Some(groups));
 }
@@ -3379,9 +3379,9 @@ fn typography_workspace_opens_its_panels_from_named_icon_groups_and_resets() {
     assert!(!app.ui.dock_expanded);
     assert!(app.ui.open_panel.is_none());
     let groups = app.ui.icon_groups.clone().unwrap();
-    assert_eq!(groups[0], ["pages", "layers"]);
-    assert_eq!(groups[5], ["paragraph", "paragraphStyles"]);
-    assert_eq!(groups[6], ["character", "characterStyles"]);
+    assert_eq!(groups[0], ["pages", "layers", "swatches"]);
+    assert_eq!(groups[4], ["paragraph", "paragraphStyles"]);
+    assert_eq!(groups[5], ["character", "characterStyles"]);
     for panel in ["pages", "paragraphStyles", "characterStyles"] {
         run_ui(&mut app, "window.panel", &json!({"panel":panel})).unwrap().unwrap();
         assert!(crate::panel_docking::showing(&app, panel), "{panel}");
@@ -3504,7 +3504,7 @@ fn reference_workspaces_show_exactly_their_panels() {
                 "textWrap",
             ],
         ),
-        ("Printing and Proofing", &["history", "preflight", "links", "pages", "info", "layers", "separations", "attributes", "effects"][..]),
+        ("Printing and Proofing", &["history", "preflight", "links", "pages", "info", "layers", "separations", "flattener", "attributes", "effects"]),
         (
             "Interactive for PDF",
             &[

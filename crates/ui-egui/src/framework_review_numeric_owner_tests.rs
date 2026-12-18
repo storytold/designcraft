@@ -44,12 +44,6 @@ fn field(h: &Test, name: &str, area: Rect) -> Pos2 {
         .center()
 }
 
-/// The window under the Control bar docked at the top: Properties' fields, not the bar's fields of the same names.
-fn below_control_bar(h: &Test) -> Rect {
-    let window = h.ctx.content_rect();
-    Rect::from_min_max(egui::pos2(window.left(), test_window::panel_rect(h, "control_bar").bottom()), window.max)
-}
-
 fn type_draft(h: &mut Test, at: Pos2, text: &str) {
     test_window::click_at(h, at);
     for pressed in [true, false] {
@@ -144,7 +138,7 @@ fn properties_anchor_draft_stays_with_the_point_when_its_frame_stays_selected() 
     let mut h = test_window::open(app, vec2(1440.0, 900.0));
     exercise(
         &mut h,
-        |h| field(h, "Y", below_control_bar(h)),
+        |h| field(h, "Y", h.ctx.content_rect()),
         "10p0",
         ("selection.set", json!({"anchors": [[id, 0, 1]]})),
         |h| {

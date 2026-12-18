@@ -368,7 +368,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("app.swatchOptionsDialog", "Swatch Options…", None, "{name} — name, colour type, mode and values, tint (swatch.options)"),
     ("app.colorGroupOptionsDialog", "Color Group Options…", None, "{name} — rename a colour group (swatch.renameColorGroup)"),
     ("view.tagMarkers", "Show Tag Markers", None, "{on?: bool} — brackets around inline-tagged text"),
-    ("view.flattenerPreview", "Flattener Preview", None, "{on?: bool} — highlight objects that involve transparency"),
+    (
+        "view.flattenerPreview",
+        "Flattener Preview",
+        None,
+        "{on?: bool, highlight?: none|transparent|affected|rasterized, preset?: high|medium|low} — what the canvas highlights from the transparency flattener: objects that involve transparency, the objects export draws into the flattener's images, or the areas it rasterises, at the preset's resolution (default: the PDF export's preset, else medium); `on` alone (or nothing) turns the highlight on (objects that involve transparency) or off → {on, highlight, preset, ppi}",
+    ),
     ("view.rotateSpread", "Rotate Spread", None, "{angle: 90 (clockwise) | -90 | 180 | 0 (clear)} — turn the view in quarter turns"),
     ("view.proofColors", "Proof Colors", None, "{on?: bool} — simulate the proof target on screen"),
     (

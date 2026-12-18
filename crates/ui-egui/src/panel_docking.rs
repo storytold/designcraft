@@ -104,9 +104,14 @@ fn normalize(raw: &str) -> Option<&'static str> {
 pub(crate) const CANVAS: &str = "canvas";
 /// Width of an expanded dock column.
 const COLUMN_WIDTH: f32 = 260.0;
-/// Width of an iconic column of bare icons, and of one whose groups show their names.
+/// Width of an expanded column collapsed to bare icons, and the least width of an iconic column that
+/// shows its panels' names.
 const ICON_WIDTH: f32 = 37.0;
 const NAMED_ICON_WIDTH: f32 = 150.0;
+/// The size the dock sets a panel's name in beside its icon in a column of named groups (the framework's small text).
+const NAME_SIZE: f32 = 11.5;
+/// The rest of a named icon row's width: the icon cell and the gap before the name, and a margin after it.
+const NAME_ROOM: f32 = 42.0;
 /// Height of the group a workspace opens below Properties · Pages · Layers, and of any other panel's group in a column.
 const OPEN_PANEL_HEIGHT: f32 = 260.0;
 /// The height Properties · Pages · Layers asks for: the whole column, giving way to the groups below it down to
@@ -179,13 +184,20 @@ fn column(groups: Vec<Group<String>>, iconic: bool, iconic_width: f32) -> Column
 
 /// A workspace's iconic column of the panels not placed yet: its named `icon_groups` (every
 /// built-in workspace but Essentials), else its icon `rail` beside the Properties column,
-/// Essentials' rail when `None`. The panels on neither open from the Window menu.
-fn icon_column(icon_groups: Option<&[Vec<String>]>, rail: Option<&[Vec<String>]>, placed: &mut Placed) -> Option<Column<String>> {
-    let (groups, width): (Vec<Group<String>>, f32) = match (icon_groups, rail) {
-        (Some(groups), _) => (groups.iter().filter_map(|g| placed.group(g, 0)).collect(), NAMED_ICON_WIDTH),
-        (None, Some(rail)) => (rail.iter().filter_map(|g| placed.group(g, 0)).collect(), ICON_WIDTH),
-        (None, None) => (crate::menus::ESSENTIALS_RAIL.iter().filter_map(|g| placed.group(g, 0)).collect(), ICON_WIDTH),
+/// Essentials' rail when `None`. Every one shows the panels' names, so it is as wide as its longest
+/// name (at least `NAMED_ICON_WIDTH`). The panels on neither open from the Window menu.
+fn icon_column(
+    icon_groups: Option<&[Vec<String>]>,
+    rail: Option<&[Vec<String>]>,
+    names: &[(String, f32)],
+    placed: &mut Placed,
+) -> Option<Column<String>> {
+    let groups: Vec<Group<String>> = match (icon_groups, rail) {
+        (Some(groups), _) | (None, Some(groups)) => groups.iter().filter_map(|g| placed.group(g, 0)).collect(),
+        (None, None) => crate::menus::ESSENTIALS_RAIL.iter().filter_map(|g| placed.group(g, 0)).collect(),
     };
+    let widest = groups.iter().flat_map(|g| &g.panels).filter_map(|p| names.iter().find(|(id, _)| id == p)).map(|(_, w)| *w);
+    let width = widest.fold(NAMED_ICON_WIDTH, |width, name| width.max(name + NAME_ROOM));
     (!groups.is_empty()).then(|| column(groups, true, width))
 }
 
@@ -236,7 +248,7 @@ pub(crate) fn default_layout(ui: &crate::UiState) -> Layout<String> {
             columns.push(column(groups, !ui.dock_expanded, ICON_WIDTH));
         }
     }
-    columns.extend(icon_column(ui.icon_groups.as_deref(), ui.rail.as_deref(), &mut placed));
+    columns.extend(icon_column(ui.icon_groups.as_deref(), ui.rail.as_deref(), &ui.icon_names.1, &mut placed));
     with_canvas(columns, floating)
 }
 
@@ -295,7 +307,7 @@ pub(crate) fn from_dock_only<'a>(
     for panel in hidden {
         let _ = placed.take(panel);
     }
-    columns.extend(icon_column(icon_groups, rail, &mut placed));
+    columns.extend(icon_column(icon_groups, rail, &[], &mut placed));
     let layout = with_canvas(columns, floating);
     valid(&layout).then_some(layout)
 }
@@ -1229,6 +1241,25 @@ fn released_over_float_only(app: &DesignApp, ctx: &egui::Context) -> bool {
 
 /// Draws the panels and the canvas: the framework's dock area over the layout in use. The area writes nothing
 /// itself; what the user did comes back as actions, applied through `window.panel.layout`, as a command is.
+/// Measure every panel's name in the window's language, once per language, so a column of named icon groups starts wide
+/// enough to show them in full.
+fn measure_names(app: &mut DesignApp, ctx: &egui::Context) {
+    if app.ui.icon_names.0 == app.ui.language && !app.ui.icon_names.1.is_empty() {
+        return;
+    }
+    let font = egui::FontId::proportional(NAME_SIZE);
+    let language = app.ui.language.clone();
+    let widths = ctx.fonts_mut(|fonts| {
+        crate::dock::all_panels()
+            .map(|(id, label, _)| {
+                let name = crate::i18n::tr(&language, label).to_owned();
+                ((*id).to_owned(), fonts.layout_no_wrap(name, font.clone(), egui::Color32::WHITE).size().x)
+            })
+            .collect()
+    });
+    app.ui.icon_names = (language, widths);
+}
+
 pub(crate) fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     if app.ui.docking.as_ref().is_some_and(|layout| !valid(layout)) {
         app.ui.docking = None;
@@ -1247,6 +1278,7 @@ pub(crate) fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         return;
     }
     end_switched_gesture(app, ui.ctx());
+    measure_names(app, ui.ctx());
     let workspace = match shown_workspace(app) {
         Ok(workspace) => workspace,
         Err(error) => {

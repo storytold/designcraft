@@ -1340,7 +1340,7 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.ui.control_bar_dock = next;
             Ok(json!(app.ui.control_bar_dock))
         }
-        "view.flattenerPreview" => flag(&mut app.ui.flattener_preview),
+        "view.flattenerPreview" => crate::panels::flattener::run(app, p),
         "view.tagMarkers" => {
             app.canvas.shown = None;
             flag(&mut app.ui.tag_markers)
@@ -1522,7 +1522,7 @@ fn workspace_defaults(ui: &crate::UiState, name: &str) -> crate::SavedWorkspace 
     let mut ui = ui.clone();
     ui.docking = None;
     ui.docking_hidden.clear();
-    ui.control_bar = true;
+    ui.control_bar = name != "Essentials";
     // Every built-in workspace but Essentials: an iconic column of named panel groups, no
     // Properties column. Essentials: the Properties column and its rail.
     let groups = workspace_groups(name);
