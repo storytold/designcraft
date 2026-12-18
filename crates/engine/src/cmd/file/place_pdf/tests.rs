@@ -259,6 +259,15 @@ fn with_a_frame_selected_the_first_page_fills_it_and_the_rest_wait() {
     assert_eq!(r["loaded"], 0);
     assert_eq!(s.tool_id(), "selection");
     assert_eq!(placed(&s.doc().unwrap().doc, f).0.page, 2);
+    // A graphic loaded earlier doesn't stay in the cursor: `loaded` says what it holds.
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    place(&mut s, &pdf, json!({"pdfPages": "all", "loadCursor": true})).unwrap();
+    assert_eq!(s.tool_id(), "placeGun");
+    s.execute("selection.set", &json!({"ids": [f.0]})).unwrap();
+    let r = place(&mut s, &pdf, json!({"pdfPages": [2], "loadCursor": true})).unwrap();
+    assert_eq!(r["loaded"], 0);
+    assert!(s.loaded.is_none() && s.queued.is_empty());
+    assert_eq!(s.tool_id(), "selection");
 }
 
 #[test]
@@ -312,6 +321,11 @@ fn bad_choices_are_refused_and_change_nothing() {
         // Nothing would be left across, of the 220 pt wide crop box.
         json!({"pdfPages": "all", "pdfCropInset": [0, 110, 0, 110]}),
         json!({"pdfPages": "all", "pdfPlace": "cursor", "frame": 999_999}),
+        // The placement options are checked for the place cursor too, though it doesn't use them.
+        json!({"pdfPages": "all", "pdfPlace": "cursor", "fit": "stretch"}),
+        json!({"pdfPages": "all", "pdfPlace": "cursor", "startPage": "x"}),
+        json!({"pdfPages": "all", "pdfPlace": "cursor", "startPage": 0}),
+        json!({"pdfPages": "all", "loadCursor": true, "addPages": "yes"}),
         // One page placed alone is cropped the same way: nothing would be left down.
         json!({"pdfPage": 1, "pdfCropInset": [60, 0, 60, 0]}),
         json!({"pdfPage": 1, "pdfCropInset": [0, 0, 0, -1]}),

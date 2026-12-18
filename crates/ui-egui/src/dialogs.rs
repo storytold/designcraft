@@ -27,6 +27,10 @@ pub struct Dialog {
     /// from when it opened, so a bare `50` means what it did then. `None` falls back to `unit`.
     #[serde(skip)]
     pub vertical_unit: Option<Unit>,
+    /// Names this dialog among all that were opened (a copy of it keeps it): what a cache of
+    /// something the dialog shows is keyed by, so a later dialog never finds an earlier one's.
+    #[serde(skip)]
+    pub serial: u64,
 }
 
 impl Dialog {
@@ -87,7 +91,9 @@ impl Dialog {
         if id == "ruby" {
             fields.entry("section".to_string()).or_insert(json!("cjk.rubyPlacement"));
         }
-        Dialog { id: id.into(), fields, unit: Unit::Picas, vertical_unit: None }
+        static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let serial = OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Dialog { id: id.into(), fields, unit: Unit::Picas, vertical_unit: None, serial }
     }
     /// Set a field and report a genuine Find domain/mode transition to the caller.
     pub(crate) fn set_field(&mut self, key: &str, value: Value) -> bool {
@@ -4123,6 +4129,7 @@ fn format_settings(app: &mut DesignApp, ctx: &egui::Context, d: &mut Dialog) {
         fields: d.fields.get(FORMAT_EDIT).and_then(Value::as_object).cloned().unwrap_or_default(),
         unit: d.unit,
         vertical_unit: None,
+        serial: d.serial,
     };
     let base = json!({});
     let cf = CharFields { base: &base, sparse: true };
@@ -4594,15 +4601,31 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     return Err(e);
                 }
             };
+            // The engine may still refuse a choice (a page past the end, a crop that leaves
+            // nothing): the dialog comes back with the reason, and its file, instead of the alert.
+            let reopen = |app: &mut DesignApp, mut d: Dialog, e: &str| {
+                d.fields.insert("status".into(), json!(e));
+                app.ui.dialog = Some(d);
+            };
             if d.b("async") {
-                return app.confirm_pdf_import(options);
+                let placed = app.confirm_pdf_import(options);
+                if let Err(e) = &placed
+                    && app.has_pending_pdf()
+                {
+                    reopen(app, d, e);
+                }
+                return placed;
             }
             if let Some(target) = d.fields.get("target").and_then(Value::as_u64) {
                 app.activate_import_target(&crate::ImportRequest { purpose: "place".into(), target: Some(target) })?;
             }
             let mut params = options;
             params["path"] = json!(d.s("path"));
-            app.place_file(params)
+            let placed = app.place_file(params);
+            if let Err(e) = &placed {
+                reopen(app, d, e);
+            }
+            placed
         }
         "print" => {
             let pages = if d.s("range") == "all" { Value::Null } else { json!(d.s("pages")) };

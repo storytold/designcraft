@@ -5,7 +5,7 @@
 use designcraft_geom::{Unit, units::parse_measure};
 use serde_json::{Value, json};
 
-use super::{Dialog, check, text_field};
+use super::{Dialog, check, text_field_named};
 use crate::DesignApp;
 use crate::i18n::tr;
 
@@ -57,11 +57,13 @@ fn previewed(d: &Dialog, count: u64) -> Option<u64> {
 fn preview(app: &DesignApp, ui: &mut egui::Ui, d: &mut Dialog, count: u64) {
     let lang = &app.ui.language;
     let t = crate::theme::Tokens::get(ui.ctx());
-    let (area, _) = ui.allocate_exact_size(egui::vec2(PREVIEW, PREVIEW), egui::Sense::hover());
+    let (area, area_resp) = ui.allocate_exact_size(egui::vec2(PREVIEW, PREVIEW), egui::Sense::hover());
+    let preview_name = tr(lang, "Preview");
+    area_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, preview_name));
     let painter = ui.painter_at(area);
     painter.rect_filled(area, 2.0, t.measure_bg);
     let page = previewed(d, count);
-    let shown = page.and_then(|page| page_preview(app, ui.ctx(), page, &d.s("crop")));
+    let shown = page.and_then(|page| page_preview(app, ui.ctx(), d.serial, page, &d.s("crop")));
     match shown {
         Some((tex, aspect, frac)) => {
             let (w, h) = if aspect >= 1.0 { (PREVIEW - 8.0, (PREVIEW - 8.0) / aspect) } else { ((PREVIEW - 8.0) * aspect, PREVIEW - 8.0) };
@@ -93,11 +95,13 @@ fn preview(app: &DesignApp, ui: &mut egui::Ui, d: &mut Dialog, count: u64) {
     }
     ui.horizontal(|ui| {
         let current = page.unwrap_or(1);
-        if ui.add_enabled(current > 1, egui::Button::new("◀")).on_hover_text(tr(lang, "Previous Page")).clicked() {
+        let previous = ui.add_enabled(current > 1, egui::Button::new("◀")).on_hover_text(tr(lang, "Previous Page"));
+        if previous.accessible_name(tr(lang, "Previous Page").to_owned()).clicked() {
             d.fields.insert("page".into(), json!((current - 1).to_string()));
         }
-        text_field(ui, d, "page", 44.0);
-        if ui.add_enabled(current < count, egui::Button::new("▶")).on_hover_text(tr(lang, "Next Page")).clicked() {
+        text_field_named(ui, d, "page", 44.0, tr(lang, "Previewed Page"));
+        let next = ui.add_enabled(current < count, egui::Button::new("▶")).on_hover_text(tr(lang, "Next Page"));
+        if next.accessible_name(tr(lang, "Next Page").to_owned()).clicked() {
             d.fields.insert("page".into(), json!((current + 1).to_string()));
         }
     });
@@ -108,15 +112,17 @@ fn preview(app: &DesignApp, ui: &mut egui::Ui, d: &mut Dialog, count: u64) {
 /// (fractions of the page, and its size in points).
 type Preview = (egui::TextureHandle, f32, Option<([f64; 4], (f64, f64))>);
 
-/// The preview of PDF page `page` (1-based) of the file the dialog places, cropped to `crop`.
-/// Only the last one shown is kept (turning the pages doesn't pile up textures); finding a
-/// Bounding Box crop interprets the page's drawing, so it isn't redone every frame.
-fn page_preview(app: &DesignApp, ctx: &egui::Context, page: u64, crop: &str) -> Option<Preview> {
+/// The preview of PDF page `page` (1-based) of the file the dialog (number `serial`) places,
+/// cropped to `crop`. Only the last one shown is kept (turning the pages doesn't pile up
+/// textures); finding a Bounding Box crop interprets the page's drawing, so it isn't redone every
+/// frame. The dialog keeps one file for as long as it is open, so its serial, not the buffer's
+/// address (which a later file can take over), says which file a kept preview is of.
+fn page_preview(app: &DesignApp, ctx: &egui::Context, serial: u64, page: u64, crop: &str) -> Option<Preview> {
     let bytes = app.pdf_import_bytes()?;
     let index = usize::try_from(page.checked_sub(1)?).ok()?;
     let crop = designcraft_doc::PdfCrop::from_name(crop).unwrap_or_default();
     let slot = egui::Id::unique("pdf_import_preview");
-    let key = egui::Id::unique((bytes.as_ptr() as usize, bytes.len(), index, crop));
+    let key = egui::Id::unique((serial, bytes.len(), index, crop));
     if let Some((shown, found)) = ctx.data(|m| m.get_temp::<(egui::Id, Option<Preview>)>(slot))
         && shown == key
     {
@@ -165,7 +171,7 @@ fn options(app: &DesignApp, ui: &mut egui::Ui, d: &mut Dialog, count: u64) {
             d.fields.insert("pageChoice".into(), json!("range"));
         }
         let before = d.s("range");
-        text_field(ui, d, "range", 110.0);
+        text_field_named(ui, d, "range", 110.0, tr(lang, "Range:"));
         // Typing a range chooses it.
         if d.s("range") != before {
             d.fields.insert("pageChoice".into(), json!("range"));
@@ -201,7 +207,7 @@ fn options(app: &DesignApp, ui: &mut egui::Ui, d: &mut Dialog, count: u64) {
         for row in INSET.chunks(2) {
             for (key, label) in row {
                 crate::rtl::label(ui, tr(lang, label));
-                text_field(ui, d, key, 56.0);
+                text_field_named(ui, d, key, 56.0, tr(lang, label));
             }
             ui.end_row();
         }
@@ -216,7 +222,7 @@ fn options(app: &DesignApp, ui: &mut egui::Ui, d: &mut Dialog, count: u64) {
         if ui.radio(on == "pages", crate::rtl::widget(ui, tr(lang, "On Document Pages, Starting at:"))).clicked() {
             d.fields.insert("placeOn".into(), json!("pages"));
         }
-        text_field(ui, d, "startPage", 44.0);
+        text_field_named(ui, d, "startPage", 44.0, tr(lang, "On Document Pages, Starting at:"));
     });
     ui.add_enabled_ui(on == "pages", |ui| {
         ui.horizontal(|ui| {

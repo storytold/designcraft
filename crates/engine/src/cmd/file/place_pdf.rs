@@ -5,7 +5,7 @@
 
 use designcraft_doc::{PageSide, Spread, SpreadRef};
 
-use super::place::{fill_xf, graphic, graphic_frame, load_queue, pdf_crop_param, shown_size, target_frame, validate_placement};
+use super::place::{fill_xf, graphic, graphic_frame, load_queue, pdf_crop_param, place_unload, shown_size, target_frame, validate_placement};
 use super::{Affine, Arc, Asset, AssetId, Content, ItemId, PdfCrop, Rect, Result, Selection, Session, Value, bad, json};
 use crate::LoadedGraphic;
 
@@ -110,9 +110,47 @@ pub(super) fn place_pdf_pages(s: &mut Session, p: &Value, bytes: Vec<u8>, name: 
     for (asset, size) in &assets {
         check_inset(inset, *size, usize::try_from(asset.page).unwrap_or(usize::MAX).saturating_add(1))?;
     }
+    // Checked for either target, so a script that gets them wrong hears of it even where they
+    // aren't used (the place cursor).
+    let fit = fit_param(p)?;
+    let add_pages = add_pages_param(p)?;
+    let start = start_page_param(p)?;
     match target {
         Target::Cursor => into_cursor(s, p, assets, inset),
-        Target::Pages => onto_pages(s, p, assets, inset),
+        Target::Pages => onto_pages(s, assets, inset, fit, add_pages, start),
+    }
+}
+
+/// `fit`: how a page sits on its document page; at its size when absent.
+fn fit_param(p: &Value) -> Result<Fit> {
+    Ok(match choice(p, "fit")? {
+        None | Some("none") => Fit::None,
+        Some("page") => Fit::Page,
+        Some("margins") => Fit::Margins,
+        Some("bleed") => Fit::Bleed,
+        Some(other) => return Err(bad(ID, format!("unknown fit `{other}` (none, page, margins, bleed)"))),
+    })
+}
+
+/// `addPages`: whether pages are added at the end of the document as needed; they are by default.
+fn add_pages_param(p: &Value) -> Result<bool> {
+    match p.get("addPages") {
+        None | Some(Value::Null) => Ok(true),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(v) => Err(bad(ID, format!("`addPages` must be true or false, not {v}"))),
+    }
+}
+
+/// `startPage`: the 1-based document page the first PDF page goes on; 1 when absent. Whether the
+/// document has it is for the placement to check.
+fn start_page_param(p: &Value) -> Result<usize> {
+    match p.get("startPage") {
+        None | Some(Value::Null) => Ok(1),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| *n >= 1)
+            .ok_or_else(|| bad(ID, format!("`startPage` must be a page number, 1 or more, not {v}"))),
     }
 }
 
@@ -200,6 +238,9 @@ fn into_cursor(s: &mut Session, p: &Value, assets: Vec<(Asset, (f64, f64))>, ins
     let loaded = waiting.len();
     if loaded > 0 {
         load_queue(s, waiting);
+    } else if s.loaded.is_some() || !s.queued.is_empty() {
+        // A new placement replaces what the cursor held, even when it leaves nothing in it.
+        place_unload(s, &json!({"all": true}))?;
     }
     let mut out = json!({"assets": ids.iter().map(|(a, _)| a.0).collect::<Vec<_>>(), "loaded": loaded});
     if let Some(fid) = filled {
@@ -211,30 +252,13 @@ fn into_cursor(s: &mut Session, p: &Value, assets: Vec<(Asset, (f64, f64))>, ins
 /// One page per document page from `startPage` (1-based; default 1) on, each in a new frame
 /// centred on its page and sized by `fit`, on the active layer. With `addPages` (the default),
 /// pages are added at the end of the document for the pages past its last.
-fn onto_pages(s: &mut Session, p: &Value, assets: Vec<(Asset, (f64, f64))>, inset: [f64; 4]) -> Result<Value> {
-    let fit = match choice(p, "fit")? {
-        None | Some("none") => Fit::None,
-        Some("page") => Fit::Page,
-        Some("margins") => Fit::Margins,
-        Some("bleed") => Fit::Bleed,
-        Some(other) => return Err(bad(ID, format!("unknown fit `{other}` (none, page, margins, bleed)"))),
-    };
-    let add_pages = match p.get("addPages") {
-        None | Some(Value::Null) => true,
-        Some(Value::Bool(b)) => *b,
-        Some(v) => return Err(bad(ID, format!("`addPages` must be true or false, not {v}"))),
-    };
+fn onto_pages(s: &mut Session, assets: Vec<(Asset, (f64, f64))>, inset: [f64; 4], fit: Fit, add_pages: bool, start: usize) -> Result<Value> {
     let st = s.doc()?;
     let (count, layer) = (st.doc.page_count(), st.active_layer);
     // The page after the last starts the PDF at the end of the document.
-    let start = match p.get("startPage") {
-        None | Some(Value::Null) => 1,
-        Some(v) => v
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .filter(|n| (1..=count.saturating_add(1)).contains(n))
-            .ok_or_else(|| bad(ID, format!("`startPage` must be a page from 1 to {}, not {v}", count.saturating_add(1))))?,
-    };
+    if start > count.saturating_add(1) {
+        return Err(bad(ID, format!("`startPage` must be a page from 1 to {}, not {start}", count.saturating_add(1))));
+    }
     let first = start.saturating_sub(1);
     let n = assets.len();
     let missing = first.saturating_add(n).saturating_sub(count);

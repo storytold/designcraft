@@ -82,6 +82,11 @@ impl DesignApp {
         self.pending_pdf = None;
     }
 
+    /// Whether a delivered PDF waits for the Place PDF dialog.
+    pub(crate) fn has_pending_pdf(&self) -> bool {
+        self.pending_pdf.is_some()
+    }
+
     /// The Place PDF dialog for a file, its own `fields` (the file, its page count) with the
     /// choices it starts with: pages placed onto document pages start at the page in view.
     fn pdf_import_dialog(&self, fields: Value) -> dialogs::Dialog {
@@ -97,14 +102,20 @@ impl DesignApp {
     }
 
     /// Places the delivered PDF with the Place PDF dialog's `options` (the `file.place` PDF
-    /// parameters), in the document it was chosen for.
+    /// parameters), in the document it was chosen for. A placement the engine refuses leaves the
+    /// file pending, so the dialog can be put back to correct the choice.
     pub(crate) fn confirm_pdf_import(&mut self, options: Value) -> Result<Value, String> {
         let file = self.pending_pdf.take().ok_or("PDF import cancelled: no pending file")?;
         self.activate_import_target(&file.request)?;
         let mut params = options;
         params["name"] = json!(file.name);
         params["base64"] = json!(designcraft_engine::cmd::base64_encode(&file.bytes));
-        if file.request.purpose == "place" { self.place_file(params) } else { self.open_file("file.place", params) }
+        let placed = if file.request.purpose == "place" { self.place_file(params) } else { self.open_file("file.place", params) };
+        if placed.is_err() {
+            // The engine refused the choices: the file stays for another go in the dialog.
+            self.pending_pdf = Some(file);
+        }
+        placed
     }
 
     /// A single unresolved PDF owns its bytes. Later deliveries cancel explicitly rather than
@@ -672,8 +683,14 @@ pub(crate) mod browser_import_tests {
                 assert!(app.confirm_pdf_import(json!({"pdfPage": page, "pdfCrop": "crop"})).is_err());
             } else {
                 assert!(dialogs::confirm(&mut app).is_err());
+                // The refusal keeps the dialog, with the reason.
+                let d = app.ui.dialog.as_ref().unwrap();
+                assert_eq!(d.id, "pdfImport", "page {page}");
+                assert!(!d.s("status").is_empty(), "page {page}");
             }
-            app.ui.dialog = None;
+            // The refusal keeps the file; cancelling releases it.
+            assert!(app.pending_pdf.is_some(), "page {page}");
+            dialogs::cancel(&mut app);
             assert!(app.session.doc().unwrap().doc.assets.is_empty());
             assert!(app.pending_pdf.is_none());
         }
@@ -815,7 +832,8 @@ pub(crate) mod browser_import_tests {
     /// A choice the dialog can't place keeps it open, with the reason, and the file for another go.
     #[test]
     fn pdf_options_keep_the_dialog_and_file_after_a_bad_choice() {
-        for (key, value) in [("range", "5"), ("range", ""), ("insetTop", "-3"), ("insetRight", "300")] {
+        // The last three are refused by the engine, after the dialog's own checks.
+        for (key, value) in [("range", "5"), ("range", ""), ("insetTop", "-3"), ("insetRight", "300"), ("page", "999"), ("startPage", "9")] {
             let mut app = app();
             let request = app.import_request("place");
             deliver(&mut app, request, "three.pdf", pdf());
@@ -823,13 +841,12 @@ pub(crate) mod browser_import_tests {
             if key == "range" {
                 d.fields.insert("pageChoice".into(), json!("range"));
             }
+            if key == "startPage" {
+                d.fields.insert("placeOn".into(), json!("pages"));
+            }
             d.fields.insert(key.into(), json!(value));
             assert!(dialogs::confirm(&mut app).is_err(), "{key}={value}");
             assert!(app.session.doc().unwrap().doc.assets.is_empty(), "{key}={value}");
-            if key == "insetRight" {
-                // The engine refused it: the file had gone with the confirmation.
-                continue;
-            }
             let d = app.ui.dialog.as_ref().unwrap();
             assert_eq!(d.id, "pdfImport", "{key}={value}");
             assert!(!d.s("status").is_empty(), "{key}={value}");
