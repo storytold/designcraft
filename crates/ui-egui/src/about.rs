@@ -149,7 +149,7 @@ mod framework {
                 .overlay(move |overlay| overlay.resizable(tab != 0))
                 .least_width(if tab == 0 { LeastWidth::Dialog } else { LeastWidth::WideDialog })
                 .buttons(vec![FooterButton::new(tr("  Close  ").trim().to_owned(), DialogRole::Cancel)]);
-            crate::dialogs::framework::in_own_window(dialog, own, true)
+            crate::dialogs::framework::in_own_window(dialog, own, tab != 0)
                 .show(ui, |ui, _| {
                     Stack::new().id_salt("about").fill_width().show(ui, |ui, _| {
                         let entries: Vec<Entry<String>> = ABOUT_TABS.iter().enumerate().map(|(i, l)| Entry::new(i.to_string(), tr(l))).collect();
