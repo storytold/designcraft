@@ -3503,6 +3503,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             cur.last_reference = reference;
             cur.aki_below = (model == designcraft_doc::cjk::LeadingModel::AkiBelow).then_some(ordinary_lead);
             cur.last_descent = desc;
+            cur.after_table = false;
             cur.pending = 0.0;
             cur.grid_next = grid_end.map(|end| (baseline, end));
             // The end of the cluster that owns the break glyph (a glyph without bytes of its own is
@@ -4112,6 +4113,7 @@ fn finish_paragraph(input: ParagraphFinishInput<'_>) -> ParagraphFinish {
                 }
                 cur.last_baseline = Some(baseline);
                 cur.last_descent = descent;
+                cur.after_table = false;
             }
         }
     }
@@ -4166,6 +4168,7 @@ fn compose_run(
         col: 0,
         last_baseline: None,
         last_descent: 0.0,
+        after_table: false,
         last_reference: 0.0,
         aki_below: None,
         ruby_below: None,
@@ -4517,6 +4520,7 @@ fn compose_run(
                 cur.col = 0;
                 cur.last_baseline = Some(baseline);
                 cur.last_descent = descent;
+                cur.after_table = false;
                 text_above = multi;
             } else if cur.col != 0 {
                 cur.col = 0;
@@ -5347,6 +5351,8 @@ struct Cursor {
     col: usize,
     last_baseline: Option<f64>,
     last_descent: f64,
+    /// The element above is a table, whose space after does not carry into a table below it.
+    after_table: bool,
     last_reference: f64,
     /// The line above's leading when it sets the advance to the next line: under the Japanese
     /// composers' Aki Below model the leading is the space below its line.
@@ -5427,6 +5433,8 @@ struct Resume {
     aki_below: Option<f64>,
     ruby_below: Option<(usize, usize, f64)>,
     pending: f64,
+    /// A table ended the line above, so its space after is not waiting below it.
+    after_table: bool,
 }
 
 /// Consecutive paragraphs with the same Split Columns settings, set in sub-columns of their
@@ -5620,6 +5628,7 @@ impl Cursor {
             aki_below: self.aki_below,
             ruby_below: self.ruby_below,
             pending: self.pending,
+            after_table: self.after_table,
         }
     }
     /// Start a split block (or its part in a new column) here.
@@ -5643,6 +5652,7 @@ impl Cursor {
         self.aki_below = r.aki_below;
         self.ruby_below = r.ruby_below;
         self.pending = r.pending;
+        self.after_table = r.after_table;
     }
     /// Within a split block, the next sub-column when there's one to go to.
     fn can_next_sub(&self) -> bool {
@@ -5660,6 +5670,9 @@ impl Cursor {
     }
     /// Start the current column at the top of the band.
     fn resume(&mut self) {
+        // The band's line above is text (or nothing), never a table, so the space after it
+        // is waiting even when a table ended the column before.
+        self.after_table = false;
         // Only a spanning paragraph can carry ruby room into a new column.
         self.ruby_below = None;
         match self.band.above {
