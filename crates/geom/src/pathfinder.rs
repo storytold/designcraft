@@ -1,7 +1,7 @@
 //! Pathfinder: Add, Subtract, Intersect, Exclude Overlap and Minus Back on closed paths, keeping
 //! curves as curves (flo_curves' Bézier path arithmetic).
 
-use flo_curves::bezier::path::{SimpleBezierPath, path_add, path_intersect, path_sub};
+use flo_curves::bezier::path::{GraphPath, PathLabel, SimpleBezierPath, path_add, path_intersect, path_sub};
 use flo_curves::geo::Coord2;
 
 use crate::path::{Anchor, AnchorKind, PathData, SubPath};
@@ -159,21 +159,57 @@ pub fn combine(op: Op, shapes: &[PathData]) -> Option<PathData> {
     if r.subpaths.is_empty() { None } else { Some(r) }
 }
 
-/// `path` (closed subpaths filled by the even-odd rule) as a path that fills the same regions by
-/// the non-zero rule. Subpaths that cross nothing (glyphs, rings: the common case) only get
-/// wound by how deeply they nest; only those that cross another or themselves go through Exclude
-/// Overlap, which is slow for many subpaths. `None` when that boolean fails.
-pub fn even_odd_to_nonzero(path: &PathData) -> Option<PathData> {
+/// The most segments the crossing subpaths of an even-odd path may have for
+/// [`even_odd_to_nonzero`] to resolve them: the boolean's cost grows faster than their count, and
+/// a paste waits for it on the UI thread.
+pub const EVEN_ODD_MAX_SEGMENTS: usize = 1000;
+
+/// A path filled by the even-odd rule, as the non-zero rule fills it ([`even_odd_to_nonzero`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum NonZero {
+    /// The path itself: one subpath that crosses nothing fills the same by either rule.
+    Same,
+    /// A path that fills the same regions by the non-zero rule.
+    Path(PathData),
+    /// Subpaths cross, and their segments are more than [`EVEN_ODD_MAX_SEGMENTS`] or the boolean
+    /// failed.
+    Unresolved,
+}
+
+/// `path` (subpaths filled by the even-odd rule; open ones fill as if closed) as the non-zero rule
+/// fills the same regions. Subpaths that cross nothing (glyphs, rings: the common case) only get
+/// wound by how deeply they nest; those that cross another or themselves (a pentagram) are
+/// replaced by the outlines of the regions they cover an odd number of times, which close every
+/// one of them.
+pub fn even_odd_to_nonzero(path: &PathData) -> NonZero {
     let crossing = crossing_subpaths(path);
-    let mut out = PathData { subpaths: Vec::with_capacity(path.subpaths.len()) };
-    if crossing.iter().any(|c| *c) {
-        let shapes: Vec<PathData> = path.subpaths.iter().zip(&crossing).filter(|(_, c)| **c).map(|(sp, _)| PathData::single(sp.clone())).collect();
-        out.subpaths.extend(combine(Op::Exclude, &shapes)?.subpaths);
+    let crossers = PathData { subpaths: path.subpaths.iter().zip(&crossing).filter(|(_, c)| **c).map(|(sp, _)| sp.clone()).collect() };
+    if crossers.subpaths.is_empty() && path.subpaths.len() < 2 {
+        return NonZero::Same;
     }
-    // The boolean's outlines run along the crossing subpaths, so they cross none of the others.
+    if crossers.subpaths.iter().map(SubPath::segment_count).sum::<usize>() > EVEN_ODD_MAX_SEGMENTS {
+        return NonZero::Unresolved;
+    }
+    let mut out = PathData { subpaths: Vec::with_capacity(path.subpaths.len()) };
+    if !crossers.subpaths.is_empty() {
+        // One graph of every crossing outline, its own crossings found, filled where a ray crosses
+        // it an odd number of times.
+        let flo = to_flo(&crossers);
+        let mut graph = GraphPath::from_merged_paths(flo.iter().map(|p| (p, PathLabel(0))));
+        graph.self_collide(ACCURACY);
+        graph.round(ACCURACY);
+        graph.set_edge_kinds_by_ray_casting(|crossings| crossings.first().is_some_and(|n| n & 1 != 0));
+        graph.heal_exterior_gaps();
+        let filled: Vec<SimpleBezierPath> = graph.exterior_paths();
+        if filled.is_empty() {
+            return NonZero::Unresolved;
+        }
+        out.subpaths.extend(from_flo(&filled).subpaths);
+    }
+    // The odd regions' outlines run along the crossing subpaths, so they cross none of the others.
     out.subpaths.extend(path.subpaths.iter().zip(&crossing).filter(|(_, c)| !**c).map(|(sp, _)| sp.clone()));
     orient_for_nonzero(&mut out);
-    Some(out)
+    NonZero::Path(out)
 }
 
 /// Which subpaths cross another subpath or themselves, on their flattened outlines. Touching or
@@ -289,7 +325,8 @@ mod tests {
         // A frame far away, wound the same way as its hole.
         path.subpaths.extend(shapes::rectangle(Rect::new(100.0, 0.0, 140.0, 40.0)).subpaths);
         path.subpaths.extend(shapes::rectangle(Rect::new(110.0, 10.0, 130.0, 30.0)).subpaths);
-        let out = even_odd_to_nonzero(&path).unwrap().to_bezpath();
+        let NonZero::Path(out) = even_odd_to_nonzero(&path) else { panic!("not resolved") };
+        let out = out.to_bezpath();
         let filled = |x: f64, y: f64| out.winding(Point::new(x, y)) != 0;
         assert!(filled(5.0, 5.0) && filled(25.0, 25.0), "the squares");
         assert!(!filled(15.0, 15.0), "their overlap");

@@ -250,23 +250,26 @@ impl<'a> Reader<'a> {
     }
 
     /// The path's subpaths. DesignCraft fills non-zero, so a filled even-odd path becomes the
-    /// non-zero path of the same area (its subpaths' exclusive union).
+    /// non-zero path of the same area; one it can't become keeps its outline and is reported.
     fn path_data(&mut self, p: &co::Path, filled: bool) -> PathData {
         self.outline(&p.subpaths, p.fill_rule, filled)
     }
 
     fn outline(&mut self, subpaths: &[co::SubPath], rule: co::FillRule, filled: bool) -> PathData {
+        use designcraft_geom::pathfinder::{NonZero, even_odd_to_nonzero};
         let data = path_data(subpaths);
-        if rule != co::FillRule::EvenOdd || !filled || data.subpaths.len() < 2 {
+        if rule != co::FillRule::EvenOdd || !filled {
             return data;
         }
-        if data.subpaths.iter().all(|s| s.closed)
-            && let Some(nonzero) = designcraft_geom::pathfinder::even_odd_to_nonzero(&data)
-        {
-            return nonzero;
+        match even_odd_to_nonzero(&data) {
+            NonZero::Same => data,
+            // The non-zero outlines are closed: an open subpath would gain a side its stroke shows.
+            NonZero::Path(nonzero) if data.subpaths.iter().all(|s| s.closed) => nonzero,
+            NonZero::Path(_) | NonZero::Unresolved => {
+                self.drop(Feature::FillRule);
+                data
+            }
         }
-        self.drop(Feature::FillRule);
-        data
     }
 
     fn path(&mut self, p: &co::Path, xf: Affine) -> Option<Item> {
