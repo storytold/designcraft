@@ -293,6 +293,17 @@ const INF: f64 = 10000.0;
 /// hair too wide.
 const FIT_EPS: f64 = 0.01;
 
+/// The same for a tab. InDesign kept a tab on the line when its stop lay 0.07 pt past the edge (a
+/// label frame made to end at its tab stop, its width stored with rounding). 0.1 pt is that
+/// measurement rounded up; other glyphs at the edge were not measured and keep `FIT_EPS`.
+const TAB_FIT_EPS: f64 = 0.1;
+
+/// The fit tolerance at the edge for a glyph: `TAB_FIT_EPS` for a tab, else `FIT_EPS`. `None`
+/// (no glyph on the line yet) takes `FIT_EPS`.
+fn glyph_fit_eps(g: Option<&Glyph>) -> f64 {
+    if g.is_some_and(|g| g.ch == '\t') { TAB_FIT_EPS } else { FIT_EPS }
+}
+
 /// Penalty for an emergency break inside a word wider than the measure: high, so a paragraph
 /// takes no more of them than it must, but below [`INF`] so they are legal.
 const EMERGENCY_PENALTY: f64 = 5000.0;
@@ -1190,7 +1201,7 @@ pub fn greedy(
                     shrink += sp.space_elastic(g).1;
                 }
                 last_ok = Some((i, false));
-                if x <= w + FIT_EPS {
+                if x <= w + glyph_fit_eps(glyphs[start..i].last()) {
                     last_natural = last_ok;
                 }
                 last_space = Some((i, x));
@@ -1210,7 +1221,8 @@ pub fn greedy(
             // the fixed epsilon, so they do not end visibly past the edge.
             let trailing_base = trailing_word_base(last_space, last_word_break);
             let trailing_allowance = if sp.justify || has_tabs { 0.0 } else { trailing_base.map_or(0.0, |base| (x + adv - hang_r - base).max(0.0)) };
-            let fit_eps = FIT_EPS.max(0.01 * trailing_allowance);
+            let eps = glyph_fit_eps(Some(g));
+            let fit_eps = eps.max(0.01 * trailing_allowance);
             if sp.kinsoku_cjk
                 && sp.kinsoku_priority == 2
                 && x + adv - hang_r > w + fit_eps
@@ -1255,7 +1267,7 @@ pub fn greedy(
                 {
                     last_word_break = word_break_after(last_word_break, g, &glyphs[i + 1], i + 1, x, sp);
                     last_ok = Some((i + 1, false));
-                    if x - hang_r <= w + FIT_EPS {
+                    if x - hang_r <= w + eps {
                         last_natural = last_ok;
                     }
                 } else if hyph_after[i] && may_hyphenate(hyphens) {
