@@ -16,6 +16,7 @@ pub mod cmd;
 mod disk_version;
 pub mod dtd;
 pub mod file_access;
+pub mod flattener;
 pub mod guard;
 pub mod io;
 pub mod links;
@@ -121,6 +122,10 @@ pub struct DocState {
     /// Recovery entries this state actually opened or published, for repeated-open and cleanup.
     /// Bounded, deduplicated checkpoint addresses; never inferred from uid alone.
     pub(crate) recovery_entries: Vec<(std::path::PathBuf, u64)>,
+    /// The document revision the checkpoint in each recovery folder holds, so a document nobody
+    /// has touched since is not serialized and rewritten on every recovery tick. A revision names
+    /// a document state (see [`DocState::bump_revision`]), so an equal revision is equal content.
+    pub(crate) recovery_revisions: Vec<recovery::CheckpointRecord>,
     /// The document as each deliberate removal of a primary frame or page left it. Smart Text
     /// Reflow holds back while the primary story's inputs match one of these (several, so that
     /// undoing a later removal keeps an earlier one).
@@ -139,6 +144,20 @@ pub struct DocState {
     pub page_removed_floor: u64,
     /// Latest `page_removal_seq` at which each `PageId` was removed by undo/redo.
     pub page_removed_at: Arc<std::collections::HashMap<designcraft_doc::PageId, u64>>,
+    /// Ephemeral print options travel with a desktop worker's document snapshot.
+    #[cfg(windows)]
+    staged_print_driver_settings: StagedPrintDriverSettings,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Default)]
+struct StagedPrintDriverSettings(Option<craft_print::DriverSettings>);
+
+#[cfg(windows)]
+impl std::fmt::Debug for StagedPrintDriverSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StagedPrintDriverSettings").field("configured", &self.0.is_some()).finish_non_exhaustive()
+    }
 }
 
 /// A document's font scope ([`designcraft_fonts::FontDb::load_document_fonts`]): its fonts are
@@ -200,6 +219,7 @@ impl DocState {
             uid: identity_epoch,
             identity_epoch,
             recovery_entries: Vec::new(),
+            recovery_revisions: Vec::new(),
             reflow_holds: Vec::new(),
             preview_stash: None,
             preview_record: None,
@@ -208,6 +228,8 @@ impl DocState {
             page_removal_seq: 0,
             page_removed_floor: 0,
             page_removed_at: Arc::new(std::collections::HashMap::new()),
+            #[cfg(windows)]
+            staged_print_driver_settings: Default::default(),
         }
     }
 
@@ -230,6 +252,7 @@ impl DocState {
             uid: self.uid,
             identity_epoch: self.identity_epoch,
             recovery_entries: self.recovery_entries.clone(),
+            recovery_revisions: self.recovery_revisions.clone(),
             reflow_holds: self.reflow_holds.clone(),
             preview_stash: self.preview_stash.clone(),
             preview_record: self.preview_record,
@@ -238,6 +261,8 @@ impl DocState {
             page_removal_seq: self.page_removal_seq,
             page_removed_floor: self.page_removed_floor,
             page_removed_at: Arc::clone(&self.page_removed_at),
+            #[cfg(windows)]
+            staged_print_driver_settings: self.staged_print_driver_settings.clone(),
         }
     }
     /// The stories of the text selection, selected cells, and selected text frames, in target order without duplicates.
@@ -1017,6 +1042,7 @@ impl Session {
             if cmd::captions::refresh_live(&mut d) {
                 cmd::captions::clamp_text_selection(&d, &mut st.selection);
                 st.doc = Arc::new(d);
+                // A new document state: a recovery checkpoint of the old caption is out of date.
                 st.bump_revision();
             }
         }

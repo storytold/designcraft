@@ -42,6 +42,9 @@ pub(crate) struct Form {
     /// What takes the keyboard focus when the dialog opens: the framework's default (the first text or number field)
     /// when `None`. `Initial::Keep` leaves it to the form's own widgets (the Color Picker focuses its hex digits).
     pub(crate) initial_focus: Option<Initial>,
+    /// The dialog keeps its content size in a window of its own: a short message or a yes/no prompt, which has nothing
+    /// that more room would show.
+    pub(crate) fixed_size: bool,
 }
 
 impl Form {
@@ -55,6 +58,7 @@ impl Form {
             button_place: ButtonPlace::Foot,
             actions: &[],
             initial_focus: None,
+            fixed_size: false,
         }
     }
 
@@ -80,6 +84,11 @@ impl Form {
 
     pub(crate) const fn initial_focus(mut self, initial: Initial) -> Self {
         self.initial_focus = Some(initial);
+        self
+    }
+
+    pub(crate) const fn fixed_size(mut self) -> Self {
+        self.fixed_size = true;
         self
     }
 }
@@ -132,6 +141,50 @@ pub(crate) fn section_list(ui: &mut Ui, id_salt: &str, label: String, sections: 
 
 /// The share of the window's width a framework dialog may take before its body scrolls (`Overlay::dialog`'s cap).
 const DIALOG_WIDTH_SHARE: f32 = 0.8;
+
+/// Whether the app's dialogs open in OS windows of their own: not while something can drive the window from outside,
+/// a control channel (`--control`) or agents the person let in, whose `ui.click`, `ui.key` and `ui.screenshot` reach
+/// the main window only.
+pub(crate) fn own_windows(app: &DesignApp) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    let agents = app.agents().is_some_and(crate::agents::Agents::allowed);
+    #[cfg(target_arch = "wasm32")]
+    let agents = false;
+    app.control_rx.is_none() && !agents
+}
+
+/// `dialog` in an OS window of its own when `own` ([`own_windows`]): a window that can leave the main window, where the
+/// platform has such windows, and the dialog's layer inside the main window otherwise (the web build, a full-screen
+/// window, a maximized one on Wayland). The window opens at the dialog's content size; a `resizable` one can then be
+/// enlarged, never made smaller than that.
+pub(crate) fn in_own_window(dialog: craft_ui_panels::dialog::Dialog<'_>, own: bool, resizable: bool) -> craft_ui_panels::dialog::Dialog<'_> {
+    match (own, resizable) {
+        (true, true) => dialog.resizable(true).viewport(),
+        (true, false) => dialog.viewport(),
+        (false, _) => dialog,
+    }
+}
+
+/// The main window's content rect, which a dialog sizes itself against: a dialog in a window of its own is in another
+/// viewport, whose content is the dialog itself.
+pub(crate) fn main_window_rect(ctx: &egui::Context) -> egui::Rect {
+    ctx.input_for(egui::ViewportId::ROOT, |input| input.content_rect())
+}
+
+/// Announces the dialog's status line once it changed (`announce_status`). Called from the dialog's body, so the
+/// announcement goes to the live region of the window the dialog is in, which a screen reader follows while the dialog
+/// has the focus. A measuring run of the body announces nothing, so the status waits for the run that is shown.
+fn announce_status(app: &DesignApp, ui: &Ui, d: &mut Dialog) {
+    if ui.is_sizing_pass() || craft_ui_widgets::runtime::measure::active(ui.ctx()) {
+        return;
+    }
+    if std::mem::take(&mut d.announce_status)
+        && let Some(raw) = d.fields.get("status").and_then(serde_json::Value::as_str)
+        && !raw.is_empty()
+    {
+        craft_ui_widgets::contract::announce(ui.ctx(), crate::i18n::tr(&app.ui.language, raw), craft_ui_widgets::contract::Politeness::Polite);
+    }
+}
 
 /// How many times a dialog has opened in this context, and the dialog the host showed last: its id and the pass.
 #[derive(Clone, Default)]
@@ -187,6 +240,7 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "insertPages" => Some(simple_forms::INSERT_PAGES),
         "applyParent" => Some(simple_forms::APPLY_PARENT),
         "pagesPanelOptions" => Some(simple_forms::PAGES_PANEL_OPTIONS),
+        "newParent" => Some(simple_forms::NEW_PARENT),
         "parentOptions" => Some(simple_forms::PARENT_OPTIONS),
         "insertTable" => Some(super::table_forms::INSERT),
         "convertTextToTable" | "convertTableToText" => Some(super::table_forms::CONVERT),
@@ -252,9 +306,9 @@ pub(crate) fn form(id: &str) -> Option<Form> {
     }
 }
 
-/// Shows the active dialog in the framework's modal with `form` as its body, then confirms or cancels it as the native
-/// window does. `enabled` is the enabled state of the app's Ui the dialog belongs to: a disabled app takes no accept,
-/// cancel or edit through its dialog.
+/// Shows the active dialog in the framework's modal, in an OS window of its own where there are such windows, with
+/// `form` as its body, then confirms or cancels it as the native window does. `enabled` is the enabled state of the
+/// app's Ui the dialog belongs to: a disabled app takes no accept, cancel or edit through its dialog.
 pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled: bool) {
     use craft_ui_panels::dialog::Dialog as FrameworkDialog;
     use craft_ui_panels::sections::{DialogRole, FooterButton};
@@ -280,7 +334,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
     let opening = opening(ctx, &dialog_id);
     // The width the window lets a dialog take: a dialog that asks for more opens this wide, and a wide dialog's least
     // width gives way to it, so the footer's buttons stay in a small window.
-    let room = ctx.content_rect().width() * DIALOG_WIDTH_SHARE;
+    let room = main_window_rect(ctx).width() * DIALOG_WIDTH_SHARE;
     let tokens = craft_ui_widgets::runtime::env::Env::of_root(ctx).tokens.clone();
     // The dialog chrome's own least width is `LeastWidth::Dialog`, which a container cannot drop: in a window too narrow
     // for it, a smaller size role stands in, so the dialog, its footer buttons included, stays inside the window.
@@ -289,6 +343,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
         .filter(|least| form.width >= 700.0 || *least != LeastWidth::WideDialog)
         .find(|least| least.points(tokens.tokens()) <= room);
     // The body and the footer content both edit the app and the draft; the dialog runs them one after the other.
+    let own = own_windows(app);
     let state = RefCell::new((app, d));
     let cell = &state;
     // The area only gives the dialog a parent: the framework mounts its own modal layer.
@@ -306,6 +361,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
             .close_on_enter(enabled)
             .button_place(form.button_place)
             .buttons(buttons);
+        let dialog = in_own_window(dialog, own, !form.fixed_size);
         let dialog = match least {
             Some(least) => dialog.least_width(least),
             None => dialog,
@@ -331,6 +387,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
             .show(ui, |ui, _| {
                 let mut held = cell.borrow_mut();
                 let (app, d) = &mut *held;
+                announce_status(app, ui, d);
                 // The body can run more than once in a pass (a measuring run), and only the run that saw the click reports it.
                 from_form = (form.show)(app, ui, d).or(from_form);
             })
@@ -364,14 +421,104 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
         Some(false) => super::cancel(app),
         None => {}
     }
-    if let Some(d) = app.ui.dialog.as_mut()
-        && std::mem::take(&mut d.announce_status)
-        && let Some(raw) = d.fields.get("status").and_then(serde_json::Value::as_str)
-        && !raw.is_empty()
-    {
-        craft_ui_widgets::contract::announce(ctx, crate::i18n::tr(&app.ui.language, raw), craft_ui_widgets::contract::Politeness::Polite);
-    }
     if app.ui.dialog.is_none() {
         closed(ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::DesignApp;
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// The child viewports whose passes ran in the frame, and the events the next child pass gets.
+        static CHILDREN: RefCell<(Vec<egui::ViewportId>, Vec<egui::Event>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+    }
+
+    /// The facts of every window, which each pass gets, as eframe gives them: the dialog's window `child`, once it opened,
+    /// is the focused one, as the OS makes a window it opens.
+    fn windows(child: Option<egui::ViewportId>) -> egui::ViewportIdMap<egui::ViewportInfo> {
+        let main = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0));
+        let mut all = egui::ViewportIdMap::default();
+        all.insert(egui::ViewportId::ROOT, egui::ViewportInfo { inner_rect: Some(main), focused: Some(child.is_none()), ..Default::default() });
+        if let Some(child) = child {
+            let rect = egui::Rect::from_min_size(egui::pos2(200.0, 100.0), egui::vec2(900.0, 800.0));
+            all.insert(child, egui::ViewportInfo { inner_rect: Some(rect), outer_rect: Some(rect), focused: Some(true), ..Default::default() });
+        }
+        all
+    }
+
+    /// Runs Paragraph Style Options in a context that embeds viewports or opens OS windows (`embed`), as eframe does on the
+    /// web and on the desktop. Returns whether the dialog ran in a window of its own, and whether Escape pressed in the
+    /// window it is in closed it.
+    fn style_options(embed: bool) -> (bool, bool) {
+        let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+        app.ui.language = "en".to_owned();
+        app.run("file.new", serde_json::json!({})).unwrap();
+        app.run("style.paragraph.create", serde_json::json!({"name": "Body"})).unwrap();
+        crate::dialogs::open_style_options(&mut app, true, "Body");
+        let ctx = egui::Context::default();
+        app.install_framework(&ctx);
+        ctx.set_embed_viewports(embed);
+        // A renderer like eframe's: each child viewport's pass runs inside its parent's, at a size of its own.
+        egui::Context::set_immediate_viewport_renderer(|ctx, viewport| {
+            let this = viewport.ids.this;
+            let events = CHILDREN.with(|c| {
+                let mut c = c.borrow_mut();
+                c.0.push(this);
+                std::mem::take(&mut c.1)
+            });
+            let rect = egui::Rect::from_min_size(egui::pos2(200.0, 100.0), egui::vec2(900.0, 800.0));
+            let mut raw = egui::RawInput { viewport_id: this, screen_rect: Some(rect), max_texture_side: Some(8192), events, ..Default::default() };
+            raw.viewports = windows(Some(this));
+            let mut cb = viewport.viewport_ui_cb;
+            ctx.run_ui(raw, |ui| cb(ui)).drop_without_applying_deltas();
+        });
+        let frame = |app: &mut DesignApp, time: f64, events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0))),
+                max_texture_side: Some(8192),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            raw.viewports = windows(CHILDREN.with(|c| c.borrow().0.first().copied()));
+            app.raw_input_hook(&ctx, &mut raw);
+            ctx.run_ui(raw, |ui| {
+                crate::theme::install_fonts(ui.ctx(), "en");
+                crate::dialogs::show(app, ui.ctx());
+            })
+            .drop_without_applying_deltas();
+        };
+        for at in 1..8 {
+            frame(&mut app, f64::from(at) * 0.05, Vec::new());
+        }
+        let own_window = CHILDREN.with(|c| !c.borrow().0.is_empty());
+        // Escape goes to the window the dialog is in: its own, or the main window.
+        let escape: Vec<egui::Event> = [true, false]
+            .map(|pressed| egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE })
+            .into();
+        let main_window_keys = if own_window {
+            CHILDREN.with(|c| c.borrow_mut().1 = escape);
+            Vec::new()
+        } else {
+            escape
+        };
+        frame(&mut app, 0.4, main_window_keys);
+        for at in 9..14 {
+            frame(&mut app, f64::from(at) * 0.05, Vec::new());
+        }
+        (own_window, app.ui.dialog.is_none())
+    }
+
+    #[test]
+    fn a_dialog_opens_in_a_window_of_its_own_where_there_are_os_windows() {
+        let (own_window, closed) = style_options(false);
+        assert!(own_window, "Paragraph Style Options runs in a child viewport");
+        assert!(closed, "Escape in the dialog's own window cancels it");
+        CHILDREN.with(|c| c.borrow_mut().0.clear());
+        let (own_window, closed) = style_options(true);
+        assert!(!own_window && closed, "where viewports are embedded, the dialog is in the main window and Escape there cancels it");
     }
 }

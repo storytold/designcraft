@@ -2,7 +2,6 @@
 //! by pointer and keyboard events as a user does.
 
 use crate::DesignApp;
-use crate::theme::Tokens;
 use egui::{Event, Key, Modifiers, PointerButton, accesskit::Role, vec2};
 use egui_kittest::{
     Harness,
@@ -41,7 +40,7 @@ pub(crate) fn harness_sized(mut app: DesignApp, size: egui::Vec2) -> Harness<'st
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }
@@ -337,7 +336,7 @@ pub(crate) fn panel_harness(mut app: DesignApp, size: egui::Vec2, show: fn(&mut 
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }

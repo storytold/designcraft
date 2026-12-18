@@ -260,10 +260,16 @@ impl Session {
                     st.interaction = None;
                     st.bump_revision();
                 }
-                if let Some(dir) = self.recovery_dir.clone()
-                    && let Err(e) = crate::recovery::save(self, &dir)
-                {
-                    log::error!("crash recovery save after `{id}` failed: {e}");
+                if let Some(dir) = self.recovery_dir.clone() {
+                    if let Err(e) = crate::recovery::save(self, &dir) {
+                        log::error!("crash recovery save after `{id}` failed: {e}");
+                    }
+                    // That save wrote every document as it stands, a preview in another tab
+                    // included, without recording the revisions: no checkpoint is known to match
+                    // any revision, so the next tick writes again.
+                    for document in &mut self.docs {
+                        document.recovery_revisions.clear();
+                    }
                 }
                 // The command never got to say that it is done; a command that ran it goes on.
                 self.in_undo_step = in_undo_step;

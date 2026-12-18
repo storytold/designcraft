@@ -61,12 +61,25 @@ fn target(rule: LiquidRule, b: Rect, old: Rect, new: Rect, liquid: Option<Object
 /// Re-flow page `pi` of spread `sr` after it went from `old` to its current bounds (objects are
 /// still placed relative to `old`). Nothing happens with the rule off.
 pub(crate) fn apply(d: &mut Document, sr: SpreadRef, pi: usize, old: Rect) {
-    apply_judging_guides_at(d, sr, pi, old, None);
+    apply_with_owners(d, sr, pi, old, None);
+}
+
+/// Like [`apply`], optionally using pre-captured item-to-page ownership so bulk spread resizes do
+/// not re-classify items after earlier pages shift.
+pub(crate) fn apply_with_owners(d: &mut Document, sr: SpreadRef, pi: usize, old: Rect, item_pages: Option<&[Option<usize>]>) {
+    apply_inner(d, sr, pi, old, None, item_pages);
 }
 
 /// [`apply`], with the page's vertical liquid guides taken from `vguides` when that is given: for
 /// a page that moved with its guides while the objects stayed, where the guides were with them.
 pub(crate) fn apply_judging_guides_at(d: &mut Document, sr: SpreadRef, pi: usize, old: Rect, vguides: Option<Vec<f64>>) {
+    if vguides.is_none() {
+        return apply(d, sr, pi, old);
+    }
+    apply_inner(d, sr, pi, old, vguides, None);
+}
+
+fn apply_inner(d: &mut Document, sr: SpreadRef, pi: usize, old: Rect, vguides: Option<Vec<f64>>, item_pages: Option<&[Option<usize>]>) {
     let Some(sp) = d.spread(sr) else { return };
     let Some(pg) = sp.pages.get(pi) else { return };
     let (rule, new) = (effective_rule(d, sr, pi), pg.bounds());
@@ -75,15 +88,26 @@ pub(crate) fn apply_judging_guides_at(d: &mut Document, sr: SpreadRef, pi: usize
     }
     let liquid_guides = |o: Orientation| pg.guides.iter().filter(|g| g.liquid && g.orientation == o).map(|g| g.position).collect::<Vec<_>>();
     let (vg, hg) = (vguides.unwrap_or_else(|| liquid_guides(Orientation::Vertical)), liquid_guides(Orientation::Horizontal));
-    // The page's objects: centres within its old horizontal extent (outer pages take the pasteboard).
-    let Some((leftmost, rightmost)) = sp.outer_page_indices() else { return };
-    let (lo, hi) = (if pi == leftmost { f64::NEG_INFINITY } else { old.x0 }, if pi == rightmost { f64::INFINITY } else { old.x1 });
+    // The page's objects: pre-captured owner when given, or centres within its old horizontal
+    // extent (outer pages take the pasteboard).
+    let (lo, hi) = if item_pages.is_none() {
+        let Some((leftmost, rightmost)) = sp.outer_page_indices() else { return };
+        (if pi == leftmost { f64::NEG_INFINITY } else { old.x0 }, if pi == rightmost { f64::INFINITY } else { old.x1 })
+    } else {
+        (0.0, 0.0)
+    };
     let strokes = false;
     let Some(sp) = d.spread_mut(sr) else { return };
-    for it in &mut sp.items {
+    for (idx, it) in sp.items.iter_mut().enumerate() {
         let b = it.bounds();
-        let c = b.center().x;
-        if c < lo || c >= hi || b.width() < 1e-9 || b.height() < 1e-9 {
+        let owned = item_pages.map_or_else(
+            || {
+                let c = b.center().x;
+                c >= lo && c < hi
+            },
+            |owners| owners.get(idx).copied().flatten() == Some(pi),
+        );
+        if !owned || b.width() < 1e-9 || b.height() < 1e-9 {
             continue;
         }
         let to = target(rule, b, old, new, it.liquid, &vg, &hg);

@@ -1,6 +1,6 @@
 # CJK typesetting plan
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-29 · **Change:** trivial (mojikumi spaces a tate-chu-yoko group as an ideograph) · **Target:** Adobe InDesign 2026
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-18 · **Change:** minor (frame grid rows for grid alignment) · **Target:** Adobe InDesign 2026
 
 Goal: the Chinese, Japanese and Korean typesetting that InDesign offers with its East Asian
 feature set (the "Japanese/CJK" feature set, `Feature Set Locale Setting` 257), so that a
@@ -45,7 +45,7 @@ presets or tables are copied. Our default mojikumi and kinsoku tables are built 
 | Kenten | the kinds and a custom mark (up to 8 characters) in its own font; size, x/y scale, distance, above/right or below/left, centred or at the character's start; fill, stroke, tints, weight, and overprint in Overprint Preview (`type.kenten`, IDML `Kenten*`). The character set (input mode) is kept, not converted; PDF export writes the overprint |
 | Shatai | magnification, angle, adjust rotation and adjust tsume on screen, in PDF, outlines and type on a path (`type.shatai`, IDML `Shatai*`) |
 | Rotate roman, roman word break | half-width characters upright in vertical text (`type.rotateRoman`, IDML `RotateSingleByteCharacters`); breaks between Latin, Greek or Cyrillic letters without a hyphen (`type.romanWordBreak`, IDML `AllowArbitraryHyphenation`) |
-| Grid alignment | against the baseline grid: roman baseline, em box top / centre / bottom, ICF top / bottom; first line only; gyoudori (auto or N grid lines) and paragraph gyoudori (`type.gridSettings`, IDML `GridAlignment`, `GridGyoudori`, `ParagraphGyoudori`). No frame grid; vertical frames have no baseline grid |
+| Grid alignment | against the baseline grid: roman baseline, em box top / centre / bottom, ICF top / bottom; first line only; gyoudori (auto or N grid lines) and paragraph gyoudori (`type.gridSettings`, IDML `GridAlignment`, `GridGyoudori`, `ParagraphGyoudori`). In a frame grid story (`Story.frame_grid`) the grid's rows replace the baseline grid: each reference sits on its place in the row (top, centre, bottom, the cell's roman baseline; ICF Top/Bottom put the em box edge on the cell's ICF), a line takes the first band of rows whose reference is at or below its natural one, and auto gyoudori takes the rows its em box needs. Under an Ascent or Em Box Height first baseline the first line starts with its em box at the frame top, so it is on the first row whatever the face's ascender; a first-baseline minimum larger than that moves it to a lower row. A line's place in the row doesn't change which rows the next paragraph can take, whatever its own reference. An empty paragraph takes the rows its paragraph mark's em box needs. Vertical justification moves grid-aligned lines by whole rows (Top, Center, Bottom); Justify keeps the first and last lines on rows and spreads the lines between them evenly, off the rows. With Bottom and Justify the last line takes the last row that holds its em box, so its descenders may hang below the frame (InDesign, observed); lines off the rows keep them inside, as in a plain frame. The columns under a spanning paragraph and the sub-columns of split paragraphs all start after the rows of the line above them. Horizontal frames only; vertical frames have no baseline grid or frame grid rows, and type on a path in a frame grid story follows neither grid. Drop caps don't follow the rows yet. Differences from InDesign (observed): it compares a first-baseline minimum with the row's bottom edge, here the line's reference point is compared (up to 0.12 em apart); with gyoudori given it moves the first block down by half rows for a minimum and keeps a Fixed first line on the first row, here the block takes the first rows whatever the first baseline. No commands, IDML or display of frame grids yet |
 | Composite fonts | done: model, `style.compositeFont.*`, shaping, IDML, font list, replace and Preflight; no dialog |
 | Languages | Japanese, Korean, Simplified and Traditional Chinese reach the shaper (`locl`), font fallback, line breaking and typographer's quotes; IDML language names are kept as written; locale codes (`ja_JP`, `ko-KR`, `de_DE_2006`) are their language and region, and Chinese is also recognised in its common spellings ("Simplified Chinese", "Chinese (Traditional)", `zh_CN`, `zh-Hant`) |
 | Missing glyphs | as in InDesign: characters the applied font lacks are drawn as its missing-glyph box (screen and PDF; an empty one shows as a drawn box on screen and prints as nothing) and listed by Preflight; the document setting Draw Missing Glyphs from Fallback Fonts (Preferences › Composition, off in new documents and IDML imports, on in documents saved before it existed) draws them from fallback fonts instead |
@@ -104,6 +104,11 @@ working (tsume removes the side bearings before mojikumi runs).
   Knuth–Plass already takes tiered stretch (`TIER_COST`), so this plugs into `kp_pass`.
 - Justification in `layout_line` distributes by the same tiers; the last line follows the
   paragraph's last-line alignment; CJK lines justify by default (JLREQ).
+- A justified Japanese or Chinese line with no word space, set without a mojikumi table, is rated
+  by the space it leaves, so the Knuth–Plass composer takes the fuller line instead of treating a
+  line with nothing to stretch as hopeless. Lines with a mojikumi table, a word space or Hangul
+  keep the tiered rating: the table limits what the characters take, and layout puts what the
+  mojikumi and letter spacing cannot take into the word spaces.
 - Korean: the Japanese composer with word-based breaking (spaces) by default; per-paragraph
   option for character-based breaking.
 
@@ -292,7 +297,13 @@ Each follows what an InDesign user expects.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-18 | trivial | Frame grids: Bottom and Justify end on the last row, descenders below the frame (InDesign, observed) |
+| 2026-12-18 | trivial | Frame grids: split sub-columns start after the rows above them; an empty last line of a paragraph-gyoudori block measures from its mark; the first-baseline minimum, Justify and type on a path noted; differences from InDesign for a first-baseline minimum recorded (observed) |
 | 2026-11-29 | trivial | Mojikumi spaces a tate-chu-yoko group as one ideograph, from InDesign observed black-box (#2104) |
+| 2026-11-28 | trivial | Frame grids: Center leaves the odd free row after the lines (InDesign, observed); an empty paragraph takes its roman baseline and ICF from its mark's face; every column under a spanning paragraph starts after its rows |
+| 2026-11-27 | trivial | Frame grids: an empty paragraph takes its mark's rows; vertical justification by whole rows (InDesign, observed) |
+| 2026-11-11 | trivial | Frame grids: the first line on the first row, a row kept between paragraphs of different references; drop caps noted |
+| 2026-10-29 | minor | Grid alignment: frame grid rows (horizontal), from InDesign observed black-box |
 | 2026-10-22 | minor | Measurement units row: H (歯) in the ruler menus with Show CJK Features (Q is a text-size unit), Japanese unit names, parsing/formatting coverage (#1357) |
 | 2026-10-22 | minor | Ruby Adjusts Leading: the line grows by the room the ruby needs (off by default, horizontal text, no IDML counterpart) |
 | 2026-10-18 | minor | Mojikumi is applied (since #129); consecutive punctuation closes up in the Japanese sets |

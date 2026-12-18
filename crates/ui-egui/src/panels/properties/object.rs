@@ -367,7 +367,7 @@ fn apply_swatch(app: &mut DesignApp, stroke: bool, to_text: bool, swatch: Option
 }
 
 /// The Align To button's glyph shows what the objects align to, as InDesign's.
-pub(super) fn align_to_icon(to: &str) -> &'static str {
+pub(crate) fn align_to_icon(to: &str) -> &'static str {
     match to {
         "keyObject" => "align-to-key",
         "margins" => "align-to-margins",
@@ -488,7 +488,7 @@ pub(super) mod framework {
         temp_bool, transform_anchors, units, vec2, widgets, wrap_link_key, wrap_offsets_set,
     };
     use crate::framework_transform::{
-        Artwork, Length, check, guide_edit_target, icon, icon_button, length_field, length_field_for_target, object_edit_target, swatch_icon,
+        Length, check, guide_edit_target, icon, icon_button, length_field, length_field_for_target, object_edit_target, swatch_icon,
     };
     use craft_behavior::{Anchor9, Mixed, Selection};
     use craft_theme::variant::Tone;
@@ -522,7 +522,7 @@ pub(super) mod framework {
     impl Glyph for Chip {
         fn paint(&self, painter: &egui::Painter, _tokens: &UiTokens, rect: Rect, _color: egui::Color32, _mirrored: bool) {
             if self.stroke {
-                widgets::paint_stroke_chip(painter, rect, self.color, egui::Color32::from_gray(20));
+                widgets::paint_stroke_chip(painter, rect, self.color, widgets::STROKE_CHIP_CENTRE);
             } else {
                 widgets::paint_chip(painter, rect, self.color, self.gradient);
             }
@@ -791,7 +791,8 @@ pub(super) mod framework {
         ui.add_space(4.0);
         // Corner.
         let b = block(ui, FIELD_H);
-        Icon::new(IconSpec::glyph(&Artwork("corner"))).tone(Tone::Accent).show_at(ui, sub(b, 3.0, 1.0, 19.0, 19.0));
+        let corner = crate::icons::small_square(ui, sub(b, 3.0, 1.0, 19.0, 19.0));
+        Icon::new(IconSpec::svg(crate::icons::id("corner"))).tone(Tone::Accent).show_at(ui, corner);
         let id = control_id(ui, "corner-link");
         if link(ui, sub(b, 34.0, 0.0, 56.0, FIELD_H), id, &tr("Corner")) {
             // Corner Options, as Object › Corner Options… opens it.
@@ -1046,7 +1047,6 @@ pub(super) mod framework {
         pub(in crate::panels::properties) x0: f32,
         pub(in crate::panels::properties) pitch: f32,
         pub(in crate::panels::properties) h: f32,
-        pub(in crate::panels::properties) tool: bool,
     }
 
     impl Strip {
@@ -1058,17 +1058,13 @@ pub(super) mod framework {
 
     /// An icon button named `label`; while `blocked` says why it can't run, it is disabled and its tooltip says why.
     /// Whether it was clicked this pass.
-    fn strip_button(ui: &mut Ui, strip: Strip, at: Rect, id: egui::Id, artwork: &'static str, label: &str, blocked: Option<&str>) -> bool {
-        let glyph = Artwork(artwork);
-        let mut button = IconButton::new(IconSpec::glyph(&glyph)).id(id).label(label.to_owned());
+    fn strip_button(ui: &mut Ui, at: Rect, id: egui::Id, artwork: &'static str, label: &str, blocked: Option<&str>) -> bool {
+        let mut button = IconButton::new(IconSpec::svg(crate::icons::id(artwork))).id(id).label(label.to_owned());
         button = match blocked {
             None => button.tooltip(label.to_owned()),
             Some(why) => button.enabled(false).tooltip(TooltipSpec::new(label.to_owned()).disabled_text(why.to_owned())),
         };
-        if strip.tool {
-            button = button.glyphs(GlyphRole::Tool);
-        }
-        button.show_at(ui, at).clicked()
+        button.glyphs(GlyphRole::Tool).show_at(ui, crate::icons::small_button_at(ui, at)).clicked()
     }
 
     /// The Align To button at `at`, named and tipped with its target, and the menu it opens; `id` and `menu_id` are
@@ -1076,12 +1072,13 @@ pub(super) mod framework {
     pub(in crate::panels::properties) fn align_to_button(app: &mut DesignApp, ui: &mut Ui, at: Rect, id: egui::Id, menu_id: egui::Id) {
         let lang = app.ui.language.clone();
         let (to, key, tip) = align_target(app);
-        let opener = IconButton::new(IconSpec::glyph(&Artwork(align_to_icon(&to))))
+        let opener = IconButton::new(IconSpec::svg(crate::icons::id(align_to_icon(&to))))
             .id(id)
             .label(tip.clone())
             .tooltip(tip)
             .popup(PopupKind::Menu)
-            .show_at(ui, at);
+            .glyphs(GlyphRole::Tool)
+            .show_at(ui, crate::icons::small_button_at(ui, at));
         let picked = Menu::new(crate::i18n::tr(&lang, "Align To").to_owned())
             .id(menu_id)
             .opened_by(&opener, Trigger::Click)
@@ -1107,7 +1104,7 @@ pub(super) mod framework {
         let lang = app.ui.language.clone();
         let blocked = align_blocker(app).map(|why| crate::i18n::tr(&lang, why).to_owned());
         for (k, (edge, artwork, tip)) in ALIGN_EDGES.into_iter().enumerate() {
-            if strip_button(ui, strip, strip.at(b, k), id.with(edge), artwork, crate::i18n::tr(&lang, tip), blocked.as_deref()) {
+            if strip_button(ui, strip.at(b, k), id.with(edge), artwork, crate::i18n::tr(&lang, tip), blocked.as_deref()) {
                 let (to, key, _) = align_target(app);
                 // A stored Key Object with no key object among the selection aligns to the selection.
                 let to = if to == "keyObject" && key.is_none() { "selection".to_string() } else { to };
@@ -1123,7 +1120,7 @@ pub(super) mod framework {
         let lang = app.ui.language.clone();
         let blocked = distribute_blocker(app, app.ui.use_object_spacing).map(|why| crate::i18n::tr(&lang, why).to_owned());
         for (k, (edge, artwork, tip)) in DISTRIBUTE_EDGES.into_iter().enumerate() {
-            if strip_button(ui, strip, strip.at(b, k), id.with(edge), artwork, crate::i18n::tr(&lang, tip), blocked.as_deref()) {
+            if strip_button(ui, strip.at(b, k), id.with(edge), artwork, crate::i18n::tr(&lang, tip), blocked.as_deref()) {
                 let mut params = serde_json::Map::new();
                 params.insert("edge".into(), json!(edge));
                 run_distribute(app, params, app.ui.use_object_spacing.then_some(app.ui.object_spacing));
@@ -1136,7 +1133,7 @@ pub(super) mod framework {
         let lang = app.ui.language.clone();
         let blocked = distribute_blocker(app, app.ui.use_spacing).map(|why| crate::i18n::tr(&lang, why).to_owned());
         for (k, (axis, artwork, tip)) in DISTRIBUTE_SPACING.into_iter().enumerate() {
-            if strip_button(ui, strip, strip.at(b, k), id.with(axis), artwork, crate::i18n::tr(&lang, tip), blocked.as_deref()) {
+            if strip_button(ui, strip.at(b, k), id.with(axis), artwork, crate::i18n::tr(&lang, tip), blocked.as_deref()) {
                 let mut params = serde_json::Map::new();
                 params.insert("axis".into(), json!(axis));
                 params.insert("by".into(), json!("spacing"));
@@ -1169,7 +1166,7 @@ pub(super) mod framework {
         let b = block(ui, FIELD_H);
         align_to_button(app, ui, sub(b, 0.0, 0.0, 23.0, FIELD_H), control_id(ui, "align-to"), control_id(ui, "align-to-menu"));
         Divider::vertical().show_at(ui, sub(b, 31.0, 0.0, 1.0, FIELD_H));
-        let strip = Strip { x0: 40.0, pitch: 31.0, h: FIELD_H, tool: false };
+        let strip = Strip { x0: 40.0, pitch: 31.0, h: FIELD_H };
         align_buttons(app, ui, b, strip, control_id(ui, "align"));
         if selected_count(app) < 2 {
             return;
