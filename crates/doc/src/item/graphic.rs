@@ -306,7 +306,7 @@ pub fn media_kind(mime: &str) -> Option<&'static str> {
 
 /// Extensions of the graphic files Place offers (images, PDF, SVG, Illustrator and EPS). Video and
 /// sound go by [`media_mime`].
-pub const GRAPHIC_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", "bmp", "psd", "svg", "pdf", "ai", "eps"];
+pub const GRAPHIC_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "jfif", "jpe", "gif", "webp", "tif", "tiff", "bmp", "psd", "svg", "pdf", "ai", "eps"];
 
 /// Whether a file name ends in the extension of a graphic, video or sound file DesignCraft places
 /// ([`GRAPHIC_EXTENSIONS`], [`media_mime`]): a name with trailing dots or spaces doesn't.

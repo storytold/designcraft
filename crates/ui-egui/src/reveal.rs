@@ -98,7 +98,7 @@ pub fn reveal_commands(os: Os, path: &Path, select: bool) -> Result<Vec<Process>
         _ => path.to_string_lossy().starts_with('/'),
     };
     if !absolute {
-        return Err(format!("{}: not an absolute path", path.display()));
+        return Err("not an absolute path".into());
     }
     let p = || path.as_os_str().to_os_string();
     Ok(match os {
@@ -162,7 +162,8 @@ pub fn reveal_commands(os: Os, path: &Path, select: bool) -> Result<Vec<Process>
 }
 
 /// Shows `path` in the file manager: the desktop host's [`crate::Services::reveal`]. The
-/// processes are started and waited for on their own thread, so the frame never waits.
+/// processes are started and waited for on their own thread, so the frame never waits. The
+/// errors are the detail the caller puts after "couldn't show …".
 #[cfg(not(target_arch = "wasm32"))]
 pub fn system_reveal(path: &Path, select: bool) -> Result<(), String> {
     use std::process::{Command, Stdio};
@@ -183,7 +184,7 @@ pub fn system_reveal(path: &Path, select: bool) -> Result<(), String> {
             log::warn!("couldn't show {shown} in the file manager");
         })
         .map(|_| ())
-        .map_err(|e| format!("couldn't show {}: {e}", path.display()))
+        .map_err(|e| e.to_string())
 }
 
 /// The params the engine reads: the Links panel's `asset`, or `ids`.
@@ -215,12 +216,14 @@ pub(crate) fn run(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Val
 
 fn reveal(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
     let what = designcraft_engine::cmd::link_reveal_target(&app.session, &target(p)).map_err(|e| e.to_string())?;
-    let show = app.services.reveal.as_mut().ok_or(UNAVAILABLE)?;
+    let lang = app.ui.language.clone();
+    let show = app.services.reveal.as_mut().ok_or_else(|| crate::i18n::tr(&lang, UNAVAILABLE).to_string())?;
     let (path, select) = match &what {
         LinkReveal::File(f) => (f, true),
         LinkReveal::Folder(d) => (d, false),
     };
-    show(path, select)?;
+    show(path, select)
+        .map_err(|e| crate::i18n::tr(&lang, "couldn't show {file}: {error}").replace("{file}", &path.display().to_string()).replace("{error}", &e))?;
     Ok(json!({ "path": path.to_string_lossy(), "selected": select }))
 }
 

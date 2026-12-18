@@ -397,3 +397,63 @@ fn clicking_a_missing_badge_relinks() {
     assert_eq!(pixels(app, asset), Some((6, 4)), "relinked to the file chosen");
     assert!(shown_badges(&h).is_empty());
 }
+
+/// Coming back to the window with the preference on asks for an update from the check that
+/// follows: a document with no links doesn't take it, so it isn't kept for a graphic linked
+/// later.
+#[test]
+fn a_focus_request_does_not_outlive_a_document_without_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("photo.png");
+    std::fs::write(&file, png(4)).unwrap();
+    let mut app = app();
+    app.run("prefs.set", json!({"autoUpdateLinks": true})).unwrap();
+    tick(&mut app, Some(false));
+    tick(&mut app, Some(true));
+    // Linked afterwards, the window already in front, then changed by another application.
+    let (_, asset) = place(&mut app, &file);
+    std::fs::write(&file, png(9)).unwrap();
+    timer(&mut app);
+    tick(&mut app, Some(true));
+    assert_eq!(state(&app, asset), Some(LinkState::Modified));
+    assert_eq!(pixels(&app, asset), Some((4, 4)), "shown modified, not updated: the window didn't come back");
+}
+
+/// A badge click on a graphic whose file isn't there to update from leaves the badge and says so.
+#[test]
+fn an_update_that_found_no_file_keeps_the_badge() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("photo.png");
+    std::fs::write(&file, png(4)).unwrap();
+    let mut app = app();
+    let (_, asset) = place(&mut app, &file);
+    tick(&mut app, Some(true));
+    std::fs::write(&file, png(9)).unwrap();
+    timer(&mut app);
+    tick(&mut app, Some(true));
+    assert_eq!(state(&app, asset), Some(LinkState::Modified));
+    std::fs::remove_file(&file).unwrap();
+    app.ui.status.clear();
+    assert!(!update_one(&mut app, asset));
+    assert_eq!(state(&app, asset), Some(LinkState::Modified), "not shown as up to date");
+    assert!(!app.ui.status.is_empty(), "the status line says it wasn't updated");
+}
+
+/// View › Extras › Hide Link Badge hides the clickable badges too.
+#[test]
+fn hiding_link_badges_hides_the_clickable_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("photo.png");
+    std::fs::write(&file, png(4)).unwrap();
+    let mut app = app();
+    place(&mut app, &file);
+    let mut h = harness(app);
+    std::fs::write(&file, png(9)).unwrap();
+    timer(h.state_mut());
+    h.run_steps(16);
+    assert_eq!(shown_badges(&h).len(), 1);
+    h.state_mut().run("view.linkBadge", json!({})).unwrap();
+    assert!(shown_badges(&h).is_empty());
+    h.state_mut().run("view.linkBadge", json!({})).unwrap();
+    assert_eq!(shown_badges(&h).len(), 1);
+}

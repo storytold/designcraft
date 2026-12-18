@@ -10,8 +10,9 @@ use objc2_foundation::{NSString, NSURL};
 /// The longest list the submenu shows.
 const MAX_APPS: usize = 64;
 
-/// The applications that can open `file`: its default one first, then the rest by name. Two
-/// copies of one application (another version, another volume) show once, the first found.
+/// The applications that can open `file`: its default one first, then the rest by name. One
+/// application found twice (the default is also in the list) shows once, the first found;
+/// different applications that share a name all show (the row's tooltip is the path).
 pub fn applications(file: &Path) -> Vec<AppChoice> {
     let Some(path) = file.to_str() else { return Vec::new() };
     let url = NSURL::fileURLWithPath(&NSString::from_str(path));
@@ -24,7 +25,7 @@ pub fn applications(file: &Path) -> Vec<AppChoice> {
         if out.len() >= MAX_APPS {
             break;
         }
-        if !out.iter().any(|o| o.path == a.path || o.name == a.name) {
+        if !out.iter().any(|o| o.path == a.path) {
             out.push(a);
         }
     }

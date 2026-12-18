@@ -192,7 +192,7 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
   Profile, File ▸ Open PDF / Document and Print Presets / User
   Settings, Type ▸ Size presets, Table ▸ Table Options / Cell Options submenus, Paste Before/After,
   Convert Columns, Object ▸ Interactive ▸ Convert to (form fields),
-  View ▸ Extras badges other than the link badge (link badges show and hide with the frame edges) and Story Editor options (Show/Hide Depth Ruler, Show/Hide Style Name Column and Show/Hide Paragraph Break Marks are there). Overriding a
+  View ▸ Extras badges other than the link badge (link badges show with Show Link Badge and the frame edges) and Story Editor options (Show/Hide Depth Ruler, Show/Hide Style Name Column and Show/Hide Paragraph Break Marks are there). Overriding a
   base parent's items on a parent spread itself (overrides work on document pages only); Save
   as Parent; new parents for an alternate layout (its pages keep their source pages' parents).
 - **Estimate:** 40–70 h (most are thin wrappers over existing engine features).

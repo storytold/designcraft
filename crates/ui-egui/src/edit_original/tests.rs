@@ -158,6 +158,28 @@ fn edit_with_lists_the_hosts_applications_and_opens_the_file_in_the_one_chosen()
     assert!(same(&launched.borrow()[1].0, &file));
 }
 
+/// Edit With › Other… opens the graphics that were selected when it was chosen, not those
+/// selected when the dialog is answered.
+#[test]
+fn other_opens_the_graphics_chosen_before_the_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, second) = (dir.path().join("first.png"), dir.path().join("second.png"));
+    std::fs::write(&first, png(4)).unwrap();
+    std::fs::write(&second, png(5)).unwrap();
+    let painter = application(dir.path());
+    let (mut app, launched) = app();
+    let a = app.run("file.place", json!({"path": first.to_string_lossy(), "x": 10, "y": 10})).unwrap()["id"].as_u64().unwrap();
+    select(&mut app, &[]);
+    let b = app.run("file.place", json!({"path": second.to_string_lossy(), "x": 200, "y": 10})).unwrap()["id"].as_u64().unwrap();
+    select(&mut app, &[a]);
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(painter.to_string_lossy().to_string())));
+    app.run(EDIT_WITH, json!({"other": true})).unwrap();
+    select(&mut app, &[b]);
+    app.settle_dialogs();
+    assert_eq!(launched.borrow().len(), 1);
+    assert!(same(&launched.borrow()[0].0, &first), "{:?}", launched.borrow());
+}
+
 /// A graphic relinked after Edit Original opened its file isn't updated when that file is saved:
 /// the remembered edit is of a file it no longer links to, and updating would read the new one.
 #[test]
@@ -293,15 +315,16 @@ fn edit_with_starts_only_an_application() {
 #[cfg(unix)]
 #[test]
 fn an_executable_linked_file_is_not_given_to_the_opener() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("photo.png");
-    std::fs::write(&file, png(4)).unwrap();
-    assert!(check_not_executable(&file).is_ok());
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o744)).unwrap();
-    assert!(check_not_executable(&file).unwrap_err().contains("executable"));
+    // Only the platforms whose opener may run a file have the check.
     #[cfg(not(target_os = "macos"))]
     {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("photo.png");
+        std::fs::write(&file, png(4)).unwrap();
+        assert!(check_not_executable(&file, "en").is_ok());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o744)).unwrap();
+        assert!(check_not_executable(&file, "en").unwrap_err().contains("executable"));
         assert!(launch_command(&file, None).is_err(), "not opened by the system's opener");
         assert!(launch_command(&file, Some(Path::new("/usr/bin/gimp"))).is_ok(), "an application chosen gets it as an argument");
     }
@@ -329,7 +352,8 @@ fn files_opened_before_a_failure_are_still_remembered() {
     select(&mut app, &[]);
     let b = app.run("file.place", json!({"path": second.to_string_lossy(), "x": 200, "y": 10})).unwrap()["id"].as_u64().unwrap();
     select(&mut app, &[a, b]);
-    assert!(app.run(EDIT_ORIGINAL, json!({})).is_err(), "the second file didn't open");
+    let err = app.run(EDIT_ORIGINAL, json!({})).unwrap_err();
+    assert!(err.contains("no application for it") && err.contains("first.png"), "the second file didn't open, the first did: {err}");
     std::fs::write(&first, png(9)).unwrap();
     assert_eq!(refresh_edited(&mut app), 1, "the first one was remembered");
 }

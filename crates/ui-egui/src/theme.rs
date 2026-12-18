@@ -98,6 +98,8 @@ pub struct Tokens {
     pub link_modified_ink: Color32,
     pub link_missing: Color32,
     pub link_missing_ink: Color32,
+    /// The outline of a canvas link badge.
+    pub link_badge_edge: Color32,
 }
 
 fn hex(s: u32) -> Color32 {
@@ -149,6 +151,7 @@ impl Tokens {
             link_modified_ink: hex(0x1e1e1e),
             link_missing: hex(0xe02424),
             link_missing_ink: Color32::WHITE,
+            link_badge_edge: Color32::from_black_alpha(140),
         };
         match b {
             Brightness::Dark => dark,

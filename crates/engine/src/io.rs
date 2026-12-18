@@ -200,7 +200,13 @@ fn is_executable_mode(_meta: &Metadata) -> bool {
 /// `O_NONBLOCK`: opening a FIFO with it returns at once instead of waiting for a writer. On a
 /// regular file it changes nothing. (std has no constant for it; these are the platforms' values.)
 #[cfg(any(target_os = "linux", target_os = "android"))]
-const O_NONBLOCK: i32 = 0o4000;
+const O_NONBLOCK: i32 = if cfg!(any(target_arch = "mips", target_arch = "mips64")) {
+    0x80
+} else if cfg!(any(target_arch = "sparc", target_arch = "sparc64")) {
+    0x4000
+} else {
+    0o4000
+};
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
 const O_NONBLOCK: i32 = 0x4;
 #[cfg(all(

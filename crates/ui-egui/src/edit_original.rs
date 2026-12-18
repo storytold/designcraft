@@ -10,7 +10,8 @@
 //!
 //! An edited file is remembered with its size and time. When the window gains focus again, each
 //! remembered file of the active document is looked at (metadata only) and a changed one is
-//! updated (`links.update {asset}`), as the reference app updates a link edited this way. A save
+//! updated (one `links.update {assets}` for all of them, so the changes are one undo step), as the
+//! reference app updates a link edited this way. A save
 //! that lands after the window is back in front (an editor that saves when it is switched away
 //! from, or in the background) is picked up by the link watch's next check
 //! ([`crate::link_watch`]), which calls [`refresh_edited`] whenever it finds a modified link
@@ -110,16 +111,39 @@ fn edit_original(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
 /// is open, so a later file that fails to open doesn't lose the update of those opened before it.
 fn open_all(app: &mut DesignApp, files: &[designcraft_engine::cmd::LinkOriginal], with: Option<&Path>) -> Result<Value, String> {
     if app.services.launch.is_none() {
-        return Err(UNAVAILABLE.into());
+        return Err(unavailable(app));
     }
-    let mut opened = Vec::new();
+    let mut opened: Vec<String> = Vec::new();
     for f in files {
-        let launch = app.services.launch.as_mut().ok_or(UNAVAILABLE)?;
-        launch(&f.path, with)?;
+        if let Err(e) = open_one(app, f, with) {
+            // Say which files were opened already: they stay remembered and are updated when saved.
+            return Err(if opened.is_empty() {
+                e
+            } else {
+                crate::i18n::tr(&app.ui.language, "{error} Opened before it: {files}").replace("{error}", &e).replace("{files}", &opened.join(", "))
+            });
+        }
         remember(app, std::slice::from_ref(f));
         opened.push(f.path.to_string_lossy().to_string());
     }
     Ok(json!({ "opened": opened }))
+}
+
+/// Opens one file; the error is the message to show.
+fn open_one(app: &mut DesignApp, f: &designcraft_engine::cmd::LinkOriginal, with: Option<&Path>) -> Result<(), String> {
+    let lang = app.ui.language.clone();
+    #[cfg(not(any(target_arch = "wasm32", target_os = "macos", target_os = "windows")))]
+    if with.is_none() {
+        check_not_executable(&f.path, &lang)?;
+    }
+    let launch = app.services.launch.as_mut().ok_or_else(|| crate::i18n::tr(&lang, UNAVAILABLE).to_string())?;
+    launch(&f.path, with)
+        .map_err(|e| crate::i18n::tr(&lang, "couldn't open {file}: {error}").replace("{file}", &f.path.display().to_string()).replace("{error}", &e))
+}
+
+/// Why the commands can't run in this host, in the app's language.
+fn unavailable(app: &DesignApp) -> String {
+    crate::i18n::tr(&app.ui.language, UNAVAILABLE).to_string()
 }
 
 fn edit_with(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
@@ -130,7 +154,7 @@ fn edit_with(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
         return Ok(Value::Array(apps.iter().map(|a| json!({"name": a.name, "path": a.path.to_string_lossy()})).collect()));
     }
     if app.services.launch.is_none() {
-        return Err(UNAVAILABLE.into());
+        return Err(unavailable(app));
     }
     match p.get("app") {
         Some(v) => {
@@ -142,7 +166,15 @@ fn edit_with(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
         }
         // Other…: choose the application, then open the files in it.
         None => {
-            let p = p.clone();
+            let mut p = p.clone();
+            // The graphics are the ones chosen now, not those selected when the dialog answers.
+            if p.get("asset").is_none_or(Value::is_null) && p.get("ids").is_none() {
+                let ids: Vec<u64> = app.session.active().map(|d| d.selection.items.iter().map(|i| i.0).collect()).unwrap_or_default();
+                if !p.is_object() {
+                    p = json!({});
+                }
+                p["ids"] = json!(ids);
+            }
             app.ask_open("application", Bound::Document, move |app, path| edit_with(app, &with_path(&p, "app", path)))
         }
     }
@@ -163,12 +195,13 @@ pub(crate) fn check_application(app: &Path) -> Result<(), String> {
 
 /// Refuses a file marked executable: the Linux opener (`xdg-open`) may run such a file whatever
 /// its name says, and a linked file's permissions come with the document's folder, not from the
-/// user. Opening it in a chosen application (Edit With) only hands it over as an argument.
-#[cfg(not(target_arch = "wasm32"))]
-#[cfg_attr(any(target_os = "macos", target_os = "windows"), allow(dead_code))]
-pub(crate) fn check_not_executable(file: &Path) -> Result<(), String> {
+/// user. Opening it in a chosen application (Edit With) only hands it over as an argument. The
+/// message is in `lang`.
+#[cfg(not(any(target_arch = "wasm32", target_os = "macos", target_os = "windows")))]
+pub(crate) fn check_not_executable(file: &Path, lang: &str) -> Result<(), String> {
     if designcraft_engine::io::is_executable(file) {
-        Err(format!("{} is marked executable, so it isn't opened: use Edit With to choose an application", file.display()))
+        Err(crate::i18n::tr(lang, "{file} is marked executable, so it isn't opened: use Edit With to choose an application")
+            .replace("{file}", &file.display().to_string()))
     } else {
         Ok(())
     }
@@ -288,7 +321,8 @@ pub(crate) fn refresh_edited(app: &mut DesignApp) -> u64 {
         return 0;
     }
     let mut edited = std::mem::take(&mut app.edit_original.edited);
-    let mut changed = Vec::new();
+    // Each changed file's asset and the stamp it is updated from.
+    let mut changed: Vec<(u64, Option<Stamp>)> = Vec::new();
     for e in edited.iter_mut().filter(|e| e.doc == active) {
         let now = stamp(&e.path);
         if now.is_none() || now == e.stamp {
@@ -301,15 +335,24 @@ pub(crate) fn refresh_edited(app: &mut DesignApp) -> u64 {
             e.path = PathBuf::new();
             continue;
         }
-        e.stamp = now;
-        changed.push(e.asset);
+        changed.push((e.asset, now));
     }
     edited.retain(|e| !e.path.as_os_str().is_empty());
     // Every file changed since the last look, updated in one undo step.
     let mut updated = 0;
     if !changed.is_empty() {
-        match app.run("links.update", json!({ "assets": changed })) {
-            Ok(r) => updated = r["updated"].as_u64().unwrap_or(0),
+        let assets: Vec<u64> = changed.iter().map(|(asset, _)| *asset).collect();
+        match app.run("links.update", json!({ "assets": assets })) {
+            Ok(r) => {
+                updated = r["updated"].as_u64().unwrap_or(0);
+                // Only an update that went through takes the new stamp: a failed one is tried
+                // again on the next look.
+                for e in edited.iter_mut().filter(|e| e.doc == active) {
+                    if let Some((_, now)) = changed.iter().find(|(asset, _)| *asset == e.asset) {
+                        e.stamp = *now;
+                    }
+                }
+            }
             Err(err) => app.status(err),
         }
     }
@@ -334,7 +377,7 @@ fn still_linked(app: &DesignApp, e: &Edited) -> bool {
 pub fn launch_command(file: &Path, app: Option<&Path>) -> Result<std::process::Command, String> {
     // A resolved link is absolute, so it can't be read as an option of the opener.
     if !file.is_absolute() {
-        return Err(format!("{}: not an absolute path", file.display()));
+        return Err("not an absolute path".into());
     }
     #[cfg(target_os = "macos")]
     {
@@ -356,7 +399,7 @@ pub fn launch_command(file: &Path, app: Option<&Path>) -> Result<std::process::C
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         if app.is_none() {
-            check_not_executable(file)?;
+            check_not_executable(file, "en")?;
         }
         let mut c = std::process::Command::new(app.map_or_else(|| PathBuf::from("xdg-open"), Path::to_path_buf));
         c.arg(file);
@@ -364,19 +407,41 @@ pub fn launch_command(file: &Path, app: Option<&Path>) -> Result<std::process::C
     }
 }
 
+/// How long [`system_launch`] looks for the opener to fail: `open` and `xdg-open` that can't
+/// find an application give up within it. An opener still running after it is left to run.
+#[cfg(not(target_arch = "wasm32"))]
+const OPENER_GRACE: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// Opens `file` in `app`, or in its default application: the desktop host's
-/// [`crate::Services::launch`]. The opener is waited for off the UI thread.
+/// [`crate::Services::launch`]. An opener that fails at once (no application takes the file, a
+/// missing application) is reported; one that is still running after [`OPENER_GRACE`] is waited
+/// for off the UI thread. The errors are the detail the caller puts after "couldn't open …".
 #[cfg(not(target_arch = "wasm32"))]
 pub fn system_launch(file: &Path, app: Option<&Path>) -> Result<(), String> {
     use std::process::Stdio;
-    let mut child = launch_command(file, app)?
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("couldn't open {}: {e}", file.display()))?;
-    // Reaped on its own thread, so neither a slow opener nor its exit blocks the frame.
-    let _ = std::thread::Builder::new().name("edit-original".into()).spawn(move || child.wait());
+    // The thread that reaps the opener starts first, so a thread that can't start is an error
+    // before anything has been launched, and no child is left without one to wait for it.
+    let (to_reaper, from_launch) = std::sync::mpsc::channel::<std::process::Child>();
+    std::thread::Builder::new()
+        .name("edit-original".into())
+        .spawn(move || {
+            if let Ok(mut child) = from_launch.recv() {
+                let _ = child.wait();
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    let mut child = launch_command(file, app)?.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            // Explorer's exit status says nothing about success.
+            Ok(Some(status)) if status.success() || (cfg!(target_os = "windows") && app.is_none()) => return Ok(()),
+            Ok(Some(status)) => return Err(format!("the opener exited with {status}")),
+            Ok(None) if start.elapsed() < OPENER_GRACE => std::thread::sleep(std::time::Duration::from_millis(10)),
+            _ => break,
+        }
+    }
+    let _ = to_reaper.send(child);
     Ok(())
 }
 

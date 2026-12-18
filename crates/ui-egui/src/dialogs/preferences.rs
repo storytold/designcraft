@@ -483,7 +483,10 @@ fn files(ui: &mut Ui, d: &mut Dialog, lang: &str) {
     });
     group(ui, &tr("Links"), |ui| {
         check(ui, d, "linkTextFiles", &tr("Create Links When Placing Text Files"));
-        check(ui, d, "autoUpdateLinks", &tr(crate::link_watch::AUTO_UPDATE_LINKS));
+        // The browser build watches no files.
+        if cfg!(not(target_arch = "wasm32")) {
+            check(ui, d, "autoUpdateLinks", &tr(crate::link_watch::AUTO_UPDATE_LINKS));
+        }
     });
     group(ui, &tr("Saving"), |ui| {
         let save_format = d.s("saveFormat");

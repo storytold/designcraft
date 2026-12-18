@@ -15,9 +15,6 @@
 //!
 //! The browser can't look at files: nothing is watched there.
 
-// The browser build has no worker and never checks.
-#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
-
 use std::collections::HashMap;
 
 use serde_json::json;
@@ -48,6 +45,7 @@ impl LinkState {
     }
 
     /// A `links.list` row's status; `None` for one that isn't a linked file's (embedded).
+    #[cfg(not(target_arch = "wasm32"))]
     fn from_status(status: &str) -> Option<Self> {
         match status {
             "modified" => Some(LinkState::Modified),
@@ -66,6 +64,7 @@ pub(crate) struct State {
     /// Linked graphics of that document by asset id, as the last check found them.
     states: HashMap<u64, LinkState>,
     /// When the check `states` came from ended (a newer one replaces them).
+    #[cfg(not(target_arch = "wasm32"))]
     seen: Option<std::time::Instant>,
     /// Whether the window had focus on the last frame (`None` before the host said).
     focused: Option<bool>,
@@ -109,6 +108,7 @@ pub(crate) fn tick(app: &mut DesignApp, ctx: &egui::Context, focused: Option<boo
     let regained = focused == Some(true) && was == Some(false);
     let Some(uid) = app.session.active().map(|st| st.uid) else {
         app.link_watch.states.clear();
+        app.link_watch.update_from = None;
         return;
     };
     #[cfg(not(target_arch = "wasm32"))]
@@ -128,6 +128,8 @@ pub(crate) fn tick(app: &mut DesignApp, ctx: &egui::Context, focused: Option<boo
         if !links {
             app.link_watch.states.clear();
             app.link_watch.doc = uid;
+            // Nothing here to update: the request must not wait for a later document's check.
+            app.link_watch.update_from = None;
             return;
         }
         let (verified, _) = app.links_worker.refresh(ctx, &snapshot);
@@ -205,26 +207,42 @@ pub(crate) fn interacting(app: &DesignApp) -> bool {
     app.session.active().is_some_and(|st| st.interaction.is_some())
 }
 
-/// Update `assets` in one step (`links.update {assets}`).
+/// Update `assets` in one step (`links.update {assets}`). Each one it updated shows OK; when the
+/// step fails (one unreadable file fails all of it) they are tried one by one, so the readable
+/// ones still update, each with its own undo step.
+#[cfg(not(target_arch = "wasm32"))]
 fn update_all(app: &mut DesignApp, assets: &[u64]) {
     match app.run("links.update", json!({ "assets": assets })) {
-        Ok(_) => {
-            let doc = app.link_watch.doc;
-            for id in assets {
-                app.link_watch.set(doc, *id, LinkState::Ok);
+        Ok(r) => {
+            // Fewer than asked: some file wasn't there, and which ones isn't said. The next
+            // check shows each as it is.
+            if r["updated"].as_u64().is_some_and(|n| n >= assets.len() as u64) {
+                let doc = app.link_watch.doc;
+                for id in assets {
+                    app.link_watch.set(doc, *id, LinkState::Ok);
+                }
             }
         }
-        Err(e) => app.status(e),
+        Err(_) => {
+            for id in assets {
+                update_one(app, *id);
+            }
+        }
     }
 }
 
-/// A badge was clicked: update its graphic (one undo step) → whether it was updated.
+/// A badge was clicked: update its graphic (one undo step) → whether it was updated. A graphic
+/// whose file wasn't there to update from keeps its badge, and the status line says so.
 pub(crate) fn update_one(app: &mut DesignApp, asset: u64) -> bool {
     match app.run("links.update", json!({ "asset": asset })) {
-        Ok(r) => {
+        Ok(r) if r["updated"].as_u64().is_some_and(|n| n > 0) => {
             let doc = app.session.active().map_or(0, |st| st.uid);
             app.link_watch.set(doc, asset, LinkState::Ok);
-            r["updated"].as_u64().is_some_and(|n| n > 0)
+            true
+        }
+        Ok(_) => {
+            app.status(crate::i18n::tr(&app.ui.language, "The graphic wasn't updated: its linked file is missing or unchanged").to_string());
+            false
         }
         Err(e) => {
             app.status(e);

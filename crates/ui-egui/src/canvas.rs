@@ -271,8 +271,12 @@ fn draw_link_badges(app: &mut DesignApp, ctx: &egui::Context, painter: &egui::Pa
         return;
     }
     let status = link_statuses(app, ctx, doc);
-    for (c, badge, col) in link_badges(doc, layout, xf, &status) {
-        draw_link_badge(painter, c, badge, col);
+    // A graphic the clickable badges mark (modified, missing) shows that one and not this too.
+    let marked: std::collections::HashSet<u64> = link_badges::badges(app, xf, egui::Rect::EVERYTHING).iter().map(|b| b.asset).collect();
+    for (c, badge, col, asset) in link_badges(doc, layout, xf, &status) {
+        if !marked.contains(&asset) {
+            draw_link_badge(painter, c, badge, col);
+        }
     }
 }
 

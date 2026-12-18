@@ -47,7 +47,8 @@ pub fn specs() -> Vec<CommandSpec> {
 /// The graphics a call names: `asset`, else the graphic frames among `ids`, else among the
 /// selection. Each asset once, in order.
 fn named_assets(d: &Document, selection: &[designcraft_doc::ItemId], p: &Value) -> Result<Vec<AssetId>> {
-    if p.get("asset").is_some() {
+    // `null` is no selector, as in `links.update`.
+    if p.get("asset").is_some_and(|v| !v.is_null()) {
         let aid = asset_param(p, COMMAND)?;
         if !d.assets.contains_key(&aid) {
             return Err(bad(COMMAND, "no such graphic"));
@@ -88,7 +89,10 @@ pub fn originals(s: &Session, p: &Value) -> Result<Vec<Original>> {
     let mut out = Vec::new();
     let mut why = None;
     for aid in assets {
-        let Some(a) = st.doc.assets.get(&aid) else { continue };
+        let Some(a) = st.doc.assets.get(&aid) else {
+            why.get_or_insert_with(|| "no such graphic".to_owned());
+            continue;
+        };
         // A graphic embedded with Links › Embed keeps the record of the file it came from (for
         // Unembed), but the document shows its own copy: a change to that file never reaches it.
         let file = if super::embedded_copy(a) { Err(format!("{} is embedded: it has no file to edit", a.name)) } else { on_disk(a, document) };
@@ -296,12 +300,21 @@ mod tests {
             assert!(s.execute(COMMAND, &json!({})).unwrap_err().to_string().contains("isn't a graphic"), "{name}");
             assert!(matches!(reveal_target(&s, &Value::Null), Ok(Reveal::File(_))), "{name}");
         }
-        for name in ["a.png", "B.JPG", "c.tiff", "d.psd", "e.ai", "f.eps", "g.pdf", "h.svg", "clip.mp4", "song.MP3"] {
+        for name in ["a.png", "B.JPG", "c.tiff", "d.psd", "e.ai", "f.eps", "g.pdf", "h.svg", "i.jfif", "J.JPE", "clip.mp4", "song.MP3"] {
             assert!(designcraft_doc::placeable_graphic_name(name), "{name}");
         }
         for name in ["a.exe", "a.bat", "a.lnk", "a.sh", "a.command", "a.app", "a.png.exe", "a.exe.", "a.png.", "a"] {
             assert!(!designcraft_doc::placeable_graphic_name(name), "{name}");
         }
+    }
+
+    /// `links.update` reads `asset: null` as none; so do these.
+    #[test]
+    fn a_null_asset_names_the_selection() {
+        let (mut s, _dir, [linked, ..], _) = three_graphics("null-asset");
+        select(&mut s, &[linked]);
+        assert_eq!(s.execute(COMMAND, &json!({"asset": null})).unwrap()["files"][0]["name"], "linked.png");
+        assert!(matches!(reveal_target(&s, &json!({"asset": null})), Ok(Reveal::File(_))));
     }
 
     #[test]
