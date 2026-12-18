@@ -158,6 +158,14 @@ fn properties_wrap_offset_draft_stays_with_the_selected_frame() {
     }
     app.run("selection.set", json!({"ids": [ids[0]]})).unwrap();
     let mut h = test_window::open(app, vec2(1440.0, 1100.0));
+    // The offsets are behind Text Wrap's •••.
+    let heading = h.query_all_by_label("Text Wrap").find(|n| n.accesskit_node().role() == Role::Label).expect("the Text Wrap heading").rect();
+    h.query_all_by_label("More Options")
+        .filter(|n| n.rect().top() >= heading.bottom())
+        .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .expect("Text Wrap's More Options")
+        .click();
+    h.run_steps(3);
     exercise(
         &mut h,
         |h| field(h, "Top", h.ctx.content_rect()),

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+     stroke-width="1" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="10">
+  <g transform="translate(0 -1)">
+    <path d="M7 6V7H5V13H4V7H2V6H4V5.07Q4 4.45 4.25 4.05Q4.51 3.64 4.91 3.43Q5.44 3.23 6.07 3.23Q6.56 3.23 6.89 3.29Q7.17 3.36 7.3 3.41L6.98 4.38Q6.88 4.35 6.7 4.31Q6.53 4.27 6.23 4.27Q5.59 4.27 5.3 4.54Q5 4.81 5 5.31V6Z" fill="currentColor" stroke="none"/>
+  <path d="M7.91 13 10.37 9.43 8.05 6H9.37L10.24 7.39Q10.47 7.77 10.67 8.1Q10.86 8.43 11.04 8.75Q11.21 8.43 11.39 8.1Q11.56 7.77 11.81 7.39L12.69 6H13.98L11.64 9.49L14.09 13H12.79L11.76 11.44Q11.53 11.09 11.35 10.76Q11.17 10.44 10.99 10.15Q10.83 10.44 10.66 10.76Q10.49 11.09 10.25 11.44L9.21 13Z" fill="currentColor" stroke="none"/>
+  </g>
+  <polygon points="11,13 16,13 13.5,15.5" fill="currentColor" stroke="none"/>
+</svg>

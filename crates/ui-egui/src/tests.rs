@@ -1005,123 +1005,79 @@ fn control_channel_quit_does_not_ask() {
     assert!(app.ui.dialog.is_none());
 }
 
-/// An app with one clean page, whose prints a test can hold at the spooler.
+#[cfg(not(target_arch = "wasm32"))]
 fn app_for_print_tests() -> DesignApp {
-    let mut app = DesignApp::new(designcraft_engine::Session::new(), Services::default());
+    let mut app = DesignApp::new(Session::new(), Services::default());
     app.ui.language = "en".to_owned();
     app.run("file.new", json!({"pages": 1})).unwrap();
     app
 }
 
-/// Quitting (or the window's close button) while the spooler still has the pages must not drop the
-/// in-process submission: the process would exit inside `craft_print::submit`, the print driver's
-/// own dialog would die with it, and the spooler could be left a job held half-sent (#3819). The
-/// quit waits, keeps the window open and says so, and goes on once the pages have gone.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn quitting_waits_for_a_print_the_spooler_is_still_taking() {
-    // One gate, one test at a time.
-    let _print_tests = designcraft_engine::cmd::print_testing::serialize();
+fn ordinary_close_and_quit_require_a_new_request_after_print_finishes() {
+    let _serial = designcraft_engine::cmd::print_testing::serialize();
+    let held = designcraft_engine::cmd::print_testing::hold_next_print();
     let ctx = crate::test_window::context();
     let mut app = app_for_print_tests();
-    let held = designcraft_engine::cmd::print_testing::hold_next_print();
-    // The Print dialog's own answer: the pages go out on a thread of its own.
-    let answer = app.run("file.print", json!({"background": true})).unwrap();
-    assert_eq!(answer["pending"], true, "{answer}");
-    assert!(app.printing.is_some(), "the print is watched until its answer is read");
-    assert!(held.wait_until_held(), "the submission reached the spooler");
-    assert!(!held.ran_here(), "the print ran on the interface thread, where the driver's own dialog cannot pump (#3819)");
-    // Quit asked mid-send: the window stays open, and the status line says why.
-    let cmds = quit_frame(&mut app, &ctx, true);
-    assert!(cmds.contains(&egui::ViewportCommand::CancelClose), "{cmds:?}");
-    assert!(!cmds.contains(&egui::ViewportCommand::Close), "the quit must not go on while the pages are sending");
-    assert!(app.ui.status.contains("Sending to the printer"), "the wait is explained: {:?}", app.ui.status);
-    assert!(app.session.print_in_flight());
-    // The spooler takes the pages: the window paints what was sent, and the next quit goes on.
-    held.release();
-    assert!(app.session.wait_for_print(std::time::Duration::from_secs(30)), "the submission returned");
-    // The read happens in a frame's poll (the first passes set the window up), so give it a few. The
-    // quit the wait held goes on by itself there: no second ⌘Q, and no second close button.
-    let mut closed = false;
-    for _ in 0..4 {
-        let mut out = shot_frame(&mut app, &ctx, egui::vec2(1400.0, 900.0));
-        out.textures_delta.clear();
-        let commands = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.commands.clone()).unwrap_or_default();
-        assert!(!commands.contains(&egui::ViewportCommand::CancelClose), "the quit does not wait again: {commands:?}");
-        closed |= commands.contains(&egui::ViewportCommand::Close);
-        if app.printing.is_none() && closed {
-            break;
-        }
-    }
-    assert!(!app.session.print_in_flight());
-    assert!(app.printing.is_none(), "the outcome was read, which frees the slot");
-    assert_eq!(app.ui.status, "Sent 1 page(s) to the default printer");
-    assert!(closed, "the quit the wait held resumes by itself once the pages have gone");
-}
+    app.run("frame.create", json!({"rect": [0, 0, 20, 20]})).unwrap();
+    dialogs::open_print(&mut app);
+    assert_eq!(dialogs::confirm(&mut app).unwrap()["pending"], true);
+    assert!(held.wait_until_held() && !held.ran_here());
 
-/// Quit asked while a print is still sending is bounded: a print driver's dialog nobody answers must
-/// not pin the window open forever. When the wait runs out the quit goes on, and the person is told
-/// the pages may not have reached the printer rather than the print being lost without a word (#3819).
-#[test]
-fn a_quit_waiting_for_a_print_gives_up_after_its_bound() {
-    // One gate, one test at a time.
-    let _print_tests = designcraft_engine::cmd::print_testing::serialize();
-    let ctx = crate::test_window::context();
-    let mut app = app_for_print_tests();
-    let held = designcraft_engine::cmd::print_testing::hold_next_print();
-    app.run("file.print", json!({"background": true})).unwrap();
-    assert!(held.wait_until_held(), "the submission reached the spooler");
+    let close = quit_frame(&mut app, &ctx, true);
+    assert!(close.contains(&egui::ViewportCommand::CancelClose));
+    assert!(!close.contains(&egui::ViewportCommand::Close));
+    app.request_quit();
+    let quit = quit_frame(&mut app, &ctx, false);
+    assert!(!quit.contains(&egui::ViewportCommand::Close));
+    assert_eq!(app.ui.status, "Finish or cancel printing before quitting.");
+    assert!(app.ui.dialog.is_none());
+
+    held.release();
+    assert!(app.session.wait_for_print(std::time::Duration::from_secs(10)));
+    app.poll_print(&ctx);
+    assert!(app.printing.is_none());
+    assert!(!quit_frame(&mut app, &ctx, false).contains(&egui::ViewportCommand::Close), "no automatic replay");
     assert!(quit_frame(&mut app, &ctx, true).contains(&egui::ViewportCommand::CancelClose));
-    // The wait began in an earlier frame; the bound is over.
-    app.quit_print_since = Some(crate::now_ms() - crate::app::print::QUIT_WAIT_MS - 1.0);
-    let cmds = quit_frame(&mut app, &ctx, true);
-    assert!(!cmds.contains(&egui::ViewportCommand::CancelClose), "the bounded wait is over: the quit goes on: {cmds:?}");
-    assert!(cmds.contains(&egui::ViewportCommand::Close), "the quit asked is finished: {cmds:?}");
-    assert!(app.ui.status.contains("may not have reached the printer"), "{:?}", app.ui.status);
-    // The wait does not start over for the same print: a close asked again goes on at once.
-    let again = quit_frame(&mut app, &ctx, true);
-    assert!(!again.contains(&egui::ViewportCommand::CancelClose), "the wait is not restarted: {again:?}");
-    held.release();
-    assert!(app.session.wait_for_print(std::time::Duration::from_secs(30)));
+    assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("closeDocument"), "retry follows normal unsaved checks");
 }
 
-/// An agent's or MCP's `file.print` reaches the window through the control channel, which runs
-/// inside a frame: sent from there it would freeze the window for the whole spool — the bug this
-/// print path exists to close — so it goes out on a thread of its own and the channel's reply is
-/// sent before anything is submitted (#3819).
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn the_control_channels_print_is_sent_on_a_thread_of_its_own() {
-    // One gate, one test at a time.
-    let _print_tests = designcraft_engine::cmd::print_testing::serialize();
+fn forced_control_quit_keeps_its_existing_behavior_during_print() {
+    let _serial = designcraft_engine::cmd::print_testing::serialize();
+    let held = designcraft_engine::cmd::print_testing::hold_next_print();
     let ctx = crate::test_window::context();
     let mut app = app_for_print_tests();
-    let held = designcraft_engine::cmd::print_testing::hold_next_print();
-    let (req, rx) = control::ControlRequest::new("engine.execute", json!({"command": "file.print"}));
-    // The app's own control entry point, run in a frame as `drain_control` runs it: it executes the
-    // request and sends the reply, which `control::handle` alone only returns as an `Outcome`.
-    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-        app.handle_control(ui.ctx(), &req);
-    });
+    dialogs::open_print(&mut app);
+    dialogs::confirm(&mut app).unwrap();
+    assert!(held.wait_until_held());
+    let (req, _) = control::ControlRequest::new("app.quit", json!({}));
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.handle_control(ui.ctx(), &req));
     out.textures_delta.clear();
-    // Bounded: a print that ran on this thread would hold the submission before the reply and fail
-    // here with a timeout, rather than hanging the suite.
-    let reply = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the control channel answered");
-    assert_eq!(reply["ok"], true, "{reply}");
-    // Answered at once: the channel's caller is not held while the spooler waits either.
-    assert_eq!(reply["result"]["pending"], true, "{reply}");
-    assert!(reply["result"]["id"].as_u64().is_some(), "the answer names the job to read: {reply}");
-    assert!(app.printing.as_ref().is_some_and(|w| w.dialog.is_none()), "the channel's print is watched, with no dialog to reopen");
-    assert!(held.wait_until_held(), "the submission reached the spooler");
-    assert!(!held.ran_here(), "the print ran on the interface thread, where the driver's own dialog cannot pump (#3819)");
+    assert!(app.quit_without_asking);
+    let close = quit_frame(&mut app, &ctx, true);
+    assert!(!close.contains(&egui::ViewportCommand::CancelClose));
     held.release();
-    assert!(app.session.wait_for_print(std::time::Duration::from_secs(30)), "the submission returned");
-    for _ in 0..4 {
-        let mut out = shot_frame(&mut app, &ctx, egui::vec2(1400.0, 900.0));
-        out.textures_delta.clear();
-        if app.printing.is_none() {
-            break;
-        }
-    }
-    assert_eq!(app.ui.status, "Sent 1 page(s) to the default printer");
+    assert!(app.session.wait_for_print(std::time::Duration::from_secs(10)));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn control_print_keeps_its_synchronous_receipt_and_does_not_create_a_dialog_job() {
+    let _serial = designcraft_engine::cmd::print_testing::serialize();
+    let held = designcraft_engine::cmd::print_testing::hold_next_print();
+    let ctx = crate::test_window::context();
+    let mut app = app_for_print_tests();
+    let (req, rx) = control::ControlRequest::new("engine.execute", json!({"command": "file.print", "params": {"printer": "Office"}}));
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.handle_control(ui.ctx(), &req));
+    out.textures_delta.clear();
+    let reply = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    assert!(held.wait_until_held() && held.ran_here());
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["result"]["submissions"][0]["receipt"], "request id is held-1", "{reply}");
+    assert!(reply["result"].get("pending").is_none());
     assert!(app.printing.is_none());
 }
 
@@ -3098,6 +3054,42 @@ fn a_save_waits_for_the_checks_of_linked_files() {
     app.run_waiting_save(true);
     assert!(app.waiting_save.is_none() && !app.session.active().unwrap().is_dirty(), "Esc saves without waiting");
     assert_ne!(std::fs::read(&doc).unwrap(), before);
+}
+
+/// Polling the background checks of linked files, which can run for as long as an opened
+/// package's proxies take, leaves an IME composition alone and resumes once it has ended.
+#[test]
+fn link_checks_wait_for_an_ime_composition() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("art.png");
+    std::fs::write(&image, designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png()).unwrap();
+    let doc = dir.path().join("doc.designcraft");
+    let mut first = DesignApp::new(Session::new(), Services::default());
+    first.run("file.new", json!({})).unwrap();
+    first.run("file.place", json!({"path": image.to_string_lossy()})).unwrap();
+    first.run("file.saveAs", json!({"path": doc.to_string_lossy()})).unwrap();
+
+    let mut app = DesignApp::new(Session::new(), Services::default());
+    app.run("file.open", json!({"path": doc.to_string_lossy()})).unwrap();
+    app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text"})).unwrap();
+    app.session.set_tool("type");
+    let view = designcraft_engine::ViewInfo::default();
+    app.session.tool_preedit("が", None, view).unwrap();
+    assert!(app.session.tool_composing());
+    assert!(app.session.active().unwrap().links.checking());
+    let ctx = crate::test_window::context();
+    app.poll_link_checks(&ctx);
+    assert!(app.session.tool_composing(), "the poll doesn't cut the composition off");
+
+    app.session.tool_preedit("", None, view).unwrap();
+    for _ in 0..1000 {
+        app.poll_link_checks(&ctx);
+        if !app.session.active().unwrap().links.checking() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!app.session.active().unwrap().links.checking(), "the results are taken once nothing is composed");
 }
 
 /// The window keeps one interface scale from frame to frame at any UI Size. The framework's per-frame input sets egui's

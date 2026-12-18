@@ -61,10 +61,19 @@ pub(crate) fn resize_pages(d: &mut designcraft_doc::Document, pages: &[usize], w
 /// [`resize_pages`] keeping reference point `anchor` (0–8, row-major from the top-left) in place:
 /// the page grows away from it, so objects keep their place relative to it.
 pub(crate) fn resize_pages_from(d: &mut designcraft_doc::Document, pages: &[usize], w: Option<f64>, h: Option<f64>, anchor: usize) {
+    let mut owners_by_spread: std::collections::HashMap<usize, Vec<Option<usize>>> = std::collections::HashMap::new();
     for page in pages {
         let Some((si, pi)) = page.checked_sub(1).and_then(|i| d.page_loc(i)) else { continue };
-        resize_spread_page(d, designcraft_doc::SpreadRef::Doc(si), pi, w.map(|v| v.max(1.0)), h.map(|v| v.max(1.0)), anchor);
+        let sr = designcraft_doc::SpreadRef::Doc(si);
+        let item_pages = owners_by_spread.entry(si).or_insert_with(|| spread_item_pages(d, sr));
+        resize_spread_page_with_owners(d, sr, pi, (w.map(|v| v.max(1.0)), h.map(|v| v.max(1.0))), anchor, item_pages);
     }
+}
+
+/// Assigns each top-level item on spread `sr` to its owning page index via `Spread::owning_page_at_x`
+/// (the page under it, else the next page to its right, else the outer page).
+pub(super) fn spread_item_pages(d: &designcraft_doc::Document, sr: designcraft_doc::SpreadRef) -> Vec<Option<usize>> {
+    d.spread(sr).map(|sp| sp.items.iter().map(|it| sp.owning_page_at_x(it.bounds().center().x)).collect()).unwrap_or_default()
 }
 
 pub(super) fn resize_spread_page(
@@ -75,25 +84,24 @@ pub(super) fn resize_spread_page(
     h: Option<f64>,
     anchor: usize,
 ) {
+    let item_pages = spread_item_pages(d, sr);
+    resize_spread_page_with_owners(d, sr, pi, (w, h), anchor, &item_pages);
+}
+
+pub(super) fn resize_spread_page_with_owners(
+    d: &mut designcraft_doc::Document,
+    sr: designcraft_doc::SpreadRef,
+    pi: usize,
+    (w, h): (Option<f64>, Option<f64>),
+    anchor: usize,
+    item_pages: &[Option<usize>],
+) {
     let (fx, fy) = ((anchor % 3) as f64 / 2.0, (anchor / 3).min(2) as f64 / 2.0);
     let Some(sp) = d.spread_mut(sr) else { return };
     let origin = sp.bounds().x0;
     let old: Vec<f64> = sp.pages.iter().map(|x| x.x).collect();
-    let old_bounds = sp.pages[pi].bounds();
-    // The page's own objects (outer pages take the pasteboard beside them).
-    let Some((leftmost, rightmost)) = sp.outer_page_indices() else { return };
-    let (lo, hi) = (if pi == leftmost { f64::NEG_INFINITY } else { old_bounds.x0 }, if pi == rightmost { f64::INFINITY } else { old_bounds.x1 });
-    let own: Vec<usize> = sp
-        .items
-        .iter()
-        .enumerate()
-        .filter(|(_, it)| {
-            let c = it.bounds().center().x;
-            c >= lo && c < hi
-        })
-        .map(|(i, _)| i)
-        .collect();
-    let pg = &mut sp.pages[pi];
+    let Some(old_bounds) = sp.pages.get(pi).map(designcraft_doc::Page::bounds) else { return };
+    let Some(pg) = sp.pages.get_mut(pi) else { return };
     let dw = w.map_or(0.0, |w| w - pg.width);
     let dh = h.map_or(0.0, |h| h - pg.height);
     if let Some(w) = w {
@@ -107,47 +115,42 @@ pub(super) fn resize_spread_page(
     // Relayout resets the origin; retain prior edits and grow left pages away from the spine.
     let offset = origin - if left { dw } else { 0.0 };
     for q in &mut sp.pages {
-        q.x += offset;
-    }
-    let new: Vec<f64> = sp.pages.iter().map(|x| x.x).collect();
-    // Objects follow their page.
-    let shifts: Vec<(f64, f64, f64)> =
-        sp.pages.iter().enumerate().map(|(k, q)| (old[k], old[k] + q.width - if k == pi { dw } else { 0.0 }, new[k] - old[k])).collect();
-    for it in &mut sp.items {
-        let cx = it.bounds().center().x;
-        if let Some((_, _, dx)) = shifts.iter().find(|(a, b, _)| cx >= *a && cx < *b)
-            && *dx != 0.0
-        {
-            let it = std::sync::Arc::make_mut(it);
-            it.xf = designcraft_geom::Affine::translate((*dx, 0.0)) * it.xf;
+        q.move_to(q.x + offset);
+        // `move_to` leaves spread guides to `relayout`, which has already placed them; they take
+        // the same offset as every page.
+        for g in q.guides.iter_mut().filter(|g| g.spread && g.orientation == designcraft_doc::Orientation::Vertical) {
+            g.position += offset;
         }
     }
-    // Page guides move with their page.
-    for (k, q) in sp.pages.iter_mut().enumerate() {
-        let dx = new[k] - old[k];
-        if dx != 0.0 {
-            for g in q.guides.iter_mut().filter(|g| g.orientation == designcraft_doc::Orientation::Vertical) {
-                g.position += dx;
-            }
+    let new: Vec<f64> = sp.pages.iter().map(|x| x.x).collect();
+    // Objects follow their owning page.
+    for (it, &owner) in sp.items.iter_mut().zip(item_pages) {
+        if let Some(dx) = owner.and_then(|k| Some(*new.get(k)? - *old.get(k)?))
+            && dx != 0.0
+        {
+            let it = std::sync::Arc::make_mut(it);
+            it.xf = designcraft_geom::Affine::translate((dx, 0.0)) * it.xf;
         }
     }
     // Growing away from the anchor: the page's objects and guides keep their place
     // relative to it.
     let shift = designcraft_geom::Vec2::new(fx * dw, fy * dh);
     if shift != designcraft_geom::Vec2::ZERO {
-        for i in &own {
-            if let Some(it) = sp.items.get_mut(*i) {
+        for (it, &owner) in sp.items.iter_mut().zip(item_pages) {
+            if owner == Some(pi) {
                 let it = std::sync::Arc::make_mut(it);
                 it.xf = designcraft_geom::Affine::translate(shift) * it.xf;
             }
         }
-        for g in &mut sp.pages[pi].guides {
-            g.position += if g.orientation == designcraft_doc::Orientation::Vertical { shift.x } else { shift.y };
+        if let Some(pg) = sp.pages.get_mut(pi) {
+            for g in &mut pg.guides {
+                g.position += if g.orientation == designcraft_doc::Orientation::Vertical { shift.x } else { shift.y };
+            }
         }
     }
     // Liquid rules: objects were carried along with the page's left edge (and the anchor).
-    let moved = old_bounds + designcraft_geom::Vec2::new(new[pi] - old[pi], 0.0) + shift;
-    crate::cmd::liquid::apply(d, sr, pi, moved);
+    let moved = old_bounds + designcraft_geom::Vec2::new(new.get(pi).copied().unwrap_or(0.0) - old.get(pi).copied().unwrap_or(0.0), 0.0) + shift;
+    crate::cmd::liquid::apply_with_owners(d, sr, pi, moved, Some(item_pages));
 }
 
 /// File › Document Setup values.
@@ -377,6 +380,33 @@ mod page_size_tests {
     }
 
     #[test]
+    fn resizing_a_left_page_keeps_spread_guides_with_their_page() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": true})).unwrap();
+        s.execute("guide.add", &json!({"spread": 1, "orientation": "vertical", "position": 100, "spreadGuide": true})).unwrap();
+        s.execute("guide.add", &json!({"spread": 1, "orientation": "vertical", "position": 700, "spreadGuide": true})).unwrap();
+        s.execute("guide.add", &json!({"spread": 1, "page": 1, "orientation": "vertical", "position": 700})).unwrap();
+        let positions = |s: &crate::Session, spread_guides: bool| -> Vec<f64> {
+            let mut v: Vec<f64> = s.doc().unwrap().doc.spreads[1]
+                .pages
+                .iter()
+                .flat_map(|p| p.guides.iter())
+                .filter(|g| g.spread == spread_guides)
+                .map(|g| g.position)
+                .collect();
+            v.sort_by(f64::total_cmp);
+            v
+        };
+        assert_eq!(positions(&s, true), vec![100.0, 700.0]);
+        s.execute("layout.pageSize", &json!({"pages": [2], "width": 700})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!((d.spreads[1].pages[0].x, d.spreads[1].pages[1].x), (-88.0, 612.0));
+        // The left guide keeps its offset into the growing page; the right one stays with its page.
+        assert_eq!(positions(&s, true), vec![12.0, 700.0]);
+        assert_eq!(positions(&s, false), vec![700.0]);
+    }
+
+    #[test]
     fn page_size_per_page_keeps_objects_on_their_page() {
         let mut s = crate::Session::new();
         s.execute("file.new", &json!({"pages": 3})).unwrap();
@@ -406,6 +436,32 @@ mod page_size_tests {
         assert!(s.execute("layout.pageSize", &json!({"pages": [9], "width": 100})).is_err());
         assert!(s.execute("layout.pageSize", &json!({"pages": [3], "preset": "No Such Size"})).is_err());
     }
+
+    #[test]
+    fn page_size_bulk_resize_preserves_item_ownership_across_pages() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": false})).unwrap();
+        s.execute("layout.pages.toSpread", &json!({"page": 2, "spread": 0})).unwrap();
+        s.execute("layout.pages.toSpread", &json!({"page": 3, "spread": 0})).unwrap();
+        s.edit(|d, _| {
+            let sp = std::sync::Arc::make_mut(&mut d.spreads[0]);
+            for (pg, w) in sp.pages.iter_mut().zip([300.0, 50.0, 50.0]) {
+                pg.width = w;
+                pg.liquid = designcraft_doc::LiquidRule::Off;
+            }
+            sp.relayout();
+            Ok(())
+        })
+        .unwrap();
+        let on_p0 = s.execute("frame.create", &json!({"spread": 0, "rect": [265.0, 40.0, 285.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+
+        s.execute("layout.pageSize", &json!({"pages": [1, 2, 3], "width": 150.0})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let xs: Vec<f64> = d.spreads[0].pages.iter().map(|pg| pg.x).collect();
+        assert_eq!(xs, vec![0.0, 150.0, 300.0]);
+        let p0_cx = d.item(designcraft_doc::ItemId(on_p0)).unwrap().bounds().center().x;
+        assert!((p0_cx - 275.0).abs() < 1e-6, "page 0 item must stay at 275: {p0_cx}");
+    }
 }
 
 #[cfg(test)]
@@ -432,6 +488,180 @@ mod spread_tests {
         assert!(d.spreads.iter().any(|sp| sp.pages.len() == 3 && !sp.allow_shuffle));
         assert_eq!(d.page_count(), 6);
         d.check().unwrap();
+    }
+
+    /// Splitting a facing spread gives each page a spread of its own with its side, margins and
+    /// objects kept, so a print shop's single-page PDF has bleed on all four sides, the spine
+    /// edge included; the split survives page inserts.
+    #[test]
+    fn split_spread_keeps_sides_margins_and_objects() {
+        use designcraft_doc::PageSide::{Left, Right};
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 4})).unwrap();
+        s.execute("layout.documentSetup", &json!({"margins": {"top": 36, "bottom": 36, "inside": 54, "outside": 27}, "bleed": [0, 0, 9, 3]}))
+            .unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        let w = before.settings.page_width;
+        let on_page = |x: f64| json!({"spread": 1, "rect": [x + 60.0, 60, x + 160.0, 160]});
+        let left = s.execute("frame.create", &on_page(0.0)).unwrap()["id"].as_u64().unwrap();
+        let right = s.execute("frame.create", &on_page(w)).unwrap()["id"].as_u64().unwrap();
+        let margin_boxes = |d: &designcraft_doc::Document| {
+            (0..d.page_count())
+                .map(|i| {
+                    let pg = d.page(i).unwrap();
+                    (pg.margin_rect().x0 - pg.x, pg.margin_rect().x1 - pg.x)
+                })
+                .collect::<Vec<_>>()
+        };
+        let boxes = margin_boxes(&s.doc().unwrap().doc);
+
+        let r = s.execute("layout.pages.splitSpread", &json!({"page": 3})).unwrap();
+        assert_eq!(r["spreads"], 4);
+        let d = &s.doc().unwrap().doc;
+        d.check().unwrap();
+        assert!(d.settings.facing_pages, "facing pages stay on");
+        assert_eq!(d.spreads.iter().map(|sp| sp.pages.len()).collect::<Vec<_>>(), [1, 1, 1, 1]);
+        assert_eq!((d.page(1).unwrap().side, d.page(2).unwrap().side), (Left, Right));
+        assert_eq!(margin_boxes(d), boxes, "each page keeps its margins on the same side");
+        assert_eq!((d.page_of_item(designcraft_doc::ItemId(left)), d.page_of_item(designcraft_doc::ItemId(right))), (Some(1), Some(2)));
+        let (l, r) = (&d.spreads[1], &d.spreads[2]);
+        assert_eq!((l.pages[0].x, r.pages[0].x), (0.0, 0.0));
+        assert!(d.item(designcraft_doc::ItemId(right)).unwrap().bounds().x0 < w, "the object moved with its page");
+        // The spine edge has the inside bleed, the outer edge the outside bleed.
+        let bleed = d.settings.bleed;
+        let (bl, br) = (l.bleed_rect(bleed).unwrap(), r.bleed_rect(bleed).unwrap());
+        assert!(bl.x1 - w > -bl.x0, "left page: more bleed at the spine than outside");
+        assert!(-br.x0 > br.x1 - w, "right page: more bleed at the spine than outside");
+
+        // Adding a page before them reshuffles the others but leaves the split pages as they are.
+        let page_ids = |d: &designcraft_doc::Document| (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>();
+        let old_ids = page_ids(&s.doc().unwrap().doc);
+        s.execute("layout.pages.insert", &json!({"after": 0, "count": 1})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        d.check().unwrap();
+        assert_eq!(d.page_count(), 5);
+        let still: Vec<_> = page_ids(d).into_iter().filter(|id| old_ids.contains(id)).collect();
+        assert_eq!(still, old_ids, "the pages after the split pages stay after them");
+        let ids: Vec<_> = d.spreads.iter().filter(|sp| !sp.allow_shuffle).map(|sp| (sp.pages.len(), sp.pages[0].side)).collect();
+        assert_eq!(ids, [(1, Left), (1, Right)]);
+        let split_ids: Vec<_> = d.spreads.iter().filter(|sp| !sp.allow_shuffle).map(|sp| (sp.pages[0].id, sp.pages[0].side)).collect();
+        assert!(s.execute("layout.pages.splitSpread", &json!({"spread": 99})).is_err());
+        assert!(s.execute("layout.pages.splitSpread", &json!({"spread": 4_294_967_297u64})).is_err(), "no wrapping to another spread");
+        assert!(s.execute("layout.pages.splitSpread", &json!({"page": 1})).is_err(), "a single page has nothing to split");
+        assert!(s.execute("layout.pages.splitSpread", &json!({"page": 0, "spread": 1})).is_err(), "page 0 is refused, not ignored");
+        // Moving a page leaves the split pages as they are.
+        s.execute("layout.pages.move", &json!({"from": 4, "to": 0})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        d.check().unwrap();
+        let after: Vec<_> = d.spreads.iter().filter(|sp| !sp.allow_shuffle).map(|sp| (sp.pages[0].id, sp.pages[0].side)).collect();
+        assert_eq!(after, split_ids, "a page move keeps the split pages and their sides");
+        s.execute("edit.undo", &json!({})).unwrap();
+        // Pages without facing pages can't be split: their parent page depends on their place in a spread.
+        let mut plain = crate::Session::new();
+        plain.execute("file.new", &json!({"pages": 4, "facingPages": false})).unwrap();
+        plain.execute("layout.pages.toSpread", &json!({"page": 3, "spread": 1})).unwrap();
+        assert!(plain.execute("layout.pages.splitSpread", &json!({"spread": 1})).is_err());
+        // Facing pages off: every page shuffles again.
+        s.execute("layout.documentSetup", &json!({"facingPages": false})).unwrap();
+        assert!(s.doc().unwrap().doc.spreads.iter().all(|sp| sp.allow_shuffle), "no split pages without facing pages");
+        s.execute("edit.undo", &json!({})).unwrap();
+        // Undo brings the pair back.
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.spreads[1].pages.len(), 2);
+    }
+
+    /// A spread guide is stored on the spread's first page; after the split a vertical one is on the page it was
+    /// over, and a horizontal one crosses every page.
+    #[test]
+    fn split_spread_puts_spread_guides_on_the_pages_they_cross() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 4})).unwrap();
+        let w = s.doc().unwrap().doc.settings.page_width;
+        let add = |s: &mut crate::Session, v: serde_json::Value| s.execute("guide.add", &v).unwrap();
+        add(&mut s, json!({"spread": 1, "orientation": "vertical", "position": w + 100.0, "spreadGuide": true}));
+        add(&mut s, json!({"spread": 1, "orientation": "horizontal", "position": 200.0, "spreadGuide": true}));
+        s.execute("layout.pages.splitSpread", &json!({"spread": 1})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let guides = |si: usize| d.spreads[si].pages[0].guides.iter().map(|g| (g.orientation, g.position)).collect::<Vec<_>>();
+        use designcraft_doc::Orientation::{Horizontal, Vertical};
+        assert_eq!(guides(1), [(Horizontal, 200.0)], "the vertical guide left the first page");
+        assert_eq!(guides(2), [(Vertical, 100.0), (Horizontal, 200.0)], "it is over the second page, in that page's own coordinates");
+    }
+
+    /// Facing pages off with fewer pages in one call: a spread left with one page shuffles again.
+    #[test]
+    fn facing_pages_off_unlocks_a_spread_the_page_count_leaves_single() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 4})).unwrap();
+        s.execute("layout.spreadShuffle", &json!({"spread": 1, "allow": false})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.spreads[1].pages.len(), 2);
+        s.execute("layout.documentSetup", &json!({"facingPages": false, "pages": 2})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert!(d.spreads.iter().all(|sp| sp.allow_shuffle), "no single page stays locked");
+    }
+
+    /// Every page of a split spread keeps the spread's transition and view rotation, which are stored on its first page.
+    #[test]
+    fn split_spread_gives_every_page_the_spreads_transition_and_rotation() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 4})).unwrap();
+        s.execute("page.transition", &json!({"spread": 1, "kind": "wipe"})).unwrap();
+        s.execute("layout.rotateSpreadView", &json!({"spread": 1, "angle": 90})).unwrap();
+        s.execute("layout.pages.splitSpread", &json!({"spread": 1})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        for si in [1, 2] {
+            let pg = &d.spreads[si].pages[0];
+            assert!(pg.transition.is_some(), "spread {si} keeps the transition");
+            assert_eq!(pg.view_rotation, 1, "spread {si} keeps the rotation");
+        }
+    }
+
+    /// An object in the gap between two pages goes with the nearer page.
+    #[test]
+    fn split_spread_puts_an_object_in_a_gap_on_the_nearest_page() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 4})).unwrap();
+        let w = s.doc().unwrap().doc.settings.page_width;
+        let id = s.execute("frame.create", &json!({"spread": 1, "rect": [w + 20.0, 60, w + 60.0, 160]})).unwrap()["id"].as_u64().unwrap();
+        s.edit(|d, _| {
+            let sp = std::sync::Arc::make_mut(&mut d.spreads[1]);
+            sp.pages[1].x += 200.0;
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layout.pages.splitSpread", &json!({"spread": 1})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.page_of_item(designcraft_doc::ItemId(id)), Some(1), "20 pt from the left page, 180 from the right");
+    }
+
+    /// Facing pages on: a lone single-sided page that was locked takes its side from its number and shuffles again.
+    #[test]
+    fn facing_pages_on_lets_a_locked_single_sided_page_shuffle() {
+        use designcraft_doc::PageSide::Single;
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 4, "facingPages": false})).unwrap();
+        s.execute("layout.spreadShuffle", &json!({"spread": 1, "allow": false})).unwrap();
+        s.execute("layout.documentSetup", &json!({"facingPages": true})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        d.check().unwrap();
+        assert!((0..4).all(|i| d.page(i).unwrap().side != Single), "every page has a side");
+        assert!(d.spreads.iter().all(|sp| sp.allow_shuffle), "the lone page shuffles again");
+    }
+
+    /// A selector that is present but not a whole number is refused rather than ignored in favour of the other.
+    #[test]
+    fn split_spread_refuses_a_malformed_selector() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 4})).unwrap();
+        let before = s.doc().unwrap().doc.spreads.len();
+        for bad in [json!({"page": -1, "spread": 1}), json!({"page": "3"}), json!({"spread": 1.5}), json!({"page": 2.5, "spread": 1})] {
+            assert!(s.execute("layout.pages.splitSpread", &bad).is_err(), "{bad}");
+        }
+        assert_eq!(s.doc().unwrap().doc.spreads.len(), before, "nothing was split");
+        // Null is as good as absent.
+        s.execute("layout.pages.splitSpread", &json!({"page": null, "spread": 1})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.spreads.len(), before + 1);
     }
 }
 

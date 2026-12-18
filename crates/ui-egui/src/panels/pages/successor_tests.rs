@@ -48,8 +48,15 @@ fn the_framework_panel_redraws_one_thumbnail_per_frame_after_an_edit_and_drops_d
 
     // Deleted pages lose their thumbnails.
     let uid = app.session.active().unwrap().uid;
+    let ids: Vec<PageId> = (0..60).map(|abs| app.session.active().unwrap().doc.page(abs).unwrap().id).collect();
     let cached = |abs: usize| {
-        THUMBS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().unwrap().keys().any(|k| k.0 == uid && k.1 == ThumbOf::Page(abs))
+        THUMBS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .unwrap()
+            .keys()
+            .any(|k| k.0 == uid && k.1 == ThumbOf::Page(ids[abs]))
     };
     assert!(cached(2));
     app.run("layout.pages.delete", json!({"pages": (2..60).collect::<Vec<_>>()})).unwrap();

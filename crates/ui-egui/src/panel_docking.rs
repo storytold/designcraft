@@ -104,16 +104,24 @@ fn normalize(raw: &str) -> Option<&'static str> {
 pub(crate) const CANVAS: &str = "canvas";
 /// Width of an expanded dock column.
 const COLUMN_WIDTH: f32 = 260.0;
-/// Width of an iconic column of bare icons, and of one whose groups show their names.
+/// Width of an expanded column collapsed to bare icons, and the least width of an iconic column that
+/// shows its panels' names.
 const ICON_WIDTH: f32 = 37.0;
 const NAMED_ICON_WIDTH: f32 = 150.0;
-/// Height of the group a workspace opens below Properties · Pages · Layers, and of any other panel's group in a column.
+/// The size the dock sets a panel's name in beside its icon in a column of named groups (the framework's small text).
+const NAME_SIZE: f32 = 11.5;
+/// The rest of a named icon row's width: the icon cell and the gap before the name, and a margin after it.
+const NAME_ROOM: f32 = 42.0;
+/// Height of any other panel's group in a column.
 const OPEN_PANEL_HEIGHT: f32 = 260.0;
-/// The height Properties · Pages · Layers asks for: the whole column, giving way to the groups below it down to
+/// The height Properties · Pages · Links asks for: the whole column, giving way to the groups below it down to
 /// [`DOCK_TABS_COMPACT`].
 const DOCK_TABS_REACH: f32 = 10_000.0;
-/// The least height Properties · Pages · Layers gives way to before every group shrinks.
+/// The least height Properties · Pages · Links gives way to before every group shrinks.
 const DOCK_TABS_COMPACT: f32 = 200.0;
+/// The height of Layers below Properties · Pages · Links: about a third of a laptop window's column. The dock sizes
+/// groups in points, not in shares of the column.
+const LAYERS_HEIGHT: f32 = 280.0;
 
 fn registered(id: &str) -> bool {
     id == CANVAS || normalize(id) == Some(id)
@@ -170,30 +178,6 @@ impl Placed {
     }
 }
 
-/// The iconic column's groups, top to bottom, in a workspace without its own `icon_groups`:
-/// InDesign's panel families, with a separator only between families.
-const ICON_GROUPS: &[&[&str]] = &[
-    &["stroke", "color", "swatches", "gradient"],
-    &["effects"],
-    &["characterStyles", "paragraphStyles"],
-    &["objectStyles"],
-    &["character", "paragraph", "typography"],
-    &["glyphs", "story"],
-    &["table"],
-    &["textWrap"],
-    &["align", "pathfinder"],
-    &["flexLayout", "liquid"],
-    &["links", "library"],
-    &["info"],
-    &["attributes", "preflight", "separations"],
-    &["notes", "trackChanges", "conditions"],
-    &["hyperlinks", "bookmarks"],
-    &["buttons", "states"],
-    &["media", "transitions"],
-    &["articles", "tags"],
-    &["book", "dataMerge", "scripts"],
-];
-
 /// A dock column of `groups`, `COLUMN_WIDTH` wide when expanded, collapsed to icons `iconic_width` wide when `iconic`.
 fn column(groups: Vec<Group<String>>, iconic: bool, iconic_width: f32) -> Column<String> {
     let mut column = Column::new(groups).with_width(COLUMN_WIDTH).with_iconic(iconic);
@@ -201,20 +185,19 @@ fn column(groups: Vec<Group<String>>, iconic: bool, iconic_width: f32) -> Column
     column
 }
 
-/// A workspace's iconic column of the panels not placed yet: its named `icon_groups`
-/// (Essentials Classic, Typography), or [`ICON_GROUPS`] followed by any other dock panel as a
-/// group of its own.
-fn icon_column(icon_groups: Option<&[Vec<String>]>, placed: &mut Placed) -> Option<Column<String>> {
-    let (groups, width): (Vec<Group<String>>, f32) = match icon_groups {
-        Some(groups) => (groups.iter().filter_map(|g| placed.group(g, 0)).collect(), NAMED_ICON_WIDTH),
-        None => {
-            let mut groups: Vec<Group<String>> = ICON_GROUPS.iter().filter_map(|g| placed.group(g, 0)).collect();
-            groups.extend(
-                crate::dock::DOCK_TABS.iter().chain(crate::dock::ICON_PANELS).filter_map(|p| placed.take(p.0)).map(|id| Group::new(vec![id], 0)),
-            );
-            (groups, ICON_WIDTH)
-        }
-    };
+/// A workspace's iconic column of the panels not placed yet: its named `icon_groups` (every
+/// built-in workspace but Essentials), else a saved icon `rail` beside the Properties column
+/// (Essentials has none). Every one shows the panels' names, so it is as wide as its longest
+/// name (at least `NAMED_ICON_WIDTH`). The panels on neither open from the Window menu.
+fn icon_column(
+    icon_groups: Option<&[Vec<String>]>,
+    rail: Option<&[Vec<String>]>,
+    names: &[(String, f32)],
+    placed: &mut Placed,
+) -> Option<Column<String>> {
+    let groups: Vec<Group<String>> = icon_groups.or(rail).unwrap_or_default().iter().filter_map(|g| placed.group(g, 0)).collect();
+    let widest = groups.iter().flat_map(|g| &g.panels).filter_map(|p| names.iter().find(|(id, _)| id == p)).map(|(_, w)| *w);
+    let width = widest.fold(NAMED_ICON_WIDTH, |width, name| width.max(name + NAME_ROOM));
     (!groups.is_empty()).then(|| column(groups, true, width))
 }
 
@@ -230,10 +213,11 @@ fn with_canvas(columns: Vec<Column<String>>, floating: Vec<Floating<String>>) ->
     Layout::new(Some(root), floating)
 }
 
-/// The layout of a workspace that has not been customized, from its panel settings: the
-/// canvas beside a dock whose outer column is the Properties · Pages · Layers group (with
-/// the panel the workspace opens stacked below it) and whose inner column is iconic. Essentials Classic
-/// and Typography (`icon_groups`) have the iconic column only.
+/// The layout of a workspace that has not been customized, from its panel settings: the canvas
+/// beside a dock whose outer column is open, Properties · Pages · Links above Layers (Links only
+/// in a workspace that shows it), and whose inner column is iconic: the workspace's named
+/// `icon_groups`, or a saved `rail`, without the open column's panels. Essentials has no iconic
+/// column.
 pub(crate) fn default_layout(ui: &crate::UiState) -> Layout<String> {
     let mut placed = Placed::default();
     let mut floating = Vec::new();
@@ -248,24 +232,21 @@ pub(crate) fn default_layout(ui: &crate::UiState) -> Layout<String> {
             floating.push(Floating::single(window, vec![id], 0, Rect::from_min_size(pos2(at[0], at[1]), size)));
         }
     }
-    let mut columns = Vec::new();
-    if ui.icon_groups.is_none() {
-        let panels: Vec<String> = crate::dock::DOCK_TABS.iter().filter_map(|p| placed.take(p.0)).collect();
-        let active = panels.iter().position(|p| p == &ui.dock_tab).unwrap_or(0);
-        let mut groups = Vec::new();
-        if !panels.is_empty() {
-            groups.push(Group::new(panels, active));
-        }
-        // The panel a workspace opens (Printing and Proofing: Swatches) goes below, where it fills the rest of the
-        // column at `OPEN_PANEL_HEIGHT` and Properties keeps most of it: the panels' `DockHeights` (`Specs::spec`).
-        if let Some(id) = ui.open_panel.as_deref().and_then(|id| placed.take(id)) {
-            groups.push(Group::new(vec![id], 0));
-        }
-        if !groups.is_empty() {
-            columns.push(column(groups, !ui.dock_expanded, ICON_WIDTH));
-        }
+    // Links joins the open column in the workspaces that show it: Essentials and those whose groups name it.
+    let links = ui.icon_groups.as_ref().is_none_or(|groups| groups.iter().flatten().any(|p| p == "links"));
+    let top: Vec<String> = ["properties", "pages"].into_iter().chain(links.then_some("links")).filter_map(|p| placed.take(p)).collect();
+    let mut groups = Vec::new();
+    if !top.is_empty() {
+        let active = top.iter().position(|p| p == &ui.dock_tab).unwrap_or(0);
+        groups.push(Group::new(top, active));
     }
-    columns.extend(icon_column(ui.icon_groups.as_deref(), &mut placed));
+    // Layers below, at `LAYERS_HEIGHT`, with Properties keeping the rest: the panels' `DockHeights` (`Specs::spec`).
+    groups.extend(placed.take("layers").map(|layers| Group::new(vec![layers], 0)));
+    let mut columns = Vec::new();
+    if !groups.is_empty() {
+        columns.push(column(groups, !ui.dock_expanded, ICON_WIDTH));
+    }
+    columns.extend(icon_column(ui.icon_groups.as_deref(), ui.rail.as_deref(), &ui.icon_names.1, &mut placed));
     with_canvas(columns, floating)
 }
 
@@ -285,14 +266,16 @@ pub(crate) fn dock_only(layout: &Layout<String>) -> bool {
 }
 
 /// A [`dock_only`] layout in the current shape: its tab groups, accordions and splits become
-/// the dock's expanded columns (collapsed to icons when the dock was), the panels it does not
-/// hold form the iconic column, and its floating windows stay. Panels closed with a remembered
+/// the dock's expanded columns (collapsed to icons when the dock was), the workspace's icon column
+/// (its named `icon_groups`, else its `rail`) takes the panels of it the layout does not hold, and
+/// its floating windows stay. Panels closed with a remembered
 /// place (`hidden`) stay closed. None when the layout is invalid.
 pub(crate) fn from_dock_only<'a>(
     old: &Layout<String>,
     hidden: impl IntoIterator<Item = &'a String>,
     dock_expanded: bool,
     icon_groups: Option<&[Vec<String>]>,
+    rail: Option<&[Vec<String>]>,
 ) -> Option<Layout<String>> {
     old.validate().ok()?;
     let mut placed = Placed::default();
@@ -322,7 +305,7 @@ pub(crate) fn from_dock_only<'a>(
     for panel in hidden {
         let _ = placed.take(panel);
     }
-    columns.extend(icon_column(icon_groups, &mut placed));
+    columns.extend(icon_column(icon_groups, rail, &[], &mut placed));
     let layout = with_canvas(columns, floating);
     valid(&layout).then_some(layout)
 }
@@ -393,7 +376,7 @@ fn in_iconic_column(layout: &Layout<String>, panel: &str) -> bool {
 }
 
 /// Every dock column, from each dock's window edge inwards.
-fn dock_columns(layout: &Layout<String>) -> Vec<&Column<String>> {
+pub(crate) fn dock_columns(layout: &Layout<String>) -> Vec<&Column<String>> {
     let mut out = Vec::new();
     let mut visit: Vec<&Node<String>> = layout.root.iter().collect();
     let mut seen = 0usize;
@@ -499,6 +482,29 @@ fn first_dock_panel(layout: &Layout<String>, except: &str) -> Option<String> {
     let in_columns =
         |iconic: bool| columns.iter().filter(|c| c.iconic == iconic).flat_map(|c| &c.groups).flat_map(|g| &g.panels).find(usable).cloned();
     in_columns(false).or_else(|| in_columns(true)).or_else(|| docked(layout).panels().into_iter().find(usable).cloned())
+}
+
+/// The last panel of the icon rail, collapsed or expanded: the last group of the innermost dock
+/// column that holds one of the workspace's rail panels and not Properties, else of the innermost
+/// column collapsed to icons.
+fn rail_end(layout: &Layout<String>, ui: &crate::UiState) -> Option<String> {
+    let rail: Vec<&str> = ui.icon_groups.as_deref().or(ui.rail.as_deref()).unwrap_or_default().iter().flatten().map(String::as_str).collect();
+    fn panels(c: &Column<String>) -> impl Iterator<Item = &str> {
+        c.groups.iter().flat_map(|g| g.panels.iter().map(String::as_str))
+    }
+    let columns = dock_columns(layout);
+    let end = |c: &&Column<String>| c.groups.last().and_then(|g| g.panels.last()).cloned();
+    columns
+        .iter()
+        .filter(|c| panels(c).any(|p| rail.contains(&p)) && !panels(c).any(|p| p == "properties"))
+        .filter_map(end)
+        .next_back()
+        .or_else(|| columns.iter().filter(|c| c.iconic).filter_map(end).next_back())
+}
+
+/// The last panel of the outermost expanded dock column: where a panel opens when the workspace has no icon rail.
+fn open_column_end(layout: &Layout<String>) -> Option<String> {
+    dock_columns(layout).into_iter().find(|c| !c.iconic).and_then(|c| c.groups.last()).and_then(|g| g.panels.last()).cloned()
 }
 
 fn apply(layout: &mut Layout<String>, action: Action<String>) -> Result<Vec<String>, String> {
@@ -632,8 +638,25 @@ fn shared_command(app: &mut DesignApp, id: &str, params: &Value) -> Result<Value
     };
     let mut shown = false;
     if let Some(panel) = shows.as_ref().filter(|p| !txn.workspace.layout().contains(p)) {
-        let fallback = first_dock_panel(txn.workspace.layout(), panel);
-        txn.workspace.set_visible(panel.clone(), true, fallback, false, model_permissions).map_err(|e| e.to_string())?;
+        // Opened with no place to go back to, a panel joins the icon rail as a group of its own, below the others, so
+        // it opens as a flyout and leaves the expanded column's panels in front; with no rail (Essentials), it opens
+        // as a group of its own at the bottom of the open column. A move, float or dock shows it in the first dock
+        // group, then puts it where it says.
+        let opens = matches!(
+            &command,
+            DockCommand::Activate { .. } | DockCommand::UiDock(UiDock::Operation(DockOperation::Open { .. } | DockOperation::Activate { .. }))
+        );
+        let remembered = txn.workspace.hidden().iter().any(|(p, _)| p == panel);
+        let layout = txn.workspace.layout();
+        match rail_end(layout, &app.ui).or_else(|| open_column_end(layout)).filter(|_| opens && !remembered) {
+            Some(anchor) => {
+                txn.apply(Action::open_at(panel.clone(), anchor, DockPlacement::group(true, None)))?;
+            }
+            None => {
+                let fallback = first_dock_panel(txn.workspace.layout(), panel);
+                txn.workspace.set_visible(panel.clone(), true, fallback, false, model_permissions).map_err(|e| e.to_string())?;
+            }
+        }
         shown = true;
     }
     // Dock Panel with no destination returns a group that floated as one to its dock place as a whole; a floating
@@ -1103,9 +1126,11 @@ impl PanelSpecs<String> for Specs {
         if panel == CANVAS {
             return spec.canvas().limits(craft_ui::contract::SizeLimits::at_least(vec2(200.0, 120.0)));
         }
-        // As the native dock had them: Properties · Pages · Layers keeps most of its column, and a panel below it (the one
-        // a workspace opens) fills the rest at `OPEN_PANEL_HEIGHT`, giving way down to its minimum when stacked.
-        let heights = if crate::dock::DOCK_TABS.iter().any(|tab| tab.0 == panel) {
+        // Properties · Pages · Links keeps most of its column and Layers below it fills the rest at `LAYERS_HEIGHT`; a
+        // panel stacked below another fills the rest at `OPEN_PANEL_HEIGHT`. Each gives way down to its minimum.
+        let heights = if panel == "layers" {
+            DockHeights::new(LAYERS_HEIGHT).compact(80.0).fill(LAYERS_HEIGHT)
+        } else if crate::dock::DOCK_TABS.iter().any(|tab| tab.0 == panel) {
             DockHeights::new(DOCK_TABS_REACH).compact(DOCK_TABS_COMPACT)
         } else {
             DockHeights::new(OPEN_PANEL_HEIGHT).compact(80.0).fill(OPEN_PANEL_HEIGHT)
@@ -1116,8 +1141,9 @@ impl PanelSpecs<String> for Specs {
             .float_size(floating_size(panel))
             .heights(heights)
             .flyout_height(FlyoutHeight::Content);
-        match panel_artwork(panel) {
-            Some(artwork) => spec.icon(craft_ui::primitives::IconSpec::glyph(artwork)),
+        match panel_icon(panel) {
+            // The icon column shows it at `size.icon.lg`, which the boxed copy fills with the drawing at its own size.
+            Some(icon) => spec.icon(craft_ui::primitives::IconSpec::svg(crate::icons::boxed_id(icon))),
             None => spec,
         }
     }
@@ -1127,21 +1153,9 @@ impl PanelSpecs<String> for Specs {
     }
 }
 
-/// A panel's icon from [`crate::icons`], as a framework glyph: the dock's icon strips keep the app's drawings.
-#[derive(craft_ui::contract::MemoProps)]
-struct PanelArtwork(&'static str);
-
-impl craft_ui::primitives::Glyph for PanelArtwork {
-    fn paint(&self, painter: &egui::Painter, _: &craft_ui::style::UiTokens, rect: Rect, color: egui::Color32, _: bool) {
-        crate::icons::paint(painter, rect, self.0, color);
-    }
-}
-
-/// The artwork of a dock panel's icon.
-fn panel_artwork(panel: &str) -> Option<&'static PanelArtwork> {
-    static ART: std::sync::OnceLock<Vec<(&'static str, PanelArtwork)>> = std::sync::OnceLock::new();
-    let art = ART.get_or_init(|| crate::dock::all_panels().map(|(id, _, icon)| (*id, PanelArtwork(icon))).collect());
-    art.iter().find(|(id, _)| *id == panel).map(|(_, artwork)| artwork)
+/// The name of a dock panel's icon in [`crate::icons`].
+fn panel_icon(panel: &str) -> Option<&'static str> {
+    crate::dock::all_panels().find(|p| p.0 == panel).map(|p| p.2)
 }
 
 thread_local! {
@@ -1199,7 +1213,7 @@ fn dock_config() -> DockConfig {
         .group_order_items(true)
         .panel_menu_always(true)
         // The panel menu's three-line mark, so it reads apart from the tab strip's "⋯" overflow beside it.
-        .panel_menu_icon(craft_behavior::IconId::new("menu"))
+        .panel_menu_icon(crate::icons::id("menu"))
         .native_windows(!cfg!(target_arch = "wasm32"))
 }
 
@@ -1220,6 +1234,25 @@ fn released_over_float_only(app: &DesignApp, ctx: &egui::Context) -> bool {
 
 /// Draws the panels and the canvas: the framework's dock area over the layout in use. The area writes nothing
 /// itself; what the user did comes back as actions, applied through `window.panel.layout`, as a command is.
+/// Measure every panel's name in the window's language, once per language, so a column of named icon groups starts wide
+/// enough to show them in full.
+fn measure_names(app: &mut DesignApp, ctx: &egui::Context) {
+    if app.ui.icon_names.0 == app.ui.language && !app.ui.icon_names.1.is_empty() {
+        return;
+    }
+    let font = egui::FontId::proportional(NAME_SIZE);
+    let language = app.ui.language.clone();
+    let widths = ctx.fonts_mut(|fonts| {
+        crate::dock::all_panels()
+            .map(|(id, label, _)| {
+                let name = crate::i18n::tr(&language, label).to_owned();
+                ((*id).to_owned(), fonts.layout_no_wrap(name, font.clone(), egui::Color32::WHITE).size().x)
+            })
+            .collect()
+    });
+    app.ui.icon_names = (language, widths);
+}
+
 pub(crate) fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     if app.ui.docking.as_ref().is_some_and(|layout| !valid(layout)) {
         app.ui.docking = None;
@@ -1238,6 +1271,7 @@ pub(crate) fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         return;
     }
     end_switched_gesture(app, ui.ctx());
+    measure_names(app, ui.ctx());
     let workspace = match shown_workspace(app) {
         Ok(workspace) => workspace,
         Err(error) => {
@@ -1415,7 +1449,7 @@ fn floating_size(panel: &str) -> egui::Vec2 {
     match panel {
         "properties" | "pages" | "layers" => egui::vec2(300.0, 420.0),
         "characterStyles" | "paragraphStyles" => egui::vec2(290.0, 340.0),
-        "glyphs" | "library" | "links" | "preflight" | "dataMerge" => egui::vec2(320.0, 400.0),
+        "glyphs" | "specialCharacters" | "library" | "links" | "preflight" | "dataMerge" => egui::vec2(320.0, 400.0),
         // The Tabs panel spans a text column: its window moves over the frame at the column's width (`TABS_PLACE`).
         // Tall enough for the panel strip, the controls (on two rows where Leader and Align On wrap) and the whole ruler.
         "tabs" => egui::vec2(560.0, 210.0),
@@ -1450,6 +1484,11 @@ impl DockPanels<String> for PanelContent<'_> {
             .show(ui, |ui, _| crate::dock::panel_body(app, ui, panel));
     }
 
+    /// The panels' own rows in their menu, ahead of the dock's: the Special Characters panel's List and Grid.
+    fn panel_rows(&mut self, panel: &String) -> Vec<craft_ui_widgets::menu::PanelRow> {
+        if panel == "specialCharacters" { crate::panels::special_characters::menu_rows() } else { Vec::new() }
+    }
+
     fn group_view(&mut self, panels: &[String], _: usize, ui: &mut egui::Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
         if !panels.iter().any(|panel| panel == CANVAS) {
             return None;
@@ -1481,7 +1520,6 @@ impl DockPanels<String> for PanelContent<'_> {
             open: bool,
             at: Option<Effect>,
         }
-        static MENU: PanelArtwork = PanelArtwork("menu");
         let label = crate::i18n::tr(&self.app.ui.language, "Pages Panel Menu").to_owned();
         let app = &mut *self.app;
         let effect = |app: &DesignApp| -> Effect {
@@ -1490,7 +1528,7 @@ impl DockPanels<String> for PanelContent<'_> {
         };
         craft_ui::layout_components::Row::new().show(ui, |ui, cx| {
             let state = cx.memory::<Open>();
-            let opener = craft_ui::buttons::IconButton::new(craft_ui::primitives::IconSpec::glyph(&MENU))
+            let opener = craft_ui::buttons::IconButton::new(craft_ui::primitives::IconSpec::svg(crate::icons::id("menu")))
                 .id(egui::Id::unique("designcraft-pages-panel-menu"))
                 .size(craft_theme::ControlSize::Sm)
                 .label(label.clone())
