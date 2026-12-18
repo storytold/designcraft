@@ -128,8 +128,9 @@ pub fn damage_with(old: &Document, new: &Document, cache: Option<&designcraft_co
             }
         }
     }
-    // Other stories can show this text (cross-references, running headers) or its pages.
-    if changed_text && new.stories.values().any(|s| shows_other_text(new, s)) {
+    // Other stories can show this text (cross-references, running headers) or its pages, which a
+    // reflow without an edit (a resized frame) moves too.
+    if (changed_text || !stories.is_empty()) && new.stories.values().any(|s| shows_other_text(new, s)) {
         return None;
     }
     // Parent-page frames aren't in `out` (parents are compared above); anything on a parent
@@ -396,6 +397,14 @@ mod tests {
         let dmg = damage_with(&old, &d, Some(&cache)).unwrap();
         let spreads: Vec<SpreadRef> = dmg.iter().map(|(r, _)| *r).collect();
         assert!(spreads.contains(&SpreadRef::Doc(1)), "{dmg:?}");
+        // A story on another page showing a variable (page numbers, running headers) follows that
+        // reflow: the resize damages everything.
+        let var = designcraft_doc::vars::var_char(0).unwrap();
+        d.add_text_frame(SpreadRef::Doc(2), Rect::new(72.0, 400.0, 300.0, 450.0), lid, &format!("See {var}"), ParaFormat::default()).unwrap();
+        let old = d.clone();
+        let _ = cache.get(&d, sid, None);
+        d.item_mut(f1).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(72.0, 72.0, 300.0, 120.0));
+        assert!(damage_with(&old, &d, Some(&cache)).is_none());
     }
 
     /// Moving an object with a drop shadow or an outer glow damages where its effect was and is,
