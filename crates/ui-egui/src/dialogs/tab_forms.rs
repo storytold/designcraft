@@ -367,16 +367,6 @@ fn paint_ruler(content: &craft_ui_widgets::primitives::ContentPainterCx<'_>, r: 
     }
 }
 
-/// A tab alignment as a glyph on a toggle button: the app's own artwork.
-#[derive(craft_ui::contract::MemoProps)]
-struct AlignGlyph(&'static str);
-
-impl craft_ui_widgets::primitives::Glyph for AlignGlyph {
-    fn paint(&self, painter: &egui::Painter, tokens: &craft_ui_widgets::style::UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
-        crate::icons::paint(painter, tokens, rect, self.0, color);
-    }
-}
-
 /// Tabs: the style's stops on a ruler as wide as the first page's column, edited in `p.tabs` (and the indents in
 /// `p.leftIndent` and the others) until OK.
 pub(crate) fn tabs(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, pv: &Value, doc: &designcraft_doc::Document) {
@@ -400,10 +390,9 @@ pub(crate) fn tabs(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, pv: &Value, doc
     Stack::new().id_salt("style_tabs").fill_width().show(ui, |ui, _| {
         Row::new().id_salt("style_tabs_controls").fill_width().show(ui, |ui, _| {
             for (a, tip) in crate::panels::tabs::ALIGNS {
-                let glyph = AlignGlyph(tab_icon(a));
                 let shown = stop.as_ref().map_or(align, |s| s.align) == a;
                 let out = ToggleButton::new(tr(tip), Bind::given(shown))
-                    .icon(IconSpec::glyph(&glyph))
+                    .icon(IconSpec::svg(crate::icons::id(tab_icon(a))))
                     .icon_only()
                     .id_salt(("style_tab_align", tab_icon(a)))
                     .show(ui);

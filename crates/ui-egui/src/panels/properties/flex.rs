@@ -128,15 +128,6 @@ fn flex_create_choice(app: &DesignApp, ui: &mut Ui, on: &mut bool, label: &str) 
     }
     false
 }
-#[derive(craft_ui::contract::MemoProps)]
-struct FlexChoiceGlyph(String);
-
-impl craft_ui_widgets::primitives::Glyph for FlexChoiceGlyph {
-    fn paint(&self, painter: &egui::Painter, tokens: &craft_ui_widgets::style::UiTokens, rect: egui::Rect, color: egui::Color32, _mirrored: bool) {
-        // These are physical layout directions, just as in the original app artwork.
-        icons::paint(painter, tokens, rect, &self.0, color);
-    }
-}
 
 fn flex_icon_choice(app: &DesignApp, ui: &mut Ui, key: &str, icon: &str, on: bool, label: &str, size: egui::Vec2) -> Option<bool> {
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _};
@@ -145,11 +136,10 @@ fn flex_icon_choice(app: &DesignApp, ui: &mut Ui, key: &str, icon: &str, on: boo
     // epochs retire old input; value/revision changes are not a different physical control.
     let owner = app.session.active().map(|st| (st.uid, st.identity_epoch, &st.selection.items));
     let id = ui.make_persistent_id(("flex-icon-choice", key, owner));
-    let glyph = FlexChoiceGlyph(icon.to_owned());
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     craft_ui_widgets::buttons::ToggleButton::new(label.to_owned(), Bind::given(on))
         .id(id)
-        .icon(IconSpec::glyph(&glyph).mirror(Mirror::Never))
+        .icon(IconSpec::svg(crate::icons::id(icon)).mirror(Mirror::Never))
         .icon_only()
         .tooltip(label.to_owned())
         .size(craft_theme::ControlSize::Sm)

@@ -26,7 +26,6 @@ pub fn status_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
 /// Preflight menu, and the same refusal to run anything for a click that a longer press turns into something else.
 mod framework {
     use super::{DesignApp, json, panels};
-    use crate::panels::tabs::TabGlyph;
     use craft_ui_widgets::bars::{Bar, BarKind};
     use craft_ui_widgets::buttons::{Button, IconButton};
     use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
@@ -165,8 +164,7 @@ mod framework {
                 }
                 Divider::vertical().show(ui);
                 let nav = |ui: &mut egui::Ui, glyph: &'static str, label: &str| {
-                    let face = TabGlyph(glyph);
-                    IconButton::new(IconSpec::glyph(&face))
+                    IconButton::new(IconSpec::svg(crate::icons::id(glyph)))
                         .id_salt(("status_nav", glyph))
                         .label(label.to_owned())
                         .tooltip(label.to_owned())

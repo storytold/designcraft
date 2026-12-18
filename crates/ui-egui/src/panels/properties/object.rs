@@ -488,7 +488,7 @@ pub(super) mod framework {
         temp_bool, transform_anchors, units, vec2, widgets, wrap_link_key, wrap_offsets_set,
     };
     use crate::framework_transform::{
-        Artwork, Length, check, guide_edit_target, icon, icon_button, length_field, length_field_for_target, object_edit_target, swatch_icon,
+        Length, check, guide_edit_target, icon, icon_button, length_field, length_field_for_target, object_edit_target, swatch_icon,
     };
     use craft_behavior::{Anchor9, Mixed, Selection};
     use craft_theme::variant::Tone;
@@ -791,7 +791,7 @@ pub(super) mod framework {
         ui.add_space(4.0);
         // Corner.
         let b = block(ui, FIELD_H);
-        Icon::new(IconSpec::glyph(&Artwork("corner"))).tone(Tone::Accent).show_at(ui, sub(b, 3.0, 1.0, 19.0, 19.0));
+        Icon::new(IconSpec::svg(crate::icons::id("corner"))).tone(Tone::Accent).show_at(ui, sub(b, 3.0, 1.0, 19.0, 19.0));
         let id = control_id(ui, "corner-link");
         if link(ui, sub(b, 34.0, 0.0, 56.0, FIELD_H), id, &tr("Corner")) {
             // Corner Options, as Object › Corner Options… opens it.
@@ -1059,8 +1059,7 @@ pub(super) mod framework {
     /// An icon button named `label`; while `blocked` says why it can't run, it is disabled and its tooltip says why.
     /// Whether it was clicked this pass.
     fn strip_button(ui: &mut Ui, strip: Strip, at: Rect, id: egui::Id, artwork: &'static str, label: &str, blocked: Option<&str>) -> bool {
-        let glyph = Artwork(artwork);
-        let mut button = IconButton::new(IconSpec::glyph(&glyph)).id(id).label(label.to_owned());
+        let mut button = IconButton::new(IconSpec::svg(crate::icons::id(artwork))).id(id).label(label.to_owned());
         button = match blocked {
             None => button.tooltip(label.to_owned()),
             Some(why) => button.enabled(false).tooltip(TooltipSpec::new(label.to_owned()).disabled_text(why.to_owned())),
@@ -1076,7 +1075,7 @@ pub(super) mod framework {
     pub(in crate::panels::properties) fn align_to_button(app: &mut DesignApp, ui: &mut Ui, at: Rect, id: egui::Id, menu_id: egui::Id) {
         let lang = app.ui.language.clone();
         let (to, key, tip) = align_target(app);
-        let opener = IconButton::new(IconSpec::glyph(&Artwork(align_to_icon(&to))))
+        let opener = IconButton::new(IconSpec::svg(crate::icons::id(align_to_icon(&to))))
             .id(id)
             .label(tip.clone())
             .tooltip(tip)

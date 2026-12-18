@@ -65,7 +65,6 @@ pub(crate) fn resize_borders(app: &mut DesignApp, ui: &mut egui::Ui) {
 mod framework {
     use super::{DesignApp, SearchState, json, search_id};
     use crate::menus::{self, Item};
-    use crate::panels::tabs::TabGlyph;
     use craft_ui_shell::shell::{Title, TitleBar};
     use craft_ui_widgets::buttons::{Button, IconButton};
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Trigger};
@@ -423,8 +422,7 @@ mod framework {
                 |ui, _| {
                     app_mark(crate::channel::current()).show(ui);
                     let home = {
-                        let face = TabGlyph("home");
-                        IconButton::new(IconSpec::glyph(&face))
+                        IconButton::new(IconSpec::svg(crate::icons::id("home")))
                             .id_salt("app_bar_home")
                             .label(tr("Home"))
                             .tooltip(tr("Home"))
@@ -440,8 +438,11 @@ mod framework {
                 },
                 |ui, _| {
                     let share = {
-                        let face = TabGlyph("share");
-                        IconButton::new(IconSpec::glyph(&face)).id_salt("app_bar_share").label(tr("Share")).tooltip(tr("Share")).show(ui)
+                        IconButton::new(IconSpec::svg(crate::icons::id("share")))
+                            .id_salt("app_bar_share")
+                            .label(tr("Share"))
+                            .tooltip(tr("Share"))
+                            .show(ui)
                     };
                     if share.clicked() {
                         asks.borrow_mut().push(Ask::Share);

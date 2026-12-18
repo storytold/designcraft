@@ -1116,8 +1116,8 @@ impl PanelSpecs<String> for Specs {
             .float_size(floating_size(panel))
             .heights(heights)
             .flyout_height(FlyoutHeight::Content);
-        match panel_artwork(panel) {
-            Some(artwork) => spec.icon(craft_ui::primitives::IconSpec::glyph(artwork)),
+        match panel_icon(panel) {
+            Some(icon) => spec.icon(craft_ui::primitives::IconSpec::svg(crate::icons::id(icon))),
             None => spec,
         }
     }
@@ -1127,21 +1127,9 @@ impl PanelSpecs<String> for Specs {
     }
 }
 
-/// A panel's icon from [`crate::icons`], as a framework glyph: the dock's icon strips keep the app's drawings.
-#[derive(craft_ui::contract::MemoProps)]
-struct PanelArtwork(&'static str);
-
-impl craft_ui::primitives::Glyph for PanelArtwork {
-    fn paint(&self, painter: &egui::Painter, tokens: &craft_ui::style::UiTokens, rect: Rect, color: egui::Color32, _: bool) {
-        crate::icons::paint(painter, tokens, rect, self.0, color);
-    }
-}
-
-/// The artwork of a dock panel's icon.
-fn panel_artwork(panel: &str) -> Option<&'static PanelArtwork> {
-    static ART: std::sync::OnceLock<Vec<(&'static str, PanelArtwork)>> = std::sync::OnceLock::new();
-    let art = ART.get_or_init(|| crate::dock::all_panels().map(|(id, _, icon)| (*id, PanelArtwork(icon))).collect());
-    art.iter().find(|(id, _)| *id == panel).map(|(_, artwork)| artwork)
+/// The name of a dock panel's icon in [`crate::icons`].
+fn panel_icon(panel: &str) -> Option<&'static str> {
+    crate::dock::all_panels().find(|p| p.0 == panel).map(|p| p.2)
 }
 
 thread_local! {
@@ -1486,7 +1474,6 @@ impl DockPanels<String> for PanelContent<'_> {
             open: bool,
             at: Option<Effect>,
         }
-        static MENU: PanelArtwork = PanelArtwork("menu");
         let label = crate::i18n::tr(&self.app.ui.language, "Pages Panel Menu").to_owned();
         let app = &mut *self.app;
         let effect = |app: &DesignApp| -> Effect {
@@ -1495,7 +1482,7 @@ impl DockPanels<String> for PanelContent<'_> {
         };
         craft_ui::layout_components::Row::new().show(ui, |ui, cx| {
             let state = cx.memory::<Open>();
-            let opener = craft_ui::buttons::IconButton::new(craft_ui::primitives::IconSpec::glyph(&MENU))
+            let opener = craft_ui::buttons::IconButton::new(craft_ui::primitives::IconSpec::svg(crate::icons::id("menu")))
                 .id(egui::Id::unique("designcraft-pages-panel-menu"))
                 .size(craft_theme::ControlSize::Sm)
                 .label(label.clone())

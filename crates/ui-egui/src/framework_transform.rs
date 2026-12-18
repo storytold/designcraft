@@ -113,21 +113,10 @@ impl craft_window_sdk::system::WindowSystem for SyntheticInput {
     }
 }
 
-/// The app's own artwork for the icon `name` (`crate::icons`), as a framework glyph: the panel's buttons and icons
-/// keep the drawings the app has always shown.
-#[derive(craft_ui::contract::MemoProps)]
-pub(crate) struct Artwork(pub(crate) &'static str);
-
-impl Glyph for Artwork {
-    fn paint(&self, painter: &egui::Painter, tokens: &UiTokens, rect: Rect, color: egui::Color32, _mirrored: bool) {
-        crate::icons::paint(painter, tokens, rect, self.0, color);
-    }
-}
-
 /// An icon button at `at` showing the app's artwork `icon`, named and tipped `label`, in its on look while
 /// `selected`: whether it was clicked this pass.
 pub(crate) fn icon_button(ui: &mut egui::Ui, at: Rect, id: egui::Id, icon: &'static str, label: &str, selected: bool) -> bool {
-    IconButton::new(IconSpec::glyph(&Artwork(icon)))
+    IconButton::new(IconSpec::svg(crate::icons::id(icon)))
         .id(id)
         .label(label.to_owned())
         .tooltip(label.to_owned())
@@ -138,8 +127,7 @@ pub(crate) fn icon_button(ui: &mut egui::Ui, at: Rect, id: egui::Id, icon: &'sta
 
 /// The app's artwork `icon` at `at`, named `label` (its tooltip) when it has one.
 pub(crate) fn icon(ui: &mut egui::Ui, at: Rect, icon: &'static str, label: Option<&str>, enabled: bool) {
-    let artwork = Artwork(icon);
-    let shown = Icon::new(IconSpec::glyph(&artwork)).enabled(enabled);
+    let shown = Icon::new(IconSpec::svg(crate::icons::id(icon))).enabled(enabled);
     match label {
         Some(label) => shown.label(label.to_owned()).show_at(ui, at),
         None => shown.show_at(ui, at),
@@ -149,8 +137,7 @@ pub(crate) fn icon(ui: &mut egui::Ui, at: Rect, icon: &'static str, label: Optio
 /// The app's artwork `icon` at `at` beside a field: `tip` is its tooltip, and the field it stands beside carries the
 /// name, so the icon is not a second accessible node of the same name.
 pub(crate) fn icon_tip(ui: &mut egui::Ui, at: Rect, icon: &'static str, tip: &str, enabled: bool) {
-    let artwork = Artwork(icon);
-    Icon::new(IconSpec::glyph(&artwork)).enabled(enabled).tooltip(tip.to_owned()).show_at(ui, at);
+    Icon::new(IconSpec::svg(crate::icons::id(icon))).enabled(enabled).tooltip(tip.to_owned()).show_at(ui, at);
 }
 
 /// The `•••` button at the end of its own row under a panel section, with the id `id`: whether it was clicked this
@@ -183,21 +170,21 @@ impl Glyph for Letters {
 /// A toggle button at `at` lettered `letters`, named and tipped `label`, pressed while `on`: whether it was clicked
 /// this pass. Assistive technology reads its pressed state.
 pub(crate) fn letters_button(ui: &mut egui::Ui, at: Rect, id: egui::Id, letters: Letters, label: &str, on: bool) -> bool {
-    toggle_glyph(ui, at, id, &letters, label, on)
+    toggle_icon(ui, at, id, IconSpec::glyph(&letters), label, on)
 }
 
 /// A toggle button at `at` showing the app's artwork `icon`, named and tipped `label`, pressed while `on`: whether it
 /// was clicked this pass. For a button with a state (Align to Baseline Grid, an alignment, a list); a button that only
 /// acts is an [`icon_button`]. Assistive technology reads its pressed state.
 pub(crate) fn icon_toggle(ui: &mut egui::Ui, at: Rect, id: egui::Id, icon: &'static str, label: &str, on: bool) -> bool {
-    toggle_glyph(ui, at, id, &Artwork(icon), label, on)
+    toggle_icon(ui, at, id, IconSpec::svg(crate::icons::id(icon)), label, on)
 }
 
-/// A toggle button showing `glyph`: whether it was clicked (either way) this pass.
-fn toggle_glyph(ui: &mut egui::Ui, at: Rect, id: egui::Id, glyph: &(dyn Glyph + 'static), label: &str, on: bool) -> bool {
+/// A toggle button showing `icon`: whether it was clicked (either way) this pass.
+fn toggle_icon(ui: &mut egui::Ui, at: Rect, id: egui::Id, icon: IconSpec<'_>, label: &str, on: bool) -> bool {
     ToggleButton::new(label.to_owned(), Bind::given(on))
         .id(id)
-        .icon(IconSpec::glyph(glyph))
+        .icon(icon)
         .icon_only()
         .tooltip(label.to_owned())
         .show_at(ui, at)

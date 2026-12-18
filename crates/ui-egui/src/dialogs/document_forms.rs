@@ -17,8 +17,8 @@ use craft_ui_widgets::form::FieldGroup;
 use craft_ui_widgets::layout::{GridFit, empty_cell};
 use craft_ui_widgets::layout_components::{Grid, Row, Stack};
 use craft_ui_widgets::pickers::Select;
-use craft_ui_widgets::primitives::{Glyph, IconSpec};
-use craft_ui_widgets::style::{SurfaceKind, UiTokens};
+use craft_ui_widgets::primitives::IconSpec;
+use craft_ui_widgets::style::SurfaceKind;
 use craft_ui_widgets::text::{TextField, link_toggle};
 use designcraft_geom::format_measure;
 use egui::Ui;
@@ -120,19 +120,6 @@ fn link(ui: &mut Ui, d: &mut Dialog, lang: &str, group: &str) {
     }
 }
 
-/// One of the app's icons, by its name in `crate::icons`.
-#[derive(craft_ui::contract::MemoProps)]
-struct AppIcon(&'static str);
-
-impl Glyph for AppIcon {
-    fn paint(&self, painter: &egui::Painter, tokens: &UiTokens, rect: egui::Rect, color: egui::Color32, _mirrored: bool) {
-        crate::icons::paint(painter, tokens, rect, self.0, color);
-    }
-}
-
-static PORTRAIT: AppIcon = AppIcon("orient-portrait");
-static LANDSCAPE: AppIcon = AppIcon("orient-landscape");
-
 /// Bleed and Slug as InDesign lays them out: the row's name, the four edges and the link between them.
 const BLEED_COLUMNS: &[ColumnWidth] = &[
     ColumnWidth::Content,
@@ -162,8 +149,8 @@ fn document_setup(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
         .map_or_else(|| tr("Custom"), |p| p.name.to_owned());
     let portrait = height >= width;
     let orientations = [
-        Entry::new("portrait".to_owned(), tr("Portrait")).icon(IconSpec::glyph(&PORTRAIT)),
-        Entry::new("landscape".to_owned(), tr("Landscape")).icon(IconSpec::glyph(&LANDSCAPE)),
+        Entry::new("portrait".to_owned(), tr("Portrait")).icon(IconSpec::svg(crate::icons::id("orient-portrait"))),
+        Entry::new("landscape".to_owned(), tr("Landscape")).icon(IconSpec::svg(crate::icons::id("orient-landscape"))),
     ];
     let facing = d.b("facingPages");
     let (inside, outside) = if facing { ("Inside:", "Outside:") } else { ("Left:", "Right:") };
@@ -302,8 +289,8 @@ fn adjust_layout(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
         .map_or_else(|| tr("Custom"), |p| p.name.to_owned());
     let portrait = height >= width;
     let orientations = [
-        Entry::new("portrait".to_owned(), tr("Portrait")).icon(IconSpec::glyph(&PORTRAIT)),
-        Entry::new("landscape".to_owned(), tr("Landscape")).icon(IconSpec::glyph(&LANDSCAPE)),
+        Entry::new("portrait".to_owned(), tr("Portrait")).icon(IconSpec::svg(crate::icons::id("orient-portrait"))),
+        Entry::new("landscape".to_owned(), tr("Landscape")).icon(IconSpec::svg(crate::icons::id("orient-landscape"))),
     ];
     let facing =
         d.fields.get("facingPages").and_then(Value::as_bool).or_else(|| app.session.active().map(|s| s.doc.settings.facing_pages)).unwrap_or(false);
