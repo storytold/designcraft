@@ -290,6 +290,62 @@ fn an_even_odd_path_of_many_rings_converts_quickly_and_keeps_its_holes() {
     }
 }
 
+/// A filled even-odd path of closed polygons through `polygons`' points, in a payload of its own.
+fn even_odd_polygons(polygons: impl IntoIterator<Item = Vec<Point>>) -> co::Payload {
+    use designcraft_geom::{Anchor, SubPath};
+    let path = PathData::new(polygons.into_iter().map(|points| SubPath::new(points.into_iter().map(Anchor::corner).collect(), true)).collect());
+    let mut payload = co::Payload::new(co::Generator::default());
+    payload.nodes = vec![co::Node::new(
+        co::NodeId(0),
+        co::NodeKind::Path(co::Path {
+            subpaths: super::write::subpaths(&path),
+            fill_rule: co::FillRule::EvenOdd,
+            fills: vec![co::Paint::Solid(co::Solid::default())],
+            strokes: vec![],
+        }),
+    )];
+    payload
+}
+
+/// Every `step`th of `n` points around a circle of radius 50 at (`cx`, 100), starting at the top:
+/// with `step` 1 a polygon, otherwise a star whose one outline crosses itself.
+fn star(n: usize, step: usize, cx: f64) -> Vec<Point> {
+    (0..n)
+        .map(|k| {
+            let a = std::f64::consts::TAU * ((k * step) % n) as f64 / n as f64;
+            Point::new(cx + 50.0 * a.sin(), 100.0 - 50.0 * a.cos())
+        })
+        .collect()
+}
+
+#[test]
+fn an_even_odd_pentagram_pastes_with_its_centre_open() {
+    use designcraft_geom::Shape as _;
+    let (pasted, report) = round_trip(&even_odd_polygons([star(5, 2, 100.0)]));
+    assert!(report.is_empty(), "{:?}", report.dropped());
+    let star = items(&pasted)[0].path.to_bezpath();
+    assert_eq!(star.winding(Point::new(100.0, 100.0)), 0, "the centre is filled");
+    assert_ne!(star.winding(Point::new(100.0, 70.0)), 0, "the top point is empty");
+}
+
+/// Paste doesn't resolve an even-odd path whose subpaths cross too often, or that cross with too
+/// many segments: it keeps the outline as copied and reports the fill rule.
+#[test]
+fn an_even_odd_path_past_the_resolving_limits_keeps_its_outline_and_reports_the_fill_rule() {
+    use designcraft_geom::pathfinder::{EVEN_ODD_MAX_CROSSINGS, EVEN_ODD_MAX_SEGMENTS};
+    // A star of n points, each edge crossing most of the others: about n² / 4 crossings.
+    let n = 4 * (EVEN_ODD_MAX_CROSSINGS as f64).sqrt() as usize + 1;
+    // Two polygons that cross twice, with more segments between them than the limit.
+    let m = EVEN_ODD_MAX_SEGMENTS / 2 + 1;
+    for polygons in [vec![star(n, n / 2, 100.0)], vec![star(m, 1, 100.0), star(m, 1, 130.0)]] {
+        let anchors: usize = polygons.iter().map(Vec::len).sum();
+        let (pasted, report) = round_trip(&even_odd_polygons(polygons));
+        assert!(report.dropped().contains(&Feature::FillRule), "{:?}", report.dropped());
+        let path = &items(&pasted)[0].path;
+        assert_eq!(path.anchor_count(), anchors, "the outline as copied");
+    }
+}
+
 /// A swatch name the destination has keeps the destination's definition.
 #[test]
 fn a_clashing_swatch_name_keeps_the_destinations_colour() {

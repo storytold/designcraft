@@ -159,10 +159,14 @@ pub fn combine(op: Op, shapes: &[PathData]) -> Option<PathData> {
     if r.subpaths.is_empty() { None } else { Some(r) }
 }
 
+/// The most times the subpaths of an even-odd path may cross for [`even_odd_to_nonzero`] to
+/// resolve them: the boolean's cost grows faster than their crossings (about 30 ms for 1000 in a
+/// release build, 350 ms for 2500), and a paste waits for it on the UI thread.
+pub const EVEN_ODD_MAX_CROSSINGS: usize = 1000;
+
 /// The most segments the crossing subpaths of an even-odd path may have for
-/// [`even_odd_to_nonzero`] to resolve them: the boolean's cost grows faster than their count, and
-/// a paste waits for it on the UI thread.
-pub const EVEN_ODD_MAX_SEGMENTS: usize = 1000;
+/// [`even_odd_to_nonzero`] to resolve them (about 25 ms for 4000 that cross twice).
+pub const EVEN_ODD_MAX_SEGMENTS: usize = 2000;
 
 /// A path filled by the even-odd rule, as the non-zero rule fills it ([`even_odd_to_nonzero`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -171,8 +175,8 @@ pub enum NonZero {
     Same,
     /// A path that fills the same regions by the non-zero rule.
     Path(PathData),
-    /// Subpaths cross, and their segments are more than [`EVEN_ODD_MAX_SEGMENTS`] or the boolean
-    /// failed.
+    /// Subpaths cross more than [`EVEN_ODD_MAX_CROSSINGS`] times, those that cross have more than
+    /// [`EVEN_ODD_MAX_SEGMENTS`] segments, or the boolean failed.
     Unresolved,
 }
 
@@ -182,7 +186,7 @@ pub enum NonZero {
 /// replaced by the outlines of the regions they cover an odd number of times, which close every
 /// one of them.
 pub fn even_odd_to_nonzero(path: &PathData) -> NonZero {
-    let crossing = crossing_subpaths(path);
+    let Some(crossing) = crossing_subpaths(path, EVEN_ODD_MAX_CROSSINGS) else { return NonZero::Unresolved };
     let crossers = PathData { subpaths: path.subpaths.iter().zip(&crossing).filter(|(_, c)| **c).map(|(sp, _)| sp.clone()).collect() };
     if crossers.subpaths.is_empty() && path.subpaths.len() < 2 {
         return NonZero::Same;
@@ -212,9 +216,10 @@ pub fn even_odd_to_nonzero(path: &PathData) -> NonZero {
     NonZero::Path(out)
 }
 
-/// Which subpaths cross another subpath or themselves, on their flattened outlines. Touching or
-/// overlapping edges count as crossing, so the boolean decides those.
-fn crossing_subpaths(path: &PathData) -> Vec<bool> {
+/// Which subpaths cross another subpath or themselves, on their flattened outlines; `None` when
+/// their edges meet more than `limit` times. Touching or overlapping edges count as crossing, so
+/// the boolean decides those.
+fn crossing_subpaths(path: &PathData, limit: usize) -> Option<Vec<bool>> {
     // Every edge of every flattened subpath: (subpath, edge index, edge count of its subpath, ends).
     let mut edges: Vec<(usize, usize, usize, Point, Point)> = Vec::new();
     for (i, sp) in path.subpaths.iter().enumerate() {
@@ -237,14 +242,12 @@ fn crossing_subpaths(path: &PathData) -> Vec<bool> {
     // A sweep along x: each edge meets only the edges whose x span starts before its own ends.
     edges.sort_by(|a, b| a.3.x.min(a.4.x).total_cmp(&b.3.x.min(b.4.x)));
     let mut crossing = vec![false; path.subpaths.len()];
+    let mut meetings = 0;
     for (k, &(i, ki, n, a0, a1)) in edges.iter().enumerate() {
         let max_x = a0.x.max(a1.x);
         for &(j, kj, _, b0, b1) in &edges[k + 1..] {
             if b0.x.min(b1.x) > max_x {
                 break;
-            }
-            if crossing[i] && crossing[j] {
-                continue;
             }
             // Neighbouring edges of one subpath share an end.
             if i == j && (ki.abs_diff(kj) == 1 || ki.abs_diff(kj) + 1 == n) {
@@ -256,10 +259,14 @@ fn crossing_subpaths(path: &PathData) -> Vec<bool> {
             if edges_meet(a0, a1, b0, b1) {
                 crossing[i] = true;
                 crossing[j] = true;
+                meetings += 1;
+                if meetings > limit {
+                    return None;
+                }
             }
         }
     }
-    crossing
+    Some(crossing)
 }
 
 /// Whether two line segments cross or touch.
