@@ -119,7 +119,7 @@ fn load(saved: serde_json::Value) -> UiState {
 #[test]
 fn classic_dock_file_loads_as_its_workspace_default_layout() {
     let ui = load(json!({
-        "workspace": "Advanced", "dockTab": "layers", "dockExpanded": true, "openPanel": "swatches",
+        "workspace": "Essentials", "dockTab": "layers", "dockExpanded": true, "openPanel": "swatches",
         "floating": [["glyphs", [100.0, 120.0]]],
     }));
     assert!(ui.docking.is_none());
@@ -129,11 +129,15 @@ fn classic_dock_file_loads_as_its_workspace_default_layout() {
     assert_eq!(columns[0].groups[0].active, 2, "Layers stays in front");
     assert!(!columns[0].iconic && columns[1].iconic);
     assert!(columns[1].groups.iter().all(|g| !g.panels.iter().any(|p| p == "glyphs")));
-    // A file from before workspaces had their own rail: the workspace's rail, not Essentials'.
-    assert!(columns[1].groups.iter().any(|g| g.panels.iter().any(|p| p == "align")), "{:?}", panels(&columns[1]));
     assert_eq!(layout.floating.len(), 1);
     assert_eq!(crate::panel_docking::window_groups(&layout.floating[0])[0].panels, ["glyphs"]);
     assert_eq!(layout.floating[0].rect.min, egui::pos2(100.0, 120.0));
+    // A file from before workspaces had named groups: the workspace's groups, not Essentials' column.
+    let ui = load(json!({"workspace": "Book", "dockTab": "layers", "dockExpanded": true}));
+    let layout = crate::panel_docking::default_layout(&ui);
+    let columns = dock(&layout);
+    let [column] = columns else { panic!("{:?}", columns.iter().map(panels).collect::<Vec<_>>()) };
+    assert!(column.iconic && column.groups.iter().any(|g| g.panels.iter().any(|p| p == "book")), "{:?}", panels(column));
 }
 
 /// An `openPanel` that was the flyout open at quit is not docked below Properties.

@@ -46,8 +46,8 @@ impl UiState {
         clear_stale_open_panels(&mut ui);
         let saved_preset = saved_preset.unwrap_or_else(|| crate::PdfExportSettings::default().preset);
         migrate_pdf_export(&mut ui.pdf_export, &saved_preset, &ui.flattener);
-        // Per-workspace layouts came with the rail, so only the window's own workspace can lack one.
-        default_rail(&ui.workspace.clone(), &ui.icon_groups, &mut ui.rail);
+        // Per-workspace layouts came with the named groups, so only the window's own workspace can lack them.
+        default_groups(&ui.workspace.clone(), &mut ui.icon_groups, &ui.rail);
         intact &= migrate(&mut ui.docking, &mut ui.floating, &ui.docking_hidden, ui.dock_expanded, ui.icon_groups.as_deref(), ui.rail.as_deref());
         for workspace in ui.custom_workspaces.iter_mut().chain(&mut ui.workspace_layouts) {
             let SavedWorkspace { docking, floating, docking_hidden, dock_expanded, icon_groups, rail, .. } = workspace;
@@ -223,11 +223,12 @@ fn recover_docking(saved: &mut Value) -> bool {
     intact
 }
 
-/// A built-in workspace saved before workspaces had their own icon rail (no `rail`, no named icon
-/// groups) gets its own rail, not Essentials'. A saved rail is always kept.
-fn default_rail(workspace: &str, icon_groups: &Option<Vec<Vec<String>>>, rail: &mut Option<Vec<Vec<String>>>) {
-    if rail.is_none() && icon_groups.is_none() && crate::menus::WORKSPACE_RAILS.iter().any(|(name, _)| *name == workspace) {
-        *rail = Some(crate::menus::workspace_rail(workspace));
+/// A built-in workspace saved before it had named icon groups (no `iconGroups`, no `rail`) gets its
+/// groups, not Essentials' Properties column and rail. Saved groups or a saved rail are kept.
+fn default_groups(workspace: &str, icon_groups: &mut Option<Vec<Vec<String>>>, rail: &Option<Vec<Vec<String>>>) {
+    if icon_groups.is_none() && rail.is_none() {
+        *icon_groups =
+            crate::menus::workspace_groups(workspace).map(|groups| groups.iter().map(|g| g.iter().map(ToString::to_string).collect()).collect());
     }
 }
 

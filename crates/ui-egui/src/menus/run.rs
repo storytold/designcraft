@@ -4,7 +4,7 @@ use super::export::{
 };
 use super::invoke::guide_spread;
 use super::state::{is_window_control, menu_enabled, window_control_available};
-use super::tables::{workspace_groups, workspace_rail};
+use super::tables::workspace_groups;
 use super::tree::recent_label;
 use super::{DesignApp, ScreenMode, Value, json};
 use crate::app::file_dialogs::{Bound, with_path};
@@ -1523,11 +1523,11 @@ fn workspace_defaults(ui: &crate::UiState, name: &str) -> crate::SavedWorkspace 
     ui.docking = None;
     ui.docking_hidden.clear();
     ui.control_bar = true;
-    // Essentials Classic, Typography, Printing and Proofing, Interactive for PDF and Digital
-    // Publishing: an iconic column of named panel groups, no Properties column.
+    // Every built-in workspace but Essentials: an iconic column of named panel groups, no
+    // Properties column. Essentials: the Properties column and its rail.
     let groups = workspace_groups(name);
     ui.icon_groups = groups.map(|groups| groups.iter().map(|g| g.iter().map(ToString::to_string).collect()).collect());
-    ui.rail = (groups.is_none() && name != "Essentials").then(|| workspace_rail(name));
+    ui.rail = None;
     ui.dock_expanded = groups.is_none();
     ui.dock_tab = "properties".into();
     ui.open_panel = None;

@@ -101,12 +101,12 @@ the application viewport.
 
 The window is one panel layout: the protected `canvas` panel (the document area) beside a
 dock at the logical end edge, the right in left-to-right languages and the left in
-right-to-left ones. Each built-in workspace has a default layout. Essentials, Advanced and Book
-have an outer column with the Properties · Pages · Layers group and a short icon rail: Essentials'
-rail is four groups, Swatches, Stroke and Color, the two style panels, and History, and Advanced
-and Book add their own panels below it. Essentials Classic, Typography, Printing and Proofing,
-Interactive for PDF and Digital Publishing have their named iconic groups only, with no Properties
-column and no rail. A panel on neither opens from the Window menu as a group of its own at the bottom of the rail.
+right-to-left ones. Each built-in workspace has a default layout. Essentials and Book have an
+outer column with the Properties · Pages · Layers group and a short icon rail: Essentials' rail is
+four groups, Swatches, Stroke and Color, the two style panels, and History, and Book adds its own
+panel below it. Advanced, Essentials Classic, Typography, Printing and Proofing, Interactive for
+PDF and Digital Publishing have their named iconic groups only, with no Properties column and no
+rail. A panel on neither opens from the Window menu as a group of its own at the bottom of the rail.
 The `canvas` panel never moves, floats, closes or takes tabs; a panel or tab group dropped
 over it floats there. Workspace saves retain its groups, active tabs, split sizes, floating
 geometry, and the positions of hidden panels. Panel and bar changes are saved to the workspace

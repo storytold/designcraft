@@ -1115,7 +1115,7 @@ fn every_rail_panel_is_a_dock_panel_once() {
     let named = |groups: &[&[&str]]| -> Vec<Vec<String>> { groups.iter().map(|g| g.iter().map(ToString::to_string).collect()).collect() };
     let rails: Vec<(String, Vec<Vec<String>>)> = crate::menus::WORKSPACES
         .iter()
-        .map(|name| ((*name).to_string(), crate::menus::workspace_groups(name).map_or_else(|| crate::menus::workspace_rail(name), named)))
+        .map(|name| ((*name).to_string(), crate::menus::workspace_groups(name).map_or_else(|| named(crate::menus::ESSENTIALS_RAIL), named)))
         .collect();
     for (name, rail) in rails {
         let ids: Vec<&String> = rail.iter().flatten().collect();

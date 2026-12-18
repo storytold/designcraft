@@ -177,9 +177,9 @@ fn column(groups: Vec<Group<String>>, iconic: bool, iconic_width: f32) -> Column
     column
 }
 
-/// A workspace's iconic column of the panels not placed yet: its named `icon_groups`
-/// (Essentials Classic, Typography), else its icon `rail` beside the Properties column, Essentials'
-/// rail when `None`. The panels on neither open from the Window menu.
+/// A workspace's iconic column of the panels not placed yet: its named `icon_groups` (every
+/// built-in workspace but Essentials), else its icon `rail` beside the Properties column,
+/// Essentials' rail when `None`. The panels on neither open from the Window menu.
 fn icon_column(icon_groups: Option<&[Vec<String>]>, rail: Option<&[Vec<String>]>, placed: &mut Placed) -> Option<Column<String>> {
     let (groups, width): (Vec<Group<String>>, f32) = match (icon_groups, rail) {
         (Some(groups), _) => (groups.iter().filter_map(|g| placed.group(g, 0)).collect(), NAMED_ICON_WIDTH),
@@ -203,8 +203,8 @@ fn with_canvas(columns: Vec<Column<String>>, floating: Vec<Floating<String>>) ->
 
 /// The layout of a workspace that has not been customized, from its panel settings: the
 /// canvas beside a dock whose outer column is the Properties · Pages · Layers group (with
-/// the panel the workspace opens stacked below it) and whose inner column is iconic. Essentials Classic
-/// and Typography (`icon_groups`) have the iconic column only.
+/// the panel the workspace opens stacked below it) and whose inner column is iconic. A workspace
+/// with named `icon_groups` (every built-in one but Essentials) has the iconic column only.
 pub(crate) fn default_layout(ui: &crate::UiState) -> Layout<String> {
     let mut placed = Placed::default();
     let mut floating = Vec::new();

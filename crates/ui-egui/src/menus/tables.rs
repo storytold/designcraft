@@ -693,20 +693,22 @@ pub const WORKSPACES: &[&str] =
 /// reference's default workspace shows it, plus History. Every other panel opens from the Window menu.
 pub const ESSENTIALS_RAIL: &[&[&str]] = &[&["swatches"], &["stroke", "color"], &["characterStyles", "paragraphStyles"], &["history"]];
 
-/// The icon groups each built-in workspace with a Properties column adds below [`ESSENTIALS_RAIL`].
-pub const WORKSPACE_RAILS: &[(&str, &[&[&str]])] =
-    &[("Advanced", &[&["character", "paragraph"], &["effects"], &["align"], &["links"]]), ("Book", &[&["book"]])];
-
-/// The icon rail of the built-in workspace `name`: [`ESSENTIALS_RAIL`] and the workspace's own
-/// groups.
-pub fn workspace_rail(name: &str) -> Vec<Vec<String>> {
-    let own = WORKSPACE_RAILS.iter().find(|(workspace, _)| *workspace == name).map_or(&[][..], |(_, groups)| *groups);
-    ESSENTIALS_RAIL.iter().chain(own).map(|g| g.iter().map(ToString::to_string).collect()).collect()
-}
-
 /// Essentials Classic's iconic column: its panels in the reference's order, with Pages, Links and
 /// Layers in one group and Color and Stroke in another.
 pub const CLASSIC_GROUPS: &[&[&str]] = &[&["history"], &["pages", "links", "layers"], &["color", "stroke"], &["swatches"], &["properties"]];
+
+/// Advanced's iconic column: its panels in the reference's order, neighbours grouped. CC Libraries,
+/// Cell Styles, Table Styles and Script Label are not dockable panels here.
+pub const ADVANCED_GROUPS: &[&[&str]] = &[
+    &["pages", "links", "layers"],
+    &["stroke", "swatches", "gradient"],
+    &["objectStyles", "effects"],
+    &["paragraphStyles", "paragraph"],
+    &["characterStyles", "character"],
+    &["table"],
+    &["story"],
+    &["dataMerge", "scripts"],
+];
 
 /// Printing and Proofing's iconic column: its panels in the reference's order.
 pub const PRINTING_GROUPS: &[&[&str]] =
@@ -736,23 +738,36 @@ pub const DIGITAL_GROUPS: &[&[&str]] = &[
     &["preflight"],
 ];
 
-/// The Typography preset's available panels in the order observed in InDesign's workspace.
-/// CC Libraries has no corresponding DesignCraft panel, and where the Story panel sits in it is
-/// not recorded, so these groups leave it out.
+/// Typography's iconic column: its panels in the reference's order. CC Libraries, Index and
+/// Cross-References are not dockable panels here.
 pub const TYPOGRAPHY_GROUPS: &[&[&str]] = &[
-    &["pages", "layers", "swatches"],
-    &["glyphs", "textWrap"],
-    &["stroke", "gradient"],
-    &["hyperlinks", "effects"],
+    &["pages", "layers"],
+    &["swatches"],
+    &["glyphs", "story"],
+    &["hyperlinks", "articles"],
+    &["scripts"],
     &["paragraph", "paragraphStyles"],
     &["character", "characterStyles"],
 ];
 
+/// Book's iconic column: the Book panel, then the reference's panels in its order. CC Libraries
+/// and Index are not dockable panels here.
+pub const BOOK_GROUPS: &[&[&str]] = &[
+    &["book"],
+    &["history"],
+    &["conditions", "hyperlinks", "bookmarks"],
+    &["pages", "layers", "links"],
+    &["paragraphStyles"],
+    &["stroke", "swatches"],
+    &["objectStyles", "textWrap"],
+];
+
 /// The named iconic groups of the built-in workspace `name`, which has no Properties column and no
-/// rail: Essentials Classic, Typography, Printing and Proofing, Interactive for PDF and Digital
-/// Publishing. `None` for the others.
+/// rail: every built-in workspace but Essentials (`None`).
 pub fn workspace_groups(name: &str) -> Option<&'static [&'static [&'static str]]> {
     match name {
+        "Advanced" => Some(ADVANCED_GROUPS),
+        "Book" => Some(BOOK_GROUPS),
         "Essentials Classic" => Some(CLASSIC_GROUPS),
         "Typography" => Some(TYPOGRAPHY_GROUPS),
         "Printing and Proofing" => Some(PRINTING_GROUPS),

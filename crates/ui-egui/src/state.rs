@@ -517,8 +517,8 @@ pub struct UiState {
     /// rail of `rail`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_groups: Option<Vec<Vec<String>>>,
-    /// The icon rail beside the Properties column, top to bottom (`menus::workspace_rail`); `None`
-    /// is Essentials' rail (`menus::ESSENTIALS_RAIL`).
+    /// The icon rail beside the Properties column, top to bottom; `None` is Essentials' rail
+    /// (`menus::ESSENTIALS_RAIL`), which every built-in workspace with a Properties column uses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rail: Option<Vec<Vec<String>>>,
     pub units: Unit,

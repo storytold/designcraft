@@ -3379,9 +3379,9 @@ fn typography_workspace_opens_its_panels_from_named_icon_groups_and_resets() {
     assert!(!app.ui.dock_expanded);
     assert!(app.ui.open_panel.is_none());
     let groups = app.ui.icon_groups.clone().unwrap();
-    assert_eq!(groups[0], ["pages", "layers", "swatches"]);
-    assert_eq!(groups[4], ["paragraph", "paragraphStyles"]);
-    assert_eq!(groups[5], ["character", "characterStyles"]);
+    assert_eq!(groups[0], ["pages", "layers"]);
+    assert_eq!(groups[5], ["paragraph", "paragraphStyles"]);
+    assert_eq!(groups[6], ["character", "characterStyles"]);
     for panel in ["pages", "paragraphStyles", "characterStyles"] {
         run_ui(&mut app, "window.panel", &json!({"panel":panel})).unwrap().unwrap();
         assert!(crate::panel_docking::showing(&app, panel), "{panel}");
@@ -3442,12 +3442,68 @@ fn the_window_menu_is_in_indesigns_order_and_reaches_every_panel() {
     }
 }
 
-/// The panels of the four reference workspaces that are one iconic column of named groups: no
+/// The panels of the reference workspaces that are one iconic column of named groups: no
 /// Properties column and no rail beside it, the Control bar on, and exactly the reference's panels.
 #[test]
 fn reference_workspaces_show_exactly_their_panels() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     for (name, expected) in [
+        (
+            "Advanced",
+            &[
+                "pages",
+                "links",
+                "layers",
+                "stroke",
+                "swatches",
+                "gradient",
+                "objectStyles",
+                "effects",
+                "paragraphStyles",
+                "paragraph",
+                "characterStyles",
+                "character",
+                "table",
+                "story",
+                "dataMerge",
+                "scripts",
+            ][..],
+        ),
+        (
+            "Typography",
+            &[
+                "pages",
+                "layers",
+                "swatches",
+                "glyphs",
+                "story",
+                "hyperlinks",
+                "articles",
+                "scripts",
+                "paragraph",
+                "paragraphStyles",
+                "character",
+                "characterStyles",
+            ],
+        ),
+        (
+            "Book",
+            &[
+                "book",
+                "history",
+                "conditions",
+                "hyperlinks",
+                "bookmarks",
+                "pages",
+                "layers",
+                "links",
+                "paragraphStyles",
+                "stroke",
+                "swatches",
+                "objectStyles",
+                "textWrap",
+            ],
+        ),
         ("Printing and Proofing", &["history", "preflight", "links", "pages", "info", "layers", "separations", "attributes", "effects"][..]),
         (
             "Interactive for PDF",
