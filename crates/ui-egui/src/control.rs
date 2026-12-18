@@ -141,9 +141,7 @@ fn framework_opacity(app: &DesignApp) -> Value {
     crate::framework_opacity::inspect(app)
 }
 
-/// `ui.set`'s interface theme params, for the suite or (`scope: "app"`) DesignCraft alone; the first refusal is the
-/// reply.
-/// `ui.set`'s result so far, with the next part's: every failing part's error is kept.
+/// `ui.set`'s result so far, with the next part's: every failing part's error is kept, joined in order.
 fn both(r: Result<Value, String>, next: Result<Value, String>) -> Result<Value, String> {
     match (r, next) {
         (Err(a), Err(b)) => Err(format!("{a}; {b}")),
@@ -152,7 +150,9 @@ fn both(r: Result<Value, String>, next: Result<Value, String>) -> Result<Value, 
     }
 }
 
-/// `ui.set`'s interface theme parts (`brightness`, `theme`, `appearanceMode`, `contrast`, `motion`), each with `scope` when given.
+/// `ui.set`'s interface theme parts (`brightness`, `theme`, `appearanceMode`, `contrast`, `motion`), for the suite or
+/// (`scope: "app"`) DesignCraft alone, each with `scope` when given. A null value is no value and is skipped, except
+/// `theme: null` with a scope, which clears that scope's theme. Every failing part's error is in the reply.
 fn set_theme(app: &mut DesignApp, p: &Value) -> Result<(), String> {
     let scope = p.get("scope").cloned().unwrap_or(Value::Null);
     let mut result = Ok(Value::Null);
@@ -164,6 +164,9 @@ fn set_theme(app: &mut DesignApp, p: &Value) -> Result<(), String> {
         ("motion", "window.motion", "motion"),
     ] {
         let Some(value) = p.get(key) else { continue };
+        if value.is_null() && !(key == "theme" && !scope.is_null()) {
+            continue;
+        }
         let mut params = json!({ param: value });
         if !scope.is_null() {
             params["scope"] = scope.clone();

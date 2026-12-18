@@ -93,6 +93,8 @@ impl DesignApp {
         let system = craft_ui_widgets::runtime::env::system_appearance(ctx).appearance;
         if self.appearance.sync(&mut self.ui.theme, system) {
             self.restyle = true;
+            // The framework read the theme before this pass; draw once more so its parts take the new look too.
+            ctx.request_repaint();
         }
         // A theme change from the menu, a command or another app is said aloud; a pick on the Appearance page isn't.
         if let Some((name, mode)) = self.appearance.take_announcement() {

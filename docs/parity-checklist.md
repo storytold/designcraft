@@ -20,13 +20,13 @@ bound.
 
 | Priority | Features | Done | Partial | Missing | Parity |
 |---|---|---|---|---|---|
-| P0 | 103 | 100 | 3 | 0 | 99% |
+| P0 | 103 | 101 | 2 | 0 | 99% |
 | P1 | 99 | 99 | 0 | 0 | 100% |
 | P2 | 76 | 72 | 4 | 0 | 97% |
 
 | Area | Parity |
 |---|---|
-| Application shell & workspace | 95% |
+| Application shell & workspace | 99% |
 | Documents, pages, spreads | 100% |
 | Layers | 100% |
 | Frames, shapes & paths | 100% |
@@ -46,7 +46,7 @@ bound.
 | Undo, history, saving | 100% |
 | Accessibility | 100% |
 
-Open P0 items: Interface color theme (Preferences › Interface), Vector/page formats (PDF/AI/SVG/EPS place), Export to PDF (print).
+Open P0 items: Vector/page formats (PDF/AI/SVG/EPS place), Export to PDF (print).
 
 **Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 0 yes, 1 no (window 1, os 0, engine-gap 0), 0 partial, 277 unknown.** The rows name no command ids yet, so none can be `yes`. A row may add a fifth `Headless` cell, `no (<reach>)` or `partial (<reach>)` with a reach of `window`, `os` or `engine-gap`; a row without one is `unknown`.
 
@@ -63,7 +63,7 @@ Open P0 items: Interface color theme (Preferences › Interface), Vector/page fo
 | Application shell & workspace | Properties panel | P0 | D |
 | Application shell & workspace | Contextual task bar | P2 | D |
 | Application shell & workspace | Themes | P0 | D |
-| Application shell & workspace | Interface color theme (Preferences › Interface) | P0 | P | no (window) |
+| Application shell & workspace | Interface color theme (Preferences › Interface) | P0 | D | no (window) |
 | Application shell & workspace | UI scaling | P1 | D |
 | Application shell & workspace | Keyboard shortcut editor | P1 | D |
 | Application shell & workspace | Menu customization | P2 | D |

@@ -537,10 +537,7 @@ impl Appearance {
 
     /// The draft, started from `record` when the page has none yet.
     pub fn draft_mut(&mut self, record: &ThemeRecord) -> &mut Draft {
-        self.draft.get_or_insert_with(|| Draft {
-            suite: SelectionChange::default(),
-            own: record.app_theme.clone().filter(|own| *own != AppThemeRecord::default()),
-        })
+        self.draft.get_or_insert_with(|| Draft { suite: SelectionChange::default(), own: record.app_theme.clone() })
     }
 
     /// Takes what the page changed this pass into the draft; the look shows it from the next sync. With
@@ -580,7 +577,8 @@ impl Appearance {
     /// OK: DesignCraft's own choice goes to the record and the suite's changes go out as one write.
     pub fn commit_draft(&mut self, record: &mut ThemeRecord) {
         let Some(draft) = self.draft.take() else { return };
-        record.app_theme = draft.own.filter(|own| *own != AppThemeRecord::default());
+        // An own choice with nothing picked yet is kept: the switch the user turned on stays on.
+        record.app_theme = draft.own;
         // Nothing for the suite: no write, which would also clear other apps' notices.
         if draft.suite.is_empty() {
             self.sync(record, self.system);
@@ -617,7 +615,7 @@ impl Appearance {
     pub fn own_on(&self, record: &ThemeRecord) -> bool {
         match &self.draft {
             Some(draft) => draft.own.is_some(),
-            None => record.app_theme.as_ref().is_some_and(|own| *own != AppThemeRecord::default()),
+            None => record.app_theme.is_some(),
         }
     }
 
@@ -819,9 +817,10 @@ impl Appearance {
 
     /// `window.appearance`: the suite's choice, DesignCraft's own, which applies, what shows, and the themes to pick.
     pub fn report(&self, record: &ThemeRecord) -> Value {
-        let suite = record.choice().with_defaults(&defaults());
+        // The suite's own choice (nothing written to it yet reads as the defaults), not the record DesignCraft follows.
+        let suite = if self.client.selection_read() { self.client.shown() } else { SuiteChoice::default() }.with_defaults(&defaults());
         let look = &self.look;
-        let own = record.app_theme.as_ref().filter(|own| **own != AppThemeRecord::default());
+        let own = record.app_theme.as_ref();
         let notices: Vec<Value> = look
             .notices
             .iter()
@@ -877,11 +876,12 @@ pub enum Scope {
 impl Scope {
     /// The `scope` parameter: `suite` or `app`, else `default`.
     pub fn parse(params: &Value, default: Scope) -> Result<Scope, String> {
-        match params.get("scope").and_then(Value::as_str) {
-            None => Ok(default),
-            Some("suite") => Ok(Scope::Suite),
-            Some("app") => Ok(Scope::App),
-            Some(other) => Err(format!("unknown scope `{other}`: use suite or app")),
+        match params.get("scope") {
+            None | Some(Value::Null) => Ok(default),
+            Some(Value::String(s)) if s == "suite" => Ok(Scope::Suite),
+            Some(Value::String(s)) if s == "app" => Ok(Scope::App),
+            Some(Value::String(other)) => Err(format!("unknown scope `{other}`: use suite or app")),
+            Some(other) => Err(format!("unknown scope {other}: use \"suite\" or \"app\"")),
         }
     }
 }

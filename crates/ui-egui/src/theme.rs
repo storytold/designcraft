@@ -13,7 +13,7 @@ pub enum Brightness {
     MediumDark,
     MediumLight,
     Light,
-    /// Accessibility: black chrome, white text, yellow selection and focus.
+    /// Accessibility: the suite's high contrast on its dark Pro theme.
     HighContrast,
 }
 

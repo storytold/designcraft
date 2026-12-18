@@ -295,7 +295,7 @@ const NOT_SEARCHED: &[&str] = &[
     "window.resetShortcuts",
     "window.importShortcuts",
     "window.hideMenuItem",
-    // Without a value these reset the interface to 100% and the dark theme.
+    // Without a value `window.uiScale` resets the interface to 100%; `window.brightness` needs one and refuses without.
     "window.uiScale",
     "window.brightness",
     // The interface theme commands take their value from the Interface Color Theme menu and Preferences; the report
