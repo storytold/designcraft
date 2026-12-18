@@ -69,7 +69,7 @@ impl Section {
 }
 
 /// How a character is drawn: as the canvas marks it, as the character itself, or as a short label for one that has
-/// no shape of its own (generated text, a direction mark).
+/// no shape of its own (generated text).
 enum Look {
     Mark(MarkKind),
     Glyph,
@@ -128,8 +128,8 @@ fn entries() -> Vec<Entry> {
         entry(S, '\t', "Tab", Mark(Tab)),
         entry(S, story::RIGHT_INDENT_TAB, "Right Indent Tab", Mark(RightIndentTab)),
         entry(S, story::INDENT_HERE, "Indent to Here", Mark(IndentHere)),
-        entry(S, '\u{200E}', "Left-to-Right Mark", Label("LRM")),
-        entry(S, '\u{200F}', "Right-to-Left Mark", Label("RLM")),
+        entry(S, '\u{200E}', "Left-to-Right Mark", Mark(LeftToRightMark)),
+        entry(S, '\u{200F}', "Right-to-Left Mark", Mark(RightToLeftMark)),
         entry(S, '\u{200C}', "Zero Width Non-Joiner", Mark(NonJoiner)),
         marker(designcraft_doc::OBJECT_MARK, "Anchored Object Marker", Anchored),
         marker(designcraft_doc::INDEX_MARK, "Index Marker", Index),
