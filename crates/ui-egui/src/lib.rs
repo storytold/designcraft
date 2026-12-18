@@ -18,6 +18,7 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
 pub mod about;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod agents;
+pub mod appearance;
 pub mod canvas;
 pub mod channel;
 pub mod chrome;
@@ -314,6 +315,8 @@ pub struct DesignApp {
     /// being cataloged: the fonts are installed again when they are).
     fonts_system: bool,
     pub restyle: bool,
+    /// The suite's theme selection and the look it resolves to.
+    pub appearance: appearance::Appearance,
     fonts_ready: bool,
     /// Files the operating system asked to open (macOS Finder, Dock, Open With), opened once the
     /// window is ready; see [`DesignApp::open_documents_later`].

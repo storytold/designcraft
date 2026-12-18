@@ -2109,6 +2109,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-theme-store"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=a754ce614e68eaa6f767c8ede383085666f89264#a754ce614e68eaa6f767c8ede383085666f89264"
+dependencies = [
+ "craft-atomic",
+ "craft-theme",
+ "dirs",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-tiff"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=a754ce614e68eaa6f767c8ede383085666f89264#a754ce614e68eaa6f767c8ede383085666f89264"
@@ -2923,6 +2935,7 @@ dependencies = [
  "craft-prepress",
  "craft-print",
  "craft-theme",
+ "craft-theme-store",
  "craft-ui",
  "craft-ui-panels",
  "craft-ui-shell",

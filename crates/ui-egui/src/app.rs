@@ -162,6 +162,7 @@ impl DesignApp {
             fonts_lang: String::new(),
             fonts_system: false,
             restyle: false,
+            appearance: crate::appearance::Appearance::memory(),
             fonts_ready: false,
             os_documents: Vec::new(),
             integrated_titlebar: false,

@@ -89,8 +89,14 @@ impl DesignApp {
             // The font scan runs in the background: look again shortly.
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
+        // The suite's selection (another app or ThemeCraft may have changed it) and the OS's appearance.
+        let system = craft_ui_widgets::runtime::env::system_appearance(ctx).appearance;
+        if self.appearance.sync(&mut self.ui.theme, system) {
+            self.restyle = true;
+        }
         if self.restyle {
-            theme::apply(ctx, &theme::Tokens::for_brightness(self.ui.brightness));
+            self.ui.brightness = self.appearance.look().level();
+            theme::apply(ctx, &self.appearance.look().tokens);
             self.restyle = false;
         }
         let rtl = crate::i18n::is_rtl(&self.ui.language);
