@@ -22,7 +22,7 @@ mod object;
 mod object_panels;
 mod text;
 mod typography;
-pub(crate) use typography::{direction_attrs, direction_icon, mirrored_align};
+pub(crate) use typography::{direction_icon, mirrored_align};
 
 pub(crate) use document::{PAGE_PRESETS, preset_name};
 use document::{document_sections, page_sections};
@@ -31,8 +31,10 @@ use flex::flex_section;
 pub(crate) use links::run_update_links;
 pub use links::{info_panel, links_panel, preflight_panel, update_links};
 #[cfg(test)]
-use object::align_to_icon;
+pub(crate) use object::align_to_icon;
 use object::{align_row, appearance_section, guide_section, object_style_section, quick_actions_object, transform_section, wrap_section};
+#[cfg(test)]
+pub(crate) use object_panels::WRAP_MODES;
 pub use object_panels::{align_panel, attributes_panel, effects_panel, pathfinder_panel, stroke_panel, wrap_panel};
 use object_panels::{anchor_point_sections, pathfinder_row};
 pub(crate) use text::LANGUAGES;
@@ -95,7 +97,7 @@ fn selection_title(app: &DesignApp, info: &Option<SelInfo>) -> String {
     if st.selection.text.is_some() {
         return crate::i18n::tr(&app.ui.language, "Characters").into();
     }
-    if !st.selection.anchors.is_empty() {
+    if !st.selection.anchors.is_empty() || !st.selection.wrap_anchors.is_empty() {
         return crate::i18n::tr(&app.ui.language, "Anchor Point(s)").into();
     }
     if info.is_none() && !st.selection.guides.is_empty() {
@@ -170,7 +172,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         document_sections(app, ui);
         return;
     };
-    if app.session.active().is_some_and(|st| !st.selection.anchors.is_empty()) {
+    if app.session.active().is_some_and(|st| !st.selection.anchors.is_empty() || !st.selection.wrap_anchors.is_empty()) {
         anchor_point_sections(app, ui, &i);
         return;
     }
@@ -225,7 +227,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
 }
 
 /// The fitting buttons, as InDesign's Properties panel shows them for a graphic frame.
-const FITTINGS: [(&str, &str, &str); 5] = [
+pub(crate) const FITTINGS: [(&str, &str, &str); 5] = [
     ("fit-fill", "fillProportionally", "Fill Frame Proportionally"),
     ("fit-prop", "fitProportionally", "Fit Content Proportionally"),
     ("fit-content", "fitContentToFrame", "Fit Content to Frame"),

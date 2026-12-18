@@ -20,17 +20,20 @@ impl DesignApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
     }
 
-    /// The framework's root values for this frame, from the app's: the layout direction of the interface language,
-    /// and light or dark (high contrast) as the interface brightness, so framework surfaces match the native ones.
+    /// The framework's root values for this frame, from the app's: the layout direction of the interface language, and
+    /// the theme DesignCraft shows (with its rules), its variant, contrast and motion, so framework surfaces and the
+    /// native ones draw from one resolved theme.
     fn root_env(&self) -> craft_ui_widgets::runtime::env::RootEnv {
-        use craft_theme::{ContrastChoice, ModeChoice};
+        use craft_theme::{Contrast, ContrastChoice, MotionChoice};
         use craft_ui_widgets::runtime::env::{Direction, RootEnv};
         let direction = if crate::i18n::is_rtl(&self.ui.language) { Direction::Rtl } else { Direction::Ltr };
-        let brightness = self.ui.brightness;
-        let dark = !matches!(brightness, crate::theme::Brightness::Light | crate::theme::Brightness::MediumLight);
-        let contrast = if brightness == crate::theme::Brightness::HighContrast { ContrastChoice::High } else { ContrastChoice::Standard };
-        let mut root = RootEnv::new().direction(direction).mode(if dark { ModeChoice::Dark } else { ModeChoice::Light });
-        root.contrast = contrast;
+        let look = self.appearance.look();
+        let mut root = RootEnv::new().direction(direction).mode(look.mode);
+        if let Some(def) = &look.def {
+            root = root.library_theme(def.clone());
+        }
+        root.contrast = if look.contrast == Contrast::High { ContrastChoice::High } else { ContrastChoice::Standard };
+        root.motion = if look.reduced_motion { MotionChoice::Reduced } else { MotionChoice::Full };
         // The framework sets egui's zoom from this each frame: it has to be the app's UI Size, which `ui_setup` sets too.
         root.scale = craft_ui_widgets::runtime::env::Scale::new(self.ui.ui_scale.clamp(0.5, 3.0));
         // Document tabs cut a long name short (at most 22 digits wide) and shrink before they overflow, so a very long

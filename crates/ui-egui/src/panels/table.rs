@@ -53,19 +53,11 @@ fn table_committed_choice(app: &DesignApp, ui: &mut egui::Ui, info: &Value, cont
         .filter(|value| choices.iter().any(|(actual, _)| actual == value))
 }
 
-#[derive(craft_ui::contract::MemoProps)]
-struct TableStylePlus;
-impl craft_ui_widgets::primitives::Glyph for TableStylePlus {
-    fn paint(&self, painter: &egui::Painter, _tokens: &craft_ui_widgets::style::UiTokens, rect: egui::Rect, color: egui::Color32, _mirrored: bool) {
-        crate::icons::paint(painter, rect, "plus", color);
-    }
-}
-
 fn table_new_style(app: &DesignApp, ui: &mut egui::Ui, info: &Value, kind: &str, choices: &[(String, String)], current: &str, label: &str) -> bool {
     use craft_ui_widgets::contract::{Props as _, Show as _};
     let (id, valid) = table_control_identity(app, ui, info, &format!("new-{kind}"), choices, current);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
-    craft_ui_widgets::buttons::IconButton::new(craft_ui_widgets::primitives::IconSpec::glyph(&TableStylePlus))
+    craft_ui_widgets::buttons::IconButton::new(craft_ui_widgets::primitives::IconSpec::svg(crate::icons::id("plus")))
         .id(id)
         .label(label.to_owned())
         .tooltip(label.to_owned())
@@ -105,8 +97,7 @@ fn table_style_menu(
     let built_in = current == if kind == "cell" { designcraft_doc::NO_CELL_STYLE } else { designcraft_doc::BASIC_TABLE };
     let name = crate::i18n::style_name(&lang, current).to_owned();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
-    let face = crate::panels::tabs::TabGlyph("menu");
-    let opener = IconButton::new(IconSpec::glyph(&face))
+    let opener = IconButton::new(IconSpec::svg(crate::icons::id("menu")))
         .id(id)
         .label(label.to_owned())
         .tooltip(label.to_owned())
@@ -895,7 +886,6 @@ mod installed_action_tests {
 #[cfg(test)]
 mod style_control_tests {
     use super::*;
-    use crate::theme::Tokens;
     use designcraft_doc::{Document, Selection, StoryId, Table};
     use egui::{Event, Key, Modifiers, PointerButton};
     use egui_kittest::{
@@ -1005,7 +995,7 @@ mod style_control_tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }

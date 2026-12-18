@@ -21,6 +21,8 @@ fn saved_preferences_preserve_valid_layouts_and_hidden_origins() {
     let mut original = serde_json::to_value(populated()).unwrap();
     let loaded = UiState::from_preferences_json(&serde_json::to_vec(&original).unwrap()).unwrap();
     original["pdfExport"]["flattenChosen"] = json!(true);
+    // Loading reads the old `brightness` into the theme fields once.
+    original["themeMigrated"] = json!(true);
     assert_eq!(serde_json::to_value(&loaded).unwrap(), original);
 }
 

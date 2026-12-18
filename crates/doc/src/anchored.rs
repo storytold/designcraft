@@ -778,6 +778,58 @@ mod tests {
         assert_eq!(d.fix_anchored_text_frames(), 0, "repair is idempotent");
     }
 
+    /// A caption aimed at a graphic and a caption claimed twice are different mistakes with different messages.
+    #[test]
+    fn caption_check_separates_non_text_target_from_duplicate_claim() {
+        use crate::{Content, Graphic, Shape};
+        let (mut d, sid) = doc();
+        anchor(&mut d, sid, "Caption");
+        let mut graphics = Vec::new();
+        for _ in 0..2 {
+            let id = ItemId(d.alloc());
+            let mut item = Item::new(id, d.default_layer(), Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 30.0, 20.0)));
+            item.content = Content::Graphic(Graphic {
+                layer_options: None,
+                asset: AssetId(999),
+                size: (30.0, 20.0),
+                xf: designcraft_geom::Affine::IDENTITY,
+                clip: None,
+                auto_fit: Default::default(),
+                fit_align: 4,
+                crop: [0.0; 4],
+                wrap: Default::default(),
+                fill: Default::default(),
+            });
+            graphics.push(AnchoredObject::new(item, Default::default()));
+        }
+        let second = graphics[1].item.id;
+        let mut first = graphics[0].clone();
+        first.caption_id = Some(second);
+        d.story_mut(sid).unwrap().insert_object(0, graphics[1].clone());
+        d.story_mut(sid).unwrap().insert_object(0, first);
+        let message = match d.check() {
+            Err(crate::DocError::Invalid(m)) => m,
+            other => panic!("expected an invalid caption, got {other:?}"),
+        };
+        assert!(message.contains("is not anchored text"), "{message}");
+
+        let (mut d, sid) = doc();
+        let (_, text) = anchor(&mut d, sid, "Caption");
+        let mut a = graphics[0].clone();
+        let mut b = graphics[1].clone();
+        a.item.id = ItemId(d.alloc());
+        b.item.id = ItemId(d.alloc());
+        a.caption_id = Some(text);
+        b.caption_id = Some(text);
+        d.story_mut(sid).unwrap().insert_object(0, b);
+        d.story_mut(sid).unwrap().insert_object(0, a);
+        let message = match d.check() {
+            Err(crate::DocError::Invalid(m)) => m,
+            other => panic!("expected an invalid caption, got {other:?}"),
+        };
+        assert!(message.contains("claimed by more than one object"), "{message}");
+    }
+
     #[test]
     fn review4_partial_fragment_before_complete_pair_keeps_caption_identity() {
         for append in [false, true] {

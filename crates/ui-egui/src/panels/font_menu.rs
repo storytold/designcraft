@@ -574,7 +574,7 @@ fn star_and_arrow(
         let arrow = Rect::from_center_size(pos2(r.min.x + 28.0, cy), vec2(16.0, 16.0));
         let ar = ui.interact(arrow, ui.scope_id().with(("open", f)), Sense::click());
         ar.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, arrow_label));
-        crate::icons::paint(p, arrow.shrink(2.0), if open { "chevron-down" } else { "chevron-right" }, t.icon);
+        crate::icons::paint_in(ui, p, arrow.shrink(2.0), if open { "chevron-down" } else { "chevron-right" }, t.icon);
         arrow_hit = ar.clicked();
     }
     (sr.clicked(), arrow_hit)
@@ -752,7 +752,7 @@ pub(crate) mod framework {
     struct FontGlyph(&'static str);
 
     impl craft_ui_widgets::primitives::Glyph for FontGlyph {
-        fn paint(&self, painter: &egui::Painter, _tokens: &craft_ui_widgets::style::UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
+        fn paint(&self, painter: &egui::Painter, tokens: &craft_ui_widgets::style::UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
             match self.0 {
                 "star" => paint_star(painter, rect.center(), 6.5, true, color),
                 "star-outline" => paint_star(painter, rect.center(), 6.5, false, color),
@@ -767,7 +767,7 @@ pub(crate) mod framework {
                 "clear" => {
                     painter.text(rect.center(), Align2::CENTER_CENTER, "×", FontId::proportional(14.0), color);
                 }
-                name => crate::icons::paint(painter, rect, name, color),
+                name => crate::icons::paint(painter, tokens, rect, name, color),
             }
         }
     }
@@ -824,7 +824,7 @@ pub(crate) mod framework {
             // The dropdown arrow sits at the field's end, not after the family's name.
             let side = (rect.height() - 6.0).clamp(8.0, 14.0);
             let arrow = Rect::from_center_size(pos2(rect.max.x - 4.0 - side / 2.0, rect.center().y), vec2(side, side));
-            crate::icons::paint(&cx.painter, arrow, "chevron-down", t.text_dim);
+            crate::icons::paint_with(cx, arrow, "chevron-down", t.text_dim);
         })
         .id_salt(("font_field_well", id))
         .show_at(ui, slot);
