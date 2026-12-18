@@ -443,6 +443,8 @@ pub struct DocSettings {
     pub horizontal_units: Unit,
     pub vertical_units: Unit,
     pub baseline_grid: BaselineGrid,
+    /// The document's grid, the one new frame grids start from (IDML `StoryGridDataInformation`).
+    pub frame_grid: FrameGrid,
     pub grid: DocumentGrid,
     /// Pasteboard extent around spreads (horizontal, vertical).
     pub pasteboard: (f64, f64),
@@ -658,6 +660,7 @@ impl Default for DocSettings {
             horizontal_units: Unit::Picas,
             vertical_units: Unit::Picas,
             baseline_grid: BaselineGrid::default(),
+            frame_grid: FrameGrid::default(),
             grid: DocumentGrid::default(),
             pasteboard: (72.0, 72.0),
             margin_color: [255, 56, 255],
