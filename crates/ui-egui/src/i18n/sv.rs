@@ -3269,7 +3269,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Delete Style", "Radera stil"),
     ("Delete Style…", "Radera stil…"),
     ("Destination", "Mål"),
-    ("Destination:", "Destination:"),
+    ("Destination:", "Mål:"),
     ("Downsampling needs resolutions of {range}", "Nedsampling kräver upplösningar på {range}"),
     ("Downsampling:", "Nedsampling:"),
     ("Duplicate \"{name}\"", "Duplicera ”{name}”"),
