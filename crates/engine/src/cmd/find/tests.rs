@@ -978,6 +978,20 @@ fn change_all_is_bounded_by_what_it_would_put_in() {
     assert_eq!(r["count"], 2048);
 }
 
+/// Changing the found GREP match to a replacement past the limit is refused with the limit's
+/// error, not reported as a selection that is no longer a match.
+#[test]
+fn change_found_grep_match_over_the_limit_is_an_error() {
+    let (mut s, sid) = scope_session("x");
+    scope_select(&mut s, sid, 0, 1);
+    let huge = "y".repeat(super::MAX_CHANGE_BYTES + 1);
+    let e = s.execute("find.change", &json!({"find": "x", "change": huge, "grep": true, "found": true})).unwrap_err().to_string();
+    assert!(e.contains("would put more than"), "{e}");
+    assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "x");
+    // Within the limit, the same Change is made.
+    assert_eq!(s.execute("find.change", &json!({"find": "x", "change": "yy", "grep": true, "found": true})).unwrap()["count"], 1);
+}
+
 #[test]
 fn change_all_budget_counts_break_normalization_growth() {
     let initial = "x ".repeat(2048);

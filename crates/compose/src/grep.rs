@@ -42,7 +42,15 @@ pub const SEARCHES_PER_MATCH: usize = 4;
 const SIZE_LIMIT: usize = 4 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GrepError(pub String);
+pub struct GrepError(pub String, bool);
+
+impl GrepError {
+    /// True when the error is a replacement passing its byte budget (the caller's limit), not a
+    /// failed search or a bad pattern.
+    pub fn is_over_budget(&self) -> bool {
+        self.1
+    }
+}
 
 impl fmt::Display for GrepError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -59,7 +67,7 @@ impl From<GrepError> for String {
 }
 
 fn err(msg: impl Into<String>) -> GrepError {
-    GrepError(msg.into())
+    GrepError(msg.into(), false)
 }
 
 /// Characters a `~` code stands for. Several characters means "any of these".
@@ -489,7 +497,7 @@ fn expand_within(
 ) -> Result<String, GrepError> {
     let mut w = BoundedBuf { buf: Vec::new(), left: room };
     if exp.write_expansion(&mut w, template, caps).is_err() {
-        return Err(err(format!("the replacements would put more than {max_bytes} bytes in")));
+        return Err(GrepError(format!("the replacements would put more than {max_bytes} bytes in"), true));
     }
     String::from_utf8(w.buf).map_err(|_| err("the replacement is not valid UTF-8".to_string()))
 }
@@ -600,7 +608,7 @@ mod tests {
         let g = grep("abc");
         assert_eq!(g.replacement_at("abc", 0, "$0$0", 6).unwrap(), Some((0..3, "abcabc".to_string())));
         let e = g.replacement_at("abc", 0, "$0$0", 5).unwrap_err();
-        assert!(e.0.contains("would put more than"), "{e}");
+        assert!(e.is_over_budget() && e.0.contains("would put more than"), "{e}");
         assert_eq!(g.replacement_at("abc", 99, "$0", 6).unwrap(), None);
 
         // Every position captures the rest of the text: quadratic output without a budget.
