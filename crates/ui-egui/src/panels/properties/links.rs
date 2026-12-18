@@ -478,9 +478,9 @@ fn preflight_dot(t: &Tokens, checking: bool, errors: usize) -> egui::Color32 {
     if checking {
         t.text_dim
     } else if errors == 0 {
-        egui::Color32::from_rgb(60, 200, 90)
+        t.good
     } else {
-        egui::Color32::from_rgb(235, 50, 50)
+        t.bad
     }
 }
 

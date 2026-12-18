@@ -150,7 +150,7 @@ pub fn edge_proxy(ui: &mut Ui, id: &str, edges: &mut Edges, lang: &str) -> bool 
         } else {
             1.0
         };
-        p.line_segment([a, b], Stroke::new(w, if on { t.accent } else { egui::Color32::from_gray(0x9a) }));
+        p.line_segment([a, b], Stroke::new(w, if on { t.accent } else { t.text_dim }));
     }
     changed
 }
