@@ -369,6 +369,16 @@ pub fn resolve_look(sel: &Selection, system: SystemAppearance, lookup: &mut dyn 
     }
 }
 
+/// The colours of the theme choice a browser kept (`json`, the stored [`ThemeRecord`]) when the OS prefers dark colours (`system_dark`): for
+/// the page's own panels, which show before or without the egui window. A missing or unreadable choice gives the
+/// default; a library theme, which a browser doesn't load, gives the built-in the suite falls back to.
+pub fn tokens_of_stored(json: Option<&str>, system_dark: bool) -> Tokens {
+    let record: ThemeRecord = json.and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default();
+    let sel = selection(&SuiteChoice::default(), &record);
+    let system = SystemAppearance { mode: Some(if system_dark { Mode::Dark } else { Mode::Light }), ..SystemAppearance::default() };
+    resolve_look(&sel, system, &mut |id| craft_theme::builtins().iter().find(|t| t.id == *id).cloned()).tokens
+}
+
 /// The look of an old brightness level on the built-in themes: the level swatches, and kits and tests that pick a
 /// level.
 pub fn level_look(level: Brightness) -> &'static Look {

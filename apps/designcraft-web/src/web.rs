@@ -165,7 +165,7 @@ fn create_error_panel(document: &web_sys::Document) -> Result<(), wasm_bindgen::
     panel.set_attribute("aria-labelledby", ERROR_TITLE_ID)?;
     panel.set_attribute("aria-describedby", ERROR_MESSAGE_ID)?;
     // DOM content remains visible when the GPU can no longer paint the egui canvas.
-    let colors = designcraft_ui_egui::theme::Tokens::for_brightness(designcraft_ui_egui::theme::Brightness::Dark);
+    let colors = error_panel_colors();
     panel.style().set_css_text(&format!(
         "position:fixed;inset:0;z-index:1;display:none;flex-direction:column;align-items:center;justify-content:safe center;box-sizing:border-box;padding:24px;overflow:auto;background:{};color:{};font:14px system-ui,sans-serif;gap:12px;",
         css_color(colors.app_bar), css_color(colors.text),
@@ -252,6 +252,13 @@ fn add_dom_event_listener(
     Ok(())
 }
 
+/// The colours of the interface theme the user chose, for the DOM panel that shows when the canvas can't paint.
+fn error_panel_colors() -> designcraft_ui_egui::theme::Tokens {
+    let stored = local_storage().and_then(|s| s.get_item(THEME_KEY).ok().flatten());
+    let dark = web_sys::window().and_then(|w| w.match_media("(prefers-color-scheme: light)").ok().flatten()).is_none_or(|q| !q.matches());
+    designcraft_ui_egui::appearance::tokens_of_stored(stored.as_deref(), dark)
+}
+
 fn css_color(color: egui::Color32) -> String {
     format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b())
 }
@@ -259,7 +266,7 @@ fn css_color(color: egui::Color32) -> String {
 fn recovery_button(document: &web_sys::Document) -> Result<web_sys::HtmlElement, wasm_bindgen::JsValue> {
     let button: web_sys::HtmlElement = document.create_element("button")?.dyn_into()?;
     button.set_attribute("type", "button")?;
-    let colors = designcraft_ui_egui::theme::Tokens::for_brightness(designcraft_ui_egui::theme::Brightness::Dark);
+    let colors = error_panel_colors();
     button.style().set_css_text(&format!(
         "box-sizing:border-box;max-width:100%;padding:6px 12px;border:1px solid {};border-radius:{}px;background:{};color:{};font:inherit;white-space:normal;overflow-wrap:anywhere;cursor:pointer;",
         css_color(colors.field_border), colors.radius, css_color(colors.button), css_color(colors.text),
