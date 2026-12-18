@@ -8,6 +8,7 @@ use designcraft_geom::{Rect, shapes};
 use super::*;
 
 mod assets;
+mod character_grid;
 mod clipping;
 mod decorations;
 mod facing_ltr;
