@@ -1899,6 +1899,53 @@ fn special_characters_panel_menu_has_list_and_grid() {
     crate::menus::run_ui(&mut h.state_mut().app, "window.specialCharactersView", &json!({"view": "grid"})).unwrap().unwrap();
     assert!(h.state().app.ui.special_characters_grid);
 }
+
+/// The Glyphs panel's burger menu has a Sort Glyphs submenu with Unicode, GID, CID and Glyph Name rows, and
+/// `window.glyphsSort` switches the sort order.
+#[test]
+fn glyphs_panel_menu_has_sort_submenu() {
+    use crate::panels::glyphs::GlyphSort;
+
+    let mut app = app();
+    app.run("file.new", json!({})).unwrap();
+    app.run("window.panel.float", json!({"panel": "glyphs", "x": 150, "y": 170, "width": 330, "height": 410})).unwrap();
+    let mut h = crate::test_window::open(app, vec2(1280.0, 800.0));
+    h.run_steps(6);
+    let window = floating_windows(&h.state().app).into_iter().next().expect("the floating window").1;
+    let opener = h
+        .query_all_by_role_and_label(Role::Button, "Panel Menu")
+        .map(|node| node.rect())
+        .find(|r| window.contains(r.center()))
+        .unwrap_or_else(|| panic!("a Panel Menu button in {window:?}: {:?}", named_nodes(&h, "Panel Menu")));
+    h.event(Event::PointerMoved(opener.center()));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: opener.center(), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    assert!(shown(&h, "Sort Glyphs"), "the menu has the Sort Glyphs submenu: {:?}", named_nodes(&h, "Sort Glyphs"));
+    // Hover the submenu row to open its options.
+    let sub = h.query_all_by_label("Sort Glyphs").map(|node| node.rect()).next().expect("Sort Glyphs submenu row");
+    h.event(Event::PointerMoved(sub.center()));
+    h.run_steps(4);
+    for option in ["By Unicode", "By GID", "By CID", "By Glyph Name"] {
+        assert!(shown(&h, option), "Sort Glyphs submenu must show {option}: {:?}", named_nodes(&h, option));
+    }
+    assert_eq!(h.state().app.ui.glyphs_sort, GlyphSort::Unicode);
+    let by_gid = h.query_all_by_label("By GID").map(|node| node.rect()).next().expect("By GID row");
+    h.event(Event::PointerMoved(by_gid.center()));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: by_gid.center(), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    // `test_window::open` skips eframe's `raw_input_hook`, where the app drains fired board commands.
+    let ctx = h.ctx.clone();
+    h.state_mut().app.raw_input_hook(&ctx, &mut egui::RawInput::default());
+    h.run_steps(2);
+    assert_eq!(h.state().app.ui.glyphs_sort, GlyphSort::Gid, "clicking By GID in the burger menu updates glyphs_sort");
+}
 /// A column of named icon groups is wide enough to show its longest panel name in full, in a language whose names are
 /// longer than English's.
 #[test]

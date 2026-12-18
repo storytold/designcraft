@@ -266,6 +266,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "{view: \"list\" | \"grid\"} — the Special Characters panel as a list with each character's name, or as a grid",
     ),
     ("app.glyphsPanel", "Glyphs", Some("Alt+Shift+F11"), "{} — the Glyphs panel"),
+    (
+        "window.glyphsSort",
+        "Sort Glyphs",
+        None,
+        "{sort: \"unicode\" | \"gid\" | \"cid\" | \"name\"} — sort the Glyphs panel by Unicode, GID, CID or glyph name",
+    ),
     ("app.characterStylesPanel", "Character Styles", Some("Cmd+Shift+F11"), "{} — the Character Styles panel"),
     ("app.objectStylesPanel", "Object Styles", Some("Cmd+F7"), "{} — the Object Styles panel"),
     ("app.paragraphStylesPanel", "Paragraph Styles", Some("Cmd+F11"), "{} — the Paragraph Styles panel"),

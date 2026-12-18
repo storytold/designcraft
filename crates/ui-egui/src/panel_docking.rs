@@ -1484,9 +1484,14 @@ impl DockPanels<String> for PanelContent<'_> {
             .show(ui, |ui, _| crate::dock::panel_body(app, ui, panel));
     }
 
-    /// The panels' own rows in their menu, ahead of the dock's: the Special Characters panel's List and Grid.
+    /// The panels' own rows in their menu, ahead of the dock's: the Special Characters panel's List and Grid, and the
+    /// Glyphs panel's Sort Glyphs submenu.
     fn panel_rows(&mut self, panel: &String) -> Vec<craft_ui_widgets::menu::PanelRow> {
-        if panel == "specialCharacters" { crate::panels::special_characters::menu_rows() } else { Vec::new() }
+        match panel.as_str() {
+            "specialCharacters" => crate::panels::special_characters::menu_rows(),
+            "glyphs" => crate::panels::glyphs::menu_rows(&self.app.ui.language),
+            _ => Vec::new(),
+        }
     }
 
     fn group_view(&mut self, panels: &[String], _: usize, ui: &mut egui::Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
