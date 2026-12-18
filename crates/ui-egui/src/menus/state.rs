@@ -62,7 +62,7 @@ pub fn shortcut_of(app: &DesignApp, id: &str) -> Option<String> {
 /// run nowhere (#2710).
 pub fn native_key_equivalent(sc: &str) -> bool {
     let Ok(binding) = craft_keymap::Binding::parse(sc) else { return false };
-    let chord = binding.trigger.chord;
+    let Some(chord) = binding.trigger.chord() else { return false };
     let (mods, key) = (chord.mods, chord.key);
     if mods.cmd || mods.ctrl {
         return true;
