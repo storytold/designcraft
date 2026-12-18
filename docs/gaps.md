@@ -260,6 +260,7 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
   thumbnails are rendered on a background thread for the rows on screen only, and keep the
   previous revision's picture until the new one arrives (a 190-page catalogue's Pages tab:
   43 s → 0.2 s, no freeze after an edit).
+  Desktop interface fallback faces are now read on a background thread; the first frame uses built-in faces (#2278).
 - **Estimate:** 40–80 h.
 
 ### 26. Autoflow flows into the primary text frame of the pages that follow (F)
