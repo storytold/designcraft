@@ -704,10 +704,61 @@ fn prefix_sums(items: &[Item]) -> PrefixSums {
     PrefixSums { sw, sy, sz, so }
 }
 
+/// Counts over the glyphs, built once per pass, that tell in constant time whether a candidate
+/// line is Japanese or Chinese text with no word space.
+struct GlyphSums {
+    /// CJK glyphs before each glyph.
+    cjk: Vec<u32>,
+    /// Hangul, word-space and mojikumi glyphs before each glyph.
+    other: Vec<u32>,
+    /// Word spaces in a row from each glyph on.
+    spaces: Vec<u32>,
+}
+
+impl GlyphSums {
+    /// Only a justified paragraph is rated by them: the counts are empty for any other.
+    fn new(glyphs: &[Glyph], justify: bool) -> Self {
+        if !justify {
+            return Self { cjk: Vec::new(), other: Vec::new(), spaces: Vec::new() };
+        }
+        let mut cjk = vec![0; glyphs.len() + 1];
+        let mut other = vec![0; glyphs.len() + 1];
+        let mut spaces = vec![0; glyphs.len() + 1];
+        for (i, g) in glyphs.iter().enumerate() {
+            cjk[i + 1] = cjk[i] + u32::from(is_cjk(g.ch));
+            other[i + 1] = other[i] + u32::from(is_hangul(g.ch) || g.is_justify_space() || g.moji.active);
+        }
+        for (i, g) in glyphs.iter().enumerate().rev() {
+            spaces[i] = if g.is_justify_space() { spaces[i + 1] + 1 } else { 0 };
+        }
+        Self { cjk, other, spaces }
+    }
+
+    /// Japanese or Chinese text with no word space: the characters take up what is left. With a
+    /// word space, layout puts what the mojikumi and letter spacing cannot take into the word
+    /// spaces, as the tiers already rate; Hangul is spaced that way. The space a break at a word
+    /// space leaves at the head of the next line is not one (a space that starts the paragraph
+    /// is). With a mojikumi table, the characters take up only what the table allows (the tiers
+    /// rate that), so the rating is for text set without one.
+    ///
+    /// The line is the glyphs from `start` to `end`.
+    fn cjk_without_word_space(&self, start: usize, end: usize, at_start: bool) -> bool {
+        let len = self.cjk.len().saturating_sub(1);
+        let (start, end) = (start.min(len), end.min(len));
+        if start > end {
+            return false;
+        }
+        let lead = if at_start { 0 } else { (self.spaces[start] as usize).min(end - start) };
+        let start = start + lead;
+        self.cjk[end] > self.cjk[start] && self.other[end] == self.other[start]
+    }
+}
+
 fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let PassInput { items, item_glyphs, glyphs, spacing: sp, width, tolerance: tol, emergency } = input;
     let m = items.len();
     let PrefixSums { sw, sy, sz, so } = prefix_sums(items);
+    let glyph_sums = GlyphSums::new(glyphs, sp.justify);
     let first_box = items.iter().find(|i| i.kind == Kind::Box);
     let first_hang = first_box.map_or(0.0, |b| b.hang);
     let first_elastic = first_box.map_or([0.0; 2], |b| b.start_elastic);
@@ -759,21 +810,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             let d = target - l;
             let d = if d < 0.0 && d > -FIT_EPS { 0.0 } else { d };
             let (mut r, feasible) = tiered_ratio(d, y, z, so[b] - n.to);
-            if sp.justify
-                && d > 0.0
-                && glyphs.get(item_glyphs[n.pos].min(glyphs.len())..item_glyphs[b].min(glyphs.len())).is_some_and(|line| {
-                    // Japanese or Chinese text with no word space: the characters take up what is left.
-                    // With a word space, layout puts what the mojikumi and letter spacing cannot take
-                    // into the word spaces, as the tiers above already rate; Hangul is spaced that way.
-                    // The space a break at a word space leaves at the head of the next line is not one
-                    // (a space that starts the paragraph is). With a mojikumi table, the characters
-                    // take up only what the table allows (the tiers above rate that), so the rating
-                    // is for text set without one.
-                    let lead = if n.pos == 0 { 0 } else { line.iter().take_while(|g| g.is_justify_space()).count() };
-                    let line = &line[lead..];
-                    line.iter().any(|g| is_cjk(g.ch)) && !line.iter().any(|g| is_hangul(g.ch) || g.is_justify_space() || g.moji.active)
-                })
-            {
+            if sp.justify && d > 0.0 && glyph_sums.cjk_without_word_space(item_glyphs[n.pos], item_glyphs[b], n.pos == 0) {
                 // Rate the line by the space it leaves, so the composer prefers fuller lines: without
                 // this a line with nothing to stretch is hopeless unless it fits to the point.
                 r = r.min(d / target);
