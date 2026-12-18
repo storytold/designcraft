@@ -1274,22 +1274,28 @@ fn shape_cached(
             g
         })
     };
+    // The plain space is the same at every boundary and a letter's pair is the same each time it
+    // comes back, so each is looked up once per call.
     let mut after_space: Vec<Option<SpaceKern>> = vec![None; pieces.len()];
+    let mut space_alone: Option<Arc<[ShapedGlyph]>> = None;
+    let mut by_letter: HashMap<char, Option<SpaceKern>> = HashMap::new();
     for k in (1..pieces.len()).filter(|_| !vertical) {
         let Some(c) = pieces[k].chars().next().filter(|&c| c != ' ' && pieces[k - 1].ends_with(' ')) else { continue };
-        let (pair, space, letter) = (alone(format!(" {c}")), alone(" ".into()), alone(c.to_string()));
-        if let ([ps, pl], [s], [l]) = (&*pair, &*space, &*letter) {
-            after_space[k] = space_kern([ps, pl], s, l);
-        }
+        after_space[k] = *by_letter.entry(c).or_insert_with(|| {
+            let space = space_alone.get_or_insert_with(|| alone(" ".into())).clone();
+            let (pair, letter) = (alone(format!(" {c}")), alone(c.to_string()));
+            if let ([ps, pl], [s], [l]) = (&*pair, &*space, &*letter) { space_kern([ps, pl], s, l) } else { None }
+        });
     }
     let mut out: Vec<ShapedGlyph> = Vec::with_capacity(src.len());
     let mut start = 0;
     for (k, (piece, glyphs)) in pieces.iter().zip(found).enumerate() {
         let glyphs = glyphs.unwrap_or_else(|| Arc::from(Vec::new()));
         // The space that ended the word before is kerned against this word's first letter. What
-        // the pair shaped alone does to each of the two glyphs is done to them here (see
-        // `space_kern`: a `kern` table shares its value between the two, a GPOS pair gives it all
-        // to the first).
+        // the pair adds to the two glyphs, as `space_kern` sets it down, is added here: the space's
+        // advance (with the letter's horizontal offset folded in), the letter's advance and its
+        // vertical offset. The letter's own horizontal offset and the space's offsets are left as
+        // shaped, so the letter keeps its place at a line start when the space is trimmed.
         let mut letter_kern = None;
         if let (Some(kern), Some(space), Some(letter)) = (after_space[k], out.last_mut(), glyphs.first())
             && space.gid == kern.space_gid
