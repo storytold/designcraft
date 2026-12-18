@@ -2041,6 +2041,63 @@ fn korean_text_and_addresses_are_not_hyphenated() {
     }
 }
 
+/// Where each glyph of `text` sits when the whole string is shaped at once with `features`, in points:
+/// the pen position and the glyph's own offset.
+fn whole_string_positions_with(g: &PlacedGlyph, text: &str, features: &[designcraft_fonts::Feature]) -> Vec<f64> {
+    let shaped = designcraft_fonts::shape(g.face.get(), text, features, |c| c);
+    let mut x = 0.0;
+    shaped
+        .iter()
+        .map(|s| {
+            let at = x + f64::from(s.x_offset) * g.sx;
+            x += f64::from(s.x_advance) * g.sx;
+            at
+        })
+        .collect()
+}
+
+fn whole_string_positions(g: &PlacedGlyph, text: &str) -> Vec<f64> {
+    whole_string_positions_with(g, text, &[])
+}
+
+#[test]
+fn a_word_is_kerned_against_the_space_before_it() {
+    // The bundled serif kerns a space against T, V, W and Y (-20, -30, -30, -30 units): shaping
+    // word by word left out the pair of the space and the letter after it.
+    for text in ["ab T", "ab V", "ab W", "ab Y", "a Tab Vow Yes"] {
+        let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 400.0, 100.0), ParaAttrs::default());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let line = &cs.frames[0].lines[0];
+        let glyphs: Vec<&PlacedGlyph> = line.glyphs.iter().filter(|g| g.len > 0).collect();
+        let expected = whole_string_positions(glyphs[0], text);
+        assert_eq!(glyphs.len(), expected.len(), "{text:?}");
+        for (g, e) in glyphs.iter().zip(&expected) {
+            assert!((g.x - e).abs() < 1e-6, "{text:?}: glyph at byte {} is at {} where the whole string puts it at {e}", g.byte, g.x);
+        }
+    }
+}
+
+#[test]
+fn space_kerning_does_not_count_a_features_own_advance_change_twice() {
+    // Inter's `cpsp` (capital spacing) widens a capital by 32 units and moves it by 16 without
+    // changing its glyph: the word shaped alone and the space and capital shaped as a pair both
+    // carry that, and the pair's kerning is what the pair adds to the glyphs shaped alone.
+    let text = "ab Tx Ay";
+    let cpsp = designcraft_fonts::feature("cpsp").unwrap();
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 400.0, 100.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+        f.over.font_family = Some("Inter".into());
+        f.over.otf_features = Some(vec!["cpsp".into()]);
+    });
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let glyphs: Vec<&PlacedGlyph> = cs.frames[0].lines[0].glyphs.iter().filter(|g| g.len > 0).collect();
+    let expected = whole_string_positions_with(glyphs[0], text, &[cpsp]);
+    assert_eq!(glyphs.len(), expected.len());
+    for (g, e) in glyphs.iter().zip(&expected) {
+        assert!((g.x - e).abs() < 1e-6, "glyph at byte {} is at {} where the whole string puts it at {e}", g.byte, g.x);
+    }
+}
+
 #[test]
 fn hyphenation_zone_limits_ragged_hyphens() {
     let text = CORPUS.join(" ");
@@ -2962,7 +3019,7 @@ fn table_starts_space_before_below_the_previous_baseline() {
 }
 
 /// As in InDesign, a table keeps its column widths: wider than the text column it runs past the
-/// frame's edge (and isn't overset); a narrow one keeps its widths too.
+/// frame's edge (and isn't overset); a narrow one keeps its widths too (#2171).
 #[test]
 fn table_columns_keep_their_widths_past_the_text_column() {
     let (d, sid, _) = table_doc(Rect::new(0.0, 0.0, 200.0, 1000.0), filled(2, 4, 0, 600.0));
@@ -5547,6 +5604,47 @@ fn only_english_text_gets_english_hyphenation() {
     // French and Italian hyphenate with their own patterns.
     assert!(in_language("French") > 0, "French hyphenates (hyph-fr)");
     assert!(in_language("Italian") > 0, "Italian hyphenates (hyph-it)");
+}
+
+#[test]
+fn a_foreign_paragraph_leaves_its_english_neighbours_hyphenated() {
+    let para = "internationalization internationalization internationalization";
+    let text = format!("{para}\n{para}\n{para}");
+    let (mut d, sid, _) = doc_with(&text, Rect::new(36.0, 36.0, 120.0, 700.0), ParaAttrs::default());
+    let second = para.len() + 1..2 * para.len() + 1;
+    d.story_mut(sid).unwrap().format_chars(second.clone(), |f| f.over.language = Some("Swedish".into()));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let hyphenated = |r: &Range<usize>| all_lines(&cs).iter().filter(|l| l.hyphenated && r.contains(&l.range.start)).count();
+    assert!(hyphenated(&(0..second.start)) > 0, "the English paragraph before hyphenates");
+    assert_eq!(hyphenated(&second), 0, "Swedish isn't hyphenated with English rules");
+    assert!(hyphenated(&(second.end..text.len())) > 0, "the English paragraph after hyphenates");
+}
+
+#[test]
+fn story_runs_are_checked_for_language_once_per_composition() {
+    let para = "Some words in italic and the rest in roman.";
+    let text = vec![para; 30].join("\n");
+    let (mut d, sid, _) = doc_with(&text, Rect::new(36.0, 36.0, 576.0, 2000.0), ParaAttrs::default());
+    let st = d.story_mut(sid).unwrap();
+    for i in 0..30 {
+        let at = i * (para.len() + 1) + 11;
+        st.format_chars(at..at + 6, |f| f.over.font_style = Some("Italic".into()));
+    }
+    for language in [None, Some("Swedish")] {
+        if let Some(language) = language {
+            d.story_mut(sid).unwrap().format_chars(0..4, |f| f.over.language = Some(language.into()));
+        }
+        PLAIN_ENGLISH_SCANS.with(|n| n.set(0));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset() && cs.line_count() >= 30, "every paragraph is composed");
+        assert_eq!(PLAIN_ENGLISH_SCANS.with(|n| n.get()), 1, "{language:?}");
+    }
+    // A paragraph whose own language isn't English never asks.
+    d.story_mut(sid).unwrap().format_paras(0..text.len(), |p| p.chars.language = Some("Swedish".into()));
+    PLAIN_ENGLISH_SCANS.with(|n| n.set(0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset() && cs.line_count() >= 30, "every paragraph is composed");
+    assert_eq!(PLAIN_ENGLISH_SCANS.with(|n| n.get()), 0, "Swedish paragraphs");
 }
 
 // A text frame's bottom inset constrains its last baseline. The full font descent
@@ -14344,6 +14442,117 @@ fn cross_reference_text_breaks_at_its_spaces() {
             assert!(words.contains(&w), "a line breaks inside a word: {w:?} in {lines:?}");
         }
     }
+}
+
+#[test]
+fn a_line_that_fits_only_by_hanging_its_last_glyph_keeps_it_before_a_forced_line_break() {
+    // The fill glue before a forced line break carries the hang of the break after it: the comma
+    // hangs past the measure, and the line is not given up (comma wrapped, or the line overset).
+    let k = designcraft_doc::cjk::Kinsoku { name: "Test".into(), no_start: ",".into(), hanging: ",".into(), ..Default::default() };
+    for align in [Align::Left, Align::LeftJustified] {
+        let para = ParaAttrs {
+            align: Some(align),
+            hyphenate: Some(false),
+            kinsoku: Some(Some(k.clone())),
+            kinsoku_hang: Some(designcraft_doc::cjk::KinsokuHang::Regular),
+            ..Default::default()
+        };
+        let (mut d, sid, fid) = doc_with("AB,\u{2028}AB", Rect::new(0.0, 0.0, 300.0, 100.0), para);
+        let initial = compose_story(&d, sid, &ComposeOptions::default());
+        let text_w = initial.frames[0].lines[0].glyphs.iter().take(2).map(|g| g.adv).sum::<f64>();
+        d.item_mut(fid).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, text_w + 1.0, 100.0));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        assert_eq!(lines.len(), 2, "{align:?}");
+        assert_eq!(lines[0].glyphs.iter().filter(|g| g.visible).count(), 3, "{align:?}: the comma stays on the first line");
+        assert!(!cs.is_overset(), "{align:?}");
+    }
+}
+
+#[test]
+fn a_trailing_tab_stop_a_hair_beyond_the_frame_edge_still_fits() {
+    // InDesign kept a tab on the line whose stop lies 0.07 pt beyond the frame (a label frame made to
+    // end at its tab stop, its width stored with rounding): the tab doesn't wrap the line.
+    let (d, sid, _) = doc_with("AB\t", Rect::new(0.0, 0.0, 36.0 - 0.07, 100.0), ParaAttrs::default());
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(all_lines(&cs).len(), 1);
+    assert!(!cs.is_overset());
+}
+
+#[test]
+fn a_tab_a_hair_beyond_the_edge_does_not_wrap_after_an_earlier_break_either() {
+    // With an earlier natural break on the line ("A B\t"), push-out-first kinsoku compared the tab
+    // with the 0.01 pt tolerance and wrapped it; the tab's own allowance applies there too.
+    let para = ParaAttrs { kinsoku_type: Some("KinsokuPushOutFirst".into()), ..Default::default() };
+    let (d, sid, _) = doc_with("A B\t", Rect::new(0.0, 0.0, 36.0 - 0.07, 100.0), para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(all_lines(&cs).len(), 1);
+    assert!(!cs.is_overset());
+}
+
+#[test]
+fn a_tab_a_hair_beyond_the_edge_is_a_natural_break_for_push_out_first() {
+    // The break right after a tab that runs 0.07 pt past the edge counts as a natural break like
+    // one at exactly the edge: when the next glyph overflows, the line breaks after the tab and not
+    // at the earlier space.
+    let para = ParaAttrs { kinsoku_type: Some("KinsokuPushOutFirst".into()), ..Default::default() };
+    let lines_at = |width: f64| {
+        let (d, sid, _) = doc_with("A B\t漢字", Rect::new(0.0, 0.0, width, 100.0), para.clone());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs).iter().map(|l| l.glyphs.iter().filter(|g| g.visible).map(|g| g.rendered_char).collect::<String>()).collect::<Vec<_>>()
+    };
+    let exact = lines_at(36.0);
+    assert_eq!(lines_at(36.0 - 0.07), exact);
+    assert_eq!(exact.len(), 2, "{exact:?}");
+}
+
+/// The brackets of a footnote's number before its text are mirrored in a right-to-left footnote.
+/// The number is generated glyphs, which mirroring skipped, so `(١)` read `)١(` (#2964).
+#[test]
+fn a_right_to_left_footnote_mirrors_the_brackets_of_its_number() {
+    // The glyphs the number's opening and closing brackets are drawn with.
+    let brackets = |direction| {
+        let (mut d, sid, fid) = doc_with("Body text.", Rect::new(36.0, 36.0, 400.0, 400.0), ParaAttrs::default());
+        d.footnote_options.prefix = "(".into();
+        d.footnote_options.suffix = ")".into();
+        d.footnote_options.affix_in = designcraft_doc::notes::AffixIn::Both;
+        let para = ParaFormat { para: ParaAttrs { direction: Some(direction), ..Default::default() }, ..Default::default() };
+        d.story_mut(sid).unwrap().insert_note(5, "Note text.", para);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let note = &cs.frame(fid).unwrap().notes[0].text;
+        let gid = |s: &str| note.frames[0].lines[0].glyphs.iter().find(|g| g.generated_text.as_deref() == Some(s)).map(|g| g.gid).unwrap();
+        (gid("("), gid(")"))
+    };
+    let (open, close) = brackets(designcraft_doc::TextDirection::LeftToRight);
+    assert_ne!(open, close);
+    assert_eq!(brackets(designcraft_doc::TextDirection::RightToLeft), (close, open), "mirrored right to left");
+}
+
+/// In a right-to-left paragraph, a footnote reference with brackets reads like the same text typed
+/// there: `(1)`, opening bracket on the left. It always did; only the number before the footnote's
+/// text was reversed (#2964). The reference is laid out as one left-to-right unit, so its
+/// brackets keep their own glyphs.
+#[test]
+fn a_footnote_reference_in_right_to_left_text_reads_like_typed_brackets() {
+    let rtl = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), ..Default::default() };
+    let (mut d, sid, fid) = doc_with("نص (1) نص كلمة", Rect::new(36.0, 36.0, 400.0, 400.0), rtl);
+    d.footnote_options.prefix = "(".into();
+    d.footnote_options.suffix = ")".into();
+    d.footnote_options.affix_in = designcraft_doc::notes::AffixIn::Both;
+    let at = d.story(sid).unwrap().text.find(" كلمة").unwrap();
+    d.story_mut(sid).unwrap().insert_note(at, "Note.", ParaFormat::default());
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let glyphs = &cs.frame(fid).unwrap().lines[0].glyphs;
+    // The bracket glyphs of a span, from left to right on the page.
+    let left_to_right = |span: std::ops::Range<usize>| {
+        let mut b: Vec<_> = glyphs.iter().filter(|g| span.contains(&g.byte) && matches!(g.rendered_char, '(' | ')')).map(|g| (g.x, g.gid)).collect();
+        b.sort_by(|a, b| a.0.total_cmp(&b.0));
+        b.into_iter().map(|(_, gid)| gid).collect::<Vec<_>>()
+    };
+    let typed = left_to_right(5..8);
+    assert_eq!(typed.len(), 2);
+    assert_ne!(typed[0], typed[1]);
+    assert_eq!(left_to_right(at..at + 3), typed, "the reference's brackets face like typed ones");
 }
 
 /// A font database whose one font is a host Arabic font with a tatweel, made an AAT font by an
