@@ -1012,3 +1012,41 @@ fn grouped_heading_counts_the_ink_in_a_stationary_continuation() {
     // on the right, follow the group.
     assert_eq!(targets, [vec![1], vec![2]]);
 }
+
+#[test]
+fn reject_all_after_replacing_the_table_keeps_the_title_range_and_its_links() {
+    let mut s = identical_headings(1, false);
+    s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1, "title": "Contents", "pageNumbers": false, "replace": true})).unwrap();
+    let toc = s.doc().unwrap().doc.tocs.first().unwrap().story;
+    let len = s.doc().unwrap().doc.story(toc).unwrap().text.len();
+    assert_eq!(s.doc().unwrap().doc.story(toc).unwrap().generated_toc_title, Some(0..9));
+    s.execute("changes.track", &json!({"on": true})).unwrap();
+    s.execute("text.select", &json!({"story": toc.0, "anchor": 0, "focus": len})).unwrap();
+    s.execute("text.insert", &json!({"text": "Replaced"})).unwrap();
+    s.execute("changes.rejectAll", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.story(toc).unwrap().generated_toc_title, Some(0..9));
+    assert_eq!(links(&mut s, json!({})).len(), 1);
+}
+
+#[test]
+fn stationary_frame_holding_only_the_break_character_follows_the_heading_to_its_page() {
+    let targets = ["\u{E003}Summary", "Summary"].map(|label| {
+        let mut d = Document::new(&NewDocument { pages: 3, width: 500., height: 700., facing_pages: true, ..Default::default() });
+        let style = ParagraphStyle { name: "Heading".into(), ..d.styles.paragraph[0].clone() };
+        d.styles_mut().paragraph.push(style);
+        let format = ParaFormat { style: "Heading".into(), ..Default::default() };
+        let spread = SpreadRef::Doc(1);
+        let (a, _) = d.add_text_frame(spread, Rect::new(40., 82., 200., 120.), d.default_layer(), label, format).unwrap();
+        let (b, _) = d.add_text_frame(spread, Rect::new(40., 250., 400., 400.), d.default_layer(), "", Default::default()).unwrap();
+        d.thread(a, b).unwrap();
+        let mut s = Session::new();
+        s.add_document(DocState::new(d, None));
+        let rect =
+            s.execute("frame.create", &json!({"spread": 1, "rect": [22, 150, 32, 160], "shape": "rectangle"})).unwrap()["id"].as_u64().unwrap();
+        let g = group(&mut s, &[b.0, rect]);
+        doc_mut(&mut s).item_mut(g).unwrap().xf = designcraft_geom::Affine::translate((500., 0.));
+        s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1, "title": "", "pageNumbers": false})).unwrap();
+        destinations(&mut s, json!({}))
+    });
+    assert_eq!(targets, [vec![2], vec![1]]);
+}

@@ -144,7 +144,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if tracking && t.cell.is_none() {
             // Track Changes: the replaced text is marked deleted, the typing inserted after it.
-            let replaces_title = st.replaces_toc_title(&r);
+            let replaces_title = st.replaces_toc_title(&r) && st.generated_toc_title.as_ref().is_some_and(|t| r.end <= t.end);
             let (at, removed) = crate::cmd::changes::mark_deleted_reporting(st, r.clone());
             reserve_command_text(st, text.len())?;
             let mut fmt = st.insert_format_at(at).clone();

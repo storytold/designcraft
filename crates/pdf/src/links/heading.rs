@@ -63,7 +63,7 @@ impl<'a> Headings<'a> {
         spans: &Spans,
         range: Range<usize>,
     ) -> Option<usize> {
-        if !frame.moved {
+        if !frame.moved && spans.overlapping(range.start, range.end).len() <= 1 {
             return Some(frame.local);
         }
         // A heading can continue in a stationary frame, including on the
