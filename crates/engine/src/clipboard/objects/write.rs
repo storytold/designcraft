@@ -348,13 +348,7 @@ impl<'a> Writer<'a> {
         let (path, _) = outline(it);
         let mut children = vec![self.path(subpaths(&path), Vec::new(), Vec::new())];
         children.extend(items.iter().filter_map(|c| self.item(c, Affine::IDENTITY)));
-        let clip = self.node(co::NodeKind::Group(co::Group {
-            children,
-            clip: co::ClipMode::Outline,
-            isolate: it.isolate,
-            knockout: it.knockout,
-            ..Default::default()
-        }));
+        let clip = self.node(co::NodeKind::Group(co::Group { children, clip: co::ClipMode::Outline, isolate: it.isolate, knockout: it.knockout }));
         self.framed(it, clip)
     }
 

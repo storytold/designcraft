@@ -33,7 +33,7 @@ const MAX_DEPTH: usize = 64;
 
 /// A converted SVG node, in points.
 enum Art {
-    Path { path: BezPath, fill: Option<Paint>, stroke: Option<(Paint, StrokeStyle)>, opacity: f32 },
+    Path { path: BezPath, fill: Option<Paint>, stroke: Option<Box<(Paint, StrokeStyle)>>, opacity: f32 },
     Group(Vec<Art>, f32),
 }
 
@@ -192,7 +192,7 @@ fn convert(nodes: &[SvgNode], parent: Affine, notes: &mut Notes, out: &mut Vec<A
                 {
                     notes.mixed_opacity += 1;
                 }
-                out.push(Art::Path { path: bezpath(&path.segments, to_pt), fill, stroke, opacity: 1.0 });
+                out.push(Art::Path { path: bezpath(&path.segments, to_pt), fill, stroke: stroke.map(Box::new), opacity: 1.0 });
             }
             SvgNode::Group { children, opacity, transform, .. } => {
                 let mut items = Vec::new();
@@ -256,7 +256,7 @@ fn build(d: &mut designcraft_doc::Document, known: &mut Known, art: Vec<Art>, la
                 let line = data.subpaths.len() == 1 && anchors == 2 && data.subpaths.iter().all(|s| !s.closed && s.anchors.iter().all(straight));
                 // The object's opacity: its own times the paint's. Items have no separate fill and
                 // stroke opacity, so a path with both takes the fill's (`Notes::mixed_opacity`).
-                let paint = fill.as_ref().map(|f| f.opacity).or(stroke.as_ref().map(|(c, _)| c.opacity)).unwrap_or(1.0);
+                let paint = fill.as_ref().map(|f| f.opacity).or(stroke.as_ref().map(|s| s.0.opacity)).unwrap_or(1.0);
                 let mut it = Item::new(ItemId(d.alloc()), layer, if line { Shape::GraphicLine } else { Shape::Path }, data);
                 let bb = it.bounds();
                 let box_aspect = if bb.width() > 1e-9 { bb.height() / bb.width() } else { 0.0 };
@@ -267,7 +267,7 @@ fn build(d: &mut designcraft_doc::Document, known: &mut Known, art: Vec<Art>, la
                     }
                     None => Fill::none(),
                 };
-                it.stroke = match stroke {
+                it.stroke = match stroke.map(|s| *s) {
                     Some((c, s)) => {
                         let (swatch, vector) = paint_swatch(d, known, &c, shift, box_aspect);
                         Stroke {

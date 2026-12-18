@@ -103,7 +103,7 @@ pub(super) fn table_out(w: &mut Writer, host: StoryId, table: &Table) -> (co::Ta
                 if (s == 0 || s == 1) && strokes.iter().any(|o| !same_look(o.stroke, first)) {
                     *lost = true;
                 }
-                let length = if s % 2 == 0 { xs[pc + cs] - xs[pc] } else { ys[r + rs] - ys[r] };
+                let length = if s.is_multiple_of(2) { xs[pc + cs] - xs[pc] } else { ys[r + rs] - ys[r] };
                 border_out(w, first, length, lost)
             };
             let top = side(0, &mut lost);

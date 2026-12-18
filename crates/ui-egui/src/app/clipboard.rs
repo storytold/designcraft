@@ -351,7 +351,8 @@ impl DesignApp {
     }
 
     /// Wait for the copy's formats and write them (tests).
-    #[cfg(all(test, not(target_arch = "wasm32")))]
+    #[cfg(test)]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn finish_copy(&mut self) {
         if let Some(copying) = self.copying.take()
             && let Ok(formats) = copying.made.recv()
@@ -446,7 +447,8 @@ impl DesignApp {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests {
     use designcraft_doc::ItemId;
     use serde_json::json;

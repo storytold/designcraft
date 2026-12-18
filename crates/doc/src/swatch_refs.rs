@@ -410,7 +410,7 @@ impl Document {
 
     /// The adoption for pasted `items` and text `slice`; true when a hidden swatch came in under a
     /// new name and `items` changed.
-    fn adopt_names(&mut self, src: &Document, items: &mut [Item], mut slice: Option<&mut Story>) -> bool {
+    fn adopt_names(&mut self, src: &Document, items: &mut [Item], slice: Option<&mut Story>) -> bool {
         let used = RefCell::new(BTreeSet::new());
         let collect = |v: &mut String| {
             used.borrow_mut().insert(v.clone());
@@ -501,7 +501,7 @@ impl Document {
             for it in items.iter_mut() {
                 r.item(it, 0);
             }
-            if let Some(st) = slice.as_deref_mut() {
+            if let Some(st) = slice {
                 st.for_each_text_mut(&mut |t| r.story(t));
                 for e in &mut st.endnotes {
                     Arc::make_mut(e).text.for_each_text_mut(&mut |t| r.story(t));
