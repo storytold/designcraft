@@ -1,7 +1,21 @@
 use super::frames::{item_canvas_xf, selection_color};
 use super::page_decor::dashed;
 use super::render::c32;
-use super::{CanvasLayout, Color32, Content, DesignApp, Document, Overlay, Point, Pos2, Rect, Stroke, StrokeKind, Tokens, Xf, pos2, vec2};
+use super::{
+    CanvasLayout, Color32, Content, DesignApp, Document, Overlay, OverlayRole, Point, Pos2, Rect, Stroke, StrokeKind, Tokens, Xf, pos2, vec2,
+};
+
+/// The colour a tool's preview line or path is drawn in.
+fn overlay_color(role: OverlayRole) -> Color32 {
+    match role {
+        OverlayRole::Selection => Color32::from_rgb(79, 153, 255),
+        OverlayRole::Layer(rgb) => c32(rgb),
+        OverlayRole::ObjectDefault => Color32::from_rgb(43, 155, 255),
+        OverlayRole::StrokeDefault => Color32::from_rgb(60, 120, 220),
+        OverlayRole::Erase => Color32::from_rgb(220, 60, 60),
+        OverlayRole::MarkedText | OverlayRole::GradientAxis => Color32::BLACK,
+    }
+}
 
 pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, xf: &Xf) {
     if let (Some((z, c)), Some(rect)) = (app.power_zoom, app.canvas_rect) {
@@ -36,8 +50,8 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
                 painter.rect_filled(r, 3.0, tok.readout_bg);
                 painter.galley(r.min + vec2(5.0, 3.0), g, tok.readout_text);
             }
-            Overlay::Line { a, b, color, dashed: d } => {
-                let st = Stroke::new(1.0, c32(color));
+            Overlay::Line { a, b, role, dashed: d } => {
+                let st = Stroke::new(1.0, overlay_color(role));
                 if d {
                     dashed(painter, xf.to_screen(a), xf.to_screen(b), st, 3.0, 3.0);
                 } else {
@@ -56,7 +70,7 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
                 painter.rect_filled(r, 3.0, tok.measure_bg);
                 painter.galley(r.min + vec2(5.0, 3.0), g, tok.measure_text);
             }
-            Overlay::Path { path, color, dashed: d } => draw_path_overlay(painter, xf, &path, c32(color), d),
+            Overlay::Path { path, role, dashed: d } => draw_path_overlay(painter, xf, &path, overlay_color(role), d),
             Overlay::ContentGhost(id) => {
                 if let Some(doc) = &doc {
                     draw_content_ghost(painter, xf, doc, &layout, id);

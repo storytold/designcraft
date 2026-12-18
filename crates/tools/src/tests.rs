@@ -550,8 +550,8 @@ fn pencil_draws_a_smooth_path() {
     // While drawing, the stroke so far is shown, in the colour of the layer it goes on.
     let layer = d.layer(cx.layer).unwrap().color;
     match &t.overlays(&cx)[..] {
-        [crate::Overlay::Path { path, color, dashed: false }] => {
-            assert_eq!(*color, layer);
+        [crate::Overlay::Path { path, role, dashed: false }] => {
+            assert_eq!(*role, crate::OverlayRole::Layer(layer));
             assert!(path.elements().len() > 40, "the stroke so far: {} points", path.elements().len());
             assert_eq!(path.elements()[0], designcraft_geom::PathEl::MoveTo(designcraft_geom::Point::new(100.0 + off.x, 100.0 + off.y)));
         }
