@@ -1053,6 +1053,12 @@ impl Asset {
             "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/tiff" | "image/bmp" | "image/vnd.adobe.photoshop"
         )
     }
+
+    /// A placed graphic whose preview is drawn as pixels (a raster image, SVG, PDF or EPS),
+    /// as opposed to media (video/audio) or an unrecognised blob.
+    pub fn is_graphic(&self) -> bool {
+        self.is_raster() || matches!(self.mime.as_str(), "image/svg+xml" | "application/pdf" | "application/postscript")
+    }
 }
 
 fn is_zero(v: &u32) -> bool {

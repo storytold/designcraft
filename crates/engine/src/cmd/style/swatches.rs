@@ -830,6 +830,105 @@ mod sample_color_tests {
         assert_eq!(it.stroke.swatch, r["swatch"].as_str().unwrap(), "{r}");
         assert!(it.fill.is_none(), "the fill stays empty");
     }
+
+    #[test]
+    fn the_eyedropper_samples_a_placed_svg_and_falls_back_on_transparent_areas() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect x="0" y="0" width="100" height="100" fill="#ff0000"/></svg>"##;
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let svg_id = s
+            .execute("file.place", &json!({"base64": crate::cmd::file::base64_encode(svg), "name": "mark.svg", "x": 72, "y": 72, "width": 144}))
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [svg_id]})).unwrap();
+        let target = s.execute("frame.create", &json!({"rect": [300, 300, 400, 400]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [target]})).unwrap();
+        s.set_tool("eyedropper");
+        // Click the red left half of the SVG through the Eyedropper tool.
+        let red_pt = s.layout().to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(100.0, 100.0));
+        s.pointer(&designcraft_tools::PointerEvent::new(designcraft_tools::PointerKind::Down, red_pt.x, red_pt.y), crate::ViewInfo::at_zoom(1.0))
+            .unwrap();
+        let fill = s.doc().unwrap().doc.item(ItemId(target)).unwrap().fill.swatch.clone();
+        let [r, g, b, _] = swatch_color(&s, &fill).to_rgba8(1.0);
+        assert!(r > g.saturating_add(150) && r > b.saturating_add(150), "sampled red from SVG, got [{r}, {g}, {b}]");
+        // Transparent right half: without matchFrom it errors, and via the tool it matches the frame's fill.
+        assert!(s.execute("color.sample", &json!({"at": [180, 100]})).is_err());
+        let clear_pt = s.layout().to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(180.0, 100.0));
+        s.pointer(&designcraft_tools::PointerEvent::new(designcraft_tools::PointerKind::Down, clear_pt.x, clear_pt.y), crate::ViewInfo::at_zoom(1.0))
+            .unwrap();
+        assert_eq!(s.doc().unwrap().doc.item(ItemId(target)).unwrap().fill.swatch, "[Black]");
+    }
+
+    #[test]
+    fn the_eyedropper_samples_a_placed_pdf_including_cropped_pages() {
+        // Build a clean-room 200×200 PDF: red top-left, blue top-right, empty bottom half.
+        let mut src = Session::new();
+        src.execute("file.new", &json!({"width": 200, "height": 200, "facingPages": false})).unwrap();
+        let left = src.execute("frame.create", &json!({"rect": [0, 0, 100, 100], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        src.execute("object.color", &json!({"ids": [left], "color": "#ff0000"})).unwrap();
+        src.execute("object.stroke", &json!({"ids": [left], "swatch": "[None]"})).unwrap();
+        let right = src.execute("frame.create", &json!({"rect": [100, 0, 200, 100], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        src.execute("object.color", &json!({"ids": [right], "color": "#0000ff"})).unwrap();
+        src.execute("object.stroke", &json!({"ids": [right], "swatch": "[None]"})).unwrap();
+        let pdf = designcraft_pdf::export_pdf(&src.doc().unwrap().doc, &src.cache, &Default::default()).unwrap();
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 400, "height": 400, "facingPages": false})).unwrap();
+        let pdf_id = s
+            .execute("file.place", &json!({"base64": crate::cmd::file::base64_encode(&pdf), "name": "art.pdf", "x": 50, "y": 50, "width": 200}))
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [pdf_id]})).unwrap();
+        let target = s.execute("frame.create", &json!({"rect": [280, 280, 360, 360]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [target]})).unwrap();
+        s.set_tool("eyedropper");
+
+        let click = |s: &mut Session, x: f64, y: f64| {
+            let pt = s.layout().to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+            s.pointer(&designcraft_tools::PointerEvent::new(designcraft_tools::PointerKind::Down, pt.x, pt.y), crate::ViewInfo::at_zoom(1.0))
+                .unwrap();
+        };
+        // Top-left red quadrant -> red.
+        click(&mut s, 100.0, 100.0);
+        let [r, g, b, _] = swatch_color(&s, &s.doc().unwrap().doc.item(ItemId(target)).unwrap().fill.swatch).to_rgba8(1.0);
+        assert!(r > g.saturating_add(150) && r > b.saturating_add(150), "red from PDF, got [{r}, {g}, {b}]");
+        // Top-right blue quadrant -> blue.
+        click(&mut s, 200.0, 100.0);
+        let [r, g, b, _] = swatch_color(&s, &s.doc().unwrap().doc.item(ItemId(target)).unwrap().fill.swatch).to_rgba8(1.0);
+        assert!(b > r.saturating_add(150) && b > g.saturating_add(150), "blue from PDF, got [{r}, {g}, {b}]");
+        // Empty bottom half -> falls back to frame's [Black] fill.
+        click(&mut s, 150.0, 200.0);
+        assert_eq!(s.doc().unwrap().doc.item(ItemId(target)).unwrap().fill.swatch, "[Black]");
+
+        // Cropped to the top-right blue quadrant: the frame's bottom-centre now shows blue, not empty space.
+        s.edit(|d, _| {
+            let aid = d.item(ItemId(pdf_id)).and_then(|it| it.graphic()).ok_or(crate::EngineError::NoDocument)?.asset;
+            if let Some(asset) = d.assets.get_mut(&aid) {
+                std::sync::Arc::make_mut(asset).pdf_box = Some([0.5, 0.0, 1.0, 0.5]);
+            }
+            Ok(())
+        })
+        .unwrap();
+        click(&mut s, 150.0, 200.0);
+        let [r, g, b, _] = swatch_color(&s, &s.doc().unwrap().doc.item(ItemId(target)).unwrap().fill.swatch).to_rgba8(1.0);
+        assert!(b > r.saturating_add(150) && b > g.saturating_add(150), "blue from cropped PDF, got [{r}, {g}, {b}]");
+    }
+
+    #[test]
+    fn the_eyedropper_samples_a_placed_eps() {
+        let eps = crate::cmd::file::eps_place_tests::tiff_eps();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.place", &json!({"base64": crate::cmd::file::base64_encode(&eps), "name": "logo.eps", "x": 72, "y": 72, "width": 100}))
+            .unwrap();
+        let target = s.execute("frame.create", &json!({"rect": [300, 300, 400, 400]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [target]})).unwrap();
+        let r = s.execute("color.sample", &json!({"at": [100, 90]})).unwrap();
+        let [red, green, blue, _] = Color::from_hex(r["color"].as_str().unwrap()).unwrap().to_rgba8(1.0);
+        assert!(red > green.saturating_add(150) && red > blue.saturating_add(150), "red from EPS preview: {r}");
+    }
 }
 
 #[cfg(test)]

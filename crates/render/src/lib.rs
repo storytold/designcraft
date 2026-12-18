@@ -41,7 +41,7 @@ mod export_image;
 mod pdf_raster;
 mod prepare;
 mod stroke;
-pub use stroke::{StrokeBand, stroke_bands, stroked_path};
+pub use stroke::{StrokeBand, sample_graphic_pixel, stroke_bands, stroked_path};
 mod types;
 
 use color::{PLATE, rect_overlaps, set_fill_paint};

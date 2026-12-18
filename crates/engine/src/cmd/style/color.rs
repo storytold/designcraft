@@ -267,6 +267,10 @@ pub(super) fn sample_color(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(result)
 }
 
+/// One pixel an eighth of a point wide: inside a single image pixel up to 576 ppi, so the colour is
+/// not averaged with its neighbours.
+const SAMPLE_SCALE: f64 = 8.0;
+
 /// The colour the page shows at `at` on spread `sr`, as the canvas draws it over the paper: the
 /// file's pixel changed by what the page does to it (a swatch applied to a greyscale image, its
 /// opacity and effects, text and strokes over it), without the `hidden` objects. Blacks show as
@@ -280,11 +284,8 @@ fn shown_color_at(
     at: designcraft_geom::Point,
     hidden: Vec<designcraft_doc::ItemId>,
 ) -> Option<designcraft_color::Color> {
-    // One pixel an eighth of a point wide: inside a single image pixel up to 576 ppi, so the
-    // colour is not averaged with its neighbours.
-    const SCALE: f64 = 8.0;
     let placed = [designcraft_render::Placed { spread: sr, xf: designcraft_geom::Affine::IDENTITY }];
-    let view = designcraft_geom::Affine::scale(SCALE) * designcraft_geom::Affine::translate((-at.x, -at.y));
+    let view = designcraft_geom::Affine::scale(SAMPLE_SCALE) * designcraft_geom::Affine::translate((-at.x, -at.y));
     let opts = designcraft_render::RenderOptions { paper: true, hidden, rich_black: true, blend_space_view: true, ..Default::default() };
     let img = designcraft_render::Renderer::new().render(d, cache, &placed, (1, 1), view, &opts);
     let [r, g, b, a] = <[u8; 4]>::try_from(img.pixels.get(..4)?).ok()?;
@@ -297,9 +298,10 @@ fn shown_color_at(
     Some(designcraft_color::Color::rgb8(over(r, paper[0]), over(g, paper[1]), over(b, paper[2])))
 }
 
-/// The pixel of the placed raster image at `at` on spread `sr`, as its file has it: the frontmost
-/// visible image whose frame shows that point (locked ones too, as sampling changes nothing).
-/// (image frame, colour); None over no image, a transparent pixel, or a graphic that is not a raster (PDF, EPS).
+/// The pixel of the placed graphic (raster image, SVG, PDF or EPS) at `at` on spread `sr`, as its
+/// preview draws it: the frontmost visible graphic whose frame shows that point (locked ones too,
+/// as sampling changes nothing). `(frame, colour)`; `None` over no graphic, a transparent pixel, or
+/// a non-graphic asset (media, unrecognised blob).
 pub(crate) fn image_color_at(
     d: &designcraft_doc::Document,
     sr: designcraft_doc::SpreadRef,
@@ -346,18 +348,8 @@ fn sample_item(
                 }
             }
             let gp = g.xf.inverse() * inner;
-            let (w, h) = g.size;
-            // Written so that NaN (a degenerate transform) is outside too.
-            if !(w > 0.0 && h > 0.0 && gp.x >= 0.0 && gp.y >= 0.0 && gp.x < w && gp.y < h) {
-                return None;
-            }
-            let asset = d.assets.get(&g.asset).filter(|a| a.is_raster())?;
-            let img = designcraft_images::decode_rgba(&asset.data.load().ok()?)?;
-            let (pw, ph) = img.dimensions();
-            let px = ((gp.x / w * f64::from(pw)) as u32).min(pw.checked_sub(1)?);
-            let py = ((gp.y / h * f64::from(ph)) as u32).min(ph.checked_sub(1)?);
-            let [r, gr, b, a] = img.get_pixel_checked(px, py)?.0;
-            (a > 0).then(|| (it.id, designcraft_color::Color::rgb8(r, gr, b)))
+            let [r, gr, b, _] = designcraft_render::sample_graphic_pixel(d, it, g, xf, gp, SAMPLE_SCALE)?;
+            Some((it.id, designcraft_color::Color::rgb8(r, gr, b)))
         }
         _ => None,
     }
