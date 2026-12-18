@@ -3010,6 +3010,161 @@ fn table_rows_break_across_frames_with_header_repeat() {
     assert!(cs.is_overset());
 }
 
+/// A table set to start on the next odd page, or sent on by an odd page break character before
+/// it, keeps that parity when its first row doesn't fit the frame the start option chose (#4172).
+#[test]
+fn a_table_starting_on_an_odd_page_keeps_its_parity_when_its_first_row_moves_on() {
+    use designcraft_doc::{StartParagraph, story::ODD_PAGE_BREAK};
+    for via_break in [false, true] {
+        // Six single pages; the frame on page 3 is too short for the table's row.
+        let mut d = Document::new(&NewDocument { pages: 6, facing_pages: false, primary_text_frame: false, ..Default::default() });
+        let lid = d.default_layer();
+        let mut frames = Vec::new();
+        let mut sid = None;
+        for page in 0..6 {
+            let (si, pi) = d.page_loc(page).unwrap();
+            let x = d.spreads[si].pages[pi].x;
+            let bottom = if page == 2 { 100.0 } else { 700.0 };
+            let text = if page == 0 { "Intro" } else { "" };
+            let (fid, s) =
+                d.add_text_frame(SpreadRef::Doc(si), Rect::new(x + 72.0, 72.0, x + 400.0, bottom), lid, text, ParaFormat::default()).unwrap();
+            frames.push(fid);
+            sid.get_or_insert(s);
+        }
+        for pair in frames.windows(2) {
+            d.thread(pair[0], pair[1]).unwrap();
+        }
+        let sid = sid.unwrap();
+        let st = d.story_mut(sid).unwrap();
+        let mut table = designcraft_doc::Table::new(77, 1, 1, 0, 0, 180.0);
+        table.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        table.rows[0].height = 100.0;
+        if via_break {
+            let brk = ODD_PAGE_BREAK.to_string();
+            st.insert(st.len(), &brk);
+            st.insert_table(st.len(), table);
+        } else {
+            let at = st.insert_table(st.len(), table);
+            let pi = st.para_at(at);
+            st.paras[pi].para.start_paragraph = Some(StartParagraph::NextOddPage);
+        }
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let case = format!("via break {via_break}");
+        assert!(!cs.is_overset(), "{case}: overset at {:?}", cs.overset_at);
+        let (fi, _) = cs.frames.iter().enumerate().find(|(_, f)| !f.tables.is_empty()).expect("the table is set");
+        let page = d.page_of_item(frames[fi]).expect("the frame's page");
+        assert_eq!(d.page_number(page) % 2, 1, "{case}: the table is on page {}", page + 1);
+        assert_eq!(page + 1, 5, "{case}: the short page 3 is passed over to page 5");
+    }
+}
+
+/// An odd page break before a table with Next Even Page puts the table on page 4. When the first
+/// frame on page 4 is too short, a fitting second frame on page 4 is used, not skipped.
+#[test]
+fn a_table_with_odd_break_and_even_start_uses_a_fitting_frame_on_page_4() {
+    use designcraft_doc::{StartParagraph, story::ODD_PAGE_BREAK};
+    let mut d = Document::new(&NewDocument { pages: 4, facing_pages: false, primary_text_frame: false, ..Default::default() });
+    let lid = d.default_layer();
+    let mut frames = Vec::new();
+    let mut sid = None;
+    for page in 0..4 {
+        let (si, pi) = d.page_loc(page).unwrap();
+        let x = d.spreads[si].pages[pi].x;
+        let rects: Vec<Rect> = if page == 3 {
+            vec![Rect::new(x + 72.0, 72.0, x + 400.0, 150.0), Rect::new(x + 72.0, 200.0, x + 400.0, 700.0)]
+        } else {
+            vec![Rect::new(x + 72.0, 72.0, x + 400.0, 700.0)]
+        };
+        for rect in rects {
+            let text = if page == 0 && frames.is_empty() { "Intro" } else { "" };
+            let (fid, s) = d.add_text_frame(SpreadRef::Doc(si), rect, lid, text, ParaFormat::default()).unwrap();
+            frames.push(fid);
+            sid.get_or_insert(s);
+        }
+    }
+    for pair in frames.windows(2) {
+        d.thread(pair[0], pair[1]).unwrap();
+    }
+    let sid = sid.unwrap();
+    let st = d.story_mut(sid).unwrap();
+    let mut table = designcraft_doc::Table::new(77, 1, 1, 0, 0, 180.0);
+    table.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+    table.rows[0].height = 100.0;
+    let brk = ODD_PAGE_BREAK.to_string();
+    st.insert(st.len(), &brk);
+    let at = st.insert_table(st.len(), table);
+    let pi = st.para_at(at);
+    st.paras[pi].para.start_paragraph = Some(StartParagraph::NextEvenPage);
+    d.check().unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let (fi, _) = cs.frames.iter().enumerate().find(|(_, f)| !f.tables.is_empty()).expect("the table is set");
+    assert_eq!(fi, 4, "the table is set in the second frame on page 4");
+    let page = d.page_of_item(frames[fi]).expect("the frame's page");
+    assert_eq!(page + 1, 4, "the table is on page {}", page + 1);
+}
+
+/// A centered table that moves into a narrower frame is centered in that frame.
+#[test]
+fn a_centered_table_uses_the_destination_frame_width_after_it_moves_on() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 100.0), lid, "Intro", ParaFormat::default()).unwrap();
+    let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 200.0, 200.0, 700.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(f1, f2).unwrap();
+    let mut table = designcraft_doc::Table::new(77, 1, 1, 0, 0, 100.0);
+    table.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+    table.rows[0].height = 100.0;
+    let st = d.story_mut(sid).unwrap();
+    let at = st.insert_table(st.len(), table);
+    let pi = st.para_at(at);
+    st.paras[pi].para.align = Some(Align::Center);
+    d.check().unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let tf = cs.frames.iter().find_map(|f| f.tables.first()).expect("the table is set");
+    assert!((tf.rect.x0 - 50.0).abs() < 1e-6, "centered in the 200-point frame, x0 is {}", tf.rect.x0);
+}
+
+/// An odd page break before the table and an odd page start on the table itself both land on
+/// page 3: the second option sees the top of page 3 and leaves the table there.
+#[test]
+fn a_table_past_an_odd_page_break_with_odd_page_start_stays_on_page_3() {
+    use designcraft_doc::{StartParagraph, story::ODD_PAGE_BREAK};
+    let mut d = Document::new(&NewDocument { pages: 6, facing_pages: false, primary_text_frame: false, ..Default::default() });
+    let lid = d.default_layer();
+    let mut frames = Vec::new();
+    let mut sid = None;
+    for page in 0..6 {
+        let (si, pi) = d.page_loc(page).unwrap();
+        let x = d.spreads[si].pages[pi].x;
+        let text = if page == 0 { "Intro" } else { "" };
+        let (fid, s) = d.add_text_frame(SpreadRef::Doc(si), Rect::new(x + 72.0, 72.0, x + 400.0, 700.0), lid, text, ParaFormat::default()).unwrap();
+        frames.push(fid);
+        sid.get_or_insert(s);
+    }
+    for pair in frames.windows(2) {
+        d.thread(pair[0], pair[1]).unwrap();
+    }
+    let sid = sid.unwrap();
+    let st = d.story_mut(sid).unwrap();
+    let mut table = designcraft_doc::Table::new(77, 1, 1, 0, 0, 180.0);
+    table.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+    table.rows[0].height = 100.0;
+    let brk = ODD_PAGE_BREAK.to_string();
+    st.insert(st.len(), &brk);
+    let at = st.insert_table(st.len(), table);
+    let pi = st.para_at(at);
+    st.paras[pi].para.start_paragraph = Some(StartParagraph::NextOddPage);
+    d.check().unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let (fi, _) = cs.frames.iter().enumerate().find(|(_, f)| !f.tables.is_empty()).expect("the table is set");
+    let page = d.page_of_item(frames[fi]).expect("the frame's page");
+    assert_eq!(page + 1, 3, "the table is on page {}", page + 1);
+}
+
 #[test]
 fn table_cells_hit_test_and_place_carets() {
     let (d, sid, _) = table_doc(Rect::new(0.0, 0.0, 300.0, 1000.0), filled(2, 3, 0, 300.0));

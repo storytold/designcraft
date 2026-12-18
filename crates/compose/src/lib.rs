@@ -2057,7 +2057,7 @@ struct TableParagraphInput<'a> {
     paragraph: usize,
     range_start: usize,
     props: &'a designcraft_doc::ParaProps,
-    start: StartParagraph,
+    after_break: Option<StartParagraph>,
     frames: &'a [FrameSpec],
     columns: &'a [Vec<Rect>],
     cursor: &'a mut Cursor,
@@ -2094,7 +2094,7 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
         paragraph,
         range_start,
         props,
-        start,
+        after_break,
         frames,
         columns,
         cursor,
@@ -2118,14 +2118,22 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
     if force_col.get(paragraph).copied().unwrap_or(false) {
         if cursor.can_next_sub() { cursor.next_sub() } else { cursor.next_column(columns) }
     }
-    if cursor.last_baseline.is_some() {
-        cursor.start(start, columns, frames, doc);
-    } else {
-        cursor.start_at_top(start, frames, doc);
+    // The break character before the table and the table paragraph's own start option, as for a paragraph.
+    let starts: Vec<StartParagraph> = after_break.into_iter().chain([props.start_paragraph]).collect();
+    let mut retry_start = None;
+    for &start in &starts {
+        if matches!(start, StartParagraph::NextOddPage | StartParagraph::NextEvenPage) {
+            retry_start = Some(start);
+        }
+        if cursor.last_baseline.is_some() {
+            cursor.start(start, columns, frames, doc);
+        } else {
+            cursor.start_at_top(start, frames, doc);
+        }
     }
     let at_top = cursor.last_baseline.is_none();
     let start_at = (cursor.fi, cursor.col);
-    if !table::place_table(doc, table, anchor, paragraph, props, frames, columns, cursor, out, notes, opts) {
+    if !table::place_table(doc, table, anchor, paragraph, props, frames, columns, cursor, out, notes, opts, retry_start) {
         if let Some(j) = trial_failed(trial, limits, *balance_runs < balance_budget) {
             *balance_runs += 1;
             rewind(j, snaps, note_snaps, notes, out, cursor, list_counter, force_col, line_cap, no_hyph);
@@ -4124,7 +4132,6 @@ fn compose_run(
         // Deleted paragraphs in between don't count, nor does a deleted or hidden break.
         let after_break = previous_visible_break(doc, story, &para_ranges, &deleted, pi);
         if let Some(t) = story.para_table(pi) {
-            let start = after_break.unwrap_or(pp.start_paragraph);
             let anchor = prange.start + story.text[prange.clone()].find(story::TABLE_ANCHOR).unwrap_or(0);
             match place_table_paragraph(TableParagraphInput {
                 doc,
@@ -4133,7 +4140,7 @@ fn compose_run(
                 paragraph: pi,
                 range_start: prange.start,
                 props: &pp,
-                start,
+                after_break,
                 frames,
                 columns: &cols,
                 cursor: &mut cur,
@@ -5440,7 +5447,7 @@ impl Cursor {
     /// A start option for a paragraph at the top of a frame: there is nothing to break away from,
     /// but an odd or even page start still has to land on a page of that parity, so a paragraph
     /// at the top of an even page that asks for the next odd page moves on (and vice versa).
-    fn start_at_top(&mut self, start: StartParagraph, frames: &[FrameSpec], doc: &Document) {
+    pub(crate) fn start_at_top(&mut self, start: StartParagraph, frames: &[FrameSpec], doc: &Document) {
         let want_odd = match start {
             StartParagraph::NextOddPage => true,
             StartParagraph::NextEvenPage => false,
