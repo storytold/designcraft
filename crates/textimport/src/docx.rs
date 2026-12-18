@@ -668,9 +668,22 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
                 }
             }
         }
-        for fmt in &mut st.paras[first_para + 1..] {
-            fmt.para.list_type = Some(ListType::None);
-            fmt.para.first_line_indent = Some(0.0);
+        // Clear the list attributes only on paragraphs that follow a break character. A bare
+        // newline in an object's text starts a paragraph that keeps the copied list format, as
+        // before this change.
+        let tail = &st.text[para_at..];
+        let mut para = first_para.saturating_add(1);
+        for (i, c) in tail.char_indices() {
+            if c == '\n' {
+                if i > 0
+                    && tail[..i].chars().next_back().is_some_and(designcraft_doc::is_break_char)
+                    && let Some(fmt) = st.paras.get_mut(para)
+                {
+                    fmt.para.list_type = Some(ListType::None);
+                    fmt.para.first_line_indent = Some(0.0);
+                }
+                para = para.saturating_add(1);
+            }
         }
     }
     if st.len() == para_at {

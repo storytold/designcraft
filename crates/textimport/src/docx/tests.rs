@@ -52,6 +52,33 @@ fn many_paragraphs_import() {
     imported.story.check().unwrap();
 }
 
+/// A bare newline in an object's text starts a list paragraph that keeps the copied list
+/// format; only breaks clear the list attributes (#1588).
+#[test]
+fn a_bare_newline_in_object_text_keeps_the_list_format() {
+    use craft_wordmodel::para::InlineObject;
+    let numbering = format!(
+        r#"<w:numbering {W}>
+              <w:abstractNum w:abstractNumId="991"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>
+                <w:pPr><w:ind w:left="480" w:hanging="480"/></w:pPr></w:lvl></w:abstractNum>
+              <w:num w:numId="1"><w:abstractNumId w:val="991"/></w:num>
+            </w:numbering>"#
+    );
+    let document = format!(
+        r#"<w:document {W}><w:body><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p></w:body></w:document>"#
+    );
+    let mut doc = craft_docx::read(&docx_parts(&[("word/document.xml", &document), ("word/numbering.xml", &numbering)])).unwrap();
+    let Some(Block::Para(p)) = doc.body.first_mut().map(std::sync::Arc::make_mut) else { panic!("the body has its paragraph") };
+    let end = p.text.len();
+    let props = Default::default();
+    p.insert_object(end, InlineObject::Opaque { format: "test".into(), xml: String::new(), text: "a\nb".into() }, &props).unwrap();
+    let st = import_document(&doc).story;
+    st.check().unwrap();
+    assert_eq!(st.paras.len(), 2);
+    assert_eq!(st.paras[0].para.list_type, Some(ListType::Numbers));
+    assert_eq!(st.paras[1].para.list_type, Some(ListType::Numbers), "a bare newline keeps the list format");
+}
+
 /// A list item with many page breaks ends a paragraph at each break (#1588).
 #[test]
 fn a_list_item_with_many_page_breaks_imports_all_paragraphs() {
