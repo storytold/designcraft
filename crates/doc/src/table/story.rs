@@ -18,6 +18,8 @@ pub(super) fn append_story(s: &mut Story, other: &Story) {
     for (k, p) in other.paras.iter().enumerate() {
         if let Some(dst) = s.paras.get_mut(first_new + k) {
             *dst = p.clone();
+            // other.tables is not copied, so a table reference must not survive the merge.
+            dst.table = None;
         }
     }
 }

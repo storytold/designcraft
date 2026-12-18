@@ -275,6 +275,16 @@ mod split_tests {
     }
 
     #[test]
+    fn merging_a_cell_that_holds_a_table_drops_its_stale_table_reference() {
+        let mut t = Table::new(1, 1, 2, 0, 0, 100.0);
+        t.cell_mut(0, 0).unwrap().text.insert(0, "owner");
+        t.cell_mut(0, 1).unwrap().text.insert_table(0, Table::new(2, 1, 1, 0, 0, 50.0));
+        t.merge(CellRange::new(0, 0, 0, 1)).unwrap();
+        t.check().unwrap();
+        assert!(t.cell(0, 0).unwrap().text.paras.iter().all(|p| p.table.is_none()));
+    }
+
+    #[test]
     fn split_range_keeps_original_merged_cut_when_neighbor_tracks_are_refined() {
         for horizontal in [true, false] {
             let mut t = Table::new(1, 4, 4, 0, 0, 280.0);
