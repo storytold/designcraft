@@ -430,10 +430,11 @@ pub fn level_look(level: Brightness) -> &'static Look {
 // ---------------------------------------------------------------------------------------------------------------
 // The suite
 
-/// DesignCraft's app id, its entry in the suite's selection.
+/// DesignCraft's app id, its entry in the suite's selection: the suite's own list of its apps names it, parsed.
 pub fn designcraft() -> AppId {
-    // A constant in the id's alphabet: it always parses.
-    AppId::parse(APP_ID).expect("`designcraft` is a valid app id")
+    let mut apps = craft_theme::suite_apps();
+    let at = apps.iter().position(|(id, _)| id.as_str() == APP_ID).unwrap_or_default();
+    apps.swap_remove(at).0
 }
 
 /// The suite's selection as DesignCraft follows it, and the look it shows now.
@@ -1016,6 +1017,11 @@ mod tests {
         }
         assert_eq!(app.appearance.look().theme, id);
         assert_one_path(&mut app, "library theme");
+    }
+
+    #[test]
+    fn the_suite_knows_designcraft_by_its_app_id() {
+        assert_eq!(designcraft().as_str(), APP_ID);
     }
 
     #[test]
