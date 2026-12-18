@@ -169,6 +169,8 @@ pub struct LoadedTextLink {
 /// insertion point to fill).
 #[derive(Clone, Debug)]
 pub struct LoadedText {
+    /// Owning `DocState::uid` at load time so deferred text cannot commit to a different document.
+    pub doc_uid: u64,
     pub name: String,
     pub imported: designcraft_textimport::Imported,
     pub style_conflicts: String,
@@ -851,14 +853,22 @@ impl Session {
             recovery::discard_document(self, i, recovery_dir.as_deref());
         }
         if i < self.docs.len() {
-            // A background document's closing leaves the active document's place cursor alone.
-            if self.active == Some(i) {
-                self.unload_place_cursor();
-            }
+            let active_uid = self.active().map(|d| d.uid);
             self.reset_find_scope();
             let removed = self.docs.remove(i);
             self.guard_save_removed_history(removed.uid, removed.history);
-            self.active = if self.docs.is_empty() { None } else { Some(i.min(self.docs.len() - 1)) };
+            self.active = match self.active {
+                _ if self.docs.is_empty() => None,
+                Some(a) if a == i => Some(i.min(self.docs.len() - 1)),
+                Some(a) if a > i => Some(a - 1),
+                Some(a) => Some(a),
+                None => Some(i.min(self.docs.len() - 1)),
+            };
+            // A background close that keeps the active document leaves its place cursor alone; any
+            // active-document change unloads the cursor so pending items never leak across documents.
+            if self.active().map(|d| d.uid) != active_uid {
+                self.unload_place_cursor();
+            }
             self.sync_tool_doc();
             if self.docs.is_empty() {
                 // Retire this document generation's cache. In-flight render jobs may still

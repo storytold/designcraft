@@ -46,18 +46,19 @@ impl Conflict {
 /// Map imported style names (`styleMap`) and resolve name clashes in the import before it lands.
 /// Paragraph and character mappings are each validated against their own destination namespace so a
 /// deleted style in one namespace cannot fall through to a same-named style in the other.
-/// Returns the active mappings with the names Auto Rename chose.
+/// Returns `(para_map, char_map)` with the active mappings and the names Auto Rename chose.
 fn map_styles(
     d: &Document,
     imp: &mut designcraft_textimport::Imported,
-    map: &std::collections::HashMap<String, String>,
+    para_in: &std::collections::HashMap<String, String>,
+    char_in: &std::collections::HashMap<String, String>,
     conflict: Conflict,
-) -> std::collections::HashMap<String, String> {
+) -> (std::collections::HashMap<String, String>, std::collections::HashMap<String, String>) {
     let st = &d.styles;
     let para_map: std::collections::HashMap<String, String> =
-        map.iter().filter(|(_, to)| st.para(to).is_some()).map(|(k, v)| (k.clone(), v.clone())).collect();
+        para_in.iter().filter(|(_, to)| st.para(to).is_some()).map(|(k, v)| (k.clone(), v.clone())).collect();
     let char_map: std::collections::HashMap<String, String> =
-        map.iter().filter(|(_, to)| st.char_style(to).is_some()).map(|(k, v)| (k.clone(), v.clone())).collect();
+        char_in.iter().filter(|(_, to)| st.char_style(to).is_some()).map(|(k, v)| (k.clone(), v.clone())).collect();
     let mut para_rename = para_map.clone();
     let mut char_rename = char_map.clone();
     if conflict == Conflict::AutoRename {
@@ -73,7 +74,7 @@ fn map_styles(
         }
     }
     if para_rename.is_empty() && char_rename.is_empty() {
-        return std::collections::HashMap::new();
+        return (std::collections::HashMap::new(), std::collections::HashMap::new());
     }
     let mut para_names: std::collections::HashSet<String> = imp.para_styles.iter().map(|s| s.name.clone()).collect();
     let mut char_names: std::collections::HashSet<String> = imp.char_styles.iter().map(|s| s.name.clone()).collect();
@@ -114,18 +115,9 @@ fn map_styles(
             }
         });
     });
-    let mut kept = std::collections::HashMap::new();
-    for (k, v) in para_rename {
-        if para_names.contains(&k) || !char_names.contains(&k) {
-            kept.insert(k, v);
-        }
-    }
-    for (k, v) in char_rename {
-        if char_names.contains(&k) || !para_names.contains(&k) {
-            kept.insert(k, v);
-        }
-    }
-    kept
+    let para_out = para_rename.into_iter().filter(|(k, _)| para_names.contains(k) || !char_names.contains(k)).collect();
+    let char_out = char_rename.into_iter().filter(|(k, _)| char_names.contains(k) || !para_names.contains(k)).collect();
+    (para_out, char_out)
 }
 
 fn add_styles(d: &mut Document, imp: &designcraft_textimport::Imported, conflict: Conflict) {
@@ -188,7 +180,7 @@ fn text_link(
     path: &str,
     bytes: &[u8],
     before: Option<designcraft_doc::Fingerprint>,
-    map: std::collections::HashMap<String, String>,
+    (para_map, char_map): (std::collections::HashMap<String, String>, std::collections::HashMap<String, String>),
     conflict: Conflict,
     remove: bool,
     story: &Story,
@@ -198,7 +190,8 @@ fn text_link(
         size: bytes.len() as u64,
         hash: super::links::fnv_hex(bytes),
         mtime: before.filter(|f| f.size == bytes.len() as u64 && super::links::settled(f)).map_or(0, |f| f.mtime),
-        style_map: map.into_iter().collect(),
+        style_map: para_map.into_iter().collect(),
+        char_style_map: Some(char_map.into_iter().collect()),
         style_conflicts: conflict.name().into(),
         remove_styles: remove,
         story_hash: super::links::story_hash(story),
@@ -224,12 +217,13 @@ pub(crate) fn reimport(
         imp.char_styles.clear();
     }
     let conflict = Conflict::parse(&link.style_conflicts, "links.update")?;
-    let map: std::collections::HashMap<String, String> = link.style_map.into_iter().collect();
-    let map = map_styles(d, &mut imp, &map, conflict);
+    let para_in: std::collections::HashMap<String, String> = link.style_map.into_iter().collect();
+    let char_in: std::collections::HashMap<String, String> = link.char_style_map.map(|m| m.into_iter().collect()).unwrap_or_else(|| para_in.clone());
+    let maps = map_styles(d, &mut imp, &para_in, &char_in, conflict);
     add_styles(d, &imp, conflict);
     let story = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
     fill(story, &imp.story);
-    story.file_link = Some(text_link(path, bytes, before, map, conflict, link.remove_styles, story));
+    story.file_link = Some(text_link(path, bytes, before, maps, conflict, link.remove_styles, story));
     Ok(imp.warnings)
 }
 
@@ -616,9 +610,11 @@ pub(crate) fn prepare_loaded_text(
     if too_large {
         warnings.push("not linked: the file is too large to keep linked".into());
     }
+    let doc_uid = s.doc()?.uid;
     let preview = loaded_text_preview(name, &imp.story);
     Ok((
         crate::LoadedText {
+            doc_uid,
             name: name.to_string(),
             imported: imp,
             style_conflicts: conflict.name().into(),
@@ -684,7 +680,7 @@ pub(crate) fn drop_loaded_text(
         TextTarget::NewFrame { spread, layer, rect } => d.add_text_frame(spread, rect, layer, "", ParaFormat::default())?.0,
     };
     let mut imp = text.imported.clone();
-    let map = map_styles(d, &mut imp, &text.style_map, conflict);
+    let (para_map, char_map) = map_styles(d, &mut imp, &text.style_map, &text.style_map, conflict);
     add_styles(d, &imp, conflict);
     // Empty frames become text frames.
     let sid = match d.item(fid).map(|i| i.content.clone()) {
@@ -710,7 +706,8 @@ pub(crate) fn drop_loaded_text(
         size: link.size,
         hash: link.hash.clone(),
         mtime: link.mtime,
-        style_map: map.into_iter().collect(),
+        style_map: para_map.into_iter().collect(),
+        char_style_map: Some(char_map.into_iter().collect()),
         style_conflicts: conflict.name().into(),
         remove_styles: text.remove_styles,
         story_hash: super::links::story_hash(story),
@@ -758,7 +755,7 @@ pub(super) fn place_text(
         if let Some(t) = caret {
             let mut imp = loaded.imported;
             let conflict = Conflict::parse(&loaded.style_conflicts, "file.place")?;
-            let _ = map_styles(d, &mut imp, &loaded.style_map, conflict);
+            let _ = map_styles(d, &mut imp, &loaded.style_map, &loaded.style_map, conflict);
             add_styles(d, &imp, conflict);
             // Into the text at the insertion point (replacing the selection).
             let story = d.story_mut(t.story).ok_or(designcraft_doc::DocError::NoStory(t.story))?;

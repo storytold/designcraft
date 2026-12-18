@@ -814,3 +814,88 @@ fn place_text_drop_drops_deleted_style_map_destination_and_keeps_valid_ones() {
     let copy_pos = st.text.find("Copy").unwrap();
     assert_eq!(st.format_after(copy_pos).style, "Tag");
 }
+
+#[test]
+fn place_text_linked_auto_rename_keeps_separate_para_and_char_choices_on_update() {
+    let dir = std::env::temp_dir().join(format!("dc-place-text-link-ns-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("shared.docx");
+
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let styles = format!(
+        r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="SharedP"><w:name w:val="Shared"/></w:style>
+        <w:style w:type="character" w:styleId="SharedC"><w:name w:val="Shared"/></w:style></w:styles>"#
+    );
+    let make_docx = |body: &str| {
+        let doc = format!(
+            r#"<w:document {W}><w:body><w:p><w:pPr><w:pStyle w:val="SharedP"/></w:pPr><w:r><w:rPr><w:rStyle w:val="SharedC"/></w:rPr><w:t>{body}</w:t></w:r></w:p></w:body></w:document>"#
+        );
+        super::word_package(&doc, &styles)
+    };
+    std::fs::write(&path, make_docx("First draft")).unwrap();
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"preset": "Letter"})).unwrap();
+    // Pre-populate paragraph Shared and Shared_wrd_1 plus character Shared so Auto Rename picks
+    // Shared_wrd_2 for the paragraph style and Shared_wrd_1 for the character style.
+    s.execute("style.paragraph.create", &json!({"name": "Shared"})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Shared_wrd_1"})).unwrap();
+    s.execute("style.character.create", &json!({"name": "Shared"})).unwrap();
+
+    s.execute(
+        "file.place",
+        &json!({
+            "path": path.to_string_lossy(),
+            "loadCursor": true,
+            "link": true,
+            "styleConflicts": "autoRename"
+        }),
+    )
+    .unwrap();
+    let drop_res = s.execute("place.drop", &json!({"rect": [36, 36, 260, 200]})).unwrap();
+    let sid = StoryId(drop_res["story"].as_u64().unwrap());
+    let placed = s.doc().unwrap().doc.story(sid).unwrap();
+    assert_eq!(placed.paras[0].style, "Shared_wrd_2");
+    assert_eq!(placed.format_after(0).style, "Shared_wrd_1");
+
+    // Updating the link must preserve both namespace-specific Auto Rename choices.
+    std::fs::write(&path, make_docx("Second draft")).unwrap();
+    s.execute("links.update", &json!({})).unwrap();
+    let updated = s.doc().unwrap().doc.story(sid).unwrap();
+    assert_eq!(updated.text, "Second draft");
+    assert_eq!(updated.paras[0].style, "Shared_wrd_2", "paragraph style stays on its own Auto Rename choice");
+    assert_eq!(updated.format_after(0).style, "Shared_wrd_1", "character style stays on its own Auto Rename choice");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn place_text_cursor_tracks_document_owner_across_background_close() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.new", &json!({})).unwrap();
+    let doc2_uid = s.doc().unwrap().uid;
+    let b64 = crate::cmd::base64_encode(b"Doc 2 text");
+    s.execute("file.place", &json!({"base64": b64, "name": "doc2.txt", "loadCursor": true})).unwrap();
+
+    // Closing a background tab preserves doc2 as active and keeps its loaded text cursor usable.
+    s.close_document(0);
+    assert_eq!(s.doc().unwrap().uid, doc2_uid, "closing a background tab keeps the active document");
+    assert!(s.loaded.is_some());
+    let res = s.execute("place.drop", &json!({"rect": [36, 36, 200, 120]})).unwrap();
+    let sid = StoryId(res["story"].as_u64().unwrap());
+    assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "Doc 2 text");
+
+    // Even if a LoadedText with another document's uid is present, placement refuses and unloads it.
+    s.execute("file.place", &json!({"base64": b64, "name": "stale.txt", "loadCursor": true})).unwrap();
+    if let Some(crate::LoadedPlace::Text(lt)) = s.loaded.as_mut() {
+        lt.doc_uid = doc2_uid.wrapping_add(999);
+    }
+    let items_before = s.doc().unwrap().doc.spreads[0].items.len();
+    assert!(s.execute("place.drop", &json!({"rect": [36, 150, 200, 240]})).is_err());
+    assert!(s.loaded.is_none());
+    assert_eq!(s.tool_id(), "selection");
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), items_before);
+}

@@ -424,12 +424,9 @@ pub(super) fn place_load(s: &mut Session, p: &Value) -> Result<Value> {
         if designcraft_textimport::is_text_file(&source.name) {
             let link_path = source.file_link().map(|(path, _)| path.to_string());
             let before = source.file_link().and_then(|(_, before)| before);
-            let mut merged = p.as_object().cloned().unwrap_or_default();
-            if let Some(obj) = entry.as_object() {
-                merged.extend(obj.clone());
-            }
+            let options = merge_text_options(p, entry);
             let (loaded_text, item_warnings) =
-                crate::cmd::place_text::prepare_loaded_text(s, &Value::Object(merged), &source.name, &source.bytes, link_path, before, "place.load")?;
+                crate::cmd::place_text::prepare_loaded_text(s, &options, &source.name, &source.bytes, link_path, before, "place.load")?;
             warnings.extend(item_warnings);
             items.push(Prepared::Text(Box::new(loaded_text)));
             continue;
@@ -542,19 +539,32 @@ fn load_cursor(s: &mut Session, mut asset: Asset, size: (f64, f64), append: bool
     Ok(json!({"asset": aid.0, "name": name, "width": pw, "height": ph, "loaded": true}))
 }
 
-/// Cancel every pending item if Undo removed an asset used by the cursor.
+/// Merge only the text-import option fields (never file payloads) from top-level defaults and a batch entry.
+fn merge_text_options(defaults: &Value, entry: &Value) -> Value {
+    let mut merged = serde_json::Map::new();
+    for key in ["removeStyles", "styleConflicts", "styleMap", "link", "autoflow"] {
+        if let Some(v) = entry.get(key).or_else(|| defaults.get(key)) {
+            merged.insert(key.into(), v.clone());
+        }
+    }
+    Value::Object(merged)
+}
+
+/// Cancel every pending item if Undo removed an asset or the active document changed.
 fn validate_place_cursor(s: &mut Session, command: &str) -> Result<()> {
     // An empty cursor is its own error, and leaves the tool as it is.
     if s.loaded.is_none() {
         return Err(bad(command, "nothing loaded in the place cursor"));
     }
-    let valid = s.loaded.iter().chain(s.loaded_queue.iter()).all(|item| match item {
-        crate::LoadedPlace::Graphic(image) => s.doc().is_ok_and(|d| d.doc.assets.contains_key(&image.asset)),
-        crate::LoadedPlace::Text(_) => s.doc().is_ok(),
+    let valid = s.doc().is_ok_and(|d| {
+        s.loaded.iter().chain(s.loaded_queue.iter()).all(|item| match item {
+            crate::LoadedPlace::Graphic(image) => d.doc.assets.contains_key(&image.asset),
+            crate::LoadedPlace::Text(text) => text.doc_uid == d.uid,
+        })
     });
     if !valid {
         s.unload_place_cursor();
-        return Err(bad(command, "the loaded graphic is no longer in the document"));
+        return Err(bad(command, "the loaded item is no longer valid for this document"));
     }
     Ok(())
 }
@@ -1972,5 +1982,29 @@ mod cursor_cap_tests {
         let mut s = holding(MAX_LOADED_IMAGES);
         s.execute("place.load", &json!({"files": [{"base64": image, "name": "a.png"}]})).unwrap();
         assert_eq!(count(&s), 1);
+    }
+
+    #[test]
+    fn merge_text_options_copies_only_option_keys_and_skips_payloads() {
+        let defaults = json!({
+            "files": [{"base64": "HUGE_PAYLOAD", "name": "a.txt"}],
+            "removeStyles": true,
+            "styleConflicts": "autoRename",
+            "autoflow": false
+        });
+        let entry = json!({
+            "base64": "ENTRY_PAYLOAD",
+            "name": "a.txt",
+            "autoflow": true,
+            "link": false
+        });
+        let merged = super::merge_text_options(&defaults, &entry);
+        assert_eq!(merged["removeStyles"], true);
+        assert_eq!(merged["styleConflicts"], "autoRename");
+        assert_eq!(merged["autoflow"], true);
+        assert_eq!(merged["link"], false);
+        assert!(merged.get("files").is_none(), "shared batch payloads must not be cloned");
+        assert!(merged.get("base64").is_none(), "entry payload must not be cloned");
+        assert!(merged.get("name").is_none());
     }
 }
