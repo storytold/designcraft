@@ -8026,8 +8026,9 @@ fn vertical_justify(
         let inside = f.vertical || note_top <= f.area.y1;
         let space = if inside { limit - ink_bottom } else { limit - last_baseline };
         // Lines that move by a frame grid's rows end on the last row that holds their em box, as
-        // InDesign's do (observed): the descenders of that row may hang below the frame.
-        let on_rows = rows_step.is_some() && step.is_some();
+        // InDesign's do (observed): the descenders of that row may hang below the frame. A last
+        // line that is off the rows keeps its descenders inside, whatever the lines above it.
+        let on_rows = rows_step.is_some() && step.is_some() && idx.iter().zip(&rows).any(|(&i, &k)| k == n && on_grid(i));
         let last_inside = !inside && !on_rows && f.opts.vertical_justification != VerticalJustification::Center;
         let bare = f.outline.as_ref().filter(|_| last_inside).map(|o| o.without_inset());
         // Center and Bottom move the lines together: the nearest text wrap under them is the
