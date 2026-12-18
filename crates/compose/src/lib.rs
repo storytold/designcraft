@@ -445,6 +445,12 @@ impl Region<'_> {
     }
 }
 
+/// A stroke's reach as the wrap uses it: never negative, and none when it is not a finite number
+/// (an absurd stroke weight), so the wrap goes on without the stroke instead of vanishing.
+fn finite_reach(r: f64) -> f64 {
+    if r.is_finite() { r.max(0.0) } else { 0.0 }
+}
+
 /// Points a contour outline may have; a larger outline wraps around its bounding box.
 pub const MAX_CONTOUR_POINTS: usize = 8192;
 /// Flattening tolerance (points) for a contour outline.
@@ -946,7 +952,10 @@ pub fn exclusion(doc: &Document, other: &Item, xf: Affine, inv: Affine, left_pag
     } else {
         other.path.transformed(xf).bounds()
     };
-    let e = wrap_exclusion(&other.wrap, b, || (!group).then(|| contour_path(doc, other, &other.wrap)), xf, inv, left_page);
+    // The offsets are measured from the outer edge of the stroke (a group has none of its own). The
+    // stroke reaches `outset` in the object's own units and is drawn through `xf`.
+    let outset = if group { 0.0 } else { other.stroke_outset() };
+    let e = wrap_exclusion(&other.wrap, b, outset, || (!group).then(|| contour_path(doc, other, &other.wrap)), xf, inv, left_page);
     nothing_visible_wraps_nothing(doc, other, &other.wrap, e)
 }
 
@@ -956,7 +965,7 @@ pub fn graphic_exclusion(doc: &Document, it: &Item, xf: Affine, inv: Affine, lef
     let g = it.graphic()?;
     let shown = g.shown_bounds(it.inner_bounds())?;
     let wrap = graphic_wrap_in_frame(g);
-    let e = wrap_exclusion(&wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &wrap)), xf, inv, left_page);
+    let e = wrap_exclusion(&wrap, Some(xf.transform_rect_bbox(shown)), 0.0, || Some(contour_path(doc, it, &wrap)), xf, inv, left_page);
     Some(nothing_visible_wraps_nothing(doc, it, &wrap, e))
 }
 
@@ -969,7 +978,8 @@ pub fn wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Vec<Point>
     let xf = parent * it.xf;
     let group = it.shape == designcraft_doc::Shape::Group;
     let b = if group { group_has_bounds(it, 0).then(|| parent.transform_rect_bbox(it.bounds())) } else { it.path.transformed(xf).bounds() };
-    ring_points(wrap_boundary_rings(doc, it, &it.wrap, b, || (!group).then(|| contour_path(doc, it, &it.wrap)), xf))
+    let outset = if group { 0.0 } else { it.stroke_outset() };
+    ring_points(wrap_boundary_rings(doc, it, &it.wrap, b, outset, || (!group).then(|| contour_path(doc, it, &it.wrap)), xf))
 }
 
 /// Visual text-wrap boundary polylines for the graphic placed in `it` in spread space (empty when
@@ -982,7 +992,7 @@ pub fn graphic_wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Ve
     let Some(shown) = g.shown_bounds(it.inner_bounds()) else { return Vec::new() };
     let xf = parent * it.xf;
     let wrap = graphic_wrap_in_frame(g);
-    ring_points(wrap_boundary_rings(doc, it, &wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &wrap)), xf))
+    ring_points(wrap_boundary_rings(doc, it, &wrap, Some(xf.transform_rect_bbox(shown)), 0.0, || Some(contour_path(doc, it, &wrap)), xf))
 }
 
 /// The wrap of graphic `g`, its custom boundary moved from the graphic's own space (InDesign
@@ -1020,7 +1030,8 @@ pub fn wrap_edit_path(doc: &Document, it: &Item, parent: Affine, content: bool) 
     } else {
         (it.path.transformed(xf).bounds(), xf.inverse())
     };
-    let rings = wrap_boundary_rings(doc, it, wrap, b, || Some(contour_path(doc, it, wrap)), xf);
+    let outset = if content { 0.0 } else { it.stroke_outset() };
+    let rings = wrap_boundary_rings(doc, it, wrap, b, outset, || Some(contour_path(doc, it, wrap)), xf);
     let subpaths: Vec<SubPath> = rings
         .into_iter()
         .filter_map(|r| {
@@ -1049,6 +1060,7 @@ fn wrap_boundary_rings(
     it: &Item,
     wrap: &designcraft_doc::TextWrap,
     b: Option<Rect>,
+    outset: f64,
     outline: impl FnOnce() -> Option<Outline>,
     xf: Affine,
 ) -> Vec<designcraft_geom::offset::Polyline> {
@@ -1068,16 +1080,35 @@ fn wrap_boundary_rings(
     if !wrap.offsets.iter().all(|v| v.is_finite()) {
         return Vec::new();
     }
+    let reach = stroke_reach(outset, xf);
     if wrap.mode == WrapMode::Contour
         && let Some(src) = outline()
     {
-        return match resolve_contour(b, &src, xf, wrap.offsets) {
+        // The boundary drawn on the canvas is one round offset, so it keeps the larger reach on every
+        // side; composition keeps the reach on each axis (see `wrap_exclusion`).
+        let reach = contour_reach(&src, reach);
+        return match resolve_contour(b, &src, xf, wrap.offsets, reach, reach.0.max(reach.1)) {
             ResolvedContour::Rings(rings) => rings,
             ResolvedContour::FallbackBox(fb) => rect_ring(fb),
         };
     }
     let o = wrap.offsets;
-    rect_ring(Rect::new(b.x0 - o[1], b.y0 - o[0], b.x1 + o[3], b.y1 + o[2]))
+    rect_ring(Rect::new(b.x0 - o[1] - reach.0, b.y0 - o[0] - reach.1, b.x1 + o[3] + reach.0, b.y1 + o[2] + reach.1))
+}
+
+/// How far a stroke reaching `outset` in an object's own units reaches on the spread along x and
+/// along y when drawn through `xf`: the extent of the transformed disk its round reach sweeps. A
+/// reach that is not finite (an absurd stroke weight) counts as none.
+fn stroke_reach(outset: f64, xf: Affine) -> (f64, f64) {
+    let [xa, xb, xc, xd, ..] = xf.as_coeffs();
+    (finite_reach(outset * xa.hypot(xc)), finite_reach(outset * xb.hypot(xd)))
+}
+
+/// The stroke reach a contour wrap along `src` keeps: only an outline that is the frame's own path
+/// lies along the stroke. One taken from the placed graphic (clipped by the frame) keeps the
+/// offset alone, as the stroke is not at its edges.
+fn contour_reach(src: &Outline, reach: (f64, f64)) -> (f64, f64) {
+    if src.frame.is_none() { reach } else { (0.0, 0.0) }
 }
 
 enum ResolvedContour {
@@ -1097,14 +1128,22 @@ fn resolve_custom_path(p: &designcraft_geom::PathData, xf: Affine, mode: WrapMod
     }
 }
 
-fn resolve_contour(b: Rect, src: &Outline, xf: Affine, offsets: [f64; 4]) -> ResolvedContour {
+/// The contour of `src` kept `offsets[0]` plus `ring_reach` away (a round offset), or, when it is
+/// too detailed, its bounds kept the stroke's `reach` (on the spread, along x and along y) further
+/// than the offsets.
+fn resolve_contour(b: Rect, src: &Outline, xf: Affine, offsets: [f64; 4], reach: (f64, f64), ring_reach: f64) -> ResolvedContour {
     if !offsets.iter().all(|v| v.is_finite()) {
         return ResolvedContour::Rings(Vec::new());
     }
-    let d = offsets[0].max(0.0);
+    let d = offsets[0].max(0.0) + ring_reach;
     match contour_offset_rings(src, xf, d) {
         Some(rings) => ResolvedContour::Rings(rings),
-        None => ResolvedContour::FallbackBox(Rect::new(b.x0 - offsets[1], b.y0 - offsets[0], b.x1 + offsets[3], b.y1 + offsets[2])),
+        None => ResolvedContour::FallbackBox(Rect::new(
+            b.x0 - offsets[1] - reach.0,
+            b.y0 - offsets[0] - reach.1,
+            b.x1 + offsets[3] + reach.0,
+            b.y1 + offsets[2] + reach.1,
+        )),
     }
 }
 
@@ -1145,11 +1184,13 @@ fn nothing_visible_wraps_nothing(doc: &Document, it: &Item, wrap: &designcraft_d
     e
 }
 
-/// The exclusion of `wrap` around an object with spread-space bounds `b`; `outline` gives its
-/// contour in the inner space `xf` maps to the spread (None: around the bounds).
+/// The exclusion of `wrap` around an object with spread-space bounds `b` and a stroke reaching
+/// `outset` (in the object's own units, so drawn `xf` times as far) outside them; `outline` gives
+/// its contour in the inner space `xf` maps to the spread (None: around the bounds).
 fn wrap_exclusion(
     wrap: &designcraft_doc::TextWrap,
     b: Option<Rect>,
+    outset: f64,
     outline: impl FnOnce() -> Option<Outline>,
     xf: Affine,
     inv: Affine,
@@ -1165,7 +1206,7 @@ fn wrap_exclusion(
     // A custom boundary already includes the offsets.
     if let Some(p) = &wrap.path {
         if matches!(wrap.mode, WrapMode::BoundingBox | WrapMode::Contour) {
-            return resolved_to_exclusion(resolve_custom_path(p, xf, wrap.mode), wrap.mode, side, inv);
+            return resolved_to_exclusion(resolve_custom_path(p, xf, wrap.mode), wrap.mode, side, inv, [0.0; 2]);
         }
         if wrap.mode == WrapMode::None {
             return Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None };
@@ -1188,16 +1229,25 @@ fn wrap_exclusion(
         return Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None };
     }
     let o = wrap.offsets;
-    let r = Rect::new(b.x0 - o[1], b.y0 - o[0], b.x1 + o[3], b.y1 + o[2]);
+    let reach = stroke_reach(outset, xf);
+    let r = Rect::new(b.x0 - o[1] - reach.0, b.y0 - o[0] - reach.1, b.x1 + o[3] + reach.0, b.y1 + o[2] + reach.1);
     if wrap.mode == WrapMode::Contour
         && let Some(src) = outline()
     {
-        return resolved_to_exclusion(resolve_contour(b, &src, xf, o), wrap.mode, side, inv);
+        // The offset is a round one on the spread; the stroke's reach goes on the contour per axis,
+        // in the frame's inner space, so a transform that scales one axis more keeps the text as far
+        // from the stroke on each side as the Bounding Box wrap does.
+        let reach = contour_reach(&src, reach);
+        let [ia, ib, ic, id, ..] = inv.as_coeffs();
+        let frame_reach = [ia.abs() * reach.0 + ic.abs() * reach.1, ib.abs() * reach.0 + id.abs() * reach.1];
+        return resolved_to_exclusion(resolve_contour(b, &src, xf, o, reach, 0.0), wrap.mode, side, inv, frame_reach);
     }
     fallback_box_exclusion(r, wrap.mode, side, inv, false)
 }
 
-fn resolved_to_exclusion(resolved: ResolvedContour, mode: WrapMode, side: WrapSide, inv: Affine) -> Exclusion {
+/// The exclusion `resolved` makes in the frame's inner space (`inv` from the spread); its contour
+/// is kept `reach` further away along x and along y.
+fn resolved_to_exclusion(resolved: ResolvedContour, mode: WrapMode, side: WrapSide, inv: Affine, reach: [f64; 2]) -> Exclusion {
     match resolved {
         ResolvedContour::Rings(spread_rings) => {
             let rings: Vec<Vec<Point>> = spread_rings
@@ -1224,7 +1274,8 @@ fn resolved_to_exclusion(resolved: ResolvedContour, mode: WrapMode, side: WrapSi
             if rings.is_empty() {
                 Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None }
             } else {
-                let contour = Contour { rings, clip: Vec::new(), graphic_clip: Vec::new(), graphic_clip_even_odd: false, offset: [0.0; 2] };
+                let offset = reach.map(finite_reach);
+                let contour = Contour { rings, clip: Vec::new(), graphic_clip: Vec::new(), graphic_clip_even_odd: false, offset };
                 let rect = contour.bounds();
                 let contour = matches!(mode, WrapMode::BoundingBox | WrapMode::Contour).then_some(contour);
                 Exclusion { rect, mode, side, contour, after: None, anchor_baseline: None }

@@ -377,18 +377,25 @@ impl Item {
 
     /// Visible bounds including stroke weight (approximate for inside/outside alignment).
     pub fn visible_bounds(&self) -> Rect {
-        let b = self.bounds();
-        if self.stroke.is_none() {
-            return b;
+        let mut w = self.stroke_outset();
+        // Arrowheads on open paths.
+        if !self.stroke.is_none() && !self.path.is_closed() {
+            w = w.max(self.stroke.extent() - self.stroke.weight);
         }
-        let w = match self.stroke.align {
+        self.bounds().inflate(w, w)
+    }
+
+    /// How far a visible stroke's line reaches outside the path: half its weight centred, all of
+    /// it outside, none inside or when the stroke is none. Arrowheads are not counted.
+    pub fn stroke_outset(&self) -> f64 {
+        if self.stroke.is_none() {
+            return 0.0;
+        }
+        match self.stroke.align {
             StrokeAlign::Center => self.stroke.weight / 2.0,
             StrokeAlign::Inside => 0.0,
             StrokeAlign::Outside => self.stroke.weight,
-        };
-        // Arrowheads on open paths.
-        let w = if self.path.is_closed() { w } else { w.max(self.stroke.extent() - self.stroke.weight) };
-        b.inflate(w, w)
+        }
     }
 
     /// The text frame's text area (inner space): inside the part of a visible stroke that lies

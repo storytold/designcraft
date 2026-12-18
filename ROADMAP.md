@@ -511,6 +511,7 @@ list) · [roadmap.md](docs/roadmap.md) (milestones, plan) · [parity-checklist.m
 
 ## Progress log
 
+- **2026-11-20** · Text wrap offsets are measured from the outer edge of the object's stroke, as InDesign does (measured on 1, 4 and 10 pt centred strokes and 6 pt inside and outside strokes): a centred stroke adds half its weight to the offset, an outside stroke all of it, an inside stroke nothing, and a stroke drawn through a scaled transform reaches as far as it is drawn. A framed picture or a shape with the default 1 pt stroke set its text 0.5 pt too close. No readiness percentage change.
 - **2026-11-17** · Composing a story checks once whether any run has a character style or a language other than English, instead of again for each English paragraph. Placing 20,000 paragraphs with one italic run each takes 9.7 s instead of 14.4 s; a story with a character style in every paragraph still walks its runs once per paragraph. No readiness percentage change.
 - **2026-10-30** · Desktop interface fallback font files are read in the background. The first frame uses built-in faces, and the UI installs the additional faces when loading finishes (#2278). No readiness percentage change.
 - **2026-11-20** · Shaping applies kerning between a word space and the next word's first letter when the font defines that pair. The horizontal placement adjustment is carried by the space so it does not shift a glyph at the start of a new line. No readiness percentage change.
