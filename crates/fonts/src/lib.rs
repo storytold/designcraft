@@ -222,8 +222,8 @@ fn shape_dir(
     context: ShapeContext<'_>,
 ) -> Vec<ShapedGlyph> {
     let (mut out, shaped) = shape_plain(face, text, features, map, rtl, script, context);
-    if shaped {
-        presentation_ligatures(face, text, &script_features(features, script), map, rtl, script, &mut out);
+    if shaped && !rtl {
+        presentation_ligatures(face, text, &script_features(features, script), map, script, context.language, &mut out);
     }
     out
 }
@@ -314,11 +314,11 @@ fn presentation_ligatures(
     text: &str,
     features: &[Feature],
     map: &dyn Fn(char) -> char,
-    rtl: bool,
     script: unicode_script::Script,
+    language: Option<&str>,
     glyphs: &mut Vec<ShapedGlyph>,
 ) {
-    if rtl || script != unicode_script::Script::Latin {
+    if script != unicode_script::Script::Latin {
         return;
     }
     let Some(font) = face.skrifa() else { return };
@@ -333,23 +333,57 @@ fn presentation_ligatures(
         advance,
         // What the shaper's kerning of two characters adds to the first one's advance. The probe is
         // shaped without this pass: a neighbour that maps to an `f` would otherwise make "ff" a
-        // ligature here and the probe would find no pair.
-        |pair| match shape_plain(face, pair, features, &|c| c, false, script, ShapeContext::default()).0.as_slice() {
-            [first, _] => Some(first.x_advance - advance(first.gid)?),
-            _ => None,
+        // ligature here and the probe would find no pair. It is shaped in the text's language, with
+        // the features the text's own bytes `at` give the two characters.
+        |pair, at| {
+            let features = probe_features(features, pair, at);
+            let context = ShapeContext { before: "", after: "", language };
+            match shape_plain(face, pair, &features, &|c| c, false, script, context).0.as_slice() {
+                [first, _] => Some(first.x_advance - advance(first.gid)?),
+                _ => None,
+            }
         },
         |start, end| liga_on(features, start, end),
     );
 }
 
-/// Is `liga` on for every byte of `start..end`? A feature applies to the bytes of its range, and a
-/// later one overrides an earlier one where they overlap; the shaper ligates letters only when each
-/// of them has the feature, so "fi fi" with `liga` off for the first two bytes keeps its first "fi"
-/// as letters and sets the second as a ligature.
+/// `features` of a text as they apply to a probe of two characters of it: `pair` is the probe and
+/// `at` the bytes of its two characters in the text. A feature for the whole text stays as it is; a
+/// feature for a range applies to the probe's character that stands at a byte of its range, whose
+/// own byte in the probe is that character's cluster.
+fn probe_features(features: &[Feature], pair: &str, at: [usize; 2]) -> Vec<Feature> {
+    let mut out = Vec::with_capacity(features.len());
+    for f in features {
+        if f.start == 0 && f.end == u32::MAX {
+            out.push(*f);
+            continue;
+        }
+        for ((p, _), real) in pair.char_indices().zip(at) {
+            if (f.start as usize) <= real && real < f.end as usize {
+                out.push(Feature { start: p as u32, end: p as u32 + 1, ..*f });
+            }
+        }
+    }
+    out
+}
+
+/// Is `liga` on for every byte of `start..end`? A feature applies to the bytes of its range; the
+/// shaper ligates letters only when each of them has the feature, so "fi fi" with `liga` off for the
+/// first two bytes keeps its first "fi" as letters and sets the second as a ligature. As in the
+/// shaper, a feature for the whole text (`start` 0, `end` `u32::MAX`) sets the value everywhere, the
+/// last one winning, and the features for a range then override it where they apply, the last one
+/// winning, wherever they stand in the list relative to the global one.
 fn liga_on(features: &[Feature], start: usize, end: usize) -> bool {
     let liga = Tag::new(b"liga");
-    (start..end)
-        .all(|byte| features.iter().rev().find(|f| f.tag == liga && (f.start as usize) <= byte && byte < f.end as usize).is_none_or(|f| f.value != 0))
+    let is_global = |f: &Feature| f.start == 0 && f.end == u32::MAX;
+    let global = features.iter().rev().find(|f| f.tag == liga && is_global(f)).is_none_or(|f| f.value != 0);
+    (start..end).all(|byte| {
+        features
+            .iter()
+            .rev()
+            .find(|f| f.tag == liga && !is_global(f) && (f.start as usize) <= byte && byte < f.end as usize)
+            .map_or(global, |f| f.value != 0)
+    })
 }
 
 /// Replace each run of glyphs for the letters of a [`PRESENTATION_LIGATURES`] entry, taking the
@@ -357,7 +391,8 @@ fn liga_on(features: &[Feature], start: usize, end: usize) -> bool {
 /// character's glyph and its `advance`. The ligature takes the first letter's cluster, as the
 /// shaper's own ligatures do. A ligature is substituted before kerning, so the glyph before it is
 /// kerned against the ligature, and the ligature against the glyph after it, rather than the letters
-/// against theirs (`pair_kern` gives what shaping two characters kerns the first by): the glyph before
+/// against theirs (`pair_kern` gives what shaping two characters kerns the first by, given the bytes
+/// of the two in `text`): the glyph before
 /// trades its kerning against the first letter for its kerning against the ligature, and the ligature
 /// takes the kerning against what follows. The glyph before keeps its other adjustments, such as the
 /// second value of the pair before it. A run counts only if it is the letters themselves of `text`, one glyph each in consecutive
@@ -372,7 +407,7 @@ fn merge_presentation_ligatures(
     map: &dyn Fn(char) -> char,
     glyph_of: impl Fn(char) -> Option<u32>,
     advance: impl Fn(u32) -> Option<i32>,
-    pair_kern: impl Fn(&str) -> Option<i32>,
+    pair_kern: impl Fn(&str, [usize; 2]) -> Option<i32>,
     enabled: impl Fn(usize, usize) -> bool,
 ) {
     let table: Vec<(&str, Vec<u32>, u32, char)> = PRESENTATION_LIGATURES
@@ -405,23 +440,28 @@ fn merge_presentation_ligatures(
                     if let Some((_, prev_lig)) = last_lig.filter(|&(prev_end, _)| prev_end == first.cluster) {
                         // The ligature made just before: it was kerned against the first letter of this
                         // run, and is kerned against this ligature instead.
-                        let with_f = pair_kern(&format!("{prev_lig}f")).unwrap_or(0);
-                        let with_lig = pair_kern(&format!("{prev_lig}{lig_char}")).unwrap_or(0);
+                        let with_f = pair_kern(&format!("{prev_lig}f"), [prev.cluster, first.cluster]).unwrap_or(0);
+                        let with_lig = pair_kern(&format!("{prev_lig}{lig_char}"), [prev.cluster, first.cluster]).unwrap_or(0);
                         prev.x_advance += with_lig - with_f;
                     } else {
                         // The previous glyph, when it is the one character just before the first letter:
                         // its kerning against f gives way to its kerning against the ligature.
                         let before = text.get(prev.cluster..).and_then(|t| t.chars().next());
                         if let Some(c) = before.filter(|c| prev.cluster + c.len_utf8() == first.cluster).map(map)
-                            && let Some(with_f) = pair_kern(&format!("{c}f"))
+                            && let Some(with_f) = pair_kern(&format!("{c}f"), [prev.cluster, first.cluster])
                         {
-                            let with_lig = pair_kern(&format!("{c}{lig_char}")).unwrap_or(0);
+                            let with_lig = pair_kern(&format!("{c}{lig_char}"), [prev.cluster, first.cluster]).unwrap_or(0);
                             prev.x_advance += with_lig - with_f;
                         }
                     }
                 }
                 // The ligature is kerned against the character after it.
-                let after = text.get(end..).and_then(|t| t.chars().next()).map(map).and_then(|c| pair_kern(&format!("{lig_char}{c}"))).unwrap_or(0);
+                let after = text
+                    .get(end..)
+                    .and_then(|t| t.chars().next())
+                    .map(map)
+                    .and_then(|c| pair_kern(&format!("{lig_char}{c}"), [first.cluster, end]))
+                    .unwrap_or(0);
                 out.push(ShapedGlyph {
                     gid: *lig,
                     x_advance: advance(*lig).map_or(first.x_advance, |a| a + after),
@@ -630,7 +670,7 @@ mod tests {
     }
 
     /// The fake font kerns nothing.
-    fn fake_kern(_: &str) -> Option<i32> {
+    fn fake_kern(_: &str, _: [usize; 2]) -> Option<i32> {
         None
     }
 
@@ -667,6 +707,19 @@ mod tests {
         // Without a switch, or with a later one that turns it on again, they are ligated.
         assert_eq!(merged_with("fi fi", &[]).len(), 3);
         assert_eq!(merged_with("fi fi", &[liga(0, 0, u32::MAX), liga(1, 3, 5)]), vec![(10, 0, 600), (11, 1, 600), (99, 2, 600), (21, 3, 521)]);
+        // A global feature sets the value everywhere and a ranged one overrides it, whichever comes
+        // first in the list: the shaper leaves the first "fi" as letters here.
+        assert_eq!(merged_with("fi fi", &[liga(0, 0, 2), liga(1, 0, u32::MAX)]).len(), 4);
+    }
+
+    #[test]
+    fn the_kerning_probe_takes_the_features_of_the_bytes_it_stands_for() {
+        let liga = |value: u32, start: u32, end: u32| Feature { tag: Tag::new(b"liga"), value, start, end };
+        let global = liga(1, 0, u32::MAX);
+        // The pair "Vf" is at bytes 7 and 8 of the text: a feature for byte 8 reaches only the probe's f
+        // (byte 1), one for bytes 0..3 reaches neither, and a global one is kept.
+        let got = probe_features(&[global, liga(0, 8, 9), liga(0, 0, 3)], "Vf", [7, 8]);
+        assert_eq!(got, vec![global, liga(0, 1, 2)]);
     }
 
     #[test]
@@ -702,14 +755,14 @@ mod tests {
             |c| fake_glyph(c).filter(|_| c.is_ascii() || matches!(c, '\u{FB01}' | '\u{FB02}')),
             fake_advance,
             // The shaper kerned f against the f after it by -40.
-            |pair| (pair == "ff").then_some(-40),
+            |pair, _| (pair == "ff").then_some(-40),
             |_, _| true,
         );
         assert_eq!(g.iter().map(|g| (g.gid, g.x_advance)).collect::<Vec<_>>(), vec![(1, 600), (10, 600), (21, 521)]);
         // A kerned pair that does not become a ligature keeps its kerning.
         let mut g = fake_glyphs("ft");
         g[0].x_advance = 560;
-        merge_presentation_ligatures("ft", &mut g, &|c| c, fake_glyph, fake_advance, |_| Some(-40), |_, _| true);
+        merge_presentation_ligatures("ft", &mut g, &|c| c, fake_glyph, fake_advance, |_, _| Some(-40), |_, _| true);
         assert_eq!(g[0].x_advance, 560);
     }
 
@@ -726,21 +779,37 @@ mod tests {
             &|c| c,
             |c| fake_glyph(c).filter(|_| c.is_ascii() || c == '\u{FB01}'),
             fake_advance,
-            |pair| (pair == "Vf").then_some(-20),
+            |pair, _| (pair == "Vf").then_some(-20),
             |_, _| true,
         );
         assert_eq!(g.iter().map(|g| (g.gid, g.x_advance)).collect::<Vec<_>>(), vec![(99, 600), (99, 570), (21, 521)]);
-        // A glyph that is not the single character just before the first letter is left alone.
+        // The single character just before the first letter trades its kerning against f (-40) for
+        // its kerning against the ligature (none).
         let mut g = fake_glyphs("ofi");
         g[0].x_advance = 580;
-        merge_presentation_ligatures("ofi", &mut g, &|c| c, fake_glyph, fake_advance, |pair| (pair == "of").then_some(-40), |_, _| true);
+        merge_presentation_ligatures("ofi", &mut g, &|c| c, fake_glyph, fake_advance, |pair, _| (pair == "of").then_some(-40), |_, _| true);
         assert_eq!(g[0].x_advance, 620, "the character right before the ligature");
+        // A glyph that is not the single character just before the first letter is left alone: here
+        // a mark stands between the f and the ligature, and f is kerned differently against the
+        // ligature than against f, so the pair would change it if it were taken.
         let text = "of\u{0301}fi";
         let mut g = fake_glyphs(text);
         g.remove(2);
         g[1].x_advance = 580;
         let before = g[1].x_advance;
-        merge_presentation_ligatures(text, &mut g, &|c| c, fake_glyph, fake_advance, |_| Some(-40), |_, _| true);
+        merge_presentation_ligatures(
+            text,
+            &mut g,
+            &|c| c,
+            fake_glyph,
+            fake_advance,
+            |pair, _| match pair {
+                "ff" => Some(-40),
+                "f\u{FB01}" => Some(-10),
+                _ => None,
+            },
+            |_, _| true,
+        );
         assert_eq!(g[1].x_advance, before, "a mark stands between f and the ligature: not the pair");
     }
 
@@ -758,7 +827,7 @@ mod tests {
             &|c| c,
             |c| fake_glyph(c).filter(|_| c.is_ascii() || c == '\u{FB01}'),
             fake_advance,
-            |pair| match pair {
+            |pair, _| match pair {
                 "Vf" => Some(-20),
                 "V\u{FB01}" => Some(-15),
                 "\u{FB01}." => Some(-25),
@@ -782,7 +851,7 @@ mod tests {
             &|c| c,
             |c| fake_glyph(c).filter(|_| c.is_ascii() || c == '\u{FB01}'),
             fake_advance,
-            |pair| match pair {
+            |pair, _| match pair {
                 "\u{FB01}f" => Some(-25),
                 "\u{FB01}\u{FB01}" => Some(-10),
                 _ => None,
@@ -798,7 +867,7 @@ mod tests {
         // one for an A, so the pairs are the ligature with A and A with f, never with V.
         let map = |c: char| if c == 'V' { 'A' } else { c };
         let has = |c: char| fake_glyph(c).filter(|_| c.is_ascii() || c == '\u{FB01}');
-        let kern = |pair: &str| match pair {
+        let kern = |pair: &str, _: [usize; 2]| match pair {
             "\u{FB01}A" => Some(-30),
             "Af" => Some(-20),
             "A\u{FB01}" => Some(-15),
