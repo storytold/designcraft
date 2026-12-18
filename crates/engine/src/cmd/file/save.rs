@@ -50,7 +50,7 @@ pub(super) fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     let mut warnings = crate::cmd::native_links::web_save_warnings(&saved);
     let allow_loss = p.get("allowLoss").and_then(Value::as_bool).unwrap_or(false);
     if crate::SaveFormat::of_path(&path) == crate::SaveFormat::Idml && (st.source.is_some() || st.source_not_kept.is_some()) {
-        warnings.push("Save wrote a new IDML package. Parts of the original IDML package that DesignCraft cannot import were omitted. Use Export IDML to preserve them when possible.".to_string());
+        warnings.push("Save wrote a new IDML package. Parts of the original IDML package that DesignCraft cannot import may have been omitted. Use Export IDML to preserve them when possible.".to_string());
     }
     let (bytes, written) = bytes_for_path(&saved, &path, &s.cache, allow_loss)?;
     warnings.extend(written);
