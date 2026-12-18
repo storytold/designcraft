@@ -7901,9 +7901,11 @@ fn caret_stops(l: &Line) -> Vec<(usize, f64)> {
 }
 
 /// Whether glyph `i` of line `l` is a combining mark or a joiner (ZWJ, ZWNJ) in a cluster of its
-/// own after a letter (a mark in a colour of its own, see `shape::StyleRuns::cluster_chars`): the
-/// caret stays with its letter, as it does when the mark is in the letter's cluster. Generated text (a label that
-/// starts with a mark) is not a mark of the source: the caret before its marker stays.
+/// own that does not start the line (a mark in a colour of its own, see
+/// `shape::StyleRuns::cluster_chars`): the caret stays with the character before it, as it does
+/// when the mark is in that cluster. What comes before is not checked: a mark after a tab, a space
+/// or an object marker loses its caret stop too. Generated text (a label that starts with a mark)
+/// is not a mark of the source: the caret before its marker stays.
 fn own_mark(l: &Line, i: usize) -> bool {
     l.glyphs.get(i).is_some_and(|g| g.len > 0 && i > 0 && g.byte > l.range.start && g.generated_text.is_none() && shape::is_mark(g.rendered_char))
 }

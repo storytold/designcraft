@@ -821,6 +821,13 @@ fn common_features(p: &CharProps) -> Vec<Feature> {
     if !form.is_empty() {
         v.extend(feature(form));
     }
+    v
+}
+
+/// The Positional Form switches: they come after the OpenType list, so a matching tag in the list
+/// does not override the form the paragraph asks for.
+fn positional_features(p: &CharProps) -> Vec<Feature> {
+    let mut v = Vec::new();
     let positional = match p.positional_form.as_str() {
         "Initial" => Some("init"),
         "Medial" => Some("medi"),
@@ -850,6 +857,7 @@ fn segment_features(p: &CharProps, styles: &StyleRuns<'_>, range: std::ops::Rang
         let ranged: Vec<Feature> = styles.switches.iter().map(|(r, f)| Feature { start: at(r.start), end: at(r.end), ..*f }).collect();
         feats.extend(designcraft_fonts::features_in(&ranged, range));
     }
+    feats.extend(positional_features(p));
     feats
 }
 
@@ -867,8 +875,9 @@ fn upright_features(feats: &[Feature], horizontal_kana: bool) -> Vec<Feature> {
     out
 }
 
-/// Whether the style change at story byte `cut` falls between two Arabic characters (letters or
-/// marks), which a ligature such as lam-alif may join across it.
+/// Whether the style change at story byte `cut` falls between two characters of the Arabic
+/// blocks (letters, marks, and also the Arabic digits and punctuation in them), which a ligature
+/// such as lam-alif may join across it.
 pub(crate) fn between_arabic_characters(text: &str, cut: usize) -> bool {
     let arabic = |c: Option<char>| {
         c.is_some_and(|c| matches!(c, '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}' | '\u{0870}'..='\u{08FF}' | '\u{FB50}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}'))

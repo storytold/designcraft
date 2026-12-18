@@ -238,7 +238,7 @@ fn script_features<'f>(features: &'f [Feature], script: unicode_script::Script, 
     let clusters = kasra_meem_clusters(text);
     for f in features.iter().filter(|f| off(f)) {
         let over = clusters.iter().filter(|c| (f.start as usize) < c.end && c.start < f.end as usize);
-        kept.extend(over.map(|c| Feature { start: c.start as u32, end: c.end as u32, ..*f }));
+        kept.extend(over.map(|c| Feature { start: f.start.max(c.start as u32), end: f.end.min(c.end as u32), ..*f }));
     }
     kept.into()
 }
