@@ -16,6 +16,7 @@ craft-i18n = { workspace = true }
 craft-ui-widgets = { workspace = true }
 craft-color-ui = { workspace = true }
 craft-theme = { workspace = true }
+craft-theme-store = { workspace = true }
 craft-host = { workspace = true }
 craft-ui-shell = { workspace = true }
 # The panel dock's model and its JSON commands, on every target.

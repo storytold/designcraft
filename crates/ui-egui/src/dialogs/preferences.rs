@@ -5,7 +5,7 @@
 
 use craft_behavior::{EditEvents, Value as Bindable};
 use craft_theme::{Rgba, Srgba};
-use craft_ui_widgets::choice::{Checkbox, RadioGroup, Swatch};
+use craft_ui_widgets::choice::{Checkbox, Swatch};
 use craft_ui_widgets::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft_ui_widgets::display::{Divider, Shade, Text};
 use craft_ui_widgets::form::Field;
@@ -419,40 +419,81 @@ fn general(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     group(ui, &tr("Page Numbering"), |ui| check(ui, d, "absolutePageNumbers", &tr("Absolute Numbering (instead of Section Numbering)")));
 }
 
-/// Interface: the Color Theme (a swatch per theme; a click shows it at once, Cancel goes back to the theme Preferences
-/// opened with) and the Tools panel's columns.
+/// Interface: the suite's Appearance group (a pick shows at once; OK keeps it, Cancel goes back to what Preferences
+/// opened with), then the Tools panel's columns.
 fn interface(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
-    group(ui, &tr("Appearance"), |ui| {
-        let current = d.s("brightness");
-        let held = crate::theme::Brightness::ALL.iter().map(|b| b.id()).find(|id| *id == current).unwrap_or(crate::theme::Brightness::default().id());
-        let mut picked = None;
-        Row::new().id_salt("preferences_theme_row").show(ui, |ui, _| {
-            Text::new(tr("Color Theme:")).show(ui);
-            let theme = RadioGroup::new(tr("Color Theme:"), Bind::given(held)).id_salt("preferences_theme").show(ui, |ui, _| {
-                Row::new().id_salt("preferences_theme_swatches").show(ui, |ui, _| {
-                    for b in crate::theme::Brightness::ALL {
-                        let panel = crate::theme::Tokens::for_brightness(b).panel;
-                        let color = Srgba::rgb(f32::from(panel.r()) / 255.0, f32::from(panel.g()) / 255.0, f32::from(panel.b()) / 255.0);
-                        let name = tr(b.label());
-                        Swatch::new(name.clone(), color).member(b.id()).tooltip(name).id_salt(("preferences_theme_swatch", b.id())).show(ui);
-                    }
-                });
-            });
-            picked = edited(theme.output.events, held);
-        });
-        if let Some(id) = picked {
-            d.fields.insert("brightness".into(), json!(id));
-            if let Err(e) = app.run("window.brightness", json!({"brightness": id})) {
-                d.fields.insert("status".into(), json!(e));
-            }
-        }
-    });
+    group(ui, &tr("Appearance"), |ui| appearance(app, ui, d, &lang));
     group(ui, &tr("Panels"), |ui| {
         let columns = d.s("toolsColumns");
         choose_text(ui, d, "toolsColumns", &tr("Tools Panel:"), &columns, &[("single", "Single Column"), ("double", "Double Column")], &lang);
+        let control_dock = d.s("controlBarDock");
+        choose_text(ui, d, "controlBarDock", &tr("Control Panel:"), &control_dock, &[("top", "Dock at Top"), ("bottom", "Dock at Bottom")], &lang);
     });
+    group(ui, &tr("Quick Apply Lists"), |ui| {
+        for kind in crate::menus::QuickType::ALL {
+            check(ui, d, &format!("quickApply.{}", kind.key()), &tr(kind.label()));
+        }
+    });
+}
+
+/// The suite's Appearance group. Its edits go into the appearance draft ([`AppearanceDraft`](craft_theme_store::AppearanceDraft)),
+/// which the app shows at once; OK writes it and Cancel drops it. Import Theme…, Remove… and favourites change the
+/// suite's library at once.
+fn appearance(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
+    use craft_theme::variant::Tone;
+    use craft_ui::patterns::preferences::appearance::AppearanceGroup;
+    use craft_ui_widgets::notices::{Notice, NoticeAction, NoticeLayout};
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
+
+    let view = app.appearance.view(&app.ui.theme);
+    let out = AppearanceGroup::new(&view, Bind::bound(app.appearance.draft_mut())).show(ui);
+    if out.changed {
+        app.appearance.draft_changed();
+        d.fields.remove("status");
+    }
+    if let Some(action) = out.action {
+        app.appearance.run(action);
+    }
+
+    // The suite's own news, under the rows.
+    if app.appearance.client().conflict().is_some() {
+        let out = Notice::new(Tone::Warn, tr("Another app changed the theme"))
+            .layout(NoticeLayout::Inline)
+            .action(NoticeAction::new(tr("Apply Mine")))
+            .action(NoticeAction::new(tr("Dismiss")))
+            .show(ui);
+        match out.action {
+            Some(0) => {
+                if let Err(e) = app.run("window.appearanceApplyMine", json!({})) {
+                    d.fields.insert("status".into(), json!(e));
+                }
+            }
+            Some(_) => app.appearance.client_mut().dismiss(),
+            None => {}
+        }
+    }
+    if let Some((_, why)) = app.appearance.client().failure().cloned() {
+        let out = Notice::new(Tone::Bad, format!("{}: {why}", tr("The theme couldn't be saved")))
+            .layout(NoticeLayout::Inline)
+            .action(NoticeAction::new(tr("Retry")))
+            .action(NoticeAction::new(tr("Dismiss")))
+            .show(ui);
+        match out.action {
+            Some(0) => app.appearance.client_mut().retry(),
+            Some(_) => app.appearance.client_mut().dismiss(),
+            None => {}
+        }
+    }
+    for notice in app.appearance.look().notices.clone() {
+        let text = match &notice {
+            craft_theme::Fallback::UnknownTheme(id) => format!("{} {}", tr("This theme isn't available:"), id.as_str()),
+            craft_theme::Fallback::OnlyVariant(_) => tr("The theme has only one variant, so it shows in both modes"),
+            craft_theme::Fallback::SystemSilent => tr("The system doesn't say whether it is dark or light, so the dark theme shows"),
+        };
+        Notice::new(Tone::Info, text).layout(NoticeLayout::Inline).show(ui);
+    }
 }
 
 fn dictionary(ui: &mut Ui, d: &mut Dialog, lang: &str) {
@@ -627,7 +668,6 @@ fn units(ui: &mut Ui, d: &mut Dialog, lang: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::Brightness;
     use egui::{Event, Key, Modifiers, PointerButton, accesskit::Role, vec2};
     use egui_kittest::{Harness, kittest::Queryable};
 
@@ -653,10 +693,12 @@ mod tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &crate::theme::Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }
+                // The app brings the look up to the suite and the page's draft each frame (`app/frame.rs`).
+                app.appearance.sync(&mut app.ui.theme, craft_theme::SystemAppearance::default());
                 crate::dialogs::show(app, ui.ctx());
             },
             app,
@@ -707,6 +749,9 @@ mod tests {
 
     /// Chooses `option` in the select named `label`: opens it, then clicks the listed entry.
     fn pick(h: &mut Window, label: &str, option: &str) {
+        // A page taller than the window scrolls the select into view first.
+        h.get_by_role_and_label(Role::ComboBox, label).scroll_to_me();
+        steps(h, 2);
         click(h, Role::ComboBox, label);
         let at = h.query_all_by_label(option).last().unwrap_or_else(|| panic!("{option} is listed")).rect().center();
         click_at(h, at);
@@ -769,30 +814,75 @@ mod tests {
         assert_eq!(h.state().session.prefs.scale_strokes, !before);
     }
 
-    /// The framework successor of `preferences_interface_sets_the_color_theme_and_tools_panel`'s checks, which keep
-    /// driving the native window: a Color Theme swatch shows its theme at once and Cancel goes back; OK keeps the theme
-    /// and the Tools panel's columns.
+    /// Picks the theme named `name` in the Appearance group's theme list.
+    fn pick_theme(h: &mut Window, name: &str) {
+        let at = h.query_all_by_label(name).last().unwrap_or_else(|| panic!("no theme row named {name}")).rect().center();
+        click_at(h, at);
+    }
+
+    /// The Appearance group: a theme pick shows at once without a suite write, Cancel goes back; OK writes
+    /// DesignCraft's own choice (Apply to starts on DesignCraft), or the suite's with All Apps.
     #[test]
-    fn a_theme_swatch_shows_at_once_cancel_goes_back_and_ok_keeps_it_with_the_tools_columns() {
-        let opened = with_preferences("interface").ui.brightness;
+    fn an_appearance_pick_shows_at_once_cancel_goes_back_and_ok_writes_the_app_or_the_suite_choice_with_the_tools_columns() {
+        use craft_theme_store::Scope;
         let mut h = open(with_preferences("interface"));
-        for label in ["Appearance", "Color Theme:", "Panels", "Tools Panel:"] {
+        for label in ["Appearance", "Apply to", "All Apps", "Panels", "Tools Panel:"] {
             assert!(shows(&h, label), "{label}");
         }
-        click(&mut h, Role::RadioButton, "Light");
-        assert_eq!(h.state().ui.brightness, Brightness::Light, "a click shows the theme at once");
+        steps(&mut h, 3);
+        let opened = h.state().appearance.look().theme.clone();
+        let accepted = h.state().appearance.client().accepted().clone();
+        let name = if opened.as_str() == "craft.graphite" { "Pro" } else { "Graphite" };
+        pick_theme(&mut h, name);
+        assert_ne!(h.state().appearance.look().theme, opened, "a pick shows at once");
+        assert_eq!(h.state().appearance.client().accepted().suite, accepted.suite, "nothing reaches the suite before OK");
         click(&mut h, Role::Button, "Cancel");
         assert!(h.state().ui.dialog.is_none());
-        assert_eq!(h.state().ui.brightness, opened, "Cancel goes back to the theme Preferences opened with");
+        steps(&mut h, 2);
+        assert_eq!(h.state().appearance.look().theme, opened, "Cancel goes back to the theme Preferences opened with");
 
         let mut h = open(with_preferences("interface"));
-        click(&mut h, Role::RadioButton, "Dark");
+        steps(&mut h, 3);
+        pick_theme(&mut h, name);
         pick(&mut h, "Tools Panel:", "Double Column");
-        assert_eq!(dialog(&h).s("toolsColumns"), "double");
         click(&mut h, Role::Button, "OK");
         assert!(h.state().ui.dialog.is_none());
-        assert_eq!(h.state().ui.brightness, Brightness::Dark);
+        let app = Scope::App(crate::appearance::designcraft());
+        assert_eq!(h.state().appearance.client().accepted().suite, accepted.suite, "for DesignCraft the suite is unchanged");
+        assert_ne!(h.state().appearance.client().accepted().entry(&app), accepted.entry(&app), "OK writes DesignCraft's own choice");
         assert!(h.state().ui.tools_double_column);
+
+        let mut h = open(with_preferences("interface"));
+        steps(&mut h, 3);
+        let suite = h.state().appearance.client().accepted().suite.clone();
+        let at = h.query_all_by_label("All Apps").last().expect("Apply to › All Apps").rect().center();
+        click_at(&mut h, at);
+        pick_theme(&mut h, name);
+        click(&mut h, Role::Button, "OK");
+        assert_ne!(h.state().appearance.client().accepted().suite, suite, "with All Apps OK writes the suite's choice");
+    }
+
+    #[test]
+    fn control_panel_dock_edits_draft_cancel_keeps_top_and_ok_saves_bottom() {
+        let mut h = open(with_preferences("interface"));
+        assert!(shows(&h, "Control Panel:"));
+        assert_eq!(dialog(&h).s("controlBarDock"), "top");
+        pick(&mut h, "Control Panel:", "Dock at Bottom");
+        assert_eq!(dialog(&h).s("controlBarDock"), "bottom", "draft holds the change");
+        assert_eq!(h.state().ui.control_bar_dock, crate::ControlBarDock::Top, "Cancel does not commit");
+        click(&mut h, Role::Button, "Cancel");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(h.state().ui.control_bar_dock, crate::ControlBarDock::Top);
+
+        let mut h = open(with_preferences("interface"));
+        pick(&mut h, "Control Panel:", "Dock at Bottom");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(h.state().ui.control_bar_dock, crate::ControlBarDock::Bottom);
+        crate::menus::activate(h.state_mut(), "app.preferences", &Value::Null);
+        h.state_mut().ui.dialog.as_mut().expect("Preferences").fields.insert("section".into(), json!("interface"));
+        steps(&mut h, 3);
+        assert_eq!(dialog(&h).s("controlBarDock"), "bottom");
     }
 
     /// The framework successor of `preferences_first_setting_switches_interface_language`'s pick and Cancel, which

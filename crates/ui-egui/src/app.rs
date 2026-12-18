@@ -90,11 +90,24 @@ impl DesignApp {
         let now = now_ms() / 1000.0;
         #[cfg(not(target_arch = "wasm32"))]
         let dialog_wake = std::sync::Arc::new(std::sync::OnceLock::new());
+        #[cfg(not(target_arch = "wasm32"))]
+        let file_panels = {
+            let wake = dialog_wake.clone();
+            let (service, panels) = craft_dialogs::service::FileService::new(craft_dialogs::Wake::new(move || {
+                if let Some(ctx) = wake.get() {
+                    egui::Context::request_repaint(ctx);
+                }
+            }));
+            crate::framework_host::set_files(std::sync::Arc::new(service));
+            panels
+        };
         DesignApp {
             pending_pdf: None,
             pending_pdf_rest: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             file_dialogs: file_dialogs::new_dialogs(dialog_wake.clone()),
+            #[cfg(not(target_arch = "wasm32"))]
+            file_panels,
             #[cfg(not(target_arch = "wasm32"))]
             asked: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -164,6 +177,7 @@ impl DesignApp {
             fonts_lang: String::new(),
             fonts_system: false,
             restyle: false,
+            appearance: crate::appearance::Appearance::memory(),
             fonts_ready: false,
             os_documents: Vec::new(),
             integrated_titlebar: false,
@@ -326,11 +340,17 @@ impl DesignApp {
         if dbg {
             eprintln!("root start {:?}", ui.available_rect_before_wrap());
         }
+        // A focus request for a Control panel that isn't drawn this frame (the document closed or
+        // Presentation began first) lapses instead of taking focus later, unasked.
+        if presenting || !self.ui.control_bar || self.session.active().is_none() || self.ui.hidden_panels != 0 {
+            self.ui.control_bar_focus_pending = false;
+        }
         if !presenting {
             chrome::app_bar(self, ui);
             if dbg {
                 eprintln!("after app bar {:?}", ui.available_rect_before_wrap());
             }
+            // Drawn before `status_bar` so a bottom-docked Control panel sits below the status bar (outer-in).
             if self.ui.control_bar && self.session.active().is_some() && self.ui.hidden_panels == 0 {
                 chrome::control_bar(self, ui);
             }

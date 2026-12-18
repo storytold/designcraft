@@ -18,6 +18,7 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
 pub mod about;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod agents;
+pub mod appearance;
 pub mod canvas;
 pub mod channel;
 pub mod chrome;
@@ -29,6 +30,7 @@ pub mod dock;
 pub mod effects_dialog;
 pub mod export_batch_dialog;
 pub mod i18n;
+mod icon_data;
 pub mod icons;
 pub mod keys;
 #[cfg(not(target_arch = "wasm32"))]
@@ -102,8 +104,8 @@ pub use services::{
 };
 pub(crate) use state::second_window_viewport;
 pub use state::{
-    CanvasCache, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, SavedWorkspace, ScreenMode, Shown, UiState, View,
-    next_import_batch,
+    CanvasCache, ControlBarDock, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, PropertiesMore, SavedWorkspace, ScreenMode,
+    Shown, UiState, View, next_import_batch,
 };
 
 /// The bounded admission policy for `ui.screenshot` captures.
@@ -195,6 +197,10 @@ pub struct DesignApp {
     /// on a later frame (see `app/file_dialogs.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) file_dialogs: app::file_dialogs::Dialogs,
+    /// The panels of the framework's file service (`framework_host`): the pickers framework features ask for, such
+    /// as Import Theme… in Preferences, shown with the app's own dialogs.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) file_panels: craft_dialogs::service::FilePanels,
     /// The dialogs asked for and not yet answered, in order: the same one isn't asked twice.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) asked: Vec<app::file_dialogs::AskKey>,
@@ -314,6 +320,8 @@ pub struct DesignApp {
     /// being cataloged: the fonts are installed again when they are).
     fonts_system: bool,
     pub restyle: bool,
+    /// The suite's theme selection and the look it resolves to.
+    pub appearance: appearance::Appearance,
     fonts_ready: bool,
     /// Files the operating system asked to open (macOS Finder, Dock, Open With), opened once the
     /// window is ready; see [`DesignApp::open_documents_later`].

@@ -1,7 +1,7 @@
 use super::object::{anchor_transform_section, appearance_section};
 use super::{
-    Arrowhead, Cap, DesignApp, Join, SelInfo, Stroke, StrokeAlign, StrokeType, Tokens, Ui, Value, divider, full_width, icons, json, pos2, rule,
-    section, sel_info, text_attrs, units, vec2, widgets,
+    Arrowhead, Cap, DesignApp, Join, SelInfo, Stroke, StrokeAlign, StrokeType, Tokens, Ui, Value, divider, full_width, json, pos2, rule, section,
+    sel_info, text_attrs, units, vec2, widgets,
 };
 
 /// The Stroke panel's cap, join and alignment choices: label, the value the engine takes, and the stroke's own.
@@ -44,7 +44,7 @@ const BLEND_MODES: [designcraft_color::BlendMode; 16] = {
 };
 
 /// The Text Wrap modes: icon, mode and name.
-const WRAP_MODES: [(&str, &str, &str); 5] = [
+pub(crate) const WRAP_MODES: [(&str, &str, &str); 5] = [
     ("wrap-none", "none", "No Text Wrap"),
     ("wrap-bbox", "boundingBox", "Wrap Around Bounding Box"),
     ("wrap-contour", "contour", "Wrap Around Object Shape"),
@@ -155,16 +155,6 @@ fn paint_arrow(painter: &egui::Painter, r: egui::Rect, a: Arrowhead, start: bool
     }
 }
 
-/// Text Wrap keeps its existing artwork; only discrete input moves through the installed SDK.
-#[derive(craft_ui::contract::MemoProps)]
-struct WrapModeArtwork(String);
-
-impl craft_ui_widgets::primitives::Glyph for WrapModeArtwork {
-    fn paint(&self, painter: &egui::Painter, _tokens: &craft_ui_widgets::style::UiTokens, rect: egui::Rect, color: egui::Color32, _mirrored: bool) {
-        icons::paint(painter, rect, &self.0, color);
-    }
-}
-
 /// Each discrete press belongs to the current document and frame/content target, not its old occupant.
 fn wrap_control_id(app: &DesignApp, ui: &egui::Ui) -> egui::Id {
     let target = app
@@ -186,11 +176,10 @@ fn wrap_mode_button(ui: &mut egui::Ui, id: egui::Id, icon: &str, selected: bool,
     if selected {
         ui.painter().rect_filled(rect, 3.0, Tokens::get(ui.ctx()).tool_active);
     }
-    let artwork = WrapModeArtwork(icon.to_owned());
     Button::new(label.to_owned())
         .id(id)
         .painted("")
-        .icon(IconSpec::glyph(&artwork))
+        .icon(IconSpec::svg(crate::icons::id(icon)))
         .size(ControlSize::Sm)
         .variant(Variant::GHOST)
         .selected(selected)
@@ -417,12 +406,12 @@ mod framework {
         use craft_ui_widgets::buttons::IconButton;
         use craft_ui_widgets::primitives::IconSpec;
         use craft_ui_widgets::style::GlyphRole;
-        IconButton::new(IconSpec::glyph(&crate::framework_transform::Artwork(icon)))
+        IconButton::new(IconSpec::svg(crate::icons::id(icon)))
             .id(id)
             .label(label.to_owned())
             .tooltip(label.to_owned())
             .glyphs(GlyphRole::Tool)
-            .show_at(ui, at)
+            .show_at(ui, crate::icons::small_button_at(ui, at))
             .clicked()
     }
 
@@ -876,7 +865,7 @@ mod framework {
             ui.add_space(1.0);
         };
         // 23 × 21 buttons at the old panel's spacing: 6 pt between buttons.
-        let strip = Strip { x0: 0.0, pitch: 29.0, h: 21.0, tool: true };
+        let strip = Strip { x0: 0.0, pitch: 29.0, h: 21.0 };
         title(ui, app, "Align Objects:");
         let b = block(ui, 21.0);
         align_buttons(app, ui, b, strip, cid(ui, "align"));

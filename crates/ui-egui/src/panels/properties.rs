@@ -21,18 +21,21 @@ mod links;
 mod object;
 mod object_panels;
 mod text;
+pub(crate) use text::openable;
 mod typography;
 pub(crate) use typography::{direction_icon, mirrored_align};
 
 pub(crate) use document::{PAGE_PRESETS, preset_name};
 use document::{document_sections, page_sections};
 pub use flex::flex_panel;
-use flex::flex_section;
+use flex::flex_properties;
 pub(crate) use links::run_update_links;
 pub use links::{info_panel, links_panel, preflight_panel, update_links};
 #[cfg(test)]
-use object::align_to_icon;
+pub(crate) use object::align_to_icon;
 use object::{align_row, appearance_section, guide_section, object_style_section, quick_actions_object, transform_section, wrap_section};
+#[cfg(test)]
+pub(crate) use object_panels::WRAP_MODES;
 pub use object_panels::{align_panel, attributes_panel, effects_panel, pathfinder_panel, stroke_panel, wrap_panel};
 use object_panels::{anchor_point_sections, pathfinder_row};
 pub(crate) use text::LANGUAGES;
@@ -198,9 +201,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     section(ui, crate::i18n::tr(&app.ui.language, "Align"), true);
     align_row(app, ui);
     divider(ui);
-    section(ui, crate::i18n::tr(&app.ui.language, "Flex Layout"), true);
-    flex_section(app, ui);
-    divider(ui);
+    flex_properties(app, ui, i.count);
     if i.count > 1 {
         section(ui, crate::i18n::tr(&app.ui.language, "Pathfinder"), true);
         pathfinder_row(app, ui);
@@ -211,7 +212,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         text_frame_section(app, ui);
         divider(ui);
     } else {
-        if i.is_graphic {
+        if frame_fitting_section_shown(&i) {
             section(ui, crate::i18n::tr(&app.ui.language, "Frame Fitting"), true);
             frame_fitting_section(app, ui);
             divider(ui);
@@ -225,7 +226,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
 }
 
 /// The fitting buttons, as InDesign's Properties panel shows them for a graphic frame.
-const FITTINGS: [(&str, &str, &str); 5] = [
+pub(crate) const FITTINGS: [(&str, &str, &str); 5] = [
     ("fit-fill", "fillProportionally", "Fill Frame Proportionally"),
     ("fit-prop", "fitProportionally", "Fit Content Proportionally"),
     ("fit-content", "fitContentToFrame", "Fit Content to Frame"),
@@ -242,25 +243,43 @@ fn auto_fit(app: &DesignApp) -> bool {
         .is_some_and(|g| g.auto_fit != designcraft_doc::Fitting::None)
 }
 
-/// Frame Fitting for a graphic frame: the fitting buttons, Frame Fitting Options… beside them, then Auto-Fit.
+/// Whether the Properties panel has a Frame Fitting section for the selection: a graphic frame that is not a text
+/// frame of its own.
+fn frame_fitting_section_shown(i: &SelInfo) -> bool {
+    i.is_graphic && !(i.is_text && i.count == 1)
+}
+
+/// Frame Fitting for a graphic frame: the fitting buttons and Auto-Fit on one row; `•••` shows Frame Fitting
+/// Options….
 fn frame_fitting_section(app: &mut DesignApp, ui: &mut Ui) {
-    use crate::framework_transform::{button, check, icon_button};
+    use crate::framework_transform::{button, check, icon_button, more_options};
     let lang = app.ui.language.clone();
     let b = block(ui, FIELD_H);
     for (k, (icon, mode, tip)) in FITTINGS.into_iter().enumerate() {
-        let (at, id) = (sub(b, k as f32 * 31.0, 0.0, 23.0, FIELD_H), ui.scope_id().with(("frame-fitting", mode)));
+        let (at, id) = (sub(b, k as f32 * 28.0, 0.0, 23.0, FIELD_H), ui.scope_id().with(("frame-fitting", mode)));
         if icon_button(ui, at, id, icon, crate::i18n::tr(&lang, tip), false) {
             let _ = app.run("object.fit", json!({"mode": mode}));
         }
     }
-    let id = ui.scope_id().with("frame-fitting-options");
-    if button(ui, Some(sub(b, 5.0 * 31.0, 0.0, 64.0, FIELD_H)), id, crate::i18n::tr(&lang, "Options"), true).clicked() {
-        crate::menus::activate(app, "app.fittingOptions", &Value::Null);
-    }
-    ui.add_space(5.0);
     let id = ui.scope_id().with("frame-fitting-auto");
-    if let Some(on) = check(ui, None, id, crate::i18n::tr(&lang, "Auto-Fit"), auto_fit(app), true) {
+    let auto_x = FITTINGS.len() as f32 * 28.0 + 4.0;
+    if let Some(on) =
+        check(ui, Some(sub(b, auto_x, 0.0, (b.width() - auto_x).max(0.0), FIELD_H)), id, crate::i18n::tr(&lang, "Auto-Fit"), auto_fit(app), true)
+    {
         let _ = app.run("object.fittingOptions", json!({"autoFit": on}));
+    }
+    let shown = app.ui.properties_more.frame_fitting;
+    if shown {
+        ui.add_space(5.0);
+        let id = ui.scope_id().with("frame-fitting-options");
+        let b = block(ui, FIELD_H);
+        if button(ui, Some(sub(b, 0.0, 0.0, 64.0, FIELD_H)), id, crate::i18n::tr(&lang, "Options"), true).clicked() {
+            crate::menus::activate(app, "app.fittingOptions", &Value::Null);
+        }
+    }
+    let id = ui.scope_id().with("frame-fitting-more");
+    if more_options(ui, &lang, id, Some(shown)) {
+        app.ui.properties_more.frame_fitting = !shown;
     }
 }
 

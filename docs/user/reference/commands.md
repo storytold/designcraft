@@ -3523,7 +3523,7 @@ How to read an entry:
 **Cell Style Options…**
 
 ```text
-{name, rename?: new name (every use follows), basedOn?: a cell style that doesn't descend from this one, fill?, tint?, insets?: n|[t,l,b,r], vj?: top|center|bottom|justify, firstBaseline?, firstBaselineMin?, stroke?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, paragraphStyle?} → {name} — cells using the style follow (a rename alone leaves their overrides)
+{name, rename?: new name (every use follows), basedOn?: a cell style that doesn't descend from this one, fill?, tint?, insets?: n|[t,l,b,r], vj?: top|center|bottom|justify, firstBaseline?, firstBaselineMin?, stroke?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, paragraphStyle?} → {name} — cells using the style follow (a rename alone leaves their overrides); [None] can't be edited
 ```
 
 ### `style.character.apply`

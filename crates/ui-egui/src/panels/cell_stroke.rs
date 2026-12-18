@@ -150,7 +150,7 @@ pub fn edge_proxy(ui: &mut Ui, id: &str, edges: &mut Edges, lang: &str) -> bool 
         } else {
             1.0
         };
-        p.line_segment([a, b], Stroke::new(w, if on { t.accent } else { egui::Color32::from_gray(0x9a) }));
+        p.line_segment([a, b], Stroke::new(w, if on { t.accent } else { t.text_dim }));
     }
     changed
 }
@@ -424,7 +424,7 @@ pub(crate) mod framework {
                 paper: Stateful::new(StyleColor(paper.fill)),
                 // A chosen line is the saturated accent of a check mark; a line not chosen is faint ink, so the two tell
                 // apart at a glance on the dark cells as on light ones.
-                on: look(cx.color(colors.accent.solid)),
+                on: look(cx.color(colors.accent.indicator)),
                 off: look(cx.color(colors.text.faint)),
             }
         }
@@ -650,7 +650,7 @@ mod tests {
                 let id = egui::Id::unique("test_fonts");
                 if ui.data(|d| d.get_temp::<bool>(id)).is_none() {
                     crate::theme::install_fonts(ui.ctx(), "");
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ui.data_mut(|d| d.insert_temp(id, true));
                     return;
                 }
@@ -763,7 +763,7 @@ mod type_style_sdk_tests {
             move |ui, state: &mut State| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &state.app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }

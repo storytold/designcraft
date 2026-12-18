@@ -2692,6 +2692,10 @@ fn take_off_dialog_preview(app: &mut DesignApp, d: &mut Dialog) {
 pub(crate) fn replace_dialog(app: &mut DesignApp, d: Dialog) {
     if let Some(mut old) = app.ui.dialog.take() {
         end_dialog_preview(app, &mut old);
+        // Preferences' unsaved theme goes with it, as Cancel drops it.
+        if old.id == "preferences" {
+            app.appearance.drop_draft();
+        }
     }
     app.ui.dialog = Some(d);
 }
@@ -2827,18 +2831,20 @@ fn refuse_ok_during_interaction(app: &mut DesignApp, mut d: Dialog) -> Result<Di
     Err(FINISH_OPEN_INTERACTION.into())
 }
 
-/// Whether command `id` runs Undo or Redo: `edit.undo`, `edit.redo`, or a script with one of them
-/// among its steps. A script that runs another script counts, since that script's text may come
-/// from an earlier step's result.
+/// Whether command `id` moves through the undo history: `edit.undo`, `edit.redo`, the History
+/// panel's `edit.history.*` commands, or a script with one of them among its steps. A script that
+/// runs another script counts, since that script's text may come from an earlier step's result.
 pub(crate) fn runs_history(id: &str, params: &Value) -> bool {
+    fn moves(id: &str) -> bool {
+        matches!(id, "edit.undo" | "edit.redo") || id.starts_with("edit.history.")
+    }
     match id {
-        "edit.undo" | "edit.redo" => true,
         "script.run" => params
             .get("text")
             .and_then(Value::as_str)
             .and_then(|t| designcraft_engine::script::parse(t).ok())
-            .is_some_and(|steps| steps.iter().any(|s| matches!(s.command.as_str(), "edit.undo" | "edit.redo" | "script.run"))),
-        _ => false,
+            .is_some_and(|steps| steps.iter().any(|s| moves(&s.command) || s.command == "script.run")),
+        _ => moves(id),
     }
 }
 
@@ -3991,12 +3997,8 @@ pub fn cancel(app: &mut DesignApp) {
         {
             let _ = app.run("app.language", json!({"lang": lang}));
         }
-        // The Color Theme shown while choosing goes back too.
-        if let Some(b) = d.fields.get("openedBrightness").and_then(Value::as_str)
-            && b != app.ui.brightness.id()
-        {
-            let _ = app.run("window.brightness", json!({"brightness": b}));
-        }
+        // The theme shown while choosing goes back too.
+        app.appearance.drop_draft();
     }
 }
 
@@ -4880,9 +4882,18 @@ fn load_color_profile(app: &mut DesignApp, path: String) -> Result<Value, String
 }
 
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
-fn confirm_part4(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
         "preferences" => {
+            // Quick Apply lists at least one kind: OK with every kind off is refused before anything applies.
+            let quick_apply: Vec<&str> =
+                crate::menus::QuickType::ALL.into_iter().filter(|kind| d.b(&format!("quickApply.{}", kind.key()))).map(|kind| kind.key()).collect();
+            if d.fields.contains_key("quickApply.commands") && quick_apply.is_empty() {
+                let refusal = "Quick Apply needs at least one kind of item to list.";
+                d.fields.insert("status".into(), json!(refusal));
+                app.ui.dialog = Some(d);
+                return Err(refusal.to_owned());
+            }
             let mut prefs = json!({"scaleStrokes": d.b("scaleStrokes"), "dimensionsIncludeStroke": d.b("dimensionsIncludeStroke"), "transformationsAreTotals": d.b("transformationsAreTotals"), "absolutePageNumbers": d.b("absolutePageNumbers"), "highlightHj": d.b("highlightHj"), "highlightKeeps": d.b("highlightKeeps"), "highlightCustomTracking": d.b("highlightCustomTracking"), "highlightSubstitutedFonts": d.b("highlightSubstitutedFonts"), "richBlackOutput": d.b("richBlackOutput"), "typographersQuotes": d.b("typographersQuotes"), "showFontNamesInEnglish": d.b("showFontNamesInEnglish"), "smartTextReflow": d.b("smartTextReflow"),
                     "autocorrect": d.b("autocorrect"), "showAddedText": d.b("showAddedText"), "showNoteAnchors": d.b("showNoteAnchors"),
                     "recoveryMinutes": d.n("recoveryMinutes").unwrap_or(0.5), "linkTextFiles": d.b("linkTextFiles"),
@@ -4937,15 +4948,20 @@ fn confirm_part4(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             };
             app.run(view, json!({}))?;
             app.run("window.richBlack", json!({"on": d.b("richBlack")}))?;
-            // Interface: the theme (already showing, unless set without a click) and the Tools panel.
-            if let Some(b) = d.fields.get("brightness").and_then(Value::as_str).filter(|b| *b != app.ui.brightness.id()) {
-                app.run("window.brightness", json!({"brightness": b}))?;
-            }
+            // Interface: the theme (already showing; one suite write for what changed) and the Tools panel.
+            app.appearance.commit_draft(&mut app.ui.theme);
+            app.restyle = true;
             if d.fields.contains_key("toolsColumns") {
                 app.run("window.toolsDoubleColumn", json!({"on": d.s("toolsColumns") == "double"}))?;
             }
+            if d.fields.contains_key("controlBarDock") {
+                app.run("window.controlBarDock", json!({"dock": d.s("controlBarDock")}))?;
+            }
             if let Some(v) = d.n("uiScale") {
                 app.run("window.uiScale", json!({"scale": v / 100.0}))?;
+            }
+            if d.fields.contains_key("quickApply.commands") {
+                app.run("window.quickApplyTypes", json!({ "types": quick_apply }))?;
             }
             if let Some(on) = d.fields.get("autoCollapseIconicPanels").and_then(Value::as_bool) {
                 app.ui.dock_auto_collapse = on;

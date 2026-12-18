@@ -7,6 +7,10 @@ use super::{Deserialize, Point, Serialize, SnapView, Unit, canvas, dialogs, page
 pub struct ImportRequest {
     pub purpose: String,
     pub target: Option<u64>,
+    /// The objects selected when the file was asked for: a "place" replaces their graphic even
+    /// if the selection changed while the file was being chosen (the web's file picker). `None`
+    /// leaves the document's selection as it is.
+    pub selection: Option<Vec<u64>>,
     /// File names wanted, lower case (Relink to Folder: the missing graphics' names), so the host
     /// reads only those from a chosen folder. Empty: any.
     pub wanted: Vec<String>,
@@ -91,6 +95,39 @@ pub enum ScreenMode {
     Presentation,
 }
 
+/// Where the Control panel docks in the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ControlBarDock {
+    #[default]
+    Top,
+    Bottom,
+}
+
+impl ControlBarDock {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "top" => Some(Self::Top),
+            "bottom" => Some(Self::Bottom),
+            _ => None,
+        }
+    }
+
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+        }
+    }
+}
+
 /// Pages selected in the Pages panel for one document (session-only; never carries over to
 /// another document).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -109,6 +146,7 @@ pub struct PagesSelection {
 pub struct SavedWorkspace {
     pub name: String,
     pub control_bar: bool,
+    pub control_bar_dock: ControlBarDock,
     pub task_bar: bool,
     pub task_bar_pin: Option<[f32; 2]>,
     pub tools_double_column: bool,
@@ -124,6 +162,9 @@ pub struct SavedWorkspace {
     /// The workspace's own iconic column (see [`UiState::icon_groups`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_groups: Option<Vec<Vec<String>>>,
+    /// The icon rail beside the Properties column (see [`UiState::rail`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rail: Option<Vec<Vec<String>>>,
     /// Saved with New Workspace › Capture › Panel Locations off: choosing the workspace leaves the
     /// bars and panels where they are.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -132,6 +173,52 @@ pub struct SavedWorkspace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden_menu_items: Option<Vec<String>>,
 }
+
+impl SavedWorkspace {
+    /// The bars and panels `ui` shows, as workspace `name`.
+    pub fn capture(ui: &UiState, name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            control_bar: ui.control_bar,
+            control_bar_dock: ui.control_bar_dock,
+            task_bar: ui.task_bar,
+            task_bar_pin: ui.task_bar_pin,
+            tools_double_column: ui.tools_double_column,
+            dock_tab: ui.dock_tab.clone(),
+            dock_expanded: ui.dock_expanded,
+            open_panel: ui.open_panel.clone(),
+            floating: ui.floating.clone(),
+            docking: ui.docking.clone(),
+            docking_hidden: ui.docking_hidden.clone(),
+            icon_groups: ui.icon_groups.clone(),
+            rail: ui.rail.clone(),
+            keep_panels: false,
+            hidden_menu_items: None,
+        }
+    }
+
+    /// Show the bars and panels this workspace holds.
+    pub fn apply_panels(self, ui: &mut UiState) {
+        ui.control_bar = self.control_bar;
+        ui.control_bar_dock = self.control_bar_dock;
+        ui.task_bar = self.task_bar;
+        ui.task_bar_pin = self.task_bar_pin;
+        ui.tools_double_column = self.tools_double_column;
+        ui.dock_tab = self.dock_tab;
+        ui.dock_expanded = self.dock_expanded;
+        ui.open_panel = self.open_panel;
+        ui.floating = self.floating;
+        ui.docking = self.docking;
+        ui.docking_hidden = self.docking_hidden;
+        ui.icon_groups = self.icon_groups;
+        ui.rail = self.rail;
+    }
+}
+
+/// The generation of the built-in workspaces' panels (`menus::workspace_groups`, the Essentials
+/// tab group). A built-in workspace's arrangement saved with an earlier one shows panels the
+/// workspace no longer has, so reading it resets the workspace (`prefs`).
+pub const WORKSPACES_VERSION: u32 = 1;
 
 /// A missing on-by-default bool stays on. `bool::default` is false.
 fn default_true() -> bool {
@@ -254,6 +341,17 @@ pub(crate) fn second_window_viewport() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("designcraft_second_window")
 }
 
+/// Which Properties sections show their `•••` extras, kept between sessions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PropertiesMore {
+    pub transform: bool,
+    pub text_wrap: bool,
+    pub frame_fitting: bool,
+    pub character: bool,
+    pub paragraph: bool,
+}
+
 /// What Flattener Preview highlights on the canvas.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FlattenerHighlight {
@@ -289,7 +387,12 @@ impl FlattenerHighlight {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
+    /// The old interface level nearest to what shows: earlier versions read it, the level swatches and menu checks
+    /// show it. [`Self::theme`] is the choice.
     pub brightness: theme::Brightness,
+    /// The theme choice DesignCraft keeps (`themeLight`, `themeDark`, `appearanceMode`, `contrast`, `motion`, …).
+    #[serde(flatten)]
+    pub theme: crate::appearance::ThemeRecord,
     pub screen_mode: ScreenMode,
     /// The screen mode leaving Presentation returns to: the one it was entered from.
     pub presentation_return: ScreenMode,
@@ -408,12 +511,18 @@ pub struct UiState {
     #[serde(deserialize_with = "prefs::lenient_sets")]
     pub shortcut_sets: craft_keymap::Profiles,
     pub control_bar: bool,
+    pub control_bar_dock: ControlBarDock,
+    /// Whether the text Control panel shows Paragraph Formatting Controls (¶) rather than Character Formatting Controls (A).
+    pub control_bar_para_mode: bool,
+    /// Set by Control Panel Focus: the Control panel moves keyboard focus to its first focusable control on its next pass.
+    #[serde(skip)]
+    pub control_bar_focus_pending: bool,
     pub tools_double_column: bool,
-    /// The front tab of the default layout's Properties · Pages · Layers group. `dock_tab`,
-    /// `open_panel`, `floating`, `dock_expanded` and `icon_groups` describe a workspace's
+    /// The front tab of the default layout's Properties · Pages · Layers · Links group. `dock_tab`,
+    /// `open_panel`, `floating`, `dock_expanded`, `icon_groups` and `rail` describe a workspace's
     /// default layout (`panel_docking::default_layout`).
     pub dock_tab: String,
-    /// The panel it opens below that group (Printing and Proofing: Swatches).
+    /// The panel it opens below that group (no built-in workspace opens one).
     pub open_panel: Option<String>,
     /// Its floating panels, and the float-only panels' windows (Type › Tabs): (panel id,
     /// top-left position). A customized layout holds its own floating panels.
@@ -448,16 +557,40 @@ pub struct UiState {
     pub dock_auto_collapse: bool,
     /// Whether the default layout's outer column is expanded (false: collapsed to icons).
     pub dock_expanded: bool,
-    /// A workspace's iconic panel groups (Essentials Classic), shown with their names in the
-    /// iconic column instead of every panel; `None` is one icon per panel.
+    /// A workspace's iconic panel groups (`menus::workspace_groups`), shown with their names in the
+    /// iconic column, with no Properties column; `None` is the Properties column beside the icon
+    /// rail of `rail`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_groups: Option<Vec<Vec<String>>>,
+    /// The language the panels' names were measured in and each panel's name width in it, as the dock sets the names
+    /// beside their icons (`panel_docking::measure_names`): a column of named groups is as wide as its longest name.
+    /// Empty until the window has measured them.
+    #[serde(skip)]
+    pub(crate) icon_names: (String, Vec<(String, f32)>),
+    /// The icon rail beside the Properties column, top to bottom, as a custom workspace saved it;
+    /// `None` is no rail, as in Essentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rail: Option<Vec<Vec<String>>>,
     pub units: Unit,
     pub workspace: String,
+    /// The generation of the built-in workspaces the saved panel arrangements were made with
+    /// ([`WORKSPACES_VERSION`]); files without it are older (0).
+    #[serde(default)]
+    pub workspaces_version: u32,
     /// Window › Workspace › New Workspace: saved panel arrangements.
     pub custom_workspaces: Vec<SavedWorkspace>,
+    /// The user's panel arrangement of each workspace left since its last reset, by workspace
+    /// name: choosing the workspace again brings it back, and Reset forgets it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspace_layouts: Vec<SavedWorkspace>,
     /// File › New › Document › Recent: the settings of the last documents made, newest first.
     pub recent_new_documents: Vec<designcraft_doc::build::NewDocument>,
+    /// The kinds of item Quick Apply leaves out (`QuickType::key`); a kind a later version adds is listed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quick_apply_hidden: Vec<String>,
+    /// The commands last picked in Quick Apply, newest first, by id (a style's names the style).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quick_apply_recent: Vec<String>,
     /// The folder of the last file saved or exported: where the save dialog starts for a
     /// document never saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -482,6 +615,8 @@ pub struct UiState {
     pub object_spacing: f64,
     /// Properties > Text Style tab: 0 = Paragraph Styles, 1 = Character Styles.
     pub text_style_tab: u8,
+    /// Properties: the sections whose `•••` extras are shown.
+    pub properties_more: PropertiesMore,
     /// View › Grids & Guides › Lock Guides: ruler guides can't be dragged.
     pub guides_locked: bool,
     pub smart_guides: bool,
@@ -543,6 +678,7 @@ impl Default for UiState {
     fn default() -> Self {
         UiState {
             brightness: theme::Brightness::MediumDark,
+            theme: Default::default(),
             screen_mode: ScreenMode::Normal,
             presentation_return: ScreenMode::Normal,
             presentation_view: None,
@@ -598,6 +734,9 @@ impl Default for UiState {
             shortcuts: Default::default(),
             shortcut_sets: Default::default(),
             control_bar: false,
+            control_bar_dock: ControlBarDock::Top,
+            control_bar_para_mode: false,
+            control_bar_focus_pending: false,
             tools_double_column: false,
             dock_tab: "properties".into(),
             open_panel: None,
@@ -606,16 +745,22 @@ impl Default for UiState {
             docking_hidden: Default::default(),
             docking_generation: 0,
             docking_raise: None,
+            icon_names: Default::default(),
             docking_opened: None,
             docking_flyout: None,
             dock_auto_collapse: false,
             docking_focused: None,
             dock_expanded: true,
             icon_groups: None,
+            rail: None,
             units: Unit::Picas,
             workspace: "Essentials".into(),
+            workspaces_version: WORKSPACES_VERSION,
             custom_workspaces: Vec::new(),
+            workspace_layouts: Vec::new(),
             recent_new_documents: Vec::new(),
+            quick_apply_hidden: Vec::new(),
+            quick_apply_recent: Vec::new(),
             last_save_folder: None,
             font_sample: "selected".into(),
             font_preview_size: 1,
@@ -627,6 +772,7 @@ impl Default for UiState {
             use_object_spacing: false,
             object_spacing: 0.0,
             text_style_tab: 0,
+            properties_more: PropertiesMore::default(),
             guides_locked: false,
             smart_guides: true,
             snap_to_guides: true,

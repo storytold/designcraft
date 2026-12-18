@@ -43,8 +43,6 @@ pub enum MarkKind {
     Index,
     /// Two dots (bookmark, hyperlink or cross-reference destination).
     Destination,
-    /// An hourglass (inline note).
-    Note,
     /// A small square (table anchor).
     TableAnchor,
     /// A small arrow pointing right (left-to-right mark).
@@ -97,7 +95,6 @@ impl MarkKind {
                 | Anchored
                 | Index
                 | Destination
-                | Note
                 | TableAnchor
                 | Hidden
                 | LeftToRightMark
@@ -168,7 +165,6 @@ pub fn mark_for(c: char) -> Option<MarkKind> {
         designcraft_doc::OBJECT_MARK => Some(Anchored),
         designcraft_doc::INDEX_MARK => Some(Index),
         designcraft_doc::ANCHOR_MARK => Some(Destination),
-        designcraft_doc::NOTE_MARK => Some(Note),
         story::TABLE_ANCHOR => Some(TableAnchor),
         // Generated text with nothing to show (an empty or undefined variable, a cross-reference
         // without a target, a section marker without text): a tint a little wider than nothing.
@@ -292,6 +288,14 @@ mod tests {
     }
 
     #[test]
+    fn a_note_anchor_has_no_hidden_character_mark() {
+        // The note indicator (render's `note_indicators`) is the anchor's only mark.
+        let text = format!("ab{}cd", designcraft_doc::NOTE_MARK);
+        let all = marks(&text);
+        assert!(all.iter().all(|m| m.byte != 2), "{all:?}");
+    }
+
+    #[test]
     fn a_column_break_shows_its_own_mark_and_the_paragraph_end() {
         let text = format!("ab{}\ncd", story::COLUMN_BREAK);
         let all = marks(&text);
@@ -364,7 +368,6 @@ mod tests {
             designcraft_doc::OBJECT_MARK,
             designcraft_doc::INDEX_MARK,
             designcraft_doc::ANCHOR_MARK,
-            designcraft_doc::NOTE_MARK,
             story::TABLE_ANCHOR,
             story::PAGE_NUMBER,
             designcraft_doc::FOOTNOTE_REF,

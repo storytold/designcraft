@@ -4,7 +4,7 @@ use super::export::{
 };
 use super::invoke::guide_spread;
 use super::state::{is_window_control, menu_enabled, window_control_available};
-use super::tables::{CLASSIC_GROUPS, TYPOGRAPHY_GROUPS, workspace_open_panel};
+use super::tables::workspace_groups;
 use super::tree::recent_label;
 use super::{DesignApp, ScreenMode, Value, json};
 use crate::app::file_dialogs::{Bound, with_path};
@@ -786,6 +786,7 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.ui.palette = Some(String::new());
             Ok(Value::Null)
         }
+        "window.quickApplyTypes" => super::quick_apply::set_types(&mut app.ui, p),
         "app.preferences" => {
             let mut f = app.session.execute("prefs.set", &json!({})).unwrap_or_default();
             if app.session.active().is_some() {
@@ -843,11 +844,13 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                 designcraft_render::DisplayQuality::High => "high",
             });
             f["uiScale"] = json!((app.ui.ui_scale * 100.0).round());
+            let listed = super::shown_types(&app.ui);
+            for kind in super::QuickType::ALL {
+                f[format!("quickApply.{}", kind.key())] = json!(listed.contains(&kind));
+            }
             f["autoCollapseIconicPanels"] = json!(app.ui.dock_auto_collapse);
-            // Interface: Cancel goes back to the theme Preferences opened with.
-            f["brightness"] = json!(app.ui.brightness.id());
-            f["openedBrightness"] = json!(app.ui.brightness.id());
             f["toolsColumns"] = json!(if app.ui.tools_double_column { "double" } else { "single" });
+            f["controlBarDock"] = json!(app.ui.control_bar_dock);
             f["richBlack"] = json!(app.ui.rich_black);
             f["dynamicSpelling"] = json!(app.ui.dynamic_spelling);
             f["storyEditorSize"] = json!(app.ui.story_editor_size);
@@ -864,6 +867,8 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             f["section"] = json!("general");
             // The language previews as it changes; Cancel goes back to this one.
             f["openedLanguage"] = json!(app.ui.language);
+            // A Preferences dialog this replaces is neither cancelled nor accepted: its unsaved theme pick goes.
+            app.appearance.drop_draft();
             app.ui.dialog = Some(crate::dialogs::Dialog::new("preferences", f));
             Ok(Value::Null)
         }
@@ -1304,6 +1309,41 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             };
             Ok(json!(app.ui.control_bar))
         }
+        "window.controlBarMode" => {
+            let next = match p.get("mode") {
+                None | Some(Value::Null) => !app.ui.control_bar_para_mode,
+                Some(v) if v == "character" => false,
+                Some(v) if v == "paragraph" => true,
+                Some(_) => return Some(Err("window.controlBarMode: `mode` must be \"character\" or \"paragraph\"".into())),
+            };
+            app.ui.control_bar_para_mode = next;
+            Ok(json!(if next { "paragraph" } else { "character" }))
+        }
+        "links.editOriginal" => open_link(app, p, false),
+        "links.reveal" => open_link(app, p, true),
+        "window.controlBarFocus" => {
+            if app.session.active().is_none() {
+                return Some(Err("window.controlBarFocus: the Control panel shows only while a document is open".into()));
+            }
+            if app.ui.screen_mode == crate::ScreenMode::Presentation {
+                return Some(Err("window.controlBarFocus: the Control panel is hidden in Presentation mode".into()));
+            }
+            app.ui.hidden_panels = 0;
+            app.ui.control_bar = true;
+            app.ui.control_bar_focus_pending = true;
+            Ok(Value::Null)
+        }
+        "window.controlBarDock" => {
+            let next = match p.get("dock") {
+                None | Some(Value::Null) => app.ui.control_bar_dock.toggled(),
+                Some(v) => match v.as_str().and_then(crate::ControlBarDock::parse) {
+                    Some(dock) => dock,
+                    None => return Some(Err("window.controlBarDock: `dock` must be \"top\" or \"bottom\"".into())),
+                },
+            };
+            app.ui.control_bar_dock = next;
+            Ok(json!(app.ui.control_bar_dock))
+        }
         "view.flattenerPreview" => crate::panels::flattener::run(app, p),
         "view.tagMarkers" => {
             app.canvas.shown = None;
@@ -1393,25 +1433,13 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                     Some(crate::dialogs::Dialog::new("newWorkspace", json!({"name": "", "panelLocations": true, "menuCustomization": true})));
                 return Some(Ok(Value::Null));
             };
-            let u = &app.ui;
-            let w = crate::SavedWorkspace {
-                name: name.to_string(),
-                control_bar: u.control_bar,
-                task_bar: u.task_bar,
-                task_bar_pin: u.task_bar_pin,
-                tools_double_column: u.tools_double_column,
-                dock_tab: u.dock_tab.clone(),
-                dock_expanded: u.dock_expanded,
-                open_panel: u.open_panel.clone(),
-                floating: u.floating.clone(),
-                docking: u.docking.clone(),
-                docking_hidden: u.docking_hidden.clone(),
-                icon_groups: u.icon_groups.clone(),
-                keep_panels: !p.get("panelLocations").and_then(Value::as_bool).unwrap_or(true),
-                hidden_menu_items: p.get("menuCustomization").and_then(Value::as_bool).unwrap_or(true).then(|| u.hidden_menu_items.clone()),
-            };
+            remember_workspace(app);
+            let mut w = crate::SavedWorkspace::capture(&app.ui, name);
+            w.keep_panels = !p.get("panelLocations").and_then(Value::as_bool).unwrap_or(true);
+            w.hidden_menu_items = p.get("menuCustomization").and_then(Value::as_bool).unwrap_or(true).then(|| app.ui.hidden_menu_items.clone());
             app.ui.custom_workspaces.retain(|x| x.name != name);
             app.ui.custom_workspaces.push(w);
+            app.ui.workspace_layouts.retain(|x| x.name != name);
             app.ui.workspace = name.to_string();
             Ok(Value::Null)
         }
@@ -1422,78 +1450,210 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             if app.ui.custom_workspaces.len() == n {
                 return Some(Err(format!("no saved workspace `{name}`")));
             }
+            app.ui.workspace_layouts.retain(|x| x.name != name);
+            // Not `remember_workspace`: the deleted workspace's panels are not Essentials'.
             if app.ui.workspace == name {
-                app.ui.workspace = "Essentials".into();
+                show_workspace(app, "Essentials");
             }
             Ok(Value::Null)
         }
         "window.resetWorkspace" => {
             let name = app.ui.workspace.clone();
-            return run_ui(app, "window.workspace", &json!({"name": name}));
+            app.ui.workspace_layouts.retain(|w| w.name != name);
+            show_workspace(app, &name);
+            Ok(Value::Null)
         }
         "window.workspace" => {
-            app.ui.docking_generation = app.ui.docking_generation.wrapping_add(1);
-            crate::panel_docking::forget_panels(app);
-            app.ui.hidden_panels = 0;
-            let name = p.get("name").and_then(Value::as_str).unwrap_or("Essentials");
-            if let Some(w) = app.ui.custom_workspaces.iter().find(|w| w.name == name).cloned() {
-                if let Some(hidden) = w.hidden_menu_items {
-                    app.ui.hidden_menu_items = hidden;
-                }
-                if w.keep_panels {
-                    app.ui.workspace = w.name;
-                    return Some(Ok(Value::Null));
-                }
-                app.ui.control_bar = w.control_bar;
-                app.ui.task_bar = w.task_bar;
-                app.ui.task_bar_pin = w.task_bar_pin;
-                app.ui.tools_double_column = w.tools_double_column;
-                app.ui.dock_tab = w.dock_tab;
-                app.ui.dock_expanded = w.dock_expanded;
-                app.ui.open_panel = w.open_panel;
-                app.ui.floating = w.floating;
-                app.ui.docking = w.docking;
-                app.ui.docking_hidden = w.docking_hidden;
-                app.ui.icon_groups = w.icon_groups;
-                app.ui.workspace = w.name;
-                return Some(Ok(Value::Null));
+            let name = p.get("name").and_then(Value::as_str).unwrap_or("Essentials").to_string();
+            // Each workspace left keeps its panels in ui.json, so only real workspaces are taken.
+            if !crate::menus::WORKSPACES.contains(&name.as_str()) && !app.ui.custom_workspaces.iter().any(|w| w.name == name) {
+                return Some(Err(format!("window.workspace: there is no workspace named “{name}”")));
             }
-            // Workspaces choose which bars and panels are visible.
-            if app.ui.docking.is_some() {
-                app.ui.floating.clear();
-            }
-            app.ui.docking = None;
-            app.ui.docking_hidden.clear();
-            app.ui.control_bar = matches!(name, "Advanced" | "Typography" | "Printing and Proofing" | "Book" | "Essentials Classic");
-            // Essentials Classic: the Control panel and an iconic column of grouped panels, no
-            // Properties stack.
-            let groups = match name {
-                "Essentials Classic" => Some(CLASSIC_GROUPS),
-                "Typography" => Some(TYPOGRAPHY_GROUPS),
-                _ => None,
-            };
-            app.ui.icon_groups = groups.map(|groups| groups.iter().map(|g| g.iter().map(ToString::to_string).collect()).collect());
-            app.ui.dock_expanded = groups.is_none();
-            let dock_tab = match name {
-                "Interactive for PDF" | "Digital Publishing" => Some("pages"),
-                _ => None,
-            };
-            if let Some(tab) = dock_tab {
-                app.ui.dock_tab = tab.into();
-                app.ui.dock_expanded = true;
-            }
-            app.ui.open_panel = workspace_open_panel(name).map(str::to_string);
-            app.ui.workspace = name.to_string();
+            remember_workspace(app);
+            show_workspace(app, &name);
             Ok(Value::Null)
         }
+        // The old interface levels: each picks its suite theme, mode and contrast.
         "window.brightness" => {
-            let b = p.get("brightness").and_then(Value::as_str).and_then(crate::theme::Brightness::parse).unwrap_or(crate::theme::Brightness::Dark);
-            app.ui.brightness = b;
-            app.restyle = true;
-            Ok(Value::Null)
+            let given = p.get("brightness").and_then(Value::as_str);
+            let scope = crate::appearance::Scope::parse(p, theme_scope(app));
+            match (given.and_then(crate::theme::Brightness::parse), scope) {
+                (_, Err(e)) => Err(format!("window.brightness: {e}")),
+                (Some(b), Ok(scope)) => {
+                    app.appearance.pick_level(b, scope, &mut app.ui.theme);
+                    // Until the next frame shows the pick, the swatches and menu checks read the level picked.
+                    app.ui.brightness = b;
+                    app.restyle = true;
+                    Ok(Value::Null)
+                }
+                (None, Ok(_)) => Err(format!(
+                    "window.brightness: unknown brightness {}: use dark, mediumDark, mediumLight, light or highContrast",
+                    given.map_or_else(|| "(none given)".to_owned(), |b| format!("`{b}`"))
+                )),
+            }
         }
+        // The interface theme: each takes effect at once and is saved, as an OK in Preferences is.
+        "window.theme" | "window.appearanceMode" | "window.contrast" | "window.motion" | "window.appearanceApplyMine" => {
+            let given = |key: &str| -> Result<&str, String> { p.get(key).and_then(Value::as_str).ok_or_else(|| format!("`{key}` is needed")) };
+            // Theme and mode go where DesignCraft's choice is: its own while it holds one.
+            // Contrast and motion go to the suite unless DesignCraft sets that field itself, which would hide the change.
+            let own = app.appearance.own();
+            let default = match id {
+                "window.theme" | "window.appearanceMode" => theme_scope(app),
+                "window.contrast" if own.contrast.is_some() => crate::appearance::Scope::App,
+                "window.motion" if own.motion.is_some() => crate::appearance::Scope::App,
+                _ => crate::appearance::Scope::Suite,
+            };
+            let ran = crate::appearance::Scope::parse(p, default).and_then(|scope| {
+                let (look, record) = (&mut app.appearance, &mut app.ui.theme);
+                match id {
+                    "window.theme" => match p.get("theme") {
+                        Some(Value::Null) => look.set_theme(None, None, None, scope, record),
+                        _ => {
+                            let (slot, mode) = (p.get("slot").and_then(Value::as_str), p.get("mode").and_then(Value::as_str));
+                            look.set_theme(Some(given("theme")?), slot, mode, scope, record)
+                        }
+                    },
+                    "window.appearanceMode" => look.set_mode(given("mode")?, scope, record),
+                    "window.contrast" => look.set_contrast(given("contrast")?, scope, record),
+                    "window.motion" => look.set_motion(given("motion")?, scope, record),
+                    _ => look.apply_mine(record),
+                }
+            });
+            match ran {
+                Ok(()) => {
+                    app.restyle = true;
+                    Ok(Value::Null)
+                }
+                Err(e) => Err(format!("{id}: {e}")),
+            }
+        }
+        "window.appearance" => Ok(app.appearance.report()),
         _ => return None,
     })
+}
+
+/// `links.editOriginal` (the linked file in its default application) or, with `reveal`, `links.reveal` (the file in
+/// the file manager), for asset `asset` or else the selected placed image's.
+fn open_link(app: &mut DesignApp, p: &Value, reveal: bool) -> Result<Value, String> {
+    let cmd = if reveal { "links.reveal" } else { "links.editOriginal" };
+    let st = app.session.active().ok_or_else(|| format!("{cmd}: no document is open"))?;
+    let asset = match p.get("asset") {
+        None | Some(Value::Null) => st
+            .selection
+            .items
+            .first()
+            .and_then(|id| st.doc.item(*id))
+            .and_then(|it| it.graphic())
+            .map(|g| g.asset)
+            .ok_or_else(|| format!("{cmd}: select a placed image or give `asset`"))?,
+        Some(v) => designcraft_doc::AssetId(v.as_u64().ok_or_else(|| format!("{cmd}: `asset` is an asset id"))?),
+    };
+    let a = st.doc.assets.get(&asset).ok_or_else(|| format!("{cmd}: no asset {}", asset.0))?;
+    let link = a.link.clone().filter(|l| !l.is_empty()).ok_or_else(|| format!("{cmd}: {} has no linked file", a.name))?;
+    // A relative link belongs to the document: resolved against its folder, not the app's working directory. A link
+    // that can't be followed (another computer, a device) says so.
+    let document = st.path.clone();
+    let file = designcraft_engine::io::document_path(&link, document.as_deref().map(std::path::Path::new)).map_err(|e| e.to_string())?;
+    // The link comes from the document, so it isn't trusted: only an existing file goes to the system's opener, and
+    // Edit Original only opens what File › Place takes (not a program).
+    crate::panels::properties::openable(&file, reveal).map_err(|e| crate::i18n::tr(&app.ui.language, e).to_string())?;
+    // An agent's request opens only files inside its folders.
+    designcraft_engine::file_access::check_read(&file)?;
+    // A browser won't open file:// URLs, so the web build has no opener.
+    let open = app.services.open_path.as_mut().ok_or_else(|| format!("{cmd}: files can't be opened with the system's opener here"))?;
+    open(&file, reveal)?;
+    Ok(json!({"path": file.to_string_lossy()}))
+}
+
+/// The bars and panels workspace `name` starts with, or comes back to with Reset: what a custom
+/// workspace captured, else the built-in workspace's own. Bars a built-in workspace does not
+/// choose (the Control bar's dock, the task bar, the toolbox's columns) stay as `ui` has them.
+fn workspace_defaults(ui: &crate::UiState, name: &str) -> crate::SavedWorkspace {
+    if let Some(w) = ui.custom_workspaces.iter().find(|w| w.name == name) {
+        return w.clone();
+    }
+    let mut ui = ui.clone();
+    ui.docking = None;
+    ui.docking_hidden.clear();
+    ui.control_bar = name != "Essentials";
+    // Every built-in workspace: the open Properties · Pages (· Links) and Layers column, beside an
+    // iconic column of the workspace's other panels in named groups (none in Essentials).
+    let groups = workspace_groups(name);
+    ui.icon_groups = groups.map(|groups| groups.iter().map(|g| g.iter().map(ToString::to_string).collect()).collect());
+    ui.rail = None;
+    ui.dock_expanded = true;
+    ui.dock_tab = "properties".into();
+    ui.open_panel = None;
+    crate::SavedWorkspace::capture(&ui, name)
+}
+
+/// Keep the current workspace's panel arrangement, if the user changed it, for when the workspace
+/// is chosen again (until Reset). A custom workspace saved without panel locations has none.
+fn remember_workspace(app: &mut DesignApp) {
+    let name = app.ui.workspace.clone();
+    app.ui.workspace_layouts.retain(|w| w.name != name);
+    let defaults = workspace_defaults(&app.ui, &name);
+    if defaults.keep_panels {
+        return;
+    }
+    let current = crate::SavedWorkspace::capture(&app.ui, &name);
+    let comparable = |mut w: crate::SavedWorkspace| {
+        (w.keep_panels, w.hidden_menu_items) = (false, None);
+        serde_json::to_value(w).ok()
+    };
+    if comparable(current.clone()) != comparable(defaults) {
+        app.ui.workspace_layouts.push(current);
+    }
+}
+
+/// Show workspace `name`: the arrangement the user left it in, else its defaults
+/// ([`workspace_defaults`]). A custom workspace also brings back the menu items it hides; one saved
+/// without panel locations leaves the bars and panels as they are.
+fn show_workspace(app: &mut DesignApp, name: &str) {
+    app.ui.docking_generation = app.ui.docking_generation.wrapping_add(1);
+    crate::panel_docking::forget_panels(app);
+    app.ui.hidden_panels = 0;
+    let defaults = workspace_defaults(&app.ui, name);
+    if let Some(hidden) = defaults.hidden_menu_items.clone() {
+        app.ui.hidden_menu_items = hidden;
+    }
+    if !defaults.keep_panels {
+        let had_layout = app.ui.docking.is_some();
+        let saved = app.ui.workspace_layouts.iter().find(|w| w.name == name).cloned();
+        let custom = app.ui.custom_workspaces.iter().any(|w| w.name == name);
+        let built_in = saved.is_none() && !custom;
+        let mut chosen = saved.unwrap_or(defaults);
+        // A built-in workspace doesn't choose these bars (see `workspace_defaults`), so the
+        // arrangement remembered for it doesn't either: Preferences may have changed them since.
+        if !custom {
+            keep_preference_bars(&mut chosen, &app.ui);
+        }
+        chosen.apply_panels(&mut app.ui);
+        // A built-in workspace's default layout keeps the float-only panels' windows while no
+        // customized layout held them.
+        if built_in && had_layout {
+            app.ui.floating.clear();
+        }
+    }
+    app.ui.workspace = name.to_string();
+}
+
+/// The bars Preferences sets (the Control bar's dock, the task bar, the toolbox's columns), as `ui` has them.
+fn keep_preference_bars(w: &mut crate::SavedWorkspace, ui: &crate::UiState) {
+    w.control_bar_dock = ui.control_bar_dock;
+    w.task_bar = ui.task_bar;
+    w.task_bar_pin = ui.task_bar_pin;
+    w.tools_double_column = ui.tools_double_column;
+}
+
+/// Built-in workspace `ui.workspace` as Reset Workspace shows it, for preferences read at startup
+/// (`prefs`): its customized layout, and the floating panels that layout held, give way.
+pub(crate) fn reset_built_in_workspace(ui: &mut crate::UiState) {
+    let mut defaults = workspace_defaults(ui, &ui.workspace);
+    keep_preference_bars(&mut defaults, ui);
+    defaults.floating.clear();
+    defaults.apply_panels(ui);
 }
 
 /// Save by handing the serialized document to the host as a download (web).
@@ -1533,4 +1693,10 @@ fn set_screen_mode(app: &mut DesignApp, mode: ScreenMode) {
         app.pending_window_commands.push(egui::ViewportCommand::Fullscreen(entering));
     }
     app.ui.screen_mode = mode;
+}
+
+/// The scope a theme, mode or level pick without `scope` goes to: DesignCraft's own choice while it holds one, else
+/// the suite's.
+fn theme_scope(app: &DesignApp) -> crate::appearance::Scope {
+    if app.appearance.own_on() { crate::appearance::Scope::App } else { crate::appearance::Scope::Suite }
 }

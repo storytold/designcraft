@@ -264,6 +264,7 @@ fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, host
         page: None,
         parent: host.parent,
         grid: None,
+        frame_grid: None,
         left_page: host.left_page,
         right_page: host.right_page,
         page_rect: None,

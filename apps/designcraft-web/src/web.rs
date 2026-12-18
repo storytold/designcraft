@@ -88,6 +88,10 @@ pub fn start() {
                         app.session.prefs = prefs;
                     }
                     let prefs_sync = PrefsSync::new(stored);
+                    // The interface theme chosen in an earlier visit; a browser never kept the old `brightness`.
+                    let theme_stored = local_storage().and_then(|s| s.get_item(THEME_KEY).ok().flatten());
+                    app.ui.theme = theme_stored.as_deref().and_then(|json| serde_json::from_str(json).ok()).unwrap_or_default();
+                    app.ui.theme.theme_migrated = true;
 
                     // The craft UI framework's runtime, before the context's first pass (it refuses to install inside
                     // one): the whole interface is the framework's, in the browser as on the desktop.
@@ -95,7 +99,15 @@ pub fn start() {
                     if has_query_flag(&query(), "sample") {
                         let _ = app.run("file.newSample", serde_json::json!({}));
                     }
-                    Ok(Box::new(WebShell { app, inbox, loose_drops, read_errors: Default::default(), graphics: creator_graphics, prefs_sync }))
+                    Ok(Box::new(WebShell {
+                        app,
+                        inbox,
+                        loose_drops,
+                        read_errors: Default::default(),
+                        graphics: creator_graphics,
+                        prefs_sync,
+                        theme_stored,
+                    }))
                 }),
             )
             .await;
@@ -153,7 +165,7 @@ fn create_error_panel(document: &web_sys::Document) -> Result<(), wasm_bindgen::
     panel.set_attribute("aria-labelledby", ERROR_TITLE_ID)?;
     panel.set_attribute("aria-describedby", ERROR_MESSAGE_ID)?;
     // DOM content remains visible when the GPU can no longer paint the egui canvas.
-    let colors = designcraft_ui_egui::theme::Tokens::for_brightness(designcraft_ui_egui::theme::Brightness::Dark);
+    let colors = error_panel_colors();
     panel.style().set_css_text(&format!(
         "position:fixed;inset:0;z-index:1;display:none;flex-direction:column;align-items:center;justify-content:safe center;box-sizing:border-box;padding:24px;overflow:auto;background:{};color:{};font:14px system-ui,sans-serif;gap:12px;",
         css_color(colors.app_bar), css_color(colors.text),
@@ -240,6 +252,13 @@ fn add_dom_event_listener(
     Ok(())
 }
 
+/// The colours of the interface theme the user chose, for the DOM panel that shows when the canvas can't paint.
+fn error_panel_colors() -> designcraft_ui_egui::theme::Tokens {
+    let stored = local_storage().and_then(|s| s.get_item(THEME_KEY).ok().flatten());
+    let dark = web_sys::window().and_then(|w| w.match_media("(prefers-color-scheme: light)").ok().flatten()).is_none_or(|q| !q.matches());
+    designcraft_ui_egui::appearance::tokens_of_stored(stored.as_deref(), dark)
+}
+
 fn css_color(color: egui::Color32) -> String {
     format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b())
 }
@@ -247,7 +266,7 @@ fn css_color(color: egui::Color32) -> String {
 fn recovery_button(document: &web_sys::Document) -> Result<web_sys::HtmlElement, wasm_bindgen::JsValue> {
     let button: web_sys::HtmlElement = document.create_element("button")?.dyn_into()?;
     button.set_attribute("type", "button")?;
-    let colors = designcraft_ui_egui::theme::Tokens::for_brightness(designcraft_ui_egui::theme::Brightness::Dark);
+    let colors = error_panel_colors();
     button.style().set_css_text(&format!(
         "box-sizing:border-box;max-width:100%;padding:6px 12px;border:1px solid {};border-radius:{}px;background:{};color:{};font:inherit;white-space:normal;overflow-wrap:anywhere;cursor:pointer;",
         css_color(colors.field_border), colors.radius, css_color(colors.button), css_color(colors.text),
@@ -375,6 +394,27 @@ struct WebShell {
     graphics: GraphicsState,
     /// Writes the preferences to local storage when they change.
     prefs_sync: PrefsSync,
+    /// The interface theme choice as last written to local storage.
+    theme_stored: Option<String>,
+}
+
+/// The local storage key of the interface theme choice (`UiState::theme`).
+const THEME_KEY: &str = "designcraft.theme";
+
+impl WebShell {
+    /// The interface theme choice goes to local storage when it changed, so it survives a reload (the suite is in
+    /// memory in a browser).
+    fn store_theme(&mut self) {
+        let Ok(json) = serde_json::to_string(&self.app.ui.theme) else { return };
+        if self.theme_stored.as_deref() == Some(json.as_str()) {
+            return;
+        }
+        match local_storage().map(|storage| storage.set_item(THEME_KEY, &json)) {
+            Some(Ok(())) => self.theme_stored = Some(json),
+            Some(Err(e)) => log::warn!("couldn't keep the interface theme in local storage: {e:?}"),
+            None => {}
+        }
+    }
 }
 
 impl eframe::App for WebShell {
@@ -392,9 +432,9 @@ impl eframe::App for WebShell {
             if let Ok(d) = std::time::Duration::try_from_secs_f64(wait) {
                 ctx.request_repaint_after(d);
             }
-        } else if self.prefs_sync.due(now)
-            && let Some(json) = self.prefs_sync.changed(&self.app.session.prefs)
-        {
+        } else if self.prefs_sync.due(now) {
+            self.store_theme();
+            let Some(json) = self.prefs_sync.changed(&self.app.session.prefs) else { return };
             // Counted as stored only once written; otherwise it's tried again at the next check.
             let written = match local_storage() {
                 Some(storage) => match storage.set_item(prefs_store::KEY, &json) {

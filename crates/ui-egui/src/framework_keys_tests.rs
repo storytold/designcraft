@@ -255,7 +255,7 @@ fn tab_commits_the_typed_value_and_hands_the_keyboard_to_an_identified_app_contr
 }
 
 #[test]
-fn tab_from_the_chevron_goes_on_to_the_rows_frame_fitting_button() {
+fn tab_from_the_chevron_goes_on_to_the_rows_effects_button() {
     let (app, _id) = app_with_frame();
     let mut h = window_harness(app);
     let field = rect_of(&h, "opacity");
@@ -264,16 +264,15 @@ fn tab_from_the_chevron_goes_on_to_the_rows_frame_fitting_button() {
     let more = rect_of(&h, "more");
     let chevron = keyboard_rect(&h).expect("Tab left the keyboard on the chevron, an identified control");
     assert!((chevron.center() - more.center()).length() < 1.5, "the first Tab landed on the chevron at {more:?}, not {chevron:?}");
-    // The positive control for "the row is one framework Tab order": the next Tab reaches the row's next control, the
-    // Frame Fitting button, not some stop elsewhere in the window and not nothing.
+    // The positive control for "the row is one framework Tab order": the next Tab reaches the next control, the
+    // Effects button, not some stop elsewhere in the window and not nothing.
     press(&mut h, Key::Tab, Modifiers::NONE);
     let rect = keyboard_rect(&h).expect("the stop that took the keyboard is an identified control");
     assert_ne!(rect, chevron, "the keyboard left the chevron");
-    let fitting = h.get_by_role_and_label(egui::accesskit::Role::Button, "Frame Fitting").rect();
-    assert!(
-        (rect.center() - fitting.center()).length() < 1.5_f32,
-        "the keyboard went on to the row's Frame Fitting button at {fitting:?}, not {rect:?}"
-    );
+    let effects = h.get_by_role_and_label(egui::accesskit::Role::Button, "Effects: Drop Shadow").rect();
+    assert!((rect.center() - effects.center()).length() < 1.5_f32, "the keyboard went on to the Effects button at {effects:?}, not {rect:?}");
+    // A frame with no placed graphic has no Frame Fitting Options to open, so no Frame Fitting button.
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Frame Fitting").is_none());
 }
 
 #[test]
