@@ -691,6 +691,8 @@ pub(super) fn leading_step(s: &mut Session, delta: f64) -> Result<Value> {
                 continue;
             }
             let text_len = st.text.len();
+            // One piece per selected paragraph: the runs are split once and normalized once.
+            let mut pieces: Vec<(std::ops::Range<usize>, (designcraft_doc::CharProps, f64))> = Vec::new();
             for (i, pr) in st.para_ranges().into_iter().enumerate() {
                 // A selected paragraph return belongs to its paragraph: an empty paragraph's mark alone sets that line's height.
                 let end = if pr.end < t.range.end && pr.end < text_len { pr.end + 1 } else { pr.end };
@@ -700,8 +702,9 @@ pub(super) fn leading_step(s: &mut Session, delta: f64) -> Result<Value> {
                     continue;
                 }
                 let (pp, pc) = styles.resolve_para(&para);
-                st.format_chars(r, |f| step(f, &pc, pp.auto_leading, &mut out));
+                pieces.push((r, (pc, pp.auto_leading)));
             }
+            st.format_pieces(&pieces, |f, (pc, auto_pct)| step(f, pc, *auto_pct, &mut out));
         }
         Ok(out)
     })
@@ -728,18 +731,22 @@ pub(super) fn break_link(s: &mut Session, p: &Value) -> Result<Value> {
                     pf.chars = CharProps::default().delta(&pc);
                 });
             } else {
-                let ranges = st.para_ranges();
-                for (pi, pr) in ranges.into_iter().enumerate() {
-                    let (a, b) = (pr.start.max(r.start), pr.end.min(r.end));
-                    if a >= b {
-                        continue;
-                    }
-                    let (_, pc) = styles.resolve_para(&st.paras[pi]);
-                    st.format_chars(a..b, |f| {
-                        let cp = styles.resolve_char(&pc, f);
-                        *f = CharFormat { style: designcraft_doc::story::NO_CHAR_STYLE.into(), over: pc.delta(&cp) };
-                    });
-                }
+                let pieces: Vec<_> = st
+                    .para_ranges()
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(pi, pr)| {
+                        let (a, b) = (pr.start.max(r.start), pr.end.min(r.end));
+                        (a < b).then(|| {
+                            let (_, pc) = styles.resolve_para(&st.paras[pi]);
+                            (a..b, pc)
+                        })
+                    })
+                    .collect();
+                st.format_pieces(&pieces, |f, pc| {
+                    let cp = styles.resolve_char(pc, f);
+                    *f = CharFormat { style: designcraft_doc::story::NO_CHAR_STYLE.into(), over: pc.delta(&cp) };
+                });
             }
         }
         ok()
@@ -1965,6 +1972,24 @@ mod leading_step_tests {
         assert_eq!(leading_at(&mut s, 0), json!({"kind": "points", "value": 12.0}), "the 10pt run moved by 2, not to the first run's 12pt for both");
         assert_eq!(leading_at(&mut s, 3), json!({"kind": "points", "value": 16.4}), "the Auto run resolved (12pt text at 120%) then stepped");
         assert_eq!(leading_at(&mut s, 5), json!({"kind": "points", "value": 22.0}), "the 20pt run moved by 2, keeping its own value");
+    }
+
+    #[test]
+    fn each_selected_paragraph_steps_from_its_own_auto_leading() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": "one\ntwo"})).unwrap();
+        // The second paragraph has Auto Leading 200%, so its 12pt text starts at 24pt.
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 4, "focus": 7})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"autoLeading": 2.0}})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 7})).unwrap();
+        s.execute("type.leadingStep", &json!({"amount": 2.0})).unwrap();
+        let leading_at = |s: &mut Session, at: usize| {
+            s.execute("text.select", &json!({"story": r["story"], "anchor": at, "focus": at + 1})).unwrap();
+            s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["leading"].clone()
+        };
+        assert_eq!(leading_at(&mut s, 0), json!({"kind": "points", "value": 16.4}), "the first paragraph uses 120%");
+        assert_eq!(leading_at(&mut s, 4), json!({"kind": "points", "value": 26.0}), "the second paragraph uses its own 200%");
     }
 
     #[test]
