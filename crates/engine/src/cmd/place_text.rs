@@ -52,6 +52,7 @@ fn map_styles(
     imp: &mut designcraft_textimport::Imported,
     para_in: &std::collections::HashMap<String, String>,
     char_in: &std::collections::HashMap<String, String>,
+    separated: bool,
     conflict: Conflict,
 ) -> (std::collections::HashMap<String, String>, std::collections::HashMap<String, String>) {
     let st = &d.styles;
@@ -115,6 +116,9 @@ fn map_styles(
             }
         });
     });
+    if separated {
+        return (para_rename, char_rename);
+    }
     let para_out = para_rename.into_iter().filter(|(k, _)| para_names.contains(k) || !char_names.contains(k)).collect();
     let char_out = char_rename.into_iter().filter(|(k, _)| char_names.contains(k) || !para_names.contains(k)).collect();
     (para_out, char_out)
@@ -217,9 +221,10 @@ pub(crate) fn reimport(
         imp.char_styles.clear();
     }
     let conflict = Conflict::parse(&link.style_conflicts, "links.update")?;
+    let separated = link.char_style_map.is_some();
     let para_in: std::collections::HashMap<String, String> = link.style_map.into_iter().collect();
     let char_in: std::collections::HashMap<String, String> = link.char_style_map.map(|m| m.into_iter().collect()).unwrap_or_else(|| para_in.clone());
-    let maps = map_styles(d, &mut imp, &para_in, &char_in, conflict);
+    let maps = map_styles(d, &mut imp, &para_in, &char_in, separated, conflict);
     add_styles(d, &imp, conflict);
     let story = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
     fill(story, &imp.story);
@@ -518,6 +523,10 @@ pub(crate) fn loaded_text_preview(name: &str, story: &Story) -> String {
             if lines >= MAX_LINES {
                 break;
             }
+            if count >= MAX_CHARS {
+                out.push('…');
+                return out;
+            }
             out.push('\n');
             count += 1;
         }
@@ -680,7 +689,7 @@ pub(crate) fn drop_loaded_text(
         TextTarget::NewFrame { spread, layer, rect } => d.add_text_frame(spread, rect, layer, "", ParaFormat::default())?.0,
     };
     let mut imp = text.imported.clone();
-    let (para_map, char_map) = map_styles(d, &mut imp, &text.style_map, &text.style_map, conflict);
+    let (para_map, char_map) = map_styles(d, &mut imp, &text.style_map, &text.style_map, false, conflict);
     add_styles(d, &imp, conflict);
     // Empty frames become text frames.
     let sid = match d.item(fid).map(|i| i.content.clone()) {
@@ -755,7 +764,7 @@ pub(super) fn place_text(
         if let Some(t) = caret {
             let mut imp = loaded.imported;
             let conflict = Conflict::parse(&loaded.style_conflicts, "file.place")?;
-            let _ = map_styles(d, &mut imp, &loaded.style_map, &loaded.style_map, conflict);
+            let _ = map_styles(d, &mut imp, &loaded.style_map, &loaded.style_map, false, conflict);
             add_styles(d, &imp, conflict);
             // Into the text at the insertion point (replacing the selection).
             let story = d.story_mut(t.story).ok_or(designcraft_doc::DocError::NoStory(t.story))?;

@@ -711,6 +711,14 @@ fn loaded_text_preview_handles_unicode_markers_and_tables() {
     assert!(snippet.ends_with('…'));
     assert!(snippet.chars().count() <= 241);
 
+    // Exact 240-char line followed by another line checks capacity before pushing '\n'.
+    let exact_line = format!("{}\nb", "a".repeat(240));
+    story = Story::with_text(StoryId(1), &exact_line, Default::default());
+    let snippet = super::loaded_text_preview("exact.txt", &story);
+    assert!(snippet.ends_with('…'));
+    assert!(!snippet.contains('\n'));
+    assert_eq!(snippet.chars().count(), 241);
+
     // Table-only story falls back to cell text; empty story falls back to file name.
     let mut table_story = Story::new(StoryId(1));
     let cell_story = Story::with_text(StoryId(2), "Cell A", Default::default());
@@ -866,6 +874,24 @@ fn place_text_linked_auto_rename_keeps_separate_para_and_char_choices_on_update(
     assert_eq!(updated.text, "Second draft");
     assert_eq!(updated.paras[0].style, "Shared_wrd_2", "paragraph style stays on its own Auto Rename choice");
     assert_eq!(updated.format_after(0).style, "Shared_wrd_1", "character style stays on its own Auto Rename choice");
+
+    // Temporarily removing character Shared while keeping paragraph Shared must not drop the saved character mapping.
+    let para_only_styles = format!(r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="SharedP"><w:name w:val="Shared"/></w:style></w:styles>"#);
+    let para_only_doc = format!(
+        r#"<w:document {W}><w:body><w:p><w:pPr><w:pStyle w:val="SharedP"/></w:pPr><w:r><w:t>No char style</w:t></w:r></w:p></w:body></w:document>"#
+    );
+    std::fs::write(&path, super::word_package(&para_only_doc, &para_only_styles)).unwrap();
+    s.execute("links.update", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().paras[0].style, "Shared_wrd_2");
+
+    // When character Shared returns, reimport reuses Shared_wrd_1 instead of auto-renaming to Shared_wrd_2.
+    std::fs::write(&path, make_docx("Third draft")).unwrap();
+    s.execute("links.update", &json!({})).unwrap();
+    let restored = s.doc().unwrap().doc.story(sid).unwrap();
+    assert_eq!(restored.text, "Third draft");
+    assert_eq!(restored.paras[0].style, "Shared_wrd_2");
+    assert_eq!(restored.format_after(0).style, "Shared_wrd_1");
+    assert!(s.doc().unwrap().doc.styles.char_style("Shared_wrd_2").is_none());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
