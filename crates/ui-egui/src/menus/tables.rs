@@ -698,14 +698,14 @@ pub const ESSENTIALS_RAIL: &[&[&str]] = &[&["links"]];
 /// Layers in one group and Color and Stroke in another.
 pub const CLASSIC_GROUPS: &[&[&str]] = &[&["history"], &["pages", "links", "layers"], &["color", "stroke"], &["swatches"], &["properties"]];
 
-/// Advanced's iconic column: its panels in the reference's order, neighbours grouped. CC Libraries,
+/// Advanced's iconic column: its panels grouped as the reference workspace shows them. CC Libraries,
 /// Cell Styles, Table Styles and Script Label are not dockable panels here.
 pub const ADVANCED_GROUPS: &[&[&str]] = &[
     &["pages", "links", "layers"],
     &["stroke", "swatches", "gradient"],
     &["objectStyles", "effects"],
-    &["paragraphStyles", "paragraph"],
-    &["characterStyles", "character"],
+    &["paragraph", "paragraphStyles"],
+    &["character", "characterStyles"],
     &["table"],
     &["story"],
     &["dataMerge", "scripts"],
