@@ -19,6 +19,7 @@ craft-pdf = { workspace = true, features = ["read", "write-pdf", "write-svg"] }
 craft-image-codecs = { workspace = true }
 craft-prepress = { workspace = true }
 craft-cms = { workspace = true }
+craft-xml = { workspace = true }
 designcraft-images = { workspace = true }
 image = { workspace = true }
 thiserror = { workspace = true }

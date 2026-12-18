@@ -368,7 +368,19 @@ fn a_linked_file_over_the_cap_is_refused_instead_of_read() {
     let msg = err.to_string();
     assert!(msg.contains("big.png") && msg.contains("larger than"), "the error names the file and the limit: {msg}");
 
-    // The real cap is the one packaging uses, so an ordinary graphic still loads.
+    // Size check catches oversized files from metadata before reading the payload.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&path).is_err() {
+            let err = reload_capped(&path, (bytes.len() - 1) as u64).expect_err("metadata check refuses oversized file without reading it");
+            assert!(err.to_string().contains("larger than"), "{err}");
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    // The real cap is the one Storage::Linked uses, so an ordinary graphic still loads.
     assert!(reload(&path).is_ok(), "a normal linked graphic is unaffected");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -406,6 +418,63 @@ fn anchored_image_lists_its_page_and_resolution() {
     assert_eq!(uses.len(), 1, "anchored image must have one use: {list}");
     assert_eq!(uses[0]["page"], "2");
     assert_eq!(uses[0]["ppi"], 20.0);
+}
+
+/// `links.list` finds each placement's page and size in one walk over the spreads: a later page
+/// of a later spread, a placement whose group moves it onto another page and scales it, and a
+/// parent-spread placement, which is on no page.
+#[test]
+fn placements_list_their_page_through_spreads_and_groups() {
+    use designcraft_doc::{Content, Item, Shape, SpreadRef};
+    use designcraft_geom::{Affine, PathData};
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 3, "facingPages": true})).unwrap();
+    let placed = s
+        .execute("file.place", &json!({"base64": super::super::file::base64_encode(&png(10, 10)), "name": "dot.png", "x": 72, "y": 72, "width": 36}))
+        .unwrap();
+    let id = ItemId(placed["id"].as_u64().unwrap());
+    let ids = s
+        .edit(|d, _| {
+            let loc = d.find(id).unwrap();
+            let img = d.spread_mut(loc.spread).unwrap().items.remove(loc.path[0]);
+            let sp = &d.spreads[1];
+            assert_eq!(sp.pages.len(), 2, "the test needs a two-page spread");
+            let (left, right) = (sp.pages[0].clone(), sp.pages[1].clone());
+            // A copy of the image with its centre at spread x `x`.
+            let at = |x: f64, d: &mut designcraft_doc::Document| {
+                let mut it = (*img).clone();
+                it.id = ItemId(d.alloc());
+                let c = it.bounds().center();
+                it.xf = Affine::translate((x - c.x, 0.0)) * it.xf;
+                it
+            };
+            // On the right page of the second spread.
+            let right_page = at(right.x + right.width / 2.0, d);
+            // Its own bounds are on the left page; its group moves it onto the right page and
+            // doubles its size.
+            let inner = at(left.x + left.width / 4.0, d);
+            let mut group = Item::new(ItemId(d.alloc()), inner.layer, Shape::Group, PathData::default());
+            let c = inner.bounds().center();
+            group.xf = Affine::translate((right.x + right.width / 2.0, c.y)) * Affine::scale(2.0) * Affine::translate((-c.x, -c.y));
+            let inner_id = inner.id;
+            group.content = Content::Group { items: vec![Arc::new(inner)] };
+            let on_parent = at(left.x + left.width / 2.0, d);
+            let ids = (right_page.id, inner_id, on_parent.id);
+            d.spread_mut(SpreadRef::Doc(1)).unwrap().items.push(Arc::new(right_page));
+            d.spread_mut(SpreadRef::Doc(1)).unwrap().items.push(Arc::new(group));
+            d.spread_mut(SpreadRef::Parent(0)).unwrap().items.push(Arc::new(on_parent));
+            Ok(ids)
+        })
+        .unwrap();
+    let list = s.execute("links.list", &json!({})).unwrap();
+    let uses = list[0]["uses"].as_array().unwrap();
+    let find = |id: ItemId| uses.iter().find(|u| u["id"] == id.0).unwrap_or_else(|| panic!("{} not listed: {list}", id.0));
+    let (right_page, grouped, on_parent) = (find(ids.0), find(ids.1), find(ids.2));
+    let page_of = |u: &Value| u["page"].as_str().unwrap().parse::<usize>().unwrap();
+    assert!(page_of(right_page) > 2, "a later page of a later spread: {right_page}");
+    assert_eq!(page_of(grouped), page_of(right_page), "the group moves it onto that page: {grouped}");
+    assert!(grouped["ppi"].as_f64().unwrap() < right_page["ppi"].as_f64().unwrap(), "shown larger, so fewer ppi: {list}");
+    assert!(on_parent["page"].is_null(), "a parent spread has no page: {on_parent}");
 }
 
 #[test]
@@ -679,13 +748,20 @@ fn pdf_reload_rejects_missing_page_without_edit() {
             "links.update" => json!({"asset": aid.0}),
             _ => json!({"asset": aid.0, "path": replacement.to_string_lossy()}),
         };
-        let err = s.execute(command, &params).unwrap_err();
-        assert!(err.to_string().contains("PDF page 2"), "{command}: {err}");
+        if command == "links.relinkFolder" {
+            // A folder relink skips the file it can't load and reports it.
+            let r = s.execute(command, &params).unwrap();
+            assert_eq!(r["relinked"], 0, "{r}");
+            assert!(r["failed"][0]["error"].as_str().is_some_and(|e| e.contains("PDF page 2")), "{r}");
+        } else {
+            let err = s.execute(command, &params).unwrap_err();
+            assert!(err.to_string().contains("PDF page 2"), "{command}: {err}");
+            assert_eq!(s.journal.len(), journal);
+        }
         let st = s.doc().unwrap();
         assert!(Arc::ptr_eq(&st.doc, &before), "{command}");
         assert_eq!(st.revision, revision);
         assert_eq!(st.history.undo.len(), undo);
-        assert_eq!(s.journal.len(), journal);
         assert!(designcraft_render::render_pdf_page(&st.doc.assets[&aid].data.load().unwrap(), 1, 64).is_some());
     }
     let _ = std::fs::remove_dir_all(dir);
@@ -777,7 +853,7 @@ fn row(s: &mut Session, id: AssetId) -> Value {
 fn bundle_version(bytes: &[u8]) -> (u64, Vec<String>) {
     use std::io::Read;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let names: Vec<String> = zip.file_names().map(str::to_string).collect();
+    let names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
     let mut version = 0;
     for name in names.iter().filter(|n| n.ends_with(".json")) {
         let mut text = String::new();
@@ -965,6 +1041,119 @@ fn a_modified_link_is_updated_undoably() {
     let a = asset_of(&s, id);
     assert_eq!((a.data.key(), a.link_hash.clone()), (key, Some(crate::asset_io::content_hash(&first))));
     assert_eq!(row(&mut s, id)["status"], "modified");
+}
+
+/// A linked text file's use carries its page's number too, so the Links panel can order text and graphics by page.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_linked_text_use_carries_its_page_index() {
+    let dir = TempDir::new("text-page-index");
+    let path = dir.0.join("note.txt");
+    std::fs::write(&path, "One").unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.place", &json!({"path": path.to_string_lossy(), "link": true, "rect": [72, 72, 300, 200]})).unwrap();
+    let rows = s.execute("links.list", &json!({})).unwrap();
+    let text = rows.as_array().unwrap().iter().find(|r| r["story"].is_u64()).unwrap();
+    assert_eq!(text["uses"][0]["pageIndex"], 0);
+}
+
+/// A linked text frame anchored into another story keeps its use's page: the one its host frame is on.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_anchored_linked_text_frame_lists_its_hosts_page() {
+    let dir = TempDir::new("text-anchored-page");
+    let path = dir.0.join("note.txt");
+    std::fs::write(&path, "One").unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    // Placed first: with an insertion point in a story the file would go there instead.
+    s.execute("file.place", &json!({"path": path.to_string_lossy(), "link": true, "rect": [72, 72, 200, 200]})).unwrap();
+    let host = s
+        .execute("frame.create", &json!({"spread": 1, "rect": [72, 72, 400, 400], "content": "text", "text": "Before after and more words."}))
+        .unwrap();
+    let host_id = ItemId(host["id"].as_u64().unwrap());
+    let sid = s.doc().unwrap().doc.item(host_id).unwrap().text_frame().unwrap().story;
+    let linked = s.doc().unwrap().doc.stories.values().find(|st| st.file_link.is_some()).unwrap().frames[0].0;
+    s.execute("anchored.insert", &json!({"ids": [linked], "story": sid.0, "pos": 7})).unwrap();
+    let rows = s.execute("links.list", &json!({})).unwrap();
+    let text = rows.as_array().unwrap().iter().find(|r| r["story"].is_u64() && r["path"].as_str().is_some_and(|p| p.ends_with("note.txt"))).unwrap();
+    let host_page = s.doc().unwrap().doc.page_of_item(host_id).unwrap();
+    assert_eq!(text["uses"][0]["id"], linked);
+    assert_eq!(text["uses"][0]["pageIndex"], host_page);
+}
+
+/// A linked text frame anchored in a frame that is itself anchored lists the page of the outer
+/// host, the one on a spread.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_linked_text_frame_anchored_through_two_hosts_lists_the_outer_hosts_page() {
+    let dir = TempDir::new("text-anchored-nested-page");
+    let path = dir.0.join("note.txt");
+    std::fs::write(&path, "One").unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    s.execute("file.place", &json!({"path": path.to_string_lossy(), "link": true, "rect": [72, 72, 200, 200]})).unwrap();
+    let story_of = |s: &Session, id: ItemId| s.doc().unwrap().doc.item(id).unwrap().text_frame().unwrap().story;
+    let frame = |s: &mut Session, spread: u64, rect: [f64; 4]| {
+        let r =
+            s.execute("frame.create", &json!({"spread": spread, "rect": rect, "content": "text", "text": "Before after and more words."})).unwrap();
+        ItemId(r["id"].as_u64().unwrap())
+    };
+    let inner = frame(&mut s, 0, [0.0, 0.0, 300.0, 300.0]);
+    let outer = frame(&mut s, 1, [0.0, 0.0, 500.0, 700.0]);
+    let linked = s.doc().unwrap().doc.stories.values().find(|st| st.file_link.is_some()).unwrap().frames[0].0;
+    let inner_story = story_of(&s, inner);
+    let outer_story = story_of(&s, outer);
+    s.execute("anchored.insert", &json!({"ids": [linked], "story": inner_story.0, "pos": 7})).unwrap();
+    s.execute("anchored.insert", &json!({"ids": [inner.0], "story": outer_story.0, "pos": 7})).unwrap();
+    let rows = s.execute("links.list", &json!({})).unwrap();
+    let text = rows.as_array().unwrap().iter().find(|r| r["story"].is_u64() && r["path"].as_str().is_some_and(|p| p.ends_with("note.txt"))).unwrap();
+    let outer_page = s.doc().unwrap().doc.page_of_item(outer).unwrap();
+    assert_eq!(text["uses"][0]["id"], linked);
+    assert_eq!(text["uses"][0]["pageIndex"], outer_page);
+}
+
+/// Update with no target reloads every modified link and leaves the others, in one undo step.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn updating_all_links_is_one_undo_step() {
+    let dir = TempDir::new("update-all");
+    let png = |v: u8| designcraft_render::Rendered { width: 30, height: 20, pixels: vec![v; 30 * 20 * 4] }.to_png();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let mut ids = Vec::new();
+    // Different bytes each, as equal files would share one asset.
+    for (i, name) in ["a.png", "b.png", "c.png"].into_iter().enumerate() {
+        let path = dir.0.join(name);
+        std::fs::write(&path, png(200 + i as u8)).unwrap();
+        set_age(&path, 60);
+        // Each file goes into a frame of its own, not into the one the last placement selected.
+        s.doc_mut().unwrap().selection = Default::default();
+        ids.push(placed(&mut s, json!({"path": path.to_string_lossy()})));
+    }
+    // Two files change; the third doesn't.
+    for (i, name) in ["a.png", "b.png"].into_iter().enumerate() {
+        let path = dir.0.join(name);
+        std::fs::write(&path, png(100 + i as u8)).unwrap();
+        set_age(&path, 30);
+    }
+    assert_eq!(row(&mut s, ids[0])["uses"][0]["pageIndex"], 0, "a use carries its page's number, for ordering by page");
+    let keys: Vec<_> = ids.iter().map(|id| asset_of(&s, *id).data.key()).collect();
+    let steps = s.doc().unwrap().history.undo.len();
+    assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 2);
+    assert_eq!(s.doc().unwrap().history.undo.len(), steps + 1);
+    let now: Vec<_> = ids.iter().map(|id| asset_of(&s, *id).data.key()).collect();
+    assert_ne!(now[0], keys[0]);
+    assert_ne!(now[1], keys[1]);
+    assert_eq!(now[2], keys[2], "an unchanged link is left alone");
+    assert!(ids.iter().all(|id| row(&mut s, *id)["status"] == "ok"));
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    let back: Vec<_> = ids.iter().map(|id| asset_of(&s, *id).data.key()).collect();
+    assert_eq!(back, keys, "one undo restores both");
+    assert_eq!(row(&mut s, ids[0])["status"], "modified");
+    assert_eq!(row(&mut s, ids[1])["status"], "modified");
 }
 
 #[cfg(not(target_arch = "wasm32"))]

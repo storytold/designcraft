@@ -1,7 +1,7 @@
 //! Creating documents (File → New → Document), presets, and page/spread structure edits
 //! (insert/delete/move pages, repagination into spreads, parents).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::{collections::HashSet, sync::Arc};
 
 use designcraft_geom::{Affine, Unit, units};
@@ -12,6 +12,35 @@ use crate::item::Item;
 use crate::page::{Columns, Guide, Margins, Orientation, Page, PageSide, ParentInfo, Section, Spread};
 use crate::styles::Styles;
 use crate::{DataMerge, DocError, DocSettings, Document, Intent, LAYER_COLORS, Layer, ParaFormat, Result, SpreadRef};
+
+/// Maximum number of pages in a single parent spread (document spreads are not limited by it).
+pub const MAX_SPREAD_PAGES: usize = 10;
+
+/// Assign `PageSide` to each page of a parent spread for `facing` and `rtl` binding.
+fn assign_parent_sides(pages: &mut [Page], facing: bool, rtl: bool) {
+    if !facing || pages.len() <= 1 {
+        for p in pages {
+            p.side = PageSide::Single;
+        }
+        return;
+    }
+    if pages.len() == 2 {
+        pages[0].side = if rtl { PageSide::Right } else { PageSide::Left };
+        pages[1].side = if rtl { PageSide::Left } else { PageSide::Right };
+        return;
+    }
+    // The visually left half is Left. A right-to-left bound spread lists its pages right to left,
+    // so its Right pages come first (as with a pair: `Spread::relayout` lays that order out).
+    let (left, count) = (pages.len() / 2, pages.len());
+    for (i, p) in pages.iter_mut().enumerate() {
+        p.side = match (rtl, i < left, i < count - left) {
+            (false, true, _) => PageSide::Left,
+            (false, false, _) => PageSide::Right,
+            (true, _, true) => PageSide::Right,
+            (true, _, false) => PageSide::Left,
+        };
+    }
+}
 
 /// A New Document preset.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -39,6 +68,25 @@ pub const PRESETS: &[Preset] = &[
     Preset { name: "A5", intent: Intent::Print, width: 148.0 * MM, height: 210.0 * MM, units: Unit::Millimeters },
     Preset { name: "A6", intent: Intent::Print, width: 105.0 * MM, height: 148.0 * MM, units: Unit::Millimeters },
     Preset { name: "B5", intent: Intent::Print, width: 176.0 * MM, height: 250.0 * MM, units: Unit::Millimeters },
+    // Common Japanese print and paper sizes (JIS B6 and the publishing and postal sizes): 文庫
+    // 105×148 mm, 新書 103×182, 四六判 127×188, 菊判 152×227, AB判 210×257, ハガキ 100×148,
+    // 往復ハガキ 148×200, B6 (JIS) 128×182 and 名刺 91×55 mm. B6 here is JIS B6 (128×182 mm), not
+    // ISO B6 (125×176 mm); 文庫 is 105×148 mm, the same size as A6.
+    Preset { name: "Bunko (105 × 148 mm)", intent: Intent::Print, width: 105.0 * MM, height: 148.0 * MM, units: Unit::Millimeters },
+    Preset { name: "Shinsho (103 × 182 mm)", intent: Intent::Print, width: 103.0 * MM, height: 182.0 * MM, units: Unit::Millimeters },
+    Preset { name: "Shiroku (127 × 188 mm)", intent: Intent::Print, width: 127.0 * MM, height: 188.0 * MM, units: Unit::Millimeters },
+    Preset { name: "Kiku (152 × 227 mm)", intent: Intent::Print, width: 152.0 * MM, height: 227.0 * MM, units: Unit::Millimeters },
+    Preset { name: "AB (210 × 257 mm)", intent: Intent::Print, width: 210.0 * MM, height: 257.0 * MM, units: Unit::Millimeters },
+    Preset { name: "Japanese Postcard (100 × 148 mm)", intent: Intent::Print, width: 100.0 * MM, height: 148.0 * MM, units: Unit::Millimeters },
+    Preset {
+        name: "Japanese Double Postcard (148 × 200 mm)",
+        intent: Intent::Print,
+        width: 148.0 * MM,
+        height: 200.0 * MM,
+        units: Unit::Millimeters,
+    },
+    Preset { name: "B6 (JIS 128 × 182 mm)", intent: Intent::Print, width: 128.0 * MM, height: 182.0 * MM, units: Unit::Millimeters },
+    Preset { name: "Japanese Business Card (91 × 55 mm)", intent: Intent::Print, width: 91.0 * MM, height: 55.0 * MM, units: Unit::Millimeters },
     Preset { name: "Business Card", intent: Intent::Print, width: 252.0, height: 144.0, units: Unit::Picas },
     Preset { name: "Postcard", intent: Intent::Print, width: 432.0, height: 288.0, units: Unit::Picas },
     Preset { name: "Web 1920 × 1080", intent: Intent::Web, width: 1920.0, height: 1080.0, units: Unit::Pixels },
@@ -135,7 +183,7 @@ impl Document {
             spreads: vec![],
             parents: vec![],
             layers: vec![],
-            stories: BTreeMap::new(),
+            stories: crate::StoryMap::new(),
             styles: Arc::new(Styles::default()),
             swatches: designcraft_color::default_swatches(),
             color_groups: vec![],
@@ -161,7 +209,8 @@ impl Document {
             bookmarks: vec![],
             user_words: vec![],
             hyphenation_exceptions: vec![],
-            toc: None,
+            tocs: vec![],
+            toc_styles: vec![],
             text_variables: crate::vars::defaults(),
             footnote_options: Default::default(),
             xref_formats: crate::xref::default_formats(),
@@ -188,7 +237,7 @@ impl Document {
         let parent_id = d.add_parent("A", "Parent", nd.columns, nd.gutter, nd.margins);
         // Document pages.
         let pages: Vec<Page> = (0..nd.pages.max(1)).map(|_| d.make_page(Some(parent_id), nd.columns, nd.gutter, nd.margins)).collect();
-        d.spreads = vec![Arc::new(Spread { id: SpreadId(d.alloc()), pages, items: vec![], parent: None, allow_shuffle: true })];
+        d.spreads = vec![Arc::new(Spread { id: SpreadId(d.alloc()), pages, items: crate::ItemList::new(), parent: None, allow_shuffle: true })];
         d.repaginate();
         if nd.primary_text_frame {
             d.add_primary_frames(nd.columns, nd.gutter);
@@ -243,28 +292,141 @@ impl Document {
         }
     }
 
-    /// Add a parent spread (`prefix`-`name`) and return its id.
+    /// Add a parent spread (`prefix`-`name`) with the document's default page count and size, and return its id.
     pub fn add_parent(&mut self, prefix: &str, name: &str, columns: u32, gutter: f64, margins: Margins) -> SpreadId {
         let n = if self.settings.facing_pages { 2 } else { 1 };
-        let mut pages: Vec<Page> = (0..n).map(|_| self.make_page(None, columns, gutter, margins)).collect();
-        if n == 2 {
-            pages[0].side = PageSide::Left;
-            pages[1].side = PageSide::Right;
-            if self.settings.right_to_left_binding {
-                pages.reverse();
-            }
-        }
+        let size = (self.settings.page_width, self.settings.page_height);
+        self.add_parent_with_pages(prefix, name, n, size, Columns { count: columns.max(1), gutter, positions: None }, margins)
+    }
+
+    /// Add a parent spread (`prefix`-`name`) with `pages` pages (clamped to `1..=MAX_SPREAD_PAGES`)
+    /// of size `(width, height)` and return its id. Only `columns.count` and `columns.gutter` are
+    /// used: custom column positions (`columns.positions`) are not carried over, so a caller that wants
+    /// them sets them on the pages afterwards.
+    pub fn add_parent_with_pages(
+        &mut self,
+        prefix: &str,
+        name: &str,
+        pages: usize,
+        size: (f64, f64),
+        columns: Columns,
+        margins: Margins,
+    ) -> SpreadId {
+        let n = pages.clamp(1, MAX_SPREAD_PAGES);
+        let (width, height) = size;
+        let mut spread_pages: Vec<Page> = (0..n)
+            .map(|_| {
+                let mut pg = self.make_page(None, columns.count, columns.gutter, margins);
+                pg.width = width;
+                pg.height = height;
+                pg
+            })
+            .collect();
+        assign_parent_sides(&mut spread_pages, self.settings.facing_pages, self.settings.right_to_left_binding);
         let id = SpreadId(self.alloc());
         let mut sp = Spread {
             id,
-            pages,
-            items: vec![],
+            pages: spread_pages,
+            items: crate::ItemList::new(),
             parent: Some(ParentInfo { prefix: prefix.into(), name: name.into(), based_on: None }),
             allow_shuffle: true,
         };
         sp.relayout();
         self.parents.push(Arc::new(sp));
         id
+    }
+
+    /// Change the number of pages in parent spread `id` (`1..=MAX_SPREAD_PAGES`).
+    /// Growing appends pages matching the last existing page's size, margins and columns; shrinking
+    /// removes trailing pages and their items (detaching local overrides that pointed to them).
+    /// Surviving items and vertical guides follow their pages across any relayout shift.
+    pub fn set_parent_page_count(&mut self, id: SpreadId, count: usize) -> Result<()> {
+        if !(1..=MAX_SPREAD_PAGES).contains(&count) {
+            return Err(DocError::Invalid(format!("a spread holds 1 to {MAX_SPREAD_PAGES} pages")));
+        }
+        let index = self.parent_index(id).ok_or_else(|| DocError::Invalid(format!("no parent {id}")))?;
+        let old_count = self.parents[index].pages.len();
+        if old_count == count {
+            return Ok(());
+        }
+        if count < old_count {
+            let mut roots = Vec::new();
+            let mut deleted = HashSet::new();
+            if let Some(sp) = self.parents.get(index) {
+                for item in &sp.items {
+                    if sp.owning_page_at_x(item.bounds().center().x).is_some_and(|k| k >= count) {
+                        roots.push(item.id);
+                        item.walk(&mut |it| {
+                            deleted.insert(it.id);
+                        });
+                    }
+                }
+            }
+            for item in roots {
+                self.remove_item(item)?;
+            }
+            if !deleted.is_empty() {
+                self.detach_removed_parent_items(&deleted);
+            }
+        }
+
+        let keep = old_count.min(count);
+        let (old_x, was_left, item_pages, template) = {
+            let sp = self.parents.get(index).ok_or_else(|| DocError::Invalid(format!("no parent {id}")))?;
+            let old_x: Vec<f64> = sp.pages.iter().take(keep).map(|p| p.x).collect();
+            let was_left: Vec<bool> = sp.pages.iter().take(keep).map(|p| p.side == PageSide::Left).collect();
+            let item_pages: Vec<Option<usize>> = sp.items.iter().map(|it| sp.owning_page_at_x(it.bounds().center().x)).collect();
+            let template = sp.pages.last().cloned();
+            (old_x, was_left, item_pages, template)
+        };
+
+        let mut added = Vec::with_capacity(count.saturating_sub(old_count));
+        for _ in old_count..count {
+            let mut pg = match &template {
+                Some(src) => {
+                    let mut p = self.make_page(None, src.columns.count, src.columns.gutter, src.margins);
+                    p.width = src.width;
+                    p.height = src.height;
+                    p.columns = src.columns.clone();
+                    p.side = src.side;
+                    p
+                }
+                None => self.make_page(None, 1, 12.0, Margins::uniform(36.0)),
+            };
+            pg.local_margins = false;
+            added.push(pg);
+        }
+
+        let facing = self.settings.facing_pages;
+        let rtl = self.settings.right_to_left_binding;
+        if let Some(sp) = self.parents.get_mut(index).map(Arc::make_mut) {
+            if count < old_count {
+                sp.pages.truncate(count);
+            } else {
+                sp.pages.extend(added);
+            }
+            assign_parent_sides(&mut sp.pages, facing, rtl);
+            for (k, pg) in sp.pages.iter_mut().enumerate() {
+                if k < keep {
+                    if was_left[k] != (pg.side == PageSide::Left) && pg.columns.positions.is_some() {
+                        pg.columns = pg.columns.mirrored(pg.margin_rect().width());
+                    }
+                } else if let Some(src) = &template {
+                    pg.columns = pg.columns_from(src);
+                }
+            }
+            // `relayout` moves the pages' vertical guides with them.
+            sp.relayout();
+            let shifts: Vec<f64> = sp.pages.iter().take(keep).enumerate().map(|(k, p)| p.x - old_x[k]).collect();
+            for (item, page_idx) in sp.items.iter_mut().zip(item_pages) {
+                if let Some(dx) = page_idx.and_then(|k| shifts.get(k)).copied().filter(|dx| *dx != 0.0) {
+                    let item = Arc::make_mut(item);
+                    item.xf = Affine::translate((dx, 0.0)) * item.xf;
+                }
+            }
+        }
+        self.sync_parent_margins();
+        Ok(())
     }
 
     /// Add an empty copy of parent `id` after the last parent: the same pages (size, margins, columns,
@@ -309,7 +471,6 @@ impl Document {
         }
         self.parents.remove(index);
 
-        let mut detached = Vec::new();
         for spread in self.spreads.iter_mut().chain(self.parents.iter_mut()) {
             let spread = Arc::make_mut(spread);
             if let Some(parent) = &mut spread.parent
@@ -321,6 +482,18 @@ impl Document {
                 if page.parent == Some(id) {
                     page.parent = None;
                 }
+            }
+        }
+        self.detach_removed_parent_items(&deleted);
+        Ok(())
+    }
+
+    /// Drop override records pointing to `deleted` parent items and detach surviving local copies.
+    fn detach_removed_parent_items(&mut self, deleted: &HashSet<ItemId>) {
+        let mut detached = Vec::new();
+        for spread in self.spreads.iter_mut().chain(self.parents.iter_mut()) {
+            let spread = Arc::make_mut(spread);
+            for page in &mut spread.pages {
                 page.overridden.retain(|item| !deleted.contains(item));
             }
             for item in &spread.items {
@@ -336,7 +509,6 @@ impl Document {
                 item.overrides = None;
             }
         }
-        Ok(())
     }
 
     /// List the pages of each facing parent spread in binding order: left then right, or right
@@ -377,14 +549,23 @@ impl Document {
         let layout_starts: HashSet<usize> = self.sections.iter().filter(|s| s.layout.is_some() && s.start > 0).map(|s| s.start).collect();
         let mut breaks: Vec<bool> = Vec::new();
         // Collect pages with their items (items in page-relative coordinates) and their numbers' parity.
-        let mut pages: Vec<(Page, Vec<Arc<Item>>)> = Vec::new();
+        let mut pages: Vec<(Page, Vec<(usize, Arc<Item>)>)> = Vec::new();
+        // Items keep their stacking order, whichever page of the rebuilt spread they are on.
+        let mut order = 0;
         let mut parity: Vec<bool> = Vec::new();
         let mut kept: Vec<(usize, Arc<Spread>)> = Vec::new();
         // Whether each shuffled page was a left page, to mirror its dragged columns if it moves.
         let mut was_left: BTreeMap<PageId, bool> = BTreeMap::new();
+        let mut guide_owners: Vec<GuideOwner> = Vec::new();
         let mut abs = 0;
+        let facing = self.settings.facing_pages;
         for sp in self.spreads.drain(..) {
-            if !sp.allow_shuffle && sp.pages.len() > 1 {
+            // A lone page split off a spread stays too, with its side, also while a move
+            // flattens the document. A lone single-sided page has no side to keep once facing
+            // pages are on (it was locked without them), so it shuffles and takes its side from
+            // its page number.
+            let lone_single = facing && sp.pages.len() == 1 && sp.pages[0].side == PageSide::Single;
+            if !sp.allow_shuffle && !lone_single {
                 abs += sp.pages.len();
                 kept.push((pages.len(), sp));
                 continue;
@@ -395,30 +576,40 @@ impl Document {
                 was_left.insert(p.id, p.side == PageSide::Left);
                 abs += 1;
             }
+            // A spread guide goes with the page it lies over in this spread, which may not be
+            // the page that stores it, nor stay in a spread with it.
+            for (i, p) in sp.pages.iter().enumerate() {
+                for (k, g) in p.guides.iter().enumerate() {
+                    if g.spread && g.orientation == Orientation::Vertical {
+                        let owner = &sp.pages[sp.page_under_guide(i, g.position)];
+                        guide_owners.push(GuideOwner { stored: p.id, index: k, owner: owner.id, owner_x: owner.x, position: g.position });
+                    }
+                }
+            }
             let mut sp = Arc::unwrap_or_clone(sp);
-            let mut per: Vec<Vec<Arc<Item>>> = vec![Vec::new(); sp.pages.len()];
+            let mut per: Vec<Vec<(usize, Arc<Item>)>> = vec![Vec::new(); sp.pages.len()];
             for it in std::mem::take(&mut sp.items) {
                 let cx = it.bounds().center().x;
                 let pi = sp.page_at_x(cx).unwrap_or(0);
                 let dx = sp.pages[pi].x;
                 let mut it = Arc::unwrap_or_clone(it);
                 it.xf = Affine::translate((-dx, 0.0)) * it.xf;
-                per[pi].push(Arc::new(it));
+                per[pi].push((order, Arc::new(it)));
+                order += 1;
             }
             for (p, items) in sp.pages.into_iter().zip(per) {
                 pages.push((p, items));
             }
         }
-        let facing = self.settings.facing_pages;
         let rtl = facing && self.settings.right_to_left_binding;
         let mut spreads: Vec<Spread> = Vec::new();
-        let mut cur: Vec<(Page, Vec<Arc<Item>>)> = Vec::new();
+        let mut cur: Vec<(Page, Vec<(usize, Arc<Item>)>)> = Vec::new();
         let total = pages.len();
-        let flush = |cur: &mut Vec<(Page, Vec<Arc<Item>>)>, spreads: &mut Vec<Spread>, id: SpreadId| {
+        let flush = |cur: &mut Vec<(Page, Vec<(usize, Arc<Item>)>)>, spreads: &mut Vec<Spread>, id: SpreadId| {
             if cur.is_empty() {
                 return;
             }
-            let mut sp = Spread { id, pages: vec![], items: vec![], parent: None, allow_shuffle: true };
+            let mut sp = Spread { id, pages: vec![], items: crate::ItemList::new(), parent: None, allow_shuffle: true };
             let n = cur.len();
             let mut all_items = Vec::new();
             for (i, (mut p, items)) in cur.drain(..).enumerate() {
@@ -436,16 +627,28 @@ impl Document {
                 sp.pages.push(p);
             }
             sp.relayout();
+            let mut placed = Vec::new();
             for (p, items) in sp.pages.iter().zip(all_items) {
-                for it in items {
+                for (n, it) in items {
                     let mut it = Arc::unwrap_or_clone(it);
                     it.xf = Affine::translate((p.x, 0.0)) * it.xf;
-                    sp.items.push(Arc::new(it));
+                    placed.push((n, Arc::new(it)));
                 }
+            }
+            placed.sort_by_key(|(n, _)| *n);
+            for (_, it) in placed {
+                sp.items.push(it);
             }
             spreads.push(sp);
         };
+        // A retained spread goes back between two shuffled pages, so the pages around it never
+        // share a spread.
+        let boundaries: HashSet<usize> = kept.iter().map(|(at, _)| *at).collect();
         for (i, (mut p, items)) in pages.into_iter().enumerate() {
+            if facing && boundaries.contains(&i) && !cur.is_empty() {
+                let id = SpreadId(self.alloc());
+                flush(&mut cur, &mut spreads, id);
+            }
             if facing {
                 // A page is a right page when its number is odd (1, 3, 5 …), counting each
                 // section from its start number (Document Setup › Start Page # included).
@@ -471,6 +674,29 @@ impl Document {
                 let id = SpreadId(self.alloc());
                 flush(&mut cur, &mut spreads, id);
             }
+        }
+        // `relayout` saw pages from different old spreads, so it cannot tell which page a spread
+        // guide lay over: put each at its owner's shift (its position unchanged when the owner
+        // did not move), and onto the owner's page when the two ended in different spreads.
+        let places: HashMap<PageId, (usize, usize)> =
+            spreads.iter().enumerate().flat_map(|(si, sp)| sp.pages.iter().enumerate().map(move |(pi, p)| (p.id, (si, pi)))).collect();
+        let mut moved: Vec<((usize, usize), usize, (usize, usize))> = Vec::new();
+        for go in &guide_owners {
+            let (Some(&(ss, sp_i)), Some(&(os, op))) = (places.get(&go.stored), places.get(&go.owner)) else { continue };
+            let dx = spreads[os].pages[op].x - go.owner_x;
+            spreads[ss].pages[sp_i].guides[go.index].position = go.position + dx;
+            if ss != os {
+                moved.push(((ss, sp_i), go.index, (os, op)));
+            }
+        }
+        // Take them off the storing pages from the back, so the indices stay good, then keep them
+        // in their old order on the owners.
+        moved.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+        let mut taken: Vec<((usize, usize), usize, Guide)> =
+            moved.iter().map(|&(from, k, to)| (to, k, spreads[from.0].pages[from.1].guides.remove(k))).collect();
+        taken.reverse();
+        for (to, _, g) in taken {
+            spreads[to.0].pages[to.1].guides.push(g);
         }
         let mut out: Vec<Arc<Spread>> = spreads.into_iter().map(Arc::new).collect();
         // Re-insert kept (non-shuffling) spreads at roughly their old page positions.
@@ -502,6 +728,22 @@ impl Document {
         }
         // Pages can change sides, and so parent pages.
         self.sync_parent_margins();
+    }
+
+    /// [`repaginate`](Self::repaginate), unless the pages are already where it would put them:
+    /// then the spreads stay as they were, with their ids and the document's id counter, so
+    /// repaginating a document twice is the same as doing it once. Returns whether anything
+    /// changed. A page on the wrong side is not "already there", whatever its number.
+    pub fn repaginate_if_needed(&mut self) -> bool {
+        let before = self.spreads.clone();
+        let next_id = self.next_id;
+        self.repaginate();
+        if same_layout(&before, &self.spreads) {
+            self.spreads = before;
+            self.next_id = next_id;
+            return false;
+        }
+        true
     }
 
     /// Insert `count` pages after absolute page `after` (None = at the start), using `parent`.
@@ -542,7 +784,7 @@ impl Document {
         let loc = match self.page_loc(at) {
             Some((si, 0)) if !self.spreads[si].allow_shuffle => {
                 let id = SpreadId(self.alloc());
-                let mut sp = Spread { id, pages: new_pages, items: vec![], parent: None, allow_shuffle: true };
+                let mut sp = Spread { id, pages: new_pages, items: crate::ItemList::new(), parent: None, allow_shuffle: true };
                 sp.relayout();
                 self.spreads.insert(si, Arc::new(sp));
                 self.repaginate();
@@ -569,7 +811,7 @@ impl Document {
             }
             None => {
                 let id = SpreadId(self.alloc());
-                let mut sp = Spread { id, pages: new_pages, items: vec![], parent: None, allow_shuffle: true };
+                let mut sp = Spread { id, pages: new_pages, items: crate::ItemList::new(), parent: None, allow_shuffle: true };
                 sp.relayout();
                 self.spreads.push(Arc::new(sp));
             }
@@ -675,6 +917,108 @@ impl Document {
         Ok(())
     }
 
+    /// Whether [`Self::move_pages`] can reorder a multi-page selection in this document.
+    /// Multi-page moves flatten to single-page spreads and repaginate, which is unsupported when
+    /// any multi-page spread has `allow_shuffle == false`.
+    pub fn supports_multi_page_move(&self) -> bool {
+        !self.spreads.iter().any(|sp| !sp.allow_shuffle && sp.pages.len() > 1)
+    }
+
+    /// Move distinct absolute `pages` (preserving their order relative to one another) to the gap
+    /// before `insert_at` (`0..=page_count()`; items travel with their pages).
+    pub fn move_pages(&mut self, pages: &[usize], insert_at: usize) -> Result<()> {
+        let n = self.page_count();
+        if insert_at > n {
+            return Err(DocError::NoPage(insert_at));
+        }
+        let mut moving = Vec::with_capacity(pages.len());
+        for &p in pages {
+            if p >= n {
+                return Err(DocError::NoPage(p));
+            }
+            moving.push(p);
+        }
+        moving.sort_unstable();
+        moving.dedup();
+        let (Some(&first), Some(&last)) = (moving.first(), moving.last()) else {
+            return Ok(());
+        };
+        if last.saturating_sub(first).saturating_add(1) == moving.len() && (first..=last.saturating_add(1)).contains(&insert_at) {
+            return Ok(());
+        }
+        if !self.supports_multi_page_move() {
+            return Err(DocError::Invalid("moving pages with a non-shuffling multi-page spread is not supported".into()));
+        }
+        let dest = insert_at.saturating_sub(moving.partition_point(|&m| m < insert_at));
+        let facing = self.settings.facing_pages;
+        self.settings.facing_pages = false;
+        self.repaginate();
+        if self.spreads.len() != n {
+            self.settings.facing_pages = facing;
+            self.repaginate();
+            return Err(DocError::Invalid("cannot reorder spreads while page count differs from spread count".into()));
+        }
+        let mut taken = Vec::with_capacity(moving.len());
+        let mut remaining = Vec::with_capacity(n.saturating_sub(moving.len()));
+        for (i, sp) in self.spreads.drain(..).enumerate() {
+            if moving.binary_search(&i).is_ok() {
+                taken.push(sp);
+            } else {
+                remaining.push(sp);
+            }
+        }
+        let tail = remaining.split_off(dest.min(remaining.len()));
+        self.spreads = remaining;
+        self.spreads.extend(taken);
+        self.spreads.extend(tail);
+        let k = moving.len();
+        let new_pos_of = |i: usize| match moving.binary_search(&i) {
+            Ok(pos) => dest.saturating_add(pos),
+            Err(before) => {
+                let rem_idx = i.saturating_sub(before);
+                if rem_idx < dest { rem_idx } else { rem_idx.saturating_add(k) }
+            }
+        };
+        let mut sections = std::mem::take(&mut self.sections);
+        sections.sort_by_key(|s| s.start);
+        let had_zero = sections.first().is_some_and(|s| s.start == 0);
+        // Each section anchors within its own pre-move span `start..end`:
+        // - its original start if that page stays behind,
+        // - otherwise the first staying page still inside this section,
+        // - otherwise (all pages of the section moved) its moved start page.
+        // Disjoint spans mapped through the bijection `new_pos_of` yield distinct starts in `0..n`,
+        // so moving an entire numbered section preserves every section's numbering metadata.
+        let starts: Vec<usize> = sections.iter().map(|s| s.start).collect();
+        for (idx, sec) in sections.iter_mut().enumerate() {
+            let Some(&start) = starts.get(idx) else {
+                continue;
+            };
+            if start >= n {
+                continue;
+            }
+            let end = starts.get(idx.saturating_add(1)..).and_then(|rest| rest.iter().copied().find(|&next| next > start)).unwrap_or(n).min(n);
+            let anchor = if moving.binary_search(&start).is_err() {
+                start
+            } else if let Some(stay) = (start..end).find(|i| moving.binary_search(i).is_err()) {
+                stay
+            } else {
+                start
+            };
+            sec.start = new_pos_of(anchor);
+        }
+        if had_zero
+            && !sections.iter().any(|s| s.start == 0)
+            && let Some(first) = sections.first_mut()
+        {
+            first.start = 0;
+        }
+        sections.sort_by_key(|s| s.start);
+        self.sections = settle_sections(sections, n);
+        self.settings.facing_pages = facing;
+        self.repaginate();
+        Ok(())
+    }
+
     /// Move absolute page `abs` (with the objects on it) to the end of spread `to`, which stops
     /// shuffling (Layout › Pages: spreads of up to 10 pages).
     pub fn page_to_spread(&mut self, abs: usize, to: usize) -> Result<()> {
@@ -696,7 +1040,7 @@ impl Document {
             let c = it.bounds().center();
             c.x >= pb.x0 && c.x < pb.x1
         });
-        src.items = staying;
+        src.items = staying.into();
         src.relayout();
         // Append to the target; objects keep their place on the page.
         let dst = Arc::make_mut(&mut self.spreads[to]);
@@ -714,6 +1058,75 @@ impl Document {
             self.spreads.remove(si);
         }
         Ok(())
+    }
+
+    /// Split spread `si` into one spread per page. Each page keeps its side (so its inside and
+    /// outside margins still mirror), its objects and its ruler guides, and each new spread stops
+    /// shuffling, so adding or moving other pages leaves them alone. Returns the index of the
+    /// first new spread. Objects that are off every page go with the nearest one.
+    pub fn split_spread(&mut self, si: usize) -> Result<usize> {
+        let sp = self.spreads.get(si).ok_or_else(|| DocError::Invalid(format!("no spread {si}")))?;
+        if sp.pages.len() < 2 {
+            return Err(DocError::Invalid(format!("spread {si} is a single page")));
+        }
+        // A single-sided page picks its parent page by its place in the spread, so splitting
+        // one would change the parent page it shows.
+        if sp.pages.iter().any(|p| p.side == PageSide::Single) {
+            return Err(DocError::Invalid(format!("spread {si} has single-sided pages: only facing pages can be split")));
+        }
+        let mut sp = Arc::unwrap_or_clone(self.spreads.remove(si));
+        // A spread's transition and view rotation are stored on its first page only: every page
+        // keeps them, as the one of a spread of its own.
+        let (transition, view_rotation) = (sp.pages[0].transition, sp.pages[0].view_rotation);
+        for page in &mut sp.pages {
+            page.transition = transition;
+            page.view_rotation = view_rotation;
+        }
+        let mut per: Vec<Vec<Arc<Item>>> = vec![Vec::new(); sp.pages.len()];
+        for it in std::mem::take(&mut sp.items) {
+            let cx = it.bounds().center().x;
+            // On a page, else the page nearest to it (the pasteboard and the gaps between pages).
+            let gap = |p: &Page| (p.x - cx).max(cx - (p.x + p.width)).max(0.0);
+            let pi = (0..sp.pages.len()).min_by(|a, b| gap(&sp.pages[*a]).total_cmp(&gap(&sp.pages[*b]))).unwrap_or(0);
+            per[pi].push(it);
+        }
+        // A spread guide is stored on the spread's first page whatever it crosses: a vertical one goes
+        // to the page it is over, a horizontal one crosses every page, so each page gets it.
+        let n = sp.pages.len();
+        let mut carried: Vec<Vec<Guide>> = vec![Vec::new(); n];
+        for pi in 0..n {
+            let (spread_guides, own): (Vec<Guide>, Vec<Guide>) = std::mem::take(&mut sp.pages[pi].guides).into_iter().partition(|g| g.spread);
+            sp.pages[pi].guides = own;
+            for g in spread_guides {
+                match g.orientation {
+                    Orientation::Vertical => carried[sp.page_at_x(g.position).unwrap_or(pi)].push(g),
+                    Orientation::Horizontal => carried.iter_mut().for_each(|c| c.push(g.clone())),
+                }
+            }
+        }
+        for (page, more) in sp.pages.iter_mut().zip(carried) {
+            page.guides.extend(more);
+        }
+        let mut singles = Vec::with_capacity(sp.pages.len());
+        for (mut page, items) in sp.pages.into_iter().zip(per) {
+            let dx = -page.x;
+            for g in page.guides.iter_mut().filter(|g| g.orientation == Orientation::Vertical) {
+                g.position += dx;
+            }
+            page.x = 0.0;
+            let items: Vec<Arc<Item>> = items
+                .into_iter()
+                .map(|it| {
+                    let mut it = Arc::unwrap_or_clone(it);
+                    it.xf = Affine::translate((dx, 0.0)) * it.xf;
+                    Arc::new(it)
+                })
+                .collect();
+            let id = SpreadId(self.alloc());
+            singles.push(Arc::new(Spread { id, pages: vec![page], items: items.into(), parent: None, allow_shuffle: false }));
+        }
+        self.spreads.splice(si..si, singles);
+        Ok(si)
     }
 
     /// Apply a parent (None = [None]) to absolute pages.
@@ -811,6 +1224,25 @@ impl Document {
         }
     }
 
+    /// In a document saved by a version whose built-in [Basic Graphics Frame] stroke was 1 pt
+    /// [Black] ([`Styles::graphic_frame_stroke_current`] false), changes that stroke to no stroke
+    /// when the entire style matches the legacy built-in and no item using the style has that
+    /// stroke. Returns whether the stroke changed.
+    pub fn drop_legacy_graphic_frame_stroke(&mut self) -> bool {
+        if self.styles.graphic_frame_stroke_current {
+            return false;
+        }
+        let legacy = crate::ObjectStyle { name: crate::BASIC_GRAPHICS_FRAME.into(), stroke: Some(crate::Stroke::default()), ..Default::default() };
+        let drop = self.styles.object_style(crate::BASIC_GRAPHICS_FRAME) == Some(&legacy)
+            && !self.placed_items().iter().any(|it| it.object_style == crate::BASIC_GRAPHICS_FRAME && Some(&it.stroke) == legacy.stroke.as_ref());
+        let styles = self.styles_mut();
+        styles.graphic_frame_stroke_current = true;
+        if drop && let Some(os) = styles.object.iter_mut().find(|os| os.name == crate::BASIC_GRAPHICS_FRAME) {
+            os.stroke = Some(crate::Stroke::none());
+        }
+        drop
+    }
+
     /// Let document pages whose margins and columns match their parent page's follow it again,
     /// after an edit that set every page and parent page alike (Document Setup's margins).
     pub fn unmark_matching_local_margins(&mut self) {
@@ -846,7 +1278,9 @@ impl Document {
 
     /// Parent pages drawn behind page `page` of spread `sr`, back to front, as (parent index,
     /// parent page index). A document page shows its parent and that parent's bases; a parent page
-    /// shows the parents its spread is based on.
+    /// shows the parents its spread is based on. A parent page that hides its own parent's items
+    /// (Show Parent Items off) ends the walk: nothing behind it shows through. Whether the page
+    /// itself shows parent items is up to the caller ([`Self::shown_parent_items`] checks it).
     pub fn shown_parent_pages(&self, sr: SpreadRef, page: usize) -> Vec<(usize, usize)> {
         let Some(pg) = self.spread(sr).and_then(|sp| sp.pages.get(page)) else { return Vec::new() };
         let chain = match sr {
@@ -860,7 +1294,54 @@ impl Document {
                 c
             }
         };
-        chain.into_iter().filter_map(|i| Some((i, self.parents.get(i)?.parent_page_at(pg.side, page)?))).collect()
+        // Front to back, so that a parent page hiding its parent's items can end the walk. Each
+        // parent page is mapped from the page in front of it (C's right page to B's only page,
+        // and that one to A's first), not from the page the walk started on.
+        let mut out = Vec::new();
+        let (mut side, mut index) = (pg.side, page);
+        for i in chain.into_iter().rev() {
+            let Some(ps) = self.parents.get(i) else { continue };
+            let Some(j) = ps.parent_page_at(side, index) else { continue };
+            out.push((i, j));
+            let Some(ppg) = ps.pages.get(j) else { continue };
+            if !ppg.show_parent_items {
+                break;
+            }
+            (side, index) = (ppg.side, j);
+        }
+        out.reverse();
+        out
+    }
+
+    /// The parent items drawn behind page `page` of spread `sr`, back to front: the deepest base
+    /// parent's first, each parent's in z-order. They are the items of [`Self::shown_parent_pages`]
+    /// on the parent page shown (on a facing parent, the page an item's centre is on), less
+    /// [`Self::overridden_parent_items`] (B based on A hides the A items B's page overrides,
+    /// wherever B shows). Empty when the page hides parent items.
+    /// Drawing, export, hit testing, snapping and overriding all go through this list.
+    pub fn shown_parent_items(&self, sr: SpreadRef, page: usize) -> Vec<ShownParentItem<'_>> {
+        let Some(pg) = self.spread(sr).and_then(|sp| sp.pages.get(page)) else { return Vec::new() };
+        if !pg.show_parent_items {
+            return Vec::new();
+        }
+        let overridden = self.overridden_parent_items(sr, page);
+        let mut out = Vec::new();
+        for (ppi, ppage) in self.shown_parent_pages(sr, page) {
+            let Some(parent) = self.parents.get(ppi) else { continue };
+            let Some(ppg) = parent.pages.get(ppage) else { continue };
+            let dx = pg.x - ppg.x;
+            for it in &parent.items {
+                // Parent items belong to the parent page they sit on.
+                if parent.pages.len() > 1 && parent.page_at_x(it.bounds().center().x) != Some(ppage) {
+                    continue;
+                }
+                if overridden.contains(&it.id) {
+                    continue;
+                }
+                out.push(ShownParentItem { item: it, dx });
+            }
+        }
+        out
     }
 
     /// The parent items page `page` of spread `sr` leaves out because they are overridden: the
@@ -952,8 +1433,42 @@ impl Document {
     }
 }
 
+/// A parent item drawn behind a page (see [`Document::shown_parent_items`]).
+#[derive(Clone, Copy, Debug)]
+pub struct ShownParentItem<'a> {
+    pub item: &'a Item,
+    /// x offset from the item's parent spread to the spread showing it.
+    pub dx: f64,
+}
+
 /// Deepest `based_on` chain followed.
 pub const MAX_PARENT_DEPTH: usize = 64;
+
+/// A vertical spread guide of a spread being taken apart by [`Document::repaginate`]: where it was
+/// stored (page and guide index), the page it lay over, that page's old x and its own position.
+struct GuideOwner {
+    stored: PageId,
+    index: usize,
+    owner: PageId,
+    owner_x: f64,
+    position: f64,
+}
+
+/// Are `a` and `b` the same spreads laid out the same way, spread ids aside? Pages are compared
+/// exactly (side, place, margins, guides). Items are compared by order and, within a rounding
+/// error, place: repaginating moves each one out of its page and back, which can leave its last
+/// digit different without having moved it.
+fn same_layout(a: &[Arc<Spread>], b: &[Arc<Spread>]) -> bool {
+    let same_item = |x: &Arc<Item>, y: &Arc<Item>| x.id == y.id && x.xf.as_coeffs().iter().zip(y.xf.as_coeffs()).all(|(p, q)| (p - q).abs() <= 1e-6);
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            x.pages == y.pages
+                && x.parent == y.parent
+                && x.allow_shuffle == y.allow_shuffle
+                && x.items.len() == y.items.len()
+                && x.items.iter().zip(y.items.iter()).all(|(p, q)| same_item(p, q))
+        })
+}
 
 /// Sections after their starts moved (pages deleted or moved), in page order: of sections that now
 /// share a start the last is kept, those past the last of `left` pages go, and when the first
@@ -998,6 +1513,141 @@ mod tests {
         assert_eq!(d.parents.len(), 1);
         assert_eq!(d.parents[0].pages.len(), 2);
         d.check().unwrap();
+    }
+
+    /// The earlier built-in 1 pt [Black] stroke of [Basic Graphics Frame] becomes no stroke only in
+    /// a document saved before the current built-in value, and only when no item using the style
+    /// has that stroke.
+    #[test]
+    fn legacy_graphic_frame_stroke_is_dropped_only_in_older_documents() {
+        use crate::geom::{Rect, shapes};
+        use crate::{BASIC_GRAPHICS_FRAME, Shape, Stroke};
+        let stroke = |d: &Document| d.styles.object_style(BASIC_GRAPHICS_FRAME).unwrap().stroke.clone();
+        let doc = |current: bool| {
+            let mut d = Document::new(&NewDocument::default());
+            let styles = d.styles_mut();
+            styles.graphic_frame_stroke_current = current;
+            styles.object.iter_mut().find(|o| o.name == BASIC_GRAPHICS_FRAME).unwrap().stroke = Some(Stroke::default());
+            d
+        };
+
+        let mut old = doc(false);
+        assert!(old.drop_legacy_graphic_frame_stroke());
+        assert_eq!((stroke(&old), old.styles.graphic_frame_stroke_current), (Some(Stroke::none()), true));
+        assert!(!old.drop_legacy_graphic_frame_stroke(), "once");
+
+        let mut set_now = doc(true);
+        assert!(!set_now.drop_legacy_graphic_frame_stroke());
+        assert_eq!(stroke(&set_now), Some(Stroke::default()), "a stroke set in the current version stays");
+
+        let mut used = doc(false);
+        let id = ItemId(used.alloc());
+        let mut it = Item::new(id, used.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)));
+        it.object_style = BASIC_GRAPHICS_FRAME.into();
+        it.stroke = Stroke::default();
+        used.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+        assert!(!used.drop_legacy_graphic_frame_stroke());
+        assert_eq!((stroke(&used), used.styles.graphic_frame_stroke_current), (Some(Stroke::default()), true), "an item follows the stroke");
+
+        let changes: [fn(&mut crate::ObjectStyle); 8] = [
+            |os| os.based_on = Some(crate::NO_OBJECT_STYLE.into()),
+            |os| os.fill = Some(crate::Fill::none()),
+            |os| os.stroke = Some(Stroke::none()),
+            |os| os.paragraph_style = Some(crate::BASIC_PARAGRAPH.into()),
+            |os| os.apply_next_style = true,
+            |os| os.text_frame = Some(Default::default()),
+            |os| os.effects = Some(Default::default()),
+            |os| os.corners = Some(Default::default()),
+        ];
+        for change in changes {
+            let mut customized = doc(false);
+            let os = customized.styles_mut().object.iter_mut().find(|o| o.name == BASIC_GRAPHICS_FRAME).unwrap();
+            change(os);
+            let saved = os.clone();
+            assert!(!customized.drop_legacy_graphic_frame_stroke(), "{saved:?}");
+            assert_eq!(customized.styles.object_style(BASIC_GRAPHICS_FRAME), Some(&saved));
+            assert!(customized.styles.graphic_frame_stroke_current);
+        }
+    }
+
+    fn renumber_from(d: &mut Document, n: u32) {
+        d.sections = vec![Section {
+            start: 0,
+            start_number: Some(n),
+            style: Default::default(),
+            prefix: String::new(),
+            marker: String::new(),
+            include_prefix: false,
+            layout: None,
+        }];
+        d.repaginate();
+    }
+
+    #[test]
+    fn repaginating_keeps_stacking_order_and_moves_guides_with_their_page() {
+        let mut d = Document::new(&NewDocument { pages: 3, ..Default::default() });
+        let lid = d.default_layer();
+        let x = d.spreads[1].pages[1].x;
+        // The lower item is on the right page, the one over it on the left page.
+        let mut add = |left: f64| {
+            d.add_text_frame(SpreadRef::Doc(1), designcraft_geom::Rect::new(left, 50.0, left + 200.0, 200.0), lid, "", ParaFormat::default())
+                .unwrap()
+                .0
+        };
+        let (under, over) = (add(x - 50.0), add(x - 150.0));
+        Arc::make_mut(&mut d.spreads[1]).pages[1].guides.push(Guide {
+            orientation: Orientation::Vertical,
+            position: x + 50.0,
+            spread: false,
+            locked: false,
+            layer: None,
+            liquid: false,
+        });
+        d.repaginate();
+        assert_eq!(d.spreads[1].items.iter().map(|i| i.id).collect::<Vec<_>>(), [under, over]);
+        renumber_from(&mut d, 2); // [2 3] [4]: page 3 of the document is alone, at x = 0
+        assert_eq!(d.page(2).map(|p| (p.x, p.guides[0].position)), Some((0.0, 50.0)));
+    }
+
+    /// A spread guide over the right page of a pair, stored on the left page, goes with the page it
+    /// lies over when the pages are regrouped, even when that page lands in another spread.
+    #[test]
+    fn repaginating_keeps_a_spread_guide_with_the_page_it_lies_over() {
+        let guide = |position: f64| Guide { orientation: Orientation::Vertical, position, spread: true, locked: false, layer: None, liquid: false };
+        // Pages 1 [2 3] [4 5]: a guide over page 3, stored on page 2.
+        let setup = || {
+            let mut d = Document::new(&NewDocument { pages: 5, ..Default::default() });
+            let over = d.spreads[1].pages[1].x + 100.0;
+            Arc::make_mut(&mut d.spreads[1]).pages[0].guides.push(guide(over));
+            d
+        };
+        let offset_on_page = |d: &Document, page: usize| {
+            let (si, pi) = d
+                .spreads
+                .iter()
+                .enumerate()
+                .find_map(|(si, s)| s.pages.iter().position(|p| p.id == d.page(page).unwrap().id).map(|pi| (si, pi)))
+                .unwrap();
+            let p = &d.spreads[si].pages[pi];
+            let guides: Vec<f64> = d.spreads[si].pages.iter().flat_map(|q| q.guides.iter()).map(|g| g.position - p.x).collect();
+            (si, guides)
+        };
+        assert_eq!(offset_on_page(&setup(), 2).1, [100.0]);
+        // Numbering from 2 pairs the pages as [1 2] [3 4] [5]: page 3 leaves page 2's spread.
+        let mut d = setup();
+        renumber_from(&mut d, 2);
+        let (_, guides) = offset_on_page(&d, 2);
+        assert_eq!(guides, [100.0]);
+        // The pages separated, so the guide is stored on the page it lies over.
+        assert_eq!(d.page(2).map(|p| p.guides.len()), Some(1));
+        assert_eq!(d.page(1).map(|p| p.guides.len()), Some(0));
+        // Inserting a page at the start does not push it onto another page.
+        let mut d = setup();
+        let moved = d.page(2).unwrap().id;
+        d.insert_pages(None, 1, None).unwrap();
+        let (_, guides) = offset_on_page(&d, 3);
+        assert_eq!(d.page(3).unwrap().id, moved);
+        assert_eq!(guides, [100.0]);
     }
 
     /// A document whose parent spread has no pages passes `check()`; showing the parent behind a
@@ -1147,6 +1797,66 @@ mod tests {
         assert_eq!(d.parent_page_for(0), None);
     }
 
+    /// The Japanese print page sizes: the millimetre dimensions the names give, and the presets
+    /// that were here before keep theirs.
+    #[test]
+    fn japanese_page_presets() {
+        for (name, w_mm, h_mm) in [
+            ("Bunko (105 × 148 mm)", 105.0, 148.0),
+            ("Shinsho (103 × 182 mm)", 103.0, 182.0),
+            ("Shiroku (127 × 188 mm)", 127.0, 188.0),
+            ("Kiku (152 × 227 mm)", 152.0, 227.0),
+            ("AB (210 × 257 mm)", 210.0, 257.0),
+            ("Japanese Postcard (100 × 148 mm)", 100.0, 148.0),
+            ("Japanese Double Postcard (148 × 200 mm)", 148.0, 200.0),
+            ("B6 (JIS 128 × 182 mm)", 128.0, 182.0),
+            ("Japanese Business Card (91 × 55 mm)", 91.0, 55.0),
+        ] {
+            let p = PRESETS.iter().find(|p| p.name == name).unwrap_or_else(|| panic!("{name} is a preset"));
+            assert_eq!((p.intent, p.units), (Intent::Print, Unit::Millimeters), "{name}");
+            // The name promises millimetres; 0.01 mm is the tolerance the presets are held to.
+            assert!((p.width - w_mm * MM).abs() < 0.01 * MM, "{name}: width {} pt", p.width);
+            assert!((p.height - h_mm * MM).abs() < 0.01 * MM, "{name}: height {} pt", p.height);
+            let nd = NewDocument::from_preset(name).unwrap();
+            assert_eq!((nd.width, nd.height), (p.width, p.height), "{name}");
+            assert_eq!((nd.intent, nd.units), (Intent::Print, Unit::Millimeters), "{name}");
+            assert!(nd.facing_pages, "{name} is a print size, so it starts with facing pages");
+        }
+        // Every preset that was here before is still there, at the size it was.
+        for name in [
+            "Letter",
+            "Legal",
+            "Tabloid",
+            "Letter - Half",
+            "A0",
+            "A1",
+            "A2",
+            "A3",
+            "A4",
+            "A5",
+            "A6",
+            "B5",
+            "Business Card",
+            "Postcard",
+            "Web 1920 × 1080",
+            "Web 1366 × 768",
+            "Web 1024 × 768",
+            "Mobile 1080 × 1920",
+            "Mobile 390 × 844",
+            "Tablet 1024 × 1366",
+        ] {
+            assert!(NewDocument::from_preset(name).is_some(), "{name} stays a preset");
+        }
+        let letter = NewDocument::from_preset("Letter").unwrap();
+        assert_eq!((letter.width, letter.height), (612.0, 792.0));
+        let a4 = NewDocument::from_preset("A4").unwrap();
+        assert!((a4.width - 210.0 * MM).abs() < 1e-9 && (a4.height - 297.0 * MM).abs() < 1e-9);
+        let b5 = NewDocument::from_preset("B5").unwrap();
+        assert!((b5.width - 176.0 * MM).abs() < 1e-9 && (b5.height - 250.0 * MM).abs() < 1e-9);
+        let postcard = NewDocument::from_preset("Postcard").unwrap();
+        assert_eq!((postcard.width, postcard.height), (432.0, 288.0));
+    }
+
     fn base(d: &mut Document, pi: usize, on: Option<SpreadId>) {
         Arc::make_mut(&mut d.parents[pi]).parent.as_mut().unwrap().based_on = on;
     }
@@ -1169,6 +1879,104 @@ mod tests {
         assert!(d.parent_base_cycles(0, a));
         assert!(!d.parent_base_cycles(2, a));
         assert!(d.fix_parent_bases().is_empty());
+    }
+
+    /// Facing parents C ← B ← A (C based on B, B on A), one box on each right page. A page using
+    /// C shows all three boxes, deepest first. An override on the page or on a parent page in
+    /// front of the item hides it, also on a parent spread showing it; a parent page hiding its
+    /// parent's items ends the chain; a cycle in `based_on` ends the walk.
+    #[test]
+    fn nested_parents_show_their_whole_chain() {
+        let mut d = Document::new(&NewDocument { pages: 3, ..Default::default() });
+        let lid = d.default_layer();
+        let a = d.parents[0].id;
+        let b = d.add_parent("B", "Parent", 1, 0.0, Margins::uniform(36.0));
+        let c = d.add_parent("C", "Parent", 1, 0.0, Margins::uniform(36.0));
+        base(&mut d, 1, Some(a));
+        base(&mut d, 2, Some(b));
+        // One box on each parent's right page (x 612–1224), one on A's left page.
+        let mut ids = Vec::new();
+        for pi in 0..3 {
+            let id = ItemId(d.alloc());
+            let r = designcraft_geom::Rect::new(700.0, 100.0 + pi as f64 * 50.0, 800.0, 140.0 + pi as f64 * 50.0);
+            d.insert_item(SpreadRef::Parent(pi), Item::new(id, lid, crate::Shape::Rectangle, designcraft_geom::shapes::rectangle(r)), None).unwrap();
+            ids.push(id);
+        }
+        let left = ItemId(d.alloc());
+        let r = designcraft_geom::Rect::new(100.0, 100.0, 200.0, 140.0);
+        d.insert_item(SpreadRef::Parent(0), Item::new(left, lid, crate::Shape::Rectangle, designcraft_geom::shapes::rectangle(r)), None).unwrap();
+        // Page 3 is the right page of spread [2 3]; page 1 (a single right page at x 0) uses A.
+        d.apply_parent(&[2], Some(c)).unwrap();
+        let shown = |d: &Document, sr: SpreadRef, page: usize| -> Vec<ItemId> { d.shown_parent_items(sr, page).iter().map(|s| s.item.id).collect() };
+        assert_eq!(d.shown_parent_pages(SpreadRef::Doc(1), 1), vec![(0, 1), (1, 1), (2, 1)]);
+        assert_eq!(shown(&d, SpreadRef::Doc(1), 1), ids);
+        assert_eq!(shown(&d, SpreadRef::Parent(2), 1), ids[..2]);
+        assert_eq!(shown(&d, SpreadRef::Doc(1), 0), vec![left], "the left page shows A's left page");
+        let dx: Vec<f64> = d.shown_parent_items(SpreadRef::Doc(0), 0).iter().map(|s| s.dx).collect();
+        assert_eq!(dx, vec![-612.0], "page 1 shows A's right page 612 pt to the left");
+
+        // B's right page overrides A's box; the page overrides C's.
+        Arc::make_mut(&mut d.parents[1]).pages[1].overridden.push(ids[0]);
+        Arc::make_mut(&mut d.spreads[1]).pages[1].overridden.push(ids[2]);
+        assert_eq!(shown(&d, SpreadRef::Doc(1), 1), vec![ids[1]]);
+        assert_eq!(shown(&d, SpreadRef::Parent(2), 1), vec![ids[1]], "C's spread hides what B overrides");
+        assert_eq!(shown(&d, SpreadRef::Doc(0), 0), vec![ids[0]], "A alone is not affected");
+        Arc::make_mut(&mut d.parents[1]).pages[1].overridden.clear();
+        Arc::make_mut(&mut d.spreads[1]).pages[1].overridden.clear();
+
+        // B's right page hides its parent's items: A's box is gone wherever B shows.
+        Arc::make_mut(&mut d.parents[1]).pages[1].show_parent_items = false;
+        assert_eq!(d.shown_parent_pages(SpreadRef::Doc(1), 1), vec![(1, 1), (2, 1)]);
+        assert_eq!(shown(&d, SpreadRef::Doc(1), 1), ids[1..]);
+        assert_eq!(shown(&d, SpreadRef::Parent(2), 1), vec![ids[1]]);
+        assert!(shown(&d, SpreadRef::Parent(1), 1).is_empty());
+        assert_eq!(shown(&d, SpreadRef::Parent(1), 0), vec![left], "B's left page still shows A's");
+        // So does C's: only C's own box is left.
+        Arc::make_mut(&mut d.parents[2]).pages[1].show_parent_items = false;
+        assert_eq!(d.shown_parent_pages(SpreadRef::Doc(1), 1), vec![(2, 1)]);
+        assert_eq!(shown(&d, SpreadRef::Doc(1), 1), vec![ids[2]]);
+        // The page hides parent items: nothing.
+        Arc::make_mut(&mut d.spreads[1]).pages[1].show_parent_items = false;
+        assert!(shown(&d, SpreadRef::Doc(1), 1).is_empty());
+        Arc::make_mut(&mut d.spreads[1]).pages[1].show_parent_items = true;
+        Arc::make_mut(&mut d.parents[1]).pages[1].show_parent_items = true;
+        Arc::make_mut(&mut d.parents[2]).pages[1].show_parent_items = true;
+
+        // A cycle (A based on C, as a damaged file may have it) ends the walk.
+        base(&mut d, 0, Some(c));
+        assert_eq!(shown(&d, SpreadRef::Doc(1), 1), ids);
+    }
+
+    /// Each parent in the chain is mapped from the parent page in front of it: C (two pages) based
+    /// on B (one page) based on A (two pages). C's right page shows B's only page, and that one
+    /// shows A's first page, not A's right page.
+    #[test]
+    fn nested_parents_map_each_page_from_the_one_in_front() {
+        let mut d = Document::new(&NewDocument { pages: 3, ..Default::default() });
+        let lid = d.default_layer();
+        let a = d.parents[0].id;
+        let b = d.add_parent("B", "Parent", 1, 0.0, Margins::uniform(36.0));
+        let c = d.add_parent("C", "Parent", 1, 0.0, Margins::uniform(36.0));
+        base(&mut d, 1, Some(a));
+        base(&mut d, 2, Some(b));
+        // B keeps one single-sided page.
+        let bs = Arc::make_mut(&mut d.parents[1]);
+        bs.pages.truncate(1);
+        bs.pages[0].side = PageSide::Single;
+        bs.relayout();
+        // One box on each of A's pages.
+        let mut ids = Vec::new();
+        for x in [100.0, 700.0] {
+            let id = ItemId(d.alloc());
+            let r = designcraft_geom::Rect::new(x, 100.0, x + 100.0, 140.0);
+            d.insert_item(SpreadRef::Parent(0), Item::new(id, lid, crate::Shape::Rectangle, designcraft_geom::shapes::rectangle(r)), None).unwrap();
+            ids.push(id);
+        }
+        d.apply_parent(&[2], Some(c)).unwrap();
+        assert_eq!(d.shown_parent_pages(SpreadRef::Doc(1), 1), vec![(0, 0), (1, 0), (2, 1)]);
+        assert_eq!(d.shown_parent_items(SpreadRef::Doc(1), 1).iter().map(|s| s.item.id).collect::<Vec<_>>(), vec![ids[0]]);
+        assert_eq!(d.shown_parent_pages(SpreadRef::Parent(2), 1), vec![(0, 0), (1, 0)]);
+        assert_eq!(d.shown_parent_items(SpreadRef::Parent(2), 1).iter().map(|s| s.item.id).collect::<Vec<_>>(), vec![ids[0]]);
     }
 
     /// A cycle or a dangling base from a file is cleared with a warning; walks stay bounded before that.
@@ -1226,5 +2034,194 @@ mod tests {
         base(&mut d, 0, Some(ids[ids.len() - 1]));
         assert_eq!(d.fix_parent_bases().len(), 1);
         assert_eq!(d.parents[0].parent.as_ref().unwrap().based_on, None);
+    }
+
+    #[test]
+    fn add_parent_with_pages_sets_count_size_and_sides() {
+        let mut d = Document::new(&NewDocument { pages: 2, facing_pages: true, ..Default::default() });
+        let id = d.add_parent_with_pages("C", "Cover", 3, (500.0, 700.0), Columns::default(), Margins::uniform(36.0));
+        let sp = &d.parents[d.parent_index(id).unwrap()];
+        assert_eq!(sp.pages.len(), 3);
+        assert_eq!(sp.pages.iter().map(|p| p.side).collect::<Vec<_>>(), vec![PageSide::Left, PageSide::Right, PageSide::Right]);
+        assert_eq!(
+            sp.pages.iter().map(|p| (p.x, p.width, p.height)).collect::<Vec<_>>(),
+            vec![(0.0, 500.0, 700.0), (500.0, 500.0, 700.0), (1000.0, 500.0, 700.0)]
+        );
+
+        let single = d.add_parent_with_pages("S", "Spine", 1, (40.0, 700.0), Columns::default(), Margins::uniform(12.0));
+        let sp = &d.parents[d.parent_index(single).unwrap()];
+        assert_eq!(sp.pages.len(), 1);
+        assert_eq!(sp.pages[0].side, PageSide::Single);
+        assert_eq!((sp.pages[0].width, sp.pages[0].height), (40.0, 700.0));
+    }
+
+    #[test]
+    fn set_parent_page_count_grows_shrinks_shifts_items_and_detaches_overrides() {
+        let mut d = Document::new(&NewDocument { pages: 2, facing_pages: true, right_to_left_binding: true, ..Default::default() });
+        let lid = d.default_layer();
+        let pid = d.parents[0].id;
+        // RTL 2-page parent: pages[0] is Right at x = page_w, pages[1] is Left at x = 0.
+        let w = d.settings.page_width;
+        assert_eq!(d.parents[0].pages.iter().map(|p| (p.side, p.x)).collect::<Vec<_>>(), vec![(PageSide::Right, w), (PageSide::Left, 0.0)]);
+
+        let keep_id = ItemId(d.alloc());
+        let drop_id = ItemId(d.alloc());
+        d.insert_item(
+            SpreadRef::Parent(0),
+            Item::new(
+                keep_id,
+                lid,
+                crate::Shape::Rectangle,
+                designcraft_geom::shapes::rectangle(designcraft_geom::Rect::new(w + 50.0, 40.0, w + 150.0, 120.0)),
+            ),
+            None,
+        )
+        .unwrap();
+        d.insert_item(
+            SpreadRef::Parent(0),
+            Item::new(
+                drop_id,
+                lid,
+                crate::Shape::Rectangle,
+                designcraft_geom::shapes::rectangle(designcraft_geom::Rect::new(50.0, 40.0, 150.0, 120.0)),
+            ),
+            None,
+        )
+        .unwrap();
+        Arc::make_mut(&mut d.parents[0]).pages[0].guides.push(Guide {
+            orientation: Orientation::Vertical,
+            position: w + 80.0,
+            spread: false,
+            locked: false,
+            layer: None,
+            liquid: false,
+        });
+        // Simulate a local override pointing to drop_id on a document page.
+        let ov_id = ItemId(d.alloc());
+        let mut ov = Item::new(
+            ov_id,
+            lid,
+            crate::Shape::Rectangle,
+            designcraft_geom::shapes::rectangle(designcraft_geom::Rect::new(50.0, 40.0, 150.0, 120.0)),
+        );
+        ov.overrides = Some(drop_id);
+        d.insert_item(SpreadRef::Doc(0), ov, None).unwrap();
+        Arc::make_mut(&mut d.spreads[0]).pages[0].overridden.push(drop_id);
+
+        // Shrink 2 -> 1: pages[1] (Left at x=0) is removed, pages[0] shifts from x=w to x=0 with its item and guide.
+        d.set_parent_page_count(pid, 1).unwrap();
+        assert_eq!(d.parents[0].pages.len(), 1);
+        assert_eq!((d.parents[0].pages[0].side, d.parents[0].pages[0].x), (PageSide::Single, 0.0));
+        assert!(d.item(drop_id).is_none());
+        assert!((d.item(keep_id).unwrap().bounds().x0 - 50.0).abs() < 1e-6, "surviving item shifts with page");
+        assert!((d.parents[0].pages[0].guides[0].position - 80.0).abs() < 1e-6, "vertical guide shifts with page");
+        assert!(d.spreads[0].pages[0].overridden.is_empty(), "removed parent item cleared from overridden");
+        assert_eq!(d.item(ov_id).unwrap().overrides, None, "local override detached");
+
+        // Grow 1 -> 3: appends pages with matching size and assigns facing sides.
+        d.set_parent_page_count(pid, 3).unwrap();
+        assert_eq!(d.parents[0].pages.len(), 3);
+        assert_eq!(d.parents[0].pages.iter().map(|p| p.side).collect::<Vec<_>>(), vec![PageSide::Right, PageSide::Right, PageSide::Left]);
+        assert!(d.set_parent_page_count(pid, 0).is_err());
+        assert!(d.set_parent_page_count(pid, MAX_SPREAD_PAGES + 1).is_err());
+    }
+    /// Going from two pages to three and back keeps each retained page on its side of the others
+    /// in a right-to-left facing document, and its items and guides stay at the same place on it.
+    #[test]
+    fn set_parent_page_count_keeps_right_to_left_order_from_two_to_three_and_back() {
+        let mut d = Document::new(&NewDocument { pages: 2, facing_pages: true, right_to_left_binding: true, ..Default::default() });
+        let lid = d.default_layer();
+        let pid = d.parents[0].id;
+        let ids: Vec<PageId> = d.parents[0].pages.iter().map(|p| p.id).collect();
+        let w = d.settings.page_width;
+        let visual = |d: &Document| {
+            let mut v: Vec<(f64, PageId)> = d.parents[0].pages.iter().map(|p| (p.x, p.id)).collect();
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+            v.into_iter().map(|(_, id)| id).collect::<Vec<_>>()
+        };
+        let before = visual(&d);
+        assert_eq!(before, vec![ids[1], ids[0]]);
+
+        let item = ItemId(d.alloc());
+        d.insert_item(
+            SpreadRef::Parent(0),
+            Item::new(
+                item,
+                lid,
+                crate::Shape::Rectangle,
+                designcraft_geom::shapes::rectangle(designcraft_geom::Rect::new(w + 50.0, 40.0, w + 150.0, 120.0)),
+            ),
+            None,
+        )
+        .unwrap();
+        Arc::make_mut(&mut d.parents[0]).pages[0].guides.push(Guide {
+            orientation: Orientation::Vertical,
+            position: w + 80.0,
+            spread: false,
+            locked: false,
+            layer: None,
+            liquid: false,
+        });
+        let offsets = |d: &Document| {
+            let sp = &d.parents[0];
+            let x = sp.pages[0].x;
+            (d.item(item).unwrap().bounds().x0 - x, sp.pages[0].guides[0].position - x)
+        };
+        let start = offsets(&d);
+
+        d.set_parent_page_count(pid, 3).unwrap();
+        assert_eq!(d.parents[0].pages.iter().map(|p| p.id).take(2).collect::<Vec<_>>(), ids, "the retained pages stay");
+        let grown = visual(&d);
+        assert_eq!(&grown[1..], &before[..], "the retained pages keep their order, the new page goes on the left");
+        assert_eq!(d.parents[0].pages.iter().map(|p| p.side).collect::<Vec<_>>(), vec![PageSide::Right, PageSide::Right, PageSide::Left]);
+        let (a, b) = (offsets(&d), start);
+        assert!((a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6, "item and guide keep their place on the page: {a:?} vs {b:?}");
+
+        d.set_parent_page_count(pid, 2).unwrap();
+        assert_eq!(visual(&d), before);
+        assert_eq!(d.parents[0].pages.iter().map(|p| p.id).collect::<Vec<_>>(), ids);
+        let (a, b) = (offsets(&d), start);
+        assert!((a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6, "back at the start: {a:?} vs {b:?}");
+    }
+
+    #[test]
+    fn add_parent_with_pages_binds_three_pages_right_to_left() {
+        let mut d = Document::new(&NewDocument { pages: 2, facing_pages: true, right_to_left_binding: true, ..Default::default() });
+        let id = d.add_parent_with_pages("C", "Cover", 3, (500.0, 700.0), Columns::default(), Margins::uniform(36.0));
+        let sp = &d.parents[d.parent_index(id).unwrap()];
+        assert_eq!(
+            sp.pages.iter().map(|p| (p.side, p.x)).collect::<Vec<_>>(),
+            vec![(PageSide::Right, 1000.0), (PageSide::Right, 500.0), (PageSide::Left, 0.0)]
+        );
+    }
+
+    #[test]
+    fn set_parent_page_count_keeps_items_in_a_gap_between_kept_pages() {
+        let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..Default::default() });
+        let lid = d.default_layer();
+        let pid = d.add_parent_with_pages("C", "Gaps", 3, (100.0, 200.0), Columns::default(), Margins::uniform(10.0));
+        let index = d.parent_index(pid).unwrap();
+        for (k, x) in [0.0, 200.0, 400.0].into_iter().enumerate() {
+            let pg = &mut Arc::make_mut(&mut d.parents[index]).pages[k];
+            pg.x = x;
+        }
+        let gap = ItemId(d.alloc());
+        let on_last = ItemId(d.alloc());
+        for (id, x) in [(gap, 140.0), (on_last, 440.0)] {
+            d.insert_item(
+                SpreadRef::Parent(index),
+                Item::new(
+                    id,
+                    lid,
+                    crate::Shape::Rectangle,
+                    designcraft_geom::shapes::rectangle(designcraft_geom::Rect::new(x, 20.0, x + 20.0, 60.0)),
+                ),
+                None,
+            )
+            .unwrap();
+        }
+        d.set_parent_page_count(pid, 2).unwrap();
+        assert!(d.item(gap).is_some(), "an item between two kept pages stays");
+        assert!(d.item(on_last).is_none(), "an item on the dropped page goes");
     }
 }

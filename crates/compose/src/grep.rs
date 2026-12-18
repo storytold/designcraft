@@ -42,7 +42,15 @@ pub const SEARCHES_PER_MATCH: usize = 4;
 const SIZE_LIMIT: usize = 4 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GrepError(pub String);
+pub struct GrepError(pub String, bool);
+
+impl GrepError {
+    /// True when the error is a replacement passing its byte budget (the caller's limit), not a
+    /// failed search or a bad pattern.
+    pub fn is_over_budget(&self) -> bool {
+        self.1
+    }
+}
 
 impl fmt::Display for GrepError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -59,7 +67,7 @@ impl From<GrepError> for String {
 }
 
 fn err(msg: impl Into<String>) -> GrepError {
-    GrepError(msg.into())
+    GrepError(msg.into(), false)
 }
 
 /// Characters a `~` code stands for. Several characters means "any of these".
@@ -289,13 +297,11 @@ pub fn translate(pattern: &str) -> Result<String, GrepError> {
     Ok(out)
 }
 
-/// Rewrite a GREP change-to string into an expansion template: `$0`…`$9` are groups; `\r` `\n`
-/// `\t`, `~` codes, any other `$` and `\` + any other character are literal text.
-pub fn translate_replacement(s: &str) -> String {
+fn translate_replacement_inner(s: &str, expand_groups: bool) -> String {
     let mut out = String::with_capacity(s.len());
     let mut it = s.chars().peekable();
     let lit = |out: &mut String, c: char| {
-        if c == '$' {
+        if expand_groups && c == '$' {
             out.push_str("$$");
         } else {
             out.push(c);
@@ -318,7 +324,7 @@ pub fn translate_replacement(s: &str) -> String {
                 None => out.push('~'),
             },
             // `$1abc` is group 1 then "abc"; a `$` before anything but a digit is literal.
-            '$' => match it.peek().copied().filter(char::is_ascii_digit) {
+            '$' if expand_groups => match it.peek().copied().filter(char::is_ascii_digit) {
                 Some(d) => {
                     it.next();
                     out.push_str("${");
@@ -331,6 +337,18 @@ pub fn translate_replacement(s: &str) -> String {
         }
     }
     out
+}
+
+/// Rewrite a GREP change-to string into an expansion template: `$0`…`$9` are groups; `\r` `\n`
+/// `\t`, `~` codes, any other `$` and `\` + any other character are literal text.
+pub fn translate_replacement(s: &str) -> String {
+    translate_replacement_inner(s, true)
+}
+
+/// Decode a GREP change-to string directly to literal text (with no capture expansion, e.g. for
+/// a format-only GREP Find/Change with no search pattern).
+pub fn translate_literal_replacement(s: &str) -> String {
+    translate_replacement_inner(s, false)
 }
 
 /// Matching options.
@@ -400,13 +418,15 @@ impl Grep {
     }
 
     /// The first match starting at or after byte `start`, with its replacement: `template`
-    /// expanded as [`Self::replacements`] does.
-    pub fn replacement_at(&self, text: &str, start: usize, template: &str) -> Result<Option<(Range<usize>, String)>, GrepError> {
+    /// expanded as [`Self::replacements`] does, refused if it would pass `max_bytes`.
+    pub fn replacement_at(&self, text: &str, start: usize, template: &str, max_bytes: usize) -> Result<Option<(Range<usize>, String)>, GrepError> {
         if start > text.len() || !text.is_char_boundary(start) {
             return Ok(None);
         }
         let Some(caps) = self.re.captures_from_pos(text, start).map_err(run_err)? else { return Ok(None) };
-        Ok(caps.get(0).map(|m| (m.range(), fancy_regex::Expander::default().expansion(template, &caps))))
+        let Some(m) = caps.get(0) else { return Ok(None) };
+        let expanded = expand_within(&fancy_regex::Expander::default(), template, &caps, max_bytes, max_bytes)?;
+        Ok(Some((m.range(), expanded)))
     }
 
     /// Non-empty matches in `text`, at most `limit` of them: an empty match styles nothing, so it
@@ -455,12 +475,8 @@ impl Grep {
             }
             // Written into a buffer that refuses bytes past the budget, so an oversized
             // expansion is rejected before it is allocated.
-            let mut w = BoundedBuf { buf: Vec::new(), left: max_bytes.saturating_sub(bytes) };
-            if exp.write_expansion(&mut w, template, &caps).is_err() {
-                return Err(err(format!("the replacements would put more than {max_bytes} bytes in")));
-            }
-            bytes += w.buf.len();
-            let expanded = String::from_utf8(w.buf).map_err(|_| err("the replacement is not valid UTF-8".to_string()))?;
+            let expanded = expand_within(&exp, template, &caps, max_bytes.saturating_sub(bytes), max_bytes)?;
+            bytes += expanded.len();
             out.push((m.range(), expanded));
             if first_only {
                 break;
@@ -468,6 +484,22 @@ impl Grep {
         }
         Ok(out)
     }
+}
+
+/// `template` expanded for `caps`, refused as soon as it would pass `room` bytes so an oversized
+/// expansion is rejected before it is allocated.
+fn expand_within(
+    exp: &fancy_regex::Expander,
+    template: &str,
+    caps: &fancy_regex::Captures<'_, str>,
+    room: usize,
+    max_bytes: usize,
+) -> Result<String, GrepError> {
+    let mut w = BoundedBuf { buf: Vec::new(), left: room };
+    if exp.write_expansion(&mut w, template, caps).is_err() {
+        return Err(GrepError(format!("the replacements would put more than {max_bytes} bytes in"), true));
+    }
+    String::from_utf8(w.buf).map_err(|_| err("the replacement is not valid UTF-8".to_string()))
 }
 
 /// A byte sink that fails a write that would pass its remaining budget (nothing is copied then).
@@ -572,6 +604,22 @@ mod tests {
     }
 
     #[test]
+    fn replacement_at_and_overlapping_captures_are_bounded() {
+        let g = grep("abc");
+        assert_eq!(g.replacement_at("abc", 0, "$0$0", 6).unwrap(), Some((0..3, "abcabc".to_string())));
+        let e = g.replacement_at("abc", 0, "$0$0", 5).unwrap_err();
+        assert!(e.is_over_budget() && e.0.contains("would put more than"), "{e}");
+        assert_eq!(g.replacement_at("abc", 99, "$0", 6).unwrap(), None);
+
+        // Every position captures the rest of the text: quadratic output without a budget.
+        let g = grep(r"(?=(.*))");
+        let text = "x".repeat(2_000);
+        let e = g.replacements(&text, "$1", false, 100_000, |_| true).unwrap_err();
+        assert!(e.0.contains("would put more than"), "{e}");
+        assert_eq!(g.replacements("abc", "$1", false, 100_000, |_| true).unwrap().len(), 4);
+    }
+
+    #[test]
     fn subroutine_calls_are_refused() {
         // Each group calls itself twice: compiling inlines 2^depth copies.
         for p in [r"(a\g<1>\g<1>)", r"(?<x>a\g<x>\g<x>)", r"(?<x>a|b\g<x>)", r"(a)(b)\g<-1>", r"(a)\g<1>"] {
@@ -606,5 +654,10 @@ mod tests {
         let t = std::time::Instant::now();
         assert!(g.find_all(&text, usize::MAX).is_err());
         assert!(t.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn literal_replacement_decodes_escapes_without_group_expansion() {
+        assert_eq!(translate_literal_replacement(r"$0$1~S\r\n\t\$\\~q\"), format!("$0$1\u{A0}\n{}\t$\\~q\\", story::FORCED_LINE_BREAK));
     }
 }

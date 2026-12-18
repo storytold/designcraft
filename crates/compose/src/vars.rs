@@ -9,14 +9,31 @@ use designcraft_doc::{Document, SpreadRef, Story, StoryId};
 
 use crate::ComposedStory;
 
-/// Does the story contain any text variable instance?
-pub fn has_vars(st: &Story) -> bool {
-    st.text.chars().any(|c| var_index(c).is_some())
+const MAX_NESTING: usize = 32;
+
+fn story_any(st: &Story, depth: usize, f: &impl Fn(&Story) -> bool) -> bool {
+    if f(st) {
+        return true;
+    }
+    if depth >= MAX_NESTING {
+        return false;
+    }
+    st.tables.values().flat_map(|t| &t.cells).any(|c| story_any(&c.text, depth + 1, f))
+        || st.notes.iter().chain(&st.endnotes).any(|n| story_any(&n.text, depth + 1, f))
 }
 
-/// Does the story contain a running-header variable instance?
+/// Does the story (or any embedded table cell, footnote or endnote) contain a text variable
+/// instance?
+pub fn has_vars(st: &Story) -> bool {
+    story_any(st, 0, &|s| s.text.chars().any(|c| var_index(c).is_some()))
+}
+
+/// Does the story (or any embedded table cell, footnote or endnote) contain a running-header
+/// variable instance?
 pub fn has_running(doc: &Document, st: &Story) -> bool {
-    st.text.chars().filter_map(var_index).any(|i| matches!(doc.text_variables.get(i).map(|v| &v.kind), Some(VarKind::RunningHeader { .. })))
+    story_any(st, 0, &|s| {
+        s.text.chars().filter_map(var_index).any(|i| matches!(doc.text_variables.get(i).map(|v| &v.kind), Some(VarKind::RunningHeader { .. })))
+    })
 }
 
 /// Absolute page showing story byte `pos` of a composed story.

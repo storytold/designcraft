@@ -89,6 +89,8 @@ pub struct Tokens {
     pub readout_text: Color32,
     /// Live-corner widget and corner diamonds.
     pub live_corner: Color32,
+    /// Flattener Preview's highlight over the page.
+    pub flattener_highlight: Color32,
     /// The Windows caption Close button when hovered, and its glyph.
     pub caption_close: Color32,
     pub caption_close_text: Color32,
@@ -137,6 +139,7 @@ impl Tokens {
             readout_bg: hex(0xa8a8a8),
             readout_text: hex(0x1e1e1e),
             live_corner: hex(0xffe500),
+            flattener_highlight: Color32::from_rgba_unmultiplied(230, 30, 30, 110),
             caption_close: hex(0xc42b1c),
             caption_close_text: Color32::WHITE,
         };
@@ -304,9 +307,17 @@ fn note_framework_faces(ctx: &egui::Context) {
         .install(ctx);
 }
 
-/// Whether [`install_fonts`] would find the installed fonts cataloged.
+/// Whether [`install_fonts`] would find the installed fonts cataloged and their faces read.
 pub fn system_fonts_ready() -> bool {
-    designcraft_fonts::FontDb::global().system_fonts_cataloged()
+    if !designcraft_fonts::FontDb::global().system_fonts_cataloged() {
+        return false;
+    }
+    // The first frame may have come before the scan finished: start reading the faces now.
+    #[cfg(not(target_arch = "wasm32"))]
+    if !cfg!(test) {
+        read_ui_fonts(designcraft_fonts::CRAFT_FONTS);
+    }
+    cfg!(test) || SYSTEM_FACES.get().is_some()
 }
 
 /// An installed font the UI falls back to for a script the built-in faces lack.
@@ -383,8 +394,11 @@ const SYSTEM_UI_FONTS: &[(&str, char, &[&str])] = &[
 /// Traditional Chinese (font names in the font menus), Indic, Southeast Asian and other scripts
 /// in any build. egui can't find system fonts itself; the document font scan (not on the web)
 /// does.
-fn system_ui_fonts(craft: &[designcraft_fonts::CraftFont]) -> Option<Vec<SystemFont>> {
-    static FACES: std::sync::OnceLock<Vec<SystemFont>> = std::sync::OnceLock::new();
+///
+/// Reading them opens the fallback faces' files — several megabytes each for the CJK ones, tens
+/// of megabytes in all — so on the desktop they are read on their own thread ([`read_ui_fonts`])
+/// and the interface keeps the built-in faces until they arrive. `None` while that runs.
+fn system_ui_fonts(craft: &'static [designcraft_fonts::CraftFont]) -> Option<Vec<SystemFont>> {
     let db = designcraft_fonts::FontDb::global();
     // Never wait for the font scan here (the first frame): it runs in the background, and the
     // faces are read once, when it is done.
@@ -401,7 +415,37 @@ fn system_ui_fonts(craft: &[designcraft_fonts::CraftFont]) -> Option<Vec<SystemF
         let _ = db.load_system_fonts();
         return Some(installed_ui_fonts(db, craft));
     }
-    Some(FACES.get_or_init(|| installed_ui_fonts(db, craft)).to_vec())
+    if let Some(faces) = SYSTEM_FACES.get() {
+        return Some(faces.clone());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    read_ui_fonts(craft);
+    #[cfg(target_arch = "wasm32")]
+    {
+        // The web has no threads, and only its few bundled fonts.
+        let _ = SYSTEM_FACES.set(installed_ui_fonts(db, craft));
+    }
+    SYSTEM_FACES.get().cloned()
+}
+
+/// The installed fallback faces, once read.
+static SYSTEM_FACES: std::sync::OnceLock<Vec<SystemFont>> = std::sync::OnceLock::new();
+
+/// Read the installed faces on their own thread: the first frame draws with the built-in faces
+/// meanwhile, and the app's existing retry installs them once [`system_fonts_ready`] says so.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_ui_fonts(craft: &'static [designcraft_fonts::CraftFont]) {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let read = move || installed_ui_fonts(designcraft_fonts::FontDb::global(), craft);
+        if let Err(e) = std::thread::Builder::new().name("ui-fonts".into()).spawn(move || {
+            let _ = SYSTEM_FACES.set(read());
+        }) {
+            // No thread to spare: read them here.
+            log::warn!("reading the installed interface fonts here: {e}");
+            let _ = SYSTEM_FACES.set(read());
+        }
+    });
 }
 
 /// The faces of [`SYSTEM_UI_FONTS`] that `db` has, for the scripts `craft` doesn't cover.
@@ -429,10 +473,27 @@ fn installed_ui_fonts(db: &designcraft_fonts::FontDb, craft: &[designcraft_fonts
             // Record Arabic separately so its shaping families can still prefer the face.
             existing.arabic |= *script == "Arab";
         } else {
-            faces.push(SystemFont::new(script, (*family).to_string(), face.data().to_vec(), face.index()));
+            faces.push(shared_system_font(script, family, &face));
         }
     }
     faces
+}
+
+/// The [`SystemFont`] of an installed `face` for `script` under `family`, made once per process
+/// and shared after that. Tests read the installed faces each time they install the fonts
+/// ([`system_ui_fonts`]), and a copy of a CJK face is tens of MB: a copy for every egui context
+/// a test run makes added up to gigabytes. Faces are kept by their process-unique id.
+fn shared_system_font(script: &'static str, family: &str, face: &designcraft_fonts::FontFace) -> SystemFont {
+    use std::sync::{Mutex, PoisonError};
+    static MADE: Mutex<Vec<(u32, SystemFont)>> = Mutex::new(Vec::new());
+    let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+    let held = made.iter().find(|(id, font)| *id == face.id() && font.script == script && font.family == family);
+    if let Some((_, font)) = held {
+        return font.clone();
+    }
+    let font = SystemFont::new(script, family.to_string(), face.data().to_vec(), face.index());
+    made.push((face.id(), font.clone()));
+    font
 }
 
 /// The UI face every family starts with (Source Sans 3; the semibold shares its line metrics).
@@ -487,9 +548,11 @@ pub(crate) fn add_system_fallbacks(fonts: &mut FontDefinitions, system: &[System
     for (family, stack) in fonts.families.iter_mut() {
         // The Arabic families keep their own order (see `font_definitions`).
         let arabic = matches!(family, FontFamily::Name(n) if n.starts_with("arabic"));
-        let at = if arabic { stack.len() } else { stack.iter().position(|n| n.starts_with("craft-")).unwrap_or(stack.len()) };
+        let mono_fallback = |stack: &[String]| stack.iter().position(|n| n == "mono").filter(|&i| i > 0).unwrap_or(stack.len());
+        let at = if arabic { mono_fallback(stack) } else { stack.iter().position(|n| n.starts_with("craft-")).unwrap_or(mono_fallback(stack)) };
         stack.splice(at..at, preferred.iter().cloned());
-        stack.extend(rest.iter().cloned());
+        let at = mono_fallback(stack);
+        stack.splice(at..at, rest.iter().cloned());
         if arabic {
             // Keep Arabic letters and spaces in one face for shaping, as the craft stack does.
             // Discovery omits scripts supplied by craft-fonts, so their precedence is unchanged.
@@ -518,6 +581,16 @@ pub(crate) fn font_definitions(craft: &'static [designcraft_fonts::CraftFont], l
     add(&mut fonts, "ui", include_bytes!("../../../assets/fonts/SourceSans3-Regular.ttf"));
     add(&mut fonts, "ui-semibold", include_bytes!("../../../assets/fonts/SourceSans3-Semibold.ttf"));
     add(&mut fonts, "mono", include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf"));
+    // The hidden-character marks: one family per stroke weight (see `canvas::hidden_marks`).
+    let hidden: [(usize, &'static [u8]); 3] = [
+        (1, include_bytes!("../../../assets/fonts/hidden-chars/DesignCraftHidden1.ttf")),
+        (3, include_bytes!("../../../assets/fonts/hidden-chars/DesignCraftHidden3.ttf")),
+        (4, include_bytes!("../../../assets/fonts/hidden-chars/DesignCraftHidden4.ttf")),
+    ];
+    for (n, bytes) in hidden {
+        add(&mut fonts, &format!("hidden{n}"), bytes);
+        fonts.families.insert(FontFamily::Name(format!("hidden{n}").into()), vec![format!("hidden{n}")]);
+    }
     fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "ui".into());
     fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "mono".into());
     fonts.families.insert(FontFamily::Name("semibold".into()), vec!["ui-semibold".into(), "ui".into()]);
@@ -569,6 +642,12 @@ pub(crate) fn font_definitions(craft: &'static [designcraft_fonts::CraftFont], l
             .chain(last_resort.iter().cloned());
         let mut seen = std::collections::HashSet::new();
         fonts.families.insert(FontFamily::Name(family.into()), stack.filter(|n| seen.insert(n.clone())).collect());
+    }
+    // The bundled mono face supplies shortcut symbols such as ⇥ that the UI face lacks.
+    for stack in fonts.families.values_mut() {
+        if !stack.iter().any(|name| name == "mono") {
+            stack.push("mono".into());
+        }
     }
     fonts
 }
@@ -682,6 +761,48 @@ mod japanese_font_tests {
         ctx
     }
 
+    #[test]
+    fn keyboard_shortcut_symbols_are_available_without_extra_fonts() {
+        let defs = super::font_definitions(&[], "ja");
+        assert_eq!(defs.families[&egui::FontFamily::Proportional][0], "ui");
+        assert_eq!(defs.families[&egui::FontFamily::Name("semibold".into())][0], "ui-semibold");
+        let ctx = ctx_with(&[]);
+        ctx.fonts_mut(|fonts| {
+            for family in families() {
+                let font = egui::FontId::new(13.0, family);
+                for ch in "⌃⌥⇧⌘⇥".chars() {
+                    assert!(fonts.has_glyph(&font, ch), "missing {ch} in {font:?}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn installed_script_fonts_precede_the_mono_fallback_without_craft_fonts() {
+        let face = |family: &str, script| {
+            super::SystemFont::new(script, family.into(), designcraft_fonts::testing::font_with(family, &['日', '｝']).unwrap(), 0)
+        };
+        let system = [face("DC Ja", "Jpan"), face("DC Hans", "Hans"), face("DC Arabic", "Arab"), face("DC Tamil", "Taml")];
+        for (lang, preferred, other) in [("ja", "system-DC Ja", "system-DC Hans"), ("zh", "system-DC Hans", "system-DC Ja")] {
+            let mut defs = super::font_definitions(&[], lang);
+            super::add_system_fallbacks(&mut defs, &system, lang);
+            for family in [
+                egui::FontFamily::Proportional,
+                egui::FontFamily::Name("semibold".into()),
+                egui::FontFamily::Name("arabic".into()),
+                egui::FontFamily::Name("arabic-semibold".into()),
+            ] {
+                let stack = &defs.families[&family];
+                let at = |name: &str| stack.iter().position(|n| n == name).unwrap();
+                assert!(at(preferred) < at(other), "{lang} {family:?}: {stack:?}");
+                for name in [preferred, other, "system-DC Arabic", "system-DC Tamil"] {
+                    assert!(at(name) < at("mono"), "{lang} {family:?}: {name} follows mono: {stack:?}");
+                }
+            }
+            assert_eq!(defs.families[&egui::FontFamily::Monospace][0], "mono");
+        }
+    }
+
     /// A newly supplied script must remain usable without any matching installed system font.
     /// Previously craft's script coverage suppressed system discovery while these faces were
     /// omitted from the actual UI font definitions, so a Hebrew tab panicked on its first glyph.
@@ -733,7 +854,10 @@ mod japanese_font_tests {
         let mut defs = super::font_definitions(&[], "ja");
         super::add_system_fallbacks(&mut defs, &system, "ja");
         for family in families() {
-            assert_eq!(defs.families[&family].last().map(String::as_str), Some("system-DC UI Japanese"), "{family:?}");
+            let stack = &defs.families[&family];
+            let system_at = stack.iter().position(|n| n == "system-DC UI Japanese").unwrap();
+            let mono_at = stack.iter().position(|n| n == "mono").unwrap();
+            assert!(if family == egui::FontFamily::Monospace { mono_at < system_at } else { system_at < mono_at }, "{family:?}: {stack:?}");
         }
         let ctx = egui::Context::default();
         ctx.set_fonts(defs);
@@ -800,7 +924,9 @@ mod japanese_font_tests {
         for (lang, first) in [("ja", "DC Ja"), ("zh", "DC Hans"), ("zh-hant", "DC Hant"), ("ko", "DC Ko"), ("", "DC Ja")] {
             let mut defs = super::font_definitions(&[], lang);
             // Stand-in for a built-in CJK face (craft-fonts may be absent in this build).
-            defs.families.entry(egui::FontFamily::Proportional).or_default().push("craft-Stand-in".into());
+            let stack = defs.families.entry(egui::FontFamily::Proportional).or_default();
+            let at = stack.iter().position(|name| name == "mono").unwrap_or(stack.len());
+            stack.insert(at, "craft-Stand-in".into());
             super::add_system_fallbacks(&mut defs, &system, lang);
             let stack = &defs.families[&egui::FontFamily::Proportional];
             let at = |n: &str| stack.iter().position(|x| x == n).unwrap();
@@ -840,7 +966,9 @@ mod japanese_font_tests {
         assert_eq!(picked, [("Jpan", "Noto Sans CJK JP"), ("Taml", "Nirmala UI"), ("Thai", "Noto Sans Thai")]);
 
         let mut defs = super::font_definitions(&[], "ja");
-        defs.families.entry(egui::FontFamily::Proportional).or_default().push("craft-Stand-in".into());
+        let stack = defs.families.entry(egui::FontFamily::Proportional).or_default();
+        let at = stack.iter().position(|name| name == "mono").unwrap_or(stack.len());
+        stack.insert(at, "craft-Stand-in".into());
         super::add_system_fallbacks(&mut defs, &system, "ja");
         let stack = &defs.families[&egui::FontFamily::Proportional];
         let at = |n: &str| stack.iter().position(|x| x == n).unwrap();
@@ -857,6 +985,29 @@ mod japanese_font_tests {
                 assert!(fonts.has_glyph(&font, ch), "missing {ch}");
             }
         });
+    }
+
+    /// Installing the fonts again (each test's egui context does) shares an installed face's
+    /// bytes instead of copying them: a copy per context took gigabytes over a test run.
+    #[test]
+    fn installing_the_ui_fonts_again_shares_the_installed_faces() {
+        let dir = std::env::temp_dir().join(format!("dc-ui-shared-fonts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("font.ttf"), designcraft_fonts::testing::font_with("Noto Sans CJK JP", &['あ', '日']).unwrap()).unwrap();
+        let db = designcraft_fonts::FontDb::with_font_dirs(vec![dir.clone()]);
+        let first = super::installed_ui_fonts(&db, &[]);
+        let again = super::installed_ui_fonts(&db, &[]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(first.len(), 1);
+        assert_eq!(again.len(), 1);
+        assert!(std::sync::Arc::ptr_eq(&first[0].data, &again[0].data), "the face's bytes are shared");
+        // A context's fonts take the shared bytes too.
+        let data_of = |system: &[super::SystemFont]| {
+            let mut defs = super::font_definitions(&[], "ja");
+            super::add_system_fallbacks(&mut defs, system, "ja");
+            defs.font_data["system-Noto Sans CJK JP"].clone()
+        };
+        assert!(std::sync::Arc::ptr_eq(&data_of(&first), &data_of(&again)));
     }
 
     /// Discover Arabic from a controlled font directory, reject a named face without its
