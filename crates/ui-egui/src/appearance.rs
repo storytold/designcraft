@@ -630,6 +630,26 @@ impl Appearance {
     /// A pick made in DesignCraft: it goes to the suite, and to the record, and shows at once. Returns whether the
     /// look changed.
     pub fn pick(&mut self, change: SelectionChange, record: &mut ThemeRecord) -> bool {
+        // A pick from a command or the menu while Preferences holds a draft wins over the draft's unsaved pick of the
+        // same fields, so it shows; the draft keeps its other changes.
+        if let Some(draft) = self.draft.as_mut() {
+            let unsaved = &mut draft.suite;
+            if change.theme_light.is_some() {
+                unsaved.theme_light = None;
+            }
+            if change.theme_dark.is_some() {
+                unsaved.theme_dark = None;
+            }
+            if change.mode.is_some() {
+                unsaved.mode = None;
+            }
+            if change.contrast.is_some() {
+                unsaved.contrast = None;
+            }
+            if change.motion.is_some() {
+                unsaved.motion = None;
+            }
+        }
         record.record(&change.applied_to(&record.choice()));
         self.client.change(change);
         self.sync(record, self.system)
@@ -640,21 +660,23 @@ impl Appearance {
     pub fn pick_level(&mut self, level: Brightness, scope: Scope, record: &mut ThemeRecord) {
         let mut change = level_pick(level);
         if scope == Scope::App {
-            let own = record.app_theme.get_or_insert_with(AppThemeRecord::default);
-            if let Some(id) = change.theme_light.take() {
-                own.light = Some(id.as_str().to_owned());
-            }
-            if let Some(id) = change.theme_dark.take() {
-                own.dark = Some(id.as_str().to_owned());
-            }
-            if let Some(mode) = change.mode.take() {
-                own.mode = choice_name(&Some(mode));
-            }
+            let (light, dark, mode) = (change.theme_light.take(), change.theme_dark.take(), change.mode.take());
+            self.change_own(record, |own| {
+                let own = own.get_or_insert_with(AppThemeRecord::default);
+                if let Some(id) = &light {
+                    own.light = Some(id.as_str().to_owned());
+                }
+                if let Some(id) = &dark {
+                    own.dark = Some(id.as_str().to_owned());
+                }
+                if mode.is_some() {
+                    own.mode = choice_name(&mode);
+                }
+            });
             if (change.contrast == Some(ContrastChoice::High)) == (self.look.contrast == Contrast::High) {
                 change.contrast = None;
             }
             if change.is_empty() {
-                self.show_own_change(record);
                 return;
             }
         }
@@ -683,9 +705,14 @@ impl Appearance {
         })
     }
 
-    /// Shows a change to DesignCraft's own choice.
-    fn show_own_change(&mut self, record: &mut ThemeRecord) -> bool {
-        self.sync(record, self.system)
+    /// Makes `edit` to DesignCraft's own choice, saved and in Preferences' draft if one is open (so it shows), and
+    /// shows it.
+    fn change_own(&mut self, record: &mut ThemeRecord, edit: impl Fn(&mut Option<AppThemeRecord>)) {
+        edit(&mut record.app_theme);
+        if let Some(draft) = self.draft.as_mut() {
+            edit(&mut draft.own);
+        }
+        self.sync(record, self.system);
     }
 
     /// `window.theme`: puts theme `theme` in `slot` (both slots for a theme with both variants, else its own) for the
@@ -694,8 +721,7 @@ impl Appearance {
         let Some(theme) = theme else {
             return match scope {
                 Scope::App => {
-                    record.app_theme = None;
-                    self.show_own_change(record);
+                    self.change_own(record, |own| *own = None);
                     Ok(())
                 }
                 Scope::Suite => Err("a theme is needed; `theme: null` turns DesignCraft's own choice off with `scope: \"app\"`".to_owned()),
@@ -725,14 +751,15 @@ impl Appearance {
                 self.pick(change, record);
             }
             Scope::App => {
-                let own = record.app_theme.get_or_insert_with(AppThemeRecord::default);
-                if light {
-                    own.light = Some(theme.to_owned());
-                }
-                if dark {
-                    own.dark = Some(theme.to_owned());
-                }
-                self.show_own_change(record);
+                self.change_own(record, |own| {
+                    let own = own.get_or_insert_with(AppThemeRecord::default);
+                    if light {
+                        own.light = Some(theme.to_owned());
+                    }
+                    if dark {
+                        own.dark = Some(theme.to_owned());
+                    }
+                });
             }
         }
         Ok(())
@@ -746,8 +773,7 @@ impl Appearance {
                 self.pick(SelectionChange { mode: Some(choice), ..SelectionChange::default() }, record);
             }
             Scope::App => {
-                record.app_theme.get_or_insert_with(AppThemeRecord::default).mode = choice_name(&Some(choice));
-                self.show_own_change(record);
+                self.change_own(record, |own| own.get_or_insert_with(AppThemeRecord::default).mode = choice_name(&Some(choice)));
             }
         }
         Ok(())
