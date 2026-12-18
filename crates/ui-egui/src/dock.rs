@@ -3,9 +3,14 @@
 
 use crate::{DesignApp, panels};
 
-/// (id, label, icon) of the Properties · Pages · Layers group of the default dock.
-pub const DOCK_TABS: &[(&str, &str, &str)] =
-    &[("properties", "Properties", "panel-properties"), ("pages", "Pages", "panel-pages"), ("layers", "Layers", "panel-layers")];
+/// (id, label, icon) of the panels of every workspace's open column: Properties · Pages · Links
+/// above Layers.
+pub const DOCK_TABS: &[(&str, &str, &str)] = &[
+    ("properties", "Properties", "panel-properties"),
+    ("pages", "Pages", "panel-pages"),
+    ("links", "Links", "panel-links"),
+    ("layers", "Layers", "panel-layers"),
+];
 
 /// (id, label, icon) of the other dock panels: on a workspace's icon rail, or opened from the Window menu.
 pub const ICON_PANELS: &[(&str, &str, &str)] = &[
@@ -28,7 +33,6 @@ pub const ICON_PANELS: &[(&str, &str, &str)] = &[
     ("align", "Align", "panel-align"),
     ("pathfinder", "Pathfinder", "tool-scissors"),
     ("flexLayout", "Flex Layout", "panel-flex"),
-    ("links", "Links", "panel-links"),
     ("history", "History", "panel-history"),
     ("info", "Info", "panel-info"),
     ("preflight", "Preflight", "panel-preflight"),

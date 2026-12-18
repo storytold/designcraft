@@ -9,7 +9,7 @@ use egui::{Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 use egui_kittest::{Harness, kittest::NodeT as _, kittest::Queryable};
 
 /// The default window with a rail of several groups beside the Properties column, as these tests' docking needs;
-/// Essentials' own rail is Links alone (`essentials`).
+/// Essentials has no rail (`essentials`).
 fn app() -> DesignApp {
     let mut app = essentials();
     let rail: &[&[&str]] = &[&["swatches"], &["stroke", "color"], &["characterStyles", "paragraphStyles"], &["history"]];
@@ -745,8 +745,8 @@ fn dock_menu_button_opens_the_active_panel_menu() {
     assert!(!shown(&h, "Duplicate Spread"), "picking a row closes the menu");
 }
 
-/// With Pages in front, the Pages panel's own menu button stands before the tab strip and Properties · Pages · Layers
-/// still all show: the strip shrinks Properties to its readable least before Layers goes to the overflow menu (scene
+/// With Pages in front, the Pages panel's own menu button stands before the tab strip and Properties · Pages · Links
+/// still all show: the strip shrinks Properties to its readable least before Links goes to the overflow menu (scene
 /// 82 of the port review, where the button at the standard size left the strip short of the three tabs' least).
 #[test]
 fn pages_menu_button_leaves_room_for_every_dock_tab() {
@@ -756,10 +756,10 @@ fn pages_menu_button_leaves_room_for_every_dock_tab() {
     let h = harness(app, vec2(1280.0, 800.0));
     let opener = find(&h, Role::Button, "Pages Panel Menu").expect("the Pages panel's menu button");
     let (properties, pages) = (tab_rect(&h, "properties"), tab_rect(&h, "pages"));
-    let layers = find(&h, Role::Tab, "Layers").unwrap_or_else(|| panic!("Layers went to the overflow menu: {:?}", named_nodes(&h, "More tabs")));
+    let links = find(&h, Role::Tab, "Links").unwrap_or_else(|| panic!("Links went to the overflow menu: {:?}", named_nodes(&h, "More tabs")));
     assert!(opener.right() <= properties.left(), "the menu button stands before the tabs: {opener:?} {properties:?}");
-    assert!(properties.right() <= pages.left() + 0.5 && pages.right() <= layers.left() + 0.5, "{properties:?} {pages:?} {layers:?}");
-    assert!((layers.center().y - pages.center().y).abs() < 1.0, "Layers is in the same row: {pages:?} {layers:?}");
+    assert!(properties.right() <= pages.left() + 0.5 && pages.right() <= links.left() + 0.5, "{properties:?} {pages:?} {links:?}");
+    assert!((links.center().y - pages.center().y).abs() < 1.0, "Links is in the same row: {pages:?} {links:?}");
     assert!(!shown(&h, "More tabs"), "no tab overflows");
 }
 
@@ -768,11 +768,12 @@ fn pages_menu_button_leaves_room_for_every_dock_tab() {
 #[test]
 fn close_tab_group_hides_the_panels_tabbed_together() {
     let mut app = app();
-    // The default dock: Properties, Pages and Layers are one tab group.
+    // The default dock: Properties, Pages and Links are one tab group.
     let r = app.run("window.panel.closeGroup", json!({"panel":"pages"})).unwrap();
-    assert_eq!(r["closed"], json!(["properties", "pages", "layers"]));
+    assert_eq!(r["closed"], json!(["properties", "pages", "links"]));
     let layout = app.ui.docking.clone().unwrap();
-    assert!(["properties", "pages", "layers"].iter().all(|p| !layout.contains(&p.to_string())));
+    assert!(layout.contains(&"layers".to_string()), "Layers is a group of its own");
+    assert!(["properties", "pages", "links"].iter().all(|p| !layout.contains(&p.to_string())));
     // Window brings one back.
     app.run("window.panel.activate", json!({"panel":"pages"})).unwrap();
     assert!(app.ui.docking.as_ref().unwrap().contains(&"pages".to_string()));
@@ -1096,25 +1097,22 @@ fn default_workspaces_are_the_canvas_beside_an_end_dock() {
     assert!(valid(&layout));
     let (side, columns) = dock_of(&layout);
     assert_eq!(side, DockEdge::End);
-    let [outer, icons] = columns else { panic!("{columns:?}") };
+    let [outer] = columns else { panic!("{columns:?}") };
     assert!(!outer.iconic);
-    assert_eq!(outer.groups.len(), 1);
-    assert_eq!(outer.groups[0].panels, ["properties", "pages", "layers"]);
-    assert!(icons.iconic);
-    let groups: Vec<Vec<&str>> = icons.groups.iter().map(|g| g.panels.iter().map(String::as_str).collect()).collect();
-    let expected: Vec<Vec<&str>> = crate::menus::ESSENTIALS_RAIL.iter().map(|g| g.to_vec()).collect();
-    assert_eq!(groups, expected, "the iconic column is Essentials' rail");
-    // Essentials Classic: only its named icon groups, in one iconic column.
+    let groups: Vec<&[String]> = outer.groups.iter().map(|g| g.panels.as_slice()).collect();
+    assert_eq!(groups, [&["properties", "pages", "links"][..], &["layers"]], "Essentials: the open column and no rail");
+    // Essentials Classic: the open column beside its named icon groups, without the open column's panels.
     app.run("window.workspace", json!({"name": "Essentials Classic"})).unwrap();
     let layout = default_layout(&app.ui);
     assert!(valid(&layout));
     let (_, columns) = dock_of(&layout);
-    let [column] = columns else { panic!("{columns:?}") };
-    assert!(column.iconic);
+    let [outer, column] = columns else { panic!("{columns:?}") };
+    assert!(!outer.iconic && column.iconic);
+    let open: Vec<&String> = outer.groups.iter().flat_map(|g| &g.panels).collect();
     let expected: Vec<Vec<String>> = app.ui.icon_groups.clone().unwrap();
     let groups: Vec<Vec<String>> = column.groups.iter().map(|g| g.panels.clone()).collect();
-    assert_eq!(groups.len(), expected.len());
-    assert!(groups.iter().flatten().all(|p| expected.iter().flatten().any(|e| e == p)));
+    assert!(groups.iter().all(|g| !g.is_empty()));
+    assert!(groups.iter().flatten().all(|p| !open.contains(&p) && expected.iter().flatten().any(|e| e == p)));
 }
 
 /// Every panel a built-in workspace puts on its icon rail is a dock panel, once: a misspelt or
@@ -1125,7 +1123,7 @@ fn every_rail_panel_is_a_dock_panel_once() {
     let named = |groups: &[&[&str]]| -> Vec<Vec<String>> { groups.iter().map(|g| g.iter().map(ToString::to_string).collect()).collect() };
     let rails: Vec<(String, Vec<Vec<String>>)> = crate::menus::WORKSPACES
         .iter()
-        .map(|name| ((*name).to_string(), crate::menus::workspace_groups(name).map_or_else(|| named(crate::menus::ESSENTIALS_RAIL), named)))
+        .map(|name| ((*name).to_string(), crate::menus::workspace_groups(name).map_or_else(Vec::new, named)))
         .collect();
     for (name, rail) in rails {
         let ids: Vec<&String> = rail.iter().flatten().collect();
@@ -1134,20 +1132,6 @@ fn every_rail_panel_is_a_dock_panel_once() {
             assert_eq!(ids.iter().filter(|p| *p == id).count(), 1, "{name}: {id}");
         }
     }
-}
-
-/// Essentials' rail beside the open Properties · Pages · Layers column holds only Links, wide enough
-/// to show its name; every other panel opens from the Window menu.
-#[test]
-fn the_essentials_rail_is_links_with_its_name() {
-    let app = essentials();
-    let layout = default_layout(&app.ui);
-    let columns = dock_columns(&layout);
-    assert!(columns.iter().any(|c| !c.iconic && c.groups.iter().any(|g| g.panels.iter().any(|p| p == "properties"))));
-    let rails: Vec<&&Column<String>> = columns.iter().filter(|c| c.iconic).collect();
-    let rail: Vec<&String> = rails.iter().flat_map(|c| &c.groups).flat_map(|g| &g.panels).collect();
-    assert_eq!(rail, ["links"]);
-    assert!(rails.iter().all(|c| c.iconic_width.unwrap_or(0.0) > super::ICON_WIDTH), "the rail shows names");
 }
 
 /// Window › a panel on neither the Properties column nor the rail docks it in the rail as a group of
@@ -1193,8 +1177,7 @@ fn placed_panels_leave_their_icon_groups() {
     let column = icon_column(None, Some(&rail), &[], &mut placed).unwrap();
     let groups: Vec<Vec<&str>> = column.groups.iter().map(|g| g.panels.iter().map(String::as_str).collect()).collect();
     assert_eq!(groups, [["stroke", "color"]]);
-    // Essentials' rail is Links alone: placing it elsewhere leaves no rail.
-    placed.take("links");
+    // Essentials has no rail.
     assert!(icon_column(None, None, &[], &mut placed).is_none());
 }
 
@@ -1315,11 +1298,11 @@ fn arrow_after_dragging_a_dock_divider_nudges_the_selection_not_the_dock() {
 fn shared_panel_commands_float_dock_and_reject_atomically() {
     let mut app = app();
     let docked = default_layout(&app.ui);
-    app.run("window.floatPanel", json!({"panel": "Layers", "x": 60, "y": 90})).unwrap();
+    app.run("window.floatPanel", json!({"panel": "Pages", "x": 60, "y": 90})).unwrap();
     let layout = app.ui.docking.clone().unwrap();
-    let window = layout.floating.iter().find(|w| w.contains(&"layers".to_string())).expect("Layers floats");
+    let window = layout.floating.iter().find(|w| w.contains(&"pages".to_string())).expect("Pages floats");
     assert_eq!(window.rect, Rect::from_min_size(pos2(60.0, 90.0), vec2(300.0, 420.0)), "at the given place, at its own size");
-    app.run("window.dockPanel", json!({"panel": "layers"})).unwrap();
+    app.run("window.dockPanel", json!({"panel": "pages"})).unwrap();
     let layout = app.ui.docking.clone().unwrap();
     assert!(layout.floating.is_empty());
     assert_eq!(
@@ -1330,7 +1313,7 @@ fn shared_panel_commands_float_dock_and_reject_atomically() {
                 && let Node::Dock { columns, .. } = &mut **second
                 && let Some(group) = columns.first_mut().and_then(|c| c.groups.first_mut())
             {
-                group.active = 2;
+                group.active = 1;
             }
             root
         }),
@@ -1338,20 +1321,20 @@ fn shared_panel_commands_float_dock_and_reject_atomically() {
     );
     // A docked panel that shares its group leaves it for a new dock at the start edge.
     let mut tabbed = self::app();
-    tabbed.run("window.panel.dock", json!({"panel": "layers", "side": "Start"})).unwrap();
+    tabbed.run("window.panel.dock", json!({"panel": "links", "side": "Start"})).unwrap();
     let layout = tabbed.ui.docking.clone().unwrap();
     assert_eq!(tab_group(&layout, "pages"), ["properties", "pages"]);
     assert!(matches!(&layout.root, Some(Node::Split { first, .. }) if matches!(&**first, Node::Dock { side: DockEdge::Start, .. })));
-    assert_eq!(tab_group(&layout, "layers"), ["layers"]);
+    assert_eq!(tab_group(&layout, "links"), ["links"]);
     // A whole group, by any of its panels, then into a new column of the end dock.
     app.run("window.panel.float", json!({"panel": "pages", "group": true, "x": 80, "y": 80, "width": 300, "height": 400})).unwrap();
     let layout = app.ui.docking.clone().unwrap();
     assert_eq!(layout.floating.len(), 1);
-    assert_eq!(window_groups(&layout.floating[0])[0].panels, ["properties", "pages", "layers"]);
+    assert_eq!(window_groups(&layout.floating[0])[0].panels, ["properties", "pages", "links"]);
     app.run("window.panel.dock", json!({"panel": "pages", "group": true, "side": "End"})).unwrap();
     let layout = app.ui.docking.clone().unwrap();
     assert!(layout.floating.is_empty());
-    assert_eq!(tab_group(&layout, "pages"), ["properties", "pages", "layers"]);
+    assert_eq!(tab_group(&layout, "pages"), ["properties", "pages", "links"]);
     // A lone panel to a new dock at the start edge.
     app.run("window.panel.float", json!({"panel": "stroke"})).unwrap();
     app.run("window.panel.dock", json!({"panel": "stroke", "side": "Start"})).unwrap();
@@ -1365,7 +1348,7 @@ fn shared_panel_commands_float_dock_and_reject_atomically() {
     // Close Others and Minimize are shared commands too.
     app.run("window.panel.closeOthers", json!({"panel": "pages"})).unwrap();
     assert_eq!(tab_group(app.ui.docking.as_ref().unwrap(), "pages"), ["pages"]);
-    assert!(app.ui.docking_hidden.contains_key("properties") && app.ui.docking_hidden.contains_key("layers"));
+    assert!(app.ui.docking_hidden.contains_key("properties") && app.ui.docking_hidden.contains_key("links"));
     app.run("window.panel.minimize", json!({"panel": "pages"})).unwrap();
     let location = app.ui.docking.as_ref().unwrap().location(&"pages".to_string()).unwrap();
     assert!(location.group.is_some_and(|g| g.minimized));

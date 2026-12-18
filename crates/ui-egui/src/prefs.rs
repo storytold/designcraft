@@ -46,8 +46,10 @@ impl UiState {
         clear_stale_open_panels(&mut ui);
         let saved_preset = saved_preset.unwrap_or_else(|| crate::PdfExportSettings::default().preset);
         migrate_pdf_export(&mut ui.pdf_export, &saved_preset, &ui.flattener);
-        // Per-workspace layouts came with the named groups, so only the window's own workspace can lack them.
-        default_groups(&ui.workspace.clone(), &mut ui.icon_groups, &ui.rail);
+        if ui.workspaces_version < crate::state::WORKSPACES_VERSION {
+            reset_built_in_workspaces(&mut ui);
+            ui.workspaces_version = crate::state::WORKSPACES_VERSION;
+        }
         intact &= migrate(&mut ui.docking, &mut ui.floating, &ui.docking_hidden, ui.dock_expanded, ui.icon_groups.as_deref(), ui.rail.as_deref());
         for workspace in ui.custom_workspaces.iter_mut().chain(&mut ui.workspace_layouts) {
             let SavedWorkspace { docking, floating, docking_hidden, dock_expanded, icon_groups, rail, .. } = workspace;
@@ -223,12 +225,32 @@ fn recover_docking(saved: &mut Value) -> bool {
     intact
 }
 
-/// A built-in workspace saved before it had named icon groups (no `iconGroups`, no `rail`) gets its
-/// groups, not Essentials' Properties column and rail. Saved groups or a saved rail are kept.
-fn default_groups(workspace: &str, icon_groups: &mut Option<Vec<Vec<String>>>, rail: &Option<Vec<Vec<String>>>) {
-    if icon_groups.is_none() && rail.is_none() {
-        *icon_groups =
-            crate::menus::workspace_groups(workspace).map(|groups| groups.iter().map(|g| g.iter().map(ToString::to_string).collect()).collect());
+/// Preferences saved with an earlier generation of the built-in workspaces, whose panels differ:
+/// - The window's built-in workspace, customized, shows as Reset Workspace shows it (v0.22 saved
+///   Essentials and Advanced with a rail of every panel), keeping the bars Preferences sets.
+/// - Not customized, it shows its own groups beside the open column (v0.22 saved Typography's
+///   earlier groups, collapsed to icons).
+/// - A layout from before the canvas joined the panel layout keeps its groups; `migrate` converts
+///   it, with the workspace's own groups when the file names none.
+///
+/// Arrangements remembered for the other built-in workspaces are forgotten. Custom workspaces stay.
+fn reset_built_in_workspaces(ui: &mut UiState) {
+    let customs: Vec<String> = ui.custom_workspaces.iter().map(|w| w.name.clone()).collect();
+    let built_in = |name: &str| crate::menus::WORKSPACES.contains(&name) && !customs.iter().any(|c| c == name);
+    ui.workspace_layouts.retain(|w| !built_in(&w.name));
+    if !built_in(&ui.workspace) {
+        return;
+    }
+    let groups =
+        || crate::menus::workspace_groups(&ui.workspace).map(|groups| groups.iter().map(|g| g.iter().map(ToString::to_string).collect()).collect());
+    match &ui.docking {
+        None => (ui.icon_groups, ui.rail, ui.dock_expanded) = (groups(), None, true),
+        Some(layout) if panel_docking::dock_only(layout) => {
+            if ui.icon_groups.is_none() && ui.rail.is_none() {
+                ui.icon_groups = groups();
+            }
+        }
+        Some(_) => crate::menus::run::reset_built_in_workspace(ui),
     }
 }
 

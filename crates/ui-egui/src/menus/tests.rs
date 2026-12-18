@@ -533,6 +533,7 @@ fn panel_shortcuts_open_their_panels() {
     app.session.execute("file.new", &json!({})).unwrap();
     let ctx = egui::Context::default();
     let shown = |app: &crate::DesignApp, p: &str| crate::panel_docking::showing(app, p);
+    app.run("window.panel.close", json!({"panel": "layers"})).unwrap();
     assert!(!shown(&app, "layers"));
     press_keys(&mut app, &ctx, &[(egui::Key::F7, egui::Modifiers::NONE)]);
     assert!(shown(&app, "layers"), "F7 opens Layers");
@@ -3351,18 +3352,18 @@ fn panel_changes_stay_with_their_workspace_until_reset() {
 fn essentials_classic_is_the_control_panel_and_iconic_groups() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     run_ui(&mut app, "window.workspace", &json!({"name": "Essentials Classic"})).unwrap().unwrap();
-    assert!(app.ui.control_bar && !app.ui.dock_expanded);
+    assert!(app.ui.control_bar && app.ui.dock_expanded);
     let groups = app.ui.icon_groups.clone().unwrap();
     assert_eq!(groups[1], ["pages", "links", "layers"]);
     assert_eq!(groups.last().unwrap(), &["properties"]);
     assert_eq!(checked(&app, "window.workspace", &json!({"name": "Essentials Classic"})), Some(true));
     assert_eq!(checked(&app, "window.workspace", &json!({"name": "Essentials"})), Some(false));
-    // Window › Pages opens Pages from its icon group, not the Properties stack.
+    // Properties, Pages and Links are the open column's tabs, Layers below them.
     run_ui(&mut app, "window.panel", &json!({"panel": "pages"})).unwrap().unwrap();
     assert!(crate::panel_docking::showing(&app, "pages"));
     let layout = app.ui.docking.clone().unwrap();
-    assert_eq!(crate::panel_docking::tab_group(&layout, "properties"), ["properties"], "Properties is an icon group, not a column");
-    assert_eq!(crate::panel_docking::tab_group(&layout, "pages"), ["pages", "links", "layers"]);
+    assert_eq!(crate::panel_docking::tab_group(&layout, "pages"), ["properties", "pages", "links"]);
+    assert_eq!(crate::panel_docking::tab_group(&layout, "layers"), ["layers"]);
     // A workspace saved from it keeps the groups.
     run_ui(&mut app, "window.newWorkspace", &json!({"name": "Mine"})).unwrap().unwrap();
     run_ui(&mut app, "window.workspace", &json!({"name": "Essentials"})).unwrap().unwrap();
@@ -3376,7 +3377,7 @@ fn typography_workspace_opens_its_panels_from_named_icon_groups_and_resets() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     run_ui(&mut app, "window.workspace", &json!({"name":"Typography"})).unwrap().unwrap();
     assert!(app.ui.control_bar);
-    assert!(!app.ui.dock_expanded);
+    assert!(app.ui.dock_expanded);
     assert!(app.ui.open_panel.is_none());
     let groups = app.ui.icon_groups.clone().unwrap();
     assert_eq!(groups[0], ["pages", "layers", "swatches"]);
@@ -3390,7 +3391,7 @@ fn typography_workspace_opens_its_panels_from_named_icon_groups_and_resets() {
     run_ui(&mut app, "window.resetWorkspace", &json!({})).unwrap().unwrap();
     assert_eq!(app.ui.icon_groups, Some(groups));
     assert!(app.ui.open_panel.is_none());
-    assert!(!app.ui.dock_expanded);
+    assert!(app.ui.dock_expanded);
     run_ui(&mut app, "window.workspace", &json!({"name":"Essentials"})).unwrap().unwrap();
     assert!(app.ui.icon_groups.is_none());
     assert!(app.ui.dock_expanded);
@@ -3442,8 +3443,9 @@ fn the_window_menu_is_in_indesigns_order_and_reaches_every_panel() {
     }
 }
 
-/// The panels of the reference workspaces that are one iconic column of named groups: no
-/// Properties column and no rail beside it, the Control bar on, and exactly the reference's panels.
+/// Every built-in workspace shows exactly the panels of its list, plus Properties: an open column of
+/// Properties · Pages (· Links, where the list names it) above Layers, beside an iconic column of the
+/// list's other panels in its groups (none in Essentials). The Control bar is on but in Essentials.
 #[test]
 fn reference_workspaces_show_exactly_their_panels() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
@@ -3523,6 +3525,7 @@ fn reference_workspaces_show_exactly_their_panels() {
                 "media",
             ],
         ),
+        ("Essentials", &["layers", "links", "properties", "pages"]),
         ("Essentials Classic", &["history", "pages", "links", "layers", "color", "stroke", "swatches", "properties"]),
         (
             "Digital Publishing",
@@ -3530,18 +3533,42 @@ fn reference_workspaces_show_exactly_their_panels() {
         ),
     ] {
         run_ui(&mut app, "window.workspace", &json!({"name": name})).unwrap().unwrap();
-        assert!(app.ui.control_bar, "{name}: the Control bar is on");
-        assert!(!app.ui.dock_expanded && app.ui.open_panel.is_none(), "{name}: only an iconic column");
-        let mut shown: Vec<&str> = app.ui.icon_groups.as_ref().unwrap().iter().flatten().map(String::as_str).collect();
-        // The layout holds those panels and no others.
+        assert_eq!(app.ui.control_bar, name != "Essentials", "{name}: the Control bar");
+        assert!(app.ui.dock_expanded && app.ui.open_panel.is_none(), "{name}");
         let layout = app.ui.docking.clone().unwrap_or_else(|| crate::panel_docking::default_layout(&app.ui));
+        let columns = crate::panel_docking::dock_columns(&layout);
+        let names = |column: &craft_behavior::dock::Column<String>| -> Vec<Vec<String>> { column.groups.iter().map(|g| g.panels.clone()).collect() };
+        let top: Vec<String> =
+            ["properties", "pages", "links"].iter().filter(|p| **p != "links" || expected.contains(p)).map(|p| p.to_string()).collect();
+        let open = columns.first().unwrap();
+        assert!(!open.iconic);
+        assert_eq!(names(open), [top, vec!["layers".to_string()]], "{name}: the open column");
+        let icons: Vec<Vec<String>> = columns.get(1).map(|c| names(c)).unwrap_or_default();
+        assert_eq!(columns.len(), if name == "Essentials" { 1 } else { 2 }, "{name}");
+        assert!(columns.iter().skip(1).all(|c| c.iconic) && icons.iter().all(|g| !g.is_empty()), "{name}");
+        // The layout holds those panels, each once, and no others.
         let mut laid_out: Vec<&str> = layout.panels().iter().map(|p| p.as_str()).filter(|p| *p != "canvas").collect();
-        shown.sort_unstable();
         laid_out.sort_unstable();
-        let mut want = expected.to_vec();
+        let mut want: Vec<&str> = expected.iter().copied().chain(["properties"]).collect();
         want.sort_unstable();
-        assert_eq!(shown, want, "{name}");
+        want.dedup();
         assert_eq!(laid_out, want, "{name}: the layout");
+        if name == "Advanced" {
+            let named: Vec<Vec<&str>> = icons.iter().map(|g| g.iter().map(String::as_str).collect()).collect();
+            assert_eq!(
+                named,
+                [
+                    &["stroke", "swatches", "gradient"][..],
+                    &["objectStyles", "effects"],
+                    &["paragraph", "paragraphStyles"],
+                    &["character", "characterStyles"],
+                    &["table"],
+                    &["story"],
+                    &["dataMerge", "scripts"],
+                ],
+                "the owner's Advanced: the groups without the open column's panels"
+            );
+        }
     }
     run_ui(&mut app, "window.workspace", &json!({"name": "Essentials"})).unwrap().unwrap();
     assert_eq!(app.ui.open_panel, None);

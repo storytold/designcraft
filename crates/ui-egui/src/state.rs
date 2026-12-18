@@ -215,6 +215,11 @@ impl SavedWorkspace {
     }
 }
 
+/// The generation of the built-in workspaces' panels (`menus::workspace_groups`, the Essentials
+/// tab group). A built-in workspace's arrangement saved with an earlier one shows panels the
+/// workspace no longer has, so reading it resets the workspace (`prefs`).
+pub const WORKSPACES_VERSION: u32 = 1;
+
 /// A missing on-by-default bool stays on. `bool::default` is false.
 fn default_true() -> bool {
     true
@@ -508,7 +513,7 @@ pub struct UiState {
     #[serde(skip)]
     pub control_bar_focus_pending: bool,
     pub tools_double_column: bool,
-    /// The front tab of the default layout's Properties · Pages · Layers group. `dock_tab`,
+    /// The front tab of the default layout's Properties · Pages · Layers · Links group. `dock_tab`,
     /// `open_panel`, `floating`, `dock_expanded`, `icon_groups` and `rail` describe a workspace's
     /// default layout (`panel_docking::default_layout`).
     pub dock_tab: String,
@@ -557,12 +562,16 @@ pub struct UiState {
     /// Empty until the window has measured them.
     #[serde(skip)]
     pub(crate) icon_names: (String, Vec<(String, f32)>),
-    /// The icon rail beside the Properties column, top to bottom; `None` is Essentials' rail
-    /// (`menus::ESSENTIALS_RAIL`), which every built-in workspace with a Properties column uses.
+    /// The icon rail beside the Properties column, top to bottom, as a custom workspace saved it;
+    /// `None` is no rail, as in Essentials.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rail: Option<Vec<Vec<String>>>,
     pub units: Unit,
     pub workspace: String,
+    /// The generation of the built-in workspaces the saved panel arrangements were made with
+    /// ([`WORKSPACES_VERSION`]); files without it are older (0).
+    #[serde(default)]
+    pub workspaces_version: u32,
     /// Window › Workspace › New Workspace: saved panel arrangements.
     pub custom_workspaces: Vec<SavedWorkspace>,
     /// The user's panel arrangement of each workspace left since its last reset, by workspace
@@ -734,6 +743,7 @@ impl Default for UiState {
             rail: None,
             units: Unit::Picas,
             workspace: "Essentials".into(),
+            workspaces_version: WORKSPACES_VERSION,
             custom_workspaces: Vec::new(),
             workspace_layouts: Vec::new(),
             recent_new_documents: Vec::new(),

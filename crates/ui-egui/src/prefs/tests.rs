@@ -1,6 +1,7 @@
 use super::*;
 use crate::DesignApp;
-use craft_behavior::dock::{Column, DockEdge, Node};
+use craft_behavior::Axis;
+use craft_behavior::dock::{Column, DockEdge, Group, Node, SplitSize};
 use serde_json::json;
 
 fn populated() -> UiState {
@@ -124,11 +125,9 @@ fn classic_dock_file_loads_as_its_workspace_default_layout() {
     }));
     assert!(ui.docking.is_none());
     let layout = crate::panel_docking::default_layout(&ui);
-    let columns = dock(&layout);
-    assert_eq!(panels(&columns[0]), [vec!["properties", "pages", "layers"]], "the saved flyout is not docked");
-    assert_eq!(columns[0].groups[0].active, 2, "Layers stays in front");
-    assert!(!columns[0].iconic && columns[1].iconic);
-    assert!(columns[1].groups.iter().all(|g| !g.panels.iter().any(|p| p == "glyphs")));
+    let [column] = dock(&layout) else { panic!("{layout:?}") };
+    assert_eq!(panels(column), [vec!["properties", "pages", "links"], vec!["layers"]], "the saved flyout is not docked");
+    assert!(!column.iconic);
     assert_eq!(layout.floating.len(), 1);
     assert_eq!(crate::panel_docking::window_groups(&layout.floating[0])[0].panels, ["glyphs"]);
     assert_eq!(layout.floating[0].rect.min, egui::pos2(100.0, 120.0));
@@ -136,7 +135,8 @@ fn classic_dock_file_loads_as_its_workspace_default_layout() {
     let ui = load(json!({"workspace": "Book", "dockTab": "layers", "dockExpanded": true}));
     let layout = crate::panel_docking::default_layout(&ui);
     let columns = dock(&layout);
-    let [column] = columns else { panic!("{:?}", columns.iter().map(panels).collect::<Vec<_>>()) };
+    let [open, column] = columns else { panic!("{:?}", columns.iter().map(panels).collect::<Vec<_>>()) };
+    assert!(!open.iconic);
     assert!(column.iconic && column.groups.iter().any(|g| g.panels.iter().any(|p| p == "book")), "{:?}", panels(column));
 }
 
@@ -152,7 +152,7 @@ fn a_flyout_open_at_quit_is_not_docked() {
     }));
     assert_eq!(ui.open_panel, None);
     let layout = crate::panel_docking::default_layout(&ui);
-    assert_eq!(panels(&dock(&layout)[0]), [vec!["properties", "pages", "layers"]], "Stroke stays in its icon group");
+    assert_eq!(panels(&dock(&layout)[0]), [vec!["properties", "pages", "links"], vec!["layers"]], "Stroke is not docked");
     assert!(ui.custom_workspaces.iter().all(|w| w.open_panel.is_none()));
     let ui = load(json!({"workspace": "Proof", "openPanel": "swatches", "customWorkspaces": [{"name": "Proof", "openPanel": "swatches"}]}));
     assert_eq!(ui.open_panel, None);
@@ -175,13 +175,10 @@ fn dock_only_layout_becomes_the_main_column() {
                 "floating": []},
         }],
     }));
-    let columns = dock(ui.docking.as_ref().unwrap());
-    assert_eq!(panels(&columns[0]), [vec!["properties", "pages", "layers", "swatches"]]);
-    assert_eq!(columns[0].groups[0].active, 3);
-    assert!(!columns[0].iconic);
-    let icons = &columns[1];
-    assert!(icons.iconic && icons.groups.iter().any(|g| g.panels == ["links"]));
-    assert!(icons.groups.iter().all(|g| !g.panels.iter().any(|p| p == "swatches")), "each panel appears once");
+    let [column] = dock(ui.docking.as_ref().unwrap()) else { panic!("{:?}", ui.docking) };
+    assert_eq!(panels(column), [vec!["properties", "pages", "layers", "swatches"]], "Essentials has no rail to add");
+    assert_eq!(column.groups[0].active, 3);
+    assert!(!column.iconic);
 
     // Splits: a vertical split stacks groups in one column, a horizontal one adds a column
     // (the dock lists columns from the window edge inwards).
@@ -190,7 +187,7 @@ fn dock_only_layout_becomes_the_main_column() {
     assert_eq!(columns[0].groups[0].active, 1);
     assert!(columns[0].groups[2].minimized && columns[0].groups[2].height == Some(120.0), "a closed accordion entry stays minimized");
     assert_eq!(panels(&columns[1]), [vec!["links"]]);
-    assert_eq!(columns.len(), 2, "Essentials' rail holds Links alone, which this layout already places");
+    assert_eq!(columns.len(), 2, "each panel appears once");
 }
 
 #[test]
@@ -241,7 +238,7 @@ fn floating_windows_and_hidden_places_survive_the_migration() {
     assert_eq!(layout.floating[0].rect, egui::Rect::from_min_size(egui::pos2(40.0, 60.0), egui::vec2(300.0, 400.0)));
     assert_eq!(ui.floating, [("tabs".to_string(), [10.0, 20.0])], "the layout holds the floating dock panels");
     assert!(ui.docking_hidden.contains_key("color") && !layout.contains(&"color".to_string()), "a closed panel stays closed");
-    assert!(columns[1].groups.iter().all(|g| g.panels != ["glyphs"]));
+    assert!(columns.iter().flat_map(|c| &c.groups).all(|g| g.panels != ["glyphs"]));
     let mut app = DesignApp::new(designcraft_engine::Session::new(), Default::default());
     app.ui = ui;
     app.run("window.panel", json!({"panel": "color"})).unwrap();
@@ -258,7 +255,8 @@ fn floating_windows_and_hidden_places_survive_the_migration() {
 #[test]
 fn floating_stacks_of_groups_load_as_windows_of_stacked_groups() {
     let mut saved = serde_json::to_value(UiState::default()).unwrap();
-    let mut docking = serde_json::to_value(crate::panel_docking::default_layout(&UiState::default())).unwrap();
+    let rail = UiState { rail: Some(vec![vec!["effects".into()]]), ..UiState::default() };
+    let mut docking = serde_json::to_value(crate::panel_docking::default_layout(&rail)).unwrap();
     docking["floating"] = json!([
         {"groups": [
             {"panels": ["swatches", "color"], "active": 1, "minimized": false, "height": 300.0},
@@ -266,7 +264,6 @@ fn floating_stacks_of_groups_load_as_windows_of_stacked_groups() {
         ], "rect": [400.0, 100.0, 280.0, 440.0]},
         {"groups": [{"panels": ["glyphs"], "active": 0, "minimized": true, "height": null}], "rect": [40.0, 60.0, 300.0, 400.0]},
     ]);
-    docking["root"]["Split"]["second"]["Dock"]["columns"][1]["groups"] = json!([{"panels": ["effects"], "active": 0}]);
     saved["docking"] = docking;
     let read = UiState::read_preferences(&serde_json::to_vec(&saved).unwrap()).unwrap();
     assert!(read.intact);
@@ -489,4 +486,68 @@ fn a_compress_images_preset_keeps_its_flattener_migration() {
     let ui = UiState::read_preferences(&serde_json::to_vec(&saved).unwrap()).unwrap().ui;
     assert_eq!(ui.pdf_export.preset, "Custom");
     assert_eq!(ui.pdf_export.resolved_flatten(&ui.flattener), "", "live transparency, not the global flattener");
+}
+
+/// The canvas beside a dock of `columns`, as v0.22 saved a layout.
+fn saved_layout(columns: Vec<Column<String>>) -> Layout<String> {
+    let root = Node::split(Axis::X, SplitSize::FixedSecond(300.0), Node::tabs(vec!["canvas".to_string()], 0), Node::dock(DockEdge::End, columns));
+    Layout::new(Some(root), Vec::new())
+}
+
+fn groups(names: &[&[&str]]) -> Vec<Group<String>> {
+    names.iter().map(|g| Group::new(g.iter().map(ToString::to_string).collect(), 0)).collect()
+}
+
+/// The layout v0.22 saved for Essentials or Advanced once the user changed it: Properties · Pages · Layers beside an
+/// icon rail of every other dock panel.
+fn every_panel_rail() -> Layout<String> {
+    let open: &[&str] = &["properties", "pages", "layers"];
+    let rail: Vec<&[&str]> =
+        crate::dock::DOCK_TABS.iter().chain(crate::dock::ICON_PANELS).map(|p| std::slice::from_ref(&p.0)).filter(|p| !open.contains(&p[0])).collect();
+    saved_layout(vec![Column::new(groups(&[open])), Column::new(groups(&rail)).with_iconic(true)])
+}
+
+/// Preferences from v0.22, which kept a built-in workspace's layout once the user changed it, and Typography's earlier
+/// groups: the window's built-in workspace starts as Reset Workspace shows it, with the bars Preferences sets kept. A
+/// custom workspace keeps its layout, and once read the file is current.
+#[test]
+fn built_in_workspaces_from_an_earlier_version_start_as_reset() {
+    let old_typography: &[&[&str]] = &[&["pages", "layers", "swatches"], &["glyphs", "textWrap"], &["stroke", "gradient"]];
+    let typography_layout = saved_layout(vec![Column::new(groups(old_typography)).with_iconic(true)]);
+    for (workspace, icon_groups, layout, dropped) in [
+        ("Essentials", json!(null), every_panel_rail(), "glyphs"),
+        ("Advanced", json!(null), every_panel_rail(), "glyphs"),
+        ("Typography", json!(old_typography), typography_layout, "textWrap"),
+    ] {
+        for customized in [true, false] {
+            let mut saved = json!({
+                "workspace": workspace, "controlBar": true, "dockExpanded": icon_groups.is_null(), "iconGroups": icon_groups,
+                "toolsDoubleColumn": true, "taskBar": false,
+            });
+            if customized {
+                saved["docking"] = serde_json::to_value(&layout).unwrap();
+            }
+            let read = UiState::read_preferences(&serde_json::to_vec(&saved).unwrap()).unwrap();
+            assert!(read.intact, "{workspace}: a reset is not a loss");
+            let ui = read.ui;
+            assert!(ui.docking.is_none(), "{workspace} ({customized})");
+            assert!(ui.tools_double_column && !ui.task_bar, "{workspace}: the bars Preferences sets stay");
+            let shown = crate::panel_docking::default_layout(&ui);
+            assert!(!shown.contains(&dropped.to_string()), "{workspace} ({customized}): {dropped} is not in the workspace");
+            let mut app = DesignApp::new(designcraft_engine::Session::new(), Default::default());
+            app.ui = ui;
+            app.run("window.resetWorkspace", json!({})).unwrap();
+            assert_eq!(shown, crate::panel_docking::default_layout(&app.ui), "{workspace} ({customized}): as Reset Workspace shows it");
+        }
+    }
+    // A custom workspace keeps its layout.
+    let layout = serde_json::to_value(every_panel_rail()).unwrap();
+    let ui = load(json!({"workspace": "Mine", "docking": layout.clone(), "customWorkspaces": [{"name": "Mine", "docking": layout.clone()}]}));
+    assert_eq!(ui.docking, Some(every_panel_rail()));
+    assert_eq!(ui.custom_workspaces[0].docking, Some(every_panel_rail()));
+    // Read once, the file is current: a built-in workspace's arrangement saved from now on stays.
+    let mut ui = load(json!({"workspace": "Advanced", "docking": layout}));
+    ui.docking = Some(every_panel_rail());
+    let again = UiState::from_preferences_json(&serde_json::to_vec(&ui).unwrap()).unwrap();
+    assert_eq!(again.docking, Some(every_panel_rail()));
 }

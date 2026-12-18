@@ -690,16 +690,13 @@ pub const MENUS: &[(&str, &[&str])] = &[
 pub const WORKSPACES: &[&str] =
     &["Advanced", "Book", "Digital Publishing", "Essentials", "Essentials Classic", "Interactive for PDF", "Printing and Proofing", "Typography"];
 
-/// Essentials' icon rail beside the Properties · Pages · Layers column: Links, the one other panel
-/// of the reference list. Every other panel opens from the Window menu.
-pub const ESSENTIALS_RAIL: &[&[&str]] = &[&["links"]];
-
 /// Essentials Classic's iconic column: its panels in the reference's order, with Pages, Links and
 /// Layers in one group and Color and Stroke in another.
 pub const CLASSIC_GROUPS: &[&[&str]] = &[&["history"], &["pages", "links", "layers"], &["color", "stroke"], &["swatches"], &["properties"]];
 
-/// Advanced's iconic column: its panels grouped as the reference workspace shows them. CC Libraries,
-/// Cell Styles, Table Styles and Script Label are not dockable panels here.
+/// Advanced's iconic column: its panels in the reference list's order, grouped by neighbours (our
+/// own grouping). CC Libraries, Cell Styles, Table Styles and Script Label are not dockable panels
+/// here.
 pub const ADVANCED_GROUPS: &[&[&str]] = &[
     &["pages", "links", "layers"],
     &["stroke", "swatches", "gradient"],
@@ -750,8 +747,8 @@ pub const TYPOGRAPHY_GROUPS: &[&[&str]] = &[
     &["character", "characterStyles"],
 ];
 
-/// Book's iconic column: the Book panel, then the reference's panels in its order. CC Libraries
-/// and Index are not dockable panels here.
+/// Book's iconic column: the Book panel, then the reference list's panels in its order, grouped by
+/// neighbours (our own grouping). CC Libraries and Index are not dockable panels here.
 pub const BOOK_GROUPS: &[&[&str]] = &[
     &["book"],
     &["history"],
@@ -762,8 +759,9 @@ pub const BOOK_GROUPS: &[&[&str]] = &[
     &["objectStyles", "textWrap"],
 ];
 
-/// The named iconic groups of the built-in workspace `name`, which has no Properties column and no
-/// rail: every built-in workspace but Essentials (`None`).
+/// The panels of built-in workspace `name` in named iconic groups: every built-in workspace but
+/// Essentials (`None`). The open column beside them takes Properties, Pages, Layers and, where a
+/// group names it, Links (`panel_docking::default_layout`); a group left empty is dropped.
 pub fn workspace_groups(name: &str) -> Option<&'static [&'static [&'static str]]> {
     match name {
         "Advanced" => Some(ADVANCED_GROUPS),

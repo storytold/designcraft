@@ -1523,12 +1523,12 @@ fn workspace_defaults(ui: &crate::UiState, name: &str) -> crate::SavedWorkspace 
     ui.docking = None;
     ui.docking_hidden.clear();
     ui.control_bar = name != "Essentials";
-    // Every built-in workspace but Essentials: an iconic column of named panel groups, no
-    // Properties column. Essentials: the Properties column and its rail.
+    // Every built-in workspace: the open Properties · Pages (· Links) and Layers column, beside an
+    // iconic column of the workspace's other panels in named groups (none in Essentials).
     let groups = workspace_groups(name);
     ui.icon_groups = groups.map(|groups| groups.iter().map(|g| g.iter().map(ToString::to_string).collect()).collect());
     ui.rail = None;
-    ui.dock_expanded = groups.is_none();
+    ui.dock_expanded = true;
     ui.dock_tab = "properties".into();
     ui.open_panel = None;
     crate::SavedWorkspace::capture(&ui, name)
@@ -1573,10 +1573,7 @@ fn show_workspace(app: &mut DesignApp, name: &str) {
         // A built-in workspace doesn't choose these bars (see `workspace_defaults`), so the
         // arrangement remembered for it doesn't either: Preferences may have changed them since.
         if !custom {
-            chosen.control_bar_dock = app.ui.control_bar_dock;
-            chosen.task_bar = app.ui.task_bar;
-            chosen.task_bar_pin = app.ui.task_bar_pin;
-            chosen.tools_double_column = app.ui.tools_double_column;
+            keep_preference_bars(&mut chosen, &app.ui);
         }
         chosen.apply_panels(&mut app.ui);
         // A built-in workspace's default layout keeps the float-only panels' windows while no
@@ -1586,6 +1583,23 @@ fn show_workspace(app: &mut DesignApp, name: &str) {
         }
     }
     app.ui.workspace = name.to_string();
+}
+
+/// The bars Preferences sets (the Control bar's dock, the task bar, the toolbox's columns), as `ui` has them.
+fn keep_preference_bars(w: &mut crate::SavedWorkspace, ui: &crate::UiState) {
+    w.control_bar_dock = ui.control_bar_dock;
+    w.task_bar = ui.task_bar;
+    w.task_bar_pin = ui.task_bar_pin;
+    w.tools_double_column = ui.tools_double_column;
+}
+
+/// Built-in workspace `ui.workspace` as Reset Workspace shows it, for preferences read at startup
+/// (`prefs`): its customized layout, and the floating panels that layout held, give way.
+pub(crate) fn reset_built_in_workspace(ui: &mut crate::UiState) {
+    let mut defaults = workspace_defaults(ui, &ui.workspace);
+    keep_preference_bars(&mut defaults, ui);
+    defaults.floating.clear();
+    defaults.apply_panels(ui);
 }
 
 /// Save by handing the serialized document to the host as a download (web).

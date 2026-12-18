@@ -112,13 +112,16 @@ const NAMED_ICON_WIDTH: f32 = 150.0;
 const NAME_SIZE: f32 = 11.5;
 /// The rest of a named icon row's width: the icon cell and the gap before the name, and a margin after it.
 const NAME_ROOM: f32 = 42.0;
-/// Height of the group a workspace opens below Properties · Pages · Layers, and of any other panel's group in a column.
+/// Height of any other panel's group in a column.
 const OPEN_PANEL_HEIGHT: f32 = 260.0;
-/// The height Properties · Pages · Layers asks for: the whole column, giving way to the groups below it down to
+/// The height Properties · Pages · Links asks for: the whole column, giving way to the groups below it down to
 /// [`DOCK_TABS_COMPACT`].
 const DOCK_TABS_REACH: f32 = 10_000.0;
-/// The least height Properties · Pages · Layers gives way to before every group shrinks.
+/// The least height Properties · Pages · Links gives way to before every group shrinks.
 const DOCK_TABS_COMPACT: f32 = 200.0;
+/// The height of Layers below Properties · Pages · Links: about a third of a laptop window's column. The dock sizes
+/// groups in points, not in shares of the column.
+const LAYERS_HEIGHT: f32 = 280.0;
 
 fn registered(id: &str) -> bool {
     id == CANVAS || normalize(id) == Some(id)
@@ -183,8 +186,8 @@ fn column(groups: Vec<Group<String>>, iconic: bool, iconic_width: f32) -> Column
 }
 
 /// A workspace's iconic column of the panels not placed yet: its named `icon_groups` (every
-/// built-in workspace but Essentials), else its icon `rail` beside the Properties column,
-/// Essentials' rail when `None`. Every one shows the panels' names, so it is as wide as its longest
+/// built-in workspace but Essentials), else a saved icon `rail` beside the Properties column
+/// (Essentials has none). Every one shows the panels' names, so it is as wide as its longest
 /// name (at least `NAMED_ICON_WIDTH`). The panels on neither open from the Window menu.
 fn icon_column(
     icon_groups: Option<&[Vec<String>]>,
@@ -192,10 +195,7 @@ fn icon_column(
     names: &[(String, f32)],
     placed: &mut Placed,
 ) -> Option<Column<String>> {
-    let groups: Vec<Group<String>> = match (icon_groups, rail) {
-        (Some(groups), _) | (None, Some(groups)) => groups.iter().filter_map(|g| placed.group(g, 0)).collect(),
-        (None, None) => crate::menus::ESSENTIALS_RAIL.iter().filter_map(|g| placed.group(g, 0)).collect(),
-    };
+    let groups: Vec<Group<String>> = icon_groups.or(rail).unwrap_or_default().iter().filter_map(|g| placed.group(g, 0)).collect();
     let widest = groups.iter().flat_map(|g| &g.panels).filter_map(|p| names.iter().find(|(id, _)| id == p)).map(|(_, w)| *w);
     let width = widest.fold(NAMED_ICON_WIDTH, |width, name| width.max(name + NAME_ROOM));
     (!groups.is_empty()).then(|| column(groups, true, width))
@@ -213,10 +213,11 @@ fn with_canvas(columns: Vec<Column<String>>, floating: Vec<Floating<String>>) ->
     Layout::new(Some(root), floating)
 }
 
-/// The layout of a workspace that has not been customized, from its panel settings: the
-/// canvas beside a dock whose outer column is the Properties · Pages · Layers group (with
-/// the panel the workspace opens stacked below it) and whose inner column is iconic. A workspace
-/// with named `icon_groups` (every built-in one but Essentials) has the iconic column only.
+/// The layout of a workspace that has not been customized, from its panel settings: the canvas
+/// beside a dock whose outer column is open, Properties · Pages · Links above Layers (Links only
+/// in a workspace that shows it), and whose inner column is iconic: the workspace's named
+/// `icon_groups`, or a saved `rail`, without the open column's panels. Essentials has no iconic
+/// column.
 pub(crate) fn default_layout(ui: &crate::UiState) -> Layout<String> {
     let mut placed = Placed::default();
     let mut floating = Vec::new();
@@ -231,22 +232,19 @@ pub(crate) fn default_layout(ui: &crate::UiState) -> Layout<String> {
             floating.push(Floating::single(window, vec![id], 0, Rect::from_min_size(pos2(at[0], at[1]), size)));
         }
     }
+    // Links joins the open column in the workspaces that show it: Essentials and those whose groups name it.
+    let links = ui.icon_groups.as_ref().is_none_or(|groups| groups.iter().flatten().any(|p| p == "links"));
+    let top: Vec<String> = ["properties", "pages"].into_iter().chain(links.then_some("links")).filter_map(|p| placed.take(p)).collect();
+    let mut groups = Vec::new();
+    if !top.is_empty() {
+        let active = top.iter().position(|p| p == &ui.dock_tab).unwrap_or(0);
+        groups.push(Group::new(top, active));
+    }
+    // Layers below, at `LAYERS_HEIGHT`, with Properties keeping the rest: the panels' `DockHeights` (`Specs::spec`).
+    groups.extend(placed.take("layers").map(|layers| Group::new(vec![layers], 0)));
     let mut columns = Vec::new();
-    if ui.icon_groups.is_none() {
-        let panels: Vec<String> = crate::dock::DOCK_TABS.iter().filter_map(|p| placed.take(p.0)).collect();
-        let active = panels.iter().position(|p| p == &ui.dock_tab).unwrap_or(0);
-        let mut groups = Vec::new();
-        if !panels.is_empty() {
-            groups.push(Group::new(panels, active));
-        }
-        // The panel a workspace opens goes below, where it fills the rest of the
-        // column at `OPEN_PANEL_HEIGHT` and Properties keeps most of it: the panels' `DockHeights` (`Specs::spec`).
-        if let Some(id) = ui.open_panel.as_deref().and_then(|id| placed.take(id)) {
-            groups.push(Group::new(vec![id], 0));
-        }
-        if !groups.is_empty() {
-            columns.push(column(groups, !ui.dock_expanded, ICON_WIDTH));
-        }
+    if !groups.is_empty() {
+        columns.push(column(groups, !ui.dock_expanded, ICON_WIDTH));
     }
     columns.extend(icon_column(ui.icon_groups.as_deref(), ui.rail.as_deref(), &ui.icon_names.1, &mut placed));
     with_canvas(columns, floating)
@@ -378,7 +376,7 @@ fn in_iconic_column(layout: &Layout<String>, panel: &str) -> bool {
 }
 
 /// Every dock column, from each dock's window edge inwards.
-fn dock_columns(layout: &Layout<String>) -> Vec<&Column<String>> {
+pub(crate) fn dock_columns(layout: &Layout<String>) -> Vec<&Column<String>> {
     let mut out = Vec::new();
     let mut visit: Vec<&Node<String>> = layout.root.iter().collect();
     let mut seen = 0usize;
@@ -490,10 +488,7 @@ fn first_dock_panel(layout: &Layout<String>, except: &str) -> Option<String> {
 /// column that holds one of the workspace's rail panels and not Properties, else of the innermost
 /// column collapsed to icons.
 fn rail_end(layout: &Layout<String>, ui: &crate::UiState) -> Option<String> {
-    let rail: Vec<&str> = match (ui.icon_groups.as_deref(), ui.rail.as_deref()) {
-        (Some(groups), _) | (None, Some(groups)) => groups.iter().flatten().map(String::as_str).collect(),
-        (None, None) => crate::menus::ESSENTIALS_RAIL.iter().flat_map(|g| g.iter().copied()).collect(),
-    };
+    let rail: Vec<&str> = ui.icon_groups.as_deref().or(ui.rail.as_deref()).unwrap_or_default().iter().flatten().map(String::as_str).collect();
     fn panels(c: &Column<String>) -> impl Iterator<Item = &str> {
         c.groups.iter().flat_map(|g| g.panels.iter().map(String::as_str))
     }
@@ -1124,9 +1119,11 @@ impl PanelSpecs<String> for Specs {
         if panel == CANVAS {
             return spec.canvas().limits(craft_ui::contract::SizeLimits::at_least(vec2(200.0, 120.0)));
         }
-        // As the native dock had them: Properties · Pages · Layers keeps most of its column, and a panel below it (the one
-        // a workspace opens) fills the rest at `OPEN_PANEL_HEIGHT`, giving way down to its minimum when stacked.
-        let heights = if crate::dock::DOCK_TABS.iter().any(|tab| tab.0 == panel) {
+        // Properties · Pages · Links keeps most of its column and Layers below it fills the rest at `LAYERS_HEIGHT`; a
+        // panel stacked below another fills the rest at `OPEN_PANEL_HEIGHT`. Each gives way down to its minimum.
+        let heights = if panel == "layers" {
+            DockHeights::new(LAYERS_HEIGHT).compact(80.0).fill(LAYERS_HEIGHT)
+        } else if crate::dock::DOCK_TABS.iter().any(|tab| tab.0 == panel) {
             DockHeights::new(DOCK_TABS_REACH).compact(DOCK_TABS_COMPACT)
         } else {
             DockHeights::new(OPEN_PANEL_HEIGHT).compact(80.0).fill(OPEN_PANEL_HEIGHT)

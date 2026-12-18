@@ -101,15 +101,20 @@ the application viewport.
 
 The window is one panel layout: the protected `canvas` panel (the document area) beside a
 dock at the logical end edge, the right in left-to-right languages and the left in
-right-to-left ones. Each built-in workspace has a default layout. Essentials has an open outer
-column with the Properties · Pages · Layers group and an icon rail holding Links. Every other
-built-in workspace has its named iconic groups only, with no Properties column and no rail. Every
-iconic column is wide enough to show each panel's name in the interface language. A panel on neither opens from the Window menu as a group of its own at the bottom of the rail.
+right-to-left ones. Each built-in workspace has a default layout: an open outer column with the
+Properties · Pages · Links group (Links where the workspace's panel list names it) above a shorter
+Layers group. Every built-in workspace but Essentials also has an iconic column of named groups
+holding the rest of its panels. Every iconic column is wide enough to show each panel's name in
+the interface language. A panel on neither opens from the Window menu as a group of its own at
+the bottom of the iconic column, or beside the open column's panels when there is none.
 The `canvas` panel never moves, floats, closes or takes tabs; a panel or tab group dropped
 over it floats there. Workspace saves retain its groups, active tabs, split sizes, floating
 geometry, and the positions of hidden panels. Panel and bar changes are saved to the workspace
 they are made in: choosing it again, even after a restart, brings them back. Resetting a workspace
-forgets them and restores its default layout (a custom workspace: what it captured). The Control bar's dock (top or bottom), the task bar's settings and the toolbox's columns are the same in every built-in workspace: switching workspaces or Reset keeps them as they are, and only a custom workspace brings back the values it captured. Preferences saved before the canvas joined the layout load with nothing lost:
+forgets them and restores its default layout (a custom workspace: what it captured). Preferences
+saved by an earlier version of the built-in workspaces (no `workspacesVersion`, or a lower one) open
+the window's built-in workspace as Reset shows it and forget the arrangements of the other
+built-in workspaces; custom workspaces keep theirs. The Control bar's dock (top or bottom), the task bar's settings and the toolbox's columns are the same in every built-in workspace: switching workspaces or Reset keeps them as they are, and only a custom workspace brings back the values it captured. Preferences saved before the canvas joined the layout load with nothing lost:
 the classic dock becomes the workspace's default layout, and a customized dock-only layout
 becomes the dock's expanded columns (iconic if the dock was collapsed), with the remaining
 panels (or the workspace's named groups) in the iconic column and its floating windows and
