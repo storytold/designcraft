@@ -709,3 +709,10 @@ fn japanese_names_decimal_inches_as_indesign_does() {
     // InDesign's Japanese unit lists (Preferences › Units & Increments) read デシマルインチ.
     assert_eq!(tr("ja", designcraft_geom::units::Unit::InchesDecimal.label()), "デシマルインチ");
 }
+
+#[test]
+fn japanese_fill_frame_labels_do_not_read_as_a_colour_command() {
+    // 塗りつぶす paints an area with colour; the command scales the content to cover the frame.
+    assert_eq!(tr("ja", "Fill Frame Proportionally"), "フレーム全体を内容で埋める");
+    assert_eq!(tr("ja", "Fill proportionally"), "フレーム全体を内容で埋める");
+}
