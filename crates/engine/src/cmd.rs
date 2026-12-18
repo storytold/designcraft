@@ -23,6 +23,7 @@ pub mod export_batch;
 mod file;
 mod file_info;
 pub(crate) mod find;
+pub(crate) mod history;
 pub use edit::copied_objects_text;
 pub use find::same_find_domain;
 pub(crate) mod flex;
@@ -215,6 +216,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(export::specs());
         v.extend(export_batch::specs());
         v.extend(edit::specs());
+        v.extend(history::specs());
         v.extend(paste_image::specs());
         v.extend(paste_svg::specs());
         v.extend(endnotes::specs());

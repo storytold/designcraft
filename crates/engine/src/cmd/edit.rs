@@ -6,7 +6,7 @@ use designcraft_doc::{ItemId, Selection, SpreadRef};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bool_or, cmd, has_doc, has_selection, ids_param, ok};
-use crate::{HistoryEntry, Result, Session};
+use crate::{Result, Session};
 
 /// `anchors` of `selection.set`: the points that exist, once each.
 fn anchors_param(doc: &designcraft_doc::Document, p: &Value) -> Vec<(ItemId, usize, usize)> {
@@ -290,59 +290,11 @@ fn strip_objects(st: &designcraft_doc::Story) -> designcraft_doc::Story {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "edit.undo", "Undo", ["Edit"], Some("Cmd+Z"), "{}", can_undo, |s, _| {
-            let (uid, label, undo_entry) = {
-                let st = s.doc_mut()?;
-                let last = st.history.undo.last().ok_or_else(|| super::bad("edit.undo", "nothing to undo"))?;
-                let mut doc = last.doc.clone();
-                super::rulers::keep_zero_point(&st.doc, &mut doc);
-                super::file::keep_font_scope(&st.doc, &mut doc);
-                super::file::keep_title(&st.doc, &mut doc);
-                let Some(e) = st.history.undo.pop() else {
-                    return Err(super::bad("edit.undo", "nothing to undo"));
-                };
-                let label = e.label.clone();
-                let prev_doc = st.doc.clone();
-                st.history.redo.push(HistoryEntry { label: label.clone(), doc: prev_doc.clone(), selection: st.selection.clone() });
-                st.doc = doc;
-                st.record_removed_pages(&prev_doc);
-                st.selection = e.selection.clone();
-                st.bump_revision();
-                (st.uid, label, e)
-            };
-            s.guard_record_undo(uid, undo_entry);
-            // The restored selection may hold a graphic the Free Transform tool can't work on.
-            if s.tool_id() == "freeTransform" {
-                s.free_transform_frame();
-            }
-            // Pending typing overrides belong to the current edit state, not a restored snapshot.
-            s.typing_format = None;
+            let label = super::history::undo_once(s)?;
             Ok(json!({"undone": label}))
         }),
         cmd!(noundo "edit.redo", "Redo", ["Edit"], Some("Cmd+Shift+Z"), "{}", can_redo, |s, _| {
-            let (uid, label, redo_entry) = {
-                let st = s.doc_mut()?;
-                let last = st.history.redo.last().ok_or_else(|| super::bad("edit.redo", "nothing to redo"))?;
-                let mut doc = last.doc.clone();
-                super::rulers::keep_zero_point(&st.doc, &mut doc);
-                super::file::keep_font_scope(&st.doc, &mut doc);
-                super::file::keep_title(&st.doc, &mut doc);
-                let Some(e) = st.history.redo.pop() else {
-                    return Err(super::bad("edit.redo", "nothing to redo"));
-                };
-                let label = e.label.clone();
-                let prev_doc = st.doc.clone();
-                st.history.undo.push(HistoryEntry { label: label.clone(), doc: prev_doc.clone(), selection: st.selection.clone() });
-                st.doc = doc;
-                st.record_removed_pages(&prev_doc);
-                st.selection = e.selection.clone();
-                st.bump_revision();
-                (st.uid, label, e)
-            };
-            s.guard_record_redo(uid, redo_entry);
-            if s.tool_id() == "freeTransform" {
-                s.free_transform_frame();
-            }
-            s.typing_format = None;
+            let label = super::history::redo_once(s)?;
             Ok(json!({"redone": label}))
         }),
         cmd!(noundo "selection.set", "Select", [], None, "{ids: [id], add?: bool, content?: bool, anchors?: [[id, subpath, index]] (Direct Selection: the selected anchor points; their paths are selected too), wrapAnchors?: [[id, subpath, index]] (Direct Selection: the selected points of the objects' text wrap outlines, as object.textWrapPath lists them; the objects are selected too)}", has_doc, |s, p| {

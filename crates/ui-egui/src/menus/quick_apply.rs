@@ -212,7 +212,9 @@ fn board_defs(
         let mut def = def.clone();
         def.defaults = keymap.bindings(&def.command);
         def.label = crate::i18n::tr(lang, &def.label).to_owned();
-        if let Some(icon) = designcraft_tools::TOOL_GROUPS.iter().flat_map(|g| g.iter()).find(|t| Some(t.id) == tool).map(|t| t.icon) {
+        if let Some(icon) =
+            designcraft_tools::TOOL_GROUPS.iter().flat_map(|g| g.iter()).find(|t| Some(t.id) == tool).and_then(|t| crate::icons::registered(t.icon))
+        {
             def = def.with_icon(icon);
         }
         defs.push(def.with_dispatch(Dispatch::App));
@@ -316,6 +318,9 @@ const NOT_SEARCHED: &[&str] = &[
     "window.panel.activate",
     "window.panel.close",
     "window.panel.closeGroup",
+    // A placed image's linked file, which Properties › Quick Actions opens or reveals.
+    "links.editOriginal",
+    "links.reveal",
     // A window edge, an app page, a recent file, a swatch or color group.
     "window.resize",
     "help.app",

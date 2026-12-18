@@ -5,28 +5,149 @@ use super::{NumField, Sense, icons, vec2};
 /// Two-row context-sensitive Control panel.
 pub fn control_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
-    egui::Panel::top("control_bar")
+    let panel = match app.ui.control_bar_dock {
+        crate::ControlBarDock::Top => egui::Panel::top("control_bar"),
+        crate::ControlBarDock::Bottom => egui::Panel::bottom("control_bar"),
+    };
+    panel
         .exact_size(59.0)
         .frame(
             egui::Frame::NONE.fill(t.panel).inner_margin(egui::Margin { left: 8, right: 8, top: 5, bottom: 3 }).stroke(Stroke::new(1.0, t.divider)),
         )
         .show(ui, |ui| {
+            const MENU_W: f32 = 24.0;
+            const MENU_GAP: f32 = 4.0;
+            let full = ui.available_rect_before_wrap();
+            let rtl = ui.ctx().global_style().right_to_left;
+            let (scroll_rect, menu_rect) = if full.width() > MENU_W + MENU_GAP {
+                if rtl {
+                    let menu = egui::Rect::from_min_max(full.min, egui::pos2(full.min.x + MENU_W, full.max.y));
+                    let scroll = egui::Rect::from_min_max(egui::pos2(menu.max.x + MENU_GAP, full.min.y), full.max);
+                    (scroll, Some(menu))
+                } else {
+                    let menu = egui::Rect::from_min_max(egui::pos2(full.max.x - MENU_W, full.min.y), full.max);
+                    let scroll = egui::Rect::from_min_max(full.min, egui::pos2(menu.min.x - MENU_GAP, full.max.y));
+                    (scroll, Some(menu))
+                }
+            } else {
+                (full, None)
+            };
             // Wider than the window: the bar scrolls sideways.
-            crate::widgets::overflow_scrolling(ui);
-            egui::ScrollArea::horizontal().id_salt("control_bar_scroll").auto_shrink([false, true]).show(ui, |ui| {
+            let mut scroll_ui = ui.new_child(egui::UiBuilder::new().id_salt("control_bar_content").max_rect(scroll_rect));
+            crate::widgets::overflow_scrolling(&mut scroll_ui);
+            egui::ScrollArea::horizontal().id_salt("control_bar_scroll").auto_shrink([false, true]).show(&mut scroll_ui, |ui| {
                 ui.horizontal_top(|ui| {
-                    let text_mode =
-                        matches!(app.session.tool_id(), "type" | "verticalType") || app.session.active().is_some_and(|d| d.selection.text.is_some());
                     if app.session.tool_id() == "page" {
                         control_page(app, ui);
-                    } else if text_mode {
+                    } else if shows_text_controls(app) {
                         control_text(app, ui);
                     } else {
                         crate::object_control::show(app, ui);
                     }
                 });
             });
+            if std::mem::take(&mut app.ui.control_bar_focus_pending) {
+                focus_first_control(&scroll_ui, scroll_rect, rtl);
+            }
+            if let Some(menu_rect) = menu_rect {
+                control_bar_menu(app, ui, menu_rect);
+            }
+            ui.advance_cursor_after_rect(full);
         });
+}
+
+/// Moves keyboard focus to the first focusable control drawn in `area` this pass: the top row's start-most one.
+fn focus_first_control(ui: &egui::Ui, area: egui::Rect, rtl: bool) {
+    let layer = ui.layer_id();
+    let first = ui.ctx().viewport(|v| {
+        v.this_pass
+            .widgets
+            .get_layer(layer)
+            .filter(|w| w.sense.is_focusable() && area.contains(w.rect.center()))
+            .map(|w| (w.id, w.rect.min.y.round(), if rtl { -w.rect.max.x } else { w.rect.min.x }))
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)))
+            .map(|w| w.0)
+    });
+    if let Some(id) = first {
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+}
+
+/// Whether the bar shows the text controls (A / ¶).
+fn shows_text_controls(app: &DesignApp) -> bool {
+    app.session.tool_id() != "page"
+        && (matches!(app.session.tool_id(), "type" | "verticalType") || app.session.active().is_some_and(|d| d.selection.text.is_some()))
+}
+
+fn control_bar_menu(app: &mut DesignApp, ui: &mut egui::Ui, menu_rect: egui::Rect) {
+    use crate::ControlBarDock;
+    use craft_theme::ControlSize;
+    use craft_ui_widgets::buttons::IconButton;
+    use craft_ui_widgets::contract::{PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+    use craft_ui_widgets::menu::{Menu, MenuItem};
+    use craft_ui_widgets::primitives::IconSpec;
+
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
+    let label = tr("Control Panel Menu");
+    let button_rect = egui::Rect::from_center_size(menu_rect.center(), egui::vec2(24.0, 24.0));
+    let opener = IconButton::new(IconSpec::svg(crate::icons::id("menu")))
+        .id(egui::Id::unique("control-bar-menu-button"))
+        .size(ControlSize::Sm)
+        .label(label.clone())
+        .tooltip(label.clone())
+        .popup(PopupKind::Menu)
+        .show_at(ui, button_rect);
+    let current = app.ui.control_bar_dock;
+    let text_controls = shows_text_controls(app);
+    let para_mode = app.ui.control_bar_para_mode;
+    let mut picked = None;
+    let mut picked_mode = None;
+    let mut picked_dialog = None;
+    let _ = Menu::new(label).id(egui::Id::unique("control-bar-menu")).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+        for (dock, item_label) in [(ControlBarDock::Top, "Dock at Top"), (ControlBarDock::Bottom, "Dock at Bottom")] {
+            if MenuItem::new(tr(item_label)).id_salt(("control_bar_dock", dock.id())).radio_mark(current == dock).show(ui).ran {
+                picked = Some(dock);
+            }
+        }
+        if text_controls {
+            ui.separator();
+            for (paragraph, item_label) in [(false, "Character Formatting Controls"), (true, "Paragraph Formatting Controls")] {
+                if MenuItem::new(tr(item_label)).id_salt(("control_bar_mode", paragraph)).radio_mark(para_mode == paragraph).show(ui).ran {
+                    picked_mode = Some(paragraph);
+                }
+            }
+            ui.separator();
+            for (command, item_label) in [
+                ("app.bulletsNumberingDialog", "Bullets and Numbering…"),
+                ("app.justificationDialog", "Justification…"),
+                ("app.keepOptionsDialog", "Keep Options…"),
+                ("app.spanColumnsDialog", "Span Columns…"),
+            ] {
+                if MenuItem::new(tr(item_label))
+                    .id_salt(("control_bar_text_extra", command))
+                    .enabled(crate::menus::enabled(app, command))
+                    .show(ui)
+                    .ran
+                {
+                    picked_dialog = Some(command);
+                }
+            }
+        }
+    });
+    if let Some(dock) = picked {
+        let _ = app.run("window.controlBarDock", serde_json::json!({"dock": dock.id()}));
+    }
+    if let Some(paragraph) = picked_mode {
+        let _ = app.run("window.controlBarMode", serde_json::json!({"mode": if paragraph { "paragraph" } else { "character" }}));
+    }
+    // A dialog item with no text to act on says so on the status line (a UI command's error
+    // doesn't reach it by itself).
+    if let Some(command) = picked_dialog
+        && let Err(e) = app.run(command, serde_json::json!({}))
+    {
+        app.status(crate::i18n::tr(&app.ui.language, &e).to_string());
+    }
 }
 
 /// The Control panel with the Page tool, as InDesign's: reference point, X/Y, W/H, page-size
@@ -42,16 +163,12 @@ const SIZES: &[f64] = &[6.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 18.0, 24.0, 30.0,
 /// The Control panel's tracking values (1/1000 em).
 const TRACKING: &[f64] = &[-100.0, -75.0, -50.0, -25.0, -10.0, -5.0, 0.0, 5.0, 10.0, 25.0, 50.0, 75.0, 100.0, 200.0];
 
-/// Whether the text Control panel shows Paragraph Formatting Controls (¶) rather than Character
-/// Formatting Controls (A).
-const PARA_MODE: &str = "ctl_text_para_mode";
-
 /// An icon and a field after it, as the Control panel lays its fields out.
 #[cfg(test)]
 pub(crate) fn icon_field(ui: &mut egui::Ui, icon: &str, tip: &str, field: NumField) -> Option<f64> {
     let t = Tokens::get(ui.ctx());
     let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-    icons::paint(ui.painter(), r, icon, t.icon);
+    icons::paint_in(ui, ui.painter(), r, icon, t.icon);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tip));
     let label = resp.id;
     resp.on_hover_text(tip);
@@ -69,7 +186,7 @@ fn control_text(app: &mut DesignApp, ui: &mut egui::Ui) {
 
 /// The page and text Control panel on the framework's components, in fixed two-row groups as the object panel's.
 mod framework {
-    use super::{Align, DesignApp, PARA_MODE, SIZES, TRACKING, Unit, panels};
+    use super::{Align, DesignApp, SIZES, TRACKING, Unit, panels};
     use crate::framework_transform::{self as kit, Length, Letters, Number, Quantity};
     use crate::object_control::HEIGHT;
     use crate::object_control::framework::{cell, separator};
@@ -228,8 +345,7 @@ mod framework {
         let attrs = panels::text_attrs(app);
         let chars = attrs.as_ref().map(|a| a["chars"].clone()).unwrap_or_default();
         let para = attrs.as_ref().map(|a| a["para"].clone()).unwrap_or_default();
-        let mode_id = egui::Id::unique(PARA_MODE);
-        let para_mode = ui.data(|d| d.get_temp::<bool>(mode_id)).unwrap_or(false);
+        let para_mode = app.ui.control_bar_para_mode;
         group(ui, "text_mode", 24.0, |ui, rect| {
             for (row, (mode, text, tip)) in
                 [(false, "A", "Character Formatting Controls"), (true, "¶", "Paragraph Formatting Controls")].into_iter().enumerate()
@@ -237,7 +353,7 @@ mod framework {
                 let on = para_mode == mode;
                 let letters = Letters { text, struck: false };
                 if cell(ui, rect, 0.0, row, 24.0, true, |ui, r| kit::letters_button(ui, r, id(("text_mode", row)), letters, &tr(tip), on)) {
-                    ui.data_mut(|d| d.insert_temp(mode_id, mode));
+                    let _ = app.run("window.controlBarMode", json!({"mode": if mode { "paragraph" } else { "character" }}));
                 }
             }
         });
@@ -246,6 +362,7 @@ mod framework {
             paragraph(app, ui, &attrs, &para, &tr);
         } else {
             character(app, ui, &attrs, &chars, &para, &tr);
+            trailing_paragraph_groups(app, ui, &attrs, &para, &tr);
         }
     }
 
@@ -391,8 +508,86 @@ mod framework {
         });
     }
 
+    /// The Paragraph Formatting Controls' groups, in the order the panel shows them: alignment (and the paragraph
+    /// direction); the indents, spacing and drop cap; the lists; shading and border; the paragraph style.
+    const PARA_GROUPS: usize = 5;
+
     /// The Paragraph Formatting Controls and the text commands they run.
     fn paragraph(app: &mut DesignApp, ui: &mut Ui, attrs: &Option<Value>, para: &Value, tr: &dyn Fn(&str) -> String) {
+        for group in 0..PARA_GROUPS {
+            if group > 0 {
+                separator(ui);
+            }
+            paragraph_group_measured(app, ui, attrs, para, tr, group);
+        }
+    }
+
+    /// The Paragraph Formatting Controls that fit after the Character Formatting Controls, as many whole groups as the
+    /// panel's visible width leaves room for, so a wide window shows the alignment (and more) without switching to ¶.
+    fn trailing_paragraph_groups(app: &mut DesignApp, ui: &mut Ui, attrs: &Option<Value>, para: &Value, tr: &dyn Fn(&str) -> String) {
+        let right = ui.clip_rect().right();
+        // The separator before each group and the spacing around it.
+        let sep = 4.0 + 2.0 * ui.spacing().item_spacing.x;
+        for group in 0..PARA_GROUPS {
+            let known: Option<f32> = ui.data(|d| d.get_temp(group_width_id(app, attrs, para, group)));
+            if known.is_some_and(|w| ui.cursor().min.x + sep + w > right) {
+                break;
+            }
+            separator(ui);
+            let end = paragraph_group_measured(app, ui, attrs, para, tr, group);
+            // A group drawn before its width was known (or after it grew) that doesn't fit: lay the pass out again
+            // without it.
+            if end > right {
+                ui.ctx().request_discard("the Control panel measured a paragraph group");
+                break;
+            }
+        }
+    }
+
+    /// Where a group's width is kept: per interface language, since the labels set it (a width measured in another
+    /// language would hide a group that fits, or show one that doesn't), and for alignment per whether the paragraph
+    /// direction buttons show beside it.
+    fn group_width_id(app: &DesignApp, attrs: &Option<Value>, para: &Value, group: usize) -> egui::Id {
+        let direction = group == 0 && direction_shows(app, attrs, para);
+        egui::Id::unique(("ctl_para_group_width", group, app.ui.language.as_str(), direction))
+    }
+
+    /// One of the [`PARA_GROUPS`], remembering its width for [`trailing_paragraph_groups`]: its right edge.
+    fn paragraph_group_measured(
+        app: &mut DesignApp,
+        ui: &mut Ui,
+        attrs: &Option<Value>,
+        para: &Value,
+        tr: &dyn Fn(&str) -> String,
+        group: usize,
+    ) -> f32 {
+        let rect = ui.scope(|ui| paragraph_group(app, ui, attrs, para, tr, group)).response.rect;
+        let key = group_width_id(app, attrs, para, group);
+        ui.data_mut(|d| d.insert_temp(key, rect.width()));
+        rect.right()
+    }
+
+    /// The paragraph group `group` of the [`PARA_GROUPS`] and the text commands it runs.
+    fn paragraph_group(app: &mut DesignApp, ui: &mut Ui, attrs: &Option<Value>, para: &Value, tr: &dyn Fn(&str) -> String, group: usize) {
+        match group {
+            0 => alignment(app, ui, attrs, para, tr),
+            1 => indents_and_drop_cap(app, ui, para, tr),
+            2 => lists(app, ui, tr),
+            3 => shading_and_border(app, ui, para, tr),
+            _ => style_and_hyphenation(app, ui, attrs, para, tr),
+        }
+    }
+
+    /// Whether the paragraph direction buttons show after alignment: under Show Right-to-Left Features, or for a
+    /// right-to-left paragraph or one with right-to-left text.
+    fn direction_shows(app: &DesignApp, attrs: &Option<Value>, para: &Value) -> bool {
+        let rtl = para["direction"] == "rightToLeft";
+        let rtl_text = attrs.as_ref().is_some_and(|a| a["rightToLeftText"] == true);
+        crate::show_rtl_control(app, rtl || rtl_text)
+    }
+
+    /// The alignment buttons, then the paragraph direction where it shows.
+    fn alignment(app: &mut DesignApp, ui: &mut Ui, attrs: &Option<Value>, para: &Value, tr: &dyn Fn(&str) -> String) {
         let cur: Align = serde_json::from_value(para["align"].clone()).unwrap_or_default();
         let mut align = None;
         group(ui, "align", 116.0, |ui, rect| {
@@ -422,11 +617,9 @@ mod framework {
         if let Some(a) = align {
             let _ = app.run("type.para", json!({"attrs": {"align": a}}));
         }
-        // Left-to-Right over Right-to-Left Paragraph Direction, right after alignment as in InDesign, under Show
-        // Right-to-Left Features or for a right-to-left paragraph or one with right-to-left text.
+        // Left-to-Right over Right-to-Left Paragraph Direction, right after alignment as in InDesign.
         let rtl = para["direction"] == "rightToLeft";
-        let rtl_text = attrs.as_ref().is_some_and(|a| a["rightToLeftText"] == true);
-        if crate::show_rtl_control(app, rtl || rtl_text) {
+        if direction_shows(app, attrs, para) {
             let mut dir = None;
             group(ui, "direction", 48.0, |ui, rect| {
                 for (row, (on, d)) in [(!rtl, "leftToRight"), (rtl, "rightToLeft")].into_iter().enumerate() {
@@ -441,7 +634,10 @@ mod framework {
             }
             separator(ui);
         }
-        separator(ui);
+    }
+
+    /// The indents and space before and after, then the drop cap.
+    fn indents_and_drop_cap(app: &mut DesignApp, ui: &mut Ui, para: &Value, tr: &dyn Fn(&str) -> String) {
         let units = app.session.active().map(|d| d.doc.settings.horizontal_units).unwrap_or(Unit::Picas);
         // The indents and space before and after, two per group.
         for (k, ((ia, ta, ka), (ib, tb, kb))) in [
@@ -488,7 +684,9 @@ mod framework {
         if let Some((key, v)) = drop {
             crate::panels::properties::set_drop_cap(app, ui.ctx(), key, v.max(0.0) as u64);
         }
-        separator(ui);
+    }
+
+    fn lists(app: &mut DesignApp, ui: &mut Ui, tr: &dyn Fn(&str) -> String) {
         // Bulleted List over Numbered List: pressed when every selected paragraph has it, as Type › Apply Bullets
         // shows.
         use designcraft_doc::ListType;
@@ -507,7 +705,9 @@ mod framework {
         if let Some((cmd, on)) = list {
             let _ = app.run(cmd, json!({"on": on}));
         }
-        separator(ui);
+    }
+
+    fn shading_and_border(app: &mut DesignApp, ui: &mut Ui, para: &Value, tr: &dyn Fn(&str) -> String) {
         // Shading over Border: on or off, the Paragraph Borders and Shading dialog on its tab, and the colour.
         let doc = app.session.active().map(|d| d.doc.clone());
         let check_w = ["Shading", "Border"].iter().map(|l| text_width(ui, &tr(l))).fold(0.0, f32::max) + 28.0;
@@ -547,7 +747,9 @@ mod framework {
         if let Some(tab) = dialog {
             let _ = app.run("app.paragraphBordersDialog", json!({ "tab": tab }));
         }
-        separator(ui);
+    }
+
+    fn style_and_hyphenation(app: &mut DesignApp, ui: &mut Ui, attrs: &Option<Value>, para: &Value, tr: &dyn Fn(&str) -> String) {
         // The paragraph style, then Hyphenate and Align to Baseline Grid.
         let hyphenate = tr("Hyphenate");
         let hyphenate_w = text_width(ui, &hyphenate) + 28.0;
@@ -759,10 +961,100 @@ mod framework_tests {
     }
 
     #[test]
+    fn control_bar_mode_is_remembered_across_sessions() {
+        let (app, _) = text_app("Bulbs");
+        let mut h = harness(app);
+        assert!(!h.state().app.ui.control_bar_para_mode);
+        button(&mut h, "Paragraph Formatting Controls");
+        let saved = serde_json::to_value(&h.state().app.ui).unwrap();
+        let restored: crate::UiState = serde_json::from_value(saved).unwrap();
+        assert!(restored.control_bar_para_mode, "the saved state opens in paragraph mode");
+        let old: crate::UiState = serde_json::from_value(json!({})).unwrap();
+        assert!(!old.control_bar_para_mode, "state saved before the mode was kept still loads");
+    }
+
+    #[test]
+    fn control_bar_menu_in_text_mode_has_mode_items_and_text_extras_that_open_their_dialogs() {
+        let (app, _) = text_app("Bulbs");
+        let mut h = harness(app);
+        let item = |h: &Harness<'_, Rig>, role: Role, label: &str| h.query_all_by_role_and_label(role, label).next().map(|n| n.rect().center());
+        let open_menu = |h: &mut Harness<'_, Rig>| {
+            button(h, "Control Panel Menu");
+            idle(h, 3);
+        };
+        open_menu(&mut h);
+        for label in ["Bullets and Numbering…", "Justification…", "Keep Options…", "Span Columns…"] {
+            assert!(item(&h, Role::MenuItem, label).is_some(), "{label} is in the menu");
+        }
+        let radio = |h: &Harness<'_, Rig>, label: &str| {
+            h.query_all_by_role_and_label(Role::MenuItemRadio, label).next().map(|n| n.accesskit_node().toggled())
+        };
+        assert_eq!(radio(&h, "Character Formatting Controls"), Some(Some(Toggled::True)));
+        assert_eq!(radio(&h, "Paragraph Formatting Controls"), Some(Some(Toggled::False)));
+
+        let at = item(&h, Role::MenuItemRadio, "Paragraph Formatting Controls").unwrap();
+        click_at(&mut h, at);
+        assert!(h.state().app.ui.control_bar_para_mode);
+
+        open_menu(&mut h);
+        let at = item(&h, Role::MenuItem, "Keep Options…").unwrap();
+        click_at(&mut h, at);
+        assert!(h.state().app.ui.dialog.is_some(), "Keep Options opens its dialog");
+    }
+
+    #[test]
+    fn control_panel_focus_command_moves_keyboard_focus_into_the_bar() {
+        let (app, _) = text_app("Bulbs");
+        let mut h = harness(app);
+        assert!(!h.query_all_by_label("Character Formatting Controls").any(|n| n.is_focused()));
+        h.state_mut().app.run("window.controlBarFocus", json!({})).unwrap();
+        idle(&mut h, 3);
+        assert!(h.query_all_by_label("Character Formatting Controls").any(|n| n.is_focused()), "the first control has focus");
+        h.state_mut().app.run("window.controlBarMode", json!({})).unwrap();
+        assert!(h.state().app.ui.control_bar_para_mode, "the mode command toggles");
+        assert!(h.state_mut().app.run("window.controlBarMode", json!({"mode": 123})).is_err());
+        assert!(h.state().app.ui.control_bar_para_mode, "a mode that isn't one leaves the mode alone");
+    }
+
+    #[test]
+    fn control_panel_focus_command_refuses_with_no_document() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        assert!(!crate::menus::enabled(&app, "window.controlBarFocus"));
+        assert!(app.run("window.controlBarFocus", json!({})).is_err(), "no Control panel is drawn to take the focus");
+        assert!(!app.ui.control_bar_focus_pending, "no focus request waits for a later document");
+    }
+
+    #[test]
+    fn control_panel_focus_command_refuses_in_presentation_mode() {
+        let (mut app, _) = text_app("Bulbs");
+        app.ui.screen_mode = crate::ScreenMode::Presentation;
+        assert!(!crate::menus::enabled(&app, "window.controlBarFocus"));
+        assert!(app.run("window.controlBarFocus", json!({})).is_err(), "Presentation mode draws no Control panel");
+        assert!(!app.ui.control_bar_focus_pending, "no focus request waits for the end of the presentation");
+    }
+
+    #[test]
+    fn control_panel_focus_command_works_with_the_object_controls_too() {
+        let mut session = designcraft_engine::Session::new();
+        session.execute("file.new", &json!({})).unwrap();
+        session.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "none"})).unwrap();
+        session.set_tool("select");
+        let mut h = harness(DesignApp::new_for_panel_tests(session, crate::Services::default()));
+        let bar = h.state().bar.unwrap();
+        assert!(!h.query_all_by_label("Character Formatting Controls").any(|_| true), "the object controls are showing");
+        h.state_mut().app.run("window.controlBarFocus", json!({})).unwrap();
+        idle(&mut h, 3);
+        let focused = h.ctx.memory(|m| m.focused()).expect("some control has focus");
+        assert!(h.ctx.viewport(|v| v.prev_pass.widgets.get(focused).is_some_and(|w| bar.contains(w.rect.center()))), "focus is inside the bar");
+    }
+
+    #[test]
     fn installed_type_control_panel_has_character_and_paragraph_modes() {
         let (app, _) = text_app("Bulbs");
         let mut h = harness(app);
-        assert!(has(&h, "Small Caps") && has(&h, "Vertical Scale") && !has(&h, "Drop Cap Number of Lines"));
+        // A wide window also shows paragraph controls after the character ones (see
+        // `a_wide_type_control_panel_also_shows_paragraph_controls` in `chrome/tests.rs`).
+        assert!(has(&h, "Small Caps") && has(&h, "Vertical Scale"));
         assert_eq!(button(&mut h, "Small Caps"), [("type.char".to_owned(), json!({"attrs": {"capitalization": "smallCaps"}}))]);
         assert!(button(&mut h, "Paragraph Formatting Controls").is_empty(), "the mode is the panel's own, no command");
         assert!(has(&h, "Drop Cap Number of Lines") && has(&h, "Space Before") && !has(&h, "Small Caps"));

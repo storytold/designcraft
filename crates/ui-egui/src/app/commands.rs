@@ -120,7 +120,17 @@ impl DesignApp {
             }
         }
         if r.is_ok()
-            && matches!(id, "font.replace" | "font.reload" | "edit.undo" | "edit.redo")
+            && matches!(
+                id,
+                "font.replace"
+                    | "font.reload"
+                    | "edit.undo"
+                    | "edit.redo"
+                    | "edit.history.go"
+                    | "edit.history.delete"
+                    | "edit.history.clear"
+                    | "edit.history.newDocument"
+            )
             && let Some(dialog) = self.ui.dialog.as_mut().filter(|d| d.id == "findFont")
         {
             dialog.fields.remove("_fonts");

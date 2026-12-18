@@ -29,6 +29,13 @@ pub fn enabled(app: &DesignApp, id: &str) -> bool {
     if id == "app.exportBookPdf" {
         return app.session.book.is_some();
     }
+    if matches!(id, "links.editOriginal" | "links.reveal") {
+        return app.services.open_path.is_some() && app.session.active().is_some();
+    }
+    // The Control panel is drawn only over a document, and not in Presentation mode.
+    if id == "window.controlBarFocus" {
+        return app.session.active().is_some() && app.ui.screen_mode != crate::ScreenMode::Presentation;
+    }
     if waits_for_ime(app, id) {
         return false;
     }
@@ -132,6 +139,18 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
             app.session.selection_has_list(if id == "list.bullets" { designcraft_doc::ListType::Bullets } else { designcraft_doc::ListType::Numbers })
         }
         "window.controlBar" => app.ui.control_bar && app.ui.hidden_panels == 0,
+        "window.controlBarMode" => match params.get("mode").and_then(Value::as_str) {
+            Some("character") => !app.ui.control_bar_para_mode,
+            Some("paragraph") => app.ui.control_bar_para_mode,
+            None => app.ui.control_bar_para_mode,
+            Some(_) => return None,
+        },
+        "window.controlBarDock" => match params.get("dock").and_then(Value::as_str) {
+            Some("top") => app.ui.control_bar_dock == crate::ControlBarDock::Top,
+            Some("bottom") => app.ui.control_bar_dock == crate::ControlBarDock::Bottom,
+            None => app.ui.control_bar_dock == crate::ControlBarDock::Bottom,
+            Some(_) => return None,
+        },
         "window.split" => app.split,
         "window.newWindow" => app.second_window,
         "view.proofColors" => app.ui.proof_colors,

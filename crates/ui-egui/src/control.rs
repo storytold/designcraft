@@ -498,6 +498,9 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
             if let Some(v) = p.get("controlBar").and_then(Value::as_bool) {
                 app.ui.control_bar = v;
             }
+            if let Some(dock) = p.get("controlBarDock").filter(|v| !v.is_null()) {
+                r = both(r, app.run("window.controlBarDock", json!({"dock": dock})));
+            }
             if p.get("closePanel").is_some() {
                 r = both(r, crate::panel_docking::close_visible(app).map(|_| Value::Null));
             }

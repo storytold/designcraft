@@ -49,6 +49,7 @@ fn composer_choices_set_the_composer_and_world_ready_together() {
 #[test]
 fn a_panel_link_keeps_its_open_flyout() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("window.workspace", serde_json::json!({"name": "Advanced"})).unwrap();
     show_panel(&mut app, "stroke");
     assert_eq!(app.ui.docking_flyout.as_deref(), Some("stroke"));
     show_panel(&mut app, "stroke");

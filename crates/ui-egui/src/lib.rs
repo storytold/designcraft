@@ -30,6 +30,7 @@ pub mod dock;
 pub mod effects_dialog;
 pub mod export_batch_dialog;
 pub mod i18n;
+mod icon_data;
 pub mod icons;
 pub mod keys;
 #[cfg(not(target_arch = "wasm32"))]
@@ -103,8 +104,8 @@ pub use services::{
 };
 pub(crate) use state::second_window_viewport;
 pub use state::{
-    CanvasCache, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, SavedWorkspace, ScreenMode, Shown, UiState, View,
-    next_import_batch,
+    CanvasCache, ControlBarDock, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, PropertiesMore, SavedWorkspace, ScreenMode,
+    Shown, UiState, View, next_import_batch,
 };
 
 /// The bounded admission policy for `ui.screenshot` captures.
