@@ -442,7 +442,7 @@ fn appearance(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     use craft_ui_widgets::notices::{Notice, NoticeAction, NoticeLayout};
     let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
 
-    let view = app.appearance.view();
+    let view = app.appearance.view(&app.ui.theme);
     let out = AppearanceGroup::new(&view, Bind::bound(app.appearance.draft_mut())).show(ui);
     if out.changed {
         app.appearance.draft_changed();

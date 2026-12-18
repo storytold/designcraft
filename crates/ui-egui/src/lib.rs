@@ -197,6 +197,10 @@ pub struct DesignApp {
     /// on a later frame (see `app/file_dialogs.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) file_dialogs: app::file_dialogs::Dialogs,
+    /// The panels of the framework's file service (`framework_host`): the pickers framework features ask for, such
+    /// as Import Theme… in Preferences, shown with the app's own dialogs.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) file_panels: craft_dialogs::service::FilePanels,
     /// The dialogs asked for and not yet answered, in order: the same one isn't asked twice.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) asked: Vec<app::file_dialogs::AskKey>,

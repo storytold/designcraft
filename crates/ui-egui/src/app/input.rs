@@ -161,7 +161,12 @@ impl DesignApp {
             // system now, while the pointer is still where the files were let go.
             let system = if pointer.is_none() && !raw.dropped_files.is_empty() { self.system_pointer(ctx, raw) } else { None };
             let batch = self.pending_drops.last().map_or(0, |d| d.batch.wrapping_add(1));
-            for file in std::mem::take(&mut raw.dropped_files) {
+            // A theme file stays in the frame's input: the framework claims it for the suite's library.
+            let (themes, files): (Vec<_>, Vec<_>) = std::mem::take(&mut raw.dropped_files)
+                .into_iter()
+                .partition(|file| file.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case(craft_theme::format::THEME_EXTENSION)));
+            raw.dropped_files = themes;
+            for file in files {
                 let path = file.path().to_string_lossy().to_string();
                 if !path.is_empty() {
                     self.pending_drops.push(PendingDrop { path, pointer, system, batch, viewport: raw.viewport_id, generation });

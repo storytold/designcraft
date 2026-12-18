@@ -146,6 +146,10 @@ pub struct AppThemeRecord {
     pub contrast: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient_string")]
     pub motion: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient_string")]
+    pub size: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient_string")]
+    pub text_size: Option<String>,
 }
 
 impl AppThemeRecord {
@@ -157,6 +161,8 @@ impl AppThemeRecord {
             mode: choice_name(&own.mode),
             contrast: choice_name(&own.contrast),
             motion: choice_name(&own.motion),
+            size: choice_name(&own.size),
+            text_size: choice_name(&own.text_size),
         }
     }
 }
@@ -241,7 +247,8 @@ impl ThemeRecord {
             mode: parse_choice(&own.mode),
             contrast: parse_choice(&own.contrast),
             motion: parse_choice(&own.motion),
-            ..SelectionChange::default()
+            size: parse_choice(&own.size),
+            text_size: parse_choice(&own.text_size),
         }
     }
 }
@@ -254,8 +261,8 @@ fn merged(chosen: &SuiteChoice, record: &SuiteChoice) -> SuiteChoice {
         mode: chosen.mode.or(record.mode),
         contrast: chosen.contrast.or(record.contrast),
         motion: chosen.motion.or(record.motion),
-        size: None,
-        text_size: None,
+        size: chosen.size.or(record.size),
+        text_size: chosen.text_size.or(record.text_size),
     }
 }
 
@@ -607,7 +614,14 @@ impl Appearance {
         // lands in it and a theme it picks counts as in use.
         self.follow.preview(self.draft.as_ref());
         let sel = match &self.draft {
-            Some(draft) => selection(&merged(&self.client().shown_with(&self.app, draft), &record.choice())),
+            Some(draft) => {
+                // Use the Same as All Apps previews as OK will show it: without DesignCraft's own fields as fallback.
+                let mut fallback = record.clone();
+                if draft.same_as_all_apps {
+                    fallback.record(&self.client().shown(&StoreScope::Suite));
+                }
+                selection(&merged(&self.client().shown_with(&self.app, draft), &fallback.choice()))
+            }
             None => selection(&choice),
         };
         let snapshot = Arc::clone(self.client().snapshot());
@@ -659,9 +673,21 @@ impl Appearance {
         draft
     }
 
-    /// What the Appearance group shows: the suite's choice, DesignCraft's own, what shows and the library.
-    pub fn view(&self) -> SuiteView {
-        self.follow.view()
+    /// What the Appearance group shows: the suite's choice, DesignCraft's own, the library, and what DesignCraft
+    /// shows, every field filled (`record`'s earlier choice, else DesignCraft's defaults), so the rows show it.
+    pub fn view(&self, record: &ThemeRecord) -> SuiteView {
+        let mut view = self.follow.view();
+        let full = merged(&view.shown, &record.choice()).with_defaults(&defaults());
+        view.shown = SuiteChoice {
+            theme_light: Some(full.theme.light),
+            theme_dark: Some(full.theme.dark),
+            mode: Some(full.mode),
+            contrast: Some(full.contrast),
+            motion: Some(full.motion),
+            size: Some(full.size),
+            text_size: Some(full.text_size),
+        };
+        view
     }
 
     /// The group changed the draft this pass: the look it brings is not announced.
@@ -800,6 +826,10 @@ impl Appearance {
         let Some(theme) = theme else {
             return match scope {
                 Scope::App => {
+                    // Preferences' unsaved edits for DesignCraft would bring the choice back at OK.
+                    if let Some(draft) = self.draft.as_mut().filter(|draft| draft.target == craft_theme_store::Target::ThisApp) {
+                        draft.change = SelectionChange::default();
+                    }
                     let app = self.app.clone();
                     self.client_mut().follow_suite(app);
                     record.record(&self.client().shown(&StoreScope::Suite));

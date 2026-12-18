@@ -190,7 +190,9 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
             match params.get("slot").and_then(Value::as_str) {
                 // An Appearance row: the theme its mode's slot holds, whichever mode shows.
                 Some(slot @ ("light" | "dark")) => {
-                    let pair = &app.appearance.selection()?.theme;
+                    // Unchecked until the first sync, so a native menu built before it makes the row checkable.
+                    let Some(selection) = app.appearance.selection() else { return Some(false) };
+                    let pair = &selection.theme;
                     theme == Some(if slot == "dark" { pair.dark.as_str() } else { pair.light.as_str() })
                 }
                 _ => theme == Some(app.appearance.look().theme.as_str()),

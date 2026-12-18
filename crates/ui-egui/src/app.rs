@@ -90,11 +90,24 @@ impl DesignApp {
         let now = now_ms() / 1000.0;
         #[cfg(not(target_arch = "wasm32"))]
         let dialog_wake = std::sync::Arc::new(std::sync::OnceLock::new());
+        #[cfg(not(target_arch = "wasm32"))]
+        let file_panels = {
+            let wake = dialog_wake.clone();
+            let (service, panels) = craft_dialogs::service::FileService::new(craft_dialogs::Wake::new(move || {
+                if let Some(ctx) = wake.get() {
+                    egui::Context::request_repaint(ctx);
+                }
+            }));
+            crate::framework_host::set_files(std::sync::Arc::new(service));
+            panels
+        };
         DesignApp {
             pending_pdf: None,
             pending_pdf_rest: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             file_dialogs: file_dialogs::new_dialogs(dialog_wake.clone()),
+            #[cfg(not(target_arch = "wasm32"))]
+            file_panels,
             #[cfg(not(target_arch = "wasm32"))]
             asked: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
