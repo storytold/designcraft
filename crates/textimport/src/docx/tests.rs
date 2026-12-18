@@ -18,6 +18,30 @@ fn table_adds_no_empty_paragraph() {
     assert_eq!(paras[2], "After");
 }
 
+/// Many runs in one paragraph import with one walk over the runs, not one scan of all runs per character (#1588).
+#[test]
+fn a_paragraph_with_many_runs_imports_in_one_pass() {
+    let mut body = String::from("<w:p>");
+    for i in 0..20_000 {
+        if i % 2 == 0 {
+            body.push_str("<w:r><w:rPr><w:b/></w:rPr><w:t>a</w:t></w:r>");
+        } else {
+            body.push_str("<w:r><w:t>b</w:t></w:r>");
+        }
+    }
+    body.push_str("</w:p>");
+    let document = format!(r#"<w:document {W}><w:body>{body}</w:body></w:document>"#);
+    let started = std::time::Instant::now();
+    let imported = import(&docx(&document, "", "")).unwrap();
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(1), "took {took:?}");
+    assert_eq!(imported.story.text.len(), 20_000);
+    assert_eq!(imported.story.chars.len(), 20_000);
+    assert_eq!(imported.story.chars[0].format.over.font_style.as_deref(), Some("Bold"));
+    assert_eq!(imported.story.chars[1].format.over.font_style, None);
+    imported.story.check().unwrap();
+}
+
 pub(crate) fn docx(document: &str, styles: &str, footnotes: &str) -> Vec<u8> {
     docx_parts(&[("word/document.xml", document), ("word/styles.xml", styles), ("word/footnotes.xml", footnotes)])
 }

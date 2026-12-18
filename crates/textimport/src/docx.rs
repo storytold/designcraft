@@ -522,26 +522,24 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
             text.clear();
         }
     };
+    // Walk the runs with the characters once: scanning every run for every character made a
+    // paragraph with many runs quadratic (#1588).
+    let runs: Vec<(std::ops::Range<usize>, &WordCharProps)> = p.run_ranges().collect();
+    let mut run_i = 0usize;
     for (at, c) in p.text.char_indices() {
-        let run = p
-            .runs
-            .iter()
-            .scan(0usize, |offset, r| {
-                let range = *offset..offset.saturating_add(r.len);
-                *offset = range.end;
-                Some((range, r))
-            })
-            .find(|(range, _)| range.contains(&at))
-            .map(|(_, r)| r);
+        while run_i < runs.len() && runs[run_i].0.end <= at {
+            run_i += 1;
+        }
+        let run = runs.get(run_i).filter(|(range, _)| range.contains(&at)).map(|(_, props)| *props);
 
-        if run.is_some_and(|r| r.props.del.is_some()) {
+        if run.is_some_and(|props| props.del.is_some()) {
             if c == craft_wordmodel::para::OBJ {
                 object_i = object_i.saturating_add(1);
             }
             continue;
         }
 
-        let fmt = run.map(|r| char_format(&r.props, ctx.names)).unwrap_or_default();
+        let fmt = run.map(|props| char_format(props, ctx.names)).unwrap_or_default();
         if last_format.as_ref().is_some_and(|prev| prev != &fmt) {
             flush(st, &mut last_format, &mut chunk);
         }

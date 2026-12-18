@@ -124,7 +124,9 @@ impl Story {
     /// table takes the first unclaimed anchor of its paragraph. Returns the byte offsets, before
     /// the fix-up, where it inserted paragraph returns.
     pub(crate) fn fix_tables_with(&mut self, claims: &[(usize, u64)]) -> Vec<usize> {
-        if self.tables.is_empty() && self.paras.iter().all(|p| p.table.is_none()) {
+        // A story with no tables has no paragraph that points at one (check_tables enforces
+        // this), so checking every paragraph here only made every append quadratic (#1588).
+        if self.tables.is_empty() {
             return Vec::new();
         }
         let mut owner = std::collections::BTreeMap::new();

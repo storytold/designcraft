@@ -493,19 +493,46 @@ impl Story {
 
     /// End the paragraph after every break character that isn't followed by a `\n`.
     pub fn end_paragraphs_at_breaks(&mut self) {
-        let at: Vec<usize> = self
-            .text
-            .char_indices()
-            .filter(|&(i, c)| is_break_char(c) && !self.text[i + c.len_utf8()..].starts_with('\n'))
-            .map(|(i, c)| i + c.len_utf8())
-            .collect();
-        for &pos in at.iter().rev() {
-            let fmt = self.char_format_at(pos).clone();
-            self.insert_with_raw(pos, "\n", fmt);
+        let needs = self.text.char_indices().any(|(i, c)| is_break_char(c) && !self.text[i + c.len_utf8()..].starts_with('\n'));
+        if !needs {
+            return;
         }
-        if !at.is_empty() {
-            self.fix_tables();
+        // Build the text, paragraph formats and runs in one pass. One insertion per break moved
+        // the rest of the story for every break, quadratic in the number of breaks (#1588).
+        let old_runs: Vec<(std::ops::Range<usize>, CharFormat)> = self.runs().map(|(r, f)| (r, f.clone())).collect();
+        let mut text = String::with_capacity(self.text.len() + 1);
+        let mut paras = Vec::with_capacity(self.paras.len() + 1);
+        let mut chars: Vec<CharRun> = Vec::with_capacity(self.chars.len() + 1);
+        paras.push(self.paras.first().cloned().unwrap_or_default());
+        let mut old_para = 0usize;
+        let mut run_i = 0usize;
+        fn push_run(chars: &mut Vec<CharRun>, len: usize, format: &CharFormat) {
+            match chars.last_mut() {
+                Some(last) if last.format == *format => last.len += len,
+                _ => chars.push(CharRun { len, format: format.clone() }),
+            }
         }
+        for (i, c) in self.text.char_indices() {
+            while old_runs.get(run_i).is_some_and(|(r, _)| r.end <= i) {
+                run_i += 1;
+            }
+            let format = old_runs.get(run_i).filter(|(r, _)| r.start <= i).map_or(&*NO_FORMAT, |(_, f)| f);
+            text.push(c);
+            push_run(&mut chars, c.len_utf8(), format);
+            if c == '\n' {
+                old_para += 1;
+                paras.push(self.paras.get(old_para).cloned().unwrap_or_default());
+            } else if is_break_char(c) && !self.text[i + c.len_utf8()..].starts_with('\n') {
+                text.push('\n');
+                push_run(&mut chars, 1, format);
+                paras.push(self.paras.get(old_para).cloned().unwrap_or_default());
+            }
+        }
+        self.text = text;
+        self.paras = paras;
+        self.chars = chars;
+        self.fix_tables();
+        self.rev = self.rev.wrapping_add(1);
     }
 
     /// Delete the byte range (clamped to char boundaries). Merged paragraphs keep the first one's format.
@@ -841,6 +868,23 @@ last");
         assert!(took < std::time::Duration::from_secs(1), "took {took:?}");
         assert_eq!(s.paras.len(), 20_001);
         assert!(s.paras.iter().all(|p| *p == para));
+        s.check().unwrap();
+    }
+
+    /// Many break characters end their paragraphs in one pass, not one quadratic insertion each (#1588).
+    #[test]
+    fn many_breaks_end_paragraphs_at_once() {
+        let para = ParaFormat { style: "Body".into(), ..ParaFormat::default() };
+        let text = format!("a{PAGE_BREAK}").repeat(50_000);
+        let started = std::time::Instant::now();
+        let mut s = Story::with_text(StoryId(1), &text, para.clone());
+        s.end_paragraphs_at_breaks();
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(1), "took {took:?}");
+        assert_eq!(s.paras.len(), 50_001);
+        assert_eq!(s.text.len(), text.len() + 50_000);
+        assert!(s.paras.iter().all(|p| *p == para));
+        assert!(s.text.contains(&format!("{PAGE_BREAK}\n")));
         s.check().unwrap();
     }
 
