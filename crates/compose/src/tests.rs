@@ -8663,5 +8663,15 @@ fn justified_cjk_lines_with_nothing_to_stretch_are_balanced_not_left_hopeless() 
     let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, natural * 0.95 / 3.0, 400.0), justified);
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     let counts: Vec<usize> = all_lines(&cs).iter().map(|l| l.glyphs.iter().filter(|g| g.visible).count()).collect();
-    assert_eq!(counts, [12, 12, 12, 2], "the lines are full, not a lone bracket first");
+    // What fits on a line follows from the measure and the characters' natural advance (all the
+    // characters are full-width), not from numbers copied from one run of the composer. Without the
+    // change the lines held [3, 12, 12, 11]: a lone bracket first, and the paragraph spread over
+    // lines that are not full.
+    let total = text.chars().count();
+    let capacity = (natural * 0.95 / 3.0 / (natural / total as f64)).floor() as usize;
+    let (last, full) = counts.split_last().unwrap();
+    assert!(full.iter().all(|&c| c == capacity), "a line but the last is not full ({capacity} fit): {counts:?}");
+    assert!(*last >= 1 && *last <= capacity, "the last line: {counts:?}");
+    assert_eq!(counts.iter().sum::<usize>(), total, "{counts:?}");
+    assert_eq!(counts.len(), total.div_ceil(capacity), "the paragraph needs more lines than it must: {counts:?}");
 }
