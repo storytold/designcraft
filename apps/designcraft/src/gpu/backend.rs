@@ -214,6 +214,7 @@ pub struct Fallback {
     instance: wgpu::Backends,
     /// `gpu.json`, when the record is persisted.
     path: Option<PathBuf>,
+    expected: Record,
     record: Record,
 }
 
@@ -259,7 +260,7 @@ impl Fallback {
             ),
         }
         let instance = instance_backends(choice.backend, &choice.record.failed);
-        Some(Fallback { backend: choice.backend, switched_from: choice.switched_from, instance, path, record: choice.record })
+        Some(Fallback { backend: choice.backend, switched_from: choice.switched_from, instance, path, expected: previous, record: choice.record })
     }
 
     /// Mark this start just before window creation, before wgpu can load a driver.
@@ -324,12 +325,31 @@ impl Fallback {
         ))
     }
 
-    fn save(&self) {
-        if let Some(p) = &self.path
-            && let Err(e) = write(p, &self.record)
-        {
-            log::warn!("graphics: {}: {e}", p.display());
+    // Serialize the comparison and write. Once another launch has advanced the
+    // record, this launch must also abstain from later adapter and cleanup writes.
+    fn save(&mut self) {
+        let Some(path) = self.path.take() else { return };
+        match self.save_if_current(&path) {
+            Ok(true) => {
+                self.expected = self.record.clone();
+                self.path = Some(path);
+            }
+            Ok(false) => log::info!("graphics: keeping a newer startup record"),
+            Err(e) => log::warn!("graphics: {}: {e}", path.display()),
         }
+    }
+
+    fn save_if_current(&self, path: &Path) -> std::io::Result<bool> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let guard = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("json.lock"))?;
+        guard.try_lock()?;
+        if read(path) != self.expected {
+            return Ok(false);
+        }
+        write(path, &self.record)?;
+        Ok(true)
     }
 }
 
@@ -516,6 +536,20 @@ mod tests {
         // Another process reaches the driver while this one is still connecting to the display.
         let other = record(Some(Backend::Gl), &[Backend::Vulkan]);
         write(&path, &other).expect("record the other launch");
+        pending.finished();
+        assert_eq!(read(&path), other);
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    }
+
+    #[test]
+    fn connecting_to_the_display_cannot_overwrite_a_newer_driver_failure() {
+        let path = temp_path("display-connected");
+        let mut pending = Fallback::prepare_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        let other = record(Some(Backend::Gl), &[Backend::Vulkan]);
+        write(&path, &other).expect("concurrent crash");
+        pending.record_start();
+        assert_eq!(read(&path), other);
+        pending.started_with(Backend::Gl);
         pending.finished();
         assert_eq!(read(&path), other);
         let _ = std::fs::remove_dir_all(path.parent().expect("dir"));

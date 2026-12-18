@@ -400,11 +400,6 @@ impl Startup {
         self.with_fallback(backend::Fallback::record_start);
     }
 
-    #[cfg(target_os = "linux")]
-    pub fn window_created(&self) -> bool {
-        self.ui.get().is_some()
-    }
-
     /// The app is ready to draw its first frame.
     pub fn ready(&self) {
         // Set once, like `created`.

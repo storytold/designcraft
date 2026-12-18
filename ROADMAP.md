@@ -1,5 +1,7 @@
 # DesignCraft roadmap
 
+- **2026-12-19** · Linux retries on X11 if automatic Wayland startup stalls for 10 seconds. Concurrent launches preserve newer graphics recovery records and the Nightly session owner across the retry (#4396).
+
 - **2026-12-16** · Linux uses native Wayland by default on Wayland desktops so the window follows the display scale (#2209, #2145). Set `DESIGNCRAFT_X11=1` for XWayland and separate floating windows.
 - **2026-12-15** · The Table panel has a menu next to each style's New Style button: Edit opens Cell Style Options or Table Style Options (name, Based On, fill, insets, vertical justification, paragraph style and stroke for a cell style; the cell style of each region and the border for a table style), Duplicate copies the style, and Delete asks what the cells or tables using it take (default `[None]` or `[Basic Table]`). The built-in styles have neither options nor a delete (#4098).
 - **2026-12-15** · Text Wrap › Contour Options › Type offers Image Path: text follows a path saved in a placed PSD, JPEG or TIFF image, its clipping path unless the Path menu picks another (`object.textWrap {contour: "photoshopPath", contourPath}`; IDML `ContourPathName` is read and written). An image with no saved paths, no path of the chosen name, or paths that can't be read wraps around the frame, and the Text Wrap panel and the command's `warnings` say why. A linked image's paths are read once its file is loaded.

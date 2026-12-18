@@ -21,6 +21,8 @@ mod build_channel;
 mod build_flavor;
 mod clipboard_image;
 mod control_server;
+#[cfg(target_os = "linux")]
+mod display_retry;
 mod gpu;
 mod gpu_limits;
 mod launch_profile;
@@ -555,16 +557,6 @@ fn main() -> std::process::ExitCode {
     );
     let instance_backends = fallback.as_ref().map(gpu::backend::Fallback::backends);
     let startup = std::sync::Arc::new(gpu::Startup::new(fallback, skip.clone()));
-    // On Linux the display may fail before winit has an event loop. The window
-    // builder runs after that connection succeeds and before wgpu loads a driver.
-    #[cfg(target_os = "linux")]
-    {
-        let pending = startup.clone();
-        options.window_builder = Some(Box::new(move |builder| {
-            pending.record_start();
-            builder
-        }));
-    }
     #[cfg(not(target_os = "linux"))]
     startup.record_start();
     // The adapter: the GPU that drives the (primary) display unless `WGPU_POWER_PREF` chooses a
@@ -625,6 +617,31 @@ fn main() -> std::process::ExitCode {
     // Whether the previous Nightly session's notice reaches a window: always when one is shown,
     // and the same answer for the exit paths below.
     let unclean_notice_shown = launch.unclean;
+    #[cfg(target_os = "linux")]
+    let connection = {
+        let watch = if display == designcraft_ui_egui::windowing::DisplayChoice::WaylandThenX11 {
+            match display_retry::watch(exit_session.clone()) {
+                Ok(watch) => Some(watch),
+                Err(error) => {
+                    log::warn!("Cannot monitor Wayland initialization ({error}), retrying with X11");
+                    display_retry::restart(&exit_session);
+                }
+            }
+        } else {
+            None
+        };
+        let connected = watch.clone();
+        let pending = startup.clone();
+        // winit has connected, and wgpu has yet to load a driver.
+        options.window_builder = Some(Box::new(move |builder| {
+            if let Some(signal) = &connected {
+                let _ = signal.send(());
+            }
+            pending.record_start();
+            builder
+        }));
+        watch
+    };
     // A panic that ends the window (egui-wgpu's own) is caught here: never a crash.
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         eframe::run_native(
@@ -746,23 +763,15 @@ fn main() -> std::process::ExitCode {
     // Documents that arrived after the last frame, for a start again to open too.
     #[cfg(target_os = "macos")]
     startup.opening(apple_events.queued());
-    // Normally `on_exit` already finished it; a graphics failure or a start without a window
-    // reaches this path instead, and the second call does nothing.
     #[cfg(target_os = "linux")]
-    if display == designcraft_ui_egui::windowing::DisplayChoice::WaylandThenX11
-        && !startup.window_created()
+    if let Some(signal) = connection
+        && signal.send(()).is_ok()
         && let Ok(Err(eframe::Error::WinitEventLoop(winit::error::EventLoopError::Os(error)))) = &run
     {
-        // winit allows only one event loop per process, even if creation failed.
-        // exec keeps the arguments and PID. The explicit X11 choice prevents a loop.
-        use std::os::unix::process::CommandExt as _;
         log::warn!("Wayland event loop failed ({error}), retrying with X11");
-        nightly_session::finish_once(&exit_session, false);
-        log::logger().flush();
-        let failure = std::env::current_exe()
-            .map_or_else(|e| e, |exe| std::process::Command::new(exe).args(std::env::args_os().skip(1)).env("DESIGNCRAFT_X11", "1").exec());
-        log::error!("Could not restart with X11: {failure}");
+        display_retry::restart(&exit_session);
     }
+    // Normally on_exit already finished the session.
     nightly_session::finish_once(&exit_session, unclean_notice_shown);
     match gpu::finish(run, &startup) {
         Ok(()) => std::process::ExitCode::SUCCESS,
