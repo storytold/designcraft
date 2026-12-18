@@ -143,9 +143,18 @@ fn framework_opacity(app: &DesignApp) -> Value {
 
 /// `ui.set`'s interface theme params, for the suite or (`scope: "app"`) DesignCraft alone; the first refusal is the
 /// reply.
+/// `ui.set`'s result so far, with the next part's: every failing part's error is kept.
+fn both(r: Result<Value, String>, next: Result<Value, String>) -> Result<Value, String> {
+    match (r, next) {
+        (Err(a), Err(b)) => Err(format!("{a}; {b}")),
+        (Err(e), Ok(_)) | (Ok(_), Err(e)) => Err(e),
+        (Ok(_), Ok(v)) => Ok(v),
+    }
+}
+
 fn set_theme(app: &mut DesignApp, p: &Value) -> Result<(), String> {
     let scope = p.get("scope").cloned().unwrap_or(Value::Null);
-    let mut result = Ok(());
+    let mut result = Ok(Value::Null);
     for (key, command, param) in [
         ("theme", "window.theme", "theme"),
         ("appearanceMode", "window.appearanceMode", "mode"),
@@ -157,13 +166,9 @@ fn set_theme(app: &mut DesignApp, p: &Value) -> Result<(), String> {
         if !scope.is_null() {
             params["scope"] = scope.clone();
         }
-        if let Err(e) = app.run(command, params)
-            && result.is_ok()
-        {
-            result = Err(e);
-        }
+        result = both(result, app.run(command, params));
     }
-    result
+    result.map(drop)
 }
 
 pub fn inspect(app: &DesignApp, ctx: &egui::Context) -> Value {
@@ -443,11 +448,15 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
         "ui.set" => {
             let mut r = Ok(Value::Null);
             if let Some(b) = s("brightness") {
-                r = app.run("window.brightness", json!({"brightness": b}));
+                let mut params = json!({"brightness": b});
+                if let Some(scope) = p.get("scope") {
+                    params["scope"] = scope.clone();
+                }
+                r = both(r, app.run("window.brightness", params));
             }
-            r = r.and(set_theme(app, p).map(|()| Value::Null));
+            r = both(r, set_theme(app, p).map(|()| Value::Null));
             if let Some(pn) = s("panel") {
-                r = app.run("window.panel", json!({"panel": pn}));
+                r = both(r, app.run("window.panel", json!({"panel": pn})));
             }
             if let Some(st) = s("status") {
                 app.ui.status = st.to_string();
@@ -472,30 +481,30 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                         _ => app.ui.text_threads,
                     };
                     if cur != want {
-                        r = app.run(flag, json!({}));
+                        r = both(r, app.run(flag, json!({})));
                     }
                 }
             }
             if let Some(m) = s("screenMode") {
-                r = app.run("view.screenMode", json!({"mode": m}));
+                r = both(r, app.run("view.screenMode", json!({"mode": m})));
             }
             if let Some(z) = p.get("zoom").and_then(Value::as_f64) {
-                r = app.run("view.zoom", json!({"zoom": z}));
+                r = both(r, app.run("view.zoom", json!({"zoom": z})));
             }
             if let Some(pg) = p.get("page").and_then(Value::as_u64) {
                 crate::canvas::go_to_page(app, (pg as usize).saturating_sub(1));
             }
             if let Some(f) = s("fit") {
-                r = app.run(if f == "page" { "view.fitPage" } else { "view.fitSpread" }, json!({}));
+                r = both(r, app.run(if f == "page" { "view.fitPage" } else { "view.fitSpread" }, json!({})));
             }
             if let Some(v) = p.get("controlBar").and_then(Value::as_bool) {
                 app.ui.control_bar = v;
             }
             if p.get("closePanel").is_some() {
-                r = crate::panel_docking::close_visible(app).map(|_| Value::Null);
+                r = both(r, crate::panel_docking::close_visible(app).map(|_| Value::Null));
             }
             if let Some(v) = p.get("dockExpanded").and_then(Value::as_bool) {
-                r = crate::panel_docking::set_iconic(app, !v);
+                r = both(r, crate::panel_docking::set_iconic(app, !v));
             }
             wrap(r)
         }

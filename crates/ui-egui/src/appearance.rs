@@ -627,6 +627,32 @@ impl Appearance {
         self.sync(record, self.system)
     }
 
+    /// `window.brightness`: an old level's theme and mode for the suite or for DesignCraft alone. Contrast is always
+    /// the suite's: for DesignCraft alone it is written only when the level needs another one than shows.
+    pub fn pick_level(&mut self, level: Brightness, scope: Scope, record: &mut ThemeRecord) {
+        let mut change = level_pick(level);
+        if scope == Scope::App {
+            let own = record.app_theme.get_or_insert_with(AppThemeRecord::default);
+            if let Some(id) = change.theme_light.take() {
+                own.light = Some(id.as_str().to_owned());
+            }
+            if let Some(id) = change.theme_dark.take() {
+                own.dark = Some(id.as_str().to_owned());
+            }
+            if let Some(mode) = change.mode.take() {
+                own.mode = choice_name(&Some(mode));
+            }
+            if (change.contrast == Some(ContrastChoice::High)) == (self.look.contrast == Contrast::High) {
+                change.contrast = None;
+            }
+            if change.is_empty() {
+                self.show_own_change(record);
+                return;
+            }
+        }
+        self.pick(change, record);
+    }
+
     /// The selection shown now, DesignCraft's own choice laid over the suite's (`None` before the first sync).
     pub fn selection(&self) -> Option<&Selection> {
         self.resolved_for.as_ref().map(|(sel, _)| sel)
@@ -815,10 +841,11 @@ pub enum Scope {
 }
 
 impl Scope {
-    /// The `scope` parameter: `suite` (the default) or `app`.
-    pub fn parse(params: &Value) -> Result<Scope, String> {
+    /// The `scope` parameter: `suite` or `app`, else `default`.
+    pub fn parse(params: &Value, default: Scope) -> Result<Scope, String> {
         match params.get("scope").and_then(Value::as_str) {
-            None | Some("suite") => Ok(Scope::Suite),
+            None => Ok(default),
+            Some("suite") => Ok(Scope::Suite),
             Some("app") => Ok(Scope::App),
             Some(other) => Err(format!("unknown scope `{other}`: use suite or app")),
         }
@@ -1003,6 +1030,18 @@ mod tests {
         assert_eq!(app.appearance.look().theme, suite_look.theme, "the suite's choice shows again");
         assert_eq!(app.appearance.look().tokens, suite_look.tokens);
         assert_eq!(app.run("window.appearance", json!({})).expect("a report")["applies"], "suite");
+    }
+
+    #[test]
+    fn a_pick_without_scope_goes_to_designcrafts_own_choice_while_it_is_on() {
+        let mut app = app();
+        app.run("window.theme", json!({"theme": "craft.graphite", "scope": "app"})).expect("DesignCraft's own pick");
+        let suite = app.appearance.client().accepted().suite.clone();
+        let own_look = app.appearance.look().clone();
+
+        app.run("window.theme", json!({"theme": PRO})).expect("a pick without scope");
+        assert_ne!(app.appearance.look().theme, own_look.theme, "DesignCraft shows the pick");
+        assert_eq!(app.appearance.client().accepted().suite, suite, "the suite keeps its choice");
     }
 
     #[test]

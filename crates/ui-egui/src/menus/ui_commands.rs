@@ -512,15 +512,15 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "window.brightness",
         "Interface Brightness Level",
         None,
-        "{brightness: dark|mediumDark|mediumLight|light|highContrast} — the earlier interface levels: each picks its suite theme, mode and contrast",
+        "{brightness: dark|mediumDark|mediumLight|light|highContrast, scope?: suite|app (default as window.theme)} — the earlier interface levels: each picks its theme and mode, and the suite's contrast",
     ),
     (
         "window.theme",
         "Interface Color Theme",
         None,
-        "{theme: id|null, slot?: light|dark|both (default: both for a theme with both variants, else its own), scope?: suite|app (default suite)} — picks a theme from window.appearance's themes, for every Craft app or for DesignCraft alone; {theme: null, scope: \"app\"} turns DesignCraft's own choice off",
+        "{theme: id|null, slot?: light|dark|both (default: both for a theme with both variants, else its own), scope?: suite|app (default: app while DesignCraft has its own choice, else suite)} — picks a theme from window.appearance's themes, for every Craft app or for DesignCraft alone; {theme: null, scope: \"app\"} turns DesignCraft's own choice off",
     ),
-    ("window.appearanceMode", "Interface Mode", None, "{mode: light|dark|system, scope?: suite|app (default suite)}"),
+    ("window.appearanceMode", "Interface Mode", None, "{mode: light|dark|system, scope?: suite|app (default as window.theme)}"),
     ("window.contrast", "Interface Contrast", None, "{contrast: standard|high|system} — for every Craft app (no app scope)"),
     ("window.motion", "Interface Motion", None, "{motion: full|reduced|system} — for every Craft app"),
     (

@@ -1483,18 +1483,20 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.ui.workspace = name.to_string();
             Ok(Value::Null)
         }
-        // The old interface levels: each picks its suite theme, mode and contrast, for every Craft app.
+        // The old interface levels: each picks its suite theme, mode and contrast.
         "window.brightness" => {
             let given = p.get("brightness").and_then(Value::as_str);
-            match given.and_then(crate::theme::Brightness::parse) {
-                Some(b) => {
-                    app.appearance.pick(crate::appearance::level_pick(b), &mut app.ui.theme);
+            let scope = crate::appearance::Scope::parse(p, theme_scope(app));
+            match (given.and_then(crate::theme::Brightness::parse), scope) {
+                (_, Err(e)) => Err(format!("window.brightness: {e}")),
+                (Some(b), Ok(scope)) => {
+                    app.appearance.pick_level(b, scope, &mut app.ui.theme);
                     // Until the next frame shows the pick, the swatches and menu checks read the level picked.
                     app.ui.brightness = b;
                     app.restyle = true;
                     Ok(Value::Null)
                 }
-                None => Err(format!(
+                (None, Ok(_)) => Err(format!(
                     "window.brightness: unknown brightness {}: use dark, mediumDark, mediumLight, light or highContrast",
                     given.map_or_else(|| "(none given)".to_owned(), |b| format!("`{b}`"))
                 )),
@@ -1503,7 +1505,10 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         // The interface theme: each takes effect at once and is saved, as an OK in Preferences is.
         "window.theme" | "window.appearanceMode" | "window.contrast" | "window.motion" | "window.appearanceApplyMine" => {
             let given = |key: &str| -> Result<&str, String> { p.get(key).and_then(Value::as_str).ok_or_else(|| format!("`{key}` is needed")) };
-            let ran = crate::appearance::Scope::parse(p).and_then(|scope| {
+            // Theme and mode go where DesignCraft's choice is: its own while that is on. Contrast and motion are the
+            // suite's.
+            let default = if matches!(id, "window.theme" | "window.appearanceMode") { theme_scope(app) } else { crate::appearance::Scope::Suite };
+            let ran = crate::appearance::Scope::parse(p, default).and_then(|scope| {
                 let (look, record) = (&mut app.appearance, &mut app.ui.theme);
                 match id {
                     "window.theme" => match p.get("theme") {
@@ -1566,4 +1571,10 @@ fn set_screen_mode(app: &mut DesignApp, mode: ScreenMode) {
         app.pending_window_commands.push(egui::ViewportCommand::Fullscreen(entering));
     }
     app.ui.screen_mode = mode;
+}
+
+/// The scope a theme, mode or level pick without `scope` goes to: DesignCraft's own choice while "Use a different
+/// theme in DesignCraft" is on, else the suite's.
+fn theme_scope(app: &DesignApp) -> crate::appearance::Scope {
+    if app.appearance.own_on(&app.ui.theme) { crate::appearance::Scope::App } else { crate::appearance::Scope::Suite }
 }
