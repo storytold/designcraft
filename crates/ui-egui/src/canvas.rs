@@ -21,6 +21,7 @@ mod guides;
 pub(crate) mod hidden_marks;
 mod ime;
 mod input;
+pub(crate) mod marks;
 mod page_decor;
 mod place_cursor;
 mod render;
@@ -162,7 +163,7 @@ fn draw_guide_drag(app: &DesignApp, painter: &egui::Painter, xf: &Xf, g: &GuideD
     // What caught it, as for a moved object.
     for mark in spot.iter().flat_map(|s| &s.marks) {
         if let Overlay::Guide { a, b } = mark {
-            painter.line_segment([xf.to_screen(*a), xf.to_screen(*b)], Stroke::new(1.0, t.smart_guide));
+            painter.line_segment([xf.to_screen(*a), xf.to_screen(*b)], Stroke::new(1.0, marks::SMART_GUIDE));
         }
     }
     // A new guide from the rulers with the Page tool is a liquid guide: dashed.
@@ -366,7 +367,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     crate::separations::paint(app, ui.ctx(), &painter, &xf, &layout, screen);
     let hair = 1.0 / ui.ctx().pixels_per_point();
     for slot in &in_sight {
-        painter.rect_stroke(xf.rect(slot.bounds), 0.0, Stroke::new(hair, page_decor::PAGE_EDGE), StrokeKind::Outside);
+        painter.rect_stroke(xf.rect(slot.bounds), 0.0, Stroke::new(hair, marks::PAGE_EDGE), StrokeKind::Outside);
         if let Some(spread) = doc.spread(slot.spread) {
             page_decor::draw_spine(&painter, &xf, slot, spread);
         }
@@ -387,7 +388,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             draw_hidden_characters(app, &painter, &xf, &doc, &layout);
         }
         if app.ui.flattener_highlight != crate::state::FlattenerHighlight::None {
-            draw_flattener_preview(app, &painter, &xf, &doc, &layout, &t);
+            draw_flattener_preview(app, &painter, &xf, &doc, &layout);
         }
         if app.ui.dynamic_spelling && !preview {
             draw_dynamic_spelling(app, ui.ctx(), &painter, &xf, &doc, &layout);
@@ -431,9 +432,9 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         let c = pointer_cursor(app, ui, &xf, p);
         let icon = crate::cursors::show(ui.ctx(), &mut app.cursors, c, p);
         ui.ctx().set_cursor_icon(icon);
-        draw_cursor_badge(&painter, p, c, &t);
+        draw_cursor_badge(&painter, p, c);
         if c == Cursor::LoadedGraphic {
-            draw_loaded_thumbnail(app, &painter, p, &t);
+            draw_loaded_thumbnail(app, &painter, p);
         }
     }
     // A second viewport has no panels, dialogs or Quick Apply after its canvas: observe here,
@@ -491,7 +492,7 @@ const LOADED_THUMB: f32 = 128.0;
 
 /// The loaded place cursor's thumbnail, as InDesign shows it: the graphic, at most 128 pt on its
 /// longer side, hanging from the pointer, with an image badge in its corner.
-fn draw_loaded_thumbnail(app: &DesignApp, painter: &egui::Painter, p: Pos2, t: &Tokens) {
+fn draw_loaded_thumbnail(app: &DesignApp, painter: &egui::Painter, p: Pos2) {
     let (Some(l), Ok(st)) = (app.session.loaded.as_ref(), app.session.doc()) else { return };
     let (w, h) = (l.size.0 as f32, l.size.1 as f32);
     if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
@@ -503,11 +504,11 @@ fn draw_loaded_thumbnail(app: &DesignApp, painter: &egui::Painter, p: Pos2, t: &
         painter.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::from_white_alpha(225));
     } else {
         // Not drawable here (an unreadable file): its frame only.
-        painter.rect_stroke(r, 0.0, Stroke::new(1.0, t.measure_text), StrokeKind::Inside);
+        painter.rect_stroke(r, 0.0, Stroke::new(1.0, marks::MEASURE_TEXT), StrokeKind::Inside);
     }
     let badge = Rect::from_min_size(r.min + vec2(6.0, 6.0), vec2(16.0, 12.0));
-    painter.rect_filled(badge, 2.0, t.measure_bg);
-    let ink = Stroke::new(1.2, t.measure_text);
+    painter.rect_filled(badge, 2.0, marks::MEASURE_BG);
+    let ink = Stroke::new(1.2, marks::MEASURE_TEXT);
     let inner = badge.shrink2(vec2(3.0, 2.5));
     painter.rect_stroke(inner, 0.5, ink, StrokeKind::Middle);
     painter.add(egui::Shape::line(

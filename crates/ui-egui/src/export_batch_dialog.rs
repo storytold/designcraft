@@ -792,7 +792,6 @@ mod tests {
 #[cfg(test)]
 mod ui223_export_batch_workflow_tests {
     use super::*;
-    use crate::theme::Tokens;
     use egui::{Event, Key, Modifiers, PointerButton};
     use egui_kittest::{Harness, kittest::Queryable};
 
@@ -819,7 +818,7 @@ mod ui223_export_batch_workflow_tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }

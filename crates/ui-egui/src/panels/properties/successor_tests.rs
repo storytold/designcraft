@@ -69,7 +69,7 @@ fn links_harness(app: DesignApp, width: f32) -> Harness<'static, DesignApp> {
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), "");
-                crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }
@@ -108,7 +108,7 @@ fn stroke_panel_shows_the_text_stroke_options_while_text_is_selected() {
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), "");
-                crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }
@@ -135,7 +135,7 @@ fn text_stroke_panel_keeps_the_weight_in_range() {
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), "");
-                crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }
@@ -166,7 +166,7 @@ fn properties_text_stroke_weight_keeps_the_character_range() {
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), "");
-                crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }

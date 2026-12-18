@@ -369,7 +369,7 @@ Use `execute` with `object.fit` to fit a selected graphic frame (or pass `ids`):
 | `type_text` | Type at the text insertion point (or into the focused dialog field in the app) |
 | `ime` | Input method events at the Type tool's caret: `preedit` (marked text in place, `active` = converting clause in characters), `commit` (typed as one step) |
 | `click` / `drag` | Real pointer input at screen points (connected only) |
-| `menu_list`, `ui_inspect`, `ui_set` | Menu tree, UI state, change UI state (connected only) |
+| `menu_list`, `ui_inspect`, `ui_set` | Menu tree, UI state, change UI state (connected only). `ui_set` sets the interface theme with `theme`, `appearanceMode`, `contrast`, `motion` (`scope: "suite"` or `"app"`; without it, theme and mode go to DesignCraft's own choice while it has one, else to the suite; see the control protocol's Interface theme), `ui_inspect` → `appearance` reports it |
 | `dialog_set` / `dialog_confirm` / `dialog_cancel` | Fill in and close the open dialog (connected only) |
 
 Tool failures come back as results with `isError: true` and a message the model can act on; protocol errors use

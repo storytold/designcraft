@@ -40,6 +40,8 @@ impl UiState {
             }
         }
         let mut ui: UiState = serde_json::from_value(saved)?;
+        // Earlier versions kept only `brightness`; read it into the theme fields once.
+        ui.theme.migrate(ui.brightness);
         ui.story_editor_style_width = crate::story_editor::style_column_width(ui.story_editor_style_width);
         clear_stale_open_panels(&mut ui);
         let saved_preset = saved_preset.unwrap_or_else(|| crate::PdfExportSettings::default().preset);

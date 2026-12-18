@@ -431,7 +431,7 @@ pub fn swatch_picker(
             crate::widgets::paint_chip(
                 ui.painter(),
                 egui::Rect::from_min_size(r.min, vec2(18.0, 18.0)),
-                if cur.is_empty() { Some(egui::Color32::GRAY) } else { c },
+                if cur.is_empty() { Some(crate::theme::Tokens::get(ui.ctx()).text_disabled) } else { c },
                 g,
             );
             crate::icons::paint(

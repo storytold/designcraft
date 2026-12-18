@@ -289,7 +289,12 @@ impl FlattenerHighlight {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
+    /// The old interface level nearest to what shows: earlier versions read it, the level swatches and menu checks
+    /// show it. [`Self::theme`] is the choice.
     pub brightness: theme::Brightness,
+    /// The theme choice DesignCraft keeps (`themeLight`, `themeDark`, `appearanceMode`, `contrast`, `motion`, …).
+    #[serde(flatten)]
+    pub theme: crate::appearance::ThemeRecord,
     pub screen_mode: ScreenMode,
     /// The screen mode leaving Presentation returns to: the one it was entered from.
     pub presentation_return: ScreenMode,
@@ -543,6 +548,7 @@ impl Default for UiState {
     fn default() -> Self {
         UiState {
             brightness: theme::Brightness::MediumDark,
+            theme: Default::default(),
             screen_mode: ScreenMode::Normal,
             presentation_return: ScreenMode::Normal,
             presentation_view: None,

@@ -16,7 +16,7 @@ pub(super) fn draw_text_selection(
 ) {
     let cs = app.session.cache.get(doc, ts.story, None);
     let range = ts.range();
-    let tint = Color32::from_rgba_unmultiplied(80, 140, 255, 110);
+    let tint = super::marks::TEXT_SELECTION;
     // Selected table cells: tint every selected cell.
     if let Some(sel) = cells.filter(|c| c.story == ts.story) {
         let selected = doc.story(sel.story).and_then(|s| s.tables.get(&sel.table)).map(|t| t.selected_owners(sel.range)).unwrap_or_default();
@@ -31,7 +31,7 @@ pub(super) fn draw_text_selection(
                         xf.to_screen(m * Point::new(c.rect.x1, c.rect.y1)),
                         xf.to_screen(m * Point::new(c.rect.x0, c.rect.y1)),
                     ];
-                    painter.add(egui::Shape::convex_polygon(q.to_vec(), Color32::from_rgba_unmultiplied(80, 140, 255, 90), Stroke::NONE));
+                    painter.add(egui::Shape::convex_polygon(q.to_vec(), super::marks::CELL_SELECTION, Stroke::NONE));
                 }
             }
         }
@@ -146,7 +146,7 @@ fn draw_cell_selection(
             let Some((s, e, past)) = line_highlight_span(l, &range) else { continue };
             for q in compose::highlight_quads(l, s, e, past) {
                 let poly = q.map(|p| xf.to_screen(m * p));
-                painter.add(egui::Shape::convex_polygon(poly.to_vec(), Color32::from_rgba_unmultiplied(80, 140, 255, 110), Stroke::NONE));
+                painter.add(egui::Shape::convex_polygon(poly.to_vec(), super::marks::TEXT_SELECTION, Stroke::NONE));
             }
         }
     }
@@ -258,7 +258,7 @@ fn draw_inverse_highlight(
             for (m, quads) in runs {
                 for q in quads {
                     let poly = q.map(|p| to_screen(*m, p));
-                    painter.add(egui::Shape::convex_polygon(poly.to_vec(), PLAIN_HIGHLIGHT, Stroke::NONE));
+                    painter.add(egui::Shape::convex_polygon(poly.to_vec(), super::marks::PLAIN_HIGHLIGHT, Stroke::NONE));
                 }
             }
         }
@@ -338,9 +338,6 @@ fn draw_inverse_highlight(
 pub(super) fn inverse_selection_texture_id(app: &DesignApp) -> egui::Id {
     egui::Id::unique(("inverse_sel_tex", app.pane))
 }
-
-/// The highlight where the inverse of what lies under it isn't at hand.
-pub(super) const PLAIN_HIGHLIGHT: Color32 = Color32::from_rgba_premultiplied(35, 60, 110, 110);
 
 /// Premultiplied RGBA: the inverse of `under` (composited over `back` where it is transparent),
 /// shown as far as `mask` (premultiplied white) covers each pixel.
@@ -489,7 +486,7 @@ pub(super) fn draw_dynamic_spelling(app: &DesignApp, ctx: &egui::Context, painte
             continue;
         }
         let cs = app.session.cache.get(doc, story.id, None);
-        let red = Stroke::new(1.0, Color32::from_rgb(230, 30, 30));
+        let red = Stroke::new(1.0, super::marks::MISSPELLING);
         for ft in &cs.frames {
             let (Some((a, _)), Some(it)) = (item_canvas_xf(doc, layout, ft.frame), doc.item(ft.frame)) else { continue };
             let m = a * doc.text_xf(it);
