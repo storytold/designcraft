@@ -180,7 +180,7 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         for src in sources {
             let id = d.alloc();
             let name = name.clone().unwrap_or_else(|| dest_label(d, &dest));
-            d.hyperlinks.push(Hyperlink { id, name, source: src, dest: dest.clone() });
+            d.hyperlinks.push(Hyperlink { id, name, source: src, dest: dest.clone(), visible: false });
             ids.push(id);
         }
         Ok(json!({"ids": ids}))
@@ -204,6 +204,11 @@ mod panel_tests {
         let l = s.execute("hyperlink.list", &json!({})).unwrap();
         assert_eq!(l[0]["name"], "Site");
         assert!(l[0].to_string().contains("b.example"));
+        // A link made here is invisible. One saved before the field existed stays as it was exported.
+        assert!(!s.doc().unwrap().doc.hyperlinks[0].visible);
+        let mut old = l[0].clone();
+        old.as_object_mut().unwrap().remove("visible");
+        assert!(serde_json::from_value::<designcraft_doc::Hyperlink>(old).unwrap().visible);
         s.execute("edit.deselectAll", &json!({})).unwrap();
         s.execute("hyperlink.goToSource", &json!({"id": h})).unwrap();
         let t = s.doc().unwrap().selection.text.unwrap();

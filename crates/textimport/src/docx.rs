@@ -443,11 +443,19 @@ fn word_text(c: char) -> char {
     }
 }
 
+/// What the document was read from: it names the file in the warnings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    Word,
+    Markdown,
+}
+
 struct ImportContext<'a> {
     doc: &'a craft_wordmodel::Document,
     names: &'a HashMap<String, String>,
     default_para: String,
     warned_objects: bool,
+    source: Source,
     notes_done: HashSet<u32>,
     note_bytes: usize,
     warnings: Vec<String>,
@@ -604,7 +612,10 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
                     other => {
                         let text = other.plain_text();
                         if text.is_empty() {
-                            ctx.warned_objects = true;
+                            // Bookmarks and other zero-width markers lose nothing.
+                            if !other.is_marker() {
+                                ctx.warned_objects = true;
+                            }
                         } else {
                             st.insert_with(st.len(), text, last_format.clone().unwrap_or_default());
                         }
@@ -648,6 +659,15 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
     }
 }
 
+/// Whether a paragraph in `blocks` (or in a table nested in them) holds an object that has no text
+/// and is not a zero-width marker.
+fn blocks_lose_objects(blocks: &[std::sync::Arc<Block>]) -> bool {
+    blocks.iter().any(|b| match b.as_ref() {
+        Block::Para(p) => p.objects.iter().any(|o| !o.is_marker() && o.plain_text().is_empty()),
+        Block::Table(t) => t.rows.iter().any(|r| r.cells.iter().any(|c| blocks_lose_objects(&c.blocks))),
+    })
+}
+
 fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], st: &mut Story) {
     let mut first = st.is_empty();
     // Whether the last paragraph added no text. In a footnote an empty paragraph still gets its
@@ -665,6 +685,10 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
                 was_empty = st.len() == before;
             }
             Block::Table(table) => {
+                // A cell's pictures and other objects have no text: they are lost like the body's.
+                if table.rows.iter().any(|r| r.cells.iter().any(|c| blocks_lose_objects(&c.blocks))) {
+                    ctx.warned_objects = true;
+                }
                 let rows: Vec<Vec<String>> = table.rows.iter().map(|r| r.cells.iter().map(|c| plain_blocks(&c.blocks)).collect()).collect();
                 if !rows.is_empty() {
                     let id = st.tables.keys().next_back().copied().unwrap_or(0).saturating_add(1);
@@ -694,16 +718,28 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
 }
 
 pub fn import_doc(bytes: &[u8]) -> Result<Imported, ImportError> {
-    let doc = craft_doc_binary::read(bytes).map_err(|e| match e {
+    import_doc_with_limits(bytes, craft_doc_binary::Limits::default())
+}
+
+fn import_doc_with_limits(bytes: &[u8], limits: craft_doc_binary::Limits) -> Result<Imported, ImportError> {
+    let doc = craft_doc_binary::read_with_limits(bytes, None, limits).map_err(|e| match e {
         craft_doc_binary::DocbinError::PasswordRequired
         | craft_doc_binary::DocbinError::WrongPassword
         | craft_doc_binary::DocbinError::Encryption(_) => ImportError::Unsupported(e.to_string()),
+        craft_doc_binary::DocbinError::Limit(detail) => ImportError::TooLarge(detail),
         _ => ImportError::Corrupt(e.to_string()),
     })?;
     Ok(import_document(&doc))
 }
 
-fn import_document(doc: &craft_wordmodel::Document) -> Imported {
+/// A craft-wordmodel document (read from Word, or from Markdown by craft-markdown) as a story with
+/// its styles.
+pub(crate) fn import_document(doc: &craft_wordmodel::Document) -> Imported {
+    import_document_from(doc, Source::Word)
+}
+
+/// [`import_document`] for a document read from `source`.
+pub(crate) fn import_document_from(doc: &craft_wordmodel::Document, source: Source) -> Imported {
     let (mut para_styles, mut char_styles, names) = style_records(&doc.styles);
     let builtin_styles = craft_wordmodel::styles::StyleSheet::builtin();
     let is_default_stylesheet = doc.styles.as_ref() == &builtin_styles;
@@ -732,6 +768,7 @@ fn import_document(doc: &craft_wordmodel::Document) -> Imported {
         names: &names,
         default_para,
         warned_objects: false,
+        source,
         notes_done: HashSet::new(),
         note_bytes: 0,
         warnings: Vec::new(),
@@ -743,7 +780,11 @@ fn import_document(doc: &craft_wordmodel::Document) -> Imported {
     append_blocks(&mut ctx, &doc.body, &mut story);
     story.end_paragraphs_at_breaks();
     if ctx.warned_objects {
-        add_warning(&mut ctx.warnings, "Images, drawings and endnotes in the Word file were not imported (place them separately).".into());
+        let message = match ctx.source {
+            Source::Word => "Images, drawings and endnotes in the Word file were not imported (place them separately).",
+            Source::Markdown => "Embedded images in the Markdown file were not imported (place them separately).",
+        };
+        add_warning(&mut ctx.warnings, message.into());
     }
     // Styles used in the body and in its footnotes, and on the footnotes' number marks.
     let stories = || std::iter::once(&story).chain(story.notes.iter().map(|n| &n.text));
@@ -766,7 +807,8 @@ fn import_document(doc: &craft_wordmodel::Document) -> Imported {
     };
     keep(&mut para_styles, &used_p);
     keep(&mut char_styles, &used_c);
-    Imported { story, para_styles, char_styles, warnings: ctx.warnings }
+    let default_para = (ctx.default_para != BASIC_PARAGRAPH).then(|| ctx.default_para.clone());
+    Imported { story, para_styles, char_styles, default_para, warnings: ctx.warnings }
 }
 
 fn add_warning(warnings: &mut Vec<String>, message: String) {

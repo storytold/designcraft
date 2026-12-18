@@ -6,7 +6,7 @@ use designcraft_doc::{Content, Document, GuideSel, Item, SpreadRef};
 use designcraft_engine::doc::Selection;
 use designcraft_engine::{ImeMutation, ImeTextContext};
 use designcraft_geom::{Affine, Point, Rect as DRect, Vec2 as DVec2};
-use designcraft_tools::{CanvasLayout, Cursor, Mods, Overlay, PointerEvent, PointerKind, SpreadSlot, ToolKey};
+use designcraft_tools::{CanvasLayout, Cursor, Mods, Overlay, OverlayRole, PointerEvent, PointerKind, SpreadSlot, ToolKey};
 use egui::ime_context::{CommittedText, ImeMutationStamp, ImeObservation, ImeTarget};
 use egui::output::IMESurroundingText;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
@@ -18,6 +18,7 @@ mod caret;
 mod column_guides;
 mod frames;
 mod guides;
+pub(crate) mod hidden_marks;
 mod ime;
 mod input;
 mod page_decor;
@@ -25,6 +26,7 @@ mod place_cursor;
 mod render;
 mod rulers;
 mod scroll;
+mod swatch_drop;
 mod text_overlay;
 mod tool_overlays;
 mod view;
@@ -63,7 +65,7 @@ use scroll::{mods, navigation_space, scrollbars, spring_zoom_mode};
 pub use text_overlay::selected_text;
 use text_overlay::{draw_dynamic_spelling, draw_hidden_characters};
 #[cfg(test)]
-use text_overlay::{draw_text_selection, frame_hidden_marks, hidden_marks};
+use text_overlay::{draw_text_selection, hidden_character_marks};
 use tool_overlays::draw_tool_overlays;
 pub(crate) use view::page_in_view;
 use view::present_fit;
@@ -320,6 +322,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             fit(app, rect, "spread");
         }
         handle_input(app, ui, &resp, rect);
+        swatch_drop::take(app, ui, rect, screen);
         view::follow_caret(app, ui.ctx(), rect);
     }
     if bars {
@@ -383,8 +386,8 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         if app.ui.hidden_characters {
             draw_hidden_characters(app, &painter, &xf, &doc, &layout);
         }
-        if app.ui.flattener_preview {
-            draw_flattener_preview(&painter, &xf, &doc, &layout);
+        if app.ui.flattener_highlight != crate::state::FlattenerHighlight::None {
+            draw_flattener_preview(app, &painter, &xf, &doc, &layout, &t);
         }
         if app.ui.dynamic_spelling && !preview {
             draw_dynamic_spelling(app, ui.ctx(), &painter, &xf, &doc, &layout);

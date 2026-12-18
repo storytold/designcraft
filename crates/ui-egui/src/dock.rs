@@ -20,6 +20,7 @@ pub const ICON_PANELS: &[(&str, &str, &str)] = &[
     ("character", "Character", "panel-character"),
     ("typography", "Typography", "panel-typography"),
     ("glyphs", "Glyphs", "panel-glyphs"),
+    ("specialCharacters", "Special Characters", "panel-special-characters"),
     ("paragraph", "Paragraph", "panel-paragraph"),
     ("story", "Story", "panel-text-frame"),
     ("textWrap", "Text Wrap", "panel-wrap"),
@@ -31,6 +32,7 @@ pub const ICON_PANELS: &[(&str, &str, &str)] = &[
     ("info", "Info", "panel-info"),
     ("preflight", "Preflight", "panel-preflight"),
     ("separations", "Separations Preview", "panel-separations"),
+    ("flattener", "Flattener Preview", "panel-flattener"),
     ("attributes", "Attributes", "panel-attributes"),
     ("conditions", "Conditional Text", "panel-conditions"),
     ("notes", "Notes", "panel-notes"),
@@ -79,10 +81,10 @@ pub fn panel_titles(app: &DesignApp) -> Vec<(String, String)> {
     all_panels().filter_map(|(id, _, _)| panel_title(app, id).map(|title| ((*id).to_owned(), title))).collect()
 }
 
-/// Panels that lay out their own scrolling parts (the Pages panel: parents, pages, footer; the Story Editor, whose text
-/// scrolls inside it).
+/// Panels that lay out their own scrolling parts (the Pages panel: parents, pages, footer; the Special Characters panel:
+/// the characters over a footer; the Story Editor, whose text scrolls inside it).
 pub fn scrolls_itself(id: &str) -> bool {
-    matches!(id, "pages" | crate::story_editor::PANEL)
+    matches!(id, "pages" | "specialCharacters" | crate::story_editor::PANEL)
 }
 
 /// The contents of an icon-column panel.
@@ -100,6 +102,7 @@ pub fn panel_body(app: &mut DesignApp, ui: &mut egui::Ui, id: &str) {
         "character" => panels::properties::character_panel(app, ui),
         "typography" => panels::typography::show(app, ui),
         "glyphs" => panels::glyphs::show(app, ui),
+        "specialCharacters" => panels::special_characters::show(app, ui),
         "paragraph" => panels::properties::paragraph_panel(app, ui),
         "story" => panels::story::show(app, ui),
         "textWrap" => panels::properties::wrap_panel(app, ui),
@@ -115,6 +118,7 @@ pub fn panel_body(app: &mut DesignApp, ui: &mut egui::Ui, id: &str) {
         "conditions" => panels::conditions::show(app, ui),
         "notes" => panels::notes::show(app, ui),
         "separations" => panels::separations::show(app, ui),
+        "flattener" => panels::flattener::show(app, ui),
         "library" => panels::library::show(app, ui),
         "hyperlinks" => panels::interactive::hyperlinks(app, ui),
         "bookmarks" => panels::interactive::bookmarks(app, ui),

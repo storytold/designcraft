@@ -400,8 +400,7 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let rename = str_param(p, "rename").map(str::trim).filter(|r| *r != name).map(str::to_string);
     if let Some(r) = &rename {
-        let builtin = name.starts_with('[') && name.ends_with(']');
-        if builtin || r.is_empty() || (r.starts_with('[') && r.ends_with(']')) {
+        if designcraft_doc::is_builtin_object_style(&name) || r.is_empty() || designcraft_doc::is_builtin_object_style(r) {
             return Err(bad(CMD, format!("`{name}` can't be renamed to `{r}`")));
         }
         if s.doc()?.doc.styles.object_style(r).is_some() {
@@ -515,5 +514,84 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         Ok(json!({"name": new.name, "updated": updated, "restyled": restyled}))
+    })
+}
+
+/// `style.object.delete`: the items using the style take `replaceWith` (default [None], which
+/// keeps their look); styles based on it take its own base; a default frame style naming it
+/// falls back to the replacement (or the built-in default when that is [None]).
+pub(super) fn delete_object(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "style.object.delete";
+    let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(CMD, "missing name"))?.to_string();
+    let repl = str_param(p, "replaceWith").unwrap_or(designcraft_doc::NO_OBJECT_STYLE).to_string();
+    if designcraft_doc::is_builtin_object_style(&name) {
+        return Err(bad(CMD, "built-in styles can't be deleted"));
+    }
+    if repl == name {
+        return Err(bad(CMD, "`replaceWith` can't be the deleted style"));
+    }
+    let d = &s.doc()?.doc;
+    let parent = d.styles.object_style(&name).ok_or_else(|| bad(CMD, format!("no object style `{name}`")))?.based_on.clone();
+    let os = d.styles.object_style(&repl).cloned().ok_or_else(|| bad(CMD, format!("no object style `{repl}`")))?;
+    s.edit(|d, _| {
+        let mut stories = Vec::new();
+        let none = repl == designcraft_doc::NO_OBJECT_STYLE;
+        let restyled = d.update_placed_items(
+            |it| it.object_style == name,
+            |it| {
+                it.object_style = repl.clone();
+                if !none {
+                    os.apply_to(it);
+                    if let Some(tf) = it.text_frame() {
+                        stories.push(tf.story);
+                    }
+                }
+            },
+        );
+        let styles = d.styles.clone();
+        for sid in stories {
+            if let Some(st) = d.story_mut(sid) {
+                os.restyle(&styles, st);
+            }
+        }
+        let st = d.styles_mut();
+        st.object.retain(|o| o.name != name);
+        for o in &mut st.object {
+            if o.based_on.as_deref() == Some(name.as_str()) {
+                o.based_on = parent.clone();
+            }
+        }
+        let fallback = |builtin: &str| if none { builtin.to_string() } else { repl.clone() };
+        if st.default_text_frame == name {
+            st.default_text_frame = fallback(designcraft_doc::BASIC_TEXT_FRAME);
+        }
+        if st.default_graphic_frame == name {
+            st.default_graphic_frame = fallback(designcraft_doc::BASIC_GRAPHICS_FRAME);
+        }
+        Ok(json!({"name": name, "replacedWith": repl, "restyled": restyled}))
+    })
+}
+
+/// `style.object.duplicate`: a copy of an object style, under `to` or "<name> copy" (made unique).
+pub(super) fn duplicate_object(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "style.object.duplicate";
+    let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(CMD, "missing name"))?.to_string();
+    if name == designcraft_doc::NO_OBJECT_STYLE {
+        return Err(bad(CMD, format!("`{name}` can't be duplicated")));
+    }
+    let to = str_param(p, "to").map(str::trim).filter(|n| !n.is_empty());
+    if to.is_some_and(designcraft_doc::is_builtin_object_style) {
+        return Err(bad(CMD, "can't copy to a built-in name"));
+    }
+    let base = to.map_or_else(
+        || format!("{} copy", if designcraft_doc::is_builtin_object_style(&name) { name.trim_matches(['[', ']']) } else { name.as_str() }),
+        str::to_string,
+    );
+    s.edit(|d, _| {
+        let mut copy = d.styles.object_style(&name).cloned().ok_or_else(|| bad(CMD, format!("no object style `{name}`")))?;
+        copy.name = Styles::unique_name(|n| d.styles.object_style(n).is_some(), &base);
+        let made = copy.name.clone();
+        d.styles_mut().object.push(copy);
+        Ok(json!({"name": made}))
     })
 }

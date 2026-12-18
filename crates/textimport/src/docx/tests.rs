@@ -930,3 +930,30 @@ fn legacy_doc_rejects_password_protected_and_malformed_files() {
     let rtf_doc = crate::import("legacy.doc", br"{\rtf1 RTF inside doc}").unwrap();
     assert_eq!(rtf_doc.story.text, "RTF inside doc");
 }
+
+#[test]
+fn legacy_doc_refuses_character_budget_overrun_instead_of_truncating() {
+    use craft_wordmodel::para::Paragraph;
+    use craft_wordmodel::props::CharProps;
+    use craft_wordmodel::{Document, para_block};
+
+    let mut d = Document::new();
+    // "0123456789" plus its trailing paragraph mark = 11 characters in the .doc story.
+    d.body = vec![para_block(Paragraph::with_text("0123456789", CharProps::default()))];
+    let bytes = craft_doc_binary::write(&d).unwrap();
+
+    let at_cap = super::import_doc_with_limits(&bytes, craft_doc_binary::Limits { max_chars: 11, ..Default::default() })
+        .expect("document at the character cap imports in full");
+    assert_eq!(at_cap.story.text, "0123456789");
+
+    let over = super::import_doc_with_limits(&bytes, craft_doc_binary::Limits { max_chars: 10, ..Default::default() });
+    match over {
+        Err(err @ ImportError::TooLarge(_)) => {
+            let msg = err.to_string();
+            assert!(msg.contains("too large"), "{msg}");
+            assert!(msg.contains("characters"), "{msg}");
+            assert!(!msg.contains("can't read the file"), "{msg}");
+        }
+        other => panic!("expected TooLarge when character budget is exceeded, got {other:?}"),
+    }
+}
