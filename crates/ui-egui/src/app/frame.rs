@@ -94,6 +94,12 @@ impl DesignApp {
         if self.appearance.sync(&mut self.ui.theme, system) {
             self.restyle = true;
         }
+        // A theme change from the menu, a command or another app is said aloud; a pick on the Appearance page isn't.
+        if let Some(message) = self.appearance.take_announcement() {
+            use craft_ui::runtime::access::{Politeness, announce};
+            let theme = crate::i18n::tr(&self.ui.language, "Theme");
+            announce(ctx, format!("{theme}: {message}"), Politeness::Polite);
+        }
         if self.restyle {
             self.ui.brightness = self.appearance.look().level();
             theme::apply(ctx, &self.appearance.look().tokens);
