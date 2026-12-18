@@ -137,6 +137,17 @@ pub fn find_same_asset(assets: &BTreeMap<AssetId, Arc<Asset>>, asset: &Asset) ->
     assets.values().find(|a| a.same_file(asset)).map(|a| a.id)
 }
 
+/// Preserve extracted metadata when reusing an existing identical asset whose `metadata` was empty
+/// (e.g. an embedded image saved before metadata extraction existed).
+fn backfill_metadata(assets: &mut BTreeMap<AssetId, Arc<Asset>>, id: AssetId, metadata: Option<crate::ImageMetadata>) {
+    if metadata.is_some()
+        && let Some(existing) = assets.get_mut(&id)
+        && existing.metadata.is_none()
+    {
+        Arc::make_mut(existing).metadata = metadata;
+    }
+}
+
 /// Add `asset` to `assets` unless they already hold the same file; returns the id placements
 /// should reference. A new asset with the bytes of an existing one shares its buffer.
 ///
@@ -146,6 +157,7 @@ pub fn insert_asset(assets: &mut BTreeMap<AssetId, Arc<Asset>>, mut asset: Asset
     if (!asset.data.is_empty() || asset.link.is_some())
         && let Some(id) = find_same_asset(assets, &asset)
     {
+        backfill_metadata(assets, id, asset.metadata);
         return id;
     }
     if !asset.data.is_empty()
@@ -187,6 +199,7 @@ impl AssetIndex {
         let hash = asset.bytes_hash(&self.fingerprint);
         let key = (hash, asset.mime.clone(), asset.page, asset.link.clone());
         if let Some(id) = self.files.get(&key).and_then(|ids| ids.iter().copied().find(|id| assets.get(id).is_some_and(|a| a.same_file(&asset)))) {
+            backfill_metadata(assets, id, asset.metadata);
             return id;
         }
         if !asset.data.is_empty() {
@@ -801,5 +814,33 @@ mod tests {
         let mut d = deep_then_shallow(2);
         assert!(d.drop_layer_options(&BTreeSet::from([AssetId(1)])));
         assert!(shallow(&d).layer_options.is_none());
+    }
+
+    #[test]
+    fn reused_asset_backfills_missing_metadata() {
+        let first = crate::ImageMetadata { creator: Some("Ada".into()), ..Default::default() };
+        let other = crate::ImageMetadata { creator: Some("Grace".into()), ..Default::default() };
+        let with_meta = |id, meta: Option<crate::ImageMetadata>| Asset { metadata: meta, ..asset(id, b"same-image") };
+
+        let mut scanned = BTreeMap::new();
+        let mut indexed = BTreeMap::new();
+        let mut index = AssetIndex::new();
+
+        let s1 = insert_asset(&mut scanned, with_meta(1, None));
+        let i1 = index.insert_asset(&mut indexed, with_meta(1, None));
+        assert_eq!((s1, i1), (AssetId(1), AssetId(1)));
+        assert!(scanned[&s1].metadata.is_none() && indexed[&i1].metadata.is_none());
+
+        // Re-placing identical bytes with extracted metadata backfills the retained asset.
+        assert_eq!(insert_asset(&mut scanned, with_meta(2, Some(first.clone()))), s1);
+        assert_eq!(index.insert_asset(&mut indexed, with_meta(2, Some(first.clone()))), i1);
+        assert_eq!(scanned[&s1].metadata.as_ref(), Some(&first));
+        assert_eq!(indexed[&i1].metadata.as_ref(), Some(&first));
+
+        // Existing metadata is kept on subsequent reuse.
+        assert_eq!(insert_asset(&mut scanned, with_meta(3, Some(other.clone()))), s1);
+        assert_eq!(index.insert_asset(&mut indexed, with_meta(3, Some(other))), i1);
+        assert_eq!(scanned[&s1].metadata.as_ref(), Some(&first));
+        assert_eq!(indexed[&i1].metadata.as_ref(), Some(&first));
     }
 }

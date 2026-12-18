@@ -101,6 +101,7 @@ fn eps_previews(d: &designcraft_doc::Document) -> (Cow<'_, designcraft_doc::Docu
     let used = designcraft_epub::used_assets(d);
     let mut out = Cow::Borrowed(d);
     let mut warnings = Vec::new();
+    let mut metadata_changed = false;
     for id in used {
         let Some(a) = d.assets.get(&id) else { continue };
         let linked = a.data.is_linked();
@@ -113,6 +114,7 @@ fn eps_previews(d: &designcraft_doc::Document) -> (Cow<'_, designcraft_doc::Docu
                 continue;
             }
         };
+        let modified = !got.proxied && got.warning.is_some();
         let bytes = got.bytes;
         let eps = designcraft_images::is_eps(&bytes);
         // Embedded bytes the writers read as they are; a linked asset's bytes are read here
@@ -139,8 +141,15 @@ fn eps_previews(d: &designcraft_doc::Document) -> (Cow<'_, designcraft_doc::Docu
             {
                 a.mime = proxy.mime.clone();
             }
+            if modified {
+                a.metadata = designcraft_images::extract_metadata(&bytes);
+                metadata_changed = true;
+            }
             a.data = designcraft_doc::AssetData::embedded(data);
         }
+    }
+    if metadata_changed && crate::cmd::captions::has_live(&out) {
+        crate::cmd::captions::refresh_live(out.to_mut());
     }
     (out, warnings)
 }

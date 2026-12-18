@@ -421,4 +421,70 @@ mod tests {
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(live_text(&s), "Evening Return: John Roe (CC-BY)");
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn modified_linked_image_refreshes_metadata_and_live_caption_on_export_package_and_copy_to() {
+        let dir = std::env::temp_dir().join(format!("dc-meta-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let img_path = dir.join("photo.png");
+
+        let v1 = png_with_xmp(Some(&xmp_packet("Dawn", "First Light", "Alice", "Early shot", "© Alice", "2026-05-01T06:00:00", &[])));
+        let v2 = png_with_xmp(Some(&xmp_packet("Noon", "High Sun", "Bob", "Updated shot", "© Bob", "2026-05-02T12:00:00", &[])));
+        std::fs::write(&img_path, &v1).unwrap();
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let placed = s.execute("file.place", &json!({"path": img_path.to_string_lossy(), "x": 72, "y": 72})).unwrap();
+        let id = placed["id"].as_u64().unwrap();
+        let aid = placed["asset"].as_u64().unwrap();
+        let live = s.execute("object.caption", &json!({"ids": [id], "text": "{creator} ({copyright})", "live": true})).unwrap();
+        let live_id = designcraft_doc::ItemId(live["ids"][0].as_u64().unwrap());
+        let live_text = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            d.stories[&d.item(live_id).unwrap().text_frame().unwrap().story].text.clone()
+        };
+        assert_eq!(live_text(&s), "Alice (© Alice)");
+
+        // Modify the linked image on disk without calling links.update.
+        std::fs::write(&img_path, &v2).unwrap();
+
+        // HTML export uses the modified bytes and pairs them with refreshed live captions,
+        // without mutating the open document.
+        let html = s.execute("file.exportHtml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(html.contains("Bob (© Bob)") && !html.contains("Alice (© Alice)"), "{html}");
+        assert_eq!(live_text(&s), "Alice (© Alice)");
+
+        // Reflowable EPUB export also pairs the modified image with refreshed live captions.
+        let epub = s.execute("file.exportEpub", &json!({})).unwrap();
+        let epub_bytes = crate::cmd::file::base64_decode(epub["base64"].as_str().unwrap());
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(epub_bytes)).unwrap();
+        let mut xhtml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("OEBPS/content.xhtml").unwrap(), &mut xhtml).unwrap();
+        assert!(xhtml.contains("Bob (© Bob)") && !xhtml.contains("Alice (© Alice)"), "{xhtml}");
+
+        // Package writes the modified image alongside refreshed metadata and live captions.
+        let pkg_dir = dir.join("pkg");
+        let pkg = s.execute("file.package", &json!({"dir": pkg_dir.to_string_lossy(), "idml": false, "pdf": false})).unwrap();
+        let pkg_doc_path = pkg["files"][0].as_str().unwrap();
+        let mut pkg_session = Session::new();
+        pkg_session.execute("file.open", &json!({"path": pkg_doc_path})).unwrap();
+        let pkg_links = pkg_session.execute("links.list", &json!({})).unwrap();
+        let pkg_row = pkg_links.as_array().unwrap().iter().find(|r| r["asset"] == aid).unwrap();
+        assert_eq!(pkg_row["metadata"]["creator"], "Bob");
+        assert_eq!(pkg_row["metadata"]["copyright"], "© Bob");
+        assert_eq!(live_text(&pkg_session), "Bob (© Bob)");
+
+        // Copy Link(s) To refreshes metadata and live captions on the open document too.
+        let copy_dir = dir.join("copies");
+        s.execute("links.copyTo", &json!({"dir": copy_dir.to_string_lossy()})).unwrap();
+        let copied_links = s.execute("links.list", &json!({})).unwrap();
+        let copied_row = copied_links.as_array().unwrap().iter().find(|r| r["asset"] == aid).unwrap();
+        assert_eq!(copied_row["metadata"]["creator"], "Bob");
+        assert_eq!(copied_row["metadata"]["copyright"], "© Bob");
+        assert_eq!(live_text(&s), "Bob (© Bob)");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

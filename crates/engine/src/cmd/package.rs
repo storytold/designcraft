@@ -337,6 +337,7 @@ fn write_links(
     let mut taken = Taken::default();
     let mut written = Vec::new();
     let mut warnings = Vec::new();
+    let mut metadata_changed = false;
     // Only files something places; the saved document leaves the others out.
     let ids = d.used_assets();
     for id in ids {
@@ -358,6 +359,10 @@ fn write_links(
         let path = dir.join(&name);
         root.write(&path, bytes.as_slice())?;
         let mut na = (**a).clone();
+        if modified {
+            na.metadata = designcraft_images::extract_metadata(&bytes);
+            metadata_changed = true;
+        }
         let link = match relative_to {
             Some(folder) => format!("{folder}/{name}"),
             None => path.to_string_lossy().to_string(),
@@ -387,6 +392,9 @@ fn write_links(
         }
         out.assets.insert(id, Arc::new(na));
         written.push(path);
+    }
+    if metadata_changed && super::captions::has_live(&out) {
+        super::captions::refresh_live(&mut out);
     }
     Ok((out, written, warnings))
 }
