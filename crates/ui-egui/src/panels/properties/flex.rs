@@ -141,9 +141,10 @@ fn flex_icon_choice(app: &DesignApp, ui: &mut Ui, key: &str, icon: &str, on: boo
         .id(id)
         .icon(IconSpec::svg(crate::icons::id(icon)).mirror(Mirror::Never))
         .icon_only()
+        .glyphs(craft_ui_widgets::style::GlyphRole::Tool)
         .tooltip(label.to_owned())
         .size(craft_theme::ControlSize::Sm)
-        .show_at(ui, rect)
+        .show_at(ui, crate::icons::small_button_at(ui, rect))
         .events
         .committed()
         .copied()

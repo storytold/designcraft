@@ -411,7 +411,7 @@ mod framework {
             .label(label.to_owned())
             .tooltip(label.to_owned())
             .glyphs(GlyphRole::Tool)
-            .show_at(ui, at)
+            .show_at(ui, crate::icons::small_button_at(ui, at))
             .clicked()
     }
 
@@ -865,7 +865,7 @@ mod framework {
             ui.add_space(1.0);
         };
         // 23 × 21 buttons at the old panel's spacing: 6 pt between buttons.
-        let strip = Strip { x0: 0.0, pitch: 29.0, h: 21.0, tool: true };
+        let strip = Strip { x0: 0.0, pitch: 29.0, h: 21.0 };
         title(ui, app, "Align Objects:");
         let b = block(ui, 21.0);
         align_buttons(app, ui, b, strip, cid(ui, "align"));

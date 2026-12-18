@@ -1117,7 +1117,8 @@ impl PanelSpecs<String> for Specs {
             .heights(heights)
             .flyout_height(FlyoutHeight::Content);
         match panel_icon(panel) {
-            Some(icon) => spec.icon(craft_ui::primitives::IconSpec::svg(crate::icons::id(icon))),
+            // The icon column shows it at `size.icon.lg`, which the boxed copy fills with the drawing at its own size.
+            Some(icon) => spec.icon(craft_ui::primitives::IconSpec::svg(crate::icons::boxed_id(icon))),
             None => spec,
         }
     }

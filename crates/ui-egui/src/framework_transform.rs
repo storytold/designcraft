@@ -25,8 +25,7 @@ use craft_ui_widgets::menu::{Menu, MenuItem};
 use craft_ui_widgets::pickers::Select;
 use craft_ui_widgets::primitives::{Glyph, IconSpec};
 use craft_ui_widgets::runtime::env::{LengthUnits, UnitKind};
-use craft_ui_widgets::style::UiTokens;
-use craft_ui_widgets::style::Variant;
+use craft_ui_widgets::style::{GlyphRole, UiTokens, Variant};
 use craft_ui_widgets::text::{NumberField, NumberPick, StepArrows, TextField};
 use designcraft_geom::Unit;
 use designcraft_geom::units::{format_measure, parse_measure};
@@ -108,30 +107,34 @@ impl craft_window_sdk::system::WindowSystem for SyntheticInput {
     }
 }
 
-/// An icon button at `at` showing the app's artwork `icon`, named and tipped `label`, in its on look while
-/// `selected`: whether it was clicked this pass.
+/// An icon button at `at` showing the app's artwork `icon` at the small icon side (`crate::icons::small_button_at`),
+/// named and tipped `label`, in its on look while `selected`: whether it was clicked this pass.
 pub(crate) fn icon_button(ui: &mut egui::Ui, at: Rect, id: egui::Id, icon: &'static str, label: &str, selected: bool) -> bool {
     IconButton::new(IconSpec::svg(crate::icons::id(icon)))
         .id(id)
         .label(label.to_owned())
         .tooltip(label.to_owned())
         .selected(selected)
-        .show_at(ui, at)
+        .glyphs(GlyphRole::Tool)
+        .show_at(ui, crate::icons::small_button_at(ui, at))
         .clicked()
 }
 
-/// The app's artwork `icon` at `at`, named `label` (its tooltip) when it has one.
+/// The app's artwork `icon` in the small icon square inside `at` (`crate::icons::small_square`), named `label` (its
+/// tooltip) when it has one.
 pub(crate) fn icon(ui: &mut egui::Ui, at: Rect, icon: &'static str, label: Option<&str>, enabled: bool) {
     let shown = Icon::new(IconSpec::svg(crate::icons::id(icon))).enabled(enabled);
+    let at = crate::icons::small_square(ui, at);
     match label {
         Some(label) => shown.label(label.to_owned()).show_at(ui, at),
         None => shown.show_at(ui, at),
     };
 }
 
-/// The app's artwork `icon` at `at` beside a field: `tip` is its tooltip, and the field it stands beside carries the
-/// name, so the icon is not a second accessible node of the same name.
+/// The app's artwork `icon` in the small icon square inside `at` beside a field: `tip` is its tooltip, and the field it
+/// stands beside carries the name, so the icon is not a second accessible node of the same name.
 pub(crate) fn icon_tip(ui: &mut egui::Ui, at: Rect, icon: &'static str, tip: &str, enabled: bool) {
+    let at = crate::icons::small_square(ui, at);
     Icon::new(IconSpec::svg(crate::icons::id(icon))).enabled(enabled).tooltip(tip.to_owned()).show_at(ui, at);
 }
 
@@ -165,22 +168,24 @@ impl Glyph for Letters {
 /// A toggle button at `at` lettered `letters`, named and tipped `label`, pressed while `on`: whether it was clicked
 /// this pass. Assistive technology reads its pressed state.
 pub(crate) fn letters_button(ui: &mut egui::Ui, at: Rect, id: egui::Id, letters: Letters, label: &str, on: bool) -> bool {
-    toggle_icon(ui, at, id, IconSpec::glyph(&letters), label, on)
+    toggle_icon(ui, at, id, IconSpec::glyph(&letters), GlyphRole::Control, label, on)
 }
 
-/// A toggle button at `at` showing the app's artwork `icon`, named and tipped `label`, pressed while `on`: whether it
-/// was clicked this pass. For a button with a state (Align to Baseline Grid, an alignment, a list); a button that only
+/// A toggle button at `at` showing the app's artwork `icon` at the small icon side (`crate::icons::small_button_at`),
+/// named and tipped `label`, pressed while `on`: whether it was clicked this pass. For a button with a state (Align to Baseline Grid, an alignment, a list); a button that only
 /// acts is an [`icon_button`]. Assistive technology reads its pressed state.
 pub(crate) fn icon_toggle(ui: &mut egui::Ui, at: Rect, id: egui::Id, icon: &'static str, label: &str, on: bool) -> bool {
-    toggle_icon(ui, at, id, IconSpec::svg(crate::icons::id(icon)), label, on)
+    let at = crate::icons::small_button_at(ui, at);
+    toggle_icon(ui, at, id, IconSpec::svg(crate::icons::id(icon)), GlyphRole::Tool, label, on)
 }
 
-/// A toggle button showing `icon`: whether it was clicked (either way) this pass.
-fn toggle_icon(ui: &mut egui::Ui, at: Rect, id: egui::Id, icon: IconSpec<'_>, label: &str, on: bool) -> bool {
+/// A toggle button showing `icon` at the side `glyphs` gives it: whether it was clicked (either way) this pass.
+fn toggle_icon(ui: &mut egui::Ui, at: Rect, id: egui::Id, icon: IconSpec<'_>, glyphs: GlyphRole, label: &str, on: bool) -> bool {
     ToggleButton::new(label.to_owned(), Bind::given(on))
         .id(id)
         .icon(icon)
         .icon_only()
+        .glyphs(glyphs)
         .tooltip(label.to_owned())
         .show_at(ui, at)
         .events

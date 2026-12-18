@@ -173,7 +173,7 @@ mod framework {
     use craft_ui_widgets::layout_components::{Row, Stack};
     use craft_ui_widgets::menu::{Menu, MenuItem};
     use craft_ui_widgets::primitives::{Glyph, IconSpec};
-    use craft_ui_widgets::style::UiTokens;
+    use craft_ui_widgets::style::{GlyphRole, UiTokens};
     use designcraft_tools::{SPLIT_IN_TWO_COLUMNS, TOOL_GROUPS, ToolInfo};
     use egui::{Color32, Rect, Ui, vec2};
     use serde_json::{Value, json};
@@ -192,8 +192,9 @@ mod framework {
         let all = tools();
         let tool = |info: &ToolInfo| {
             let at = all.iter().position(|t| t.id == info.id).unwrap_or(0);
-            // The app's own icon: the framework's icon sets have no InDesign tool drawings.
-            RailTool::new(at as u8, crate::keys::tool(info.id)).icon(IconSpec::svg(crate::icons::id(info.icon)))
+            // The app's own icon, boxed for the rail's `size.icon.lg` glyph: the framework's icon sets have no InDesign
+            // tool drawings.
+            RailTool::new(at as u8, crate::keys::tool(info.id)).icon(IconSpec::svg(crate::icons::boxed_id(info.icon)))
         };
         let mut slots: Vec<ToolSlot<u8>> = Vec::new();
         for (gi, group) in TOOL_GROUPS.iter().enumerate() {
@@ -274,6 +275,7 @@ mod framework {
                             .label(label.clone())
                             .tooltip(label)
                             .size(ControlSize::Sm)
+                            .glyphs(GlyphRole::Tool)
                             .enabled(!crowded)
                             .show(ui)
                             .clicked();
@@ -347,7 +349,8 @@ mod framework {
             .flatten()
     }
 
-    /// An icon button of the panel's artwork `icon`, named and tipped `label`, on while `on`.
+    /// An icon button of the panel's artwork `icon` at the small icon side (`crate::icons::small_side`), named and tipped
+    /// `label`, on while `on`.
     fn button(ui: &mut Ui, key: &str, icon: &'static str, label: &str, on: bool) -> ButtonOutput {
         IconButton::new(IconSpec::svg(crate::icons::id(icon)))
             .id(egui::Id::unique(("tools-footer", key)))
@@ -355,6 +358,7 @@ mod framework {
             .tooltip(label.to_owned())
             .selected(on)
             .size(ControlSize::Sm)
+            .glyphs(GlyphRole::Tool)
             .show(ui)
     }
 

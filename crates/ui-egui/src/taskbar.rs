@@ -107,7 +107,7 @@ mod framework {
         Font(panels::FontPick),
     }
 
-    /// A button with the app's artwork on it; whether it was clicked.
+    /// A button with the app's artwork on it at the small icon side (`crate::icons::small_side`); whether it was clicked.
     fn icon(ui: &mut Ui, salt: &str, glyph: &'static str, label: &str) -> craft_ui_widgets::buttons::ButtonOutput {
         let face = TabGlyph(glyph);
         IconButton::new(IconSpec::glyph(&face))
@@ -115,6 +115,7 @@ mod framework {
             .label(label.to_owned())
             .tooltip(label.to_owned())
             .size(craft_theme::ControlSize::Sm)
+            .glyphs(craft_ui_widgets::style::GlyphRole::Tool)
             .show(ui)
     }
 

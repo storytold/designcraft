@@ -1408,7 +1408,7 @@ fn panel_icons_come_from_the_app_icon_set() {
     let specs = super::Specs { language: "en".into(), titles: Vec::new() };
     for (panel, _, icon) in crate::dock::all_panels() {
         let source = specs.spec(&panel.to_string()).icon.map(|spec| spec.source);
-        assert_eq!(source, Some(IconSource::Svg(crate::icons::id(icon))), "{panel}");
+        assert_eq!(source, Some(IconSource::Svg(crate::icons::boxed_id(icon))), "{panel}");
     }
     assert!(specs.spec(&CANVAS.to_string()).icon.is_none(), "the canvas has none");
     let pages = specs.spec(&"pages".to_string()).icon.expect("Pages has an icon");

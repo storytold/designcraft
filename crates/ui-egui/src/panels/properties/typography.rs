@@ -634,7 +634,8 @@ mod framework {
             .label(tr("Paragraph"))
             .tooltip(tr("Paragraph"))
             .popup(craft_ui_widgets::contract::PopupKind::Menu)
-            .show_at(ui, sub(b, fw - 20.0, 0.0, 20.0, 21.0));
+            .glyphs(craft_ui_widgets::style::GlyphRole::Tool)
+            .show_at(ui, crate::icons::small_button_at(ui, sub(b, fw - 20.0, 0.0, 20.0, 21.0)));
         paragraph_menu(app, ui, &opener, &p);
         // Paragraph Direction, right after alignment, under Show Right-to-Left Features or for a right-to-left
         // paragraph or one with right-to-left text (the panel menu has it either way).
