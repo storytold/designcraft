@@ -71,6 +71,16 @@ pub(crate) fn provider_operations_pending(app: &DesignApp) -> bool {
     app.file_providers.busy() || !app.provider_after.is_empty()
 }
 
+/// A status-bar form of a provider message. The numeric-draft hint names a menu path, so it is
+/// built from the translated menu labels; other messages are looked up whole.
+pub(crate) fn localized(language: &str, message: &str) -> String {
+    if message == FINISH_DRAFT {
+        let menu = format!("{} › {}", crate::i18n::tr(language, "Edit"), crate::i18n::tr(language, "Discard Numeric Drafts"));
+        return crate::i18n::tr(language, "Finish the numeric edit or use {menu} on its document").replace("{menu}", &menu);
+    }
+    crate::i18n::tr(language, message).to_owned()
+}
+
 pub(crate) fn application_block(app: &DesignApp) -> Option<&'static str> {
     if app.egui_ctx.as_ref().is_some_and(drafts::any_pending) {
         Some(FINISH_DRAFT)
@@ -135,7 +145,7 @@ pub(crate) fn guard_command(app: &DesignApp, id: &str, params: &Value) -> Result
 pub(crate) fn save(app: &mut DesignApp, save_as: bool, after: Option<After>) -> Result<Value, String> {
     let result = begin_save(app, save_as, after);
     if let Err(error) = &result {
-        let shown = crate::i18n::tr(&app.ui.language, error).to_owned();
+        let shown = localized(&app.ui.language, error);
         app.status(shown);
     }
     result

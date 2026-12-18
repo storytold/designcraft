@@ -799,3 +799,10 @@ fn backpressured_failed_read_cannot_open_a_document_from_a_later_callback_and_fr
     ));
     assert!(!host.busy());
 }
+#[test]
+fn numeric_draft_hint_names_the_menu_labels_of_the_interface_language() {
+    let sv = localized("sv", FINISH_DRAFT);
+    assert!(sv.contains(crate::i18n::tr("sv", "Discard Numeric Drafts")));
+    assert!(sv.contains(crate::i18n::tr("sv", "Edit")));
+    assert_eq!(localized("", FINISH_DRAFT), FINISH_DRAFT);
+}

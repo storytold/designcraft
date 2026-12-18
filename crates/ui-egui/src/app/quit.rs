@@ -16,7 +16,8 @@ impl DesignApp {
             if (close_requested || self.quit_requested)
                 && let Some(reason) = provider_block
             {
-                self.status(crate::i18n::tr(&self.ui.language, reason));
+                let shown = crate::file_provider_app::localized(&self.ui.language, reason);
+                self.status(shown);
             }
             if close_requested {
                 self.close_requested_pending = true;
