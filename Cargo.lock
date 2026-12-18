@@ -2575,6 +2575,7 @@ dependencies = [
  "arboard",
  "craft-control",
  "craft-nightly",
+ "craft-platform",
  "craft-update",
  "designcraft-engine",
  "designcraft-mcp",

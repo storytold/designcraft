@@ -724,7 +724,9 @@ fn the_type_control_panel_has_character_and_paragraph_modes() {
         h.run_steps(3);
     };
     let has = |h: &egui_kittest::Harness<'static, test_window::Window>, label: &str| h.query_all_by_label(label).any(|n| in_bar(n.rect()));
-    assert!(has(&h, "Small Caps") && has(&h, "Vertical Scale") && !has(&h, "Drop Cap Number of Lines"));
+    // A wide window also shows paragraph controls after the character ones (see
+    // `a_wide_type_control_panel_also_shows_paragraph_controls`).
+    assert!(has(&h, "Small Caps") && has(&h, "Vertical Scale"));
     click(&mut h, "Small Caps");
     click(&mut h, "Paragraph Formatting Controls");
     assert!(has(&h, "Drop Cap Number of Lines") && has(&h, "Space Before") && !has(&h, "Small Caps"));
@@ -778,6 +780,45 @@ fn the_paragraph_control_panel_has_direction_buttons_under_rtl_features() {
     assert_eq!(crate::panels::text_attrs(app).unwrap()["para"]["direction"], "leftToRight");
     h.run_steps(3);
     assert!(has(&h, "Right-to-Left Paragraph Direction"), "shown for a paragraph with Arabic text");
+}
+
+/// In A mode, the paragraph controls follow the character controls as far as the window's width
+/// leaves room, as whole groups and inside the bar, and act as they do in ¶ mode; a narrow
+/// window shows the character controls only.
+#[test]
+fn a_wide_type_control_panel_also_shows_paragraph_controls() {
+    let open = |width: f32| {
+        let mut app = app();
+        app.run("file.new", serde_json::json!({})).unwrap();
+        let f = app.run("frame.create", serde_json::json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Bulbs"})).unwrap();
+        app.run("text.select", serde_json::json!({"story": f["story"], "anchor": 0, "focus": 5})).unwrap();
+        app.session.set_tool("type");
+        test_window::open(app, vec2(width, 700.0))
+    };
+    let in_bar = |h: &egui_kittest::Harness<'static, test_window::Window>, label: &str| {
+        let bar = test_window::panel_rect(h, "control_bar");
+        h.query_all_by_label(label).map(|n| n.rect()).find(|r| bar.y_range().contains(r.center().y))
+    };
+    let narrow = open(1100.0);
+    assert!(in_bar(&narrow, "Small Caps").is_some());
+    assert!(in_bar(&narrow, "Align center").is_none(), "no room after the character controls");
+    let mut wide = open(1920.0);
+    let bar = test_window::panel_rect(&wide, "control_bar");
+    assert!(in_bar(&wide, "Small Caps").is_some(), "still the character controls");
+    let center = in_bar(&wide, "Align center").expect("the alignment after the character controls");
+    // A group shows whole or not at all, and never past the bar's right edge.
+    for label in ["Align center", "Align away from spine", "Space Before", "Space After", "Drop Cap Number of Lines"] {
+        if let Some(r) = in_bar(&wide, label) {
+            assert!(r.right() <= bar.right(), "{label} {r:?} lies inside the bar {bar:?}");
+        }
+    }
+    assert_eq!(in_bar(&wide, "Space Before").is_some(), in_bar(&wide, "Space After").is_some());
+    assert!(in_bar(&wide, "Skew (False Italic)").unwrap().right() < center.left(), "after the character controls");
+    wide.hover_at(center.center());
+    wide.drag_at(center.center());
+    wide.drop_at(center.center());
+    wide.run_steps(3);
+    assert_eq!(crate::panels::text_attrs(&mut wide.state_mut().app).unwrap()["para"]["align"], "center");
 }
 
 /// The course's chapter 21: the ¶ Control panel has InDesign's Bulleted and Numbered List
@@ -896,6 +937,158 @@ fn a_narrow_window_scrolls_the_control_bar() {
     h.run_steps(4);
     let item = rect(&h, "[Black]");
     assert!(item.min.y > fill.max.y && (item.min.x - chip.x).abs() < 120.0, "popup item at {item:?}, control at {chip:?}");
+}
+
+#[test]
+fn control_bar_docks_below_status_bar_and_switches_via_panel_menu() {
+    use egui::accesskit::{Role, Toggled};
+    let size = vec2(1200.0, 700.0);
+    let window = egui::Rect::from_min_size(pos2(0.0, 0.0), size);
+    let mut h = test_window::open(app_with_selection(), size);
+    assert_eq!(h.state().app.ui.control_bar_dock, crate::ControlBarDock::Top);
+
+    let top_bar = test_window::panel_rect(&h, "control_bar");
+    let top_status = status_bar_rect(&h);
+    let top_canvas = h.state().app.canvas_rect.expect("canvas rect");
+    assert!(top_bar.max.y <= top_canvas.min.y + 1.0, "top control bar {top_bar:?} above canvas {top_canvas:?}");
+    assert!(top_status.min.y >= top_canvas.max.y - 1.0 && window.contains_rect(top_status), "status bar below canvas: {top_status:?}");
+
+    let menu_btn = |h: &egui_kittest::Harness<'static, test_window::Window>| {
+        let bar = test_window::panel_rect(h, "control_bar");
+        h.query_all_by_label("Control Panel Menu")
+            .find(|n| n.accesskit_node().role() == Role::Button && bar.contains(n.rect().center()))
+            .expect("Control Panel Menu button")
+            .rect()
+    };
+    fn shown_menu_node<'a>(h: &'a egui_kittest::Harness<'static, test_window::Window>, label: &'a str) -> egui_kittest::Node<'a> {
+        h.query_all_by_role_and_label(Role::MenuItemRadio, label)
+            .find(|n| {
+                let mut cur = Some(*n);
+                while let Some(node) = cur {
+                    if node.accesskit_node().is_hidden() {
+                        return false;
+                    }
+                    cur = node.parent();
+                }
+                true
+            })
+            .unwrap_or_else(|| panic!("missing shown menu item {label:?}"))
+    }
+
+    // Switch to Bottom via Control Panel Menu.
+    let btn_at = menu_btn(&h).center();
+    click_in(&mut h, btn_at);
+    let top_item = shown_menu_node(&h, "Dock at Top").rect();
+    let bottom_item = shown_menu_node(&h, "Dock at Bottom").rect();
+    assert!(window.contains_rect(top_item) && window.contains_rect(bottom_item), "menu items inside window: {top_item:?} {bottom_item:?}");
+    click_in(&mut h, bottom_item.center());
+    h.run_steps(20);
+
+    assert_eq!(h.state().app.ui.control_bar_dock, crate::ControlBarDock::Bottom);
+    let bar = test_window::panel_rect(&h, "control_bar");
+    let status = status_bar_rect(&h);
+    let canvas = h.state().app.canvas_rect.expect("canvas rect");
+    assert!(status.min.y >= canvas.max.y - 1.0, "status bar {status:?} below canvas {canvas:?}");
+    assert!(bar.min.y >= status.max.y - 1.0, "control bar {bar:?} below status bar {status:?}");
+    assert!(bar.max.y >= top_status.max.y - 1.0, "control bar {bar:?} docked at window bottom edge (was {top_status:?})");
+    assert!((bar.height() - top_bar.height()).abs() < 1.0, "control bar keeps height: {bar:?} vs {top_bar:?}");
+    let dims = group(&h, "dimensions");
+    assert!(bar.contains_rect(dims), "dimensions group {dims:?} inside bottom bar {bar:?}");
+
+    // Popups in the bottom-docked bar open upward inside the window instead of clipping below it.
+    let appearance = group(&h, "appearance");
+    let fill = egui::Rect::from_min_size(appearance.min, vec2(30.0, crate::widgets::FIELD_H));
+    let chip = pos2(fill.min.x + 9.0, fill.center().y);
+    click_in(&mut h, chip);
+    let swatch_item = h.get_all_by_label("[Black]").last().unwrap().rect();
+    assert!(
+        window.contains_rect(swatch_item) && swatch_item.max.y <= fill.min.y + 1.0,
+        "bottom-bar swatch popup opens upward inside window: item={swatch_item:?}, fill={fill:?}"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(20);
+
+    // Reopen Control Panel Menu at bottom: radio state reflects Bottom, menu opens upward inside window, and Dock at Top restores top docking.
+    let btn_at = menu_btn(&h).center();
+    click_in(&mut h, btn_at);
+    let bottom_node = shown_menu_node(&h, "Dock at Bottom");
+    assert_eq!(bottom_node.accesskit_node().toggled(), Some(Toggled::True));
+    let top_item = shown_menu_node(&h, "Dock at Top").rect();
+    assert!(window.contains_rect(top_item) && top_item.max.y <= bar.min.y + 1.0, "bottom panel menu opens upward: {top_item:?} vs {bar:?}");
+    click_in(&mut h, top_item.center());
+    h.run_steps(20);
+
+    assert_eq!(h.state().app.ui.control_bar_dock, crate::ControlBarDock::Top);
+    let restored_bar = test_window::panel_rect(&h, "control_bar");
+    let restored_status = status_bar_rect(&h);
+    let restored_canvas = h.state().app.canvas_rect.expect("canvas rect");
+    assert!(restored_bar.max.y <= restored_canvas.min.y + 1.0, "control bar restored to top: {restored_bar:?}");
+    assert!(restored_status.max.y >= top_status.max.y - 1.0, "status bar restored to window bottom: {restored_status:?}");
+}
+
+#[test]
+fn control_bar_panel_menu_stays_visible_when_narrow_and_works_by_keyboard() {
+    use egui::accesskit::Role;
+    let size = vec2(700.0, 600.0);
+    let window = egui::Rect::from_min_size(pos2(0.0, 0.0), size);
+    let mut h = test_window::open(app_with_selection(), size);
+    assert!(group(&h, "align").max.x > size.x, "the controls overflow horizontally");
+
+    let bar = test_window::panel_rect(&h, "control_bar");
+    let menu_node = h
+        .query_all_by_label("Control Panel Menu")
+        .find(|n| n.accesskit_node().role() == Role::Button && bar.contains(n.rect().center()))
+        .expect("Control Panel Menu button");
+    let btn_rect = menu_node.rect();
+    assert!(window.contains_rect(btn_rect) && bar.contains_rect(btn_rect), "pinned menu button stays visible: {btn_rect:?} in {bar:?}");
+
+    let shown_dock_item = |h: &egui_kittest::Harness<'static, test_window::Window>, label: &str| {
+        h.query_all_by_role_and_label(Role::MenuItemRadio, label).any(|n| {
+            let mut cur = Some(n);
+            while let Some(node) = cur {
+                if node.accesskit_node().is_hidden() {
+                    return false;
+                }
+                cur = node.parent();
+            }
+            true
+        })
+    };
+
+    // Focus the button, open by keyboard, close with Escape without changing dock.
+    menu_node.focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(shown_dock_item(&h, "Dock at Bottom"), "Enter opens Control Panel Menu");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(20);
+    assert!(!shown_dock_item(&h, "Dock at Bottom"), "Escape closes Control Panel Menu");
+    assert_eq!(h.state().app.ui.control_bar_dock, crate::ControlBarDock::Top);
+
+    // Reopen by keyboard and choose Dock at Bottom with arrow keys + Enter.
+    let btn = h
+        .query_all_by_label("Control Panel Menu")
+        .find(|n| n.accesskit_node().role() == Role::Button && bar.contains(n.rect().center()))
+        .expect("Control Panel Menu button");
+    btn.focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    for _ in 0..4 {
+        if h.query_all_by_role_and_label(Role::MenuItemRadio, "Dock at Bottom").any(|n| n.is_focused()) {
+            break;
+        }
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(2);
+    }
+    assert!(h.query_all_by_role_and_label(Role::MenuItemRadio, "Dock at Bottom").any(|n| n.is_focused()), "ArrowDown reaches Dock at Bottom");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(20);
+    assert_eq!(h.state().app.ui.control_bar_dock, crate::ControlBarDock::Bottom);
+    let bottom_bar = test_window::panel_rect(&h, "control_bar");
+    let status = status_bar_rect(&h);
+    assert!(bottom_bar.min.y >= status.max.y - 1.0, "control bar {bottom_bar:?} sits below status bar {status:?}");
 }
 
 /// The Windows frame the app draws itself: Minimize, Maximize and Close at the right end.

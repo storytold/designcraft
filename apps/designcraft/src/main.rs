@@ -59,6 +59,8 @@ struct App {
     session: nightly_session::Shared,
     /// Whether this window showed the previous Nightly session's unclean-exit notice.
     unclean_notice_shown: bool,
+    /// Reveals that failed on their own thread, for the status line.
+    opener_failures: OpenerFailures,
 }
 
 impl eframe::App for App {
@@ -79,6 +81,10 @@ impl eframe::App for App {
         if ui.ctx().current_pass_index() == 0 {
             if let Some(note) = self.startup.take_notice() {
                 self.app.status(note);
+            }
+            let failed = std::mem::take(&mut *self.opener_failures.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+            for line in failed {
+                self.app.status(line);
             }
             // The third UI callback: two frames went through `ui`, so the first was presented and
             // the driver survived it (a fault at the first present is what `gpu` falls back for).
@@ -253,7 +259,8 @@ fn save_prefs(app: &DesignApp) {
     }
 }
 
-fn services() -> Services {
+fn services(ctx: &egui::Context, opener_failures: &OpenerFailures) -> Services {
+    let (ctx, failures) = (ctx.clone(), opener_failures.clone());
     use designcraft_engine::file_access::{check_read, check_write};
     // An agent's request runs inside its agent folders (`designcraft_ui_egui::agents`): files read
     // and written through these services are checked as the engine's own are. The person's own
@@ -268,6 +275,7 @@ fn services() -> Services {
             designcraft_engine::atomic::write_atomic(std::path::Path::new(p), b).map_err(|e| e.to_string())
         })),
         clipboard_text: Some(Box::new(|| arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok())),
+        open_path: Some(Box::new(move |path: &std::path::Path, reveal: bool| open_path(path, reveal, &failures, &ctx))),
         clipboard_image: Some(Box::new(clipboard_image::read)),
         #[cfg(target_os = "macos")]
         clipboard_change: Some(Box::new(clipboard_image::change_count)),
@@ -311,6 +319,39 @@ fn agents(ctx: &egui::Context, control_port: Option<u16>) -> designcraft_ui_egui
 fn agent_scope(folders: &craft_control::agents::AgentFolders) -> Result<designcraft_ui_egui::control::AgentScope, String> {
     let roots = designcraft_mcp::agents::roots_for(folders, profile::config_dir().as_deref())?;
     Ok(designcraft_ui_egui::control::AgentScope { folders: designcraft_mcp::agents::folders_answer(Some(&roots)), roots })
+}
+
+/// Failures of a reveal, which runs off the UI thread; the window shows them on the status line.
+type OpenerFailures = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+/// Opens `path` in its default application, or with `reveal` shows it selected in the file
+/// manager, through craft-platform's opener (a browser would show an image instead of opening
+/// its editor). An open starts the system's opener and doesn't wait for it, so a file no
+/// application takes isn't reported. A reveal can wait up to 2 s for the file manager, so it runs
+/// on a thread of its own; its failure goes to `failures` and wakes the window.
+fn open_path(path: &std::path::Path, reveal: bool, failures: &OpenerFailures, ctx: &egui::Context) -> Result<(), String> {
+    // An absolute path never starts with `-`, which the opener would read as an option.
+    let absolute = std::path::absolute(path).map_err(|e| format!("couldn't open {}: {e}", path.display()))?;
+    if !reveal {
+        // `open_external` reaps the opener once it ends; it takes text, so a path that isn't
+        // Unicode goes through `open_file`.
+        let opened = match absolute.to_str() {
+            Some(text) => craft_platform::open::open_external(text),
+            None => craft_platform::open::open_file(&absolute),
+        };
+        return opened.map_err(|e| format!("couldn't open {}: {e}", absolute.display()));
+    }
+    let (failures, ctx) = (failures.clone(), ctx.clone());
+    std::thread::Builder::new()
+        .name("reveal".into())
+        .spawn(move || {
+            if let Err(e) = craft_platform::open::reveal(&absolute) {
+                failures.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(format!("couldn't show {}: {e}", absolute.display()));
+                ctx.request_repaint();
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| format!("couldn't show {}: {e}", path.display()))
 }
 
 /// The window, Dock, taskbar and Alt-Tab icon. macOS gets Apple's icon grid (transparent margin);
@@ -665,7 +706,8 @@ fn main() -> std::process::ExitCode {
                 // Crash recovery: reopen what a previous run left unsaved, then keep it current.
                 session.recovery_dir = profile::recovery_dir();
                 let recovered = session.execute("file.recovery.open", &serde_json::json!({})).ok();
-                let mut app = DesignApp::new(session, services());
+                let opener_failures = OpenerFailures::default();
+                let mut app = DesignApp::new(session, services(&cc.egui_ctx, &opener_failures));
                 // The window's frame, which the framework's title bar follows: set once, before the runtime is installed.
                 app.integrated_titlebar = cfg!(target_os = "macos");
                 app.custom_titlebar = cfg!(target_os = "windows");
@@ -738,6 +780,7 @@ fn main() -> std::process::ExitCode {
                     window: window::Tracker::new(opened, saved_window, window_dir),
                     session: app_session,
                     unclean_notice_shown,
+                    opener_failures,
                 }))
             }),
         )
@@ -847,7 +890,7 @@ mod atomic_writer_tests {
         let alias = fixture.0.join("linked.png");
         symlink(target.file_name().unwrap(), &alias).unwrap();
         let mut reader = std::fs::File::open(&target).unwrap();
-        let mut write = super::services().write.unwrap();
+        let mut write = super::services(&egui::Context::default(), &Default::default()).write.unwrap();
         write(alias.to_str().unwrap(), b"complete new export").unwrap();
         let mut observed = Vec::new();
         reader.read_to_end(&mut observed).unwrap();

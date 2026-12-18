@@ -417,9 +417,11 @@ mod tests {
         assert_eq!(app.ui.task_bar_pin, Some([10.0, 20.0]), "pinned where it shows");
         run(&mut app, "window.taskBarReset", json!({})).unwrap();
         assert_eq!(app.ui.task_bar_pin, None);
-        // A workspace keeps the bar's place.
+        // A workspace keeps the bar's place. The bar moves in another workspace: changes made in "Mine" itself would
+        // stay with it.
         app.ui.task_bar_pin = Some([5.0, 6.0]);
         run(&mut app, "window.newWorkspace", json!({"name": "Mine"})).unwrap();
+        run(&mut app, "window.workspace", json!({"name": "Essentials"})).unwrap();
         app.ui.task_bar_pin = None;
         run(&mut app, "window.workspace", json!({"name": "Mine"})).unwrap();
         assert_eq!(app.ui.task_bar_pin, Some([5.0, 6.0]));

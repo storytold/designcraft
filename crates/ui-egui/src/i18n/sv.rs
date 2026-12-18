@@ -1321,6 +1321,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Directional Feather", "Riktad fjädring"),
     ("Distribute", "Fördela"),
     ("Dock Panel", "Docka panel"),
+    ("Control: Dock at Bottom", "Kontroll: docka längst ned"),
     ("Document Endnote Options…", "Alternativ för dokumentets slutnoter…"),
     ("Document Preferences", "Inställningar för dokument"),
     ("Document Presets", "Dokumentförinställningar"),

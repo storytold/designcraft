@@ -7,6 +7,7 @@ pub use font_menu::{FontMenu, FontPick, SAMPLES as FONT_SAMPLES, font_menu_heade
 pub mod datamerge;
 pub mod flattener;
 pub mod glyphs;
+pub mod history;
 pub mod interactive;
 pub mod layers;
 pub mod library;

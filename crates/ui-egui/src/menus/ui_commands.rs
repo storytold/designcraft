@@ -458,7 +458,37 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("ui.dock.reset", "Reset Workspace", None, "{} — window.workspace.reset"),
     ("window.collapseToIcons", "Collapse to Icons", None, "{} — the panel dock shrinks to its column of icons"),
     ("window.dockPanel", "Dock Panel", None, "{panel} — back to its place in the dock (window.panel.dock)"),
+    (
+        "links.editOriginal",
+        "Edit Original",
+        None,
+        "{asset?: id (default: the selected placed image's)} → {path}: the system's opener is asked to open the linked file in its default application and isn't waited for, so a file no application takes isn't reported; an error when it isn't an image or document file on this computer, or there is no system opener (the web)",
+    ),
+    (
+        "links.reveal",
+        "Reveal in File Manager",
+        None,
+        "{asset?: id (default: the selected placed image's)} → {path}: the file manager is asked to show the linked file selected (on Linux, its folder opens when no file manager answers); that runs in the background and a failure shows on the status line; an error when it isn't a file on this computer, or there is no system opener (the web)",
+    ),
     ("window.controlBar", "Control", Some("Cmd+Alt+6"), "{}"),
+    (
+        "window.controlBarMode",
+        "Control: Switch Character/Paragraph Controls",
+        Some("Cmd+Alt+7"),
+        "{mode?: character|paragraph (default: toggle)} → the text Control panel's mode (\"character\" or \"paragraph\")",
+    ),
+    (
+        "window.controlBarFocus",
+        "Control: Focus Control Panel",
+        Some("Cmd+6"),
+        "{} — shows the Control panel if hidden, and any panels hidden with Hide Panels, and moves keyboard focus into it; an error with no document open or in Presentation mode",
+    ),
+    (
+        "window.controlBarDock",
+        "Control: Dock at Bottom",
+        None,
+        "{dock?: top|bottom (default: toggle)} → where the Control panel is docked (\"top\" or \"bottom\")",
+    ),
     // Object › Fitting with InDesign's shortcuts (one `object.fit` mode each).
     ("fit.fillFrameProportionally", "Fill Frame Proportionally", Some("Cmd+Alt+Shift+C"), "{} — object.fit {mode: fillProportionally}"),
     ("fit.contentProportionally", "Fit Content Proportionally", Some("Cmd+Alt+Shift+E"), "{} — object.fit {mode: fitProportionally}"),

@@ -610,6 +610,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:window.panel|Track Changes|{\"panel\": \"trackChanges\"}",
             "<",
             "ui:window.panel|Effects|{\"panel\": \"effects\"}",
+            "ui:window.panel|History|{\"panel\": \"history\"}",
             "ui:window.panel|Info|{\"panel\": \"info\"}",
             ">Interactive",
             "ui:window.panel|Bookmarks|{\"panel\": \"bookmarks\"}",
@@ -664,6 +665,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:window.hidePanels",
             "ui:window.hidePanelsExceptTools",
             "ui:window.toolsDoubleColumn",
+            "ui:window.controlBarDock",
         ],
     ),
     (
@@ -688,35 +690,87 @@ pub const MENUS: &[(&str, &[&str])] = &[
 pub const WORKSPACES: &[&str] =
     &["Advanced", "Book", "Digital Publishing", "Essentials", "Essentials Classic", "Interactive for PDF", "Printing and Proofing", "Typography"];
 
-/// The built-in workspaces that open a panel below the Properties · Pages · Layers group.
-pub const WORKSPACE_OPEN_PANELS: &[(&str, &str)] =
-    &[("Printing and Proofing", "swatches"), ("Interactive for PDF", "buttons"), ("Digital Publishing", "liquid")];
+/// Essentials Classic's iconic column: its panels in the reference's order, with Pages, Links and
+/// Layers in one group and Color and Stroke in another.
+pub const CLASSIC_GROUPS: &[&[&str]] = &[&["history"], &["pages", "links", "layers"], &["color", "stroke"], &["swatches"], &["properties"]];
 
-/// The panel the built-in workspace `name` opens below the Properties · Pages · Layers group.
-pub fn workspace_open_panel(name: &str) -> Option<&'static str> {
-    WORKSPACE_OPEN_PANELS.iter().find(|(workspace, _)| *workspace == name).map(|(_, panel)| *panel)
-}
-
-/// Essentials Classic's iconic column: InDesign's iconic panel groups, top to bottom.
-pub const CLASSIC_GROUPS: &[&[&str]] = &[
-    &["pages", "layers", "links"],
-    &["stroke", "color"],
-    &["swatches"],
-    &["effects"],
-    &["paragraph"],
-    &["textWrap"],
-    &["characterStyles", "paragraphStyles"],
-    &["gradient"],
+/// Advanced's iconic column: its panels in the reference list's order, grouped by neighbours (our
+/// own grouping). CC Libraries, Cell Styles, Table Styles and Script Label are not dockable panels
+/// here.
+pub const ADVANCED_GROUPS: &[&[&str]] = &[
+    &["pages", "links", "layers"],
+    &["stroke", "swatches", "gradient"],
+    &["objectStyles", "effects"],
+    &["paragraph", "paragraphStyles"],
+    &["character", "characterStyles"],
+    &["table"],
+    &["story"],
+    &["dataMerge", "scripts"],
 ];
 
-/// The Typography preset's available panels in the order observed in InDesign's workspace.
-/// CC Libraries has no corresponding DesignCraft panel, and where the Story panel sits in it is
-/// not recorded, so these groups leave it out.
+/// Printing and Proofing's iconic column: its panels in the reference's order.
+pub const PRINTING_GROUPS: &[&[&str]] =
+    &[&["history"], &["preflight"], &["links", "pages"], &["info"], &["layers"], &["separations", "flattener", "attributes"], &["effects"]];
+
+/// Interactive for PDF's iconic column: its panels in the reference's order.
+pub const INTERACTIVE_GROUPS: &[&[&str]] = &[
+    &["history"],
+    &["pages", "transitions"],
+    &["links"],
+    &["layers"],
+    &["color", "stroke", "gradient"],
+    &["swatches"],
+    &["hyperlinks", "bookmarks"],
+    &["buttons"],
+    &["media"],
+];
+
+/// Digital Publishing's iconic column: its panels in the reference's order.
+pub const DIGITAL_GROUPS: &[&[&str]] = &[
+    &["states", "buttons"],
+    &["hyperlinks"],
+    &["liquid"],
+    &["pages", "links", "layers"],
+    &["color", "stroke", "gradient"],
+    &["swatches"],
+    &["preflight"],
+];
+
+/// Typography's iconic column, grouped as the reference workspace shows it. CC Libraries, Index
+/// and Cross-References are not dockable panels here.
 pub const TYPOGRAPHY_GROUPS: &[&[&str]] = &[
     &["pages", "layers", "swatches"],
-    &["glyphs", "textWrap"],
-    &["stroke", "gradient"],
-    &["hyperlinks", "effects"],
+    &["glyphs"],
+    &["story", "hyperlinks", "articles"],
+    &["scripts"],
     &["paragraph", "paragraphStyles"],
     &["character", "characterStyles"],
 ];
+
+/// Book's iconic column: the Book panel, then the reference list's panels in its order, grouped by
+/// neighbours (our own grouping). CC Libraries and Index are not dockable panels here.
+pub const BOOK_GROUPS: &[&[&str]] = &[
+    &["book"],
+    &["history"],
+    &["conditions", "hyperlinks", "bookmarks"],
+    &["pages", "layers", "links"],
+    &["paragraphStyles"],
+    &["stroke", "swatches"],
+    &["objectStyles", "textWrap"],
+];
+
+/// The panels of built-in workspace `name` in named iconic groups: every built-in workspace but
+/// Essentials (`None`). The open column beside them takes Properties, Pages, Layers and, where a
+/// group names it, Links (`panel_docking::default_layout`); a group left empty is dropped.
+pub fn workspace_groups(name: &str) -> Option<&'static [&'static [&'static str]]> {
+    match name {
+        "Advanced" => Some(ADVANCED_GROUPS),
+        "Book" => Some(BOOK_GROUPS),
+        "Essentials Classic" => Some(CLASSIC_GROUPS),
+        "Typography" => Some(TYPOGRAPHY_GROUPS),
+        "Printing and Proofing" => Some(PRINTING_GROUPS),
+        "Interactive for PDF" => Some(INTERACTIVE_GROUPS),
+        "Digital Publishing" => Some(DIGITAL_GROUPS),
+        _ => None,
+    }
+}

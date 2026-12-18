@@ -160,6 +160,7 @@ icon_set![
     "panel-glyphs",
     "panel-gradient",
     "panel-hyperlinks",
+    "panel-history",
     "panel-info",
     "panel-layers",
     "panel-library",

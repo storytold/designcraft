@@ -318,6 +318,9 @@ const NOT_SEARCHED: &[&str] = &[
     "window.panel.activate",
     "window.panel.close",
     "window.panel.closeGroup",
+    // A placed image's linked file, which Properties › Quick Actions opens or reveals.
+    "links.editOriginal",
+    "links.reveal",
     // A window edge, an app page, a recent file, a swatch or color group.
     "window.resize",
     "help.app",
