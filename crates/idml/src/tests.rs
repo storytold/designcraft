@@ -4755,8 +4755,7 @@ fn imports_and_round_trips_text_wrap_side_and_contour_type() {
         (w.mode, w.side, w.contour),
         (designcraft_doc::WrapMode::Contour, designcraft_doc::WrapSide::LeftSide, designcraft_doc::ContourType::BoundingBox)
     );
-    // Every side and contour type survives export and import (detected edges included, which
-    // composition follows as the frame's path).
+    // The IDML round trip preserves the wrap side and the Detect Edges contour type.
     d.item_mut(id).unwrap().wrap.side = designcraft_doc::WrapSide::AwayFromSpine;
     d.item_mut(id).unwrap().wrap.contour = designcraft_doc::ContourType::DetectEdges;
     let back = import_idml(&export_idml(&d)).unwrap();

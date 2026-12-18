@@ -208,7 +208,7 @@ fn canvas_frame_shapes(app: &mut DesignApp, ctx: &egui::Context) -> Vec<egui::ep
 /// The spine-coloured vertical hairlines at screen x `x` that run the full height of `page`
 /// (the spine of one spread shares its x with the pages of the spreads above and below it).
 fn vertical_lines_at(shapes: &[egui::epaint::ClippedShape], x: f32, page: Rect) -> usize {
-    let spine = page_decor::PAGE_EDGE;
+    let spine = super::marks::PAGE_EDGE;
     shapes
         .iter()
         .filter(|c| match &c.shape {
@@ -283,7 +283,7 @@ fn the_spine_line_remains_visible_in_preview_modes() {
         app.ui.screen_mode = mode;
         let shapes = canvas_shapes(&mut app);
         let spine_lines =
-            shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == page_decor::PAGE_EDGE)).count();
+            shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == super::marks::PAGE_EDGE)).count();
         assert_eq!(spine_lines, 1, "mode={mode:?}");
     }
 }
@@ -4206,6 +4206,8 @@ fn hidden_marks_paint_at_any_zoom() {
         '\u{200B}',
         '\u{AD}',
         '\u{200C}',
+        '\u{200E}',
+        '\u{200F}',
         '\t',
         story::RIGHT_INDENT_TAB,
         story::INDENT_HERE,
@@ -4255,6 +4257,8 @@ fn hidden_marks_paint_at_any_zoom() {
         MarkKind::Destination,
         MarkKind::Note,
         MarkKind::TableAnchor,
+        MarkKind::LeftToRightMark,
+        MarkKind::RightToLeftMark,
         MarkKind::Hidden,
         MarkKind::Tint,
     ];
@@ -4283,7 +4287,18 @@ fn hidden_marks_paint_at_any_zoom() {
     let ctx = egui::Context::default();
     ctx.set_fonts(crate::theme::font_definitions(&[], "en"));
     // Marks drawn in code, not from a font glyph.
-    let in_code = |k: &MarkKind| matches!(k, MarkKind::HyphenBar | MarkKind::Pilcrow | MarkKind::DottedLine | MarkKind::TableAnchor | MarkKind::Tint);
+    let in_code = |k: &MarkKind| {
+        matches!(
+            k,
+            MarkKind::HyphenBar
+                | MarkKind::Pilcrow
+                | MarkKind::DottedLine
+                | MarkKind::TableAnchor
+                | MarkKind::LeftToRightMark
+                | MarkKind::RightToLeftMark
+                | MarkKind::Tint
+        )
+    };
     for zoom in [0.02, 1.0, 16.0] {
         let xf = Xf::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)), &View { zoom, ..View::default() });
         let from_font = hidden_character_marks(&app, &xf, &doc, &layout).iter().filter(|m| !in_code(&m.kind)).count();
@@ -4302,6 +4317,40 @@ fn hidden_marks_paint_at_any_zoom() {
             }
         }
         assert_eq!(glyphs, from_font, "zoom {zoom}: every font mark lays out a glyph of its own");
+    }
+}
+
+/// The left-to-right and right-to-left marks each show a small arrow (and only that) with Show Hidden Characters on, the two
+/// arrows differ, and nothing extra is drawn with it off.
+#[test]
+fn direction_marks_show_arrows_only_with_hidden_characters_on() {
+    // The line and circle shapes the canvas draws for a frame with `text`, with the marks on or off. Text shapes are left out:
+    // the text itself and the font-drawn marks are those.
+    let shapes = |text: &str, on: bool| -> Vec<String> {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [36, 36, 336, 136], "content": "text", "text": text})).unwrap();
+        app.run("edit.deselectAll", json!({})).unwrap();
+        app.ui.hidden_characters = on;
+        let ctx = crate::test_window::context();
+        let mut out = Vec::new();
+        for _ in 0..2 {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))), ..Default::default() };
+            let mut run = ctx.run_ui(raw, |ui| show(&mut app, ui));
+            run.textures_delta.clear();
+            out = run.shapes.iter().filter(|s| !matches!(s.shape, egui::Shape::Text(_))).map(|s| format!("{:?}", s.shape)).collect();
+        }
+        out
+    };
+    let added = |text: &str| -> Vec<String> {
+        let plain = shapes("ab", true);
+        shapes(text, true).into_iter().filter(|s| !plain.contains(s)).collect()
+    };
+    let (ltr, rtl) = (added("a\u{200E}b"), added("a\u{200F}b"));
+    assert!(!ltr.is_empty() && !rtl.is_empty(), "each direction mark draws something: {ltr:?} {rtl:?}");
+    assert_ne!(ltr, rtl, "the two arrows differ");
+    for text in ["a\u{200E}b", "a\u{200F}b"] {
+        assert_eq!(shapes(text, false).len(), shapes("ab", false).len(), "{text:?} draws nothing extra with the marks off");
     }
 }
 
@@ -4680,7 +4729,8 @@ fn the_text_highlight_follows_the_display_options() {
     }
     assert_eq!(quiet, 10, "the canvas's render settles");
     let cached = |h: &Harness<'_, crate::test_window::Window>| {
-        h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(egui::Id::unique("inverse_sel_tex"))).map(|(k, _)| k)
+        let cache_id = super::text_overlay::inverse_selection_texture_id(&h.state().app);
+        h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(cache_id)).map(|(k, _)| k)
     };
     let before = cached(&h).expect("the highlight is drawn");
     h.run_steps(2);
@@ -4696,7 +4746,7 @@ fn plain_highlights(h: &Harness<'_, crate::test_window::Window>) -> Vec<Rect> {
     h.output()
         .shapes
         .iter()
-        .filter(|c| matches!(&c.shape, egui::Shape::Path(p) if p.fill == super::text_overlay::PLAIN_HIGHLIGHT))
+        .filter(|c| matches!(&c.shape, egui::Shape::Path(p) if p.fill == super::marks::PLAIN_HIGHLIGHT))
         .map(|c| c.clip_rect)
         .collect()
 }
@@ -4743,11 +4793,13 @@ fn page_left(h: &Harness<'_, crate::test_window::Window>) -> f32 {
 fn a_turned_view_draws_the_plain_highlight_while_zooming() {
     let mut h = crate::test_window::open(text_past_the_page_edge(), vec2(900.0, 600.0));
     let rendered = |h: &Harness<'_, crate::test_window::Window>| {
-        h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(egui::Id::unique("inverse_sel_tex"))).is_some()
+        let cache_id = super::text_overlay::inverse_selection_texture_id(&h.state().app);
+        h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(cache_id)).is_some()
     };
     h.state_mut().app.view_mut().unwrap().rotation = 1;
     // What the unturned view drew when the window opened goes; a turned view adds nothing.
-    h.ctx.data_mut(|d| d.remove::<(egui::Id, egui::TextureHandle)>(egui::Id::unique("inverse_sel_tex")));
+    let cache_id = super::text_overlay::inverse_selection_texture_id(&h.state().app);
+    h.ctx.data_mut(|d| d.remove::<(egui::Id, egui::TextureHandle)>(cache_id));
     h.run_steps(6);
     assert!(!rendered(&h), "selected in a turned view: nothing rendered");
     for zoom in [1.0, 1.5, 2.0] {
@@ -4847,7 +4899,7 @@ fn soft_wrapped_line_gets_no_stray_highlight_when_next_line_is_selected() {
     });
     output.textures_delta.clear();
     let plain: Vec<_> =
-        output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.fill == super::text_overlay::PLAIN_HIGHLIGHT)).collect();
+        output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.fill == super::marks::PLAIN_HIGHLIGHT)).collect();
     assert_eq!(plain.len(), 1, "only the selected second line must be highlighted, not the soft-wrapped line above it");
 
     // Path text: short enough that "world" oversets (`last_in_para == false`); selecting only the

@@ -85,6 +85,7 @@ mod framework {
         for event in events {
             match event {
                 DocumentTabsEvent::Selected(uid) | DocumentTabsEvent::Picked(uid) => {
+                    app.home_over = None;
                     if let Some(i) = index_of(uid) {
                         let _ = app.run("file.activate", json!({"index": i}));
                     }
@@ -130,8 +131,8 @@ mod framework {
         };
         let dot = match errors {
             None => t.text_dim,
-            Some(0) => egui::Color32::from_rgb(60, 200, 90),
-            Some(_) => egui::Color32::from_rgb(235, 50, 50),
+            Some(0) => t.good,
+            Some(_) => t.bad,
         };
         // The bar is as tall as its small controls: a panel given less (the native bar's 17 pt) hides members that don't fit it whole.
         egui::Panel::bottom("status_bar").frame(egui::Frame::NONE).resizable(false).show(ui, |ui| {

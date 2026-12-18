@@ -661,16 +661,8 @@ fn format_settings(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
         d.fields.remove(FORMAT_EDIT);
         return;
     };
-    let mut fd = Dialog {
-        id: "changeFormat".into(),
-        fields: d.fields.get(FORMAT_EDIT).and_then(Value::as_object).cloned().unwrap_or_default(),
-        unit: d.unit,
-        vertical_unit: None,
-        contents: None,
-        document: None,
-        announce_status: false,
-        move_pages_source: None,
-    };
+    let mut fd = Dialog::new("changeFormat", d.fields.get(FORMAT_EDIT).cloned().unwrap_or_default());
+    fd.unit = d.unit;
     if fd.s("section").is_empty() {
         fd.fields.insert("section".into(), json!("style"));
     }
@@ -678,7 +670,7 @@ fn format_settings(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let base = json!({});
     let cf = CharFields { base: &base, sparse: true };
     let mut opened = true;
-    let out = FrameworkDialog::new(tr(if find { "Find Format Settings" } else { "Change Format Settings" }))
+    let dialog = FrameworkDialog::new(tr(if find { "Find Format Settings" } else { "Change Format Settings" }))
         .id_salt("find_format_settings")
         .opened(Bind::bound(&mut opened))
         .enabled(ui.is_enabled())
@@ -686,7 +678,8 @@ fn format_settings(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
         .closable(false)
         .outer_gesture(false)
         .close_on_enter(true)
-        .buttons([FooterButton::new(tr("OK"), DialogRole::Accept).stays_open(true), FooterButton::new(tr("Cancel"), DialogRole::Cancel)])
+        .buttons([FooterButton::new(tr("OK"), DialogRole::Accept).stays_open(true), FooterButton::new(tr("Cancel"), DialogRole::Cancel)]);
+    let out = super::framework::in_own_window(dialog, super::framework::own_windows(app), true)
         .show(ui, |ui, _| {
             let section = fd.s("section");
             Row::new().id_salt("find_format_layout").fill_width().gap(Gap::Section).show(ui, |ui, _| {
@@ -897,7 +890,8 @@ fn user_dictionary(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<b
         line(ui, &tr("Type a word with ~ at each allowed break (ex~am~ple); without ~ the word is never hyphenated."));
         Row::new().id_salt("user_dictionary_add").fill_width().show(ui, |ui, _| {
             text(ui, d, "word", &tr("Word"), true);
-            add |= Button::new(tr("Add")).id_salt("user_dictionary_add_button").show(ui).clicked();
+            add |=
+                Button::new(crate::i18n::tr_context(&lang, "Add", "dictionary").to_owned()).id_salt("user_dictionary_add_button").show(ui).clicked();
         });
         Stack::new().id_salt("user_dictionary_words").fill_width().scroll(Scroll::vertical()).room_height(180.0).show(ui, |ui, _| {
             for (at, word) in words.iter().enumerate() {

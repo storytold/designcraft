@@ -185,7 +185,7 @@ const ICON_GROUPS: &[&[&str]] = &[
     &["flexLayout", "liquid"],
     &["links", "library"],
     &["info"],
-    &["attributes", "preflight", "separations"],
+    &["attributes", "preflight", "separations", "flattener"],
     &["notes", "trackChanges", "conditions"],
     &["hyperlinks", "bookmarks"],
     &["buttons", "states"],
