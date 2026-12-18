@@ -214,6 +214,7 @@ pub fn inspect(app: &DesignApp, ctx: &egui::Context) -> Value {
 
 /// The canvas's link badges: `{asset, status: modified|missing, rect: [x, y, w, h]}` in window
 /// points (where `ui.click` clicks one).
+#[cfg(not(target_arch = "wasm32"))]
 fn link_badges(app: &DesignApp) -> Value {
     let (Some(rect), Some(v)) = (app.canvas_rect, app.view()) else { return json!([]) };
     let xf = crate::canvas::Xf::new(rect, v);
@@ -225,6 +226,12 @@ fn link_badges(app: &DesignApp) -> Value {
             .map(|b| json!({"asset": b.asset, "status": b.state.name(), "rect": [b.rect.left(), b.rect.top(), b.rect.width(), b.rect.height()]}))
             .collect(),
     )
+}
+
+/// The browser build has no link badges.
+#[cfg(target_arch = "wasm32")]
+fn link_badges(_app: &DesignApp) -> Value {
+    json!([])
 }
 
 fn key_from(name: &str) -> Option<egui::Key> {

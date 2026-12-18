@@ -362,6 +362,7 @@ fn hand_pan(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Response, xf: &
 /// the same badge updates or relinks the graphic. Whether the badge took this pass. `screen`: the
 /// painted canvas, where badges show (not the rulers). `busy`: a tool or guide gesture, the Hand
 /// or a menu has the pointer, so a badge can't take a new press.
+#[cfg(not(target_arch = "wasm32"))]
 fn badge_press(
     app: &mut DesignApp,
     ui: &egui::Ui,
@@ -462,7 +463,10 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
     let view = painted(&xf, rect, resp);
     // A press on a link badge isn't the tool's (the keyboard below still is), nor a guide's: a
     // badge drawn over a guide takes a new press.
+    #[cfg(not(target_arch = "wasm32"))]
     let badge = badge_press(app, ui, resp, &xf, view, (pressed, released, origin, latest), space || menu_open || down);
+    #[cfg(target_arch = "wasm32")]
+    let badge = false;
     if !badge && ruler_drags(app, ui, resp, rect, &xf, space, menu_open) {
         return;
     }

@@ -15,8 +15,10 @@
 //!
 //! The browser can't look at files: nothing is watched there.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
 
+#[cfg(not(target_arch = "wasm32"))]
 use serde_json::json;
 
 use crate::DesignApp;
@@ -25,6 +27,7 @@ use crate::DesignApp;
 pub const AUTO_UPDATE_LINKS: &str = "Update Modified Links When DesignCraft Comes Back to the Front";
 
 /// How a linked graphic's file compares with the copy in the document, as the last check found.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkState {
     Ok,
@@ -34,6 +37,7 @@ pub enum LinkState {
     Missing,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl LinkState {
     /// Its `links.list` status name.
     pub fn name(self) -> &'static str {
@@ -45,7 +49,6 @@ impl LinkState {
     }
 
     /// A `links.list` row's status; `None` for one that isn't a linked file's (embedded).
-    #[cfg(not(target_arch = "wasm32"))]
     fn from_status(status: &str) -> Option<Self> {
         match status {
             "modified" => Some(LinkState::Modified),
@@ -60,8 +63,10 @@ impl LinkState {
 #[derive(Default)]
 pub(crate) struct State {
     /// The document the states are of.
+    #[cfg(not(target_arch = "wasm32"))]
     doc: u64,
     /// Linked graphics of that document by asset id, as the last check found them.
+    #[cfg(not(target_arch = "wasm32"))]
     states: HashMap<u64, LinkState>,
     /// When the check `states` came from ended (a newer one replaces them).
     #[cfg(not(target_arch = "wasm32"))]
@@ -78,6 +83,7 @@ pub(crate) struct State {
     links: Option<(crate::links_worker::Key, bool)>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl State {
     /// How the last check found asset `asset` of document `doc`.
     pub fn state(&self, doc: u64, asset: u64) -> Option<LinkState> {
@@ -108,9 +114,9 @@ pub(crate) fn tick(app: &mut DesignApp, ctx: &egui::Context, focused: Option<boo
     let was = std::mem::replace(&mut app.link_watch.focused, focused);
     let regained = focused == Some(true) && was == Some(false);
     let Some(uid) = app.session.active().map(|st| st.uid) else {
-        app.link_watch.states.clear();
         #[cfg(not(target_arch = "wasm32"))]
         {
+            app.link_watch.states.clear();
             app.link_watch.update_from = None;
         }
         return;
@@ -237,6 +243,7 @@ fn update_all(app: &mut DesignApp, assets: &[u64]) {
 
 /// A badge was clicked: update its graphic (one undo step) → whether it was updated. A graphic
 /// whose file wasn't there to update from keeps its badge, and the status line says so.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn update_one(app: &mut DesignApp, asset: u64) -> bool {
     match app.run("links.update", json!({ "asset": asset })) {
         Ok(r) if r["updated"].as_u64().is_some_and(|n| n > 0) => {
