@@ -112,6 +112,8 @@ struct Locator<'a> {
 #[derive(Clone, Copy)]
 struct HostPlacement {
     host: ItemId,
+    /// Items below the host through this item, including enclosing groups.
+    depth: usize,
     /// Anchored frame text coordinates into the host's text coordinates.
     text_xf: Affine,
 }
@@ -304,11 +306,11 @@ impl<'a> Locator<'a> {
 /// the frame itself, of its footnotes and of its table cells, and everything inside them.
 /// Sorted by item; an item two frames hold goes with the first.
 fn host_table(d: &Document, cs: &ComposedStory) -> Rc<[(ItemId, HostPlacement)]> {
-    fn record(d: &Document, it: &Item, parent: Affine, host: ItemId, table: &mut Vec<(ItemId, HostPlacement)>) {
+    fn record(d: &Document, it: &Item, parent: Affine, host: ItemId, depth: usize, table: &mut Vec<(ItemId, HostPlacement)>) {
         let xf = parent * it.xf;
-        table.push((it.id, HostPlacement { host, text_xf: xf * d.text_local(it) }));
+        table.push((it.id, HostPlacement { host, depth, text_xf: xf * d.text_local(it) }));
         for child in it.children() {
-            record(d, child, xf, host, table);
+            record(d, child, xf, host, depth + 1, table);
         }
     }
 
@@ -319,7 +321,7 @@ fn host_table(d: &Document, cs: &ComposedStory) -> Rc<[(ItemId, HostPlacement)]>
             for object in &frame.objects {
                 #[cfg(test)]
                 HOST_OBJECTS_VISITED.with(|n| n.set(n.get() + 1));
-                record(d, &object.object.item, xf * Affine::translate(object.origin.to_vec2()), top.frame, &mut table);
+                record(d, &object.object.item, xf * Affine::translate(object.origin.to_vec2()), top.frame, 1, &mut table);
             }
             pending.extend(frame.notes.iter().flat_map(|n| n.text.frames.iter().map(|f| (f, xf * Affine::translate(n.origin.to_vec2())))));
             pending.extend(
@@ -435,14 +437,18 @@ fn doc_frame_drawn(locs: &Locator, target: ItemId) -> bool {
 fn text_host(locs: &Locator, cache: &Cache, frame: ItemId, page: Option<usize>) -> Option<(ItemId, Affine)> {
     let mut current = frame;
     let mut xf = Affine::IDENTITY;
-    for _ in 0..MAX_ANCHOR_DEPTH {
-        if locs.find(current).is_some() {
-            return Some((current, xf));
+    // Count the PDF item stack from the inside out. The spread path
+    // includes the outer frame and any groups above it.
+    let mut depth = 0;
+    while designcraft_pdf::item_depth_allowed(depth + 1) {
+        if let Some(loc) = locs.find(current) {
+            return designcraft_pdf::item_depth_allowed(depth + loc.path.len()).then_some((current, xf));
         }
         if locs.anchored_undrawn(current) {
             return None;
         }
         let placement = locs.host_placement(cache, locs.owner(current)?, page, current)?;
+        depth += placement.depth;
         xf = placement.text_xf * xf;
         current = placement.host;
     }
@@ -672,9 +678,6 @@ fn page_dependent(story: &designcraft_doc::Story) -> bool {
     }
     marked(story, 0) || designcraft_compose::vars::has_vars(story)
 }
-
-/// Anchored frames inside anchored frames, followed this far when asking where one is placed.
-const MAX_ANCHOR_DEPTH: usize = 16;
 
 /// Text transform for a parent item in its copy on the document page.
 fn parent_copy_xf(locs: &Locator, item: ItemId, page: usize) -> Option<Affine> {
@@ -906,6 +909,7 @@ fn overset_location(locs: &Locator, cache: &Cache, target: designcraft_doc::Item
 
 #[cfg(test)]
 thread_local! {
+    static PARENT_COMPOSITIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Comparisons of drawn child keys during the anchored visibility walk.
     static ANCHORED_CHILD_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Objects of host compositions looked at to find which frame holds an anchored one, for the
@@ -994,11 +998,16 @@ fn parent_overset(
     out: &mut Vec<String>,
 ) {
     let frame_pages: HashMap<_, _> = story.frames.iter().filter_map(|&f| item_pages(locs, f).map(|ps| (f, ps))).collect();
-    let mut hosts: Vec<_> = frame_pages.values().flat_map(|ps| ps.iter().map(|(host, _)| *host)).collect();
+    // A neighbouring page's parent can reach a selected sheet. Filter by where
+    // the copy draws, then compose it on the page whose text it uses.
+    let mut hosts: Vec<_> =
+        frame_pages.values().flat_map(|ps| ps.iter()).filter(|(_, on)| pages.is_none_or(|sel| sel.contains(on))).map(|(host, _)| *host).collect();
     hosts.sort_unstable();
     hosts.dedup();
     let mut by_count: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
     for host in hosts {
+        #[cfg(test)]
+        PARENT_COMPOSITIONS.with(|n| n.set(n.get() + 1));
         let cs = cache.get(locs.d, story.id, Some(host));
         let n = overset_chars(story, &cs);
         if !cs.is_overset() || n == 0 {
@@ -1627,6 +1636,89 @@ mod overset_page_tests {
 #[cfg(test)]
 mod host_index_tests {
     use super::*;
+
+    #[test]
+    fn deep_anchor_warnings_follow_the_pdf_item_stack() {
+        // With the root included, 63 placements fit. Each group consumes
+        // another slot, whether on the spread or inside an anchored object.
+        for (depth, group_at, drawn) in [
+            (15, None, true),
+            (16, None, true),
+            (17, None, true),
+            (63, None, true),
+            (62, Some(0), true),
+            (63, Some(0), false),
+            (62, Some(31), true),
+            (63, Some(31), false),
+        ] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"width":2370,"height":2370,"margins":0})).unwrap();
+            let leaf = format!("ZEBRA\u{10fffd}END {}", "overflow ".repeat(400));
+            let mut story = Value::Null;
+            for level in 0..=depth {
+                let w = 2300 - 34 * level;
+                let (h, text) = if level == depth { (48, leaf.as_str()) } else { (w, "xy") };
+                let frame = s.execute("frame.create", &json!({"rect":[0,0,w,h],"content":"text","text":text})).unwrap();
+                let mut id = frame["id"].clone();
+                if group_at == Some(level) {
+                    let mark = s.execute("frame.create", &json!({"rect":[0,0,5,5]})).unwrap();
+                    id = s.execute("object.group", &json!({"ids":[id,mark["id"]]})).unwrap()["id"].clone();
+                }
+                if level > 0 {
+                    s.execute("anchored.insert", &json!({"ids":[id],"story":story,"pos":1,"position":"inline"})).unwrap();
+                }
+                story = frame["story"].clone();
+            }
+            s.doc().unwrap().doc.check().unwrap();
+            let pdf = s.execute("file.exportPdf", &json!({})).unwrap();
+            let warnings = pdf["warnings"].as_array().unwrap();
+            let has = |message: &str| warnings.iter().any(|w| w.as_str().unwrap().contains(message));
+            assert_eq!(has("was not rendered"), !drawn, "{depth} {group_at:?}: {warnings:?}");
+            assert_eq!(has("missing-glyph"), drawn, "{depth} {group_at:?}: {warnings:?}");
+            assert_eq!(has("do not fit"), drawn, "{depth} {group_at:?}: {warnings:?}");
+        }
+    }
+
+    #[test]
+    fn selected_parent_copies_include_a_neighbour_that_reaches_the_sheet() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width":300,"height":200,"pages":9,"facingPages":true,"margins":0})).unwrap();
+        // The right parent crosses the spine onto the selected left page.
+        s.execute("frame.create", &json!({"spread":{"kind":"parent","index":0},"rect":[250,20,450,24],"content":"text","text":"Cannot fit."}))
+            .unwrap();
+        PARENT_COMPOSITIONS.set(0);
+        let selected = overset_warnings(&s, Some(&[1]));
+        assert_eq!(selected.len(), 1);
+        assert!(selected[0].starts_with("page 2:"), "{selected:?}");
+        assert_eq!(PARENT_COMPOSITIONS.get(), 1);
+        let all = overset_warnings(&s, None);
+        assert_eq!(all.len(), 1);
+        assert!(all[0].starts_with("pages 1, 2, 3, 4, 5, 6, 7, 8, 9:"), "{all:?}");
+    }
+
+    #[test]
+    fn spread_gap_warns_on_the_page_to_its_left() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width":300,"height":200,"pages":3,"facingPages":true,"margins":0,"bleed":10})).unwrap();
+        s.execute("frame.create", &json!({"spread":1,"rect":[320,20,380,60],"content":"text","text":"overflowing words ".repeat(50)})).unwrap();
+        let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let spread = designcraft_pdf::PdfOptions { pages: Some(vec![1, 2]), spreads: true, ..Default::default() };
+        let contiguous = designcraft_pdf::page_reach(d, &spread);
+        assert_eq!((contiguous[0].1.x1, contiguous[1].1.x0), (300.0, 300.0));
+        Arc::make_mut(&mut d.spreads[1]).pages[1].x += 100.0;
+        let mut opts = designcraft_pdf::PdfOptions { pages: Some(vec![1, 2]), bleed: true, ..Default::default() };
+        let single = designcraft_pdf::page_reach(d, &opts);
+        assert_eq!((single[0].1.x1, single[1].1.x0), (310.0, 390.0));
+        opts.spreads = true;
+        let reach = designcraft_pdf::page_reach(d, &opts);
+        Arc::make_mut(&mut d.spreads[1]).pages.reverse();
+        let reversed = designcraft_pdf::page_reach(d, &opts);
+        assert_eq!(reversed, [(1, reach[1].1), (2, reach[0].1)]);
+        Arc::make_mut(&mut d.spreads[1]).pages.reverse();
+        let warnings = overset_warnings_with_reach(&s, Some(&[1, 2]), reach, Default::default());
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].starts_with("page 2:"), "{warnings:?}");
+    }
 
     #[test]
     fn small_budget_preserves_the_complete_warning_output() {

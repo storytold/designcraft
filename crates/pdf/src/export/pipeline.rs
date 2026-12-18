@@ -94,7 +94,8 @@ fn bleed_lr(side: PageSide, b: [f64; 4]) -> (f64, f64) {
 /// bleed rectangle (the trim rectangle when bleed is off), so an item reaches a page when it overlaps
 /// this. The rectangle runs the sheet's whole height, bleed included, and the page's own width, with
 /// the bleed added on a side that is the sheet's edge (both sides of a single page, the outer ones of
-/// a spread). Empty when the options name pages the document does not have.
+/// a spread). A gap on a spread belongs to the page on its left. Empty when the options name pages
+/// the document does not have.
 pub fn page_reach(doc: &Document, opts: &PdfOptions) -> Vec<(usize, Rect)> {
     let Ok(sheets) = sheets(doc, opts) else { return vec![] };
     let mut out = Vec::new();
@@ -111,11 +112,28 @@ pub fn page_reach(doc: &Document, opts: &PdfOptions) -> Vec<(usize, Rect)> {
     for sh in &sheets {
         let first = starts[sh.spread];
         let Some(sp) = doc.spreads.get(sh.spread) else { continue };
+        let start = out.len();
         for page in sh.pages.clone() {
             let Some(pg) = page.checked_sub(first).and_then(|i| sp.pages.get(i)) else { continue };
             let x0 = if pg.x <= sh.trim.x0 { sh.bleed.x0 } else { pg.x };
             let x1 = if pg.x + pg.width >= sh.trim.x1 { sh.bleed.x1 } else { pg.x + pg.width };
             out.push((page, Rect::new(x0, sh.bleed.y0, x1, sh.bleed.y1)));
+        }
+        let sheet = &mut out[start..];
+        if sheet.len() > 1 {
+            // Reading order can run right to left. Sweep in physical order and
+            // keep the furthest edge so overlapping pages don't create false gaps.
+            sheet.sort_unstable_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
+            let mut right = 0;
+            for i in 1..sheet.len() {
+                if sheet[right].1.x1 < sheet[i].1.x0 {
+                    sheet[right].1.x1 = sheet[i].1.x0;
+                }
+                if sheet[i].1.x1 > sheet[right].1.x1 {
+                    right = i;
+                }
+            }
+            sheet.sort_unstable_by_key(|(page, _)| *page);
         }
     }
     out
