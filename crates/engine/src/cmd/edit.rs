@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use designcraft_doc::{ItemId, Selection, SpreadRef};
+use designcraft_doc::{CellRange, ItemId, Selection, SpreadRef, TABLE_ANCHOR, TextSel};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bool_or, cmd, has_doc, has_selection, ids_param, ok};
@@ -52,10 +52,33 @@ fn has_paste_into_target(s: &Session) -> std::result::Result<(), String> {
 }
 
 fn has_selection_or_text(s: &Session) -> std::result::Result<(), String> {
-    if s.active().and_then(|d| d.selection.text).is_some_and(|t| !t.is_caret()) {
+    if s.active().and_then(clipboard_text).is_some() {
         return Ok(());
     }
     has_selection(s)
+}
+
+/// The text Copy and Cut take: the selected text or, with every cell of a table selected (Table ›
+/// Select › Table), the table's anchor, with the paragraph's separator when the paragraph holds
+/// only the anchor. A selected table is copied and cut as a text selection of its anchor is.
+fn clipboard_text(st: &crate::DocState) -> Option<TextSel> {
+    let sel = &st.selection;
+    if let Some(t) = sel.text.filter(|t| !t.is_caret()) {
+        return Some(t);
+    }
+    let cells = sel.cells?;
+    let story = st.doc.story(cells.story)?;
+    let table = story.tables.get(&cells.table)?;
+    let every_cell = CellRange::new(0, 0, table.nrows().checked_sub(1)?, table.ncols().checked_sub(1)?);
+    if cells.range != every_cell {
+        return None;
+    }
+    let anchor = story.table_anchor(cells.table)?;
+    let mut focus = anchor + TABLE_ANCHOR.len_utf8();
+    if story.lone_table(story.para_at(anchor)).is_some() && story.text[focus..].starts_with('\n') {
+        focus += 1;
+    }
+    Some(TextSel { story: cells.story, anchor, focus, frame: sel.text.and_then(|t| t.frame), cell: None })
 }
 
 /// Plain text of a story slice: markers and anchored objects dropped, footnote text omitted.
@@ -66,7 +89,7 @@ fn plain(st: &designcraft_doc::Story) -> String {
 /// Copy the selected text with its formatting. Returns its plain text (for the system clipboard).
 fn copy_text(s: &mut Session) -> Result<Option<String>> {
     let st = s.doc()?;
-    let Some(t) = st.selection.text.filter(|t| !t.is_caret()) else { return Ok(None) };
+    let Some(t) = clipboard_text(st) else { return Ok(None) };
     let Some(story) = st.doc.text_story(t.story, t.cell) else { return Ok(None) };
     let slice = story.extract(t.range());
     // A selection of only markers (a footnote's or endnote's reference, a page number marker) has no plain text. The
@@ -536,6 +559,10 @@ pub fn specs() -> Vec<CommandSpec> {
             ok()
         }),
         cmd!("edit.cut", "Cut", ["Edit"], Some("Cmd+X"), "{}", has_selection_or_text, |s, p| {
+            // A selected table is cut as its anchor's text, which leaves the caret where it was.
+            if let Some(t) = s.active().and_then(clipboard_text) {
+                s.doc_mut()?.selection = Selection { text: Some(t), ..Default::default() };
+            }
             if let Some(text) = copy_text(s)? {
                 super::text::delete_selection(s)?;
                 return Ok(json!({"text": text}));

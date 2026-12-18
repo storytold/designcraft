@@ -356,6 +356,31 @@ mod tests {
     }
 
     #[test]
+    fn a_table_selected_with_select_table_copies_and_cuts_as_its_anchor_does() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let story = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Before"})).unwrap()["story"].clone();
+        s.execute("text.select", &json!({"story": story, "anchor": 6, "focus": 6})).unwrap();
+        s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+        let sid = StoryId(story.as_u64().unwrap());
+        let tables = |s: &Session| s.doc().unwrap().doc.story(sid).unwrap().tables.len();
+        s.execute("table.selectTable", &json!({})).unwrap();
+        s.execute("edit.copy", &json!({})).expect("Copy is available with the table selected");
+        let bytes = copied_table(&s).expect("a copy of the table").formats().objects.expect("a craft-objects flavour");
+        let p = craft_objects::bundle::decode(&bytes, &craft_objects::Limits::DEFAULT).expect("decodes").payload;
+        assert_eq!(p.nodes.len(), 1, "the table alone");
+        assert!(matches!(p.nodes[0].kind, craft_objects::model::NodeKind::Table(_)));
+
+        // Cut takes the table out of the story; Paste puts it back.
+        s.execute("table.selectTable", &json!({})).unwrap();
+        s.execute("edit.cut", &json!({})).expect("Cut is available with the table selected");
+        assert_eq!(tables(&s), 0);
+        assert!(copied_table(&s).is_some());
+        s.execute("edit.paste", &json!({})).unwrap();
+        assert_eq!(tables(&s), 1);
+    }
+
+    #[test]
     fn a_huge_selection_scales_down_to_the_pixel_budget_instead_of_failing() {
         let (w, h, scale) = png_size(Rect::new(0.0, 0.0, 6000.0, 6000.0)).expect("a size");
         assert!(scale < PNG_SCALE);
