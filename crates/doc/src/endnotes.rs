@@ -171,6 +171,12 @@ const MOST_PLACES: usize = 64;
 /// Where an endnote's text is in the endnote frame's text: (its story, its id, the range).
 type NoteSpan = (StoryId, u64, std::ops::Range<usize>);
 
+/// Whether the edit of `old`, not within endnote text `span`, takes in some of it: they share a character. An empty
+/// endnote has none to share, so generated text around it doesn't cross into it.
+fn crosses(span: &std::ops::Range<usize>, old: &std::ops::Range<usize>) -> bool {
+    span.start.max(old.start) < span.end.min(old.end)
+}
+
 /// Marks an endnote's text can't hold: an edit in the frame that brings one in is dropped by the rebuild.
 const MARKS: [char; 8] = [
     crate::notes::FOOTNOTE_REF,
@@ -308,15 +314,32 @@ impl crate::Document {
     /// text that can't be kept as made is refused, with the reason, so the command changes nothing rather than report what
     /// the rebuild would undo: one that crosses from an endnote into generated text, takes out a return the frame shows as
     /// a space without a caret placing it there, or whose place can't be told.
-    pub fn keep_endnote_frame_text(&mut self, before: &crate::Document, caret: Option<usize>, edits: Option<&[TextEdit]>) -> Result<(), String> {
-        let Some(sid) = self.endnote_story else { return Ok(()) };
-        let (Some(cur), Some(old)) = (self.stories.get(&sid).cloned(), before.stories.get(&sid).cloned()) else { return Ok(()) };
+    ///
+    /// Returns, for each of `edits` in order, whether its endnote kept it: one in generated text, holding a mark, or in
+    /// an endnote the same command took out or changed itself is not kept (the rebuild undoes it), so the command
+    /// doesn't count it. Empty without `edits`.
+    pub fn keep_endnote_frame_text(
+        &mut self,
+        before: &crate::Document,
+        caret: Option<usize>,
+        edits: Option<&[TextEdit]>,
+    ) -> Result<Vec<bool>, String> {
+        let all = |kept: bool| vec![kept; edits.map_or(0, <[TextEdit]>::len)];
+        let Some(sid) = self.endnote_story else { return Ok(all(true)) };
+        let (Some(cur), Some(old)) = (self.stories.get(&sid).cloned(), before.stories.get(&sid).cloned()) else { return Ok(all(true)) };
         if Arc::ptr_eq(&cur, &old) || cur.text == old.text {
-            return Ok(());
+            return Ok(all(true));
         }
         let (listed, spans) = before.endnote_text_spans(sid);
         if listed.text != old.text {
-            return Ok(());
+            // A frame that didn't list the endnotes as they were: the rebuild replaces all of it.
+            return Ok(all(false));
+        }
+        let edits = edits.filter(|e| edits_make(&old.text, &cur.text, e));
+        if let Some(edits) = edits {
+            // The command's own replacements are placed exactly, so they go into the endnotes that are still there as
+            // they were, whatever else the command did (a Change All that also took out a body reference).
+            return self.keep_frame_edits(before, &cur, &spans, edits);
         }
         // An edit that changed endnote text itself (Accept All, `endnote.edit`) changes the frame only through it:
         // that is not typing in the frame, and taking it again would apply it twice.
@@ -325,26 +348,25 @@ impl crate::Document {
             st.endnotes.len() != was.len() || st.endnotes.iter().zip(was).any(|(n, w)| !Arc::ptr_eq(n, w) && n.text.text != w.text.text)
         });
         if notes_changed {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        match edits.filter(|e| edits_make(&old.text, &cur.text, e)) {
-            Some(edits) => self.keep_frame_edits(before, &cur, &spans, edits),
-            None => self.keep_frame_stretch(before, &old, &cur, &spans, caret),
-        }
+        self.keep_frame_stretch(before, &old, &cur, &spans, caret).map(|_| Vec::new())
     }
 
     /// [`Self::keep_endnote_frame_text`] with the command's own replacements: each goes into its endnote where it was
-    /// made, and the text between them stays the endnote's own.
-    fn keep_frame_edits(&mut self, before: &crate::Document, cur: &Story, spans: &[NoteSpan], edits: &[TextEdit]) -> Result<(), String> {
+    /// made, and the text between them stays the endnote's own. An endnote the command took out, or changed itself,
+    /// keeps none of them.
+    fn keep_frame_edits(&mut self, before: &crate::Document, cur: &Story, spans: &[NoteSpan], edits: &[TextEdit]) -> Result<Vec<bool>, String> {
         let mut plan = Vec::new();
+        let mut kept = vec![false; edits.len()];
         let (mut at_old, mut at_new) = (0, 0);
-        for e in edits {
+        for (k, e) in edits.iter().enumerate() {
             at_new += e.old.start - at_old;
             at_old = e.old.end;
             let new = at_new..at_new + e.new_len;
             at_new = new.end;
             let Some((owner, id, r)) = spans.iter().find(|(_, _, r)| r.start <= e.old.start && e.old.end <= r.end) else {
-                if spans.iter().any(|(_, _, r)| e.old.start < r.end && r.start < e.old.end) {
+                if spans.iter().any(|(_, _, r)| crosses(r, &e.old)) {
                     return Err(CROSSES.into());
                 }
                 // Generated text alone: the rebuild puts it back.
@@ -352,25 +374,28 @@ impl crate::Document {
             };
             // Text holding a mark an endnote can't hold isn't made in the frame: the rebuild drops the edit.
             if cur.text[new.clone()].contains(MARKS) {
-                return Ok(());
+                continue;
             }
             let was = e.old.start - r.start..e.old.end - r.start;
-            let stored = before.stories.get(owner).and_then(|st| st.endnote(*id)).and_then(|n| n.text.text.get(was.clone()));
-            if stored.is_none_or(|t| t.contains('\n')) {
+            let Some(stored) = before.stories.get(owner).and_then(|st| st.endnote(*id)) else { continue };
+            // Taken out by the same command (its reference went), or changed by it directly: not this edit's to change.
+            let now = self.story(*owner).and_then(|st| st.endnote(*id));
+            if now.is_none_or(|n| n.text.text != stored.text.text) {
+                continue;
+            }
+            if stored.text.text.get(was.clone()).is_none_or(|t| t.contains('\n')) {
                 return Err(TAKES_RETURN.into());
             }
-            plan.push((*owner, *id, r.len(), was, pieces(cur, new)));
-        }
-        if plan.iter().any(|(owner, id, len, _, _)| self.story(*owner).and_then(|st| st.endnote(*id)).is_none_or(|n| n.text.len() != *len)) {
-            return Err(PLACE_OPEN.into());
+            kept[k] = true;
+            plan.push((*owner, *id, was, pieces(cur, new)));
         }
         // Last first, so the earlier ones' positions hold.
-        for (owner, id, _, was, new) in plan.into_iter().rev() {
+        for (owner, id, was, new) in plan.into_iter().rev() {
             if let Some(note) = self.story_mut(owner).and_then(|st| st.endnote_mut(id)) {
                 replace_with(&mut note.text, was, new);
             }
         }
-        Ok(())
+        Ok(kept)
     }
 
     /// [`Self::keep_endnote_frame_text`] by comparing the texts: the one changed stretch, placed by the caret or, without
@@ -406,7 +431,7 @@ impl crate::Document {
         };
         let places: Vec<usize> = (first..=p).filter(|&q| whole(q)).collect();
         let note_of = |q: usize| spans.iter().position(|(_, _, r)| r.start <= q && q + dl <= r.end);
-        let overlaps = |q: usize| spans.iter().any(|(_, _, r)| q < r.end && r.start < q + dl.max(1));
+        let overlaps = |q: usize| spans.iter().any(|(_, _, r)| crosses(r, &(q..q + dl)));
         let placed = caret.and_then(|c| c.checked_sub(nl)).filter(|q| places.contains(q));
         let p = match placed {
             Some(q) => q,
