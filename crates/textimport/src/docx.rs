@@ -511,7 +511,10 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
         attrs.merge(&direct);
     }
 
-    st.format_paras(para_at..para_at, |fmt| *fmt = ParaFormat { style: style.clone(), para: attrs.clone(), ..Default::default() });
+    // An append is in the last paragraph: format it directly instead of scanning the story
+    // prefix for its index on every paragraph (#1588).
+    let first_para = st.paras.len().saturating_sub(1);
+    st.format_para(first_para, |fmt| *fmt = ParaFormat { style: style.clone(), para: attrs.clone(), ..Default::default() });
 
     let mut object_i = 0usize;
     let mut last_format: Option<CharFormat> = None;
@@ -628,25 +631,34 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
             // as in Word).
             chunk.push(designcraft_doc::FORCED_LINE_BREAK);
         } else {
-            chunk.push(word_text(c));
+            let c = word_text(c);
+            chunk.push(c);
+            // A break in a list item ends its paragraph: add the return with the text so the
+            // story grows in one pass instead of an insert per break (#1588).
+            if listed && designcraft_doc::is_break_char(c) {
+                chunk.push('\n');
+            }
         }
     }
     flush(st, &mut last_format, &mut chunk);
     if listed {
         // Word gives a list item one number past the breaks inside it. The story ends the paragraph
         // at each break, so the parts after one carry on the item's text without a label.
-        let ends: Vec<usize> = st.text[para_at..]
-            .char_indices()
-            .map(|(i, c)| (para_at + i + c.len_utf8(), c))
-            .filter(|&(end, c)| designcraft_doc::is_break_char(c) && end < st.len())
-            .map(|(end, _)| end)
-            .collect();
-        for &end in ends.iter().rev() {
-            st.insert(end, "\n");
-            st.format_paras(end + 1..end + 1, |fmt| {
-                fmt.para.list_type = Some(ListType::None);
-                fmt.para.first_line_indent = Some(0.0);
-            });
+        // A break at the very end of the story is left to end_paragraphs_at_breaks(), as before.
+        let tail = &st.text[para_at..];
+        if tail.ends_with('\n') && tail[..tail.len() - 1].chars().next_back().is_some_and(designcraft_doc::is_break_char) {
+            st.text.pop();
+            st.paras.pop();
+            if let Some(last) = st.chars.last_mut() {
+                last.len = last.len.saturating_sub(1);
+                if last.len == 0 && st.chars.len() > 1 {
+                    st.chars.pop();
+                }
+            }
+        }
+        for fmt in &mut st.paras[first_para + 1..] {
+            fmt.para.list_type = Some(ListType::None);
+            fmt.para.first_line_indent = Some(0.0);
         }
     }
     if st.len() == para_at {

@@ -42,6 +42,48 @@ fn a_paragraph_with_many_runs_imports_in_one_pass() {
     imported.story.check().unwrap();
 }
 
+/// Many paragraphs import with one format lookup each, not a scan of the growing story text per
+/// paragraph (#1588).
+#[test]
+fn many_paragraphs_import_in_one_pass() {
+    let mut body = String::new();
+    for _ in 0..20_000 {
+        body.push_str("<w:p><w:r><w:t>ab</w:t></w:r></w:p>");
+    }
+    let document = format!(r#"<w:document {W}><w:body>{body}</w:body></w:document>"#);
+    let started = std::time::Instant::now();
+    let imported = import(&docx(&document, "", "")).unwrap();
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(1), "took {took:?}");
+    assert_eq!(imported.story.paras.len(), 20_000);
+    imported.story.check().unwrap();
+}
+
+/// A list item with many page breaks ends a paragraph at each break in one pass, not an insert
+/// per break into a growing story (#1588).
+#[test]
+fn a_list_item_with_many_page_breaks_imports_in_one_pass() {
+    let numbering = format!(
+        r#"<w:numbering {W}>
+              <w:abstractNum w:abstractNumId="991"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>
+                <w:pPr><w:ind w:left="480" w:hanging="480"/></w:pPr></w:lvl></w:abstractNum>
+              <w:num w:numId="1"><w:abstractNumId w:val="991"/></w:num>
+            </w:numbering>"#
+    );
+    let mut runs = String::new();
+    for _ in 0..10_000 {
+        runs.push_str(r#"<w:r><w:t>x</w:t><w:br w:type="page"/></w:r>"#);
+    }
+    let item = format!(r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>{runs}</w:p>"#);
+    let started = std::time::Instant::now();
+    let st = lists_docx(&numbering, "", &[item]).story;
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(1), "took {took:?}");
+    assert_eq!(st.paras.len(), 10_001);
+    assert_eq!(st.paras[0].para.list_type, Some(ListType::Numbers));
+    assert!(st.paras[1..].iter().all(|p| p.para.list_type == Some(ListType::None) && p.para.first_line_indent == Some(0.0)));
+}
+
 pub(crate) fn docx(document: &str, styles: &str, footnotes: &str) -> Vec<u8> {
     docx_parts(&[("word/document.xml", document), ("word/styles.xml", styles), ("word/footnotes.xml", footnotes)])
 }
