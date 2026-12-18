@@ -7,7 +7,10 @@ use super::structure::{
     can_convert_rows, convert_from_text, convert_rows, convert_to_text, delete_cols, delete_rows, delete_table, insert, insert_col, insert_row,
     merge, split, unmerge,
 };
-use super::styles::{cell_style_apply, cell_style_create, cell_style_edit, table_style_apply, table_style_create, table_style_edit};
+use super::styles::{
+    cell_style_apply, cell_style_create, cell_style_delete, cell_style_duplicate, cell_style_edit, table_style_apply, table_style_create,
+    table_style_delete, table_style_duplicate, table_style_edit,
+};
 use super::target::{edit_table, in_cell, in_table, in_table_or_ids, target};
 use super::{CommandSpec, RowKind, cmd, has_doc, has_text, json, ok};
 
@@ -42,9 +45,27 @@ fn style_specs() -> Vec<CommandSpec> {
             "Cell Style Options…",
             [],
             None,
-            "{name, …same as style.cell.create} — cells using the style follow",
+            "{name, rename?: new name (every use follows), basedOn?: a cell style that doesn't descend from this one, fill?, tint?, insets?: n|[t,l,b,r], vj?: top|center|bottom|justify, firstBaseline?, firstBaselineMin?, stroke?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, paragraphStyle?} → {name} — cells using the style follow (a rename alone leaves their overrides); [None] can't be edited",
             has_doc,
             cell_style_edit
+        ),
+        cmd!(
+            "style.cell.duplicate",
+            "Duplicate Cell Style",
+            [],
+            None,
+            "{name, to?: name of the copy (default \"<name> copy\"; made unique)} → {name}",
+            has_doc,
+            cell_style_duplicate
+        ),
+        cmd!(
+            "style.cell.delete",
+            "Delete Cell Style",
+            [],
+            None,
+            "{name, replaceWith?: cell style (default [None], which keeps the cells' look)} — its cells, the table styles naming it and the styles based on it take the replacement",
+            has_doc,
+            cell_style_delete
         ),
         cmd!(
             "style.table.create",
@@ -69,9 +90,27 @@ fn style_specs() -> Vec<CommandSpec> {
             "Table Style Options…",
             [],
             None,
-            "{name, …same as style.table.create} — tables using the style follow",
+            "{name, rename?: new name (every use follows), basedOn?: a table style that doesn't descend from this one, header?, body?, footer?, leftColumn?, rightColumn?: cell style names, headerSameAsBody?, footerSameAsBody?, leftColumnSameAsBody?, rightColumnSameAsBody?: bool (the region takes the body's cell style), border?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, altRows?: {first, firstColor, next, nextColor}, spaceBefore?, spaceAfter?} → {name} — tables using the style follow (a rename alone leaves their overrides)",
             has_doc,
             table_style_edit
+        ),
+        cmd!(
+            "style.table.duplicate",
+            "Duplicate Table Style",
+            [],
+            None,
+            "{name, to?: name of the copy (default \"<name> copy\"; made unique)} → {name}",
+            has_doc,
+            table_style_duplicate
+        ),
+        cmd!(
+            "style.table.delete",
+            "Delete Table Style",
+            [],
+            None,
+            "{name, replaceWith?: table style (default [Basic Table], which keeps the tables' look)} — its tables and the styles based on it take the replacement",
+            has_doc,
+            table_style_delete
         ),
     ]
 }
@@ -84,7 +123,7 @@ fn table_specs() -> Vec<CommandSpec> {
             [],
             // InDesign's Cmd+Alt+Shift+T opens the Insert Table dialog (`app.insertTableDialog`).
             None,
-            "{rows?: body rows (4, at most 500), cols? | columns? (4, at most 200), headerRows? (0), footerRows? (0, each at most 100), tableStyle?: name, width?} — at the text insertion point, styled in the same step",
+            "{rows?: body rows (4, at most 500), cols? | columns? (4, at most 200), headerRows? (0), footerRows? (0, each at most 100), tableStyle?: name, width?, direction?: leftToRight|rightToLeft (default: the direction of the paragraph at the insertion point)} — at the text insertion point, styled in the same step",
             has_text,
             insert
         ),
@@ -395,7 +434,7 @@ fn table_specs() -> Vec<CommandSpec> {
             |s| can_convert_rows(s, RowKind::Footer),
             |s, p| convert_rows(s, p, RowKind::Footer)
         ),
-        cmd!(noundo "table.select", "Select Cells", [], None, "{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?, what?: cell|row|column|table}", in_table_or_ids, select),
+        cmd!(noundo "table.select", "Select Cells", [], None, "{story?, table?, frame?, rows?: [a,b] | row?, cols?: [a,b] | col?, what?: cell|row|column|table}", in_table_or_ids, select),
         cmd!(noundo "table.selectTable", "Select Table", ["Table", "Select"], None, "{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}", in_table, |s, p| {
             select(s, &crate::cmd::with_param(p, "what", json!("table")))
         }),

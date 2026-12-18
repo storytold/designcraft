@@ -6,64 +6,6 @@ use crate::fontdb::*;
 
 const FAMILY: &str = "Sysfont Sans3";
 
-#[cfg(not(any(target_os = "macos", windows)))]
-mod user_font_dirs {
-    use super::*;
-
-    #[test]
-    fn user_font_dirs_when_xdg_is_absolute() {
-        let home = Path::new("/home/font-user");
-        let xdg = Path::new("/custom/data");
-        let dirs = unix_font_dirs(Some(home), Some(xdg));
-        assert_eq!(dirs, ["/usr/share/fonts", "/usr/local/share/fonts", "/home/font-user/.fonts", "/custom/data/fonts"].map(PathBuf::from));
-    }
-
-    #[test]
-    fn user_font_dirs_when_xdg_is_unset() {
-        let home = Path::new("/home/font-user");
-        let dirs = unix_font_dirs(Some(home), None);
-        assert_eq!(
-            dirs,
-            ["/usr/share/fonts", "/usr/local/share/fonts", "/home/font-user/.fonts", "/home/font-user/.local/share/fonts"].map(PathBuf::from)
-        );
-    }
-
-    #[test]
-    fn user_font_dirs_when_xdg_is_relative() {
-        let home = Path::new("/home/font-user");
-        let xdg = Path::new("relative/data");
-        let dirs = unix_font_dirs(Some(home), Some(xdg));
-        assert_eq!(
-            dirs,
-            ["/usr/share/fonts", "/usr/local/share/fonts", "/home/font-user/.fonts", "/home/font-user/.local/share/fonts"].map(PathBuf::from)
-        );
-    }
-
-    #[test]
-    fn user_font_dirs_when_xdg_is_empty() {
-        let home = Path::new("/home/font-user");
-        let xdg = Path::new("");
-        let dirs = unix_font_dirs(Some(home), Some(xdg));
-        assert_eq!(
-            dirs,
-            ["/usr/share/fonts", "/usr/local/share/fonts", "/home/font-user/.fonts", "/home/font-user/.local/share/fonts"].map(PathBuf::from)
-        );
-    }
-
-    #[test]
-    fn user_font_dirs_when_home_is_unset_and_xdg_is_absolute() {
-        let xdg = Path::new("/custom/data");
-        let dirs = unix_font_dirs(None, Some(xdg));
-        assert_eq!(dirs, ["/usr/share/fonts", "/usr/local/share/fonts", "/custom/data/fonts"].map(PathBuf::from));
-    }
-
-    #[test]
-    fn user_font_dirs_when_home_and_xdg_are_unset() {
-        let dirs = unix_font_dirs(None, None);
-        assert_eq!(dirs, ["/usr/share/fonts", "/usr/local/share/fonts"].map(PathBuf::from));
-    }
-}
-
 /// A bundled Source Sans 3 file renamed [`FAMILY`] (as long as the original name).
 fn renamed(file: &str) -> Vec<u8> {
     let mut data = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts").join(file)).unwrap();
@@ -135,6 +77,29 @@ fn every_lookup_by_name_finds_installed_fonts_in_a_fresh_database() {
     let db = db();
     assert!(!db.has_family("No Such Font"));
     assert_eq!(db.face("No Such Font", "Regular").family, FALLBACK_FAMILY);
+}
+
+/// A family that is both installed and bundled in an application (Microsoft Word's own Times New
+/// Roman next to the system's, which is a different version with other ligatures) loads from the
+/// installed file, whatever the paths sort like: the font InDesign sets the text in.
+#[test]
+fn an_installed_font_comes_before_one_bundled_in_an_application() {
+    let base = std::env::temp_dir().join(format!("dc-sysfonts-{}-bundled", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    // The bundle's folder sorts before the installed one.
+    let bundled = base.join("a/Office.app/Contents/Resources/DFonts");
+    let installed = base.join("z/Fonts");
+    for d in [&bundled, &installed] {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::write(d.join("Sysfont-Regular.ttf"), renamed("SourceSans3-Regular.ttf")).unwrap();
+    }
+    let db = FontDb::with_font_dirs(vec![bundled.clone(), installed.clone()]);
+    let face = db.face(FAMILY, "Regular");
+    let path = face.source.path().expect("an installed file").to_path_buf();
+    assert!(path.starts_with(&installed), "loaded from {path:?}");
+    // With only the bundle, its font is still there.
+    let only = FontDb::with_font_dirs(vec![bundled.clone()]).face(FAMILY, "Regular");
+    assert!(only.source.path().is_some_and(|p| p.starts_with(&bundled)));
 }
 
 #[test]
@@ -459,4 +424,142 @@ fn reloading_lets_go_of_removed_fonts_and_finds_new_ones() {
     assert_eq!(db.face("DC Test Removed", "Regular").family, FALLBACK_FAMILY);
     assert!(db.has_family("DC Test Added Later"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A loaded family's closest style must remain usable while the initial catalog is busy.
+/// The catalog here is produced by the real scanner from our existing synthetic-font helper.
+#[test]
+fn a_missing_style_does_not_wait_for_the_initial_scan_and_retries_afterward() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let dir = font_dir("initial-style-wait");
+    let installed = dir.join("Later");
+    std::fs::create_dir_all(&installed).unwrap();
+    let bytes =
+        crate::testing::font_with_names(&[(1, FALLBACK_FAMILY), (2, "Catalog Only"), (16, FALLBACK_FAMILY), (17, "Catalog Only")], &['X']).unwrap();
+    std::fs::write(installed.join("Catalog Only.ttf"), &bytes).unwrap();
+    let scanned = FontDb::with_font_dirs(vec![installed]);
+    assert_eq!(scanned.load_system_fonts(), 1);
+    let catalog = scanned.catalog.read().unwrap().clone();
+    let db = Arc::new(FontDb::with_font_dirs(Vec::new()));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let scan_db = db.clone();
+    let scan = std::thread::spawn(move || {
+        scan_db.cataloged.get_or_init(|| {
+            started_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            *scan_db.catalog.write().unwrap() = catalog;
+        });
+    });
+    started_rx.recv().unwrap();
+    let (done_tx, done_rx) = mpsc::channel();
+    let lookup_db = db.clone();
+    let lookup = std::thread::spawn(move || done_tx.send(lookup_db.face(FALLBACK_FAMILY, "Catalog Only")).unwrap());
+    // A timeout detects the forbidden dependency on scan completion, rather than benchmarking.
+    let before_scan = done_rx.recv_timeout(Duration::from_secs(5));
+    release_tx.send(()).unwrap();
+    scan.join().unwrap();
+    lookup.join().unwrap();
+    let closest = before_scan.expect("an already-loaded family must not wait for the initial system scan");
+    assert_eq!(closest.family, FALLBACK_FAMILY);
+    assert_ne!(closest.style, "Catalog Only");
+    let exact = db.face(FALLBACK_FAMILY, "Catalog Only");
+    assert_eq!(exact.style, "Catalog Only", "the early fallback must not become a stale negative cache entry");
+    assert_eq!(exact.data(), bytes);
+    assert!(matches!(exact.source, FontSource::Installed(_)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn repeated_missing_styles_do_not_queue_behind_another_cache_reader() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let db = FontDb::with_font_dirs(Vec::new());
+    db.load_system_fonts();
+    let closest = db.face(FALLBACK_FAMILY, "Light");
+    let held = db.styles_tried.read().unwrap();
+    let (done_tx, done_rx) = mpsc::channel();
+    let finished = std::thread::scope(|scope| {
+        let lookup = scope.spawn(|| {
+            for style in ["Light", "LIGHT", "L i-ghT"] {
+                assert_eq!(db.face("SOURCE SANS 3", style).id(), closest.id());
+            }
+            done_tx.send(()).unwrap();
+        });
+        let finished = done_rx.recv_timeout(Duration::from_secs(5));
+        drop(held);
+        lookup.join().unwrap();
+        finished
+    });
+    assert!(finished.is_ok(), "cached misses must share read access instead of serializing lookup threads");
+}
+
+/// Fonts a Flatpak sandbox shows from the host (#2576) and fonts in the suite's font store
+/// (#3253) are found like any installed font.
+#[test]
+fn flatpak_host_fonts_and_the_font_store_are_installed_fonts() {
+    let root = std::env::temp_dir().join(format!("dc-sysfonts-env-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let data = root.join("home/.var/app/designcraft/data");
+    let env = craft_font_catalog::FontEnv {
+        os: craft_font_catalog::Os::Unix,
+        root: root.clone(),
+        home: Some(root.join("home")),
+        xdg_data_home: Some(data.clone()),
+        flatpak: true,
+        ..Default::default()
+    };
+    let host = root.join("run/host/user-fonts");
+    let store = craft_font_catalog::font_store_dir(&env).unwrap();
+    for (dir, file, from) in [(&host, "Sysfont-Regular.ttf", "SourceSans3-Regular.ttf"), (&store, "sysfont/Sysfont-Bold.ttf", "SourceSans3-Bold.ttf")]
+    {
+        std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(file), renamed(from)).unwrap();
+    }
+    let db = FontDb::with_font_dirs(font_dirs_in(&env, None));
+    assert_eq!(db.styles(FAMILY), ["Regular", "Bold"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A Flatpak's `XDG_DATA_HOME` is private to the app: the shared font store is read from the
+/// host's data folder, whether the host moved it or not.
+#[test]
+fn a_flatpak_reads_the_hosts_font_store() {
+    let root = std::env::temp_dir().join(format!("dc-sysfonts-host-store-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for (case, moved) in [("default", false), ("moved", true)] {
+        let home = root.join(case).join("home");
+        let data = if moved { root.join(case).join("data") } else { home.join(".local/share") };
+        let env = craft_font_catalog::FontEnv {
+            os: craft_font_catalog::Os::Unix,
+            root: root.join(case),
+            home: Some(home.clone()),
+            xdg_data_home: Some(home.join(".var/app/designcraft/data")),
+            flatpak: true,
+            ..Default::default()
+        };
+        let family = data.join("craft-fonts/sysfont");
+        std::fs::create_dir_all(&family).unwrap();
+        std::fs::write(family.join("Sysfont-Regular.ttf"), renamed("SourceSans3-Regular.ttf")).unwrap();
+        let db = FontDb::with_font_dirs(font_dirs_in(&env, moved.then_some(data)));
+        assert_eq!(db.styles(FAMILY), ["Regular"], "{case}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Files the font store is still installing, or left by an interrupted install, sit in its
+/// `.staging` folder and are not installed fonts.
+#[test]
+fn the_font_stores_staging_folder_is_not_scanned() {
+    let root = std::env::temp_dir().join(format!("dc-sysfonts-staging-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let store = root.join("craft-fonts");
+    std::fs::create_dir_all(store.join(".staging")).unwrap();
+    std::fs::create_dir_all(store.join("sysfont")).unwrap();
+    std::fs::write(store.join(".staging/Sysfont-Bold.ttf"), renamed("SourceSans3-Bold.ttf")).unwrap();
+    std::fs::write(store.join("sysfont/Sysfont-Regular.ttf"), renamed("SourceSans3-Regular.ttf")).unwrap();
+    let db = FontDb::with_font_dirs(vec![store]);
+    assert_eq!(db.styles(FAMILY), ["Regular"]);
+    let _ = std::fs::remove_dir_all(&root);
 }

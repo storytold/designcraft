@@ -1,5 +1,7 @@
 //! Paragraph, character and object styles with based-on inheritance.
 
+use std::collections::BTreeMap;
+
 use designcraft_geom::corners::CornerOptions;
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +13,12 @@ pub const NO_PARA_STYLE: &str = "[No Paragraph Style]";
 pub const BASIC_GRAPHICS_FRAME: &str = "[Basic Graphics Frame]";
 pub const BASIC_TEXT_FRAME: &str = "[Basic Text Frame]";
 pub const NO_OBJECT_STYLE: &str = "[None]";
+
+/// Whether `name` is one of the object styles every document starts with. Other names in
+/// brackets are custom styles.
+pub fn is_builtin_object_style(name: &str) -> bool {
+    matches!(name, NO_OBJECT_STYLE | BASIC_GRAPHICS_FRAME | BASIC_TEXT_FRAME)
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +49,19 @@ pub struct CharacterStyle {
     pub shortcut: String,
 }
 
+/// Anchored-object options kept on an object style. Attribute strings preserve the settings that
+/// DesignCraft does not interpret for layout, while `enabled` retains the category's inheritance
+/// boundary (`None` means the flag was absent).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AnchoredObjectStyleOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// `None` means the XML child was absent; `Some(empty)` preserves an explicit empty child.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<BTreeMap<String, String>>,
+}
+
 /// Object style: each attribute group is optional ("not included in style" when `None`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -60,6 +81,9 @@ pub struct ObjectStyle {
     pub apply_next_style: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_frame: Option<TextFrameOptions>,
+    /// Anchored-object category settings. These remain editable and are written back to IDML.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchored_options: Option<AnchoredObjectStyleOptions>,
     /// Effects (drop shadow, feather, glows…). An item using the style follows them until its own
     /// effects differ from the style's (a local override).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -169,6 +193,11 @@ pub struct Styles {
     pub default_character: String,
     pub default_text_frame: String,
     pub default_graphic_frame: String,
+    /// Whether the [Basic Graphics Frame] stroke has the current built-in value or one set in the
+    /// document. False in documents saved by versions whose built-in stroke was 1 pt [Black]
+    /// ([`crate::Document::drop_legacy_graphic_frame_stroke`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub graphic_frame_stroke_current: bool,
 }
 
 /// A style's Export Tagging.
@@ -226,7 +255,7 @@ impl Default for Styles {
             character: vec![CharacterStyle { name: NO_CHAR_STYLE.into(), based_on: None, chars: CharAttrs::default(), shortcut: String::new() }],
             object: vec![
                 ObjectStyle { name: NO_OBJECT_STYLE.into(), ..Default::default() },
-                ObjectStyle { name: BASIC_GRAPHICS_FRAME.into(), stroke: Some(Stroke::default()), ..Default::default() },
+                ObjectStyle { name: BASIC_GRAPHICS_FRAME.into(), stroke: Some(Stroke::none()), ..Default::default() },
                 ObjectStyle {
                     name: BASIC_TEXT_FRAME.into(),
                     fill: Some(Fill::none()),
@@ -241,6 +270,7 @@ impl Default for Styles {
             default_character: NO_CHAR_STYLE.into(),
             default_text_frame: BASIC_TEXT_FRAME.into(),
             default_graphic_frame: BASIC_GRAPHICS_FRAME.into(),
+            graphic_frame_stroke_current: true,
         }
     }
 }
@@ -835,7 +865,7 @@ impl Styles {
     pub fn object_style(&self, name: &str) -> Option<&ObjectStyle> {
         self.object.iter().find(|s| s.name == name)
     }
-    /// The effects object style `name` sets, if any (for new items that get a default style).
+    /// The effects object style `name` sets, if any.
     pub fn object_effects(&self, name: &str) -> Option<&Effects> {
         self.object_style(name)?.effects.as_ref()
     }

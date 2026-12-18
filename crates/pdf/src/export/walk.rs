@@ -10,32 +10,9 @@ impl Exporter<'_> {
         self.composed.entry((sid, page)).or_insert_with(|| cache.get(doc, sid, page)).clone()
     }
 
-    /// The parent pages' items on `layer` shown on page `pi` of spread `si`: the parent's bases
-    /// first, then the parent.
-    fn parent_items(&mut self, s: &mut Surface, si: usize, pi: usize, layer: &designcraft_doc::Layer, first: usize) {
-        for (xf, it) in shown_parent_items(self.doc, si, pi) {
-            if it.layer == layer.id {
-                self.top_item(s, it, xf, Some(first + pi), true);
-            }
-        }
-    }
-
     pub(super) fn spread(&mut self, s: &mut Surface, si: usize) {
-        let doc = self.doc;
-        let Some(sp) = doc.spreads.get(si) else { return };
-        let first = doc.first_page_of_spread(si);
-        for layer in doc.layers.iter().rev() {
-            if !layer_exported(layer) {
-                continue;
-            }
-            for pi in 0..sp.pages.len() {
-                self.parent_items(s, si, pi, layer, first);
-            }
-            for it in &sp.items {
-                if it.layer == layer.id {
-                    self.top_item(s, it, Affine::IDENTITY, None, false);
-                }
-            }
+        for (xf, it, page) in spread_items(self.doc, si) {
+            self.top_item(s, it, xf, page, page.is_some());
         }
     }
 
@@ -101,15 +78,16 @@ impl Exporter<'_> {
         self.tags.push(TagEntry::Figure(g));
     }
 
-    /// The structure tree: stories (one paragraph each, its frames in thread order of appearance)
-    /// and figures, in the order they first appear. The story of an anchored text frame is read
-    /// where it is anchored, inside the paragraph that holds its anchor.
-    pub(super) fn tag_tree(&mut self) -> TagTree {
+    /// The structure tree: stories (paragraphs and grouped lists, its frames in thread order of
+    /// appearance) and figures, in the order they first appear. The story of an anchored text frame
+    /// is read where it is anchored, inside the paragraph that holds its anchor. `links` are the
+    /// link annotations of each paragraph.
+    pub(super) fn tag_tree(&mut self, mut links: HashMap<(designcraft_doc::StoryId, usize), Vec<Identifier>>) -> TagTree {
         let mut tree = TagTree::new();
         for e in std::mem::take(&mut self.tags) {
             match e {
                 TagEntry::Story(sid) => {
-                    for g in self.story_elements(sid, 0) {
+                    for g in self.story_elements(sid, 0, &mut links) {
                         tree.push(g);
                     }
                 }
@@ -120,7 +98,7 @@ impl Exporter<'_> {
         // end, so that all marked content has a parent.
         while let Some((_, nested)) = self.anchored_tags.pop_first() {
             for (_, sid) in nested {
-                for g in self.story_elements(sid, 0) {
+                for g in self.story_elements(sid, 0, &mut links) {
                     tree.push(g);
                 }
             }
@@ -129,9 +107,16 @@ impl Exporter<'_> {
     }
 
     /// One structure element per paragraph of story `sid` (headings and quotes from the paragraph
-    /// style's Export Tagging, else P), holding its marked content and, at their anchors, the
-    /// stories of the text frames anchored in it (`depth`: how deeply this story is anchored).
-    fn story_elements(&mut self, sid: designcraft_doc::StoryId, depth: usize) -> Vec<TagGroup> {
+    /// style's Export Tagging, consecutive bulleted, numbered or `li` list paragraphs grouped into
+    /// `L`/`LI`/`Lbl`/`LBody` with nested levels inside the parent `LBody`, else `P`), holding its
+    /// marked content and, at their anchors, the stories of the text frames anchored in it
+    /// (`depth`: how deeply this story is anchored).
+    fn story_elements(
+        &mut self,
+        sid: designcraft_doc::StoryId,
+        depth: usize,
+        links: &mut HashMap<(designcraft_doc::StoryId, usize), Vec<Identifier>>,
+    ) -> Vec<TagGroup> {
         // As deep as drawing nests items.
         const NESTING: usize = 64;
         let doc = self.doc;
@@ -139,43 +124,121 @@ impl Exporter<'_> {
         let para = |at: usize| story.map_or(0, |st| st.para_at(at.min(st.len())));
         let mut anchored = if depth < NESTING { self.anchored_tags.remove(&sid).unwrap_or_default() } else { Vec::new() };
         anchored.sort_by_key(|&(at, _)| at);
-        let mut paras: Vec<usize> =
-            self.para_tags.keys().filter(|(s, _)| *s == sid).map(|(_, p)| *p).chain(anchored.iter().map(|&(at, _)| para(at))).collect();
+        let mut paras: Vec<usize> = self
+            .para_tags
+            .keys()
+            .chain(links.keys())
+            .filter(|(s, _)| *s == sid)
+            .map(|(_, p)| *p)
+            .chain(anchored.iter().map(|&(at, _)| para(at)))
+            .collect();
         paras.sort_unstable();
         paras.dedup();
         let mut out = Vec::with_capacity(paras.len());
+        let mut lists: Vec<OpenList> = Vec::new();
+        let mut prev_pi: Option<usize> = None;
+        let mut para_ranges: Option<Vec<std::ops::Range<usize>>> = None;
+        let mut deleted_paras: Option<Vec<bool>> = None;
         for pi in paras {
-            let runs = self.para_tags.remove(&(sid, pi)).unwrap_or_default();
-            let style = story.and_then(|st| st.paras.get(pi)).map(|p| p.style.clone()).unwrap_or_default();
-            let tag = doc.styles.export_tag(&style, false).map(|e| e.tag.clone()).unwrap_or_default();
-            let text = || story.and_then(|st| st.para_ranges().get(pi).map(|r| st.text[r.clone()].trim().to_string()));
-            let kind: krilla::tagging::TagKind = match tag.as_str() {
-                h if h.len() == 2 && h.starts_with('h') => {
-                    let n = h[1..].parse::<u16>().unwrap_or(1).clamp(1, 6);
-                    Tag::Hn(std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN), text()).into()
+            if !lists.is_empty()
+                && let (Some(prev), Some(st)) = (prev_pi, story)
+                && pi > prev + 1
+            {
+                let ranges = para_ranges.get_or_insert_with(|| st.para_ranges());
+                let deleted = deleted_paras.get_or_insert_with(|| designcraft_compose::deleted_paras(st, ranges));
+                let split = (prev + 1..pi).any(|k| {
+                    if deleted.get(k).copied().unwrap_or(false) {
+                        return false;
+                    }
+                    st.paras.get(k).is_some_and(|pf| {
+                        let tag = doc.styles.export_tag(&pf.style, false).map(|e| e.tag.as_str()).unwrap_or("");
+                        para_list_spec(doc, pf, tag).is_none()
+                    })
+                });
+                if split {
+                    flush_lists(&mut lists, &mut out);
                 }
-                "blockquote" => Tag::BlockQuote.into(),
-                _ => Tag::P.into(),
+            }
+            prev_pi = Some(pi);
+            let runs = self.para_tags.remove(&(sid, pi)).unwrap_or_default();
+            let pf = story.and_then(|st| st.paras.get(pi));
+            let tag = pf.and_then(|p| doc.styles.export_tag(&p.style, false)).map(|e| e.tag.as_str()).unwrap_or("");
+            let list_spec = pf.and_then(|p| para_list_spec(doc, p, tag));
+            let (mut lbl_runs, body_runs): (Vec<_>, Vec<_>) = runs.into_iter().partition(|r| r.list_label);
+            let kind: krilla::tagging::TagKind = if list_spec.is_some() {
+                Tag::LBody.into()
+            } else {
+                match tag {
+                    h if h.len() == 2 && h.starts_with('h') => {
+                        let title = story.and_then(|st| {
+                            let ranges = para_ranges.get_or_insert_with(|| st.para_ranges());
+                            ranges.get(pi).and_then(|r| st.text.get(r.clone())).map(|s| s.trim().to_string())
+                        });
+                        let n = h.get(1..).and_then(|d| d.parse::<u16>().ok()).unwrap_or(1).clamp(1, 6);
+                        Tag::Hn(std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN), title).into()
+                    }
+                    "blockquote" => Tag::BlockQuote.into(),
+                    _ => Tag::P.into(),
+                }
             };
             let mut g = TagGroup::new(kind);
+            if list_spec.is_none() {
+                for r in lbl_runs.drain(..) {
+                    g.push(r.id);
+                }
+            }
             // Lines hold their glyphs in text order: an anchored story goes before the first run
             // after its anchor.
             let mut here = anchored.iter().filter(|&&(at, _)| para(at) == pi).peekable();
-            for (first, id) in runs {
-                while let Some(&(_, nested)) = here.next_if(|&&(at, _)| at < first) {
-                    for c in self.story_elements(nested, depth + 1) {
+            for r in body_runs {
+                while let Some(&(_, nested)) = here.next_if(|&&(at, _)| at < r.first) {
+                    for c in self.story_elements(nested, depth + 1, links) {
                         g.push(c);
                     }
                 }
-                g.push(id);
+                g.push(r.id);
             }
             for &(_, nested) in here {
-                for c in self.story_elements(nested, depth + 1) {
+                for c in self.story_elements(nested, depth + 1, links) {
                     g.push(c);
                 }
             }
-            out.push(g);
+            for id in links.remove(&(sid, pi)).unwrap_or_default() {
+                let mut link = TagGroup::new(Tag::Link);
+                link.push(id);
+                g.push(link);
+            }
+            if let Some(spec) = list_spec {
+                let mut li = TagGroup::new(Tag::LI);
+                if !lbl_runs.is_empty() {
+                    let mut lbl = TagGroup::new(Tag::Lbl);
+                    for r in lbl_runs {
+                        lbl.push(r.id);
+                    }
+                    li.push(lbl);
+                }
+                if !g.children.is_empty() {
+                    li.push(g);
+                }
+                while lists.last().is_some_and(|top| top.level > spec.level) {
+                    close_top_list(&mut lists, &mut out);
+                }
+                if lists.last().is_some_and(|top| top.level == spec.level && (spec.restart || top.key != spec.key)) {
+                    close_top_list(&mut lists, &mut out);
+                }
+                if let Some(top) = lists.last_mut().filter(|top| top.level == spec.level) {
+                    top.group.push(li);
+                } else {
+                    let mut list = TagGroup::new(Tag::L(spec.key.numbering));
+                    list.push(li);
+                    lists.push(OpenList { level: spec.level, key: spec.key, group: list });
+                }
+            } else {
+                flush_lists(&mut lists, &mut out);
+                out.push(g);
+            }
         }
+        flush_lists(&mut lists, &mut out);
         out
     }
 
@@ -249,10 +312,7 @@ impl Exporter<'_> {
         if !item_exported(it) {
             return;
         }
-        let ds = &it.effects.drop_shadow;
-        let grow = it.stroke.extent() + 2.0 + if ds.on { ds.distance.abs() + ds.size.abs() } else { 0.0 };
-        let vb = parent.transform_rect_bbox(it.bounds()).inflate(grow, grow);
-        if !rects_overlap(vb, self.clip) {
+        if !reaches(it, parent, self.clip) {
             return;
         }
         let xf = parent * it.xf;
@@ -383,7 +443,7 @@ impl Exporter<'_> {
         let mut drawn = false;
         match &it.content {
             Content::Graphic(g) => {
-                let g = &if it.media.is_some() { it.drawn_graphic(&self.doc.assets).unwrap_or_else(|| g.clone()) } else { g.clone() };
+                let g = &drawn_graphic(it, g, self.doc);
                 if let Some(p) = path {
                     s.push_clip_path(p, &FillRule::NonZero);
                     // An explicit all-on choice is `Some(&[])`, not the file's defaults: passing
@@ -393,6 +453,10 @@ impl Exporter<'_> {
                     s.pop();
                 }
             }
+            // A form field's widget is drawn over it in an opaque box: its frame's text would be
+            // hidden in the page yet still in the file for anyone to extract (#2810). Only the
+            // frames that get a widget leave their text out.
+            Content::Text(_) if self.field_items.contains(&it.id) => {}
             Content::Text(tfr) => {
                 let cs = self.composed(tfr.story, page);
                 if let (Some(ft), Some(pt)) = (cs.frame(it.id), &tfr.options.path) {
@@ -486,25 +550,210 @@ impl Exporter<'_> {
             }
             _ => Vec::new(),
         };
-        let mut pending = vec![(ft, xf, true)];
-        while let Some((frame, transform, own)) = pending.pop() {
-            for object in &frame.objects {
-                // Objects in footnotes and cells have no anchor in `story`.
-                let at = marks.get(object.index).filter(|_| own).map(|&b| (story, b));
-                let outer = std::mem::replace(&mut self.tag_anchor, at);
-                self.item(s, &object.object.item, transform * Affine::translate(object.origin.to_vec2()), page);
-                self.tag_anchor = outer;
+        for (object, transform, index) in anchored_objects(ft, xf) {
+            // Objects in footnotes and cells have no anchor in `story`.
+            let at = index.and_then(|i| marks.get(i)).map(|&b| (story, b));
+            let outer = std::mem::replace(&mut self.tag_anchor, at);
+            self.item(s, object, transform, page);
+            self.tag_anchor = outer;
+        }
+    }
+
+    /// The widest width (points) at which the export draws each asset on `views` (each a spread
+    /// and the area of it a sheet shows): the items [`Exporter::spread`] draws there, through the
+    /// same layer, visibility, state, parent-page and culling rules, with objects anchored in
+    /// text under their host frame's transform and a media frame as its poster. The width is the
+    /// length of the image's transformed x axis, so a graphic scaled unevenly counts its
+    /// horizontal scale.
+    pub(super) fn drawn_widths(&mut self, views: &[(usize, Rect)]) -> HashMap<AssetId, f64> {
+        let mut out = HashMap::new();
+        let mut stack = Vec::new();
+        for &(si, clip) in views {
+            for (xf, it, page) in spread_items(self.doc, si) {
+                self.measure(it, xf, page, clip, &mut stack, &mut out);
             }
-            for note in &frame.notes {
-                if let Some(frame) = note.text.frames.first() {
-                    pending.push((frame, transform * Affine::translate(note.origin.to_vec2()), false));
+        }
+        out
+    }
+
+    /// [`Exporter::drawn_widths`] for `it` under `parent`, as [`Exporter::item`] draws it.
+    fn measure(
+        &mut self,
+        it: &Item,
+        parent: Affine,
+        page: Option<usize>,
+        clip: Rect,
+        stack: &mut Vec<designcraft_doc::ItemId>,
+        out: &mut HashMap<AssetId, f64>,
+    ) {
+        if stack.len() >= 64 || stack.contains(&it.id) || !item_exported(it) || !reaches(it, parent, clip) {
+            return;
+        }
+        stack.push(it.id);
+        let xf = parent * it.xf;
+        if !it.children().is_empty() {
+            for child in drawn_children(it) {
+                self.measure(child, xf, page, clip, stack, out);
+            }
+        } else {
+            match &it.content {
+                Content::Graphic(g) => {
+                    let g = drawn_graphic(it, g, self.doc);
+                    let [a, b, ..] = (xf * g.xf).as_coeffs();
+                    let w = g.size.0 * a.hypot(b);
+                    if w.is_finite() && w > 0.0 {
+                        out.entry(g.asset).and_modify(|v: &mut f64| *v = v.max(w)).or_insert(w);
+                    }
                 }
+                Content::Text(tfr) => {
+                    let cs = self.composed(tfr.story, page);
+                    if let Some(ft) = cs.frame(it.id) {
+                        for (object, transform, _) in anchored_objects(ft, xf * self.doc.text_local(it)) {
+                            self.measure(object, transform, page, clip, stack, out);
+                        }
+                    }
+                }
+                _ => {}
             }
-            for cell in frame.tables.iter().flat_map(|t| &t.cells) {
-                if let Some(frame) = cell.text.frames.first() {
-                    pending.push((frame, transform * Affine::translate(cell.origin.to_vec2()), false));
+        }
+        stack.pop();
+    }
+}
+
+/// The top-level items the export draws on spread `si`, back to front, each with its parent's
+/// transform and, for a parent page's item, the page it shows on: for each exported layer, the
+/// parent pages' items of each page, then the spread's own items.
+fn spread_items(doc: &Document, si: usize) -> Vec<(Affine, &Item, Option<usize>)> {
+    let Some(sp) = doc.spreads.get(si) else { return Vec::new() };
+    let first = doc.first_page_of_spread(si);
+    let parents: Vec<_> = (0..sp.pages.len()).map(|pi| shown_parent_items(doc, si, pi)).collect();
+    let mut out = Vec::new();
+    for layer in doc.layers.iter().rev().filter(|l| layer_exported(l)) {
+        for (pi, items) in parents.iter().enumerate() {
+            for &(xf, it) in items {
+                if it.layer == layer.id {
+                    out.push((xf, &**it, Some(first + pi)));
                 }
             }
         }
+        out.extend(sp.items.iter().filter(|it| it.layer == layer.id).map(|it| (Affine::IDENTITY, &**it, None)));
+    }
+    out
+}
+
+/// Whether `it` under `parent`, with its stroke and drop shadow, reaches into `clip`: the export
+/// leaves out an item that doesn't.
+fn reaches(it: &Item, parent: Affine, clip: Rect) -> bool {
+    let ds = &it.effects.drop_shadow;
+    let grow = it.stroke.extent() + 2.0 + if ds.on { ds.distance.abs() + ds.size.abs() } else { 0.0 };
+    rects_overlap(parent.transform_rect_bbox(it.bounds()).inflate(grow, grow), clip)
+}
+
+/// The graphic the export draws for `it`'s graphic `g`: a media frame's poster, else `g`.
+fn drawn_graphic(it: &Item, g: &designcraft_doc::Graphic, doc: &Document) -> designcraft_doc::Graphic {
+    if it.media.is_some() { it.drawn_graphic(&doc.assets).unwrap_or_else(|| g.clone()) } else { g.clone() }
+}
+
+/// The objects anchored in `ft` and in its footnotes' and table cells' text, each with its
+/// parent's transform (`xf`: `ft`'s text space → spread) and, for one anchored in `ft`'s own
+/// story, its index among the story's objects.
+fn anchored_objects(ft: &designcraft_compose::FrameText, xf: Affine) -> Vec<(&Item, Affine, Option<usize>)> {
+    let mut out = Vec::new();
+    let mut pending = vec![(ft, xf, true)];
+    while let Some((frame, transform, own)) = pending.pop() {
+        for object in &frame.objects {
+            out.push((&object.object.item, transform * Affine::translate(object.origin.to_vec2()), own.then_some(object.index)));
+        }
+        for note in &frame.notes {
+            if let Some(frame) = note.text.frames.first() {
+                pending.push((frame, transform * Affine::translate(note.origin.to_vec2()), false));
+            }
+        }
+        for cell in frame.tables.iter().flat_map(|t| &t.cells) {
+            if let Some(frame) = cell.text.frames.first() {
+                pending.push((frame, transform * Affine::translate(cell.origin.to_vec2()), false));
+            }
+        }
+    }
+    out
+}
+
+#[derive(PartialEq, Eq)]
+struct ListKey {
+    list_type: designcraft_doc::ListType,
+    list_name: String,
+    numbering: krilla::tagging::ListNumbering,
+}
+
+struct ListSpec {
+    level: u32,
+    key: ListKey,
+    restart: bool,
+}
+
+struct OpenList {
+    level: u32,
+    key: ListKey,
+    group: TagGroup,
+}
+
+fn list_numbering(pp: &designcraft_doc::ParaProps) -> krilla::tagging::ListNumbering {
+    use designcraft_doc::{ListType, NumberStyle};
+    use krilla::tagging::ListNumbering as L;
+    match pp.list_type {
+        ListType::None => L::None,
+        ListType::Bullets => match pp.bullet_char.trim() {
+            "\u{2022}" | "\u{25CF}" | "\u{2219}" => L::Disc,
+            "\u{25E6}" | "\u{25CB}" | "\u{25EF}" => L::Circle,
+            "\u{25A0}" | "\u{25AA}" | "\u{25FC}" | "\u{25FE}" => L::Square,
+            _ => L::None,
+        },
+        ListType::Numbers => match pp.number_style {
+            NumberStyle::Arabic | NumberStyle::ArabicLeadingZero | NumberStyle::ArabicThreeDigits | NumberStyle::ArabicFourDigits => L::Decimal,
+            NumberStyle::UpperRoman => L::UpperRoman,
+            NumberStyle::LowerRoman => L::LowerRoman,
+            NumberStyle::UpperLetters => L::UpperAlpha,
+            NumberStyle::LowerLetters => L::LowerAlpha,
+            NumberStyle::Symbols | NumberStyle::Kanji => L::None,
+        },
+    }
+}
+
+fn para_list_spec(doc: &Document, pf: &designcraft_doc::ParaFormat, tag: &str) -> Option<ListSpec> {
+    if pf.table.is_some() || (tag.len() == 2 && tag.starts_with('h')) || tag == "blockquote" {
+        return None;
+    }
+    let (pp, _) = doc.styles.resolve_para(pf);
+    if pp.list_type == designcraft_doc::ListType::None && tag != "li" {
+        return None;
+    }
+    let level = pp.list_level.clamp(1, designcraft_doc::LIST_LEVELS as u32);
+    let list_name = if pp.list_type == designcraft_doc::ListType::Numbers { pp.list_name.clone() } else { String::new() };
+    let restart = pp.list_type == designcraft_doc::ListType::Numbers && pp.start_at.is_some();
+    Some(ListSpec { level, key: ListKey { list_type: pp.list_type, list_name, numbering: list_numbering(&pp) }, restart })
+}
+
+fn close_top_list(stack: &mut Vec<OpenList>, out: &mut Vec<TagGroup>) {
+    let Some(finished) = stack.pop() else { return };
+    if let Some(parent) = stack.last_mut()
+        && let Some(krilla::tagging::Node::Group(li)) = parent.group.children.last_mut()
+    {
+        if let Some(krilla::tagging::Node::Group(body)) = li.children.last_mut()
+            && matches!(body.tag, krilla::tagging::TagKind::LBody(_))
+        {
+            body.push(finished.group);
+        } else {
+            let mut body = TagGroup::new(Tag::LBody);
+            body.push(finished.group);
+            li.push(body);
+        }
+    } else {
+        out.push(finished.group);
+    }
+}
+
+fn flush_lists(stack: &mut Vec<OpenList>, out: &mut Vec<TagGroup>) {
+    while !stack.is_empty() {
+        close_top_list(stack, out);
     }
 }

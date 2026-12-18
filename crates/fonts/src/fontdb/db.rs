@@ -17,8 +17,8 @@ use super::{Arc, AtomicU32, BezPath, FontDb, HashMap, Mutex, PoisonError, RwLock
 
 pub(super) static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
-/// Scopes are never reused: a closed document's scope finds no fonts ever after.
-#[cfg(not(target_arch = "wasm32"))]
+/// Scopes are never reused: a closed document's scope finds no fonts ever after. The web build
+/// numbers them too: its documents' fonts come as file contents (`load_document_font_files`).
 pub(super) static NEXT_SCOPE: AtomicU32 = AtomicU32::new(1);
 
 const OUTLINE_CACHE_MAX: usize = 50_000;
@@ -57,7 +57,7 @@ impl FontDb {
             #[cfg(not(target_arch = "wasm32"))]
             installed_files: Mutex::new(HashMap::new()),
             #[cfg(not(target_arch = "wasm32"))]
-            styles_tried: Mutex::new(std::collections::HashSet::new()),
+            styles_tried: RwLock::new(HashMap::new()),
             font_dirs,
             font_files: Vec::new,
             #[cfg(not(target_arch = "wasm32"))]

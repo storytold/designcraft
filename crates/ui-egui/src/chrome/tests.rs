@@ -285,6 +285,178 @@ fn double_clicking_the_status_bar_error_count_opens_the_preflight_panel() {
     assert!(crate::panel_docking::showing(&h.state().app, "preflight"));
 }
 
+/// Locate the status bar's zoom spin button (rect and accessible value) and its presets chevron button.
+fn status_zoom_nodes<S>(h: &egui_kittest::Harness<'static, S>, label: &str) -> (egui::Rect, String, egui::Rect) {
+    use egui::accesskit::Role;
+    let bar = status_bar_rect(h);
+    let (spin_rect, value) = h
+        .query_all_by(|n| n.role() == Role::SpinButton && n.label().as_deref() == Some(label))
+        .find(|n| bar.contains(n.rect().center()))
+        .map(|n| (n.rect(), n.value().unwrap_or_default()))
+        .expect("the status bar's zoom field");
+    let chevron = h
+        .query_all_by(|n| n.role() == Role::Button)
+        .find(|n| bar.contains(n.rect().center()) && spin_rect.intersects(n.rect()))
+        .expect("the status bar zoom presets button")
+        .rect();
+    (spin_rect, value, chevron)
+}
+
+#[test]
+fn status_bar_zoom_field_edits_by_typing_and_picks_from_presets() {
+    use egui::Key;
+    let mut app = app();
+    app.run("file.new", serde_json::json!({})).unwrap();
+    let mut h = test_window::open(app, vec2(1200.0, 700.0));
+    h.state_mut().app.run("view.zoom", serde_json::json!({"zoom": 1.0})).unwrap();
+    h.run_steps(3);
+
+    let bar = status_bar_rect(&h);
+    let (spin_rect, value, _) = status_zoom_nodes(&h, "Zoom");
+    assert_eq!(value, "100%");
+    assert!(bar.min.x <= spin_rect.min.x && spin_rect.max.x <= bar.max.x && spin_rect.width() > 40.0, "{spin_rect:?} inside {bar:?}");
+    let first_spread = h.get_by_label("First Spread").rect();
+    assert!(spin_rect.max.x <= first_spread.min.x + 1.0, "zoom field {spin_rect:?} must not overlap {first_spread:?}");
+
+    let type_zoom = |h: &mut egui_kittest::Harness<'static, test_window::Window>, text: &str, commit: Key| {
+        let canvas = h.state().app.canvas_rect.expect("canvas rect");
+        click_in(h, canvas.center());
+        let (spin_rect, _, chevron_rect) = status_zoom_nodes(h, "Zoom");
+        let number_area = pos2((spin_rect.min.x + chevron_rect.min.x) * 0.5, spin_rect.center().y);
+        click_in(h, number_area);
+        assert!(h.query_all_by_label("1600%").next().is_none(), "clicking the numbers must not open presets");
+        h.event(egui::Event::Text(text.into()));
+        h.key_press(commit);
+        h.run_steps(4);
+    };
+
+    // Clicking the numeric text activates input without opening the presets list, and select_on_focus replaces it.
+    type_zoom(&mut h, "150", Key::Enter);
+    assert!((h.state().app.view().unwrap().zoom - 1.5).abs() < 1e-6);
+    assert_eq!(status_zoom_nodes(&h, "Zoom").1, "150%");
+
+    // Decimal percentage with '%' suffix works as well.
+    type_zoom(&mut h, "12.5%", Key::Enter);
+    assert!((h.state().app.view().unwrap().zoom - 0.125).abs() < 1e-6);
+    assert_eq!(status_zoom_nodes(&h, "Zoom").1, "12.5%");
+
+    // Out-of-range values clamp cleanly to 5%..=4000%.
+    for (typed, expected_zoom, expected_text) in [("1", 0.05, "5%"), ("9999", 40.0, "4000%")] {
+        type_zoom(&mut h, typed, Key::Enter);
+        assert!((h.state().app.view().unwrap().zoom - expected_zoom).abs() < 1e-6, "typed {typed}");
+        assert_eq!(status_zoom_nodes(&h, "Zoom").1, expected_text);
+    }
+
+    // Invalid input and Escape leave the zoom untouched.
+    h.state_mut().app.run("view.zoom", serde_json::json!({"zoom": 1.0})).unwrap();
+    h.run_steps(3);
+    type_zoom(&mut h, "abc", Key::Enter);
+    assert!((h.state().app.view().unwrap().zoom - 1.0).abs() < 1e-6);
+
+    type_zoom(&mut h, "333", Key::Escape);
+    assert!((h.state().app.view().unwrap().zoom - 1.0).abs() < 1e-6);
+
+    // Clicking the dropdown arrow opens presets and picking one applies it.
+    let (_, _, chevron_rect) = status_zoom_nodes(&h, "Zoom");
+    click_in(&mut h, chevron_rect.center());
+    for preset in ["5%", "12.5%", "200%", "1600%"] {
+        assert!(h.query_all_by_label(preset).next().is_some(), "preset {preset} must be listed");
+    }
+    let pick = h.get_all_by_label("200%").last().unwrap().rect().center();
+    click_in(&mut h, pick);
+    assert!((h.state().app.view().unwrap().zoom - 2.0).abs() < 1e-6);
+    assert_eq!(status_zoom_nodes(&h, "Zoom").1, "200%");
+}
+
+#[test]
+fn status_bar_zoom_field_keyboard_accessibility_and_document_isolation() {
+    use egui::{Key, Modifiers, accesskit::Role};
+    let mut app = app();
+    app.run("file.new", serde_json::json!({"title": "Doc 1"})).unwrap();
+    let frame_id = designcraft_doc::ItemId(app.run("frame.create", serde_json::json!({"rect": [72, 72, 200, 200]})).unwrap()["id"].as_u64().unwrap());
+    app.run("selection.set", serde_json::json!({"ids": [frame_id.0]})).unwrap();
+    app.run("tool.select", serde_json::json!({"tool": "rectangleFrame"})).unwrap();
+    app.run("file.new", serde_json::json!({"title": "Doc 2"})).unwrap();
+    app.run("file.activate", serde_json::json!({"index": 0})).unwrap();
+
+    let mut h = test_window::open(app, vec2(1200.0, 700.0));
+    h.state_mut().app.run("view.zoom", serde_json::json!({"zoom": 1.0})).unwrap();
+    h.run_steps(3);
+    let frame_before = h.state().app.session.active().unwrap().doc.item(frame_id).unwrap().bounds();
+
+    // Alt+Down opens presets from keyboard, ArrowDown + Enter selects a preset, and Escape closes without applying.
+    let (spin_rect, _, chevron_rect) = status_zoom_nodes(&h, "Zoom");
+    click_in(&mut h, pos2((spin_rect.min.x + chevron_rect.min.x) * 0.5, spin_rect.center().y));
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowDown);
+    h.run_steps(4);
+    assert!(h.query_all_by_label("1600%").next().is_some(), "Alt+Down opens presets dropdown");
+    h.key_press(Key::ArrowDown);
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!((h.state().app.view().unwrap().zoom - 2.0).abs() < 1e-6, "ArrowDown + Enter applies 200% preset");
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowDown);
+    h.run_steps(4);
+    assert!(h.query_all_by_label("1600%").next().is_some(), "Alt+Down reopens presets dropdown");
+    h.key_press(Key::Escape);
+    h.run_steps(20);
+    assert!(h.query_all_by_label("1600%").next().is_none(), "Escape closes presets dropdown");
+    h.state_mut().app.run("view.zoom", serde_json::json!({"zoom": 1.0})).unwrap();
+    h.run_steps(3);
+
+    // Pressing a tool shortcut key while focused stays in the zoom field instead of switching tools.
+    h.key_press(Key::V);
+    h.run_steps(2);
+    assert_eq!(h.state().app.session.tool_id(), "rectangleFrame", "tool shortcut must not leak while typing zoom");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
+    // ArrowUp steps zoom up without nudging the selected frame on the canvas.
+    let (spin_rect, _, chevron_rect) = status_zoom_nodes(&h, "Zoom");
+    click_in(&mut h, pos2((spin_rect.min.x + chevron_rect.min.x) * 0.5, spin_rect.center().y));
+    h.key_press(Key::ArrowUp);
+    h.run_steps(4);
+    assert!(h.state().app.view().unwrap().zoom > 1.0, "ArrowUp steps zoom up");
+    assert_eq!(h.state().app.session.active().unwrap().doc.item(frame_id).unwrap().bounds(), frame_before);
+
+    // Tab moves focus out of the zoom field without trapping the keyboard.
+    h.key_press(Key::Tab);
+    h.run_steps(4);
+    let bar = status_bar_rect(&h);
+    assert!(
+        !h.query_all_by(|n| n.is_focused() && n.role() == Role::SpinButton && n.label().as_deref() == Some("Zoom"))
+            .any(|n| bar.contains(n.rect().center())),
+        "Tab moves focus out of the zoom field"
+    );
+
+    // Initialize both documents at 100% zoom before creating a draft so switching to Doc 2
+    // neither auto-fits nor resets any mistakenly committed draft.
+    h.state_mut().app.run("file.activate", serde_json::json!({"index": 1})).unwrap();
+    h.run_steps(3);
+    h.state_mut().app.run("view.zoom", serde_json::json!({"zoom": 1.0})).unwrap();
+    h.run_steps(2);
+    assert!((h.state().app.view().unwrap().zoom - 1.0).abs() < 1e-6);
+    h.state_mut().app.run("file.activate", serde_json::json!({"index": 0})).unwrap();
+    h.run_steps(3);
+    h.state_mut().app.run("view.zoom", serde_json::json!({"zoom": 1.0})).unwrap();
+    h.run_steps(3);
+
+    // Uncommitted zoom draft on Doc 1 must not commit to Doc 2 when switching documents.
+    let (spin_rect, _, chevron_rect) = status_zoom_nodes(&h, "Zoom");
+    click_in(&mut h, pos2((spin_rect.min.x + chevron_rect.min.x) * 0.5, spin_rect.center().y));
+    h.event(egui::Event::Text("250".into()));
+    h.run_steps(2);
+    h.state_mut().app.run("file.activate", serde_json::json!({"index": 1})).unwrap();
+    h.run_steps(3);
+    assert!((h.state().app.view().unwrap().zoom - 1.0).abs() < 1e-6, "activating Doc 2 must not commit Doc 1's draft");
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!((h.state().app.view().unwrap().zoom - 1.0).abs() < 1e-6, "Doc 2 must not receive Doc 1's stale draft on Enter");
+    h.state_mut().app.run("file.activate", serde_json::json!({"index": 0})).unwrap();
+    h.run_steps(3);
+    assert!((h.state().app.view().unwrap().zoom - 1.0).abs() < 1e-6, "Doc 1's stale draft was discarded");
+}
+
 /// The window with the interface the shipping app draws: the framework's document tabs at the top, a new document per name.
 fn tabs_window(titles: &[String], active: usize, size: egui::Vec2) -> egui_kittest::Harness<'static, Framed> {
     let mut app = app();
@@ -552,7 +724,9 @@ fn the_type_control_panel_has_character_and_paragraph_modes() {
         h.run_steps(3);
     };
     let has = |h: &egui_kittest::Harness<'static, test_window::Window>, label: &str| h.query_all_by_label(label).any(|n| in_bar(n.rect()));
-    assert!(has(&h, "Small Caps") && has(&h, "Vertical Scale") && !has(&h, "Drop Cap Number of Lines"));
+    // A wide window also shows paragraph controls after the character ones (see
+    // `a_wide_type_control_panel_also_shows_paragraph_controls`).
+    assert!(has(&h, "Small Caps") && has(&h, "Vertical Scale"));
     click(&mut h, "Small Caps");
     click(&mut h, "Paragraph Formatting Controls");
     assert!(has(&h, "Drop Cap Number of Lines") && has(&h, "Space Before") && !has(&h, "Small Caps"));
@@ -599,6 +773,52 @@ fn the_paragraph_control_panel_has_direction_buttons_under_rtl_features() {
     h.state_mut().app.run("prefs.set", serde_json::json!({"rtlFeatures": false})).unwrap();
     h.run_steps(3);
     assert!(has(&h, "Right-to-Left Paragraph Direction"), "shown for a right-to-left paragraph");
+    // A left-to-right paragraph that holds Arabic text shows them too: that is where someone typing it looks.
+    let app = &mut h.state_mut().app;
+    let g = app.run("frame.create", serde_json::json!({"rect": [72, 320, 400, 500], "content": "text", "text": "الحمد لله."})).unwrap();
+    app.run("text.select", serde_json::json!({"story": g["story"], "anchor": 0, "focus": 2})).unwrap();
+    assert_eq!(crate::panels::text_attrs(app).unwrap()["para"]["direction"], "leftToRight");
+    h.run_steps(3);
+    assert!(has(&h, "Right-to-Left Paragraph Direction"), "shown for a paragraph with Arabic text");
+}
+
+/// In A mode, the paragraph controls follow the character controls as far as the window's width
+/// leaves room, as whole groups and inside the bar, and act as they do in ¶ mode; a narrow
+/// window shows the character controls only.
+#[test]
+fn a_wide_type_control_panel_also_shows_paragraph_controls() {
+    let open = |width: f32| {
+        let mut app = app();
+        app.run("file.new", serde_json::json!({})).unwrap();
+        let f = app.run("frame.create", serde_json::json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Bulbs"})).unwrap();
+        app.run("text.select", serde_json::json!({"story": f["story"], "anchor": 0, "focus": 5})).unwrap();
+        app.session.set_tool("type");
+        test_window::open(app, vec2(width, 700.0))
+    };
+    let in_bar = |h: &egui_kittest::Harness<'static, test_window::Window>, label: &str| {
+        let bar = test_window::panel_rect(h, "control_bar");
+        h.query_all_by_label(label).map(|n| n.rect()).find(|r| bar.y_range().contains(r.center().y))
+    };
+    let narrow = open(1100.0);
+    assert!(in_bar(&narrow, "Small Caps").is_some());
+    assert!(in_bar(&narrow, "Align center").is_none(), "no room after the character controls");
+    let mut wide = open(1920.0);
+    let bar = test_window::panel_rect(&wide, "control_bar");
+    assert!(in_bar(&wide, "Small Caps").is_some(), "still the character controls");
+    let center = in_bar(&wide, "Align center").expect("the alignment after the character controls");
+    // A group shows whole or not at all, and never past the bar's right edge.
+    for label in ["Align center", "Align away from spine", "Space Before", "Space After", "Drop Cap Number of Lines"] {
+        if let Some(r) = in_bar(&wide, label) {
+            assert!(r.right() <= bar.right(), "{label} {r:?} lies inside the bar {bar:?}");
+        }
+    }
+    assert_eq!(in_bar(&wide, "Space Before").is_some(), in_bar(&wide, "Space After").is_some());
+    assert!(in_bar(&wide, "Skew (False Italic)").unwrap().right() < center.left(), "after the character controls");
+    wide.hover_at(center.center());
+    wide.drag_at(center.center());
+    wide.drop_at(center.center());
+    wide.run_steps(3);
+    assert_eq!(crate::panels::text_attrs(&mut wide.state_mut().app).unwrap()["para"]["align"], "center");
 }
 
 /// The course's chapter 21: the ¶ Control panel has InDesign's Bulleted and Numbered List
@@ -698,7 +918,8 @@ fn a_narrow_window_scrolls_the_control_bar() {
     let w = 700.0;
     let mut h = test_window::open(app_with_selection(), vec2(w, 600.0));
     let bar = test_window::panel_rect(&h, "control_bar");
-    assert!(rect(&h, LAST_CONTROL).max.x > w, "the controls are wider than the window");
+    // The layout, not the accessibility tree: AccessKit clips off-screen bounds to the window.
+    assert!(group(&h, "align").max.x > w, "the controls are wider than the window");
     // A plain mouse wheel scrolls the bar sideways.
     let first = rect(&h, FIRST_CONTROL).center();
     wheel(&mut h, first, vec2(0.0, -3000.0));
@@ -718,31 +939,156 @@ fn a_narrow_window_scrolls_the_control_bar() {
     assert!(item.min.y > fill.max.y && (item.min.x - chip.x).abs() < 120.0, "popup item at {item:?}, control at {chip:?}");
 }
 
-/// A window frame to run the application bar in: the runtime's own idea of the frame, so the shell's title bar draws what
-/// the platform's would (the caption buttons of an integrated frame, the room for the traffic lights of an inset one).
-fn framed_context(frame: Frame) -> egui::Context {
-    use craft_host::target::{ShellInfo, WindowChrome, WindowInfo, WindowKind};
-    use craft_window_sdk::policy::{Decision, Desktop, DesktopKind};
-    let chrome = match &frame {
-        Frame::Native => WindowChrome::Native,
-        Frame::Inset(_) => WindowChrome::Inset,
-        Frame::Integrated(_) => WindowChrome::Integrated,
+#[test]
+fn control_bar_docks_below_status_bar_and_switches_via_panel_menu() {
+    use egui::accesskit::{Role, Toggled};
+    let size = vec2(1200.0, 700.0);
+    let window = egui::Rect::from_min_size(pos2(0.0, 0.0), size);
+    let mut h = test_window::open(app_with_selection(), size);
+    assert_eq!(h.state().app.ui.control_bar_dock, crate::ControlBarDock::Top);
+
+    let top_bar = test_window::panel_rect(&h, "control_bar");
+    let top_status = status_bar_rect(&h);
+    let top_canvas = h.state().app.canvas_rect.expect("canvas rect");
+    assert!(top_bar.max.y <= top_canvas.min.y + 1.0, "top control bar {top_bar:?} above canvas {top_canvas:?}");
+    assert!(top_status.min.y >= top_canvas.max.y - 1.0 && window.contains_rect(top_status), "status bar below canvas: {top_status:?}");
+
+    let menu_btn = |h: &egui_kittest::Harness<'static, test_window::Window>| {
+        let bar = test_window::panel_rect(h, "control_bar");
+        h.query_all_by_label("Control Panel Menu")
+            .find(|n| n.accesskit_node().role() == Role::Button && bar.contains(n.rect().center()))
+            .expect("Control Panel Menu button")
+            .rect()
     };
-    let ctx = egui::Context::default();
-    ctx.set_embed_viewports(true);
-    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
-    let spec = craft_ui_widgets::InstallSpec::new(
-        ShellInfo::default().window(WindowInfo::new(WindowKind::Main).chrome(chrome)),
-        std::sync::Arc::new(craft_window_sdk::system::SystemWindows),
-    )
-    .frame(Decision { frame, overridden: None, desktop });
-    craft_ui_widgets::install(&ctx, spec).expect("the runtime installs on a new context");
-    crate::panel_docking::note_runtime(&ctx);
-    // The app's own root values, as `DesignApp::root_env` gives the shipping window.
-    let mut root = craft_ui_widgets::runtime::env::RootEnv::new();
-    root.values.set(craft_ui_widgets::tabs::DocumentTabLook::Shrinking);
-    craft_ui_widgets::runtime::frame::set_input(&ctx, craft_ui_widgets::runtime::frame::FrameInput::new(root));
-    ctx
+    fn shown_menu_node<'a>(h: &'a egui_kittest::Harness<'static, test_window::Window>, label: &'a str) -> egui_kittest::Node<'a> {
+        h.query_all_by_role_and_label(Role::MenuItemRadio, label)
+            .find(|n| {
+                let mut cur = Some(*n);
+                while let Some(node) = cur {
+                    if node.accesskit_node().is_hidden() {
+                        return false;
+                    }
+                    cur = node.parent();
+                }
+                true
+            })
+            .unwrap_or_else(|| panic!("missing shown menu item {label:?}"))
+    }
+
+    // Switch to Bottom via Control Panel Menu.
+    let btn_at = menu_btn(&h).center();
+    click_in(&mut h, btn_at);
+    let top_item = shown_menu_node(&h, "Dock at Top").rect();
+    let bottom_item = shown_menu_node(&h, "Dock at Bottom").rect();
+    assert!(window.contains_rect(top_item) && window.contains_rect(bottom_item), "menu items inside window: {top_item:?} {bottom_item:?}");
+    click_in(&mut h, bottom_item.center());
+    h.run_steps(20);
+
+    assert_eq!(h.state().app.ui.control_bar_dock, crate::ControlBarDock::Bottom);
+    let bar = test_window::panel_rect(&h, "control_bar");
+    let status = status_bar_rect(&h);
+    let canvas = h.state().app.canvas_rect.expect("canvas rect");
+    assert!(status.min.y >= canvas.max.y - 1.0, "status bar {status:?} below canvas {canvas:?}");
+    assert!(bar.min.y >= status.max.y - 1.0, "control bar {bar:?} below status bar {status:?}");
+    assert!(bar.max.y >= top_status.max.y - 1.0, "control bar {bar:?} docked at window bottom edge (was {top_status:?})");
+    assert!((bar.height() - top_bar.height()).abs() < 1.0, "control bar keeps height: {bar:?} vs {top_bar:?}");
+    let dims = group(&h, "dimensions");
+    assert!(bar.contains_rect(dims), "dimensions group {dims:?} inside bottom bar {bar:?}");
+
+    // Popups in the bottom-docked bar open upward inside the window instead of clipping below it.
+    let appearance = group(&h, "appearance");
+    let fill = egui::Rect::from_min_size(appearance.min, vec2(30.0, crate::widgets::FIELD_H));
+    let chip = pos2(fill.min.x + 9.0, fill.center().y);
+    click_in(&mut h, chip);
+    let swatch_item = h.get_all_by_label("[Black]").last().unwrap().rect();
+    assert!(
+        window.contains_rect(swatch_item) && swatch_item.max.y <= fill.min.y + 1.0,
+        "bottom-bar swatch popup opens upward inside window: item={swatch_item:?}, fill={fill:?}"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(20);
+
+    // Reopen Control Panel Menu at bottom: radio state reflects Bottom, menu opens upward inside window, and Dock at Top restores top docking.
+    let btn_at = menu_btn(&h).center();
+    click_in(&mut h, btn_at);
+    let bottom_node = shown_menu_node(&h, "Dock at Bottom");
+    assert_eq!(bottom_node.accesskit_node().toggled(), Some(Toggled::True));
+    let top_item = shown_menu_node(&h, "Dock at Top").rect();
+    assert!(window.contains_rect(top_item) && top_item.max.y <= bar.min.y + 1.0, "bottom panel menu opens upward: {top_item:?} vs {bar:?}");
+    click_in(&mut h, top_item.center());
+    h.run_steps(20);
+
+    assert_eq!(h.state().app.ui.control_bar_dock, crate::ControlBarDock::Top);
+    let restored_bar = test_window::panel_rect(&h, "control_bar");
+    let restored_status = status_bar_rect(&h);
+    let restored_canvas = h.state().app.canvas_rect.expect("canvas rect");
+    assert!(restored_bar.max.y <= restored_canvas.min.y + 1.0, "control bar restored to top: {restored_bar:?}");
+    assert!(restored_status.max.y >= top_status.max.y - 1.0, "status bar restored to window bottom: {restored_status:?}");
+}
+
+#[test]
+fn control_bar_panel_menu_stays_visible_when_narrow_and_works_by_keyboard() {
+    use egui::accesskit::Role;
+    let size = vec2(700.0, 600.0);
+    let window = egui::Rect::from_min_size(pos2(0.0, 0.0), size);
+    let mut h = test_window::open(app_with_selection(), size);
+    assert!(group(&h, "align").max.x > size.x, "the controls overflow horizontally");
+
+    let bar = test_window::panel_rect(&h, "control_bar");
+    let menu_node = h
+        .query_all_by_label("Control Panel Menu")
+        .find(|n| n.accesskit_node().role() == Role::Button && bar.contains(n.rect().center()))
+        .expect("Control Panel Menu button");
+    let btn_rect = menu_node.rect();
+    assert!(window.contains_rect(btn_rect) && bar.contains_rect(btn_rect), "pinned menu button stays visible: {btn_rect:?} in {bar:?}");
+
+    let shown_dock_item = |h: &egui_kittest::Harness<'static, test_window::Window>, label: &str| {
+        h.query_all_by_role_and_label(Role::MenuItemRadio, label).any(|n| {
+            let mut cur = Some(n);
+            while let Some(node) = cur {
+                if node.accesskit_node().is_hidden() {
+                    return false;
+                }
+                cur = node.parent();
+            }
+            true
+        })
+    };
+
+    // Focus the button, open by keyboard, close with Escape without changing dock.
+    menu_node.focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(shown_dock_item(&h, "Dock at Bottom"), "Enter opens Control Panel Menu");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(20);
+    assert!(!shown_dock_item(&h, "Dock at Bottom"), "Escape closes Control Panel Menu");
+    assert_eq!(h.state().app.ui.control_bar_dock, crate::ControlBarDock::Top);
+
+    // Reopen by keyboard and choose Dock at Bottom with arrow keys + Enter.
+    let btn = h
+        .query_all_by_label("Control Panel Menu")
+        .find(|n| n.accesskit_node().role() == Role::Button && bar.contains(n.rect().center()))
+        .expect("Control Panel Menu button");
+    btn.focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    for _ in 0..4 {
+        if h.query_all_by_role_and_label(Role::MenuItemRadio, "Dock at Bottom").any(|n| n.is_focused()) {
+            break;
+        }
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(2);
+    }
+    assert!(h.query_all_by_role_and_label(Role::MenuItemRadio, "Dock at Bottom").any(|n| n.is_focused()), "ArrowDown reaches Dock at Bottom");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(20);
+    assert_eq!(h.state().app.ui.control_bar_dock, crate::ControlBarDock::Bottom);
+    let bottom_bar = test_window::panel_rect(&h, "control_bar");
+    let status = status_bar_rect(&h);
+    assert!(bottom_bar.min.y >= status.max.y - 1.0, "control bar {bottom_bar:?} sits below status bar {status:?}");
 }
 
 /// The Windows frame the app draws itself: Minimize, Maximize and Close at the right end.
@@ -771,19 +1117,22 @@ fn framed_window(mut app: DesignApp, frame: Frame, size: egui::Vec2) -> egui_kit
     if app.session.active().is_none() {
         app.run("file.new", serde_json::json!({})).unwrap();
     }
-    let mut h =
-        egui_kittest::Harness::builder().with_context(framed_context(frame)).with_size(size).with_max_steps(1000).with_step_dt(0.05).build_ui_state(
-            |ui, w: &mut Framed| {
-                // The builder runs a frame before the texture size can be raised: skip it.
-                if !w.ready {
-                    return;
-                }
-                let ctx = ui.ctx().clone();
-                w.app.logic(&ctx);
-                w.app.ui(ui);
-            },
-            Framed { app, ready: false },
-        );
+    let ctx = egui::Context::default();
+    ctx.set_embed_viewports(true);
+    app.install_framework(&ctx);
+    craft_ui_widgets::runtime::frame::set_input(&ctx, app.frame_input());
+    let mut h = egui_kittest::Harness::builder().with_context(ctx).with_size(size).with_max_steps(1000).with_step_dt(0.05).build_ui_state(
+        |ui, w: &mut Framed| {
+            // The builder runs a frame before the texture size can be raised: skip it.
+            if !w.ready {
+                return;
+            }
+            let ctx = ui.ctx().clone();
+            w.app.logic(&ctx);
+            w.app.ui(ui);
+        },
+        Framed { app, ready: false },
+    );
     h.input_mut().max_texture_side = Some(8192);
     h.state_mut().ready = true;
     h.run_steps(6);
@@ -1129,6 +1478,74 @@ fn caption_buttons_fit_the_minimum_window_width() {
     }
 }
 
+fn painted_textures_in<S>(h: &egui_kittest::Harness<'static, S>, clip: egui::Rect) -> Vec<egui::Rect> {
+    fn collect(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, clip, out)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|s| collect(&s.shape, clip, out)),
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                let bounds = mesh.calc_bounds();
+                if clip.contains(bounds.center()) {
+                    out.push(bounds);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &h.output().shapes {
+        collect(&clipped.shape, clip, &mut out);
+    }
+    out
+}
+
+#[test]
+fn app_bar_shows_the_app_icon_before_home_without_adding_an_image_node() {
+    let (_, lights) = inset();
+    for (name, frame, min_left) in
+        [("integrated", integrated(), None), ("inset", Frame::Inset(lights), Some(lights.leading)), ("native", Frame::Native, None)]
+    {
+        let mut h = framed_window(app(), frame, vec2(1400.0, 900.0));
+        let bar = title_bar(&h);
+        let home = in_bar(&h, "Home");
+        let textures = painted_textures_in(&h, bar);
+        let icon = textures
+            .iter()
+            .copied()
+            .find(|r| r.width() > 0.0 && r.right() <= home.left())
+            .unwrap_or_else(|| panic!("{name}: no textured app icon left of Home {home:?} in {bar:?} (textures: {textures:?})"));
+        assert!((icon.width() - icon.height()).abs() <= 0.5, "{name}: app icon {icon:?} is not square");
+        assert!(bar.contains_rect(icon), "{name}: app icon {icon:?} extends outside {bar:?}");
+        assert!((icon.center().y - bar.center().y).abs() <= 1.0, "{name}: app icon {icon:?} is not vertically centred in {bar:?}");
+        if let Some(leading) = min_left {
+            assert!(icon.min.x >= bar.min.x + leading - 0.5, "{name}: app icon {icon:?} overlaps traffic lights ({leading}) in {bar:?}");
+        }
+        assert!(
+            h.query_all_by(|n| n.role() == egui::accesskit::Role::Image).all(|n| !bar.contains(n.rect().center())),
+            "{name}: decorative app icon must not add an Image node in the title bar"
+        );
+        click_in(&mut h, home.center());
+        assert_eq!(h.state().app.ui.status, "Home", "{name}: Home stays clickable after the app icon");
+    }
+}
+
+#[test]
+fn app_bar_icon_decodes_distinct_rounded_tiles_for_stable_and_nightly() {
+    let stable = super::app_bar::app_icon_image(crate::channel::Channel::Stable);
+    let nightly = super::app_bar::app_icon_image(crate::channel::Channel::NightlyV1);
+    for (name, img) in [("stable", &stable), ("nightly", &nightly)] {
+        let [w, h] = img.size;
+        assert!(w > 1 && w == h, "{name}: unexpected icon dimensions {:?}", img.size);
+        assert_eq!(img.pixels[0].a(), 0, "{name}: rounded corner must remain transparent");
+        assert_eq!(img.pixels[(h / 2) * w + w / 2].a(), 255, "{name}: centre pixel must be opaque");
+    }
+    let stable_edge = stable.pixels[2 * stable.size[0] + stable.size[0] / 2];
+    let nightly_edge = nightly.pixels[2 * nightly.size[0] + nightly.size[0] / 2];
+    assert_eq!(stable_edge.a(), 255);
+    assert_eq!(nightly_edge.a(), 255);
+    assert_ne!(stable_edge, nightly_edge, "stable and nightly tiles must keep distinct background fields");
+}
+
 #[test]
 fn parent_resize_properties_keep_size_and_inline_parent_margins() {
     parent_resize_panel(true);
@@ -1267,4 +1684,31 @@ fn edit_parent_resize_field(h: &mut egui_kittest::Harness<'_, DesignApp>, value:
     h.event(egui::Event::Text(input.into()));
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
+}
+
+/// Home with a document open shows the start screen over it until another document is opened or a tab is picked (#4415).
+#[test]
+fn home_shows_the_start_screen_over_an_open_document() {
+    fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, out)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|s| texts(&s.shape, out)),
+            egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+            _ => {}
+        }
+    }
+    let welcome = |h: &egui_kittest::Harness<'static, Framed>| {
+        let mut out = Vec::new();
+        h.output().shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut out));
+        out.iter().any(|t| t == "Welcome to DesignCraft")
+    };
+    // `framed_window` opens a document.
+    let mut h = framed_window(app(), Frame::Native, vec2(1400.0, 900.0));
+    assert!(!welcome(&h), "an open document shows its canvas");
+    let home = in_bar(&h, "Home");
+    click_in(&mut h, home.center());
+    assert!(welcome(&h), "Home shows the start screen with a document open");
+    h.state_mut().app.run("file.new", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(!welcome(&h), "a newly opened document leaves Home");
 }

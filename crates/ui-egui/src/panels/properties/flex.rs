@@ -1,6 +1,6 @@
 use super::{
-    DesignApp, FIELD_H, Rect, Sense, Stroke, StrokeKind, Tokens, Ui, Value, block, icons, json, place, section, set_temp_bool, sub, temp_bool, units,
-    vec2,
+    DesignApp, FIELD_H, Rect, Sense, Stroke, StrokeKind, Tokens, Ui, Value, block, divider, icons, json, place, section, set_temp_bool, sub,
+    temp_bool, units, vec2,
 };
 
 // ---------------------------------------------------------------- Flex Layout
@@ -128,15 +128,6 @@ fn flex_create_choice(app: &DesignApp, ui: &mut Ui, on: &mut bool, label: &str) 
     }
     false
 }
-#[derive(craft_ui::contract::MemoProps)]
-struct FlexChoiceGlyph(String);
-
-impl craft_ui_widgets::primitives::Glyph for FlexChoiceGlyph {
-    fn paint(&self, painter: &egui::Painter, _tokens: &craft_ui_widgets::style::UiTokens, rect: egui::Rect, color: egui::Color32, _mirrored: bool) {
-        // These are physical layout directions, just as in the original app artwork.
-        icons::paint(painter, rect, &self.0, color);
-    }
-}
 
 fn flex_icon_choice(app: &DesignApp, ui: &mut Ui, key: &str, icon: &str, on: bool, label: &str, size: egui::Vec2) -> Option<bool> {
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _};
@@ -145,15 +136,15 @@ fn flex_icon_choice(app: &DesignApp, ui: &mut Ui, key: &str, icon: &str, on: boo
     // epochs retire old input; value/revision changes are not a different physical control.
     let owner = app.session.active().map(|st| (st.uid, st.identity_epoch, &st.selection.items));
     let id = ui.make_persistent_id(("flex-icon-choice", key, owner));
-    let glyph = FlexChoiceGlyph(icon.to_owned());
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     craft_ui_widgets::buttons::ToggleButton::new(label.to_owned(), Bind::given(on))
         .id(id)
-        .icon(IconSpec::glyph(&glyph).mirror(Mirror::Never))
+        .icon(IconSpec::svg(crate::icons::id(icon)).mirror(Mirror::Never))
         .icon_only()
+        .glyphs(craft_ui_widgets::style::GlyphRole::Tool)
         .tooltip(label.to_owned())
         .size(craft_theme::ControlSize::Sm)
-        .show_at(ui, rect)
+        .show_at(ui, crate::icons::small_button_at(ui, rect))
         .events
         .committed()
         .copied()
@@ -164,6 +155,22 @@ fn flex_icon_choice(app: &DesignApp, ui: &mut Ui, key: &str, icon: &str, on: boo
 /// (Auto/Fixed); justification, direction and wrap; padding and spacing.
 pub(super) fn flex_section(app: &mut DesignApp, ui: &mut Ui) {
     framework::flex_section(app, ui)
+}
+
+/// Flex Layout in Properties, where it applies: the whole section for a Flex Layout container, one Create Flex Layout
+/// button with several objects selected, nothing for one plain object. `objects` is how many are selected.
+pub(super) fn flex_properties(app: &mut DesignApp, ui: &mut Ui, objects: usize) {
+    let container = selected_container(app).is_some();
+    if !container && objects < 2 {
+        return;
+    }
+    section(ui, crate::i18n::tr(&app.ui.language, "Flex Layout"), true);
+    if container {
+        flex_section(app, ui);
+    } else {
+        framework::create_button(app, ui);
+    }
+    divider(ui);
 }
 
 /// Window › Flex Layout.
@@ -198,9 +205,9 @@ mod framework {
     struct Cell(Option<&'static str>);
 
     impl Glyph for Cell {
-        fn paint(&self, painter: &egui::Painter, _tokens: &UiTokens, rect: Rect, color: egui::Color32, _mirrored: bool) {
+        fn paint(&self, painter: &egui::Painter, tokens: &UiTokens, rect: Rect, color: egui::Color32, _mirrored: bool) {
             match self.0 {
-                Some(arrow) => icons::paint(painter, rect, arrow, color),
+                Some(arrow) => icons::paint(painter, tokens, rect, arrow, color),
                 None => {
                     painter.circle_filled(rect.center(), 1.5, color);
                 }
@@ -237,6 +244,17 @@ mod framework {
             }
         }
         picked
+    }
+
+    /// The Create Flex Layout button that stands for the section while the selection holds no container.
+    pub(super) fn create_button(app: &mut DesignApp, ui: &mut Ui) {
+        let label = crate::i18n::tr(&app.ui.language, "Create Flex Layout");
+        let b = block(ui, FIELD_H);
+        let owner = app.session.active().map(|st| (st.uid, st.identity_epoch, &st.selection.items));
+        let id = ui.make_persistent_id(("flex-create-button", owner));
+        if crate::framework_transform::icon_button(ui, sub(b, 0.0, 0.0, 23.0, FIELD_H), id, "panel-flex", label, false) {
+            let _ = app.run("flex.add", json!({}));
+        }
     }
 
     pub(super) fn flex_section(app: &mut DesignApp, ui: &mut Ui) {
@@ -317,7 +335,7 @@ mod framework {
                 .enabled(enabled)
                 .picture(|id: &&'static str, cx: &ContentPainterCx<'_>, rect: Rect| {
                     let icon = FLEX_JUSTIFY.iter().find(|j| j.0 == *id).map_or("flex-start", |j| j.1);
-                    icons::paint(&cx.painter, rect, icon, cx.ink());
+                    icons::paint_with(cx, rect, icon, cx.ink());
                 })
                 .picture_only()
                 .show_at(ui, sub(b, 0.0, 0.0, 58.0, FIELD_H))
@@ -469,7 +487,7 @@ mod application_flex_create_direction_wrap {
                 state.grid = None;
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &state.app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }
@@ -782,7 +800,14 @@ mod application_flex_create_direction_wrap {
             let mut h = harness(app, parent, 380.0);
             let untouched = item(&h.state().app, made.untouched).clone();
             let before = quiet(&h.state().app);
-            click_choice(&mut h, CREATE);
+            if matches!(parent, Parent::Properties) {
+                // Properties offers Create Flex Layout as an icon button while the selection holds no container.
+                let name = translated(&h, CREATE);
+                let at = h.get_by_role_and_label(egui::accesskit::Role::Button, &name).rect().center();
+                click_at(&mut h, at);
+            } else {
+                click_choice(&mut h, CREATE);
+            }
             assert_command(&h.state().app, &before, "flex.add", json!({}), true);
             let container = selected(&h.state().app);
             assert_eq!(child_ids(&h.state().app, container), made.ids);

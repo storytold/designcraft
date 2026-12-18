@@ -35,7 +35,7 @@ fn auto_fit_checkbox(app: &DesignApp, ui: &mut Ui, value: &mut bool, label: &str
     false
 }
 
-/// Lay out the fixed two-row control groups for reference, geometry, transform, rotate/flip, appearance, wrap, corners, fitting, alignment and conditional columns.
+/// Lay out the fixed two-row control groups for reference, geometry, transform, rotate/flip, appearance, wrap, corners, fitting, alignment and conditional text frame columns and gutter, vertical justification, inset and auto-size.
 pub(crate) fn show(app: &mut DesignApp, ui: &mut Ui) {
     framework::show(app, ui);
 }
@@ -43,7 +43,7 @@ pub(crate) fn show(app: &mut DesignApp, ui: &mut Ui) {
 pub(crate) mod framework {
     use super::{FIELD_H, ROW_PITCH, group};
     use crate::DesignApp;
-    use crate::framework_transform::{self as kit, Artwork, Length, Number, Quantity};
+    use crate::framework_transform::{self as kit, Length, Number, Quantity};
     use crate::panels::{self, properties};
     use craft_theme::ControlSize;
     use craft_ui_widgets::buttons::IconButton;
@@ -141,8 +141,43 @@ pub(crate) mod framework {
         picked.filter(|picked| Some(picked) != held.as_ref())
     }
 
+    /// The four text-frame vertical justification buttons of the object Control panel: Top and
+    /// Center on the first row, Bottom and Justify on the second.
+    const VERTICAL_JUSTIFICATIONS: [(designcraft_doc::VerticalJustification, &str, &str); 4] = [
+        (designcraft_doc::VerticalJustification::Top, "vjust-top", "Align Top"),
+        (designcraft_doc::VerticalJustification::Center, "vjust-center", "Align Center"),
+        (designcraft_doc::VerticalJustification::Bottom, "vjust-bottom", "Align Bottom"),
+        (designcraft_doc::VerticalJustification::Justify, "vjust-justify", "Justify Vertically"),
+    ];
+
+    /// The Auto-Size choices of the object Control panel, by their `object.textFrameOptions` names.
+    const AUTO_SIZES: [(designcraft_doc::AutoSize, &str, &str); 5] = [
+        (designcraft_doc::AutoSize::Off, "off", "Off"),
+        (designcraft_doc::AutoSize::HeightOnly, "heightOnly", "Height Only"),
+        (designcraft_doc::AutoSize::WidthOnly, "widthOnly", "Width Only"),
+        (designcraft_doc::AutoSize::HeightAndWidth, "heightAndWidth", "Height and Width"),
+        (designcraft_doc::AutoSize::HeightAndWidthProportionally, "heightAndWidthProportionally", "Height and Width (Keep Proportions)"),
+    ];
+
+    /// One option of the selected non-path text frames: `None` when the selection is empty or
+    /// includes any non-text item or type on a path, `Some(Some(v))` when every selected frame
+    /// shares `v`, and `Some(None)` when selected text frames differ (mixed).
+    fn selected_frame_option<T: PartialEq>(app: &DesignApp, of: impl Fn(&designcraft_doc::TextFrameOptions) -> T) -> Option<Option<T>> {
+        let st = app.session.active()?;
+        let (&first_id, rest) = st.selection.items.split_first()?;
+        let value = |id: designcraft_doc::ItemId| st.doc.item(id)?.text_frame().filter(|tf| tf.options.path.is_none()).map(|tf| of(&tf.options));
+        let first = value(first_id)?;
+        let mut same = true;
+        for &id in rest {
+            if value(id)? != first {
+                same = false;
+            }
+        }
+        Some(same.then_some(first))
+    }
+
     /// The object Control panel: reference point, X/Y/W/H, scale, rotation and shear, rotate and flip, fill, stroke
-    /// and opacity, text wrap, corners, fitting, alignment and a text frame's columns.
+    /// and opacity, text wrap, corners, fitting, alignment, and a text frame's columns and gutter, vertical justification, inset and auto-size.
     pub(super) fn show(app: &mut DesignApp, ui: &mut Ui) {
         let language = app.ui.language.clone();
         let tr = |text: &str| crate::i18n::tr(&language, text).to_owned();
@@ -284,12 +319,13 @@ pub(crate) mod framework {
             let shadow = info.as_ref().is_some_and(|i| i.shadow);
             let effects = tr("Effects");
             let ran = cell(ui, rect, 138.0, 1, 20.0, selected, |ui, at| {
-                let opener = IconButton::new(IconSpec::glyph(&Artwork("fx")))
+                let opener = IconButton::new(IconSpec::svg(crate::icons::id("fx")))
                     .id(id("effects"))
                     .label(effects.clone())
                     .tooltip(effects.clone())
                     .selected(shadow)
-                    .show_at(ui, at);
+                    .glyphs(craft_ui_widgets::style::GlyphRole::Tool)
+                    .show_at(ui, crate::icons::small_button_at(ui, at));
                 let drop_shadow = tr("Drop Shadow");
                 let rows = [vec![kit::MenuRow { key: (), label: &drop_shadow, checked: Some(shadow), enabled: true, shortcut: None }]];
                 kit::menu(ui, id("effects_menu"), &effects, &opener, &rows)
@@ -391,18 +427,81 @@ pub(crate) mod framework {
         });
         if let Some(columns) = info.as_ref().and_then(|i| i.columns) {
             separator(ui);
-            let caption = tr("Columns");
-            let caption_w = ui
-                .painter()
-                .layout_no_wrap(caption.clone(), egui::FontId::proportional(crate::widgets::LABEL_SIZE), egui::Color32::PLACEHOLDER)
-                .size()
-                .x;
-            group(ui, "columns", (caption_w + 2.0).ceil().max(48.0), |ui, rect| {
-                cell(ui, rect, 0.0, 0, rect.width(), true, |ui, at| kit::caption(ui, Some(at), &caption));
-                if let Some(v) = cell(ui, rect, 0.0, 1, 48.0, true, |ui, at| {
-                    number(ui, at, "columns", Number::new(&caption, Some(columns as f64), Quantity::Plain { decimals: 0 }).range(1.0, 40.0).step(1.0))
+            let columns_label = tr("Number of Columns");
+            let gutter_label = tr("Gutter");
+            // The gutter of the first selected text frame, as Columns shows its column count.
+            let gutter = app
+                .session
+                .active()
+                .and_then(|st| st.selection.items.iter().find_map(|id| st.doc.item(*id)?.text_frame().map(|tf| tf.options.gutter)));
+            group(ui, "columns", 80.0, |ui, rect| {
+                cell(ui, rect, 0.0, 0, 16.0, true, |ui, at| kit::icon_tip(ui, at, "text-columns", &columns_label, true));
+                if let Some(v) = cell(ui, rect, 20.0, 0, 60.0, true, |ui, at| {
+                    number(
+                        ui,
+                        at,
+                        "columns",
+                        Number::new(&columns_label, Some(columns as f64), Quantity::Plain { decimals: 0 })
+                            .range(1.0, 40.0)
+                            .step(1.0)
+                            .edit_target(object_target),
+                    )
                 }) {
-                    let _ = app.run("object.textFrameOptions", json!({"columns": v as u64}));
+                    let _ = app.run("object.textFrameOptions", json!({"columns": v.max(1.0) as u64}));
+                }
+                cell(ui, rect, 0.0, 1, 16.0, true, |ui, at| kit::icon_tip(ui, at, "text-gutter", &gutter_label, true));
+                if let Some(v) = cell(ui, rect, 20.0, 1, 60.0, true, |ui, at| {
+                    number(
+                        ui,
+                        at,
+                        "gutter",
+                        Number::new(&gutter_label, gutter, Quantity::Length(units)).range(0.0, 1440.0).edit_target(object_target),
+                    )
+                }) {
+                    let _ = app.run("object.textFrameOptions", json!({"gutter": v}));
+                }
+            });
+        }
+        if let Some(cur) = selected_frame_option(app, |o| o.vertical_justification) {
+            separator(ui);
+            let mut chosen = None;
+            group(ui, "vertical_justification", 50.0, |ui, rect| {
+                for (index, (vj, icon, tip)) in VERTICAL_JUSTIFICATIONS.into_iter().enumerate() {
+                    if cell(ui, rect, (index % 2) as f32 * 26.0, index / 2, 24.0, true, |ui, at| {
+                        kit::icon_toggle(ui, at, id(icon), icon, &tr(tip), cur == Some(vj))
+                    }) {
+                        chosen = Some(vj);
+                    }
+                }
+            });
+            if let Some(vj) = chosen
+                && cur != Some(vj)
+            {
+                let _ = app.run("object.textFrameOptions", json!({"verticalJustification": vj}));
+            }
+        }
+        // Inset Spacing and Auto-Size do not apply to type on a path.
+        if let Some(inset) = selected_frame_option(app, |o| o.inset) {
+            separator(ui);
+            // One field for all four sides: it shows a value only when every side of every selected frame has it.
+            let even = inset.filter(|i| i.iter().all(|v| (v - i[0]).abs() < 1e-9)).map(|i| i[0]);
+            let auto_size = selected_frame_option(app, |o| o.auto_size).flatten();
+            let inset_label = tr("Inset Spacing");
+            let auto_size_label = tr("Auto-Sizing");
+            let choices: Vec<(&'static str, String)> = AUTO_SIZES.iter().map(|&(_, name, label)| (name, tr(label))).collect();
+            let held = AUTO_SIZES.iter().find(|(mode, ..)| Some(*mode) == auto_size).map(|&(_, name, _)| name);
+            group(ui, "frame_inset", 146.0, |ui, rect| {
+                cell(ui, rect, 0.0, 0, 16.0, true, |ui, at| kit::icon_tip(ui, at, "text-inset", &inset_label, true));
+                if let Some(v) = cell(ui, rect, 20.0, 0, 76.0, true, |ui, at| {
+                    number(ui, at, "inset", Number::new(&inset_label, even, Quantity::Length(units)).range(0.0, 15552.0).edit_target(object_target))
+                }) {
+                    let _ = app.run("object.textFrameOptions", json!({"inset": v}));
+                }
+                cell(ui, rect, 0.0, 1, 16.0, true, |ui, at| kit::icon_tip(ui, at, "text-autosize", &auto_size_label, true));
+                let picked =
+                    cell(ui, rect, 20.0, 1, 126.0, true, |ui, at| kit::choice(ui, Some(at), id("auto_size"), &auto_size_label, held, &choices, None));
+                if let Some(name) = picked.filter(|name| Some(*name) != held) {
+                    let _ = app.run("object.textFrameOptions", json!({"autoSize": name}));
                 }
             });
         }

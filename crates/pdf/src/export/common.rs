@@ -32,9 +32,12 @@ pub(crate) fn q(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-pub(crate) fn regular(c: &Color, rgb_only: bool) -> krilla::color::RegularColor {
+/// A process colour as this export writes it: into the Output destination when it converts,
+/// CMYK as RGB for PDF/A.
+pub(crate) fn regular(c: &Color, out: ColorOut<'_>) -> krilla::color::RegularColor {
     use krilla::color::RegularColor as R;
-    if rgb_only && matches!(c, Color::Cmyk { .. }) {
+    let c = &out.resolve(c);
+    if out.rgb_only && matches!(c, Color::Cmyk { .. }) {
         let [r, g, b] = c.to_rgb();
         return R::Rgb(rgb::Color::new(q(r), q(g), q(b)));
     }
@@ -47,19 +50,26 @@ pub(crate) fn regular(c: &Color, rgb_only: bool) -> krilla::color::RegularColor 
 }
 
 /// A process colour in its own device space (CMYK → DeviceCMYK, RGB → DeviceRGB, Gray → DeviceGray).
-/// `rgb_only` converts CMYK to RGB (PDF/A without a CMYK output profile).
-pub(crate) fn device(c: &Color, rgb_only: bool) -> krilla::color::Color {
-    match regular(c, rgb_only) {
+/// `out` converts RGB to the Output destination's CMYK, or CMYK to RGB (PDF/A without a CMYK
+/// output profile).
+pub(crate) fn device(c: &Color, out: ColorOut<'_>) -> krilla::color::Color {
+    match regular(c, out) {
         krilla::color::RegularColor::Rgb(v) => v.into(),
         krilla::color::RegularColor::Cmyk(v) => v.into(),
         krilla::color::RegularColor::Luma(v) => v.into(),
     }
 }
 
-/// `[Registration]` prints on every plate: `/Separation /All`.
-pub(crate) fn registration(tint: f32, rgb_only: bool) -> krilla::color::Color {
+/// `[Registration]` prints on every plate: `/Separation /All`; into sRGB, which has no plates,
+/// all four inks as RGB.
+pub(crate) fn registration(tint: f32, out: ColorOut<'_>) -> krilla::color::Color {
     use krilla::color::separation::{Color as SepColor, SeparationColorant, SeparationSpace};
-    let alt = regular(&Color::cmyk(1.0, 1.0, 1.0, 1.0), rgb_only);
+    if out.srgb {
+        let t = if tint.is_finite() { tint.clamp(0.0, 1.0) } else { 1.0 };
+        return device(&Color::cmyk(t, t, t, t), out);
+    }
+    // All four inks at 100 % whatever the destination: no conversion.
+    let alt = regular(&Color::cmyk(1.0, 1.0, 1.0, 1.0), ColorOut { to_cmyk: None, ..out });
     SepColor::new(q(tint), SeparationSpace::new(SeparationColorant::AllColorants, alt)).into()
 }
 
@@ -94,6 +104,11 @@ pub(crate) fn solid_fill(c: krilla::color::Color, opacity: f32) -> Fill {
 }
 
 impl Exporter<'_> {
+    /// How this export writes colours (Output conversion, PDF/A's RGB).
+    pub(crate) fn color_out(&self) -> ColorOut<'_> {
+        ColorOut { rgb_only: self.rgb_only, srgb: self.srgb, to_cmyk: self.to_cmyk.as_deref() }
+    }
+
     /// A print document, or a PDF/X file (whose output intent is CMYK).
     pub(crate) fn for_print(&self) -> bool {
         self.doc.settings.intent == designcraft_doc::Intent::Print || self.opts.standard.is_pdfx()
@@ -113,7 +128,7 @@ impl Exporter<'_> {
             return false;
         }
         if self.rgb_only {
-            self.warn("PDF/A: overprint was left out");
+            self.warn(if self.srgb { "Output: overprint was left out (sRGB output has no inks)" } else { "PDF/A: overprint was left out" });
             return false;
         }
         s.push_overprint(krilla::blend::Overprint { fill, stroke, nonzero: true });
@@ -140,22 +155,25 @@ impl Exporter<'_> {
                 // [Paper] prints no ink (it knocks out what lies below); its colour is only what
                 // the screen shows. Written as RGB white (`1 1 1 rg`) it would put DeviceRGB in a
                 // CMYK print file.
-                SwatchValue::Paper { .. } if self.for_print() => return Some(device(&Color::cmyk(0.0, 0.0, 0.0, 0.0), self.rgb_only)),
+                SwatchValue::Paper { .. } if self.for_print() => {
+                    return Some(device(&Color::cmyk(0.0, 0.0, 0.0, 0.0), ColorOut { to_cmyk: None, ..self.color_out() }));
+                }
                 SwatchValue::Tint { base, tint: bt } => {
                     t *= bt;
                     n = base;
                 }
-                SwatchValue::Registration => return Some(registration(t, self.rgb_only)),
+                SwatchValue::Registration => return Some(registration(t, self.color_out())),
                 SwatchValue::Color { color: _, color_type: ColorType::Spot } => {
                     // Ink Manager: an alias prints on another ink; converted inks go to process.
                     let (ink, process) = crate::inks::spot_output(self.doc, &self.inks, &sw.name);
                     let target =
                         self.doc.swatch(ink).filter(|w| matches!(w.value, SwatchValue::Color { color_type: ColorType::Spot, .. })).unwrap_or(sw);
                     let SwatchValue::Color { color, .. } = &target.value else { break };
-                    if process {
+                    // Into sRGB every spot prints as process: the file has no inks.
+                    if process || self.srgb {
                         return Some(self.process(&designcraft_color::swatch::apply_tint(*color, t)));
                     }
-                    let space = SeparationSpace::new(SeparationColorant::Custom(target.name.clone()), regular(color, self.rgb_only));
+                    let space = SeparationSpace::new(SeparationColorant::Custom(target.name.clone()), regular(color, self.color_out()));
                     return Some(SepColor::new(q(t), space).into());
                 }
                 _ => break,
@@ -164,14 +182,15 @@ impl Exporter<'_> {
         self.doc.resolve_color(name, tint).map(|c| self.process(&c))
     }
 
-    /// A process colour in its own device space, except RGB in PDF/X-1a with black point
-    /// compensation: converted here into CMYK with it, as the flattener would convert it without.
+    /// A process colour in its own device space, except RGB in PDF/X-1a with a rendering intent
+    /// other than relative colorimetric, or with black point compensation: converted here into
+    /// CMYK with them, as the flattener would convert it relative colorimetric without.
     fn process(&self, c: &Color) -> krilla::color::Color {
         if let (Some(conversion), Color::Rgb { r, g, b }) = (&self.x1a_process, *c)
             && let Some([c, m, y, k]) = conversion.cmyk([q(r), q(g), q(b)])
         {
-            return device(&Color::cmyk(c, m, y, k), self.rgb_only);
+            return device(&Color::cmyk(c, m, y, k), self.color_out());
         }
-        device(c, self.rgb_only)
+        device(c, self.color_out())
     }
 }

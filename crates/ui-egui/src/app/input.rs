@@ -20,17 +20,22 @@ impl DesignApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
     }
 
-    /// The framework's root values for this frame, from the app's: the layout direction of the interface language,
-    /// and light or dark (high contrast) as the interface brightness, so framework surfaces match the native ones.
+    /// The framework's root values for this frame, from the app's: the layout direction of the interface language, and
+    /// the theme DesignCraft shows (with its rules), its variant, contrast and motion, so framework surfaces and the
+    /// native ones draw from one resolved theme.
     fn root_env(&self) -> craft_ui_widgets::runtime::env::RootEnv {
-        use craft_theme::{ContrastChoice, ModeChoice};
+        use craft_theme::{Contrast, ContrastChoice, MotionChoice};
         use craft_ui_widgets::runtime::env::{Direction, RootEnv};
         let direction = if crate::i18n::is_rtl(&self.ui.language) { Direction::Rtl } else { Direction::Ltr };
-        let brightness = self.ui.brightness;
-        let dark = !matches!(brightness, crate::theme::Brightness::Light | crate::theme::Brightness::MediumLight);
-        let contrast = if brightness == crate::theme::Brightness::HighContrast { ContrastChoice::High } else { ContrastChoice::Standard };
-        let mut root = RootEnv::new().direction(direction).mode(if dark { ModeChoice::Dark } else { ModeChoice::Light });
-        root.contrast = contrast;
+        let look = self.appearance.look();
+        let mut root = RootEnv::new().direction(direction).mode(look.mode);
+        if let Some(def) = &look.def {
+            root = root.library_theme(def.clone());
+        }
+        root.contrast = if look.contrast == Contrast::High { ContrastChoice::High } else { ContrastChoice::Standard };
+        root.motion = if look.reduced_motion { MotionChoice::Reduced } else { MotionChoice::Full };
+        // The framework sets egui's zoom from this each frame: it has to be the app's UI Size, which `ui_setup` sets too.
+        root.scale = craft_ui_widgets::runtime::env::Scale::new(self.ui.ui_scale.clamp(0.5, 3.0));
         // Document tabs cut a long name short (at most 22 digits wide) and shrink before they overflow, so a very long
         // file name never pushes the close button and the tabs after it out of the strip (#603).
         root.values.set(craft_ui_widgets::tabs::DocumentTabLook::Shrinking);
@@ -66,7 +71,23 @@ impl DesignApp {
             // The board refused both catalogs: the frame has no app commands, and the UI's own controls still work.
             None => CommandInput::new(),
         };
+        let commands = with_framework_command_states(&self.ui, |states| commands.states(states));
         FrameInput::new(self.root_env()).host(crate::framework_host::host(&self.ui.language)).commands(commands)
+    }
+
+    /// Runs the commands the framework fired that the app dispatches: those of [`APP_DISPATCHED`], by their UI command.
+    /// Every other fired command is dropped, as before: the app's keymap and the tools' own controls run those.
+    fn run_fired(&mut self, fired: Vec<craft_ui_widgets::runtime::commands::Fired>) {
+        use craft_ui_widgets::runtime::commands::{FirePhase, FireSource};
+        for f in fired {
+            if f.phase == FirePhase::Press
+                && f.source != FireSource::Key
+                && APP_DISPATCHED.contains(&f.command.id.as_str())
+                && let Some(Err(e)) = crate::menus::run_ui(self, &f.command.id, &f.command.params)
+            {
+                self.status_error("Special Characters", e);
+            }
+        }
     }
 
     /// Inject synthetic events (one pointer event per host iteration), retaining control
@@ -77,13 +98,23 @@ impl DesignApp {
         // for the coming pass. Without it `install` still takes the window's keys (docs, "Host the runtime from
         // your own eframe `App`"), but the services have no frame to route them in.
         //
-        // The app keeps every native authority: the framework's fired commands are taken and dropped, not
-        // re-dispatched into the engine, and neither the close path nor window fitting is taken over.
+        // The app keeps every native authority: of the framework's fired commands only those of `APP_DISPATCHED` are
+        // run (by `run_fired`), and neither the close path nor window fitting is taken over.
         // Only a context the runtime is installed on has the services to route the frame in.
         if crate::panel_docking::runtime_on(ctx) {
             use craft_ui_widgets::runtime::frame::{set_input, take_output};
-            let _fired = take_output(ctx);
+            let fired = take_output(ctx).fired;
+            self.run_fired(fired);
             set_input(ctx, self.frame_input());
+        }
+
+        // Windows coming back to the front are seen here, every frame, whether or not the Links panel is drawn: a file
+        // edited meanwhile is then checked as soon as the panel (or a link badge) next asks.
+        #[cfg(not(target_arch = "wasm32"))]
+        for (window, info) in &raw.viewports {
+            if let Some(focused) = info.focused {
+                self.links_worker.note_focus(*window, focused);
+            }
         }
 
         // An undecorated window gets its caption back when the toolkit changes its flags
@@ -129,7 +160,7 @@ impl DesignApp {
             for file in std::mem::take(&mut raw.dropped_files) {
                 let path = file.path().to_string_lossy().to_string();
                 if !path.is_empty() {
-                    self.pending_drops.push(PendingDrop { path, pointer, system, batch, generation });
+                    self.pending_drops.push(PendingDrop { path, pointer, system, batch, viewport: raw.viewport_id, generation });
                 }
             }
         }
@@ -198,7 +229,7 @@ impl DesignApp {
     }
 
     /// True while an injected batch, control synthetic event or ordinary synthetic event remains queued.
-    fn synthetic_input_pending(&self) -> bool {
+    pub(super) fn synthetic_input_pending(&self) -> bool {
         self.synthetic_injected || !self.control_synthetic.is_empty() || !self.synthetic.is_empty()
     }
 
@@ -231,6 +262,24 @@ impl DesignApp {
         // file keeps the pointer it was dropped at, or the system's from when it arrived. Separate
         // drops stay separate, so a single image still fills the frame it was dropped on.
         for batch in drops.chunk_by(|a, b| a.batch == b.batch) {
+            // A lone image without a position should not make a new frame at a guessed point.
+            // Keep the existing batch rules for multiple files and for separate panel windows.
+            if let [drop] = batch
+                && drop.viewport == egui::ViewportId::ROOT
+                && drop.pointer.or(drop.system).is_none()
+                && super::files::is_cursor_image(&drop.path)
+            {
+                let before = (self.session.loaded.is_some(), self.session.loaded_queue.len());
+                if self.place_paths(vec![drop.path.clone()]).is_ok() && (self.session.loaded.is_some(), self.session.loaded_queue.len()) != before {
+                    let message = crate::i18n::tr(&self.ui.language, "Image loaded for placement");
+                    self.status(message);
+                    if let Some(ctx) = &self.egui_ctx {
+                        use craft_ui::runtime::access::{Politeness, announce};
+                        announce(ctx, message, Politeness::Polite);
+                    }
+                }
+                continue;
+            }
             self.open_dropped_batch(batch.iter().map(|d| (d.path.clone(), d.pointer.or(d.system))).collect());
         }
     }
@@ -301,4 +350,33 @@ fn screen_to_window(at: egui::Pos2, zoom: f32, inner: egui::Rect) -> Option<egui
     let at = if zoom.is_finite() && zoom > 0.0 { at / zoom } else { at };
     let local = at - inner.min.to_vec2();
     (local.x.is_finite() && local.y.is_finite()).then_some(local)
+}
+
+/// The commands on the framework's board that the app runs when a menu row or button fires them, by their UI command.
+const APP_DISPATCHED: &[&str] = &[crate::panels::special_characters::VIEW_COMMAND];
+
+/// Runs `with` on the state of the board's commands for this frame: the Special Characters view that is on is checked.
+/// The same `Tracked` every frame while the view holds, so the framework reads the states again only when the view changes.
+fn with_framework_command_states<R>(
+    ui: &crate::state::UiState,
+    with: impl FnOnce(&craft_ui_widgets::contract::Tracked<craft_ui_widgets::runtime::commands::CommandStates>) -> R,
+) -> R {
+    use craft_keymap::CommandRef;
+    use craft_ui_widgets::contract::Tracked;
+    use craft_ui_widgets::runtime::commands::{CommandState, CommandStates};
+    use std::sync::{Mutex, PoisonError};
+    static HELD: Mutex<Option<(bool, Tracked<CommandStates>)>> = Mutex::new(None);
+    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((grid, states)) = held.as_ref()
+        && *grid == ui.special_characters_grid
+    {
+        return with(states);
+    }
+    let mut states = CommandStates::new();
+    for (view, grid) in [("list", false), ("grid", true)] {
+        let command = CommandRef::with_params(crate::panels::special_characters::VIEW_COMMAND, serde_json::json!({ "view": view }));
+        states.set(command, CommandState::new().checked(ui.special_characters_grid == grid));
+    }
+    let (_, states) = held.insert((ui.special_characters_grid, Tracked::new(states)));
+    with(states)
 }

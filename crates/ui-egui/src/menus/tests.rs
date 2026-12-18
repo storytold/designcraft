@@ -1,3 +1,4 @@
+use super::context::context_entries;
 use super::*;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -45,6 +46,8 @@ fn the_object_menu_is_in_indesigns_order() {
             "object.hide",
             "object.showAll",
             "-",
+            "app.objectStylesPanel",
+            "-",
             "app.qrCode",
             "-",
             "object.textFrameOptions",
@@ -58,6 +61,7 @@ fn the_object_menu_is_in_indesigns_order() {
             "object.cornerOptions",
             "-",
             "app.layerOptions",
+            "app.pdfPage",
             "object.exportOptions",
             "Captions",
             "Clipping Path",
@@ -234,7 +238,11 @@ fn click<S>(h: &mut egui_kittest::Harness<'_, S>, pos: egui::Pos2) {
 
 /// The menu bar alone in a window of `size`, as the app bar shows it.
 fn bar_harness(app: DesignApp, size: egui::Vec2) -> egui_kittest::Harness<'static, DesignApp> {
-    let mut h = crate::test_window::builder::<DesignApp>().with_size(size).with_step_dt(1.0 / 60.0).build_ui_state(
+    // The window's UI fonts, as `DesignApp::ui` installs them before it draws anything: a Mac's shortcut glyphs (⇧) are in them,
+    // not in egui's own fonts.
+    let ctx = crate::test_window::context();
+    crate::theme::install_fonts(&ctx, &app.ui.language);
+    let mut h = egui_kittest::HarnessBuilder::<DesignApp>::default().with_context(ctx).with_size(size).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut DesignApp| {
             ui.horizontal(|ui| menu_bar(app, ui));
         },
@@ -288,7 +296,8 @@ fn oversized_edit_menu_scrolls_to_preferences() {
     // (and the strips at its ends); it has no scroll bar track, which the egui menu's version of this test pressed.
     let in_view = |h: &egui_kittest::Harness<'_, DesignApp>| {
         let menu = shown_rect(h, Role::Menu, "Edit")?;
-        shown_rect(h, Role::MenuItem, "Preferences…").filter(|row| screen.contains_rect(*row) && menu.contains_rect(*row))
+        // AccessKit clips an off-screen row to an empty rect at the visible edge, which `contains_rect` accepts.
+        shown_rect(h, Role::MenuItem, "Preferences…").filter(|row| row.area() > 0.0 && screen.contains_rect(*row) && menu.contains_rect(*row))
     };
     assert!(in_view(&h).is_none(), "Preferences… starts out of view");
     for _ in 0..20 {
@@ -524,6 +533,7 @@ fn panel_shortcuts_open_their_panels() {
     app.session.execute("file.new", &json!({})).unwrap();
     let ctx = egui::Context::default();
     let shown = |app: &crate::DesignApp, p: &str| crate::panel_docking::showing(app, p);
+    app.run("window.panel.close", json!({"panel": "layers"})).unwrap();
     assert!(!shown(&app, "layers"));
     press_keys(&mut app, &ctx, &[(egui::Key::F7, egui::Modifiers::NONE)]);
     assert!(shown(&app, "layers"), "F7 opens Layers");
@@ -966,6 +976,41 @@ fn every_interface_language_is_selectable_persisted_and_keeps_document_data() {
         let restored: crate::UiState = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(restored.language, *code);
     }
+}
+
+/// Checks that `app.language` gates Turkish (`tr`) on the same catalog-availability check as the
+/// Preferences picker and native menu: rejecting `tr` without altering the stored language when
+/// absent, and accepting and translating when embedded.
+#[test]
+fn turkish_app_language_gates_on_embedded_catalog() {
+    const SHARED_TSV: &str = "\tFile\tDosya\n";
+    const APP_TSV: &str = "count\tNumber:\tSayı:\n";
+    static EMBEDDED: &[(&str, &str, &str)] = &[("tr", SHARED_TSV, APP_TSV)];
+    static CATALOG: std::sync::OnceLock<crate::i18n::SharedCatalog> = std::sync::OnceLock::new();
+
+    crate::i18n::with_test_turkish_catalog(None, || {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        run_ui(&mut app, "app.language", &json!({"lang": "de"})).unwrap().unwrap();
+        assert_eq!(app.ui.language, "de");
+        assert!(!crate::i18n::picker_languages().iter().any(|(c, _)| *c == "tr"));
+        assert!(!crate::i18n::is_supported_language("tr"));
+        assert!(run_ui(&mut app, "app.language", &json!({"lang": "tr"})).unwrap().is_err());
+        assert_eq!(app.ui.language, "de");
+        assert_eq!(checked(&app, "app.language", &json!({"lang": "de"})), Some(true));
+        assert_eq!(checked(&app, "app.language", &json!({"lang": "tr"})), Some(false));
+    });
+
+    let catalog = CATALOG.get_or_init(|| crate::i18n::SharedCatalog::new(EMBEDDED, "tr"));
+    crate::i18n::with_test_turkish_catalog(Some(catalog), || {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        assert!(crate::i18n::picker_languages().iter().any(|(c, _)| *c == "tr"));
+        assert!(crate::i18n::is_supported_language("tr"));
+        assert_eq!(run_ui(&mut app, "app.language", &json!({"lang": "tr"})).unwrap().unwrap(), json!("tr"));
+        assert_eq!(app.ui.language, "tr");
+        assert_eq!(checked(&app, "app.language", &json!({"lang": "tr"})), Some(true));
+        assert_eq!(crate::i18n::tr(&app.ui.language, "File"), "Dosya");
+        assert_eq!(crate::i18n::tr_context(&app.ui.language, "Number:", "count"), "Sayı:");
+    });
 }
 
 #[test]
@@ -2643,6 +2688,7 @@ fn searched_ui_commands_run_without_parameters_and_keep_preferences() {
         "app.storyEditor",
         "app.characterStylesPanel",
         "app.paragraphStylesPanel",
+        "app.objectStylesPanel",
         "app.characterPanel",
         "app.paragraphPanel",
         "app.glyphsPanel",
@@ -2725,7 +2771,7 @@ fn every_menu_entry_is_a_command() {
 #[test]
 fn context_menus_hold_commands_and_menu_bar_submenus() {
     let tree = menu_tree();
-    for entries in [CONTEXT_OBJECT, CONTEXT_GRAPHIC_FRAME, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT_FRAME, CONTEXT_TEXT, CONTEXT_CANVAS] {
+    for entries in [CONTEXT_OBJECT, CONTEXT_FITTING, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT_FRAME, CONTEXT_TEXT, CONTEXT_CANVAS] {
         for path in entries.iter().filter_map(|e| e.strip_prefix("menu:")) {
             assert!(menu_bar_submenu(&tree, path).is_some(), "no menu bar submenu {path}");
         }
@@ -2781,6 +2827,90 @@ fn a_right_click_on_the_page_opens_the_canvas_menu_and_its_rows_run() {
 }
 
 #[test]
+fn frame_context_menus_share_the_existing_fitting_submenu() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let text = app.run("frame.create", json!({"rect": [36, 36, 200, 100], "content": "text", "caret": false})).unwrap()["id"].as_u64().unwrap();
+    let graphic = app.run("frame.create", json!({"rect": [236, 36, 400, 100]})).unwrap()["id"].as_u64().unwrap();
+    let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+    app.run("file.place", json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": "a.png", "frame": graphic})).unwrap();
+    let mut expected = Vec::new();
+    walk(&[menu_bar_submenu(&menu_tree(), "Object/Fitting").unwrap()], &mut expected);
+    let graphic_only =
+        ["fit.fillFrameProportionally", "fit.contentProportionally", "fit.contentToFrame", "fit.centerContent", "object.clearFittingOptions"];
+    for (ids, has_text, has_graphic, first_is_graphic) in [
+        (json!([text]), true, false, false),
+        (json!([graphic]), false, true, true),
+        (json!([text, graphic]), true, true, false),
+        (json!([graphic, text]), true, true, true),
+    ] {
+        app.run("selection.set", json!({"ids": ids})).unwrap();
+        let entries = context_entries(&app, ContextMenu::Object);
+        assert_eq!(entries.iter().filter(|e| **e == "menu:Object/Fitting").count(), 1);
+        assert_eq!(entries.contains(&"cmd:type.fillWithPlaceholder"), has_text);
+        assert_eq!(entries.contains(&"cmd:object.textFrameOptions"), has_text);
+        let runs = context_parse(&entries);
+        let fitting: Vec<_> = runs
+            .iter()
+            .flat_map(|(_, items)| items)
+            .filter_map(|item| if let Item::Sub(name, children) = item { (name == "Fitting").then_some(children) } else { None })
+            .collect();
+        assert_eq!(fitting.len(), 1);
+        let fitting = fitting.first().unwrap();
+        let mut commands = Vec::new();
+        walk(fitting, &mut commands);
+        assert_eq!(commands, expected);
+        assert_eq!(commands.iter().filter(|(_, id, _)| id == "fit.frameToContent").count(), 1);
+        let fit = fitting.iter().find_map(|item| match item {
+            Item::Cmd { label, id, params, shortcut } if id == "fit.frameToContent" => Some((label.as_str(), params, *shortcut)),
+            _ => None,
+        });
+        assert_eq!(fit, Some(("Fit Frame to Content", &Value::Null, Some("Cmd+Alt+C"))));
+        assert_eq!(ui_label("fit.frameToContent"), Some(("Fit Frame to Content", Some("Cmd+Alt+C"))));
+        assert_eq!(shortcut_of(&app, "fit.frameToContent").as_deref(), Some("Cmd+Alt+C"));
+        assert!(menu_enabled(&app, "fit.frameToContent"));
+        assert_eq!(menu_enabled(&app, "app.fittingOptions"), first_is_graphic);
+        for id in graphic_only {
+            assert_eq!(menu_enabled(&app, id), has_graphic, "{id}");
+        }
+    }
+
+    app.run("selection.set", json!({"ids": [graphic, text]})).unwrap();
+    let doc = std::sync::Arc::make_mut(&mut app.session.doc_mut().unwrap().doc);
+    doc.item_mut(designcraft_doc::ItemId(graphic)).unwrap().locked = true;
+    assert!(menu_enabled(&app, "fit.frameToContent"));
+    assert!(!menu_enabled(&app, "app.fittingOptions"));
+    for id in graphic_only {
+        assert!(!menu_enabled(&app, id), "{id}");
+    }
+}
+
+#[test]
+fn context_menus_without_selected_frames_have_no_frame_actions() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let check = |app: &DesignApp| {
+        for kind in [ContextMenu::Object, ContextMenu::Canvas] {
+            let entries = context_entries(app, kind);
+            assert!(!entries.contains(&"menu:Object/Fitting"));
+            assert!(!entries.contains(&"cmd:type.fillWithPlaceholder"));
+            assert!(!entries.contains(&"cmd:object.textFrameOptions"));
+            let mut commands = Vec::new();
+            for (_, items) in context_parse(&entries) {
+                walk(&items, &mut commands);
+            }
+            assert!(!commands.iter().any(|(_, id, _)| id == "fit.frameToContent"));
+        }
+    };
+    check(&app); // No document.
+    app.run("file.new", json!({})).unwrap();
+    check(&app); // Empty selection.
+    app.run("frame.create", json!({"rect": [36, 36, 200, 100], "content": "unassigned"})).unwrap();
+    check(&app); // A selected shape without text or graphic content.
+    app.session.doc_mut().unwrap().selection.items = vec![designcraft_doc::ItemId(u64::MAX)];
+    check(&app); // A stale selection must not expose frame actions.
+}
+
+#[test]
 fn the_table_menu_follows_indesigns_order() {
     // InDesign's Table menu with a text insertion point (Adobe's "How to make a table").
     let table = menu_tree().into_iter().find(|(m, _)| *m == "Table").unwrap().1;
@@ -2797,6 +2927,7 @@ fn the_table_menu_follows_indesigns_order() {
         "Convert Text to Table…",
         "Convert Table to Text…",
         "-",
+        "Table Options >",
         "Cell Options >",
         "-",
         "Insert >",
@@ -2853,6 +2984,8 @@ fn the_type_menu_follows_indesigns_order() {
         "Paragraph",
         "Tabs",
         "Glyphs",
+        "Special Characters",
+        "Story",
         "-",
         "Character Styles",
         "Paragraph Styles",
@@ -2940,6 +3073,43 @@ fn story_text(app: &crate::DesignApp, story: &Value) -> String {
     d.story(designcraft_doc::StoryId(story.as_u64().unwrap())).unwrap().text.clone()
 }
 
+/// With the caret in a paragraph, a paragraph style's shortcut applies that style to it and types nothing.
+#[test]
+fn a_paragraph_style_shortcut_applies_the_style_at_the_caret() {
+    use egui::{Key, Modifiers};
+    let ctx = egui::Context::default();
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let frame = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "ab"})).unwrap();
+    let story = frame["story"].clone();
+    app.run("style.paragraph.create", json!({"name": "Caption", "shortcut": "Cmd+Alt+Shift+7"})).unwrap();
+    app.run("text.select", json!({"story": story, "anchor": 1, "focus": 1})).unwrap();
+    let style = |app: &mut crate::DesignApp| app.run("type.selectionAttrs", json!({})).unwrap()["paragraphStyle"].clone();
+    assert_ne!(style(&mut app), "Caption");
+    // The first frame installs the fonts and reads no keys.
+    native_frame(&mut app, &ctx, Vec::new(), None);
+    press(&mut app, &ctx, Key::Num7, Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT);
+    assert_eq!(style(&mut app), "Caption", "the shortcut applied the style");
+    assert_eq!(story_text(&app, &story), "ab", "the press typed nothing");
+}
+
+/// A style given a chord an app command holds doesn't take it: the press runs the command (⇧⌘F, Justify All Lines).
+#[test]
+fn an_app_command_chord_runs_the_command_not_the_style() {
+    use egui::{Key, Modifiers};
+    let ctx = egui::Context::default();
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let frame = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "ab"})).unwrap();
+    app.run("style.paragraph.create", json!({"name": "Caption", "shortcut": "Cmd+Shift+F"})).unwrap();
+    app.run("text.select", json!({"story": frame["story"], "anchor": 1, "focus": 1})).unwrap();
+    native_frame(&mut app, &ctx, Vec::new(), None);
+    press(&mut app, &ctx, Key::F, Modifiers::COMMAND | Modifiers::SHIFT);
+    let attrs = app.run("type.selectionAttrs", json!({})).unwrap();
+    assert_eq!(attrs["para"]["align"], "fullyJustified", "the command ran");
+    assert_ne!(attrs["paragraphStyle"], "Caption", "the style was not applied");
+}
+
 #[test]
 fn type_shortcuts_insert_spaces_justify_all_lines_and_open_paragraph_rules() {
     use egui::{Key, Modifiers};
@@ -3008,6 +3178,31 @@ fn insert_white_space_shows_the_em_and_en_space_shortcuts() {
 }
 
 #[test]
+fn indent_to_here_types_from_its_shortcut_and_from_a_key_of_the_users_own() {
+    use egui::{Key, Modifiers};
+    let ctx = egui::Context::default();
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let story = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "ab"})).unwrap()["story"].clone();
+    let here = designcraft_doc::INDENT_HERE;
+    let count = |app: &DesignApp| story_text(app, &story).matches(here).count();
+    // ⌘\ is Indent to Here's alone; bare \ stays the Line tool's.
+    let owners: Vec<String> = effective_shortcuts(&app).into_iter().filter(|(_, s)| s == "Cmd+\\").map(|(id, _)| id).collect();
+    assert_eq!(owners, ["app.insertIndentToHere"]);
+    app.run("text.select", json!({"story": story, "anchor": 1, "focus": 1})).unwrap();
+    // A new context's first frame reads no keys.
+    native_frame(&mut app, &ctx, vec![], None);
+    press(&mut app, &ctx, Key::Backslash, Modifiers::COMMAND);
+    assert_eq!(story_text(&app, &story), format!("a{here}b"), "⌘\\ types the character at the caret");
+    // A key the user gives it in Keyboard Shortcuts takes over from ⌘\.
+    run_ui(&mut app, "window.setShortcut", &json!({"id": "app.insertIndentToHere", "shortcut": "Cmd+Alt+Shift+9"})).unwrap().unwrap();
+    press(&mut app, &ctx, Key::Backslash, Modifiers::COMMAND);
+    assert_eq!(count(&app), 1, "⌘\\ no longer types it");
+    press(&mut app, &ctx, Key::Num9, Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT);
+    assert!(count(&app) > 1, "the user's key types it");
+}
+
+#[test]
 fn native_insert_shortcuts_leave_the_document_alone_while_a_field_has_focus() {
     // On the Mac the menu bar takes ⇧⌘M before the window: with Quick Apply's field focused it
     // must not type into the story behind it.
@@ -3066,6 +3261,11 @@ fn custom_workspaces_save_apply_and_delete() {
     run_ui(&mut app, "window.deleteWorkspace", &json!({"name": "Mine"})).unwrap().unwrap();
     assert!(app.ui.custom_workspaces.is_empty());
     assert_eq!(app.ui.workspace, "Essentials");
+    // Essentials shows its own panels, and the deleted workspace's aren't remembered as Essentials'.
+    assert_eq!(app.ui.dock_tab, "properties");
+    run_ui(&mut app, "window.workspace", &json!({"name": "Book"})).unwrap().unwrap();
+    run_ui(&mut app, "window.workspace", &json!({"name": "Essentials"})).unwrap().unwrap();
+    assert_eq!(app.ui.dock_tab, "properties");
 }
 
 /// New Workspace › Capture (Learn Skills Daily's InDesign course, 11:40): Panel Locations and
@@ -3090,6 +3290,8 @@ fn new_workspace_captures_panel_locations_and_menu_customization() {
     // Panels only: the menus stay as they are.
     app.ui.dock_tab = "layers".into();
     run_ui(&mut app, "window.newWorkspace", &json!({"name": "Panels", "menuCustomization": false})).unwrap().unwrap();
+    // Panel changes stay with the workspace they are made in, so these are made in Essentials.
+    run_ui(&mut app, "window.workspace", &json!({"name": "Essentials"})).unwrap().unwrap();
     app.ui.dock_tab = "properties".into();
     app.ui.hidden_menu_items.clear();
     run_ui(&mut app, "window.workspace", &json!({"name": "Menus"})).unwrap().unwrap();
@@ -3103,22 +3305,65 @@ fn new_workspace_captures_panel_locations_and_menu_customization() {
     assert!(!old.keep_panels && old.hidden_menu_items.is_none());
 }
 
+/// Panel changes are saved to the workspace they are made in: choosing it again, even after a
+/// restart, brings them back, and Reset brings back its defaults. Built-in and custom alike.
+#[test]
+fn panel_changes_stay_with_their_workspace_until_reset() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let has = |app: &crate::DesignApp, panel: &str| app.ui.docking.as_ref().is_some_and(|l| l.contains(&panel.to_string()));
+    let switch = |app: &mut crate::DesignApp, name: &str| run_ui(app, "window.workspace", &json!({"name": name})).unwrap().unwrap();
+    let control_bar_default = app.ui.control_bar;
+    run_ui(&mut app, "window.panel", &json!({"panel": "glyphs"})).unwrap().unwrap();
+    run_ui(&mut app, "window.controlBar", &json!({})).unwrap().unwrap();
+    assert!(has(&app, "glyphs") && app.ui.control_bar != control_bar_default);
+    switch(&mut app, "Book");
+    assert!(!has(&app, "glyphs"));
+    // Saved preferences keep the arrangement.
+    let saved = serde_json::to_vec(&app.ui).unwrap();
+    app.ui = crate::UiState::from_preferences_json(&saved).unwrap();
+    switch(&mut app, "Essentials");
+    assert!(has(&app, "glyphs"), "Essentials comes back as the user left it");
+    assert_ne!(app.ui.control_bar, control_bar_default);
+    run_ui(&mut app, "window.resetWorkspace", &json!({})).unwrap().unwrap();
+    assert!(!has(&app, "glyphs"));
+    assert_eq!(app.ui.control_bar, control_bar_default);
+    switch(&mut app, "Book");
+    switch(&mut app, "Essentials");
+    assert!(!has(&app, "glyphs"), "Reset forgot the change");
+    // Bars a built-in workspace doesn't choose stay as they were set while it was away.
+    run_ui(&mut app, "window.panel", &json!({"panel": "glyphs"})).unwrap().unwrap();
+    switch(&mut app, "Book");
+    run_ui(&mut app, "window.controlBarDock", &json!({"dock": "bottom"})).unwrap().unwrap();
+    switch(&mut app, "Essentials");
+    assert!(has(&app, "glyphs"));
+    assert_eq!(app.ui.control_bar_dock, crate::ControlBarDock::Bottom, "the remembered arrangement keeps the dock set in Book");
+    // A custom workspace keeps its changes too, and Reset goes back to what it captured.
+    run_ui(&mut app, "window.newWorkspace", &json!({"name": "Mine"})).unwrap().unwrap();
+    run_ui(&mut app, "window.panel", &json!({"panel": "info"})).unwrap().unwrap();
+    switch(&mut app, "Essentials");
+    assert!(!has(&app, "info"));
+    switch(&mut app, "Mine");
+    assert!(has(&app, "info"));
+    run_ui(&mut app, "window.resetWorkspace", &json!({})).unwrap().unwrap();
+    assert!(!has(&app, "info"));
+}
+
 #[test]
 fn essentials_classic_is_the_control_panel_and_iconic_groups() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     run_ui(&mut app, "window.workspace", &json!({"name": "Essentials Classic"})).unwrap().unwrap();
-    assert!(app.ui.control_bar && !app.ui.dock_expanded);
+    assert!(app.ui.control_bar && app.ui.dock_expanded);
     let groups = app.ui.icon_groups.clone().unwrap();
-    assert_eq!(groups[0], ["pages", "layers", "links"]);
-    assert_eq!(groups.last().unwrap(), &["gradient"]);
+    assert_eq!(groups[1], ["pages", "links", "layers"]);
+    assert_eq!(groups.last().unwrap(), &["properties"]);
     assert_eq!(checked(&app, "window.workspace", &json!({"name": "Essentials Classic"})), Some(true));
     assert_eq!(checked(&app, "window.workspace", &json!({"name": "Essentials"})), Some(false));
-    // Window › Pages opens Pages from its icon group, not the Properties stack.
+    // Properties, Pages and Links are the open column's tabs, Layers below them.
     run_ui(&mut app, "window.panel", &json!({"panel": "pages"})).unwrap().unwrap();
     assert!(crate::panel_docking::showing(&app, "pages"));
     let layout = app.ui.docking.clone().unwrap();
-    assert!(!layout.contains(&"properties".to_string()));
-    assert_eq!(crate::panel_docking::tab_group(&layout, "pages"), ["pages", "layers", "links"]);
+    assert_eq!(crate::panel_docking::tab_group(&layout, "pages"), ["properties", "pages", "links"]);
+    assert_eq!(crate::panel_docking::tab_group(&layout, "layers"), ["layers"]);
     // A workspace saved from it keeps the groups.
     run_ui(&mut app, "window.newWorkspace", &json!({"name": "Mine"})).unwrap().unwrap();
     run_ui(&mut app, "window.workspace", &json!({"name": "Essentials"})).unwrap().unwrap();
@@ -3132,7 +3377,7 @@ fn typography_workspace_opens_its_panels_from_named_icon_groups_and_resets() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     run_ui(&mut app, "window.workspace", &json!({"name":"Typography"})).unwrap().unwrap();
     assert!(app.ui.control_bar);
-    assert!(!app.ui.dock_expanded);
+    assert!(app.ui.dock_expanded);
     assert!(app.ui.open_panel.is_none());
     let groups = app.ui.icon_groups.clone().unwrap();
     assert_eq!(groups[0], ["pages", "layers", "swatches"]);
@@ -3146,7 +3391,7 @@ fn typography_workspace_opens_its_panels_from_named_icon_groups_and_resets() {
     run_ui(&mut app, "window.resetWorkspace", &json!({})).unwrap().unwrap();
     assert_eq!(app.ui.icon_groups, Some(groups));
     assert!(app.ui.open_panel.is_none());
-    assert!(!app.ui.dock_expanded);
+    assert!(app.ui.dock_expanded);
     run_ui(&mut app, "window.workspace", &json!({"name":"Essentials"})).unwrap().unwrap();
     assert!(app.ui.icon_groups.is_none());
     assert!(app.ui.dock_expanded);
@@ -3163,7 +3408,7 @@ fn the_window_menu_is_in_indesigns_order_and_reaches_every_panel() {
             Item::Sep => None,
         })
         .collect();
-    assert_eq!(&names[..4], ["Arrange", "Workspace", "Articles", "Color"]);
+    assert_eq!(&names[..5], ["Arrange", "Workspace", "Appearance", "Articles", "Color"]);
     let sub = |name: &str| {
         window
             .iter()
@@ -3198,14 +3443,133 @@ fn the_window_menu_is_in_indesigns_order_and_reaches_every_panel() {
     }
 }
 
+/// Every built-in workspace shows exactly the panels of its list, plus Properties: an open column of
+/// Properties · Pages (· Links, where the list names it) above Layers, beside an iconic column of the
+/// list's other panels in its groups (none in Essentials). The Control bar is on but in Essentials.
 #[test]
-fn interactive_workspaces_show_their_panels() {
+fn reference_workspaces_show_exactly_their_panels() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
-    app.ui.dock_expanded = false;
-    run_ui(&mut app, "window.workspace", &json!({"name": "Interactive for PDF"})).unwrap().unwrap();
-    assert_eq!((app.ui.dock_tab.as_str(), app.ui.dock_expanded, app.ui.open_panel.as_deref()), ("pages", true, Some("buttons")));
-    run_ui(&mut app, "window.workspace", &json!({"name": "Digital Publishing"})).unwrap().unwrap();
-    assert_eq!((app.ui.dock_tab.as_str(), app.ui.open_panel.as_deref()), ("pages", Some("liquid")));
+    for (name, expected) in [
+        (
+            "Advanced",
+            &[
+                "pages",
+                "links",
+                "layers",
+                "stroke",
+                "swatches",
+                "gradient",
+                "objectStyles",
+                "effects",
+                "paragraph",
+                "paragraphStyles",
+                "character",
+                "characterStyles",
+                "table",
+                "story",
+                "dataMerge",
+                "scripts",
+            ][..],
+        ),
+        (
+            "Typography",
+            &[
+                "pages",
+                "layers",
+                "swatches",
+                "glyphs",
+                "story",
+                "hyperlinks",
+                "articles",
+                "scripts",
+                "paragraph",
+                "paragraphStyles",
+                "character",
+                "characterStyles",
+            ],
+        ),
+        (
+            "Book",
+            &[
+                "book",
+                "history",
+                "conditions",
+                "hyperlinks",
+                "bookmarks",
+                "pages",
+                "layers",
+                "links",
+                "paragraphStyles",
+                "stroke",
+                "swatches",
+                "objectStyles",
+                "textWrap",
+            ],
+        ),
+        ("Printing and Proofing", &["history", "preflight", "links", "pages", "info", "layers", "separations", "flattener", "attributes", "effects"]),
+        (
+            "Interactive for PDF",
+            &[
+                "history",
+                "pages",
+                "transitions",
+                "links",
+                "layers",
+                "color",
+                "stroke",
+                "gradient",
+                "swatches",
+                "hyperlinks",
+                "bookmarks",
+                "buttons",
+                "media",
+            ],
+        ),
+        ("Essentials", &["layers", "links", "properties", "pages"]),
+        ("Essentials Classic", &["history", "pages", "links", "layers", "color", "stroke", "swatches", "properties"]),
+        (
+            "Digital Publishing",
+            &["states", "buttons", "hyperlinks", "liquid", "pages", "links", "layers", "color", "stroke", "gradient", "swatches", "preflight"],
+        ),
+    ] {
+        run_ui(&mut app, "window.workspace", &json!({"name": name})).unwrap().unwrap();
+        assert_eq!(app.ui.control_bar, name != "Essentials", "{name}: the Control bar");
+        assert!(app.ui.dock_expanded && app.ui.open_panel.is_none(), "{name}");
+        let layout = app.ui.docking.clone().unwrap_or_else(|| crate::panel_docking::default_layout(&app.ui));
+        let columns = crate::panel_docking::dock_columns(&layout);
+        let names = |column: &craft_behavior::dock::Column<String>| -> Vec<Vec<String>> { column.groups.iter().map(|g| g.panels.clone()).collect() };
+        let top: Vec<String> =
+            ["properties", "pages", "links"].iter().filter(|p| **p != "links" || expected.contains(p)).map(|p| p.to_string()).collect();
+        let open = columns.first().unwrap();
+        assert!(!open.iconic);
+        assert_eq!(names(open), [top, vec!["layers".to_string()]], "{name}: the open column");
+        let icons: Vec<Vec<String>> = columns.get(1).map(|c| names(c)).unwrap_or_default();
+        assert_eq!(columns.len(), if name == "Essentials" { 1 } else { 2 }, "{name}");
+        assert!(columns.iter().skip(1).all(|c| c.iconic) && icons.iter().all(|g| !g.is_empty()), "{name}");
+        // The layout holds those panels, each once, and no others.
+        let mut laid_out: Vec<&str> = layout.panels().iter().map(|p| p.as_str()).filter(|p| *p != "canvas").collect();
+        laid_out.sort_unstable();
+        let mut want: Vec<&str> = expected.iter().copied().chain(["properties"]).collect();
+        want.sort_unstable();
+        want.dedup();
+        assert_eq!(laid_out, want, "{name}: the layout");
+        if name == "Advanced" {
+            let named: Vec<Vec<&str>> = icons.iter().map(|g| g.iter().map(String::as_str).collect()).collect();
+            assert_eq!(
+                named,
+                [
+                    &["stroke", "swatches", "gradient"][..],
+                    &["objectStyles", "effects"],
+                    &["paragraph", "paragraphStyles"],
+                    &["character", "characterStyles"],
+                    &["table"],
+                    &["story"],
+                    &["dataMerge", "scripts"],
+                ],
+                "the owner's Advanced: the groups without the open column's panels"
+            );
+        }
+    }
     run_ui(&mut app, "window.workspace", &json!({"name": "Essentials"})).unwrap().unwrap();
     assert_eq!(app.ui.open_panel, None);
 }
@@ -3221,6 +3585,10 @@ fn hide_and_show_menu_items() {
     run_ui(&mut app, "window.hideMenuItem", &json!({"item": key, "hidden": false})).unwrap().unwrap();
     assert!(app.ui.hidden_menu_items.is_empty());
     assert!(items.len() > 100, "every menu's items are listed: {}", items.len());
+    let mut unique = items.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), items.len(), "each (menu, label) is listed once, so Edit › Menus has one row per key");
 }
 
 /// The Type menu as drawn: the name of every row it shows.
@@ -3568,9 +3936,10 @@ fn mac_settings_follow_about_in_the_app_menu_and_leave_edit() {
     let (Some(about), Some(settings)) = (pos("help.about"), pos("app.preferences")) else { panic!("About and Settings are in the app menu") };
     assert!(about < settings);
     assert_eq!(MAC_APP_MENU.get(settings - 1), Some(&AppMenuItem::Sep));
-    // Language follows Settings, as in the suite's other apps, titled in the interface language.
+    // Language and Appearance follow Settings, as in the suite's other apps, titled in the interface language.
     assert_eq!(MAC_APP_MENU.get(settings + 1), Some(&AppMenuItem::Language));
-    assert_eq!(MAC_APP_MENU.get(settings + 2), Some(&AppMenuItem::Sep));
+    assert_eq!(MAC_APP_MENU.get(settings + 2), Some(&AppMenuItem::Appearance));
+    assert_eq!(MAC_APP_MENU.get(settings + 3), Some(&AppMenuItem::Sep));
     let label = |command: &str| {
         MAC_APP_MENU.iter().find_map(|m| match m {
             AppMenuItem::Cmd { label, command: c, .. } if *c == command => Some(*label),
@@ -3598,6 +3967,66 @@ fn mac_settings_follow_about_in_the_app_menu_and_leave_edit() {
         assert!(!matches!(entries.first(), Some(Item::Sep)) && !matches!(entries.last(), Some(Item::Sep)), "{title}: separator at an end");
         assert!(entries.windows(2).all(|w| !matches!(w, [Item::Sep, Item::Sep])), "{title}: doubled separator");
     }
+}
+
+#[test]
+fn appearance_moves_from_window_to_the_mac_app_menu() {
+    let window = |tree: Vec<(&'static str, Vec<Item>)>| tree.into_iter().find(|(t, _)| *t == "Window").map(|(_, e)| e).unwrap_or_default();
+    assert!(window(menu_tree()).iter().any(|e| matches!(e, Item::Sub(name, _) if name == APPEARANCE)), "Window › Appearance in the window");
+    let mut native = Vec::new();
+    for (_, entries) in native_menu_tree() {
+        walk(&entries, &mut native);
+    }
+    assert!(!native.iter().any(|(_, id, _)| id == "window.theme"), "the macOS menu bar has the theme rows only in the app menu");
+    assert!(!window(native_menu_tree()).iter().any(|e| matches!(e, Item::Sub(name, _) if name == APPEARANCE)));
+    assert!(MAC_APP_MENU.contains(&AppMenuItem::Appearance));
+}
+
+#[test]
+fn an_appearance_row_shows_its_theme_in_its_mode_and_takes_the_check() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let rows = appearance_items();
+    let checked_rows = |app: &crate::DesignApp| {
+        rows.iter()
+            .filter_map(|r| match r {
+                Item::Cmd { id, params, .. } if checked(app, id, params) == Some(true) => Some(params.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    app.run("window.appearanceMode", json!({"mode": "light"})).expect("light mode");
+    let light = app.appearance.look().theme.clone();
+    assert_eq!(checked_rows(&app).len(), 1, "one row is checked: {:?}", checked_rows(&app));
+
+    let params = rows
+        .iter()
+        .find_map(|r| match r {
+            Item::Cmd { id, params, .. } if id == "window.theme" && params["mode"] == "dark" && params["theme"] != light.as_str() => {
+                Some(params.clone())
+            }
+            _ => None,
+        })
+        .expect("a dark row for another theme");
+    app.run("window.theme", params.clone()).expect("the row runs");
+    let look = app.appearance.look().clone();
+    assert_eq!(Some(look.theme.as_str()), params["theme"].as_str(), "the row's theme shows");
+    assert_eq!(look.mode, craft_theme::Mode::Dark, "in the row's mode");
+    assert_eq!(checked_rows(&app), [params], "the check follows the pick");
+
+    let (toggle, toggle_params) = match rows.last() {
+        Some(Item::Cmd { id, params, .. }) => (id.clone(), params.clone()),
+        other => panic!("the mode toggle is last: {other:?}"),
+    };
+    assert_eq!(checked(&app, &toggle, &toggle_params), None, "the toggle is a plain row");
+    app.run(&toggle, toggle_params).expect("the toggle runs");
+    assert_eq!(app.appearance.look().mode, craft_theme::Mode::Light, "the toggle shows the other mode");
+
+    let sync = match rows.first() {
+        Some(Item::Cmd { id, params, .. }) => (id.clone(), params.clone()),
+        other => panic!("Sync with System is first: {other:?}"),
+    };
+    app.run(&sync.0, sync.1.clone()).expect("Sync with System runs");
+    assert_eq!(checked_rows(&app), [sync.1], "only Sync with System is checked");
 }
 
 /// Web save: a download that couldn't start is an error and leaves the document unsaved; one
@@ -3892,6 +4321,30 @@ fn powerpoint_export_embeds_fonts_only_when_asked() {
 }
 
 #[test]
+fn exports_show_their_warnings_as_imports_do() {
+    // Scripts read `warnings` from the result; someone exporting from the menus sees them in the
+    // status line and an alert, or not at all.
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.services.write = Some(Box::new(|_, _| Ok(())));
+    run_ui(&mut app, "app.exportPdf", &json!({"path": "/tmp/fits.pdf"})).unwrap().unwrap();
+    assert!(app.ui.dialog.is_none() && app.ui.status.is_empty(), "nothing to say: {}", app.ui.status);
+    let text = "First line is visible.\nSecond paragraph does not fit: this sentence carries a notice that must not vanish from the export without a warning.";
+    let frame = app.run("frame.create", json!({"rect": [36, 36, 300, 56], "content": "text", "text": text})).unwrap();
+    app.run("selection.set", json!({"ids": [frame["id"]]})).unwrap();
+    app.run("object.opacity", json!({"opacity": 1.0, "blend": "multiply"})).unwrap();
+    for (cmd, file, says) in [("app.exportPdf", "overset.pdf", "do not fit"), ("app.exportPptx", "blend.pptx", "blend modes")] {
+        app.ui.dialog = None;
+        app.status("");
+        let r = run_ui(&mut app, cmd, &json!({"path": format!("/tmp/{file}")})).unwrap().unwrap();
+        let alert = app.ui.dialog.as_ref().unwrap_or_else(|| panic!("{cmd} shows its warnings: {r}"));
+        assert_eq!((alert.id.as_str(), alert.s("title").as_str(), alert.s("file").as_str()), ("alert", "Export Warnings", file));
+        assert!(alert.s("message").contains(says), "{cmd}: {}", alert.s("message"));
+        assert!(app.ui.status.starts_with(file) && app.ui.status.contains(says), "{cmd}: {}", app.ui.status);
+    }
+}
+
+#[test]
 fn export_results_carry_an_empty_warnings_list_when_nothing_is_reported() {
     // The engine's export contract keeps `warnings` present and empty; a caller can then tell
     // "nothing to report" from "this command has no such field" without a second lookup.
@@ -4101,4 +4554,250 @@ fn window_menu_commands_restore_hidden_panels() {
     assert_eq!(app.ui.hidden_panels, 0);
     assert!(app.ui.control_bar);
     assert_eq!(checked(&app, "window.controlBar", &Value::Null), Some(true));
+}
+
+/// Type ▸ Insert Math Expression… with an equation selected edits that equation (#2559): the
+/// dialog starts with its LaTeX and size, and OK replaces it in place instead of adding another.
+#[test]
+fn insert_math_expression_edits_the_selected_equation() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let r = app.run("math.insert", json!({"latex": r"\frac{a}{b}", "size": 24, "x": 100, "y": 100})).unwrap();
+    let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+    let count = |app: &crate::DesignApp| app.session.active().unwrap().doc.all_items().len();
+    let before = count(&app);
+    activate(&mut app, "math.insert", &Value::Null);
+    let d = app.ui.dialog.as_mut().expect("the dialog opens");
+    assert_eq!(d.id, "cmd:math.insert");
+    assert_eq!(d.s("latex"), r"\frac{a}{b}", "it starts with the equation's LaTeX");
+    assert_eq!(d.s("size"), "24", "and its size");
+    d.fields.insert("latex".into(), json!(r"\sqrt{x}"));
+    // Through the real dialog, then OK.
+    let ctx = egui::Context::default();
+    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
+    let mut out = ctx.run_ui(input, |ui| {
+        app.logic(&ui.ctx().clone());
+        app.ui(ui);
+    });
+    out.textures_delta.clear();
+    assert!(app.ui.dialog.as_ref().is_some_and(|d| d.id == "cmd:math.insert"), "the dialog is still open");
+    crate::dialogs::confirm(&mut app).unwrap();
+    assert_eq!(count(&app), before, "no second equation");
+    let doc = &app.session.active().unwrap().doc;
+    let it = doc.item(id).unwrap();
+    assert_eq!(it.alt_text, r"\sqrt{x}");
+    let (_, (_, h24)) = designcraft_engine::math::to_svg(r"\sqrt{x}", 24.0);
+    assert!((it.graphic().unwrap().size.1 - h24).abs() < 1e-6, "the size is kept");
+}
+
+/// With anything but an equation selected, the menu item still inserts a new equation.
+#[test]
+fn insert_math_expression_inserts_beside_other_selections() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let r = app.run("frame.create", json!({"rect": [72, 72, 200, 200]})).unwrap();
+    let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+    app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    activate(&mut app, "math.insert", &Value::Null);
+    let d = app.ui.dialog.as_ref().expect("the dialog opens");
+    assert!(d.fields.get("id").is_none() && d.s("latex").is_empty());
+}
+
+#[test]
+fn the_object_styles_command_opens_the_object_styles_panel() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    run_ui(&mut app, "app.objectStylesPanel", &json!({})).unwrap().unwrap();
+    assert!(crate::panel_docking::showing(&app, "objectStyles"));
+}
+
+#[test]
+fn control_bar_dock_command_workspaces_preferences_and_control_channel() {
+    use crate::ControlBarDock;
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Top);
+    assert_eq!(checked(&app, "window.controlBarDock", &Value::Null), Some(false));
+    assert_eq!(checked(&app, "window.controlBarDock", &json!({"dock": "top"})), Some(true));
+    assert_eq!(checked(&app, "window.controlBarDock", &json!({"dock": "bottom"})), Some(false));
+
+    // Toggle, explicit top/bottom, and invalid value rejection.
+    assert_eq!(run_ui(&mut app, "window.controlBarDock", &json!({})).unwrap().unwrap(), json!("bottom"));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+    assert_eq!(checked(&app, "window.controlBarDock", &Value::Null), Some(true));
+    assert_eq!(checked(&app, "window.controlBarDock", &json!({"dock": "bottom"})), Some(true));
+    assert!(run_ui(&mut app, "window.controlBarDock", &json!({"dock": "left"})).unwrap().is_err());
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+    assert_eq!(run_ui(&mut app, "window.controlBarDock", &json!({"dock": "top"})).unwrap().unwrap(), json!("top"));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Top);
+
+    // Custom workspaces capture/restore/reset control_bar_dock, while panelLocations: false and built-in workspaces preserve the user's choice.
+    app.ui.control_bar = true;
+    app.ui.control_bar_dock = ControlBarDock::Bottom;
+    run_ui(&mut app, "window.newWorkspace", &json!({"name": "BottomDock"})).unwrap().unwrap();
+    run_ui(&mut app, "window.workspace", &json!({"name": "Essentials Classic"})).unwrap().unwrap();
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom, "built-in workspaces preserve the user's dock position");
+    app.ui.control_bar_dock = ControlBarDock::Top;
+    run_ui(&mut app, "window.newWorkspace", &json!({"name": "MenusOnly", "panelLocations": false})).unwrap().unwrap();
+    app.ui.control_bar_dock = ControlBarDock::Bottom;
+    run_ui(&mut app, "window.workspace", &json!({"name": "MenusOnly"})).unwrap().unwrap();
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom, "panelLocations: false leaves dock position alone");
+    app.ui.control_bar_dock = ControlBarDock::Top;
+    run_ui(&mut app, "window.workspace", &json!({"name": "BottomDock"})).unwrap().unwrap();
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+    app.ui.control_bar_dock = ControlBarDock::Top;
+    run_ui(&mut app, "window.resetWorkspace", &json!({})).unwrap().unwrap();
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+
+    // Saved JSON backward compatibility: missing field defaults to Top; Bottom round-trips.
+    let old_ui: crate::UiState = serde_json::from_str("{}").unwrap();
+    assert_eq!(old_ui.control_bar_dock, ControlBarDock::Top);
+    let old_ws: crate::SavedWorkspace = serde_json::from_value(json!({"name": "Legacy"})).unwrap();
+    assert_eq!(old_ws.control_bar_dock, ControlBarDock::Top);
+    let saved_json = serde_json::to_value(&app.ui).unwrap();
+    let roundtrip: crate::UiState = serde_json::from_value(saved_json).unwrap();
+    assert_eq!(roundtrip.control_bar_dock, ControlBarDock::Bottom);
+
+    // Control channel: ui.set {controlBarDock} and ui.inspect.
+    let ctx = egui::Context::default();
+    let call = |app: &mut crate::DesignApp, method: &str, params: Value| {
+        let (req, _) = crate::control::ControlRequest::new(method, params);
+        match crate::control::handle(app, &ctx, &req) {
+            crate::control::Outcome::Done(v) => v,
+            crate::control::Outcome::Screenshot { .. } => panic!("unexpected screenshot"),
+        }
+    };
+    assert_eq!(call(&mut app, "ui.set", json!({"controlBarDock": "top"}))["ok"], json!(true));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Top);
+    assert_eq!(call(&mut app, "ui.set", json!({"controlBarDock": "bottom"}))["ok"], json!(true));
+    assert_eq!(call(&mut app, "ui.inspect", json!({}))["result"]["ui"]["controlBarDock"], json!("bottom"));
+    assert_eq!(call(&mut app, "ui.set", json!({"controlBarDock": "side"}))["ok"], json!(false));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+}
+
+#[test]
+fn ui_set_preserves_control_bar_dock_error_when_combined_with_close_panel() {
+    use crate::ControlBarDock;
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    let call = |app: &mut crate::DesignApp, params: Value| {
+        let (req, _) = crate::control::ControlRequest::new("ui.set", params);
+        match crate::control::handle(app, &ctx, &req) {
+            crate::control::Outcome::Done(v) => v,
+            crate::control::Outcome::Screenshot { .. } => panic!("unexpected screenshot"),
+        }
+    };
+
+    assert_eq!(call(&mut app, json!({"controlBarDock": "bottom", "panel": "properties"}))["ok"], json!(true));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+    assert_eq!(app.ui.docking_opened.as_deref(), Some("properties"));
+
+    // An invalid controlBarDock fails the combined request: closePanel, which still applies, doesn't turn it into ok:true.
+    assert_eq!(call(&mut app, json!({"controlBarDock": "left", "closePanel": true}))["ok"], json!(false));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+    assert!(app.ui.docking_opened.is_none());
+
+    // A valid combined request updates the dock and closes the opened panel.
+    call(&mut app, json!({"panel": "properties"}));
+    assert_eq!(app.ui.docking_opened.as_deref(), Some("properties"));
+    assert_eq!(call(&mut app, json!({"controlBarDock": "top", "closePanel": true}))["ok"], json!(true));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Top);
+    assert!(app.ui.docking_opened.is_none());
+}
+
+/// The y of the text that reads `label` in Quick Apply's rows, which all start at `row_x` (`label_x` of a row): the same
+/// text elsewhere in the window (a panel showing the selection's style) starts elsewhere.
+fn row_y(shapes: &[egui::epaint::ClippedShape], label: &str, row_x: f32) -> Option<f32> {
+    shapes.iter().rev().find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text() == label && (t.pos.x - row_x).abs() < 0.5 && s.clip_rect.contains(t.pos) => Some(t.pos.y),
+        _ => None,
+    })
+}
+
+/// Quick Apply lists what was picked last above the other rows of an empty query, keeps it in the saved preferences,
+/// lists only the kinds the user leaves on, and gives every row its kind's icon.
+#[test]
+fn quick_apply_lists_recent_picks_first_and_only_the_kinds_it_is_told() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({})).unwrap();
+    app.session.execute("frame.create", &json!({"rect": [36, 36, 136, 136], "content": "unassigned"})).unwrap();
+    app.session.execute("style.object.create", &json!({"name": "Magenta Box"})).unwrap();
+    app.session.execute("style.table.create", &json!({"name": "Grid Table"})).unwrap();
+    let ctx = crate::test_window::context();
+    let frames = |app: &mut crate::DesignApp, n: usize| {
+        let mut shapes = Vec::new();
+        for _ in 0..n {
+            shapes = quick_apply_frame(app, &ctx, vec![]).shapes;
+        }
+        shapes
+    };
+    let enter = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+
+    // Every kind is listed, each row with an icon.
+    let all = palette_entries(&app, &QuickType::ALL);
+    assert!(all.iter().any(|e| e.command() == &style_command("style.table.apply", "Grid Table")), "table styles are listed");
+    assert!(all.iter().all(|e| e.icon().is_some()), "every row shows its kind's icon");
+
+    // An empty query lists commands only; the style needs a query.
+    app.ui.palette = Some(String::new());
+    let shapes = frames(&mut app, 3);
+    let first_command = quick_apply_items(&app.session, "", false).first().map(|it| crate::i18n::tr(&app.ui.language, &it.label).to_owned()).unwrap();
+    let row_x = label_x(&shapes, &first_command).expect("the first suggested command");
+    assert!(row_y(&shapes, "Magenta Box", row_x).is_none());
+
+    // Pick the style.
+    quick_apply_frame(&mut app, &ctx, vec![egui::Event::Text("magenta".into())]);
+    quick_apply_frame(&mut app, &ctx, vec![]);
+    quick_apply_frame(&mut app, &ctx, vec![enter(true), enter(false)]);
+    quick_apply_frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.ui.palette, None, "picking closes Quick Apply");
+    assert_eq!(app.ui.quick_apply_recent.first(), Some(&style_command("style.object.apply", "Magenta Box").id));
+
+    // The saved preferences keep it, and the next empty query lists it above the commands.
+    let saved = serde_json::to_vec(&app.ui).unwrap();
+    app.ui = crate::UiState::from_preferences_json(&saved).unwrap();
+    app.ui.palette = Some(String::new());
+    let shapes = frames(&mut app, 3);
+    let recent_y = row_y(&shapes, "Magenta Box", row_x).expect("the style picked last is listed on an empty query");
+    let command_y = row_y(&shapes, &first_command, row_x).expect("the commands follow");
+    assert!(recent_y < command_y, "the recent pick ({recent_y}) is above the commands ({command_y})");
+    app.ui.palette = None;
+    frames(&mut app, 1);
+
+    // Leave object styles out: a query that matches the style no longer lists it, nor does the empty query.
+    let r = app.run("window.quickApplyTypes", json!({"type": "objectStyles", "on": false})).unwrap();
+    assert!(!r["types"].as_array().unwrap().iter().any(|t| t == "objectStyles"));
+    assert!(palette_entries(&app, &shown_types(&app.ui)).iter().all(|e| e.command() != &style_command("style.object.apply", "Magenta Box")));
+    app.ui.palette = Some(String::new());
+    let shapes = frames(&mut app, 3);
+    // The search field's hint names the kinds listed, which can widen the box: its rows start elsewhere.
+    let row_x = label_x(&shapes, &first_command).expect("the commands are still listed");
+    assert!(row_y(&shapes, "Magenta Box", row_x).is_none(), "a left-out kind's recent pick is not listed");
+    assert_eq!(checked(&app, "window.quickApplyTypes", &json!({"type": "objectStyles"})), Some(false));
+    assert_eq!(checked(&app, "window.quickApplyTypes", &json!({"type": "tableStyles"})), Some(true));
+    // A pick the app refuses (a table style with no table selected) says why and isn't kept as recent.
+    let recent = app.ui.quick_apply_recent.clone();
+    app.ui.status.clear();
+    app.ui.palette = Some(String::new());
+    frames(&mut app, 3);
+    quick_apply_frame(&mut app, &ctx, vec![egui::Event::Text("grid table".into())]);
+    quick_apply_frame(&mut app, &ctx, vec![]);
+    quick_apply_frame(&mut app, &ctx, vec![enter(true), enter(false)]);
+    quick_apply_frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.ui.palette, None, "picking closes Quick Apply");
+    assert_eq!(app.ui.quick_apply_recent, recent, "the refused table style is not kept");
+    assert!(!app.ui.status.is_empty(), "the status bar says why nothing happened");
+    // Quick Apply always lists something: the command and Preferences' OK refuse to leave every kind out, and
+    // Preferences stays open without applying anything.
+    assert!(app.run("window.quickApplyTypes", json!({"types": []})).is_err());
+    app.run("app.preferences", json!({})).unwrap();
+    let scale = app.ui.ui_scale;
+    let d = app.ui.dialog.as_mut().expect("Preferences");
+    for kind in QuickType::ALL {
+        d.fields.insert(format!("quickApply.{}", kind.key()), json!(false));
+    }
+    d.fields.insert("uiScale".into(), json!(150.0));
+    assert!(crate::dialogs::confirm(&mut app).is_err());
+    assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("preferences"), "Preferences stays open");
+    assert_eq!(app.ui.ui_scale, scale, "nothing else applied");
+    assert_eq!(shown_types(&app.ui).len(), QuickType::ALL.len() - 1);
 }

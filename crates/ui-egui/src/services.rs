@@ -6,11 +6,17 @@ pub type WriteFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;
 
 pub type OpenAsyncFn = Box<dyn FnMut(ImportRequest)>;
 
+/// Asks for a folder (a browser's folder picker): its documents and font files arrive later
+/// through [`Services::inbox`], all at once, each named by its path in the folder.
+pub type PickFolderFn = Box<dyn FnMut(ImportRequest)>;
+
 /// Starts a browser download; an error means no file was handed to the user.
 pub type DownloadFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;
 
 pub type ClipboardFn = Box<dyn FnMut() -> Option<String>>;
 
+/// Open a file in its default application, or with `reveal`, show it in the file manager.
+pub type OpenPathFn = Box<dyn FnMut(&std::path::Path, bool) -> Result<(), String>>;
 /// An image on the system clipboard.
 pub enum ClipboardImage {
     /// A bitmap (a screenshot, an image copied in a browser): unpremultiplied RGBA, rows top to
@@ -50,6 +56,9 @@ pub type WindowFrameFn = Box<dyn FnMut()>;
 /// the window's `inner_rect`. `None` when the system doesn't say.
 pub type PointerFn = Box<dyn Fn() -> Option<egui::Pos2>>;
 
+/// Makes the capture a screen colour pick reads instead of the platform's: a fixed one in tests.
+pub type ScreenCaptureFn = Box<dyn Fn() -> Box<dyn craft_color_ui::ui::CaptureSource>>;
+
 /// Files delivered asynchronously with their original operation and document identity.
 pub type Inbox = std::sync::Arc<std::sync::Mutex<Vec<ImportedFile>>>;
 
@@ -62,6 +71,11 @@ pub struct Services {
     /// Asynchronous open dialog for a purpose (`open`, `place`); the chosen file arrives later
     /// through [`Services::inbox`]. In a browser, which has no native dialogs.
     pub open_async: Option<OpenAsyncFn>,
+    /// Asynchronous folder picker for a purpose: `package` (open the package's document with its
+    /// `Document Fonts`) or `documentFonts` (load a folder's fonts into the requesting document).
+    /// In a browser, which can't look beside a file it opens; the desktop app reads the folder
+    /// beside the file itself.
+    pub pick_folder: Option<PickFolderFn>,
     /// Hand bytes to the user as a named file (browser download). When set, Save uses it
     /// instead of writing to a path, and a file saved under a name goes to the downloads with no
     /// save dialog.
@@ -71,6 +85,9 @@ pub struct Services {
     /// The system clipboard's text, for Paste chosen from a menu (egui only delivers it with the
     /// paste keys, which a native menu bar takes first).
     pub clipboard_text: Option<ClipboardFn>,
+    /// Open a linked file in its application or show it in the file manager (Edit Original,
+    /// Reveal in Explorer / Finder). Without it (the web build), Edit Original and Reveal are greyed out.
+    pub open_path: Option<OpenPathFn>,
     /// The system clipboard's image (a bitmap, else the first image file of a copied file list),
     /// for Paste chosen from a menu when the clipboard holds no text or only an image's address.
     pub clipboard_image: Option<ClipboardImageFn>,
@@ -85,11 +102,13 @@ pub struct Services {
     /// The pointer's place on the screen, asked when a file is dropped: a file dragged in from
     /// another application brings no pointer events with it (winit reports none during a drag on
     /// macOS), so without it a drop can't tell which frame it landed on. `None`: a drop without
-    /// pointer events fills no frame: an image loads the place cursor, and other files land in the
-    /// middle of the view (`canvas::drop_point`).
+    /// pointer events fills no frame. A single image dropped on the main window loads the place
+    /// cursor instead; other graphics use the middle of the view (`canvas::drop_point`).
     pub pointer: Option<PointerFn>,
     /// Documents the person opens (File › Open, Open Recent, a drop, the operating system) are
     /// read on a worker thread while the UI keeps running, with "Opening …" in the status line.
     /// Off: they open within the command, as scripts' opens always do.
     pub open_in_background: bool,
+    /// The capture a screen colour pick reads; `None` captures the screen through the platform.
+    pub screen_capture: Option<ScreenCaptureFn>,
 }

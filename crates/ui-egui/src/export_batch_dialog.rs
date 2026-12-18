@@ -205,10 +205,7 @@ impl ExportControls {
         use craft_ui_widgets::contract::{Props as _, Show as _};
         use craft_ui_widgets::primitives::IconSpec;
         let id = self.id(ui, "remove", label);
-        let out = craft_ui_widgets::buttons::IconButton::new(IconSpec::svg(std::borrow::Cow::Borrowed("trash").into()))
-            .id(id)
-            .label(label.to_owned())
-            .show(ui);
+        let out = craft_ui_widgets::buttons::IconButton::new(IconSpec::svg(crate::icons::id("trash"))).id(id).label(label.to_owned()).show(ui);
         let clicked = out.clicked();
         ExportButton { response: out.response, clicked }
     }
@@ -606,7 +603,10 @@ fn export_files(app: &mut DesignApp, d: &Dialog, job: ExportJob, dir: Option<Str
             download(&path.replace('/', " - "), &designcraft_engine::cmd::base64_decode(b64))?;
         }
     }
-    app.ui.status = crate::i18n::tr(&app.ui.language, "Exported {n} files").replace("{n}", &files.len().to_string());
+    let done = crate::i18n::tr(&app.ui.language, "Exported {n} files").replace("{n}", &files.len().to_string());
+    app.ui.status = done.clone();
+    // Each warning already names its file; the count stays in front of them.
+    app.show_warnings("Export Warnings", &done, &r);
     Ok(r)
 }
 
@@ -674,6 +674,35 @@ mod tests {
         // Reopened, it is the same job.
         open(&mut app, None);
         assert_eq!(job_of(app.ui.dialog.as_ref().unwrap()).layouts, ["Tablet H"]);
+    }
+
+    #[test]
+    fn files_exported_with_warnings_show_them_after_the_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"pages": 1, "facingPages": false, "width": 300, "height": 400, "title": "Mag"})).unwrap();
+        // A placed graphic whose linked file is gone: the PDFs leave it out and say so.
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"#;
+        app.run("file.place", json!({"name": "gone.svg", "base64": designcraft_engine::cmd::base64_encode(svg), "x": 50, "y": 50})).unwrap();
+        app.session
+            .edit(|d, _| {
+                for a in d.assets.values_mut() {
+                    let a = std::sync::Arc::make_mut(a);
+                    a.link = Some("/nowhere/gone.svg".into());
+                    a.data = designcraft_doc::AssetData::embedded(Vec::new());
+                    a.link_hash = None;
+                }
+                Ok(())
+            })
+            .unwrap();
+        app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(dir.path().to_string_lossy().to_string())));
+        open(&mut app, None);
+        assert_eq!(crate::dialogs::confirm(&mut app).unwrap(), Value::Null);
+        app.settle_dialogs();
+        assert!(app.ui.status.starts_with("Exported") && app.ui.status.contains("gone.svg"), "{}", app.ui.status);
+        let alert = app.ui.dialog.as_ref().expect("the warnings are shown");
+        assert_eq!((alert.id.as_str(), alert.s("title").as_str()), ("alert", "Export Warnings"));
+        assert!(alert.s("message").contains("gone.svg"), "{}", alert.s("message"));
     }
 
     #[test]
@@ -760,7 +789,6 @@ mod tests {
 #[cfg(test)]
 mod ui223_export_batch_workflow_tests {
     use super::*;
-    use crate::theme::Tokens;
     use egui::{Event, Key, Modifiers, PointerButton};
     use egui_kittest::{Harness, kittest::Queryable};
 
@@ -787,7 +815,7 @@ mod ui223_export_batch_workflow_tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }

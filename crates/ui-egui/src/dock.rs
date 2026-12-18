@@ -3,34 +3,41 @@
 
 use crate::{DesignApp, panels};
 
-/// (id, label, icon) of the Properties · Pages · Layers group of the default dock.
-pub const DOCK_TABS: &[(&str, &str, &str)] =
-    &[("properties", "Properties", "panel-properties"), ("pages", "Pages", "panel-pages"), ("layers", "Layers", "panel-layers")];
+/// (id, label, icon) of the panels of every workspace's open column: Properties · Pages · Links
+/// above Layers.
+pub const DOCK_TABS: &[(&str, &str, &str)] = &[
+    ("properties", "Properties", "panel-properties"),
+    ("pages", "Pages", "panel-pages"),
+    ("links", "Links", "panel-links"),
+    ("layers", "Layers", "panel-layers"),
+];
 
-/// (id, label, icon) of the other dock panels, which start in the iconic column.
+/// (id, label, icon) of the other dock panels: on a workspace's icon rail, or opened from the Window menu.
 pub const ICON_PANELS: &[(&str, &str, &str)] = &[
     ("stroke", "Stroke", "panel-stroke"),
     ("swatches", "Swatches", "panel-swatches"),
     ("color", "Color", "panel-color"),
-    ("gradient", "Gradient", "tool-gradient"),
+    ("gradient", "Gradient", "panel-gradient"),
     ("effects", "Effects", "panel-effects"),
     ("paragraphStyles", "Paragraph Styles", "panel-pstyles"),
     ("characterStyles", "Character Styles", "panel-cstyles"),
-    ("objectStyles", "Object Styles", "frame-dashed"),
+    ("objectStyles", "Object Styles", "panel-object-styles"),
     ("character", "Character", "panel-character"),
     ("typography", "Typography", "panel-typography"),
-    ("glyphs", "Glyphs", "panel-character"),
+    ("glyphs", "Glyphs", "panel-glyphs"),
+    ("specialCharacters", "Special Characters", "panel-special-characters"),
     ("paragraph", "Paragraph", "panel-paragraph"),
     ("story", "Story", "panel-text-frame"),
     ("textWrap", "Text Wrap", "panel-wrap"),
     ("table", "Table", "panel-table"),
     ("align", "Align", "panel-align"),
-    ("pathfinder", "Pathfinder", "tool-scissors"),
+    ("pathfinder", "Pathfinder", "panel-pathfinder"),
     ("flexLayout", "Flex Layout", "panel-flex"),
-    ("links", "Links", "panel-links"),
+    ("history", "History", "panel-history"),
     ("info", "Info", "panel-info"),
     ("preflight", "Preflight", "panel-preflight"),
-    ("separations", "Separations Preview", "panel-swatches"),
+    ("separations", "Separations Preview", "panel-separations"),
+    ("flattener", "Flattener Preview", "panel-flattener"),
     ("attributes", "Attributes", "panel-attributes"),
     ("conditions", "Conditional Text", "panel-conditions"),
     ("notes", "Notes", "panel-notes"),
@@ -39,14 +46,14 @@ pub const ICON_PANELS: &[(&str, &str, &str)] = &[
     ("bookmarks", "Bookmarks", "panel-bookmarks"),
     ("articles", "Articles", "panel-articles"),
     ("tags", "Tags", "panel-tags"),
-    ("book", "Book", "panel-library"),
-    ("states", "Object States", "panel-articles"),
-    ("buttons", "Buttons and Forms", "panel-articles"),
-    ("liquid", "Liquid Layout", "panel-pages"),
-    ("media", "Media", "panel-articles"),
-    ("transitions", "Page Transitions", "panel-pages"),
-    ("trackChanges", "Track Changes", "panel-articles"),
-    ("scripts", "Scripts", "panel-library"),
+    ("book", "Book", "panel-book"),
+    ("states", "Object States", "panel-states"),
+    ("buttons", "Buttons and Forms", "panel-buttons"),
+    ("liquid", "Liquid Layout", "panel-liquid"),
+    ("media", "Media", "panel-media"),
+    ("transitions", "Page Transitions", "panel-transitions"),
+    ("trackChanges", "Track Changes", "panel-track"),
+    ("scripts", "Scripts", "panel-scripts"),
     ("dataMerge", "Data Merge", "panel-datamerge"),
 ];
 
@@ -79,10 +86,10 @@ pub fn panel_titles(app: &DesignApp) -> Vec<(String, String)> {
     all_panels().filter_map(|(id, _, _)| panel_title(app, id).map(|title| ((*id).to_owned(), title))).collect()
 }
 
-/// Panels that lay out their own scrolling parts (the Pages panel: parents, pages, footer; the Story Editor, whose text
-/// scrolls inside it).
+/// Panels that lay out their own scrolling parts (the Pages and History panels: their rows over a footer; the Special Characters panel:
+/// the characters over a footer; the Story Editor, whose text scrolls inside it).
 pub fn scrolls_itself(id: &str) -> bool {
-    matches!(id, "pages" | crate::story_editor::PANEL)
+    matches!(id, "pages" | "history" | "specialCharacters" | crate::story_editor::PANEL)
 }
 
 /// The contents of an icon-column panel.
@@ -92,6 +99,7 @@ pub fn panel_body(app: &mut DesignApp, ui: &mut egui::Ui, id: &str) {
         crate::story_editor::PANEL => crate::story_editor::body(app, ui),
         "pages" => panels::pages::show(app, ui),
         "layers" => panels::layers::show(app, ui),
+        "history" => panels::history::show(app, ui),
         "swatches" => panels::swatches::show(app, ui),
         "paragraphStyles" => panels::styles::paragraph(app, ui),
         "characterStyles" => panels::styles::character(app, ui),
@@ -100,6 +108,7 @@ pub fn panel_body(app: &mut DesignApp, ui: &mut egui::Ui, id: &str) {
         "character" => panels::properties::character_panel(app, ui),
         "typography" => panels::typography::show(app, ui),
         "glyphs" => panels::glyphs::show(app, ui),
+        "specialCharacters" => panels::special_characters::show(app, ui),
         "paragraph" => panels::properties::paragraph_panel(app, ui),
         "story" => panels::story::show(app, ui),
         "textWrap" => panels::properties::wrap_panel(app, ui),
@@ -115,6 +124,7 @@ pub fn panel_body(app: &mut DesignApp, ui: &mut egui::Ui, id: &str) {
         "conditions" => panels::conditions::show(app, ui),
         "notes" => panels::notes::show(app, ui),
         "separations" => panels::separations::show(app, ui),
+        "flattener" => panels::flattener::show(app, ui),
         "library" => panels::library::show(app, ui),
         "hyperlinks" => panels::interactive::hyperlinks(app, ui),
         "bookmarks" => panels::interactive::bookmarks(app, ui),
@@ -225,9 +235,9 @@ mod visual_regressions {
                     let tokens = Tokens::for_brightness(brightness);
                     crate::theme::apply(&ctx, &tokens);
                     let mut app = DesignApp::new(designcraft_engine::Session::new(), Default::default());
-                    // The interface brightness the window shows, which the framework's dock follows through the frame's
+                    // The interface level the window shows, which the framework's dock follows through the frame's
                     // root values (`DesignApp::raw_input_hook`), as the shipping window gives them each frame.
-                    app.ui.brightness = brightness;
+                    app.run("window.brightness", serde_json::json!({"brightness": brightness.id()})).expect("a known level");
                     let frame = |app: &mut DesignApp| {
                         let mut input = scaled_input(vec2(width, 640.0), scale);
                         app.raw_input_hook(&ctx, &mut input);

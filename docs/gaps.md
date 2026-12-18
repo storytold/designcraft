@@ -1,6 +1,6 @@
 # Where DesignCraft falls short of InDesign
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-15 · **Change:** minor (gap 7 closed: pull-request quality gate already runs; linked placed images and multi-image place; gap 20: automatic recovery moved off the interface thread; gap 21 shrunk: pt-BR translates the whole interface; gap 29 added: document tabs can't be reordered (overflowing tabs now scroll); placed graphic layer-option preservation and explicit rendering warnings; gap 16 shrunk: File › File Info; gap 16: Convert Variable to Text; gap 28 added: placed-PDF font repair remains after visible unembedded font detection, #909; gap 26 shrunk: autoflow fills the following pages before it adds pages at the end; gap 6 shrunk: Type › Reload Fonts reads fonts installed, edited or removed while running (#328); gap 3: Package links are relative, #340; gap 27 closed: the loaded text cursor threads into a frame inside a group (#1075); .indd and .indt open through indd-utils; gap 0 shrunk: text threads by hand; threading gaps added; Optical kerning from outlines (#181); gap 6: macOS lists fonts that font services and managers activate; shared print spooler; image clipping paths from IDML; Tabs panel listed as present (#343); book chapter update safety; gap 16: Based on Parent leftovers; bounded control click/drag input; swatches on placed greyscale and bitmap images) · **Target:** Adobe InDesign 2026 (21.6)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-08 · **Change:** minor (gap 5: a start that finds no graphics adapter at all forgets the recorded backend failures once; gap 3: IDML override pairs restore local copies, keep legacy lists warning-free and index export pairing; gap 3 shrunk: object-style anchored-object settings survive IDML import/export as editable data, #2920; gap 4: Optical kerning fitted to InDesign's values on ten faces, size dependence open (#2517); Estonian hyphenation; gap 7 closed: pull-request quality gate already runs; linked placed images and multi-image place; gap 20: automatic recovery and Pages-panel thumbnails moved off the interface thread; gap 21 shrunk: pt-BR translates the whole interface; gap 29 added: document tabs can't be reordered (overflowing tabs now scroll); placed graphic layer-option preservation and explicit rendering warnings; gap 16 shrunk: File › File Info; gap 16: Convert Variable to Text; gap 28 added: placed-PDF font repair remains after visible unembedded font detection, #909; gap 26 shrunk: autoflow fills the following pages before it adds pages at the end; gap 6 shrunk: Type › Reload Fonts reads fonts installed, edited or removed while running (#328); gap 3: Package links are relative, #340; gap 27 closed: the loaded text cursor threads into a frame inside a group (#1075); .indd and .indt open through indd-utils; gap 0 shrunk: text threads by hand; threading gaps added; Optical kerning from outlines (#181); gap 6: macOS lists fonts that font services and managers activate; shared print spooler; image clipping paths from IDML; Tabs panel listed as present (#343); book chapter update safety; gap 16: Based on Parent leftovers; bounded control click/drag input; swatches on placed greyscale and bitmap images) · **Target:** Adobe InDesign 2026 (21.6)
 
 Every known shortfall against InDesign 2026, one entry each, ranked by how much it stops an
 InDesign professional from doing real work. This is the work list: agents pick from the top.
@@ -58,8 +58,16 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
   a sibling) measuring what survives import → export → reopen in InDesign. Open bugs: frames not
   rendered without a warning (#193), `$ID/` font names reported missing (#338), no
   `PDFAttribute` on export (#339), drag-drop open of IDML on the app icon (#211).
+- **Covered:** object styles now retain the anchored-object options flag and raw setting attributes
+  as editable model data across synthetic IDML import, export and re-import (#2920). This does not
+  establish visual parity on real files. Synthetic override-pair tests restore local copies,
+  including grouped copies, retain deleted overrides and legacy parent lists (warning-free, even
+  when even-length), and report unresolved or conflicting copies. Export writes `n` for deleted
+  copies, places translated empty copies on their own pages, and indexes candidates while
+  preserving page reservations and writer order.
 - **Evidence:** importer coverage is broad (styles, tables, footnotes, xrefs, index, CJK, Arabic,
-  verified in InDesign 2026 with synthetic files), but nothing is measured on real documents.
+  verified in InDesign 2026 with synthetic files). One 88-page real document was checked by hand
+  in InDesign 2026 (21.3) with every override linked, but no corpus measures real documents.
 - **Impact:** IDML is the main interchange format until INDD lands, and the only one that goes
   back to InDesign.
 - **Estimate:** 60–100 h (corpus, metric, fixes).
@@ -68,13 +76,12 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
 ### 4. Composition isn't compared with InDesign (T)
 - **Missing:** an oracle harness: the same synthetic stories set by InDesign 2026 (observed
   black-box, results kept under `plan/`) and by DesignCraft, comparing line breaks, overset and
-  frame fit. Known differences: optical kerning is an outline-based approximation, not Adobe's
-  algorithm (#181); a frame goes overset when descenders don't fit, InDesign needs only the baseline
-  (#180); setting the text language was missing (#130; Language is now in Properties, #145, the issue is still open); "hyphenation doesn't work"
+  frame fit. Known differences: optical kerning is an outline-based approximation fitted to
+  InDesign's values on ten text faces, not Adobe's algorithm (#181), and it ignores the type size, which InDesign's Optical adjustment follows (9.5 pt text sets about 1.5% narrower, #1429); setting the text language was missing (#130; Language is now in Properties, #145, the issue is still open); "hyphenation doesn't work"
   (#87).
 - **Impact:** an opened IDML reflows: different line breaks, different page count, overset text.
   Professionals notice on the first page.
-- **Estimate:** 70–125 h (harness 20–30, optical kerning tuning 5–10, then fixes by cluster).
+- **Estimate:** 70–125 h (harness 20–30, optical kerning: more faces in the fit 2–5, then fixes by cluster).
 - **Doc:** [typography-parity.md](typography-parity.md)
 
 ### 5. Startup crashes on some graphics hardware (S, H)
@@ -84,9 +91,14 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
 - **Evidence:** a backend fallback landed 2026-10-10 (#297: DirectX 12 on Windows, `gpu.json`
   skip list); then VectorCraft's adapter choice (the GPU that drives the display), restart on the
   next adapter or backend when one fails or hangs at start-up, the indirect-call check off (the
-  first Metal error of #334) and a logged reason when the app stops (#273). Not yet confirmed by
-  the reporters. Still open for #334: wgpu asks an old macOS's Metal compiler for a language
-  version it doesn't have (`-std=metal3.2`).
+  first Metal error of #334) and a logged reason when the app stops (#273). A start that finds no
+  adapter at all, while the record blames a backend, forgets the recorded backend failures and
+  starts over once (2026-10-30): a launch killed while the window was still starting had moved the
+  next one to OpenGL, which cannot present on an NVIDIA/XWayland desktop, and that one exited
+  without a window. The adapters earlier restarts left out stay out, and `gpu.json` notes the
+  retry until a frame is shown, so a backend that really crashes isn't retried on every launch.
+  Not yet confirmed by the reporters. Still open for #334: wgpu asks an old macOS's Metal compiler for a language version it
+  doesn't have (`-std=metal3.2`).
 - **Estimate:** 15–30 h.
 - **Doc:** [hardware-parity.md](hardware-parity.md)
 
@@ -109,12 +121,14 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
 - **Estimate:** 10–20 h. **Doc:** [localization-parity.md](localization-parity.md)
 
 ### 9. PDF output presets and standards (FF)
-- **Missing:** PDF/X-3, Adobe PDF Presets and `.joboptions` load/save, output-intent choice
-  beyond the built-in profile, PDF/UA validation; soft effects other than the drop shadow reach
-  the PDF/X-1a flattener as RGB images; #159, #32.
+- **Missing:** PDF/X-3, Adobe PDF Presets and `.joboptions` load/save, PDF/UA validation; Output
+  conversion of placed PDF and SVG content; soft effects other than the drop shadow reach the
+  PDF/X-1a flattener as RGB images; #159, #32.
 - **Have:** PDF/X-4 with output intent and a validator (`#200`), PDF/X-1a:2003 through
   craft-prepress's flattener with its own checks, PDF/A-2b, tagged PDF, CMYK and spot, marks and
-  bleed, the options dialog with remembered settings (#196). File ▸ Export Layouts and Versions
+  bleed, the options dialog with remembered settings (#196). Export PDF › Output: colour
+  conversion to any loaded CMYK profile (Convert to Destination or Preserve Numbers), which
+  becomes the PDF/X output intent and the blending space. File ▸ Export Layouts and Versions
   (`file.exportBatch`): several outputs at once (PDF with any marks/bleed, PNG, JPEG), per
   alternate layout or combined, in a folder per version, saved as export presets
   (`file.saveExportPreset`) — DesignCraft's own presets, not Adobe `.joboptions`.
@@ -152,8 +166,9 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
 - **Estimate:** 25–40 h.
 
 ### 13. Hyphenation and spelling languages (T, L)
-- **Missing:** hyphenation patterns for every language but English, Spanish, Portuguese, Norwegian, Danish, Greek, German (2006 reform), French, Italian, Dutch and Croatian; spelling for
-  every language but English. InDesign ships dictionaries for ~40 languages.
+- **Missing:** hyphenation patterns for every language but English, Spanish, Portuguese, Norwegian, Danish, Estonian, Greek, German (2006 reform), French, Italian, Dutch, Croatian and 11 Indic languages; bundled spelling
+  dictionaries for every language but English (others are checked only with an installed Hunspell
+  dictionary, [spelling.md](spelling.md)). InDesign ships dictionaries for ~40 languages.
 - **Estimate:** 30–60 h (permissively licensed patterns exist for most; spelling word lists need
   licence review). **Doc:** [typography-parity.md](typography-parity.md)
 
@@ -166,8 +181,14 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
 ## Medium
 
 ### 15. Long documents in depth (F)
-- **Missing:** book-wide TOC and index; Table of Contents Styles and deeper production workflows.
-- **Present:** basic style synchronization, continuous book numbering and merged PDF export.
+- **Missing:** refresh involving other open Book chapters or more than one Entire Book TOC per book;
+  book-wide index; deeper production workflows.
+- **Present:** Current Document / Entire Book TOC scope with Book-ordered style collection,
+  a four-pass Book refresh using snapshots and existing numbering/reflow, active Generate/Update, and
+  on-demand freshness validation before Book PDF export. Direct TOC edits retain their fixed-layout
+  guard for direct/internal paths; active Generate/Update adopts one stable result for normal Save/Undo while other participants remain closed. Book-panel refresh requires all participants saved and closed. Basic style synchronization,
+  drag-and-drop Book manifest reordering with style-source identity preservation and an explicit
+  numbering-update reminder, continuous book numbering and merged PDF export.
   Chapter updates prepare the full batch and write only closed native chapters; IDML is a
   read-only source. Each file is atomic, but a later I/O failure can leave completed chapters;
   the error lists them. Cross-file transactional saving remains unavailable.
@@ -202,8 +223,8 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
 - **Estimate:** 20–35 h.
 
 ### 19. Placed graphics depth (FF)
-- **Have:** files placed from disk are linked with status OK/Modified/Missing, Update, Relink, Embed and Unembed, packaged and preflighted ([linked-artwork.md](linked-artwork.md)); several images load into a place cursor, a grid or a contact sheet ([multi-image-placement.md](multi-image-placement.md)). Per-placement IDML graphic-layer settings survive IDML/native round trips; native format 4 guards older readers. Unsupported layer visibility is reported by import, preflight and PDF export. See [graphic-layer-options.md](graphic-layer-options.md).
-- **Still missing:** DesignCraft does not apply retained IDML graphic-layer visibility to raster or PDF output; layer-comp choices and the layer-options UI are also missing. Metadata preservation does not establish visual fidelity. Placed-PDF layer choices are applied (see **Layer choices** below).
+- **Have:** files placed from disk are linked with status OK/Modified/Missing, Update, Relink, Embed and Unembed, packaged and preflighted ([linked-artwork.md](linked-artwork.md)); several images load into a place cursor, a grid or a contact sheet ([multi-image-placement.md](multi-image-placement.md)). Per-placement IDML graphic-layer settings survive IDML/native round trips; native format 4 guards older readers. Layer visibility is applied to placed PDFs in PDF export; where it isn't applied it is reported by import, preflight and PDF export. See [graphic-layer-options.md](graphic-layer-options.md).
+- **Still missing:** DesignCraft does not apply retained IDML graphic-layer visibility to on-screen rendering, raster images or PDF/A-2b output (PDF export applies it to placed PDFs); layer-comp choices and the layer-options UI are also missing. Metadata preservation does not establish visual fidelity. Placed-PDF layer choices are applied (see **Layer choices** below).
 - **Safety:** PDF visibility variants preserve catalog/configuration entries and nonzero-generation
   references, redefining the existing catalog rather than choosing an arbitrary object number.
   Encrypted, hybrid-reference and over-budget rewrites are rejected; no print-fidelity claim.
@@ -217,7 +238,7 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
 - **Missing:** EPS is shown through its preview only (no PostScript interpreter); PSD layer
   comps beyond visibility; the Clipping Path Options dialog (tracing into a clip that keeps the
   frame, Threshold/Tolerance/Inset Frame preview, picking an alpha channel or a path saved in a
-  TIFF/PSD); Text Wrap › Same As Clipping following an imported clipping path; Edit Original / Edit With; PDF placed as editable vectors (#227, #24);
+  TIFF/PSD); Text Wrap › Same As Clipping following an imported clipping path; Edit With and an Edit menu item for Edit Original (Edit Original itself is a Properties Quick Action); PDF placed as editable vectors (#227, #24);
   QuarkXPress import (#73); applying a swatch to a selected greyscale or bitmap image (Direct
   Selection + Swatches). A swatch already on the image (IDML `<Image FillColor>`) colours it on
   screen and in PDF and IDML export (#1094).
@@ -240,7 +261,11 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
   background thread and streams to disk, so an autosave of that catalogue no longer blocks the
   interface thread for 30-100 s (`file.recovery.save {background}`, `file.recovery.progress`). A
   snapshot still being written when its document is saved, reverted or closed is cancelled before
-  it is published, so a crash cannot offer back a copy older than the saved file.
+  it is published, so a crash cannot offer back a copy older than the saved file. Pages-panel
+  thumbnails are rendered on a background thread for the rows on screen only, and keep the
+  previous revision's picture until the new one arrives (a 190-page catalogue's Pages tab:
+  43 s → 0.2 s, no freeze after an edit).
+  Desktop interface fallback faces are now read on a background thread; the first frame uses built-in faces (#2278).
 - **Estimate:** 40–80 h.
 
 ### 26. Autoflow flows into the primary text frame of the pages that follow (F)
@@ -289,6 +314,7 @@ Cue. These are excluded from every percentage.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-08 | minor | Gap 4 shrunk: Optical kerning is fitted to InDesign's values on ten text faces (#2517); its dependence on type size is still missing (#1429) and optical estimate lowered to 2–5 h |
 | 2026-11-15 | trivial | Gap 7 closed: the quality gate already runs on every pull request and push to main (#1352) |
 | 2026-11-14 | minor | Gaps 19 and 20 shrunk: placed files are linked with proxies and a hash (save format 5); multi-image place cursor, grid and contact sheet |
 | 2026-11-06 | trivial | Gap 13 shrunk: Croatian hyphenates (hyph-hr), so eleven languages do |

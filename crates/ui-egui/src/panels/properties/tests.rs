@@ -22,10 +22,34 @@ use super::*;
 // `the_corner_shape_list_has_glyph_rows_and_picks_a_shape`, `the_fill_menu_sets_a_tint`,
 // `transform_flips_and_rotates_from_properties`.
 
+/// The composer choices are InDesign's: the Paragraph and Single-line Composers and their
+/// World-Ready forms, each setting both `composer` and `worldReady`. Under a Japanese composer,
+/// which is always World-Ready, there is no choice that turns World-Ready off.
+#[test]
+fn composer_choices_set_the_composer_and_world_ready_together() {
+    use serde_json::json;
+    let entries = composer_entries(&json!("singleLine"), &json!(false));
+    let labels: Vec<_> = entries.iter().map(|e| e.0).collect();
+    assert_eq!(labels, ["Paragraph Composer", "Single-line Composer", "World-Ready Paragraph Composer", "World-Ready Single-line Composer"]);
+    let selected: Vec<_> = entries.iter().filter(|e| e.1).map(|e| e.0).collect();
+    assert_eq!(selected, ["Single-line Composer"]);
+    assert_eq!(entries[2].2, json!({"composer": "paragraph", "worldReady": true}));
+    assert_eq!(entries[1].2, json!({"composer": "singleLine", "worldReady": false}));
+    // Mixed selects none.
+    assert!(composer_entries(&Value::Null, &json!(true)).iter().all(|e| !e.1));
+    assert!(composer_entries(&json!("paragraph"), &Value::Null).iter().all(|e| !e.1));
+    // A Japanese composer: its kind's two, none touching World-Ready.
+    let japanese = composer_entries(&json!("japaneseSingleLine"), &json!(false));
+    assert_eq!(japanese.len(), 2);
+    assert!(japanese.iter().all(|e| e.2.get("worldReady").is_none()));
+    assert!(japanese[1].1 && japanese[1].2 == json!({"composer": "japaneseSingleLine"}));
+}
+
 /// A link to a panel whose flyout is open leaves the flyout open.
 #[test]
 fn a_panel_link_keeps_its_open_flyout() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("window.workspace", serde_json::json!({"name": "Advanced"})).unwrap();
     show_panel(&mut app, "stroke");
     assert_eq!(app.ui.docking_flyout.as_deref(), Some("stroke"));
     show_panel(&mut app, "stroke");
@@ -42,6 +66,15 @@ fn last_line_indent_may_be_negative() {
     for key in ["leftIndent", "rightIndent", "spaceBefore", "spaceAfter"] {
         assert_eq!(super::para_field_min(key), 0.0, "{key}");
     }
+}
+
+/// Lines alone set no drop cap: the drop cap fields bring one character with the lines, and leave
+/// characters already set alone.
+#[test]
+fn drop_cap_lines_bring_a_character_only_when_there_is_none() {
+    assert_eq!(super::drop_cap_attrs("dropCapLines", 3, true)["dropCapChars"], 1);
+    assert!(super::drop_cap_attrs("dropCapLines", 3, false).get("dropCapChars").is_none());
+    assert!(super::drop_cap_attrs("dropCapLines", 0, true).get("dropCapChars").is_none());
 }
 
 /// As InDesign's: Edit Page takes the Page tool to the page in view, and Properties sets that
@@ -261,4 +294,15 @@ fn relink_to_folder_asks_for_a_folder_and_relinks() {
     let rows = app.session.execute("links.list", &json!({})).unwrap();
     assert_eq!(rows[0]["status"], "ok", "{rows:?}");
     assert!(app.ui.status.contains("Relinked 1"), "status line says what happened: {:?}", app.ui.status);
+}
+
+#[test]
+fn direction_attrs_mirrors_left_right_and_justified_alignments() {
+    use designcraft_doc::Align;
+    assert_eq!(super::mirrored_align(Align::Left), Align::Right);
+    assert_eq!(super::mirrored_align(Align::Right), Align::Left);
+    assert_eq!(super::mirrored_align(Align::LeftJustified), Align::RightJustified);
+    assert_eq!(super::mirrored_align(Align::RightJustified), Align::LeftJustified);
+    assert_eq!(super::mirrored_align(Align::Center), Align::Center);
+    assert_eq!(super::mirrored_align(Align::FullyJustified), Align::FullyJustified);
 }

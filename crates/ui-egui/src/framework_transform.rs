@@ -15,7 +15,7 @@
 
 use crate::DesignApp;
 use crate::panels::SelInfo;
-use craft_behavior::{Codec, IconId, Mixed, NotAValue};
+use craft_behavior::{Codec, Mixed, NotAValue};
 use craft_theme::Srgba;
 use craft_ui_widgets::buttons::{Button, ButtonOutput, IconButton, ToggleButton};
 use craft_ui_widgets::choice::Checkbox;
@@ -25,8 +25,7 @@ use craft_ui_widgets::menu::{Menu, MenuItem};
 use craft_ui_widgets::pickers::Select;
 use craft_ui_widgets::primitives::{Glyph, IconSpec};
 use craft_ui_widgets::runtime::env::{LengthUnits, UnitKind};
-use craft_ui_widgets::style::UiTokens;
-use craft_ui_widgets::style::Variant;
+use craft_ui_widgets::style::{GlyphRole, UiTokens, Variant};
 use craft_ui_widgets::text::{NumberField, NumberPick, StepArrows, TextField};
 use designcraft_geom::Unit;
 use designcraft_geom::units::{format_measure, parse_measure};
@@ -41,69 +40,116 @@ use std::ops::RangeInclusive;
 /// second call on the same context is not an error.
 #[cfg(test)]
 pub(crate) fn install(ctx: &egui::Context) {
-    install_with(ctx, craft_host::target::WindowChrome::Native);
+    install_with(ctx, craft_host::target::WindowChrome::Native, craft_host::target::Backend::default());
 }
 
 /// [`install`] for a main window whose frame is `chrome`: the app's own title bar (`Integrated`, decorations off) or the bar
 /// under the macOS traffic lights (`Inset`). The shell's title bar draws and moves the window by it.
-pub(crate) fn install_with(ctx: &egui::Context, chrome: craft_host::target::WindowChrome) {
-    use craft_host::target::{ShellInfo, WindowInfo, WindowKind};
+pub(crate) fn install_with(ctx: &egui::Context, chrome: craft_host::target::WindowChrome, backend: craft_host::target::Backend) {
+    use craft_host::target::{ShellInfo, WindowChrome, WindowInfo, WindowKind};
+    use craft_window_sdk::policy::{CaptionFamily, Captions, Decision, Desktop, DesktopKind, Frame};
+    crate::icons::register();
     // The running platform's window services, so floating dock panels open OS windows of their own where it allows.
-    let shell = ShellInfo::default().window(WindowInfo::new(WindowKind::Main).chrome(chrome));
-    let spec = craft_ui_widgets::InstallSpec::new(shell, std::sync::Arc::new(craft_window_sdk::system::SystemWindows));
+    let shell = ShellInfo::default().backend(backend).window(WindowInfo::new(WindowKind::Main).chrome(chrome));
+    // A test draws the menu bar in the window, as on every OS but macOS: there the framework leaves the bar to the screen's
+    // (the app's `native_menu`), and a window of a test would show none.
+    #[cfg(test)]
+    let shell = {
+        let caps = shell.caps.difference(craft_host::target::Caps::NATIVE_MENU_BAR);
+        shell.caps(caps)
+    };
+    #[cfg(not(test))]
+    let system = std::sync::Arc::new(craft_window_sdk::system::SystemWindows);
+    // Tests press buttons and keys through egui events alone, so the OS's own button and Cmd state says nothing about
+    // them: on macOS it reports the button up mid-drag, and the runtime's lost-release recovery ends the drag.
+    #[cfg(test)]
+    let system = std::sync::Arc::new(SyntheticInput);
+    let mut spec = craft_ui_widgets::InstallSpec::new(shell, system);
+    if chrome == WindowChrome::Integrated {
+        // Without an installed frame decision, `WindowHost::frame()` gives an integrated frame an empty caption
+        // layout, hiding Minimize, Maximize/Restore and Close on Windows (#3826).
+        let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+        let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout: craft_window_sdk::Layout::default() });
+        spec = spec.frame(Decision { frame, overridden: None, desktop });
+    }
     match craft_ui_widgets::install(ctx, spec) {
         Ok(()) | Err(craft_ui_widgets::InstallError::AlreadyInstalled) => crate::panel_docking::note_runtime(ctx),
         Err(error) => log::warn!("the craft UI runtime was not installed; the interface takes no input: {error}"),
     }
 }
 
-/// The app's own artwork for the icon `name` (`crate::icons`), as a framework glyph: the panel's buttons and icons
-/// keep the drawings the app has always shown.
-#[derive(craft_ui::contract::MemoProps)]
-pub(crate) struct Artwork(pub(crate) &'static str);
+/// The running platform's window services for a test, except that the mouse buttons and Cmd held are unknown, as on a
+/// platform that doesn't tell: the test's own events are the only input. A test of the runtime's recovery from a release
+/// the window never received sets a known state with the framework's `FakeSystem` instead.
+#[cfg(test)]
+struct SyntheticInput;
 
-impl Glyph for Artwork {
-    fn paint(&self, painter: &egui::Painter, _tokens: &UiTokens, rect: Rect, color: egui::Color32, _mirrored: bool) {
-        crate::icons::paint(painter, rect, self.0, color);
+#[cfg(test)]
+impl craft_window_sdk::system::WindowSystem for SyntheticInput {
+    fn desktop_pointer(&self) -> Option<[f32; 2]> {
+        craft_window_sdk::system::WindowSystem::desktop_pointer(&craft_window_sdk::system::SystemWindows)
+    }
+
+    fn buttons_held(&self) -> Option<craft_window_sdk::system::HeldButtons> {
+        None
+    }
+
+    fn discard_marked_text(&self) -> bool {
+        craft_window_sdk::system::WindowSystem::discard_marked_text(&craft_window_sdk::system::SystemWindows)
+    }
+
+    fn command_held(&self) -> Option<bool> {
+        None
+    }
+
+    fn monitors(&self) -> Vec<craft_behavior::Monitor> {
+        craft_window_sdk::system::WindowSystem::monitors(&craft_window_sdk::system::SystemWindows)
     }
 }
 
-/// An icon button at `at` showing the app's artwork `icon`, named and tipped `label`, in its on look while
-/// `selected`: whether it was clicked this pass.
+/// An icon button at `at` showing the app's artwork `icon` at the small icon side (`crate::icons::small_button_at`),
+/// named and tipped `label`, in its on look while `selected`: whether it was clicked this pass.
 pub(crate) fn icon_button(ui: &mut egui::Ui, at: Rect, id: egui::Id, icon: &'static str, label: &str, selected: bool) -> bool {
-    IconButton::new(IconSpec::glyph(&Artwork(icon)))
+    IconButton::new(IconSpec::svg(crate::icons::id(icon)))
         .id(id)
         .label(label.to_owned())
         .tooltip(label.to_owned())
         .selected(selected)
-        .show_at(ui, at)
+        .glyphs(GlyphRole::Tool)
+        .show_at(ui, crate::icons::small_button_at(ui, at))
         .clicked()
 }
 
-/// The app's artwork `icon` at `at`, named `label` (its tooltip) when it has one.
+/// The app's artwork `icon` in the small icon square inside `at` (`crate::icons::small_square`), named `label` (its
+/// tooltip) when it has one.
 pub(crate) fn icon(ui: &mut egui::Ui, at: Rect, icon: &'static str, label: Option<&str>, enabled: bool) {
-    let artwork = Artwork(icon);
-    let shown = Icon::new(IconSpec::glyph(&artwork)).enabled(enabled);
+    let shown = Icon::new(IconSpec::svg(crate::icons::id(icon))).enabled(enabled);
+    let at = crate::icons::small_square(ui, at);
     match label {
         Some(label) => shown.label(label.to_owned()).show_at(ui, at),
         None => shown.show_at(ui, at),
     };
 }
 
-/// The app's artwork `icon` at `at` beside a field: `tip` is its tooltip, and the field it stands beside carries the
-/// name, so the icon is not a second accessible node of the same name.
+/// The app's artwork `icon` in the small icon square inside `at` beside a field: `tip` is its tooltip, and the field it
+/// stands beside carries the name, so the icon is not a second accessible node of the same name.
 pub(crate) fn icon_tip(ui: &mut egui::Ui, at: Rect, icon: &'static str, tip: &str, enabled: bool) {
-    let artwork = Artwork(icon);
-    Icon::new(IconSpec::glyph(&artwork)).enabled(enabled).tooltip(tip.to_owned()).show_at(ui, at);
+    let at = crate::icons::small_square(ui, at);
+    Icon::new(IconSpec::svg(crate::icons::id(icon))).enabled(enabled).tooltip(tip.to_owned()).show_at(ui, at);
 }
 
 /// The `•••` button at the end of its own row under a panel section, with the id `id`: whether it was clicked this
-/// pass.
-pub(crate) fn more_options(ui: &mut egui::Ui, language: &str, id: egui::Id) -> bool {
+/// pass. `expanded` is whether the extras it shows in place are shown, which assistive technology reads; `None`
+/// for a button that opens a panel instead, which is no disclosure.
+pub(crate) fn more_options(ui: &mut egui::Ui, language: &str, id: egui::Id, expanded: Option<bool>) -> bool {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), egui::Sense::hover());
     let at = Rect::from_min_max(pos2(row.max.x - 26.0, row.min.y), pos2(row.max.x - 4.0, row.max.y));
     let label = crate::i18n::tr(language, "More Options");
-    IconButton::new(IconSpec::svg(IconId::new("more"))).id(id).label(label.to_owned()).tooltip(label.to_owned()).show_at(ui, at).clicked()
+    let mut button = IconButton::new(IconSpec::svg(crate::icons::id("more"))).id(id).label(label.to_owned()).tooltip(label.to_owned());
+    if let Some(expanded) = expanded {
+        button = button.expanded(expanded);
+    }
+    button.show_at(ui, at).clicked()
 }
 
 /// A few letters as a framework glyph (`TT`, `T¹`), for a button whose face the app has always lettered; `struck`
@@ -127,22 +173,24 @@ impl Glyph for Letters {
 /// A toggle button at `at` lettered `letters`, named and tipped `label`, pressed while `on`: whether it was clicked
 /// this pass. Assistive technology reads its pressed state.
 pub(crate) fn letters_button(ui: &mut egui::Ui, at: Rect, id: egui::Id, letters: Letters, label: &str, on: bool) -> bool {
-    toggle_glyph(ui, at, id, &letters, label, on)
+    toggle_icon(ui, at, id, IconSpec::glyph(&letters), GlyphRole::Control, label, on)
 }
 
-/// A toggle button at `at` showing the app's artwork `icon`, named and tipped `label`, pressed while `on`: whether it
-/// was clicked this pass. For a button with a state (Align to Baseline Grid, an alignment, a list); a button that only
+/// A toggle button at `at` showing the app's artwork `icon` at the small icon side (`crate::icons::small_button_at`),
+/// named and tipped `label`, pressed while `on`: whether it was clicked this pass. For a button with a state (Align to Baseline Grid, an alignment, a list); a button that only
 /// acts is an [`icon_button`]. Assistive technology reads its pressed state.
 pub(crate) fn icon_toggle(ui: &mut egui::Ui, at: Rect, id: egui::Id, icon: &'static str, label: &str, on: bool) -> bool {
-    toggle_glyph(ui, at, id, &Artwork(icon), label, on)
+    let at = crate::icons::small_button_at(ui, at);
+    toggle_icon(ui, at, id, IconSpec::svg(crate::icons::id(icon)), GlyphRole::Tool, label, on)
 }
 
-/// A toggle button showing `glyph`: whether it was clicked (either way) this pass.
-fn toggle_glyph(ui: &mut egui::Ui, at: Rect, id: egui::Id, glyph: &(dyn Glyph + 'static), label: &str, on: bool) -> bool {
+/// A toggle button showing `icon` at the side `glyphs` gives it: whether it was clicked (either way) this pass.
+fn toggle_icon(ui: &mut egui::Ui, at: Rect, id: egui::Id, icon: IconSpec<'_>, glyphs: GlyphRole, label: &str, on: bool) -> bool {
     ToggleButton::new(label.to_owned(), Bind::given(on))
         .id(id)
-        .icon(IconSpec::glyph(glyph))
+        .icon(icon)
         .icon_only()
+        .glyphs(glyphs)
         .tooltip(label.to_owned())
         .show_at(ui, at)
         .events
@@ -660,7 +708,7 @@ pub(crate) fn menu<K: Clone>(ui: &mut egui::Ui, id: egui::Id, label: &str, opene
 }
 
 /// The framework's unit for a document unit, or `None` when its number field cannot show it as the app does.
-fn unit_kind(unit: Unit) -> Option<UnitKind> {
+pub(crate) fn unit_kind(unit: Unit) -> Option<UnitKind> {
     Some(match unit {
         Unit::Points => UnitKind::Points,
         Unit::Inches | Unit::InchesDecimal => UnitKind::Inches,
@@ -676,10 +724,17 @@ fn unit_kind(unit: Unit) -> Option<UnitKind> {
 /// A length in points as the app writes and reads it in a document unit: `format_measure` and `parse_measure`, the
 /// spelling of every measurement field of the app (`3p6`, `2c4`, `12 pt + 1p`). Empty text is no value.
 #[derive(Clone)]
-struct MeasureCodec {
+pub(crate) struct MeasureCodec {
     unit: Unit,
     /// The value is derived (automatic leading): it shows in parentheses, as "(14.4 pt)".
     derived: bool,
+}
+
+impl MeasureCodec {
+    /// The codec of a length shown in `unit` as the app writes it.
+    pub(crate) fn new(unit: Unit) -> Self {
+        Self { unit, derived: false }
+    }
 }
 
 impl Codec for MeasureCodec {
@@ -766,7 +821,10 @@ pub(crate) fn length_field_for_target(
 
 /// Object fields keep same-target drafts through value changes, never across documents, objects, or direct selection.
 pub(crate) fn object_edit_target(app: &DesignApp) -> Option<egui::Id> {
-    app.session.active().map(|st| egui::Id::unique((st.uid, st.identity_epoch, &st.selection.items, st.selection.content, &st.selection.anchors)))
+    app.session.active().map(|st| {
+        let sel = &st.selection;
+        egui::Id::unique((st.uid, st.identity_epoch, &sel.items, sel.content, &sel.anchors, &sel.wrap_anchors))
+    })
 }
 
 /// Guide fields are tied to the guide's document incarnation and the locator used by `guide.move`, not its position.
@@ -817,4 +875,23 @@ pub(crate) fn inspect(app: &DesignApp) -> Value {
     Value::Object(
         app.framework_fields.iter().map(|(key, rect)| (key.clone(), json!([rect.left(), rect.top(), rect.width(), rect.height()]))).collect(),
     )
+}
+
+#[cfg(test)]
+mod synthetic_input_tests {
+    use super::*;
+    use craft_window_sdk::system::{SystemWindows, WindowSystem};
+
+    /// The test windows' platform tells nothing about the mouse buttons or Cmd, and passes the rest through to the
+    /// running platform's services.
+    #[test]
+    fn synthetic_input_reports_no_buttons_or_command_and_forwards_the_rest() {
+        let system = SyntheticInput;
+        assert_eq!(system.buttons_held(), None, "a test's drags are its own events, never the OS's buttons");
+        assert_eq!(system.command_held(), None);
+        assert_eq!(system.desktop_pointer(), SystemWindows.desktop_pointer());
+        assert_eq!(system.monitors(), SystemWindows.monitors());
+        // The input method's answer is the running platform's; asked, never compared (it touches AppKit on the Mac).
+        let _ = system.discard_marked_text();
+    }
 }

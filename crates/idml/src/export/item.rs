@@ -118,6 +118,12 @@ impl<'a> Ex<'a> {
             }
         }
         el.push(text_wrap_pref(&it.wrap));
+        let export_option = object_export_option(it);
+        if !matches!(it.content, Content::Graphic(_))
+            && let Some(x) = export_option.clone()
+        {
+            el.push(x);
+        }
         match &it.content {
             Content::Group { items } => {
                 for c in items {
@@ -137,6 +143,10 @@ impl<'a> Ex<'a> {
                             .attr("FittingOnEmptyFrame", names::fitting_out(g.auto_fit))
                             .attr("FittingAlignment", names::anchor_out(g.fit_align)),
                     );
+                }
+                // InDesign writes a graphic frame's export options after its fitting, before the image.
+                if let Some(x) = export_option {
+                    el.push(x);
                 }
                 if let Some(asset) = d.assets.get(&g.asset) {
                     let e = self.image_el(asset, g);
@@ -184,8 +194,9 @@ impl<'a> Ex<'a> {
         // import it doesn't take the style's.
         let styled = self.d.styles.object_effects(os).is_some();
         let ds = &it.effects.drop_shadow;
-        let (gf, df) = (&it.effects.gradient_feather, &it.effects.directional_feather);
-        if it.opacity < 1.0 || it.blend != designcraft_color::BlendMode::Normal || ds.on || it.effects.feather > 0.0 || gf.on || df.on || styled {
+        let fx = &it.effects;
+        let (gf, df) = (&fx.gradient_feather, &fx.directional_feather);
+        if it.opacity < 1.0 || it.blend != designcraft_color::BlendMode::Normal || fx.any() || styled {
             let gradient_feather = if gf.on {
                 let (angle, length, start) = gf.vector.map_or((Some(gf.angle), None, None), |[x0, y0, x1, y1]| {
                     (Some((-(y1 - y0)).atan2(x1 - x0).to_degrees()), Some((x1 - x0).hypot(y1 - y0)), Some([x0, y0]))
@@ -236,6 +247,75 @@ impl<'a> Ex<'a> {
                 }),
                 gradient_feather,
                 directional_feather,
+                inner_shadow: fx.inner_shadow.on.then(|| {
+                    let s = &fx.inner_shadow;
+                    craft_idml::model::InnerShadowValues {
+                        applied: true,
+                        blend_mode: Some(names::blend_out(s.mode).into()),
+                        color: Some(self.sw(&s.color)),
+                        opacity: Some(f64::from(s.opacity) * 100.0),
+                        angle: Some(self.d.light_angle(s.angle, s.global_light)),
+                        distance: Some(s.distance),
+                        // The angle is resolved above; the document's global light is not written.
+                        use_global_light: Some(false),
+                        choke_amount: Some(s.choke),
+                        size: Some(s.size),
+                    }
+                }),
+                outer_glow: fx.outer_glow.on.then(|| {
+                    let g = &fx.outer_glow;
+                    craft_idml::model::OuterGlowValues {
+                        applied: true,
+                        blend_mode: Some(names::blend_out(g.mode).into()),
+                        color: Some(self.sw(&g.color)),
+                        opacity: Some(f64::from(g.opacity) * 100.0),
+                        technique: None,
+                        spread: Some(g.spread),
+                        size: Some(g.size),
+                    }
+                }),
+                inner_glow: fx.inner_glow.on.then(|| {
+                    let g = &fx.inner_glow;
+                    craft_idml::model::InnerGlowValues {
+                        applied: true,
+                        blend_mode: Some(names::blend_out(g.mode).into()),
+                        color: Some(self.sw(&g.color)),
+                        opacity: Some(f64::from(g.opacity) * 100.0),
+                        technique: Some(glow_technique_out(g.technique).into()),
+                        spread: Some(g.choke),
+                        size: Some(g.size),
+                        source: Some(if g.center { "CenterSourced" } else { "EdgeSourced" }.into()),
+                    }
+                }),
+                bevel_and_emboss: fx.bevel.on.then(|| {
+                    let b = &fx.bevel;
+                    craft_idml::model::BevelAndEmbossValues {
+                        applied: true,
+                        style: Some("InnerBevel".into()),
+                        size: Some(b.size),
+                        depth: Some(b.depth),
+                        angle: Some(self.d.light_angle(b.angle, b.global_light)),
+                        use_global_light: Some(false),
+                        highlight_color: Some(self.sw(&b.highlight)),
+                        highlight_opacity: Some(f64::from(b.highlight_opacity) * 100.0),
+                        shadow_color: Some(self.sw(&b.shadow)),
+                        shadow_opacity: Some(f64::from(b.shadow_opacity) * 100.0),
+                    }
+                }),
+                satin: fx.satin.on.then(|| {
+                    let s = &fx.satin;
+                    craft_idml::model::SatinValues {
+                        applied: true,
+                        // The model's satin has no blend mode; InDesign's default applies.
+                        blend_mode: None,
+                        color: Some(self.sw(&s.color)),
+                        opacity: Some(f64::from(s.opacity) * 100.0),
+                        angle: Some(s.angle),
+                        distance: Some(s.distance),
+                        size: Some(s.size),
+                        invert_effect: Some(s.invert),
+                    }
+                }),
             };
             el.push(crate::xml::from_craft(transparency.to_el(&uid(it.id.0))));
         }
@@ -319,7 +399,17 @@ impl<'a> Ex<'a> {
         {
             el.set("ActualPpi", pt(pw as f64 * 72.0 / g.size.0, ph as f64 * 72.0 / g.size.1));
         }
-        el.set("ItemTransform", affine_s(g.xf));
+        // A Bounding Box crop is written as InDesign records it: `GraphicBounds` are its box in
+        // the PDF page's user space (`Asset::pdf_recorded_box`), and the transform, clip and wrap
+        // map the graphic's rectangle onto that box, so reading the package back crops and places
+        // it the same. Other graphics are written from 0,0.
+        let content_crop = is_pdf && matches!(asset.pdf_crop, designcraft_doc::PdfCrop::ContentVisible | designcraft_doc::PdfCrop::ContentAll);
+        let recorded = asset.pdf_recorded_box.filter(|b| content_crop && b[2] > b[0] && b[3] > b[1] && g.size.0 > 0.0 && g.size.1 > 0.0);
+        let (bounds, inner) = match recorded {
+            Some(b) => (b, Affine::translate((b[0], b[1])) * Affine::scale_non_uniform((b[2] - b[0]) / g.size.0, (b[3] - b[1]) / g.size.1)),
+            None => ([0.0, 0.0, g.size.0, g.size.1], Affine::IDENTITY),
+        };
+        el.set("ItemTransform", affine_s(g.xf * inner.inverse()));
         // The swatch that colours a greyscale or bitmap image; written only when it exists.
         if !g.fill.is_none()
             && let Some(id) = self.swatch_ids.get(&g.fill.swatch)
@@ -344,13 +434,20 @@ impl<'a> Ex<'a> {
             c.children.push(Node::CData(base64_encode(&data)));
             props.push(c);
         }
-        props.push(El::new("GraphicBounds").attr("Left", "0").attr("Top", "0").attr("Right", num(g.size.0)).attr("Bottom", num(g.size.1)));
+        let [left, top, right, bottom] = bounds;
+        props.push(El::new("GraphicBounds").attr("Left", num(left)).attr("Top", num(top)).attr("Right", num(right)).attr("Bottom", num(bottom)));
         let mut el = with_props(el, props);
         if !g.wrap.is_default() {
-            el.push(text_wrap_pref(&g.wrap));
+            let mut wrap = g.wrap.clone();
+            if let Some(path) = &mut wrap.path {
+                path.transform(inner);
+            }
+            el.push(text_wrap_pref(&wrap));
         }
         if let Some(c) = &g.clip {
-            el.push(clipping_settings(c));
+            let mut c = (**c).clone();
+            c.path.transform(inner);
+            el.push(clipping_settings(&c));
         }
         if let Some(options) = &g.layer_options {
             el.push(self.layer_option_el(options));
@@ -394,19 +491,35 @@ impl<'a> Ex<'a> {
 }
 
 /// `rule_color` is the IDML reference of the column rule's swatch.
+/// An item's Object Export Options as InDesign writes them: typed-in alt text (`SourceCustom`,
+/// tagged from structure), or decorative (`SourceDecorativeImage`, an artifact). None for an item
+/// with neither, so its IDML is as before; InDesign takes its defaults for the other options.
+fn object_export_option(it: &Item) -> Option<El> {
+    let decorative = it.export_options.artifact;
+    if it.alt_text.is_empty() && !decorative {
+        return None;
+    }
+    let tag = if decorative { "TagArtifact" } else { "TagFromStructure" };
+    let (source, text) = if it.alt_text.is_empty() { ("SourceDecorativeImage", "$ID/") } else { ("SourceCustom", it.alt_text.as_str()) };
+    Some(El::new("ObjectExportOption").attr("AltTextSourceType", source).attr("CustomAltText", text).attr("ApplyTagType", tag))
+}
+
 /// `TextWrapPreference` of a page item or a placed graphic.
 fn text_wrap_pref(w: &designcraft_doc::TextWrap) -> El {
-    let paths: Vec<_> = w.path.iter().filter(|p| !p.is_empty()).map(path_geometry_value).collect();
+    let paths: Vec<_> = w.path.as_deref().filter(|p| !p.is_empty()).map(path_geometry_value).into_iter().collect();
     let mut el = crate::xml::from_craft(craft_idml::model::TextWrapPreference::to_el(
         names::wrap_mode_out(w.mode),
         w.invert,
         names::wrap_side_out(w.side),
-        names::contour_type_out(w.contour),
+        if w.user_modified && !paths.is_empty() { "UserModifiedPath" } else { names::contour_type_out(w.contour) },
         w.offsets,
         &paths,
     ));
     if let Some(c) = el.find_mut("ContourOption") {
         c.set("IncludeInsideEdges", bool_s(w.inside_edges));
+        if w.contour == designcraft_doc::ContourType::PhotoshopPath && !w.contour_path.is_empty() {
+            c.set("ContourPathName", &w.contour_path);
+        }
     }
     el
 }
@@ -444,8 +557,9 @@ pub(super) fn text_frame_pref(o: &TextFrameOptions, rule_color: &str) -> El {
     )
 }
 
-/// `<ClippingPathSettings>` with the outline (graphic space is the image's inner space, whose
-/// `GraphicBounds` start at 0,0).
+/// `<ClippingPathSettings>` with the outline, in the image's inner space, where its
+/// `GraphicBounds` are: from 0,0, or a Bounding Box crop's box in the PDF page's user space, onto
+/// which the caller has mapped the outline.
 fn clipping_settings(c: &designcraft_doc::ClippingPath) -> El {
     let mut geometry = path_geometry(&c.path);
     geometry.name = "ClippingPathGeometry".into();
@@ -517,6 +631,13 @@ pub(crate) fn path_to_uri(path: &str) -> String {
         }
     }
     out
+}
+
+fn glow_technique_out(t: designcraft_doc::GlowTechnique) -> &'static str {
+    match t {
+        designcraft_doc::GlowTechnique::Softer => "Softer",
+        designcraft_doc::GlowTechnique::Precise => "Precise",
+    }
 }
 
 #[cfg(test)]
