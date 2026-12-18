@@ -254,6 +254,37 @@ pub(crate) fn second_window_viewport() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("designcraft_second_window")
 }
 
+/// What Flattener Preview highlights on the canvas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FlattenerHighlight {
+    #[default]
+    None,
+    /// Every object that involves transparency.
+    Transparent,
+    /// The objects export draws into the flattener's images.
+    Affected,
+    /// The areas export rasterises.
+    Rasterized,
+}
+
+impl FlattenerHighlight {
+    /// Each highlight with its parameter value and English name.
+    pub const ALL: [(Self, &'static str, &'static str); 4] = [
+        (Self::None, "none", "None"),
+        (Self::Transparent, "transparent", "Transparent Objects"),
+        (Self::Affected, "affected", "Affected Objects"),
+        (Self::Rasterized, "rasterized", "Rasterized Areas"),
+    ];
+
+    pub fn key(self) -> &'static str {
+        Self::ALL.iter().find(|h| h.0 == self).map_or("none", |h| h.1)
+    }
+
+    pub fn parse(key: &str) -> Option<Self> {
+        Self::ALL.iter().find(|h| h.1 == key).map(|h| h.0)
+    }
+}
+
 /// Persisted UI state.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -289,9 +320,13 @@ pub struct UiState {
     pub scripts: Vec<(String, String)>,
     /// View › Structure › Show Tag Markers.
     pub tag_markers: bool,
-    /// View › Flattener Preview: objects that involve transparency highlighted in red.
+    /// Flattener Preview (View menu and Window › Output): what the canvas highlights.
     #[serde(skip)]
-    pub flattener_preview: bool,
+    pub flattener_highlight: FlattenerHighlight,
+    /// Flattener Preview: the flattener preset the highlight follows ("high", "medium" or "low");
+    /// empty, the one PDF export uses, else Medium Resolution.
+    #[serde(skip)]
+    pub flattener_preset: String,
     /// Tab / Shift+Tab: 1 = every panel hidden, 2 = all but the Tools panel (0 = shown).
     /// Session-only so panels never stay hidden across restarts.
     #[serde(skip)]
@@ -536,7 +571,8 @@ impl Default for UiState {
                 ("Two-column grid".into(), "# Four text frames in a 2 × 2 grid.\nframe.grid {\"rect\": [36, 36, 576, 756], \"cols\": 2, \"rows\": 2, \"gutter\": 12}".into()),
             ],
             tag_markers: false,
-            flattener_preview: false,
+            flattener_highlight: FlattenerHighlight::None,
+            flattener_preset: String::new(),
             hidden_panels: 0,
             skip_delete_pages_warning: false,
             pages_parents_height: None,

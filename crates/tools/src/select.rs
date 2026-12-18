@@ -24,7 +24,9 @@ use serde_json::{Value, json};
 
 use crate::corners::{self, LiveFrame};
 use crate::thread::Loaded;
-use crate::{Action, Cursor, Gesture, Mods, Overlay, PointerEvent, PointerKind, SnapRequest, Tool, ToolContext, ToolKey, rect_json, spread_json};
+use crate::{
+    Action, Cursor, Gesture, Mods, Overlay, OverlayRole, PointerEvent, PointerKind, SnapRequest, Tool, ToolContext, ToolKey, rect_json, spread_json,
+};
 
 #[derive(Clone, Debug)]
 enum Drag {
@@ -2012,7 +2014,7 @@ impl Tool for SelectionTool {
             Drag::AnchoredResize { spread, to: Some((to, p, _)), .. } => {
                 let r = cx.layout.xf(*spread).transform_rect_bbox(*to);
                 vec![
-                    Overlay::Path { path: designcraft_geom::Shape::to_path(&r, 0.1), color: [79, 153, 255], dashed: false },
+                    Overlay::Path { path: designcraft_geom::Shape::to_path(&r, 0.1), role: OverlayRole::Selection, dashed: false },
                     // In the document's ruler units, as its Control and Properties fields show them.
                     Overlay::Measure {
                         p: *p,
@@ -2125,15 +2127,15 @@ fn brackets(cx: &ToolContext) -> Vec<Overlay> {
     let mut out = Vec::new();
     for id in &cx.selection.items {
         let Some((warp, xf, start, end)) = path_type_of(cx, *id) else { continue };
-        let color = cx.doc.item(*id).and_then(|it| cx.doc.layer(it.layer)).map_or([43, 155, 255], |l| l.color);
+        let role = cx.doc.item(*id).and_then(|it| cx.doc.layer(it.layer)).map_or(OverlayRole::ObjectDefault, |l| OverlayRole::Layer(l.color));
         for (s, towards) in [(start, end.max(start + 1.0)), (end, start.min(end - 1.0))] {
             let Some((a, b)) = bracket_line(cx, &warp, xf, s) else { continue };
-            out.push(Overlay::Line { a, b, color, dashed: false });
+            out.push(Overlay::Line { a, b, role, dashed: false });
             // The tick at the outer end points along the path towards the text.
             if let (Some((p0, _)), Some((p1, _))) = (warp.at(s), warp.at(towards)) {
                 let dir = xf * p1 - xf * p0;
                 let dir = dir / dir.hypot().max(1e-9) * cx.tol(BRACKET_PX * 0.6);
-                out.push(Overlay::Line { a: b, b: b + dir, color, dashed: false });
+                out.push(Overlay::Line { a: b, b: b + dir, role, dashed: false });
             }
         }
     }

@@ -139,8 +139,8 @@ mod framework {
     /// the mark does not intercept focus or window-bar interaction.
     fn app_mark(channel: crate::channel::Channel) -> Picture<'static> {
         match channel {
-            crate::channel::Channel::Stable => Picture::new("", STABLE_ICON_KEY, &decode_stable_icon),
-            crate::channel::Channel::NightlyV1 => Picture::new("", NIGHTLY_ICON_KEY, &decode_nightly_icon),
+            crate::channel::Channel::Stable => Picture::new("", STABLE_ICON_KEY, decode_stable_icon),
+            crate::channel::Channel::NightlyV1 => Picture::new("", NIGHTLY_ICON_KEY, decode_nightly_icon),
         }
         .id_salt("app_bar_icon")
     }

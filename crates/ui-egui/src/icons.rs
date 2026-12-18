@@ -68,6 +68,18 @@ impl Pen<'_> {
     }
 }
 
+/// A chain link's outline: the points `r` from the segment `a`–`b` (a stadium), for `Pen::closed`.
+fn chain_link(a: (f32, f32), b: (f32, f32), r: f32) -> Vec<(f32, f32)> {
+    let along = (b.1 - a.1).atan2(b.0 - a.0);
+    let half = |(cx, cy): (f32, f32), from: f32| {
+        (0..=8).map(move |i| {
+            let t = from + i as f32 / 8.0 * std::f32::consts::PI;
+            (cx + r * t.cos(), cy + r * t.sin())
+        })
+    };
+    half(b, along - std::f32::consts::FRAC_PI_2).chain(half(a, along + std::f32::consts::FRAC_PI_2)).collect()
+}
+
 fn arrow(pen: &Pen, hollow: bool) {
     let pts = [(5.0, 2.5), (5.0, 16.0), (8.4, 12.8), (10.8, 18.0), (13.0, 17.0), (10.6, 11.9), (15.0, 11.6)];
     if hollow {
@@ -251,27 +263,23 @@ fn paint_tools(pen: &mut Pen, name: &str) -> bool {
             pen.rect(4.5, 7.0, 13.5, 16.0);
             pen.circle(9.0, 11.5, 2.0);
         }
+        "panel-flattener" => {
+            // An object over another, the overlap filled in pixel steps: the area flattening
+            // turns into an image.
+            pen.rect(3.0, 3.0, 12.0, 12.0);
+            pen.rect(8.0, 8.0, 17.0, 17.0);
+            pen.frect(8.0, 8.0, 10.0, 10.0);
+            pen.frect(10.0, 10.0, 12.0, 12.0);
+        }
         "panel-layers" => {
             pen.closed(&[(10.0, 3.0), (18.0, 7.0), (10.0, 11.0), (2.0, 7.0)]);
             pen.line(&[(2.0, 10.5), (10.0, 14.5), (18.0, 10.5)]);
             pen.line(&[(2.0, 14.0), (10.0, 18.0), (18.0, 14.0)]);
         }
         "panel-links" => {
-            pen.closed(&[
-                (3.0, 10.0),
-                (6.0, 7.0),
-                (10.0, 7.0),
-                (10.0, 9.0),
-                (6.5, 9.0),
-                (5.0, 10.0),
-                (6.5, 11.0),
-                (10.0, 11.0),
-                (10.0, 13.0),
-                (6.0, 13.0),
-            ]);
-            pen.closed(&[(17.0, 10.0), (14.0, 7.0), (10.0, 7.0)]);
-            pen.line(&[(8.0, 10.0), (12.0, 10.0)]);
-            pen.line(&[(17.0, 10.0), (14.0, 13.0), (10.0, 13.0)]);
+            // Two chain links on the diagonal, each one's end through the other's opening.
+            pen.closed(&chain_link((5.75, 14.25), (9.25, 10.75), 2.4));
+            pen.closed(&chain_link((10.75, 9.25), (14.25, 5.75), 2.4));
         }
         "panel-stroke" => {
             pen.w = 0.8;

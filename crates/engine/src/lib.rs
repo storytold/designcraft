@@ -16,6 +16,7 @@ pub mod cmd;
 mod disk_version;
 pub mod dtd;
 pub mod file_access;
+pub mod flattener;
 pub mod guard;
 pub mod io;
 pub mod links;
