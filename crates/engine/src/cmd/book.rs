@@ -308,6 +308,12 @@ pub(crate) fn visit_toc(_: &Session, _: impl FnMut(&str, &designcraft_doc::Docum
 }
 
 fn load(path: &str) -> Result<designcraft_doc::Document> {
+    load_in(path, 0)
+}
+
+/// [`load`], an IDML chapter's glyph bullets looked up in the fonts of `font_scope` too (its
+/// Document Fonts, [`super::file::document_fonts`]).
+fn load_in(path: &str, font_scope: u32) -> Result<designcraft_doc::Document> {
     #[cfg(not(target_arch = "wasm32"))]
     let bytes = crate::io::read_file(path).map_err(EngineError::Other)?;
     #[cfg(target_arch = "wasm32")]
@@ -316,7 +322,7 @@ fn load(path: &str) -> Result<designcraft_doc::Document> {
         vec![]
     };
     if craft_file_formats::detect(path, &bytes) == Some(craft_file_formats::Format::Idml) {
-        return super::interchange::import_idml_confined(&bytes, Some(std::path::Path::new(path)))
+        return super::interchange::import_idml_confined(&bytes, Some(std::path::Path::new(path)), font_scope)
             .map_err(|e| EngineError::Other(format!("{path}: {e}")));
     }
     super::file::from_bytes(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
@@ -608,7 +614,9 @@ fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
     let mut batch = ChapterBatch::new(b.documents.len(), "book.syncStyles")?;
     let paths = chapters(b)?;
     let src_path = paths.get(b.style_source).ok_or_else(|| bad("book.syncStyles", "the book is empty"))?;
-    let src = load(src_path)?;
+    // An IDML source's glyph bullets are read from its Document Fonts, as opening it reads them.
+    let fonts = super::file::document_fonts(src_path).0;
+    let src = load_in(src_path, fonts.as_ref().map_or(0, |scope| scope.0))?;
     let styles = src.styles.clone();
     let swatches = src.swatches.clone();
     drop(src);
@@ -755,8 +763,8 @@ fn export_pdf(s: &Session, p: &Value) -> Result<(Vec<u8>, usize, Vec<String>)> {
         toc::export_snapshot(s)?
     } else {
         let found = std::cell::Cell::new(false);
-        let result = export_pdf_inner(s, p, true, |path| {
-            let d = load(path)?;
+        let result = export_pdf_inner(s, p, true, |path, font_scope| {
+            let d = load_in(path, font_scope)?;
             if super::toc::book_toc(&d).is_some() {
                 found.set(true);
                 return Err(bad("book.exportPdf", "the Book has an Entire Book table of contents"));
@@ -770,7 +778,7 @@ fn export_pdf(s: &Session, p: &Value) -> Result<(Vec<u8>, usize, Vec<String>)> {
     };
     let paths = chapters(s.book.as_ref().ok_or_else(no_book)?)?;
     // The snapshot keeps its chapters' font scopes alive; its sources are not read again.
-    let result = export_pdf_inner(s, p, false, |path| {
+    let result = export_pdf_inner(s, p, false, |path, _| {
         let index =
             paths.iter().position(|q| q == path).ok_or_else(|| bad("book.exportPdf", format!("{path} is not in the checked Book snapshot")))?;
         Ok(snapshot.document(index)?.clone())
@@ -781,8 +789,8 @@ fn export_pdf(s: &Session, p: &Value) -> Result<(Vec<u8>, usize, Vec<String>)> {
 
 /// [`export_pdf`] reading chapters with `read`, for tests.
 #[cfg(all(test, not(target_arch = "wasm32")))]
-fn export_pdf_with(s: &Session, p: &Value, read: impl FnMut(&str) -> Result<designcraft_doc::Document>) -> Result<(Vec<u8>, usize, Vec<String>)> {
-    export_pdf_inner(s, p, true, read)
+fn export_pdf_with(s: &Session, p: &Value, mut read: impl FnMut(&str) -> Result<designcraft_doc::Document>) -> Result<(Vec<u8>, usize, Vec<String>)> {
+    export_pdf_inner(s, p, true, |path, _| read(path))
 }
 
 /// [`export_pdf_with`]; `fonts` loads each chapter's own fonts (a checked snapshot's are loaded already).
@@ -791,7 +799,7 @@ fn export_pdf_inner(
     s: &Session,
     p: &Value,
     fonts: bool,
-    mut read: impl FnMut(&str) -> Result<designcraft_doc::Document>,
+    mut read: impl FnMut(&str, u32) -> Result<designcraft_doc::Document>,
 ) -> Result<(Vec<u8>, usize, Vec<String>)> {
     const ID: &str = "book.exportPdf";
     let b = s.book.clone().ok_or_else(no_book)?;
@@ -801,7 +809,7 @@ fn export_pdf_inner(
     }
     let paths = chapters(&b)?;
     // One chapter's model at a time (#2154): count its pages and drop it, read it again to export.
-    let counts = paths.iter().map(|path| read(path).map(|d| d.page_count())).collect::<Result<Vec<_>>>()?;
+    let counts = paths.iter().map(|path| read(path, 0).map(|d| d.page_count())).collect::<Result<Vec<_>>>()?;
     let total = counts.iter().sum();
     super::export::check_pdf_options(ID, p, total)?;
     let parts = export_parts(&counts, p)?;
@@ -814,9 +822,14 @@ fn export_pdf_inner(
     let mut held = 0usize;
     for (i, pages) in parts {
         let Some(path) = paths.get(i) else { continue };
-        let mut d = read(path)?;
-        // The chapter's own fonts, for this export (skipped font files are logged).
-        let _fonts = if fonts { super::file::load_document_fonts(&mut d, path).0 } else { None };
+        // The chapter's own fonts, for this export (skipped font files are logged); an IDML
+        // chapter's glyph bullets are read from them.
+        let _fonts = if fonts { super::file::document_fonts(path).0 } else { None };
+        let font_scope = _fonts.as_ref().map_or(0, |scope| scope.0);
+        let mut d = read(path, font_scope)?;
+        if fonts {
+            d.font_scope = font_scope;
+        }
         let mut options = p.as_object().cloned().unwrap_or_default();
         if let Some(pages) = pages {
             options.insert("pages".into(), json!(pages));

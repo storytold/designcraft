@@ -23,6 +23,8 @@ mod layout_forms;
 mod options;
 pub(crate) mod paragraph_forms;
 mod preferences;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod print_controls;
 mod special_forms;
 pub(crate) mod style_cjk;
 #[cfg(not(target_arch = "wasm32"))]
@@ -112,6 +114,12 @@ pub struct Dialog {
     /// documents or reordering pages rejects cleanly without touching another target.
     #[serde(skip)]
     pub(crate) move_pages_source: Option<MovePagesSource>,
+    #[cfg(windows)]
+    #[serde(skip)]
+    print_driver: print_controls::DriverDraft,
+    #[cfg(unix)]
+    #[serde(skip)]
+    print_paper: print_controls::PaperDraft,
 }
 
 impl Dialog {
@@ -222,12 +230,29 @@ impl Dialog {
             document: None,
             announce_status: false,
             move_pages_source: None,
+            #[cfg(windows)]
+            print_driver: Default::default(),
+            #[cfg(unix)]
+            print_paper: Default::default(),
         }
     }
+    /// A new queue starts with no driver settings and no refusal from the old one.
+    #[cfg(windows)]
+    pub(crate) fn forget_printer_driver(&mut self) {
+        if self.print_driver.error.is_some() {
+            self.fields.remove("status");
+        }
+        self.print_driver = Default::default();
+    }
+
     /// Set a field and report a genuine Find domain/mode transition to the caller.
     pub(crate) fn set_field(&mut self, key: &str, value: Value) -> bool {
         let before =
             (self.id == "findChange" && matches!(key, "scope" | "story" | "objectMode")).then(|| (self.b("objectMode"), find_change_params(self)));
+        #[cfg(windows)]
+        if self.id == "print" && key == "printer" && self.fields.get(key) != Some(&value) {
+            self.forget_printer_driver();
+        }
         if self.id == "applyParent" && matches!(key, "parent" | "pages") && self.fields.get(key) != Some(&value) {
             self.fields.remove("status");
             self.announce_status = false;
@@ -372,6 +397,132 @@ fn apply_parent_confirm_parent(d: &Dialog) -> Value {
     } else {
         Value::String(key)
     }
+}
+
+/// The New Parent or Parent Options dialog for `ui.dialog.open`, bound to the active document and its horizontal units.
+pub(crate) fn parent_dialog(app: &DesignApp, id: &str, fields: Value) -> Dialog {
+    let mut d = Dialog::new(id, fields);
+    if let Some(st) = app.session.active() {
+        d.document = Some((st.uid, st.identity_epoch));
+        let units = d.fields.get("units").and_then(|v| serde_json::from_value::<Unit>(v.clone()).ok()).unwrap_or(st.doc.settings.horizontal_units);
+        d.unit = units;
+        d.fields.entry("units").or_insert_with(|| json!(units));
+        fill_parent_dialog_defaults(&mut d, &st.doc);
+    }
+    d
+}
+
+/// Store what a menu-opened New Parent or Parent Options dialog starts with (Number of Pages and the
+/// page size) for every field the caller left out, so the form shows what is stored and OK sends it.
+fn fill_parent_dialog_defaults(d: &mut Dialog, doc: &designcraft_doc::Document) {
+    if d.id == "newParent" {
+        if !d.fields.contains_key("pages") {
+            d.fields.insert("pages".into(), json!(if doc.settings.facing_pages { 2 } else { 1 }));
+        }
+        if !d.fields.contains_key("width") {
+            set_exact_measure(d, "width", doc.settings.page_width);
+        }
+        if !d.fields.contains_key("height") {
+            set_exact_measure(d, "height", doc.settings.page_height);
+        }
+        return;
+    }
+    let Some(sp) = d
+        .fields
+        .get("parent")
+        .and_then(Value::as_u64)
+        .and_then(|id| doc.parent_index(designcraft_doc::SpreadId(id)))
+        .and_then(|i| doc.parents.get(i))
+    else {
+        return;
+    };
+    if !d.fields.contains_key("pages") {
+        let pages = sp.pages.len().max(1);
+        d.fields.insert("pages".into(), json!(pages));
+        d.fields.insert("pagesShown".into(), json!(pages));
+    }
+    let uniform = sp.pages.first().and_then(|p0| {
+        sp.pages.iter().all(|p| (p.width - p0.width).abs() < 0.01 && (p.height - p0.height).abs() < 0.01).then_some((p0.width, p0.height))
+    });
+    for (key, size) in [("width", uniform.map(|s| s.0)), ("height", uniform.map(|s| s.1))] {
+        if d.fields.contains_key(key) {
+            continue;
+        }
+        match size {
+            Some(pts) => set_exact_measure(d, key, pts),
+            None => {
+                d.fields.insert(key.into(), json!(""));
+            }
+        }
+        if let Some(v) = d.fields.get(key).cloned() {
+            d.fields.insert(format!("{key}Shown"), v);
+        }
+    }
+}
+
+fn check_parent_dialog_document(app: &DesignApp, d: &Dialog, title: &str) -> Result<(), String> {
+    let active = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    if active.is_none() && d.document.is_none() {
+        Err("no document open".into())
+    } else if active != d.document {
+        Err(format!("{title}: the document the dialog opened on is no longer active"))
+    } else {
+        Ok(())
+    }
+}
+
+fn parent_dialog_pages(d: &Dialog) -> Result<u64, String> {
+    let max = designcraft_doc::build::MAX_SPREAD_PAGES as f64;
+    d.n("pages")
+        .filter(|n| n.is_finite() && n.fract() == 0.0 && (1.0..=max).contains(n))
+        .map(|n| n as u64)
+        .ok_or_else(|| format!("Number of Pages: a whole number from 1 to {}", designcraft_doc::build::MAX_SPREAD_PAGES))
+}
+
+fn parent_dialog_dim(d: &Dialog, key: &str, label: &str) -> Result<f64, String> {
+    exact_measure(d, key)
+        .filter(|v| v.is_finite() && *v > 0.0 && *v <= 15552.0)
+        .ok_or_else(|| format!("{label}: page size out of range (0 < size ≤ 216 in)"))
+}
+
+fn confirm_new_parent(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
+    check_parent_dialog_document(app, d, "New Parent")?;
+    let base = d.s("basedOn").parse::<u64>().map_or(Value::Null, |id| json!(id));
+    let pages = parent_dialog_pages(d)?;
+    let width = parent_dialog_dim(d, "width", "Width")?;
+    let height = parent_dialog_dim(d, "height", "Height")?;
+    let made = app.run(
+        "layout.parents.new",
+        json!({
+            "prefix": d.s("prefix"),
+            "name": d.s("name"),
+            "basedOn": base,
+            "pages": pages,
+            "width": width,
+            "height": height,
+        }),
+    )?;
+    if let Some(id) = made.get("id").and_then(Value::as_u64).map(designcraft_doc::SpreadId) {
+        crate::panels::pages::select_parent(app, Some(id));
+    }
+    Ok(made)
+}
+
+fn confirm_parent_options(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
+    check_parent_dialog_document(app, d, "Parent Options")?;
+    let base = d.s("basedOn").parse::<u64>().map_or(Value::Null, |id| json!(id));
+    let parent = d.fields.get("parent").cloned().unwrap_or(Value::Null);
+    let mut p = json!({"parent": parent, "prefix": d.s("prefix"), "name": d.s("name"), "basedOn": base});
+    if d.fields.contains_key("pages") && d.fields.get("pages") != d.fields.get("pagesShown") {
+        p["pages"] = json!(parent_dialog_pages(d)?);
+    }
+    if d.fields.contains_key("width") && d.fields.get("width") != d.fields.get("widthShown") {
+        p["width"] = json!(parent_dialog_dim(d, "width", "Width")?);
+    }
+    if d.fields.contains_key("height") && d.fields.get("height") != d.fields.get("heightShown") {
+        p["height"] = json!(parent_dialog_dim(d, "height", "Height")?);
+    }
+    app.run("layout.parents.options", p)
 }
 
 /// 0-based page indices as the 1-based range text To Pages takes: `[0, 1, 2, 4]` is `1-3, 5`.
@@ -1634,8 +1785,11 @@ pub fn open_print(app: &mut DesignApp) {
         "print",
         json!({
             "printers": p["printers"],
+            "defaultPrinter": p["default"],
             "printer": printer,
             "copies": 1,
+            "collate": true,
+            "grayscale": false,
             "range": "all",
             "pages": "1",
             "sequence": "all",
@@ -1654,6 +1808,19 @@ pub fn open_print(app: &mut DesignApp) {
             "compressImages": false,
         }),
     ));
+}
+
+/// Queue choices common to the print command and the Windows properties dialog.
+fn print_job_params(d: &Dialog) -> Value {
+    let printer = d.s("printer");
+    json!({
+        "printer": if printer.is_empty() { Value::Null } else { json!(printer) },
+        "copies": d.n("copies").unwrap_or(1.0).max(1.0) as u64,
+        "collate": d.fields.get("collate").filter(|v| !v.is_null()).cloned().unwrap_or(json!(true)),
+        "duplex": print_choice(d, "duplex", json!("default")),
+        "grayscale": d.b("grayscale"),
+        "media": d.fields.get("media").filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null),
+    })
 }
 
 /// File › Export PDF…: the "Export PDF" options dialog, seeded from the persisted settings
@@ -2158,7 +2325,6 @@ fn print_choice(d: &Dialog, k: &str, fallback: Value) -> Value {
 /// The `file.print` options the Print dialog's fields stand for (alternate-layout choices aside).
 pub(crate) fn print_params(d: &Dialog) -> Value {
     let pages = if d.s("range") == "range" { json!(d.s("pages")) } else { Value::Null };
-    let printer = d.s("printer");
     // A draft that sets the legacy boolean `marks: true` directly, with no individual mark, has all three marks on.
     let mut marks = marks_params(d);
     if !(d.b("marksCrop") || d.b("marksBleed") || d.b("marksPageInfo")) && d.b("marks") {
@@ -2167,21 +2333,18 @@ pub(crate) fn print_params(d: &Dialog) -> Value {
         }
     }
     let spreads = d.b("spreads");
-    json!({
-        "printer": if printer.is_empty() { Value::Null } else { json!(printer) },
-        "copies": d.n("copies").unwrap_or(1.0).max(1.0) as u64,
-        "pages": pages,
-        "sequence": if spreads { json!("all") } else { print_choice(d, "sequence", json!("all")) },
-        "reverseOrder": d.b("reverseOrder"),
-        "spreads": spreads,
-        "scaling": print_choice(d, "scaling", json!("shrinkToFit")),
-        "duplex": print_choice(d, "duplex", json!("default")),
-        "bleed": d.b("bleed"),
-        "marks": marks,
-        "standard": print_choice(d, "standard", json!("none")),
-        "flatten": print_choice(d, "flatten", json!(false)),
-        "compressImages": d.b("compressImages"),
-    })
+    let mut params = print_job_params(d);
+    params["pages"] = pages;
+    params["sequence"] = if spreads { json!("all") } else { print_choice(d, "sequence", json!("all")) };
+    params["reverseOrder"] = json!(d.b("reverseOrder"));
+    params["spreads"] = json!(spreads);
+    params["scaling"] = print_choice(d, "scaling", json!("shrinkToFit"));
+    params["bleed"] = json!(d.b("bleed"));
+    params["marks"] = marks;
+    params["standard"] = print_choice(d, "standard", json!("none"));
+    params["flatten"] = print_choice(d, "flatten", json!(false));
+    params["compressImages"] = json!(d.b("compressImages"));
+    params
 }
 
 /// The PDF presets a document can be exported with, by name (Custom aside).
@@ -3226,7 +3389,7 @@ const SETUP_EDGES: [&str; 4] = ["Top", "Bottom", "Inside", "Outside"];
 
 /// The units Document Setup shows its measures in (the document's horizontal units).
 fn setup_units(d: &Dialog) -> Unit {
-    d.fields.get("units").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(Unit::Picas)
+    d.fields.get("units").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(d.unit)
 }
 
 /// A Document Setup measure in points, read as every dialog reads its measures.
@@ -3319,7 +3482,7 @@ pub fn open_adjust_layout(app: &mut DesignApp) {
 
 /// A measure in points for Adjust Layout: the exact value recorded for the text the field still
 /// shows (an opened value, a preset or a swapped orientation), else the text as read.
-fn exact_measure(d: &Dialog, key: &str) -> Option<f64> {
+pub(crate) fn exact_measure(d: &Dialog, key: &str) -> Option<f64> {
     if let Some([text, pts]) = d.fields.get(&format!("{key}Exact")).and_then(Value::as_array).map(Vec::as_slice)
         && d.fields.get(key) == Some(text)
         && let Some(v) = pts.as_f64().filter(|v| v.is_finite())
@@ -3330,7 +3493,7 @@ fn exact_measure(d: &Dialog, key: &str) -> Option<f64> {
 }
 
 /// Shows `pts` in `key`'s field (in the dialog's units) and records the exact value behind the text.
-pub(super) fn set_exact_measure(d: &mut Dialog, key: &str, pts: f64) {
+pub(crate) fn set_exact_measure(d: &mut Dialog, key: &str, pts: f64) {
     let text = json!(format_measure(pts, setup_units(d)));
     d.fields.insert(format!("{key}Exact"), json!([text.clone(), pts]));
     d.fields.insert(key.into(), text);
@@ -3513,6 +3676,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "deletePages" => crate::i18n::tr(&app.ui.language, "Warning"),
         "bookOutsideFolder" => crate::i18n::tr(&app.ui.language, "Chapters Outside the Book's Folder"),
         "pagesPanelOptions" => crate::i18n::tr(&app.ui.language, "Panel Options"),
+        "newParent" => crate::i18n::tr(&app.ui.language, "New Parent"),
         "parentOptions" => crate::i18n::tr(&app.ui.language, "Parent Options"),
         "updateLink" => crate::i18n::tr(&app.ui.language, "Update Link"),
         "menus" => crate::i18n::tr(&app.ui.language, "Menu Customization"),
@@ -3827,12 +3991,8 @@ pub fn cancel(app: &mut DesignApp) {
         {
             let _ = app.run("app.language", json!({"lang": lang}));
         }
-        // The Color Theme shown while choosing goes back too.
-        if let Some(b) = d.fields.get("openedBrightness").and_then(Value::as_str)
-            && b != app.ui.brightness.id()
-        {
-            let _ = app.run("window.brightness", json!({"brightness": b}));
-        }
+        // The theme shown while choosing goes back too.
+        app.appearance.drop_draft();
     }
 }
 
@@ -4263,12 +4423,16 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             let rename = d.s("rename").trim().to_string();
             let based = d.fields.get("basedOn").and_then(Value::as_str).map(str::to_string);
+            let shortcut = d.fields.get("shortcut").filter(|v| v.is_string()).cloned();
             let r = if d.b("new") {
                 // A new style sets only what was filled in.
                 chars.retain(|_, v| !v.is_null());
                 let mut params = json!({"name": if rename.is_empty() { "Character Style 1" } else { rename.as_str() }, "chars": chars});
                 if let Some(b) = based.filter(|b| b != designcraft_doc::NO_CHAR_STYLE) {
                     params["basedOn"] = json!(b);
+                }
+                if let Some(sc) = shortcut {
+                    params["shortcut"] = sc;
                 }
                 // Apply Style to Selection.
                 app.run("style.character.create", params).and_then(|r| {
@@ -4284,6 +4448,9 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 }
                 if !rename.is_empty() && rename != name {
                     params["rename"] = json!(rename);
+                }
+                if let Some(sc) = shortcut {
+                    params["shortcut"] = sc;
                 }
                 app.run("style.character.edit", params)
             };
@@ -4452,7 +4619,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 return app.confirm_pdf_import(page, if crop.is_empty() { "crop".into() } else { crop }, d.b("append"));
             }
             if let Some(target) = d.fields.get("target").and_then(Value::as_u64) {
-                app.activate_import_target(&crate::ImportRequest { purpose: "place".into(), target: Some(target), wanted: Vec::new() })?;
+                app.activate_import_target(&crate::ImportRequest { purpose: "place".into(), target: Some(target), ..Default::default() })?;
             }
             let placed = app.place_file(
                 json!({"path": d.s("path"), "pdfPage": page, "pdfCrop": if crop.is_empty() { "crop".to_string() } else { crop }, "append": d.b("append")}),
@@ -4490,7 +4657,17 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 params["layouts"] = chosen;
                 params["separateJobs"] = json!(d.b("separateJobs"));
             }
-            let r = match app.run("file.print", params) {
+            #[cfg(windows)]
+            if let Some(error) = d.print_driver.error.clone() {
+                app.ui.dialog = Some(d);
+                return Err(error);
+            }
+            #[cfg(windows)]
+            app.session.stage_print_driver_settings(d.print_driver.settings.clone());
+            let result = app.run("file.print", params);
+            #[cfg(windows)]
+            app.session.stage_print_driver_settings(None);
+            let r = match result {
                 Ok(r) => r,
                 Err(e) => {
                     // Keep the dialog (and the layouts chosen) open, saying why.
@@ -4502,7 +4679,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             };
             let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));
             app.status(
-                crate::i18n::tr(&app.ui.language, "Sent {count} page(s) to {printer}")
+                crate::i18n::tr(&app.ui.language, "Submitted {count} page(s) to {printer}")
                     .replace("{count}", &r["pages"].to_string())
                     .replace("{printer}", printer),
             );
@@ -4756,10 +4933,9 @@ fn confirm_part4(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             };
             app.run(view, json!({}))?;
             app.run("window.richBlack", json!({"on": d.b("richBlack")}))?;
-            // Interface: the theme (already showing, unless set without a click) and the Tools panel.
-            if let Some(b) = d.fields.get("brightness").and_then(Value::as_str).filter(|b| *b != app.ui.brightness.id()) {
-                app.run("window.brightness", json!({"brightness": b}))?;
-            }
+            // Interface: the theme (already showing; one suite write for what changed) and the Tools panel.
+            app.appearance.commit_draft(&mut app.ui.theme);
+            app.restyle = true;
             if d.fields.contains_key("toolsColumns") {
                 app.run("window.toolsDoubleColumn", json!({"on": d.s("toolsColumns") == "double"}))?;
             }
@@ -4885,15 +5061,23 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             app.run("layout.pages.delete", json!({"pages": d.fields.get("pages").cloned().unwrap_or_else(|| json!([]))}))
         }
-        "parentOptions" => {
-            let base = d.s("basedOn");
-            let base = base.parse::<u64>().map_or(Value::Null, |id| json!(id));
-            let parent = d.fields.get("parent").cloned().unwrap_or(Value::Null);
-            let r = app.run("layout.parents.options", json!({"parent": parent, "prefix": d.s("prefix"), "name": d.s("name"), "basedOn": base}));
+        "newParent" => {
+            let r = confirm_new_parent(app, &d);
             if let Err(e) = &r {
-                // A refused prefix or name: the dialog stays, with what was typed, saying why.
                 let mut d = d;
                 d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
+                app.ui.dialog = Some(d);
+            }
+            r
+        }
+        "parentOptions" => {
+            let r = confirm_parent_options(app, &d);
+            if let Err(e) = &r {
+                // A refused prefix, name, page count or size: the dialog stays, with what was typed, saying why.
+                let mut d = d;
+                d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
                 app.ui.dialog = Some(d);
             }
             r
@@ -5349,6 +5533,7 @@ fn confirm_paragraph_style_options(app: &mut DesignApp, d: &mut Dialog) -> Resul
     let based = d.s("basedOn");
     let rename = d.s("rename").trim().to_string();
     let next = d.fields.get("nextStyle").cloned();
+    let shortcut = d.fields.get("shortcut").filter(|v| v.is_string()).cloned();
     let (r, style) = if d.b("new") {
         let mut params = json!({"name": if rename.is_empty() { "Paragraph Style 1" } else { rename.as_str() }, "para": para, "chars": chars});
         if !based.is_empty() && based != designcraft_doc::NO_PARA_STYLE {
@@ -5357,7 +5542,16 @@ fn confirm_paragraph_style_options(app: &mut DesignApp, d: &mut Dialog) -> Resul
         if let Some(Value::String(n)) = &next {
             params["nextStyle"] = json!(n);
         }
-        let r = app.run("style.paragraph.create", params)?;
+        let given = shortcut.is_some();
+        if let Some(sc) = shortcut {
+            params["shortcut"] = sc;
+        }
+        let r = app.run("style.paragraph.create", params).inspect_err(|e| {
+            // A refused shortcut is shown next to its field; any other refusal leaves the page alone.
+            if given && e.contains("shortcut") {
+                d.fields.insert("section".into(), json!("general"));
+            }
+        })?;
         let style = r["name"].as_str().unwrap_or_default().to_string();
         (r, style)
     } else {
@@ -5375,9 +5569,13 @@ fn confirm_paragraph_style_options(app: &mut DesignApp, d: &mut Dialog) -> Resul
         if renaming {
             params["rename"] = json!(rename);
         }
-        let r = app.run("style.paragraph.edit", params).inspect_err(|_| {
-            // A refused name is shown next to the name field.
-            if renaming {
+        let given = shortcut.is_some();
+        if let Some(sc) = shortcut {
+            params["shortcut"] = sc;
+        }
+        let r = app.run("style.paragraph.edit", params).inspect_err(|e| {
+            // A refused name or shortcut is shown next to its field; any other refusal leaves the page alone.
+            if renaming || (given && e.contains("shortcut")) {
                 d.fields.insert("section".into(), json!("general"));
             }
         })?;

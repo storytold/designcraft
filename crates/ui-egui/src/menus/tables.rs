@@ -8,6 +8,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             ">Open Recent",
             "cmd:file.clearRecent",
             "<",
+            "ui:app.openPackageFolder",
             "-",
             "cmd:file.close",
             "ui:app.save",
@@ -284,9 +285,16 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:view.hiddenCharacters",
             "-",
             "cmd:math.insert",
+            ">Paragraph Direction",
+            "cmd:type.para|Left-to-Right Paragraph Direction|{\"attrs\": {\"direction\": \"leftToRight\"}, \"mirrorAlign\": true}",
+            "cmd:type.para|Right-to-Left Paragraph Direction|{\"attrs\": {\"direction\": \"rightToLeft\"}, \"mirrorAlign\": true}",
+            "<",
             ">Story Direction",
             "cmd:type.storyDirection|Horizontal|{\"vertical\": false}",
             "cmd:type.storyDirection|Vertical|{\"vertical\": true}",
+            "-",
+            "cmd:story.setDirection|Left to Right|{\"direction\": \"leftToRight\"}",
+            "cmd:story.setDirection|Right to Left|{\"direction\": \"rightToLeft\"}",
             "<",
             "-",
             "cmd:type.tateChuYoko",
@@ -576,7 +584,8 @@ pub const MENUS: &[(&str, &[&str])] = &[
     ),
     (
         "Window",
-        // InDesign's order: Arrange, Workspace, then the panels alphabetically with their groups.
+        // InDesign's order: Arrange, Workspace, then the panels alphabetically with their groups. Appearance follows
+        // Workspace, as in the suite's other apps (macOS has it in the app menu instead).
         &[
             ">Arrange",
             "ui:window.newWindow",
@@ -586,6 +595,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:window.previousDocument",
             "<",
             "ui:window.workspace",
+            "ui:window.theme",
             "-",
             "ui:window.panel|Articles|{\"panel\": \"articles\"}",
             ">Color",
@@ -621,6 +631,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:window.panel|Attributes|{\"panel\": \"attributes\"}",
             "ui:window.panel|Preflight|{\"panel\": \"preflight\"}",
             "ui:window.panel|Separations Preview|{\"panel\": \"separations\"}",
+            "ui:window.panel|Flattener Preview|{\"panel\": \"flattener\"}",
             "<",
             "ui:window.panel|Pages|{\"panel\": \"pages\"}",
             "ui:window.panel|Properties|{\"panel\": \"properties\"}",
@@ -653,8 +664,6 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:window.hidePanels",
             "ui:window.hidePanelsExceptTools",
             "ui:window.toolsDoubleColumn",
-            "-",
-            "ui:window.brightness",
         ],
     ),
     (

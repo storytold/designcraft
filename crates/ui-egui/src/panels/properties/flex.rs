@@ -128,15 +128,6 @@ fn flex_create_choice(app: &DesignApp, ui: &mut Ui, on: &mut bool, label: &str) 
     }
     false
 }
-#[derive(craft_ui::contract::MemoProps)]
-struct FlexChoiceGlyph(String);
-
-impl craft_ui_widgets::primitives::Glyph for FlexChoiceGlyph {
-    fn paint(&self, painter: &egui::Painter, _tokens: &craft_ui_widgets::style::UiTokens, rect: egui::Rect, color: egui::Color32, _mirrored: bool) {
-        // These are physical layout directions, just as in the original app artwork.
-        icons::paint(painter, rect, &self.0, color);
-    }
-}
 
 fn flex_icon_choice(app: &DesignApp, ui: &mut Ui, key: &str, icon: &str, on: bool, label: &str, size: egui::Vec2) -> Option<bool> {
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _};
@@ -145,15 +136,15 @@ fn flex_icon_choice(app: &DesignApp, ui: &mut Ui, key: &str, icon: &str, on: boo
     // epochs retire old input; value/revision changes are not a different physical control.
     let owner = app.session.active().map(|st| (st.uid, st.identity_epoch, &st.selection.items));
     let id = ui.make_persistent_id(("flex-icon-choice", key, owner));
-    let glyph = FlexChoiceGlyph(icon.to_owned());
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     craft_ui_widgets::buttons::ToggleButton::new(label.to_owned(), Bind::given(on))
         .id(id)
-        .icon(IconSpec::glyph(&glyph).mirror(Mirror::Never))
+        .icon(IconSpec::svg(crate::icons::id(icon)).mirror(Mirror::Never))
         .icon_only()
+        .glyphs(craft_ui_widgets::style::GlyphRole::Tool)
         .tooltip(label.to_owned())
         .size(craft_theme::ControlSize::Sm)
-        .show_at(ui, rect)
+        .show_at(ui, crate::icons::small_button_at(ui, rect))
         .events
         .committed()
         .copied()
@@ -198,9 +189,9 @@ mod framework {
     struct Cell(Option<&'static str>);
 
     impl Glyph for Cell {
-        fn paint(&self, painter: &egui::Painter, _tokens: &UiTokens, rect: Rect, color: egui::Color32, _mirrored: bool) {
+        fn paint(&self, painter: &egui::Painter, tokens: &UiTokens, rect: Rect, color: egui::Color32, _mirrored: bool) {
             match self.0 {
-                Some(arrow) => icons::paint(painter, rect, arrow, color),
+                Some(arrow) => icons::paint(painter, tokens, rect, arrow, color),
                 None => {
                     painter.circle_filled(rect.center(), 1.5, color);
                 }
@@ -317,7 +308,7 @@ mod framework {
                 .enabled(enabled)
                 .picture(|id: &&'static str, cx: &ContentPainterCx<'_>, rect: Rect| {
                     let icon = FLEX_JUSTIFY.iter().find(|j| j.0 == *id).map_or("flex-start", |j| j.1);
-                    icons::paint(&cx.painter, rect, icon, cx.ink());
+                    icons::paint_with(cx, rect, icon, cx.ink());
                 })
                 .picture_only()
                 .show_at(ui, sub(b, 0.0, 0.0, 58.0, FIELD_H))
@@ -469,7 +460,7 @@ mod application_flex_create_direction_wrap {
                 state.grid = None;
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &state.app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }

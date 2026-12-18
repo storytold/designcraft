@@ -861,7 +861,7 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
     // The page's graphics link to the files the package names unless `embed`.
     let embed = p.get("embed").and_then(Value::as_bool) == Some(true);
     let src = if format == Some(craft_file_formats::Format::Idml) && embed {
-        crate::cmd::interchange::import_idml_confined(bytes, str_param(p, "path").map(std::path::Path::new)).map_err(|e| bad(ID, e.to_string()))?
+        crate::cmd::interchange::import_idml_confined(bytes, str_param(p, "path").map(std::path::Path::new), 0).map_err(|e| bad(ID, e.to_string()))?
     } else if format == Some(craft_file_formats::Format::Idml) {
         let mut src = crate::cmd::interchange::import_idml_linking(bytes, str_param(p, "path").map(std::path::Path::new))
             .map_err(|e| bad(ID, e.to_string()))?;

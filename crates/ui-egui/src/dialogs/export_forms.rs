@@ -382,9 +382,11 @@ fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let sequences = captioned(&lang, &[("all", "All"), ("odd", "Odd Pages"), ("even", "Even Pages")]);
     let scalings = captioned(&lang, &[("shrinkToFit", "Shrink to Fit"), ("exact", "Actual Size")]);
     // The shared print panel's words (craft-print `PrintWords`), so moving onto it changes no caption.
+    #[cfg(target_arch = "wasm32")]
     let sides = captioned(&lang, &[("default", "Printer default"), ("off", "One-sided"), ("longEdge", "Long edge"), ("shortEdge", "Short edge")]);
     let standards = captioned(&lang, &[("none", "None"), ("x1a", "PDF/X-1a:2003"), ("x4", "PDF/X-4")]);
     let flatteners = captioned(&lang, &[("", "None"), ("high", "High Resolution"), ("medium", "Medium Resolution"), ("low", "Low Resolution")]);
+    #[cfg(target_arch = "wasm32")]
     let printers: Vec<(String, String)> = d
         .fields
         .get("printers")
@@ -398,6 +400,10 @@ fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let chosen: Vec<String> = d.fields.get("layouts").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_else(|| layouts.clone());
     let mut next_chosen = chosen.clone();
     Stack::new().id_salt("print").fill_width().show(ui, |ui, _| {
+        // The shared print panel: destination, copies, collation, two-sided, grayscale and paper.
+        #[cfg(not(target_arch = "wasm32"))]
+        super::print_controls::show(app, ui, d);
+        #[cfg(target_arch = "wasm32")]
         FieldGroup::new(tr("Print")).id_salt("print_fields").show(ui, |ui, _| {
             field(ui, &tr("Printer:"), "printer", |ui| {
                 if printers.is_empty() {
@@ -473,6 +479,7 @@ fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         GroupBox::new(tr("Setup"), None).id_salt("print_setup").show(ui, |ui, _| {
             FieldGroup::new(tr("Setup")).id_salt("print_setup_fields").show(ui, |ui, _| {
                 field(ui, &tr("Scaling:"), "scaling", |ui| select(ui, d, "scaling", &tr("Scaling:"), &scalings, true));
+                #[cfg(target_arch = "wasm32")]
                 field(ui, &tr("Two-sided:"), "duplex", |ui| select(ui, d, "duplex", &tr("Two-sided:"), &sides, true));
             });
         });
@@ -797,7 +804,9 @@ mod tests {
         crate::dialogs::open_print(&mut app);
         let mut h = kit::harness(app);
         let _ = h.get_by_role_and_label(Role::Dialog, "Print");
-        kit::type_and_commit(&mut h, "Copies:", 0, "2");
+        kit::type_and_commit(&mut h, "Copies", 0, "2");
+        kit::click(&mut h, CHECK, "Grayscale", 0);
+        kit::pick(&mut h, "Two-sided", "Short edge");
         kit::click(&mut h, RADIO, "Range:", 0);
         kit::type_and_commit(&mut h, "Pages:", 0, "1-3");
         kit::pick(&mut h, "Sequence:", "Odd Pages");
@@ -808,7 +817,6 @@ mod tests {
         kit::click(&mut h, CHECK, "Page Information", 0);
         kit::type_and_commit(&mut h, "Weight:", 0, "0.5 pt");
         kit::type_and_commit(&mut h, "Offset:", 0, "8 pt");
-        kit::pick(&mut h, "Two-sided:", "Short edge");
         kit::pick(&mut h, "Standard:", "PDF/X-4");
         kit::pick(&mut h, "Transparency Flattener:", "Medium Resolution");
         kit::click(&mut h, CHECK, "Compress images", 0);
@@ -818,6 +826,8 @@ mod tests {
             (d.s("copies"), d.s("range"), d.s("pages"), d.s("sequence"), d.b("reverseOrder"), d.s("scaling")),
             ("2".to_owned(), "range".to_owned(), "1-3".to_owned(), "odd".to_owned(), true, "exact".to_owned())
         );
+        assert_eq!(d.s("duplex"), "shortEdge");
+        assert!(d.b("grayscale"));
         assert_eq!(
             (d.b("bleed"), d.b("marksCrop"), d.b("marksBleed"), d.b("marksPageInfo"), d.s("standard"), d.s("flatten"), d.b("compressImages")),
             (true, true, false, true, "x4".to_owned(), "medium".to_owned(), true)
@@ -828,6 +838,7 @@ mod tests {
         assert_eq!(params["reverseOrder"], true);
         assert_eq!(params["scaling"], "exact");
         assert_eq!(params["duplex"], "shortEdge");
+        assert_eq!(params["grayscale"], true);
         assert_eq!(params["marks"], json!({"crop": true, "bleed": false, "pageInfo": true, "weight": 0.5, "offset": 8.0}));
         assert_eq!(params["bleed"], true);
         assert_eq!(params["standard"], "x4");
@@ -848,7 +859,6 @@ mod tests {
             );
             assert!(command.iter().any(|c| c.ends_with("two-sided-short-edge")), "the Two-sided choice must reach craft-print: {command:?}");
         }
-
         h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("status".into(), json!("No printer is available"));
         kit::steps(&mut h, 3);
         let _ = h.get_by_label("No printer is available");
