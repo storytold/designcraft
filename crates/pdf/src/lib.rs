@@ -4,8 +4,9 @@
 //! walk (`designcraft-render`): layers back to front, parent items first (with page-number markers
 //! resolved for each page), then the spread's own items. What goes into the file:
 //!
-//! - **Boxes:** MediaBox = trim + bleed (+ room for printer's marks), TrimBox = the page, BleedBox =
-//!   page + document bleed. Content is clipped to the bleed box.
+//! - **Boxes:** MediaBox = trim + bleed (+ the slug area, + room for printer's marks), TrimBox = the
+//!   page, BleedBox = page + bleed (the document's or the export's own). Content is clipped to the
+//!   bleed box, and to the slug area too when it is included.
 //! - **Vectors:** fills (solid and gradient swatches), strokes with alignment, dashes, caps, joins
 //!   and miter limits, corner options, opacity and blend modes (transparency groups), the simple
 //!   drop shadow.
@@ -44,7 +45,8 @@
 //! - **Text as real text:** the composed glyph runs are emitted with embedded, subsetted fonts and a
 //!   Unicode mapping taken from the story text (ligatures, page numbers and inserted hyphens get the
 //!   right characters), so text is selectable and searchable.
-//! - **Marks:** crop marks, bleed marks and a page-information line, drawn in `[Registration]`.
+//! - **Marks:** crop marks, bleed marks, registration targets and a page-information line, drawn in
+//!   `[Registration]`; colour bars in the process inks at their own values, whatever the Output destination.
 //! - **Standards:** PDF/A-2b through krilla's validator and PDF/X-4 output intent/identification
 //!   with built-in conformance checks. PDF/X-1a:2003 is the PDF/X-4 print file flattened by
 //!   craft-prepress (no transparency, only DeviceCMYK, DeviceGray, Separation and DeviceN) and
@@ -128,6 +130,10 @@ pub struct Marks {
     pub bleed: bool,
     /// Document title, page name, date — in the slug area under the page.
     pub page_info: bool,
+    /// Registration targets (a circle and a cross) outside the middle of each trim edge.
+    pub registration: bool,
+    /// Colour bars above the page: the process inks, their overprints and black tints.
+    pub color_bars: bool,
     /// Line weight in points (0.25 default).
     pub weight: f64,
     /// Distance of the marks from the trim edge in points (6 default). Marks never start inside
@@ -136,10 +142,12 @@ pub struct Marks {
 }
 
 impl Marks {
-    pub const NONE: Marks = Marks { crop: false, bleed: false, page_info: false, weight: 0.25, offset: 6.0 };
-    pub const ALL: Marks = Marks { crop: true, bleed: true, page_info: true, weight: 0.25, offset: 6.0 };
+    pub const NONE: Marks = Marks { crop: false, bleed: false, page_info: false, registration: false, color_bars: false, weight: 0.25, offset: 6.0 };
+    /// Crop marks, bleed marks and page information: what `marks: true` asks for. Registration targets and colour bars are
+    /// asked for by name.
+    pub const ALL: Marks = Marks { crop: true, bleed: true, page_info: true, ..Self::NONE };
     pub fn any(&self) -> bool {
-        self.crop || self.bleed || self.page_info
+        self.crop || self.bleed || self.page_info || self.registration || self.color_bars
     }
 }
 
@@ -230,8 +238,12 @@ pub struct PdfOptions {
     pub pages: Option<Vec<usize>>,
     /// One PDF page per spread (spreads containing any chosen page) instead of per page.
     pub spreads: bool,
-    /// Include the document bleed (`DocSettings::bleed`) around each page.
+    /// Include the bleed around each page: [`Self::bleed_values`], or the document's (`DocSettings::bleed`).
     pub bleed: bool,
+    /// This export's own bleed in points (top, bottom, inside, outside); `None` = the document's.
+    pub bleed_values: Option<[f64; 4]>,
+    /// Include the document's slug area (`DocSettings::slug`): what lies in it is drawn, and the MediaBox takes it in.
+    pub slug: bool,
     pub marks: Marks,
     pub standard: Standard,
     /// Write colour and greyscale images whose class's codec is `auto` as JPEG quality 90 when
@@ -246,6 +258,9 @@ pub struct PdfOptions {
     /// Output: colour conversion to a CMYK destination or to sRGB, craft-pdf's settings model
     /// ([`check_output`] lists what this export honours).
     pub output: OutputSettings,
+    /// Output: the rendering intent of this export's conversions into CMYK (a CMYK destination, and
+    /// RGB process colours in PDF/X-1a); `None` takes the colour settings'.
+    pub intent: Option<designcraft_color::cms::Intent>,
     /// Flate-compress content streams.
     pub compress: bool,
     /// Title for the metadata; `None` = the document title.
@@ -283,11 +298,14 @@ impl Default for PdfOptions {
             pages: None,
             spreads: false,
             bleed: false,
+            bleed_values: None,
+            slug: false,
             marks: Marks::NONE,
             standard: Standard::None,
             compress_images: false,
             compression: CompressionSettings::default(),
             output: OutputSettings::default(),
+            intent: None,
             compress: true,
             title: None,
             author: None,

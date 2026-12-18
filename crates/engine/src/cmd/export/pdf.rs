@@ -102,18 +102,58 @@ fn compression_param(id: &str, p: &Value, legacy_jpeg: bool) -> Result<Compressi
     Ok(settings)
 }
 
+/// The widest bleed an export takes, in points.
+const MAX_BLEED: f64 = 1000.0;
+
+/// The `bleed` parameter: whether the export has a bleed, and its own amounts in points (top, bottom, inside, outside)
+/// when it doesn't take the document's. `true` is the document's bleed, a number that amount on every side.
+fn bleed_param(id: &str, p: &Value) -> Result<(bool, Option<[f64; 4]>)> {
+    let refuse = |v: &Value| bad(id, format!("bad `bleed`: {v} (true, points, or [top, bottom, inside, outside] from 0 to {MAX_BLEED})"));
+    let amount = |v: &Value| v.as_f64().filter(|v| (0.0..=MAX_BLEED).contains(v));
+    match p.get("bleed") {
+        None | Some(Value::Null) => Ok((false, None)),
+        Some(Value::Bool(on)) => Ok((*on, None)),
+        Some(v @ Value::Number(_)) => amount(v).map(|v| (true, Some([v; 4]))).ok_or_else(|| refuse(v)),
+        Some(v @ Value::Array(a)) => match a.as_slice() {
+            [t, b, i, o] => match (amount(t), amount(b), amount(i), amount(o)) {
+                (Some(t), Some(b), Some(i), Some(o)) => Ok((true, Some([t, b, i, o]))),
+                _ => Err(refuse(v)),
+            },
+            _ => Err(refuse(v)),
+        },
+        Some(v) => Err(refuse(v)),
+    }
+}
+
+/// The `output.intent` parameter: the rendering intent of this export's conversions into CMYK, `None` for the colour
+/// settings'. It is this app's own key beside craft-pdf's Output settings, which have none.
+pub(crate) fn intent_param(id: &str, p: &Value) -> Result<Option<designcraft_color::cms::Intent>> {
+    match p.get("output").and_then(|o| o.get("intent")) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_str()
+            .and_then(designcraft_color::cms::Intent::parse)
+            .map(Some)
+            .ok_or_else(|| bad(id, format!("bad `output.intent`: {v} (perceptual, relative, saturation or absolute)"))),
+    }
+}
+
 /// The `output` parameter (Output), craft-pdf's settings model: `conversion` and `destination`;
 /// the other keys are refused unless left at their defaults (see `designcraft_pdf::check_output`).
 /// The destination is a CMYK profile the colour settings already know (built in, or loaded with
 /// `color.loadProfile`), or sRGB, which writes every colour as RGB and no CMYK profile (placed
 /// PDF and SVG content keeps its own colours, and any CMYK profile they need): reading the
 /// options loads nothing.
-fn output_param(id: &str, p: &Value) -> Result<OutputSettings> {
-    let v = match p.get("output") {
+pub(crate) fn output_param(id: &str, p: &Value) -> Result<OutputSettings> {
+    let mut v = match p.get("output") {
         None | Some(Value::Null) => return Ok(OutputSettings::default()),
         Some(v @ Value::Object(_)) => without_nulls(v),
-        Some(v) => return Err(bad(id, format!("bad `output`: {v} (an object with conversion and destination)"))),
+        Some(v) => return Err(bad(id, format!("bad `output`: {v} (an object with conversion, destination and intent)"))),
     };
+    // Read by `intent_param`.
+    if let Value::Object(m) = &mut v {
+        m.remove("intent");
+    }
     let mut output: OutputSettings = settings_object(id, "output", &v)?;
     designcraft_pdf::check_output(&output).map_err(|e| bad(id, e.to_string()))?;
     let destination = output.destination.trim();
@@ -141,7 +181,7 @@ pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
 pub(crate) fn options_for(id: &str, p: &Value, page_count: usize) -> Result<PdfOptions> {
     let pages = pages_param(id, p, page_count)?;
     let spreads = p.get("spreads").and_then(Value::as_bool).unwrap_or(false);
-    let bleed = p.get("bleed").and_then(Value::as_bool).unwrap_or(false);
+    let (bleed, bleed_values) = bleed_param(id, p)?;
     let marks = match p.get("marks") {
         Some(Value::Bool(true)) => Marks::ALL,
         Some(Value::Object(m)) => {
@@ -150,6 +190,8 @@ pub(crate) fn options_for(id: &str, p: &Value, page_count: usize) -> Result<PdfO
                 crop: b("crop"),
                 bleed: b("bleed"),
                 page_info: b("pageInfo"),
+                registration: b("registration"),
+                color_bars: b("colorBars"),
                 weight: m.get("weight").and_then(Value::as_f64).unwrap_or(0.25),
                 offset: m.get("offset").and_then(Value::as_f64).unwrap_or(6.0),
             }
@@ -170,12 +212,15 @@ pub(crate) fn options_for(id: &str, p: &Value, page_count: usize) -> Result<PdfO
         pages,
         spreads,
         bleed,
+        bleed_values,
+        slug: p.get("slug").and_then(Value::as_bool).unwrap_or(false),
         marks,
         standard,
         compress_images,
         compress: compression.compress_text,
         compression,
         output: output_param(id, p)?,
+        intent: intent_param(id, p)?,
         title: str_param(p, "title").map(str::to_string),
         author: str_param(p, "author").map(str::to_string),
         tagged: p.get("tagged").and_then(Value::as_bool).unwrap_or(false),
@@ -471,6 +516,12 @@ fn view_options(id: &str, p: &Value) -> Result<(String, Option<&'static str>)> {
         Some(o) => return Err(bad(id, format!("unknown view `{o}` (fitPage, fitWidth, actual)"))),
     };
     Ok((cat, dest))
+}
+
+/// Refuses the options `p` that `file.exportPdf` would refuse for `doc`, without exporting: Export PDF asks before it asks
+/// where to save.
+pub fn check_export_pdf(doc: &designcraft_doc::Document, p: &Value) -> Result<()> {
+    check_pdf_options("file.exportPdf", p, doc.page_count())
 }
 
 /// Refuses PDF options `p` that [`pdf_report`] would refuse for a document of `pages` pages,
@@ -1212,6 +1263,32 @@ mod output_option_tests {
             json!("destination"),
         ] {
             assert!(options(&json!({"output": bad}), 1).is_err(), "{bad}");
+        }
+    }
+
+    /// `bleed`: the document's, one amount for every side, or four; anything else is refused instead of exporting no bleed.
+    #[test]
+    fn bleed_parameter() {
+        let of = |v| options(&json!({"bleed": v}), 1).map(|o| (o.bleed, o.bleed_values));
+        assert_eq!(of(json!(true)).unwrap(), (true, None));
+        assert_eq!(of(json!(false)).unwrap(), (false, None));
+        assert_eq!(of(json!(9)).unwrap(), (true, Some([9.0; 4])));
+        assert_eq!(of(json!([1, 2, 3, 4.5])).unwrap(), (true, Some([1.0, 2.0, 3.0, 4.5])));
+        for bad in [json!(-1), json!([1, 2, 3]), json!([1, 2, 3, -4]), json!([1, 2, 3, "4"]), json!(1e9), json!("9"), json!({})] {
+            assert!(of(bad.clone()).unwrap_err().to_string().contains("bleed"), "{bad}");
+        }
+    }
+
+    /// `output.intent` is read beside craft-pdf's keys, by name; anything else is refused, naming it.
+    #[test]
+    fn output_intent_parameter() {
+        use designcraft_color::cms::Intent;
+        let o = options(&json!({"output": {"conversion": "destination", "intent": "perceptual"}}), 1).unwrap();
+        assert_eq!((o.intent, o.output), (Some(Intent::Perceptual), output(ColorConversion::Destination, "")));
+        assert_eq!(options(&json!({"output": {"intent": null}}), 1).unwrap().intent, None);
+        for bad in [json!("vivid"), json!(1), json!({}), json!("")] {
+            let e = options(&json!({"output": {"intent": bad}}), 1).unwrap_err().to_string();
+            assert!(e.contains("output.intent"), "{bad}: {e}");
         }
     }
 

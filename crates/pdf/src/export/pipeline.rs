@@ -13,6 +13,8 @@ pub(crate) struct Sheet {
     pub spread: usize,
     pub trim: Rect,
     pub bleed: Rect,
+    /// What of the spread is drawn: the bleed box, with the slug area when it is included.
+    pub content: Rect,
     pub media: Rect,
     /// Page name(s) for the page-information mark.
     pub label: String,
@@ -104,13 +106,14 @@ fn sheets(doc: &Document, opts: &PdfOptions) -> Result<Vec<Sheet>> {
     if let Some(bad) = pages.iter().find(|p| **p >= count) {
         return Err(PdfError::BadPage(bad.saturating_add(1)));
     }
-    let b = doc.settings.bleed.map(|v| if opts.bleed { v.max(0.0) } else { 0.0 });
+    let b = bleed_values(doc, opts);
+    let g = if opts.slug { doc.settings.slug.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 }) } else { [0.0; 4] };
     let mut out: Vec<Sheet> = Vec::new();
     let mut seen_spreads: Vec<usize> = Vec::new();
     for abs in pages {
         let (si, pi) = doc.page_loc(abs).ok_or(PdfError::BadPage(abs.saturating_add(1)))?;
         let sp: &Spread = &doc.spreads[si];
-        let (trim, l, r, label) = if opts.spreads {
+        let (trim, (l, r), (sl, sr), label) = if opts.spreads {
             if seen_spreads.contains(&si) {
                 continue;
             }
@@ -118,25 +121,37 @@ fn sheets(doc: &Document, opts: &PdfOptions) -> Result<Vec<Sheet>> {
             let first = doc.first_page_of_spread(si);
             // The outer edges by position: a right-to-left spread lists its right page first.
             let outer = sp.outer_page_indices();
-            let (l, _) = outer.and_then(|(l, _)| sp.pages.get(l)).map(|p| bleed_lr(p.side, b)).unwrap_or((b[2], b[3]));
-            let (_, r) = outer.and_then(|(_, r)| sp.pages.get(r)).map(|p| bleed_lr(p.side, b)).unwrap_or((b[2], b[3]));
+            let edges = |v: [f64; 4]| {
+                let (l, _) = outer.and_then(|(l, _)| sp.pages.get(l)).map(|p| bleed_lr(p.side, v)).unwrap_or((v[2], v[3]));
+                let (_, r) = outer.and_then(|(_, r)| sp.pages.get(r)).map(|p| bleed_lr(p.side, v)).unwrap_or((v[2], v[3]));
+                (l, r)
+            };
             let names: Vec<String> = (0..sp.pages.len()).map(|i| doc.page_name(first + i)).collect();
-            (sp.bounds(), l, r, names.join("–"))
+            (sp.bounds(), edges(b), edges(g), names.join("–"))
         } else {
             let p = &sp.pages[pi];
-            let (l, r) = bleed_lr(p.side, b);
-            (p.bounds(), l, r, doc.page_name(abs))
+            (p.bounds(), bleed_lr(p.side, b), bleed_lr(p.side, g), doc.page_name(abs))
         };
         let bleed = Rect::new(trim.x0 - l, trim.y0 - b[0], trim.x1 + r, trim.y1 + b[1]);
+        let content = bleed.union(Rect::new(trim.x0 - sl, trim.y0 - g[0], trim.x1 + sr, trim.y1 + g[1]));
         let media = if opts.marks.any() {
             let m = mark_start(opts, b) + MARK_LEN + 6.0;
-            trim.inflate(m, m)
+            trim.inflate(m, m).union(content)
         } else {
-            bleed
+            content
         };
-        out.push(Sheet { spread: si, trim, bleed, media, label });
+        out.push(Sheet { spread: si, trim, bleed, content, media, label });
     }
     Ok(out)
+}
+
+/// The bleed this export uses (top, bottom, inside, outside): its own amounts or the document's, none when bleed is off.
+/// Negative and non-finite amounts count as none.
+pub(crate) fn bleed_values(doc: &Document, opts: &PdfOptions) -> [f64; 4] {
+    if !opts.bleed {
+        return [0.0; 4];
+    }
+    opts.bleed_values.unwrap_or(doc.settings.bleed).map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 })
 }
 
 /// Distance from the trim edge where marks start: the offset, but never inside the bleed.
@@ -217,6 +232,8 @@ fn export_with_form_fields(
 ) -> Result<ExportReport> {
     crate::check_compression(&opts.compression)?;
     crate::check_output(&opts.output)?;
+    let chosen = opts.intent.map(|intent| cms.clone().with_intent(intent));
+    let cms = chosen.as_ref().unwrap_or(cms);
     let sheets = sheets(doc, opts)?;
     let (version, archival) = match opts.standard {
         Standard::None => (PdfVersion::Pdf17, None),
@@ -243,6 +260,9 @@ fn export_with_form_fields(
         }
         _ => crate::color_out::CmykConverter::with_source(&opts.output, std::sync::Arc::new(cms.clone()))?,
     };
+    if opts.intent.is_some() && to_cmyk.is_none() && opts.standard != Standard::PdfX1a {
+        warnings.push("Output: the rendering intent was left out (this export converts no colours into CMYK)".to_string());
+    }
     let mut x1a_process = None;
     let (base, cmyk_icc) = if print_color(doc, opts) {
         // An output intent only for PDF/X, as in InDesign; a converting export blends in, and
@@ -322,7 +342,7 @@ fn export_with_form_fields(
         text_area: None,
         para_tags: HashMap::new(),
     };
-    let views: Vec<(usize, Rect)> = sheets.iter().map(|sh| (sh.spread, sh.bleed)).collect();
+    let views: Vec<(usize, Rect)> = sheets.iter().map(|sh| (sh.spread, sh.content)).collect();
     ex.placed_widths = ex.placed_widths_on(&views);
     if archival.is_some() {
         ex.warn("PDF/A: CMYK colours were converted to RGB (no CMYK output intent profile is available yet)");
@@ -348,8 +368,8 @@ fn export_with_form_fields(
         #[cfg(all(test, not(target_arch = "wasm32")))]
         unwind_tests::inject(&mut s);
         s.push_transform(&tf(Affine::translate(-sh.media.origin().to_vec2())));
-        ex.clip = sh.bleed;
-        if let Some(clip) = to_path(&sh.bleed.to_path(0.1)) {
+        ex.clip = sh.content;
+        if let Some(clip) = to_path(&sh.content.to_path(0.1)) {
             s.push_clip_path(&clip, &FillRule::NonZero);
             ex.spread(&mut s, sh.spread);
             s.pop();

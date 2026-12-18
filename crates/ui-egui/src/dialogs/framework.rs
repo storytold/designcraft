@@ -203,7 +203,7 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "polygonSettings" => Some(super::frame_forms::POLYGON_SETTINGS),
         "qrCode" => Some(super::frame_forms::QR_CODE),
         "layerOptions" => Some(super::frame_forms::LAYER_OPTIONS),
-        "pdfExport" => Some(super::export_forms::PDF_EXPORT),
+        "pdfExport" => Some(super::pdf_export::PDF_EXPORT),
         "epubExport" => Some(super::export_forms::EPUB_EXPORT),
         "exportImages" => Some(super::export_forms::IMAGE_EXPORT),
         "print" => Some(super::export_forms::PRINT),

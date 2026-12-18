@@ -166,6 +166,54 @@ fn boxes_bleed_and_marks() {
     assert!(t[0].contains("Page 2"), "{t:?}");
 }
 
+/// The export's own bleed replaces the document's, follows the page's side and needs `bleed`; the bleed marks move to it.
+/// The slug area widens the media box only, and what lies in it is drawn only then.
+#[test]
+fn own_bleed_and_slug_area_set_the_boxes_and_what_is_drawn() {
+    let mut d = doc_with_text("x");
+    d.settings.bleed = [9.0; 4];
+    d.settings.slug = [0.0, 40.0, 0.0, 0.0];
+    d.swatches.push(Swatch::color("Slug ink", Color::cmyk(0.0, 1.0, 0.0, 0.0)));
+    add_box(&mut d, Rect::new(100.0, 810.0, 200.0, 825.0), "Slug ink");
+    let drawn = |s: &str| s.contains("0 1 0 0 k");
+    let own = PdfOptions { bleed: true, bleed_values: Some([1.0, 2.0, 3.0, 4.0]), pages: Some(vec![0]), ..Default::default() };
+    // Page 1 stands on the right: its inside is on the left.
+    let s = uncompressed(&d, own.clone());
+    assert!(s.contains("/MediaBox[0 0 619 795]") && s.contains("/TrimBox[3 2 615 794]"), "{}", &s[..s.len().min(4000)]);
+    assert!(!drawn(&s), "the slug is clipped away");
+    let s = uncompressed(&d, PdfOptions { bleed: false, ..own.clone() });
+    assert!(s.contains("/MediaBox[0 0 612 792]"), "no bleed");
+    let s = uncompressed(&d, PdfOptions { slug: true, ..own.clone() });
+    assert!(s.contains("/MediaBox[0 0 619 833]") && s.contains("/BleedBox[0 38 619 833]"), "{}", &s[..s.len().min(4000)]);
+    assert!(drawn(&s), "the slug's content is in the file");
+    for bad in [f64::NAN, f64::INFINITY, -5.0] {
+        let s = uncompressed(&d, PdfOptions { bleed_values: Some([bad; 4]), ..own.clone() });
+        assert!(s.contains("/MediaBox[0 0 612 792]"), "{bad}");
+    }
+}
+
+/// Registration targets and colour bars are drawn only when asked for by name, in the marks area `marks: true` already
+/// takes; the bars keep their inks' own values in an export that converts CMYK into another destination.
+#[test]
+fn registration_targets_and_colour_bars_are_asked_for_by_name() {
+    let d = doc_with_text("x");
+    let with = |marks: Marks| PdfOptions { marks, pages: Some(vec![0]), ..Default::default() };
+    let cyan = "1 0 0 0 k";
+    let all = uncompressed(&d, with(Marks::ALL));
+    assert!(!all.contains(cyan), "`marks: true` draws no colour bars");
+    let bars = uncompressed(&d, with(Marks { color_bars: true, ..Marks::NONE }));
+    for ink in [cyan, "0 1 0 0 k", "0 0 1 0 k", "0 0 0 1 k", "1 1 0 0 k"] {
+        assert!(bars.contains(ink), "{ink}");
+    }
+    assert!(!bars.contains("/All"), "bars alone print no registration colour");
+    let targets = uncompressed(&d, with(Marks { registration: true, ..Marks::NONE }));
+    assert!(targets.contains("/All") && !targets.contains(cyan));
+    let output =
+        OutputSettings { conversion: ColorConversion::Destination, destination: designcraft_color::cms::GENERIC_CMYK.into(), ..Default::default() };
+    let converted = uncompressed(&d, PdfOptions { output, ..with(Marks { color_bars: true, ..Marks::NONE }) });
+    assert!(converted.contains(cyan), "the bars measure the press, so their values aren't converted");
+}
+
 #[test]
 fn spreads_and_ranges() {
     let mut d = Document::new(&NewDocument { pages: 4, facing_pages: true, ..NewDocument::default() });
@@ -2979,6 +3027,32 @@ fn convert_and_preserve_numbers_differ_and_the_output_intent_is_the_destination(
     assert!(names(&dest).contains("Generic CMYK"), "{}", names(&dest));
     assert!(!names(&working).contains("Generic CMYK"), "{}", names(&working));
     assert_ne!(dest.profile, working.profile, "the destination's own profile");
+}
+
+/// The export's own rendering intent replaces the colour settings' in a conversion into CMYK, for colours and images
+/// alike; where nothing converts into CMYK it is left out, with a warning.
+#[test]
+fn the_rendering_intent_changes_the_conversion_into_cmyk() {
+    use designcraft_color::cms::Intent;
+    let mut d = doc_with_text("x");
+    d.swatches.push(Swatch::color("Vivid", Color::rgb(0.1, 0.35, 0.98)));
+    add_box(&mut d, Rect::new(36.0, 36.0, 136.0, 136.0), "Vivid");
+    place(&mut d, raster(image::ImageFormat::Png, false), (8, 8));
+    let export = |conversion, intent| {
+        let opts = PdfOptions { output: convert(conversion, None), intent, compress: false, ..Default::default() };
+        let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
+        let fill = String::from_utf8_lossy(&r.bytes).lines().find(|l| l.contains(" k ")).map(str::to_string);
+        (fill, image_xobjects(&r.bytes)[0].1.clone(), r.warnings)
+    };
+    let (settings, settings_image, _) = export(ColorConversion::Destination, None);
+    let (absolute, absolute_image, warnings) = export(ColorConversion::Destination, Some(Intent::AbsoluteColorimetric));
+    assert!(settings.is_some() && absolute.is_some());
+    assert_ne!(absolute, settings, "the fill");
+    assert_ne!(absolute_image, settings_image, "the image");
+    let left_out = |w: &[String]| w.iter().any(|w| w.contains("rendering intent was left out"));
+    assert!(!left_out(&warnings), "{warnings:?}");
+    let (_, _, warnings) = export(ColorConversion::None, Some(Intent::Perceptual));
+    assert!(left_out(&warnings), "{warnings:?}");
 }
 
 /// With an Image Quality, CMYK rasters go in as CMYK JPEG (Adobe-inverted, with a Decode array):

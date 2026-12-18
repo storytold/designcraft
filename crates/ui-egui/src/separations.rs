@@ -216,6 +216,7 @@ impl Preview {
 pub fn print_settings(app: &DesignApp) -> Print {
     let s = &app.ui.pdf_export;
     let flatten = s.resolved_flatten(&app.ui.flattener);
+    let (output, intent) = crate::dialogs::pdf_export::preview_output(s);
     Print {
         standard: designcraft_engine::separations::Standard::parse(&s.standard).unwrap_or_default(),
         compress_images: s.compress_images,
@@ -225,6 +226,8 @@ pub fn print_settings(app: &DesignApp) -> Print {
             "low" => Some(72.0),
             _ => None,
         },
+        output,
+        intent,
     }
 }
 

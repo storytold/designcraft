@@ -12,8 +12,8 @@ use craft_prepress::{CmsConversion, Fallback, InkId, Options, Plates, Process};
 use designcraft_compose::Cache;
 use designcraft_doc::{Document, PageSide};
 use designcraft_geom::Rect;
-use designcraft_pdf::PdfOptions;
 pub use designcraft_pdf::Standard;
+use designcraft_pdf::{ColorConversion, OutputSettings, PdfOptions};
 
 use crate::{EngineError, Result};
 
@@ -57,9 +57,18 @@ fn sheet_area(doc: &Document, si: usize) -> Option<Rect> {
     Some(Rect::new(trim.x0 - l, trim.y0 - b[0], trim.x1 + r, trim.y1 + b[1]))
 }
 
-/// The print profile: the working CMYK space's output intent, as PDF/X-4 export embeds it.
-fn printing_condition() -> (Fallback, CmsConversion) {
-    let Ok(intent) = designcraft_color::cms::active().output_intent() else { return (Fallback::Fogra39, CmsConversion::fogra39()) };
+/// The print profile: the output intent of the CMYK the export is for (the Output destination when it converts into one,
+/// else the working CMYK), as PDF/X-4 export embeds it.
+fn printing_condition(print: &Print) -> (Fallback, CmsConversion) {
+    use designcraft_color::cms::{Cms, ColorSettings, active};
+    let working = active();
+    let destination = print.output.destination.trim();
+    let converts = print.output.conversion != ColorConversion::None
+        && print.standard != Standard::PdfA2b
+        && !designcraft_pdf::srgb_destination(&print.output)
+        && !matches!(destination, "" | designcraft_pdf::DOCUMENT_CMYK);
+    let converted = converts.then(|| Cms::new(&ColorSettings { cmyk: destination.to_string(), ..working.settings().clone() }).ok()).flatten();
+    let Ok(intent) = converted.as_ref().unwrap_or(&working).output_intent() else { return (Fallback::Fogra39, CmsConversion::fogra39()) };
     match CmsConversion::new(&intent.icc) {
         Ok(cms) => (Fallback::Profile(Arc::from(intent.icc.as_ref())), cms),
         Err(_) => (Fallback::Fogra39, CmsConversion::fogra39()),
@@ -73,6 +82,10 @@ pub struct Print {
     pub compress_images: bool,
     /// The transparency flattener's resolution, in ppi.
     pub flatten: Option<f64>,
+    /// Output: the colour conversion and its destination.
+    pub output: OutputSettings,
+    /// Output: the rendering intent, `None` for the colour settings'.
+    pub intent: Option<designcraft_color::cms::Intent>,
 }
 
 /// Exports spread `si` as Export PDF prints it with `print` (one page for the spread, with
@@ -91,12 +104,14 @@ pub fn separate(doc: &Document, cache: &Cache, si: usize, dpi: f32, print: &Prin
         bleed: true,
         standard: print.standard,
         compress_images: print.compress_images,
+        output: print.output.clone(),
+        intent: print.intent,
         ..PdfOptions::default()
     };
     let report = crate::cmd::print_pdf(doc, cache, &opts, print.flatten)?;
     let asked = dpi;
     let dpi = if dpi.is_finite() { dpi.clamp(MIN_DPI, MAX_DPI) } else { MIN_DPI };
-    let (fallback, cms) = printing_condition();
+    let (fallback, cms) = printing_condition(print);
     let plates = craft_prepress::plates(&report.bytes, 0, dpi, &Options { overprint: true, fallback })
         .map_err(|e| EngineError::Other(format!("separations: {e}")))?;
     let mut warnings = report.warnings;
@@ -302,6 +317,30 @@ mod tests {
         assert!(sheet.ink("Gold").is_none(), "{:?}", sheet.inks());
         assert!(tint(&sheet, "Silver", 122.0, 122.0) > 250, "Gold's square is on the Silver plate");
         assert!(tint(&sheet, "Silver", 350.0, 450.0) > 250);
+    }
+
+    /// The plates are the destination's when the export converts into one, and follow the rendering intent.
+    #[test]
+    fn plates_follow_the_output_conversion_and_its_intent() {
+        use designcraft_color::cms::{GENERIC_CMYK, Intent};
+        let mut s = document();
+        s.execute("swatch.create", &json!({"name": "Vivid", "color": {"model": "rgb", "r": 0.08, "g": 0.35, "b": 0.98}})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [300, 400, 400, 500]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"swatch": "Vivid", "ids": [id]})).unwrap();
+        let st = s.doc().unwrap();
+        let inks = |print: &Print| {
+            let sheet = separate(&st.doc, &s.cache, 0, 36.0, print).unwrap();
+            [(350.0, 122.0), (350.0, 450.0)].map(|(x, y)| ["Cyan", "Magenta", "Yellow", "Black"].map(|ink| tint(&sheet, ink, x, y)))
+        };
+        let to = |conversion| OutputSettings { conversion, destination: GENERIC_CMYK.into(), ..Default::default() };
+        let [cyan, _] = inks(&Print::default());
+        let kept = Print { output: to(ColorConversion::PreserveNumbers), ..Print::default() };
+        let converted = Print { output: to(ColorConversion::Destination), ..Print::default() };
+        let [kept_cyan, relative] = inks(&kept);
+        assert_eq!(kept_cyan, cyan, "Preserve Numbers keeps the cyan square");
+        assert_ne!(inks(&converted)[0], cyan, "converted into the destination's inks");
+        let [_, absolute] = inks(&Print { intent: Some(Intent::AbsoluteColorimetric), ..kept });
+        assert_ne!(absolute, relative, "the intent changes the RGB square's inks");
     }
 
     #[test]

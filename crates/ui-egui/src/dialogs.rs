@@ -22,6 +22,7 @@ pub(crate) mod import_forms;
 mod layout_forms;
 mod options;
 pub(crate) mod paragraph_forms;
+pub(crate) mod pdf_export;
 mod preferences;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod print_controls;
@@ -167,12 +168,16 @@ impl Dialog {
                     "monoAbove": "1800",
                     "colorConversion": "none",
                     "destination": "",
+                    "renderingIntent": "",
                     "flatten": "",
                     "spreads": false,
                     "bleed": true,
+                    "slug": false,
                     "marksCrop": false,
                     "marksBleed": false,
                     "marksPageInfo": false,
+                    "marksRegistration": false,
+                    "marksColorBars": false,
                     "marksWeight": "0.25",
                     "marksOffset": "6",
                     "tagged": true
@@ -1675,6 +1680,8 @@ pub fn open_print(app: &mut DesignApp) {
             "marksCrop": false,
             "marksBleed": false,
             "marksPageInfo": false,
+            "marksRegistration": false,
+            "marksColorBars": false,
             "marksWeight": "0.25 pt",
             "marksOffset": "6 pt",
             "standard": "none",
@@ -1704,7 +1711,7 @@ fn print_job_params(d: &Dialog) -> Value {
 /// dialog is the PDF's title and names the file, and without one the file is named after the
 /// document and the PDF takes its title from File Info.
 pub fn open_pdf_export(app: &mut DesignApp) {
-    let mut fields = serde_json::to_value(&app.ui.pdf_export).unwrap_or_else(|_| json!({}));
+    let mut fields = Value::Object(pdf_export::fields_of(&app.ui.pdf_export, doc_unit(app)));
     let mut announce = false;
     if let Value::Object(m) = &mut fields {
         m.insert("pages".into(), json!("all"));
@@ -2135,11 +2142,16 @@ fn pdf_output_param(d: &Dialog) -> Option<Value> {
         return None;
     }
     let destination = d.s("destination");
-    Some(if destination.trim().is_empty() {
-        json!({"conversion": conversion})
-    } else {
-        json!({"conversion": conversion, "destination": destination})
-    })
+    let mut output = json!({"conversion": conversion});
+    if !destination.trim().is_empty() {
+        output["destination"] = json!(destination);
+    }
+    // The intent is for conversions into CMYK.
+    let intent = d.s("renderingIntent");
+    if !intent.is_empty() && destination.trim() != designcraft_color::cms::SRGB {
+        output["intent"] = json!(intent);
+    }
+    Some(output)
 }
 
 fn marks_params(d: &Dialog) -> Value {
@@ -2147,6 +2159,8 @@ fn marks_params(d: &Dialog) -> Value {
         "crop": d.b("marksCrop"),
         "bleed": d.b("marksBleed"),
         "pageInfo": d.b("marksPageInfo"),
+        "registration": d.b("marksRegistration"),
+        "colorBars": d.b("marksColorBars"),
         "weight": d.pt("marksWeight").unwrap_or(0.25),
         "offset": d.pt("marksOffset").unwrap_or(6.0),
     })
@@ -2158,7 +2172,8 @@ fn pdf_export_params(d: &Dialog) -> Value {
         "standard": d.s("standard"),
         "compression": pdf_images_param(d),
         "spreads": d.b("spreads"),
-        "bleed": d.b("bleed"),
+        "bleed": pdf_export::bleed_param(d),
+        "slug": d.b("slug"),
         "tagged": d.b("tagged"),
         "marks": marks_params(d),
     });
@@ -2170,13 +2185,27 @@ fn pdf_export_params(d: &Dialog) -> Value {
     params
 }
 
-/// Whether the Print dialog's draft asks for printer's marks: an individual mark, or the legacy boolean `marks: true`.
-fn print_marks_on(d: &Dialog) -> bool {
-    d.b("marksCrop") || d.b("marksBleed") || d.b("marksPageInfo") || d.b("marks")
+/// The printer's marks of Export PDF and Print: draft field and caption.
+const MARKS: [(&str, &str); 5] = [
+    ("marksCrop", "Crop Marks"),
+    ("marksBleed", "Bleed Marks"),
+    ("marksRegistration", "Registration Marks"),
+    ("marksColorBars", "Color Bars"),
+    ("marksPageInfo", "Page Information"),
+];
+
+/// Whether an export or print draft asks for any printer's mark by name.
+fn any_mark(d: &Dialog) -> bool {
+    MARKS.iter().any(|(k, _)| d.b(k))
 }
 
-/// Why the Print dialog's mark weight or offset cannot be used, when marks are on and the text is not a measure.
-fn print_marks_error(d: &Dialog) -> Option<String> {
+/// Whether the Print dialog's draft asks for printer's marks: an individual mark, or the legacy boolean `marks: true`.
+fn print_marks_on(d: &Dialog) -> bool {
+    any_mark(d) || d.b("marks")
+}
+
+/// Why an export or print draft's mark weight or offset cannot be used, when marks are on and the text is not a measure.
+fn marks_error(d: &Dialog) -> Option<String> {
     if !print_marks_on(d) {
         return None;
     }
@@ -2201,7 +2230,7 @@ pub(crate) fn print_params(d: &Dialog) -> Value {
     let pages = if d.s("range") == "range" { json!(d.s("pages")) } else { Value::Null };
     // A draft that sets the legacy boolean `marks: true` directly, with no individual mark, has all three marks on.
     let mut marks = marks_params(d);
-    if !(d.b("marksCrop") || d.b("marksBleed") || d.b("marksPageInfo")) && d.b("marks") {
+    if !any_mark(d) && d.b("marks") {
         for key in ["crop", "bleed", "pageInfo"] {
             marks[key] = json!(true);
         }
@@ -2219,18 +2248,6 @@ pub(crate) fn print_params(d: &Dialog) -> Value {
     params["flatten"] = print_choice(d, "flatten", json!(false));
     params["compressImages"] = json!(d.b("compressImages"));
     params
-}
-
-/// The PDF presets a document can be exported with, by name (Custom aside).
-pub(crate) fn pdf_presets() -> impl Iterator<Item = &'static str> {
-    PDF_EXPORT_PRESETS.iter().copied().filter(|p| *p != "Custom")
-}
-
-/// The `file.exportPdf` options of PDF preset `preset`, as the Export PDF dialog sets them.
-pub(crate) fn pdf_preset_params(preset: &str) -> Value {
-    let mut d = Dialog::new("pdfExport", json!({}));
-    apply_pdf_preset(&mut d, preset);
-    pdf_export_params(&d)
 }
 
 /// The Compression fields of a preset, as the reference app's presets have them: the print presets (and Custom, which
@@ -2301,6 +2318,8 @@ fn apply_pdf_preset(d: &mut Dialog, preset: &str) {
     d.fields.insert("marksCrop".into(), json!(crop));
     d.fields.insert("marksBleed".into(), json!(bleed));
     d.fields.insert("marksPageInfo".into(), json!(page_info));
+    d.fields.insert("marksRegistration".into(), json!(false));
+    d.fields.insert("marksColorBars".into(), json!(false));
     d.fields.insert("flatten".into(), json!(flatten));
     let srgb = designcraft_color::cms::SRGB;
     if preset == "Screen and Email" {
@@ -4512,7 +4531,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             Ok(placed)
         }
         "print" => {
-            if let Some(e) = print_marks_error(&d) {
+            if let Some(e) = marks_error(&d) {
                 // Keep the dialog open, saying why, rather than print with the default weight or offset.
                 let mut d = d.clone();
                 d.fields.insert("status".into(), json!(e));
@@ -4623,49 +4642,28 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
         }
         "pdfExport" => {
-            // Resolutions that don't read keep the dialog open to be fixed, rather than silently
-            // not downsampling.
-            if let Some(e) = pdf_images_error(&d, &app.ui.language) {
+            let book = d.b("book");
+            // Settings the export would refuse keep the dialog open to be fixed, before a file is asked for. A book's range
+            // counts through its documents, and is checked below.
+            let mut checked = pdf_export_params(&d);
+            if let Some(pages) = pdf_export_pages(&d).filter(|_| !book) {
+                checked["pages"] = json!(pages);
+            }
+            let refused = pdf_export::error(&d, &app.ui.language).or_else(|| {
+                let st = app.session.active().filter(|_| !book)?;
+                designcraft_engine::cmd::check_export_pdf(&st.doc, &checked).err().map(|e| e.to_string())
+            });
+            if let Some(e) = refused {
                 let mut d = d;
-                d.fields.insert("status".into(), json!(e));
-                d.announce_status = true;
+                pdf_export::refuse(&mut d, e.clone());
                 app.ui.dialog = Some(d);
                 return Err(e);
             }
             // Remember the last-used options; `pages` and `title` are per-job and not persisted. A book
             // export has its own dialog values and leaves what File › Export PDF remembers as it was:
             // the preset and the settings it set belong together.
-            let book = d.b("book");
             if !book {
-                app.ui.pdf_export.preset = d.s("preset");
-                app.ui.pdf_export.standard = d.s("standard");
-                let pe = &mut app.ui.pdf_export;
-                pe.compress_images = false;
-                pe.color_downsample = d.s("colorDownsample");
-                pe.color_ppi = d.s("colorPpi");
-                pe.color_above = d.s("colorAbove");
-                pe.color_compression = d.s("colorCompression");
-                pe.color_quality = d.s("colorQuality");
-                pe.gray_downsample = d.s("grayDownsample");
-                pe.gray_ppi = d.s("grayPpi");
-                pe.gray_above = d.s("grayAbove");
-                pe.gray_compression = d.s("grayCompression");
-                pe.gray_quality = d.s("grayQuality");
-                pe.mono_downsample = d.s("monoDownsample");
-                pe.mono_ppi = d.s("monoPpi");
-                pe.mono_above = d.s("monoAbove");
-                pe.color_conversion = d.s("colorConversion");
-                pe.destination = d.s("destination");
-                app.ui.pdf_export.flatten = d.s("flatten");
-                app.ui.pdf_export.flatten_chosen = true;
-                app.ui.pdf_export.spreads = d.b("spreads");
-                app.ui.pdf_export.bleed = d.b("bleed");
-                app.ui.pdf_export.marks_crop = d.b("marksCrop");
-                app.ui.pdf_export.marks_bleed = d.b("marksBleed");
-                app.ui.pdf_export.marks_page_info = d.b("marksPageInfo");
-                app.ui.pdf_export.marks_weight = d.s("marksWeight");
-                app.ui.pdf_export.marks_offset = d.s("marksOffset");
-                app.ui.pdf_export.tagged = d.b("tagged");
+                app.ui.pdf_export = pdf_export::settings_from(&d);
             }
 
             let mut params = pdf_export_params(&d);
@@ -4729,7 +4727,17 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             } else {
                 format!("{doc_name}.pdf")
             };
-            app.ask_save(&name, Bound::Document, move |app, path| crate::menus::export_pdf(app, &with_path(&params, "path", path)))
+            app.ask_save(&name, Bound::Document, move |app, path| {
+                crate::menus::export_pdf(app, &with_path(&params, "path", path)).inspect_err(|e| {
+                    // The export failed (the file can't be written, a graphic can't be embedded): the dialog comes back with
+                    // the reason, unless another one opened meanwhile.
+                    if app.ui.dialog.is_none() {
+                        let mut d = d;
+                        pdf_export::refuse(&mut d, e.clone());
+                        app.ui.dialog = Some(d);
+                    }
+                })
+            })
         }
         _ => confirm_part4(app, d),
     }
