@@ -47,7 +47,7 @@ are not checked; the package it writes is), as is input it queues that would, an
 | `engine.execute` / `ui.menu.invoke` | `{command, params}` | Run any engine or UI command (see `engine.commands`). `ui.menu.invoke` without `params` acts like choosing the menu item: a command labelled "…" that takes parameters opens its dialog. A key the command's params description doesn't name is an error (`unknown parameter …`), not ignored |
 | `engine.commands` | — | Every command: id, label, menu path, shortcut, params doc, enabled |
 | `document.inspect` | — | Pages, spreads, items, stories (overset), styles, swatches, selection |
-| `ui.inspect` | — | Tool, UI state, view (zoom/origin), canvas rect, panel layout (`docking`), perf, Separations Preview (`separations`: plate, ink limit, each separated spread's plates) |
+| `ui.inspect` | — | Tool, UI state, view (zoom/origin), canvas rect, panel layout (`docking`), perf, Separations Preview (`separations`: plate, ink limit, each separated spread's plates), interface theme (`appearance`: the `window.appearance` report) |
 | `ui.docking` | — | The panel layout in use, the focused panel and the docking hit rects (see Shared panel docking) |
 | `ui.menu.list` / `ui.tool.list` | — | Menu tree / Tools panel groups |
 | `ui.tool.select` | `{tool}` | Select a tool (`selection`, `type`, `rectangleFrame`, …) |
@@ -56,7 +56,7 @@ are not checked; the package it writes is), as is input it queues that would, an
 | `ui.ime` | `{preedit?, active?: [start, end], commit?}` | Input method events as the system IME sends them: marked text (shown in place, `active` is the clause being converted, in characters) and the committed text (typed as one `text.insert`) |
 | `ui.paste` | `{text}` or `{image}` | What Ctrl/Cmd+V delivers from the system clipboard: text into the text being edited, SVG markup (vector art copied in Illustrator, VectorCraft or Figma) as editable paths in the middle of the view, or an image (`image`: an image file as base64) as an embedded image in the selected empty frame or in the middle of the view (`edit.pasteImage`) |
 | `ui.move` / `ui.click` / `ui.drag` | screen points, `button?: left\|right\|middle`, `count?: 1–255` (click/drag, default 1), `steps?: positive integer` (drag, default 8) | Real egui pointer input — reaches every widget, menu and panel |
-| `ui.set` | `{brightness?, panel?, rulers?, guides?, frameEdges?, baselineGrid?, documentGrid?, textThreads?, linkBadge?, screenMode?, zoom?, page?, fit?}` | UI state |
+| `ui.set` | `{brightness?, theme?, appearanceMode?, contrast?, motion?, scope?, panel?, status?, rulers?, guides?, frameEdges?, baselineGrid?, documentGrid?, textThreads?, linkBadge?, screenMode?, zoom?, page?, fit?, controlBar?, controlBarDock?, closePanel?, dockExpanded?}` | UI state. Every key given applies; the reply carries the error of each one that fails, in order |
 | `ui.dialog.open` | `{id, fields?}` | Open a dialog by id (e.g. `paragraphStyleOptions` or `characterStyleOptions` with `{name, section}`, or `{new: true}` for a new style) |
 | `ui.dialog.set` / `ui.dialog.confirm` / `ui.dialog.cancel` | `{field, value}` | Fill and confirm the open dialog |
 | `ui.resize`, `ui.focus` | | Window control |
@@ -65,6 +65,9 @@ are not checked; the package it writes is), as is input it queues that would, an
 | `ui.render` | `{path?, page?, scale?, bleed?}` | Render a document page headlessly (PNG; base64 if no path); without a canvas, document mode defaults to page 0; parent editing mode requires an explicit 0-based `page` |
 | `app.open` / `app.save` / `app.export` | | Files |
 | `app.quit` | | Quit without asking about unsaved changes (the `app.quit` command, like ⌘Q, asks) |
+
+A window started with `--control`, or one that lets agents in, keeps its dialogs inside the main window, so `ui.click`,
+`ui.key` and `ui.screenshot` reach them. Otherwise dialogs open in OS windows of their own on the desktop.
 
 For `story.setDirection`, `story.get`, `type.fillWithPlaceholder` and `file.exportText`, a `story` or `frame`
 target must be an unsigned integer ID the document has: one it doesn't have is an error naming which, never a
@@ -91,6 +94,31 @@ positive JSON integer when supplied; invalid or over-budget requests return `ok:
 input unchanged. Oversized gestures are rejected rather than truncated. Wait for queued input
 to finish before retrying a request that would exceed the pending-event limit.
 
+## Interface theme
+
+DesignCraft's interface colours come from the Craft suite's shared themes, so a theme picked here shows in every
+Craft app that follows the suite. These UI commands run through `engine.execute`; the Appearance menu (in Window
+on Windows and Linux, in the DesignCraft menu on macOS) and `ui.set` call them too. Each takes effect at once and is saved, as an OK in Preferences is; none
+has a draft or a Cancel.
+
+| Command | Params | What it does |
+|---|---|---|
+| `window.theme` | `{theme, slot?: light\|dark\|both, mode?: light\|dark\|system, scope?: suite\|app}` | Picks theme `theme` (an id from `window.appearance`'s `themes`). Without `slot`, a theme with both variants goes in both slots and a single-variant theme in its own, and the mode (in the same scope) switches to that variant when the other one shows, so the pick shows. `mode` sets the mode in the same pick: an Appearance menu row is `{theme, slot: "dark", mode: "dark"}` (or light). A slot the theme has no variant for, an unknown id or a library theme that can't be loaded is an error that names it, and nothing changes |
+| `window.appearanceMode` | `{mode: light\|dark\|system\|next, scope?}` | The mode. `next` is the other of light and dark from the mode shown (Appearance › Next Mode) |
+| `window.contrast` | `{contrast: standard\|high\|system\|toggle}` | The contrast, always for the suite: `scope: "app"` is an error. `toggle` sets high, or standard while high is chosen |
+| `window.motion` | `{motion: full\|reduced\|system}` | Motion, always for the suite: `scope: "app"` is an error |
+| `window.appearance` | — | `{suite, app, applies, shown, notices, conflict, themes}`: the suite's choice with defaults filled in (`themeLight`, `themeDark`, `mode`, `contrast`, `motion`); DesignCraft's own choice (`themeLight`, `themeDark`, `mode`, each null when not set) or null; `applies` (`app` while DesignCraft has its own choice); what shows (`theme`, `name`, `mode`, `contrast`, `motion`); `notices` (`unknownTheme`, `onlyVariant`, `systemSilent`: why the theme or mode shown differs from the choice); `conflict` (another Craft app's choice blocked the last change); `themes` (`id`, `name`, `variants`, `source: builtin\|library`) |
+| `window.appearanceApplyMine` | — | Sends the change another app's choice blocked again, as Preferences' Apply Mine does; an error when nothing was blocked |
+| `window.brightness` | `{brightness: dark\|mediumDark\|mediumLight\|light\|highContrast, scope?}` | The earlier interface levels: each picks its theme and mode, and the suite's contrast (with `scope: "app"`, contrast is written only when the level needs another one than shows). An unknown level is an error |
+
+`scope: "suite"` changes every Craft app that follows the suite. `scope: "app"` changes DesignCraft alone: its own
+theme and mode lie over the suite's, and a field it doesn't set follows the suite. Without `scope`, `window.theme`,
+`window.appearanceMode` and `window.brightness` change DesignCraft's own choice while it has one (`window.appearance`
+reports `applies: "app"`, Preferences' "Use a different theme in DesignCraft" is on), so a pick always shows; else the
+suite's. The Window menu and `ui.set` follow the same rule.
+`window.theme {theme: null, scope: "app"}` turns DesignCraft's own choice off again, so it follows the suite.
+Contrast and motion have no app scope.
+
 ## Shared panel docking
 
 Panel arrangements support tab grouping and reordering, horizontal and vertical splits,
@@ -101,14 +129,20 @@ the application viewport.
 
 The window is one panel layout: the protected `canvas` panel (the document area) beside a
 dock at the logical end edge, the right in left-to-right languages and the left in
-right-to-left ones. Each built-in workspace has a default layout. Essentials and most others
-have an outer column with the Properties · Pages · Layers group and an iconic column with the
-other panels; Essentials Classic and Typography have their named iconic groups only. A panel a
-workspace opens (Printing and Proofing: Swatches) is a group below Properties · Pages · Layers.
+right-to-left ones. Each built-in workspace has a default layout: an open outer column with the
+Properties · Pages · Links group (Links where the workspace's panel list names it) above a shorter
+Layers group. Every built-in workspace but Essentials also has an iconic column of named groups
+holding the rest of its panels. Every iconic column is wide enough to show each panel's name in
+the interface language. A panel on neither opens from the Window menu as a group of its own at
+the bottom of the iconic column, or beside the open column's panels when there is none.
 The `canvas` panel never moves, floats, closes or takes tabs; a panel or tab group dropped
 over it floats there. Workspace saves retain its groups, active tabs, split sizes, floating
-geometry, and the positions of hidden panels. Resetting a built-in workspace restores its
-default dock. Preferences saved before the canvas joined the layout load with nothing lost:
+geometry, and the positions of hidden panels. Panel and bar changes are saved to the workspace
+they are made in: choosing it again, even after a restart, brings them back. Resetting a workspace
+forgets them and restores its default layout (a custom workspace: what it captured). Preferences
+saved by an earlier version of the built-in workspaces (no `workspacesVersion`, or a lower one) open
+the window's built-in workspace as Reset shows it and forget the arrangements of the other
+built-in workspaces; custom workspaces keep theirs. The Control bar's dock (top or bottom), the task bar's settings and the toolbox's columns are the same in every built-in workspace: switching workspaces or Reset keeps them as they are, and only a custom workspace brings back the values it captured. Preferences saved before the canvas joined the layout load with nothing lost:
 the classic dock becomes the workspace's default layout, and a customized dock-only layout
 becomes the dock's expanded columns (iconic if the dock was collapsed), with the remaining
 panels (or the workspace's named groups) in the iconic column and its floating windows and

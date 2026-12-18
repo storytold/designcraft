@@ -15,6 +15,7 @@ It has spreads and parent pages, text frames that thread from one to the next, p
 - [Guides](guides/index.md)
 - [Troubleshooting](troubleshooting/index.md)
 - [FAQ](faq/index.md)
+- [Command reference](reference/commands.md)
 
 ## Get help
 

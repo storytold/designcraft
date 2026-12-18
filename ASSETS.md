@@ -4,9 +4,9 @@ Every non-code asset in this repository (fonts, images, example art, presets) is
 
 **Policy (mandatory):** DesignCraft contains **no Adobe iconography, images, artwork, presets, swatch libraries or ICC profiles**. Every asset is original work by DesignCraft contributors or third-party material under an open licence (OSI open source, public domain / CC0, or Creative Commons that allows redistribution). Screenshots of Adobe software are never committed. Font files are not added here: shared fonts live in [storytold/craft-fonts](https://github.com/storytold/craft-fonts), an optional build input (`CRAFT_FONTS_DIR`, see AGENTS.md). There are two exceptions. The ArtCraft brand files in `docs/brand/` are ArtCraft trademarks, not open source, used under `docs/brand/LICENSE-brand.txt`. The Show Hidden Characters mark fonts in `assets/fonts/hidden-chars/` are hand-drawn for DesignCraft and kept here.
 
-Generated-in-code art is original and has no file to list: the UI icon set (`crates/ui-egui/src/icons.rs`), default swatches, and the sample magazine's imagery (`crates/engine/src/sample.rs`).
+Generated-in-code art is original and has no file to list: default swatches and the sample magazine's imagery (`crates/engine/src/sample.rs`).
 
-**Panel icons (original, provenance recorded):** every sidebar panel icon in `crates/ui-egui/src/icons.rs` is original work and contains no third-party artwork; in particular none is derived from Adobe iconography or any other application's icons. `panel-articles` (redrawn), `panel-glyphs` and `panel-states` were hand-drawn by @soro-82 in Inkscape, starting from the author's own sketches, with no reference to any other application's artwork. The remaining panel icons — `panel-book`, `panel-buttons`, `panel-liquid`, `panel-media`, `panel-scripts`, `panel-track` and `panel-transitions` — were drawn in code as Pen coordinates directly, from the target shape, the 20×20 grid and the stroke-width constraints. All are contributed under MIT OR Apache-2.0. The test `sidebar_panel_icons_are_pairwise_distinct` (in `icons.rs`) asserts that every registered panel icon renders and that the icons are pairwise distinct.
+**UI icons (original, provenance recorded):** the interface's icons are the SVG files in `assets/icons/` (listed in the UI icons section below), embedded by `crates/ui-egui/src/icon_data.rs` and registered with the framework as `dc-<name>`. Each is original work for DesignCraft, written by hand as SVG on a 16-unit grid; none contains third-party artwork, and none is derived from Adobe iconography or any other application's icons. Two inputs are recorded: the letters, digits and symbols some icons show (A, T, ¶, §, digits…) are glyph outlines of Inter 4.001 (`assets/fonts/Inter-*.ttf`, https://github.com/rsms/inter, OFL-1.1, © The Inter Project Authors; notice in NOTICE), converted to filled paths and in some icons modified; and the hand in `tool-hand` follows the proportions of Phosphor's `hand` and Tabler's `hand-stop` icons (both MIT), with no path data or coordinates copied. All are contributed under MIT OR Apache-2.0. The test `panel_and_tool_icons_are_pairwise_different_documents` (in `icons.rs`) asserts that no two panels or tools share a drawing.
 
 | Asset | Author | Source | Licence | Notes |
 |---|---|---|---|---|
@@ -27,9 +27,9 @@ Generated-in-code art is original and has no file to list: the UI icon set (`cra
 | `assets/fonts/hidden-chars/DesignCraftHidden2.ttf` | Molumen; DesignCraft contributors | Hand-drawn by Molumen, provided for DesignCraft; a few marks generated from the app's own geometry; weight 2 of 4 (same outlines as weight 1; not used by the app) | Same licence as DesignCraft | Show Hidden Characters marks, private-use code points from U+F100 |
 | `assets/fonts/hidden-chars/DesignCraftHidden3.ttf` | Molumen; DesignCraft contributors | Hand-drawn by Molumen, provided for DesignCraft; a few marks generated from the app's own geometry; weight 3 of 4 | Same licence as DesignCraft | Show Hidden Characters marks, private-use code points from U+F100 |
 | `assets/fonts/hidden-chars/DesignCraftHidden4.ttf` | Molumen; DesignCraft contributors | Hand-drawn by Molumen, provided for DesignCraft; a few marks generated from the app's own geometry; weight 4 of 4 | Same licence as DesignCraft | Show Hidden Characters marks, private-use code points from U+F100 |
-| `assets/fonts/Inter-Medium.ttf` | Rasmus Andersson / The Inter Project Authors | https://github.com/rsms/inter | OFL-1.1 (`assets/fonts/OFL-Inter.txt`) | Open-source typeface |
-| `assets/fonts/Inter-Regular.ttf` | Rasmus Andersson / The Inter Project Authors | https://github.com/rsms/inter | OFL-1.1 (`assets/fonts/OFL-Inter.txt`) | Open-source typeface |
-| `assets/fonts/Inter-SemiBold.ttf` | Rasmus Andersson / The Inter Project Authors | https://github.com/rsms/inter | OFL-1.1 (`assets/fonts/OFL-Inter.txt`) | Open-source typeface |
+| `assets/fonts/Inter-Medium.ttf` | Rasmus Andersson / The Inter Project Authors | https://github.com/rsms/inter | OFL-1.1 (`assets/fonts/OFL-Inter.txt`) | Open-source typeface; version 4.001 |
+| `assets/fonts/Inter-Regular.ttf` | Rasmus Andersson / The Inter Project Authors | https://github.com/rsms/inter | OFL-1.1 (`assets/fonts/OFL-Inter.txt`) | Open-source typeface; version 4.001 |
+| `assets/fonts/Inter-SemiBold.ttf` | Rasmus Andersson / The Inter Project Authors | https://github.com/rsms/inter | OFL-1.1 (`assets/fonts/OFL-Inter.txt`) | Open-source typeface; version 4.001 |
 | `assets/fonts/JetBrainsMono-Regular.ttf` | The JetBrains Mono Project Authors | https://github.com/JetBrains/JetBrainsMono | OFL-1.1 (`assets/fonts/OFL-JetBrainsMono.txt`) | Open-source typeface |
 | `assets/fonts/OFL-Inter.txt` | (licence text) | upstream project | — |  |
 | `assets/fonts/OFL-JetBrainsMono.txt` | (licence text) | upstream project | — |  |
@@ -84,6 +84,283 @@ Generated-in-code art is original and has no file to list: the UI icon set (`cra
 | `docs/brand/LICENSE-brand.txt` | (licence text) | ArtCraft Team | — | Terms for the ArtCraft Marks in `docs/brand/` |
 | `packaging/macos/dmg/background.svg` | @XusBadia | original work for this repository, derived from the DesignCraft app icon (`assets/app-icon/designcraft.svg`, referenced via `<image>`, not copied); text is outlined Inter / JetBrains Mono glyph paths | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) | DesignCraft macOS DMG window background for the Finder window; `packaging/macos/dmg/generate.py` renders it to `background.tiff` (2026-10-08) |
 | `packaging/macos/dmg/background.tiff` | @XusBadia | Rendered from `packaging/macos/dmg/background.svg` by `packaging/macos/dmg/generate.py` | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) | 1x + 2x HiDPI TIFF for the macOS DMG window; includes the app icon (see its row) and LittleCMS's built-in sRGB profile ("No copyright, use freely") |
+
+## UI icons
+
+The interface's icon set, provenance above (**UI icons**). Where an icon shows a letter, digit or symbol, it is an Inter 4.001 glyph outline (OFL-1.1, `assets/fonts/OFL-Inter.txt`), some modified.
+
+| Asset | Author | Source | Licence | Notes |
+|---|---|---|---|---|
+| `assets/icons/align-center.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/align-justify.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/align-justify-all.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/align-left.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/align-right.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/align-to.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/align-to-key.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/align-to-margins.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/align-to-page.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/align-to-spread.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/baseline-shift.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/bind-ltr.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/bind-rtl.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/bullets.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/chevron-down.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/chevron-left.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/chevron-right.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/clock.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/content-collector-frame.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/corner.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/corner-bl.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/corner-br.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/corner-tl.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/corner-tr.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/default-colors.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/dist-bottom.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/dist-hcenter.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/dist-left.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/dist-right.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/dist-top.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/dist-vcenter.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/double-chevron-left.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/double-chevron-right.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/drop-chars.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/drop-lines.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/eye.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/fill-proxy.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/find-format.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/first.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/fit-center.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/fit-content.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/fit-fill.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/fit-frame.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/fit-prop.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/fit-text.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/flex-around.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/flex-between.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/flex-center.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/flex-down.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/flex-end.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/flex-evenly.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/flex-left.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/flex-right.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/flex-start.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/flex-up.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/flex-wrap.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/flip-horizontal.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/flip-vertical.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/font-size.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/format-container.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/format-text.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/frame-dashed.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/frame-options.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/fx.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/gap-h.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/gap-v.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/grid-baseline.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/grid-document.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/grid-none.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/grip.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/guides-lock.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/guides-show.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/guides-smart.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/home.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/hscale.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/indent-first.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/indent-last.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/indent-left.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/indent-right.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/info.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/kerning.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/last.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/leading.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/link.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/link-broken.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/lock.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/margin-bottom.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/margin-inside.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/margin-outside.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/margin-top.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/menu.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/more.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/next.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/none.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/numbering.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/objalign-bottom.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/objalign-hcenter.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/objalign-left.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/objalign-right.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/objalign-top.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/objalign-vcenter.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/objdistribute-h.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/objdistribute-v.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/opacity.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/orient-landscape.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/orient-portrait.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/page-count.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/palign-center.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/palign-justify-all.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/palign-justify-center.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/palign-justify-left.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/palign-justify-right.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/palign-left.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/palign-right.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/palign-spine-away.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/palign-spine-towards.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-align.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-articles.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-attributes.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-book.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-bookmarks.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-buttons.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-character.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/panel-color.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-conditions.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-cstyles.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/panel-datamerge.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-effects.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/panel-flattener.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-flex.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-glyphs.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/panel-gradient.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-hyperlinks.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-history.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-info.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-layers.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-library.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-links.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-liquid.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-media.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-notes.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-object-styles.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-pages.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-paragraph.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/panel-pathfinder.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-preflight.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-properties.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-pstyles.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/panel-scripts.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-separations.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-special-characters.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/panel-states.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-stroke.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-swatches.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-table.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-tags.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-text-frame.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-track.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/panel-transform.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-transitions.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-typography.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/panel-wrap.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/para-border.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/para-shading.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/path-close.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/path-join.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/path-open.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/path-reverse.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/pdir-ltr.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/pdir-rtl.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/pf-add.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/pf-exclude.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/pf-intersect.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/pf-minus-back.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/pf-subtract.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/pilcrow-menu.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/plus.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/point-corner.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/point-plain.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/point-smooth.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/point-symmetrical.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/preset-save.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/prev.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/ref-point.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/rotate-clockwise.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/rulers.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/screen-mode.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/screen-normal.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/screen-preview.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/search.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/shape-beveled.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/shape-ellipse.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/shape-inverse.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/shape-line.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/shape-orthogonal.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/shape-polygon.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/shape-rect.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/shape-rounded.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/shape-triangle.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/share.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/skew.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/small-caps.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/space-after.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/space-before.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/space-same.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/story-dir-ltr.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/story-dir-rtl.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/story-editor.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/style-clear.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/style-load.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/style-new.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/swap.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tab-center.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tab-char.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tab-left.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tab-right.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tab-snap.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/text-autosize.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/text-columns.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/text-gutter.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/text-inset.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-anchor.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-collector.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-color-theme.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-direct.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-ellipse.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-ellipse-frame.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-erase.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-eyedropper.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-free-transform.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-gap.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-gradient.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-gradient-feather.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-hand.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; hand proportions after Phosphor `hand` / Tabler `hand-stop` (MIT), no path data copied |
+| `assets/icons/tool-line.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-measure.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-note.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-page.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-pen.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-pen-add.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-pen-delete.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-pencil.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-placer.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-polygon.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-polygon-frame.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-rect.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-rect-frame.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-rotate.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-scale.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-scissors.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-selection.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-shear.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-smooth.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tool-type.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/tool-type-path.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/tool-type-vertical.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/tool-zoom.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/tracking.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/trash.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/view-options.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/vjust-bottom.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/vjust-center.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/vjust-justify.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/vjust-top.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/vscale.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
+| `assets/icons/wrap-bbox.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/wrap-contour.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/wrap-jump.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/wrap-next.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/wrap-none.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 
 ## Assets bundled by the PDF backend
 

@@ -533,6 +533,7 @@ fn panel_shortcuts_open_their_panels() {
     app.session.execute("file.new", &json!({})).unwrap();
     let ctx = egui::Context::default();
     let shown = |app: &crate::DesignApp, p: &str| crate::panel_docking::showing(app, p);
+    app.run("window.panel.close", json!({"panel": "layers"})).unwrap();
     assert!(!shown(&app, "layers"));
     press_keys(&mut app, &ctx, &[(egui::Key::F7, egui::Modifiers::NONE)]);
     assert!(shown(&app, "layers"), "F7 opens Layers");
@@ -3260,6 +3261,11 @@ fn custom_workspaces_save_apply_and_delete() {
     run_ui(&mut app, "window.deleteWorkspace", &json!({"name": "Mine"})).unwrap().unwrap();
     assert!(app.ui.custom_workspaces.is_empty());
     assert_eq!(app.ui.workspace, "Essentials");
+    // Essentials shows its own panels, and the deleted workspace's aren't remembered as Essentials'.
+    assert_eq!(app.ui.dock_tab, "properties");
+    run_ui(&mut app, "window.workspace", &json!({"name": "Book"})).unwrap().unwrap();
+    run_ui(&mut app, "window.workspace", &json!({"name": "Essentials"})).unwrap().unwrap();
+    assert_eq!(app.ui.dock_tab, "properties");
 }
 
 /// New Workspace › Capture (Learn Skills Daily's InDesign course, 11:40): Panel Locations and
@@ -3284,6 +3290,8 @@ fn new_workspace_captures_panel_locations_and_menu_customization() {
     // Panels only: the menus stay as they are.
     app.ui.dock_tab = "layers".into();
     run_ui(&mut app, "window.newWorkspace", &json!({"name": "Panels", "menuCustomization": false})).unwrap().unwrap();
+    // Panel changes stay with the workspace they are made in, so these are made in Essentials.
+    run_ui(&mut app, "window.workspace", &json!({"name": "Essentials"})).unwrap().unwrap();
     app.ui.dock_tab = "properties".into();
     app.ui.hidden_menu_items.clear();
     run_ui(&mut app, "window.workspace", &json!({"name": "Menus"})).unwrap().unwrap();
@@ -3297,22 +3305,65 @@ fn new_workspace_captures_panel_locations_and_menu_customization() {
     assert!(!old.keep_panels && old.hidden_menu_items.is_none());
 }
 
+/// Panel changes are saved to the workspace they are made in: choosing it again, even after a
+/// restart, brings them back, and Reset brings back its defaults. Built-in and custom alike.
+#[test]
+fn panel_changes_stay_with_their_workspace_until_reset() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let has = |app: &crate::DesignApp, panel: &str| app.ui.docking.as_ref().is_some_and(|l| l.contains(&panel.to_string()));
+    let switch = |app: &mut crate::DesignApp, name: &str| run_ui(app, "window.workspace", &json!({"name": name})).unwrap().unwrap();
+    let control_bar_default = app.ui.control_bar;
+    run_ui(&mut app, "window.panel", &json!({"panel": "glyphs"})).unwrap().unwrap();
+    run_ui(&mut app, "window.controlBar", &json!({})).unwrap().unwrap();
+    assert!(has(&app, "glyphs") && app.ui.control_bar != control_bar_default);
+    switch(&mut app, "Book");
+    assert!(!has(&app, "glyphs"));
+    // Saved preferences keep the arrangement.
+    let saved = serde_json::to_vec(&app.ui).unwrap();
+    app.ui = crate::UiState::from_preferences_json(&saved).unwrap();
+    switch(&mut app, "Essentials");
+    assert!(has(&app, "glyphs"), "Essentials comes back as the user left it");
+    assert_ne!(app.ui.control_bar, control_bar_default);
+    run_ui(&mut app, "window.resetWorkspace", &json!({})).unwrap().unwrap();
+    assert!(!has(&app, "glyphs"));
+    assert_eq!(app.ui.control_bar, control_bar_default);
+    switch(&mut app, "Book");
+    switch(&mut app, "Essentials");
+    assert!(!has(&app, "glyphs"), "Reset forgot the change");
+    // Bars a built-in workspace doesn't choose stay as they were set while it was away.
+    run_ui(&mut app, "window.panel", &json!({"panel": "glyphs"})).unwrap().unwrap();
+    switch(&mut app, "Book");
+    run_ui(&mut app, "window.controlBarDock", &json!({"dock": "bottom"})).unwrap().unwrap();
+    switch(&mut app, "Essentials");
+    assert!(has(&app, "glyphs"));
+    assert_eq!(app.ui.control_bar_dock, crate::ControlBarDock::Bottom, "the remembered arrangement keeps the dock set in Book");
+    // A custom workspace keeps its changes too, and Reset goes back to what it captured.
+    run_ui(&mut app, "window.newWorkspace", &json!({"name": "Mine"})).unwrap().unwrap();
+    run_ui(&mut app, "window.panel", &json!({"panel": "info"})).unwrap().unwrap();
+    switch(&mut app, "Essentials");
+    assert!(!has(&app, "info"));
+    switch(&mut app, "Mine");
+    assert!(has(&app, "info"));
+    run_ui(&mut app, "window.resetWorkspace", &json!({})).unwrap().unwrap();
+    assert!(!has(&app, "info"));
+}
+
 #[test]
 fn essentials_classic_is_the_control_panel_and_iconic_groups() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     run_ui(&mut app, "window.workspace", &json!({"name": "Essentials Classic"})).unwrap().unwrap();
-    assert!(app.ui.control_bar && !app.ui.dock_expanded);
+    assert!(app.ui.control_bar && app.ui.dock_expanded);
     let groups = app.ui.icon_groups.clone().unwrap();
-    assert_eq!(groups[0], ["pages", "layers", "links"]);
-    assert_eq!(groups.last().unwrap(), &["gradient"]);
+    assert_eq!(groups[1], ["pages", "links", "layers"]);
+    assert_eq!(groups.last().unwrap(), &["properties"]);
     assert_eq!(checked(&app, "window.workspace", &json!({"name": "Essentials Classic"})), Some(true));
     assert_eq!(checked(&app, "window.workspace", &json!({"name": "Essentials"})), Some(false));
-    // Window › Pages opens Pages from its icon group, not the Properties stack.
+    // Properties, Pages and Links are the open column's tabs, Layers below them.
     run_ui(&mut app, "window.panel", &json!({"panel": "pages"})).unwrap().unwrap();
     assert!(crate::panel_docking::showing(&app, "pages"));
     let layout = app.ui.docking.clone().unwrap();
-    assert!(!layout.contains(&"properties".to_string()));
-    assert_eq!(crate::panel_docking::tab_group(&layout, "pages"), ["pages", "layers", "links"]);
+    assert_eq!(crate::panel_docking::tab_group(&layout, "pages"), ["properties", "pages", "links"]);
+    assert_eq!(crate::panel_docking::tab_group(&layout, "layers"), ["layers"]);
     // A workspace saved from it keeps the groups.
     run_ui(&mut app, "window.newWorkspace", &json!({"name": "Mine"})).unwrap().unwrap();
     run_ui(&mut app, "window.workspace", &json!({"name": "Essentials"})).unwrap().unwrap();
@@ -3326,7 +3377,7 @@ fn typography_workspace_opens_its_panels_from_named_icon_groups_and_resets() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     run_ui(&mut app, "window.workspace", &json!({"name":"Typography"})).unwrap().unwrap();
     assert!(app.ui.control_bar);
-    assert!(!app.ui.dock_expanded);
+    assert!(app.ui.dock_expanded);
     assert!(app.ui.open_panel.is_none());
     let groups = app.ui.icon_groups.clone().unwrap();
     assert_eq!(groups[0], ["pages", "layers", "swatches"]);
@@ -3340,7 +3391,7 @@ fn typography_workspace_opens_its_panels_from_named_icon_groups_and_resets() {
     run_ui(&mut app, "window.resetWorkspace", &json!({})).unwrap().unwrap();
     assert_eq!(app.ui.icon_groups, Some(groups));
     assert!(app.ui.open_panel.is_none());
-    assert!(!app.ui.dock_expanded);
+    assert!(app.ui.dock_expanded);
     run_ui(&mut app, "window.workspace", &json!({"name":"Essentials"})).unwrap().unwrap();
     assert!(app.ui.icon_groups.is_none());
     assert!(app.ui.dock_expanded);
@@ -3357,7 +3408,7 @@ fn the_window_menu_is_in_indesigns_order_and_reaches_every_panel() {
             Item::Sep => None,
         })
         .collect();
-    assert_eq!(&names[..4], ["Arrange", "Workspace", "Articles", "Color"]);
+    assert_eq!(&names[..5], ["Arrange", "Workspace", "Appearance", "Articles", "Color"]);
     let sub = |name: &str| {
         window
             .iter()
@@ -3392,14 +3443,133 @@ fn the_window_menu_is_in_indesigns_order_and_reaches_every_panel() {
     }
 }
 
+/// Every built-in workspace shows exactly the panels of its list, plus Properties: an open column of
+/// Properties · Pages (· Links, where the list names it) above Layers, beside an iconic column of the
+/// list's other panels in its groups (none in Essentials). The Control bar is on but in Essentials.
 #[test]
-fn interactive_workspaces_show_their_panels() {
+fn reference_workspaces_show_exactly_their_panels() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
-    app.ui.dock_expanded = false;
-    run_ui(&mut app, "window.workspace", &json!({"name": "Interactive for PDF"})).unwrap().unwrap();
-    assert_eq!((app.ui.dock_tab.as_str(), app.ui.dock_expanded, app.ui.open_panel.as_deref()), ("pages", true, Some("buttons")));
-    run_ui(&mut app, "window.workspace", &json!({"name": "Digital Publishing"})).unwrap().unwrap();
-    assert_eq!((app.ui.dock_tab.as_str(), app.ui.open_panel.as_deref()), ("pages", Some("liquid")));
+    for (name, expected) in [
+        (
+            "Advanced",
+            &[
+                "pages",
+                "links",
+                "layers",
+                "stroke",
+                "swatches",
+                "gradient",
+                "objectStyles",
+                "effects",
+                "paragraph",
+                "paragraphStyles",
+                "character",
+                "characterStyles",
+                "table",
+                "story",
+                "dataMerge",
+                "scripts",
+            ][..],
+        ),
+        (
+            "Typography",
+            &[
+                "pages",
+                "layers",
+                "swatches",
+                "glyphs",
+                "story",
+                "hyperlinks",
+                "articles",
+                "scripts",
+                "paragraph",
+                "paragraphStyles",
+                "character",
+                "characterStyles",
+            ],
+        ),
+        (
+            "Book",
+            &[
+                "book",
+                "history",
+                "conditions",
+                "hyperlinks",
+                "bookmarks",
+                "pages",
+                "layers",
+                "links",
+                "paragraphStyles",
+                "stroke",
+                "swatches",
+                "objectStyles",
+                "textWrap",
+            ],
+        ),
+        ("Printing and Proofing", &["history", "preflight", "links", "pages", "info", "layers", "separations", "flattener", "attributes", "effects"]),
+        (
+            "Interactive for PDF",
+            &[
+                "history",
+                "pages",
+                "transitions",
+                "links",
+                "layers",
+                "color",
+                "stroke",
+                "gradient",
+                "swatches",
+                "hyperlinks",
+                "bookmarks",
+                "buttons",
+                "media",
+            ],
+        ),
+        ("Essentials", &["layers", "links", "properties", "pages"]),
+        ("Essentials Classic", &["history", "pages", "links", "layers", "color", "stroke", "swatches", "properties"]),
+        (
+            "Digital Publishing",
+            &["states", "buttons", "hyperlinks", "liquid", "pages", "links", "layers", "color", "stroke", "gradient", "swatches", "preflight"],
+        ),
+    ] {
+        run_ui(&mut app, "window.workspace", &json!({"name": name})).unwrap().unwrap();
+        assert_eq!(app.ui.control_bar, name != "Essentials", "{name}: the Control bar");
+        assert!(app.ui.dock_expanded && app.ui.open_panel.is_none(), "{name}");
+        let layout = app.ui.docking.clone().unwrap_or_else(|| crate::panel_docking::default_layout(&app.ui));
+        let columns = crate::panel_docking::dock_columns(&layout);
+        let names = |column: &craft_behavior::dock::Column<String>| -> Vec<Vec<String>> { column.groups.iter().map(|g| g.panels.clone()).collect() };
+        let top: Vec<String> =
+            ["properties", "pages", "links"].iter().filter(|p| **p != "links" || expected.contains(p)).map(|p| p.to_string()).collect();
+        let open = columns.first().unwrap();
+        assert!(!open.iconic);
+        assert_eq!(names(open), [top, vec!["layers".to_string()]], "{name}: the open column");
+        let icons: Vec<Vec<String>> = columns.get(1).map(|c| names(c)).unwrap_or_default();
+        assert_eq!(columns.len(), if name == "Essentials" { 1 } else { 2 }, "{name}");
+        assert!(columns.iter().skip(1).all(|c| c.iconic) && icons.iter().all(|g| !g.is_empty()), "{name}");
+        // The layout holds those panels, each once, and no others.
+        let mut laid_out: Vec<&str> = layout.panels().iter().map(|p| p.as_str()).filter(|p| *p != "canvas").collect();
+        laid_out.sort_unstable();
+        let mut want: Vec<&str> = expected.iter().copied().chain(["properties"]).collect();
+        want.sort_unstable();
+        want.dedup();
+        assert_eq!(laid_out, want, "{name}: the layout");
+        if name == "Advanced" {
+            let named: Vec<Vec<&str>> = icons.iter().map(|g| g.iter().map(String::as_str).collect()).collect();
+            assert_eq!(
+                named,
+                [
+                    &["stroke", "swatches", "gradient"][..],
+                    &["objectStyles", "effects"],
+                    &["paragraph", "paragraphStyles"],
+                    &["character", "characterStyles"],
+                    &["table"],
+                    &["story"],
+                    &["dataMerge", "scripts"],
+                ],
+                "the owner's Advanced: the groups without the open column's panels"
+            );
+        }
+    }
     run_ui(&mut app, "window.workspace", &json!({"name": "Essentials"})).unwrap().unwrap();
     assert_eq!(app.ui.open_panel, None);
 }
@@ -3415,6 +3585,10 @@ fn hide_and_show_menu_items() {
     run_ui(&mut app, "window.hideMenuItem", &json!({"item": key, "hidden": false})).unwrap().unwrap();
     assert!(app.ui.hidden_menu_items.is_empty());
     assert!(items.len() > 100, "every menu's items are listed: {}", items.len());
+    let mut unique = items.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), items.len(), "each (menu, label) is listed once, so Edit › Menus has one row per key");
 }
 
 /// The Type menu as drawn: the name of every row it shows.
@@ -3762,9 +3936,10 @@ fn mac_settings_follow_about_in_the_app_menu_and_leave_edit() {
     let (Some(about), Some(settings)) = (pos("help.about"), pos("app.preferences")) else { panic!("About and Settings are in the app menu") };
     assert!(about < settings);
     assert_eq!(MAC_APP_MENU.get(settings - 1), Some(&AppMenuItem::Sep));
-    // Language follows Settings, as in the suite's other apps, titled in the interface language.
+    // Language and Appearance follow Settings, as in the suite's other apps, titled in the interface language.
     assert_eq!(MAC_APP_MENU.get(settings + 1), Some(&AppMenuItem::Language));
-    assert_eq!(MAC_APP_MENU.get(settings + 2), Some(&AppMenuItem::Sep));
+    assert_eq!(MAC_APP_MENU.get(settings + 2), Some(&AppMenuItem::Appearance));
+    assert_eq!(MAC_APP_MENU.get(settings + 3), Some(&AppMenuItem::Sep));
     let label = |command: &str| {
         MAC_APP_MENU.iter().find_map(|m| match m {
             AppMenuItem::Cmd { label, command: c, .. } if *c == command => Some(*label),
@@ -3792,6 +3967,66 @@ fn mac_settings_follow_about_in_the_app_menu_and_leave_edit() {
         assert!(!matches!(entries.first(), Some(Item::Sep)) && !matches!(entries.last(), Some(Item::Sep)), "{title}: separator at an end");
         assert!(entries.windows(2).all(|w| !matches!(w, [Item::Sep, Item::Sep])), "{title}: doubled separator");
     }
+}
+
+#[test]
+fn appearance_moves_from_window_to_the_mac_app_menu() {
+    let window = |tree: Vec<(&'static str, Vec<Item>)>| tree.into_iter().find(|(t, _)| *t == "Window").map(|(_, e)| e).unwrap_or_default();
+    assert!(window(menu_tree()).iter().any(|e| matches!(e, Item::Sub(name, _) if name == APPEARANCE)), "Window › Appearance in the window");
+    let mut native = Vec::new();
+    for (_, entries) in native_menu_tree() {
+        walk(&entries, &mut native);
+    }
+    assert!(!native.iter().any(|(_, id, _)| id == "window.theme"), "the macOS menu bar has the theme rows only in the app menu");
+    assert!(!window(native_menu_tree()).iter().any(|e| matches!(e, Item::Sub(name, _) if name == APPEARANCE)));
+    assert!(MAC_APP_MENU.contains(&AppMenuItem::Appearance));
+}
+
+#[test]
+fn an_appearance_row_shows_its_theme_in_its_mode_and_takes_the_check() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let rows = appearance_items();
+    let checked_rows = |app: &crate::DesignApp| {
+        rows.iter()
+            .filter_map(|r| match r {
+                Item::Cmd { id, params, .. } if checked(app, id, params) == Some(true) => Some(params.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    app.run("window.appearanceMode", json!({"mode": "light"})).expect("light mode");
+    let light = app.appearance.look().theme.clone();
+    assert_eq!(checked_rows(&app).len(), 1, "one row is checked: {:?}", checked_rows(&app));
+
+    let params = rows
+        .iter()
+        .find_map(|r| match r {
+            Item::Cmd { id, params, .. } if id == "window.theme" && params["mode"] == "dark" && params["theme"] != light.as_str() => {
+                Some(params.clone())
+            }
+            _ => None,
+        })
+        .expect("a dark row for another theme");
+    app.run("window.theme", params.clone()).expect("the row runs");
+    let look = app.appearance.look().clone();
+    assert_eq!(Some(look.theme.as_str()), params["theme"].as_str(), "the row's theme shows");
+    assert_eq!(look.mode, craft_theme::Mode::Dark, "in the row's mode");
+    assert_eq!(checked_rows(&app), [params], "the check follows the pick");
+
+    let (toggle, toggle_params) = match rows.last() {
+        Some(Item::Cmd { id, params, .. }) => (id.clone(), params.clone()),
+        other => panic!("the mode toggle is last: {other:?}"),
+    };
+    assert_eq!(checked(&app, &toggle, &toggle_params), None, "the toggle is a plain row");
+    app.run(&toggle, toggle_params).expect("the toggle runs");
+    assert_eq!(app.appearance.look().mode, craft_theme::Mode::Light, "the toggle shows the other mode");
+
+    let sync = match rows.first() {
+        Some(Item::Cmd { id, params, .. }) => (id.clone(), params.clone()),
+        other => panic!("Sync with System is first: {other:?}"),
+    };
+    app.run(&sync.0, sync.1.clone()).expect("Sync with System runs");
+    assert_eq!(checked_rows(&app), [sync.1], "only Sync with System is checked");
 }
 
 /// Web save: a download that couldn't start is an error and leaves the document unsaved; one
@@ -4374,4 +4609,97 @@ fn the_object_styles_command_opens_the_object_styles_panel() {
     app.run("file.new", json!({})).unwrap();
     run_ui(&mut app, "app.objectStylesPanel", &json!({})).unwrap().unwrap();
     assert!(crate::panel_docking::showing(&app, "objectStyles"));
+}
+
+#[test]
+fn control_bar_dock_command_workspaces_preferences_and_control_channel() {
+    use crate::ControlBarDock;
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Top);
+    assert_eq!(checked(&app, "window.controlBarDock", &Value::Null), Some(false));
+    assert_eq!(checked(&app, "window.controlBarDock", &json!({"dock": "top"})), Some(true));
+    assert_eq!(checked(&app, "window.controlBarDock", &json!({"dock": "bottom"})), Some(false));
+
+    // Toggle, explicit top/bottom, and invalid value rejection.
+    assert_eq!(run_ui(&mut app, "window.controlBarDock", &json!({})).unwrap().unwrap(), json!("bottom"));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+    assert_eq!(checked(&app, "window.controlBarDock", &Value::Null), Some(true));
+    assert_eq!(checked(&app, "window.controlBarDock", &json!({"dock": "bottom"})), Some(true));
+    assert!(run_ui(&mut app, "window.controlBarDock", &json!({"dock": "left"})).unwrap().is_err());
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+    assert_eq!(run_ui(&mut app, "window.controlBarDock", &json!({"dock": "top"})).unwrap().unwrap(), json!("top"));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Top);
+
+    // Custom workspaces capture/restore/reset control_bar_dock, while panelLocations: false and built-in workspaces preserve the user's choice.
+    app.ui.control_bar = true;
+    app.ui.control_bar_dock = ControlBarDock::Bottom;
+    run_ui(&mut app, "window.newWorkspace", &json!({"name": "BottomDock"})).unwrap().unwrap();
+    run_ui(&mut app, "window.workspace", &json!({"name": "Essentials Classic"})).unwrap().unwrap();
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom, "built-in workspaces preserve the user's dock position");
+    app.ui.control_bar_dock = ControlBarDock::Top;
+    run_ui(&mut app, "window.newWorkspace", &json!({"name": "MenusOnly", "panelLocations": false})).unwrap().unwrap();
+    app.ui.control_bar_dock = ControlBarDock::Bottom;
+    run_ui(&mut app, "window.workspace", &json!({"name": "MenusOnly"})).unwrap().unwrap();
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom, "panelLocations: false leaves dock position alone");
+    app.ui.control_bar_dock = ControlBarDock::Top;
+    run_ui(&mut app, "window.workspace", &json!({"name": "BottomDock"})).unwrap().unwrap();
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+    app.ui.control_bar_dock = ControlBarDock::Top;
+    run_ui(&mut app, "window.resetWorkspace", &json!({})).unwrap().unwrap();
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+
+    // Saved JSON backward compatibility: missing field defaults to Top; Bottom round-trips.
+    let old_ui: crate::UiState = serde_json::from_str("{}").unwrap();
+    assert_eq!(old_ui.control_bar_dock, ControlBarDock::Top);
+    let old_ws: crate::SavedWorkspace = serde_json::from_value(json!({"name": "Legacy"})).unwrap();
+    assert_eq!(old_ws.control_bar_dock, ControlBarDock::Top);
+    let saved_json = serde_json::to_value(&app.ui).unwrap();
+    let roundtrip: crate::UiState = serde_json::from_value(saved_json).unwrap();
+    assert_eq!(roundtrip.control_bar_dock, ControlBarDock::Bottom);
+
+    // Control channel: ui.set {controlBarDock} and ui.inspect.
+    let ctx = egui::Context::default();
+    let call = |app: &mut crate::DesignApp, method: &str, params: Value| {
+        let (req, _) = crate::control::ControlRequest::new(method, params);
+        match crate::control::handle(app, &ctx, &req) {
+            crate::control::Outcome::Done(v) => v,
+            crate::control::Outcome::Screenshot { .. } => panic!("unexpected screenshot"),
+        }
+    };
+    assert_eq!(call(&mut app, "ui.set", json!({"controlBarDock": "top"}))["ok"], json!(true));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Top);
+    assert_eq!(call(&mut app, "ui.set", json!({"controlBarDock": "bottom"}))["ok"], json!(true));
+    assert_eq!(call(&mut app, "ui.inspect", json!({}))["result"]["ui"]["controlBarDock"], json!("bottom"));
+    assert_eq!(call(&mut app, "ui.set", json!({"controlBarDock": "side"}))["ok"], json!(false));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+}
+
+#[test]
+fn ui_set_preserves_control_bar_dock_error_when_combined_with_close_panel() {
+    use crate::ControlBarDock;
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    let call = |app: &mut crate::DesignApp, params: Value| {
+        let (req, _) = crate::control::ControlRequest::new("ui.set", params);
+        match crate::control::handle(app, &ctx, &req) {
+            crate::control::Outcome::Done(v) => v,
+            crate::control::Outcome::Screenshot { .. } => panic!("unexpected screenshot"),
+        }
+    };
+
+    assert_eq!(call(&mut app, json!({"controlBarDock": "bottom", "panel": "properties"}))["ok"], json!(true));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+    assert_eq!(app.ui.docking_opened.as_deref(), Some("properties"));
+
+    // An invalid controlBarDock fails the combined request: closePanel, which still applies, doesn't turn it into ok:true.
+    assert_eq!(call(&mut app, json!({"controlBarDock": "left", "closePanel": true}))["ok"], json!(false));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+    assert!(app.ui.docking_opened.is_none());
+
+    // A valid combined request updates the dock and closes the opened panel.
+    call(&mut app, json!({"panel": "properties"}));
+    assert_eq!(app.ui.docking_opened.as_deref(), Some("properties"));
+    assert_eq!(call(&mut app, json!({"controlBarDock": "top", "closePanel": true}))["ok"], json!(true));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Top);
+    assert!(app.ui.docking_opened.is_none());
 }

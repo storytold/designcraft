@@ -66,6 +66,8 @@ impl DesignApp {
         crate::framework_transform::install_with(ctx, chrome, backend);
         // The canvas's tool cursor images reach the window past the runtime's cursor stage.
         crate::cursors::install(ctx);
+        // The menu bar's editing commands reach a text field in a dialog's own window.
+        crate::menus::window_fields::install(ctx);
     }
 
     /// Start the background font scan, establish the monotonic timing origin, and initialize document, view, input, screenshot, dialog and control state.
@@ -117,6 +119,7 @@ impl DesignApp {
             second_window_place: SecondWindowPlace::default(),
             pane: 0,
             focus_pane: 0,
+            home_over: None,
             other_pane: None,
             power_zoom: None,
             color_applied: false,
@@ -161,6 +164,7 @@ impl DesignApp {
             fonts_lang: String::new(),
             fonts_system: false,
             restyle: false,
+            appearance: crate::appearance::Appearance::memory(),
             fonts_ready: false,
             os_documents: Vec::new(),
             integrated_titlebar: false,
@@ -323,11 +327,17 @@ impl DesignApp {
         if dbg {
             eprintln!("root start {:?}", ui.available_rect_before_wrap());
         }
+        // A focus request for a Control panel that isn't drawn this frame (the document closed or
+        // Presentation began first) lapses instead of taking focus later, unasked.
+        if presenting || !self.ui.control_bar || self.session.active().is_none() || self.ui.hidden_panels != 0 {
+            self.ui.control_bar_focus_pending = false;
+        }
         if !presenting {
             chrome::app_bar(self, ui);
             if dbg {
                 eprintln!("after app bar {:?}", ui.available_rect_before_wrap());
             }
+            // Drawn before `status_bar` so a bottom-docked Control panel sits below the status bar (outer-in).
             if self.ui.control_bar && self.session.active().is_some() && self.ui.hidden_panels == 0 {
                 chrome::control_bar(self, ui);
             }

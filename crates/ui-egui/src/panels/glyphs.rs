@@ -460,6 +460,12 @@ pub(crate) mod glyph_grid {
     }
 }
 
+/// Whether `id` is the glyph grid's texture. Icons and other images are textured meshes too.
+#[cfg(test)]
+fn is_glyph_grid(ctx: &egui::Context, id: egui::TextureId) -> bool {
+    ctx.tex_manager().read().meta(id).is_some_and(|m| m.name == "glyph_grid")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -491,9 +497,8 @@ mod tests {
                     });
                 });
                 out.textures_delta.clear();
-                // The grid is the one textured mesh that isn't text.
                 grid = out.shapes.iter().find_map(|s| match &s.shape {
-                    egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => Some(m.calc_bounds()),
+                    egui::Shape::Mesh(m) if super::is_glyph_grid(&ctx, m.texture_id) => Some(m.calc_bounds()),
                     _ => None,
                 });
             }
@@ -733,7 +738,7 @@ mod framework_actions_tests {
             .shapes
             .iter()
             .filter_map(|shape| match &shape.shape {
-                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                egui::Shape::Mesh(mesh) if super::is_glyph_grid(&h.ctx, mesh.texture_id) => {
                     Some((mesh.calc_bounds(), shape.clip_rect.intersect(h.state().parent)))
                 }
                 _ => None,

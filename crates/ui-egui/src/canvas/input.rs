@@ -2,11 +2,12 @@ use super::caret;
 use super::column_guides::{COLUMN_DRAG, ColumnDrag, column_guide_drag};
 use super::guides::guide_drag;
 use super::ime::{finish_pending_ime_delete, ime_event, japanese_input_source, typed_text};
+use super::marks::{MEASURE_BG, MEASURE_TEXT};
 use super::rulers::zero_point_drag;
 use super::scroll::{mods, navigation_space, pan, spring_zoom_input, spring_zoom_mode, wheel_alt};
 use super::view::zoom_at;
 use super::{
-    CanvasLayout, Clicks, Cursor, DVec2, DesignApp, Item, Mods, Point, PointerEvent, PointerKind, Pos2, Rect, ScreenMode, Stroke, StrokeKind, Tokens,
+    CanvasLayout, Clicks, Cursor, DVec2, DesignApp, Item, Mods, Point, PointerEvent, PointerKind, Pos2, Rect, ScreenMode, Stroke, StrokeKind,
     ToolKey, Xf, json, pos2, vec2,
 };
 
@@ -22,13 +23,13 @@ pub(super) fn pointer_elsewhere(app: &DesignApp, ctx: &egui::Context) -> bool {
 
 /// The loaded text cursor's badge beside the system cursor: lines of text, a closed chain
 /// (a click threads) or a broken one (a click unthreads). Drawn in code.
-pub(super) fn draw_cursor_badge(painter: &egui::Painter, p: Pos2, c: Cursor, t: &Tokens) {
+pub(super) fn draw_cursor_badge(painter: &egui::Painter, p: Pos2, c: Cursor) {
     if !matches!(c, Cursor::LoadedText | Cursor::ThreadLink | Cursor::Unthread) {
         return;
     }
     let r = Rect::from_min_size(p + vec2(12.0, 12.0), vec2(20.0, 16.0));
-    painter.rect_filled(r, 3.0, t.measure_bg);
-    let ink = Stroke::new(1.5, t.measure_text);
+    painter.rect_filled(r, 3.0, MEASURE_BG);
+    let ink = Stroke::new(1.5, MEASURE_TEXT);
     let c0 = r.center();
     match c {
         Cursor::LoadedText => {
