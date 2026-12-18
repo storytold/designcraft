@@ -152,10 +152,12 @@ fn both(r: Result<Value, String>, next: Result<Value, String>) -> Result<Value, 
     }
 }
 
+/// `ui.set`'s interface theme parts (`brightness`, `theme`, `appearanceMode`, `contrast`, `motion`), each with `scope` when given.
 fn set_theme(app: &mut DesignApp, p: &Value) -> Result<(), String> {
     let scope = p.get("scope").cloned().unwrap_or(Value::Null);
     let mut result = Ok(Value::Null);
     for (key, command, param) in [
+        ("brightness", "window.brightness", "brightness"),
         ("theme", "window.theme", "theme"),
         ("appearanceMode", "window.appearanceMode", "mode"),
         ("contrast", "window.contrast", "contrast"),
@@ -447,13 +449,6 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
         }
         "ui.set" => {
             let mut r = Ok(Value::Null);
-            if let Some(b) = s("brightness") {
-                let mut params = json!({"brightness": b});
-                if let Some(scope) = p.get("scope") {
-                    params["scope"] = scope.clone();
-                }
-                r = both(r, app.run("window.brightness", params));
-            }
             r = both(r, set_theme(app, p).map(|()| Value::Null));
             if let Some(pn) = s("panel") {
                 r = both(r, app.run("window.panel", json!({"panel": pn})));
