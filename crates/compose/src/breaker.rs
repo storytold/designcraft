@@ -518,13 +518,18 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
             continue;
         }
         if is_forced(g.ch) {
-            it.push(Item::glue(0.0, INF, 0.0));
-            ig.push(i);
+            // The fill glue is a break opportunity of its own: it carries the hang of the break after
+            // it, or a line that only fits by hanging its last glyph would be given up here.
+            let mut fill = Item::glue(0.0, INF, 0.0);
+            fill.hang = prev_hang;
             let mut p = Item::penalty(0.0, -INF, false);
             p.hang = prev_hang;
             if let Some(prev) = i.checked_sub(1).and_then(|j| glyphs.get(j)) {
                 p.edge_elastic = crate::mojikumi::end_elastic(prev, sp.justify, !sp.push_out_only());
+                fill.edge_elastic = p.edge_elastic;
             }
+            it.push(fill);
+            ig.push(i);
             it.push(p);
             ig.push(i + 1);
             last_space = NONE;
