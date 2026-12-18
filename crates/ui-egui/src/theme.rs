@@ -82,6 +82,40 @@ pub struct Tokens {
     /// light grey box, with dark text in every brightness but High Contrast.
     pub readout_bg: Color32,
     pub readout_text: Color32,
+    /// Marks drawn over the document: selection, handles, previews.
+    pub overlay: OverlayTokens,
+    /// Status colours: a solid fill and the ink on it.
+    pub bad: Color32,
+    pub good: Color32,
+    pub warn: Color32,
+    pub on_status: Color32,
+    /// Page and panel drop shadows.
+    pub shadow: Color32,
+    /// The one dark edge drawn round a page.
+    pub page_edge: Color32,
+    /// Selected text on the canvas, as a translucent wash.
+    pub text_selection: Color32,
+}
+
+/// The suite's `overlay.*` colours that DesignCraft draws over the canvas.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverlayTokens {
+    /// Selection outlines, frame edges and tool outlines.
+    pub stroke: Color32,
+    /// Inside of handles, ports and anchors.
+    pub handle_fill: Color32,
+    /// Rings round content grabbers.
+    pub handle_stroke: Color32,
+    /// Marquee fill and dashes.
+    pub marquee: Color32,
+    /// A draft or ghost of what a drag will leave.
+    pub ghost: Color32,
+    /// The text caret.
+    pub caret: Color32,
+    /// Plate or outline under marks that must read on any image.
+    pub halo: Color32,
+    /// The selected ruler guide.
+    pub guide_selected: Color32,
 }
 
 /// The readout's InDesign grey and its text, which stay in every theme but in high contrast.
@@ -143,6 +177,23 @@ impl Tokens {
             // High contrast draws the readout as the rest of the chrome.
             readout_bg: if high { c(C::SurfacePanel) } else { READOUT_BG },
             readout_text: if high { text } else { READOUT_TEXT },
+            overlay: OverlayTokens {
+                stroke: c(C::OverlayStroke),
+                handle_fill: c(C::OverlayHandleFill),
+                handle_stroke: c(C::OverlayHandleStroke),
+                marquee: c(C::OverlayMarquee),
+                ghost: c(C::OverlayGhost),
+                caret: c(C::OverlayCaret),
+                halo: c(C::OverlayHalo),
+                guide_selected: c(C::OverlayGuideSelected),
+            },
+            bad: c(C::StatusBadSolid),
+            good: c(C::StatusGoodSolid),
+            warn: c(C::StatusWarnSolid),
+            on_status: c(C::TextOnStatus),
+            shadow: c(C::SurfaceShadow),
+            page_edge: c(C::EdgeDark),
+            text_selection: c(C::StateTextSelection),
         }
     }
 }

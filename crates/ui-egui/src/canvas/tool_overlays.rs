@@ -7,25 +7,23 @@ use super::{
 };
 
 /// The colour a tool's preview line or path is drawn in.
-fn overlay_color(role: OverlayRole) -> Color32 {
+fn overlay_color(role: OverlayRole, tok: &Tokens) -> Color32 {
     match role {
-        OverlayRole::Selection => Color32::from_rgb(79, 153, 255),
+        OverlayRole::Selection | OverlayRole::ObjectDefault | OverlayRole::StrokeDefault => tok.overlay.stroke,
         OverlayRole::Layer(rgb) => c32(rgb),
-        OverlayRole::ObjectDefault => Color32::from_rgb(43, 155, 255),
-        OverlayRole::StrokeDefault => Color32::from_rgb(60, 120, 220),
-        OverlayRole::Erase => Color32::from_rgb(220, 60, 60),
+        OverlayRole::Erase => tok.bad,
         OverlayRole::MarkedText | OverlayRole::GradientAxis => Color32::BLACK,
     }
 }
 
 pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, xf: &Xf) {
+    let tok = Tokens::get(painter.ctx());
     if let (Some((z, c)), Some(rect)) = (app.power_zoom, app.canvas_rect) {
         // The view that releasing returns to.
         let (w, h) = (rect.width() as f64 / z, rect.height() as f64 / z);
         let r = xf.rect(designcraft_geom::Rect::new(c.x - w / 2.0, c.y - h / 2.0, c.x + w / 2.0, c.y + h / 2.0));
-        painter.rect_stroke(r, 0.0, egui::Stroke::new(1.5, Color32::from_rgb(230, 40, 40)), egui::StrokeKind::Middle);
+        painter.rect_stroke(r, 0.0, egui::Stroke::new(1.5, tok.bad), egui::StrokeKind::Middle);
     }
-    let tok = Tokens::get(painter.ctx());
     let ov = app.session.overlays(app.view_info());
     let doc = app.session.active().map(|st| st.doc.clone());
     let layout = app.session.layout();
@@ -34,14 +32,14 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
         match o {
             Overlay::Marquee(r) => {
                 let r = xf.rect(r);
-                painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(80, 140, 255, 30));
+                painter.rect_filled(r, 0.0, tok.overlay.marquee.gamma_multiply(0.15));
                 for (a, b) in [
                     (r.left_top(), r.right_top()),
                     (r.right_top(), r.right_bottom()),
                     (r.right_bottom(), r.left_bottom()),
                     (r.left_bottom(), r.left_top()),
                 ] {
-                    dashed(painter, a, b, Stroke::new(1.0, Color32::from_gray(200)), 3.0, 3.0);
+                    dashed(painter, a, b, Stroke::new(1.0, tok.overlay.marquee), 3.0, 3.0);
                 }
             }
             Overlay::Measure { p, text } => {
@@ -52,7 +50,7 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
                 painter.galley(r.min + vec2(5.0, 3.0), g, tok.readout_text);
             }
             Overlay::Line { a, b, role, dashed: d } => {
-                let st = Stroke::new(1.0, overlay_color(role));
+                let st = Stroke::new(1.0, overlay_color(role, &tok));
                 if d {
                     dashed(painter, xf.to_screen(a), xf.to_screen(b), st, 3.0, 3.0);
                 } else {
@@ -71,7 +69,7 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
                 painter.rect_filled(r, 3.0, MEASURE_BG);
                 painter.galley(r.min + vec2(5.0, 3.0), g, MEASURE_TEXT);
             }
-            Overlay::Path { path, role, dashed: d } => draw_path_overlay(painter, xf, &path, overlay_color(role), d),
+            Overlay::Path { path, role, dashed: d } => draw_path_overlay(painter, xf, &path, overlay_color(role, &tok), d),
             Overlay::ContentGhost(id) => {
                 if let Some(doc) = &doc {
                     draw_content_ghost(painter, xf, doc, &layout, id);
@@ -91,12 +89,12 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
             Overlay::PageHandles(r) => {
                 // The Page tool's selected page: outline and eight handles, as InDesign draws them.
                 let r = xf.rect(r);
-                let col = Color32::from_rgb(79, 153, 255);
+                let col = tok.overlay.stroke;
                 painter.rect_stroke(r, 0.0, Stroke::new(1.0, col), StrokeKind::Middle);
                 for i in (0..9).filter(|i| *i != 4) {
                     let c = pos2(r.min.x + r.width() * (i % 3) as f32 / 2.0, r.min.y + r.height() * (i / 3) as f32 / 2.0);
                     let h = Rect::from_center_size(c, vec2(7.0, 7.0));
-                    painter.rect_filled(h, 0.0, Color32::WHITE);
+                    painter.rect_filled(h, 0.0, tok.overlay.handle_fill);
                     painter.rect_stroke(h, 0.0, Stroke::new(1.0, col), StrokeKind::Inside);
                 }
             }
@@ -221,7 +219,7 @@ fn draw_liquid_pins(painter: &egui::Painter, o: Rect, page: Rect, pins: [bool; 4
     // Padlocks: the width lock right of the centre, the height lock above it.
     for (at, locked) in [(c + vec2(lo, 0.0), !resize[0]), (c + vec2(0.0, -lo), !resize[1])] {
         let body = Rect::from_center_size(at + vec2(0.0, 2.0), vec2(8.0, 6.0));
-        painter.rect_filled(body.expand(1.0), 1.0, Color32::WHITE);
+        painter.rect_filled(body.expand(1.0), 1.0, crate::theme::Tokens::get(painter.ctx()).overlay.handle_fill);
         painter.rect_filled(body, 1.0, col);
         // The shackle: over the body when locked, swung open when not.
         let base = if locked { body.center().x } else { body.center().x + 3.0 };

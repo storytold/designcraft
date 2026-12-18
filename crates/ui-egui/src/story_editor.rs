@@ -26,8 +26,6 @@ const STYLE_BAR_WIDTH: f32 = 6.0;
 const RULER_WIDTH: f32 = 34.0;
 /// Least distance between two of the depth ruler's labels, in screen points.
 const RULER_LABEL_GAP: f32 = 10.0;
-/// Color of the overset line and label.
-const OVERSET_RED: egui::Color32 = egui::Color32::from_rgb(230, 40, 40);
 /// Size of a style name in the column, and its row's height, in screen points.
 const LABEL_SIZE: f32 = 11.0;
 const LABEL_HEIGHT: f32 = 14.0;
@@ -432,7 +430,7 @@ fn paragraph_start_offsets(rows: impl Iterator<Item = (f32, bool)>) -> Vec<f32> 
 
 mod framework {
     use super::{
-        Changes, LABEL_HEIGHT, LABEL_SIZE, OVERSET_RED, RULER_WIDTH, STYLE_BAR_WIDTH, Snapshot, TEXT_ROWS, char_offsets, minimal_edit, paint_ruler,
+        Changes, LABEL_HEIGHT, LABEL_SIZE, RULER_WIDTH, STYLE_BAR_WIDTH, Snapshot, TEXT_ROWS, char_offsets, minimal_edit, paint_ruler,
         paragraph_start_offsets, start_rows, style_column_width,
     };
     use crate::DesignApp;
@@ -664,7 +662,7 @@ mod framework {
             // The overset line: across the text, and the ruler when it shows, above the first character that doesn't fit.
             if let Some(y) = overset_y {
                 let x0 = g.ruler.map_or(g.text.min.x, |ruler| ruler.min.x);
-                painter.line_segment([pos2(x0, y), pos2(g.text.max.x, y)], Stroke::new(1.5, OVERSET_RED));
+                painter.line_segment([pos2(x0, y), pos2(g.text.max.x, y)], Stroke::new(1.5, t.bad));
             }
         }
 
@@ -1250,7 +1248,7 @@ mod framework_tests {
         fn count(shape: &egui::epaint::Shape) -> usize {
             match shape {
                 egui::epaint::Shape::Vec(shapes) => shapes.iter().map(count).sum(),
-                egui::epaint::Shape::LineSegment { stroke, .. } if stroke.color == super::OVERSET_RED => 1,
+                egui::epaint::Shape::LineSegment { stroke, .. } if stroke.color == crate::theme::default_tokens().bad => 1,
                 _ => 0,
             }
         }

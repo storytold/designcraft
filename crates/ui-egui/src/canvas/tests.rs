@@ -208,7 +208,7 @@ fn canvas_frame_shapes(app: &mut DesignApp, ctx: &egui::Context) -> Vec<egui::ep
 /// The spine-coloured vertical hairlines at screen x `x` that run the full height of `page`
 /// (the spine of one spread shares its x with the pages of the spreads above and below it).
 fn vertical_lines_at(shapes: &[egui::epaint::ClippedShape], x: f32, page: Rect) -> usize {
-    let spine = page_decor::PAGE_EDGE;
+    let spine = crate::theme::default_tokens().page_edge;
     shapes
         .iter()
         .filter(|c| match &c.shape {
@@ -282,8 +282,10 @@ fn the_spine_line_remains_visible_in_preview_modes() {
         app.ui.guides = true;
         app.ui.screen_mode = mode;
         let shapes = canvas_shapes(&mut app);
-        let spine_lines =
-            shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == page_decor::PAGE_EDGE)).count();
+        let spine_lines = shapes
+            .iter()
+            .filter(|c| matches!(&c.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == crate::theme::default_tokens().page_edge))
+            .count();
         assert_eq!(spine_lines, 1, "mode={mode:?}");
     }
 }
@@ -4745,7 +4747,7 @@ fn plain_highlights(h: &Harness<'_, crate::test_window::Window>) -> Vec<Rect> {
     h.output()
         .shapes
         .iter()
-        .filter(|c| matches!(&c.shape, egui::Shape::Path(p) if p.fill == super::text_overlay::PLAIN_HIGHLIGHT))
+        .filter(|c| matches!(&c.shape, egui::Shape::Path(p) if p.fill == crate::theme::default_tokens().text_selection))
         .map(|c| c.clip_rect)
         .collect()
 }
@@ -4895,8 +4897,11 @@ fn soft_wrapped_line_gets_no_stray_highlight_when_next_line_is_selected() {
         draw_text_selection(&app, ui.painter(), &xf, &st.doc, &layout, ts, None);
     });
     output.textures_delta.clear();
-    let plain: Vec<_> =
-        output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.fill == super::text_overlay::PLAIN_HIGHLIGHT)).collect();
+    let plain: Vec<_> = output
+        .shapes
+        .iter()
+        .filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.fill == crate::theme::default_tokens().text_selection))
+        .collect();
     assert_eq!(plain.len(), 1, "only the selected second line must be highlighted, not the soft-wrapped line above it");
 
     // Path text: short enough that "world" oversets (`last_in_para == false`); selecting only the

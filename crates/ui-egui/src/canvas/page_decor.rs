@@ -11,10 +11,6 @@ pub(super) fn dashed(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke, 
     painter.extend(egui::Shape::dashed_line(&[a, b], stroke, dash, gap));
 }
 
-/// The hairline around each spread and at its spine, where its pages meet: one dark grey on any
-/// paper colour and in either theme, so the binding edge reads like the spread's own edge.
-pub(super) const PAGE_EDGE: Color32 = Color32::from_rgb(0x4a, 0x4a, 0x4a);
-
 /// The most baseline grid lines drawn on a page: one per point of the tallest page (216 in).
 pub(super) const MAX_BASELINES: usize = 216 * 72;
 
@@ -96,12 +92,15 @@ fn draw_bleed_and_slug(painter: &egui::Painter, xf: &Xf, doc: &Document, slot: &
 }
 
 /// The spine: a hairline at each edge where two pages of a spread meet
-/// ([`designcraft_doc::Spread::page_seams`]), in the spread edge's colour ([`PAGE_EDGE`]). Screen
+/// ([`designcraft_doc::Spread::page_seams`]), in the spread edge's colour (`Tokens::page_edge`: one dark edge on any paper colour, so the binding edge reads like the spread's own edge). Screen
 /// only; the paper is one rectangle and exports never show a seam.
 pub(super) fn draw_spine(painter: &egui::Painter, xf: &Xf, slot: &SpreadSlot, sp: &designcraft_doc::Spread) {
     let pt = |p: Point| xf.to_screen(slot.xf * p);
     for (x, y0, y1) in sp.page_seams() {
-        painter.line_segment([pt(Point::new(x, y0)), pt(Point::new(x, y1))], Stroke::new(hair(painter), PAGE_EDGE));
+        painter.line_segment(
+            [pt(Point::new(x, y0)), pt(Point::new(x, y1))],
+            Stroke::new(hair(painter), crate::theme::Tokens::get(painter.ctx()).page_edge),
+        );
     }
 }
 
@@ -214,7 +213,7 @@ fn draw_guide(cx: &GuideCtx, pr: DRect, g: &designcraft_doc::Guide, selected: bo
         return;
     }
     let stroke = if selected {
-        let color = g.layer.and_then(|l| doc.layer(l)).map_or(Color32::from_rgb(79, 153, 255), |l| c32(l.color));
+        let color = g.layer.and_then(|l| doc.layer(l)).map_or(crate::theme::Tokens::get(painter.ctx()).overlay.guide_selected, |l| c32(l.color));
         Stroke::new(2.0, color)
     } else {
         Stroke::new(hair(painter), Color32::from_rgb(74, 227, 255))
