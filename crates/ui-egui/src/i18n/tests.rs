@@ -15,6 +15,7 @@ const LANGUAGE_TABLES: &[(&str, &[(&str, &str)])] = &[
     ("pl", pl::TABLE),
     ("pt-br", pt_br::TABLE),
     ("ru", ru::TABLE),
+    ("sk", sk::TABLE),
     ("sv", sv::TABLE),
     ("uk", uk::TABLE),
 ];
@@ -28,6 +29,7 @@ const CONTEXT_TABLES: &[(&str, &[(&str, &str, &str)])] = &[
     ("ja", ja::CONTEXT),
     ("pl", pl::CONTEXT),
     ("ru", ru::CONTEXT),
+    ("sk", sk::CONTEXT),
     ("sv", sv::CONTEXT),
     ("uk", uk::CONTEXT),
 ];
@@ -708,4 +710,11 @@ fn czech_counts_use_the_plural_form_for_the_number() {
 fn japanese_names_decimal_inches_as_indesign_does() {
     // InDesign's Japanese unit lists (Preferences › Units & Increments) read デシマルインチ.
     assert_eq!(tr("ja", designcraft_geom::units::Unit::InchesDecimal.label()), "デシマルインチ");
+}
+
+#[test]
+fn slovak_page_counts() {
+    for (n, expected) in [(0, "0 strán"), (1, "1 strana"), (2, "2 strany"), (4, "4 strany"), (5, "5 strán"), (21, "21 strán")] {
+        assert_eq!(count_label("sk", "pages", n), expected);
+    }
 }
