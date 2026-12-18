@@ -5174,6 +5174,16 @@ fn switching_documents_keeps_both_panes_on_the_spread_they_showed() {
     assert!(app.session.layout().slots[1].bounds.y0 > base_y0, "the refresh pushed spread 1 down");
     assert_eq!(rel(&app, uid), before, "the pane's view stays on spread 1");
     assert_eq!(rel(&app, other_key), before_other, "the other pane's view stays on spread 1 too");
+
+    // Ending a New Document preview refreshes the returning document's pasteboards and shifts both panes too.
+    app.run("frame.create", json!({"spread": 0, "rect": [100, 1400, 300, 1800], "content": "text"})).unwrap();
+    let mid_y0 = app.session.layout().slots[1].bounds.y0;
+    let (mid_rel, mid_other) = (rel(&app, uid), rel(&app, other_key));
+    app.session.preview_new_document(&json!({})).unwrap();
+    crate::new_document::end_preview(&mut app);
+    assert!(app.session.layout().slots[1].bounds.y0 > mid_y0, "ending preview pushed spread 1 further down");
+    assert_eq!(rel(&app, uid), mid_rel, "the pane's view stays on spread 1 after ending preview");
+    assert_eq!(rel(&app, other_key), mid_other, "the other pane's view stays on spread 1 after ending preview");
 }
 
 /// Liquid vertical spread guides across an enlarged pasteboard at high zoom emit only dashes in

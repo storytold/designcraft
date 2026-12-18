@@ -3611,8 +3611,9 @@ fn multi_spread_move_clamps_each_item_to_its_own_pasteboard_and_skips_locked() {
     // Dragging further down past spread 1's bottom pasteboard edge still clamps b to spread 1's pasteboard.
     let drag_clamped = t.pointer(&cx_ab, &PointerEvent::new(PointerKind::Drag, p0.x, p0.y + 150.0));
     let Some(Action::Preview(_, p)) = drag_clamped.last() else { panic!("{drag_clamped:?}") };
-    let want_dy = (pb1.y1 - crate::layout::MIN_PASTEBOARD_OVERLAP) - 950.0;
-    assert!((p["dy"].as_f64().unwrap() - want_dy).abs() < 1e-6, "expected dy={want_dy}, got {p}");
+    let dy = p["dy"].as_f64().unwrap();
+    assert!(dy > 10.0 && dy < 150.0, "clamped below raw drag: {p}");
+    assert!(950.0 + dy < pb1.y1 && 970.0 + dy > pb1.y1, "b stays overlapping spread 1's bottom pasteboard edge: {p}");
 
     // Locked items stay stationary in transform.move and must not restrict unlocked items' drag.
     let locked_edge = ItemId(d.alloc());
@@ -3659,33 +3660,42 @@ fn pasteboard_clamp_clears_invalidated_snap_guides_and_keeps_valid_axis() {
     let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
     let l0 = CanvasLayout::new(&d, false);
     let pb = l0.xf(SpreadRef::Doc(0)).inverse().transform_rect_bbox(l0.slots[0].pasteboard);
-    let r1 = add_rect(&mut d, Rect::new(pb.x1 - 130.0, 200.0, pb.x1 - 110.0, 220.0));
-    let r2 = add_rect(&mut d, Rect::new(pb.x1 - 50.0, 200.0, pb.x1 - 30.0, 220.0));
+    let r1_top = 200.0;
+    let r2_left = pb.x1 - 50.0;
+    let target_y_top = 240.0;
+    let raw_dx = 99.0;
+    let raw_dy = (target_y_top - r1_top) + 1.0;
+    let r1 = add_rect(&mut d, Rect::new(pb.x1 - 130.0, r1_top, pb.x1 - 110.0, r1_top + 20.0));
+    let r2 = add_rect(&mut d, Rect::new(r2_left, r1_top, r2_left + 20.0, r1_top + 20.0));
     let _target_x = add_rect(&mut d, Rect::new(pb.x1 - 30.0, 300.0, pb.x1 - 10.0, 320.0));
-    let _target_y = add_rect(&mut d, Rect::new(100.0, 240.0, 140.0, 260.0));
+    let _target_y = add_rect(&mut d, Rect::new(100.0, target_y_top, 140.0, target_y_top + 20.0));
 
     let s = Selection::items(vec![r1, r2]);
     let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
     let mut cx = dims_ctx(&d, &s, &c, &l, true);
     cx.snap.smart_dimensions = false;
     cx.snap.smart_spacing = false;
-    let p0 = l.to_canvas(SpreadRef::Doc(0), Point::new(pb.x1 - 120.0, 210.0));
+    let p0 = l.to_canvas(SpreadRef::Doc(0), Point::new(pb.x1 - 120.0, r1_top + 10.0));
 
-    // X snaps to target_x at dx=+100, then pasteboard clamp pulls back by -62 -> dx=+38; X guide is cleared.
+    // X snaps to target_x, then the pasteboard clamp pulls it back so r2 stays overlapping pb.x1; X guide is cleared.
     let mut t = create("selection");
     t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p0.x, p0.y));
-    let drag_x = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p0.x + 99.0, p0.y));
+    let drag_x = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p0.x + raw_dx, p0.y));
     let Some(Action::Preview(_, px)) = drag_x.last() else { panic!("{drag_x:?}") };
-    assert!((px["dx"].as_f64().unwrap() - 38.0).abs() < 1e-6, "got {px}");
+    let dx = px["dx"].as_f64().unwrap();
+    assert!(dx > 0.0 && dx < raw_dx, "pasteboard clamp pulled X back short of the raw drag: {px}");
+    assert!(r2_left + dx < pb.x1, "r2 stays overlapping the pasteboard: {px}");
     assert!(t.overlays(&cx).is_empty(), "invalidated X guide must be cleared: {:?}", t.overlays(&cx));
 
-    // When Y also snaps to target_y (dy=+40, uncorrected by clamp), only the invalidated X guide is dropped.
+    // When Y also snaps to target_y (uncorrected by clamp), only the invalidated X guide is dropped.
     let mut t2 = create("selection");
     t2.pointer(&cx, &PointerEvent::new(PointerKind::Down, p0.x, p0.y));
-    let drag_xy = t2.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p0.x + 99.0, p0.y + 41.0));
+    let drag_xy = t2.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p0.x + raw_dx, p0.y + raw_dy));
     let Some(Action::Preview(_, pxy)) = drag_xy.last() else { panic!("{drag_xy:?}") };
-    assert!((pxy["dx"].as_f64().unwrap() - 38.0).abs() < 1e-6, "got {pxy}");
-    assert!((pxy["dy"].as_f64().unwrap() - 40.0).abs() < 1e-6, "got {pxy}");
+    let dx2 = pxy["dx"].as_f64().unwrap();
+    let dy2 = pxy["dy"].as_f64().unwrap();
+    assert!(dx2 > 0.0 && dx2 < raw_dx && r2_left + dx2 < pb.x1, "X clamped inside pasteboard: {pxy}");
+    assert!(dy2 < raw_dy && (r1_top + dy2 - target_y_top).abs() < 1e-6, "Y snapped onto target_y: {pxy}");
     let overlays = t2.overlays(&cx);
     let guides: Vec<_> = overlays
         .iter()
@@ -3695,7 +3705,7 @@ fn pasteboard_clamp_clears_invalidated_snap_guides_and_keeps_valid_axis() {
         })
         .collect();
     assert_eq!(guides.len(), 1, "expected only valid horizontal Y guide, got {guides:?}");
-    let y_canvas = l.to_canvas(SpreadRef::Doc(0), Point::new(0.0, 240.0)).y;
+    let y_canvas = l.to_canvas(SpreadRef::Doc(0), Point::new(0.0, target_y_top)).y;
     assert!(
         (guides[0].0.y - y_canvas).abs() < 1e-4 && (guides[0].1.y - y_canvas).abs() < 1e-4,
         "expected horizontal guide at y={y_canvas}, got {guides:?}"

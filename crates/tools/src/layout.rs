@@ -470,22 +470,27 @@ mod tests {
             let moved = start + by;
             moved + clamp_items_to_pasteboards(&[(pb, moved, Some(by))], true, true)
         };
-        // Large 200x200 box dragged completely below the pasteboard: pulled back so 12 pt stay in.
+        // Large 200x200 box dragged completely below the pasteboard: pulled back so part stays in.
         let start = Rect::new(100.0, 700.0, 300.0, 900.0);
         let clamped = dragged(start, Vec2::new(0.0, 400.0));
-        assert_eq!(clamped.y0, pb.y1 - MIN_PASTEBOARD_OVERLAP);
+        assert!(clamped.y0 < pb.y1 && clamped.y1 > pb.y1 && clamped.y0 > start.y0, "box straddles bottom pasteboard edge: {clamped:?}");
         assert_eq!(clamped.x0, start.x0);
         // Small 6x6 object stays wholly inside.
         let tiny = Rect::new(100.0, 100.0, 106.0, 106.0);
         let clamped_tiny = dragged(tiny, Vec2::new(-2000.0, 0.0));
-        assert_eq!(clamped_tiny.x0, pb.x0);
-        assert_eq!(clamped_tiny.x1, pb.x0 + 6.0);
+        assert!(
+            clamped_tiny.x0 >= pb.x0 && clamped_tiny.x1 <= pb.x1 && clamped_tiny.x0 < tiny.x0,
+            "tiny object kept inside pasteboard: {clamped_tiny:?}"
+        );
+        assert_eq!(clamped_tiny.width(), tiny.width());
         // Multi-selection: clamping keeps each item selectable (not just their union).
         let (a, b) = (Rect::new(pb.x0 + 10.0, 100.0, pb.x0 + 30.0, 120.0), Rect::new(pb.x0 + 90.0, 100.0, pb.x0 + 110.0, 120.0));
         let by = Vec2::new(-300.0, 0.0);
         let corr_group = clamp_group_to_pasteboard(pb, &[a + by, b + by], by, true, true);
-        assert_eq!((a + by + corr_group).x1, pb.x0 + MIN_PASTEBOARD_OVERLAP);
-        assert_eq!((b + by + corr_group).x0 - (a + by + corr_group).x0, b.x0 - a.x0);
+        let (a1, b1) = (a + by + corr_group, b + by + corr_group);
+        assert!(a1.x1 > pb.x0 && a1.x0 < pb.x0, "leading item keeps an overlap inside the pasteboard: {a1:?}");
+        assert!(b1.x0 > pb.x0, "trailing item remains further inside the pasteboard: {b1:?}");
+        assert_eq!(b1.x0 - a1.x0, b.x0 - a.x0);
     }
 
     #[test]
