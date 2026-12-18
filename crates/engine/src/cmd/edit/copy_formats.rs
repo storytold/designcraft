@@ -5,6 +5,7 @@
 //! the table on it as craft-objects ([`copied_table`]).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use designcraft_compose::Cache;
 use designcraft_doc::{Document, SpreadRef, StoryId, Table};
@@ -51,19 +52,23 @@ impl CopiedObjects {
     }
 
     /// Every flavour. Rendering takes a while for many objects or large ones. A flavour whose
-    /// making fails (also by a panic) is left out; the others still go.
-    pub fn formats(&self) -> ClipboardFormats {
+    /// making fails (also by a panic) is left out; the others still go. Once `stop` is set, the
+    /// flavours not yet made are left out too.
+    pub fn formats(&self, stop: &AtomicBool) -> ClipboardFormats {
         // Compositions made here stay here: the session's cache is only read.
         let cache = Cache::over(self.cache.clone());
         let doc = &self.clip.doc;
+        let unless_stopped = |flavour: &str, make: &dyn Fn() -> Option<Vec<u8>>| {
+            if stop.load(Ordering::Relaxed) { None } else { guarded(flavour, make) }
+        };
         ClipboardFormats {
-            objects: guarded("craft-objects", || {
+            objects: unless_stopped("craft-objects", &|| {
                 craft_objects::bundle::encode(&objects::to_objects(&self.clip, &cache), &craft_objects::Limits::DEFAULT)
                     .map_err(|e| log::warn!("the copied objects' craft-objects flavour: {e}"))
                     .ok()
             }),
-            pdf: guarded("PDF", || pdf(doc, &cache)),
-            png: guarded("PNG", || png(doc, &cache)),
+            pdf: unless_stopped("PDF", &|| pdf(doc, &cache)),
+            png: unless_stopped("PNG", &|| png(doc, &cache)),
             ..ClipboardFormats::unrendered(&self.clip)
         }
     }
@@ -108,7 +113,7 @@ impl CopiedTable {
 
 impl ClipboardFormats {
     /// The flavours made without composing or rendering: DesignCraft's own and the text. Quick
-    /// enough for the UI thread, so a copy whose worker was lost still writes the copy it is.
+    /// enough for the UI thread, so Copy writes them at once and the rendered ones follow.
     pub fn unrendered(clip: &ClipSnapshot) -> Self {
         ClipboardFormats {
             private: guarded("DesignCraft's own flavour", || crate::clipboard::encode_private(clip)),
@@ -253,7 +258,7 @@ mod tests {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
         let id = black_square(&mut s, json!([100, 150, 140, 210]));
-        let pdf = copy(&mut s, &id).formats().pdf.expect("a PDF");
+        let pdf = copy(&mut s, &id).formats(&AtomicBool::default()).pdf.expect("a PDF");
         let doc = hayro_syntax::Pdf::new(pdf).expect("a valid PDF");
         let pages = doc.pages();
         assert_eq!(pages.len(), 1);
@@ -272,7 +277,7 @@ mod tests {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
         let id = s.execute("frame.create", &json!({"rect": [72, 72, 272, 132], "content": "text", "text": "Hello"})).unwrap()["id"].clone();
-        let formats = copy(&mut s, &id).formats();
+        let formats = copy(&mut s, &id).formats(&AtomicBool::default());
         assert_eq!(formats.text.as_deref(), Some("Hello"));
         let doc = hayro_syntax::Pdf::new(formats.pdf.expect("a PDF")).expect("a valid PDF");
         let pages = doc.pages();
@@ -311,7 +316,7 @@ mod tests {
             .clone();
         s.execute("selection.set", &json!({"ids": [id, text]})).unwrap();
         s.execute("edit.copy", &json!({})).unwrap();
-        let img = png_pixels(&copied_objects(&s).unwrap().formats().png.expect("a PNG"));
+        let img = png_pixels(&copied_objects(&s).unwrap().formats(&AtomicBool::default()).png.expect("a PNG"));
         let side = (36.0 * PNG_SCALE).round() as u32;
         assert_eq!((img.width(), img.height()), (side, (100.0 * PNG_SCALE).round() as u32));
         let px = img.get_pixel(side / 2, side / 2);

@@ -1606,7 +1606,7 @@ fn objects_copied_here_still_paste_as_objects_until_another_image_is_copied() {
     assert_eq!(pasted_image(&app), None, "the copied text frame");
     assert_ne!(app.session.doc().unwrap().selection.items.first().map(|i| i.0), id.as_u64());
     app.finish_copy();
-    assert_eq!(clip.borrow().written.len(), 1);
+    assert_eq!(clip.borrow().written.len(), 2, "the copy at once, then its rendered formats");
     crate::menus::activate(&mut app, "edit.paste", &Value::Null);
     assert_eq!(pasted_image(&app), None, "the copied text frame again, not its PDF");
     // An image copied in another application since then pastes.
@@ -1711,7 +1711,8 @@ fn copying_objects_writes_pdf_and_png_and_the_paste_keys_paste_the_objects_back(
     h.state_mut().finish_copy();
     {
         let c = clip.borrow();
-        let [formats] = c.written.as_slice() else { panic!("one write: {}", c.written.len()) };
+        let [at_once, formats] = c.written.as_slice() else { panic!("the copy at once, then its rendered formats: {}", c.written.len()) };
+        assert!(at_once.private.is_some() && at_once.pdf.is_none(), "DesignCraft's own flavour first, unrendered");
         assert!(formats.pdf.as_ref().is_some_and(|pdf| pdf.starts_with(b"%PDF")), "a PDF");
         assert!(formats.png.as_ref().is_some_and(|png| png.starts_with(b"\x89PNG")), "a PNG");
         assert_eq!(formats.text, None, "a rectangle has no text");

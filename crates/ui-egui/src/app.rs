@@ -10,7 +10,7 @@ use super::{
     updates_ui,
 };
 
-mod clipboard;
+pub(crate) mod clipboard;
 mod commands;
 mod control;
 pub(crate) mod file_dialogs;
@@ -183,6 +183,7 @@ impl DesignApp {
             recovery_writing: false,
             egui_ctx: None,
             in_control: false,
+            #[cfg(not(target_arch = "wasm32"))]
             copying: None,
             #[cfg(target_arch = "wasm32")]
             object_clip_text: None,

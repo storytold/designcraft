@@ -1,6 +1,9 @@
-use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
-use designcraft_doc::Story;
 use designcraft_engine::clipboard::{ClipSnapshot, OBJECTS_MIME, OwnCopy, PRIVATE_MIME};
 use designcraft_engine::cmd::ClipboardFormats;
 
@@ -17,6 +20,22 @@ pub(super) enum Pasted {
     /// The clipboard holds another app's copy that nothing here can paste: Paste doesn't fall back
     /// on a copy made here before it ([`DesignApp::nothing_to_paste`]).
     Nothing,
+}
+
+/// A copy's rendered clipboard formats, being made on a worker thread. Dropping it (a later copy
+/// replaces it) stops the rendering.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct Copying {
+    made: std::sync::mpsc::Receiver<ClipboardFormats>,
+    own: OwnCopy,
+    stop: Arc<AtomicBool>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Copying {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 /// The object flavours Paste reads, best first.
@@ -140,14 +159,9 @@ impl DesignApp {
     }
 
     /// The objects copied last in this process become the session's clipboard while the system
-    /// clipboard still holds their copy (nothing was copied since, here or in another app), or
-    /// while their formats are still being made.
+    /// clipboard still holds their copy: nothing was copied since, here or in another app.
     fn take_own_copy(&mut self) -> bool {
-        let own = match &self.copying {
-            Some((_, own)) => Some(own.clone()),
-            None => self.services.clipboard_own.as_mut().and_then(|own| own()),
-        };
-        let Some(OwnCopy::Objects(snapshot)) = own else { return false };
+        let Some(OwnCopy::Objects(snapshot)) = self.services.clipboard_own.as_mut().and_then(|own| own()) else { return false };
         self.session.clipboard = Some(ClipSnapshot::clone(&snapshot));
         self.session.text_clipboard = None;
         true
@@ -158,12 +172,12 @@ impl DesignApp {
     /// objects the copy adds for other apps (a table's).
     fn own_text_copy(&mut self) -> bool {
         let Some(slice) = self.session.text_clipboard.as_ref().map(|(slice, _, _)| slice.clone()) else { return false };
-        self.clipboard_holds_text(&slice)
+        self.clipboard_holds(&OwnCopy::Text(slice))
     }
 
-    /// Whether the system clipboard still holds the text copy of `slice` made in this process.
-    fn clipboard_holds_text(&mut self, slice: &Arc<Story>) -> bool {
-        matches!(self.services.clipboard_own.as_mut().and_then(|own| own()), Some(OwnCopy::Text(held)) if Arc::ptr_eq(&held, slice))
+    /// Whether the system clipboard still holds the copy `own` made in this process.
+    fn clipboard_holds(&mut self, own: &OwnCopy) -> bool {
+        self.services.clipboard_own.as_mut().and_then(|held| held()).is_some_and(|held| held.is(own))
     }
 
     /// The first object flavour on the clipboard that `take` makes something of, read within
@@ -235,16 +249,20 @@ impl DesignApp {
     }
 
     /// Put what `edit.copy` or `edit.cut` copied (`copied`, the command's result) on the system
-    /// clipboard: copied text at once; copied objects in every flavour, made on a worker thread
-    /// and written with the copy's snapshot when they arrive ([`Self::poll_copy`]). A text copy of
-    /// exactly one table is written again with the table as objects once the worker has made them,
-    /// while the clipboard still holds its text.
+    /// clipboard at once: copied text, or copied objects with their snapshot in the flavours made
+    /// without rendering (DesignCraft's own and the text). The rendered flavours (craft-objects,
+    /// PDF, PNG) are made on a worker thread and written over that write when they arrive
+    /// ([`Self::poll_copy`]), while the clipboard still holds it. A text copy of exactly one table
+    /// is written again the same way with the table as objects.
     pub(super) fn copy_to_system_clipboard(&mut self, copied: &Value) {
         if self.services.clipboard_write.is_none() {
             return;
         }
-        // A copy still being made is replaced by this one.
-        self.copying = None;
+        // A copy still being made is replaced by this one, and its rendering stops.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.copying = None;
+        }
         #[cfg(target_arch = "wasm32")]
         {
             self.object_clip_text = None;
@@ -258,7 +276,7 @@ impl DesignApp {
                 && let Some(table) = designcraft_engine::cmd::copied_table(&self.session)
             {
                 // Without a thread the table stays text: rendering it would hold up the UI.
-                self.copy_on_worker(move || table.formats(), own);
+                self.copy_on_worker(move |_| table.formats(), own);
             }
             return;
         }
@@ -274,23 +292,31 @@ impl DesignApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let snapshot = objects.snapshot();
-            if !self.copy_on_worker(move || objects.formats(), OwnCopy::Objects(snapshot.clone()))
+            let own = OwnCopy::Objects(snapshot.clone());
+            self.write_clipboard(ClipboardFormats::unrendered(&snapshot), Some(own.clone()));
+            if !self.copy_on_worker(move |stop| objects.formats(stop), own.clone())
                 && let Some(objects) = designcraft_engine::cmd::copied_objects(&self.session)
             {
-                self.write_clipboard(objects.formats(), Some(OwnCopy::Objects(snapshot)));
+                self.write_clipboard(objects.formats(&AtomicBool::default()), Some(own));
             }
         }
     }
 
     /// Make a copy's formats on a worker thread; they are written with `own` when they arrive
-    /// ([`Self::poll_copy`]). `false` when no thread could be started.
+    /// ([`Self::poll_copy`]). `make` stops early once its flag is set: a later copy replaced this
+    /// one. `false` when no thread could be started.
     #[cfg(not(target_arch = "wasm32"))]
-    fn copy_on_worker(&mut self, make: impl FnOnce() -> ClipboardFormats + Send + 'static, own: OwnCopy) -> bool {
+    fn copy_on_worker(&mut self, make: impl FnOnce(&AtomicBool) -> ClipboardFormats + Send + 'static, own: OwnCopy) -> bool {
         let (send, made) = std::sync::mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
         let wake = self.egui_ctx.clone();
         let spawned = std::thread::Builder::new().name("designcraft-copy".into()).spawn(move || {
-            let formats = make();
-            // A later copy may have replaced this one: nobody to tell then.
+            let formats = make(&stopped);
+            // A later copy replaced this one: nobody to tell.
+            if stopped.load(Ordering::Relaxed) {
+                return;
+            }
             let _ = send.send(formats);
             if let Some(ctx) = wake {
                 ctx.request_repaint();
@@ -298,7 +324,7 @@ impl DesignApp {
         });
         match spawned {
             Ok(_) => {
-                self.copying = Some((made, own));
+                self.copying = Some(Copying { made, own, stop });
                 true
             }
             Err(e) => {
@@ -308,52 +334,39 @@ impl DesignApp {
         }
     }
 
-    /// Write a copy's formats to the system clipboard once the worker has made them.
+    /// Write a copy's formats once the worker has made them.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll_copy(&mut self) {
-        let Some((made, _)) = &self.copying else { return };
-        match made.try_recv() {
+        let Some(copying) = &self.copying else { return };
+        match copying.made.try_recv() {
             Ok(formats) => {
-                if let Some((_, own)) = self.copying.take() {
-                    self.write_made(formats, own);
-                }
+                let own = copying.own.clone();
+                self.copying = None;
+                self.write_made(formats, own);
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            // The worker was lost: an object copy still replaces the clipboard's, in the flavours
-            // made here. A table's text is on the clipboard already.
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                if let Some((_, OwnCopy::Objects(snapshot))) = self.copying.take() {
-                    self.write_clipboard(ClipboardFormats::unrendered(&snapshot), Some(OwnCopy::Objects(snapshot)));
-                }
-            }
+            // The worker was lost: the clipboard keeps what Copy wrote at once.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.copying = None,
         }
     }
 
-    /// Wait for the copied objects' formats and write them (tests).
+    /// Wait for the copy's formats and write them (tests).
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) fn finish_copy(&mut self) {
-        if let Some((made, own)) = self.copying.take() {
-            match (made.recv(), own) {
-                (Ok(formats), own) => self.write_made(formats, own),
-                (Err(_), OwnCopy::Objects(snapshot)) => {
-                    self.write_clipboard(ClipboardFormats::unrendered(&snapshot), Some(OwnCopy::Objects(snapshot)))
-                }
-                (Err(_), OwnCopy::Text(_)) => {}
-            }
+        if let Some(copying) = self.copying.take()
+            && let Ok(formats) = copying.made.recv()
+        {
+            self.write_made(formats, copying.own.clone());
         }
     }
 
-    /// Write the formats a worker made for the copy `own`. A text copy's text went to the
-    /// clipboard before them: they replace it only while the clipboard still holds that write, so a
-    /// copy made since, here or in another app, stays.
+    /// Write the formats a worker made for the copy `own` over what Copy wrote at once, while the
+    /// clipboard still holds that write, so a copy made since, here or in another app, stays.
     #[cfg(not(target_arch = "wasm32"))]
     fn write_made(&mut self, formats: ClipboardFormats, own: OwnCopy) {
-        if let OwnCopy::Text(slice) = &own
-            && !self.clipboard_holds_text(slice)
-        {
-            return;
+        if self.clipboard_holds(&own) {
+            self.write_clipboard(formats, Some(own));
         }
-        self.write_clipboard(formats, Some(own));
     }
 
     fn write_clipboard(&mut self, formats: ClipboardFormats, own: Option<OwnCopy>) {
@@ -527,23 +540,50 @@ mod tests {
         app.session.execute("edit.pasteInto", &json!({"id": ids[1]})).unwrap();
     }
 
-    #[test]
-    fn a_lost_copy_worker_still_writes_the_new_copy() {
-        let (mut app, clip, ids, _) = copied();
-        // Copy B: the text frame alone, its worker lost before it sent anything.
-        app.session.execute("selection.set", &json!({"ids": [ids[0]]})).unwrap();
-        app.session.execute("edit.copy", &json!({})).unwrap();
-        let b = designcraft_engine::cmd::copied_objects(&app.session).unwrap().snapshot();
-        let (send, made) = std::sync::mpsc::channel();
-        drop(send);
-        app.copying = Some((made, super::OwnCopy::Objects(b.clone())));
-        app.poll_copy();
+    /// The items in the clipboard's DesignCraft flavour.
+    fn private_items(clip: &FakeClipboard) -> usize {
         let c = clip.borrow();
-        assert!(c.own.as_ref().is_some_and(|own| own.is(&super::OwnCopy::Objects(b.clone()))), "the clipboard holds copy B");
-        let private = designcraft_engine::clipboard::decode_private(c.private.as_deref().unwrap()).unwrap();
-        assert_eq!(private.doc.spreads[0].items.len(), 1, "B's own flavour");
-        assert_eq!(c.text.as_deref(), Some("Copied words"));
-        assert!(c.written.last().is_some_and(|w| w.pdf.is_none() && w.png.is_none()), "nothing rendered");
+        designcraft_engine::clipboard::decode_private(c.private.as_deref().expect("DesignCraft's own flavour")).unwrap().doc.spreads[0].items.len()
+    }
+
+    #[test]
+    fn a_cut_is_on_the_clipboard_before_its_rendering_is_done_and_stays_after_quitting() {
+        let (mut app, clip, ids, _) = copied();
+        app.session.execute("selection.set", &json!({"ids": [ids[0]]})).unwrap();
+        app.run("edit.cut", json!({})).unwrap();
+        assert_eq!(private_items(&clip), 1, "the cut frame, not the copy before it");
+        assert_eq!(clip.borrow().text.as_deref(), Some("Copied words"));
+        // Quit while the rendered formats are still being made.
+        drop(app);
+        assert_eq!(private_items(&clip), 1, "the cut frame stays on the clipboard");
+    }
+
+    #[test]
+    fn a_copy_made_elsewhere_while_ours_renders_is_kept_and_pasted() {
+        let (mut app, clip, ids, _) = copied();
+        app.session.execute("selection.set", &json!({"ids": [ids[1]]})).unwrap();
+        app.run("edit.copy", json!({})).unwrap();
+        crate::test_clipboard::copy_elsewhere(&clip, Some("Elsewhere"), None);
+        app.run("edit.paste", json!({})).unwrap();
+        let doc = &app.session.active().unwrap().doc;
+        assert!(doc.stories.values().any(|st| st.text == "Elsewhere"), "the other app's copy pastes");
+        app.finish_copy();
+        let c = clip.borrow();
+        assert_eq!(c.text.as_deref(), Some("Elsewhere"), "the rendered formats don't replace the other app's copy");
+        assert!(c.private.is_none() && c.graphic.is_none());
+    }
+
+    #[test]
+    fn a_newer_copy_stops_the_older_copy_s_rendering() {
+        let (mut app, clip, ids, _) = copied();
+        app.run("edit.copy", json!({})).unwrap();
+        let older = app.copying.as_ref().expect("the copy renders").stop.clone();
+        app.session.execute("selection.set", &json!({"ids": [ids[0]]})).unwrap();
+        app.run("edit.copy", json!({})).unwrap();
+        assert!(older.load(std::sync::atomic::Ordering::Relaxed), "the older rendering stops");
+        app.finish_copy();
+        assert!(clip.borrow().written.last().is_some_and(|w| w.pdf.is_some() && w.png.is_some()), "the newer copy's rendered formats");
+        assert_eq!(private_items(&clip), 1, "the newer copy");
     }
 
     #[test]

@@ -350,10 +350,10 @@ pub struct DesignApp {
     /// A control-channel request is being handled: commands it runs never read or write the
     /// user's system clipboard (a control client must not see or replace it).
     pub(crate) in_control: bool,
-    /// The clipboard formats of the last copy, being made on a worker thread, and the copy's
-    /// [`OwnCopy`](designcraft_engine::clipboard::OwnCopy); they are written when they arrive
-    /// ([`DesignApp::poll_copy`]).
-    copying: Option<(std::sync::mpsc::Receiver<designcraft_engine::cmd::ClipboardFormats>, designcraft_engine::clipboard::OwnCopy)>,
+    /// The last copy's rendered clipboard formats, being made on a worker thread; they are written
+    /// when they arrive ([`DesignApp::poll_copy`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    copying: Option<app::clipboard::Copying>,
     /// Web only: the text the last object copy put on the browser clipboard, which has no owner
     /// signal. Paste with exactly this text pastes the copied objects. Stands in until the shared
     /// clipboard covers the web.
