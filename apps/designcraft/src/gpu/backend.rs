@@ -23,6 +23,10 @@
 //! aren't recorded: the restart caught their failure, and a later launch may try them again. When
 //! every candidate has failed the list starts over, and so does a new DesignCraft version (drivers
 //! and wgpu move on). `DESIGNCRAFT_NO_PREFS` records nothing.
+//! A start whose adapter selector found no adapter at all, while the record blames a backend,
+//! forgets the record once ([`Fallback::forget`], see `gpu::finish`): a kill before the first frame
+//! looks the same as a crash. The record keeps `retried` until a frame is presented, so a backend
+//! that really crashes isn't retried on every launch.
 
 use std::path::{Path, PathBuf};
 
@@ -115,6 +119,10 @@ pub struct Record {
     /// Backends whose start never presented a frame.
     #[serde(default)]
     pub failed: Vec<Backend>,
+    /// The failures above were forgotten once for a start that found no adapter at all, and no
+    /// frame has been presented since: it isn't done again ([`Fallback::forget`]).
+    #[serde(default)]
+    pub retried: bool,
 }
 
 /// The backend for a start, from [`choose`].
@@ -161,12 +169,28 @@ pub fn choose(candidates: &[Backend], previous: &Record, version: &str, skipped:
         }
     };
     let switched_from = unfinished.filter(|b| *b != backend);
-    Some(Choice { backend, record: Record { version: version.to_owned(), trying: Some(backend), failed }, switched_from })
+    Some(Choice {
+        backend,
+        record: Record { version: version.to_owned(), trying: Some(backend), failed, retried: same_version && previous.retried },
+        switched_from,
+    })
 }
 
 /// The record in `path`; a missing or unreadable file is an empty record.
 pub fn read(path: &Path) -> Record {
-    std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("graphics: cannot read {}: {e}", path.display());
+            }
+            return Record::default();
+        }
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        log::warn!("graphics: {} is not a valid record: {e}", path.display());
+        Record::default()
+    })
 }
 
 /// Write `record` to `path` (creating the directory).
@@ -290,6 +314,16 @@ impl Fallback {
         trying
     }
 
+    /// A frame was presented, or the app exited normally ([`Fallback::finished`]): no driver
+    /// fault took this start down, so the failures may be forgotten again later.
+    pub fn presented(&mut self) {
+        if self.record.retried {
+            self.record.retried = false;
+            self.save();
+        }
+        self.finished();
+    }
+
     /// Undo [`Fallback::finished`]: the start isn't over after all (starting again failed).
     pub fn retry(&mut self, trying: Option<Backend>) {
         if self.record.trying != trying {
@@ -307,6 +341,36 @@ impl Fallback {
             self.backend.name(),
             from.name()
         ))
+    }
+
+    /// Forget what the record blamed — the start in progress and the backends that failed before:
+    /// a start that couldn't find an adapter at all says nothing about a driver fault (see
+    /// `gpu::finish`). The record notes that it did so (`retried`). Returns the record as it was,
+    /// for [`Fallback::restore`].
+    pub fn forget(&mut self) -> Record {
+        let before = self.record.clone();
+        self.record.failed.clear();
+        self.record.trying = None;
+        self.record.retried = true;
+        self.switched_from = None;
+        self.save();
+        before
+    }
+
+    /// Put back the record [`Fallback::forget`] returned: starting again failed.
+    pub fn restore(&mut self, record: Record) {
+        self.record = record;
+        self.save();
+    }
+
+    /// Whether the failures were already forgotten once since a frame was last presented.
+    pub fn retried(&self) -> bool {
+        self.record.retried
+    }
+
+    /// Whether the record blamed a backend before this start (see `gpu::Startup::blamed_a_backend`).
+    pub fn blamed_a_backend(&self) -> bool {
+        self.switched_from.is_some() || !self.record.failed.is_empty()
     }
 
     fn save(&self) {
@@ -334,7 +398,7 @@ mod tests {
     }
 
     fn record(trying: Option<Backend>, failed: &[Backend]) -> Record {
-        Record { version: V.into(), trying, failed: failed.to_vec() }
+        Record { version: V.into(), trying, failed: failed.to_vec(), retried: false }
     }
 
     #[test]
@@ -396,7 +460,7 @@ mod tests {
 
     #[test]
     fn another_version_or_platform_forgets_what_failed() {
-        let old = Record { version: "0.4.0".into(), trying: Some(Backend::Dx12), failed: vec![Backend::Vulkan] };
+        let old = Record { version: "0.4.0".into(), trying: Some(Backend::Dx12), failed: vec![Backend::Vulkan], retried: true };
         let c = choose(WIN, &old, V, &[]).unwrap();
         assert_eq!(c.backend, Backend::Dx12);
         assert_eq!(c.record, record(Some(Backend::Dx12), &[]));
@@ -489,7 +553,7 @@ mod tests {
         assert_eq!(read(&path), Record::default());
         // Unknown fields and missing ones are tolerated.
         std::fs::write(&path, br#"{"failed":["gl"],"later":1}"#).expect("partial");
-        assert_eq!(read(&path), Record { version: String::new(), trying: None, failed: vec![Backend::Gl] });
+        assert_eq!(read(&path), Record { version: String::new(), trying: None, failed: vec![Backend::Gl], retried: false });
         let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }
 
@@ -553,6 +617,44 @@ mod tests {
         assert_eq!(read(&path).trying, None, "a clean end leaves no backend being tried");
         let c = choose(candidates(), &read(&path), V, &[]).expect("candidates");
         assert_eq!((c.backend, c.record.failed, c.switched_from), (first, Vec::new(), None));
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    }
+
+    #[test]
+    fn a_backend_that_could_not_find_an_adapter_is_not_blamed_by_the_next_start() {
+        // A start on this platform's first candidate whose process was killed before its first
+        // frame leaves the record blaming it; the next start moves to another backend, which has
+        // no adapter that can show the window here. Forgetting the record must let the first
+        // candidate be chosen again, or the app would never start (gpu::finish restarts with the
+        // recorded failures forgotten). That first candidate is DirectX 12 on Windows, Metal on
+        // macOS and Vulkan elsewhere.
+        let first = candidates()[0];
+        assert_ne!(first, Backend::Gl, "OpenGL is a fallback, not a first candidate");
+        let path = temp_path("forget");
+        write(&path, &record(Some(first), &[])).expect("write");
+        let mut s = Fallback::begin_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        // macOS has only Metal: there is nowhere to move, so the record is cleared and it is
+        // chosen again at once.
+        if candidates().len() > 1 {
+            assert_ne!(s.backend, first, "the unfinished start moved away from {first:?}");
+            assert!(s.blamed_a_backend(), "the start moved away from the backend it blamed");
+        }
+        let before = s.forget();
+        assert_eq!(read(&path), Record { retried: true, ..record(None, &[]) }, "nothing is blamed any more, and the forgetting is noted");
+        assert!(!s.blamed_a_backend());
+        assert!(s.retried());
+        // Starting again failed: the record is as it was.
+        s.restore(before.clone());
+        assert_eq!(read(&path), before);
+        assert!(!s.retried());
+        s.forget();
+        let mut s = Fallback::begin_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        assert_eq!(s.backend, first, "the unproven failure is gone");
+        // That start dies at the driver after all: the note stays, so the next start doesn't
+        // forget again, until a frame is presented.
+        assert!(read(&path).retried);
+        s.presented();
+        assert_eq!(read(&path), record(None, &[]));
         let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }
 

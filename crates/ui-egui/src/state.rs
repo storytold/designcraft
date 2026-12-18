@@ -3,13 +3,22 @@ use super::render_worker;
 use super::{Deserialize, Point, Serialize, SnapView, Unit, canvas, dialogs, page_history, panels, prefs, separations, story_editor, theme};
 
 /// Context captured before any host file-picker or read await.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ImportRequest {
     pub purpose: String,
     pub target: Option<u64>,
     /// File names wanted, lower case (Relink to Folder: the missing graphics' names), so the host
     /// reads only those from a chosen folder. Empty: any.
     pub wanted: Vec<String>,
+    /// Which folder handed over the file ([`next_import_batch`]): files of a `folder:` purpose
+    /// with the same batch are one folder. 0 for single files.
+    pub batch: u64,
+}
+
+/// A new batch number for a folder handed over (see [`ImportRequest::batch`]), never 0.
+pub fn next_import_batch() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 pub struct ImportedFile {
@@ -82,6 +91,18 @@ pub enum ScreenMode {
     Presentation,
 }
 
+/// Pages selected in the Pages panel for one document (session-only; never carries over to
+/// another document).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PagesSelection {
+    pub uid: u64,
+    pub identity_epoch: u64,
+    pub removal_seq: u64,
+    pub checked_revision: u64,
+    pub pages: Vec<designcraft_doc::PageId>,
+    pub anchor: Option<designcraft_doc::PageId>,
+}
+
 /// A saved workspace: which bars show and where the panels are.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -131,8 +152,32 @@ pub struct PdfExportSettings {
     pub preset: String,
     /// PDF standard (`none`, `x1a`, `x4`, `a2b`).
     pub standard: String,
-    /// Compression › Compress images (JPEG).
+    /// `file.exportPdf`'s legacy `compressImages` (JPEG quality 90): the dialog's Compression per
+    /// image class replaces it, so the dialog clears it (settings that had it on now get the
+    /// classes: JPEG at quality high for colour and grey).
     pub compress_images: bool,
+    /// Compression › Color Images: Downsampling (`none`, `average`, `subsample`, `bicubic`) to
+    /// `color_ppi` for images above `color_above`; Compression `auto`, `jpeg` or `zip`; Image
+    /// Quality `maximum`, `high`, `medium`, `low` or `minimum` (for JPEG).
+    pub color_downsample: String,
+    pub color_ppi: String,
+    pub color_above: String,
+    pub color_compression: String,
+    pub color_quality: String,
+    /// Compression › Grayscale Images.
+    pub gray_downsample: String,
+    pub gray_ppi: String,
+    pub gray_above: String,
+    pub gray_compression: String,
+    pub gray_quality: String,
+    /// Compression › Monochrome Images (always ZIP).
+    pub mono_downsample: String,
+    pub mono_ppi: String,
+    pub mono_above: String,
+    /// Output › Color Conversion: `none`, `destination` or `preserveNumbers`.
+    pub color_conversion: String,
+    /// Output › Destination: a CMYK profile name or sRGB's; empty = the working CMYK.
+    pub destination: String,
     /// Transparency flattener preset (`""` = none, `high`, `medium`, `low`).
     pub flatten: String,
     /// Whether `flatten` was explicitly chosen (so `""` keeps live transparency rather than
@@ -156,6 +201,23 @@ impl Default for PdfExportSettings {
             preset: "Desktop Printing".into(),
             standard: "none".into(),
             compress_images: false,
+            // As the Desktop Printing preset: colour and grey to 300 ppi above 450, automatic
+            // compression at maximum quality, monochrome to 1200 ppi above 1800.
+            color_downsample: "bicubic".into(),
+            color_ppi: "300".into(),
+            color_above: "450".into(),
+            color_compression: "auto".into(),
+            color_quality: "maximum".into(),
+            gray_downsample: "bicubic".into(),
+            gray_ppi: "300".into(),
+            gray_above: "450".into(),
+            gray_compression: "auto".into(),
+            gray_quality: "maximum".into(),
+            mono_downsample: "bicubic".into(),
+            mono_ppi: "1200".into(),
+            mono_above: "1800".into(),
+            color_conversion: "none".into(),
+            destination: String::new(),
             flatten: "".into(),
             flatten_chosen: false,
             spreads: false,
@@ -190,6 +252,37 @@ impl PdfExportSettings {
 /// The viewport of New Window's OS window, which shows pane 1.
 pub(crate) fn second_window_viewport() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("designcraft_second_window")
+}
+
+/// What Flattener Preview highlights on the canvas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FlattenerHighlight {
+    #[default]
+    None,
+    /// Every object that involves transparency.
+    Transparent,
+    /// The objects export draws into the flattener's images.
+    Affected,
+    /// The areas export rasterises.
+    Rasterized,
+}
+
+impl FlattenerHighlight {
+    /// Each highlight with its parameter value and English name.
+    pub const ALL: [(Self, &'static str, &'static str); 4] = [
+        (Self::None, "none", "None"),
+        (Self::Transparent, "transparent", "Transparent Objects"),
+        (Self::Affected, "affected", "Affected Objects"),
+        (Self::Rasterized, "rasterized", "Rasterized Areas"),
+    ];
+
+    pub fn key(self) -> &'static str {
+        Self::ALL.iter().find(|h| h.0 == self).map_or("none", |h| h.1)
+    }
+
+    pub fn parse(key: &str) -> Option<Self> {
+        Self::ALL.iter().find(|h| h.1 == key).map(|h| h.0)
+    }
 }
 
 /// Persisted UI state.
@@ -227,9 +320,13 @@ pub struct UiState {
     pub scripts: Vec<(String, String)>,
     /// View › Structure › Show Tag Markers.
     pub tag_markers: bool,
-    /// View › Flattener Preview: objects that involve transparency highlighted in red.
+    /// Flattener Preview (View menu and Window › Output): what the canvas highlights.
     #[serde(skip)]
-    pub flattener_preview: bool,
+    pub flattener_highlight: FlattenerHighlight,
+    /// Flattener Preview: the flattener preset the highlight follows ("high", "medium" or "low");
+    /// empty, the one PDF export uses, else Medium Resolution.
+    #[serde(skip)]
+    pub flattener_preset: String,
     /// Tab / Shift+Tab: 1 = every panel hidden, 2 = all but the Tools panel (0 = shown).
     /// Session-only so panels never stay hidden across restarts.
     #[serde(skip)]
@@ -244,8 +341,14 @@ pub struct UiState {
     /// document it belongs to (a selection never carries over to another document or session).
     #[serde(skip)]
     pub pages_selected_parent: Option<(u64, designcraft_doc::SpreadId)>,
+    /// Pages selected in the Pages panel for one document (session-only; never carries over to
+    /// another document or session).
+    #[serde(skip)]
+    pub pages_selection: Option<PagesSelection>,
     /// The Pages panel's Panel Options.
     pub pages_panel: panels::pages::PanelOptions,
+    /// The Special Characters panel shows a grid of cells, not a list with a description per row.
+    pub special_characters_grid: bool,
     /// Edit › Color Settings (re-applied at start).
     pub color_settings: Option<designcraft_color::cms::ColorSettings>,
     /// ICC files loaded with Edit › Color Settings › Load Profile… (loaded again at start, before
@@ -270,7 +373,11 @@ pub struct UiState {
     /// The Color Picker's component (its radio button, as `PickComp::key`: `h`, `s`, `b`, `l`,
     /// `la`, `lb`, `r`, `g`, `bl`), kept between openings and sessions, as Photoshop's picker is.
     pub color_picker_component: String,
-    /// Preferences › General › Interface Language: supported codes are listed in `i18n::LANGUAGES`.
+    /// The Color panel shows the colour wheel under its channels instead of the spectrum.
+    pub color_panel_wheel: bool,
+    /// Preferences › General › Interface Language: built-in codes are listed in `i18n::LANGUAGES`,
+    /// and optional `craft-i18n`-backed codes (such as `"tr"`) are accepted when their catalog is
+    /// embedded (`i18n::is_supported_language`).
     pub language: String,
     /// Edit › Transparency Flattener Presets: "" (none), "high", "medium" or "low" for PDF export.
     pub flattener: String,
@@ -365,6 +472,14 @@ pub struct UiState {
     pub ref_point: u8,
     /// Align To target (`selection`, `keyObject`, `margins`, `page`, `spread`).
     pub align_to: String,
+    /// Align › Distribute Spacing › Use Spacing: the gap between objects is `spacing`.
+    pub use_spacing: bool,
+    /// Distribute Spacing › Use Spacing's value, in points.
+    pub spacing: f64,
+    /// Align › Distribute Objects › Use Spacing: the chosen edges or centres are `object_spacing` apart.
+    pub use_object_spacing: bool,
+    /// Distribute Objects › Use Spacing's value, in points.
+    pub object_spacing: f64,
     /// Properties > Text Style tab: 0 = Paragraph Styles, 1 = Character Styles.
     pub text_style_tab: u8,
     /// View › Grids & Guides › Lock Guides: ruler guides can't be dragged.
@@ -450,17 +565,21 @@ impl Default for UiState {
             story_editor_style_width: story_editor::STYLE_COLUMN_WIDTH,
             story_editor_paragraph_marks: false,
             color_picker_component: "r".into(),
+            color_panel_wheel: false,
             scripts: vec![
                 ("Number the pages".into(), "# A page-number frame at the bottom of the current page.\nframe.create {\"rect\": [288, 740, 324, 760], \"content\": \"text\", \"text\": \"\"}\ntext.select {\"story\": \"$0.story\", \"anchor\": 0, \"focus\": 0}\ntext.insert {\"text\": \"\\ue000\", \"raw\": true}".into()),
                 ("Two-column grid".into(), "# Four text frames in a 2 × 2 grid.\nframe.grid {\"rect\": [36, 36, 576, 756], \"cols\": 2, \"rows\": 2, \"gutter\": 12}".into()),
             ],
             tag_markers: false,
-            flattener_preview: false,
+            flattener_highlight: FlattenerHighlight::None,
+            flattener_preset: String::new(),
             hidden_panels: 0,
             skip_delete_pages_warning: false,
             pages_parents_height: None,
             pages_selected_parent: None,
+            pages_selection: None,
             pages_panel: Default::default(),
+            special_characters_grid: false,
             color_settings: None,
             color_profiles: Vec::new(),
             proof_colors: false,
@@ -503,6 +622,10 @@ impl Default for UiState {
             new_document_preview: false,
             ref_point: 0,
             align_to: "selection".into(),
+            use_spacing: false,
+            spacing: 0.0,
+            use_object_spacing: false,
+            object_spacing: 0.0,
             text_style_tab: 0,
             guides_locked: false,
             smart_guides: true,
@@ -578,9 +701,15 @@ pub struct Shown {
     pub origin: Point,
     pub zoom: f64,
     pub size: (f32, f32),
-    /// [`designcraft_render::images::generation`] when rendered: images decoded since are
-    /// drawn by rendering again.
+    /// [`designcraft_render::images::generation`] when rendered.
     pub images: u64,
+    /// The render drew images still decoding (or stand-ins for them): it is rendered again once
+    /// the generation moves past [`Shown::images`]. A render with every image drawn is kept, so
+    /// decodes for other views (the Pages panel's thumbnails) don't render the canvas again.
+    pub images_pending: bool,
+    /// [`designcraft_doc::asset_data::link_generation`] when rendered: a linked file found again
+    /// replaces the proxy drawn for it.
+    pub links: u64,
 }
 
 impl CanvasCache {

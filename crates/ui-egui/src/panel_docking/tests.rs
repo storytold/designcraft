@@ -1501,6 +1501,34 @@ fn default_layout_floats_keep_their_window_ids() {
 }
 
 #[test]
+fn wayland_keeps_the_floating_character_panel_in_the_main_window() {
+    use craft_host::target::{Backend, WindowChrome};
+    use craft_ui_widgets::runtime::{env::RootEnv, frame};
+
+    let ctx = egui::Context::default();
+    ctx.set_embed_viewports(false);
+    crate::framework_transform::install_with(&ctx, WindowChrome::Native, Backend::Wayland);
+    frame::set_input(&ctx, frame::FrameInput::new(RootEnv::new()));
+
+    let mut app = app();
+    app.run("file.new", json!({})).unwrap();
+    app.run("window.panel.float", json!({"panel": "character", "x": 200, "y": 160})).unwrap();
+    let language = app.ui.language.clone();
+    let mut h = Harness::builder()
+        .with_context(ctx)
+        .with_context_setup(move |ctx| {
+            crate::theme::install_fonts(ctx, &language);
+        })
+        .with_size(vec2(1280.0, 800.0))
+        .build_ui_state(|ui, app| super::show(app, ui), app);
+    h.state_mut().run("app.characterPanel", json!({})).unwrap();
+    h.run_steps(6);
+
+    assert!(super::native_viewports(h.state(), &h.ctx).is_empty());
+    assert!(h.ctx.content_rect().contains(tab_rect(&h, "character").center()));
+}
+
+#[test]
 fn dialogs_about_and_quick_apply_block_native_floating_windows() {
     let mut app = app();
     assert!(!modal_open(&app));
@@ -1771,4 +1799,39 @@ fn the_window_menu_brings_a_floating_panels_window_to_the_front() {
         h.run_steps(3);
         assert_eq!(h.ctx.layer_id_at(overlap.center()), Some(layer), "Window › {panel} brings its window to the front");
     }
+}
+
+/// The Special Characters panel's menu has List and Grid rows ahead of the dock's own, and the command they run sets the
+/// view.
+#[test]
+fn special_characters_panel_menu_has_list_and_grid() {
+    let mut app = app();
+    app.run("file.new", json!({})).unwrap();
+    app.run("window.panel.float", json!({"panel": "specialCharacters", "x": 50, "y": 70, "width": 330, "height": 410})).unwrap();
+    // The whole window, whose frames hand the framework the app's command catalog the rows are resolved from.
+    let mut h = crate::test_window::open(app, vec2(1280.0, 800.0));
+    h.run_steps(6);
+    let window = floating_windows(&h.state().app).into_iter().next().expect("the floating window").1;
+    let opener = h
+        .query_all_by_role_and_label(Role::Button, "Panel Menu")
+        .map(|node| node.rect())
+        .find(|r| window.contains(r.center()))
+        .unwrap_or_else(|| panic!("a Panel Menu button in {window:?}: {:?}", named_nodes(&h, "Panel Menu")));
+    h.event(Event::PointerMoved(opener.center()));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: opener.center(), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    assert!(
+        shown(&h, "List") && shown(&h, "Grid"),
+        "the menu has the view rows: List {:?}; Grid {:?}",
+        named_nodes(&h, "List"),
+        named_nodes(&h, "Grid")
+    );
+    // `run_ui` is what the app runs for the row's fired command.
+    assert!(!h.state().app.ui.special_characters_grid, "the list is the default view");
+    crate::menus::run_ui(&mut h.state_mut().app, "window.specialCharactersView", &json!({"view": "grid"})).unwrap().unwrap();
+    assert!(h.state().app.ui.special_characters_grid);
 }
