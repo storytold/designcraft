@@ -33,8 +33,8 @@ type Thumb = (u64, Option<(u64, f64)>, egui::TextureHandle, Drawn);
 type Drawn = (Weak<designcraft_doc::Document>, Weak<designcraft_compose::Cache>);
 
 /// Whether a thumbnail of `of` drawn from `drawn` still shows `doc` composed in `cache`: the same
-/// document, or one whose changes (see [`designcraft_render::damage::damage_with`]) are all on
-/// other spreads.
+/// document in the same cache, or one whose changes are known (see [`changed_spreads`]) and, for a
+/// page, all on other spreads, with the page still on the same spread.
 fn still_current(drawn: &Drawn, doc: &Arc<designcraft_doc::Document>, cache: &Arc<designcraft_compose::Cache>, of: ThumbOf) -> bool {
     let (Some(old), Some(old_cache)) = (drawn.0.upgrade(), drawn.1.upgrade()) else { return false };
     // Reloaded fonts compose the same document in a new cache.
@@ -44,6 +44,52 @@ fn still_current(drawn: &Drawn, doc: &Arc<designcraft_doc::Document>, cache: &Ar
     if Arc::ptr_eq(&old, doc) {
         return true;
     }
+    let Some(spreads) = changed_spreads(&old, doc, cache) else { return false };
+    match of {
+        ThumbOf::Page(abs) => {
+            let (Some((si, _)), Some((old_si, _))) = (doc.page_loc(abs), old.page_loc(abs)) else { return false };
+            si == old_si && !spreads.contains(&SpreadRef::Doc(si))
+        }
+        ThumbOf::Parent(_) => true,
+    }
+}
+
+/// The changes between two documents composed in a cache, shared by every thumbnail drawn from the
+/// older one: (older, newer, cache, the spreads they changed).
+type Changes = (Weak<designcraft_doc::Document>, Weak<designcraft_doc::Document>, Weak<designcraft_compose::Cache>, Option<Vec<SpreadRef>>);
+
+/// The comparisons with the current document, so each older document is compared with it once.
+static CHANGES: Mutex<Vec<Changes>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+thread_local! {
+    /// Documents compared on this thread.
+    static THUMB_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The spreads where `doc` differs from `old`, both composed in `cache`, or None when the change
+/// can show anywhere: a parent spread changed, or a document-wide input.
+fn changed_spreads(
+    old: &Arc<designcraft_doc::Document>,
+    doc: &Arc<designcraft_doc::Document>,
+    cache: &Arc<designcraft_compose::Cache>,
+) -> Option<Vec<SpreadRef>> {
+    let (o, d, c) = (Arc::downgrade(old), Arc::downgrade(doc), Arc::downgrade(cache));
+    let mut known = CHANGES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(k) = known.iter().find(|k| Weak::ptr_eq(&k.0, &o) && Weak::ptr_eq(&k.1, &d) && Weak::ptr_eq(&k.2, &c)) {
+        return k.3.clone();
+    }
+    // Comparisons with an earlier current document are not asked for again.
+    known.retain(|k| Weak::ptr_eq(&k.1, &d));
+    #[cfg(test)]
+    THUMB_COMPARISONS.with(|n| n.set(n.get() + 1));
+    let spreads = compare(old, doc, cache);
+    known.push((o, d, c, spreads.clone()));
+    spreads
+}
+
+/// [`changed_spreads`], computed.
+fn compare(old: &designcraft_doc::Document, doc: &designcraft_doc::Document, cache: &designcraft_compose::Cache) -> Option<Vec<SpreadRef>> {
     // What composition and rendering read but damage doesn't compare: hidden conditions, named
     // stroke styles, inks, document fonts, alpha contours, hyphenation exceptions and endnote options.
     if old.conditions != doc.conditions
@@ -55,23 +101,18 @@ fn still_current(drawn: &Drawn, doc: &Arc<designcraft_doc::Document>, cache: &Ar
         || old.alpha_outlines.len() != doc.alpha_outlines.len()
         || old.alpha_outlines.iter().zip(&doc.alpha_outlines).any(|(a, b)| !Arc::ptr_eq(a, b))
     {
-        return false;
+        return None;
     }
     // Endnote numbers and lists that continue across stories follow text on other pages.
     if old.stories.values().chain(doc.stories.values()).any(|s| !s.endnotes.is_empty())
         || doc.settings.lists.iter().any(|l| l.continue_across_stories)
     {
-        return false;
+        return None;
     }
     // Any change to a parent spread gives no regions.
-    let Some(regions) = designcraft_render::damage::damage_with(&old, doc, Some(cache)) else { return false };
-    match of {
-        ThumbOf::Page(abs) => {
-            let (Some((si, _)), Some((old_si, _))) = (doc.page_loc(abs), old.page_loc(abs)) else { return false };
-            si == old_si && !regions.iter().any(|(r, _)| *r == SpreadRef::Doc(si))
-        }
-        ThumbOf::Parent(_) => true,
-    }
+    let mut spreads: Vec<SpreadRef> = designcraft_render::damage::damage_with(old, doc, Some(cache))?.into_iter().map(|(r, _)| r).collect();
+    spreads.dedup();
+    Some(spreads)
 }
 
 /// How soon (s) a thumbnail drawn with images still decoding is rendered again once more have

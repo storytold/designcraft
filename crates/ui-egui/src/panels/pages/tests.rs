@@ -327,9 +327,9 @@ fn parent_thumbnails_follow_panel_options() {
     assert_eq!(parent_thumb_heights(false), Vec::<u32>::new());
 }
 
-/// Page thumbnails are rendered only for rows in view. After an edit the previous thumbnails stay
-/// until the document has been unchanged for `THUMB_QUIET_SECS`, and then one is drawn again per
-/// frame. Thumbnails of deleted pages are dropped.
+/// Page thumbnails are rendered only for rows in view. After an edit that shows on every page the
+/// previous thumbnails stay until the document has been unchanged for `THUMB_QUIET_SECS`, and then
+/// one is drawn again per frame. Thumbnails of deleted pages are dropped.
 #[test]
 fn an_edit_redraws_only_thumbnails_in_view_one_per_frame() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
@@ -409,7 +409,10 @@ fn caret_moves_redraw_no_thumbnails_and_typing_only_its_page() {
     assert_eq!(redraws_after(&mut app, "text.select", json!({"story": story, "anchor": 3})), 0);
     assert_eq!(redraws_after(&mut app, "text.move", json!({"dir": "right"})), 0);
     assert_eq!(redraws_after(&mut app, "text.move", json!({"dir": "right", "word": true})), 0);
+    let compared = super::THUMB_COMPARISONS.with(std::cell::Cell::get);
     assert_eq!(redraws_after(&mut app, "text.insert", json!({"text": "x"})), 1, "only the page with the text");
+    let compared = super::THUMB_COMPARISONS.with(std::cell::Cell::get) - compared;
+    assert!(compared == 1 && shown > 1, "the thumbnails in view share one comparison over all frames: {compared}");
     assert_eq!(redraws_after(&mut app, "text.move", json!({"dir": "left"})), 0);
     // Hiding a condition changes no story, only what its text shows: every thumbnail is drawn again.
     app.run("condition.new", json!({"name": "EU"})).unwrap();
