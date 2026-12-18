@@ -155,7 +155,7 @@ const CHROME_HEIGHT: f32 = 150.0;
 
 /// The height of the section list and the options pane: [`PANE_HEIGHT`], or what a small window leaves of it.
 fn pane_height(ui: &Ui) -> f32 {
-    (ui.ctx().content_rect().height() - CHROME_HEIGHT).clamp(120.0, PANE_HEIGHT)
+    (super::framework::main_window_rect(ui.ctx()).height() - CHROME_HEIGHT).clamp(120.0, PANE_HEIGHT)
 }
 
 /// The value after a control's `events`, when they changed `before`.

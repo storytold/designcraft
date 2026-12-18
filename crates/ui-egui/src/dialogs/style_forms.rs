@@ -26,11 +26,11 @@ pub(crate) const PARAGRAPH_STYLE_OPTIONS: Form = Form::new(paragraph_style_optio
 /// Character Style Options, with its live preview.
 pub(crate) const CHARACTER_STYLE_OPTIONS: Form = Form::new(character_style_options).width(760.0).footer(preview);
 /// Delete Paragraph Style: what the text using it is reassigned to.
-pub(crate) const DELETE_PARAGRAPH_STYLE: Form = Form::new(delete_paragraph_style).width(380.0);
+pub(crate) const DELETE_PARAGRAPH_STYLE: Form = Form::new(delete_paragraph_style).width(380.0).fixed_size();
 /// Delete Character Style: what the text using it is reassigned to.
-pub(crate) const DELETE_CHARACTER_STYLE: Form = Form::new(delete_character_style).width(380.0);
+pub(crate) const DELETE_CHARACTER_STYLE: Form = Form::new(delete_character_style).width(380.0).fixed_size();
 /// Delete Object Style: what the objects using it are reassigned to.
-pub(crate) const DELETE_OBJECT_STYLE: Form = Form::new(delete_object_style).width(380.0);
+pub(crate) const DELETE_OBJECT_STYLE: Form = Form::new(delete_object_style).width(380.0).fixed_size();
 /// The Ruby dialog: the reading over the selected text and the four ruby panes.
 pub(crate) const RUBY: Form = Form::new(cjk_forms::ruby).width(700.0);
 /// Load Styles: which styles of the chosen file to bring in, and what to do on a name conflict.

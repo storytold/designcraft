@@ -66,6 +66,9 @@ are not checked; the package it writes is), as is input it queues that would, an
 | `app.open` / `app.save` / `app.export` | | Files |
 | `app.quit` | | Quit without asking about unsaved changes (the `app.quit` command, like ⌘Q, asks) |
 
+A window started with `--control`, or one that lets agents in, keeps its dialogs inside the main window, so `ui.click`,
+`ui.key` and `ui.screenshot` reach them. Otherwise dialogs open in OS windows of their own on the desktop.
+
 For `story.setDirection`, `story.get`, `type.fillWithPlaceholder` and `file.exportText`, a `story` or `frame`
 target must be an unsigned integer ID the document has: one it doesn't have is an error naming which, never a
 quiet fall back to the selection. Both are checked when both are given, and `story` wins. A frame that holds no

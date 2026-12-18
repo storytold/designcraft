@@ -16,6 +16,7 @@ mod state;
 mod tables;
 mod tree;
 mod ui_commands;
+pub(crate) mod window_fields;
 
 /// A label as a framework menu row takes it: `&` doubled, since a single one marks the row's mnemonic.
 pub(crate) use bar::row_label;
