@@ -915,13 +915,40 @@ fn place_text_cursor_tracks_document_owner_across_background_close() {
     assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "Doc 2 text");
 
     // Even if a LoadedText with another document's uid is present, placement refuses and unloads it.
+    s.execute("edit.deselectAll", &json!({})).unwrap();
     s.execute("file.place", &json!({"base64": b64, "name": "stale.txt", "loadCursor": true})).unwrap();
-    if let Some(crate::LoadedPlace::Text(lt)) = s.loaded.as_mut() {
-        lt.doc_uid = doc2_uid.wrapping_add(999);
-    }
+    let Some(crate::LoadedPlace::Text(lt)) = s.loaded.as_mut() else {
+        panic!("expected loaded text cursor");
+    };
+    lt.doc_uid = doc2_uid.wrapping_add(999);
     let items_before = s.doc().unwrap().doc.spreads[0].items.len();
-    assert!(s.execute("place.drop", &json!({"rect": [36, 150, 200, 240]})).is_err());
+    let err = s.execute("place.drop", &json!({"rect": [36, 150, 200, 240]})).unwrap_err().to_string();
+    assert!(err.contains("valid for this document"), "{err}");
     assert!(s.loaded.is_none());
     assert_eq!(s.tool_id(), "selection");
     assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), items_before);
+}
+
+#[test]
+fn place_text_honors_explicit_spread_and_coordinates() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"preset": "Letter", "pages": 2, "facingPages": false, "margins": 36})).unwrap();
+    let selected =
+        s.execute("frame.create", &json!({"rect": [50, 50, 200, 150], "content": "text", "text": "Keep"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("selection.set", &json!({"ids": [selected]})).unwrap();
+
+    let b64 = crate::cmd::base64_encode(b"Placed at coordinates");
+    let res = s.execute("file.place", &json!({"base64": b64, "name": "pos.txt", "spread": 1, "x": 120.0, "y": 240.0})).unwrap();
+    let sid = StoryId(res["story"].as_u64().unwrap());
+    let d = &s.doc().unwrap().doc;
+    // Selected frame on spread 0 is untouched; new frame lands on spread 1 starting at y = 240.
+    let kept_story = match &d.item(designcraft_doc::ItemId(selected)).unwrap().content {
+        designcraft_doc::Content::Text(tf) => tf.story,
+        _ => panic!("expected text frame"),
+    };
+    assert_eq!(d.story(kept_story).unwrap().text, "Keep");
+    assert_eq!(d.spreads[1].items.len(), 1);
+    let placed = &d.spreads[1].items[0];
+    assert_eq!(placed.bounds().y0, 240.0);
+    assert_eq!(d.story(sid).unwrap().text, "Placed at coordinates");
 }

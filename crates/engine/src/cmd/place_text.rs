@@ -791,13 +791,43 @@ pub(super) fn place_text(
             let target = if let Some(fid) = frame {
                 TextTarget::Frame(fid)
             } else {
-                let pg = page.unwrap_or(0).min(d.page_count().saturating_sub(1));
-                let (si, pi) = d.page_loc(pg).ok_or_else(|| bad("file.place", "no such page"))?;
-                // An autoflowed story starts in the first column; a placed one on the live area.
-                let first_column = loaded.autoflow.then(|| flow_rects(d, d.new_story_direction(), false, pg).first().copied()).flatten();
-                let rect: Rect = rect.or(first_column).unwrap_or_else(|| d.spreads[si].pages[pi].margin_rect());
+                let has_spread = p.get("spread").is_some_and(|v| !v.is_null());
+                let has_xy = p.get("x").is_some_and(|v| !v.is_null()) || p.get("y").is_some_and(|v| !v.is_null());
+                let (sr, default_rect) = if has_spread {
+                    let sr = super::spread_param(p, "file.place")?;
+                    let sp = d.spread(sr).ok_or_else(|| bad("file.place", "no such spread"))?;
+                    let first_column = match sr {
+                        SpreadRef::Doc(si) if loaded.autoflow => {
+                            flow_rects(d, d.new_story_direction(), false, d.first_page_of_spread(si)).first().copied()
+                        }
+                        _ => None,
+                    };
+                    let fallback = first_column
+                        .or_else(|| sp.pages.first().map(designcraft_doc::Page::margin_rect))
+                        .unwrap_or_else(|| Rect::new(0.0, 0.0, 200.0, 100.0));
+                    (sr, fallback)
+                } else {
+                    let pg = page.unwrap_or(0).min(d.page_count().saturating_sub(1));
+                    let (si, pi) = d.page_loc(pg).ok_or_else(|| bad("file.place", "no such page"))?;
+                    // An autoflowed story starts in the first column; a placed one on the live area.
+                    let first_column = loaded.autoflow.then(|| flow_rects(d, d.new_story_direction(), false, pg).first().copied()).flatten();
+                    (SpreadRef::Doc(si), first_column.unwrap_or_else(|| d.spreads[si].pages[pi].margin_rect()))
+                };
+                let rect = if let Some(r) = rect {
+                    super::finite_rect("file.place", r)?
+                } else if has_xy {
+                    let (x, y) = (super::f64_or(p, "x", 0.0), super::f64_or(p, "y", 0.0));
+                    if !x.is_finite() || !y.is_finite() {
+                        return Err(bad("file.place", "coordinates must be finite"));
+                    }
+                    let r = designcraft_tools::thread::click_frame_rect(d, sr, designcraft_geom::Point::new(x, y))
+                        .unwrap_or_else(|| Rect::new(x, y, x + 200.0, y + 100.0));
+                    super::finite_rect("file.place", r)?
+                } else {
+                    default_rect
+                };
                 let layer = d.default_layer();
-                TextTarget::NewFrame { spread: SpreadRef::Doc(si), layer, rect }
+                TextTarget::NewFrame { spread: sr, layer, rect }
             };
             let (_, sid, pages, overset) = drop_loaded_text(d, sel, &loaded, target, loaded.autoflow, "file.place")?;
             Ok(json!({"story": sid.0, "pagesAdded": pages, "overset": overset, "warnings": warnings}))
