@@ -1,8 +1,31 @@
-//! DesignCraft's icon set, drawn in code (original artwork; no external icon assets).
+//! DesignCraft's icons: the SVG set of `icon_data.rs`, registered with the framework by [`register`] and named by
+//! [`id`], and the code drawings [`paint`] draws.
 //!
-//! Icons are designed on a 20×20 grid and scaled to the target rect.
+//! The code drawings are designed on a 20×20 grid and scaled to the target rect.
 
+use std::collections::HashMap;
+use std::sync::{Once, OnceLock};
+
+use craft_behavior::IconId;
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
+
+use crate::icon_data::{DESIGNCRAFT_ICONS, ICONS, PREFIX};
+
+/// Registers the app's icon set with the framework, once per process; every window and test may call it.
+pub fn register() {
+    static REGISTERED: Once = Once::new();
+    REGISTERED.call_once(|| craft_ui::primitives::register_app_icons(&DESIGNCRAFT_ICONS));
+}
+
+/// The framework id of the set's icon `name`. A name the set lacks gets an id no icon has.
+pub fn id(name: &str) -> IconId {
+    static IDS: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    let ids = IDS.get_or_init(|| ICONS.iter().filter_map(|(id, _)| Some((id.strip_prefix(PREFIX)?, *id))).collect());
+    match ids.get(name) {
+        Some(id) => IconId::new(id),
+        None => IconId::from(std::borrow::Cow::Owned(format!("{PREFIX}{name}"))),
+    }
+}
 
 struct Pen<'a> {
     p: &'a Painter,
@@ -1511,6 +1534,50 @@ pub fn button(ui: &mut egui::Ui, name: &str, size: f32, selected: bool, tip: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+    use craft_ui::primitives::has_icon;
+
+    /// The icon names of the app's name tables: the panels, the tools and the value-to-icon maps.
+    fn tabled_names() -> Vec<&'static str> {
+        use crate::panels::properties::{FITTINGS, WRAP_MODES, align_to_icon, direction_icon};
+        let mut names: Vec<&'static str> = crate::dock::all_panels().map(|p| p.2).collect();
+        names.extend(designcraft_tools::TOOL_GROUPS.iter().flat_map(|g| g.iter()).map(|t| t.icon));
+        names.extend(crate::panels::tabs::ALIGNS.iter().map(|(a, _)| crate::panels::tabs::tab_icon(*a)));
+        names.extend(["leftToRight", "rightToLeft"].map(|d| direction_icon(d).0));
+        names.extend(["selection", "keyObject", "margins", "page", "spread"].map(align_to_icon));
+        names.extend(FITTINGS.iter().map(|f| f.0));
+        names.extend(WRAP_MODES.iter().map(|m| m.0));
+        names
+    }
+
+    /// Every icon name of the app's tables is in the registered set; a name without a document would draw nothing.
+    #[test]
+    fn every_tabled_icon_is_registered() {
+        register();
+        register();
+        let missing: Vec<&str> = tabled_names().into_iter().filter(|n| !has_icon(&id(n))).collect();
+        assert!(missing.is_empty(), "icons not in the registered set: {missing:?}");
+        assert!(!has_icon(&id("no-such-icon")), "an unknown name resolves");
+    }
+
+    /// Each panel and each tool shows its own drawing: no two distinct names among them share a document.
+    #[test]
+    fn panel_and_tool_icons_are_pairwise_different_documents() {
+        let mut names: Vec<&str> = crate::dock::all_panels().map(|p| p.2).collect();
+        names.extend(designcraft_tools::TOOL_GROUPS.iter().flat_map(|g| g.iter()).map(|t| t.icon));
+        names.sort_unstable();
+        names.dedup();
+        let document = |name: &str| -> Vec<u8> {
+            let wanted = id(name);
+            let (_, svg) = ICONS.iter().find(|(n, _)| *n == wanted.name()).unwrap_or_else(|| panic!("{name} is not in the set"));
+            svg.iter().copied().filter(|b| !b.is_ascii_whitespace()).collect()
+        };
+        let docs: Vec<(&str, Vec<u8>)> = names.iter().map(|n| (*n, document(n))).collect();
+        for (i, (a, da)) in docs.iter().enumerate() {
+            for (b, db) in &docs[i + 1..] {
+                assert_ne!(da, db, "{a} and {b} are the same drawing");
+            }
+        }
+    }
 
     /// What icon `name` paints into a 20×20 rect, as the painter's shape list.
     fn drawing(name: &str) -> String {

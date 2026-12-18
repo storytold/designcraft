@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+     stroke-width="1.5" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="10">
+  <g transform="translate(-2 0)" opacity="0.45">
+    <path d="M6.71 6.58V5H17.29V6.58H12.9V19H11.12V6.58Z" fill="currentColor" stroke="none"/>
+  </g>
+  <g transform="translate(1.78 0)">
+    <path d="M6.48 6.58 6.94 5H17.52L17.06 6.58H12.68L9.13 19H7.34L10.89 6.58Z" fill="currentColor" stroke="none"/>
+  </g>
+</svg>

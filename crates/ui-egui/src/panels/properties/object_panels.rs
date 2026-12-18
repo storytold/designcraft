@@ -44,7 +44,7 @@ const BLEND_MODES: [designcraft_color::BlendMode; 16] = {
 };
 
 /// The Text Wrap modes: icon, mode and name.
-const WRAP_MODES: [(&str, &str, &str); 5] = [
+pub(crate) const WRAP_MODES: [(&str, &str, &str); 5] = [
     ("wrap-none", "none", "No Text Wrap"),
     ("wrap-bbox", "boundingBox", "Wrap Around Bounding Box"),
     ("wrap-contour", "contour", "Wrap Around Object Shape"),

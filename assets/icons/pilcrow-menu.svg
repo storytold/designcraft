@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+     stroke-width="1.5" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="10">
+  <path d="M14.68 19V6.56H12.99V13.81H12.2Q10.7 13.81 9.67 13.24Q8.64 12.67 8.1 11.67Q7.57 10.67 7.57 9.4Q7.57 8.14 8.1 7.15Q8.64 6.16 9.67 5.58Q10.7 5 12.2 5H16.43V19Z" fill="currentColor" stroke="none"/>
+  <polygon points="18.5,20 22.5,20 20.5,22.5" fill="currentColor" stroke="none"/>
+</svg>

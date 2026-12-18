@@ -367,7 +367,7 @@ fn apply_swatch(app: &mut DesignApp, stroke: bool, to_text: bool, swatch: Option
 }
 
 /// The Align To button's glyph shows what the objects align to, as InDesign's.
-pub(super) fn align_to_icon(to: &str) -> &'static str {
+pub(crate) fn align_to_icon(to: &str) -> &'static str {
     match to {
         "keyObject" => "align-to-key",
         "margins" => "align-to-margins",
