@@ -502,6 +502,11 @@ fn rail_end(layout: &Layout<String>, ui: &crate::UiState) -> Option<String> {
         .or_else(|| columns.iter().filter(|c| c.iconic).filter_map(end).next_back())
 }
 
+/// The last panel of the outermost expanded dock column: where a panel opens when the workspace has no icon rail.
+fn open_column_end(layout: &Layout<String>) -> Option<String> {
+    dock_columns(layout).into_iter().find(|c| !c.iconic).and_then(|c| c.groups.last()).and_then(|g| g.panels.last()).cloned()
+}
+
 fn apply(layout: &mut Layout<String>, action: Action<String>) -> Result<Vec<String>, String> {
     layout.apply_with_permissions(action, model_permissions).map_err(|e| e.to_string())
 }
@@ -634,14 +639,16 @@ fn shared_command(app: &mut DesignApp, id: &str, params: &Value) -> Result<Value
     let mut shown = false;
     if let Some(panel) = shows.as_ref().filter(|p| !txn.workspace.layout().contains(p)) {
         // Opened with no place to go back to, a panel joins the icon rail as a group of its own, below the others, so
-        // it opens as a flyout and leaves the expanded column's panels in front. A move, float or dock shows it in
-        // the first dock group, then puts it where it says.
+        // it opens as a flyout and leaves the expanded column's panels in front; with no rail (Essentials), it opens
+        // as a group of its own at the bottom of the open column. A move, float or dock shows it in the first dock
+        // group, then puts it where it says.
         let opens = matches!(
             &command,
             DockCommand::Activate { .. } | DockCommand::UiDock(UiDock::Operation(DockOperation::Open { .. } | DockOperation::Activate { .. }))
         );
         let remembered = txn.workspace.hidden().iter().any(|(p, _)| p == panel);
-        match rail_end(txn.workspace.layout(), &app.ui).filter(|_| opens && !remembered) {
+        let layout = txn.workspace.layout();
+        match rail_end(layout, &app.ui).or_else(|| open_column_end(layout)).filter(|_| opens && !remembered) {
             Some(anchor) => {
                 txn.apply(Action::open_at(panel.clone(), anchor, DockPlacement::group(true, None)))?;
             }

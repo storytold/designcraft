@@ -1134,6 +1134,21 @@ fn every_rail_panel_is_a_dock_panel_once() {
     }
 }
 
+/// In Essentials, which has no rail, Window › a panel opens it as a group of its own below Layers, and Properties stays
+/// in front.
+#[test]
+fn without_a_rail_a_panel_opens_below_layers() {
+    let mut app = essentials();
+    app.run("window.panel", json!({"panel": "effects"})).unwrap();
+    let layout = layout_of(&app);
+    assert_eq!(tab_group(&layout, "effects"), ["effects"]);
+    assert_eq!(tab_group(&layout, "pages"), ["properties", "pages", "links"]);
+    let column = dock_columns(&layout).into_iter().find(|c| !c.iconic).unwrap();
+    let at = |panel: &str| column.groups.iter().position(|g| g.panels.iter().any(|p| p == panel));
+    assert!(at("effects") > at("layers"), "{:?}", column.groups);
+    assert!(showing(&app, "effects") && showing(&app, "properties"));
+}
+
 /// Window › a panel on neither the Properties column nor the rail docks it in the rail as a group of
 /// its own, open as a flyout, and leaves the Properties column as it was.
 #[test]
