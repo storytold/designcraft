@@ -6,7 +6,7 @@ use designcraft_doc::{Content, Document, GuideSel, Item, SpreadRef};
 use designcraft_engine::doc::Selection;
 use designcraft_engine::{ImeMutation, ImeTextContext};
 use designcraft_geom::{Affine, Point, Rect as DRect, Vec2 as DVec2};
-use designcraft_tools::{CanvasLayout, Cursor, Mods, Overlay, PointerEvent, PointerKind, SpreadSlot, ToolKey};
+use designcraft_tools::{CanvasLayout, Cursor, Mods, Overlay, OverlayRole, PointerEvent, PointerKind, SpreadSlot, ToolKey};
 use egui::ime_context::{CommittedText, ImeMutationStamp, ImeObservation, ImeTarget};
 use egui::output::IMESurroundingText;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
@@ -386,8 +386,8 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         if app.ui.hidden_characters {
             draw_hidden_characters(app, &painter, &xf, &doc, &layout);
         }
-        if app.ui.flattener_preview {
-            draw_flattener_preview(&painter, &xf, &doc, &layout);
+        if app.ui.flattener_highlight != crate::state::FlattenerHighlight::None {
+            draw_flattener_preview(app, &painter, &xf, &doc, &layout, &t);
         }
         if app.ui.dynamic_spelling && !preview {
             draw_dynamic_spelling(app, ui.ctx(), &painter, &xf, &doc, &layout);

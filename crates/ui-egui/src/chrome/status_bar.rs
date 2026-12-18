@@ -85,6 +85,7 @@ mod framework {
         for event in events {
             match event {
                 DocumentTabsEvent::Selected(uid) | DocumentTabsEvent::Picked(uid) => {
+                    app.home_over = None;
                     if let Some(i) = index_of(uid) {
                         let _ = app.run("file.activate", json!({"index": i}));
                     }
