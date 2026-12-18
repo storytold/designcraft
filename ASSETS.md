@@ -105,6 +105,7 @@ The interface's icon set, provenance above (**UI icons**). Where an icon shows a
 | `assets/icons/bind-ltr.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/bind-rtl.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/bullets.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/cell-style.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/chevron-down.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/chevron-left.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/chevron-right.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
@@ -182,6 +183,7 @@ The interface's icon set, provenance above (**UI icons**). Where an icon shows a
 | `assets/icons/margin-outside.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/margin-top.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/menu.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/menu-command.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/more.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/next.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/none.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
@@ -308,6 +310,7 @@ The interface's icon set, provenance above (**UI icons**). Where an icon shows a
 | `assets/icons/tab-left.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/tab-right.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/tab-snap.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/table-style.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/text-autosize.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/text-columns.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/text-gutter.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |

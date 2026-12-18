@@ -431,6 +431,11 @@ fn interface(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
         let control_dock = d.s("controlBarDock");
         choose_text(ui, d, "controlBarDock", &tr("Control Panel:"), &control_dock, &[("top", "Dock at Top"), ("bottom", "Dock at Bottom")], &lang);
     });
+    group(ui, &tr("Quick Apply Lists"), |ui| {
+        for kind in crate::menus::QuickType::ALL {
+            check(ui, d, &format!("quickApply.{}", kind.key()), &tr(kind.label()));
+        }
+    });
 }
 
 /// The Appearance page. Its picks go into the appearance draft ([`crate::appearance::Draft`]), which the app shows at

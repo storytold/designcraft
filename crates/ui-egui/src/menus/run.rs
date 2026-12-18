@@ -786,6 +786,7 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.ui.palette = Some(String::new());
             Ok(Value::Null)
         }
+        "window.quickApplyTypes" => super::quick_apply::set_types(&mut app.ui, p),
         "app.preferences" => {
             let mut f = app.session.execute("prefs.set", &json!({})).unwrap_or_default();
             if app.session.active().is_some() {
@@ -843,6 +844,10 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                 designcraft_render::DisplayQuality::High => "high",
             });
             f["uiScale"] = json!((app.ui.ui_scale * 100.0).round());
+            let listed = super::shown_types(&app.ui);
+            for kind in super::QuickType::ALL {
+                f[format!("quickApply.{}", kind.key())] = json!(listed.contains(&kind));
+            }
             f["autoCollapseIconicPanels"] = json!(app.ui.dock_auto_collapse);
             f["toolsColumns"] = json!(if app.ui.tools_double_column { "double" } else { "single" });
             f["controlBarDock"] = json!(app.ui.control_bar_dock);

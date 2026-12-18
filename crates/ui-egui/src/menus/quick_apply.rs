@@ -1,14 +1,16 @@
 use craft_keymap::CommandRef;
 use craft_ui::menu::search::{HelpEntry, SearchIndex, SearchWords, Synonyms};
+use craft_ui_widgets::primitives::IconSpec;
 
 use super::bar::in_app_env;
 use super::state::shortcut_of;
 use super::ui_commands::{CJK_ONLY, UI_COMMANDS, shown};
 use super::{DesignApp, Value, json};
 
-/// Quick Apply (⌘Return): the framework's command palette over the document's styles and every searched command. The
-/// palette lists, ranks and picks; the app runs what was picked, as Quick Apply always did (`app.run`). An empty query
-/// lists commands only: the styles need a query, else they would crowd the commands out.
+/// Quick Apply (⌘Return): the framework's command palette over the document's styles and every searched command, of the
+/// kinds the user lists (`window.quickApplyTypes`). The palette lists, ranks and picks; the app runs what was picked, as
+/// Quick Apply always did (`app.run`). An empty query lists the items picked last, newest first, then the commands:
+/// the other styles need a query, else they would crowd the commands out.
 pub fn palette(app: &mut DesignApp, ctx: &egui::Context) {
     use craft_ui::contract::Bind;
     use craft_ui::patterns::panels::CommandPalette;
@@ -17,14 +19,33 @@ pub fn palette(app: &mut DesignApp, ctx: &egui::Context) {
         return;
     }
     let lang = app.ui.language.clone();
-    let entries = palette_entries(app);
-    let suggested: Vec<CommandRef> =
-        quick_apply_items(&app.session, "", crate::cjk_features(app)).into_iter().map(|it| CommandRef::new(listed_command(&it.id))).collect();
+    let shown = shown_types(&app.ui);
+    let entries = palette_entries(app, &shown);
+    let listed = |command: &CommandRef| entries.iter().any(|entry| entry.command() == command);
+    // The palette keeps the picks newest first in `recents` and ranks them above results that match as well.
+    let mut recents: Vec<CommandRef> = app.ui.quick_apply_recent.iter().map(|id| CommandRef::new(id.clone())).collect();
+    let recent: Vec<CommandRef> = recents.iter().filter(|command| listed(command)).take(RECENT_SHOWN).cloned().collect();
+    let mut suggested = recent.clone();
+    if shown.contains(&QuickType::Commands) {
+        for item in quick_apply_items(&app.session, "", crate::cjk_features(app)) {
+            let command = CommandRef::new(listed_command(&item.id));
+            if !suggested.contains(&command) {
+                suggested.push(command);
+            }
+        }
+    }
+    let heading = match (recent.is_empty(), suggested.len() > recent.len()) {
+        (true, _) => "Commands",
+        (false, true) => "Recent and suggested",
+        (false, false) => "Recent",
+    };
+    let heading = crate::i18n::tr(&lang, heading).to_owned();
+    let placeholder = placeholder(&lang, &shown);
     let mut open = true;
     // This area only supplies a parent: the palette mounts its own modal layer. The area spans the window from its
     // corner, so the palette's box centres in the window (an auto-placed area put it wherever egui found room).
     let screen = ctx.content_rect();
-    let shown =
+    let shown_palette =
         egui::Area::new(egui::Id::unique("designcraft-quick-apply-host")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             ui.set_max_size(screen.size());
             in_app_env(ui, &lang, |ui| {
@@ -33,41 +54,188 @@ pub fn palette(app: &mut DesignApp, ctx: &egui::Context) {
                 let env = craft_ui::runtime::env::Env::of(ui);
                 let synonyms = Synonyms::of(&env.words::<SearchWords>());
                 let index = SearchIndex::new(&env.view(), &entries, &synonyms);
-                CommandPalette::new(crate::i18n::tr(&lang, "Quick Apply").to_owned(), &entries, &index, Bind::bound(&mut open))
-                    .placeholder(crate::i18n::tr(&lang, "Search styles and commands…").to_owned())
-                    .suggested((Label::from(crate::i18n::tr(&lang, "Commands").to_owned()), suggested))
-                    .show(ui)
+                let palette = CommandPalette::new(crate::i18n::tr(&lang, "Quick Apply").to_owned(), &entries, &index, Bind::bound(&mut open))
+                    .placeholder(placeholder)
+                    .recents(Bind::bound(&mut recents));
+                // With nothing to suggest (no picks yet and commands left out) the palette lists the first items.
+                let palette = if suggested.is_empty() { palette } else { palette.suggested((Label::from(heading), suggested)) };
+                palette.show(ui)
             })
         });
+    let before = std::mem::replace(&mut app.ui.quick_apply_recent, recents.into_iter().map(|command| command.id).collect());
     // The palette fired its pick on the framework's board too; the app drops what the board fires
     // (`DesignApp::raw_input_hook`), so the command runs once, here.
-    if let Some(command) = shown.inner.picked {
+    if let Some(command) = shown_palette.inner.picked {
         app.ui.palette = None;
         let (id, params) = picked_run(&command);
-        let _ = app.run(&id, params);
+        // A refused pick says why in the status bar, as a refused menu command does, and isn't kept as recent.
+        if let Err(error) = app.run(&id, params) {
+            app.ui.quick_apply_recent = before;
+            app.status_error("Quick Apply", error);
+        }
     } else if !open {
         app.ui.palette = None;
     }
 }
 
-/// The palette's entries: the document's styles (named, with their kind as the path), then the searched commands in
-/// the interface language, found by their English label too.
-fn palette_entries(app: &DesignApp) -> Vec<HelpEntry> {
+/// The palette's entries of the kinds in `shown`, each with its kind's icon: the document's styles (named, with their
+/// kind as the path), then the searched commands in the interface language, found by their English label too.
+pub(super) fn palette_entries(app: &DesignApp, shown: &[QuickType]) -> Vec<HelpEntry> {
     let lang = app.ui.language.as_str();
     let cjk = crate::cjk_features(app);
+    let icon = |kind: QuickType| IconSpec::svg(crate::icons::id(kind.icon()));
     let mut out: Vec<HelpEntry> = Vec::new();
     if let Some(st) = app.session.active() {
-        for (apply, kind, names) in style_names(&st.doc.styles) {
-            let kind = crate::i18n::tr(lang, kind).to_owned();
-            out.extend(names.into_iter().map(|name| HelpEntry::new(style_command(apply, &name), name).with_path([kind.clone()])));
+        for (kind, names) in style_names(&st.doc.styles) {
+            if !shown.contains(&kind) {
+                continue;
+            }
+            let (Some(apply), path) = (kind.apply(), crate::i18n::tr(lang, kind.style_kind()).to_owned()) else { continue };
+            out.extend(
+                names.into_iter().map(|name| HelpEntry::new(style_command(apply, &name), name).with_path([path.clone()]).with_icon(icon(kind))),
+            );
         }
     }
-    let commands = quick_commands().filter(|(id, _, _)| cjk || !CJK_ONLY.contains(id));
-    out.extend(
-        commands
-            .map(|(id, label, _)| HelpEntry::new(CommandRef::new(listed_command(id)), crate::i18n::tr(lang, label).to_owned()).with_english(label)),
-    );
+    if shown.contains(&QuickType::Commands) {
+        let commands = quick_commands().filter(|(id, _, _)| cjk || !CJK_ONLY.contains(id));
+        out.extend(commands.map(|(id, label, _)| {
+            HelpEntry::new(CommandRef::new(listed_command(id)), crate::i18n::tr(lang, label).to_owned())
+                .with_english(label)
+                .with_icon(icon(QuickType::Commands))
+        }));
+    }
     out
+}
+
+/// The most items picked last an empty query lists, newest first, before the commands.
+const RECENT_SHOWN: usize = 8;
+
+/// A kind of item Quick Apply lists. The user picks which (`window.quickApplyTypes`; Preferences › Interface; Edit ›
+/// Quick Apply Options); it lists every kind unless told otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum QuickType {
+    ParagraphStyles,
+    CharacterStyles,
+    ObjectStyles,
+    TableStyles,
+    CellStyles,
+    Commands,
+}
+
+impl QuickType {
+    pub const ALL: [QuickType; 6] = [
+        QuickType::ParagraphStyles,
+        QuickType::CharacterStyles,
+        QuickType::ObjectStyles,
+        QuickType::TableStyles,
+        QuickType::CellStyles,
+        QuickType::Commands,
+    ];
+
+    /// Its name in `window.quickApplyTypes`, the saved preferences and the Preferences fields.
+    pub fn key(self) -> &'static str {
+        match self {
+            QuickType::ParagraphStyles => "paragraphStyles",
+            QuickType::CharacterStyles => "characterStyles",
+            QuickType::ObjectStyles => "objectStyles",
+            QuickType::TableStyles => "tableStyles",
+            QuickType::CellStyles => "cellStyles",
+            QuickType::Commands => "commands",
+        }
+    }
+
+    pub fn parse(key: &str) -> Option<QuickType> {
+        QuickType::ALL.into_iter().find(|kind| kind.key() == key)
+    }
+
+    /// Its name in menus, Preferences and the search field's hint (English, the translation key).
+    pub fn label(self) -> &'static str {
+        match self {
+            QuickType::ParagraphStyles => "Paragraph Styles",
+            QuickType::CharacterStyles => "Character Styles",
+            QuickType::ObjectStyles => "Object Styles",
+            QuickType::TableStyles => "Table Styles",
+            QuickType::CellStyles => "Cell Styles",
+            QuickType::Commands => "Commands",
+        }
+    }
+
+    /// The icon its rows show.
+    fn icon(self) -> &'static str {
+        match self {
+            QuickType::ParagraphStyles => "panel-pstyles",
+            QuickType::CharacterStyles => "panel-cstyles",
+            QuickType::ObjectStyles => "panel-object-styles",
+            QuickType::TableStyles => "table-style",
+            QuickType::CellStyles => "cell-style",
+            QuickType::Commands => "menu-command",
+        }
+    }
+
+    /// The command that applies a style of this kind; `None` for commands.
+    fn apply(self) -> Option<&'static str> {
+        match self {
+            QuickType::ParagraphStyles => Some(PARAGRAPH),
+            QuickType::CharacterStyles => Some(CHARACTER),
+            QuickType::ObjectStyles => Some(OBJECT),
+            QuickType::TableStyles => Some(TABLE),
+            QuickType::CellStyles => Some(CELL),
+            QuickType::Commands => None,
+        }
+    }
+
+    /// One style of this kind, as a style row's path and `QuickItem::kind` name it.
+    fn style_kind(self) -> &'static str {
+        match self {
+            QuickType::ParagraphStyles => "Paragraph Style",
+            QuickType::CharacterStyles => "Character Style",
+            QuickType::ObjectStyles => "Object Style",
+            QuickType::TableStyles => "Table Style",
+            QuickType::CellStyles => "Cell Style",
+            QuickType::Commands => "",
+        }
+    }
+}
+
+/// The kinds Quick Apply lists, in [`QuickType::ALL`] order: all but those the user left out. A saved kind this version
+/// does not know is ignored; when that leaves none (a later version's file that lists only kinds it added), all.
+pub fn shown_types(ui: &crate::UiState) -> Vec<QuickType> {
+    let shown: Vec<QuickType> = QuickType::ALL.into_iter().filter(|kind| !ui.quick_apply_hidden.iter().any(|key| key == kind.key())).collect();
+    if shown.is_empty() { QuickType::ALL.to_vec() } else { shown }
+}
+
+/// `window.quickApplyTypes`: `{types: [...]}` lists exactly those kinds, `{type, on?}` turns one on or off (toggles
+/// without `on`), `{}` reports. Refuses to leave out every kind. Answers the kinds listed.
+pub(super) fn set_types(ui: &mut crate::UiState, p: &Value) -> Result<Value, String> {
+    let mut shown = shown_types(ui);
+    let parse = |v: &Value| v.as_str().and_then(QuickType::parse).ok_or_else(|| format!("window.quickApplyTypes: unknown type {v}"));
+    if let Some(list) = p.get("types") {
+        let list = list.as_array().ok_or("window.quickApplyTypes: `types` must be a list")?;
+        shown = list.iter().map(parse).collect::<Result<Vec<_>, _>>()?;
+    } else if let Some(kind) = p.get("type") {
+        let kind = parse(kind)?;
+        let on = p.get("on").and_then(Value::as_bool).unwrap_or(!shown.contains(&kind));
+        shown.retain(|held| *held != kind);
+        if on {
+            shown.push(kind);
+        }
+    }
+    if shown.is_empty() {
+        return Err("window.quickApplyTypes: Quick Apply needs at least one type to list".to_owned());
+    }
+    ui.quick_apply_hidden = QuickType::ALL.into_iter().filter(|kind| !shown.contains(kind)).map(|kind| kind.key().to_owned()).collect();
+    let listed: Vec<&str> = shown_types(ui).into_iter().map(QuickType::key).collect();
+    Ok(json!({ "types": listed }))
+}
+
+/// The search field's hint: what Quick Apply searches, naming the kinds when some are left out.
+fn placeholder(lang: &str, shown: &[QuickType]) -> String {
+    if shown.len() == QuickType::ALL.len() {
+        return crate::i18n::tr(lang, "Search styles and commands…").to_owned();
+    }
+    let names: Vec<&str> = shown.iter().map(|kind| crate::i18n::tr(lang, kind.label())).collect();
+    // The separator between the kinds' names, translated with the hint.
+    crate::i18n::tr(lang, "Search {types}…").replace("{types}", &names.join(crate::i18n::tr(lang, ", ")))
 }
 
 /// The command the palette lists for the searched command `id`: for an engine command whose default key a UI command
@@ -81,20 +249,24 @@ pub(super) fn listed_command(id: &str) -> &str {
     UI_COMMANDS.iter().find(|command| trigger(command.2) == Some(key)).map_or(id, |command| command.0)
 }
 
-/// Each kind of style Quick Apply applies: the command that applies it, the kind's name, and the document's styles of
-/// that kind Quick Apply lists (not the bracketed built-in ones).
-fn style_names(styles: &designcraft_doc::Styles) -> [(&'static str, &'static str, Vec<String>); 3] {
+/// Each kind of style Quick Apply applies and the document's styles of that kind it lists (not the bracketed built-in
+/// ones).
+fn style_names(styles: &designcraft_doc::Styles) -> [(QuickType, Vec<String>); 5] {
     let named = |names: Vec<&String>| names.into_iter().filter(|name| !name.starts_with('[')).cloned().collect::<Vec<String>>();
     [
-        (PARAGRAPH, "Paragraph Style", named(styles.paragraph.iter().map(|s| &s.name).collect())),
-        (CHARACTER, "Character Style", named(styles.character.iter().map(|s| &s.name).collect())),
-        (OBJECT, "Object Style", named(styles.object.iter().map(|s| &s.name).collect())),
+        (QuickType::ParagraphStyles, named(styles.paragraph.iter().map(|s| &s.name).collect())),
+        (QuickType::CharacterStyles, named(styles.character.iter().map(|s| &s.name).collect())),
+        (QuickType::ObjectStyles, named(styles.object.iter().map(|s| &s.name).collect())),
+        (QuickType::TableStyles, named(styles.table.iter().map(|s| &s.name).collect())),
+        (QuickType::CellStyles, named(styles.cell.iter().map(|s| &s.name).collect())),
     ]
 }
 
 const PARAGRAPH: &str = "style.paragraph.apply";
 const CHARACTER: &str = "style.character.apply";
 const OBJECT: &str = "style.object.apply";
+const TABLE: &str = "style.table.apply";
+const CELL: &str = "style.cell.apply";
 
 /// The palette's command for applying the style `name` with `apply`: a command of its own on the board, which holds no
 /// parameters (`style.paragraph.apply.Body_20Copy`). Bytes other than ASCII letters and digits are written `_XX`.
@@ -113,8 +285,9 @@ pub(super) fn style_command(apply: &str, name: &str) -> CommandRef {
 
 /// The style command `command` names, as the command that applies it and the style's name.
 fn style_of(command: &CommandRef) -> Option<(&'static str, String)> {
-    let (apply, encoded) =
-        [PARAGRAPH, CHARACTER, OBJECT].into_iter().find_map(|apply| Some((apply, command.id.strip_prefix(apply)?.strip_prefix('.')?)))?;
+    let (apply, encoded) = [PARAGRAPH, CHARACTER, OBJECT, TABLE, CELL]
+        .into_iter()
+        .find_map(|apply| Some((apply, command.id.strip_prefix(apply)?.strip_prefix('.')?)))?;
     let mut bytes = Vec::with_capacity(encoded.len());
     let mut rest = encoded.as_bytes();
     while let Some((&byte, tail)) = rest.split_first() {
@@ -192,11 +365,7 @@ pub fn quick_apply_catalog(app: &DesignApp) -> Option<craft_ui::runtime::command
 /// The definitions of [`quick_apply_catalog`], labelled in `lang`: the keymap's tool and searched commands with the
 /// chords `keymap` binds them to, which the app's own key handling runs (`Dispatch::App`), then a command for each style.
 #[cfg(not(target_arch = "wasm32"))]
-fn board_defs(
-    lang: &str,
-    styles: Option<&[(&'static str, &'static str, Vec<String>); 3]>,
-    keymap: &craft_keymap::Keymap,
-) -> Vec<craft_keymap::CommandDef> {
+fn board_defs(lang: &str, styles: Option<&[(QuickType, Vec<String>); 5]>, keymap: &craft_keymap::Keymap) -> Vec<craft_keymap::CommandDef> {
     use craft_ui::runtime::commands::Dispatch;
     let searched: std::collections::HashSet<&str> = quick_commands().map(|(id, _, _)| id).collect();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -219,7 +388,8 @@ fn board_defs(
         }
         defs.push(def.with_dispatch(Dispatch::App));
     }
-    for (apply, _, names) in styles.into_iter().flatten() {
+    for (kind, names) in styles.into_iter().flatten() {
+        let Some(apply) = kind.apply() else { continue };
         for name in names {
             let command = style_command(apply, name);
             if seen.insert(command.id.clone()) {
@@ -237,7 +407,7 @@ pub struct QuickItem {
     pub id: String,
     pub params: Value,
     pub shortcut: Option<String>,
-    /// "Paragraph Style", "Character Style", "Object Style", or "" for commands.
+    /// "Paragraph Style", "Character Style", "Object Style", "Table Style", "Cell Style", or "" for commands.
     pub kind: &'static str,
 }
 
@@ -262,6 +432,12 @@ pub fn quick_apply_items(session: &designcraft_engine::Session, query: &str, cjk
         }
         for o in &styles.object {
             add(&o.name, "style.object.apply", "Object Style");
+        }
+        for t in &styles.table {
+            add(&t.name, "style.table.apply", "Table Style");
+        }
+        for c in &styles.cell {
+            add(&c.name, "style.cell.apply", "Cell Style");
         }
     }
     // Styles need a query, else they would crowd out the commands.
@@ -297,6 +473,8 @@ const NOT_SEARCHED: &[&str] = &[
     "window.resetShortcuts",
     "window.importShortcuts",
     "window.hideMenuItem",
+    // Quick Apply's own list of kinds, which Edit › Quick Apply Options and Preferences set.
+    "window.quickApplyTypes",
     // Without a value `window.uiScale` resets the interface to 100%; `window.brightness` needs one and refuses without.
     "window.uiScale",
     "window.brightness",

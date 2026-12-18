@@ -102,6 +102,10 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
     Some(match id {
         "window.workspace" => params.get("name").and_then(Value::as_str) == Some(app.ui.workspace.as_str()),
         "view.rulers" => app.ui.rulers,
+        "window.quickApplyTypes" => {
+            let kind = params.get("type").and_then(Value::as_str).and_then(super::QuickType::parse)?;
+            super::shown_types(&app.ui).contains(&kind)
+        }
         "view.frameEdges" => app.ui.frame_edges,
         "view.overprintPreview" => app.ui.overprint_preview,
         "view.separations" => {
