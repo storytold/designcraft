@@ -18,6 +18,7 @@ mod caret;
 mod column_guides;
 mod frames;
 mod guides;
+pub(crate) mod hidden_marks;
 mod ime;
 mod input;
 mod page_decor;
@@ -64,7 +65,7 @@ use scroll::{mods, navigation_space, scrollbars, spring_zoom_mode};
 pub use text_overlay::selected_text;
 use text_overlay::{draw_dynamic_spelling, draw_hidden_characters};
 #[cfg(test)]
-use text_overlay::{draw_text_selection, frame_hidden_marks, hidden_marks};
+use text_overlay::{draw_text_selection, hidden_character_marks};
 use tool_overlays::draw_tool_overlays;
 pub(crate) use view::page_in_view;
 use view::present_fit;
@@ -385,8 +386,8 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         if app.ui.hidden_characters {
             draw_hidden_characters(app, &painter, &xf, &doc, &layout);
         }
-        if app.ui.flattener_preview {
-            draw_flattener_preview(&painter, &xf, &doc, &layout);
+        if app.ui.flattener_highlight != crate::state::FlattenerHighlight::None {
+            draw_flattener_preview(app, &painter, &xf, &doc, &layout, &t);
         }
         if app.ui.dynamic_spelling && !preview {
             draw_dynamic_spelling(app, ui.ctx(), &painter, &xf, &doc, &layout);

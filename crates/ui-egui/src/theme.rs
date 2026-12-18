@@ -89,6 +89,8 @@ pub struct Tokens {
     pub readout_text: Color32,
     /// Live-corner widget and corner diamonds.
     pub live_corner: Color32,
+    /// Flattener Preview's highlight over the page.
+    pub flattener_highlight: Color32,
     /// The Windows caption Close button when hovered, and its glyph.
     pub caption_close: Color32,
     pub caption_close_text: Color32,
@@ -137,6 +139,7 @@ impl Tokens {
             readout_bg: hex(0xa8a8a8),
             readout_text: hex(0x1e1e1e),
             live_corner: hex(0xffe500),
+            flattener_highlight: Color32::from_rgba_unmultiplied(230, 30, 30, 110),
             caption_close: hex(0xc42b1c),
             caption_close_text: Color32::WHITE,
         };
@@ -537,6 +540,16 @@ pub(crate) fn font_definitions(craft: &'static [designcraft_fonts::CraftFont], l
     add(&mut fonts, "ui", include_bytes!("../../../assets/fonts/SourceSans3-Regular.ttf"));
     add(&mut fonts, "ui-semibold", include_bytes!("../../../assets/fonts/SourceSans3-Semibold.ttf"));
     add(&mut fonts, "mono", include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf"));
+    // The hidden-character marks: one family per stroke weight (see `canvas::hidden_marks`).
+    let hidden: [(usize, &'static [u8]); 3] = [
+        (1, include_bytes!("../../../assets/fonts/hidden-chars/DesignCraftHidden1.ttf")),
+        (3, include_bytes!("../../../assets/fonts/hidden-chars/DesignCraftHidden3.ttf")),
+        (4, include_bytes!("../../../assets/fonts/hidden-chars/DesignCraftHidden4.ttf")),
+    ];
+    for (n, bytes) in hidden {
+        add(&mut fonts, &format!("hidden{n}"), bytes);
+        fonts.families.insert(FontFamily::Name(format!("hidden{n}").into()), vec![format!("hidden{n}")]);
+    }
     fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "ui".into());
     fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "mono".into());
     fonts.families.insert(FontFamily::Name("semibold".into()), vec!["ui-semibold".into(), "ui".into()]);

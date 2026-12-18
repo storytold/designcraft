@@ -103,6 +103,8 @@ struct Keys {
     /// Presentation keys in order: `None` leaves Presentation, `Some(step)` moves through the spreads.
     presentation: Vec<Option<isize>>,
     hits: Vec<craft_keymap::Hit>,
+    /// The text styles whose shortcuts were pressed.
+    styles: Vec<StylePress>,
     /// An Esc press that nothing took.
     escape: bool,
 }
@@ -132,10 +134,48 @@ fn take_keys(app: &mut DesignApp, input: &mut egui::InputState, typing: bool) ->
         !leave
     };
     let hits = app.key_dispatcher.dispatch_filtered(input, &app.keymap, &active, accept);
+    let styles = style_keys(app, input, typing);
     let escape = input.events.iter().any(
         |e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, modifiers, .. } if !modifiers.command && !modifiers.alt),
     );
-    Keys { presentation, hits, escape }
+    Keys { presentation, hits, styles, escape }
+}
+
+/// Takes the presses of paragraph and character style shortcuts out of `input` while the
+/// active document has a text caret or selection. A chord an app command holds is never a style's.
+fn style_keys(app: &mut DesignApp, input: &mut egui::InputState, typing: bool) -> Vec<StylePress> {
+    let platform = app.keymap.platform();
+    let Some(st) = app.session.active().filter(|st| st.selection.text.is_some()) else { return Vec::new() };
+    let document = (st.uid, st.identity_epoch);
+    let styles = &st.doc.styles;
+    let paragraphs = styles.paragraph.iter().map(|s| (true, &s.name, &s.shortcut));
+    let held: Vec<(craft_keymap::Chord, bool, String)> = paragraphs
+        .chain(styles.character.iter().map(|s| (false, &s.name, &s.shortcut)))
+        .filter(|(_, _, sc)| !sc.is_empty())
+        .filter_map(|(para, name, sc)| Some((craft_keymap::Chord::parse(sc).ok()?.effective(platform), para, name.clone())))
+        .collect();
+    if held.is_empty() {
+        return Vec::new();
+    }
+    let keymap = &app.keymap;
+    app.key_dispatcher.take_chords(input, platform, typing, |candidates| {
+        let candidates: Vec<craft_keymap::Chord> = candidates.iter().map(|c| c.effective(platform)).collect();
+        // A chord an app command holds stays the command's, also where the dispatcher left its press (the native menu
+        // bar's key equivalents, Clear).
+        if candidates.iter().any(|c| !keymap.holders(c).is_empty()) {
+            return None;
+        }
+        let (_, paragraph, name) =
+            candidates.iter().filter(|c| keymap.typing_rule().fires(c, platform)).find_map(|c| held.iter().find(|(h, _, _)| h == c))?;
+        Some(StylePress { paragraph: *paragraph, name: name.clone(), document })
+    })
+}
+
+/// A press of a text style's shortcut: the style, and the document `(uid, identity epoch)` it was pressed in.
+struct StylePress {
+    paragraph: bool,
+    name: String,
+    document: (u64, u64),
 }
 
 /// Runs what [`take_keys`] took, then Esc's return to the Selection tool.
@@ -171,6 +211,15 @@ fn run_keys(app: &mut DesignApp, ctx: &egui::Context, keys: Keys, typing: bool) 
                 None => activate(app, &id, &params),
             }
         }
+    }
+    // A style shortcut applies the style as a menu item does.
+    // App commands run first; one that changed the active document (Close, Next Window) leaves the style unapplied.
+    for press in keys.styles {
+        if app.session.active().map(|st| (st.uid, st.identity_epoch)) != Some(press.document) {
+            continue;
+        }
+        let id = if press.paragraph { "style.paragraph.apply" } else { "style.character.apply" };
+        activate(app, id, &json!({"name": press.name}));
     }
     // Esc with no shortcut of its own goes back to the Selection tool.
     if keys.escape && !typing && app.session.tool_id() != "selection" && !app.session.tool_busy() && app.ui.flyout.is_none() {

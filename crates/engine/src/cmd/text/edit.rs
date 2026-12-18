@@ -1,5 +1,5 @@
 use super::caret::{StoryTarget, next_char, next_word, prev_code_point, prev_word, story_of, story_target};
-use super::format::{apply_typing_format, format_targets, typing_format};
+use super::format::{apply_typing_format, format_targets, live_typing_format};
 use super::{Result, Session, TextSel, Value, bad, bool_or, compose, floor_char_boundary, json, ok, str_param};
 #[cfg(test)]
 use designcraft_doc::StoryId;
@@ -79,9 +79,9 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let text = if s.prefs.typographers_quotes && !raw { smart_quotes(s, &text) } else { text };
     let tracking = s.doc()?.doc.settings.track_changes;
     let autocorrect = (s.prefs.autocorrect && !tracking && !raw).then(|| s.prefs.autocorrect_list.clone());
-    let typing = typing_format(s).cloned();
+    let typing = live_typing_format(s);
     // A position chosen for the typing wins over the one a note reference before the caret gives.
-    let chosen_position = typing.as_ref().is_some_and(super::format::TypingFormat::sets_position);
+    let chosen_position = typing.as_ref().is_some_and(|f| s.active().is_some_and(|a| f.sets_position(&a.doc.styles)));
     let mut follows_ref = false;
     let result = s.edit(|d, sel| {
         let t = sel.text.ok_or_else(|| bad("text.insert", "no insertion point"))?;
@@ -805,6 +805,38 @@ mod arabic_tests {
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().direction, designcraft_doc::TextDirection::LeftToRight);
     }
+
+    #[test]
+    fn story_set_direction_updates_all_selected_stories_without_explicit_target() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r1 = s.execute("frame.create", &json!({"rect": [0, 0, 100, 100], "content": "text", "text": "a"})).unwrap();
+        let r2 = s.execute("frame.create", &json!({"rect": [120, 0, 220, 100], "content": "text", "text": "b"})).unwrap();
+        let (f1, s1) = (r1["id"].as_u64().unwrap(), StoryId(r1["story"].as_u64().unwrap()));
+        let (f2, s2) = (r2["id"].as_u64().unwrap(), StoryId(r2["story"].as_u64().unwrap()));
+        s.execute("selection.set", &json!({"ids": [f1, f2]})).unwrap();
+        s.execute("story.setDirection", &json!({"direction": "rightToLeft"})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.story(s1).unwrap().direction, designcraft_doc::TextDirection::RightToLeft);
+        assert_eq!(s.doc().unwrap().doc.story(s2).unwrap().direction, designcraft_doc::TextDirection::RightToLeft);
+
+        // Explicit story target updates only that story.
+        s.execute("story.setDirection", &json!({"story": s1.0, "direction": "leftToRight"})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.story(s1).unwrap().direction, designcraft_doc::TextDirection::LeftToRight);
+        assert_eq!(s.doc().unwrap().doc.story(s2).unwrap().direction, designcraft_doc::TextDirection::RightToLeft);
+    }
+
+    #[test]
+    fn story_set_direction_to_the_current_direction_adds_no_undo_step() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [0, 0, 100, 100], "content": "text", "text": "a"})).unwrap();
+        s.execute("selection.set", &json!({"ids": [r["id"].as_u64().unwrap()]})).unwrap();
+        let steps = s.doc().unwrap().history.undo.len();
+        s.execute("story.setDirection", &json!({"direction": "leftToRight"})).unwrap();
+        assert_eq!(s.doc().unwrap().history.undo.len(), steps);
+        s.execute("story.setDirection", &json!({"direction": "rightToLeft"})).unwrap();
+        assert_eq!(s.doc().unwrap().history.undo.len(), steps + 1);
+    }
 }
 
 #[cfg(test)]
@@ -954,6 +986,14 @@ mod note_reference_tests {
             s.execute("type.char", &json!({"position": "subscript"})).unwrap();
             s.execute("text.insert", &json!({"text": "S", "raw": true})).unwrap();
             assert_eq!(position(&s, sid, "S"), Position::Subscript, "{insert}: the chosen position");
+            s.execute("style.character.create", &json!({"name": "Sub", "chars": {"position": "subscript"}})).unwrap();
+            let at = after_ref(&s, sid, mark);
+            s.execute("text.select", &json!({"story": sid.0, "anchor": at, "focus": at})).unwrap();
+            s.execute("style.character.apply", &json!({"name": "Sub", "clearOverrides": true})).unwrap();
+            s.execute("text.insert", &json!({"text": "T", "raw": true})).unwrap();
+            let st = &s.doc().unwrap().doc.stories[&sid];
+            let f = st.format_after(st.text.find('T').unwrap());
+            assert_eq!((f.style.as_str(), f.over.position), ("Sub", None), "{insert}: a style's position is not overridden");
             let st = &s.doc().unwrap().doc.stories[&sid];
             assert_eq!(st.format_after(st.text.find(',').unwrap()).style, st.format_after(0).style, "{insert}: no reference style");
         }

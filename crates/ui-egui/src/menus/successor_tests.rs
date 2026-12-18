@@ -242,6 +242,17 @@ fn index_page_reference_accepts_a_typed_topic_at_a_caret() {
 }
 
 #[test]
+fn index_page_reference_takes_a_typed_sort_as_text() {
+    let (mut h, story) = index_page_reference_window("Kerning adjusts pairs.", 0);
+    open_index_page_reference(&mut h);
+    type_topic(&mut h, "Beta");
+    h.state_mut().app.ui.dialog.as_mut().unwrap().fields.insert("sort".into(), json!("null"));
+    click_reference_button(&mut h, "OK");
+    assert_reference(&mut h, story, json!(["Beta"]));
+    assert_eq!(index_references(&mut h)[0]["sort"], json!(["null"]), "a sort key typed as null is kept as text");
+}
+
+#[test]
 fn index_page_reference_uses_the_typed_topic_over_the_selection() {
     let (mut h, story) = index_page_reference_window("Kerning adjusts pairs.", "Kerning".len());
     open_index_page_reference(&mut h);

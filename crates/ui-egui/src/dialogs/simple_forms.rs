@@ -172,7 +172,7 @@ fn close_document(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
 }
 
 fn book_outside_folder(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
-    Text::new(tr(app, "These chapters are not in the book's folder. Updating the book will rewrite them:")).show(ui);
+    Text::new(tr(app, "These chapters are not in the book's folder. Updating the book may rewrite them:")).show(ui);
     for chapter in d.fields.get("chapters").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
         Text::new(chapter.to_owned()).show(ui);
     }
@@ -736,6 +736,12 @@ mod tests {
         let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
         app.ui.language = "en".to_owned();
         app.run("book.new", json!({"path": inside.join("Book.dcbook").to_string_lossy()})).unwrap();
+        // A chapter before it, so the outside one has to move from page 1 to page 3: an update that changes nothing writes nothing.
+        let first = inside.join("first.designcraft");
+        app.run("file.new", json!({"pages": 2})).unwrap();
+        app.run("file.saveAs", json!({"path": first.to_string_lossy()})).unwrap();
+        app.run("book.add", json!({"path": first.to_string_lossy()})).unwrap();
+        app.run("file.close", json!({})).unwrap();
         app.run("file.new", json!({})).unwrap();
         app.run("file.saveAs", json!({"path": chapter.to_string_lossy()})).unwrap();
         app.run("book.add", json!({"path": chapter.to_string_lossy()})).unwrap();
@@ -911,6 +917,9 @@ mod tests {
         assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("frameSize"), "a refused draft keeps the dialog open");
         assert_eq!(items(&h), before, "no frame is made for `abc`");
         assert_eq!(dialog(&h).s("width"), width, "the refused draft leaves the width it was given");
+        // A press on a disabled button leaves the focus where it was, so `abc` stays in Width until the user leaves it.
+        assert!(disabled(&h, Role::Button, "OK"), "OK still waits while `abc` stays in Width");
+        key(&mut h, Key::Tab);
         assert!(!disabled(&h, Role::Button, "OK"), "leaving `abc` puts the width back, so OK answers again");
         // A draft that reads as a measure is the measure in points, in the unit the dialog showed, and OK makes the frame
         // it names.
