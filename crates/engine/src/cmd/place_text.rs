@@ -54,19 +54,27 @@ fn map_styles(
     let mut rename: std::collections::HashMap<String, String> = map.clone();
     if conflict == Conflict::AutoRename {
         let st = &d.styles;
-        let mut taken_para: std::collections::HashSet<String> =
-            st.paragraph.iter().map(|p| p.name.clone()).chain(imp.para_styles.iter().map(|s| s.name.clone())).collect();
-        for s in imp.para_styles.iter().filter(|s| !map.contains_key(&s.name) && st.para(&s.name).is_some()) {
-            if let Some(n) = (1..=taken_para.len() + 1).map(|i| format!("{}_wrd_{i}", s.name)).find(|n| !taken_para.contains(n)) {
-                taken_para.insert(n.clone());
+        let mut taken: std::collections::HashSet<String> = st
+            .paragraph
+            .iter()
+            .map(|p| p.name.clone())
+            .chain(st.character.iter().map(|c| c.name.clone()))
+            .chain(imp.para_styles.iter().map(|s| s.name.clone()))
+            .chain(imp.char_styles.iter().map(|s| s.name.clone()))
+            .collect();
+        for s in imp.para_styles.iter().filter(|s| st.para(&s.name).is_some()) {
+            if !rename.contains_key(&s.name)
+                && let Some(n) = (1..=taken.len() + 1).map(|i| format!("{}_wrd_{i}", s.name)).find(|n| !taken.contains(n))
+            {
+                taken.insert(n.clone());
                 rename.insert(s.name.clone(), n);
             }
         }
-        let mut taken_char: std::collections::HashSet<String> =
-            st.character.iter().map(|c| c.name.clone()).chain(imp.char_styles.iter().map(|s| s.name.clone())).collect();
-        for s in imp.char_styles.iter().filter(|s| !map.contains_key(&s.name) && st.char_style(&s.name).is_some()) {
-            if let Some(n) = (1..=taken_char.len() + 1).map(|i| format!("{}_wrd_{i}", s.name)).find(|n| !taken_char.contains(n)) {
-                taken_char.insert(n.clone());
+        for s in imp.char_styles.iter().filter(|s| st.char_style(&s.name).is_some()) {
+            if !rename.contains_key(&s.name)
+                && let Some(n) = (1..=taken.len() + 1).map(|i| format!("{}_wrd_{i}", s.name)).find(|n| !taken.contains(n))
+            {
+                taken.insert(n.clone());
                 rename.insert(s.name.clone(), n);
             }
         }
@@ -1188,6 +1196,72 @@ mod pdf_page_tests {
         assert_eq!(d.styles.para("Body").unwrap().chars.size, Some(9.0));
         assert_eq!(d.styles.para("Body_wrd_1").unwrap().chars.size, Some(16.0));
         assert_eq!(d.styles.para("Body_wrd_2").unwrap().chars.size, Some(11.0));
+    }
+
+    #[test]
+    fn word_auto_rename_keeps_shared_para_and_char_names_collision_free() {
+        const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+
+        // Case 1: existing-style cross-namespace collision (para has X & X_wrd_2, char has X & X_wrd_1).
+        let styles1 = format!(
+            r#"<w:styles {W}>
+              <w:style w:type="paragraph" w:styleId="XPara"><w:name w:val="X"/><w:rPr><w:sz w:val="22"/></w:rPr></w:style>
+              <w:style w:type="character" w:styleId="XChar"><w:name w:val="X"/><w:rPr><w:sz w:val="26"/></w:rPr></w:style>
+            </w:styles>"#
+        );
+        let doc1 = format!(
+            r#"<w:document {W}><w:body>
+              <w:p><w:pPr><w:pStyle w:val="XPara"/></w:pPr><w:r><w:rPr><w:rStyle w:val="XChar"/></w:rPr><w:t>Hello</w:t></w:r></w:p>
+            </w:body></w:document>"#
+        );
+        let b64 = crate::cmd::base64_encode(&super::word_package(&doc1, &styles1));
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "X", "chars": {"size": 9}})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "X_wrd_2", "chars": {"size": 20}})).unwrap();
+        s.execute("style.character.create", &json!({"name": "X", "chars": {"size": 8}})).unwrap();
+        s.execute("style.character.create", &json!({"name": "X_wrd_1", "chars": {"size": 18}})).unwrap();
+
+        let r = s.execute("file.place", &json!({"base64": b64, "name": "cross_existing.docx", "styleConflicts": "autoRename"})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let st = d.story(designcraft_doc::StoryId(r["story"].as_u64().unwrap())).unwrap();
+        assert_eq!(st.paras[0].style, "X_wrd_3");
+        assert_eq!(st.format_after(0).style, "X_wrd_3");
+        assert_eq!(d.styles.para("X_wrd_2").unwrap().chars.size, Some(20.0));
+        assert_eq!(d.styles.para("X_wrd_3").unwrap().chars.size, Some(11.0));
+        assert_eq!(d.styles.char_style("X_wrd_1").unwrap().chars.size, Some(18.0));
+        assert_eq!(d.styles.char_style("X_wrd_3").unwrap().chars.size, Some(13.0));
+
+        // Case 2: imported-style cross-namespace collision (imported para Foo & Foo_wrd_1, imported char Foo).
+        let styles2 = format!(
+            r#"<w:styles {W}>
+              <w:style w:type="paragraph" w:styleId="FooPara"><w:name w:val="Foo"/><w:rPr><w:sz w:val="22"/></w:rPr></w:style>
+              <w:style w:type="paragraph" w:styleId="FooWrd1"><w:name w:val="Foo_wrd_1"/><w:rPr><w:sz w:val="32"/></w:rPr></w:style>
+              <w:style w:type="character" w:styleId="FooChar"><w:name w:val="Foo"/><w:rPr><w:sz w:val="26"/></w:rPr></w:style>
+            </w:styles>"#
+        );
+        let doc2 = format!(
+            r#"<w:document {W}><w:body>
+              <w:p><w:pPr><w:pStyle w:val="FooPara"/></w:pPr><w:r><w:rPr><w:rStyle w:val="FooChar"/></w:rPr><w:t>One</w:t></w:r></w:p>
+              <w:p><w:pPr><w:pStyle w:val="FooWrd1"/></w:pPr><w:r><w:t>Two</w:t></w:r></w:p>
+            </w:body></w:document>"#
+        );
+        let b64_2 = crate::cmd::base64_encode(&super::word_package(&doc2, &styles2));
+
+        let mut s2 = Session::new();
+        s2.execute("file.new", &json!({})).unwrap();
+        s2.execute("style.paragraph.create", &json!({"name": "Foo", "chars": {"size": 9}})).unwrap();
+        s2.execute("style.character.create", &json!({"name": "Foo", "chars": {"size": 8}})).unwrap();
+
+        let r2 = s2.execute("file.place", &json!({"base64": b64_2, "name": "cross_imported.docx", "styleConflicts": "autoRename"})).unwrap();
+        let d2 = &s2.doc().unwrap().doc;
+        let st2 = d2.story(designcraft_doc::StoryId(r2["story"].as_u64().unwrap())).unwrap();
+        assert_eq!(st2.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["Foo_wrd_2", "Foo_wrd_1"]);
+        assert_eq!(st2.format_after(0).style, "Foo_wrd_2");
+        assert_eq!(d2.styles.para("Foo_wrd_1").unwrap().chars.size, Some(16.0));
+        assert_eq!(d2.styles.para("Foo_wrd_2").unwrap().chars.size, Some(11.0));
+        assert_eq!(d2.styles.char_style("Foo_wrd_2").unwrap().chars.size, Some(13.0));
     }
 
     fn ods_package(files: &[(&str, &str)]) -> Vec<u8> {
