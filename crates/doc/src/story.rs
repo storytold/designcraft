@@ -294,7 +294,9 @@ impl Story {
 
     pub fn with_text(id: StoryId, text: &str, para: ParaFormat) -> Self {
         let mut s = Story::new(id);
-        s.paras[0] = para;
+        // A new story has no tables, so a format copied from a table paragraph keeps everything
+        // except the table reference (which would otherwise point at no table).
+        s.paras[0] = ParaFormat { table: None, ..para };
         s.insert(0, text);
         s
     }
@@ -868,6 +870,16 @@ last");
         assert!(took < std::time::Duration::from_secs(1), "took {took:?}");
         assert_eq!(s.paras.len(), 20_001);
         assert!(s.paras.iter().all(|p| *p == para));
+        s.check().unwrap();
+    }
+
+    #[test]
+    fn with_text_drops_a_table_reference_from_the_given_format() {
+        let para = ParaFormat { style: "Table".into(), table: Some(7), ..ParaFormat::default() };
+        let s = Story::with_text(StoryId(1), "x", para);
+        assert_eq!(s.paras[0].style, "Table");
+        assert!(s.paras[0].table.is_none());
+        assert!(s.tables.is_empty());
         s.check().unwrap();
     }
 
