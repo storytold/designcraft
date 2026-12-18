@@ -111,7 +111,7 @@ pub struct DocState {
     /// The document revision the checkpoint in each recovery folder holds, so a document nobody
     /// has touched since is not serialized and rewritten on every recovery tick. A revision names
     /// a document state (see [`DocState::bump_revision`]), so an equal revision is equal content.
-    pub(crate) recovery_revisions: Vec<(std::path::PathBuf, u64)>,
+    pub(crate) recovery_revisions: Vec<recovery::CheckpointRecord>,
     /// Unfilled document while data-merge preview is showing a record. Not saved.
     pub preview_stash: Option<Arc<Document>>,
     /// 1-based record currently previewed.
@@ -659,6 +659,8 @@ impl Session {
             let mut d = (*st.doc).clone();
             if cmd::captions::refresh_live(&mut d) {
                 st.doc = Arc::new(d);
+                // A new document state: a recovery checkpoint of the old caption is out of date.
+                st.bump_revision();
             }
         }
         self.autosize_changed(spec, before.as_ref());

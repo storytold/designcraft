@@ -291,6 +291,10 @@ impl Session {
         let Some(it) = st.interaction.clone() else { return Err(EngineError::Other("no interaction".into())) };
         st.doc = it.doc.clone();
         st.selection = it.selection.clone();
+        // The document is back at the snapshot, which is not the state the previous preview left
+        // under this revision: a recovery checkpoint of that preview must not count as current,
+        // even if the command below fails.
+        st.bump_revision();
         // Not through `execute`: a preview is part of the gesture (an IME composition included),
         // not a command that ends it.
         let r = self.guarded(cmd, |s| s.execute_unguarded(cmd, &params));

@@ -494,26 +494,72 @@ fn has_checkpoint(doc: &DocState, dir: &Path) -> bool {
     doc.recovery_entries.iter().any(|(entry_dir, uid)| *uid == doc.uid && same_directory(entry_dir, dir))
 }
 
-/// Whether the checkpoint already in `dir` holds this document as it is now, so rewriting it would
-/// produce the same bytes. Recorded per folder: a checkpoint in one folder says nothing about
-/// another's.
-fn checkpoint_is_current(doc: &DocState, dir: &Path) -> bool {
-    // The record only says what was written; the files must still be there. Something outside
-    // this run (a cleanup, the user) may have removed them, and a skipped write would then leave
-    // the unsaved document with nothing to recover from.
-    let (document, metadata) = files(dir, doc.uid);
-    has_checkpoint(doc, dir)
-        && doc.recovery_revisions.iter().any(|(entry_dir, revision)| *revision == doc.revision && same_directory(entry_dir, dir))
-        && document.is_file()
-        && metadata.is_file()
+/// What a checkpoint file looked like when this run published it, so a file that was replaced,
+/// truncated or linked to something else since is told apart from the one that was written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
 }
 
-/// Record that `dir`'s checkpoint now holds the document's current revision.
+/// The document revision the checkpoint in one recovery folder holds, with the stamps of its
+/// document and metadata files at publish time.
+#[derive(Clone, Debug)]
+pub(crate) struct CheckpointRecord {
+    dir: PathBuf,
+    revision: u64,
+    stamps: [FileStamp; 2],
+}
+
+/// The stamp of a regular file, read without following links. `None` for a missing file, a link
+/// or anything that is not a plain file.
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if !metadata.file_type().is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Some(FileStamp {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+        #[cfg(unix)]
+        device: metadata.dev(),
+        #[cfg(unix)]
+        inode: metadata.ino(),
+    })
+}
+
+/// Whether the checkpoint already in `dir` holds this document's content as it is now, so
+/// rewriting it would only repeat the document file. (The metadata's `saved` time would be new, so
+/// it keeps the time of the last real write.) Recorded per folder: a checkpoint in one folder says
+/// nothing about another's.
+fn checkpoint_is_current(doc: &DocState, dir: &Path) -> bool {
+    // The record only says what was written; the files must still be the ones written. Something
+    // outside this run (a cleanup, the user, another run) may have removed, truncated or replaced
+    // them, and a skipped write would then leave the unsaved document with nothing to recover
+    // from.
+    if !has_checkpoint(doc, dir) {
+        return false;
+    }
+    let Some(record) = doc.recovery_revisions.iter().find(|record| record.revision == doc.revision && same_directory(&record.dir, dir)) else {
+        return false;
+    };
+    let (document, metadata) = files(dir, doc.uid);
+    file_stamp(&document).is_some_and(|stamp| stamp == record.stamps[0]) && file_stamp(&metadata).is_some_and(|stamp| stamp == record.stamps[1])
+}
+
+/// Record that `dir`'s checkpoint now holds the document's current revision. Nothing is recorded
+/// when the files cannot be stamped, so the next tick writes the entry again.
 fn record_checkpoint_revision(doc: &mut DocState, dir: &Path) {
-    let revision = doc.revision;
-    match doc.recovery_revisions.iter_mut().find(|(entry_dir, _)| same_directory(entry_dir, dir)) {
-        Some(entry) => entry.1 = revision,
-        None => doc.recovery_revisions.push((dir.to_path_buf(), revision)),
+    let (document, metadata) = files(dir, doc.uid);
+    doc.recovery_revisions.retain(|record| !same_directory(&record.dir, dir));
+    if let (Some(document), Some(metadata)) = (file_stamp(&document), file_stamp(&metadata)) {
+        doc.recovery_revisions.push(CheckpointRecord { dir: dir.to_path_buf(), revision: doc.revision, stamps: [document, metadata] });
     }
 }
 
@@ -588,7 +634,7 @@ pub(crate) fn save_tracked(s: &mut Session, dir: &Path) -> Result<usize> {
             continue;
         }
         let Some(document) = s.docs.get_mut(index) else { continue };
-        document.recovery_revisions.retain(|(entry_dir, _)| !same_directory(entry_dir, dir));
+        document.recovery_revisions.retain(|record| !same_directory(&record.dir, dir));
         let (doc, meta) = files(dir, document.uid);
         let bytes = designcraft_format::save(document.preview_stash.as_deref().unwrap_or(document.doc.as_ref()))
             .map_err(|e| EngineError::Other(e.to_string()))?;

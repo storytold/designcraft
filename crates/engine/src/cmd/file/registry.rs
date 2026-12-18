@@ -67,7 +67,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let dir = recovery_dir(s, p, FolderAccess::Read)?;
             Ok(Value::Array(crate::recovery::list(&dir).into_iter().map(|(uid, mut m)| { m["uid"] = json!(uid); m }).collect()))
         }),
-        cmd!(noundo "file.recovery.save", "Save Recovery Data", [], None, "{dir?} — write every unsaved document to the recovery folder (the app does this on a timer)", always, |s, p| {
+        cmd!(noundo "file.recovery.save", "Save Recovery Data", [], None, "{dir?} → {saved} — write the unsaved documents that changed since their last checkpoint in the recovery folder (the app does this on a timer); `saved` counts the documents written by this call, so it is 0 when every unsaved document's checkpoint is already current", always, |s, p| {
             let dir = recovery_dir(s, p, FolderAccess::Write)?;
             Ok(json!({"saved": crate::recovery::save_tracked(s, &dir)?}))
         }),

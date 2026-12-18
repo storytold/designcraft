@@ -925,3 +925,93 @@ fn a_reopened_checkpoint_whose_metadata_failed_is_written_on_the_next_tick() {
     let uid = reopened.doc().unwrap().uid;
     assert!(files(dir.path(), uid).1.is_file(), "now with its metadata");
 }
+
+fn checkpoint_items(dir: &Path, uid: u64) -> usize {
+    crate::cmd::from_bytes(&std::fs::read(files(dir, uid).0).unwrap()).unwrap().all_items().len()
+}
+
+fn live_items(session: &Session) -> usize {
+    session.doc().unwrap().doc.all_items().len()
+}
+
+#[test]
+fn a_failed_preview_does_not_leave_the_abandoned_preview_as_the_checkpoint() {
+    // A preview puts the document back at the interaction's snapshot before it runs. If the
+    // command then fails, the document is back at its starting state, so a checkpoint taken of the
+    // earlier preview must not count as current: a crash would recover a change nobody committed.
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("recovery");
+    let mut session = dirty_session();
+    let tick = |s: &mut Session| s.execute("file.recovery.save", &json!({"dir": dir.to_string_lossy()})).unwrap()["saved"].clone();
+    let uid = session.doc().unwrap().uid;
+    let before = live_items(&session);
+
+    session.begin_interaction("Preview").unwrap();
+    session.preview("frame.create", json!({"rect": [20, 20, 60, 60]})).unwrap();
+    assert_eq!(tick(&mut session), json!(1));
+    assert_eq!(checkpoint_items(&dir, uid), before + 1, "the checkpoint holds the preview");
+
+    assert!(session.preview("frame.create", json!({"rect": "not a rect"})).is_err());
+    assert_eq!(live_items(&session), before, "the failed preview left the snapshot");
+    assert_eq!(tick(&mut session), json!(1), "the document is not the one the checkpoint holds");
+    assert_eq!(checkpoint_items(&dir, uid), before);
+
+    session.commit_interaction().unwrap();
+    tick(&mut session);
+    assert_eq!(checkpoint_items(&dir, uid), live_items(&session), "the checkpoint holds the committed document");
+}
+
+#[test]
+fn a_checkpoint_file_that_is_empty_or_replaced_is_written_again() {
+    // The skip trusts the files this run wrote, not whatever sits at their paths now.
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("recovery");
+    let mut session = dirty_session();
+    let tick = |s: &mut Session| s.execute("file.recovery.save", &json!({"dir": dir.to_string_lossy()})).unwrap()["saved"].clone();
+    assert_eq!(tick(&mut session), json!(1));
+    let uid = session.doc().unwrap().uid;
+    let (document, metadata) = files(&dir, uid);
+    assert_eq!(tick(&mut session), json!(0));
+
+    std::fs::write(&document, b"").unwrap();
+    assert_eq!(tick(&mut session), json!(1), "an emptied document file is written again");
+    assert_eq!(checkpoint_items(&dir, uid), live_items(&session));
+
+    std::fs::write(&metadata, b"").unwrap();
+    assert_eq!(tick(&mut session), json!(1), "an emptied metadata file is written again");
+    assert_eq!(tick(&mut session), json!(0));
+
+    #[cfg(unix)]
+    {
+        let other = root.path().join("other.designcraft");
+        std::fs::write(&other, std::fs::read(&document).unwrap()).unwrap();
+        std::fs::remove_file(&document).unwrap();
+        std::os::unix::fs::symlink(&other, &document).unwrap();
+        assert_eq!(tick(&mut session), json!(1), "a link in place of the document file is replaced");
+        assert!(!std::fs::symlink_metadata(&document).unwrap().file_type().is_symlink());
+    }
+}
+
+#[test]
+fn the_save_after_a_panic_does_not_leave_a_cancelled_preview_as_the_checkpoint() {
+    // The panic guard writes every document as it stands, a preview open in another tab included,
+    // without recording what each checkpoint holds. Cancelling that preview restores the older
+    // revision, so a record kept from before would call the cancelled preview current.
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("recovery");
+    let mut session = dirty_session();
+    session.recovery_dir = Some(dir.clone());
+    let tick = |s: &mut Session| s.execute("file.recovery.save", &json!({"dir": dir.to_string_lossy()})).unwrap()["saved"].clone();
+    assert_eq!(tick(&mut session), json!(1));
+    let uid = session.doc().unwrap().uid;
+    let before = live_items(&session);
+
+    session.begin_interaction("Preview").unwrap();
+    session.preview("frame.create", json!({"rect": [20, 20, 60, 60]})).unwrap();
+    session.execute("file.new", &json!({})).unwrap();
+    assert!(session.guarded("test.panic", |_| panic!("boom")).is_err());
+    session.cancel_interaction_of(uid);
+
+    tick(&mut session);
+    assert_eq!(checkpoint_items(&dir, uid), before, "the checkpoint holds the document without the cancelled preview");
+}
