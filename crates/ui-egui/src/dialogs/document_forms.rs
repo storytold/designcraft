@@ -120,6 +120,14 @@ fn link(ui: &mut Ui, d: &mut Dialog, lang: &str, group: &str) {
     }
 }
 
+/// The Portrait / Landscape segmented entries, with their standard orientation icons.
+pub(super) fn orientation_entries(lang: &str) -> [Entry<String>; 2] {
+    [
+        Entry::new("portrait".to_owned(), crate::i18n::tr(lang, "Portrait").to_owned()).icon(IconSpec::svg(crate::icons::id("orient-portrait"))),
+        Entry::new("landscape".to_owned(), crate::i18n::tr(lang, "Landscape").to_owned()).icon(IconSpec::svg(crate::icons::id("orient-landscape"))),
+    ]
+}
+
 /// Bleed and Slug as InDesign lays them out: the row's name, the four edges and the link between them.
 const BLEED_COLUMNS: &[ColumnWidth] = &[
     ColumnWidth::Content,
