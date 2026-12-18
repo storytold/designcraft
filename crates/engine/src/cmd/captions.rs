@@ -14,7 +14,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Generate Static Caption",
         ["Object", "Captions"],
         None,
-        "{text?: template (default \"{name}\"; variables {name} {path} {altText} {label} {ppi} {dimensions} {format} {title} {creator} {author} {description} {headline} {copyright} {dateCreated} {keywords}), position?: below|above|left|right, offset? (pt, 0), height? (pt, 24), style?: paragraph style, live?: bool (kept current as the source changes), ids?} → {ids}",
+        "{text?: template (default \"{name}\"; variables {name} {path} {altText} {label} {ppi} {dimensions} {format} {title} {creator} {author} {description} {headline} (XMP only) {copyright} {dateCreated} {keywords}), position?: below|above|left|right, offset? (pt, 0), height? (pt, 24), style?: paragraph style, live?: bool (kept current as the source changes), ids?} → {ids}",
         has_selection,
         caption
     )]

@@ -810,6 +810,7 @@ pub struct ImageMetadata {
     pub creator: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Headline (currently read from XMP `photoshop:Headline` only; IPTC-IIM dataset `2:105` pending `craft-metadata`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub headline: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

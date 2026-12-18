@@ -11,6 +11,10 @@ fn non_empty(s: Option<String>) -> Option<String> {
 /// Extract embedded EXIF, IPTC-IIM, and XMP descriptive metadata from image bytes
 /// (JPEG, PNG, WebP, TIFF, and other containers supported by `craft-metadata`).
 ///
+/// `headline` is currently read from XMP `photoshop:Headline` only; IPTC-IIM dataset
+/// `2:105` is not yet exposed by the pinned `craft-metadata` revision
+/// (`storytold/craft-libs#8636`).
+///
 /// Missing or malformed metadata blocks degrade gracefully to empty fields (`None` when
 /// no metadata fields are present).
 pub fn extract_metadata(bytes: &[u8]) -> Option<ImageMetadata> {
