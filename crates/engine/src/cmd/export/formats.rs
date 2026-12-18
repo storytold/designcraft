@@ -239,14 +239,19 @@ pub(super) fn export_text(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Text of the frames on page `abs`, in line order (for fixed-layout pages).
-fn page_text(d: &designcraft_doc::Document, cache: &designcraft_compose::Cache, abs: usize) -> String {
+pub(super) fn page_text(
+    d: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    abs: usize,
+    mut prints: impl FnMut(designcraft_doc::ItemId) -> bool,
+) -> String {
     let mut out = String::new();
     for st in d.stories.values() {
         let cs = cache.get(d, st.id, None);
         let spans = d.visible_spans(st);
         for ft in &cs.frames {
             // Pages render printing-only.
-            if d.printed_page_of_item(ft.frame) != Some(abs) {
+            if d.page_of_item(ft.frame) != Some(abs) || !prints(ft.frame) {
                 continue;
             }
             for l in &ft.lines {
@@ -375,7 +380,12 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
             let Some(img) = rr.render_page(d, &s.cache, i, 2.0, false, &ropts) else {
                 continue;
             };
-            pages.push(designcraft_epub::FixedPage { png: img.to_png(), width: b.width(), height: b.height(), text: page_text(d, &s.cache, i) });
+            pages.push(designcraft_epub::FixedPage {
+                png: img.to_png(),
+                width: b.width(),
+                height: b.height(),
+                text: page_text(d, &s.cache, i, |id| d.item_prints(id)),
+            });
         }
         let bytes = designcraft_epub::export_fixed_epub(d, &pages, &opts).map_err(|e| crate::EngineError::Other(e.to_string()))?;
         return match p.get("path").and_then(Value::as_str) {
