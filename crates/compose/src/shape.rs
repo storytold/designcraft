@@ -1107,6 +1107,39 @@ fn word_map(key: WordKey) -> Arc<RwLock<WordMap>> {
     m
 }
 
+/// What the pair of a word space and the first letter of the word after it does to the two glyphs
+/// beyond what each has shaped alone: the space's advance, the letter's advance and vertical offset.
+#[derive(Clone, Copy)]
+struct SpaceKern {
+    space_gid: u32,
+    letter_gid: u32,
+    space_advance: i32,
+    letter_advance: i32,
+    letter_y_offset: i32,
+}
+
+/// What kerning the space (`space`, `pair[0]`) and the letter (`letter`, `pair[1]`) shaped together
+/// adds to what each has shaped alone, None when shaping them together changes the glyphs. The
+/// letter's horizontal offset is moved into the two advances: a `kern` table gives the second glyph
+/// of a pair the offset along with its share of the advance, which draws the letter that far left
+/// when the space before it is not there (the line broke at it), outside the line. With the offset
+/// in the space's advance, the letter sits where it did within a line and at the line's start when
+/// the space is gone, and the glyphs after it are where they were.
+fn space_kern(pair: [&ShapedGlyph; 2], space: &ShapedGlyph, letter: &ShapedGlyph) -> Option<SpaceKern> {
+    let [ps, pl] = pair;
+    if (ps.gid, pl.gid) != (space.gid, letter.gid) {
+        return None;
+    }
+    let dx = pl.x_offset - letter.x_offset;
+    Some(SpaceKern {
+        space_gid: space.gid,
+        letter_gid: letter.gid,
+        space_advance: ps.x_advance - space.x_advance + dx,
+        letter_advance: pl.x_advance - letter.x_advance - dx,
+        letter_y_offset: pl.y_offset - letter.y_offset,
+    })
+}
+
 /// Each glyph's own character (a byte of `src`), which picks its style, when a style changes
 /// inside a segment. `layout` is `src` shaped as in one style: its clusters stay the units that
 /// tracking, kashida sites and mojikumi see. `split` is the same text shaped with a cluster per
@@ -1224,11 +1257,62 @@ fn shape_cached(
         }
         w.extend(fresh);
     }
-    let mut out = Vec::with_capacity(src.len());
+    // Shaping does not cross the space, so a word's first letter is not kerned against the space
+    // before it, a pair many fonts kern (space and T, V, W, Y) and InDesign does: it comes from the
+    // two characters shaped alone, through the same cache, less the same two characters each
+    // shaped alone: what the pair adds to the glyphs, whatever the features did to them already.
+    // Horizontal text only: an upright run advances down the line and is kerned by `vkrn`.
+    let alone = |key: String| -> Arc<[ShapedGlyph]> {
+        let cached = words.read().unwrap_or_else(|e| e.into_inner()).get(key.as_str()).cloned();
+        cached.unwrap_or_else(|| {
+            let g: Arc<[ShapedGlyph]> = shape(&key, ShapeContext { language: lang, ..Default::default() }).into();
+            let mut w = words.write().unwrap_or_else(|e| e.into_inner());
+            if w.len() >= WORD_CACHE_MAX {
+                w.clear();
+            }
+            w.insert(key.into(), g.clone());
+            g
+        })
+    };
+    // The plain space is the same at every boundary and a letter's pair is the same each time it
+    // comes back, so each is looked up once per call.
+    let mut after_space: Vec<Option<SpaceKern>> = vec![None; pieces.len()];
+    let mut space_alone: Option<Arc<[ShapedGlyph]>> = None;
+    let mut by_letter: HashMap<char, Option<SpaceKern>> = HashMap::new();
+    for k in (1..pieces.len()).filter(|_| !vertical) {
+        let Some(c) = pieces[k].chars().next().filter(|&c| c != ' ' && pieces[k - 1].ends_with(' ')) else { continue };
+        after_space[k] = *by_letter.entry(c).or_insert_with(|| {
+            let space = space_alone.get_or_insert_with(|| alone(" ".into())).clone();
+            let (pair, letter) = (alone(format!(" {c}")), alone(c.to_string()));
+            if let ([ps, pl], [s], [l]) = (&*pair, &*space, &*letter) { space_kern([ps, pl], s, l) } else { None }
+        });
+    }
+    let mut out: Vec<ShapedGlyph> = Vec::with_capacity(src.len());
     let mut start = 0;
-    for (piece, glyphs) in pieces.iter().zip(found) {
+    for (k, (piece, glyphs)) in pieces.iter().zip(found).enumerate() {
         let glyphs = glyphs.unwrap_or_else(|| Arc::from(Vec::new()));
-        out.extend(glyphs.iter().map(|g| ShapedGlyph { cluster: g.cluster + start, ..*g }));
+        // The space that ended the word before is kerned against this word's first letter. What
+        // the pair adds to the two glyphs, as `space_kern` sets it down, is added here: the space's
+        // advance (with the letter's horizontal offset folded in), the letter's advance and its
+        // vertical offset. The letter's own horizontal offset and the space's offsets are left as
+        // shaped, so the letter keeps its place at a line start when the space is trimmed.
+        let mut letter_kern = None;
+        if let (Some(kern), Some(space), Some(letter)) = (after_space[k], out.last_mut(), glyphs.first())
+            && space.gid == kern.space_gid
+            && space.cluster + 1 == start
+            && letter.gid == kern.letter_gid
+        {
+            space.x_advance += kern.space_advance;
+            letter_kern = Some(kern);
+        }
+        out.extend(glyphs.iter().enumerate().map(|(n, g)| {
+            let mut g = ShapedGlyph { cluster: g.cluster + start, ..*g };
+            if let (0, Some(kern)) = (n, letter_kern) {
+                g.x_advance += kern.letter_advance;
+                g.y_offset += kern.letter_y_offset;
+            }
+            g
+        }));
         start += piece.len();
     }
     out
@@ -1956,5 +2040,35 @@ mod style_of_substitute_tests {
         assert_eq!(style_of_substitute("Malgun Gothic"), Some(true));
         assert_eq!(style_of_substitute("Batang"), Some(false));
         assert_eq!(style_of_substitute("Helvetica"), None, "a name that says neither");
+    }
+}
+
+#[cfg(test)]
+mod space_kern_tests {
+    use super::{ShapedGlyph, space_kern};
+
+    fn glyph(gid: u32, x_advance: i32, x_offset: i32) -> ShapedGlyph {
+        ShapedGlyph { gid, cluster: 0, x_advance, y_advance: 0, x_offset, y_offset: 0, safe_tatweel_before: false, rtl: false }
+    }
+
+    /// A `kern` table shares a pair's value between the two glyphs: the first's advance takes half,
+    /// the second's advance and offset the rest. When the line breaks at the space, the space is gone
+    /// and the letter must start the line where an unkerned letter does, not left of it by its
+    /// share; within a line it sits, and the glyphs after it sit, where the pair put them.
+    #[test]
+    fn a_kern_tables_shared_pair_leaves_the_letter_at_the_line_start_when_the_space_is_gone() {
+        let (space, letter) = (glyph(3, 250, 0), glyph(7, 600, 0));
+        // A pair value of -30 units as a `kern` table gives it: -15 to the space, -15 to the letter's advance and offset.
+        let pair = [glyph(3, 250 - 15, 0), glyph(7, 600 - 15, -15)];
+        let kern = space_kern([&pair[0], &pair[1]], &space, &letter).expect("the same glyphs");
+        // Within a line: where the pair put the letter and what follows it.
+        let letter_at = 250 + kern.space_advance;
+        let next_at = letter_at + 600 + kern.letter_advance;
+        assert_eq!(letter_at, pair[0].x_advance + pair[1].x_offset, "the letter is drawn where the pair draws it");
+        assert_eq!(next_at, pair[0].x_advance + pair[1].x_advance, "what follows is where the pair puts it");
+        // With the space trimmed at a line's start the letter keeps no offset (it is drawn at the start)
+        // and no advance of the pair's (what follows it is where an unkerned letter puts it).
+        assert_eq!(kern.letter_advance, 0);
+        assert_eq!(kern.letter_y_offset, 0);
     }
 }
