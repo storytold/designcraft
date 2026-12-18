@@ -1,4 +1,5 @@
 use super::frames::{item_canvas_xf, selection_color};
+use super::marks::{LIVE_CORNER, MEASURE_BG, MEASURE_TEXT, SMART_GUIDE};
 use super::page_decor::dashed;
 use super::render::c32;
 use super::{CanvasLayout, Color32, Content, DesignApp, Document, Overlay, Point, Pos2, Rect, Stroke, StrokeKind, Tokens, Xf, pos2, vec2};
@@ -45,16 +46,16 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
                 }
             }
             Overlay::Guide { a, b } => {
-                painter.line_segment([xf.to_screen(a), xf.to_screen(b)], Stroke::new(1.0, tok.smart_guide));
+                painter.line_segment([xf.to_screen(a), xf.to_screen(b)], Stroke::new(1.0, SMART_GUIDE));
             }
             Overlay::Gap { a, b, label } => {
                 let (a, b) = (xf.to_screen(a), xf.to_screen(b));
-                painter.line_segment([a, b], Stroke::new(1.0, tok.smart_guide));
+                painter.line_segment([a, b], Stroke::new(1.0, SMART_GUIDE));
                 let s = a + (b - a) * 0.5;
-                let g = painter.layout_no_wrap(label, egui::FontId::proportional(11.0), tok.measure_text);
+                let g = painter.layout_no_wrap(label, egui::FontId::proportional(11.0), MEASURE_TEXT);
                 let r = Rect::from_min_size(s, g.size() + vec2(10.0, 6.0));
-                painter.rect_filled(r, 3.0, tok.measure_bg);
-                painter.galley(r.min + vec2(5.0, 3.0), g, tok.measure_text);
+                painter.rect_filled(r, 3.0, MEASURE_BG);
+                painter.galley(r.min + vec2(5.0, 3.0), g, MEASURE_TEXT);
             }
             Overlay::Path { path, color, dashed: d } => draw_path_overlay(painter, xf, &path, c32(color), d),
             Overlay::ContentGhost(id) => {
@@ -64,14 +65,14 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
             }
             Overlay::LiveCornerWidget(p) => {
                 let r = Rect::from_center_size(xf.to_screen(p), vec2(6.0, 6.0));
-                painter.rect_filled(r, 0.0, tok.live_corner);
+                painter.rect_filled(r, 0.0, LIVE_CORNER);
                 painter.rect_stroke(r, 0.0, Stroke::new(1.0, sel_color), StrokeKind::Inside);
             }
             Overlay::LiveCornerDiamond(p) => {
                 let c = xf.to_screen(p);
                 let h = 4.5;
                 let pts = vec![c + vec2(0.0, -h), c + vec2(h, 0.0), c + vec2(0.0, h), c + vec2(-h, 0.0)];
-                painter.add(egui::Shape::convex_polygon(pts, tok.live_corner, Stroke::new(1.0, sel_color)));
+                painter.add(egui::Shape::convex_polygon(pts, LIVE_CORNER, Stroke::new(1.0, sel_color)));
             }
             Overlay::PageHandles(r) => {
                 // The Page tool's selected page: outline and eight handles, as InDesign draws them.
@@ -88,19 +89,19 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
             Overlay::Tag { p, text } => {
                 let text = crate::i18n::tr(&app.ui.language, &text).to_owned();
                 let s = xf.to_screen(p);
-                let g = painter.layout_no_wrap(text, egui::FontId::proportional(10.0), tok.measure_text);
+                let g = painter.layout_no_wrap(text, egui::FontId::proportional(10.0), MEASURE_TEXT);
                 let r = Rect::from_min_size(s - vec2(0.0, g.size().y + 4.0), g.size() + vec2(8.0, 4.0));
-                painter.rect_filled(r, 2.0, tok.measure_bg);
+                painter.rect_filled(r, 2.0, MEASURE_BG);
                 painter.rect_stroke(r, 2.0, Stroke::new(1.0, Color32::from_rgb(79, 153, 255)), StrokeKind::Inside);
-                painter.galley(r.min + vec2(4.0, 2.0), g, tok.measure_text);
+                painter.galley(r.min + vec2(4.0, 2.0), g, MEASURE_TEXT);
             }
             Overlay::Tip { p, text } => {
                 let text = crate::i18n::tr(&app.ui.language, &text).to_owned();
                 let s = xf.to_screen(p) + vec2(14.0, 14.0);
-                let g = painter.layout(text, egui::FontId::proportional(11.0), tok.measure_text, 260.0);
+                let g = painter.layout(text, egui::FontId::proportional(11.0), MEASURE_TEXT, 260.0);
                 let r = Rect::from_min_size(s, g.size() + vec2(10.0, 6.0));
-                painter.rect_filled(r, 3.0, tok.measure_bg);
-                painter.galley(r.min + vec2(5.0, 3.0), g, tok.measure_text);
+                painter.rect_filled(r, 3.0, MEASURE_BG);
+                painter.galley(r.min + vec2(5.0, 3.0), g, MEASURE_TEXT);
             }
             Overlay::LiquidPins { object, page, pins, resize } => draw_liquid_pins(painter, xf.rect(object), xf.rect(page), pins, resize),
         }

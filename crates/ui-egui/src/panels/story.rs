@@ -144,7 +144,7 @@ mod tests {
                 let id = egui::Id::unique("test_fonts");
                 if ui.data(|d| d.get_temp::<bool>(id)).is_none() {
                     crate::theme::install_fonts(ui.ctx(), "");
-                    crate::theme::apply(ui.ctx(), &crate::theme::Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ui.data_mut(|d| d.insert_temp(id, true));
                     return;
                 }
@@ -324,7 +324,7 @@ mod optical_margin_sdk_tests {
             move |ui, state: &mut State| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &state.app.ui.language);
-                    crate::theme::apply(ui.ctx(), &crate::theme::Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }

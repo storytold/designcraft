@@ -1,4 +1,5 @@
 use super::guides::MovingGuides;
+use super::marks::FLATTENER_HIGHLIGHT;
 use super::render::c32;
 use super::rulers::hair;
 use super::{
@@ -229,14 +230,7 @@ fn draw_guide(cx: &GuideCtx, pr: DRect, g: &designcraft_doc::Guide, selected: bo
 /// Flattener Preview (View menu and Window › Output): the highlight the panel picks over each
 /// spread in view: objects that involve transparency, the objects export draws into the
 /// flattener's images, or the areas it rasterises, at the panel's preset.
-pub(super) fn draw_flattener_preview(
-    app: &DesignApp,
-    painter: &egui::Painter,
-    xf: &Xf,
-    doc: &std::sync::Arc<Document>,
-    layout: &CanvasLayout,
-    t: &Tokens,
-) {
+pub(super) fn draw_flattener_preview(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &std::sync::Arc<Document>, layout: &CanvasLayout) {
     use crate::state::FlattenerHighlight as H;
     let mode = app.ui.flattener_highlight;
     let ppi = crate::panels::flattener::ppi(app);
@@ -275,7 +269,7 @@ pub(super) fn draw_flattener_preview(
         for r in rects {
             let r = slot.xf.transform_rect_bbox(r);
             if in_view(xf, clip, r, 0.0) {
-                painter.rect_filled(xf.rect(r), 0.0, t.flattener_highlight);
+                painter.rect_filled(xf.rect(r), 0.0, FLATTENER_HIGHLIGHT);
             }
         }
     }

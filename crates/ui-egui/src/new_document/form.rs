@@ -581,7 +581,6 @@ fn details(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
 mod tests {
     use super::super::params;
     use crate::DesignApp;
-    use crate::theme::Tokens;
     use egui::{Event, Key, Modifiers, PointerButton, accesskit::Role, vec2};
     use egui_kittest::{Harness, kittest::Queryable};
     use serde_json::{Value, json};
@@ -601,7 +600,7 @@ mod tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }

@@ -64,7 +64,6 @@ pub struct Tokens {
     pub pasteboard: Color32,
     pub ruler: Color32,
     pub ruler_tick: Color32,
-    pub tab_inactive: Color32,
     pub button: Color32,
     pub radius: u8,
     /// 1 pt chrome edges.
@@ -78,22 +77,10 @@ pub struct Tokens {
     pub section_divider: Color32,
     /// Panel tab strips, doc-tab bar, dock headers.
     pub tab_strip: Color32,
-    /// Smart guides and spacing marks drawn over the page.
-    pub smart_guide: Color32,
-    /// Measurement labels on the canvas (smart dimensions, gaps).
-    pub measure_bg: Color32,
-    pub measure_text: Color32,
     /// The readout beside the cursor while drawing, moving or measuring ("W: 3.13 cm"): InDesign's
     /// light grey box, with dark text in every brightness but High Contrast.
     pub readout_bg: Color32,
     pub readout_text: Color32,
-    /// Live-corner widget and corner diamonds.
-    pub live_corner: Color32,
-    /// Flattener Preview's highlight over the page.
-    pub flattener_highlight: Color32,
-    /// The Windows caption Close button when hovered, and its glyph.
-    pub caption_close: Color32,
-    pub caption_close_text: Color32,
 }
 
 fn hex(s: u32) -> Color32 {
@@ -123,7 +110,6 @@ impl Tokens {
             pasteboard: hex(0x232323),
             ruler: hex(0x2e2e2e),
             ruler_tick: hex(0x9a9a9a),
-            tab_inactive: hex(0x262626),
             button: hex(0x404040),
             radius: 1,
             border: hex(0x1e1e1e),
@@ -133,15 +119,8 @@ impl Tokens {
             ruler_text: hex(0xd8d8d8),
             section_divider: hex(0x282828),
             tab_strip: hex(0x282828),
-            smart_guide: hex(0x00c853),
-            measure_bg: Color32::from_rgba_unmultiplied(70, 70, 70, 230),
-            measure_text: Color32::WHITE,
             readout_bg: hex(0xa8a8a8),
             readout_text: hex(0x1e1e1e),
-            live_corner: hex(0xffe500),
-            flattener_highlight: Color32::from_rgba_unmultiplied(230, 30, 30, 110),
-            caption_close: hex(0xc42b1c),
-            caption_close_text: Color32::WHITE,
         };
         match b {
             Brightness::Dark => dark,
@@ -164,7 +143,6 @@ impl Tokens {
                 pasteboard: hex(0x5e5e5e),
                 ruler: hex(0x1f1f1f),
                 ruler_tick: hex(0x858585),
-                tab_inactive: hex(0x424242),
                 button: hex(0x535353),
                 border: hex(0x383838),
                 field_border: hex(0x747474),
@@ -194,7 +172,6 @@ impl Tokens {
                 pasteboard: hex(0xa0a0a0),
                 ruler: hex(0xc0c0c0),
                 ruler_tick: hex(0x3a3a3a),
-                tab_inactive: hex(0xa6a6a6),
                 button: hex(0xb8b8b8),
                 border: hex(0x8c8c8c),
                 field_border: hex(0x7a7a7a),
@@ -224,7 +201,6 @@ impl Tokens {
                 pasteboard: hex(0xd4d4d4),
                 ruler: hex(0xf2f2f2),
                 ruler_tick: hex(0x4a4a4a),
-                tab_inactive: hex(0xdcdcdc),
                 button: hex(0xf0f0f0),
                 border: hex(0xc4c4c4),
                 field_border: hex(0xa8a8a8),
@@ -255,7 +231,6 @@ impl Tokens {
                 pasteboard: hex(0x1a1a1a),
                 ruler: hex(0x000000),
                 ruler_tick: hex(0xffffff),
-                tab_inactive: hex(0x000000),
                 button: hex(0x000000),
                 border: hex(0xffffff),
                 field_border: hex(0xffffff),
@@ -668,6 +643,11 @@ pub fn apply(ctx: &egui::Context, t: &Tokens) {
         s.spacing.menu_margin = egui::Margin::same(4);
         s.animation_time = 0.06;
     });
+}
+
+/// The tokens of the default brightness: what tests and kits apply when they don't pick a level.
+pub fn default_tokens() -> Tokens {
+    Tokens::for_brightness(Brightness::default())
 }
 
 impl Tokens {
