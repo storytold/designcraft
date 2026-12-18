@@ -1170,4 +1170,34 @@ mod parent_base_tests {
         assert!((first_cx - 250.0).abs() < 1e-6, "page 0 item must not reflow under page 1 liquid rule: {first_cx}");
         assert!((second_cx - 225.0).abs() < 1e-6, "page 1 item should re-center at 225: {second_cx}");
     }
+
+    #[test]
+    fn parent_options_bulk_resize_gap_item_between_interior_pages_follows_the_next_page() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": true})).unwrap();
+        let a_id = s.doc().unwrap().doc.parents[0].id.0;
+        s.execute("layout.parents.options", &json!({"parent": a_id, "pages": 3})).unwrap();
+        // Three non-facing pages of 100 at 0, 200 and 400, with an item in the gap before page 1.
+        s.edit(|d, _| {
+            let sp = std::sync::Arc::make_mut(&mut d.parents[0]);
+            for (pg, x) in sp.pages.iter_mut().zip([0.0, 200.0, 400.0]) {
+                pg.x = x;
+                pg.width = 100.0;
+                pg.side = designcraft_doc::PageSide::Single;
+                pg.liquid = designcraft_doc::LiquidRule::Off;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let in_gap =
+            s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [140.0, 40.0, 160.0, 100.0]})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+        let before = s.doc().unwrap().doc.item(designcraft_doc::ItemId(in_gap)).unwrap().bounds().center().x - 200.0;
+
+        s.execute("layout.parentPageSize", &json!({"parent": a_id, "page": 0, "width": 150.0})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let after = d.item(designcraft_doc::ItemId(in_gap)).unwrap().bounds().center().x - d.parents[0].pages[1].x;
+        assert!((after - before).abs() < 1e-6, "the gap item keeps its offset to the page after it: {after} vs {before}");
+    }
 }

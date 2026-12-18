@@ -70,10 +70,10 @@ pub(crate) fn resize_pages_from(d: &mut designcraft_doc::Document, pages: &[usiz
     }
 }
 
-/// Assigns each top-level item on spread `sr` to its owning page index via `Spread::page_at_x`
-/// (finite page extents first, then outer pasteboard fallback).
+/// Assigns each top-level item on spread `sr` to its owning page index via `Spread::owning_page_at_x`
+/// (the page under it, else the next page to its right, else the outer page).
 pub(super) fn spread_item_pages(d: &designcraft_doc::Document, sr: designcraft_doc::SpreadRef) -> Vec<Option<usize>> {
-    d.spread(sr).map(|sp| sp.items.iter().map(|it| sp.page_at_x(it.bounds().center().x)).collect()).unwrap_or_default()
+    d.spread(sr).map(|sp| sp.items.iter().map(|it| sp.owning_page_at_x(it.bounds().center().x)).collect()).unwrap_or_default()
 }
 
 pub(super) fn resize_spread_page(

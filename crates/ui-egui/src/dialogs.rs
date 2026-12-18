@@ -356,8 +356,57 @@ pub(crate) fn parent_dialog(app: &DesignApp, id: &str, fields: Value) -> Dialog 
         let units = d.fields.get("units").and_then(|v| serde_json::from_value::<Unit>(v.clone()).ok()).unwrap_or(st.doc.settings.horizontal_units);
         d.unit = units;
         d.fields.entry("units").or_insert_with(|| json!(units));
+        fill_parent_dialog_defaults(&mut d, &st.doc);
     }
     d
+}
+
+/// Store what a menu-opened New Parent or Parent Options dialog starts with (Number of Pages and the
+/// page size) for every field the caller left out, so the form shows what is stored and OK sends it.
+fn fill_parent_dialog_defaults(d: &mut Dialog, doc: &designcraft_doc::Document) {
+    if d.id == "newParent" {
+        if !d.fields.contains_key("pages") {
+            d.fields.insert("pages".into(), json!(if doc.settings.facing_pages { 2 } else { 1 }));
+        }
+        if !d.fields.contains_key("width") {
+            set_exact_measure(d, "width", doc.settings.page_width);
+        }
+        if !d.fields.contains_key("height") {
+            set_exact_measure(d, "height", doc.settings.page_height);
+        }
+        return;
+    }
+    let Some(sp) = d
+        .fields
+        .get("parent")
+        .and_then(Value::as_u64)
+        .and_then(|id| doc.parent_index(designcraft_doc::SpreadId(id)))
+        .and_then(|i| doc.parents.get(i))
+    else {
+        return;
+    };
+    if !d.fields.contains_key("pages") {
+        let pages = sp.pages.len().max(1);
+        d.fields.insert("pages".into(), json!(pages));
+        d.fields.insert("pagesShown".into(), json!(pages));
+    }
+    let uniform = sp.pages.first().and_then(|p0| {
+        sp.pages.iter().all(|p| (p.width - p0.width).abs() < 0.01 && (p.height - p0.height).abs() < 0.01).then_some((p0.width, p0.height))
+    });
+    for (key, size) in [("width", uniform.map(|s| s.0)), ("height", uniform.map(|s| s.1))] {
+        if d.fields.contains_key(key) {
+            continue;
+        }
+        match size {
+            Some(pts) => set_exact_measure(d, key, pts),
+            None => {
+                d.fields.insert(key.into(), json!(""));
+            }
+        }
+        if let Some(v) = d.fields.get(key).cloned() {
+            d.fields.insert(format!("{key}Shown"), v);
+        }
+    }
 }
 
 fn check_parent_dialog_document(app: &DesignApp, d: &Dialog, title: &str) -> Result<(), String> {

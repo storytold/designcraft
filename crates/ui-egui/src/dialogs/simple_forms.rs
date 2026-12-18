@@ -414,7 +414,7 @@ fn parent_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
             .filter_map(|b| Some((b.get(0)?.as_str()?.to_string(), b.get(1)?.as_str()?.to_string()))),
     );
     let max_pages = designcraft_doc::build::MAX_SPREAD_PAGES as f64;
-    let pages_count = d.n("pages").unwrap_or(1.0).clamp(1.0, max_pages) as u32;
+    let pages_count = d.n("pages").filter(|n| n.is_finite()).unwrap_or(1.0).clamp(1.0, max_pages) as u32;
     let w_opt = crate::dialogs::exact_measure(d, "width");
     let h_opt = crate::dialogs::exact_measure(d, "height");
     let presets: Vec<(String, String)> = designcraft_doc::build::PRESETS.iter().map(|p| (p.name.to_owned(), tr(app, p.name))).collect();
@@ -1324,6 +1324,36 @@ mod tests {
         click(&mut h, Role::RadioButton, "Landscape");
         assert_eq!(dialog(&h).s("width"), "11 in");
         assert_eq!(dialog(&h).s("height"), "8.5 in");
+    }
+
+    #[test]
+    fn parent_dialogs_opened_by_the_control_interface_store_what_they_show() {
+        let mut app = app_of(2);
+        app.ui.dialog = Some(crate::dialogs::parent_dialog(&app, "newParent", json!({"prefix": "B", "name": "X"})));
+        let d = app.ui.dialog.clone().unwrap();
+        assert!(d.n("pages").is_some_and(|n| (1.0..=10.0).contains(&n)), "stored page count");
+        assert!(crate::dialogs::exact_measure(&d, "width").is_some() && crate::dialogs::exact_measure(&d, "height").is_some());
+        let mut h = open(app);
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none(), "{:?}", h.state().ui.dialog.as_ref().map(|d| d.s("status")));
+        assert_eq!(h.state().session.doc().unwrap().doc.parents.len(), 2);
+
+        let mut app = app_of(2);
+        app.run("layout.parents.options", json!({"parent": app.session.doc().unwrap().doc.parents[0].id.0, "pages": 3})).unwrap();
+        let a = app.session.doc().unwrap().doc.parents[0].id;
+        app.ui.dialog = Some(crate::dialogs::parent_dialog(&app, "parentOptions", json!({"parent": a.0})));
+        let d = app.ui.dialog.clone().unwrap();
+        assert_eq!((d.n("pages"), d.n("pagesShown")), (Some(3.0), Some(3.0)));
+        assert!(crate::dialogs::exact_measure(&d, "width").is_some());
+    }
+
+    #[test]
+    fn parent_dialog_page_count_text_that_is_not_a_number_shows_a_count_in_range() {
+        let mut app = app_of(2);
+        app.ui.dialog = Some(crate::dialogs::parent_dialog(&app, "newParent", json!({"prefix": "B", "pages": "NaN"})));
+        let h = open(app);
+        let shown = h.get_by_role_and_label(Role::SpinButton, "Number of Pages:").accesskit_node().numeric_value();
+        assert!(shown.is_some_and(|v| (1.0..=10.0).contains(&v)), "{shown:?}");
     }
 
     #[test]

@@ -485,10 +485,23 @@ impl Spread {
             Some(if x < self.pages[l].x { l } else { r })
         })
     }
+    /// Index of the page that owns spread x when pages move or go: the page under x; for a point
+    /// in a gap between pages, the next page to its right (the one that follows it, so the point
+    /// is never given to a page far away); for the pasteboard beyond the outer pages, the outer page.
+    pub fn owning_page_at_x(&self, x: f64) -> Option<usize> {
+        if let Some(i) = self.pages.iter().position(|p| x >= p.x && x < p.x + p.width) {
+            return Some(i);
+        }
+        let next = self.pages.iter().enumerate().filter(|(_, p)| p.x > x).min_by(|(_, a), (_, b)| a.x.total_cmp(&b.x)).map(|(i, _)| i);
+        next.or_else(|| self.outer_page_indices().map(|(_, r)| r))
+    }
     /// Lay the pages out with no gaps from x = 0: left to right, or right to left for a
-    /// right-to-left bound pair (its first page is the right one).
+    /// right-to-left bound run (its pages list the Right ones first, then the Left ones).
     pub fn relayout(&mut self) {
-        let rtl = self.pages.len() == 2 && self.pages[0].side == PageSide::Right && self.pages[1].side == PageSide::Left;
+        let rtl = self.pages.len() >= 2
+            && self.pages[0].side == PageSide::Right
+            && self.pages[self.pages.len() - 1].side == PageSide::Left
+            && self.pages.windows(2).all(|w| !(w[0].side == PageSide::Left && w[1].side == PageSide::Right));
         let mut x = 0.0;
         if rtl {
             for p in self.pages.iter_mut().rev() {
@@ -698,6 +711,20 @@ mod tests {
         assert_eq!(s.page_at_x(700.0), Some(1));
         assert_eq!(s.page_at_x(-50.0), Some(0));
         assert_eq!(s.page_at_x(5000.0), Some(1));
+    }
+
+    #[test]
+    fn owning_page_goes_to_the_next_page_for_a_gap_and_the_outer_page_beyond() {
+        let mut pages = vec![page(PageSide::Single, 0.0), page(PageSide::Single, 700.0), page(PageSide::Single, 1400.0)];
+        for p in &mut pages {
+            p.width = 100.0;
+        }
+        let s = Spread { id: SpreadId(1), pages, items: crate::ItemList::new(), parent: None, allow_shuffle: true };
+        assert_eq!(s.owning_page_at_x(50.0), Some(0));
+        assert_eq!(s.owning_page_at_x(300.0), Some(1), "in the gap before page 1");
+        assert_eq!(s.owning_page_at_x(1000.0), Some(2), "in the gap before page 2");
+        assert_eq!(s.owning_page_at_x(-30.0), Some(0));
+        assert_eq!(s.owning_page_at_x(5000.0), Some(2));
     }
 
     /// Seams are where two pages' facing edges meet, in position order: one per shared edge for
