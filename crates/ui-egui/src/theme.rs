@@ -1,6 +1,5 @@
 //! Design tokens (InDesign's four interface brightness levels), fonts and egui style.
 
-use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, Visuals};
@@ -267,7 +266,7 @@ impl Tokens {
 /// installed without waiting, and the caller installs again once they are (see
 /// [`system_fonts_ready`]) to add the installed faces for the scripts they lack. Of those, only
 /// the interface language's own CJK face is read here; the others are read the first time the
-/// interface paints text that needs them ([`crate::fallback_fonts`]).
+/// interface paints text that needs them (the `fallback_fonts` module).
 pub fn install_fonts(ctx: &egui::Context, lang: &str) -> bool {
     let cataloged = set_fonts(ctx, lang);
     ctx.add_plugin(crate::fallback_fonts::Watch::new(lang));
@@ -450,102 +449,102 @@ fn installed_ui_font(db: &designcraft_fonts::FontDb, craft: &[designcraft_fonts:
 
 /// The code points of each script of [`SYSTEM_UI_FONTS`]: the text its face is read for (Han,
 /// kana and bopomofo with the CJK symbols, punctuation and full-width forms; Hangul with its
-/// enclosed and half-width forms; each other script with its extensions).
-#[allow(clippy::single_range_in_vec_init)] // one range for some scripts
-const SCRIPT_RANGES: &[(&str, &[RangeInclusive<char>])] = &[
+/// enclosed and half-width forms; each other script with its extensions), as inclusive
+/// (first, last) pairs.
+const SCRIPT_RANGES: &[(&str, &[(char, char)])] = &[
     (
         "Jpan",
         &[
-            '\u{2e80}'..='\u{2fdf}',
-            '\u{2ff0}'..='\u{303f}',
-            '\u{3190}'..='\u{319f}',
-            '\u{31c0}'..='\u{31ef}',
-            '\u{3200}'..='\u{33ff}',
-            '\u{3400}'..='\u{4dbf}',
-            '\u{4e00}'..='\u{9fff}',
-            '\u{f900}'..='\u{faff}',
-            '\u{fe30}'..='\u{fe4f}',
-            '\u{ff00}'..='\u{ffef}',
-            '\u{20000}'..='\u{3ffff}',
-            '\u{3040}'..='\u{30ff}',
-            '\u{31f0}'..='\u{31ff}',
-            '\u{1b000}'..='\u{1b16f}',
+            ('\u{2e80}', '\u{2fdf}'),
+            ('\u{2ff0}', '\u{303f}'),
+            ('\u{3190}', '\u{319f}'),
+            ('\u{31c0}', '\u{31ef}'),
+            ('\u{3200}', '\u{33ff}'),
+            ('\u{3400}', '\u{4dbf}'),
+            ('\u{4e00}', '\u{9fff}'),
+            ('\u{f900}', '\u{faff}'),
+            ('\u{fe30}', '\u{fe4f}'),
+            ('\u{ff00}', '\u{ffef}'),
+            ('\u{20000}', '\u{3ffff}'),
+            ('\u{3040}', '\u{30ff}'),
+            ('\u{31f0}', '\u{31ff}'),
+            ('\u{1b000}', '\u{1b16f}'),
         ],
     ),
     (
         "Hans",
         &[
-            '\u{2e80}'..='\u{2fdf}',
-            '\u{2ff0}'..='\u{303f}',
-            '\u{3190}'..='\u{319f}',
-            '\u{31c0}'..='\u{31ef}',
-            '\u{3200}'..='\u{33ff}',
-            '\u{3400}'..='\u{4dbf}',
-            '\u{4e00}'..='\u{9fff}',
-            '\u{f900}'..='\u{faff}',
-            '\u{fe30}'..='\u{fe4f}',
-            '\u{ff00}'..='\u{ffef}',
-            '\u{20000}'..='\u{3ffff}',
-            '\u{3100}'..='\u{312f}',
-            '\u{31a0}'..='\u{31bf}',
+            ('\u{2e80}', '\u{2fdf}'),
+            ('\u{2ff0}', '\u{303f}'),
+            ('\u{3190}', '\u{319f}'),
+            ('\u{31c0}', '\u{31ef}'),
+            ('\u{3200}', '\u{33ff}'),
+            ('\u{3400}', '\u{4dbf}'),
+            ('\u{4e00}', '\u{9fff}'),
+            ('\u{f900}', '\u{faff}'),
+            ('\u{fe30}', '\u{fe4f}'),
+            ('\u{ff00}', '\u{ffef}'),
+            ('\u{20000}', '\u{3ffff}'),
+            ('\u{3100}', '\u{312f}'),
+            ('\u{31a0}', '\u{31bf}'),
         ],
     ),
     (
         "Hant",
         &[
-            '\u{2e80}'..='\u{2fdf}',
-            '\u{2ff0}'..='\u{303f}',
-            '\u{3190}'..='\u{319f}',
-            '\u{31c0}'..='\u{31ef}',
-            '\u{3200}'..='\u{33ff}',
-            '\u{3400}'..='\u{4dbf}',
-            '\u{4e00}'..='\u{9fff}',
-            '\u{f900}'..='\u{faff}',
-            '\u{fe30}'..='\u{fe4f}',
-            '\u{ff00}'..='\u{ffef}',
-            '\u{20000}'..='\u{3ffff}',
-            '\u{3100}'..='\u{312f}',
-            '\u{31a0}'..='\u{31bf}',
+            ('\u{2e80}', '\u{2fdf}'),
+            ('\u{2ff0}', '\u{303f}'),
+            ('\u{3190}', '\u{319f}'),
+            ('\u{31c0}', '\u{31ef}'),
+            ('\u{3200}', '\u{33ff}'),
+            ('\u{3400}', '\u{4dbf}'),
+            ('\u{4e00}', '\u{9fff}'),
+            ('\u{f900}', '\u{faff}'),
+            ('\u{fe30}', '\u{fe4f}'),
+            ('\u{ff00}', '\u{ffef}'),
+            ('\u{20000}', '\u{3ffff}'),
+            ('\u{3100}', '\u{312f}'),
+            ('\u{31a0}', '\u{31bf}'),
         ],
     ),
     (
         "Kore",
         &[
-            '\u{1100}'..='\u{11ff}',
-            '\u{3130}'..='\u{318f}',
-            '\u{3200}'..='\u{321e}',
-            '\u{3260}'..='\u{327e}',
-            '\u{a960}'..='\u{a97f}',
-            '\u{ac00}'..='\u{d7ff}',
-            '\u{ffa0}'..='\u{ffdc}',
+            ('\u{1100}', '\u{11ff}'),
+            ('\u{3130}', '\u{318f}'),
+            ('\u{3200}', '\u{321e}'),
+            ('\u{3260}', '\u{327e}'),
+            ('\u{a960}', '\u{a97f}'),
+            ('\u{ac00}', '\u{d7ff}'),
+            ('\u{ffa0}', '\u{ffdc}'),
         ],
     ),
-    ("Taml", &['\u{b80}'..='\u{bff}', '\u{11fc0}'..='\u{11fff}']),
-    ("Deva", &['\u{900}'..='\u{97f}', '\u{a8e0}'..='\u{a8ff}', '\u{1cd0}'..='\u{1cff}']),
-    ("Beng", &['\u{980}'..='\u{9ff}']),
-    ("Gujr", &['\u{a80}'..='\u{aff}']),
-    ("Guru", &['\u{a00}'..='\u{a7f}']),
-    ("Knda", &['\u{c80}'..='\u{cff}']),
-    ("Mlym", &['\u{d00}'..='\u{d7f}']),
-    ("Telu", &['\u{c00}'..='\u{c7f}']),
-    ("Orya", &['\u{b00}'..='\u{b7f}']),
-    ("Sinh", &['\u{d80}'..='\u{dff}', '\u{111e0}'..='\u{111ff}']),
-    ("Thai", &['\u{e00}'..='\u{e7f}']),
-    ("Khmr", &['\u{1780}'..='\u{17ff}', '\u{19e0}'..='\u{19ff}']),
-    ("Laoo", &['\u{e80}'..='\u{eff}']),
-    ("Mymr", &['\u{1000}'..='\u{109f}', '\u{a9e0}'..='\u{a9ff}', '\u{aa60}'..='\u{aa7f}']),
-    ("Hebr", &['\u{590}'..='\u{5ff}', '\u{fb1d}'..='\u{fb4f}']),
-    ("Armn", &['\u{530}'..='\u{58f}', '\u{fb13}'..='\u{fb17}']),
-    ("Geor", &['\u{10a0}'..='\u{10ff}', '\u{1c90}'..='\u{1cbf}', '\u{2d00}'..='\u{2d2f}']),
-    ("Ethi", &['\u{1200}'..='\u{139f}', '\u{2d80}'..='\u{2ddf}', '\u{ab00}'..='\u{ab2f}', '\u{1e7e0}'..='\u{1e7ff}']),
+    ("Taml", &[('\u{b80}', '\u{bff}'), ('\u{11fc0}', '\u{11fff}')]),
+    ("Deva", &[('\u{900}', '\u{97f}'), ('\u{a8e0}', '\u{a8ff}'), ('\u{1cd0}', '\u{1cff}')]),
+    ("Beng", &[('\u{980}', '\u{9ff}')]),
+    ("Gujr", &[('\u{a80}', '\u{aff}')]),
+    ("Guru", &[('\u{a00}', '\u{a7f}')]),
+    ("Knda", &[('\u{c80}', '\u{cff}')]),
+    ("Mlym", &[('\u{d00}', '\u{d7f}')]),
+    ("Telu", &[('\u{c00}', '\u{c7f}')]),
+    ("Orya", &[('\u{b00}', '\u{b7f}')]),
+    ("Sinh", &[('\u{d80}', '\u{dff}'), ('\u{111e0}', '\u{111ff}')]),
+    ("Thai", &[('\u{e00}', '\u{e7f}')]),
+    ("Khmr", &[('\u{1780}', '\u{17ff}'), ('\u{19e0}', '\u{19ff}')]),
+    ("Laoo", &[('\u{e80}', '\u{eff}')]),
+    ("Mymr", &[('\u{1000}', '\u{109f}'), ('\u{a9e0}', '\u{a9ff}'), ('\u{aa60}', '\u{aa7f}')]),
+    ("Hebr", &[('\u{590}', '\u{5ff}'), ('\u{fb1d}', '\u{fb4f}')]),
+    ("Armn", &[('\u{530}', '\u{58f}'), ('\u{fb13}', '\u{fb17}')]),
+    ("Geor", &[('\u{10a0}', '\u{10ff}'), ('\u{1c90}', '\u{1cbf}'), ('\u{2d00}', '\u{2d2f}')]),
+    ("Ethi", &[('\u{1200}', '\u{139f}'), ('\u{2d80}', '\u{2ddf}'), ('\u{ab00}', '\u{ab2f}'), ('\u{1e7e0}', '\u{1e7ff}')]),
 ];
 
-fn script_ranges(script: &str) -> &'static [RangeInclusive<char>] {
+fn script_ranges(script: &str) -> &'static [(char, char)] {
     SCRIPT_RANGES.iter().find(|(s, _)| *s == script).map_or(&[], |(_, ranges)| ranges)
 }
 
 /// An installed fallback face [`crate::fallback_fonts::Watch`] reads when painted text needs it:
-/// script `0` of [`SYSTEM_UI_FONTS`].
+/// the face of one script of [`SYSTEM_UI_FONTS`], by its index there.
 pub(crate) struct LazyFallback(usize);
 
 impl LazyFallback {
@@ -563,23 +562,44 @@ impl LazyFallback {
         self.face().map(|f| format!("system-{}", f.family))
     }
 
-    /// The code points of the face this fallback would read, without reading it: the first listed
-    /// family that is installed. Looked up once.
+    /// The code points of the face this fallback would read, without reading it: of the first
+    /// listed family that is installed and covers the script's sample character, as
+    /// [`installed_ui_font`] picks it. Looked up once; a family whose file couldn't be read now is
+    /// looked at again next time rather than remembered as empty.
     fn coverage(&self) -> &'static [(u32, u32)] {
         static COVERAGE: [std::sync::OnceLock<Vec<(u32, u32)>>; SYSTEM_UI_FONTS.len()] =
             [const { std::sync::OnceLock::new() }; SYSTEM_UI_FONTS.len()];
         let db = designcraft_fonts::FontDb::global();
-        let Some((slot, (_, _, families))) = COVERAGE.get(self.0).zip(SYSTEM_UI_FONTS.get(self.0)) else { return &[] };
+        let Some((slot, (_, sample, families))) = COVERAGE.get(self.0).zip(SYSTEM_UI_FONTS.get(self.0)) else { return &[] };
+        if let Some(done) = slot.get() {
+            return done;
+        }
         if !db.system_fonts_cataloged() {
             return &[];
         }
-        slot.get_or_init(|| families.iter().find(|f| db.has_family(f)).map(|f| db.scoped(0).family_coverage(f)).unwrap_or_default())
+        let scoped = db.scoped(0);
+        let cp = u32::from(*sample);
+        let mut found = Vec::new();
+        for family in *families {
+            match scoped.family_coverage(family) {
+                Some(map) if map.iter().any(|&(a, b)| (a..=b).contains(&cp)) => {
+                    found = map;
+                    break;
+                }
+                Some(_) => {}
+                // not installed under this name: `read` passes over it as well
+                None if scoped.styles(family).is_empty() => {}
+                // installed, but the file can't be read now: don't remember an empty map
+                None => return &[],
+            }
+        }
+        slot.get_or_init(|| found)
     }
 }
 
 impl crate::fallback_fonts::Candidate for LazyFallback {
     fn in_script(&self, c: char) -> bool {
-        script_ranges(self.script()).iter().any(|r| r.contains(&c))
+        script_ranges(self.script()).iter().any(|&(first, last)| (first..=last).contains(&c))
     }
     fn is_read(&self) -> bool {
         self.face().is_some()
@@ -589,7 +609,20 @@ impl crate::fallback_fonts::Candidate for LazyFallback {
     }
     fn read(&self) -> bool {
         let db = designcraft_fonts::FontDb::global();
-        db.system_fonts_cataloged() && read_system_font(db, designcraft_fonts::CRAFT_FONTS, self.0)
+        if !db.system_fonts_cataloged() {
+            return false;
+        }
+        // The families already read for other scripts: one that serves this script too (Nirmala UI)
+        // adds nothing to the fonts.
+        let before: Vec<&str> = SYSTEM_FONTS
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != self.0)
+            .filter_map(|(_, slot)| slot.get()?.as_ref())
+            .map(|f| f.family.as_str())
+            .collect();
+        read_system_font(db, designcraft_fonts::CRAFT_FONTS, self.0)
+            && self.face().is_some_and(|f| !before.iter().any(|b| b.eq_ignore_ascii_case(&f.family)))
     }
     fn might_cover(&self, c: char) -> bool {
         if self.is_read() {

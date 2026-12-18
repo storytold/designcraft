@@ -1948,13 +1948,14 @@ impl ScopedFonts<'_> {
 
     /// The code points `family`'s Regular face (else its first) maps to a glyph, as sorted, merged
     /// inclusive ranges, without loading the family: a loaded face is asked; an installed family
-    /// that isn't loaded is read from its file, which is then let go (as [`ScopedFonts::family_kind`]
-    /// does). Empty for an unknown family or an unreadable file.
-    pub fn family_coverage(&self, family: &str) -> Vec<(u32, u32)> {
+    /// that isn't loaded is read from its file (of any size, as loading it would), which is then let
+    /// go (as [`ScopedFonts::family_kind`] does). `None` for an unknown family or a file that can't
+    /// be read (a later call may succeed); `Some` of an empty list for a face without a map.
+    pub fn family_coverage(&self, family: &str) -> Option<Vec<(u32, u32)>> {
         let styles = self.styles(family);
-        let Some(style) = styles.iter().find(|s| *s == "Regular").or(styles.first()).cloned() else { return Vec::new() };
+        let style = styles.iter().find(|s| *s == "Regular").or(styles.first()).cloned()?;
         if self.own().iter().chain(self.db.read_faces().iter()).any(|f| f.family.eq_ignore_ascii_case(family)) {
-            return self.find(family, &style).and_then(|f| f.skrifa().map(|s| coverage_of(&s))).unwrap_or_default();
+            return Some(self.find(family, &style).and_then(|f| f.skrifa().map(|s| coverage_of(&s))).unwrap_or_default());
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1963,22 +1964,18 @@ impl ScopedFonts<'_> {
                 let of_family = |c: &&CatalogEntry| c.family.eq_ignore_ascii_case(family);
                 let entry = cat.iter().filter(of_family).find(|c| norm(&c.style) == norm(&style)).or_else(|| cat.iter().find(of_family));
                 entry.map(|c| c.path.clone())
-            };
-            let Some(path) = path else { return Vec::new() };
-            if std::fs::metadata(&path).map_or(true, |m| m.len() > MAX_DOCUMENT_FONT_BYTES) {
-                return Vec::new();
-            }
-            let Ok(data) = std::fs::read(&path) else { return Vec::new() };
+            }?;
+            let data = std::fs::read(&path).ok()?;
             let found = enumerate_faces(&data);
             let pick = found
                 .iter()
                 .find(|(_, f, st, _)| f.eq_ignore_ascii_case(family) && norm(st) == norm(&style))
                 .or_else(|| found.iter().find(|(_, f, _, _)| f.eq_ignore_ascii_case(family)));
-            let Some((index, ..)) = pick else { return Vec::new() };
-            skrifa::FontRef::from_index(&data, *index).map(|f| coverage_of(&f)).unwrap_or_default()
+            let (index, ..) = pick?;
+            Some(skrifa::FontRef::from_index(&data, *index).map(|f| coverage_of(&f)).unwrap_or_default())
         }
         #[cfg(target_arch = "wasm32")]
-        Vec::new()
+        None
     }
 
     /// The family and style of the face whose PostScript name is `name`, ignoring case (the
@@ -2316,12 +2313,12 @@ mod family_coverage_tests {
         std::fs::write(dir.join("coverage.ttf"), crate::testing::font_with("DC Coverage Test", &['a', 'b', 'ক']).unwrap()).unwrap();
         let db = FontDb::with_font_dirs(vec![dir.clone()]);
         db.load_system_fonts();
-        let ranges = db.scoped(0).family_coverage("DC Coverage Test");
+        let ranges = db.scoped(0).family_coverage("DC Coverage Test").unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         let has = |c: char| ranges.iter().any(|&(a, b)| (a..=b).contains(&u32::from(c)));
         assert!(has('a') && has('b') && has('ক') && !has('c'), "{ranges:?}");
         assert!(ranges.windows(2).all(|w| w[0].1.saturating_add(1) < w[1].0), "sorted and merged: {ranges:?}");
         assert!(!db.read_faces().iter().any(|f| f.family == "DC Coverage Test"), "the family stays unloaded");
-        assert!(db.scoped(0).family_coverage("DC No Such Family").is_empty());
+        assert!(db.scoped(0).family_coverage("DC No Such Family").is_none());
     }
 }

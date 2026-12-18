@@ -27,7 +27,9 @@ pub(crate) trait Candidate {
     fn is_read(&self) -> bool;
     /// Whether the face, once read, draws `c`.
     fn covers(&self, c: char) -> bool;
-    /// Read the face; false when there is nothing to read.
+    /// Read the face. Returns whether it added a face to the fonts: false when there is nothing to
+    /// read, or when the face's family is already there for another script (`is_read` is true
+    /// then, all the same).
     fn read(&self) -> bool;
     /// Whether the face, read or not, draws `c`. A face not read yet is looked up in its character
     /// map, read once without keeping the file.
@@ -50,8 +52,9 @@ struct Drawn {
 /// - Nothing is read when a face ahead of the fallbacks draws `c`.
 /// - Otherwise the first fallback that has `c` draws it: one already read, or one whose script has
 ///   `c`, which is read (in order, until one has `c`).
-/// - A character no face draws reads the first fallback not read yet whose character map has it
-///   (a symbol only an installed face has), and nothing when none has (a newer emoji).
+/// - A character no face draws reads the fallbacks not read yet whose character map has it (a
+///   symbol only an installed face has), in order, until one that is read draws it, and nothing
+///   when none has (a newer emoji).
 fn plan(c: char, drawn: Drawn, fallbacks: &[&dyn Candidate]) -> bool {
     if drawn.early {
         return false;
@@ -62,17 +65,22 @@ fn plan(c: char, drawn: Drawn, fallbacks: &[&dyn Candidate]) -> bool {
             if f.covers(c) {
                 return read_any;
             }
-        } else if f.in_script(c) && f.read() {
-            read_any = true;
+        } else if f.in_script(c) {
+            read_any |= f.read();
             if f.covers(c) {
-                return true;
+                return read_any;
             }
         }
     }
-    if !drawn.any
-        && let Some(f) = fallbacks.iter().find(|f| !f.is_read() && !f.in_script(c) && f.might_cover(c))
-    {
-        read_any |= f.read();
+    if !drawn.any {
+        // The character map looked at may not be the face's that is read: go on to the next face
+        // when the one read doesn't draw `c`.
+        for f in fallbacks.iter().filter(|f| !f.is_read() && !f.in_script(c) && f.might_cover(c)) {
+            read_any |= f.read();
+            if f.covers(c) {
+                break;
+            }
+        }
     }
     read_any
 }
@@ -96,9 +104,11 @@ fn classify(fonts: &FontDefinitions, family: &FontFamily, c: char, has_glyph: bo
 }
 
 /// Characters that never need a fallback: ASCII, Latin-1 and Latin Extended-A (which every
-/// interface font has), spacing and controls (egui draws nothing for them).
+/// interface font has), controls, and the thin and narrow no-break spaces (egui draws them as a
+/// space of its own width). Other spaces (an ideographic space) are not: egui draws a box for one
+/// that no face maps.
 fn plain(c: char) -> bool {
-    u32::from(c) < 0x180 || c.is_whitespace() || c.is_control()
+    u32::from(c) < 0x180 || c.is_control() || matches!(c, '\u{2009}' | '\u{202f}')
 }
 
 /// The characters looked at so far, per font family (families differ in their faces): nothing more
@@ -133,8 +143,9 @@ fn settled_in((bits, rest): &(Vec<u64>, HashSet<char>), c: char) -> bool {
 }
 
 /// The characters (with the font family drawing them) in `shapes` that are not `settled`, each
-/// once. Bounded: a pass with more new characters leaves the rest to the next pass.
-fn new_characters(shapes: &[ClippedShape], settled: &Settled) -> Vec<(char, FontFamily)> {
+/// once. Bounded: a pass with more new characters leaves the rest to the next pass, and the
+/// second value says so.
+fn new_characters(shapes: &[ClippedShape], settled: &Settled) -> (Vec<(char, FontFamily)>, bool) {
     const MAX: usize = 4096;
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -153,7 +164,7 @@ fn new_characters(shapes: &[ClippedShape], settled: &Settled) -> Vec<(char, Font
                     let done = settled.0.get(family);
                     for c in text.chars().filter(|c| !plain(*c) && !done.is_some_and(|d| settled_in(d, *c))) {
                         if out.len() >= MAX {
-                            return out;
+                            return (out, true);
                         }
                         if seen.insert((c, family.clone())) {
                             out.push((c, family.clone()));
@@ -164,7 +175,7 @@ fn new_characters(shapes: &[ClippedShape], settled: &Settled) -> Vec<(char, Font
             _ => {}
         }
     }
-    out
+    (out, false)
 }
 
 /// The egui plugin that reads the installed fallbacks painted text needs (see the module docs).
@@ -224,7 +235,11 @@ impl egui::Plugin for Watch {
         if fallbacks.iter().all(|f| f.is_read()) {
             return;
         }
-        let chars = new_characters(&output.shapes, &self.settled);
+        let (chars, more) = new_characters(&output.shapes, &self.settled);
+        if more {
+            // the characters left over are looked at in the next pass, whether or not this one reads
+            ctx.request_repaint();
+        }
         if chars.is_empty() {
             return;
         }
@@ -257,12 +272,13 @@ impl egui::Plugin for Watch {
             self.started = Some(started);
         }
         // Redo the pass with the new face before anything is shown. egui allows a limited number of
-        // passes per frame: when this was the last, the next frame shows the glyphs.
+        // passes per frame, and takes that number before the frame's first pass (the frame that
+        // adds this plugin still has the old one): when the pass can't be redone, the next frame
+        // shows the glyphs, so always ask for one.
         if output.platform_output.num_completed_passes < ctx.options(|o| o.max_passes.get()) {
             output.platform_output.request_discard_reasons.push(egui::RepaintCause::new_reason("read an installed fallback face"));
-        } else {
-            ctx.request_repaint();
         }
+        ctx.request_repaint();
     }
 }
 
@@ -430,12 +446,63 @@ mod tests {
         let galley = ctx.fonts_mut(|f| f.layout_no_wrap("Hello Ǆ ɕ 한국 한 ñ".into(), font.clone(), egui::Color32::WHITE));
         let text = Shape::galley(egui::Pos2::ZERO, galley, egui::Color32::WHITE);
         let shapes = vec![ClippedShape { clip_rect: egui::Rect::EVERYTHING, shape: Shape::Vec(vec![text]) }];
-        let chars: Vec<char> = new_characters(&shapes, &Settled::default()).into_iter().map(|(c, _)| c).collect();
+        let chars: Vec<char> = new_characters(&shapes, &Settled::default()).0.into_iter().map(|(c, _)| c).collect();
         assert_eq!(chars, ['Ǆ', 'ɕ', '한', '국'], "each new character once; ASCII, Latin-1 and spaces skipped");
         let mut settled = Settled::default();
         settled.insert(FontFamily::Proportional, '한');
-        let chars: Vec<char> = new_characters(&shapes, &settled).into_iter().map(|(c, _)| c).collect();
+        let chars: Vec<char> = new_characters(&shapes, &settled).0.into_iter().map(|(c, _)| c).collect();
         assert_eq!(chars, ['Ǆ', 'ɕ', '국']);
+    }
+
+    /// A symbol that the face the map pointed to doesn't draw goes on to the next face that might;
+    /// a face already read for another script adds nothing.
+    #[test]
+    fn a_symbol_goes_on_to_the_next_face_that_might_cover_it() {
+        struct Wrong(Fake);
+        impl Candidate for Wrong {
+            fn in_script(&self, c: char) -> bool {
+                self.0.in_script(c)
+            }
+            fn is_read(&self) -> bool {
+                self.0.is_read()
+            }
+            fn covers(&self, _: char) -> bool {
+                false
+            }
+            fn read(&self) -> bool {
+                self.0.read()
+            }
+            fn might_cover(&self, c: char) -> bool {
+                self.0.might_cover(c)
+            }
+        }
+        let wrong = Wrong(Fake::new(HANGUL, "⇢"));
+        let right = Fake::new(TAMIL, "⇢");
+        assert!(plan('⇢', NONE, &[&wrong, &right]));
+        assert_eq!((wrong.0.reads.get(), right.reads.get()), (1, 1));
+    }
+
+    #[test]
+    fn spaces_other_than_the_thin_ones_need_a_face() {
+        assert!(plain(' ') && plain('\t') && plain('\u{a0}') && plain('\u{2009}') && plain('\u{202f}') && plain('\n'));
+        assert!(!plain('\u{3000}') && !plain('\u{2003}'));
+    }
+
+    #[test]
+    fn characters_past_the_cap_are_reported() {
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        let text: String = ('\u{4e00}'..).take(4200).collect();
+        let galley = ctx.fonts_mut(|f| f.layout_no_wrap(text, FontId::proportional(12.0), egui::Color32::WHITE));
+        let shapes = vec![ClippedShape { clip_rect: egui::Rect::EVERYTHING, shape: Shape::galley(egui::Pos2::ZERO, galley, egui::Color32::WHITE) }];
+        let mut settled = Settled::default();
+        let (first, more) = new_characters(&shapes, &settled);
+        assert!(more && first.len() < 4200);
+        for (c, family) in first {
+            settled.insert(family, c);
+        }
+        let (rest, more) = new_characters(&shapes, &settled);
+        assert!(!more && !rest.is_empty());
     }
 
     /// egui's `has_glyph` answers no for what Noto Emoji (the face of its replacement glyph)
