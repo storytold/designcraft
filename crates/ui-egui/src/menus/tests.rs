@@ -3985,7 +3985,19 @@ fn appearance_moves_from_window_to_the_mac_app_menu() {
 #[test]
 fn an_appearance_row_shows_its_theme_in_its_mode_and_takes_the_check() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
-    let rows = appearance_items();
+    let top = appearance_items();
+    // The theme rows sit in the Light Theme and Dark Theme submenus.
+    fn flat(items: &[Item], out: &mut Vec<Item>) {
+        for it in items {
+            match it {
+                Item::Sub(_, children) => flat(children, out),
+                it => out.push(it.clone()),
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    flat(&top, &mut rows);
+    assert!(top.iter().any(|it| matches!(it, Item::Sub(_, children) if !children.is_empty())), "the themes are in submenus");
     let checked_rows = |app: &crate::DesignApp| {
         rows.iter()
             .filter_map(|r| match r {
@@ -3994,9 +4006,15 @@ fn an_appearance_row_shows_its_theme_in_its_mode_and_takes_the_check() {
             })
             .collect::<Vec<_>>()
     };
+    let mode_checked =
+        |app: &crate::DesignApp| checked_rows(app).into_iter().filter(|p| p.get("theme").is_none()).map(|p| p["mode"].clone()).collect::<Vec<_>>();
     app.run("window.appearanceMode", json!({"mode": "light"})).expect("light mode");
     let light = app.appearance.look().theme.clone();
-    assert_eq!(checked_rows(&app).len(), 1, "one row is checked: {:?}", checked_rows(&app));
+    assert_eq!(mode_checked(&app), [json!("light")], "the Light radio is checked");
+    for slot in ["light", "dark"] {
+        let in_slot = checked_rows(&app).into_iter().filter(|p| p["slot"] == slot).count();
+        assert_eq!(in_slot, 1, "one {slot} theme is checked: {:?}", checked_rows(&app));
+    }
 
     let params = rows
         .iter()
@@ -4007,11 +4025,15 @@ fn an_appearance_row_shows_its_theme_in_its_mode_and_takes_the_check() {
             _ => None,
         })
         .expect("a dark row for another theme");
+    assert_eq!(params["scope"], "app", "a menu pick is DesignCraft's own");
+    let suite = app.appearance.client().accepted().suite.clone();
     app.run("window.theme", params.clone()).expect("the row runs");
     let look = app.appearance.look().clone();
     assert_eq!(Some(look.theme.as_str()), params["theme"].as_str(), "the row's theme shows");
     assert_eq!(look.mode, craft_theme::Mode::Dark, "in the row's mode");
-    assert_eq!(checked_rows(&app), [params], "the check follows the pick");
+    assert!(checked_rows(&app).contains(&params), "the check follows the pick");
+    assert_eq!(mode_checked(&app), [json!("dark")]);
+    assert_eq!(app.appearance.client().accepted().suite, suite, "the suite's choice is left alone");
 
     let (toggle, toggle_params) = match rows.last() {
         Some(Item::Cmd { id, params, .. }) => (id.clone(), params.clone()),
@@ -4026,7 +4048,7 @@ fn an_appearance_row_shows_its_theme_in_its_mode_and_takes_the_check() {
         other => panic!("Sync with System is first: {other:?}"),
     };
     app.run(&sync.0, sync.1.clone()).expect("Sync with System runs");
-    assert_eq!(checked_rows(&app), [sync.1], "only Sync with System is checked");
+    assert_eq!(mode_checked(&app), [json!("system")], "only Sync with System is checked of the modes");
 }
 
 /// Web save: a download that couldn't start is an error and leaves the document unsaved; one

@@ -103,9 +103,13 @@ impl DesignApp {
         // Only a context the runtime is installed on has the services to route the frame in.
         if crate::panel_docking::runtime_on(ctx) {
             use craft_ui_widgets::runtime::frame::{set_input, take_output};
-            let fired = take_output(ctx).fired;
-            self.run_fired(fired);
-            set_input(ctx, self.frame_input());
+            let mut output = take_output(ctx);
+            // `.crafttheme` files dropped on a window install into the suite's library.
+            self.appearance.take_dropped(&mut output);
+            self.run_fired(output.fired);
+            let mut input = self.frame_input();
+            self.appearance.frame(ctx, &mut input);
+            set_input(ctx, input);
         }
 
         // Windows coming back to the front are seen here, every frame, whether or not the Links panel is drawn: a file
