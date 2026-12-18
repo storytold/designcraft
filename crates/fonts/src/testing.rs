@@ -466,6 +466,23 @@ pub fn with_post_v3(font: &[u8]) -> Option<Vec<u8>> {
     with_tables(font, vec![(*b"post", post_v3())])
 }
 
+/// `font` with a `post` version 2.0 table carrying `indices` (one per glyph) and raw Pascal-string
+/// payloads `custom` (indexed from 258). Allows injecting non-ASCII or empty strings in tests.
+#[cfg(test)]
+pub(crate) fn with_post_v2(font: &[u8], indices: &[u16], custom: &[&[u8]]) -> Option<Vec<u8>> {
+    let mut post = vec![0u8; 32];
+    post[1] = 2;
+    post.extend_from_slice(&u16::try_from(indices.len()).ok()?.to_be_bytes());
+    for &idx in indices {
+        post.extend_from_slice(&idx.to_be_bytes());
+    }
+    for s in custom {
+        post.push(u8::try_from(s.len()).ok()?);
+        post.extend_from_slice(s);
+    }
+    with_tables(font, vec![(*b"post", post)])
+}
+
 /// `font` made into a synthetic CID-keyed CFF font: adds a minimal `CFF ` table (ROS
 /// Adobe-Identity-0, FDArray, FDSelect, Format 0 charset) and a `post` v3.0 table. Each glyph
 /// `gid >= 1` receives its CID from `overrides`, or `gid` when omitted. `None` if unreadable.

@@ -308,6 +308,17 @@ fn default_font(app: &mut DesignApp, st: &mut State) {
     }
 }
 
+/// Compare glyph names by `(is_empty, ascii_lowercase, exact)` without allocating.
+fn cmp_glyph_name(a: &str, b: &str) -> std::cmp::Ordering {
+    if std::ptr::eq(a.as_ptr(), b.as_ptr()) && a.len() == b.len() {
+        return std::cmp::Ordering::Equal;
+    }
+    a.is_empty()
+        .cmp(&b.is_empty())
+        .then_with(|| a.bytes().map(|x| x.to_ascii_lowercase()).cmp(b.bytes().map(|x| x.to_ascii_lowercase())))
+        .then_with(|| a.cmp(b))
+}
+
 /// Characters of `face` matching `query`, ordered by `sort` and capped at [`MAX`].
 pub(crate) fn sorted_chars(face: &designcraft_fonts::FontFace, query: &str, sort: GlyphSort) -> Vec<char> {
     let q = query.trim();
@@ -334,19 +345,55 @@ pub(crate) fn sorted_chars(face: &designcraft_fonts::FontFace, query: &str, sort
             }
         }
         GlyphSort::Name => {
-            let gids: Vec<u32> = entries.iter().map(|&(_, gid)| gid).collect();
-            let ps_names = face.glyph_names_for(&gids);
-            let mut keyed: Vec<(bool, String, String, u32, char)> = entries
-                .into_iter()
-                .zip(ps_names)
-                .map(|((c, gid), ps)| {
-                    let name = ps.unwrap_or_else(|| glyph_name(c));
-                    let lower = name.to_ascii_lowercase();
-                    (name.is_empty(), lower, name, gid, c)
-                })
-                .collect();
-            keyed.sort_unstable();
-            entries = keyed.into_iter().map(|(_, _, _, gid, c)| (c, gid)).collect();
+            use std::borrow::Cow;
+            use std::collections::BinaryHeap;
+
+            struct NameKey<'a> {
+                name: Cow<'a, str>,
+                gid: u32,
+                ch: char,
+            }
+            impl PartialEq for NameKey<'_> {
+                fn eq(&self, other: &Self) -> bool {
+                    self.cmp(other) == std::cmp::Ordering::Equal
+                }
+            }
+            impl Eq for NameKey<'_> {}
+            impl PartialOrd for NameKey<'_> {
+                fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+                    Some(self.cmp(other))
+                }
+            }
+            impl Ord for NameKey<'_> {
+                fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+                    cmp_glyph_name(&self.name, &other.name).then_with(|| (self.gid, self.ch).cmp(&(other.gid, other.ch)))
+                }
+            }
+
+            let ps_names = face.glyph_names();
+            // Keep only the smallest MAX keys in memory so large fonts never retain a full name table.
+            let mut heap: BinaryHeap<NameKey<'_>> = BinaryHeap::with_capacity(MAX.min(entries.len()));
+            for (ch, gid) in entries {
+                let name = match ps_names.get(gid) {
+                    Some(ps) => Cow::Borrowed(ps),
+                    None => {
+                        // Once the heap holds MAX named entries, unnamed characters cannot displace them.
+                        if heap.len() == MAX && heap.peek().is_some_and(|top| !top.name.is_empty()) && unicode_names2::name(ch).is_none() {
+                            continue;
+                        }
+                        Cow::Owned(glyph_name(ch))
+                    }
+                };
+                let key = NameKey { name, gid, ch };
+                if heap.len() < MAX {
+                    heap.push(key);
+                } else if let Some(mut top) = heap.peek_mut()
+                    && key < *top
+                {
+                    *top = key;
+                }
+            }
+            return heap.into_sorted_vec().into_iter().map(|k| k.ch).collect();
         }
     }
     entries.truncate(MAX);
@@ -488,7 +535,7 @@ pub(crate) fn framework_grid(
     let mut picked = None;
     Stack::new().id_salt(("glyph_scroll", family, style)).fill_width().scroll(Scroll::vertical()).room_height(height).show(ui, |ui, _| {
         let out = glyph_grid::GlyphGrid::new(crate::i18n::tr(language, "Glyphs").to_owned(), chars.clone(), cols, tex.clone())
-            .id_salt("glyph_grid")
+            .id_salt(("glyph_grid", sort))
             .show(ui);
         if let Some(c) = out.hovered {
             out.response.clone().on_hover_text(glyph_label_for_face(language, &font_face, c));
@@ -729,6 +776,45 @@ mod tests {
         let cid_label = glyph_label_for_face("", &cid_face, 'c');
         assert!(cid_label.contains(&format!("GID {g_low}")), "missing GID in {cid_label}");
         assert!(cid_label.contains("CID 300"), "missing CID in {cid_label}");
+    }
+
+    #[test]
+    fn bounded_name_sort_matches_full_sort_above_max() {
+        use designcraft_fonts::testing::font_mapping;
+
+        // Build > MAX chars sharing two GIDs ("Z" for early code points, "A" for late code points)
+        // so the heap must evict early entries and place late-code-point "A" glyphs first.
+        let mut mapping: Vec<(char, char)> = Vec::with_capacity(MAX + 20);
+        for i in 0..(MAX + 10) {
+            let c = char::from_u32(0xE000 + i as u32).unwrap();
+            mapping.push((c, 'Z'));
+        }
+        let early_names: Vec<char> = (0..10).map(|i| char::from_u32(0xF000 + i as u32).unwrap()).collect();
+        for &c in &early_names {
+            mapping.push((c, 'A'));
+        }
+        let db = designcraft_fonts::FontDb::with_font_dirs(vec![]);
+        db.add_font(font_mapping("BoundedNameTest", &mapping).unwrap());
+        let face = db.face("BoundedNameTest", "Regular");
+        let got = sorted_chars(&face, "", GlyphSort::Name);
+        assert_eq!(got.len(), MAX);
+        assert_eq!(&got[..early_names.len()], early_names.as_slice(), "late code points with earlier glyph names must sort first");
+
+        // Verify the bounded heap agrees exactly with a reference full sort on the bundled face.
+        let bundled = designcraft_fonts::FontDb::global().face(designcraft_fonts::DEFAULT_FAMILY, "Regular");
+        let mut reference: Vec<(bool, String, String, u32, char)> = bundled
+            .chars()
+            .into_iter()
+            .filter(|&(c, _)| !c.is_control())
+            .map(|(c, gid)| {
+                let name = bundled.glyph_name(gid).unwrap_or_else(|| glyph_name(c));
+                let lower = name.to_ascii_lowercase();
+                (name.is_empty(), lower, name, gid, c)
+            })
+            .collect();
+        reference.sort_unstable();
+        let expected: Vec<char> = reference.into_iter().take(MAX).map(|(_, _, _, _, c)| c).collect();
+        assert_eq!(sorted_chars(&bundled, "", GlyphSort::Name), expected);
     }
 
     #[test]

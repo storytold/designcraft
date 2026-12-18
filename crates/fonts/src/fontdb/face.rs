@@ -376,24 +376,35 @@ impl FontFace {
         }
         let cff = self.cff1().filter(|c| !c.is_cid())?;
         let sid = cff.charset()?.string_id(GlyphId::new(gid))?;
-        let name = std::str::from_utf8(cff.string(sid)?).ok()?;
-        (!name.is_empty()).then(|| name.to_owned())
+        cff_glyph_name(cff.string(sid)?).map(str::to_owned)
     }
 
-    /// PostScript glyph name for each GID in `gids`, parsed in one table pass (linear over the
-    /// CFF charset when names come from CFF).
-    pub fn glyph_names_for(&self, gids: &[u32]) -> Vec<Option<String>> {
-        use skrifa::raw::TableProvider;
-        let Some(f) = self.skrifa() else { return vec![None; gids.len()] };
+    /// Borrowed PostScript glyph-name table parsed in one linear pass over `post` or name-keyed
+    /// `CFF `. Looking up any GID is O(1) and allocates nothing.
+    pub fn glyph_names(&self) -> GlyphNames<'_> {
+        use skrifa::raw::{TableProvider, tables::post::DEFAULT_GLYPH_NAMES, types::Version16Dot16};
+        let Some(f) = self.skrifa() else { return GlyphNames(GlyphNamesInner::None) };
         if let Ok(post) = f.post()
             && post.num_names() != 0
         {
-            return gids
-                .iter()
-                .map(|&gid| {
-                    u16::try_from(gid).ok().and_then(|id| post.glyph_name(skrifa::GlyphId16::new(id))).filter(|s| !s.is_empty()).map(str::to_owned)
-                })
-                .collect();
+            match post.version() {
+                Version16Dot16::VERSION_1_0 => return GlyphNames(GlyphNamesInner::PostV1),
+                Version16Dot16::VERSION_2_0 => {
+                    let indices = post.glyph_name_index().unwrap_or_default();
+                    // Only decode up to the highest custom index referenced; u16 indices bound this to <= 65_278.
+                    let max_custom =
+                        indices.iter().filter_map(|i| usize::from(i.get()).checked_sub(DEFAULT_GLYPH_NAMES.len())).max().map_or(0, |m| m + 1);
+                    let custom = if max_custom == 0 {
+                        Vec::new()
+                    } else {
+                        post.string_data()
+                            .map(|sd| sd.iter().take(max_custom).map(|r| r.ok().map(|s| s.as_str()).filter(|s| !s.is_empty())).collect())
+                            .unwrap_or_default()
+                    };
+                    return GlyphNames(GlyphNamesInner::PostV2 { indices, custom });
+                }
+                _ => {}
+            }
         }
         if let Some(cff) = self.cff1().filter(|c| !c.is_cid())
             && let Some(charset) = cff.charset()
@@ -405,16 +416,9 @@ impl FontFace {
                     *slot = Some(sid);
                 }
             }
-            return gids
-                .iter()
-                .map(|&gid| {
-                    let sid = sids.get(gid as usize).copied().flatten()?;
-                    let name = std::str::from_utf8(cff.string(sid)?).ok()?;
-                    (!name.is_empty()).then(|| name.to_owned())
-                })
-                .collect();
+            return GlyphNames(GlyphNamesInner::Cff { cff, sids });
         }
-        vec![None; gids.len()]
+        GlyphNames(GlyphNamesInner::None)
     }
 
     /// Does the font class its glyphs (GDEF glyph classes), so [`Self::glyph_is_mark`] can tell its
@@ -452,6 +456,43 @@ impl FontFace {
     pub fn fs_type(&self) -> Option<u16> {
         use skrifa::raw::TableProvider;
         self.skrifa().and_then(|f| f.os2().ok()).map(|t| t.fs_type())
+    }
+}
+
+/// Non-empty UTF-8 CFF glyph name, capped at `post` v2's 255-byte Pascal-string limit so a
+/// malformed multi-megabyte CFF string cannot stall sorting or tooltips.
+fn cff_glyph_name(bytes: &[u8]) -> Option<&str> {
+    (1..=255).contains(&bytes.len()).then(|| std::str::from_utf8(bytes).ok()).flatten()
+}
+
+/// Borrowed PostScript glyph-name table parsed in one linear pass over `post` or name-keyed `CFF `.
+pub struct GlyphNames<'a>(GlyphNamesInner<'a>);
+
+enum GlyphNamesInner<'a> {
+    None,
+    PostV1,
+    PostV2 { indices: &'a [skrifa::raw::types::BigEndian<u16>], custom: Vec<Option<&'a str>> },
+    Cff { cff: skrifa::raw::ps::cff::CffFontRef<'a>, sids: Vec<Option<skrifa::raw::ps::string::Sid>> },
+}
+
+impl<'a> GlyphNames<'a> {
+    /// PostScript glyph name of `gid`, or `None` when the font supplies no non-empty name for it.
+    pub fn get(&self, gid: u32) -> Option<&'a str> {
+        use skrifa::raw::tables::post::DEFAULT_GLYPH_NAMES;
+        let gid = usize::from(u16::try_from(gid).ok()?);
+        match &self.0 {
+            GlyphNamesInner::None => None,
+            GlyphNamesInner::PostV1 => DEFAULT_GLYPH_NAMES.get(gid).copied().filter(|s| !s.is_empty()),
+            GlyphNamesInner::PostV2 { indices, custom } => {
+                let idx = usize::from(indices.get(gid)?.get());
+                if idx < DEFAULT_GLYPH_NAMES.len() {
+                    DEFAULT_GLYPH_NAMES.get(idx).copied().filter(|s| !s.is_empty())
+                } else {
+                    custom.get(idx - DEFAULT_GLYPH_NAMES.len()).copied().flatten()
+                }
+            }
+            GlyphNamesInner::Cff { cff, sids } => cff_glyph_name(cff.string(sids.get(gid).copied().flatten()?)?),
+        }
     }
 }
 
@@ -700,7 +741,7 @@ mod tests_heights {
 #[cfg(test)]
 mod tests_glyph_metadata {
     use super::*;
-    use crate::testing::{font_mapping, with_cid_cff, with_name_cff, with_post_v3};
+    use crate::testing::{font_mapping, with_cid_cff, with_name_cff, with_post_v2, with_post_v3};
 
     fn face_of(bytes: Vec<u8>) -> FontFace {
         make_face(FontBytes::Owned(Arc::new(bytes)), FontSource::Memory, 0, "Test".into(), "Regular".into(), Vec::new()).unwrap()
@@ -717,12 +758,51 @@ mod tests_glyph_metadata {
         assert_eq!(v2.glyph_cids(), None);
         assert_eq!(v2.glyph_name(g_a).as_deref(), Some("A"));
         assert!(v2.glyph_name(g_e).is_some(), "Source Sans 3 post v2 names accented glyphs");
-        assert_eq!(v2.glyph_names_for(&[g_a, g_e]), vec![v2.glyph_name(g_a), v2.glyph_name(g_e)]);
+        let names = v2.glyph_names();
+        assert_eq!(names.get(g_a), v2.glyph_name(g_a).as_deref());
+        assert_eq!(names.get(g_e), v2.glyph_name(g_e).as_deref());
 
         let v3 = face_of(with_post_v3(&base).unwrap());
         assert!(!v3.is_cid_keyed());
         assert_eq!(v3.glyph_name(g_a), None);
-        assert_eq!(v3.glyph_names_for(&[g_a, g_e]), vec![None, None]);
+        let v3_names = v3.glyph_names();
+        assert_eq!((v3_names.get(g_a), v3_names.get(g_e)), (None, None));
+    }
+
+    #[test]
+    fn post_v2_one_pass_matches_glyph_name_across_valid_empty_and_malformed_entries() {
+        // Real bundled Source Sans 3 has hundreds of custom post v2 names beyond index 257.
+        let bundled = face_of(BUNDLED[0].to_vec());
+        let bundled_names = bundled.glyph_names();
+        for (_, gid) in bundled.chars() {
+            assert_eq!(bundled_names.get(gid), bundled.glyph_name(gid).as_deref(), "mismatch at GID {gid}");
+        }
+
+        // Synthetic post v2 mixing standard (< 258), valid custom, malformed non-ASCII, empty,
+        // and valid custom strings after the malformed one (plus an out-of-range index).
+        let base = font_mapping("MixedPost", &[('A', 'A')]).unwrap();
+        let indices = [
+            0,   // ".notdef" (standard)
+            36,  // "A" (standard)
+            258, // custom[0]: "first.custom"
+            259, // custom[1]: non-ASCII -> None
+            260, // custom[2]: empty -> None
+            261, // custom[3]: "after.bad" (must still resolve after malformed entry)
+            262, // out of bounds -> None
+            258, // duplicate index sharing custom[0]
+        ];
+        let custom: &[&[u8]] = &[b"first.custom", b"\xffbad", b"", b"after.bad"];
+        let face = face_of(with_post_v2(&base, &indices, custom).unwrap());
+        let names = face.glyph_names();
+        for gid in 0..indices.len() as u32 {
+            assert_eq!(names.get(gid), face.glyph_name(gid).as_deref(), "post v2 mismatch at GID {gid}");
+        }
+        assert_eq!(names.get(2), Some("first.custom"));
+        assert_eq!(names.get(3), None);
+        assert_eq!(names.get(4), None);
+        assert_eq!(names.get(5), Some("after.bad"));
+        assert_eq!(names.get(6), None);
+        assert_eq!(names.get(7), Some("first.custom"));
     }
 
     #[test]
@@ -743,21 +823,27 @@ mod tests_glyph_metadata {
         assert_eq!(map[usize::from(gb)], Some(34));
         assert_eq!(map[usize::from(gc)], Some(500));
         assert_eq!(face.glyph_name(u32::from(gb)), None, "CID 34 must not be decoded as standard SID");
-        assert_eq!(face.glyph_names_for(&[u32::from(ga), u32::from(gb), u32::from(gc)]), vec![None, None, None]);
+        let names = face.glyph_names();
+        assert_eq!((names.get(u32::from(ga)), names.get(u32::from(gb)), names.get(u32::from(gc))), (None, None, None));
     }
 
     #[test]
     fn name_keyed_cff_reports_glyph_names_without_cids() {
-        let base = font_mapping("MetaCFF", &[('A', 'A'), ('B', 'B')]).unwrap();
+        let base = font_mapping("MetaCFF", &[('A', 'A'), ('B', 'B'), ('C', 'C')]).unwrap();
         let probe = face_of(base.clone());
-        let (ga, gb) = (probe.glyph_for('A') as u16, probe.glyph_for('B') as u16);
-        let bytes = with_name_cff(&base, &[(ga, "zeta.custom"), (gb, "alpha.custom")]).unwrap();
+        let (ga, gb, gc) = (probe.glyph_for('A') as u16, probe.glyph_for('B') as u16, probe.glyph_for('C') as u16);
+        let huge = "x".repeat(300);
+        let bytes = with_name_cff(&base, &[(ga, "zeta.custom"), (gb, "alpha.custom"), (gc, &huge)]).unwrap();
         let face = face_of(bytes);
         assert!(!face.is_cid_keyed());
         assert_eq!(face.glyph_cid(u32::from(ga)), None);
         assert_eq!(face.glyph_cids(), None);
         assert_eq!(face.glyph_name(u32::from(ga)).as_deref(), Some("zeta.custom"));
         assert_eq!(face.glyph_name(u32::from(gb)).as_deref(), Some("alpha.custom"));
-        assert_eq!(face.glyph_names_for(&[u32::from(ga), u32::from(gb)]), vec![Some("zeta.custom".to_owned()), Some("alpha.custom".to_owned())]);
+        assert_eq!(face.glyph_name(u32::from(gc)), None, "oversized CFF glyph name is ignored");
+        let names = face.glyph_names();
+        assert_eq!(names.get(u32::from(ga)), Some("zeta.custom"));
+        assert_eq!(names.get(u32::from(gb)), Some("alpha.custom"));
+        assert_eq!(names.get(u32::from(gc)), None);
     }
 }
