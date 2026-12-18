@@ -384,6 +384,26 @@ fn centre_leaves_the_odd_row_after_the_lines() {
 }
 
 #[test]
+fn bottom_keeps_the_descenders_of_lines_off_the_rows_inside_the_frame() {
+    // In 300 pt the last of the 17 rows ends on the frame's edge. Lines on the rows end on it,
+    // their descenders below the frame (InDesign, observed). A paragraph with no grid alignment
+    // moves as in a plain frame, where they stay inside.
+    let last_ink = |para: ParaAttrs| {
+        let (mut d, sid, fid) = doc_with("AB\nCD", Rect::new(0.0, 0.0, 400.0, 300.0), para);
+        d.story_mut(sid).unwrap().frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+        let tf = d.item_mut(fid).unwrap().text_frame_mut().unwrap();
+        tf.options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+        tf.options.vertical_justification = designcraft_doc::VerticalJustification::Bottom;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let l = *all_lines(&cs).last().unwrap();
+        l.baseline + l.descent
+    };
+    let (on, off) = (last_ink(aligned(R::EmCenter)), last_ink(ParaAttrs::default()));
+    assert!(on > 300.0 + 1e-6, "on the rows: {on}");
+    assert!(off <= 300.0 + 1e-6, "off the rows: {off}");
+}
+
+#[test]
 fn space_before_moves_a_line_to_the_next_row_it_reaches() {
     // Space before 20 takes the next line past row 1 to row 2; 5 keeps it on row 1.
     for (space, row) in [(5.0, 1.0), (20.0, 2.0)] {

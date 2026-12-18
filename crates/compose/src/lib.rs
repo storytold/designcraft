@@ -2725,17 +2725,18 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
                         for (j, next_break) in breaks.iter().enumerate().skip(k + 1) {
                             let (ns, ne) = (g0 + next_break.start, g0 + next_break.end);
                             let next_glyphs = glyphs.get(ns..ne.max(ns)).unwrap_or_default();
-                            let RubyLeading { asc: next_asc, desc: next_desc, lead: next_ordinary, below: next_below, above: next_above, .. } = line_metrics(LineMetricsInput {
-                                line: next_glyphs,
-                                all: glyphs,
-                                s: ns,
-                                base_leading: mark_leading,
-                                base_size: mark_chars.size,
-                                db,
-                                base: mark_chars,
-                                styles: styles_tab,
-                                vertical: f.vertical,
-                            });
+                            let RubyLeading { asc: next_asc, desc: next_desc, lead: next_ordinary, below: next_below, above: next_above, .. } =
+                                line_metrics(LineMetricsInput {
+                                    line: next_glyphs,
+                                    all: glyphs,
+                                    s: ns,
+                                    base_leading: mark_leading,
+                                    base_size: mark_chars.size,
+                                    db,
+                                    base: mark_chars,
+                                    styles: styles_tab,
+                                    vertical: f.vertical,
+                                });
                             let next_ordinary = match last_line_mark {
                                 Some(mark) if j + 1 == breaks.len() => next_ordinary.max(mark),
                                 _ => next_ordinary,
@@ -7962,30 +7963,6 @@ fn vertical_justify(
         let tables = ft.tables.iter().filter(|t| spanned || t.column == c).map(|t| t.rect.y1).fold(f64::NEG_INFINITY, f64::max);
         let last_baseline = idx.iter().map(|&i| ft.lines[i].baseline).fold(tables, f64::max);
         let ink_bottom = idx.iter().map(|&i| ft.lines[i].baseline + ft.lines[i].descent).fold(tables, f64::max);
-        // The bottom of the text is the last baseline, as the top is the first baseline: the
-        // descenders of the last line hang below it, into the bottom inset. With Bottom and
-        // Justify they stay inside the frame when the text has room to move: above its bottom
-        // edge and, in a shaped frame, inside its outline, so the last baseline stays above the
-        // inset when the inset is smaller than the descent. When a column's last line is already
-        // past the edge, every column's last baseline stops on that column's. A last line that
-        // cannot move keeps its descenders where Top sets them, even past the edge. Above
-        // footnotes, and in vertical frames, the descenders stay inside the text area, as when
-        // the lines are fitted.
-        // `space`: the room under the bottom of the text.
-        let inside = f.vertical || note_top <= f.area.y1;
-        let space = if inside { limit - ink_bottom } else { limit - last_baseline };
-        let last_inside = !inside && f.opts.vertical_justification != VerticalJustification::Center;
-        let bare = f.outline.as_ref().filter(|_| last_inside).map(|o| o.without_inset());
-        // Center and Bottom move the lines together: the nearest text wrap under them is the
-        // bottom of the room they move down into, so the room is the least any line has before a
-        // wrap stops it. Justify checks each row's room below.
-        let space = match f.opts.vertical_justification {
-            VerticalJustification::Justify => space,
-            _ => idx.iter().map(|&i| rooms[i]).fold(space, f64::min),
-        };
-        if space <= 0.0 {
-            continue;
-        }
         // Segments of one line (beside an object) share a row and move together.
         let rows: Vec<usize> = idx
             .iter()
@@ -7999,6 +7976,51 @@ fn vertical_justify(
             })
             .collect();
         let n = rows.last().copied().unwrap_or(0);
+        // Lines aligned to the baseline grid move by whole grid steps, so they stay on the grid.
+        // With Justify only the last row has to land on the grid (the first row doesn't move).
+        let on_grid = |i: usize| {
+            let line = &ft.lines[i];
+            match grid_aligns.get(line.para) {
+                Some(GridAlign::AllLines) => true,
+                Some(GridAlign::FirstLineOnly) => line.first_in_para,
+                _ => false,
+            }
+        };
+        let center = f.opts.vertical_justification == VerticalJustification::Center;
+        // A frame grid's lines move by whole rows, as a baseline grid's move by whole steps. A frame
+        // grid comes first, as it does when the lines are placed.
+        let rows_step = f.frame_grid.map(|rows| rows.pitch).filter(|p| *p > 0.0 && p.is_finite());
+        let step = rows_step.or(f.countable_grid().map(|(_, inc)| inc)).filter(|_| match f.opts.vertical_justification {
+            VerticalJustification::Justify => idx.iter().zip(&rows).any(|(&i, &k)| k == n && on_grid(i)),
+            _ => idx.iter().any(|&i| on_grid(i)),
+        });
+        // The bottom of the text is the last baseline, as the top is the first baseline: the
+        // descenders of the last line hang below it, into the bottom inset. With Bottom and
+        // Justify they stay inside the frame when the text has room to move: above its bottom
+        // edge and, in a shaped frame, inside its outline, so the last baseline stays above the
+        // inset when the inset is smaller than the descent. When a column's last line is already
+        // past the edge, every column's last baseline stops on that column's. A last line that
+        // cannot move keeps its descenders where Top sets them, even past the edge. Above
+        // footnotes, and in vertical frames, the descenders stay inside the text area, as when
+        // the lines are fitted.
+        // `space`: the room under the bottom of the text.
+        let inside = f.vertical || note_top <= f.area.y1;
+        let space = if inside { limit - ink_bottom } else { limit - last_baseline };
+        // Lines that move by a frame grid's rows end on the last row that holds their em box, as
+        // InDesign's do (observed): the descenders of that row may hang below the frame.
+        let on_rows = rows_step.is_some() && step.is_some();
+        let last_inside = !inside && !on_rows && f.opts.vertical_justification != VerticalJustification::Center;
+        let bare = f.outline.as_ref().filter(|_| last_inside).map(|o| o.without_inset());
+        // Center and Bottom move the lines together: the nearest text wrap under them is the
+        // bottom of the room they move down into, so the room is the least any line has before a
+        // wrap stops it. Justify checks each row's room below.
+        let space = match f.opts.vertical_justification {
+            VerticalJustification::Justify => space,
+            _ => idx.iter().map(|&i| rooms[i]).fold(space, f64::min),
+        };
+        if space <= 0.0 {
+            continue;
+        }
         // The lowest the last row's ink may reach: on the held baseline, but no lower than the
         // frame's edge or the ink the held column already hangs to, so larger descenders in another
         // column don't go further past the edge than the held column's.
@@ -8180,24 +8202,6 @@ fn vertical_justify(
             }
             lo
         };
-        // Lines aligned to the baseline grid move by whole grid steps, so they stay on the grid.
-        // With Justify only the last row has to land on the grid (the first row doesn't move).
-        let on_grid = |i: usize| {
-            let line = &ft.lines[i];
-            match grid_aligns.get(line.para) {
-                Some(GridAlign::AllLines) => true,
-                Some(GridAlign::FirstLineOnly) => line.first_in_para,
-                _ => false,
-            }
-        };
-        let center = f.opts.vertical_justification == VerticalJustification::Center;
-        // A frame grid's lines move by whole rows, as a baseline grid's move by whole steps. A frame
-        // grid comes first, as it does when the lines are placed.
-        let rows_step = f.frame_grid.map(|rows| rows.pitch).filter(|p| *p > 0.0 && p.is_finite());
-        let step = rows_step.or(f.countable_grid().map(|(_, inc)| inc)).filter(|_| match f.opts.vertical_justification {
-            VerticalJustification::Justify => idx.iter().zip(&rows).any(|(&i, &k)| k == n && on_grid(i)),
-            _ => idx.iter().any(|&i| on_grid(i)),
-        });
         let shift = match step {
             None => shifts(most_room(space)),
             // A step so small that the room holds more steps than an f64 can count: the lines take
