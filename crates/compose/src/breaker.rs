@@ -947,7 +947,8 @@ pub fn greedy(
                     shrink += sp.space_elastic(g).1;
                 }
                 last_ok = Some((i, false));
-                if x <= w + FIT_EPS {
+                let space_eps = if i > start && glyphs[i - 1].ch == '\t' { TAB_FIT_EPS } else { FIT_EPS };
+                if x <= w + space_eps {
                     last_natural = last_ok;
                 }
                 last_space = Some((i, x));
@@ -997,7 +998,7 @@ pub fn greedy(
                     || g.break_after.unwrap_or_else(|| cjk_break(g, &glyphs[i + 1], sp))
                 {
                     last_ok = Some((i + 1, false));
-                    if x - hang_r <= w + FIT_EPS {
+                    if x - hang_r <= w + eps {
                         last_natural = last_ok;
                     }
                 } else if hyph_after[i] && may_hyphenate(hyphens) {

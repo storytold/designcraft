@@ -8668,3 +8668,19 @@ fn a_tab_a_hair_beyond_the_edge_does_not_wrap_after_an_earlier_break_either() {
     assert_eq!(all_lines(&cs).len(), 1);
     assert!(!cs.is_overset());
 }
+
+#[test]
+fn a_tab_a_hair_beyond_the_edge_is_a_natural_break_for_push_out_first() {
+    // The break right after a tab that runs 0.07 pt past the edge counts as a natural break like
+    // one at exactly the edge: when the next glyph overflows, the line breaks after the tab and not
+    // at the earlier space.
+    let para = ParaAttrs { kinsoku_type: Some("KinsokuPushOutFirst".into()), ..Default::default() };
+    let lines_at = |width: f64| {
+        let (d, sid, _) = doc_with("A B\t漢字", Rect::new(0.0, 0.0, width, 100.0), para.clone());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs).iter().map(|l| l.glyphs.iter().filter(|g| g.visible).map(|g| g.rendered_char).collect::<String>()).collect::<Vec<_>>()
+    };
+    let exact = lines_at(36.0);
+    assert_eq!(lines_at(36.0 - 0.07), exact);
+    assert_eq!(exact.len(), 2, "{exact:?}");
+}
