@@ -1,6 +1,8 @@
 //! Spreads, pages, margins, columns, guides; parent ("master") spreads; sections.
 
-use designcraft_geom::Rect;
+use std::sync::Arc;
+
+use designcraft_geom::{Affine, Rect};
 use serde::{Deserialize, Serialize};
 
 use crate::attrs::NumberStyle;
@@ -554,6 +556,44 @@ impl Spread {
         }
         for (i, k, dx) in carried {
             self.pages[i].guides[k].position += dx;
+        }
+    }
+    /// Like [`Self::relayout`], and moves each spread item along with the page that owned it before
+    /// the layout change. Pages where `can_own` returns `false` (such as newly inserted empty
+    /// pages) are skipped when resolving item ownership.
+    pub fn relayout_with_items(&mut self, can_own: impl Fn(&Page) -> bool) {
+        if self.items.is_empty() {
+            self.relayout();
+            return;
+        }
+        let old_x: Vec<f64> = self.pages.iter().map(|p| p.x).collect();
+        let owners: Vec<Option<usize>> = self
+            .items
+            .iter()
+            .map(|it| {
+                let cx = it.bounds().center().x;
+                if !cx.is_finite() {
+                    return None;
+                }
+                self.pages
+                    .iter()
+                    .enumerate()
+                    .find(|(_, p)| can_own(p) && cx >= p.x && cx < p.x + p.width)
+                    .or_else(|| {
+                        self.pages.iter().enumerate().filter(|(_, p)| can_own(p)).min_by(|(_, a), (_, b)| {
+                            let gap = |p: &Page| (p.x - cx).max(cx - (p.x + p.width)).max(0.0);
+                            gap(a).total_cmp(&gap(b))
+                        })
+                    })
+                    .map(|(k, _)| k)
+            })
+            .collect();
+        self.relayout();
+        for (it, owner) in self.items.iter_mut().zip(owners) {
+            if let Some(dx) = owner.and_then(|k| Some(self.pages.get(k)?.x - *old_x.get(k)?)).filter(|dx| *dx != 0.0) {
+                let it = Arc::make_mut(it);
+                it.xf = Affine::translate((dx, 0.0)) * it.xf;
+            }
         }
     }
 }

@@ -837,24 +837,6 @@ impl Document {
                 if targets.iter().all(Option::is_none) {
                     continue;
                 }
-                let old_x: Vec<f64> = sp_arc.pages.iter().map(|p| p.x).collect();
-                let item_owners: Vec<Option<usize>> = sp_arc
-                    .items
-                    .iter()
-                    .map(|it| {
-                        let cx = it.bounds().center().x;
-                        sp_arc
-                            .pages
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, p)| !new_ids.contains(&p.id))
-                            .min_by(|(_, a), (_, b)| {
-                                let gap = |p: &Page| (p.x - cx).max(cx - (p.x + p.width)).max(0.0);
-                                gap(a).total_cmp(&gap(b))
-                            })
-                            .map(|(k, _)| k)
-                    })
-                    .collect();
                 let sp = Arc::make_mut(sp_arc);
                 for (pg, target) in sp.pages.iter_mut().zip(targets) {
                     if let Some((w, h)) = target {
@@ -862,13 +844,7 @@ impl Document {
                         pg.height = h;
                     }
                 }
-                sp.relayout();
-                for (it, owner) in sp.items.iter_mut().zip(item_owners) {
-                    if let Some(dx) = owner.and_then(|k| Some(sp.pages.get(k)?.x - *old_x.get(k)?)).filter(|dx| *dx != 0.0) {
-                        let it = Arc::make_mut(it);
-                        it.xf = Affine::translate((dx, 0.0)) * it.xf;
-                    }
-                }
+                sp.relayout_with_items(|p| !new_ids.contains(&p.id));
             }
         }
         Ok(ids)
