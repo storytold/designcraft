@@ -189,6 +189,154 @@ fn wrap_pushes_text_aside() {
     assert!(below.x0 < 1.0);
 }
 
+/// The x where the first line starts beside a 120 × 60 bounding box wrap object (offsets 6 on the
+/// right) whose stroke is `weight` wide, aligned `align`; None: no stroke.
+fn first_line_x_beside_stroked_wrap(stroke: Option<(f64, designcraft_doc::StrokeAlign)>) -> f64 {
+    let (mut d, sid, _) = doc_with(&[LOREM; 2].join(" "), Rect::new(0.0, 0.0, 300.0, 800.0), ParaAttrs::default());
+    let lid = d.default_layer();
+    let mut it = designcraft_doc::Item::new(
+        ItemId(d.alloc()),
+        lid,
+        designcraft_doc::Shape::Rectangle,
+        designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 120.0, 60.0)),
+    );
+    it.wrap.mode = WrapMode::BoundingBox;
+    it.wrap.offsets = [0.0, 0.0, 6.0, 6.0];
+    it.stroke = match stroke {
+        Some((weight, align)) => designcraft_doc::Stroke { swatch: "Black".into(), weight, align, ..Default::default() },
+        None => designcraft_doc::Stroke { swatch: designcraft_color::swatch::NONE.into(), ..Default::default() },
+    };
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[0].x0
+}
+
+#[test]
+fn wrap_offsets_are_measured_from_the_outer_edge_of_the_stroke() {
+    use designcraft_doc::StrokeAlign::{Center, Inside, Outside};
+    // As measured in InDesign 2026: a centred stroke adds half its weight to the offset, an outside
+    // stroke all of it, an inside stroke or none nothing.
+    assert!(near(first_line_x_beside_stroked_wrap(None), 126.0));
+    assert!(near(first_line_x_beside_stroked_wrap(Some((4.0, Center))), 128.0));
+    assert!(near(first_line_x_beside_stroked_wrap(Some((10.0, Center))), 131.0));
+    assert!(near(first_line_x_beside_stroked_wrap(Some((6.0, Outside))), 132.0));
+    assert!(near(first_line_x_beside_stroked_wrap(Some((6.0, Inside))), 126.0));
+}
+
+/// Where the first line starts beside the object `path` (a `shape`, drawn through `xf`, no
+/// offsets) with `stroke`.
+fn first_line_x_beside_stroked(
+    path: designcraft_geom::PathData,
+    shape: designcraft_doc::Shape,
+    stroke: designcraft_doc::Stroke,
+    xf: designcraft_geom::Affine,
+    mode: WrapMode,
+) -> f64 {
+    let (mut d, sid, _) = doc_with(&[LOREM; 2].join(" "), Rect::new(0.0, 0.0, 300.0, 800.0), ParaAttrs::default());
+    let lid = d.default_layer();
+    let mut it = designcraft_doc::Item::new(ItemId(d.alloc()), lid, shape, path);
+    it.xf = xf;
+    it.wrap.mode = mode;
+    it.wrap.side = WrapSide::RightSide;
+    it.wrap.offsets = [0.0; 4];
+    it.stroke = stroke;
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[0].x0
+}
+
+#[test]
+fn an_arrowhead_does_not_push_wrapped_text_beyond_the_stroke() {
+    use designcraft_doc::{Arrowhead, Stroke};
+    let stroke = |end| Stroke { swatch: "Black".into(), weight: 2.0, end, ..Default::default() };
+    // A vertical line at x = 120, 60 pt long, as the text's right-hand neighbour is the line's one side.
+    let line = || designcraft_geom::shapes::line(designcraft_geom::Point::new(120.0, 0.0), designcraft_geom::Point::new(120.0, 60.0));
+    for mode in [WrapMode::BoundingBox, WrapMode::Contour] {
+        let beside =
+            |end| first_line_x_beside_stroked(line(), designcraft_doc::Shape::GraphicLine, stroke(end), designcraft_geom::Affine::IDENTITY, mode);
+        let (plain, arrowed) = (beside(Arrowhead::None), beside(Arrowhead::Triangle));
+        assert!(near(plain, arrowed), "{mode:?}: {plain} without an arrowhead, {arrowed} with one");
+    }
+}
+
+#[test]
+fn an_absurd_stroke_weight_does_not_drop_a_bounding_box_wrap() {
+    use designcraft_doc::{Stroke, StrokeAlign};
+    // An outside stroke of the largest weight drawn twice as large: its reach on the spread is
+    // beyond a number, and the wrap goes on without it, as a contour wrap does.
+    let stroke = Stroke { swatch: "Black".into(), weight: f64::MAX, align: StrokeAlign::Outside, ..Default::default() };
+    let xf = designcraft_geom::Affine::scale(2.0);
+    let rect = || designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 60.0, 30.0));
+    let bbox = first_line_x_beside_stroked(rect(), designcraft_doc::Shape::Rectangle, stroke.clone(), xf, WrapMode::BoundingBox);
+    let contour = first_line_x_beside_stroked(rect(), designcraft_doc::Shape::Rectangle, stroke, xf, WrapMode::Contour);
+    assert!(near(bbox, 120.0), "bounding box: {bbox}");
+    assert!(near(contour, bbox), "contour {contour} against bounding box {bbox}");
+}
+
+/// Where the first line starts beside a wrap object (rectangle `path`, drawn through `xf`, with a
+/// 4 pt centred stroke and no offsets) in a text frame drawn through `frame_xf`, in the frame's own
+/// units.
+fn first_line_x_beside_transformed_wrap(path: Rect, xf: designcraft_geom::Affine, frame_xf: designcraft_geom::Affine, mode: WrapMode) -> f64 {
+    let (mut d, sid, fid) = doc_with(&[LOREM; 2].join(" "), Rect::new(0.0, 0.0, 300.0, 800.0), ParaAttrs::default());
+    d.item_mut(fid).unwrap().xf = frame_xf;
+    let lid = d.default_layer();
+    let mut it = designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(path));
+    it.xf = xf;
+    it.wrap.mode = mode;
+    it.wrap.offsets = [0.0; 4];
+    it.stroke = designcraft_doc::Stroke { swatch: "Black".into(), weight: 4.0, align: designcraft_doc::StrokeAlign::Center, ..Default::default() };
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[0].x0
+}
+
+#[test]
+fn a_stroke_drawn_through_a_scaled_transform_reaches_as_far_as_it_is_drawn() {
+    use designcraft_geom::Affine;
+    let at = |path, xf| first_line_x_beside_transformed_wrap(path, xf, Affine::IDENTITY, WrapMode::BoundingBox);
+    // As in InDesign 2026: a rectangle whose own transform scales it by 2 strokes a 4 pt weight
+    // 8 pt wide (the PDF says `8 w`) and the text starts at the edge of that stroke.
+    assert!(near(at(Rect::new(0.0, 0.0, 120.0, 60.0), Affine::IDENTITY), 122.0));
+    assert!(near(at(Rect::new(0.0, 0.0, 60.0, 30.0), Affine::scale(2.0)), 124.0));
+    assert!(near(at(Rect::new(0.0, 0.0, 40.0, 20.0), Affine::scale(3.0)), 126.0));
+    // Scaled along x only: the stroke is as wide again on the sides that face x.
+    assert!(near(at(Rect::new(0.0, 0.0, 60.0, 60.0), Affine::scale_non_uniform(2.0, 1.0)), 124.0));
+    // Turned a quarter turn about the spread's origin and scaled by 2: the rectangle's right edge is
+    // then at 0 and the stroke reaches 4 beyond it, along x as along y.
+    assert!(near(at(Rect::new(0.0, 0.0, 60.0, 30.0), Affine::scale(2.0) * Affine::rotate(std::f64::consts::FRAC_PI_2)), 4.0));
+}
+
+#[test]
+fn contour_and_bounding_box_wraps_clear_a_stroke_the_same_in_a_scaled_frame() {
+    use designcraft_geom::Affine;
+    // The text frame is drawn at twice its size, so its own units are half the spread's: a 4 pt
+    // centred stroke reaches 2 pt on the spread and 1 in the frame, and both wraps must agree.
+    let rect = Rect::new(0.0, 0.0, 120.0, 60.0);
+    let bbox = first_line_x_beside_transformed_wrap(rect, Affine::IDENTITY, Affine::scale(2.0), WrapMode::BoundingBox);
+    let contour = first_line_x_beside_transformed_wrap(rect, Affine::IDENTITY, Affine::scale(2.0), WrapMode::Contour);
+    assert!(near(bbox, 61.0), "bounding box: {bbox}");
+    assert!(near(contour, bbox), "contour {contour} against bounding box {bbox}");
+}
+
+#[test]
+fn contour_and_bounding_box_wraps_clear_a_stroke_the_same_under_a_scale_of_one_axis() {
+    use designcraft_geom::Affine;
+    let wide = Affine::scale_non_uniform(2.0, 1.0);
+    // (object rectangle, its transform, the frame's transform, where the first line starts in the
+    // frame's units): a 4 pt centred stroke reaches 2 in the object's own units.
+    let cases = [
+        // Scaled along x: the transformed path ends at 120 and the stroke reaches 4 beyond it.
+        (Rect::new(0.0, 0.0, 60.0, 60.0), wide, Affine::IDENTITY, 124.0),
+        // A frame drawn twice as wide: the object's edge and the 2 pt of stroke are halved.
+        (Rect::new(0.0, 0.0, 120.0, 60.0), Affine::IDENTITY, wide, 61.0),
+        // Both: the object's own x scale is cancelled by the frame's, the stroke keeps its 2.
+        (Rect::new(0.0, 0.0, 60.0, 60.0), wide, wide, 62.0),
+    ];
+    for (i, (rect, xf, frame_xf, expected)) in cases.into_iter().enumerate() {
+        let bbox = first_line_x_beside_transformed_wrap(rect, xf, frame_xf, WrapMode::BoundingBox);
+        let contour = first_line_x_beside_transformed_wrap(rect, xf, frame_xf, WrapMode::Contour);
+        assert!(near(bbox, expected), "case {i} bounding box: {bbox}, expected {expected}");
+        assert!(near(contour, expected), "case {i} contour: {contour}, expected {expected}");
+    }
+}
+
 #[test]
 fn scaled_text_frame_keeps_a_contour_wrap_offset_in_page_units() {
     let first_line = |mode, wrap_width| {
@@ -693,19 +841,20 @@ fn vertical_justification_stops_at_a_wrap_under_the_text() {
     }
 }
 
-/// Without a wrap, or beside one, Bottom still moves the text down to the text area's bottom.
+/// Without a wrap, or beside one, Bottom still moves the text down to the frame's bottom (no
+/// inset here, so the descenders end on the text area's bottom).
 #[test]
 fn vertical_justification_passes_wraps_that_do_not_stop_the_text() {
     use designcraft_doc::VerticalJustification::Bottom;
     // Wrap off: the number goes down over the bar.
     let (lines, area, wrap_top) = bar_chart_lines("42", Bottom, WrapMode::None, WrapSide::BothSides, Rect::new(0.0, 150.0, 60.0, 300.0));
     assert!(wrap_top.is_none());
-    assert!((lines[0].0 - area.y1).abs() < 1e-6, "{lines:?}, bottom {}", area.y1);
+    assert!((lines[0].0 + lines[0].1 - area.y1).abs() < 1e-6, "{lines:?}, bottom {}", area.y1);
     // A bar on the right half from the frame's top: the number is set beside it and goes down
     // beside it.
     let (lines, area, wrap_top) = bar_chart_lines("42", Bottom, WrapMode::BoundingBox, WrapSide::BothSides, Rect::new(30.0, 0.0, 60.0, 300.0));
     assert!(wrap_top.is_some());
-    assert!((lines[0].0 - area.y1).abs() < 1e-6, "{lines:?}, bottom {}", area.y1);
+    assert!((lines[0].0 + lines[0].1 - area.y1).abs() < 1e-6, "{lines:?}, bottom {}", area.y1);
 }
 
 /// A one-sided wrap in the second column leaves the first column's lines free to go down, as it
@@ -729,7 +878,7 @@ fn vertical_justification_passes_a_one_sided_wrap_in_another_column() {
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     let l = all_lines(&cs)[0];
     assert_eq!(l.column, 0);
-    assert!((l.baseline - 200.0).abs() < 1e-6, "baseline {}", l.baseline);
+    assert!((l.baseline + l.descent - 200.0).abs() < 1e-6, "baseline {}, descent {}", l.baseline, l.descent);
 }
 
 /// Beside a contour that widens further down, Bottom moves a line only as far as its band stays
@@ -842,7 +991,7 @@ fn vertical_justification_passes_an_anchored_object_that_moves_with_the_text() {
 }
 
 /// Justify keeps the first line in place, so a wrap between it and the next line does not stop
-/// the later lines from spreading down to the text area's bottom.
+/// the later lines from spreading down to the frame's bottom.
 #[test]
 fn vertical_justify_passes_a_wrap_under_the_first_line() {
     let (mut d, sid, fid) = doc_with("One\nTwo\nSix", Rect::new(0.0, 0.0, 300.0, 400.0), ParaAttrs::default());
@@ -865,7 +1014,7 @@ fn vertical_justify_passes_a_wrap_under_the_first_line() {
         lines.iter().map(|l| l.baseline).collect::<Vec<_>>()
     );
     let last = lines[2];
-    assert!((last.baseline - 400.0).abs() < 1e-6, "{:?}", lines.iter().map(|l| l.baseline).collect::<Vec<_>>());
+    assert!((last.baseline + last.descent - 400.0).abs() < 1e-6, "{:?}", lines.iter().map(|l| l.baseline).collect::<Vec<_>>());
 }
 
 /// Justify moves each row by its own share of the space, so a wrap between the second and third
@@ -1109,6 +1258,11 @@ fn an_alpha_channel_contour_stops_at_the_clipping_path() {
         d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
         d.alpha_outlines.push(std::sync::Arc::new(designcraft_doc::AlphaOutline {
             asset,
+            kind: designcraft_doc::OutlineKind::Alpha,
+            colour: 0,
+            paths: Vec::new(),
+            clipping: None,
+            fallback: None,
             threshold: designcraft_doc::DEFAULT_ALPHA_THRESHOLD,
             width: 150,
             height: 200,
@@ -1393,6 +1547,44 @@ fn an_image_contour_stops_at_its_frame() {
     // Below the step the frame is wider.
     let low = cs.frames[0].lines.iter().find(|l| l.baseline - l.ascent > 154.0 && l.baseline < 196.0).unwrap();
     assert!((low.x0 - 254.0).abs() < 0.5, "{}", low.x0);
+}
+
+/// An outline taken from the placed graphic is not along the frame's stroke: its wrap keeps the
+/// offset alone, however thick the frame's stroke is.
+#[test]
+fn a_graphic_contour_keeps_the_offset_alone_inside_a_thickly_stroked_frame() {
+    let (mut d, sid, _) = doc_with(&[LOREM; 2].join(" "), Rect::new(0.0, 0.0, 300.0, 800.0), ParaAttrs::default());
+    let lid = d.default_layer();
+    let mut it = designcraft_doc::Item::new(
+        ItemId(d.alloc()),
+        lid,
+        designcraft_doc::Shape::Rectangle,
+        designcraft_geom::shapes::rectangle(Rect::new(0.0, 50.0, 150.0, 150.0)),
+    );
+    it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        layer_options: None,
+        asset: designcraft_doc::AssetId(d.alloc()),
+        size: (200.0, 200.0),
+        xf: designcraft_geom::Affine::IDENTITY,
+        clip: None,
+        auto_fit: designcraft_doc::Fitting::None,
+        fit_align: 4,
+        crop: [0.0; 4],
+        wrap: Default::default(),
+        fill: Default::default(),
+    });
+    it.stroke = designcraft_doc::Stroke { swatch: "Black".into(), weight: 10.0, align: designcraft_doc::StrokeAlign::Center, ..Default::default() };
+    it.wrap.mode = WrapMode::Contour;
+    it.wrap.side = WrapSide::RightSide;
+    it.wrap.contour = designcraft_doc::ContourType::BoundingBox;
+    it.wrap.offsets = [4.0; 4];
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let beside: Vec<&Line> = cs.frames[0].lines.iter().filter(|l| l.baseline - l.ascent > 54.0 && l.baseline < 146.0).collect();
+    assert!(beside.len() >= 3, "{} lines beside the frame", beside.len());
+    for l in beside {
+        assert!((l.x0 - 154.0).abs() < 0.5, "line at {} starts at {}", l.baseline, l.x0);
+    }
 }
 
 /// A clipping path (Detect Edges with a large inset) that overhangs its frame: a Same As
@@ -2032,6 +2224,63 @@ fn korean_text_and_addresses_are_not_hyphenated() {
         let upto = &english[..l.range.end.min(english.len())];
         let token = upto.rsplit(char::is_whitespace).next().unwrap_or("");
         assert!(!"library.example.kr".starts_with(token) || token.is_empty(), "a hyphen was invented inside the address: {token:?}");
+    }
+}
+
+/// Where each glyph of `text` sits when the whole string is shaped at once with `features`, in points:
+/// the pen position and the glyph's own offset.
+fn whole_string_positions_with(g: &PlacedGlyph, text: &str, features: &[designcraft_fonts::Feature]) -> Vec<f64> {
+    let shaped = designcraft_fonts::shape(g.face.get(), text, features, |c| c);
+    let mut x = 0.0;
+    shaped
+        .iter()
+        .map(|s| {
+            let at = x + f64::from(s.x_offset) * g.sx;
+            x += f64::from(s.x_advance) * g.sx;
+            at
+        })
+        .collect()
+}
+
+fn whole_string_positions(g: &PlacedGlyph, text: &str) -> Vec<f64> {
+    whole_string_positions_with(g, text, &[])
+}
+
+#[test]
+fn a_word_is_kerned_against_the_space_before_it() {
+    // The bundled serif kerns a space against T, V, W and Y (-20, -30, -30, -30 units): shaping
+    // word by word left out the pair of the space and the letter after it.
+    for text in ["ab T", "ab V", "ab W", "ab Y", "a Tab Vow Yes"] {
+        let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 400.0, 100.0), ParaAttrs::default());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let line = &cs.frames[0].lines[0];
+        let glyphs: Vec<&PlacedGlyph> = line.glyphs.iter().filter(|g| g.len > 0).collect();
+        let expected = whole_string_positions(glyphs[0], text);
+        assert_eq!(glyphs.len(), expected.len(), "{text:?}");
+        for (g, e) in glyphs.iter().zip(&expected) {
+            assert!((g.x - e).abs() < 1e-6, "{text:?}: glyph at byte {} is at {} where the whole string puts it at {e}", g.byte, g.x);
+        }
+    }
+}
+
+#[test]
+fn space_kerning_does_not_count_a_features_own_advance_change_twice() {
+    // Inter's `cpsp` (capital spacing) widens a capital by 32 units and moves it by 16 without
+    // changing its glyph: the word shaped alone and the space and capital shaped as a pair both
+    // carry that, and the pair's kerning is what the pair adds to the glyphs shaped alone.
+    let text = "ab Tx Ay";
+    let cpsp = designcraft_fonts::feature("cpsp").unwrap();
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 400.0, 100.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+        f.over.font_family = Some("Inter".into());
+        f.over.otf_features = Some(vec!["cpsp".into()]);
+    });
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let glyphs: Vec<&PlacedGlyph> = cs.frames[0].lines[0].glyphs.iter().filter(|g| g.len > 0).collect();
+    let expected = whole_string_positions_with(glyphs[0], text, &[cpsp]);
+    assert_eq!(glyphs.len(), expected.len());
+    for (g, e) in glyphs.iter().zip(&expected) {
+        assert!((g.x - e).abs() < 1e-6, "glyph at byte {} is at {} where the whole string puts it at {e}", g.byte, g.x);
     }
 }
 
@@ -2956,7 +3205,7 @@ fn table_starts_space_before_below_the_previous_baseline() {
 }
 
 /// As in InDesign, a table keeps its column widths: wider than the text column it runs past the
-/// frame's edge (and isn't overset); a narrow one keeps its widths too.
+/// frame's edge (and isn't overset); a narrow one keeps its widths too (#2171).
 #[test]
 fn table_columns_keep_their_widths_past_the_text_column() {
     let (d, sid, _) = table_doc(Rect::new(0.0, 0.0, 200.0, 1000.0), filled(2, 4, 0, 600.0));
@@ -3448,7 +3697,8 @@ fn vertical_justification_counts_table_fragment_bottoms() {
 }
 
 /// Center, Bottom and Justify place the text between its first baseline (where Top sets it) and
-/// its last baseline: Bottom and Justify put the last baseline on the bottom inset, and Center
+/// its last baseline: Bottom and Justify put the last baseline on the bottom inset, or higher when
+/// the inset is smaller than the descent so the descenders stay inside the frame, and Center
 /// leaves as much room under the last baseline as above the first line (#1999).
 #[test]
 fn vertical_justification_measures_to_the_last_baseline() {
@@ -3485,15 +3735,21 @@ fn vertical_justification_measures_to_the_last_baseline() {
         assert!((center[1].0 - top[1].0 - shift).abs() < 1e-6, "{first:?}: Center moves every line alike");
         assert!((area.y1 - last(&center).0 - shift).abs() < 1e-6, "{first:?}: Center leaves equal room above and below: {center:?}");
 
-        // A bottom inset smaller than the descent: the last baseline still sits on the inset, and
-        // the descenders reach past the frame's edge.
+        // A bottom inset smaller than the descent: the last baseline stays above the inset, so the
+        // descenders end on the frame's bottom edge (300 pt).
         for inset in [0.0, 1.0] {
             for mode in [Bottom, Justify] {
                 let (area, lines) = compose_inset(mode, first, inset);
                 let (b, desc) = last(&lines);
                 assert!(desc > inset + 0.5);
-                assert!((b - area.y1).abs() < 1e-6, "{first:?} {mode:?} inset {inset}: last baseline at {b}, inset at {}", area.y1);
+                assert!(b < area.y1 - 0.5, "{first:?} {mode:?} inset {inset}: last baseline at {b}, inset at {}", area.y1);
+                assert!((b + desc - 300.0).abs() < 1e-6, "{first:?} {mode:?} inset {inset}: descenders end at {}, frame at 300", b + desc);
             }
+            // Center still leaves as much room under the last baseline as above the first line.
+            let (area, top) = compose_inset(Top, first, inset);
+            let (_, center) = compose_inset(Center, first, inset);
+            let shift = center[0].0 - top[0].0;
+            assert!((area.y1 - last(&center).0 - shift).abs() < 1e-6, "{first:?} Center inset {inset}: {center:?}");
         }
     }
 }
@@ -3533,7 +3789,7 @@ fn vertical_justification_keeps_earlier_descenders_inside() {
 
 /// With Align to Baseline Grid, Center and Bottom move the lines by whole grid steps, so every
 /// line stays on the grid: Bottom puts the last baseline on the lowest grid line above the bottom
-/// inset, and Center on the grid line nearest the centered place. Justify keeps the first and last
+/// inset that keeps its descenders inside the frame, and Center on the grid line nearest the centered place. Justify keeps the first and last
 /// lines on the grid and spreads the lines between them.
 #[test]
 fn vertical_justification_keeps_grid_aligned_lines_on_the_grid() {
@@ -3553,11 +3809,19 @@ fn vertical_justification_keeps_grid_aligned_lines_on_the_grid() {
     assert_eq!(top.len(), 3);
     assert!(top.iter().all(|&b| on_grid(b, grid)), "Top: {top:?}");
     assert!(!on_grid(area.y1, grid), "the bottom inset is between grid lines: {area:?}");
+    // The frame has no bottom inset, so the last line's descenders end above the text area's
+    // bottom.
+    let desc = grid_doc("Three", ParaAttrs::default(), |_, _| {}).0[0].descent;
+    assert!(desc > 1.0 && !on_grid(area.y1 - desc, grid), "descent {desc}");
 
     let (_, bottom, _) = compose_with(Bottom, GridAlign::AllLines);
     assert!(bottom.iter().all(|&b| on_grid(b, grid)), "Bottom keeps every line on the grid: {bottom:?}");
     let last = bottom[2];
-    assert!(last <= area.y1 + 1e-6 && last > area.y1 - inc, "Bottom: last baseline {last} on the lowest grid line above {}", area.y1);
+    assert!(
+        last + desc <= area.y1 + 1e-6 && last + desc > area.y1 - inc,
+        "Bottom: last baseline {last} on the lowest grid line that keeps the descenders above {}",
+        area.y1
+    );
     assert!((bottom[1] - bottom[0] - (top[1] - top[0])).abs() < 1e-6, "Bottom keeps the leading");
 
     let (_, center, _) = compose_with(Center, GridAlign::AllLines);
@@ -3570,7 +3834,7 @@ fn vertical_justification_keeps_grid_aligned_lines_on_the_grid() {
     let (_, justify, _) = compose_with(Justify, GridAlign::AllLines);
     assert!((justify[0] - top[0]).abs() < 1e-6, "Justify keeps the first baseline: {justify:?}");
     assert!(on_grid(justify[2], grid), "Justify keeps the last line on the grid: {justify:?}");
-    assert!(justify[2] <= area.y1 + 1e-6 && justify[2] > area.y1 - inc, "Justify: last baseline {} near {}", justify[2], area.y1);
+    assert!(justify[2] + desc <= area.y1 + 1e-6 && justify[2] + desc > area.y1 - inc, "Justify: last baseline {} near {}", justify[2], area.y1);
     assert!((justify[1] - justify[0] - (justify[2] - justify[1])).abs() < 1e-6, "Justify spreads the lines evenly: {justify:?}");
 
     // First lines only: each paragraph here is one line, so Bottom keeps every line on the grid.
@@ -3578,7 +3842,8 @@ fn vertical_justification_keeps_grid_aligned_lines_on_the_grid() {
     assert!(first_only.iter().all(|&b| on_grid(b, grid)), "Bottom, first lines only: {first_only:?}");
 
     // Justify with a paragraph that wraps: with all lines aligned the last line lands on the grid;
-    // with first lines only it is not a first line, so it goes down to the bottom inset.
+    // with first lines only it is not a first line, so its descenders go down to the frame's
+    // bottom.
     let wrapped = "The first line of this paragraph sits on the baseline grid, and the lines after it keep the leading they have.";
     let justify_wrapped = |align: GridAlign| {
         let (lines, _) = grid_doc(wrapped, ParaAttrs { grid_align: Some(align), ..Default::default() }, |d, sid| {
@@ -3590,15 +3855,19 @@ fn vertical_justification_keeps_grid_aligned_lines_on_the_grid() {
     let all = justify_wrapped(GridAlign::AllLines);
     assert!(all.len() >= 2, "the paragraph wraps: {all:?}");
     let last = all[all.len() - 1];
-    assert!(on_grid(last, grid) && last <= area.y1 + 1e-6 && last > area.y1 - inc, "Justify, all lines: last baseline {last}");
+    assert!(on_grid(last, grid) && last + desc <= area.y1 + 1e-6 && last + desc > area.y1 - inc, "Justify, all lines: last baseline {last}");
     let first_lines = justify_wrapped(GridAlign::FirstLineOnly);
     assert!(first_lines.len() >= 2, "the paragraph wraps: {first_lines:?}");
     let last = first_lines[first_lines.len() - 1];
-    assert!((last - area.y1).abs() < 1e-6 && !on_grid(last, grid), "Justify, first lines only: last baseline {last}, inset at {}", area.y1);
+    assert!(
+        (last + desc - area.y1).abs() < 1e-6 && !on_grid(last, grid),
+        "Justify, first lines only: last baseline {last}, frame bottom at {}",
+        area.y1
+    );
 
-    // Without grid alignment the last baseline goes down to the bottom inset.
+    // Without grid alignment the last line's descenders go down to the frame's bottom.
     let (_, free, _) = compose_with(Bottom, GridAlign::None);
-    assert!((free[2] - area.y1).abs() < 1e-6, "Bottom without the grid: {free:?}");
+    assert!((free[2] + desc - area.y1).abs() < 1e-6, "Bottom without the grid: {free:?}");
 }
 
 /// A grid increment too small for the room to be counted in steps, or too large to double, leaves
@@ -3609,6 +3878,7 @@ fn vertical_justification_with_an_extreme_grid_increment_stays_finite() {
     use designcraft_doc::VerticalJustification::{self, Bottom, Center, Justify, Top};
     // The grid starts at the line's natural baseline, so the line sits on it before it moves.
     let (natural, grid) = grid_doc("One", ParaAttrs { grid_align: Some(GridAlign::None), ..Default::default() }, |_, _| {});
+    let desc = natural[0].descent;
     let natural = natural[0].baseline;
     let start = natural - grid.0;
     let compose_with = |mode: VerticalJustification, inc: f64| {
@@ -3630,9 +3900,10 @@ fn vertical_justification_with_an_extreme_grid_increment_stays_finite() {
             assert!(b.is_finite() && b >= top - 1e-6 && b <= area.y1 + 1e-6, "{mode:?} with increment {inc:e}: baseline {b}, text area {area:?}");
         }
     }
-    // A step far smaller than the room: Bottom takes the room as it does without a grid.
+    // A step far smaller than the room: Bottom takes the room as it does without a grid, down to
+    // where the descenders meet the frame's bottom (no inset here).
     let (area, b) = compose_with(Bottom, 1e-310);
-    assert!((b - area.y1).abs() < 1e-6, "Bottom with a tiny increment: baseline {b}, text area {area:?}");
+    assert!((b + desc - area.y1).abs() < 1e-6, "Bottom with a tiny increment: baseline {b}, text area {area:?}");
     // A step far larger than the room: the line does not move.
     let (_, b) = compose_with(Center, 1e308);
     assert!((b - natural).abs() < 1e-6, "Center with a huge increment: baseline {b}, natural {natural}");
@@ -3656,7 +3927,8 @@ fn vertical_justification_with_an_extreme_grid_increment_stays_finite() {
     }
 
     // A grid whose first line is too far off to count the text area in its 0.7 pt steps: Bottom
-    // takes the room as it does without a grid.
+    // takes the room as it does without a grid, down to where the descenders meet the frame's
+    // bottom (no inset here).
     let mut area = Rect::ZERO;
     let (lines, _) = grid_doc("One", ParaAttrs { grid_align: Some(GridAlign::AllLines), ..Default::default() }, |d, sid| {
         let spec = frame_specs(d, sid).remove(0);
@@ -3666,7 +3938,7 @@ fn vertical_justification_with_an_extreme_grid_increment_stays_finite() {
         opts.vertical_justification = Bottom;
     });
     let b = lines[0].baseline;
-    assert!((b - area.y1).abs() < 1e-6, "Bottom with a far-off grid: baseline {b}, text area {area:?}");
+    assert!((b + desc - area.y1).abs() < 1e-6, "Bottom with a far-off grid: baseline {b}, text area {area:?}");
 }
 
 /// In a shaped frame that narrows and widens again, Align to Baseline Grid takes the grid step
@@ -3840,7 +4112,8 @@ fn a_shaped_frame_band_keeps_the_inside_on_its_side_of_a_corner() {
 
 /// In a shaped frame, Center, Bottom and Justify keep each moved line's slot inside the outline:
 /// a triangle that narrows downward holds the lines where their slots still fit, and one that
-/// widens downward lets Bottom put the last baseline on the frame's bottom.
+/// widens downward lets Bottom and Justify put the last line's descenders on the frame's bottom.
+/// The last line's descenders stay inside the outline where it narrows below them.
 #[test]
 fn vertical_justification_keeps_lines_inside_a_shaped_frame() {
     use designcraft_doc::VerticalJustification::{self, Bottom, Center, Justify};
@@ -3873,11 +4146,16 @@ fn vertical_justification_keeps_lines_inside_a_shaped_frame() {
             }
         }
     }
-    // Widening downward: moving down keeps every slot inside, so Bottom goes all the way.
+    // Widening downward: moving down keeps every slot inside, so Bottom and Justify go down until
+    // the last line's descenders reach the frame's bottom.
     let up = [Point::new(150.0, 0.0), Point::new(300.0, 300.0), Point::new(0.0, 300.0)];
-    let (area, lines) = compose_with(up, Bottom);
-    let last = lines[lines.len() - 1].baseline;
-    assert!((last - area.y1).abs() < 1e-6, "Bottom: last baseline at {last}, frame bottom at {}: {lines:?}", area.y1);
+    for mode in [Bottom, Justify] {
+        let (area, lines) = compose_with(up, mode);
+        let last = &lines[lines.len() - 1];
+        assert!(last.descent > 1.0 && last.baseline < area.y1 - 1.0, "{mode:?}: {lines:?}");
+        let ink = last.baseline + last.descent;
+        assert!(ink <= area.y1 + 1e-6 && ink > area.y1 - 1e-3, "{mode:?}: descenders end at {ink}, frame bottom at {}: {lines:?}", area.y1);
+    }
 
     // Narrowing at a waist, full width again from 200 to 260 pt, then a point: Bottom sets the
     // lines in the lower full-width part, past the waist.
@@ -3893,12 +4171,174 @@ fn vertical_justification_keeps_lines_inside_a_shaped_frame() {
     let lines = all_lines(&cs);
     let (first, last) = (lines[0], lines[lines.len() - 1]);
     assert!(first.baseline - first.ascent >= 200.0 - 1e-6, "Bottom: first line top at {}", first.baseline - first.ascent);
-    assert!((last.baseline - 260.0).abs() < 1e-3, "Bottom: last baseline at {}", last.baseline);
+    // The outline narrows below 260 pt, so the last line's descenders end there.
+    let ink = last.baseline + last.descent;
+    assert!(ink <= 260.0 + 1e-6 && ink > 260.0 - 1e-3, "Bottom: last baseline at {}, descenders end at {ink}", last.baseline);
+}
+
+/// The columns of a frame end on one baseline: a column whose last line Top already sets with
+/// its descenders past the frame's bottom edge doesn't leave a shorter column higher.
+#[test]
+fn vertical_justification_ends_the_columns_on_one_baseline() {
+    use designcraft_doc::VerticalJustification::{Bottom, Justify};
+    for mode in [Bottom, Justify] {
+        let (mut d, sid, fid) = doc_with(&["gypsy"; 7].join("\n"), Rect::new(0.0, 0.0, 300.0, 56.13), ParaAttrs::default());
+        let o = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+        o.columns = 2;
+        o.vertical_justification = mode;
+        o.inset = [0.0; 4];
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        let last_of = |c: u32| lines.iter().filter(|l| l.column == c).map(|l| l.baseline).fold(f64::NEG_INFINITY, f64::max);
+        assert!(lines.iter().any(|l| l.column == 1), "{mode:?}: {lines:?}");
+        assert!((last_of(0) - last_of(1)).abs() < 1e-6, "{mode:?}: last baselines {} and {}", last_of(0), last_of(1));
+    }
+}
+
+/// A column whose last line Top leaves with its descenders past the frame's bottom edge holds a
+/// shorter column whose last line has a smaller descent: both end on the same baseline, so the
+/// shorter column's descenders don't hang past the frame.
+#[test]
+fn vertical_justification_ends_columns_with_different_descents_on_one_baseline() {
+    use designcraft_doc::VerticalJustification::{Bottom, Top};
+    use designcraft_doc::{CharAttrs, CharFormat};
+    let text = format!("gypsy{}x", designcraft_doc::story::COLUMN_BREAK);
+    let compose_with = |mode, height: f64| {
+        let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 300.0, height), ParaAttrs::default());
+        let o = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+        o.columns = 2;
+        o.vertical_justification = mode;
+        o.inset = [0.0; 4];
+        let s = d.story_mut(sid).unwrap();
+        s.paras[0].chars = CharAttrs { size: Some(8.0), ..Default::default() };
+        s.format_chars(0..5, |f: &mut CharFormat| f.over.size = Some(30.0));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs).into_iter().cloned().collect::<Vec<Line>>()
+    };
+    let tall = compose_with(Top, 200.0);
+    let first = tall.iter().find(|l| l.column == 0).unwrap();
+    let second = tall.iter().find(|l| l.column == 1).unwrap();
+    assert!(first.descent > second.descent + 1.0, "{tall:?}");
+    // A frame 3 pt short of the first column's descenders under Top.
+    let height = first.baseline + first.descent - 3.0;
+    {
+        let mode = Bottom;
+        let lines = compose_with(mode, height);
+        let base = |c: u32| lines.iter().filter(|l| l.column == c).map(|l| l.baseline).fold(f64::NEG_INFINITY, f64::max);
+        assert!(lines.iter().any(|l| l.column == 1), "{mode:?}: {lines:?}");
+        assert!((base(0) - base(1)).abs() < 1e-6, "{mode:?}: last baselines {} and {}", base(0), base(1));
+        let low = lines.iter().filter(|l| l.column == 1).map(|l| l.baseline + l.descent).fold(f64::NEG_INFINITY, f64::max);
+        assert!(low <= height + 1e-6, "{mode:?}: the shorter column's descenders end at {low}, frame bottom at {height}");
+    }
+}
+
+/// A column whose last line Top leaves hanging a little past the frame's bottom edge holds another
+/// column's last baseline, but not further than its own ink reaches: a last line with larger
+/// descenders in the other column doesn't go lower than the held column's descenders.
+#[test]
+fn vertical_justification_does_not_pull_larger_descenders_past_the_held_columns_ink() {
+    use designcraft_doc::VerticalJustification::{Bottom, Top};
+    use designcraft_doc::{CharAttrs, CharFormat};
+    let small = ["gypsy"; 9].join("\n");
+    let text = format!("{small}{}gypsy", designcraft_doc::story::COLUMN_BREAK);
+    let compose_with = |mode, height: f64| {
+        let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 300.0, height), ParaAttrs::default());
+        let o = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+        o.columns = 2;
+        o.vertical_justification = mode;
+        o.inset = [0.0; 4];
+        let s = d.story_mut(sid).unwrap();
+        s.paras[0].chars = CharAttrs { size: Some(8.0), ..Default::default() };
+        let start = small.len() + designcraft_doc::story::COLUMN_BREAK.len_utf8();
+        s.format_chars(start..start + 5, |f: &mut CharFormat| f.over.size = Some(30.0));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs).into_iter().cloned().collect::<Vec<Line>>()
+    };
+    let ink_of = |lines: &[Line], c: u32| lines.iter().filter(|l| l.column == c).map(|l| l.baseline + l.descent).fold(f64::NEG_INFINITY, f64::max);
+    let tall = compose_with(Top, 300.0);
+    let first = tall.iter().rfind(|l| l.column == 0).unwrap();
+    let second = tall.iter().find(|l| l.column == 1).unwrap();
+    assert!(second.descent > first.descent + 1.0, "{tall:?}");
+    // The first column's last line hangs 2 pt past the frame's bottom edge under Top.
+    let height = first.baseline + first.descent - 2.0;
+    assert!(second.baseline + second.descent < height, "{tall:?}");
+    let lines = compose_with(Bottom, height);
+    assert!(lines.iter().any(|l| l.column == 1), "{lines:?}");
+    assert!(
+        ink_of(&lines, 1) <= ink_of(&lines, 0) + 1e-6,
+        "the larger descenders end at {}, the held column's at {}",
+        ink_of(&lines, 1),
+        ink_of(&lines, 0)
+    );
+}
+
+/// In a shaped frame, each split sub-column's last line keeps its descenders inside the outline,
+/// not only the last sub-column's: the lower left corner is cut off, and the first sub-column's
+/// last line is set where its descenders still clear the cut.
+#[test]
+fn vertical_justification_keeps_split_sub_column_descenders_inside_a_shaped_frame() {
+    use designcraft_doc::VerticalJustification::{Bottom, Justify};
+    use designcraft_geom::{Anchor, PathData, Point, SubPath};
+    let cfg = (2, 12.0, 0.0);
+    let pts = [(0.0, 0.0), (300.0, 0.0), (300.0, 300.0), (60.0, 300.0), (0.0, 240.0)];
+    for mode in [Bottom, Justify] {
+        let (mut d, sid, fid, s) = split_doc(1, 0, Rect::new(0.0, 0.0, 300.0, 300.0), cfg);
+        let it = d.item_mut(fid).unwrap();
+        it.path = PathData::single(SubPath { anchors: pts.iter().map(|&(x, y)| Anchor::corner(Point::new(x, y))).collect(), closed: true });
+        let o = &mut it.text_frame_mut().unwrap().options;
+        o.columns = 2;
+        o.vertical_justification = mode;
+        o.inset = [0.0; 4];
+        assert!(frame_specs(&d, sid)[0].outline.is_some());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let ft = &cs.frames[0];
+        // The outline cuts the first sub-column's left side, so the sub-columns are told apart by their right edge.
+        let subs = sub_columns(ft.columns[0], cfg);
+        for (k, &(_, x1)) in subs.iter().enumerate() {
+            let lines: Vec<&Line> = ft.lines.iter().filter(|l| l.para == s && (l.x1 - x1).abs() < 1e-6).collect();
+            assert!(!lines.is_empty(), "{mode:?}: sub-column {k}");
+            let last = lines.iter().max_by(|a, b| a.baseline.total_cmp(&b.baseline)).unwrap();
+            let ink = last.baseline + last.descent;
+            // The cut edge runs from (0, 240) to (60, 300): at the bottom of the descenders it is at x = ink - 240.
+            assert!(ink < 240.0 || last.x0 >= ink - 240.0 - 1e-3, "{mode:?}: sub-column {k}: descenders end at {ink}, line starts at {}", last.x0);
+            assert!(ink <= 300.0 + 1e-6, "{mode:?}: sub-column {k}: descenders end at {ink}");
+        }
+    }
+}
+
+/// A shaped frame whose bottom inset is smaller than the descent: the last line's descenders are
+/// tested against the outline itself, so they reach into the outline's inset, as they reach into
+/// the bottom inset of a rectangular frame.
+#[test]
+fn vertical_justification_lets_descenders_reach_into_a_shaped_frames_small_inset() {
+    use designcraft_doc::VerticalJustification::{Bottom, Justify};
+    use designcraft_geom::{Anchor, PathData, Point, SubPath};
+    // Narrowing at a waist, full width again from 200 to 260 pt, then a point.
+    let pts = [(0.0, 0.0), (300.0, 0.0), (300.0, 100.0), (200.0, 150.0), (300.0, 200.0), (300.0, 260.0), (150.0, 300.0)];
+    let pts: Vec<(f64, f64)> = pts.iter().copied().chain([(0.0, 260.0), (0.0, 200.0), (100.0, 150.0), (0.0, 100.0)]).collect();
+    for mode in [Bottom, Justify] {
+        let (mut d, sid, fid) = doc_with("Typography\ngypsy", Rect::new(0.0, 0.0, 300.0, 300.0), ParaAttrs::default());
+        let it = d.item_mut(fid).unwrap();
+        it.path = PathData::single(SubPath { anchors: pts.iter().map(|&(x, y)| Anchor::corner(Point::new(x, y))).collect(), closed: true });
+        let o = &mut it.text_frame_mut().unwrap().options;
+        o.vertical_justification = mode;
+        o.inset = [1.0; 4];
+        assert!(frame_specs(&d, sid)[0].outline.is_some());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        let last = lines[lines.len() - 1];
+        assert!(last.descent > 2.0, "{last:?}");
+        // The outline narrows at 260 pt: the descenders reach below it, into the 1 pt inset, where
+        // a check against the inset outline would stop them above it.
+        let ink = last.baseline + last.descent;
+        assert!(ink > 260.0 && ink <= 261.0 + 1e-6, "{mode:?}: last baseline at {}, descenders end at {ink}", last.baseline);
+    }
 }
 
 /// In a shaped frame, Center and Bottom move every line until its slot reaches the outline at its
-/// baseline: an earlier line's descenders may cross the outline, as the last line's do. A frame
-/// full width down to 20 pt and half width below it holds the first line's baseline at 20 pt.
+/// baseline: an earlier line's descenders may cross the outline, as the last line's do under
+/// Center. A frame full width down to 20 pt and half width below it holds the first line's
+/// baseline at 20 pt.
 #[test]
 fn vertical_justification_lets_earlier_descenders_cross_a_shaped_frame() {
     use designcraft_doc::VerticalJustification::{Bottom, Center};
@@ -3925,7 +4365,8 @@ fn vertical_justification_lets_earlier_descenders_cross_a_shaped_frame() {
 
 /// In a tall shaped frame, Bottom finds a band that the line fits in over less room than one step
 /// of an even scan: in a frame that is half width from 40 pt down, apart from a full-width band
-/// only 0.25 pt taller than the line at 1,800 pt, the line moves into that band.
+/// only 0.25 pt taller than the line with its descenders at 1,800 pt, the line moves into that
+/// band.
 #[test]
 fn vertical_justification_finds_a_narrow_band_in_a_tall_shaped_frame() {
     use designcraft_doc::VerticalJustification::{self, Bottom, Top};
@@ -3944,16 +4385,16 @@ fn vertical_justification_finds_a_narrow_band_in_a_tall_shaped_frame() {
         assert!(!cs.is_overset(), "{mode:?}");
         all_lines(&cs).into_iter().cloned().collect()
     };
-    let ascent = compose_with(&[], Top)[0].ascent;
-    assert!(ascent > 1.0, "ascent {ascent}");
-    let (y0, y1) = (1800.0, 1800.0 + ascent + 0.25);
+    let (ascent, descent) = compose_with(&[], Top).first().map(|l| (l.ascent, l.descent)).unwrap();
+    assert!(ascent > 1.0 && descent > 1.0, "ascent {ascent}, descent {descent}");
+    let (y0, y1) = (1800.0, 1800.0 + ascent + descent + 0.25);
     let pts =
         [(0.0, 0.0), (300.0, 0.0), (300.0, 40.0), (150.0, 40.0), (150.0, y0), (300.0, y0), (300.0, y1), (150.0, y1), (150.0, 2000.0), (0.0, 2000.0)];
     let lines = compose_with(&pts, Bottom);
     assert_eq!(lines.len(), 1, "{lines:?}");
     let l = &lines[0];
     assert!((l.x1 - 300.0).abs() < 1e-6, "slot {l:?}");
-    assert!(l.baseline - l.ascent >= y0 - 1e-6 && l.baseline <= y1 + 1e-6, "baseline at {}, band {y0}..{y1}", l.baseline);
+    assert!(l.baseline - l.ascent >= y0 - 1e-6 && l.baseline + l.descent <= y1 + 1e-6, "baseline at {}, band {y0}..{y1}", l.baseline);
 }
 
 /// In a shaped frame with a text wrap under the text, Center, Bottom and Justify keep the lines
@@ -3996,7 +4437,7 @@ fn vertical_justification_keeps_a_shaped_frame_and_a_wrap_under_the_text_togethe
         let last = lines[lines.len() - 1].baseline;
         assert!((last - 250.0).abs() < 1e-3, "{mode:?}: last baseline at {last}, wrap top at 250: {lines:?}");
         for (k, l) in lines.iter().enumerate() {
-            let bottom = if k + 1 == lines.len() { l.baseline } else { l.baseline + l.descent };
+            let bottom = l.baseline + l.descent;
             let top = l.baseline - l.ascent;
             for (x, y) in [(l.x0, top), (l.x1, top), (l.x0, bottom), (l.x1, bottom)] {
                 assert!((x - 150.0).abs() <= y / 2.0 + 1e-3, "{mode:?}: line {k} corner ({x}, {y}) outside the triangle: {lines:?}");
@@ -5351,6 +5792,47 @@ fn only_english_text_gets_english_hyphenation() {
     assert!(in_language("Italian") > 0, "Italian hyphenates (hyph-it)");
 }
 
+#[test]
+fn a_foreign_paragraph_leaves_its_english_neighbours_hyphenated() {
+    let para = "internationalization internationalization internationalization";
+    let text = format!("{para}\n{para}\n{para}");
+    let (mut d, sid, _) = doc_with(&text, Rect::new(36.0, 36.0, 120.0, 700.0), ParaAttrs::default());
+    let second = para.len() + 1..2 * para.len() + 1;
+    d.story_mut(sid).unwrap().format_chars(second.clone(), |f| f.over.language = Some("Swedish".into()));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let hyphenated = |r: &Range<usize>| all_lines(&cs).iter().filter(|l| l.hyphenated && r.contains(&l.range.start)).count();
+    assert!(hyphenated(&(0..second.start)) > 0, "the English paragraph before hyphenates");
+    assert_eq!(hyphenated(&second), 0, "Swedish isn't hyphenated with English rules");
+    assert!(hyphenated(&(second.end..text.len())) > 0, "the English paragraph after hyphenates");
+}
+
+#[test]
+fn story_runs_are_checked_for_language_once_per_composition() {
+    let para = "Some words in italic and the rest in roman.";
+    let text = vec![para; 30].join("\n");
+    let (mut d, sid, _) = doc_with(&text, Rect::new(36.0, 36.0, 576.0, 2000.0), ParaAttrs::default());
+    let st = d.story_mut(sid).unwrap();
+    for i in 0..30 {
+        let at = i * (para.len() + 1) + 11;
+        st.format_chars(at..at + 6, |f| f.over.font_style = Some("Italic".into()));
+    }
+    for language in [None, Some("Swedish")] {
+        if let Some(language) = language {
+            d.story_mut(sid).unwrap().format_chars(0..4, |f| f.over.language = Some(language.into()));
+        }
+        PLAIN_ENGLISH_SCANS.with(|n| n.set(0));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset() && cs.line_count() >= 30, "every paragraph is composed");
+        assert_eq!(PLAIN_ENGLISH_SCANS.with(|n| n.get()), 1, "{language:?}");
+    }
+    // A paragraph whose own language isn't English never asks.
+    d.story_mut(sid).unwrap().format_paras(0..text.len(), |p| p.chars.language = Some("Swedish".into()));
+    PLAIN_ENGLISH_SCANS.with(|n| n.set(0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset() && cs.line_count() >= 30, "every paragraph is composed");
+    assert_eq!(PLAIN_ENGLISH_SCANS.with(|n| n.get()), 0, "Swedish paragraphs");
+}
+
 // A text frame's bottom inset constrains its last baseline. The full font descent
 // still belongs to the line metrics, caret geometry and measured content height.
 fn baseline_fit_doc(text: &str, height: f64) -> (Document, StoryId, ItemId) {
@@ -6123,6 +6605,257 @@ fn drop_cap_box_follows_vertical_justification() {
     assert!((db.rect.y0 - da.rect.y0 - dy).abs() < 1e-6 && (db.rect.y1 - da.rect.y1 - dy).abs() < 1e-6);
 }
 
+/// Ink top and bottom of a placed glyph on a line at `baseline`, y-down.
+fn ink_span(g: &PlacedGlyph, baseline: f64) -> (f64, f64) {
+    let ink = designcraft_geom::Shape::bounding_box(&*designcraft_fonts::FontDb::global().outline(&g.face, g.gid));
+    (baseline + g.y + ink.y0 * g.sy, baseline + g.y + ink.y1 * g.sy)
+}
+
+/// Hangul has no cap height: a Hangul drop cap scaled by the cap height comes out too large and
+/// runs into the line below its last one.
+#[test]
+fn a_hangul_drop_cap_is_sized_by_its_ink() {
+    // 가 is drawn as g (ink below the baseline, none up to the cap line), the text after it as H.
+    let mut map = vec![('가', 'g'), (' ', ' ')];
+    map.extend("나다라마바사".chars().map(|c| (c, 'H')));
+    let font = designcraft_fonts::testing::font_mapping("DC Test Drop Hangul", &map).unwrap();
+    designcraft_fonts::FontDb::global().add_font(font);
+    let text = ["가나다라 마바사"; 30].join(" ");
+    let (mut d, sid, _) = drop_doc(&text, drop_cap(3, 1));
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("DC Test Drop Hangul".into()));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    let dc = &lines[0].glyphs[0];
+    assert_eq!((dc.byte, dc.len), (0, '가'.len_utf8()));
+    let (top, bottom) = ink_span(dc, lines[0].baseline);
+    let body = lines[0].glyphs.iter().find(|g| g.byte == '가'.len_utf8()).unwrap();
+    // Its ink runs from the ink top of the text on line 1 down to the ink bottom of the text on
+    // line 3 (its 가s, drawn as g), not past it into line 4.
+    let text_bottom = lines[2].glyphs.iter().map(|g| ink_span(g, lines[2].baseline)).filter(|(t, b)| b > t).map(|(_, b)| b).fold(f64::MIN, f64::max);
+    assert!(text_bottom > lines[2].baseline + 1.0, "line 3's text is inked below its baseline");
+    assert!((bottom - text_bottom).abs() < 0.01, "ink bottom {bottom}, line 3's text {text_bottom}");
+    assert!((top - ink_span(body, lines[0].baseline).0).abs() < 0.01, "ink top {top}");
+    // A one-line drop cap keeps its size and its baseline.
+    let (mut d, sid, _) = drop_doc(&text, drop_cap(1, 1));
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("DC Test Drop Hangul".into()));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line = all_lines(&cs)[0];
+    let (dc, body) = (&line.glyphs[0], line.glyphs.iter().find(|g| g.byte == '가'.len_utf8()).unwrap());
+    assert!((dc.sy - body.sy).abs() < 1e-9 && dc.y.abs() < 1e-9, "one-line drop cap: sy {} vs {}, y {}", dc.sy, body.sy, dc.y);
+}
+
+/// A three-line drop cap of 가 drawn as `glyph` (font `family`), the text after it (no 가) as H,
+/// after `edit` (given the story and its text's length).
+fn hangul_drop_cap(family: &str, glyph: char, edit: impl FnOnce(&mut designcraft_doc::Story, usize)) -> ComposedStory {
+    hangul_drop_cap_of(family, glyph, 'H', "가", edit)
+}
+
+/// A three-line drop cap of `cap` (its 가 drawn as `glyph`), the text after it drawn as `body`.
+fn hangul_drop_cap_of(family: &str, glyph: char, body: char, cap: &str, edit: impl FnOnce(&mut designcraft_doc::Story, usize)) -> ComposedStory {
+    let mut map = vec![
+        ('가', glyph),
+        (' ', ' '),
+        ('\u{A0}', ' '),
+        ('\u{202F}', ' '),
+        ('Ａ', 'A'),
+        ('１', '1'),
+        ('“', '"'),
+        ('"', '"'),
+        ('(', '('),
+        ('「', '('),
+        ('（', '('),
+        ('、', ','),
+    ];
+    map.extend("나다라마바사".chars().map(|c| (c, body)));
+    let font = designcraft_fonts::testing::font_mapping(family, &map).unwrap();
+    designcraft_fonts::FontDb::global().add_font(font);
+    let text = format!("{cap}{}", ["나다라 마바사"; 30].join(" "));
+    let (mut d, sid, _) = drop_doc(&text, drop_cap(3, cap.chars().count() as u32));
+    let story = d.story_mut(sid).unwrap();
+    story.format_chars(0..text.len(), |f| f.over.font_family = Some(family.into()));
+    edit(story, text.len());
+    compose_story(&d, sid, &ComposeOptions::default())
+}
+
+/// CJK text is inked below its baseline too: a CJK drop cap is fitted ink to ink, its ink bottom
+/// on the text's ink bottom on its last line, not on the baseline above it.
+#[test]
+fn a_cjk_drop_cap_ends_at_the_ink_bottom_of_the_text_beside_it() {
+    // The text after the drop cap is drawn as p (ink below the baseline).
+    let cs = hangul_drop_cap_of("DC Test Drop Hangul Inked Text", 'g', 'p', "가", |_, _| {});
+    let lines = all_lines(&cs);
+    let dc = &lines[0].glyphs[0];
+    let (top, bottom) = ink_span(dc, lines[0].baseline);
+    let body = |l: usize| {
+        let line = lines[l];
+        // The first inked glyph of the text (spaces have no ink).
+        let inked = line.glyphs.iter().filter(|g| g.byte > 0).map(|g| ink_span(g, line.baseline)).find(|(t, b)| b > t);
+        inked.unwrap()
+    };
+    assert!(body(2).1 > lines[2].baseline + 1.0, "the text is inked below its baseline");
+    assert!((bottom - body(2).1).abs() < 0.01, "ink bottom {bottom}, the text's on line 3 {}", body(2).1);
+    assert!((top - body(0).0).abs() < 0.01, "ink top {top}, the text's on line 1 {}", body(0).0);
+}
+
+/// The text's ink is measured on its first CJK characters (up to 16) and stands for every line:
+/// line N isn't set until the cap's size is known, so its own characters don't move the cap. With
+/// shallow text first and deep text only later (and the other way round), the cap's ink bottom
+/// sits the sample's depth below line 3's baseline, not at line 3's own ink bottom.
+#[test]
+fn a_cjk_drop_cap_is_fitted_to_the_ink_of_the_first_characters_after_it() {
+    // 나 is drawn as H (no ink below the baseline), 다 as p (ink below it).
+    let map = [('가', 'g'), ('나', 'H'), ('다', 'p'), (' ', ' ')];
+    let font = designcraft_fonts::testing::font_mapping("DC Test Drop Hangul Sample", &map).unwrap();
+    designcraft_fonts::FontDb::global().add_font(font);
+    for (first, later) in [('나', '다'), ('다', '나')] {
+        // 16 characters of `first` (the sample), then `later` to the end.
+        let word = |c: char| c.to_string().repeat(4);
+        let mut words = vec![word(first); 4];
+        words.extend(std::iter::repeat_n(word(later), 60));
+        let text = format!("가{}", words.join(" "));
+        let (mut d, sid, _) = drop_doc(&text, drop_cap(3, 1));
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("DC Test Drop Hangul Sample".into()));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        let (_, bottom) = ink_span(&lines[0].glyphs[0], lines[0].baseline);
+        let depth = |l: usize, c: char| {
+            let line = lines[l];
+            let of_c = |g: &&PlacedGlyph| g.byte > 0 && text.get(g.byte..).is_some_and(|s| s.starts_with(c));
+            line.glyphs.iter().filter(of_c).map(|g| ink_span(g, line.baseline).1 - line.baseline).fold(f64::MIN, f64::max)
+        };
+        let sample = depth(0, first);
+        let line_3 = depth(2, later);
+        assert!(line_3 > f64::MIN, "{first}…{later}: line 3 holds {later}");
+        assert!((sample - line_3).abs() > 1.0, "{first}…{later}: line 3's ink depth {line_3} differs from the sample's {sample}");
+        assert!(
+            (bottom - (lines[2].baseline + sample)).abs() < 0.01,
+            "{first}…{later}: ink bottom {bottom}, the sample's depth below line 3's baseline {}",
+            lines[2].baseline + sample
+        );
+    }
+}
+
+/// A space among a CJK drop cap's characters (가 and a space, two characters) keeps it CJK.
+#[test]
+fn a_space_in_a_cjk_drop_cap_keeps_it_sized_by_its_ink() {
+    let cs = hangul_drop_cap_of("DC Test Drop Hangul Space", 'g', 'H', "가 ", |_, _| {});
+    let lines = all_lines(&cs);
+    let dc = &lines[0].glyphs[0];
+    let (_, bottom) = ink_span(dc, lines[0].baseline);
+    assert!((bottom - lines[2].baseline).abs() < 0.01, "ink bottom {bottom}, line 3 {}", lines[2].baseline);
+}
+
+/// A nonbreaking space among a CJK drop cap's characters keeps it CJK, as a space does.
+#[test]
+fn a_nonbreaking_space_in_a_cjk_drop_cap_keeps_it_sized_by_its_ink() {
+    let cs = hangul_drop_cap_of("DC Test Drop Hangul Nbsp", 'g', 'H', "가\u{A0}", |_, _| {});
+    let lines = all_lines(&cs);
+    let dc = &lines[0].glyphs[0];
+    let (_, bottom) = ink_span(dc, lines[0].baseline);
+    assert!((bottom - lines[2].baseline).abs() < 0.01, "ink bottom {bottom}, line 3 {}", lines[2].baseline);
+}
+
+/// Punctuation and a narrow no-break space among a CJK drop cap's characters keep it CJK: only a
+/// letter or a digit that isn't CJK makes it mixed. Nor do they count toward its ink, CJK
+/// punctuation (「, （, 、) included: its CJK letter runs from the text's ink top on line 1 to its
+/// ink bottom on line 3, however far a quote or a bracket reaches.
+#[test]
+fn punctuation_in_a_cjk_drop_cap_keeps_it_sized_by_its_ink() {
+    for (family, cap) in [
+        ("DC Test Drop Hangul Curly Quote", "“가"),
+        ("DC Test Drop Hangul Quote", "\"가"),
+        ("DC Test Drop Hangul Paren", "(가"),
+        ("DC Test Drop Hangul Narrow Nbsp", "가\u{202F}"),
+        ("DC Test Drop Hangul Corner Bracket", "「가"),
+        ("DC Test Drop Hangul Fullwidth Paren", "（가"),
+        ("DC Test Drop Hangul Ideographic Comma", "가、"),
+    ] {
+        let cs = hangul_drop_cap_of(family, 'g', 'H', cap, |_, _| {});
+        let lines = all_lines(&cs);
+        let ga = cap.find('가').unwrap();
+        let dc = lines[0].glyphs.iter().find(|g| g.byte == ga).unwrap();
+        let (top, bottom) = ink_span(dc, lines[0].baseline);
+        assert!((bottom - lines[2].baseline).abs() < 0.01, "{cap}: ink bottom {bottom}, line 3 {}", lines[2].baseline);
+        let body = lines[0].glyphs.iter().find(|g| g.byte > cap.len()).unwrap();
+        assert!((top - ink_span(body, lines[0].baseline).0).abs() < 0.01, "{cap}: ink top {top}, the text's {}", ink_span(body, lines[0].baseline).0);
+    }
+}
+
+/// Text inked only below its baseline still has ink to measure: a CJK drop cap beside it is sized
+/// by that ink, not by the cap height.
+#[test]
+fn a_cjk_drop_cap_beside_text_inked_below_its_baseline_is_sized_by_its_ink() {
+    // The text after the drop cap is drawn as _ (ink only below the baseline).
+    let cs = hangul_drop_cap_of("DC Test Drop Hangul Underscore Text", 'g', '_', "가", |_, _| {});
+    let lines = all_lines(&cs);
+    let dc = &lines[0].glyphs[0];
+    let (top, bottom) = ink_span(dc, lines[0].baseline);
+    let body = |l: usize| {
+        let line = lines[l];
+        line.glyphs.iter().filter(|g| g.byte > 0).map(|g| ink_span(g, line.baseline)).find(|(t, b)| b > t).unwrap()
+    };
+    assert!(body(0).0 > lines[0].baseline, "the text is inked only below its baseline");
+    assert!((bottom - body(2).1).abs() < 0.01, "ink bottom {bottom}, the text's on line 3 {}", body(2).1);
+    assert!((top - body(0).0).abs() < 0.01, "ink top {top}, the text's on line 1 {}", body(0).0);
+}
+
+/// A fullwidth Latin letter or digit (Ａ, １) is a Latin letter or a digit: with one, a CJK drop
+/// cap is a mixed cap, sized by the cap height and set on its last line's baseline.
+#[test]
+fn a_fullwidth_letter_or_digit_makes_a_cjk_drop_cap_mixed() {
+    for (family, cap) in [("DC Test Drop Hangul Fullwidth A", "가Ａ"), ("DC Test Drop Hangul Fullwidth 1", "가１")] {
+        let cs = hangul_drop_cap_of(family, 'g', 'H', cap, |_, _| {});
+        let lines = all_lines(&cs);
+        let dc = &lines[0].glyphs[0];
+        assert!((lines[0].baseline + dc.y - lines[2].baseline).abs() < 1e-6, "{cap}: drop cap baseline {}", lines[0].baseline + dc.y);
+    }
+}
+
+/// Many CJK letters have no ink below the baseline (二, へ, ハ, and 으 in some Hangul fonts): a
+/// drop cap of one is lowered so its ink bottom still sits on its last line's baseline.
+#[test]
+fn a_cjk_drop_cap_inked_above_the_baseline_is_lowered_onto_it() {
+    // ^ is inked from 0.28 em up to 0.67 em, none of it below the baseline.
+    let cs = hangul_drop_cap("DC Test Drop Hangul Above", '^', |_, _| {});
+    let lines = all_lines(&cs);
+    let (dc, body) = (&lines[0].glyphs[0], lines[0].glyphs.iter().find(|g| g.byte == '가'.len_utf8()).unwrap());
+    let (top, bottom) = ink_span(dc, lines[0].baseline);
+    assert!((bottom - lines[2].baseline).abs() < 0.01, "ink bottom {bottom}, line 3 {}", lines[2].baseline);
+    assert!((top - ink_span(body, lines[0].baseline).0).abs() < 0.01, "ink top {top}");
+}
+
+/// A flat CJK cap (一, ー, 〜) is a stroke, not a letter-sized shape: sized by its ink it would be
+/// blown up to fill the drop. It keeps the cap-height sizing.
+#[test]
+fn a_flat_cjk_drop_cap_is_sized_by_the_cap_height() {
+    // ~ is inked from 0.26 em up to 0.4 em.
+    let cs = hangul_drop_cap("DC Test Drop Hangul Flat", '~', |_, _| {});
+    let lines = all_lines(&cs);
+    let (dc, body) = (&lines[0].glyphs[0], lines[0].glyphs.iter().find(|g| g.byte == '가'.len_utf8()).unwrap());
+    assert!((lines[0].baseline + dc.y - lines[2].baseline).abs() < 1e-6, "drop cap baseline {}", lines[0].baseline + dc.y);
+    let top = lines[2].baseline - cap_of(dc);
+    assert!((top - (lines[0].baseline - cap_of(body))).abs() < 0.01, "cap top {top}");
+}
+
+/// A CJK drop cap is fitted to the unshifted text, as a Latin one is to its cap height: a baseline
+/// shift on the drop cap moves it by that shift, one on the text beside it leaves it alone.
+#[test]
+fn a_cjk_drop_cap_is_fitted_before_baseline_shift() {
+    let family = "DC Test Drop Hangul Shift";
+    // The drop cap's ink bottom (relative to line 3's baseline) and its scale.
+    let fit = |cs: &ComposedStory| {
+        let lines = all_lines(cs);
+        let dc = &lines[0].glyphs[0];
+        (ink_span(dc, lines[0].baseline).1 - lines[2].baseline, dc.sy)
+    };
+    let plain = fit(&hangul_drop_cap(family, 'g', |_, _| {}));
+    let cap = '가'.len_utf8();
+    let raised = fit(&hangul_drop_cap(family, 'g', |s, _| s.format_chars(0..cap, |f| f.over.baseline_shift = Some(2.0))));
+    assert!((raised.0 - (plain.0 - 2.0)).abs() < 1e-6 && (raised.1 - plain.1).abs() < 1e-9, "{raised:?} vs {plain:?}");
+    let text = fit(&hangul_drop_cap(family, 'g', |s, n| s.format_chars(cap..n, |f| f.over.baseline_shift = Some(2.0))));
+    assert!((text.0 - plain.0).abs() < 1e-6 && (text.1 - plain.1).abs() < 1e-9, "{text:?} vs {plain:?}");
+}
+
 #[test]
 fn drop_cap_spans_lines_and_indents_them() {
     let text = [LOREM; 2].join(" ");
@@ -6316,6 +7049,386 @@ fn drop_cap_in_right_to_left_paragraphs_is_on_the_right() {
         assert!(l.glyphs.iter().filter(|g| g.byte > 0 && g.visible).all(|g| g.x + g.adv <= dc.x + 0.5));
     }
     assert!(lines[2].end_x > 299.0 || lines[2].glyphs.iter().any(|g| g.x + g.adv > 299.0));
+}
+
+#[test]
+fn hebrew_drop_word_aligns_ink_tops_with_the_first_body_line() {
+    const FAMILY: &str = "DC Test Hebrew Drop Height";
+    let db = designcraft_fonts::FontDb::global();
+    // Lowercase z has a flat horizontal top below the font's declared Latin cap height.
+    db.add_font(designcraft_fonts::testing::font_with_glyph(FAMILY, &['ה', 'ד', ' '], 'z').unwrap());
+    let text = "הדה הדה הדה ".repeat(30);
+    let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, 3) };
+    let (mut d, sid, _) = drop_doc(&text, para);
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line = &all_lines(&cs)[0];
+    let dropped = line.glyphs.iter().find(|g| g.byte == 0).unwrap();
+    let body = line.glyphs.iter().find(|g| g.byte == "הדה ".len()).unwrap();
+    let top = |g: &PlacedGlyph| {
+        let ink = designcraft_geom::Shape::bounding_box(&*db.outline(&g.face, g.gid));
+        assert!(-ink.y0 < g.face.cap_height, "the fixture must be shorter than Latin capitals");
+        g.y + ink.y0 * g.sy
+    };
+    assert!((top(dropped) - top(body)).abs() < 0.01, "drop top {}, body top {}", top(dropped), top(body));
+}
+
+#[test]
+fn hebrew_body_height_skips_a_quote_in_a_latin_only_face() {
+    const FAMILY: &str = "DC Test Hebrew Quoted Body";
+    const LATIN: &str = "DC Test Latin Body Quote";
+    let db = designcraft_fonts::FontDb::global();
+    let Some(hebrew) = designcraft_fonts::testing::font_with_glyph(FAMILY, &['ה', 'ד', ' '], 'z') else { return };
+    let Some(latin) = designcraft_fonts::testing::font_with_glyph(LATIN, &['"'], 'H') else { return };
+    db.add_font(hebrew);
+    db.add_font(latin);
+    let compose = |quote: &str| {
+        let text = format!("הדה {quote}{}", "הדה הדה ".repeat(20));
+        let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, 3) };
+        let (mut d, sid, _) = drop_doc(&text, para);
+        let story = d.story_mut(sid).unwrap();
+        story.format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+        if !quote.is_empty() {
+            let start = "הדה ".len();
+            story.format_chars(start..start + quote.len(), |f| f.over.font_family = Some(LATIN.into()));
+        }
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    let plain = compose("");
+    let quoted = compose("\"");
+    let plain_line = all_lines(&plain)[0];
+    let quoted_line = all_lines(&quoted)[0];
+    let quote = quoted_line.glyphs.iter().find(|g| g.byte == "הדה ".len()).unwrap();
+    assert_eq!(quote.face.family, LATIN);
+    assert_eq!(quote.face.glyph_for('ה'), 0);
+    let first = plain_line.glyphs.iter().find(|g| g.byte == 0).unwrap();
+    let after_quote = quoted_line.glyphs.iter().find(|g| g.byte == 0).unwrap();
+    assert!((first.sy - after_quote.sy).abs() < 1e-6, "plain scale {}, quoted scale {}", first.sy, after_quote.sy);
+    assert!((first.y - after_quote.y).abs() < 0.01);
+}
+
+#[test]
+fn hebrew_drop_word_aligns_with_latin_body_cap_height() {
+    const FAMILY: &str = "DC Test Hebrew Drop Latin Body";
+    let db = designcraft_fonts::FontDb::global();
+    db.add_font(designcraft_fonts::testing::font_with_glyph(FAMILY, &['ה', 'ד', ' ', 'a'], 'z').unwrap());
+    let text = format!("הדה {}", "aaa aaa ".repeat(30));
+    let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, 3) };
+    let (mut d, sid, _) = drop_doc(&text, para);
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line = &all_lines(&cs)[0];
+    let dropped = line.glyphs.iter().find(|g| g.byte == 0).unwrap();
+    let body = line.glyphs.iter().find(|g| g.byte == "הדה ".len()).unwrap();
+    let top = |g: &PlacedGlyph| g.y + designcraft_geom::Shape::bounding_box(&*db.outline(&g.face, g.gid)).y0 * g.sy;
+    let body_cap_top = body.y - body.face.cap_height * body.sy;
+    assert!((top(dropped) - body_cap_top).abs() < 0.01, "drop top {}, body cap top {body_cap_top}", top(dropped));
+    assert!((top(dropped) - top(body)).abs() > 0.1, "the body's ink top must differ from its declared cap height");
+}
+
+#[test]
+fn hebrew_presentation_form_drop_word_aligns_ink_tops_with_the_first_body_line() {
+    const FAMILY: &str = "DC Test Hebrew Presentation Drop Height";
+    let db = designcraft_fonts::FontDb::global();
+    db.add_font(designcraft_fonts::testing::font_with_glyph(FAMILY, &['\u{FB2E}', 'ה', 'ד', ' '], 'z').unwrap());
+    let text = format!("\u{FB2E}דה {}", "הדה הדה הדה ".repeat(30));
+    let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, 3) };
+    let (mut d, sid, _) = drop_doc(&text, para);
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line = &all_lines(&cs)[0];
+    let dropped = line.glyphs.iter().find(|g| g.byte == 0).unwrap();
+    let body = line.glyphs.iter().find(|g| g.byte == "\u{FB2E}דה ".len()).unwrap();
+    let top = |g: &PlacedGlyph| {
+        let ink = designcraft_geom::Shape::bounding_box(&*db.outline(&g.face, g.gid));
+        assert!(-ink.y0 < g.face.cap_height, "the fixture must be shorter than Latin capitals");
+        g.y + ink.y0 * g.sy
+    };
+    assert!((top(dropped) - top(body)).abs() < 0.01, "drop top {}, body top {}", top(dropped), top(body));
+}
+
+#[test]
+fn hebrew_drop_word_aligns_top_strokes_instead_of_serifs() {
+    use designcraft_geom::kurbo::{Line as OutlineLine, ParamCurve as _};
+
+    const FAMILY: &str = "DC Test Hebrew Drop Stroke";
+    let db = designcraft_fonts::FontDb::global();
+    // v's sides rise above its centre, standing in for serifs above a horizontal stroke.
+    db.add_font(designcraft_fonts::testing::font_with_glyph(FAMILY, &['ה', 'ד', ' '], 'v').unwrap());
+    let text = "הדה הדה הדה ".repeat(30);
+    let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, 3) };
+    let (mut d, sid, _) = drop_doc(&text, para);
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line = &all_lines(&cs)[0];
+    let dropped = line.glyphs.iter().find(|g| g.byte == 0).unwrap();
+    let body = line.glyphs.iter().find(|g| g.byte == "הדה ".len()).unwrap();
+    let top = |g: &PlacedGlyph| {
+        let outline = db.outline(&g.face, g.gid);
+        let ink = designcraft_geom::Shape::bounding_box(&*outline);
+        let x = (ink.x0 + ink.x1) / 2.0;
+        let column = OutlineLine::new((x, ink.y0 - 1.0), (x, ink.y1 + 1.0));
+        let top_y = outline
+            .segments()
+            .flat_map(|seg| seg.intersect_line(column).into_iter().map(move |hit| seg.eval(hit.segment_t).y))
+            .filter(|y| y.is_finite())
+            .min_by(f64::total_cmp)
+            .unwrap();
+        assert!(top_y - ink.y0 > 1.0, "the fixture's centre top must be below its ink top");
+        g.y + top_y * g.sy
+    };
+    let ink_top = |g: &PlacedGlyph| g.y + designcraft_geom::Shape::bounding_box(&*db.outline(&g.face, g.gid)).y0 * g.sy;
+    assert!((top(dropped) - top(body)).abs() < 0.01, "drop stroke {}, body stroke {}", top(dropped), top(body));
+    assert!((ink_top(dropped) - ink_top(body)).abs() > 0.1, "ink tops must differ when strokes align");
+}
+
+#[test]
+fn hebrew_drop_cap_height_skips_leading_punctuation() {
+    const FAMILY: &str = "DC Test Hebrew Quoted Drop";
+    let db = designcraft_fonts::FontDb::global();
+    db.add_font(designcraft_fonts::testing::font_with_glyph(FAMILY, &['ה', 'ד', ' ', '"'], 'z').unwrap());
+    let compose = |prefix: &str, chars| {
+        let text = format!("{prefix}{}", "הדה הדה הדה ".repeat(30));
+        let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, chars) };
+        let (mut d, sid, _) = drop_doc(&text, para);
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    let plain = compose("", 3);
+    let quoted = compose("\"", 4);
+    let plain_lines = all_lines(&plain);
+    let quoted_lines = all_lines(&quoted);
+    let first = plain_lines[0].glyphs.iter().find(|g| g.byte == 0).unwrap();
+    let after_quote = quoted_lines[0].glyphs.iter().find(|g| g.byte == 1).unwrap();
+    assert_eq!(after_quote.face.family, FAMILY);
+    assert!((first.sy - after_quote.sy).abs() < 1e-6);
+    assert!((first.y - after_quote.y).abs() < 0.01);
+}
+
+#[test]
+fn hebrew_drop_cap_height_skips_a_quote_in_a_latin_only_face() {
+    const FAMILY: &str = "DC Test Hebrew Quoted Drop Latin";
+    const LATIN: &str = "DC Test Latin Drop Quote";
+    let db = designcraft_fonts::FontDb::global();
+    let Some(hebrew) = designcraft_fonts::testing::font_with_glyph(FAMILY, &['ה', 'ד', ' '], 'z') else { return };
+    let Some(latin) = designcraft_fonts::testing::font_with_glyph(LATIN, &['"'], 'H') else { return };
+    db.add_font(hebrew);
+    db.add_font(latin);
+    let compose = |prefix: &str, chars| {
+        let text = format!("{prefix}{}", "הדה הדה הדה ".repeat(30));
+        let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, chars) };
+        let (mut d, sid, _) = drop_doc(&text, para);
+        let story = d.story_mut(sid).unwrap();
+        story.format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+        if !prefix.is_empty() {
+            story.format_chars(0..prefix.len(), |f| f.over.font_family = Some(LATIN.into()));
+        }
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    let plain = compose("", 3);
+    let quoted = compose("\"", 4);
+    let plain_lines = all_lines(&plain);
+    let quoted_lines = all_lines(&quoted);
+    let quote = quoted_lines[0].glyphs.iter().find(|g| g.byte == 0).unwrap();
+    assert_eq!(quote.face.family, LATIN);
+    assert_eq!(quote.face.glyph_for('ה'), 0);
+    let first = plain_lines[0].glyphs.iter().find(|g| g.byte == 0).unwrap();
+    let after_quote = quoted_lines[0].glyphs.iter().find(|g| g.byte == 1).unwrap();
+    assert_eq!(after_quote.face.family, FAMILY);
+    assert!((first.sy - after_quote.sy).abs() < 1e-6, "plain scale {}, quoted scale {}", first.sy, after_quote.sy);
+    assert!((first.y - after_quote.y).abs() < 0.01);
+}
+
+#[test]
+fn hebrew_drop_cap_scale_ignores_a_larger_quote_after_it() {
+    const FAMILY: &str = "DC Test Hebrew Drop Big Quote";
+    designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_with_glyph(FAMILY, &['ה', 'ד', ' ', '"'], 'z').unwrap());
+    let compose = |quote: Option<f64>| {
+        let text = format!("הדה{}{}", if quote.is_some() { "\"" } else { "" }, "הדה הדה הדה ".repeat(30));
+        let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, 3) };
+        let (mut d, sid, _) = drop_doc(&text, para);
+        let story = d.story_mut(sid).unwrap();
+        story.format_chars(0..text.len(), |f| {
+            f.over.font_family = Some(FAMILY.into());
+            f.over.size = Some(10.0);
+        });
+        if let Some(size) = quote {
+            let at = "הדה".len();
+            story.format_chars(at..at + 1, |f| f.over.size = Some(size));
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs)[0].glyphs.iter().find(|g| g.byte == 0).map(|g| g.sy).unwrap()
+    };
+    let same = compose(None);
+    let with_quote = compose(Some(20.0));
+    assert!((same - with_quote).abs() < 1e-6 * same.abs().max(1.0), "plain scale {same}, with larger quote {with_quote}");
+}
+
+/// A Hebrew drop cap whose bet carries a sheva (drawn as Source Sans 3's n and combining dot
+/// below), in a paragraph of `direction`: its first line.
+fn pointed_drop_cap(direction: designcraft_doc::TextDirection) -> (ComposedStory, &'static str) {
+    const FAMILY: &str = "DC Test Hebrew Pointed Drop";
+    designcraft_fonts::FontDb::global()
+        .add_font(designcraft_fonts::testing::font_mapping(FAMILY, &[('ב', 'n'), ('\u{5B0}', '\u{323}'), (' ', ' ')]).unwrap());
+    let first = "ב\u{5B0}";
+    let text = format!("{first}{}", " בבב".repeat(60));
+    let para = ParaAttrs { direction: Some(direction), align: Some(Align::Right), ..drop_cap(3, 1) };
+    let (mut d, sid, _) = drop_doc_in(&text, Rect::new(0.0, 0.0, 120.0, 1000.0), para);
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+    (compose_story(&d, sid, &ComposeOptions::default()), first)
+}
+
+/// A placed glyph's ink in frame space, on a line at `baseline`.
+fn ink_of(g: &PlacedGlyph, baseline: f64) -> Rect {
+    let ink = designcraft_geom::Shape::bounding_box(&*designcraft_fonts::FontDb::global().outline(&g.face, g.gid));
+    Rect::new(g.x + ink.x0 * g.sx, baseline + g.y + ink.y0 * g.sy, g.x + ink.x1 * g.sx, baseline + g.y + ink.y1 * g.sy)
+}
+
+/// A vowel point under a drop cap hangs below the lines it drops: the line under them is set
+/// beside it too, clear of the point.
+#[test]
+fn hebrew_drop_cap_point_below_it_keeps_the_next_line_clear() {
+    let (cs, first) = pointed_drop_cap(designcraft_doc::TextDirection::RightToLeft);
+    let lines = all_lines(&cs);
+    assert!(lines.len() > 5);
+    let point = lines[0]
+        .glyphs
+        .iter()
+        .filter(|g| g.byte < first.len() && g.adv == 0.0)
+        .map(|g| ink_of(g, lines[0].baseline))
+        .find(|r| r.width() > 0.0)
+        .unwrap();
+    let tops = lines[3].glyphs.iter().filter(|g| g.visible).map(|g| ink_of(g, lines[3].baseline).y0).fold(f64::INFINITY, f64::min);
+    assert!(point.y1 > tops, "the point must reach down past the tops of line 4's letters");
+    for l in &lines[3..5] {
+        for g in l.glyphs.iter().filter(|g| g.byte >= first.len() && g.visible) {
+            let ink = ink_of(g, l.baseline);
+            let overlaps = ink.x0 < point.x1 && point.x0 < ink.x1 && ink.y0 < point.y1 && point.y0 < ink.y1;
+            assert!(!overlaps, "glyph at byte {} {ink:?} overlaps the point {point:?}", g.byte);
+        }
+    }
+}
+
+/// Align Left Edge measures a Hebrew drop cap's letter, not a vowel point the shaper sets before
+/// it, so in a left-to-right paragraph the letter starts at the frame edge.
+#[test]
+fn pointed_hebrew_drop_cap_starts_inside_a_left_to_right_frame() {
+    let (cs, first) = pointed_drop_cap(designcraft_doc::TextDirection::LeftToRight);
+    let line = &all_lines(&cs)[0];
+    let letter = line.glyphs.iter().find(|g| g.byte < first.len() && g.adv > 0.0).unwrap();
+    let ink = ink_of(letter, line.baseline);
+    assert!(ink.x0 >= -0.01 && ink.x0 < 0.5, "the letter's ink starts at {}", ink.x0);
+}
+
+/// A drop cap `first` (one cluster: a letter and a spacing mark that has an advance, as in an AAT
+/// font) set from a copy of the fixture font without its GDEF table, so no glyph is classed as a
+/// mark. `letters` maps the characters to Source Sans 3 glyphs.
+fn unclassed_drop_cap(family: &str, first: &str, letters: &[(char, char)]) -> ComposedStory {
+    let font = designcraft_fonts::testing::font_mapping(family, letters).unwrap();
+    designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::without_table(&font, *b"GDEF").unwrap());
+    let text = format!("{first}{}", " n".repeat(120));
+    let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::LeftToRight), align: Some(Align::Left), ..drop_cap(3, 1) };
+    let (mut d, sid, _) = drop_doc_in(&text, Rect::new(0.0, 0.0, 120.0, 1000.0), para);
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(family.into()));
+    compose_story(&d, sid, &ComposeOptions::default())
+}
+
+/// Without glyph classes the letter, not a mark of the same width after it, is the cluster's base:
+/// the letter's own descender doesn't widen the lines set beside the drop cap.
+#[test]
+fn drop_cap_in_an_unclassed_font_keeps_its_letters_descender_out_of_the_indent() {
+    let cs = unclassed_drop_cap("DC Test Unclassed Tie", "क\u{903}", &[('क', 'p'), ('\u{903}', 'd'), ('n', 'n'), (' ', ' ')]);
+    let lines = all_lines(&cs);
+    let cluster: Vec<_> = lines[0].glyphs.iter().filter(|g| g.byte == 0).collect();
+    assert_eq!(cluster.len(), 2);
+    assert!((cluster[0].adv - cluster[1].adv).abs() < 1e-9, "the letter and the mark tie in width");
+    let beside = |l: &Line| l.glyphs.iter().filter(|g| g.byte > 0 && g.visible).map(|g| g.x).fold(f64::INFINITY, f64::min);
+    assert!(beside(lines[3]) < 1.0, "line 4 starts at {}, beside the drop cap", beside(lines[3]));
+}
+
+#[test]
+fn hebrew_drop_cap_box_ignores_the_spaces_after_it() {
+    const FAMILY: &str = "DC Test Hebrew Drop Spaced";
+    const OTHER: &str = "DC Test Hebrew Drop Spaced Tall";
+    let db = designcraft_fonts::FontDb::global();
+    db.add_font(designcraft_fonts::testing::font_with_glyph(FAMILY, &['ה', 'ד', ' '], 'z').unwrap());
+    db.add_font(designcraft_fonts::testing::font_with_glyph(OTHER, &['ה', ' '], 'H').unwrap());
+    let compose = |spaced: bool| {
+        let text = format!("הדה{}{}", if spaced { " " } else { "" }, "הדה הדה הדה ".repeat(30));
+        let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..drop_cap(2, 3) };
+        let (mut d, sid, _) = drop_doc(&text, para);
+        let story = d.story_mut(sid).unwrap();
+        story.format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+        if spaced {
+            let at = "הדה".len();
+            story.format_chars(at..at + 1, |f| {
+                f.over.font_family = Some(OTHER.into());
+                f.over.size = Some(40.0);
+            });
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let line = &all_lines(&cs)[0];
+        let rect = line.drop_cap.unwrap().rect;
+        (line.baseline - rect.y0, line.glyphs.iter().find(|g| g.byte == 0).map(|g| g.sy).unwrap())
+    };
+    let (plain_top, plain_scale) = compose(false);
+    let (spaced_top, spaced_scale) = compose(true);
+    assert!((plain_scale - spaced_scale).abs() < 1e-6, "{plain_scale} vs {spaced_scale}");
+    assert!((plain_top - spaced_top).abs() < 0.01, "box rises {plain_top} without the space, {spaced_top} with it");
+}
+
+#[test]
+fn right_to_left_drop_cap_keeps_marks_on_their_letters() {
+    const FAMILY: &str = "DC Test Hebrew Drop Marks";
+    designcraft_fonts::FontDb::global().add_font(
+        designcraft_fonts::testing::font_with(
+            FAMILY,
+            &[
+                'ה', 'ע', 'מ', 'ו', 'ד', 'ר', 'א', 'ש', 'ן', 'ל', 'ס', 'פ', '\u{5B8}', '\u{5B7}', '\u{5BC}', '\u{5B4}', '\u{5C1}', '\u{5B9}',
+                '\u{5B6}', '\u{5B5}', ' ',
+            ],
+        )
+        .unwrap(),
+    );
+    let first_word = "הָעַמּוּד";
+    let text = "הָעַמּוּד הָרִאשׁוֹן שֶׁל הַסֵּפֶר ".repeat(20);
+    let compose = |cap| {
+        let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::Right), ..cap };
+        let (mut d, sid, _) = drop_doc(&text, para);
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    let plain = compose(ParaAttrs::default());
+    let dropped = compose(drop_cap(2, 9));
+    let plain_lines = all_lines(&plain);
+    let lines = all_lines(&dropped);
+    assert!(plain_lines.len() > 2 && lines.len() > 2, "the paragraph wraps beside the drop cap");
+    let plain_glyphs = &plain_lines[0].glyphs;
+    let glyphs = &lines[0].glyphs;
+    let marks: Vec<_> = glyphs
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| {
+            g.byte < first_word.len() && (g.adv == 0.0 || first_word.get(g.byte..).is_some_and(|s| s.starts_with(['\u{5B8}', '\u{5B7}', '\u{5BC}'])))
+        })
+        .collect();
+    assert!(!marks.is_empty(), "the synthetic font must shape marks in their base clusters");
+    for (i, mark_dc) in marks {
+        let base_dc = glyphs.iter().find(|g| g.byte == mark_dc.byte && g.adv > 0.0).unwrap();
+        let cluster_index = glyphs[..i].iter().filter(|g| g.byte == mark_dc.byte).count();
+        let mark_plain = plain_glyphs.iter().filter(|g| g.byte == mark_dc.byte).nth(cluster_index).unwrap();
+        let base_plain = plain_glyphs.iter().find(|g| g.byte == mark_dc.byte && g.adv > 0.0).unwrap();
+        assert_eq!(mark_dc.face.family, FAMILY);
+        assert_ne!(mark_dc.gid, 0);
+        let k = base_dc.sx / base_plain.sx;
+        let rel = mark_plain.x - base_plain.x;
+        let rel_dc = mark_dc.x - base_dc.x;
+        assert!((rel_dc - rel * k).abs() < 0.01 * k, "byte {}: drop-cap mark offset {rel_dc}, expected {} (scale {k})", mark_dc.byte, rel * k);
+    }
+    let rect = lines[0].drop_cap.unwrap().rect;
+    for g in glyphs.iter().filter(|g| g.byte < first_word.len()) {
+        assert!(g.x >= rect.x0 - 0.01 && g.x <= rect.x1 + 0.01, "byte {}: x {} outside {rect:?}", g.byte, g.x);
+    }
 }
 
 #[test]
@@ -7720,6 +8833,54 @@ fn arabic_kashida_moves_marks_with_their_cluster_and_respects_nonjoiners() {
     d.settings.glyph_fallback = true;
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     assert!(cs.frames[0].lines[0].glyphs.iter().all(|g| g.gid != g.face.glyph_for('\u{0640}') || g.len > 0));
+}
+
+#[test]
+fn rtl_fully_justified_last_line_without_tab_ends_at_the_right_edge() {
+    let right_edge = |direction| {
+        let pa = ParaAttrs { direction: Some(direction), align: Some(Align::FullyJustified), ..Default::default() };
+        let (d, sid, _) = doc_with("Name", Rect::new(0.0, 0.0, 200.0, 100.0), pa);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let g = cs.frames[0].lines[0].glyphs.iter().filter(|g| g.visible && g.adv > 0.0).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap().clone();
+        g.x + g.adv
+    };
+    let rtl = right_edge(designcraft_doc::TextDirection::RightToLeft);
+    let ltr = right_edge(designcraft_doc::TextDirection::LeftToRight);
+    assert!((rtl - 200.0).abs() < 2.0, "an RTL last line without a tab ends at the right edge, got {rtl}");
+    assert!(ltr < rtl - 100.0, "an LTR last line starts at the left edge: ltr={ltr} rtl={rtl}");
+}
+
+#[test]
+fn rtl_fully_justified_with_non_left_tab_keeps_tab_stop_fixed() {
+    let pa = ParaAttrs {
+        direction: Some(designcraft_doc::TextDirection::RightToLeft),
+        align: Some(Align::FullyJustified),
+        tabs: Some(vec![designcraft_doc::TabStop { position: 100.0, align: TabAlign::Right, leader: String::new(), align_on: String::new() }]),
+        ..Default::default()
+    };
+    let (d, sid, _) = doc_with("Name\t42", Rect::new(0.0, 0.0, 200.0, 100.0), pa);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let l = &cs.frames[0].lines[0];
+    let last_g = l.glyphs.iter().filter(|g| g.visible && g.adv > 0.0).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    let right_edge = last_g.x + last_g.adv;
+    assert!((right_edge - 100.0).abs() < 2.0, "right tab stop should remain near 100.0, got right_edge={right_edge}");
+}
+
+#[test]
+fn rtl_fully_justified_with_left_tab_keeps_tab_stop_fixed() {
+    let pa = ParaAttrs {
+        direction: Some(designcraft_doc::TextDirection::RightToLeft),
+        align: Some(Align::FullyJustified),
+        tabs: Some(vec![designcraft_doc::TabStop { position: 100.0, align: TabAlign::Left, leader: String::new(), align_on: String::new() }]),
+        ..Default::default()
+    };
+    let (d, sid, _) = doc_with("Name\t42", Rect::new(0.0, 0.0, 200.0, 100.0), pa);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let l = &cs.frames[0].lines[0];
+    let after_tab: Vec<_> = l.glyphs.iter().filter(|g| g.visible && g.adv > 0.0 && g.x >= 95.0).collect();
+    assert!(!after_tab.is_empty(), "expected glyphs after left tab near 100.0, got {:?}", l.glyphs.iter().map(|g| g.x).collect::<Vec<_>>());
+    let tab_x = after_tab.iter().map(|g| g.x).reduce(f64::min).unwrap();
+    assert!((tab_x - 100.0).abs() < 2.0, "left tab stop should remain near 100.0, got tab_x={tab_x}");
 }
 
 #[test]
@@ -13469,6 +14630,166 @@ fn cross_reference_text_breaks_at_its_spaces() {
     }
 }
 
+#[test]
+fn a_line_that_fits_only_by_hanging_its_last_glyph_keeps_it_before_a_forced_line_break() {
+    // The fill glue before a forced line break carries the hang of the break after it: the comma
+    // hangs past the measure, and the line is not given up (comma wrapped, or the line overset).
+    let k = designcraft_doc::cjk::Kinsoku { name: "Test".into(), no_start: ",".into(), hanging: ",".into(), ..Default::default() };
+    for align in [Align::Left, Align::LeftJustified] {
+        let para = ParaAttrs {
+            align: Some(align),
+            hyphenate: Some(false),
+            kinsoku: Some(Some(k.clone())),
+            kinsoku_hang: Some(designcraft_doc::cjk::KinsokuHang::Regular),
+            ..Default::default()
+        };
+        let (mut d, sid, fid) = doc_with("AB,\u{2028}AB", Rect::new(0.0, 0.0, 300.0, 100.0), para);
+        let initial = compose_story(&d, sid, &ComposeOptions::default());
+        let text_w = initial.frames[0].lines[0].glyphs.iter().take(2).map(|g| g.adv).sum::<f64>();
+        d.item_mut(fid).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, text_w + 1.0, 100.0));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        assert_eq!(lines.len(), 2, "{align:?}");
+        assert_eq!(lines[0].glyphs.iter().filter(|g| g.visible).count(), 3, "{align:?}: the comma stays on the first line");
+        assert!(!cs.is_overset(), "{align:?}");
+    }
+}
+
+#[test]
+fn a_trailing_tab_stop_a_hair_beyond_the_frame_edge_still_fits() {
+    // InDesign kept a tab on the line whose stop lies 0.07 pt beyond the frame (a label frame made to
+    // end at its tab stop, its width stored with rounding): the tab doesn't wrap the line.
+    let (d, sid, _) = doc_with("AB\t", Rect::new(0.0, 0.0, 36.0 - 0.07, 100.0), ParaAttrs::default());
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(all_lines(&cs).len(), 1);
+    assert!(!cs.is_overset());
+}
+
+#[test]
+fn a_tab_a_hair_beyond_the_edge_does_not_wrap_after_an_earlier_break_either() {
+    // With an earlier natural break on the line ("A B\t"), push-out-first kinsoku compared the tab
+    // with the 0.01 pt tolerance and wrapped it; the tab's own allowance applies there too.
+    let para = ParaAttrs { kinsoku_type: Some("KinsokuPushOutFirst".into()), ..Default::default() };
+    let (d, sid, _) = doc_with("A B\t", Rect::new(0.0, 0.0, 36.0 - 0.07, 100.0), para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(all_lines(&cs).len(), 1);
+    assert!(!cs.is_overset());
+}
+
+#[test]
+fn a_tab_a_hair_beyond_the_edge_is_a_natural_break_for_push_out_first() {
+    // The break right after a tab that runs 0.07 pt past the edge counts as a natural break like
+    // one at exactly the edge: when the next glyph overflows, the line breaks after the tab and not
+    // at the earlier space.
+    let para = ParaAttrs { kinsoku_type: Some("KinsokuPushOutFirst".into()), ..Default::default() };
+    let lines_at = |width: f64| {
+        let (d, sid, _) = doc_with("A B\t漢字", Rect::new(0.0, 0.0, width, 100.0), para.clone());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs).iter().map(|l| l.glyphs.iter().filter(|g| g.visible).map(|g| g.rendered_char).collect::<String>()).collect::<Vec<_>>()
+    };
+    let exact = lines_at(36.0);
+    assert_eq!(lines_at(36.0 - 0.07), exact);
+    assert_eq!(exact.len(), 2, "{exact:?}");
+}
+
+/// The brackets of a footnote's number before its text are mirrored in a right-to-left footnote.
+/// The number is generated glyphs, which mirroring skipped, so `(١)` read `)١(` (#2964).
+#[test]
+fn a_right_to_left_footnote_mirrors_the_brackets_of_its_number() {
+    // The glyphs the number's opening and closing brackets are drawn with.
+    let brackets = |direction| {
+        let (mut d, sid, fid) = doc_with("Body text.", Rect::new(36.0, 36.0, 400.0, 400.0), ParaAttrs::default());
+        d.footnote_options.prefix = "(".into();
+        d.footnote_options.suffix = ")".into();
+        d.footnote_options.affix_in = designcraft_doc::notes::AffixIn::Both;
+        let para = ParaFormat { para: ParaAttrs { direction: Some(direction), ..Default::default() }, ..Default::default() };
+        d.story_mut(sid).unwrap().insert_note(5, "Note text.", para);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let note = &cs.frame(fid).unwrap().notes[0].text;
+        let gid = |s: &str| note.frames[0].lines[0].glyphs.iter().find(|g| g.generated_text.as_deref() == Some(s)).map(|g| g.gid).unwrap();
+        (gid("("), gid(")"))
+    };
+    let (open, close) = brackets(designcraft_doc::TextDirection::LeftToRight);
+    assert_ne!(open, close);
+    assert_eq!(brackets(designcraft_doc::TextDirection::RightToLeft), (close, open), "mirrored right to left");
+}
+
+/// In a right-to-left paragraph, a footnote reference with brackets reads like the same text typed
+/// there: `(1)`, opening bracket on the left. It always did; only the number before the footnote's
+/// text was reversed (#2964). The reference is laid out as one left-to-right unit, so its
+/// brackets keep their own glyphs.
+#[test]
+fn a_footnote_reference_in_right_to_left_text_reads_like_typed_brackets() {
+    let rtl = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), ..Default::default() };
+    let (mut d, sid, fid) = doc_with("نص (1) نص كلمة", Rect::new(36.0, 36.0, 400.0, 400.0), rtl);
+    d.footnote_options.prefix = "(".into();
+    d.footnote_options.suffix = ")".into();
+    d.footnote_options.affix_in = designcraft_doc::notes::AffixIn::Both;
+    let at = d.story(sid).unwrap().text.find(" كلمة").unwrap();
+    d.story_mut(sid).unwrap().insert_note(at, "Note.", ParaFormat::default());
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let glyphs = &cs.frame(fid).unwrap().lines[0].glyphs;
+    // The bracket glyphs of a span, from left to right on the page.
+    let left_to_right = |span: std::ops::Range<usize>| {
+        let mut b: Vec<_> = glyphs.iter().filter(|g| span.contains(&g.byte) && matches!(g.rendered_char, '(' | ')')).map(|g| (g.x, g.gid)).collect();
+        b.sort_by(|a, b| a.0.total_cmp(&b.0));
+        b.into_iter().map(|(_, gid)| gid).collect::<Vec<_>>()
+    };
+    let typed = left_to_right(5..8);
+    assert_eq!(typed.len(), 2);
+    assert_ne!(typed[0], typed[1]);
+    assert_eq!(left_to_right(at..at + 3), typed, "the reference's brackets face like typed ones");
+}
+
+/// A font database whose one font is a host Arabic font with a tatweel, made an AAT font by an
+/// empty `morx` table (version 2, no chains), and that font's family. `None` without such a font.
+fn aat_arabic_font(d: &Document, sid: StoryId) -> Option<(FontDb, String)> {
+    let probe = compose_story(d, sid, &ComposeOptions::default());
+    let face = probe.frames[0].lines[0].glyphs.iter().map(|g| g.face).find(|f| f.covers('ب') && f.glyph_for('\u{0640}') != 0)?;
+    let bytes = face.data();
+    if face.index() != 0 || bytes.get(..4) == Some(b"ttcf".as_slice()) || face.hb().is_none() {
+        return None;
+    }
+    let db = FontDb::with_font_dirs(Vec::new());
+    db.set_system_fallback(false);
+    db.add_font(designcraft_fonts::testing::with_morx(bytes)?);
+    Some((db, face.family.clone()))
+}
+
+#[test]
+fn kashidas_stretch_justified_arabic_in_aat_fonts() {
+    // The shaper runs no Arabic shaper for a font with a `morx` table (the macOS system Arabic
+    // fonts), so it marks no tatweel positions; justified lines must still take kashidas.
+    let text = "بسم الله الرحمن الرحيم الحمد لله رب العالمين الرحمن الرحيم مالك يوم الدين اياك نعبد واياك نستعين";
+    let para = ParaAttrs { align: Some(Align::RightJustified), direction: Some(designcraft_doc::TextDirection::RightToLeft), ..Default::default() };
+    let (mut d, sid, _) = doc_with(text, Rect::new(100.0, 100.0, 260.0, 400.0), para);
+    d.settings.glyph_fallback = true;
+    let Some((db, family)) = aat_arabic_font(&d, sid) else { return };
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(family.clone()));
+    let cs = compose_with_db(&d, d.story(sid).unwrap(), &frame_specs(&d, sid), &ComposeOptions::default(), &db);
+    let line = &cs.frames[0].lines[0];
+    assert_eq!(line.glyphs.iter().find(|g| g.len > 0 && !text[g.byte..].starts_with(' ')).map(|g| g.face.family.as_str()), Some(family.as_str()));
+    let tatweels = line.glyphs.iter().filter(|g| g.len == 0 && g.gid != 0 && g.gid == g.face.glyph_for('\u{0640}')).count();
+    assert!(tatweels > 0, "a justified Arabic line in an AAT font took no kashidas");
+}
+
+#[test]
+fn aat_fonts_take_tatweels_only_where_letters_join() {
+    // In كلام the kaf joins the lam, but the alef joins nothing after it: whatever the shaper
+    // makes of lam-alef (one ligature cluster in a real AAT font), no tatweel goes before the meem.
+    let text = "كلام";
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 200.0, 100.0), ParaAttrs::default());
+    d.settings.glyph_fallback = true;
+    let Some((db, family)) = aat_arabic_font(&d, sid) else { return };
+    let face = db.face(&family, "Regular");
+    assert_eq!(face.family, family);
+    let shaped = designcraft_fonts::shape(&face, text, &[], |c| c);
+    let safe = |ch: char| shaped.iter().filter(|g| g.cluster == text.find(ch).unwrap()).any(|g| g.safe_tatweel_before);
+    assert!(safe('ل'), "kaf joins lam: {shaped:?}");
+    assert!(!safe('م'), "alef doesn't join meem: {shaped:?}");
+    assert!(!safe('ك'), "nothing before the word: {shaped:?}");
+}
+
 /// A page number in a table cell of a frame on a document page shows that page's number, as the
 /// frame's own text does. The cell took its page only from a story composed for a page (a parent
 /// item), so a footer table on a document page (an overridden parent item) showed `#` (#3730).
@@ -14602,7 +15923,7 @@ fn wrap_outline_matches_exclusions_and_preserves_contours_and_clips() {
 
     // 4) Custom wrap.path follows wrap.path directly.
     let custom = PathData::single(SubPath::polyline(&[Point::new(10.0, 10.0), Point::new(40.0, 10.0), Point::new(25.0, 40.0)], true));
-    poly.wrap.path = Some(custom);
+    poly.wrap.path = Some(Box::new(custom));
     let p_rings = wrap_outline(&d, &poly, Affine::IDENTITY);
     assert_eq!(p_rings.len(), 1);
     assert_eq!(ring_bounds(&p_rings).unwrap(), Rect::new(120.0, 120.0, 180.0, 180.0));
@@ -14627,6 +15948,11 @@ fn wrap_outline_matches_exclusions_and_preserves_contours_and_clips() {
 
     d.alpha_outlines.push(std::sync::Arc::new(AlphaOutline {
         asset,
+        kind: designcraft_doc::OutlineKind::Alpha,
+        colour: 0,
+        paths: Vec::new(),
+        clipping: None,
+        fallback: None,
         threshold: designcraft_doc::DEFAULT_ALPHA_THRESHOLD,
         width: 100,
         height: 100,
@@ -14779,10 +16105,10 @@ fn empty_paths_skip_wrap_and_open_loop_stays_unfilled() {
 
     // An empty item with an explicit custom wrap.path still wraps around that custom path.
     empty.wrap.mode = WrapMode::BoundingBox;
-    empty.wrap.path = Some(PathData::single(SubPath::polyline(
+    empty.wrap.path = Some(Box::new(PathData::single(SubPath::polyline(
         &[Point::new(20.0, 20.0), Point::new(60.0, 20.0), Point::new(60.0, 60.0), Point::new(20.0, 60.0)],
         true,
-    )));
+    ))));
     let custom_rings = wrap_outline(&d, &empty, Affine::IDENTITY);
     assert_eq!(custom_rings.len(), 1);
     let custom_ex = exclusion(&d, &empty, empty.xf, Affine::IDENTITY, false);
@@ -14885,7 +16211,7 @@ fn acute_corner_negative_bbox_and_open_custom_path_match_composition() {
     item.wrap.offsets = [40.0; 4];
 
     let tri_loop = [Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(0.0, 100.0), Point::new(0.0, 0.0)];
-    item.wrap.path = Some(PathData::single(SubPath::polyline(&tri_loop, false)));
+    item.wrap.path = Some(Box::new(PathData::single(SubPath::polyline(&tri_loop, false))));
     let open_rings = wrap_outline(&d, &item, Affine::IDENTITY);
     assert_eq!(open_rings.len(), 1);
     assert_eq!(open_rings[0].len(), 4);
@@ -14893,7 +16219,7 @@ fn acute_corner_negative_bbox_and_open_custom_path_match_composition() {
     let open_spans = open_ex.contour.as_ref().expect("open custom contour").band_spans(49.9, 50.1);
     assert!(!open_spans.iter().any(|&(lo, hi)| lo < 25.0 && hi > 25.0), "open custom wrap.path must stay unfilled: {open_spans:?}");
 
-    item.wrap.path = Some(PathData::new(vec![SubPath::polyline(&tri_loop[..3], true); 1002]));
+    item.wrap.path = Some(Box::new(PathData::new(vec![SubPath::polyline(&tri_loop[..3], true); 1002])));
     let heavy_rings = wrap_outline(&d, &item, Affine::IDENTITY);
     assert_eq!(heavy_rings.len(), 1);
     let heavy_b = heavy_rings.iter().flatten().fold(Rect::from_points(heavy_rings[0][0], heavy_rings[0][0]), |r, &p| r.union_pt(p));
@@ -14902,7 +16228,7 @@ fn acute_corner_negative_bbox_and_open_custom_path_match_composition() {
     assert!(heavy_ex.contour.is_none());
     assert_eq!(heavy_ex.rect, Rect::new(0.0, 0.0, 100.0, 100.0));
 
-    item.wrap.path = Some(PathData::default());
+    item.wrap.path = Some(Box::new(PathData::default()));
     assert!(wrap_outline(&d, &item, Affine::IDENTITY).is_empty());
     assert_eq!(exclusion(&d, &item, item.xf, Affine::IDENTITY, false).mode, WrapMode::None);
 }
@@ -14927,10 +16253,10 @@ fn rotated_frame_custom_jump_wrap_uses_frame_local_bounds() {
     wrap_item.xf = rot;
     wrap_item.wrap.mode = WrapMode::JumpObject;
     wrap_item.wrap.offsets = [40.0; 4];
-    wrap_item.wrap.path = Some(PathData::single(SubPath::polyline(
+    wrap_item.wrap.path = Some(Box::new(PathData::single(SubPath::polyline(
         &[Point::new(0.0, 50.0), Point::new(100.0, 50.0), Point::new(100.0, 60.0), Point::new(0.0, 60.0)],
         true,
-    )));
+    ))));
 
     let ex = exclusion(&d, &wrap_item, wrap_item.xf, rot.inverse(), false);
     assert!(ex.contour.is_none());
@@ -14966,4 +16292,28 @@ fn rotated_frame_custom_jump_wrap_uses_frame_local_bounds() {
     assert!(col0_only.iter().all(|l| l.baseline <= 50.0), "JumpToNextColumn must leave nothing below y=50 in col 0: {col0_only:?}");
     assert!(!col1.is_empty(), "text must jump to col 1");
     assert!(col1[0].baseline < 25.0, "jumped text must start near top of col 1: {:?}", col1[0]);
+}
+
+#[test]
+fn wrap_edit_path_keeps_a_narrow_ring_and_a_backtracking_open_path() {
+    use designcraft_doc::{Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 100.0)));
+    it.wrap.mode = WrapMode::BoundingBox;
+    it.wrap.offsets = [0.0, -49.875, 0.0, -49.875];
+    let path = wrap_edit_path(&d, &it, Affine::IDENTITY, false).expect("a thin ring is still an outline");
+    let b = path.bounds().unwrap();
+    assert!(b.height() > 99.0 && b.width() > 0.2, "the thin outline keeps its extent: {b:?}");
+
+    let mut open = Item::new(
+        ItemId(d.alloc()),
+        lid,
+        Shape::Polygon,
+        PathData::new(vec![SubPath::polyline(&[Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(50.0, 0.0)], false)]),
+    );
+    open.wrap.mode = WrapMode::Contour;
+    let path = wrap_edit_path(&d, &open, Affine::IDENTITY, false).expect("an open path has an outline");
+    assert!(path.bounds().unwrap().x1 >= 99.0, "the far end of a doubling-back path survives");
 }

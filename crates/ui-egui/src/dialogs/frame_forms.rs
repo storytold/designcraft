@@ -57,7 +57,22 @@ pub(super) fn text(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str, enabled:
 /// [`text`] asking for the width of `chars` characters instead of the field length (`0` keeps the field length): a
 /// short number takes little, a title or a URL takes a line.
 pub(super) fn text_chars(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str, enabled: bool, chars: u16) -> Option<(Option<String>, String)> {
+    text_chars_named(ui, d, key, label, enabled, chars, false)
+}
+
+/// [`text_chars`] whose `label` is the field's own name when `keeps_name`, instead of the label of the [`field`] around
+/// it: a name that says more than the visible label (which class a field belongs to).
+pub(super) fn text_chars_named(
+    ui: &mut Ui,
+    d: &mut Dialog,
+    key: &str,
+    label: &str,
+    enabled: bool,
+    chars: u16,
+    keeps_name: bool,
+) -> Option<(Option<String>, String)> {
     let out = TextField::new(label.to_owned(), Bind::given(d.s(key)))
+        .keeps_name(keeps_name)
         .width_chars(chars)
         .id_salt(("frame_form_text", key))
         .limit(None::<usize>)
@@ -184,8 +199,8 @@ const TEXT_FRAME_PAGE_HEIGHT: f32 = 330.0;
 const TEXT_FRAME_PAGE_MOST: f32 = 560.0;
 
 /// The sections beside the page shown, a divider between them, as InDesign's. The pages are as tall as the tallest one
-/// shown so far (General, which the dialog opens on), so OK and Cancel under them stay where they are on every page;
-/// the dialog is as tall as that, not the window.
+/// shown so far and as wide as the widest (General, which the dialog opens on, is both), so the dialog keeps one size
+/// and OK and Cancel under the pages stay where they are on every page; the dialog is as tall as that, not the window.
 fn text_frame_body(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let lang = app.ui.language.as_str();
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
@@ -197,29 +212,44 @@ fn text_frame_body(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let tallest = egui::Id::unique(("text_frame_options_page_height", d.b("_shaped")));
     let held: f32 = ui.data(|data| data.get_temp(tallest)).unwrap_or(0.0);
     let least = if d.b("_shaped") { TEXT_FRAME_PAGE_HEIGHT + 30.0 } else { TEXT_FRAME_PAGE_HEIGHT };
-    Row::new().id_salt("frame_options_layout").fill_width().gap(Gap::Section).least_height(LeastHeight::Points(held.max(least))).show(ui, |ui, _| {
-        Stack::new().id_salt("frame_options_sections").show(ui, |ui, _| {
-            if let Some(next) = super::framework::section_list(ui, "frame_options_sections", tr("Text Frame Options"), &sections, &d.s("section")) {
-                d.fields.insert("section".into(), json!(next));
+    let widest = egui::Id::unique(("text_frame_options_body_width", d.b("_shaped")));
+    let held_width: f32 = ui.data(|data| data.get_temp(widest)).unwrap_or(0.0);
+    // Every run, the framework's measuring runs included (they size the dialog), asks for the widest body drawn so far,
+    // so a narrower page keeps that width instead of narrowing the dialog. Only a drawn run records a width (see the
+    // height below).
+    let measuring = ui.is_sizing_pass() || craft_ui_widgets::runtime::measure::active(ui.ctx());
+    ui.set_min_width(held_width.min(ui.available_width()));
+    let body = Row::new().id_salt("frame_options_layout").fill_width().gap(Gap::Section).least_height(LeastHeight::Points(held.max(least))).show(
+        ui,
+        |ui, _| {
+            Stack::new().id_salt("frame_options_sections").show(ui, |ui, _| {
+                if let Some(next) = super::framework::section_list(ui, "frame_options_sections", tr("Text Frame Options"), &sections, &d.s("section"))
+                {
+                    d.fields.insert("section".into(), json!(next));
+                }
+            });
+            Divider::vertical().show(ui);
+            // The page's own height, which the row's least height does not stretch (the page fills the row's width, not its
+            // height).
+            let page = Stack::new().id_salt("frame_options_page").fill_width().show(ui, |ui, _| match d.s("section").as_str() {
+                "baseline" => baseline_page(app, ui, d),
+                "autosize" => auto_size_page(app, ui, d),
+                "rules" => column_rules_page(app, ui, d),
+                _ => general(app, ui, d),
+            });
+            // Only the run that is drawn tells how tall a page is: the framework runs a body more than once to find its size,
+            // in a narrow room where the text wraps, and a height taken from such a run would never shrink again.
+            let measuring = ui.is_sizing_pass() || craft_ui_widgets::runtime::measure::active(ui.ctx());
+            let used = page.output.rect.height().min(TEXT_FRAME_PAGE_MOST);
+            if !measuring && used > held {
+                ui.data_mut(|data| data.insert_temp(tallest, used));
             }
-        });
-        Divider::vertical().show(ui);
-        // The page's own height, which the row's least height does not stretch (the page fills the row's width, not its
-        // height).
-        let page = Stack::new().id_salt("frame_options_page").fill_width().show(ui, |ui, _| match d.s("section").as_str() {
-            "baseline" => baseline_page(app, ui, d),
-            "autosize" => auto_size_page(app, ui, d),
-            "rules" => column_rules_page(app, ui, d),
-            _ => general(app, ui, d),
-        });
-        // Only the run that is drawn tells how tall a page is: the framework runs a body more than once to find its size,
-        // in a narrow room where the text wraps, and a height taken from such a run would never shrink again.
-        let measuring = ui.is_sizing_pass() || craft_ui_widgets::runtime::measure::active(ui.ctx());
-        let used = page.output.rect.height().min(TEXT_FRAME_PAGE_MOST);
-        if !measuring && used > held {
-            ui.data_mut(|data| data.insert_temp(tallest, used));
-        }
-    });
+        },
+    );
+    let wide = body.output.rect.width();
+    if !measuring && wide > held_width && wide.is_finite() {
+        ui.data_mut(|data| data.insert_temp(widest, wide));
+    }
 }
 
 /// Preview and the status line, in the footer beside the buttons as InDesign has them: the page height rule above can
@@ -707,6 +737,26 @@ mod tests {
 
     fn frame_options(h: &Harness<'_, DesignApp>, id: designcraft_doc::ItemId) -> designcraft_doc::TextFrameOptions {
         h.state().session.doc().unwrap().doc.item(id).unwrap().text_frame().unwrap().options.clone()
+    }
+
+    /// Text Frame Options keeps one size: OK and Cancel stay where they are on every page, the first time each page is
+    /// shown and every time after.
+    #[test]
+    fn text_frame_options_keeps_its_size_on_every_page() {
+        let (mut app, _) = app_with_text_frame();
+        crate::menus::activate(&mut app, "object.textFrameOptions", &Value::Null);
+        let mut h = harness(app);
+        let buttons = |h: &Harness<'_, DesignApp>| {
+            let at = |label: &str| h.get_by_role_and_label(Role::Button, label).rect();
+            (at("OK"), at("Cancel"))
+        };
+        let first = buttons(&h);
+        for round in 0..2 {
+            for page in ["Column Rules", "Baseline Options", "Auto-Size", "General"] {
+                click(&mut h, Role::ListItem, page);
+                assert_eq!(buttons(&h), first, "{page}, round {}", round + 1);
+            }
+        }
     }
 
     /// Regression: the framework form must edit the same draft and end in the same single command and undo step as the

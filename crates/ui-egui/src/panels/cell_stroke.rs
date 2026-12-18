@@ -236,7 +236,7 @@ fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, custom: &[Stri
     let enabled = ui.is_enabled();
     let identity = ui.make_persistent_id(("cell-stroke-type", id, owner, target, edges, custom, &current, lang, enabled));
     let binding = if v["type"].is_null() { craft_behavior::Mixed::Mixed } else { craft_behavior::Mixed::Same(current) };
-    let select = craft_ui_widgets::pickers::Select::new(tr(lang, "Type").to_owned(), Bind::given(binding), &entries)
+    let select = craft_ui_widgets::pickers::Select::new(crate::i18n::tr_context(lang, "Type", "kind").to_owned(), Bind::given(binding), &entries)
         .id(identity)
         .enabled(valid && enabled)
         // An orphan is shown verbatim but is never synthesized as an enabled catalog row.
@@ -595,7 +595,7 @@ pub(crate) mod framework {
                     out = Some(("weight", json!(w)));
                 }
             });
-            Field::new(tr(&lang, "Type").to_owned()).id_salt((id, "type_field")).show(ui, |ui, _| {
+            Field::new(crate::i18n::tr_context(&lang, "Type", "kind").to_owned()).id_salt((id, "type_field")).show(ui, |ui, _| {
                 if let Some(value) = super::type_select(app, ui, id, v, &custom, &lang, None) {
                     out = Some(("type", value));
                 }
@@ -829,7 +829,7 @@ mod type_style_sdk_tests {
         click_at(h, at);
     }
     fn name(h: &Harness<'_, State>) -> String {
-        tr(&h.state().app.ui.language, "Type").to_owned()
+        crate::i18n::tr_context(&h.state().app.ui.language, "Type", "kind").to_owned()
     }
     fn control(h: &Harness<'_, State>) -> craft_ui_widgets::runtime::inspect::Element {
         let name = name(h);
@@ -1514,7 +1514,7 @@ mod type_style_sdk_tests {
             idle(&mut h, 2);
             assert_quiet(&h.state().app, &before);
             assert!(control(&h).rect.is_finite());
-            assert_eq!(control(&h).facts.unwrap().name.as_deref(), Some(tr(language, "Type")));
+            assert_eq!(control(&h).facts.unwrap().name.as_deref(), Some(crate::i18n::tr_context(language, "Type", "kind")));
             assert_eq!(
                 h.query_all_by(|n| n.role() == egui::accesskit::Role::SpinButton && n.value().as_deref() == Some("2.375 pt")).count(),
                 1,

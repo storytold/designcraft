@@ -771,6 +771,13 @@ fn the_paragraph_control_panel_has_direction_buttons_under_rtl_features() {
     h.state_mut().app.run("prefs.set", serde_json::json!({"rtlFeatures": false})).unwrap();
     h.run_steps(3);
     assert!(has(&h, "Right-to-Left Paragraph Direction"), "shown for a right-to-left paragraph");
+    // A left-to-right paragraph that holds Arabic text shows them too: that is where someone typing it looks.
+    let app = &mut h.state_mut().app;
+    let g = app.run("frame.create", serde_json::json!({"rect": [72, 320, 400, 500], "content": "text", "text": "الحمد لله."})).unwrap();
+    app.run("text.select", serde_json::json!({"story": g["story"], "anchor": 0, "focus": 2})).unwrap();
+    assert_eq!(crate::panels::text_attrs(app).unwrap()["para"]["direction"], "leftToRight");
+    h.run_steps(3);
+    assert!(has(&h, "Right-to-Left Paragraph Direction"), "shown for a paragraph with Arabic text");
 }
 
 /// The course's chapter 21: the ¶ Control panel has InDesign's Bulleted and Numbered List
@@ -1278,6 +1285,74 @@ fn caption_buttons_fit_the_minimum_window_width() {
     }
 }
 
+fn painted_textures_in<S>(h: &egui_kittest::Harness<'static, S>, clip: egui::Rect) -> Vec<egui::Rect> {
+    fn collect(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, clip, out)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|s| collect(&s.shape, clip, out)),
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                let bounds = mesh.calc_bounds();
+                if clip.contains(bounds.center()) {
+                    out.push(bounds);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &h.output().shapes {
+        collect(&clipped.shape, clip, &mut out);
+    }
+    out
+}
+
+#[test]
+fn app_bar_shows_the_app_icon_before_home_without_adding_an_image_node() {
+    let (_, lights) = inset();
+    for (name, frame, min_left) in
+        [("integrated", integrated(), None), ("inset", Frame::Inset(lights), Some(lights.leading)), ("native", Frame::Native, None)]
+    {
+        let mut h = framed_window(app(), frame, vec2(1400.0, 900.0));
+        let bar = title_bar(&h);
+        let home = in_bar(&h, "Home");
+        let textures = painted_textures_in(&h, bar);
+        let icon = textures
+            .iter()
+            .copied()
+            .find(|r| r.width() > 0.0 && r.right() <= home.left())
+            .unwrap_or_else(|| panic!("{name}: no textured app icon left of Home {home:?} in {bar:?} (textures: {textures:?})"));
+        assert!((icon.width() - icon.height()).abs() <= 0.5, "{name}: app icon {icon:?} is not square");
+        assert!(bar.contains_rect(icon), "{name}: app icon {icon:?} extends outside {bar:?}");
+        assert!((icon.center().y - bar.center().y).abs() <= 1.0, "{name}: app icon {icon:?} is not vertically centred in {bar:?}");
+        if let Some(leading) = min_left {
+            assert!(icon.min.x >= bar.min.x + leading - 0.5, "{name}: app icon {icon:?} overlaps traffic lights ({leading}) in {bar:?}");
+        }
+        assert!(
+            h.query_all_by(|n| n.role() == egui::accesskit::Role::Image).all(|n| !bar.contains(n.rect().center())),
+            "{name}: decorative app icon must not add an Image node in the title bar"
+        );
+        click_in(&mut h, home.center());
+        assert_eq!(h.state().app.ui.status, "Home", "{name}: Home stays clickable after the app icon");
+    }
+}
+
+#[test]
+fn app_bar_icon_decodes_distinct_rounded_tiles_for_stable_and_nightly() {
+    let stable = super::app_bar::app_icon_image(crate::channel::Channel::Stable);
+    let nightly = super::app_bar::app_icon_image(crate::channel::Channel::NightlyV1);
+    for (name, img) in [("stable", &stable), ("nightly", &nightly)] {
+        let [w, h] = img.size;
+        assert!(w > 1 && w == h, "{name}: unexpected icon dimensions {:?}", img.size);
+        assert_eq!(img.pixels[0].a(), 0, "{name}: rounded corner must remain transparent");
+        assert_eq!(img.pixels[(h / 2) * w + w / 2].a(), 255, "{name}: centre pixel must be opaque");
+    }
+    let stable_edge = stable.pixels[2 * stable.size[0] + stable.size[0] / 2];
+    let nightly_edge = nightly.pixels[2 * nightly.size[0] + nightly.size[0] / 2];
+    assert_eq!(stable_edge.a(), 255);
+    assert_eq!(nightly_edge.a(), 255);
+    assert_ne!(stable_edge, nightly_edge, "stable and nightly tiles must keep distinct background fields");
+}
+
 #[test]
 fn parent_resize_properties_keep_size_and_inline_parent_margins() {
     parent_resize_panel(true);
@@ -1416,4 +1491,31 @@ fn edit_parent_resize_field(h: &mut egui_kittest::Harness<'_, DesignApp>, value:
     h.event(egui::Event::Text(input.into()));
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
+}
+
+/// Home with a document open shows the start screen over it until another document is opened or a tab is picked (#4415).
+#[test]
+fn home_shows_the_start_screen_over_an_open_document() {
+    fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, out)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|s| texts(&s.shape, out)),
+            egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+            _ => {}
+        }
+    }
+    let welcome = |h: &egui_kittest::Harness<'static, Framed>| {
+        let mut out = Vec::new();
+        h.output().shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut out));
+        out.iter().any(|t| t == "Welcome to DesignCraft")
+    };
+    // `framed_window` opens a document.
+    let mut h = framed_window(app(), Frame::Native, vec2(1400.0, 900.0));
+    assert!(!welcome(&h), "an open document shows its canvas");
+    let home = in_bar(&h, "Home");
+    click_in(&mut h, home.center());
+    assert!(welcome(&h), "Home shows the start screen with a document open");
+    h.state_mut().app.run("file.new", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(!welcome(&h), "a newly opened document leaves Home");
 }

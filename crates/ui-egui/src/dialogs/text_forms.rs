@@ -18,13 +18,17 @@ use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, ItemSource, Mixed, Se
 use craft_theme::variant::Tone;
 use craft_ui_panels::sections::GroupBox;
 use craft_ui_widgets::choice::{Checkbox, Segmented};
-use craft_ui_widgets::contract::{Bind, Entry, Gap, LeastHeight, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
+use craft_ui_widgets::contract::Pages;
+use craft_ui_widgets::contract::{
+    Bind, Entry, Gap, LeastHeight, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+};
 use craft_ui_widgets::display::{Shade, Text};
 use craft_ui_widgets::form::{Field, FieldGroup};
 use craft_ui_widgets::layout::empty_cell;
 use craft_ui_widgets::layout_components::{Grid, Row, Stack};
 use craft_ui_widgets::list::{List, ListRow};
 use craft_ui_widgets::pickers::Select;
+use craft_ui_widgets::runtime::env::{LengthUnits, UnitKind};
 use craft_ui_widgets::style::SurfaceKind;
 use craft_ui_widgets::text::{NumberField, StepArrows, TextField};
 use craft_ui_widgets::value_drag::Slider;
@@ -33,7 +37,7 @@ use egui::Ui;
 use serde_json::{Value, json};
 
 /// Document › Footnote Options.
-pub(crate) const FOOTNOTE_OPTIONS: Form = Form::new(footnote_options);
+pub(crate) const FOOTNOTE_OPTIONS: Form = Form::new(footnote_options).opens_at_width();
 /// Type › Paragraph Rules.
 pub(crate) const PARAGRAPH_RULES: Form = Form::new(paragraph_rules);
 /// Type › Justification.
@@ -149,8 +153,11 @@ pub(super) fn number_edit(ui: &mut Ui, salt: &str, label: &str, shown: Option<f6
     if spec.whole {
         field = field.snap_typed(true).fixed_decimals(0).commit_decimals(0);
     }
-    if let Some(unit) = &spec.unit {
-        field = field.unit(unit.clone());
+    // A points field reads a length typed in mm, cm, in or pt ("5mm").
+    match spec.unit.as_deref() {
+        Some("pt") => field = field.lengths(LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0)).max_decimals(3),
+        Some(unit) => field = field.unit(unit.to_owned()),
+        None => {}
     }
     let landed = field.show(ui).edit.events.landed().copied()?;
     match landed {
@@ -549,67 +556,113 @@ fn footnote_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<
     let custom = d.s("style") == super::CUSTOM_MARKS;
     if custom {
         super::drop_unusable_mark_styles(app, d);
+        start_custom_marks(d);
     }
     Stack::new().id_salt("footnote_options").fill_width().show(ui, |ui, _| {
         if let Some(next) = tabs(ui, "footnote", &tr("Footnote Options"), tab, &tab_list) {
             d.fields.insert("tab".into(), json!(next));
         }
-        if tab == "layout" {
-            GroupBox::new(tr("Spacing Options"), None).id_salt("footnote_spacing_box").show(ui, |ui, _| {
-                FieldGroup::new(tr("Spacing Options")).id_salt("footnote_spacing").show(ui, |ui, _| {
-                    for (key, caption) in [("spaceBefore", "Minimum Space Before First Footnote:"), ("spaceBetween", "Space Between Footnotes:")] {
-                        field(ui, &tr(caption), key, |ui| text(ui, d, &a, key, &tr(caption), true));
-                    }
-                });
-            });
-            GroupBox::new(tr("First Baseline"), None).id_salt("footnote_baseline_box").show(ui, |ui, _| {
-                FieldGroup::new(tr("First Baseline")).id_salt("footnote_baseline").show(ui, |ui, _| {
-                    field(ui, &tr("Offset:"), "firstBaseline", |ui| choice(ui, d, &a, "firstBaseline", &tr("Offset:"), &baselines, true));
-                    field(ui, &tr("Min:"), "firstBaselineMin", |ui| text(ui, d, &a, "firstBaselineMin", &tr("Min:"), true));
-                });
-            });
-            check(ui, d, &a, "spanColumns", &tr("Span Footnotes Across Columns"), true);
-            GroupBox::new(tr("Rule Above"), None).id_salt("footnote_rule_box").show(ui, |ui, _| {
-                check(ui, d, &a, "rule.on", &tr("Rule On"), true);
-                FieldGroup::new(tr("Rule Above")).id_salt("footnote_rule").show(ui, |ui, _| {
-                    field(ui, &tr("Weight:"), "rule.weight", |ui| text(ui, d, &a, "rule.weight", &tr("Weight:"), true));
-                    field(ui, &tr("Color:"), "rule.color", |ui| choice(ui, d, &a, "rule.color", &tr("Color:"), &swatches, true));
-                    for (key, caption) in [("rule.width", "Width:"), ("rule.offset", "Offset:"), ("rule.leftIndent", "Left Indent:")] {
-                        field(ui, &tr(caption), key, |ui| text(ui, d, &a, key, &tr(caption), true));
-                    }
-                });
-            });
-            return;
-        }
-        // One group over the three boxes: their labels share one column, so the fields line up from box to box.
-        FieldGroup::new(tr("Numbering and Formatting")).id_salt("footnote_fields").show(ui, |ui, _| {
-            GroupBox::new(tr("Numbering"), None).id_salt("footnote_numbering_box").show(ui, |ui, _| {
-                field(ui, &tr("Style:"), "style", |ui| choice(ui, d, &a, "style", &tr("Style:"), &styles, true));
-                field(ui, &tr("Start at:"), "startAt", |ui| text(ui, d, &a, "startAt", &tr("Start at:"), true));
-                field(ui, &tr("Restart Numbering Every:"), "restart", |ui| {
-                    choice(ui, d, &a, "restart", &tr("Restart Numbering Every:"), &restarts, true)
-                });
-                field(ui, &tr("Show Prefix/Suffix in:"), "affixIn", |ui| choice(ui, d, &a, "affixIn", &tr("Show Prefix/Suffix in:"), &affixes, true));
-                for (key, caption) in [("prefix", "Prefix:"), ("suffix", "Suffix:")] {
-                    field(ui, &tr(caption), key, |ui| text(ui, d, &a, key, &tr(caption), true));
+        // The dialog keeps one size whichever page is shown, from when it opens: the pages take turns in one place as
+        // large as the largest (Numbering and Formatting with and without the custom marks, and Layout), so a tab switch
+        // or Custom… moves neither OK nor Cancel. The marks scroll in a place of their own, so adding marks doesn't
+        // either; in a window too small for the pages, the pages scroll and OK and Cancel stay in view.
+        let current = if tab == "layout" { FootnotePage::Layout } else { FootnotePage::Numbering { custom } };
+        Stack::new().id_salt("footnote_options_scroll").fill_width().scroll(Scroll::vertical()).room_height(FOOTNOTE_PAGE_MOST).show(ui, |ui, _| {
+            Pages::new("footnote_options_pages", &FOOTNOTE_PAGES, &current).show(ui, |ui, page| match *page {
+                FootnotePage::Layout => {
+                    GroupBox::new(tr("Spacing Options"), None).id_salt("footnote_spacing_box").show(ui, |ui, _| {
+                        FieldGroup::new(tr("Spacing Options")).id_salt("footnote_spacing").show(ui, |ui, _| {
+                            for (key, caption) in
+                                [("spaceBefore", "Minimum Space Before First Footnote:"), ("spaceBetween", "Space Between Footnotes:")]
+                            {
+                                field(ui, &tr(caption), key, |ui| text(ui, d, &a, key, &tr(caption), true));
+                            }
+                        });
+                    });
+                    GroupBox::new(tr("First Baseline"), None).id_salt("footnote_baseline_box").show(ui, |ui, _| {
+                        FieldGroup::new(tr("First Baseline")).id_salt("footnote_baseline").show(ui, |ui, _| {
+                            field(ui, &tr("Offset:"), "firstBaseline", |ui| choice(ui, d, &a, "firstBaseline", &tr("Offset:"), &baselines, true));
+                            field(ui, &tr("Min:"), "firstBaselineMin", |ui| text(ui, d, &a, "firstBaselineMin", &tr("Min:"), true));
+                        });
+                    });
+                    check(ui, d, &a, "spanColumns", &tr("Span Footnotes Across Columns"), true);
+                    GroupBox::new(tr("Rule Above"), None).id_salt("footnote_rule_box").show(ui, |ui, _| {
+                        check(ui, d, &a, "rule.on", &tr("Rule On"), true);
+                        FieldGroup::new(tr("Rule Above")).id_salt("footnote_rule").show(ui, |ui, _| {
+                            field(ui, &tr("Weight:"), "rule.weight", |ui| text(ui, d, &a, "rule.weight", &tr("Weight:"), true));
+                            field(ui, &tr("Color:"), "rule.color", |ui| choice(ui, d, &a, "rule.color", &tr("Color:"), &swatches, true));
+                            for (key, caption) in [("rule.width", "Width:"), ("rule.offset", "Offset:"), ("rule.leftIndent", "Left Indent:")] {
+                                field(ui, &tr(caption), key, |ui| text(ui, d, &a, key, &tr(caption), true));
+                            }
+                        });
+                    });
                 }
-            });
-            if custom {
-                custom_marks(ui, d, &a, lang, &char_styles);
-            }
-            GroupBox::new(tr("Footnote Reference Number in Text"), None).id_salt("footnote_reference_box").show(ui, |ui, _| {
-                field(ui, &tr("Position:"), "refPosition", |ui| choice(ui, d, &a, "refPosition", &tr("Position:"), &positions, true));
-                field(ui, &tr("Character Style:"), "refCharStyle", |ui| {
-                    choice(ui, d, &a, "refCharStyle", &tr("Character Style:"), &char_styles, true)
-                });
-            });
-            GroupBox::new(tr("Footnote Formatting"), None).id_salt("footnote_formatting_box").show(ui, |ui, _| {
-                field(ui, &tr("Paragraph Style:"), "paraStyle", |ui| choice(ui, d, &a, "paraStyle", &tr("Paragraph Style:"), &para_styles, true));
-                field(ui, &tr("Separator:"), "separator", |ui| text(ui, d, &a, "separator", &tr("Separator:"), true));
+                FootnotePage::Numbering { custom } => {
+                    // One group over the three boxes: their labels share one column, so the fields line up from box to box.
+                    FieldGroup::new(tr("Numbering and Formatting")).id_salt("footnote_fields").show(ui, |ui, _| {
+                        GroupBox::new(tr("Numbering"), None).id_salt("footnote_numbering_box").show(ui, |ui, _| {
+                            field(ui, &tr("Style:"), "style", |ui| choice(ui, d, &a, "style", &tr("Style:"), &styles, true));
+                            field(ui, &tr("Start at:"), "startAt", |ui| text(ui, d, &a, "startAt", &tr("Start at:"), true));
+                            field(ui, &tr("Restart Numbering Every:"), "restart", |ui| {
+                                choice(ui, d, &a, "restart", &tr("Restart Numbering Every:"), &restarts, true)
+                            });
+                            field(ui, &tr("Show Prefix/Suffix in:"), "affixIn", |ui| {
+                                choice(ui, d, &a, "affixIn", &tr("Show Prefix/Suffix in:"), &affixes, true)
+                            });
+                            for (key, caption) in [("prefix", "Prefix:"), ("suffix", "Suffix:")] {
+                                field(ui, &tr(caption), key, |ui| text(ui, d, &a, key, &tr(caption), true));
+                            }
+                        });
+                        if custom {
+                            custom_marks(ui, d, &a, lang, &char_styles);
+                        }
+                        GroupBox::new(tr("Footnote Reference Number in Text"), None).id_salt("footnote_reference_box").show(ui, |ui, _| {
+                            field(ui, &tr("Position:"), "refPosition", |ui| choice(ui, d, &a, "refPosition", &tr("Position:"), &positions, true));
+                            field(ui, &tr("Character Style:"), "refCharStyle", |ui| {
+                                choice(ui, d, &a, "refCharStyle", &tr("Character Style:"), &char_styles, true)
+                            });
+                        });
+                        GroupBox::new(tr("Footnote Formatting"), None).id_salt("footnote_formatting_box").show(ui, |ui, _| {
+                            field(ui, &tr("Paragraph Style:"), "paraStyle", |ui| {
+                                choice(ui, d, &a, "paraStyle", &tr("Paragraph Style:"), &para_styles, true)
+                            });
+                            field(ui, &tr("Separator:"), "separator", |ui| text(ui, d, &a, "separator", &tr("Separator:"), true));
+                        });
+                    });
+                }
             });
         });
     });
     None
+}
+
+/// Footnote Options' pages: Layout, and Numbering and Formatting with or without the custom marks.
+#[derive(Clone, Copy, Hash, PartialEq)]
+enum FootnotePage {
+    Numbering { custom: bool },
+    Layout,
+}
+
+/// Every page of Footnote Options, so the place they share is as large as the largest from the first frame.
+const FOOTNOTE_PAGES: [FootnotePage; 3] = [FootnotePage::Numbering { custom: false }, FootnotePage::Numbering { custom: true }, FootnotePage::Layout];
+/// The most height the pages take before they scroll.
+const FOOTNOTE_PAGE_MOST: f32 = 560.0;
+/// The height of the custom marks' rows; more rows than fit scroll.
+const MARK_ROWS_ROOM: f32 = 120.0;
+
+/// Custom… numbering starts with one row of marks, and a row without a character style has none: set up before the pages
+/// show, which only read the draft (a page measured while hidden changes nothing).
+fn start_custom_marks(d: &mut Dialog) {
+    if d.n("markCount").unwrap_or(0.0) < 1.0 {
+        super::add_mark_row(d);
+    }
+    let n = d.n("markCount").unwrap_or(0.0).clamp(0.0, designcraft_doc::MAX_CUSTOM_MARKS as f64) as usize;
+    for i in 0..n {
+        let style_key = format!("mark.{i}.charStyle");
+        if d.s(&style_key).is_empty() {
+            d.fields.insert(style_key, json!(designcraft_doc::NO_CHAR_STYLE));
+        }
+    }
 }
 
 /// Footnote Options › Custom: one row per mark (its text and character style, and − to remove it), Add Mark, what follows
@@ -617,38 +670,42 @@ fn footnote_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<
 fn custom_marks(ui: &mut Ui, d: &mut Dialog, a: &Attrs, lang: &str, char_styles: &[(Value, String)]) {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     let max = designcraft_doc::MAX_CUSTOM_MARKS;
-    let mut n = d.n("markCount").unwrap_or(0.0).clamp(0.0, max as f64) as usize;
-    if n == 0 {
-        super::add_mark_row(d);
-        n = 1;
-    }
+    // At least one row ([`start_custom_marks`] adds it; a page measured before Custom… is chosen has none yet).
+    let n = (d.n("markCount").unwrap_or(0.0).clamp(0.0, max as f64) as usize).max(1);
     let afters = captioned(
         lang,
         &[("double", "Double Them (**, ††)"), ("repeat", "Repeat Them"), ("counter", "Add a Count (*2, †2)"), ("numbers", "Then Numbers (1, 2, 3)")],
     );
     GroupBox::new(tr("Custom Marks"), None).id_salt("footnote_marks_box").show(ui, |ui, _| {
         let mut remove = None;
-        for i in 0..n {
-            let text_key = format!("mark.{i}.text");
-            let style_key = format!("mark.{i}.charStyle");
-            if d.s(&style_key).is_empty() {
-                d.fields.insert(style_key.clone(), json!(designcraft_doc::NO_CHAR_STYLE));
-            }
-            Row::new().id_salt(("footnote_mark", i)).show(ui, |ui, _| {
-                let current = d.s(&text_key);
-                let out = TextField::new(tr("Mark"), Bind::given(current.clone()))
-                    .id_salt(("footnote_mark_text", i))
-                    .limit(Some(designcraft_doc::MAX_MARK_CHARS))
-                    .show(ui);
-                if let Some(next) = out.events.landed().filter(|next| **next != current).cloned() {
-                    d.fields.insert(text_key.clone(), json!(next));
-                }
-                choice(ui, d, a, &style_key, &tr("Character Style:"), char_styles, true);
-                if n > 1 && push(ui, &format!("footnote_mark_remove_{i}"), &tr("Remove this mark"), true) {
-                    remove = Some(i);
-                }
-            });
-        }
+        // The rows scroll in a place of one height, so adding a mark changes the dialog's size no more than its tabs do;
+        // each row keeps its remove button (unavailable while it is the only one), so the second row adds no width, and the
+        // bar shows over the rows while they overflow, taking no width from them.
+        Row::new().id_salt("footnote_mark_rows_room").fill_width().least_height(LeastHeight::Points(MARK_ROWS_ROOM)).show(ui, |ui, _| {
+            Stack::new().id_salt("footnote_mark_rows").fill_width().scroll(Scroll::vertical().overlay().at_rest()).room_height(MARK_ROWS_ROOM).show(
+                ui,
+                |ui, _| {
+                    for i in 0..n {
+                        let text_key = format!("mark.{i}.text");
+                        let style_key = format!("mark.{i}.charStyle");
+                        Row::new().id_salt(("footnote_mark", i)).show(ui, |ui, _| {
+                            let current = d.s(&text_key);
+                            let out = TextField::new(tr("Mark"), Bind::given(current.clone()))
+                                .id_salt(("footnote_mark_text", i))
+                                .limit(Some(designcraft_doc::MAX_MARK_CHARS))
+                                .show(ui);
+                            if let Some(next) = out.events.landed().filter(|next| **next != current).cloned() {
+                                d.fields.insert(text_key.clone(), json!(next));
+                            }
+                            choice(ui, d, a, &style_key, &tr("Character Style:"), char_styles, true);
+                            if push(ui, &format!("footnote_mark_remove_{i}"), &tr("Remove this mark"), n > 1) {
+                                remove = Some(i);
+                            }
+                        });
+                    }
+                },
+            );
+        });
         if let Some(r) = remove {
             super::remove_mark_row(d, r);
         }
@@ -1165,6 +1222,56 @@ mod tests {
         let options = &h.state().session.doc().unwrap().doc.footnote_options;
         assert_eq!(options.prefix, "[");
         assert_eq!(kit::undo_steps(&h), undo + 1, "one undo step");
+    }
+
+    /// Footnote Options keeps one size from when it opens, in a roomy window and in compact ones: OK and Cancel stay where
+    /// they are and in the window on the first switch to each tab, after Custom…, while marks are added (the marks scroll),
+    /// and on every switch after.
+    #[test]
+    fn footnote_options_form_keeps_its_size() {
+        for size in [egui::vec2(1000.0, 900.0), egui::vec2(520.0, 480.0), egui::vec2(360.0, 700.0)] {
+            let mut app = kit::app(1, false);
+            app.run("app.footnoteOptionsDialog", json!({})).unwrap();
+            let mut h = kit::harness_sized(app, size);
+            let buttons = |h: &Harness<'_, DesignApp>| (kit::rect_of(h, "OK"), kit::rect_of(h, "Cancel"));
+            let first = buttons(&h);
+            let check = |h: &Harness<'_, DesignApp>, when: &str| {
+                assert_eq!(buttons(h), first, "{when}, in {size:?}");
+                assert!(kit::in_view(h, "OK") && kit::in_view(h, "Cancel"), "OK and Cancel in the window: {when}, in {size:?}");
+            };
+            check(&h, "on opening");
+            let tab = |h: &mut Harness<'_, DesignApp>, name: &str| {
+                kit::click(h, &[Role::RadioButton, Role::Button, Role::Tab], name, 0);
+                kit::steps(h, 3);
+            };
+            tab(&mut h, "Layout");
+            check(&h, "first switch to Layout");
+            tab(&mut h, "Numbering and Formatting");
+            check(&h, "back on Numbering and Formatting");
+            // Custom… is the list's last entry, which a short window's list has scrolled out of view: chosen by keyboard.
+            kit::reach(&mut h, "Style:");
+            kit::click(&mut h, &[Role::ComboBox], "Style:", 0);
+            kit::steps(&mut h, 3);
+            kit::key(&mut h, egui::Key::End, egui::Modifiers::NONE);
+            kit::key(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
+            kit::steps(&mut h, 3);
+            assert_eq!(kit::draft(&h).s("style"), super::super::CUSTOM_MARKS, "Custom… chosen, in {size:?}");
+            check(&h, "after Custom…");
+            for n in 1..=12 {
+                // In a short window the pages scroll: Add Mark is brought into view, as an assistive tool would.
+                egui_kittest::kittest::Queryable::get_by_role_and_label(&h, Role::Button, "Add Mark").scroll_to_me();
+                kit::steps(&mut h, 3);
+                assert!(kit::rect_of(&h, "Add Mark").is_some_and(|r| r.height() > 0.0), "Add Mark in view, in {size:?}");
+                kit::click(&mut h, &[Role::Button], "Add Mark", 0);
+                kit::steps(&mut h, 3);
+                check(&h, &format!("after Add Mark {n}"));
+            }
+            assert_eq!(kit::draft(&h).n("markCount"), Some(13.0), "every Add Mark added a row");
+            tab(&mut h, "Layout");
+            check(&h, "Layout with the marks");
+            tab(&mut h, "Numbering and Formatting");
+            check(&h, "Numbering and Formatting with the marks");
+        }
     }
 
     /// Footnote Options › Style › Custom…: rows of marks with their character styles, added and removed with the form's

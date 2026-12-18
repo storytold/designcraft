@@ -1,9 +1,10 @@
 //! Table layout: a table anchored in a story is laid out at its anchor paragraph.
 //!
-//! Column widths are kept (a table wider than the text column runs past it); each cell's story is composed into its
-//! cell (insets applied) with the regular composer; a row is as tall as its tallest single-row
-//! cell (or its fixed height); rows that don't fit continue in the next column / frame, repeating
-//! header (and footer) rows. Rows tied together by row spans never split.
+//! Columns keep their widths, and a table wider than the text column overflows it on the far
+//! side, as in InDesign; each cell's story is composed into its cell (insets applied) with the
+//! regular composer; a row is as tall as its tallest single-row cell (or its fixed height); rows
+//! that don't fit continue in the next column / frame, repeating header (and footer) rows. Rows
+//! tied together by row spans never split.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -373,18 +374,19 @@ pub(crate) fn place_table(
     }
     let col_rect = |cur: &Cursor| cur.clip(cols[cur.fi][cur.col.min(cols[cur.fi].len() - 1)]);
     let mut col = col_rect(cur);
-    // Column widths as set: a table wider than the measure runs past the frame's edge, as in
-    // InDesign (it isn't overset and doesn't shrink).
+    // Column widths as set: a table wider than the measure overflows it, as in InDesign, instead
+    // of being scaled down to fit, which wrapped text that fits its column, and in a row of fixed
+    // height clipped it (#2171). The alignment below then starts it at the left indent.
     let avail = (col.width() - pp.left_indent - pp.right_indent).max(1.0);
     let widths: Vec<f64> = table.columns.iter().map(|c| c.width).collect();
     let total_w: f64 = widths.iter().sum();
-    let x_off = pp.left_indent
-        + match pp.align {
-            Align::Center | Align::CenterJustified => (avail - total_w) / 2.0,
-            Align::Right | Align::RightJustified => avail - total_w,
-            _ => 0.0,
-        }
-        .max(0.0);
+    let align_off = match pp.align {
+        Align::Center | Align::CenterJustified => (avail - total_w) / 2.0,
+        Align::Right | Align::RightJustified => avail - total_w,
+        _ => 0.0,
+    };
+    let pinned_to_start = align_off < 0.0;
+    let x_off = pp.left_indent + align_off.max(0.0);
     let mut colx = vec![0.0; widths.len() + 1];
     for (i, w) in widths.iter().enumerate() {
         colx[i + 1] = colx[i] + w;
@@ -547,7 +549,7 @@ pub(crate) fn place_table(
                 &frag_rows,
                 &heights,
                 &colx,
-                col.x0 + x_off,
+                (col.x0 + x_off, pinned_to_start),
                 top,
                 y,
                 first_frag,
@@ -580,7 +582,24 @@ pub(crate) fn place_table(
     }
     place_rows(body_end..nr, &mut y, false, &mut frag_rows);
     let relaid = relaid_for(cur, &frag_rows);
-    emit(table, anchor, pi, &frag_rows, &heights, &colx, col.x0 + x_off, top, y, first_frag, true, (&layouts, &relaid), &owners, cur, col, out);
+    emit(
+        table,
+        anchor,
+        pi,
+        &frag_rows,
+        &heights,
+        &colx,
+        (col.x0 + x_off, pinned_to_start),
+        top,
+        y,
+        first_frag,
+        true,
+        (&layouts, &relaid),
+        &owners,
+        cur,
+        col,
+        out,
+    );
     cur.last_baseline = Some(y);
     cur.last_descent = 0.0;
     cur.pending = o.space_after;
@@ -622,7 +641,7 @@ fn emit(
     rows: &[(usize, f64, bool)],
     heights: &[f64],
     colx: &[f64],
-    x0: f64,
+    (x0, pinned_to_start): (f64, bool),
     top: f64,
     bottom: f64,
     first: bool,
@@ -733,6 +752,8 @@ fn emit(
         hj: 0,
         keep_violation: false,
         drop_cap: None,
+        pinned_to_start,
+        cap_indent: 0.0,
     });
     ft.tables.push(TableFrag {
         table: table.id,
@@ -1785,6 +1806,34 @@ mod height_tests {
             assert!(placed.text.frames[0].objects.is_empty());
             assert!(placed.text.frames[0].tables.is_empty());
         }
+    }
+
+    /// A table wider than its frame keeps its column widths and overflows the frame, as in
+    /// InDesign. It used to be scaled down to the frame, so a number that fits its column wrapped,
+    /// and in a row of fixed height all but its first line was clipped: `-33.859.395` became `-`
+    /// in the PDF (#2171).
+    #[test]
+    fn a_table_wider_than_its_frame_keeps_its_column_widths() {
+        let number = "-1.234.567.890";
+        let cell = text_cell(number, 8.5);
+        let one_line = measure(&cell, 112.0);
+        assert_eq!(one_line.text.frames[0].lines.len(), 1, "the number fits its 120 pt column");
+        assert!(measure(&cell, 200.0 / 3.0 - 8.0).text.frames[0].lines.len() > 1, "and not a third of the 200 pt frame");
+        let mut table = Table::new(77, 1, 3, 0, 0, 360.0);
+        table.rows[0].mode = RowHeightMode::Exactly;
+        table.rows[0].height = one_line.content_h + 17.0;
+        table.cells[2] = cell;
+        let composed = compose_table(table, 200.0);
+        let frag = &composed.frames[0].tables[0];
+        for c in 0..3 {
+            let rect = frag.cell(0, c).unwrap().rect;
+            assert!((rect.width() - 120.0).abs() < 1e-6, "column {c} keeps its width: {rect:?}");
+            assert!((rect.x0 - 120.0 * c as f64).abs() < 1e-6, "column {c} starts after the others: {rect:?}");
+        }
+        assert!(frag.cell(0, 2).unwrap().rect.x1 > 200.0, "the table overflows the 200 pt frame");
+        let placed = frag.cell(0, 2).unwrap();
+        assert!(!placed.overset, "the number is not clipped");
+        assert_eq!(placed.text.frames[0].lines.len(), 1, "the number is on one line");
     }
 
     #[test]

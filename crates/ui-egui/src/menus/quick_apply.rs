@@ -284,6 +284,8 @@ pub fn quick_apply_items(session: &designcraft_engine::Session, query: &str, cjk
 const NOT_SEARCHED: &[&str] = &[
     // The agent settings, which Preferences › AI Agents shows.
     "app.agentSettings",
+    // The Special Characters panel's view, which its menu sets.
+    "window.specialCharactersView",
     // The workspace to switch to or delete.
     "window.workspace",
     "window.deleteWorkspace",

@@ -67,6 +67,19 @@ pub(crate) fn apply(d: &mut Document, sr: SpreadRef, pi: usize, old: Rect) {
 /// Like [`apply`], optionally using pre-captured item-to-page ownership so bulk spread resizes do
 /// not re-classify items after earlier pages shift.
 pub(crate) fn apply_with_owners(d: &mut Document, sr: SpreadRef, pi: usize, old: Rect, item_pages: Option<&[Option<usize>]>) {
+    apply_inner(d, sr, pi, old, None, item_pages);
+}
+
+/// [`apply`], with the page's vertical liquid guides taken from `vguides` when that is given: for
+/// a page that moved with its guides while the objects stayed, where the guides were with them.
+pub(crate) fn apply_judging_guides_at(d: &mut Document, sr: SpreadRef, pi: usize, old: Rect, vguides: Option<Vec<f64>>) {
+    if vguides.is_none() {
+        return apply(d, sr, pi, old);
+    }
+    apply_inner(d, sr, pi, old, vguides, None);
+}
+
+fn apply_inner(d: &mut Document, sr: SpreadRef, pi: usize, old: Rect, vguides: Option<Vec<f64>>, item_pages: Option<&[Option<usize>]>) {
     let Some(sp) = d.spread(sr) else { return };
     let Some(pg) = sp.pages.get(pi) else { return };
     let (rule, new) = (effective_rule(d, sr, pi), pg.bounds());
@@ -74,7 +87,7 @@ pub(crate) fn apply_with_owners(d: &mut Document, sr: SpreadRef, pi: usize, old:
         return;
     }
     let liquid_guides = |o: Orientation| pg.guides.iter().filter(|g| g.liquid && g.orientation == o).map(|g| g.position).collect::<Vec<_>>();
-    let (vg, hg) = (liquid_guides(Orientation::Vertical), liquid_guides(Orientation::Horizontal));
+    let (vg, hg) = (vguides.unwrap_or_else(|| liquid_guides(Orientation::Vertical)), liquid_guides(Orientation::Horizontal));
     // The page's objects: pre-captured owner when given, or centres within its old horizontal
     // extent (outer pages take the pasteboard).
     let (lo, hi) = if item_pages.is_none() {
@@ -500,6 +513,24 @@ mod tests {
         s.execute("layout.pageSize", &json!({"pages": [1], "width": 450, "height": 400})).unwrap();
         let b = bounds(&s, a);
         assert!((b.width() - 100.0).abs() < 1e-6 && (b.height() - 50.0).abs() < 1e-6, "{b:?}");
+    }
+
+    /// Document Setup moves a page's guides with it, but the crossing test still judges the guide
+    /// where the objects were: a frame over the guide stretches with the page.
+    #[test]
+    fn document_setup_judges_liquid_guides_where_the_objects_were() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": true, "width": 612, "height": 792})).unwrap();
+        let frame = s.execute("frame.create", &json!({"spread": 1, "rect": [750, 100, 850, 200]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("guide.add", &json!({"spread": 1, "page": 1, "orientation": "vertical", "position": 800})).unwrap();
+        s.execute("guide.liquid", &json!({"spread": 1, "page": 1, "index": 0})).unwrap();
+        s.execute("liquid.pageRule", &json!({"rule": "guideBased", "pages": [3]})).unwrap();
+        let before = s.doc().unwrap().doc.page(2).map(|p| p.guides[0].position - p.x).unwrap();
+        s.execute("layout.documentSetup", &json!({"width": 700})).unwrap();
+        let b = bounds(&s, frame);
+        assert!((b.width() - 100.0 * 700.0 / 612.0).abs() < 1e-6, "the guide crossed the frame, so it stretches: {b:?}");
+        let after = s.doc().unwrap().doc.page(2).map(|p| p.guides[0].position - p.x).unwrap();
+        assert!((after - before).abs() < 1e-6, "the guide itself follows its page: {before} pt into it, then {after}");
     }
 
     #[test]

@@ -210,14 +210,14 @@ config works across the suite) keep the agent to the folders you give it:
   reads as a file that isn't there.
 - Every file a command writes must lie inside a **write root**: `save_document`, `export_png`,
   `render_page` with a `path`, `file.save`, `file.saveAs`, `file.saveACopy`, `file.exportPdf`,
-  `file.exportEpub`, `file.exportFixedEpub`, `file.exportHtml`, `file.exportText`, `file.exportXml`,
+  `file.exportPng`, `file.exportJpeg`, `file.exportEpub`, `file.exportFixedEpub`, `file.exportHtml`, `file.exportText`, `file.exportXml`,
   `file.exportIdml`, `file.printBooklet`, `snippet.export`, `swatch.save`, `library.new` and the
   library's saves, `book.new`, `book.add`, `book.paginate`, `book.syncStyles`, `book.exportPdf`,
   `file.package`, `links.copyTo` and `file.recovery.save` / `file.recovery.open` with a `dir`
   (reopening removes the entries it read). `file.package` and `links.copyTo` check their folder
   before they create anything.
 - `book.paginate` and `book.syncStyles` rewrite a book's chapters, so they also refuse, before
-  writing anything, while a chapter they would rewrite lies outside the book's own folder (links
+  writing anything, while a chapter they may rewrite lies outside the book's own folder (links
   resolved), unless given `{"allowOutside": true}`. `book.outsideFolder` lists those chapters to
   ask about first (#1597). Consent only allows chapters outside the book's folder: a chapter outside every write root is
   still refused. The chapters are listed by the file an update would write (links resolved).
@@ -399,6 +399,15 @@ execute          {"command": "type.char", "params": {"size": 28}}
 place_image      {"path": "/tmp/photo.jpg", "x": 36, "y": 220, "width": 523}
 render_page      {"page": 0}       → PNG image
 ```
+
+A text or graphic frame that `frame.create` makes takes the document's default object style: the
+default text frame style for a text frame (its fill, stroke, corners, effects, Text Frame General
+Options and paragraph style) and the default graphic frame style for a graphic frame. An unassigned
+frame (`content: "unassigned"`) takes the document's fill and stroke for new objects instead. An image placed
+into a new frame (`file.place`, `place_image`, the loaded place cursor, a grid or a contact sheet)
+also takes the default graphic frame style, and so does a video or sound file that `file.place`
+places into a new frame. An image placed into an existing frame keeps
+that frame's own formatting.
 
 Or with the Type tool, the way a user would:
 
