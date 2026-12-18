@@ -81,6 +81,14 @@ impl Table {
         self.columns.iter().map(|c| c.width).sum()
     }
 
+    /// The column widths drawn in a text column `measure` wide: as set, or with
+    /// [`TableOptions::fit_to_frame`](super::TableOptions) scaled in proportion to fill it.
+    pub fn drawn_widths(&self, measure: f64) -> Vec<f64> {
+        let scale = measure / self.width();
+        let scale = if self.options.fit_to_frame && scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        self.columns.iter().map(|c| c.width * scale).collect()
+    }
+
     fn idx(&self, r: usize, c: usize) -> Option<usize> {
         (r < self.nrows() && c < self.ncols()).then(|| r * self.ncols() + c)
     }

@@ -25,6 +25,10 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
         Some(b) => Some(StrokeEdit::parse(&s.doc()?.doc, b, "table.options")?),
         None => None,
     };
+    let fit = match p.get("fitToFrame") {
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad("table.options", "fitToFrame must be true or false"))?),
+        None => None,
+    };
     let p = p.clone();
     edit_table(s, &g, "table.options", |t| {
         let o = &mut t.options;
@@ -49,6 +53,7 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(v) = p.get("altCols") {
             o.alt_cols = parse_alt(v);
         }
+        o.fit_to_frame = fit.unwrap_or(o.fit_to_frame);
         // At most 100 of each, as in `table.insert`: the rows the table lacks are added below.
         let h = p.get("headerRows").and_then(Value::as_u64).map(|v| v.min(100) as usize);
         let f = p.get("footerRows").and_then(Value::as_u64).map(|v| v.min(100) as usize);

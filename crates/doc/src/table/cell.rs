@@ -370,6 +370,10 @@ pub struct TableOptions {
     pub row_strokes: Option<AltStrokes>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub column_strokes: Option<AltStrokes>,
+    /// Fit to Frame Width (DesignCraft only; IDML has no equivalent): the columns are drawn scaled in proportion to
+    /// fill the text column, wider or narrower, so the table follows its frame. The widths set are the proportions.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fit_to_frame: bool,
 }
 
 fn no_borders(borders: &[Option<CellStroke>; 4]) -> bool {
@@ -396,6 +400,7 @@ impl Default for TableOptions {
             alt_cols: None,
             row_strokes: None,
             column_strokes: None,
+            fit_to_frame: false,
         }
     }
 }
