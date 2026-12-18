@@ -1035,7 +1035,16 @@ fn compose_with_db(doc: &Document, story: &Story, frames: &[FrameSpec], opts: &C
             let at_top = cur.last_baseline.is_none();
             let start_at = (cur.fi, cur.col);
             let anchor = prange.start + story.text[prange.clone()].find(story::TABLE_ANCHOR).unwrap_or(0);
-            if !table::place_table(doc, t, anchor, pi, &pp, frames, &cols, &mut cur, &mut out, opts) {
+            // No column holds the chain with the whole table: the chain stays, and the table splits
+            // from where it starts, as other tables do, instead of leaving the chain behind.
+            let head = chain_head(&info, pi, start_at);
+            let split_here = head < pi && force_to.get(head).copied().flatten() == Some(ForceTo::Stay);
+            let placed = if split_here {
+                table::place_table(doc, t, anchor, pi, &ParaProps { keep_all_lines: false, ..pp.clone() }, frames, &cols, &mut cur, &mut out, opts)
+            } else {
+                table::place_table(doc, t, anchor, pi, &pp, frames, &cols, &mut cur, &mut out, opts)
+            };
+            if !placed {
                 // A chain replayed ahead of its table that left the table no room: give the
                 // replay up, so the chain stays where it was and the table is set from there.
                 let j = chain_head(&info, pi, start_at);

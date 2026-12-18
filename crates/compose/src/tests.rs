@@ -7934,9 +7934,9 @@ fn a_kept_heading_stays_when_no_column_holds_it_with_the_whole_table() {
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     assert!(!cs.is_overset(), "the table is set");
     assert_eq!(frames_of_para(&cs, i - 1), vec![ids[0]], "the heading is not walked on to the last frame");
+    assert_eq!(frames_of_table(&cs)[0], ids[0], "the table splits from under the heading");
     let tables: Vec<_> = cs.frames.iter().flat_map(|f| &f.tables).collect();
-    assert!(tables.iter().all(|t| t.first && t.last), "the table is set whole");
-    assert_eq!(frames_of_table(&cs), vec![ids[1]]);
+    assert!(tables.first().is_some_and(|t| t.first && !t.last) && tables.last().is_some_and(|t| t.last && !t.first));
 }
 
 #[test]
