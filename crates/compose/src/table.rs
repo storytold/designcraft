@@ -187,13 +187,18 @@ pub(crate) fn place_table(
     let k = if natural > avail && natural > 0.0 { avail / natural } else { 1.0 };
     let widths: Vec<f64> = table.columns.iter().map(|c| c.width * k).collect();
     let total_w: f64 = widths.iter().sum();
-    let x_off = pp.left_indent
-        + match pp.align {
-            Align::Center | Align::CenterJustified => (avail - total_w) / 2.0,
-            Align::Right | Align::RightJustified => avail - total_w,
-            _ => 0.0,
-        }
-        .max(0.0);
+    // Where the table starts in a column: indented, and centred or right-aligned in the measure.
+    let x_offset = |col: Rect| {
+        let avail = (col.width() - pp.left_indent - pp.right_indent).max(1.0);
+        pp.left_indent
+            + match pp.align {
+                Align::Center | Align::CenterJustified => (avail - total_w) / 2.0,
+                Align::Right | Align::RightJustified => avail - total_w,
+                _ => 0.0,
+            }
+            .max(0.0)
+    };
+    let mut x_off = x_offset(col);
     let mut colx = vec![0.0; widths.len() + 1];
     for (i, w) in widths.iter().enumerate() {
         colx[i + 1] = colx[i] + w;
@@ -201,21 +206,26 @@ pub(crate) fn place_table(
     let (nr, nc) = (table.nrows(), table.ncols());
     let owners = table.owners();
     let is_owner = |r: usize, c: usize| owners[r * nc + c] == (r, c);
-    let side = (frames[cur.fi].left_page, frames[cur.fi].right_page);
-    // Compose every owner cell.
-    let mut layouts: Vec<Option<CellLayout>> = Vec::with_capacity(nr * nc);
-    for r in 0..nr {
-        for c in 0..nc {
-            if !is_owner(r, c) {
-                layouts.push(None);
-                continue;
+    let side_of = |fi: usize| (frames[fi].left_page, frames[fi].right_page);
+    let side = side_of(cur.fi);
+    // Compose every owner cell, for the page side of the frame it is set on.
+    let compose_cells = |side: (bool, bool)| -> Vec<Option<CellLayout>> {
+        let mut layouts: Vec<Option<CellLayout>> = Vec::with_capacity(nr * nc);
+        for r in 0..nr {
+            for c in 0..nc {
+                if !is_owner(r, c) {
+                    layouts.push(None);
+                    continue;
+                }
+                let cell = &table.cells[r * nc + c];
+                let cs = (cell.col_span.max(1) as usize).min(nc - c);
+                let w = colx[c + cs] - colx[c] - cell.insets[1] - cell.insets[3];
+                layouts.push(Some(compose_cell(doc, cell, w, opts, side)));
             }
-            let cell = &table.cells[r * nc + c];
-            let cs = (cell.col_span.max(1) as usize).min(nc - c);
-            let w = colx[c + cs] - colx[c] - cell.insets[1] - cell.insets[3];
-            layouts.push(Some(compose_cell(doc, cell, w, opts, side)));
         }
-    }
+        layouts
+    };
+    let mut layouts = compose_cells(side);
     // Row heights.
     let need = |r: usize, c: usize| -> f64 {
         let cell = &table.cells[r * nc + c];
@@ -302,6 +312,11 @@ pub(crate) fn place_table(
             Some(c) => {
                 col = c;
                 y = c.y0;
+                // The table sits in this column: its offset and its cells' page side are this one's.
+                x_off = x_offset(c);
+                if side_of(cur.fi) != side {
+                    layouts = compose_cells(side_of(cur.fi));
+                }
             }
             None => *cur = here,
         }

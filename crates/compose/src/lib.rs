@@ -894,7 +894,7 @@ fn compose_with_db(doc: &Document, story: &Story, frames: &[FrameSpec], opts: &C
     let mut info: Vec<ParaInfo> = Vec::with_capacity(np);
     let mut force_col = vec![false; np];
     // Where a forced paragraph must start, when a kept table it leads moved further than one column.
-    let mut force_to: Vec<Option<(usize, usize)>> = vec![None; np];
+    let mut force_to: Vec<Option<ForceTo>> = vec![None; np];
     let mut line_cap: Vec<Option<usize>> = vec![None; np];
     // Hyphenate Across Column off: the hyphenation points (story bytes) a paragraph is re-laid
     // without, because a line ending at one of them ended a column or frame. Each re-lay leaves
@@ -1018,6 +1018,15 @@ fn compose_with_db(doc: &Document, story: &Story, frames: &[FrameSpec], opts: &C
         });
         if let Some(t) = story.para_table(pi) {
             let start = after_break.unwrap_or(pp.start_paragraph);
+            // A table that leads a Keep with Next chain starts where the chain is forced to.
+            if force_col[pi] {
+                cur.next_column(&cols);
+            }
+            if let Some(ForceTo::Column(dest)) = force_to.get(pi).copied().flatten() {
+                while cur.fi < frames.len() && (cur.fi, cur.col) < dest {
+                    cur.next_column(&cols);
+                }
+            }
             if cur.last_baseline.is_some() {
                 cur.start(start, &cols, frames, doc);
             } else {
@@ -1027,6 +1036,33 @@ fn compose_with_db(doc: &Document, story: &Story, frames: &[FrameSpec], opts: &C
             let start_at = (cur.fi, cur.col);
             let anchor = prange.start + story.text[prange.clone()].find(story::TABLE_ANCHOR).unwrap_or(0);
             if !table::place_table(doc, t, anchor, pi, &pp, frames, &cols, &mut cur, &mut out, opts) {
+                // A chain replayed ahead of its table that left the table no room: give the
+                // replay up, so the chain stays where it was and the table is set from there.
+                let j = chain_head(&info, pi, start_at);
+                if pp.keep_all_lines
+                    && j < pi
+                    && matches!(force_to.get(j).copied().flatten(), Some(ForceTo::Column(_)))
+                    && restores < (4 * np + 64) * (balance_runs + 1)
+                {
+                    restores += 1;
+                    force_col[j] = false;
+                    rewind(
+                        j,
+                        &snaps,
+                        &note_snaps,
+                        &mut notes,
+                        &mut out,
+                        &mut cur,
+                        &mut list_counter,
+                        &mut force_col,
+                        &mut line_cap,
+                        &mut no_hyph,
+                        &mut force_to,
+                    );
+                    force_to[j] = Some(ForceTo::Stay);
+                    pi = j;
+                    continue 'paras;
+                }
                 if let Some(j) = trial_failed(&mut trial, &mut limits, balance_runs < balance_budget) {
                     balance_runs += 1;
                     rewind(
@@ -1050,17 +1086,46 @@ fn compose_with_db(doc: &Document, story: &Story, frames: &[FrameSpec], opts: &C
             }
             // Table anchors must honour the preceding keep-with-next chain too.
             if (cur.fi, cur.col) != start_at && pp.keep_all_lines {
-                let mut j = pi;
-                while j > 0 && info.get(j - 1).is_some_and(|p| p.keep_with_next > 0 && p.end == start_at) {
-                    j -= 1;
-                }
+                let j = chain_head(&info, pi, start_at);
                 let dest = (cur.fi, cur.col);
-                // Once replayed at the table's column, the chain goes on again when the table, set
-                // below it, moved on whole to a later column: the column held the table alone.
                 let whole = out.frames.get(cur.fi).and_then(|f| f.tables.last()).is_some_and(|t| t.first && t.last);
-                let again = whole && force_to.get(j).copied().flatten().is_some_and(|d| dest > d);
-                let first = info.get(j).is_some_and(|p| !p.at_top) && !force_col.get(j).copied().unwrap_or(true);
-                if j < pi && (first || again) && restores < 4 * np + 64 {
+                let state = force_to.get(j).copied().flatten();
+                // The chain is replayed at the table's column when the table moved there whole, and
+                // again when, set below the replayed chain, it moved on whole to a later column:
+                // the column held the table alone. A chain that spans columns stays above a table
+                // that is still in its frame.
+                let replay = whole
+                    && !(span_paras.get(j).copied().unwrap_or(false) && dest.0 == start_at.0)
+                    && match state {
+                        None => !force_col.get(j).copied().unwrap_or(true),
+                        Some(ForceTo::Column(d)) => dest > d,
+                        Some(ForceTo::Stay) => false,
+                    };
+                // A replayed chain whose table no longer fits whole beside it: no column holds
+                // both, so the chain goes back where it was.
+                let give_up = !whole && matches!(state, Some(ForceTo::Column(_)));
+                let budget = restores < (4 * np + 64) * (balance_runs + 1);
+                if j < pi && give_up && budget {
+                    restores += 1;
+                    force_col[j] = false;
+                    rewind(
+                        j,
+                        &snaps,
+                        &note_snaps,
+                        &mut notes,
+                        &mut out,
+                        &mut cur,
+                        &mut list_counter,
+                        &mut force_col,
+                        &mut line_cap,
+                        &mut no_hyph,
+                        &mut force_to,
+                    );
+                    force_to[j] = Some(ForceTo::Stay);
+                    pi = j;
+                    continue 'paras;
+                }
+                if j < pi && replay && budget {
                     restores += 1;
                     force_col[j] = true;
                     rewind(
@@ -1077,7 +1142,7 @@ fn compose_with_db(doc: &Document, story: &Story, frames: &[FrameSpec], opts: &C
                         &mut force_to,
                     );
                     // Replay the chain where the table went, not just one column on.
-                    force_to[j] = Some(dest);
+                    force_to[j] = Some(ForceTo::Column(dest));
                     pi = j;
                     continue 'paras;
                 }
@@ -1088,7 +1153,7 @@ fn compose_with_db(doc: &Document, story: &Story, frames: &[FrameSpec], opts: &C
                 end: (cur.fi, cur.col),
                 lines: 1,
                 lines_in_end_col: 1,
-                keep_with_next: 0,
+                keep_with_next: pp.keep_with_next,
                 keep_together: false,
                 keep_all: false,
                 keep_first: 1,
@@ -1420,8 +1485,9 @@ fn compose_with_db(doc: &Document, story: &Story, frames: &[FrameSpec], opts: &C
         if force_col[pi] {
             next_column(&mut cur);
         }
-        if let Some(dest) = force_to.get(pi).copied().flatten() {
-            while cur.fi < frames.len() && (cur.fi, cur.col) < dest {
+        if let Some(ForceTo::Column(dest)) = force_to.get(pi).copied().flatten() {
+            // A paragraph that spans columns goes on frame by frame, and stops in the frame.
+            while cur.fi < frames.len() && if spanning { cur.fi < dest.0 } else { (cur.fi, cur.col) < dest } {
                 next_column(&mut cur);
             }
         }
@@ -2530,7 +2596,7 @@ fn rewind(
     force_col: &mut [bool],
     line_cap: &mut [Option<usize>],
     no_hyph: &mut [Vec<usize>],
-    force_to: &mut [Option<(usize, usize)>],
+    force_to: &mut [Option<ForceTo>],
 ) {
     force_col.iter_mut().skip(j + 1).for_each(|f| *f = false);
     force_to.iter_mut().skip(j + 1).for_each(|f| *f = None);
@@ -2586,6 +2652,24 @@ struct ParaInfo {
     keep_all: bool,
     keep_first: usize,
     keep_last: usize,
+}
+
+/// What a kept table decided for the Keep with Next chain that leads to it, by the chain's head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ForceTo {
+    /// Start the chain at this (frame, column): the table follows it whole.
+    Column((usize, usize)),
+    /// The chain was tried there and no column holds it with the whole table: leave it where it is.
+    Stay,
+}
+
+/// The first paragraph of the Keep with Next chain that ends in column `at` and leads to `pi`.
+fn chain_head(info: &[ParaInfo], pi: usize, at: (usize, usize)) -> usize {
+    let mut j = pi;
+    while j > 0 && info.get(j - 1).is_some_and(|p| p.keep_with_next > 0 && p.end == at) {
+        j -= 1;
+    }
+    j
 }
 
 /// The paragraph being placed when a line doesn't fit its column.
