@@ -1022,7 +1022,7 @@ fn ordinary_close_and_quit_require_a_new_request_after_print_finishes() {
     let mut app = app_for_print_tests();
     app.run("frame.create", json!({"rect": [0, 0, 20, 20]})).unwrap();
     dialogs::open_print(&mut app);
-    assert_eq!(dialogs::confirm(&mut app).unwrap()["pending"], true);
+    assert_eq!(dialogs::confirm_from_window(&mut app).unwrap()["pending"], true);
     assert!(held.wait_until_held() && !held.ran_here());
 
     let close = quit_frame(&mut app, &ctx, true);
@@ -1051,7 +1051,7 @@ fn forced_control_quit_keeps_its_existing_behavior_during_print() {
     let ctx = crate::test_window::context();
     let mut app = app_for_print_tests();
     dialogs::open_print(&mut app);
-    dialogs::confirm(&mut app).unwrap();
+    dialogs::confirm_from_window(&mut app).unwrap();
     assert!(held.wait_until_held());
     let (req, _) = control::ControlRequest::new("app.quit", json!({}));
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.handle_control(ui.ctx(), &req));

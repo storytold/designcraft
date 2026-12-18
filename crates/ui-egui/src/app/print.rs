@@ -16,8 +16,6 @@ pub(crate) struct Watch {
     /// The Print dialog's settings, kept so a refused print reopens it with the spooler's reason.
     /// A retry is only offered for this document and only if nothing was accepted.
     pub(crate) dialog: Option<dialogs::Dialog>,
-    /// A refusal may reopen the draft only over the document it was submitted for.
-    document: Option<u64>,
     /// The engine's private dialog job id.
     pub(crate) id: u64,
 }
@@ -37,17 +35,18 @@ impl DesignApp {
     /// Watch the submission the Print dialog started, so its outcome is reported
     /// where the person can see it. `dialog` is the Print dialog it was accepted from, which a
     /// refusal reopens. `false` when the answer names no job to watch.
-    pub(crate) fn watch_print(&mut self, answer: &Value, dialog: Option<dialogs::Dialog>) -> bool {
+    pub(crate) fn watch_print(&mut self, answer: &Value, mut dialog: Option<dialogs::Dialog>) -> bool {
         let Some(id) = answer["id"].as_u64().filter(|_| answer["pending"].as_bool() == Some(true)) else { return false };
-        let document = self.session.active().map(|d| d.uid);
+        if let Some(d) = dialog.as_mut() {
+            d.document = self.session.active().map(|st| (st.uid, st.identity_epoch));
+        }
         match self.printing.as_mut() {
             Some(watch) if watch.id == id => {
                 if dialog.is_some() {
                     watch.dialog = dialog;
-                    watch.document = document;
                 }
             }
-            _ => self.printing = Some(Watch { dialog, document, id }),
+            _ => self.printing = Some(Watch { dialog, id }),
         }
         true
     }
@@ -96,9 +95,9 @@ impl DesignApp {
         }
         let Some(watch) = self.printing.take() else { return Progress::Idle };
         if let Some(error) = progress["error"].as_str() {
-            let active = self.session.active().map(|d| d.uid);
-            let can_retry = progress["sent"].as_u64() == Some(0) && watch.document == active;
-            self.report_print_refusal(if can_retry { watch.dialog } else { None }, error);
+            let active = self.session.active().map(|d| (d.uid, d.identity_epoch));
+            let retry = watch.dialog.filter(|d| progress["sent"].as_u64() == Some(0) && active.is_some() && d.document == active);
+            self.report_print_refusal(retry, error);
             return Progress::Shown;
         }
         // A page count only from an answer that has one and whose jobs were sent: a count the answer
@@ -116,8 +115,7 @@ impl DesignApp {
     }
 
     /// Say why the print was refused: in the Print dialog that asked for it, with its settings as
-    /// they were, or — when another dialog is up, or the print came from the control channel — in
-    /// the status bar beside it.
+    /// they were, or in the status bar if another dialog is up or the document is no longer active.
     fn report_print_refusal(&mut self, dialog: Option<dialogs::Dialog>, error: &str) {
         match dialog {
             Some(mut d) if self.ui.dialog.is_none() => {
@@ -138,7 +136,7 @@ mod tests {
     fn watching(id: u64) -> DesignApp {
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
         app.ui.language = "en".to_owned();
-        app.printing = Some(Watch { dialog: None, document: None, id });
+        app.printing = Some(Watch { dialog: None, id });
         app
     }
 
@@ -178,14 +176,15 @@ mod tests {
     #[test]
     fn a_refused_print_reopens_the_print_dialog_with_the_spoolers_reason() {
         let mut app = watching(7);
-        app.printing = Some(Watch { dialog: Some(dialogs::Dialog::new("print", json!({"copies": "2"}))), document: None, id: 7 });
+        app.run("file.new", json!({})).unwrap();
+        assert!(app.watch_print(&json!({"id": 7, "pending": true}), Some(dialogs::Dialog::new("print", json!({"copies": "2"})))));
         let progress = json!({"id": 7, "pending": false, "sent": 0, "total": 1, "pages": 1, "printer": "Office", "error": "printer offline"});
         assert_eq!(app.take_print_progress(7, Ok(progress.clone())), Progress::Shown, "the reopened dialog must be painted");
         let d = app.ui.dialog.as_ref().expect("the Print dialog reopens with the reason");
         assert_eq!(d.id, "print");
         assert_eq!(d.s("status"), "printer offline");
         assert_eq!(d.s("copies"), "2", "the dialog keeps what the person chose");
-        // With no dialog to reopen (a print the control channel started) the reason goes beside it.
+        // With no saved dialog to reopen the reason goes to the status bar.
         let mut app = watching(7);
         app.take_print_progress(7, Ok(progress));
         assert!(app.ui.dialog.is_none());
@@ -194,14 +193,51 @@ mod tests {
 
     #[test]
     fn a_partial_or_old_document_print_does_not_reopen_the_retry_dialog() {
-        for (sent, document) in [(1, None), (0, Some(99))] {
+        for (sent, switch_document) in [(1, false), (0, true)] {
             let mut app = watching(7);
-            app.printing = Some(Watch { dialog: Some(dialogs::Dialog::new("print", json!({"copies": "2"}))), document, id: 7 });
+            app.run("file.new", json!({})).unwrap();
+            assert!(app.watch_print(&json!({"id": 7, "pending": true}), Some(dialogs::Dialog::new("print", json!({"copies": "2"})))));
+            if switch_document {
+                app.run("file.new", json!({})).unwrap();
+            }
             let progress = json!({"id": 7, "pending": false, "sent": sent, "total": 2, "error": "printer offline"});
             assert_eq!(app.take_print_progress(7, Ok(progress)), Progress::Shown);
             assert!(app.ui.dialog.is_none());
             assert_eq!(app.ui.status, "Print: printer offline");
         }
+    }
+
+    #[test]
+    fn print_retry_refuses_a_switch_after_reopening_and_can_retry_on_the_original_document() {
+        let _serial = designcraft_engine::cmd::print_testing::serialize();
+        let mut app = watching(7);
+        app.run("file.new", json!({"pages": 1})).unwrap();
+        app.run("file.new", json!({"pages": 2})).unwrap();
+        app.run("file.activate", json!({"index": 0})).unwrap();
+        let draft = dialogs::Dialog::new("print", json!({"printer": "Office", "copies": 2}));
+        assert!(app.watch_print(&json!({"id": 7, "pending": true}), Some(draft)));
+        assert_eq!(
+            app.take_print_progress(7, Ok(json!({"id": 7, "pending": false, "sent": 0, "total": 1, "error": "printer offline"}))),
+            Progress::Shown
+        );
+        assert_eq!(app.ui.dialog.as_ref().unwrap().s("status"), "printer offline");
+        // Switching via control is possible even with the modal up. Do not send the other
+        // document to Office or consume the saved settings while it is active.
+        app.run("file.activate", json!({"index": 1})).unwrap();
+        let held = designcraft_engine::cmd::print_testing::hold_next_print();
+        let error = dialogs::confirm_from_window(&mut app).unwrap_err();
+        assert!(error.contains("no longer active"), "{error}");
+        assert!(app.printing.is_none());
+        assert_eq!(app.ui.dialog.as_ref().unwrap().s("printer"), "Office");
+        app.run("file.activate", json!({"index": 0})).unwrap();
+        let retry = dialogs::confirm_from_window(&mut app).unwrap();
+        assert_eq!(retry["pending"], true);
+        assert_eq!(retry["pages"], 1, "submit the original document, not the two-page other document");
+        assert_eq!(retry["printer"], "Office");
+        assert_eq!(retry["copies"], 2);
+        assert!(held.wait_until_held() && !held.ran_here());
+        held.release();
+        assert!(app.session.wait_for_print(Duration::from_secs(10)));
     }
 
     /// A poll that cannot be answered is reported and repainted, instead of leaving the dialog's
