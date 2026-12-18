@@ -1608,6 +1608,46 @@ fn gap_tool_drag_moves_the_gap() {
     assert_eq!(s.doc().unwrap().history.undo.len(), 2, "create + one gap move");
 }
 
+#[test]
+fn gap_tool_drag_moves_entire_column_and_shift_moves_adjacent_pair() {
+    use designcraft_tools::{Mods, Overlay, PointerEvent, PointerKind};
+    let mut s = session();
+    let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [220, 100, 320, 200]})).unwrap()["id"].as_u64().unwrap();
+    let c = s.execute("frame.create", &json!({"rect": [100, 220, 200, 320]})).unwrap()["id"].as_u64().unwrap();
+    let d = s.execute("frame.create", &json!({"rect": [220, 220, 320, 320]})).unwrap()["id"].as_u64().unwrap();
+    let bb = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().bounds();
+    let layout = s.layout();
+    let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+    let v = ViewInfo::at_zoom(1.0);
+    s.set_tool("gap");
+
+    // Plain drag between A and B moves the entire column (all 4 frames) and shifts the highlight live.
+    let p0 = at(210.0, 150.0);
+    let p1 = at(235.0, 150.0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+    let moved_gap = s
+        .overlays(v)
+        .into_iter()
+        .find_map(|o| if let Overlay::GapArea { rect, vertical: true } = o { Some(rect) } else { None })
+        .expect("live gap highlight during drag");
+    let expected_x0 = at(225.0, 100.0).x;
+    assert!((moved_gap.x0 - expected_x0).abs() < 1e-6, "highlight should follow the moved gap: {moved_gap:?}");
+    s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y), v).unwrap();
+    assert_eq!((bb(&s, a).x1, bb(&s, b).x0, bb(&s, c).x1, bb(&s, d).x0), (225.0, 245.0, 225.0, 245.0));
+
+    // Shift-drag moves only the directly adjacent pair (A and B), leaving C and D unchanged.
+    let shift = Mods { shift: true, ..Default::default() };
+    let q0 = at(235.0, 150.0);
+    let q1 = at(220.0, 150.0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, q0.x, q0.y).with_mods(shift), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, q1.x, q1.y).with_mods(shift), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, q1.x, q1.y).with_mods(shift), v).unwrap();
+    assert_eq!((bb(&s, a).x1, bb(&s, b).x0), (210.0, 230.0));
+    assert_eq!((bb(&s, c).x1, bb(&s, d).x0), (225.0, 245.0), "lower row stays put under Shift");
+}
+
 /// Parameters reach commands from the control channel, MCP and scripts as any JSON value.
 /// Commands that add a key to their parameters (`q["fixedLayout"] = …`) panicked on an array.
 #[test]

@@ -873,7 +873,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Move Gap",
             [],
             None,
-            "{at: [x, y] (spread), delta?: pt | dx? | dy?: a drag (the part along the gap's axis counts), spread?} — Gap tool: the gap at `at` between objects (or an object and the page edge) moves by `delta`; the objects on both sides resize → {axis, changed}",
+            "{at: [x, y] (spread), delta?: pt | dx? | dy?: a drag (the part along the gap's axis counts), adjacentOnly?: bool (Shift: resize only the items directly beside `at` instead of the full unobstructed row or column), spread?} — Gap tool: the gap at `at` between objects (or an object and the page edge) moves by `delta`; all aligned objects on both sides of the unobstructed gap resize → {axis, changed}",
             has_doc,
             gap_move
         ),
@@ -3758,14 +3758,19 @@ fn gap_move(s: &mut Session, p: &Value) -> Result<Value> {
         .get("at")
         .and_then(Value::as_array)
         .and_then(|a| Some(Point::new(a.first()?.as_f64()?, a.get(1)?.as_f64()?)))
+        .filter(|pt| pt.x.is_finite() && pt.y.is_finite())
         .ok_or_else(|| bad(ID, "missing at"))?;
     let sr = spread_param(p, ID)?;
-    let gap = s.doc()?.doc.find_gap(sr, at).ok_or_else(|| bad(ID, "no gap there"))?;
+    let adjacent_only = p.get("adjacentOnly").and_then(Value::as_bool).unwrap_or(false);
+    let gap = s.doc()?.doc.find_gap_in(sr, at, adjacent_only).ok_or_else(|| bad(ID, "no gap there"))?;
     // `delta` along the gap's axis, or a drag (dx, dy) of which the axis part counts.
     let delta = p
         .get("delta")
         .and_then(Value::as_f64)
         .unwrap_or_else(|| p.get(if gap.vertical { "dx" } else { "dy" }).and_then(Value::as_f64).unwrap_or(0.0));
+    if !delta.is_finite() {
+        return Err(bad(ID, "invalid delta"));
+    }
     s.edit(|d, _| {
         let mut n = 0;
         for (ids, is_before) in [(&gap.before, true), (&gap.after, false)] {
@@ -6913,6 +6918,33 @@ mod gap_tests {
         assert_eq!((bb(&s, a).x1, bb(&s, b).x0), (230.0, 250.0), "the gap moved, its width kept");
         assert_eq!(bb(&s, b).x1, 320.0);
         assert!(s.execute("gap.move", &json!({"at": [150, 200], "delta": 5})).is_err(), "inside an object");
+    }
+
+    #[test]
+    fn moving_a_gap_resizes_entire_column_or_row_unless_adjacent_only() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [220, 100, 320, 200]})).unwrap()["id"].as_u64().unwrap();
+        let c = s.execute("frame.create", &json!({"rect": [100, 220, 200, 320]})).unwrap()["id"].as_u64().unwrap();
+        let d = s.execute("frame.create", &json!({"rect": [220, 220, 320, 320]})).unwrap()["id"].as_u64().unwrap();
+        let bb = |s: &Session, id: u64| s.doc().unwrap().doc.item(ItemId(id)).unwrap().bounds();
+
+        // Default moves the entire column gap across both rows.
+        let r = s.execute("gap.move", &json!({"at": [210, 150], "delta": 20})).unwrap();
+        assert_eq!((r["axis"].as_str(), r["changed"].as_u64()), (Some("x"), Some(4)));
+        assert_eq!((bb(&s, a).x1, bb(&s, b).x0, bb(&s, c).x1, bb(&s, d).x0), (220.0, 240.0, 220.0, 240.0));
+
+        // Horizontal gap moves the entire row across both columns.
+        let r = s.execute("gap.move", &json!({"at": [150, 210], "delta": -15})).unwrap();
+        assert_eq!((r["axis"].as_str(), r["changed"].as_u64()), (Some("y"), Some(4)));
+        assert_eq!((bb(&s, a).y1, bb(&s, b).y1, bb(&s, c).y0, bb(&s, d).y0), (185.0, 185.0, 205.0, 205.0));
+
+        // adjacentOnly restricts the move to the single pair beside `at`.
+        let r = s.execute("gap.move", &json!({"at": [230, 150], "delta": -10, "adjacentOnly": true})).unwrap();
+        assert_eq!(r["changed"].as_u64(), Some(2));
+        assert_eq!((bb(&s, a).x1, bb(&s, b).x0), (210.0, 230.0));
+        assert_eq!((bb(&s, c).x1, bb(&s, d).x0), (220.0, 240.0), "second row untouched");
     }
 }
 

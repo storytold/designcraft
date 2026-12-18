@@ -412,7 +412,8 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         }
         draw_link_badges(app, ui.ctx(), &painter, &doc, &layout, &xf);
     }
-    draw_tool_overlays(app, &painter, &xf);
+    let on_canvas = resp.hover_pos().is_some_and(|p| screen.contains(p) && !elsewhere);
+    draw_tool_overlays(app, &painter, &xf, on_canvas);
     ime_canvas_pass(app, ui.ctx(), &xf);
     if rulers {
         draw_rulers(app, ui, full, rect, &xf, &doc, &layout, &t);
