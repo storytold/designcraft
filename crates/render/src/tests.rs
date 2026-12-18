@@ -1183,11 +1183,14 @@ fn spread_clips_isolate_each_spread_and_allow_enlarged_pasteboards() {
     // Inside spread 0's bottom pasteboard: cyan box is visible.
     let inside = img.pixel(200, 840);
     assert!(inside[0] < 80 && inside[2] > 150, "inside spread 0 pasteboard: {inside:?}");
-    // Just below spread 0's pasteboard boundary (in spread 1's pasteboard and on spread 1's page): clipped.
-    assert_eq!(img.pixel(200, 880), [128, 128, 128, 255], "clipped in spread 1 pasteboard");
-    assert_eq!(img.pixel(200, 960), [255, 255, 255, 255], "clipped on spread 1 paper");
+    // Below spread 0's pasteboard boundary (y 864) the box is clipped: at y 880 spread 1's own
+    // pasteboard (its page starts at 936) and at y 960 its page look like the pixels beside them,
+    // where the box never reaches.
+    assert_eq!(img.pixel(200, 880), img.pixel(500, 880), "clipped in spread 1 pasteboard");
+    assert_eq!(img.pixel(200, 960), img.pixel(500, 960), "clipped on spread 1 paper");
 
-    // Enlarged pasteboard reaching > 2500 pt past the page must not be culled by the old 2000 pt margin.
+    // An enlarged pasteboard whose clip ends 2458 pt below the page (792) must not be culled by the old
+    // 2000 pt margin.
     let id_far = designcraft_doc::ItemId(d.alloc());
     let mut far =
         Item::new(id_far, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, 3100.0, 300.0, 3200.0)));

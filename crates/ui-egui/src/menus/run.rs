@@ -967,6 +967,7 @@ fn run_ui_part3(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                 let cur = app.session.active_index().unwrap_or(0);
                 let next = if id == "window.nextDocument" { (cur + 1) % n } else { (cur + n - 1) % n };
                 app.session.set_active(next);
+                crate::canvas::apply_view_shifts(app);
             }
             Ok(json!(app.session.active_index()))
         }
@@ -1455,28 +1456,11 @@ fn set_screen_mode(app: &mut DesignApp, mode: ScreenMode) {
         app.pending_window_commands.push(egui::ViewportCommand::Fullscreen(entering));
     }
     if app.ui.screen_mode != mode {
-        let anchor = app.session.active().and_then(|st| {
-            let layout = st.canvas_layout();
-            let slot = crate::canvas::current_slot(app, &layout).and_then(|i| layout.slots.get(i))?;
-            Some((slot.spread, slot.bounds.origin()))
-        });
-        let refreshed = app.session.active_mut().is_some_and(designcraft_engine::DocState::refresh_pasteboards);
-        if refreshed
-            && let Some((spread, old_pos)) = anchor
-            && let Some(new_pos) = app.session.active().and_then(|st| st.canvas_layout().slot(spread).map(|s| s.bounds.origin()))
-        {
-            let delta = new_pos - old_pos;
-            if (delta.x != 0.0 || delta.y != 0.0) && delta.x.is_finite() && delta.y.is_finite() {
-                if let Some(v) = app.view_mut() {
-                    v.origin += delta;
-                }
-                let active_key = app.view_key();
-                if let Some((pk, pv)) = app.ui.presentation_view.as_mut()
-                    && active_key == Some(*pk)
-                {
-                    pv.origin += delta;
-                }
-            }
+        // A refresh can enlarge an earlier spread and push the later ones down: both panes' views
+        // (and the one Presentation will give back) follow the spread they show.
+        let before = app.session.active_mut().and_then(|st| st.refresh_pasteboards_shifting().map(|old| (st.uid, old)));
+        if let Some((uid, old)) = before {
+            crate::canvas::keep_views_in_place(app, uid, &old);
         }
     }
     app.ui.screen_mode = mode;

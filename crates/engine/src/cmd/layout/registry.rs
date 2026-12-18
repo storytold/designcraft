@@ -378,8 +378,11 @@ pub fn specs() -> Vec<CommandSpec> {
                     ok()
                 })?;
                 let st = s.doc_mut()?;
-                if st.doc.parents.is_empty() {
+                if st.doc.parents.is_empty() && st.editing_parents {
+                    // Back on the document's pages: the local overrides kept as items there may
+                    // reach past a page's stored pasteboard, as on any other view switch.
                     st.editing_parents = false;
+                    st.refresh_pasteboards();
                 }
                 ok()
             }

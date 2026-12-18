@@ -56,8 +56,6 @@ const EXPAND_PAD: f64 = 18.0;
 /// margin, so large objects can be partly hidden while remaining selectable.
 pub const MIN_PASTEBOARD_OVERLAP: f64 = 12.0;
 
-const MAX_GROUP_DEPTH: usize = 64;
-
 fn finite_rect(r: Rect) -> Option<Rect> {
     (r.x0.is_finite() && r.y0.is_finite() && r.x1.is_finite() && r.y1.is_finite()).then_some(r)
 }
@@ -81,13 +79,15 @@ pub fn item_visible_bounds(it: &designcraft_doc::Item) -> Option<Rect> {
     if !it.is_group() {
         return finite_rect(it.visible_bounds()).or_else(|| finite_rect(it.bounds()));
     }
-    let mut stack: Vec<(&designcraft_doc::Item, Affine, usize)> = vec![(it, Affine::IDENTITY, 0)];
+    // An explicit stack, so a deep group tree neither exhausts the call stack nor loses its deeper
+    // members' bounds.
+    let mut stack: Vec<(&designcraft_doc::Item, Affine)> = vec![(it, Affine::IDENTITY)];
     let mut out: Option<Rect> = None;
-    while let Some((cur, parent, depth)) = stack.pop() {
+    while let Some((cur, parent)) = stack.pop() {
         let xf = parent * cur.xf;
-        if cur.is_group() && depth < MAX_GROUP_DEPTH {
+        if cur.is_group() {
             for c in cur.children() {
-                stack.push((c.as_ref(), xf, depth + 1));
+                stack.push((c.as_ref(), xf));
             }
         } else if let Some(b) = cur.path.transformed(xf).bounds().and_then(finite_rect) {
             let w = stroke_outset(cur);
@@ -100,7 +100,8 @@ pub fn item_visible_bounds(it: &designcraft_doc::Item) -> Option<Rect> {
     out.or_else(|| finite_rect(it.bounds()))
 }
 
-/// Union of the bounds of every top-level item on `sp`, in spread coordinates.
+/// Union of the visible bounds (`item_visible_bounds`: stroke outsets included, groups' members
+/// walked) of every top-level item on `sp`, in spread coordinates.
 pub fn spread_item_bounds(sp: &Spread) -> Option<Rect> {
     let mut out: Option<Rect> = None;
     for it in &sp.items {
@@ -110,12 +111,6 @@ pub fn spread_item_bounds(sp: &Spread) -> Option<Rect> {
         out = Some(out.map_or(b, |u| u.union(b)));
     }
     out
-}
-
-/// Canvas correction keeping at least `MIN_PASTEBOARD_OVERLAP` (or the object's size if smaller)
-/// inside `pb` on moved axes, so an object dragged into the margin stays selectable.
-pub fn clamp_to_pasteboard(pb: Rect, bounds: Rect, move_x: bool, move_y: bool) -> Vec2 {
-    clamp_group_to_pasteboard(pb, &[bounds], move_x, move_y)
 }
 
 /// Shared canvas correction keeping at least `MIN_PASTEBOARD_OVERLAP` (or each object's size if
@@ -215,10 +210,13 @@ impl CanvasLayout {
                 }
             }
             let side_x = px.max(tb.width()).min(MAX_PASTEBOARD_EXTENT);
-            let mut left = side_x.max((tb.x0 - printed.x0).max(0.0));
-            let mut right = side_x.max((printed.x1 - tb.x1).max(0.0));
-            let mut top = py.max((tb.y0 - printed.y0).max(0.0));
-            let mut bottom = py.max((printed.y1 - tb.y1).max(0.0));
+            // Bleed and slug are capped like the margins: a hostile value must not make the stacked
+            // spreads' coordinates infinite.
+            let outset = |v: f64| if v.is_nan() { 0.0 } else { v.clamp(0.0, MAX_PASTEBOARD_EXTENT) };
+            let mut left = side_x.max(outset(tb.x0 - printed.x0));
+            let mut right = side_x.max(outset(printed.x1 - tb.x1));
+            let mut top = py.max(outset(tb.y0 - printed.y0));
+            let mut bottom = py.max(outset(printed.y1 - tb.y1));
             if let Some(items) = extents.and_then(|e| e.get(&sp.id)).copied().and_then(finite_rect) {
                 let ib = turn.transform_rect_bbox(items);
                 if tb.x0 - ib.x0 > left {
@@ -256,14 +254,22 @@ impl CanvasLayout {
 
     /// The spread whose pasteboard contains `p` (within `tol` on outer edges), and `p` in that
     /// spread's coordinates. Between two spreads, the horizontal divider is strict so clicks on
-    /// one spread never hit a clipped object belonging to its neighbour.
+    /// one spread never hit a clipped object belonging to its neighbour; a point exactly on the
+    /// divider belongs to whichever of the two pasteboards reaches it sideways.
     pub fn spread_containing(&self, p: Point, tol: f64) -> Option<(SpreadRef, Point)> {
         if !(p.x.is_finite() && p.y.is_finite()) {
             return None;
         }
         let tol = if tol.is_finite() { tol.max(0.0) } else { 0.0 };
-        if let Some(s) = self.slots.iter().find(|s| p.y >= s.pasteboard.y0 && p.y <= s.pasteboard.y1) {
-            return (p.x >= s.pasteboard.x0 - tol && p.x <= s.pasteboard.x1 + tol).then(|| (s.spread, s.to_spread(p)));
+        let mut on_a_spread = false;
+        for s in self.slots.iter().filter(|s| p.y >= s.pasteboard.y0 && p.y <= s.pasteboard.y1) {
+            on_a_spread = true;
+            if p.x >= s.pasteboard.x0 - tol && p.x <= s.pasteboard.x1 + tol {
+                return Some((s.spread, s.to_spread(p)));
+            }
+        }
+        if on_a_spread {
+            return None;
         }
         let s = self.slots.iter().min_by(|a, b| dist_y(a.pasteboard, p.y).total_cmp(&dist_y(b.pasteboard, p.y)))?;
         (dist_y(s.pasteboard, p.y) <= tol && p.x >= s.pasteboard.x0 - tol && p.x <= s.pasteboard.x1 + tol).then(|| (s.spread, s.to_spread(p)))
@@ -399,17 +405,62 @@ mod tests {
     }
 
     #[test]
+    fn huge_bleed_and_slug_keep_the_layout_finite() {
+        let mut d = Document::new(&NewDocument { pages: 3, ..Default::default() });
+        d.settings.bleed = [1e308; 4];
+        d.settings.slug = [1e308; 4];
+        let l = CanvasLayout::new(&d, false);
+        for s in &l.slots {
+            assert!(finite_rect(s.pasteboard).is_some() && finite_rect(s.bounds).is_some(), "{s:?}");
+        }
+        assert!(l.slots[1].xf.as_coeffs().iter().all(|c| c.is_finite()));
+    }
+
+    #[test]
+    fn spread_containing_on_the_divider_uses_either_spread_that_reaches_the_point() {
+        let d = Document::new(&NewDocument { pages: 3, ..Default::default() });
+        let mut extents = HashMap::new();
+        // Spread 1 (a facing spread) reaches far to the left, past spread 0's pasteboard.
+        extents.insert(d.spreads[1].id, Rect::new(-3000.0, 0.0, 100.0, 100.0));
+        let l = CanvasLayout::with_extents(&d, false, Some(&extents));
+        let y = l.slots[0].pasteboard.y1;
+        assert_eq!(y, l.slots[1].pasteboard.y0);
+        let x = l.slots[0].pasteboard.x0 - 200.0;
+        assert!(x >= l.slots[1].pasteboard.x0);
+        assert_eq!(l.spread_containing(Point::new(x, y), 0.0).unwrap().0, SpreadRef::Doc(1));
+    }
+
+    #[test]
+    fn group_bounds_include_members_nested_deeper_than_any_cap() {
+        use designcraft_doc::{Content, Item, ItemId, Shape};
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let rect = |d: &mut Document, r: Rect| Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(r));
+        let mut chain = std::sync::Arc::new(rect(&mut d, Rect::new(500.0, 500.0, 510.0, 510.0)));
+        for _ in 0..200 {
+            let mut g = Item::new(ItemId(d.alloc()), lid, Shape::Group, designcraft_geom::PathData::default());
+            g.content = Content::Group { items: vec![chain] };
+            chain = std::sync::Arc::new(g);
+        }
+        let shallow = std::sync::Arc::new(rect(&mut d, Rect::new(0.0, 0.0, 10.0, 10.0)));
+        let mut top = Item::new(ItemId(d.alloc()), lid, Shape::Group, designcraft_geom::PathData::default());
+        top.content = Content::Group { items: vec![shallow, chain] };
+        let b = item_visible_bounds(&top).unwrap();
+        assert!(b.x1 >= 510.0 && b.y1 >= 510.0, "{b:?}");
+    }
+
+    #[test]
     fn clamp_keeps_part_of_large_object_visible_inside_pasteboard() {
         let pb = Rect::new(-612.0, -72.0, 1224.0, 864.0);
         // Large 200x200 box moved completely below the pasteboard: pulled back so 12 pt stay in.
         let off = Rect::new(100.0, 900.0, 300.0, 1100.0);
-        let corr = clamp_to_pasteboard(pb, off, true, true);
+        let corr = clamp_items_to_pasteboards(&[(pb, off)], true, true);
         let clamped = off + corr;
         assert_eq!(clamped.y0, pb.y1 - MIN_PASTEBOARD_OVERLAP);
         assert_eq!(clamped.x0, off.x0);
         // Small 6x6 object stays wholly inside.
         let tiny = Rect::new(-700.0, 100.0, -694.0, 106.0);
-        let clamped_tiny = tiny + clamp_to_pasteboard(pb, tiny, true, true);
+        let clamped_tiny = tiny + clamp_items_to_pasteboards(&[(pb, tiny)], true, true);
         assert_eq!(clamped_tiny.x0, pb.x0);
         assert_eq!(clamped_tiny.x1, pb.x0 + 6.0);
         // Multi-selection: clamping keeps each item selectable (not just their union).

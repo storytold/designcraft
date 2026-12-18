@@ -122,7 +122,7 @@ impl Renderer {
         let px = 1.0 / view.determinant().abs().sqrt().max(1e-12);
         let canvas_visible = view.inverse().transform_rect_bbox(Rect::new(0.0, 0.0, w as f64, h as f64));
         // Canvas bounds of each placed spread: a spread's items are clipped to its own pasteboard
-        // (`opts.spread_clips`), or halfway to its neighbours when no explicit clips are given.
+        // (`opts.spread_clips`), or halfway to its neighbours when it has no explicit clip.
         let placed_bounds: Vec<Option<Rect>> =
             spreads.iter().map(|pl| doc.spread(pl.spread).map(|sp| pl.xf.transform_rect_bbox(sp.bounds()))).collect();
         let frames: Vec<(Frame, SpreadRef, Option<Rect>)> = spreads
@@ -217,8 +217,8 @@ impl Renderer {
 }
 
 /// The canvas band spread `i` may paint in: up to halfway to the spreads stacked above and below
-/// it (the same boundary the canvas uses to pick a spread), across the visible canvas. `None` when
-/// no other spread is stacked above or below.
+/// it, across the visible canvas: the fallback for a spread with no explicit clip (the canvas picks
+/// a spread by its pasteboard). `None` when no other spread is stacked above or below.
 fn spread_band(bounds: &[Option<Rect>], i: usize, visible: Rect) -> Option<Rect> {
     let own = (*bounds.get(i)?)?;
     let (mut top, mut bottom) = (f64::NEG_INFINITY, f64::INFINITY);

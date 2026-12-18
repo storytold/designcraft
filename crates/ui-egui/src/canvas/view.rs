@@ -64,8 +64,11 @@ pub fn show_spread(app: &mut DesignApp, r: SpreadRef) {
 
 /// Index of the slot nearest the view centre.
 pub fn current_slot(app: &DesignApp, layout: &CanvasLayout) -> Option<usize> {
-    let v = app.view()?;
-    let r = app.canvas_rect?;
+    slot_near_centre(app.view()?, app.canvas_rect?, layout)
+}
+
+/// Index of the slot nearest the centre of `view` shown in a canvas of size `r`.
+fn slot_near_centre(v: &View, r: Rect, layout: &CanvasLayout) -> Option<usize> {
     let c = Point::new(v.origin.x + r.width() as f64 / 2.0 / v.zoom, v.origin.y + r.height() as f64 / 2.0 / v.zoom);
     let dist = |pb: DRect| {
         if c.y < pb.y0 {
@@ -86,6 +89,39 @@ pub fn current_slot(app: &DesignApp, layout: &CanvasLayout) -> Option<usize> {
                 .then_with(|| (a.1.bounds.center().y - c.y).abs().total_cmp(&(b.1.bounds.center().y - c.y).abs()))
         })
         .map(|(i, _)| i)
+}
+
+/// Document `uid` has had its pasteboards refreshed, so its spreads may sit elsewhere on the canvas
+/// than in `old` (its layout before): move each pane's view by how far the spread nearest its centre
+/// moved, so it keeps showing the same part of the document.
+pub fn keep_views_in_place(app: &mut DesignApp, uid: u64, old: &CanvasLayout) {
+    let Some(new) = app.session.documents().iter().find(|d| d.uid == uid).map(|d| d.canvas_layout()) else { return };
+    for pane in 0..2u8 {
+        let key = if pane == 1 { uid ^ (1 << 63) } else { uid };
+        let rect = if app.pane == pane { app.canvas_rect } else { app.other_pane.as_ref().and_then(|o| o.1) };
+        let Some((view, rect)) = app.views.get(&key).zip(rect) else { continue };
+        let Some(before) = slot_near_centre(view, rect, old).and_then(|i| old.slots.get(i)) else { continue };
+        let Some(after) = new.slot(before.spread) else { continue };
+        let delta = after.bounds.origin() - before.bounds.origin();
+        if delta.x == 0.0 && delta.y == 0.0 || !delta.x.is_finite() || !delta.y.is_finite() {
+            continue;
+        }
+        if let Some(v) = app.views.get_mut(&key) {
+            v.origin += delta;
+        }
+        if let Some((pk, pv)) = app.ui.presentation_view.as_mut()
+            && *pk == key
+        {
+            pv.origin += delta;
+        }
+    }
+}
+
+/// Keep the views of documents the engine refreshed pasteboards of (a switch or a close) in place.
+pub fn apply_view_shifts(app: &mut DesignApp) {
+    for (uid, old) in std::mem::take(&mut app.session.view_shifts) {
+        keep_views_in_place(app, uid, &old);
+    }
 }
 
 /// The spread under the view centre (a parent spread while parents are edited).

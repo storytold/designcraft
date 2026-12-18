@@ -67,9 +67,9 @@ use tool_overlays::draw_tool_overlays;
 pub(crate) use view::page_in_view;
 use view::present_fit;
 pub use view::{
-    PageBox, apply_view_request, can_go_through_history, current_page, current_parent_page, current_slot, current_spread, current_spread_page,
-    drop_point, fit, go_through_history, go_to_page, go_to_spread_rect, page_box, page_box_go, page_target, set_zoom, show_spread, step_spread,
-    view_centre, zoom_at,
+    PageBox, apply_view_request, apply_view_shifts, can_go_through_history, current_page, current_parent_page, current_slot, current_spread,
+    current_spread_page, drop_point, fit, go_through_history, go_to_page, go_to_spread_rect, keep_views_in_place, page_box, page_box_go, page_target,
+    set_zoom, show_spread, step_spread, view_centre, zoom_at,
 };
 
 pub const RULER: f32 = 15.0;
@@ -382,7 +382,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         }
     }
     if !preview {
-        // Each spread (page or parent) is bounded by its own pasteboard, symbolised by a darker line.
+        // Each spread (page or parent) is bounded by its own pasteboard, drawn as a line set apart from it.
         let pb_stroke = Stroke::new(hair, t.pasteboard_border);
         for slot in layout.slots.iter().filter(|slot| in_view(&xf, clip, slot.pasteboard, 2.0)) {
             painter.rect_stroke(xf.rect(slot.pasteboard), 0.0, pb_stroke, StrokeKind::Middle);

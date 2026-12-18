@@ -5148,6 +5148,34 @@ fn spreads_draw_pasteboard_borders_clip_edges_and_enlarge_after_view_switch() {
     );
 }
 
+/// Going back to a document whose pasteboards then enlarge keeps both panes' saved views on the
+/// spreads they showed, as the tab switch (`file.activate`, `window.nextDocument`) refreshes them.
+#[test]
+fn switching_documents_keeps_both_panes_on_the_spread_they_showed() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 2, "facingPages": false})).unwrap();
+    app.run("frame.create", json!({"spread": 0, "rect": [100, 820, 300, 1200], "content": "text"})).unwrap();
+    let _ = canvas_shapes(&mut app);
+    show_spread(&mut app, SpreadRef::Doc(1));
+    let uid = app.session.active().unwrap().uid;
+    let other_key = uid ^ (1 << 63);
+    let view = *app.view().unwrap();
+    app.views.insert(other_key, view);
+    app.other_pane = Some((Default::default(), app.canvas_rect));
+    let rel = |app: &DesignApp, key: u64| {
+        let slot1 = app.session.layout().slots[1];
+        app.views[&key].origin - slot1.bounds.origin()
+    };
+    let (before, before_other) = (rel(&app, uid), rel(&app, other_key));
+    let base_y0 = app.session.layout().slots[1].bounds.y0;
+
+    app.run("file.new", json!({})).unwrap();
+    app.run("file.activate", json!({"index": 0})).unwrap();
+    assert!(app.session.layout().slots[1].bounds.y0 > base_y0, "the refresh pushed spread 1 down");
+    assert_eq!(rel(&app, uid), before, "the pane's view stays on spread 1");
+    assert_eq!(rel(&app, other_key), before_other, "the other pane's view stays on spread 1 too");
+}
+
 /// Liquid vertical spread guides across an enlarged pasteboard at high zoom emit only dashes in
 /// view, and entering/exiting Presentation when an earlier spread enlarges preserves the viewed
 /// spread and saved view position.

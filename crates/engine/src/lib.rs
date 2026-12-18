@@ -141,8 +141,10 @@ pub struct DocState {
     pub page_removed_floor: u64,
     /// Latest `page_removal_seq` at which each `PageId` was removed by undo/redo.
     pub page_removed_at: Arc<std::collections::HashMap<designcraft_doc::PageId, u64>>,
-    /// Snapshotted item bounds per spread (spread coordinates) from the last view entry: used to
-    /// enlarge a spread's pasteboard on view switch/open without jumping while dragging in margins.
+    /// Item bounds per spread (spread coordinates) the pasteboards are laid out from. A view entry
+    /// (switching documents or views) snapshots them anew; committed edits, undo and redo only
+    /// shrink or remap and restore them, and a failed script puts the earlier value back. So a
+    /// pasteboard enlarges on a view switch, never while objects are dragged in the margins.
     pub pasteboard_bounds: Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>,
     /// Incremented whenever [`Self::pasteboard_bounds`] changes, so canvas caches re-render.
     pub pasteboard_revision: u64,
@@ -261,6 +263,12 @@ impl DocState {
         self.pasteboard_bounds = Arc::new(next);
         self.pasteboard_revision = self.pasteboard_revision.wrapping_add(1);
         true
+    }
+
+    /// [`Self::refresh_pasteboards`], giving the canvas layout from before when it changed.
+    pub fn refresh_pasteboards_shifting(&mut self) -> Option<designcraft_tools::CanvasLayout> {
+        let before = self.canvas_layout();
+        self.refresh_pasteboards().then_some(before)
     }
 
     /// Shrink any previously enlarged pasteboard back toward the spread's current items after an
@@ -713,6 +721,10 @@ pub struct Session {
     pub text_clipboard: Option<(Arc<designcraft_doc::Story>, String, Arc<designcraft_doc::Document>)>,
     /// Requests for the UI (dialogs, view changes) produced by tools/commands.
     pub ui_requests: Vec<UiRequest>,
+    /// Document uid and the canvas layout it had before a document switch or close refreshed its
+    /// pasteboards (the oldest one until the UI takes it): a refresh can push later spreads down,
+    /// so the UI uses it to keep each saved view on the same part of the canvas.
+    pub view_shifts: Vec<(u64, designcraft_tools::CanvasLayout)>,
     /// Graphic loaded in the place cursor.
     pub loaded: Option<LoadedGraphic>,
     /// Remaining graphics, in source-selection order, after `loaded`.
@@ -790,6 +802,7 @@ impl Session {
             link_checks: Default::default(),
             guard_history: Vec::new(),
             ui_requests: vec![],
+            view_shifts: Vec::new(),
             loaded: None,
             loaded_queue: Default::default(),
             transforms: Default::default(),
@@ -874,6 +887,18 @@ impl Session {
         self.staged_open = Some(read);
     }
 
+    /// Refresh document `i`'s pasteboards as it becomes the one shown, noting its layout from
+    /// before for [`Self::view_shifts`] when they changed.
+    fn refresh_pasteboards_of(&mut self, i: usize) {
+        let Some(st) = self.docs.get_mut(i) else { return };
+        let uid = st.uid;
+        if let Some(before) = st.refresh_pasteboards_shifting()
+            && !self.view_shifts.iter().any(|(u, _)| *u == uid)
+        {
+            self.view_shifts.push((uid, before));
+        }
+    }
+
     pub fn set_active(&mut self, i: usize) {
         if i < self.docs.len() && self.active != Some(i) {
             // The composition belongs to the document it shows in.
@@ -884,9 +909,7 @@ impl Session {
             self.stop_data_preview();
             self.unload_place_cursor();
             self.active = Some(i);
-            if let Some(st) = self.docs.get_mut(i) {
-                st.refresh_pasteboards();
-            }
+            self.refresh_pasteboards_of(i);
             self.sync_tool_doc();
         }
     }
@@ -934,12 +957,14 @@ impl Session {
             }
             self.reset_find_scope();
             let removed = self.docs.remove(i);
+            let removed_uid = removed.uid;
             self.guard_save_removed_history(removed.uid, removed.history);
             self.active = if self.docs.is_empty() { None } else { Some(i.min(self.docs.len() - 1)) };
-            if self.active().is_some_and(|d| Some(d.uid) != prev_uid)
-                && let Some(st) = self.active_mut()
+            self.view_shifts.retain(|(uid, _)| *uid != removed_uid);
+            if let Some(a) = self.active
+                && self.docs.get(a).is_some_and(|d| Some(d.uid) != prev_uid)
             {
-                st.refresh_pasteboards();
+                self.refresh_pasteboards_of(a);
             }
             self.sync_tool_doc();
             if self.docs.is_empty() {

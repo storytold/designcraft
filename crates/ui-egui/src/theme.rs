@@ -62,7 +62,8 @@ pub struct Tokens {
     pub accent_strong: Color32,
     pub row_selected: Color32,
     pub pasteboard: Color32,
-    /// Darker line bounding each spread's own pasteboard.
+    /// Line bounding each spread's own pasteboard, set apart from the pasteboard colour (darker, or
+    /// lighter in High Contrast).
     pub pasteboard_border: Color32,
     pub ruler: Color32,
     pub ruler_tick: Color32,

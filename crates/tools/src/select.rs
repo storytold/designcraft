@@ -241,6 +241,44 @@ fn clip_rect(a: Rect, b: Rect) -> Option<Rect> {
     (x0 <= x1 && y0 <= y1).then_some(Rect::new(x0, y0, x1, y1))
 }
 
+/// For each unlocked id in `ids` (in that order): its spread, whether it is a top-level item and
+/// its visible bounds in spread coordinates. Found in one walk of the document (a search per id
+/// made a big selection quadratic), with the same first match per id as `Document::find`.
+fn moving_item_bounds(cx: &ToolContext, ids: &[ItemId]) -> Vec<(SpreadRef, bool, Rect)> {
+    let mut want: std::collections::HashSet<ItemId> = ids.iter().copied().collect();
+    let mut found: std::collections::HashMap<ItemId, (SpreadRef, bool, Rect)> = std::collections::HashMap::new();
+    'spreads: for r in cx.doc.spread_refs() {
+        let Some(sp) = cx.doc.spread(r) else { continue };
+        for top in &sp.items {
+            // Pre-order with an explicit stack: a deep group tree must not exhaust the call stack.
+            let mut stack = vec![(std::slice::from_ref(top).iter(), Affine::IDENTITY, true)];
+            while let Some((kids, parent, top_level)) = stack.last_mut() {
+                let (parent, top_level) = (*parent, *top_level);
+                let Some(it) = kids.next() else {
+                    stack.pop();
+                    continue;
+                };
+                if want.remove(&it.id)
+                    && !it.locked
+                    && let Some(b) = crate::layout::item_visible_bounds(it)
+                {
+                    found.insert(it.id, (r, top_level, parent.transform_rect_bbox(b)));
+                }
+                if want.is_empty() {
+                    break 'spreads;
+                }
+                if !it.children().is_empty() {
+                    stack.push((it.children().iter(), parent * it.xf, false));
+                }
+            }
+        }
+        if want.is_empty() {
+            break;
+        }
+    }
+    ids.iter().filter_map(|id| found.get(id).copied()).collect()
+}
+
 /// The anchor points inside `r` (canvas) of the unlocked, visible paths, groups' members included.
 fn anchors_in(cx: &ToolContext, r: Rect) -> Vec<(ItemId, usize, usize)> {
     fn walk_item(cx: &ToolContext, it: &Item, r: Rect, out: &mut Vec<(ItemId, usize, usize)>) {
@@ -1324,7 +1362,9 @@ impl SelectionTool {
                     Some((pb, b0 + shift))
                 })
                 .collect();
-            let sc = crate::layout::clamp_items_to_pasteboards(&pairs, !spread_x_locked, !spread_y_locked);
+            // An axis the drag does not move is left alone: an object already past the pasteboard
+            // there (after a numeric move) does not jump sideways on a purely vertical drag.
+            let sc = crate::layout::clamp_items_to_pasteboards(&pairs, !spread_x_locked && dx != 0.0, !spread_y_locked && dy != 0.0);
             if sc != Vec2::ZERO {
                 dx += sc.x;
                 dy += sc.y;
@@ -1379,22 +1419,7 @@ impl SelectionTool {
                     let sr = cx.selection.items.first().and_then(|i| cx.doc.find(*i)).map(|l| l.spread).unwrap_or(SpreadRef::Doc(0));
                     let exclude = cx.selection.items.clone();
                     let bounds0 = if content { content_bounds(cx) } else { cx.selection_visible_bounds() };
-                    let item_bounds0 = if content {
-                        Vec::new()
-                    } else {
-                        exclude
-                            .iter()
-                            .filter_map(|&id| {
-                                let loc = cx.doc.find(id)?;
-                                let it = cx.doc.item(id)?;
-                                if it.locked {
-                                    return None;
-                                }
-                                let b = crate::layout::item_visible_bounds(it)?;
-                                Some((loc.spread, loc.path.len() == 1, cx.doc.parent_xf(&loc).transform_rect_bbox(b)))
-                            })
-                            .collect()
-                    };
+                    let item_bounds0 = if content { Vec::new() } else { moving_item_bounds(cx, &exclude) };
                     self.drag = Drag::Move { start, origin_spread: sr, bounds0, item_bounds0, exclude: exclude.clone(), content };
                     let mut v = vec![];
                     // Dragging a content selection by its frame moves the frame: select it.

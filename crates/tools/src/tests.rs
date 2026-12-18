@@ -3629,6 +3629,25 @@ fn multi_spread_move_clamps_each_item_to_its_own_pasteboard_and_skips_locked() {
 }
 
 #[test]
+fn vertical_drag_leaves_an_object_already_past_the_pasteboard_sideways_where_it_is() {
+    let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
+    let l0 = CanvasLayout::new(&d, false);
+    let pb = l0.xf(SpreadRef::Doc(0)).inverse().transform_rect_bbox(l0.slots[0].pasteboard);
+    // Mostly past the right pasteboard edge, with a sliver inside to grab.
+    let r = add_rect(&mut d, Rect::new(pb.x1 - 11.0, 100.0, pb.x1 + 49.0, 400.0));
+    let s = Selection::items(vec![r]);
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let p0 = l.to_canvas(SpreadRef::Doc(0), Point::new(pb.x1 - 5.5, 150.0));
+    let mut t = create("selection");
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p0.x, p0.y));
+    let drag = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p0.x, p0.y + 30.0));
+    let Some(Action::Preview(_, p)) = drag.last() else { panic!("{drag:?}") };
+    assert_eq!(p["dx"].as_f64(), Some(0.0), "{p}");
+    assert!((p["dy"].as_f64().unwrap() - 30.0).abs() < 1e-6, "{p}");
+}
+
+#[test]
 fn pasteboard_clamp_clears_invalidated_snap_guides_and_keeps_valid_axis() {
     let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
     let l0 = CanvasLayout::new(&d, false);
