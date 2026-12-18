@@ -355,3 +355,44 @@ fn relinked(package: &[u8], name: &str, uri_end: &str) -> Vec<u8> {
     }
     out.finish().unwrap().into_inner()
 }
+
+/// An extra entry stands for data the importer has no model for.
+fn open_in_idml_mode(name: &str) -> Opened {
+    let mut o = Opened::new(name);
+    let mut zip = zip::ZipWriter::new_append(std::io::Cursor::new(o.package.clone())).unwrap();
+    zip.start_file("Extras/private.xml", zip::write::SimpleFileOptions::default()).unwrap();
+    std::io::Write::write_all(&mut zip, b"<extra/>").unwrap();
+    o.package = zip.finish().unwrap().into_inner();
+    let file = o.dir.join("in.idml");
+    std::fs::write(&file, &o.package).unwrap();
+    o.session = Session::new();
+    o.session.prefs.save_format = designcraft_engine::SaveFormat::Idml;
+    o.session.execute("file.open", &json!({"path": file})).unwrap();
+    o
+}
+
+#[test]
+fn plain_idml_save_accounts_for_unimported_parts_and_keeps_the_export_source() {
+    let mut o = open_in_idml_mode("plain-save");
+    o.type_into_a_story();
+    let saved = o.session.execute("file.save", &json!({})).unwrap();
+    let disk = std::fs::read(o.dir.join("in.idml")).unwrap();
+    let (out, result) = o.export(json!({}));
+    assert_eq!(result["original"]["kept"], true);
+    let has_extra = |bytes: &[u8]| parts(bytes).iter().any(|(name, data)| name == "Extras/private.xml" && data == b"<extra/>");
+    assert!(has_extra(&out));
+    assert!(has_extra(&disk) || saved["warnings"].to_string().contains("original IDML package"), "{saved}");
+}
+
+#[test]
+fn reverting_idml_exports_the_package_now_on_disk() {
+    let mut o = open_in_idml_mode("revert");
+    o.type_into_a_story();
+    let (updated, _) = o.export(json!({}));
+    assert!(updated != o.package);
+    std::fs::write(o.dir.join("in.idml"), &updated).unwrap();
+    o.session.execute("file.revert", &json!({})).unwrap();
+    let (out, result) = o.export(json!({}));
+    assert_eq!(result["original"]["kept"], true, "warnings: {}", result["warnings"]);
+    assert!(out == updated);
+}

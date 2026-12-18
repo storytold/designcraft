@@ -4396,3 +4396,18 @@ fn the_object_styles_command_opens_the_object_styles_panel() {
     run_ui(&mut app, "app.objectStylesPanel", &json!({})).unwrap().unwrap();
     assert!(crate::panel_docking::showing(&app, "objectStyles"));
 }
+
+#[test]
+fn idml_save_shows_the_package_rewrite_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("in.idml");
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.prefs.save_format = designcraft_engine::SaveFormat::Idml;
+    app.run("file.newSample", json!({})).unwrap();
+    app.run("file.exportIdml", json!({"path":file})).unwrap();
+    app.run("file.open", json!({"path":file})).unwrap();
+    app.run("layout.pages.insert", json!({})).unwrap();
+    app.status("");
+    app.run("file.save", json!({})).unwrap();
+    assert!(app.ui.status.contains("original IDML package"), "{}", app.ui.status);
+}

@@ -232,7 +232,7 @@ fn with_pdf_layer_variants(doc: &Document, embed: bool) -> Result<Option<Documen
 /// [`designcraft_idml::import_idml`] with the linked images read through [`crate::io`] from
 /// beside `package` (the package's file, if it has one), so the automation read root applies to
 /// the paths the package names, and its PDF crops resolved. The graphics read stay embedded: the
-/// document is a throwaway one (revert, a book's chapter, a page to place), so its files are not
+/// document is a throwaway one (a book's chapter, a page to place), so its files are not
 /// hashed, proxied or kept in the linked-byte store ([`import_idml_linking`] links them).
 /// `font_scope` holds the package's Document Fonts ([`super::file::document_fonts`]), 0 for none.
 pub(crate) fn import_idml_confined(bytes: &[u8], package: Option<&std::path::Path>, font_scope: u32) -> designcraft_idml::Result<Document> {
@@ -824,12 +824,28 @@ fn open_converted(
     s: &mut Session,
     bytes: Vec<u8>,
     from_indd: bool,
-    mut warnings: Vec<String>,
+    warnings: Vec<String>,
     previews: std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
     package: Option<&std::path::Path>,
     title: String,
 ) -> Result<Value> {
-    let converter_warnings = warnings.clone();
+    let (st, mut result) = idml_state(s, bytes, from_indd.then_some(warnings), previews, package, title, false)?;
+    result["index"] = json!(s.add_document(st));
+    Ok(result)
+}
+
+/// Revert reads the current package with the same story ids, links and fonts as Open.
+pub(super) fn idml_state(
+    s: &mut Session,
+    bytes: Vec<u8>,
+    converter_warnings: Option<Vec<String>>,
+    previews: std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
+    package: Option<&std::path::Path>,
+    title: String,
+    reverting: bool,
+) -> Result<(DocState, Value)> {
+    let from_indd = converter_warnings.is_some();
+    let mut warnings = converter_warnings.clone().unwrap_or_default();
     let mut read_links = std::collections::HashMap::new();
     // The package's fonts first: a bullet stored as a glyph of a font it ships is read from it.
     let (fonts, faces, font_warnings) = match package.and_then(std::path::Path::to_str) {
@@ -847,14 +863,17 @@ fn open_converted(
     }
     warnings.extend(font_warnings);
     warnings.extend(super::style::grep_style_warnings(&d));
-    let (source, source_not_kept) =
-        match OpenedPackage::keep(&s.package_budget, bytes, from_indd.then_some(converter_warnings), &story_ids, &d, read_links, previews) {
-            Ok(package) => (Some(package), None),
-            Err(unkept) => {
-                warnings.push(unkept.open_warning());
-                (None, Some(unkept))
-            }
-        };
+    // Only after a successful import can we release the old package's share for its replacement.
+    if reverting {
+        s.doc_mut()?.source = None;
+    }
+    let (source, source_not_kept) = match OpenedPackage::keep(&s.package_budget, bytes, converter_warnings, &story_ids, &d, read_links, previews) {
+        Ok(package) => (Some(package), None),
+        Err(unkept) => {
+            warnings.push(unkept.open_warning());
+            (None, Some(unkept))
+        }
+    };
     let warning_items: Vec<Value> = warnings.iter().map(|w| warning_item(&d, &story_ids, w).map_or(Value::Null, |i| json!(i.0))).collect();
     // Saving IDML (Preferences › File Handling): an opened .idml file is the document's file, and
     // Save writes IDML back to it. Anything else starts unsaved, so neither a converted .indd nor a
@@ -870,8 +889,7 @@ fn open_converted(
     st.source = source;
     st.source_not_kept = source_not_kept;
     super::native_links::prepare(&mut st, pending);
-    let i = s.add_document(st);
-    Ok(json!({"index": i, "documentFonts": faces, "warnings": warnings, "warningItems": warning_items}))
+    Ok((st, json!({"documentFonts": faces, "warnings": warnings, "warningItems": warning_items})))
 }
 
 /// The frame an import warning is about, so it can be shown: the first frame of the story a
