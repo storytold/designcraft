@@ -3019,7 +3019,7 @@ fn table_starts_space_before_below_the_previous_baseline() {
 }
 
 /// As in InDesign, a table keeps its column widths: wider than the text column it runs past the
-/// frame's edge (and isn't overset); a narrow one keeps its widths too.
+/// frame's edge (and isn't overset); a narrow one keeps its widths too (#2171).
 #[test]
 fn table_columns_keep_their_widths_past_the_text_column() {
     let (d, sid, _) = table_doc(Rect::new(0.0, 0.0, 200.0, 1000.0), filled(2, 4, 0, 600.0));
