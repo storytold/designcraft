@@ -125,8 +125,8 @@ fn link(ui: &mut Ui, d: &mut Dialog, lang: &str, group: &str) {
 struct AppIcon(&'static str);
 
 impl Glyph for AppIcon {
-    fn paint(&self, painter: &egui::Painter, _tokens: &UiTokens, rect: egui::Rect, color: egui::Color32, _mirrored: bool) {
-        crate::icons::paint(painter, rect, self.0, color);
+    fn paint(&self, painter: &egui::Painter, tokens: &UiTokens, rect: egui::Rect, color: egui::Color32, _mirrored: bool) {
+        crate::icons::paint(painter, tokens, rect, self.0, color);
     }
 }
 

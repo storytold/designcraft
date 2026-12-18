@@ -160,8 +160,8 @@ fn paint_arrow(painter: &egui::Painter, r: egui::Rect, a: Arrowhead, start: bool
 struct WrapModeArtwork(String);
 
 impl craft_ui_widgets::primitives::Glyph for WrapModeArtwork {
-    fn paint(&self, painter: &egui::Painter, _tokens: &craft_ui_widgets::style::UiTokens, rect: egui::Rect, color: egui::Color32, _mirrored: bool) {
-        icons::paint(painter, rect, &self.0, color);
+    fn paint(&self, painter: &egui::Painter, tokens: &craft_ui_widgets::style::UiTokens, rect: egui::Rect, color: egui::Color32, _mirrored: bool) {
+        icons::paint(painter, tokens, rect, &self.0, color);
     }
 }
 

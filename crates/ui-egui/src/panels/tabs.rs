@@ -94,9 +94,9 @@ fn column_on_screen(app: &DesignApp, frame: u64, col: [f64; 4]) -> Option<(Pos2,
 pub(crate) struct TabGlyph(pub(crate) &'static str);
 
 impl craft_ui_widgets::primitives::Glyph for TabGlyph {
-    fn paint(&self, painter: &egui::Painter, _tokens: &craft_ui_widgets::style::UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
+    fn paint(&self, painter: &egui::Painter, tokens: &craft_ui_widgets::style::UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
         // The app's existing tab-foot, alignment-dot, magnet and menu artwork; no new provider.
-        crate::icons::paint(painter, rect, self.0, color);
+        crate::icons::paint(painter, tokens, rect, self.0, color);
     }
 }
 

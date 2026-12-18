@@ -259,7 +259,7 @@ impl Component for TabRuler {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let g = self.geometry(cx.rect);
         let content = ui.content_painter(cx);
-        paint_ruler(&content.painter, self, &g, self.drag);
+        paint_ruler(&content, self, &g, self.drag);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> RulerOutput {
@@ -276,7 +276,8 @@ fn follow(held: &mut Held, g: &Geometry, pos: Pos2) {
 }
 
 /// The strip, the scale with its ticks in the document's unit, the indent markers and the stops.
-fn paint_ruler(painter: &egui::Painter, r: &TabRuler, g: &Geometry, drag: Option<Drag>) {
+fn paint_ruler(content: &craft_ui_widgets::primitives::ContentPainterCx<'_>, r: &TabRuler, g: &Geometry, drag: Option<Drag>) {
+    let painter = &content.painter;
     let t = crate::theme::Tokens::get(painter.ctx());
     let (rect, strip, bar) = (g.rect, g.strip, g.bar);
     let p = painter;
@@ -351,10 +352,15 @@ fn paint_ruler(painter: &egui::Painter, r: &TabRuler, g: &Geometry, drag: Option
         if r.selected == Some(i) {
             p.rect_filled(mark.expand(1.0), 2.0, t.accent);
         }
-        crate::icons::paint(p, mark, tab_icon(s.align), ink);
+        crate::icons::paint_with(content, mark, tab_icon(s.align), ink);
     }
     if let Some(d) = drag.filter(|d| matches!(d.grab, Grab::New)) {
-        crate::icons::paint(p, Rect::from_center_size(pos2(g.to_x(d.pos), strip.max.y - 6.0), vec2(16.0, 16.0)), "tab-left", t.accent_strong);
+        crate::icons::paint_with(
+            content,
+            Rect::from_center_size(pos2(g.to_x(d.pos), strip.max.y - 6.0), vec2(16.0, 16.0)),
+            "tab-left",
+            t.accent_strong,
+        );
     }
     if let Some(d) = drag.filter(|d| !d.off) {
         p.line_segment([pos2(g.to_x(d.pos), strip.min.y), pos2(g.to_x(d.pos), rect.max.y)], Stroke::new(1.0, t.accent));
@@ -366,8 +372,8 @@ fn paint_ruler(painter: &egui::Painter, r: &TabRuler, g: &Geometry, drag: Option
 struct AlignGlyph(&'static str);
 
 impl craft_ui_widgets::primitives::Glyph for AlignGlyph {
-    fn paint(&self, painter: &egui::Painter, _tokens: &craft_ui_widgets::style::UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
-        crate::icons::paint(painter, rect, self.0, color);
+    fn paint(&self, painter: &egui::Painter, tokens: &craft_ui_widgets::style::UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
+        crate::icons::paint(painter, tokens, rect, self.0, color);
     }
 }
 

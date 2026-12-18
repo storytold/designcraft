@@ -1132,8 +1132,8 @@ impl PanelSpecs<String> for Specs {
 struct PanelArtwork(&'static str);
 
 impl craft_ui::primitives::Glyph for PanelArtwork {
-    fn paint(&self, painter: &egui::Painter, _: &craft_ui::style::UiTokens, rect: Rect, color: egui::Color32, _: bool) {
-        crate::icons::paint(painter, rect, self.0, color);
+    fn paint(&self, painter: &egui::Painter, tokens: &craft_ui::style::UiTokens, rect: Rect, color: egui::Color32, _: bool) {
+        crate::icons::paint(painter, tokens, rect, self.0, color);
     }
 }
 

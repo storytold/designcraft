@@ -119,8 +119,8 @@ impl craft_window_sdk::system::WindowSystem for SyntheticInput {
 pub(crate) struct Artwork(pub(crate) &'static str);
 
 impl Glyph for Artwork {
-    fn paint(&self, painter: &egui::Painter, _tokens: &UiTokens, rect: Rect, color: egui::Color32, _mirrored: bool) {
-        crate::icons::paint(painter, rect, self.0, color);
+    fn paint(&self, painter: &egui::Painter, tokens: &UiTokens, rect: Rect, color: egui::Color32, _mirrored: bool) {
+        crate::icons::paint(painter, tokens, rect, self.0, color);
     }
 }
 

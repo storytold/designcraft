@@ -56,8 +56,8 @@ fn table_committed_choice(app: &DesignApp, ui: &mut egui::Ui, info: &Value, cont
 #[derive(craft_ui::contract::MemoProps)]
 struct TableStylePlus;
 impl craft_ui_widgets::primitives::Glyph for TableStylePlus {
-    fn paint(&self, painter: &egui::Painter, _tokens: &craft_ui_widgets::style::UiTokens, rect: egui::Rect, color: egui::Color32, _mirrored: bool) {
-        crate::icons::paint(painter, rect, "plus", color);
+    fn paint(&self, painter: &egui::Painter, tokens: &craft_ui_widgets::style::UiTokens, rect: egui::Rect, color: egui::Color32, _mirrored: bool) {
+        crate::icons::paint(painter, tokens, rect, "plus", color);
     }
 }
 

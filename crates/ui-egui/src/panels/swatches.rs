@@ -519,11 +519,11 @@ mod framework {
     }
 
     impl Glyph for FooterAction {
-        fn paint(&self, painter: &egui::Painter, _tokens: &UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
+        fn paint(&self, painter: &egui::Painter, tokens: &UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
             match self {
                 Self::Group => folder(painter, rect, color),
-                Self::New => icons::paint(painter, rect, "plus", color),
-                Self::Delete => icons::paint(painter, rect, "trash", color),
+                Self::New => icons::paint(painter, tokens, rect, "plus", color),
+                Self::Delete => icons::paint(painter, tokens, rect, "trash", color),
             }
         }
     }

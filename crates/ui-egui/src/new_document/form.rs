@@ -81,8 +81,8 @@ const CARD_ZOOM: f64 = (CARD_PICTURE_SIDE / CARD_THUMB_SIDE) as f64;
 struct AppIcon(&'static str);
 
 impl Glyph for AppIcon {
-    fn paint(&self, painter: &egui::Painter, _tokens: &UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
-        crate::icons::paint(painter, rect, self.0, color);
+    fn paint(&self, painter: &egui::Painter, tokens: &UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
+        crate::icons::paint(painter, tokens, rect, self.0, color);
     }
 }
 

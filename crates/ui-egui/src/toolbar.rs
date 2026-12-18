@@ -125,7 +125,7 @@ pub(crate) fn tool_catalog(lang: &str, keymap: &craft_keymap::Keymap) -> Option<
         .iter()
         .filter_map(|def| {
             let tool = crate::keys::tool_of(&def.command)?;
-            let icon = TOOL_GROUPS.iter().flat_map(|g| g.iter()).find(|t| t.id == tool).map(|t| t.icon);
+            let icon = TOOL_GROUPS.iter().flat_map(|g| g.iter()).find(|t| t.id == tool).and_then(|t| crate::icons::registered(t.icon));
             let mut def = def.clone();
             def.defaults = keymap.bindings(&def.command);
             def.label = crate::i18n::tr(lang, &def.label).to_owned();

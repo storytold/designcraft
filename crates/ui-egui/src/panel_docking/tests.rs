@@ -1410,12 +1410,12 @@ fn panel_icons_are_painted_in_code() {
     assert!(specs.spec(&CANVAS.to_string()).icon.is_none(), "the canvas has none");
     let ctx = egui::Context::default();
     let paint = |panel: &str| {
-        // The framework glyph of an artwork paints `icons::paint` of its drawing's name.
+        // The framework glyph of an artwork paints the set's icon of its drawing's name.
         let Some(artwork) = super::panel_artwork(panel) else { return (false, 0) };
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.ctx().layer_painter(egui::LayerId::background());
             let rect = Rect::from_min_size(Pos2::ZERO, vec2(20.0, 20.0));
-            crate::icons::paint(&painter, rect, artwork.0, egui::Color32::RED);
+            crate::icons::paint_in(ui, &painter, rect, artwork.0, egui::Color32::RED);
         });
         output.textures_delta.clear();
         (true, output.shapes.len())

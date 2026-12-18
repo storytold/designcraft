@@ -132,9 +132,9 @@ fn flex_create_choice(app: &DesignApp, ui: &mut Ui, on: &mut bool, label: &str) 
 struct FlexChoiceGlyph(String);
 
 impl craft_ui_widgets::primitives::Glyph for FlexChoiceGlyph {
-    fn paint(&self, painter: &egui::Painter, _tokens: &craft_ui_widgets::style::UiTokens, rect: egui::Rect, color: egui::Color32, _mirrored: bool) {
+    fn paint(&self, painter: &egui::Painter, tokens: &craft_ui_widgets::style::UiTokens, rect: egui::Rect, color: egui::Color32, _mirrored: bool) {
         // These are physical layout directions, just as in the original app artwork.
-        icons::paint(painter, rect, &self.0, color);
+        icons::paint(painter, tokens, rect, &self.0, color);
     }
 }
 
@@ -198,9 +198,9 @@ mod framework {
     struct Cell(Option<&'static str>);
 
     impl Glyph for Cell {
-        fn paint(&self, painter: &egui::Painter, _tokens: &UiTokens, rect: Rect, color: egui::Color32, _mirrored: bool) {
+        fn paint(&self, painter: &egui::Painter, tokens: &UiTokens, rect: Rect, color: egui::Color32, _mirrored: bool) {
             match self.0 {
-                Some(arrow) => icons::paint(painter, rect, arrow, color),
+                Some(arrow) => icons::paint(painter, tokens, rect, arrow, color),
                 None => {
                     painter.circle_filled(rect.center(), 1.5, color);
                 }
@@ -317,7 +317,7 @@ mod framework {
                 .enabled(enabled)
                 .picture(|id: &&'static str, cx: &ContentPainterCx<'_>, rect: Rect| {
                     let icon = FLEX_JUSTIFY.iter().find(|j| j.0 == *id).map_or("flex-start", |j| j.1);
-                    icons::paint(&cx.painter, rect, icon, cx.ink());
+                    icons::paint_with(cx, rect, icon, cx.ink());
                 })
                 .picture_only()
                 .show_at(ui, sub(b, 0.0, 0.0, 58.0, FIELD_H))

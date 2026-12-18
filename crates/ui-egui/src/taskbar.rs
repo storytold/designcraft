@@ -94,13 +94,13 @@ mod framework {
     struct TabGlyph(&'static str);
 
     impl craft_ui_widgets::primitives::Glyph for TabGlyph {
-        fn paint(&self, painter: &egui::Painter, _tokens: &craft_ui_widgets::style::UiTokens, rect: Rect, color: egui::Color32, _mirrored: bool) {
+        fn paint(&self, painter: &egui::Painter, tokens: &craft_ui_widgets::style::UiTokens, rect: Rect, color: egui::Color32, _mirrored: bool) {
             if self.0 == "task-more" {
                 for k in 0..3 {
                     painter.circle_filled(egui::pos2(rect.min.x + 3.0 + k as f32 * 5.0, rect.center().y), 1.8, color);
                 }
             } else {
-                crate::icons::paint(painter, rect, self.0, color);
+                crate::icons::paint(painter, tokens, rect, self.0, color);
             }
         }
     }
@@ -186,7 +186,7 @@ mod framework {
             let (g, _) = ui.allocate_exact_size(vec2(12.0, 20.0), Sense::hover());
             let grip = ui.interact(g, grip_id, Sense::drag());
             let ink = if grip.hovered() || grip.dragged() { t.text_strong } else { t.icon };
-            Picture::painter(tr("Move"), ThumbAspect::SQUARE, move |cx, rect| crate::icons::paint(&cx.painter, rect, "grip", ink))
+            Picture::painter(tr("Move"), ThumbAspect::SQUARE, move |cx, rect| crate::icons::paint_with(cx, rect, "grip", ink))
                 .id_salt("task_bar_grip_art")
                 .show_at(ui, g);
             if grip.dragged() {
