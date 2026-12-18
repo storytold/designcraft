@@ -144,4 +144,42 @@ mod tests {
         let unparsed: Vec<&str> = ICONS.iter().map(|(n, _)| *n).filter(|n| !has_icon(&IconId::new(*n))).collect();
         assert!(unparsed.is_empty(), "icons whose SVG does not parse: {unparsed:?}");
     }
+
+    /// Icons that sit side by side in one control or menu must not share a drawing.
+    #[test]
+    fn look_alike_groups_have_pairwise_different_documents() {
+        let groups: [&[&str]; 4] = [
+            &["align-to", "align-to-key", "align-to-margins", "align-to-page", "align-to-spread"],
+            &[
+                "dist-top",
+                "dist-vcenter",
+                "dist-bottom",
+                "dist-left",
+                "dist-hcenter",
+                "dist-right",
+                "objdistribute-h",
+                "objdistribute-v",
+                "objalign-left",
+                "objalign-hcenter",
+                "objalign-right",
+                "objalign-top",
+                "objalign-vcenter",
+                "objalign-bottom",
+            ],
+            &["pf-add", "pf-subtract", "pf-intersect", "pf-exclude", "pf-minus-back"],
+            &["vjust-top", "vjust-center", "vjust-bottom", "vjust-justify", "text-columns", "text-gutter", "text-inset", "text-autosize"],
+        ];
+        let document = |name: &str| -> Vec<u8> {
+            let wanted = id(name);
+            let (_, svg) = ICONS.iter().find(|(n, _)| *n == wanted.name()).unwrap_or_else(|| panic!("{name} is not in the set"));
+            svg.iter().copied().filter(|b| !b.is_ascii_whitespace()).collect()
+        };
+        for group in groups {
+            for (i, a) in group.iter().enumerate() {
+                for b in &group[i + 1..] {
+                    assert_ne!(document(a), document(b), "{a} and {b} are the same drawing");
+                }
+            }
+        }
+    }
 }
