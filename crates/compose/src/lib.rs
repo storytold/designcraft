@@ -2136,6 +2136,14 @@ struct TableParagraphInput<'a> {
     no_hyph: &'a mut [Vec<usize>],
     info: &'a mut Vec<ParaInfo>,
     boxes: &'a mut [Option<ParaBox>],
+    story: &'a Story,
+    /// Where a Keep with Next chain must start once a kept table after it has moved.
+    force_to: &'a mut [Option<ForceTo>],
+    /// Paragraphs set across the columns.
+    span_paras: &'a [bool],
+    /// Re-lays spent on keeps, and the story's paragraph count (their budget).
+    restores: &'a mut usize,
+    paragraph_count: usize,
 }
 
 enum TableParagraphResult {
@@ -2173,11 +2181,21 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
         no_hyph,
         info,
         boxes,
+        story,
+        force_to,
+        span_paras,
+        restores,
+        paragraph_count,
     } = input;
+    let step = |cursor: &mut Cursor| {
+        if cursor.can_next_sub() { cursor.next_sub() } else { cursor.next_column(columns) }
+    };
     // A keep that couldn't be met where the table was first placed moves it to the next column.
     if force_col.get(paragraph).copied().unwrap_or(false) {
-        if cursor.can_next_sub() { cursor.next_sub() } else { cursor.next_column(columns) }
+        step(cursor);
     }
+    // A table that leads a Keep with Next chain starts where the chain is forced to.
+    advance_to(cursor, force_to.get(paragraph).copied().flatten(), false, frames.len(), &step);
     if cursor.last_baseline.is_some() {
         cursor.start(start, columns, frames, doc);
     } else {
@@ -2185,7 +2203,30 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
     }
     let at_top = cursor.last_baseline.is_none();
     let start_at = (cursor.fi, cursor.col);
-    if !table::place_table(doc, table, anchor, paragraph, props, frames, columns, cursor, out, notes, opts) {
+    // No column holds the chain with the whole table: the chain stays, and the table splits from
+    // where it starts, as other tables do, instead of leaving the chain behind.
+    let head = chain_head(info, paragraph, start_at);
+    let split_here = head < paragraph && force_to.get(head).copied().flatten() == Some(ForceTo::Stay);
+    let placed = if split_here {
+        let unkept = designcraft_doc::ParaProps { keep_all_lines: false, ..props.clone() };
+        table::place_table(doc, table, anchor, paragraph, &unkept, frames, columns, cursor, out, notes, opts)
+    } else {
+        table::place_table(doc, table, anchor, paragraph, props, frames, columns, cursor, out, notes, opts)
+    };
+    let budget = *restores < (4 * paragraph_count + 64) * (*balance_runs + 1);
+    if !placed {
+        // A chain replayed ahead of its table that left the table no room: give the replay up, so
+        // the chain stays where it was and the table is set from there.
+        if props.keep_all_lines && head < paragraph && force_to.get(head).copied().flatten().and_then(ForceTo::dest).is_some() && budget {
+            *restores += 1;
+            force_col[head] = false;
+            if matches!(force_to[head], Some(ForceTo::Tail(_))) {
+                line_cap[head] = None;
+            }
+            rewind(head, snaps, note_snaps, notes, out, cursor, list_counter, force_col, line_cap, no_hyph);
+            force_to[head] = Some(ForceTo::Stay);
+            return TableParagraphResult::Restart(head);
+        }
         if let Some(j) = trial_failed(trial, limits, *balance_runs < balance_budget) {
             *balance_runs += 1;
             rewind(j, snaps, note_snaps, notes, out, cursor, list_counter, force_col, line_cap, no_hyph);
@@ -2193,6 +2234,58 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
         }
         out.overset_at = Some(range_start);
         return TableParagraphResult::Overset;
+    }
+    // Table anchors must honour the preceding keep-with-next chain too.
+    let dest = (cursor.fi, cursor.col);
+    if dest != start_at && props.keep_all_lines && head < paragraph && budget {
+        let whole = out.frames.get(cursor.fi).and_then(|f| f.tables.last()).is_some_and(|t| t.first && t.last);
+        let state = force_to.get(head).copied().flatten();
+        // A head that started in an earlier column and only ends where the table was is not moved
+        // whole (that would leave the columns it started in empty): as in the text keep options,
+        // only its last lines go on, when it can be capped before them.
+        let straddles = state.is_none() && info[head].start != start_at && story.para_table(head).is_none();
+        let straddle_cap = Some(&info[head])
+            .filter(|p| straddles && p.lines_in_end_col > 1 && !(p.keep_together && p.keep_all) && line_cap[head].is_none())
+            .map(|p| (p.lines, if p.keep_together { p.keep_last.max(1) } else { 1 }, p.lines_in_end_col))
+            .filter(|&(_, keep_last, in_end)| in_end.saturating_sub(keep_last) >= 1)
+            .map(|(lines, keep_last, _)| lines - keep_last);
+        // The chain is replayed at the table's column when the table moved there whole, and again
+        // when, set below the replayed chain, it moved on whole to a later column: the column held
+        // the table alone. A chain that spans columns stays above a table that is still in its
+        // frame.
+        let replay = whole
+            && !(span_paras.get(head).copied().unwrap_or(false) && dest.0 == start_at.0)
+            && match state {
+                None if straddles => straddle_cap.is_some(),
+                None => !force_col.get(head).copied().unwrap_or(true),
+                Some(ForceTo::Column(d) | ForceTo::Tail(d)) => dest > d,
+                Some(ForceTo::Stay) => false,
+            };
+        // A replayed chain whose table no longer fits whole beside it: no column holds both, so
+        // the chain goes back where it was.
+        let give_up = !whole && state.and_then(ForceTo::dest).is_some();
+        if give_up || replay {
+            *restores += 1;
+            let tail = straddles || matches!(state, Some(ForceTo::Tail(_)));
+            if give_up {
+                force_col[head] = false;
+                if tail {
+                    line_cap[head] = None;
+                }
+            } else if let Some(n) = straddle_cap {
+                line_cap[head] = Some(n);
+            } else if !tail {
+                force_col[head] = true;
+            }
+            rewind(head, snaps, note_snaps, notes, out, cursor, list_counter, force_col, line_cap, no_hyph);
+            // Replay the chain where the table went, not just one column on.
+            force_to[head] = Some(match (give_up, tail) {
+                (true, _) => ForceTo::Stay,
+                (false, true) => ForceTo::Tail(dest),
+                (false, false) => ForceTo::Column(dest),
+            });
+            return TableParagraphResult::Restart(head);
+        }
     }
     info.push(ParaInfo {
         start: start_at,
@@ -2406,6 +2499,8 @@ struct ParagraphLines<'a> {
     at_top: bool,
     /// The start option a break character that ends the paragraph before it asks for.
     after_break: Option<StartParagraph>,
+    /// Where the last lines of a head capped for its kept table go on to.
+    tail_to: Option<(usize, usize)>,
     paragraph_count: usize,
     info: &'a [ParaInfo],
     label_aligned: usize,
@@ -2946,6 +3041,13 @@ fn advance_placement_column(cursor: &mut Cursor, spanning: bool, columns: &[Vec<
     }
 }
 
+fn advance_tail(cursor: &mut Cursor, dest: Option<(usize, usize)>, spanning: bool, columns: &[Vec<Rect>], frames: usize) {
+    let Some(dest) = dest else { return };
+    while cursor.fi < frames && if spanning { cursor.fi < dest.0 } else { (cursor.fi, cursor.col) < dest } {
+        advance_placement_column(cursor, spanning, columns);
+    }
+}
+
 fn start_placement(cursor: &mut Cursor, start: StartParagraph, spanning: bool, frames: &[FrameSpec], columns: &[Vec<Rect>], doc: &Document) {
     if matches!(start, StartParagraph::NextColumn) {
         let (fi, col) = (cursor.fi, cursor.col);
@@ -3040,6 +3142,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
         spanning,
         at_top,
         after_break,
+        tail_to,
         paragraph_count: np,
         info,
         label_aligned,
@@ -3282,6 +3385,8 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 LineFit::NextColumn => {
                     g0 = s;
                     advance_placement_column(cur, spanning, cols);
+                    // The last lines of a head kept with its table go on to the table's column.
+                    advance_tail(cur, tail_to.filter(|_| line_cap[pi] == Some(line_no)), spanning, cols, frames.len());
                     // The first line didn't fit where the start option put the paragraph: it still
                     // has to start on a page of the asked parity, not on whatever frame comes next.
                     if line_no == 0 {
@@ -4094,6 +4199,8 @@ fn compose_run(
     let mut snaps: Vec<Snapshot> = Vec::with_capacity(np);
     let mut info: Vec<ParaInfo> = Vec::with_capacity(np);
     let mut force_col = vec![false; np];
+    // Where a forced paragraph must start, when a kept table it leads moved further than one column.
+    let mut force_to: Vec<Option<ForceTo>> = vec![None; np];
     let mut line_cap: Vec<Option<usize>> = vec![None; np];
     // Hyphenate Across Column off: the hyphenation points (story bytes) a paragraph is re-laid
     // without, because a line ending at one of them ended a column or frame. Each re-lay leaves
@@ -4137,6 +4244,7 @@ fn compose_run(
     (pi, cur, list_counter, info) = (start.pi, start.cur, start.list_counter, start.info);
     snaps.extend((0..pi).map(|_| Snapshot::take(&out, &cur, &list_counter)));
     note_snaps.resize(pi, (notes.num, notes.key, 0));
+    let mut reached = 0usize;
     'paras: while pi <= np {
         drop_trial_after(&mut trial, &mut limits, pi);
         drop_trial_after(&mut split_trial, &mut split_limits, pi);
@@ -4149,6 +4257,8 @@ fn compose_run(
         note_snaps.truncate(pi);
         note_snaps.push((notes.num, notes.key, notes.placed.len()));
         info.truncate(pi);
+        // Going back to a paragraph gives the kept tables after it fresh decisions.
+        forget_forced_after(&mut force_to, pi, &mut reached);
         // Whether nothing is left to lay: the rest of the story is in place, copied from its
         // composition before an edit, or that composition turned out not to hold for this one.
         let done = pass.step((pi, np), snaps.last(), &mut out, &mut styles_tab, &mut info);
@@ -4226,6 +4336,11 @@ fn compose_run(
                 no_hyph: &mut no_hyph,
                 info: &mut info,
                 boxes: &mut boxes,
+                story,
+                force_to: &mut force_to,
+                span_paras: &span_paras,
+                restores: &mut restores,
+                paragraph_count: np,
             }) {
                 TableParagraphResult::Placed => {
                     pi += 1;
@@ -4347,6 +4462,7 @@ fn compose_run(
         if force_col[pi] {
             next_column(&mut cur);
         }
+        advance_to(&mut cur, force_to.get(pi).copied().flatten(), spanning, frames.len(), &next_column);
         if cur.last_baseline.is_some() {
             go(&mut cur, pp.start_paragraph);
         } else {
@@ -4475,6 +4591,7 @@ fn compose_run(
                 spanning,
                 at_top,
                 after_break,
+                tail_to: force_to.get(pi).copied().flatten().and_then(ForceTo::tail),
                 paragraph_count: np,
                 info: &info,
                 label_aligned,
@@ -5055,6 +5172,63 @@ struct ParaInfo {
     keep_all: bool,
     keep_first: usize,
     keep_last: usize,
+}
+
+/// What a kept table decided for the Keep with Next chain that leads to it, by the chain's head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ForceTo {
+    /// Start the chain at this (frame, column): the table follows it whole.
+    Column((usize, usize)),
+    /// The chain's head started in an earlier column and ends where the table was: only its last
+    /// lines (it is capped before them) go on to this (frame, column) with the table.
+    Tail((usize, usize)),
+    /// The chain was tried there and no column holds it with the whole table: leave it where it is.
+    Stay,
+}
+
+impl ForceTo {
+    /// Where the last lines of a capped head were sent.
+    fn tail(self) -> Option<(usize, usize)> {
+        match self {
+            ForceTo::Tail(d) => Some(d),
+            _ => None,
+        }
+    }
+    /// Where a replayed chain was sent, None when it stays.
+    fn dest(self) -> Option<(usize, usize)> {
+        match self {
+            ForceTo::Column(d) | ForceTo::Tail(d) => Some(d),
+            ForceTo::Stay => None,
+        }
+    }
+}
+
+/// Moves the cursor on with `next`, column by column, to where a Keep with Next chain was told to
+/// start. A paragraph that spans columns goes on frame by frame, and stops in the frame.
+fn advance_to(cur: &mut Cursor, to: Option<ForceTo>, spanning: bool, frames: usize, next: &impl Fn(&mut Cursor)) {
+    let Some(ForceTo::Column(dest)) = to else { return };
+    while cur.fi < frames && if spanning { cur.fi < dest.0 } else { (cur.fi, cur.col) < dest } {
+        next(cur);
+    }
+}
+
+/// Going back to a paragraph before the one the last pass started at (`reached`) leaves those after
+/// it no kept-table decisions, as `rewind` leaves them no other keep decisions. Going on costs nothing.
+fn forget_forced_after(force_to: &mut [Option<ForceTo>], pi: usize, reached: &mut usize) {
+    if pi < *reached {
+        force_to.iter_mut().skip(pi + 1).for_each(|f| *f = None);
+    }
+    *reached = pi;
+}
+
+/// The first paragraph of the Keep with Next chain that ends in column `at` and leads to `pi`.
+/// Only the head can have started in an earlier column.
+fn chain_head(info: &[ParaInfo], pi: usize, at: (usize, usize)) -> usize {
+    let mut j = pi;
+    while j > 0 && info.get(j - 1).is_some_and(|p| p.keep_with_next > 0 && p.end == at) {
+        j -= 1;
+    }
+    j
 }
 
 /// The paragraph being placed when a line doesn't fit its column.
