@@ -776,6 +776,13 @@ impl Exporter<'_> {
     }
 }
 
+/// The width `Exporter::plain_text` draws `text` at.
+pub(crate) fn plain_text_width(text: &str, size: f64) -> f64 {
+    let face = FontDb::global().face(designcraft_fonts::FALLBACK_FAMILY, "Regular");
+    let upem = face.upem.max(1.0);
+    designcraft_fonts::shape(&face, text, &[], |c| c).iter().map(|g| g.x_advance as f64).sum::<f64>() / upem * size
+}
+
 /// A run's glyph outlines at `size`, relative to its first glyph's origin. A vertical offset (a
 /// mark above or below its base) is undone by the skew `tan` so it lands where it was composed.
 fn glyph_outlines(glyphs: &[PlacedGlyph], size: f64, tan: f64) -> BezPath {

@@ -138,21 +138,44 @@ pub(super) fn bleed_param(d: &Dialog) -> Value {
     }
 }
 
+/// Whether the bleed's sides are Inside and Outside: the document has facing pages, or the export is a book's, whose
+/// documents may differ.
+fn facing(app: &DesignApp, d: &Dialog) -> bool {
+    d.b("book") || app.session.active().is_none_or(|st| st.doc.settings.facing_pages)
+}
+
 /// Why the own bleed can't be exported as it is.
-fn bleed_error(d: &Dialog, lang: &str) -> Option<String> {
+fn bleed_error(app: &DesignApp, d: &Dialog) -> Option<String> {
+    let lang = app.ui.language.as_str();
     let unreadable = |key: &str| {
         let empty = d.fields.get(key).is_none_or(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()));
         !empty && !d.m(key).is_some_and(|v| (0.0..=MAX_BLEED).contains(&v))
     };
-    let (_, caption, _) = BLEED.iter().find(|(key, ..)| !d.b("bleed") && unreadable(key))?;
-    let caption = crate::i18n::tr(lang, caption);
+    let (_, inside, left) = BLEED.iter().find(|(key, ..)| !d.b("bleed") && unreadable(key))?;
+    let caption = crate::i18n::tr(lang, if facing(app, d) { inside } else { left });
     let said = crate::i18n::tr(lang, "Enter the bleed as a measure from 0 to {most}.").replace("{most}", &format_measure(MAX_BLEED, d.unit));
     Some(format!("{} {said}", caption))
 }
 
 /// Why the draft can't be exported as it is, before a file is asked for.
-pub(super) fn error(d: &Dialog, lang: &str) -> Option<String> {
-    pdf_images_error(d, lang).or_else(|| bleed_error(d, lang)).or_else(|| super::marks_error(d).map(|e| crate::i18n::tr(lang, &e).to_string()))
+pub(super) fn error(app: &DesignApp, d: &Dialog) -> Option<String> {
+    let lang = app.ui.language.as_str();
+    pdf_images_error(d, lang).or_else(|| bleed_error(app, d)).or_else(|| super::marks_error(d).map(|e| crate::i18n::tr(lang, &e).to_string()))
+}
+
+/// Whether an export with these settings uses a rendering intent: it converts into a CMYK destination, or it is PDF/X-1a,
+/// whose RGB colours always become CMYK. PDF/A stays RGB.
+pub(super) fn takes_intent(standard: &str, conversion: &str, destination: &str) -> bool {
+    match standard {
+        "x1a" => true,
+        "a2b" => false,
+        _ => !matches!(conversion, "" | "none") && destination.trim() != cms::SRGB,
+    }
+}
+
+/// [`takes_intent`] of the draft.
+fn uses_intent(d: &Dialog) -> bool {
+    takes_intent(&d.s("standard"), &d.s("colorConversion"), &d.s("destination"))
 }
 
 /// Whether the draft converts colours into a CMYK destination.
@@ -178,8 +201,13 @@ fn apply_preset(saved: &[PdfExportPreset], d: &mut Dialog, name: &str) {
     }
 }
 
+/// Whether `name` is Custom, a built-in preset or one of `saved`.
+pub(super) fn known_preset(saved: &[PdfExportPreset], name: &str) -> bool {
+    PDF_EXPORT_PRESETS.contains(&name) || saved.iter().any(|p| p.name == name)
+}
+
 /// Whether picking `preset` sets a PDF standard, which a merged book export can't keep.
-fn sets_standard(saved: &[PdfExportPreset], preset: &str) -> bool {
+pub(super) fn sets_standard(saved: &[PdfExportPreset], preset: &str) -> bool {
     match saved.iter().find(|p| p.name == preset) {
         Some(p) => !matches!(p.settings.standard.as_str(), "" | "none"),
         None => pdf_preset_sets_standard(preset),
@@ -210,7 +238,7 @@ fn save_preset(app: &mut DesignApp, d: &mut Dialog, name: &str) -> Result<(), St
     if PDF_EXPORT_PRESETS.iter().any(|p| p.eq_ignore_ascii_case(name) || crate::i18n::tr(&lang, p).eq_ignore_ascii_case(name)) {
         return Err(crate::i18n::tr(&lang, "A built-in preset has that name.").to_string());
     }
-    if let Some(e) = error(d, &lang) {
+    if let Some(e) = error(app, d) {
         return Err(e);
     }
     d.fields.insert("preset".into(), json!(name));
@@ -311,6 +339,10 @@ fn form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
                 let picked = d.s("preset");
                 if picked != was {
                     apply_preset(&app.ui.pdf_export_presets, d, &picked);
+                    // A saved preset brings its tagging, which a merge can't keep.
+                    if merges {
+                        keep_merge_options_off(&app.ui.pdf_export_presets, d);
+                    }
                     preset_clicked = true;
                 }
             });
@@ -346,13 +378,14 @@ fn form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     if load_profile && let Err(e) = app.ask_open("icc", Bound::App, load_destination) {
         refuse(d, e);
     }
-    after_edits(ui, d, &before, preset_clicked, &lang);
+    after_edits(app, ui, d, &before, preset_clicked);
     None
 }
 
 /// What follows from the edits of this pass: the preset becomes Custom, notes and refusals that no longer hold go, and a
 /// book's range that now merges puts off what a merge can't keep.
-fn after_edits(ui: &mut Ui, d: &mut Dialog, before: &Map<String, Value>, preset_clicked: bool, lang: &str) {
+fn after_edits(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, before: &Map<String, Value>, preset_clicked: bool) {
+    let lang = app.ui.language.as_str();
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     // Any edit other than picking a preset means the settings are no longer that preset.
     let setting = |f: &Map<String, Value>| {
@@ -364,7 +397,7 @@ fn after_edits(ui: &mut Ui, d: &mut Dialog, before: &Map<String, Value>, preset_
     }
     // A refusal goes on an edit, except the note about a destination (below) and a refusal of the fields, which stays until
     // they can be exported.
-    if edited && d.fields.get("status") != d.fields.get("destinationNote") && error(d, lang).is_none_or(|e| d.s("status") != e) {
+    if edited && d.fields.get("status") != d.fields.get("destinationNote") && error(app, d).is_none_or(|e| d.s("status") != e) {
         d.fields.remove("status");
         d.announce_status = false;
     }
@@ -386,7 +419,7 @@ fn after_edits(ui: &mut Ui, d: &mut Dialog, before: &Map<String, Value>, preset_
     {
         d.fields.insert("merging".into(), json!(merges_now));
         if merges_now {
-            keep_merge_options_off(d);
+            keep_merge_options_off(&app.ui.pdf_export_presets, d);
         }
         let said = if merges_now { MERGE_NOTE } else { MERGE_LIFTED };
         announce(ui.ctx(), tr(said), Politeness::Polite);
@@ -470,9 +503,19 @@ fn compression(ui: &mut Ui, d: &mut Dialog, lang: &str) {
     }
 }
 
-/// While the document's bleed is used, the greyed fields show it, so turning it off starts from its amounts.
+/// While the document's bleed is used, the greyed fields show it, so turning it off starts from its amounts. Each document
+/// of a book uses its own, so a book export shows none.
 fn show_document_bleed(app: &DesignApp, d: &mut Dialog) {
-    let Some(st) = app.session.active().filter(|_| d.b("bleed")) else { return };
+    if !d.b("bleed") {
+        return;
+    }
+    if d.b("book") {
+        for (key, ..) in BLEED {
+            d.fields.insert(key.into(), json!(""));
+        }
+        return;
+    }
+    let Some(st) = app.session.active() else { return };
     for ((key, ..), v) in BLEED.iter().zip(st.doc.settings.bleed) {
         d.set_measure_in(key, v, d.unit);
     }
@@ -485,7 +528,7 @@ fn marks_and_bleeds(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     GroupBox::new(tr("Bleed and Slug"), None).id_salt("pdf_export_bleed").show(ui, |ui, _| {
         check(ui, d, "bleed", &tr("Use Document Bleed Settings"), true);
         let own = !d.b("bleed");
-        let facing = app.session.active().is_none_or(|st| st.doc.settings.facing_pages);
+        let facing = facing(app, d);
         let (vertical, horizontal) = BLEED.split_at(2);
         Row::new().id_salt("pdf_export_bleed_columns").show(ui, |ui, _| {
             for (salt, edges) in [("vertical", vertical), ("horizontal", horizontal)] {
@@ -540,7 +583,7 @@ fn output(ui: &mut Ui, d: &mut Dialog, lang: &str) -> bool {
                 .chain(Intent::ALL.iter().map(|i| (i.id().to_owned(), tr(i.label()))))
                 .collect();
             field(ui, &tr("Rendering Intent:"), "rendering_intent", |ui| {
-                select(ui, d, "renderingIntent", &tr("Rendering Intent:"), &intents, to_cmyk(d));
+                select(ui, d, "renderingIntent", &tr("Rendering Intent:"), &intents, uses_intent(d));
             });
         });
     });
@@ -571,7 +614,9 @@ fn load_destination(app: &mut DesignApp, path: String) -> Result<Value, String> 
     }
     match (loaded, app.ui.dialog.as_mut().filter(|d| d.id == "pdfExport")) {
         (Ok(info), Some(d)) => {
-            d.fields.insert("destination".into(), info["name"].clone());
+            // The menu lists the working CMYK once, as the empty choice.
+            let working = info["name"].as_str() == Some(cms::active_settings().cmyk.as_str());
+            d.fields.insert("destination".into(), if working { json!("") } else { info["name"].clone() });
             d.fields.insert("preset".into(), json!("Custom"));
             d.fields.remove("destinationNote");
             d.fields.remove("status");
@@ -644,8 +689,9 @@ fn summary(d: &Dialog, lang: &str) -> Vec<String> {
     }
     let marks: Vec<String> = super::MARKS.iter().filter(|(key, _)| d.b(key)).map(|(_, caption)| tr(caption)).collect();
     lines.push(format!("{}: {}", tr("Marks"), if marks.is_empty() { tr("None") } else { marks.join(", ") }));
-    let bleed = own_bleed(d).map(|v| format_measure(v, d.unit)).join(" / ");
     let whose = if d.b("bleed") { tr("Use Document Bleed Settings") } else { tr("Bleed") };
+    // A book's documents each have their own.
+    let bleed = if d.b("bleed") && d.b("book") { tr("On") } else { own_bleed(d).map(|v| format_measure(v, d.unit)).join(" / ") };
     lines.push(format!("{whose}: {bleed}"));
     lines.push(format!("{}: {}", tr("Include Slug Area"), on("slug")));
     lines.push(format!("{} {}", tr("Color Conversion:"), chosen(captioned(lang, &PDF_COLOR_CONVERSIONS), "colorConversion")));
@@ -654,7 +700,7 @@ fn summary(d: &Dialog, lang: &str) -> Vec<String> {
         let shown = if destination.trim().is_empty() { cms::active_settings().cmyk } else { destination };
         lines.push(format!("{} {shown}", tr("Destination:")));
     }
-    if to_cmyk(d) {
+    if uses_intent(d) {
         let intent = Intent::parse(&d.s("renderingIntent")).unwrap_or(cms::active_settings().intent);
         lines.push(format!("{} {}", tr("Rendering Intent:"), tr(intent.label())));
     }
@@ -674,7 +720,7 @@ fn above(d: &Dialog, class: &str) -> String {
 /// What the export would leave out or refuse with these settings.
 fn warnings(app: &DesignApp, d: &Dialog, lang: &str) -> Vec<String> {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
-    let mut out: Vec<String> = error(d, lang).into_iter().collect();
+    let mut out: Vec<String> = error(app, d).into_iter().collect();
     let pdfx = matches!(d.s("standard").as_str(), "x1a" | "x4");
     if pdfx && converting(d) && !to_cmyk(d) {
         out.push(tr("PDF/X files are CMYK: the conversion to sRGB is left out."));
@@ -683,7 +729,8 @@ fn warnings(app: &DesignApp, d: &Dialog, lang: &str) -> Vec<String> {
         out.push(tr("PDF/A files are RGB: the conversion to the CMYK destination is left out."));
     }
     let bleed = if d.b("bleed") { app.session.active().map(|st| st.doc.settings.bleed).unwrap_or_default() } else { own_bleed(d) };
-    if bleed.iter().all(|v| *v <= 0.0) && (pdfx || d.b("marksBleed")) {
+    let unknown = d.b("bleed") && d.b("book");
+    if !unknown && bleed.iter().all(|v| *v <= 0.0) && (pdfx || d.b("marksBleed")) {
         out.push(tr("The file has no bleed: art that runs off the page may show a white edge when it is trimmed."));
     }
     out
@@ -695,14 +742,14 @@ fn warnings(app: &DesignApp, d: &Dialog, lang: &str) -> Vec<String> {
 /// The Output settings the preview separates with: the remembered conversion, with the working CMYK for a destination that
 /// isn't loaded, as the dialog opens with, and its rendering intent.
 pub(crate) fn preview_output(s: &PdfExportSettings) -> (craft_pdf::settings::OutputSettings, Option<Intent>) {
-    let Ok(conversion) = serde_json::from_value::<craft_pdf::settings::ColorConversion>(json!(s.color_conversion)) else { return Default::default() };
+    let intent = Intent::parse(&s.rendering_intent).filter(|_| takes_intent(&s.standard, &s.color_conversion, &s.destination));
+    let conversion = serde_json::from_value::<craft_pdf::settings::ColorConversion>(json!(s.color_conversion)).unwrap_or_default();
     if conversion == craft_pdf::settings::ColorConversion::None {
-        return Default::default();
+        return (Default::default(), intent);
     }
     let name = s.destination.trim();
     let known = name == cms::SRGB || cms::profiles().iter().any(|p| p.kind == ProfileKind::Cmyk && p.name == name);
     let destination = if known { name.to_owned() } else { String::new() };
-    let intent = if name == cms::SRGB { None } else { Intent::parse(&s.rendering_intent) };
     (craft_pdf::settings::OutputSettings { conversion, destination, ..Default::default() }, intent)
 }
 
@@ -868,6 +915,97 @@ pub(super) mod tests {
         ok(&mut h);
         let (previewed, intent) = preview_output(&h.state().ui.pdf_export);
         assert_eq!((json!(previewed.destination), intent), (output["destination"].clone(), Some(Intent::Perceptual)), "Separations Preview follows");
+    }
+
+    /// The bleed is shown and read in the document's unit: a bare number typed in a millimetre document is millimetres, and
+    /// a saved preset keeps its size.
+    #[test]
+    fn bleed_fields_are_in_the_documents_unit() {
+        let (mut h, _) = opened("/tmp/designcraft-unit.pdf", |app| {
+            app.session
+                .edit(|d, _| {
+                    d.settings.horizontal_units = Unit::Millimeters;
+                    Ok(())
+                })
+                .unwrap();
+            let settings = PdfExportSettings { bleed: false, bleed_values: [12.0; 4], ..Default::default() };
+            app.ui.pdf_export_presets.push(PdfExportPreset { name: "Press".into(), settings });
+        });
+        let mm = |v: f64| v * 72.0 / 25.4;
+        section(&mut h, "Marks and Bleeds");
+        assert_eq!(kit::draft(&h).s("bleedTop"), format_measure(9.0, Unit::Millimeters));
+        kit::click(&mut h, CHECK, "Use Document Bleed Settings", 0);
+        kit::type_and_commit(&mut h, "Top:", 0, "5");
+        let top = params(&h)["bleed"][0].as_f64().unwrap();
+        assert!((top - mm(5.0)).abs() < 0.01, "{top}");
+        kit::pick(&mut h, "Preset:", "Press");
+        assert_eq!(kit::draft(&h).s("bleedTop"), format_measure(12.0, Unit::Millimeters));
+        assert_eq!(params(&h)["bleed"], json!([12.0, 12.0, 12.0, 12.0]));
+    }
+
+    /// A refusal names the bleed field as the dialog shows it: Left without facing pages.
+    #[test]
+    fn a_refused_bleed_names_the_field_shown() {
+        let (mut h, _) = opened("/tmp/designcraft-left.pdf", |app| {
+            app.session.execute("layout.documentSetup", &json!({"facingPages": false})).unwrap();
+            app.ui.pdf_export.bleed = false;
+        });
+        section(&mut h, "Marks and Bleeds");
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("bleedInside".into(), json!("wide"));
+        ok(&mut h);
+        assert!(kit::shows(&h, "Left:") && kit::draft(&h).s("status").starts_with("Left:"), "{}", kit::draft(&h).s("status"));
+    }
+
+    /// In a merged book export a saved preset gives up its tagging, so OK writes the book, and a remembered one that sets a
+    /// standard becomes Custom. The open document's bleed is not shown for the book's documents.
+    #[test]
+    fn saved_presets_in_a_merged_book_export() {
+        let (_dir, mut app, pdf) = crate::dialogs::export_forms::tests::app_with_chapters(&[1, 1]);
+        app.session.execute("layout.documentSetup", &json!({"bleed": 9})).unwrap();
+        let press = PdfExportSettings { tagged: true, marks_crop: true, ..Default::default() };
+        let x4 = PdfExportSettings { standard: "x4".into(), ..Default::default() };
+        app.ui.pdf_export_presets =
+            vec![PdfExportPreset { name: "Press".into(), settings: press }, PdfExportPreset { name: "My X-4".into(), settings: x4.clone() }];
+        app.ui.pdf_export = PdfExportSettings { preset: "My X-4".into(), ..x4 };
+        crate::dialogs::open_book_pdf_export(&mut app);
+        let mut h = kit::harness_sized(app, egui::vec2(1100.0, 900.0));
+        assert_eq!(kit::draft(&h).s("preset"), "Custom");
+        section(&mut h, "Marks and Bleeds");
+        assert_eq!(kit::draft(&h).s("bleedTop"), "");
+        kit::pick(&mut h, "Preset:", "Press");
+        assert_eq!((kit::draft(&h).s("preset"), kit::draft(&h).b("tagged")), ("Press".to_owned(), false));
+        ok(&mut h);
+        assert!(std::fs::read(pdf).is_ok_and(|bytes| bytes.starts_with(b"%PDF")), "{:?}", h.state().ui.dialog.as_ref().map(|d| d.s("status")));
+    }
+
+    /// A preset deleted before Cancel is not the remembered one at the next export, whose settings are kept.
+    #[test]
+    fn a_deleted_preset_is_not_remembered() {
+        let settings = PdfExportSettings { preset: "Press".into(), standard: "x4".into(), ..Default::default() };
+        let (mut h, _) = opened("/tmp/designcraft-deleted.pdf", |app| {
+            app.ui.pdf_export_presets.push(PdfExportPreset { name: "Press".into(), settings: settings.clone() });
+            app.ui.pdf_export = settings;
+        });
+        assert_eq!(kit::draft(&h).s("preset"), "Press");
+        kit::click(&mut h, BUTTON, "Delete Preset", 0);
+        kit::click(&mut h, BUTTON, "Cancel", 0);
+        crate::dialogs::open_pdf_export(h.state_mut());
+        assert_eq!((kit::draft(&h).s("preset"), kit::draft(&h).s("standard")), ("Custom".to_owned(), "x4".to_owned()));
+    }
+
+    /// PDF/X-1a turns RGB into CMYK without a conversion too, so its rendering intent can be chosen and is exported; other
+    /// files without a conversion have none.
+    #[test]
+    fn pdfx1a_takes_a_rendering_intent_without_a_conversion() {
+        let (mut h, _) = opened("/tmp/designcraft-intent.pdf", |_| {});
+        section(&mut h, "Output");
+        assert!(kit::disabled(&h, &[Role::ComboBox], "Rendering Intent:", 0));
+        kit::pick(&mut h, "Standard:", "PDF/X-1a:2003");
+        kit::pick(&mut h, "Rendering Intent:", "Perceptual");
+        assert_eq!(params(&h)["output"], json!({"intent": "perceptual"}));
+        assert_eq!(preview_output(&settings_from(kit::draft(&h))).1, Some(Intent::Perceptual));
+        kit::pick(&mut h, "Standard:", "PDF/X-4");
+        assert!(params(&h).get("output").is_none());
     }
 
     /// The Summary names the settings and what the export would leave out.

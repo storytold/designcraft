@@ -102,6 +102,14 @@ fn compression_param(id: &str, p: &Value, legacy_jpeg: bool) -> Result<Compressi
     Ok(settings)
 }
 
+/// The switch `v` named `path`: off when it is left out or null; anything but a boolean is refused.
+fn switch(id: &str, path: &str, v: Option<&Value>) -> Result<bool> {
+    match v {
+        None | Some(Value::Null) => Ok(false),
+        Some(v) => v.as_bool().ok_or_else(|| bad(id, format!("bad `{path}`: {v} (true or false)"))),
+    }
+}
+
 /// The widest bleed an export takes, in points.
 const MAX_BLEED: f64 = 1000.0;
 
@@ -190,8 +198,8 @@ pub(crate) fn options_for(id: &str, p: &Value, page_count: usize) -> Result<PdfO
                 crop: b("crop"),
                 bleed: b("bleed"),
                 page_info: b("pageInfo"),
-                registration: b("registration"),
-                color_bars: b("colorBars"),
+                registration: switch(id, "marks.registration", m.get("registration"))?,
+                color_bars: switch(id, "marks.colorBars", m.get("colorBars"))?,
                 weight: m.get("weight").and_then(Value::as_f64).unwrap_or(0.25),
                 offset: m.get("offset").and_then(Value::as_f64).unwrap_or(6.0),
             }
@@ -213,7 +221,7 @@ pub(crate) fn options_for(id: &str, p: &Value, page_count: usize) -> Result<PdfO
         spreads,
         bleed,
         bleed_values,
-        slug: p.get("slug").and_then(Value::as_bool).unwrap_or(false),
+        slug: switch(id, "slug", p.get("slug"))?,
         marks,
         standard,
         compress_images,
@@ -373,6 +381,28 @@ fn story_overrides(
 
 const MAX_OVERRIDE_DEPTH: usize = 64;
 
+/// Whether the transparency flattener at `ppi` leaves out something the slug area of spread `si` would show: it draws the
+/// spread's pages as images of the pages alone.
+fn slug_lost(d: &designcraft_doc::Document, opts: &PdfOptions, si: usize, ppi: f64) -> bool {
+    let Some(sp) = d.spreads.get(si).filter(|_| opts.slug) else { return false };
+    let Some(slug) = sp.slug_rect(d.settings.slug) else { return false };
+    let bleed = if opts.bleed { opts.bleed_values.unwrap_or(d.settings.bleed) } else { [0.0; 4] };
+    let inner = sp.bleed_rect(bleed).unwrap_or_else(|| sp.bounds());
+    let in_slug = |b: designcraft_geom::Rect| b.intersect(slug).area() > 0.0 && b.union(inner) != inner;
+    let own = || {
+        sp.items
+            .iter()
+            .filter(|it| designcraft_pdf::item_exported(it) && d.layer(it.layer).is_some_and(designcraft_pdf::layer_exported))
+            .any(|it| in_slug(it.bounds()))
+    };
+    let parents = || {
+        (0..sp.pages.len())
+            .flat_map(|pi| designcraft_pdf::shown_parent_items(d, si, pi))
+            .any(|(xf, it)| designcraft_pdf::item_exported(it) && in_slug(xf.transform_rect_bbox(it.bounds())))
+    };
+    (own() || parents()) && crate::flattener::plan_spread(d, si, ppi).whole
+}
+
 /// The print PDF of `opts`' pages: the transparency flattener at `ppi` (if any), placed PDFs
 /// with hidden layers and soft effects as images, the PDF boxes of placed graphics, the PDF
 /// itself and its transparency blend space. Export PDF and File › Print add their view options
@@ -426,6 +456,11 @@ pub(crate) fn print_pdf(
     }
     if fx_count > 0 {
         r.warnings.push(format!("{fx_count} object(s) with soft effects (shadows, glows, feathers, bevels) exported as images"));
+    }
+    if let Some(ppi) = ppi.filter(|_| !x1a)
+        && let n @ 1.. = designcraft_pdf::sheet_spreads(d, opts).into_iter().filter(|si| slug_lost(d, opts, *si, ppi)).count()
+    {
+        r.warnings.push(format!("transparency flattened: the slug area of {n} spread(s) was left out (their pages are exported as images)"));
     }
     for name in undecodable {
         let w = format!("image `{name}` could not be decoded and was skipped");
@@ -1276,6 +1311,21 @@ mod output_option_tests {
         assert_eq!(of(json!([1, 2, 3, 4.5])).unwrap(), (true, Some([1.0, 2.0, 3.0, 4.5])));
         for bad in [json!(-1), json!([1, 2, 3]), json!([1, 2, 3, -4]), json!([1, 2, 3, "4"]), json!(1e9), json!("9"), json!({})] {
             assert!(of(bad.clone()).unwrap_err().to_string().contains("bleed"), "{bad}");
+        }
+    }
+
+    /// The slug area and the two marks asked for by name take true or false; anything else is refused instead of leaving
+    /// them out.
+    #[test]
+    fn slug_and_named_marks_are_booleans() {
+        let o = options(&json!({"slug": true, "marks": {"registration": true, "colorBars": null}}), 1).unwrap();
+        assert!(o.slug && o.marks.registration && !o.marks.color_bars);
+        for (bad, key) in [
+            (json!({"slug": "true"}), "slug"),
+            (json!({"marks": {"registration": 1}}), "marks.registration"),
+            (json!({"marks": {"colorBars": "yes"}}), "marks.colorBars"),
+        ] {
+            assert!(options(&bad, 1).unwrap_err().to_string().contains(key), "{bad}");
         }
     }
 

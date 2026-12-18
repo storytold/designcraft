@@ -1717,6 +1717,10 @@ pub fn open_pdf_export(app: &mut DesignApp) {
         m.insert("pages".into(), json!("all"));
         let flatten = app.ui.pdf_export.resolved_flatten(&app.ui.flattener);
         m.insert("flatten".into(), json!(flatten));
+        // The remembered settings of a preset deleted since are no preset's.
+        if !pdf_export::known_preset(&app.ui.pdf_export_presets, &app.ui.pdf_export.preset) {
+            m.insert("preset".into(), json!("Custom"));
+        }
         // A remembered destination that is no longer loaded (its file gone, or a profile loaded
         // in an earlier session) falls back to the working CMYK rather than failing the export;
         // so does the working CMYK named, which the menu lists once, as the working CMYK.
@@ -1739,6 +1743,8 @@ pub fn open_pdf_export(app: &mut DesignApp) {
         }
     }
     let mut d = Dialog::new("pdfExport", fields);
+    // The measures above are shown in the document's unit, and a bare number typed over one is in it.
+    d.unit = doc_unit(app);
     d.announce_status = announce;
     app.ui.dialog = Some(d);
 }
@@ -1760,7 +1766,7 @@ fn refresh_book_chapter_counts(app: &mut DesignApp, d: &mut Dialog) {
     }
     d.fields.insert("chapterPages".into(), json!(counts));
     if book_export_merges(d) {
-        keep_merge_options_off(d);
+        keep_merge_options_off(&app.ui.pdf_export_presets, d);
     }
     if let Some(Ok(merges)) = book_export_range(d) {
         d.fields.insert("merging".into(), json!(merges));
@@ -1794,11 +1800,11 @@ fn book_chapter_counts(d: &Dialog) -> Vec<usize> {
     d.fields.get("chapterPages").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).map(|n| n as usize).collect()
 }
 
-/// What a merge keeps off: the standard and tagging, and a preset that sets a standard (PDF/X-1a, PDF/X-4, PDF/A-2b),
-/// which goes to Custom. The other presets set no standard, which a merge takes. Whether anything changed.
-pub(super) fn keep_merge_options_off(d: &mut Dialog) -> bool {
+/// What a merge keeps off: the standard and tagging, and a preset that sets a standard (PDF/X-1a, PDF/X-4, PDF/A-2b, or
+/// one of `saved`), which goes to Custom. The other presets set no standard, which a merge takes. Whether anything changed.
+pub(super) fn keep_merge_options_off(saved: &[crate::state::PdfExportPreset], d: &mut Dialog) -> bool {
     let before = d.fields.clone();
-    if pdf_preset_sets_standard(&d.s("preset")) {
+    if pdf_export::sets_standard(saved, &d.s("preset")) {
         d.fields.insert("preset".into(), json!("Custom"));
     }
     d.fields.insert("standard".into(), json!("none"));
@@ -1824,7 +1830,7 @@ pub fn open_book_pdf_export(app: &mut DesignApp) {
         d.fields.insert("chapterPages".into(), json!(counts));
         // What File › Export PDF remembers is not the book's: no preset's standard, no standard, no tagging, whether or
         // not the range merges. They are chosen again, for a range that takes them.
-        keep_merge_options_off(d);
+        keep_merge_options_off(&app.ui.pdf_export_presets, d);
         d.fields.insert("merging".into(), json!(book_export_merges(d)));
     }
 }
@@ -2134,24 +2140,23 @@ fn pdf_images_error(d: &Dialog, lang: &str) -> Option<String> {
 const PDF_COLOR_CONVERSIONS: [(&str, &str); 3] =
     [("none", "No Color Conversion"), ("destination", "Convert to Destination"), ("preserveNumbers", "Convert to Destination (Preserve Numbers)")];
 
-/// The `output` option: nothing without a conversion; the destination left out for the working
-/// CMYK.
+/// The `output` option: the conversion and its destination (left out for the working CMYK), and the rendering intent
+/// where the export uses one; nothing without either.
 fn pdf_output_param(d: &Dialog) -> Option<Value> {
+    let mut output = Map::new();
     let conversion = d.s("colorConversion");
-    if !PDF_COLOR_CONVERSIONS.iter().any(|(v, _)| *v == conversion && *v != "none") {
-        return None;
+    if PDF_COLOR_CONVERSIONS.iter().any(|(v, _)| *v == conversion && *v != "none") {
+        output.insert("conversion".into(), json!(conversion));
+        let destination = d.s("destination");
+        if !destination.trim().is_empty() {
+            output.insert("destination".into(), json!(destination));
+        }
     }
-    let destination = d.s("destination");
-    let mut output = json!({"conversion": conversion});
-    if !destination.trim().is_empty() {
-        output["destination"] = json!(destination);
-    }
-    // The intent is for conversions into CMYK.
     let intent = d.s("renderingIntent");
-    if !intent.is_empty() && destination.trim() != designcraft_color::cms::SRGB {
-        output["intent"] = json!(intent);
+    if !intent.is_empty() && pdf_export::takes_intent(&d.s("standard"), &conversion, &d.s("destination")) {
+        output.insert("intent".into(), json!(intent));
     }
-    Some(output)
+    (!output.is_empty()).then_some(Value::Object(output))
 }
 
 fn marks_params(d: &Dialog) -> Value {
@@ -4649,7 +4654,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             if let Some(pages) = pdf_export_pages(&d).filter(|_| !book) {
                 checked["pages"] = json!(pages);
             }
-            let refused = pdf_export::error(&d, &app.ui.language).or_else(|| {
+            let refused = pdf_export::error(app, &d).or_else(|| {
                 let st = app.session.active().filter(|_| !book)?;
                 designcraft_engine::cmd::check_export_pdf(&st.doc, &checked).err().map(|e| e.to_string())
             });

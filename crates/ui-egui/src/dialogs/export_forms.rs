@@ -398,7 +398,7 @@ fn print_booklet(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::table_layout_kit as kit;
     use super::*;
     use egui::accesskit::Role;
@@ -696,7 +696,7 @@ mod tests {
     }
 
     /// A book of documents of `pages` pages each, as `app_with_book`.
-    fn app_with_chapters(pages: &[usize]) -> (tempfile::TempDir, DesignApp, std::path::PathBuf) {
+    pub(crate) fn app_with_chapters(pages: &[usize]) -> (tempfile::TempDir, DesignApp, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let mut app = kit::app(1, false);
         let run = |app: &mut DesignApp, id: &str, p: Value| app.session.execute(id, &p).unwrap();
@@ -750,7 +750,7 @@ mod tests {
         assert_eq!((d.s("preset"), d.s("standard"), d.b("marksCrop")), ("Commercial Printing".to_owned(), "none".to_owned(), true));
         let mut standard_preset = d.clone();
         standard_preset.fields.insert("preset".into(), json!("PDF/X-4"));
-        assert!(crate::dialogs::keep_merge_options_off(&mut standard_preset));
+        assert!(crate::dialogs::keep_merge_options_off(&[], &mut standard_preset));
         assert_eq!(standard_preset.s("preset"), "Custom");
         kit::click(&mut h, BUTTON, "OK", 0);
         h.state_mut().settle_dialogs();
