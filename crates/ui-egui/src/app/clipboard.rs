@@ -14,6 +14,9 @@ pub(super) enum Pasted {
     Params { params: Value, dropped: Vec<String> },
     /// An image, pasted as a placed image instead.
     Image(ClipboardImage),
+    /// The clipboard holds another app's copy that nothing here can paste: Paste doesn't fall back
+    /// on a copy made here before it ([`DesignApp::nothing_to_paste`]).
+    Nothing,
 }
 
 /// The object flavours Paste reads, best first.
@@ -68,6 +71,9 @@ impl DesignApp {
             return Pasted::Params { params, dropped };
         }
         if elsewhere && id != "edit.paste" {
+            if self.clipboard_is_elsewhere() {
+                return Pasted::Nothing;
+            }
             return Pasted::Params { params, dropped: Vec::new() };
         }
         // Empty text counts as no text, so an image beside it still pastes.
@@ -114,7 +120,23 @@ impl DesignApp {
             o.entry("spread").or_insert(spread);
             o.entry("at").or_insert(json!([at.x, at.y]));
         }
+        if params.get("text").and_then(Value::as_str).is_none_or(str::is_empty) && self.clipboard_is_elsewhere() {
+            return Pasted::Nothing;
+        }
         Pasted::Params { params, dropped: Vec::new() }
+    }
+
+    /// Whether the system clipboard holds no copy made in this process, so the session's
+    /// clipboards hold copies it has replaced since. `false` where that can't be told (the web).
+    fn clipboard_is_elsewhere(&mut self) -> bool {
+        self.services.clipboard_own.as_mut().is_some_and(|own| own().is_none())
+    }
+
+    /// Paste found nothing on the clipboard it can paste: say so on the status line.
+    pub(super) fn nothing_to_paste(&mut self) -> Result<Value, String> {
+        let e = crate::i18n::tr(&self.ui.language, "The clipboard holds nothing DesignCraft can paste.").to_string();
+        self.status(e.clone());
+        Err(e)
     }
 
     /// The objects copied last in this process become the session's clipboard while the system
@@ -553,6 +575,28 @@ mod tests {
         assert!(doc.stories.values().any(|st| st.text == "Plain words"), "the text pastes as a text frame");
         assert!(app.session.clipboard.is_none());
         assert_eq!(clip.borrow().object_reads, 2, "DesignCraft's flavour, then craft-objects");
+    }
+
+    #[test]
+    fn paste_after_another_app_s_unreadable_copy_never_pastes_the_older_copy_made_here() {
+        let (mut app, clip, _, _) = copied();
+        // Another app copied a shape DesignCraft can't read, with no text beside it.
+        crate::test_clipboard::copy_elsewhere(&clip, None, None);
+        clip.borrow_mut().objects = Some(b"not a bundle".to_vec());
+        let items = |app: &DesignApp| app.session.active().unwrap().doc.spreads[0].items.len();
+        let before = items(&app);
+        for id in ["edit.paste", "edit.pasteInPlace"] {
+            assert!(app.run(id, json!({})).is_err(), "{id}");
+        }
+        assert_eq!(items(&app), before, "nothing pasted");
+        assert!(!app.ui.status.is_empty(), "the status line says why");
+        let target = app.session.execute("frame.create", &json!({"rect": [72, 300, 400, 400], "content": "text", "text": "target"})).unwrap();
+        let target = designcraft_doc::StoryId(target["story"].as_u64().unwrap());
+        app.session.execute("tool.select", &json!({"tool": "type"})).unwrap();
+        app.session.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+        assert!(app.run("edit.paste", json!({})).is_err());
+        let story = app.session.active().unwrap().doc.story(target).unwrap();
+        assert!(story.objects.is_empty() && story.text == "target", "nothing anchored: {:?}", story.text);
     }
 
     #[test]

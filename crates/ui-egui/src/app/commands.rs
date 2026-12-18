@@ -15,6 +15,7 @@ impl DesignApp {
             match self.with_system_clipboard(id, params) {
                 super::clipboard::Pasted::Params { params, dropped } => (params, dropped),
                 super::clipboard::Pasted::Image(image) => return self.paste_clipboard_image(image),
+                super::clipboard::Pasted::Nothing => return self.nothing_to_paste(),
             }
         } else {
             (params, Vec::new())
