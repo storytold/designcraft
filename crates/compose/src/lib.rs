@@ -1249,8 +1249,9 @@ pub(crate) fn frame_specs_placed(doc: &Document, sid: StoryId, placed: &[(ItemId
         let grid = (inc > 0.0 && inc.is_finite() && start.is_finite()).then_some((start - ty, inc));
         // Type on a path: one line as long as the path (from the start offset).
         let (area, opts) = frame_text_area(doc, st, item, tf);
-        // A frame grid replaces the baseline grid.
-        let grid = if st.frame_grid.is_some() && tf.options.path.is_none() { None } else { grid };
+        // A frame grid replaces the baseline grid, in every frame of the story: type on a path has
+        // no rows and follows neither grid.
+        let grid = if st.frame_grid.is_some() { None } else { grid };
         // A non-rectangular frame keeps the top inset inward from its outline; its rectangular text
         // area (all four insets) still bounds the lines.
         let outline = match &tf.options.path {
@@ -2012,16 +2013,20 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         // An empty line has no glyph to measure: in a frame grid its em box is its paragraph mark's,
         // where a glyph of the mark's face has its own ([`em_box`]; InDesign gives an empty 36 pt
         // paragraph the rows a 36 pt em box needs).
-        let mark_box = (f.frame_grid.is_some() && line_glyphs.iter().all(|g| g.adv <= 0.0))
-            .then(|| em_box(&mark_em.face, mark_em.height, asc, desc))
-            .filter(|(top, bottom)| top.is_finite() && bottom.is_finite());
+        let mark_box_of = |line: &[Glyph], asc: f64, desc: f64| {
+            (f.frame_grid.is_some() && line.iter().all(|g| g.adv <= 0.0))
+                .then(|| em_box(&mark_em.face, mark_em.height, asc, desc))
+                .filter(|(top, bottom)| top.is_finite() && bottom.is_finite())
+        };
+        let mark_box = mark_box_of(line_glyphs, asc, desc);
         // Where the mark's face puts its roman baseline and ICF in that em box, for the rows'
         // reference points: the ones a character of that face would take.
         let mark_cell = mark_box.map(|(top, bottom)| {
-            let (icf_top, icf_bottom) = icf_insets(&db.face(&mark_chars.font_family, &mark_chars.font_style));
+            let (icf_top, icf_bottom) = icf_insets(&mark_em.face);
             (-top / (bottom - top).max(1e-9), icf_top, 1.0 - icf_bottom)
         });
-        let reference_offset = |r: designcraft_doc::cjk::CharacterAlignment| {
+        // A line's reference point below its baseline: an empty line's is on its mark's em box.
+        let offset_of = |line: &[Glyph], mark_box: Option<(f64, f64)>, r: designcraft_doc::cjk::CharacterAlignment| {
             use designcraft_doc::cjk::CharacterAlignment as R;
             match mark_box {
                 Some((top, bottom)) => match r {
@@ -2032,9 +2037,10 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
                     R::IcfTop => top + 0.05 * (bottom - top),
                     R::IcfBottom => bottom - 0.05 * (bottom - top),
                 },
-                None => grid::reference_offset(line_glyphs, r),
+                None => grid::reference_offset(line, r),
             }
         };
+        let reference_offset = |r: designcraft_doc::cjk::CharacterAlignment| offset_of(line_glyphs, mark_box, r);
         let em_start = (f.frame_grid.is_some()
             && cur.last_baseline.is_none()
             && matches!(f.opts.first_baseline, FirstBaseline::Ascent | FirstBaseline::EmboxHeight))
@@ -2070,7 +2076,8 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
                         for (j, next_break) in breaks.iter().enumerate().skip(k + 1) {
                             let (ns, ne) = (g0 + next_break.start, g0 + next_break.end);
                             let next_glyphs = glyphs.get(ns..ne.max(ns)).unwrap_or_default();
-                            let (_, _, _, next_lead) = line_metrics(next_glyphs, glyphs, ns, mark_leading, mark_chars.size, db, mark_chars);
+                            let (next_asc, _, next_desc, next_lead) =
+                                line_metrics(next_glyphs, glyphs, ns, mark_leading, mark_chars.size, db, mark_chars);
                             let next_lead = match last_line_mark {
                                 Some(mark) if j + 1 == breaks.len() => next_lead.max(mark),
                                 _ => next_lead,
@@ -2079,7 +2086,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
                             down += prev_aki.unwrap_or(next_lead) + prev - next_reference;
                             prev = next_reference;
                             prev_aki = aki_below(next_model, next_lead);
-                            last_r = grid::reference_offset(next_glyphs, line_ref);
+                            last_r = offset_of(next_glyphs, mark_box_of(next_glyphs, next_asc, next_desc), line_ref);
                         }
                         (down + last_r - r).max(0.0)
                     } else {
@@ -4570,6 +4577,8 @@ struct Resume {
     last_reference: f64,
     aki_below: Option<f64>,
     pending: f64,
+    /// The cursor's `grid_next`: every sub-column starts on the grid line the first one does.
+    grid_next: Option<(f64, f64)>,
 }
 
 /// Consecutive paragraphs with the same Split Columns settings, set in sub-columns of their
@@ -4752,6 +4761,7 @@ impl Cursor {
             last_reference: self.last_reference,
             aki_below: self.aki_below,
             pending: self.pending,
+            grid_next: self.grid_next,
         }
     }
     /// Start a split block (or its part in a new column) here.
@@ -4774,6 +4784,7 @@ impl Cursor {
         self.last_reference = r.last_reference;
         self.aki_below = r.aki_below;
         self.pending = r.pending;
+        self.grid_next = r.grid_next;
     }
     /// Within a split block, the next sub-column when there's one to go to.
     fn can_next_sub(&self) -> bool {

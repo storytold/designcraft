@@ -167,13 +167,14 @@ fn roman_baseline_alignment_puts_the_baseline_on_the_last_rows_baseline() {
 #[test]
 fn gyoudori_given_is_used_as_given() {
     // Three rows for a 12 pt line: centred on the middle row; one row for a 20 pt line, even though
-    // its em box overflows it.
-    let (lines, rows) = grid_lines("Head\nBody", aligned(R::EmCenter), |d, sid| {
+    // its em box overflows it. Measured in InDesign under an Em Box Height first baseline.
+    let embox = designcraft_doc::FirstBaseline::EmboxHeight;
+    let (lines, rows) = grid_lines_with(embox, 0.0, "Head\nBody", aligned(R::EmCenter), |d, sid| {
         d.story_mut(sid).unwrap().format_paras(0..4, |p| p.para.grid_gyoudori = Some(3));
     });
     assert!(close(em_centre_of(&lines[0]), rows.top + rows.pitch + 6.0));
     assert!(close(em_centre_of(&lines[1]), rows.top + 3.0 * rows.pitch + 6.0));
-    let (lines, rows) = grid_lines("Head\nBody", aligned(R::EmCenter), |d, sid| {
+    let (lines, rows) = grid_lines_with(embox, 0.0, "Head\nBody", aligned(R::EmCenter), |d, sid| {
         let st = d.story_mut(sid).unwrap();
         st.format_chars(0..4, |f| f.over.size = Some(20.0));
         st.format_paras(0..4, |p| p.para.grid_gyoudori = Some(1));
@@ -307,9 +308,9 @@ fn an_empty_paragraph_sits_where_a_character_typed_in_it_does() {
 
 #[test]
 fn justify_keeps_the_first_and_last_lines_on_rows_and_spreads_the_rest() {
-    // Measured in InDesign 20.4.1, the same in both directions: in 16 rows, 3 lines go on row 0,
-    // halfway between rows 7 and 8, and on row 15; 4 lines in 5 rows go 24 pt apart, off the
-    // 18 pt rows.
+    // Measured in InDesign 20.4.1 (horizontal frames here; the vertical test follows): in
+    // 16 rows, 3 lines go on row 0, halfway between rows 7 and 8, and on row 15; 4 lines in 5 rows
+    // go 24 pt apart, off the 18 pt rows.
     let tops = |extent: f64, lines: usize| {
         let text = vec!["AB"; lines].join("\n");
         let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 400.0, extent), aligned(R::EmCenter));
@@ -347,6 +348,42 @@ fn every_column_under_a_spanning_paragraph_starts_on_the_row_after_its_rows() {
     let at: Vec<f64> = lines.iter().map(|l| (em_box(l).0 - rows.top) / rows.pitch).collect();
     assert_eq!(lines.len(), 9, "{at:?}");
     assert!(close(at[1], 3.0) && close(at[5], 3.0), "the columns start on row 3: {at:?}");
+}
+
+#[test]
+fn every_sub_column_after_a_heading_starts_on_the_row_after_its_rows() {
+    // A heading takes rows 0 to 2 (gyoudori 3); the paragraphs after it are set in two split
+    // columns. The second sub-column starts where the first does, not inside the heading's rows.
+    let text = format!("HEAD\n{}", ["AB"; 8].join("\n"));
+    let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 300.0, 120.0), aligned(R::EmTop));
+    let st = d.story_mut(sid).unwrap();
+    st.frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+    st.format_paras(0..4, |p| p.para.grid_gyoudori = Some(3));
+    for p in &mut st.paras[1..] {
+        p.para.span_columns = Some(designcraft_doc::SpanColumns::Split(2));
+    }
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+    let rows = frame_specs(&d, sid)[0].frame_grid.expect("a frame grid frame has rows");
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    let at: Vec<(f64, f64)> = lines.iter().map(|l| (((em_box(l).0 - rows.top) / rows.pitch).round(), l.x0)).collect();
+    let second = at.iter().position(|(_, x)| *x > at[1].1 + 1.0).expect("the text reaches the second sub-column");
+    assert!(at[1].0 >= 3.0, "the first sub-column starts after the heading's rows: {at:?}");
+    assert_eq!(at[second].0, at[1].0, "the second sub-column starts on the same row: {at:?}");
+}
+
+#[test]
+fn a_paragraph_gyoudori_block_measures_an_empty_last_line_as_a_typed_one() {
+    // A block of two lines whose last is empty (a forced line break before the paragraph end) is
+    // centred like the block with a character typed on that line: both measure the last line
+    // from an em box of the same face and size.
+    let first = |text: &str| {
+        let para = ParaAttrs { grid_gyoudori: Some(4), paragraph_gyoudori: Some(true), ..aligned(R::EmCenter) };
+        let (lines, rows) = grid_lines(text, para, |_, _| {});
+        (em_box(&lines[0]).0 - rows.top) / rows.pitch
+    };
+    let (empty, typed) = (first("AB\u{2028}\nEF"), first("AB\u{2028}X\nEF"));
+    assert!(close(empty, typed), "empty {empty} typed {typed}");
 }
 
 #[test]

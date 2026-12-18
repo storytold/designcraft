@@ -1,9 +1,11 @@
-//! Grid Settings (グリッド設定) against the baseline grid: which point of a line sits on a grid
-//! line (grid alignment), how many grid lines a line takes (gyoudori, 行取り), and paragraph
-//! gyoudori, where the paragraph as a whole takes them.
+//! Grid Settings (グリッド設定) against the baseline grid or a frame grid's rows: which point of a
+//! line sits on a grid line (grid alignment), how many grid lines a line takes (gyoudori, 行取り),
+//! and paragraph gyoudori, where the paragraph as a whole takes them.
 //!
-//! The document has a baseline grid (document or frame), not a frame grid of character cells, so
-//! each grid line stands for one line slot. A line that takes `n` grid lines holds its reference
+//! On the baseline grid (document or frame) each grid line stands for one line slot. In a frame
+//! grid story the rows of character cells take the grid's place ([`crate::FrameRows`]): a grid
+//! line is a row's reference point, and a band is the first whose reference point the line
+//! reaches ([`Band::at_reference`]). A line that takes `n` grid lines holds its reference
 //! point on the first of them (em box or ICF top), midway (em box centre) or on the last (roman
 //! baseline, em box or ICF bottom); a paragraph-gyoudori block is placed the same way, measured
 //! from its first line's reference to its last's. The next line starts on the grid line after the
@@ -116,7 +118,8 @@ pub(crate) fn lines_for(span: f64, inc: f64, n: u32) -> u32 {
 pub(crate) struct Band {
     /// The block's first reference point without the grid.
     pub natural: f64,
-    /// First grid line not taken by earlier lines of the column (`None` at its top).
+    /// First grid line not taken by earlier lines of the column. At the top of a column it is
+    /// `None` on the baseline grid and the first row in a frame grid.
     pub free: Option<f64>,
     /// Space before still to add (paragraph space before, rounded up to whole grid lines).
     pub pending: f64,
