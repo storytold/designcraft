@@ -572,19 +572,26 @@ mod framework {
             let mut options = TextOptions::new();
             options.lines = Some(TEXT_ROWS);
             options.size = Some(self.s.size);
-            // A paragraph that just fills the editor wraps while its mark shows, so the mark is drawn inside the field's
-            // width rather than in its margin or cut off.
-
             // The text starts at the top of the editor, beside the style names and the ruler that follow its rows.
             options.top = true;
             // The editor has no edit menu of its own, as the native editor has none.
             options.own_menu = true;
             if let Some(value) = cx.value() {
-                // A paragraph that just fills the editor wraps while its mark shows, so the mark is drawn inside the
-                // field's width rather than in its margin or cut off.
                 let mut text_rect = g.text;
                 if self.s.marks {
-                    text_rect.max.x = (text_rect.max.x - self.s.size.round()).max(text_rect.min.x);
+                    let gutter = self.s.size.round();
+                    // Keep the right gutter. Reserve space on the left only if a paragraph with a break can end there.
+                    // The laid-out rows still decide where each mark goes, including neutral rows that follow RTL text.
+                    let rtl_break = value.rsplit_once('\n').is_some_and(|(marked, _)| {
+                        !marked.is_ascii() && marked.split('\n').any(|para| unicode_bidi::get_base_direction(para) == unicode_bidi::Direction::Rtl)
+                    });
+                    text_rect.max.x = (text_rect.max.x - gutter).max(text_rect.min.x);
+                    if rtl_break {
+                        // Leave a font-size worth of editing room when possible. In a narrower column,
+                        // let the clip trim the optional mark rather than taking space from the text.
+                        let left_gutter = (text_rect.width() - gutter).clamp(0.0, gutter);
+                        text_rect.min.x += left_gutter;
+                    }
                 }
                 cx.text(text_key(), text_rect, &PlainText, value, &options);
             }
@@ -649,8 +656,9 @@ mod framework {
             // A ¶ past each paragraph's last row, in the faint text, while the View menu shows them.
             if self.s.marks {
                 let font = egui::FontId::proportional(self.s.size);
+                let marks = painter.with_clip_rect(g.text);
                 for (at, align) in super::paragraph_mark_spots(&layout.galley) {
-                    painter.text(origin + at.to_vec2(), align, super::PARAGRAPH_MARK, font.clone(), t.text_dim);
+                    marks.text(origin + at.to_vec2(), align, super::PARAGRAPH_MARK, font.clone(), t.text_dim);
                 }
             }
             // The overset line: across the text, and the ruler when it shows, above the first character that doesn't fit.

@@ -11,6 +11,7 @@ mod invoke;
 mod keys;
 mod quick_apply;
 pub(crate) mod run;
+pub(crate) mod spelling;
 mod state;
 mod tables;
 mod tree;
@@ -22,9 +23,9 @@ pub use bar::{menu_bar, menu_button};
 #[cfg(test)]
 use bar::{menu_bar_submenu, menu_column};
 #[cfg(test)]
-use context::{CONTEXT_CANVAS, CONTEXT_GRAPHIC_FRAME, CONTEXT_OBJECT, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT, CONTEXT_TEXT_FRAME, context_parse};
+use context::{CONTEXT_CANVAS, CONTEXT_FITTING, CONTEXT_OBJECT, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT, CONTEXT_TEXT_FRAME, context_parse};
 pub use context::{ContextMenu, ContextPlace, context_menu};
-pub(crate) use export::{export_epub, export_pdf};
+pub(crate) use export::{export_epub, export_images, export_pdf, image_labels, print_booklet};
 pub use invoke::{activate, activate_native, close_document};
 #[cfg(not(target_arch = "wasm32"))]
 pub use keys::paste_chord_command;
@@ -36,6 +37,8 @@ pub use quick_apply::{QuickItem, command_search, palette, quick_apply_items};
 use quick_apply::{picked_run, quick_commands, style_command};
 pub use run::run_ui;
 pub(crate) use run::{LossyAnswer, LossySave, answer_idml_loss, save_then};
+pub use spelling::SpellingContext;
+pub(crate) use spelling::prepare_context as prepare_spelling_context;
 pub use state::{
     checked, default_shortcut, enabled, menu_enabled, native_key_equivalent, native_menu_enabled, shortcut_label, shortcut_of, shortcut_text,
     tool_shortcut_label,
@@ -78,14 +81,13 @@ mod tests;
 mod swedish_tests {
     use super::*;
 
-    #[test]
-    fn swedish_interface_is_selectable_and_translates_every_menu_label() {
+    fn assert_interface_translates_every_menu_label(lang: &str, expected_file: &str, has_entry: fn(&str) -> bool) {
         let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
-        run_ui(&mut app, "app.language", &json!({"lang": "sv"})).unwrap().unwrap();
-        assert_eq!(app.ui.language, "sv");
-        assert_eq!(checked(&app, "app.language", &json!({"lang": "sv"})), Some(true));
-        assert_eq!(crate::i18n::tr("sv", "File"), "Arkiv");
-        // Every menu title, item and submenu has a Swedish entry.
+        run_ui(&mut app, "app.language", &json!({"lang": lang})).unwrap().unwrap();
+        assert_eq!(app.ui.language, lang);
+        assert_eq!(checked(&app, "app.language", &json!({"lang": lang})), Some(true));
+        assert_eq!(crate::i18n::tr(lang, "File"), expected_file);
+        // Every menu title, item and submenu has a catalog entry.
         let mut untranslated = Vec::new();
         for (title, entries) in menu_tree() {
             let mut labels = vec![title.to_string()];
@@ -100,10 +102,20 @@ mod swedish_tests {
                     _ => {}
                 }
             }
-            // Swedish shares many words with English ("Layout", "Cyan"), so look for a catalog entry.
+            // Languages like Swedish share many words with English ("Layout", "Cyan"), so look for a catalog entry.
             let size = |l: &str| l.strip_suffix(" pt").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-            untranslated.extend(labels.into_iter().filter(|l| l.chars().any(char::is_alphabetic) && !size(l) && !crate::i18n::swedish_has(l)));
+            untranslated.extend(labels.into_iter().filter(|l| l.chars().any(char::is_alphabetic) && !size(l) && !has_entry(l)));
         }
-        assert!(untranslated.is_empty(), "untranslated Swedish menu labels: {untranslated:?}");
+        assert!(untranslated.is_empty(), "untranslated {lang} menu labels: {untranslated:?}");
+    }
+
+    #[test]
+    fn swedish_interface_is_selectable_and_translates_every_menu_label() {
+        assert_interface_translates_every_menu_label("sv", "Arkiv", crate::i18n::swedish_has);
+    }
+
+    #[test]
+    fn hebrew_interface_is_selectable_and_translates_every_menu_label() {
+        assert_interface_translates_every_menu_label("he", "קובץ", crate::i18n::hebrew_has);
     }
 }
