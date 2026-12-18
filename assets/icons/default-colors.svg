@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-     stroke-width="1.5" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="10">
-  <rect x="2.75" y="2.75" width="9.5" height="9.5"/>
-  <polygon points="14,9 22,9 22,22 9,22 9,14 12,14 12,19 19,19 19,12 14,12" fill="currentColor" stroke="none"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+     stroke-width="1" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="10">
+  <path d="M1.5 1.5H8.5V8.5H1.5Z"/>
+  <polygon points="10,5 14,5 14,14 5,14 5,10 7,10 7,12 12,12 12,7 10,7" fill="currentColor" stroke="none"/>
 </svg>

@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-     stroke-width="1.5" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="10">
-  <polyline points="4,18.75 11.75,18.75 11.75,5.25 20,5.25"/>
-  <rect x="2.5" y="17.25" width="3" height="3" fill="currentColor" stroke="none"/>
-  <rect x="18.5" y="3.75" width="3" height="3" fill="currentColor" stroke="none"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+     stroke-width="1" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="10">
+  <path d="M3 13.5H7.5V2.5H13"/>
+  <rect x="1" y="12" width="3" height="3" fill="currentColor" stroke="none"/>
+  <rect x="12" y="1" width="3" height="3" fill="currentColor" stroke="none"/>
 </svg>

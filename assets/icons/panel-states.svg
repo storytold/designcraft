@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-     stroke-width="1.5" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="10">
-  <path d="M6.75 6.75V2.75H20.25V13.25H16.25M2.75 6.75H16.25V17.25H2.75Z"/>
-  <circle cx="9.5" cy="12" r="2.5" fill="currentColor" stroke="none"/>
-  <circle cx="5.5" cy="20.75" r="1.25" fill="currentColor" stroke="none"/>
-  <circle cx="9.5" cy="20.75" r="1.25" fill="currentColor" stroke="none" opacity="0.45"/>
-  <circle cx="13.5" cy="20.75" r="1.25" fill="currentColor" stroke="none" opacity="0.45"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+     stroke-width="1" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="10">
+  <path d="M4.5 3.5V1.5H14.5V9.5H11.5M1.5 3.5H11.5V11.5H1.5Z"/>
+  <circle cx="6.5" cy="7.5" r="1.5" fill="currentColor" stroke="none"/>
+  <circle cx="4" cy="14" r="1" fill="currentColor" stroke="none"/>
+  <circle cx="7" cy="14" r="1" fill="currentColor" stroke="none" opacity="0.45"/>
+  <circle cx="10" cy="14" r="1" fill="currentColor" stroke="none" opacity="0.45"/>
 </svg>

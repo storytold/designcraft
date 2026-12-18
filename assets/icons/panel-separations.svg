@@ -1,15 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-     stroke-width="1.5" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="10">
-  <path d="M9.75 6.25V2.75H21.25V14.25H17.75M6.25 9.75V6.25H17.75V17.75H14.25M2.75 9.75H14.25V21.25H2.75Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+     stroke-width="1" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="10">
+  <path d="M5.5 3.5V1.5H14.5V10.5H12.5M3.5 5.5V3.5H12.5V12.5H10.5M1.5 5.5H10.5V14.5H1.5Z"/>
   <g fill="currentColor" stroke="none">
-    <circle cx="5" cy="12" r="0.5"/>
-    <circle cx="8.25" cy="12" r="0.75"/>
-    <circle cx="11.5" cy="12" r="1"/>
-    <circle cx="5" cy="15.25" r="0.75"/>
-    <circle cx="8.25" cy="15.25" r="1"/>
-    <circle cx="11.5" cy="15.25" r="1.2"/>
-    <circle cx="5" cy="18.5" r="1"/>
-    <circle cx="8.25" cy="18.5" r="1.2"/>
-    <circle cx="11.5" cy="18.5" r="1.35"/>
+    <circle cx="3.5" cy="7.5" r="0.5"/>
+    <circle cx="6.5" cy="7.5" r="1"/>
+    <circle cx="3.5" cy="10.5" r="1"/>
+    <circle cx="6.5" cy="10.5" r="1.5"/>
   </g>
 </svg>
