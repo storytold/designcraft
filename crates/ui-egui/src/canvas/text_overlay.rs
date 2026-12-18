@@ -265,13 +265,15 @@ fn draw_inverse_highlight(
         return;
     }
     let at = from_canvas.as_ref().map(|(x, y, _)| (*x, *y));
-    // A clipped viewport can stay fixed while its canvas-to-texture transform changes.
+    // Without the canvas's pixels (`at` is None) a clipped viewport can stay fixed while its
+    // canvas-to-texture transform changes, so the transform keys the highlight there; with them,
+    // `at` follows the scroll and the transform's sub-pixel noise must not defeat the reuse.
     let view = xf.affine(ppp as f64, bbox.min);
     let key = egui::Id::unique(("inverse_sel", st.uid, st.revision, st.editing_parents, std::sync::Arc::as_ptr(&st.doc) as usize, story.0))
         .with(&display)
         .with((runs.iter().map(|r| r.1.len()).sum::<usize>(), w, h, preview))
         .with((at, app.canvas.pixels_generation, xf.zoom.to_bits(), xf.rot, st.selection.text.map(|t| (t.anchor, t.focus))))
-        .with(view.as_coeffs().map(|coefficient| (coefficient + 0.0).to_bits()));
+        .with(at.is_none().then(|| view.as_coeffs().map(|coefficient| (coefficient + 0.0).to_bits())));
     let cache_id = inverse_selection_texture_id(app);
     let cached: Option<(egui::Id, egui::TextureHandle)> = ctx.data(|d| d.get_temp(cache_id));
     let tex = match cached {
