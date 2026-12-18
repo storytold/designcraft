@@ -1,4 +1,5 @@
 use super::guides::MovingGuides;
+use super::marks::FLATTENER_HIGHLIGHT;
 use super::render::c32;
 use super::rulers::hair;
 use super::{
@@ -9,10 +10,6 @@ use super::{
 pub(super) fn dashed(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke, dash: f32, gap: f32) {
     painter.extend(egui::Shape::dashed_line(&[a, b], stroke, dash, gap));
 }
-
-/// The hairline around each spread and at its spine, where its pages meet: one dark grey on any
-/// paper colour and in either theme, so the binding edge reads like the spread's own edge.
-pub(super) const PAGE_EDGE: Color32 = Color32::from_rgb(0x4a, 0x4a, 0x4a);
 
 /// The most baseline grid lines drawn on a page: one per point of the tallest page (216 in).
 pub(super) const MAX_BASELINES: usize = 216 * 72;
@@ -95,12 +92,12 @@ fn draw_bleed_and_slug(painter: &egui::Painter, xf: &Xf, doc: &Document, slot: &
 }
 
 /// The spine: a hairline at each edge where two pages of a spread meet
-/// ([`designcraft_doc::Spread::page_seams`]), in the spread edge's colour ([`PAGE_EDGE`]). Screen
+/// ([`designcraft_doc::Spread::page_seams`]), in the spread edge's colour ([`super::marks::PAGE_EDGE`]). Screen
 /// only; the paper is one rectangle and exports never show a seam.
 pub(super) fn draw_spine(painter: &egui::Painter, xf: &Xf, slot: &SpreadSlot, sp: &designcraft_doc::Spread) {
     let pt = |p: Point| xf.to_screen(slot.xf * p);
     for (x, y0, y1) in sp.page_seams() {
-        painter.line_segment([pt(Point::new(x, y0)), pt(Point::new(x, y1))], Stroke::new(hair(painter), PAGE_EDGE));
+        painter.line_segment([pt(Point::new(x, y0)), pt(Point::new(x, y1))], Stroke::new(hair(painter), super::marks::PAGE_EDGE));
     }
 }
 
@@ -213,7 +210,7 @@ fn draw_guide(cx: &GuideCtx, pr: DRect, g: &designcraft_doc::Guide, selected: bo
         return;
     }
     let stroke = if selected {
-        let color = g.layer.and_then(|l| doc.layer(l)).map_or(Color32::from_rgb(79, 153, 255), |l| c32(l.color));
+        let color = g.layer.and_then(|l| doc.layer(l)).map_or(super::marks::SELECTION, |l| c32(l.color));
         Stroke::new(2.0, color)
     } else {
         Stroke::new(hair(painter), Color32::from_rgb(74, 227, 255))
@@ -229,14 +226,7 @@ fn draw_guide(cx: &GuideCtx, pr: DRect, g: &designcraft_doc::Guide, selected: bo
 /// Flattener Preview (View menu and Window › Output): the highlight the panel picks over each
 /// spread in view: objects that involve transparency, the objects export draws into the
 /// flattener's images, or the areas it rasterises, at the panel's preset.
-pub(super) fn draw_flattener_preview(
-    app: &DesignApp,
-    painter: &egui::Painter,
-    xf: &Xf,
-    doc: &std::sync::Arc<Document>,
-    layout: &CanvasLayout,
-    t: &Tokens,
-) {
+pub(super) fn draw_flattener_preview(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &std::sync::Arc<Document>, layout: &CanvasLayout) {
     use crate::state::FlattenerHighlight as H;
     let mode = app.ui.flattener_highlight;
     let ppi = crate::panels::flattener::ppi(app);
@@ -275,7 +265,7 @@ pub(super) fn draw_flattener_preview(
         for r in rects {
             let r = slot.xf.transform_rect_bbox(r);
             if in_view(xf, clip, r, 0.0) {
-                painter.rect_filled(xf.rect(r), 0.0, t.flattener_highlight);
+                painter.rect_filled(xf.rect(r), 0.0, FLATTENER_HIGHLIGHT);
             }
         }
     }

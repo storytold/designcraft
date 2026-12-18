@@ -718,8 +718,8 @@ fn every_forwarded_key_is_in_the_tool_schema() {
 
     // `ui.set` lives in the UI crate, which this one doesn't depend on: read its keys from the source.
     let control = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../ui-egui/src/control.rs")).unwrap();
-    let start = control.find("fn control_ui_set(").unwrap();
-    let arm = &control[start..start + control[start..].find("\nfn ").unwrap()];
+    let start = control.find("\"ui.set\" => {").unwrap();
+    let arm = &control[start..start + control[start..].find("\"ui.dialog.set\"").unwrap()];
     let mut read = Vec::new();
     for pat in ["s(\"", "p.get(\"", "(\""] {
         for (i, _) in arm.match_indices(pat) {

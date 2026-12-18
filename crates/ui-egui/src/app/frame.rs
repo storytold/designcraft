@@ -89,8 +89,24 @@ impl DesignApp {
             // The font scan runs in the background: look again shortly.
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
+        // The suite's selection (another app or ThemeCraft may have changed it) and the OS's appearance.
+        let system = craft_ui_widgets::runtime::env::system_appearance(ctx).appearance;
+        if self.appearance.sync(&mut self.ui.theme, system) {
+            self.restyle = true;
+            // The framework read the theme before this pass; draw once more so its parts take the new look too.
+            ctx.request_repaint();
+        }
+        // A theme change from the menu, a command or another app is said aloud; a pick on the Appearance page isn't.
+        if let Some((name, mode)) = self.appearance.take_announcement() {
+            use craft_ui::runtime::access::{Politeness, announce};
+            let lang = &self.ui.language;
+            let theme = crate::i18n::tr(lang, "Theme");
+            let variant = crate::i18n::tr(lang, if mode == craft_theme::Mode::Dark { "Dark" } else { "Light" });
+            announce(ctx, format!("{theme}: {name}, {variant}"), Politeness::Polite);
+        }
         if self.restyle {
-            theme::apply(ctx, &theme::Tokens::for_brightness(self.ui.brightness));
+            self.ui.brightness = self.appearance.look().level();
+            theme::apply(ctx, &self.appearance.look().tokens);
             self.restyle = false;
         }
         let rtl = crate::i18n::is_rtl(&self.ui.language);

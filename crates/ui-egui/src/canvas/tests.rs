@@ -208,7 +208,7 @@ fn canvas_frame_shapes(app: &mut DesignApp, ctx: &egui::Context) -> Vec<egui::ep
 /// The spine-coloured vertical hairlines at screen x `x` that run the full height of `page`
 /// (the spine of one spread shares its x with the pages of the spreads above and below it).
 fn vertical_lines_at(shapes: &[egui::epaint::ClippedShape], x: f32, page: Rect) -> usize {
-    let spine = page_decor::PAGE_EDGE;
+    let spine = super::marks::PAGE_EDGE;
     shapes
         .iter()
         .filter(|c| match &c.shape {
@@ -283,7 +283,7 @@ fn the_spine_line_remains_visible_in_preview_modes() {
         app.ui.screen_mode = mode;
         let shapes = canvas_shapes(&mut app);
         let spine_lines =
-            shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == page_decor::PAGE_EDGE)).count();
+            shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == super::marks::PAGE_EDGE)).count();
         assert_eq!(spine_lines, 1, "mode={mode:?}");
     }
 }
@@ -4729,7 +4729,8 @@ fn the_text_highlight_follows_the_display_options() {
     }
     assert_eq!(quiet, 10, "the canvas's render settles");
     let cached = |h: &Harness<'_, crate::test_window::Window>| {
-        h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(egui::Id::unique("inverse_sel_tex"))).map(|(k, _)| k)
+        let cache_id = super::text_overlay::inverse_selection_texture_id(&h.state().app);
+        h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(cache_id)).map(|(k, _)| k)
     };
     let before = cached(&h).expect("the highlight is drawn");
     h.run_steps(2);
@@ -4745,7 +4746,7 @@ fn plain_highlights(h: &Harness<'_, crate::test_window::Window>) -> Vec<Rect> {
     h.output()
         .shapes
         .iter()
-        .filter(|c| matches!(&c.shape, egui::Shape::Path(p) if p.fill == super::text_overlay::PLAIN_HIGHLIGHT))
+        .filter(|c| matches!(&c.shape, egui::Shape::Path(p) if p.fill == super::marks::PLAIN_HIGHLIGHT))
         .map(|c| c.clip_rect)
         .collect()
 }
@@ -4792,11 +4793,13 @@ fn page_left(h: &Harness<'_, crate::test_window::Window>) -> f32 {
 fn a_turned_view_draws_the_plain_highlight_while_zooming() {
     let mut h = crate::test_window::open(text_past_the_page_edge(), vec2(900.0, 600.0));
     let rendered = |h: &Harness<'_, crate::test_window::Window>| {
-        h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(egui::Id::unique("inverse_sel_tex"))).is_some()
+        let cache_id = super::text_overlay::inverse_selection_texture_id(&h.state().app);
+        h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(cache_id)).is_some()
     };
     h.state_mut().app.view_mut().unwrap().rotation = 1;
     // What the unturned view drew when the window opened goes; a turned view adds nothing.
-    h.ctx.data_mut(|d| d.remove::<(egui::Id, egui::TextureHandle)>(egui::Id::unique("inverse_sel_tex")));
+    let cache_id = super::text_overlay::inverse_selection_texture_id(&h.state().app);
+    h.ctx.data_mut(|d| d.remove::<(egui::Id, egui::TextureHandle)>(cache_id));
     h.run_steps(6);
     assert!(!rendered(&h), "selected in a turned view: nothing rendered");
     for zoom in [1.0, 1.5, 2.0] {
@@ -4896,7 +4899,7 @@ fn soft_wrapped_line_gets_no_stray_highlight_when_next_line_is_selected() {
     });
     output.textures_delta.clear();
     let plain: Vec<_> =
-        output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.fill == super::text_overlay::PLAIN_HIGHLIGHT)).collect();
+        output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.fill == super::marks::PLAIN_HIGHLIGHT)).collect();
     assert_eq!(plain.len(), 1, "only the selected second line must be highlighted, not the soft-wrapped line above it");
 
     // Path text: short enough that "world" oversets (`last_in_para == false`); selecting only the

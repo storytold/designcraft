@@ -69,7 +69,7 @@ pub fn shortcut_of(app: &DesignApp, id: &str) -> Option<String> {
 /// run nowhere (#2710).
 pub fn native_key_equivalent(sc: &str) -> bool {
     let Ok(binding) = craft_keymap::Binding::parse(sc) else { return false };
-    let chord = binding.trigger.chord;
+    let Some(chord) = binding.trigger.chord() else { return false };
     let (mods, key) = (chord.mods, chord.key);
     if mods.cmd || mods.ctrl {
         return true;
@@ -185,6 +185,25 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
         "view.togglePreview" => app.ui.screen_mode == crate::ScreenMode::Preview,
         "view.togglePresentation" => app.ui.screen_mode == crate::ScreenMode::Presentation,
         "window.brightness" => params.get("brightness").and_then(Value::as_str) == Some(app.ui.brightness.id()),
+        "window.theme" => {
+            let look = app.appearance.look();
+            let shows = params.get("theme").and_then(Value::as_str) == Some(look.theme.as_str());
+            match params.get("mode").and_then(Value::as_str) {
+                // An Appearance row: the theme shown in the mode shown, while a mode is chosen (Sync with System is
+                // the checked row while the system's is).
+                Some(mode) => {
+                    let system = app.appearance.selection().is_some_and(|sel| sel.mode == craft_theme::ModeChoice::System);
+                    shows && !system && (mode == "dark") == (look.mode == craft_theme::Mode::Dark)
+                }
+                None => shows,
+            }
+        }
+        // The Appearance menu's mode toggle is a plain row.
+        "window.appearanceMode" if params.get("mode").and_then(Value::as_str) == Some("next") => return None,
+        "window.appearanceMode" => {
+            let mode = app.appearance.selection().and_then(|sel| serde_json::to_value(sel.mode).ok());
+            params.get("mode").is_some_and(|m| Some(m) == mode.as_ref())
+        }
         "type.storyDirection" => {
             let st = app.session.active()?;
             let sid = st
