@@ -40,3 +40,27 @@ fn a_parent_given_still_wins() {
     s.execute("layout.pages.insert", &json!({"after": 0, "count": 1, "parent": a})).unwrap();
     assert_eq!(parents(&s), [None, Some(a)]);
 }
+
+#[test]
+fn inserting_a_page_with_a_parent_applies_the_parent_page_size() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1, "facingPages": true, "width": 612.0, "height": 792.0})).unwrap();
+    // Locally resize page 1 so its size differs from both the document and B-Parent.
+    s.execute("layout.pageSize", &json!({"pages": [1], "width": 500.0, "height": 650.0})).unwrap();
+    let b = s.execute("layout.parents.new", &json!({"prefix": "B", "width": 300.0, "height": 420.0})).unwrap()["id"].as_u64().unwrap();
+    // Give B-Parent distinct left and right page sizes.
+    s.execute("layout.parentPageSize", &json!({"parent": b, "page": 1, "width": 360.0, "height": 480.0})).unwrap();
+
+    // Inserting two facing pages after page 1 puts them on left (page 2) and right (page 3).
+    s.execute("layout.pages.insert", &json!({"after": 0, "count": 2, "parent": b})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let sizes: Vec<(f64, f64)> = (0..d.page_count()).map(|i| d.page(i).map(|p| (p.width, p.height)).unwrap()).collect();
+    assert_eq!(sizes, vec![(500.0, 650.0), (300.0, 420.0), (360.0, 480.0)]);
+    d.check().unwrap();
+
+    // Undo restores the single resized page.
+    s.execute("edit.undo", &json!({})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.page_count(), 1);
+    assert_eq!(d.page(0).map(|p| (p.width, p.height)), Some((500.0, 650.0)));
+}
