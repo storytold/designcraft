@@ -1,5 +1,6 @@
 //! Every place a document names a swatch: renaming a swatch makes them follow the new name, and
-//! objects pasted from another document bring the swatches they name.
+//! objects and text (with its tables and notes) pasted from another document bring the swatches
+//! they name.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -34,10 +35,11 @@ fn frame_stories(it: &Item, depth: u32, out: &mut BTreeSet<crate::StoryId>) {
 
 /// Collect, as `n` sees them, the swatch names in story `st` and the texts inside it (its table
 /// cells, footnotes and endnotes, and theirs), and into `frames` the stories of the text frames
-/// anchored in any of them. `st` is borrowed from the document and nothing of it is changed or
-/// copied whole: its own runs go through a copy that leaves its tables and notes out, and a table
-/// is read through its options and then one cell at a time, so a 250 000-cell table is never
-/// copied to be read (noted in review).
+/// anchored in any of them. `st` is borrowed from the document and nothing of it is changed. What
+/// is visited is a copy: the story's own text and runs (its tables and notes are shared, not
+/// deep-copied, and left out of the copy), and each table's options and each cell, whose text is
+/// copied again when it is walked in turn. So a 250 000-cell table is never copied as a whole,
+/// but the text of every cell is copied twice.
 fn collect_names(n: &Names, st: &Story, depth: u32, frames: &mut BTreeSet<crate::StoryId>) {
     if depth > MAX_ITEM_DEPTH {
         return;
@@ -150,6 +152,7 @@ impl Names<'_> {
     fn para(&self, p: &mut ParaAttrs) {
         for r in [&mut p.rule_above, &mut p.rule_below].into_iter().flatten() {
             self.s(&mut r.color);
+            self.s(&mut r.gap_color);
         }
         self.o(&mut p.shading_color);
         self.o(&mut p.border_color);
@@ -400,7 +403,7 @@ impl Document {
             used.borrow_mut().insert(v.clone());
         };
         let n = Names { visit: &collect };
-        // Read as a pasted frame's story is, without copying its tables (noted in review).
+        // Read as a pasted frame's story is, without copying its tables.
         collect_names(&n, text, 0, &mut BTreeSet::new());
         self.adopt_named(src, used.into_inner())
     }

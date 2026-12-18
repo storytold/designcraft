@@ -1148,10 +1148,10 @@ mod paste_swatch_tests {
         }
     }
 
-    /// A pasted frame's text brings the swatches of everything inside it: a table cell's fill and
-    /// text, a footnote's text, and the text of a text frame anchored in it (aiongg's
-    /// `ce4068b1`; text frames can come anchored from a file even though `anchored.insert`
-    /// refuses them).
+    /// A frame duplicated into another document brings the swatches of everything inside its text:
+    /// a table cell's fill and text, a footnote's text, and the text of a text frame anchored in it
+    /// (text frames can come anchored from a file even though `anchored.insert` refuses them). A
+    /// frame pasted through the clipboard brings all of that except the anchored frame's text.
     #[test]
     fn the_texts_inside_a_pasted_frames_story_bring_their_swatches() {
         use designcraft_doc::{AnchorPosition, AnchoredObject, Content, StoryId};
