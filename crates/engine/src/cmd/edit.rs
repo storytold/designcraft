@@ -1285,6 +1285,61 @@ mod paste_swatch_tests {
         assert_eq!(names(&s), before);
     }
 
+    /// The same for copied text: pasted into another document's text, or with nothing selected
+    /// as a new frame, it brings the swatches it names, with the base of a tint, and a name the
+    /// other document has keeps its own colour. Without them the text drew invisible.
+    #[test]
+    fn text_pasted_into_another_document_brings_the_swatches_it_names() {
+        for into_frame in [true, false] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            for (name, color) in [("Leaf", "#2a9d3a"), ("Shared", "#ff0000"), ("Unused", "#123456"), ("Deep Blue", "#102080")] {
+                s.execute("swatch.create", &json!({"name": name, "color": color})).unwrap();
+            }
+            s.edit(|d, _| {
+                d.swatches.push(Swatch {
+                    name: "Deep Blue 40%".into(),
+                    value: SwatchValue::Tint { base: "Deep Blue".into(), tint: 0.4 },
+                    locked: false,
+                    named: true,
+                    hidden: false,
+                });
+                Ok(())
+            })
+            .unwrap();
+            let sid = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "one two three"})).unwrap()["story"]
+                .as_u64()
+                .unwrap();
+            for (range, swatch) in [([0, 3], "Leaf"), ([4, 7], "Deep Blue 40%"), ([8, 13], "Shared")] {
+                s.execute("text.select", &json!({"story": sid, "anchor": range[0], "focus": range[1]})).unwrap();
+                s.execute("type.char", &json!({"attrs": {"fill": swatch}})).unwrap();
+            }
+            s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 13})).unwrap();
+            let copied = s.execute("edit.copy", &json!({})).unwrap();
+
+            s.execute("file.new", &json!({})).unwrap();
+            s.execute("swatch.create", &json!({"name": "Shared", "color": "#0000ff"})).unwrap();
+            let before = names(&s);
+            if into_frame {
+                s.execute("selection.set", &json!({"ids": []})).unwrap();
+                s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap();
+            } else {
+                let to = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": ""})).unwrap()["story"]
+                    .as_u64()
+                    .unwrap();
+                s.execute("text.select", &json!({"story": to, "anchor": 0, "focus": 0})).unwrap();
+                s.execute("edit.paste", &json!({})).unwrap();
+            }
+            let d = &s.doc().unwrap().doc;
+            let added: Vec<String> = names(&s).into_iter().filter(|n| !before.contains(n)).collect();
+            assert_eq!(added, ["Leaf", "Deep Blue", "Deep Blue 40%"], "into a new frame: {into_frame}");
+            assert_eq!(d.resolve_color("Shared", 1.0), Some(Color::rgb(0.0, 0.0, 1.0)), "a name this document has keeps its colour");
+            assert!(d.stories.values().any(|st| st.chars.iter().any(|r| r.format.over.fill.as_deref() == Some("Deep Blue 40%"))));
+            s.execute("edit.undo", &json!({})).unwrap();
+            assert_eq!(names(&s), before, "undo takes them away: into a new frame: {into_frame}");
+        }
+    }
+
     /// Objects pasted at a text insertion point of another document are anchored there instead
     /// of placed on the page, and they bring their swatches too.
     #[test]
@@ -1412,10 +1467,10 @@ mod paste_swatch_tests {
         }
     }
 
-    /// A pasted frame's text brings the swatches of everything inside it: a table cell's fill and
-    /// text, a footnote's text, and the text of a text frame anchored in it (aiongg's
-    /// `ce4068b1`; text frames can come anchored from a file even though `anchored.insert`
-    /// refuses them).
+    /// A frame duplicated into another document brings the swatches of everything inside its text:
+    /// a table cell's fill and text, a footnote's text, and the text of a text frame anchored in it
+    /// (text frames can come anchored from a file even though `anchored.insert` refuses them). A
+    /// frame pasted through the clipboard brings all of that except the anchored frame's text.
     #[test]
     fn the_texts_inside_a_pasted_frames_story_bring_their_swatches() {
         use designcraft_doc::{AnchorPosition, AnchoredObject, Content, StoryId};

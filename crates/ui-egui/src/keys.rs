@@ -483,7 +483,7 @@ mod tests {
                 .catalog()
                 .iter()
                 .flat_map(|b| km.default_bindings(&b.command).into_iter().map(move |d| (b.command.key(), d)))
-                .filter(|(_, d)| d.trigger.chord().is_some_and(|chord| km.is_reserved(&chord)))
+                .filter(|(_, d)| d.trigger.chord().is_some_and(|c| km.is_reserved(&c)))
                 .map(|(k, d)| format!("{k} {}", d.trigger))
                 .collect();
             assert_eq!(reserved, Vec::<String>::new(), "{p:?}: defaults on reserved chords");

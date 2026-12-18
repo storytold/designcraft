@@ -30,6 +30,7 @@ commands:
   corpus [--download]
                   show where test corpora live; --download fetches PngSuite into corpus/pngsuite
   stats [--exact] count tests and lines per crate (--exact: ask the test harness via `-- --list`)
+  commands        rewrite the command reference (docs/user/reference/commands.md) from the registry
   parity          recompute the InDesign feature-parity summary in docs/parity-checklist.md
   release-notes [--from <ref>] [--to <ref>] [--repo <owner/name>] [--out <file>]
                   draft Markdown release notes from the PRs merged between two refs (read-only, needs gh)
@@ -50,6 +51,7 @@ fn main() -> ExitCode {
         Some("ci") => cmd_ci(),
         Some("corpus") => cmd_corpus(rest.contains(&"--download")),
         Some("stats") => stats::run(&root(), rest.contains(&"--exact")),
+        Some("commands") => cmd_commands(),
         Some("parity") => parity::run(&root()),
         Some("ico") => ico::run(&rest),
         Some("release-notes") => release_notes::run(&root(), &rest),
@@ -203,6 +205,13 @@ fn cmd_doctest() -> Result<(), String> {
     let mut c = cargo();
     c.args(["test", "--workspace", "--doc"]);
     run(c, "cargo test --workspace --doc")
+}
+
+/// Rewrites the command reference page from the engine's registry.
+fn cmd_commands() -> Result<(), String> {
+    let mut c = cargo();
+    c.args(["run", "-p", "designcraft-engine", "--example", "command_reference", "--quiet"]);
+    run(c, "cargo run -p designcraft-engine --example command_reference")
 }
 
 fn cmd_ci() -> Result<(), String> {

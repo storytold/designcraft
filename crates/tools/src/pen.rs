@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::anchors::segment_at;
 use crate::select::anchor_at_in;
 use crate::wrap_anchors::{spread_point_of_item, wrap_anchor_at, wrap_params, wrap_segment_at};
-use crate::{Action, Cursor, Mods, Overlay, PointerEvent, PointerKind, Tool, ToolContext, ToolKey, spread_json};
+use crate::{Action, Cursor, Mods, Overlay, OverlayRole, PointerEvent, PointerKind, Tool, ToolContext, ToolKey, spread_json};
 
 #[derive(Default)]
 pub struct PenTool {
@@ -329,7 +329,7 @@ impl Tool for PenTool {
             return out;
         };
         let xf = cx.layout.xf(sr);
-        let blue = [79, 153, 255];
+        let selection = OverlayRole::Selection;
         if let Some(last) = self.anchors.last()
             && !self.dragging
         {
@@ -339,14 +339,14 @@ impl Tool for PenTool {
                 let mut path = BezPath::new();
                 path.move_to(xf * last.0);
                 path.curve_to(xf * last.2, self.hover, self.hover);
-                out.push(Overlay::Path { path, color: blue, dashed: true });
+                out.push(Overlay::Path { path, role: selection, dashed: true });
             } else {
-                out.push(Overlay::Line { a: xf * last.0, b: self.hover, color: blue, dashed: true });
+                out.push(Overlay::Line { a: xf * last.0, b: self.hover, role: selection, dashed: true });
             }
         }
         if self.path.is_none() && self.anchors.len() == 1 {
             let a = self.anchors[0];
-            out.push(Overlay::Line { a: xf * a.1, b: xf * a.2, color: blue, dashed: false });
+            out.push(Overlay::Line { a: xf * a.1, b: xf * a.2, role: selection, dashed: false });
         }
         if self.dragging
             && let Some(a) = self.anchors.last()
@@ -355,13 +355,13 @@ impl Tool for PenTool {
             // anchor's out handle to the new anchor's in handle, live under the pointer (#1438). A
             // continued end point being reshaped is joined to its neighbour in the path, not to
             // the other end the anchors start with.
-            out.push(Overlay::Line { a: xf * a.1, b: xf * a.2, color: blue, dashed: false });
+            out.push(Overlay::Line { a: xf * a.1, b: xf * a.2, role: selection, dashed: false });
             let prev = if self.editing_end { self.joined } else { self.anchors.len().checked_sub(2).and_then(|i| self.anchors.get(i)).copied() };
             if let Some(prev) = prev {
                 let mut path = BezPath::new();
                 path.move_to(xf * prev.0);
                 path.curve_to(xf * prev.2, xf * a.1, xf * a.0);
-                out.push(Overlay::Path { path, color: blue, dashed: false });
+                out.push(Overlay::Path { path, role: selection, dashed: false });
             }
         }
         // Guides are already canvas. Do not run them through the spread transform again.

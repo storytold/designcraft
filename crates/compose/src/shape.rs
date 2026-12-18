@@ -58,6 +58,9 @@ pub struct Glyph {
     /// Resolved CJK boundary constraint, independent of glyph outlines.
     pub break_after: Option<bool>,
     pub cjk_hang: f64,
+    /// The tracking after this glyph, which hangs past the measure when the glyph ends a line (as in
+    /// InDesign, where a line that fits but for its last glyph's tracking is not overset).
+    pub track_hang: f64,
     pub moji: crate::mojikumi::Metrics,
     pub ideographic_space_elastic: bool,
     pub character_alignment: designcraft_doc::cjk::CharacterAlignment,
@@ -749,6 +752,8 @@ pub(crate) fn collapse_tcy(glyphs: &mut [Glyph], vertical: bool) {
             across += g.adv;
             g.adv = step;
             g.dx = 0.0;
+            // The glyph's advance is the em step now, with no tracking in it to hang.
+            g.track_hang = 0.0;
         }
         i = j;
     }
@@ -867,12 +872,16 @@ fn shape_run(
         let after = p.trailing_aki.unwrap_or(0.0).clamp(0.0, 100.0) * em;
         g.dx += before - left * tsume;
         g.adv += before + after - (left + right) * tsume;
+        // Tsume takes the room beside the outline, tracking included; only what is left hangs.
+        g.track_hang = (g.track_hang - right * tsume).max(0.0).min(g.adv);
     }
     crate::shatai::fit_advances(run, p);
     if p.jidori > 0 && !run.is_empty() && !run.iter().any(|g| g.ch.is_control()) {
         let clusters: Vec<usize> = run.iter().enumerate().filter(|(_, g)| g.len > 0).map(|(i, _)| i).collect();
         let natural: f64 = run.iter().map(|g| g.adv).sum();
         let target = f64::from(p.jidori.min(10000)) * em;
+        // The grid sets each cell's width: no tracking hangs past it.
+        run.iter_mut().for_each(|g| g.track_hang = 0.0);
         if clusters.len() == 1 {
             if let Some(g) = run.first_mut() {
                 g.dx += (target - natural) * 0.5;
@@ -1107,6 +1116,39 @@ fn word_map(key: WordKey) -> Arc<RwLock<WordMap>> {
     m
 }
 
+/// What the pair of a word space and the first letter of the word after it does to the two glyphs
+/// beyond what each has shaped alone: the space's advance, the letter's advance and vertical offset.
+#[derive(Clone, Copy)]
+struct SpaceKern {
+    space_gid: u32,
+    letter_gid: u32,
+    space_advance: i32,
+    letter_advance: i32,
+    letter_y_offset: i32,
+}
+
+/// What kerning the space (`space`, `pair[0]`) and the letter (`letter`, `pair[1]`) shaped together
+/// adds to what each has shaped alone, None when shaping them together changes the glyphs. The
+/// letter's horizontal offset is moved into the two advances: a `kern` table gives the second glyph
+/// of a pair the offset along with its share of the advance, which draws the letter that far left
+/// when the space before it is not there (the line broke at it), outside the line. With the offset
+/// in the space's advance, the letter sits where it did within a line and at the line's start when
+/// the space is gone, and the glyphs after it are where they were.
+fn space_kern(pair: [&ShapedGlyph; 2], space: &ShapedGlyph, letter: &ShapedGlyph) -> Option<SpaceKern> {
+    let [ps, pl] = pair;
+    if (ps.gid, pl.gid) != (space.gid, letter.gid) {
+        return None;
+    }
+    let dx = pl.x_offset - letter.x_offset;
+    Some(SpaceKern {
+        space_gid: space.gid,
+        letter_gid: letter.gid,
+        space_advance: ps.x_advance - space.x_advance + dx,
+        letter_advance: pl.x_advance - letter.x_advance - dx,
+        letter_y_offset: pl.y_offset - letter.y_offset,
+    })
+}
+
 /// Each glyph's own character (a byte of `src`), which picks its style, when a style changes
 /// inside a segment. `layout` is `src` shaped as in one style: its clusters stay the units that
 /// tracking, kashida sites and mojikumi see. `split` is the same text shaped with a cluster per
@@ -1224,11 +1266,62 @@ fn shape_cached(
         }
         w.extend(fresh);
     }
-    let mut out = Vec::with_capacity(src.len());
+    // Shaping does not cross the space, so a word's first letter is not kerned against the space
+    // before it, a pair many fonts kern (space and T, V, W, Y) and InDesign does: it comes from the
+    // two characters shaped alone, through the same cache, less the same two characters each
+    // shaped alone: what the pair adds to the glyphs, whatever the features did to them already.
+    // Horizontal text only: an upright run advances down the line and is kerned by `vkrn`.
+    let alone = |key: String| -> Arc<[ShapedGlyph]> {
+        let cached = words.read().unwrap_or_else(|e| e.into_inner()).get(key.as_str()).cloned();
+        cached.unwrap_or_else(|| {
+            let g: Arc<[ShapedGlyph]> = shape(&key, ShapeContext { language: lang, ..Default::default() }).into();
+            let mut w = words.write().unwrap_or_else(|e| e.into_inner());
+            if w.len() >= WORD_CACHE_MAX {
+                w.clear();
+            }
+            w.insert(key.into(), g.clone());
+            g
+        })
+    };
+    // The plain space is the same at every boundary and a letter's pair is the same each time it
+    // comes back, so each is looked up once per call.
+    let mut after_space: Vec<Option<SpaceKern>> = vec![None; pieces.len()];
+    let mut space_alone: Option<Arc<[ShapedGlyph]>> = None;
+    let mut by_letter: HashMap<char, Option<SpaceKern>> = HashMap::new();
+    for k in (1..pieces.len()).filter(|_| !vertical) {
+        let Some(c) = pieces[k].chars().next().filter(|&c| c != ' ' && pieces[k - 1].ends_with(' ')) else { continue };
+        after_space[k] = *by_letter.entry(c).or_insert_with(|| {
+            let space = space_alone.get_or_insert_with(|| alone(" ".into())).clone();
+            let (pair, letter) = (alone(format!(" {c}")), alone(c.to_string()));
+            if let ([ps, pl], [s], [l]) = (&*pair, &*space, &*letter) { space_kern([ps, pl], s, l) } else { None }
+        });
+    }
+    let mut out: Vec<ShapedGlyph> = Vec::with_capacity(src.len());
     let mut start = 0;
-    for (piece, glyphs) in pieces.iter().zip(found) {
+    for (k, (piece, glyphs)) in pieces.iter().zip(found).enumerate() {
         let glyphs = glyphs.unwrap_or_else(|| Arc::from(Vec::new()));
-        out.extend(glyphs.iter().map(|g| ShapedGlyph { cluster: g.cluster + start, ..*g }));
+        // The space that ended the word before is kerned against this word's first letter. What
+        // the pair adds to the two glyphs, as `space_kern` sets it down, is added here: the space's
+        // advance (with the letter's horizontal offset folded in), the letter's advance and its
+        // vertical offset. The letter's own horizontal offset and the space's offsets are left as
+        // shaped, so the letter keeps its place at a line start when the space is trimmed.
+        let mut letter_kern = None;
+        if let (Some(kern), Some(space), Some(letter)) = (after_space[k], out.last_mut(), glyphs.first())
+            && space.gid == kern.space_gid
+            && space.cluster + 1 == start
+            && letter.gid == kern.letter_gid
+        {
+            space.x_advance += kern.space_advance;
+            letter_kern = Some(kern);
+        }
+        out.extend(glyphs.iter().enumerate().map(|(n, g)| {
+            let mut g = ShapedGlyph { cluster: g.cluster + start, ..*g };
+            if let (0, Some(kern)) = (n, letter_kern) {
+                g.x_advance += kern.letter_advance;
+                g.y_offset += kern.letter_y_offset;
+            }
+            g
+        }));
         start += piece.len();
     }
     out
@@ -1342,6 +1435,7 @@ fn control_glyph(face: &Arc<FontFace>, p: &CharProps, auto_leading: TypeEnv, sty
         space: face.advance(face.glyph_for(' ')) * k * p.h_scale,
         break_after: None,
         cjk_hang: 0.0,
+        track_hang: 0.0,
         moji: crate::mojikumi::Metrics { explicit_before: p.leading_aki.is_some(), explicit_after: p.trailing_aki.is_some(), ..Default::default() },
         ideographic_space_elastic: false,
         character_alignment: p.character_alignment,
@@ -1531,6 +1625,9 @@ fn shape_segment(
     } else {
         Vec::new()
     };
+    // The next cluster offset greater than each glyph's, for all glyphs at once (a scan of the later
+    // glyphs per glyph made a long cluster of many marks quadratic).
+    let next_cluster = next_greater(&shaped.iter().map(|g| g.cluster).collect::<Vec<_>>());
     for (gi, sg) in shaped.iter().enumerate() {
         let up = upright.get(gi).copied().unwrap_or(false);
         let (byte, len, ch) = if replacement.is_some() {
@@ -1542,7 +1639,7 @@ fn shape_segment(
             (range.start, if gi == 0 { range.len() } else { 0 }, if space { ' ' } else { marker })
         } else {
             let cl = range.start + sg.cluster;
-            let end = shaped[gi + 1..].iter().map(|r| range.start + r.cluster).find(|&c| c > cl).unwrap_or(range.end);
+            let end = next_cluster.get(gi).copied().flatten().map_or(range.end, |c| range.start + c);
             (cl, end.saturating_sub(cl), text[cl..].chars().next().unwrap_or(' '))
         };
         let last_in_cluster = gi + 1 == n || shaped[gi + 1].cluster != sg.cluster;
@@ -1552,7 +1649,7 @@ fn shape_segment(
             if !first_in_cluster {
                 return Box::from("");
             }
-            let end = shaped[gi + 1..].iter().map(|r| r.cluster).find(|&c| c > sg.cluster).unwrap_or(src.len());
+            let end = next_cluster.get(gi).copied().flatten().unwrap_or(src.len());
             Box::from(src.get(sg.cluster..end).unwrap_or(""))
         });
         let shrink = small_caps_shrink(small, src.get(sg.cluster..).and_then(|s| s.chars().next()).unwrap_or(ch));
@@ -1566,6 +1663,8 @@ fn shape_segment(
         let (ascent, descent) = if up { (em_top * k_v, -em_bottom * k_v) } else { (ascent, descent) };
         let body = adv;
         let mut track = 0.0;
+        // The tracking after this glyph that hangs when it ends a line: none where none is applied.
+        let mut track_hang = 0.0;
         if ch == SOFT_HYPHEN {
             adv = 0.0;
         } else if track_delta != 0.0
@@ -1574,6 +1673,7 @@ fn shape_segment(
             && !(check_joins && joins_after_cluster(text, &starts, range.start + sg.cluster, range.end))
         {
             track = track_delta;
+            track_hang = tracking.max(0.0);
             adv += track;
         }
         let mark = face.glyph_is_mark(sg.gid);
@@ -1607,6 +1707,7 @@ fn shape_segment(
             space,
             break_after: None,
             cjk_hang: 0.0,
+            track_hang,
             moji: crate::mojikumi::Metrics {
                 body,
                 explicit_before: p.leading_aki.is_some(),
@@ -1729,7 +1830,8 @@ fn split_auto_tcy<'f>(
             continue;
         }
         let mut at = a;
-        for r in auto.iter().filter(|r| r.start < b && r.end > a) {
+        // `auto` ascends and doesn't overlap: the first range reaching into this run is a search away.
+        for r in auto[auto.partition_point(|r| r.end <= a)..].iter().take_while(|r| r.start < b) {
             let (s, e) = (r.start.max(a), r.end.min(b));
             if at < s {
                 out.push((at, s, props.clone(), fmt, base.clone()));
@@ -1746,10 +1848,41 @@ fn split_auto_tcy<'f>(
     out
 }
 
+/// For each value, the first later value that is greater than it (a monotonic stack: one pass).
+fn next_greater(values: &[usize]) -> Vec<Option<usize>> {
+    let mut out = vec![None; values.len()];
+    let mut stack: Vec<usize> = Vec::new();
+    for (i, v) in values.iter().enumerate() {
+        while let Some(&top) = stack.last()
+            && values.get(top).is_some_and(|t| t < v)
+        {
+            if let Some(slot) = out.get_mut(top) {
+                *slot = Some(*v);
+            }
+            stack.pop();
+        }
+        stack.push(i);
+    }
+    out
+}
+
 /// Auto tate-chu-yoko groups wider than their em are scaled across to fit it.
 fn fit_auto_tcy(glyphs: &mut [Glyph], auto: &[std::ops::Range<usize>]) {
-    for r in auto {
-        let group: Vec<usize> = glyphs.iter().enumerate().filter(|(_, g)| g.tcy.is_some() && r.contains(&g.byte)).map(|(i, _)| i).collect();
+    // The glyphs of each group, in one pass (a scan of every glyph per group made many groups
+    // quadratic). `auto` ascends and doesn't overlap, so a glyph's group is a search.
+    let mut groups: Vec<Vec<usize>> = vec![Vec::new(); auto.len()];
+    for (i, g) in glyphs.iter().enumerate() {
+        if g.tcy.is_none() {
+            continue;
+        }
+        let at = auto.partition_point(|r| r.end <= g.byte);
+        if let (Some(r), Some(group)) = (auto.get(at), groups.get_mut(at))
+            && r.contains(&g.byte)
+        {
+            group.push(i);
+        }
+    }
+    for group in groups {
         let width: f64 = group.iter().filter_map(|&i| glyphs.get(i)).map(|g| g.adv).sum();
         let em = group.iter().filter_map(|&i| glyphs.get(i)).map(|g| g.size).fold(0.0, f64::max);
         let k = if width > 0.0 { em / width } else { 1.0 };
@@ -1788,6 +1921,8 @@ pub(crate) fn hyphen_after(g: &Glyph) -> Glyph {
     h.rendered_char = '-';
     h.moji = Default::default();
     h.generated_text = None;
+    // The generated hyphen has no tracking after it, whatever the glyph before it had.
+    h.track_hang = 0.0;
     h
 }
 
@@ -1841,7 +1976,7 @@ fn overlay_bands(overlays: &[(std::ops::Range<usize>, String)]) -> Vec<(usize, V
 
 #[cfg(test)]
 mod tests {
-    use super::{joins_after_cluster, overlay_bands};
+    use super::{joins_after_cluster, next_greater, overlay_bands};
 
     /// The band sweep finds the same overlays, in the same order, as checking every overlay at
     /// each boundary.
@@ -1896,6 +2031,12 @@ mod tests {
         // Latin text does not join.
         assert!(!joins_after_cluster("abc", &[0, 1, 2], 0, 3));
     }
+
+    #[test]
+    fn next_greater_handles_equal_and_falling_clusters() {
+        assert_eq!(next_greater(&[]), vec![]);
+        assert_eq!(next_greater(&[0, 0, 0, 4, 4, 2, 5, 5]), vec![Some(4), Some(4), Some(4), Some(5), Some(5), Some(5), None, None]);
+    }
 }
 
 #[cfg(test)]
@@ -1915,5 +2056,35 @@ mod style_of_substitute_tests {
         assert_eq!(style_of_substitute("Malgun Gothic"), Some(true));
         assert_eq!(style_of_substitute("Batang"), Some(false));
         assert_eq!(style_of_substitute("Helvetica"), None, "a name that says neither");
+    }
+}
+
+#[cfg(test)]
+mod space_kern_tests {
+    use super::{ShapedGlyph, space_kern};
+
+    fn glyph(gid: u32, x_advance: i32, x_offset: i32) -> ShapedGlyph {
+        ShapedGlyph { gid, cluster: 0, x_advance, y_advance: 0, x_offset, y_offset: 0, safe_tatweel_before: false, rtl: false }
+    }
+
+    /// A `kern` table shares a pair's value between the two glyphs: the first's advance takes half,
+    /// the second's advance and offset the rest. When the line breaks at the space, the space is gone
+    /// and the letter must start the line where an unkerned letter does, not left of it by its
+    /// share; within a line it sits, and the glyphs after it sit, where the pair put them.
+    #[test]
+    fn a_kern_tables_shared_pair_leaves_the_letter_at_the_line_start_when_the_space_is_gone() {
+        let (space, letter) = (glyph(3, 250, 0), glyph(7, 600, 0));
+        // A pair value of -30 units as a `kern` table gives it: -15 to the space, -15 to the letter's advance and offset.
+        let pair = [glyph(3, 250 - 15, 0), glyph(7, 600 - 15, -15)];
+        let kern = space_kern([&pair[0], &pair[1]], &space, &letter).expect("the same glyphs");
+        // Within a line: where the pair put the letter and what follows it.
+        let letter_at = 250 + kern.space_advance;
+        let next_at = letter_at + 600 + kern.letter_advance;
+        assert_eq!(letter_at, pair[0].x_advance + pair[1].x_offset, "the letter is drawn where the pair draws it");
+        assert_eq!(next_at, pair[0].x_advance + pair[1].x_advance, "what follows is where the pair puts it");
+        // With the space trimmed at a line's start the letter keeps no offset (it is drawn at the start)
+        // and no advance of the pair's (what follows it is where an unkerned letter puts it).
+        assert_eq!(kern.letter_advance, 0);
+        assert_eq!(kern.letter_y_offset, 0);
     }
 }

@@ -1304,7 +1304,7 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             };
             Ok(json!(app.ui.control_bar))
         }
-        "view.flattenerPreview" => flag(&mut app.ui.flattener_preview),
+        "view.flattenerPreview" => crate::panels::flattener::run(app, p),
         "view.tagMarkers" => {
             app.canvas.shown = None;
             flag(&mut app.ui.tag_markers)
