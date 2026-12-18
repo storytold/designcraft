@@ -1037,7 +1037,7 @@ fn compose_with_db(doc: &Document, story: &Story, frames: &[FrameSpec], opts: &C
             let anchor = prange.start + story.text[prange.clone()].find(story::TABLE_ANCHOR).unwrap_or(0);
             // No column holds the chain with the whole table: the chain stays, and the table splits
             // from where it starts, as other tables do, instead of leaving the chain behind.
-            let head = chain_head(&info, pi, start_at);
+            let head = chain_head(&info, &force_to, pi, start_at);
             let split_here = head < pi && force_to.get(head).copied().flatten() == Some(ForceTo::Stay);
             let placed = if split_here {
                 table::place_table(doc, t, anchor, pi, &ParaProps { keep_all_lines: false, ..pp.clone() }, frames, &cols, &mut cur, &mut out, opts)
@@ -1047,7 +1047,7 @@ fn compose_with_db(doc: &Document, story: &Story, frames: &[FrameSpec], opts: &C
             if !placed {
                 // A chain replayed ahead of its table that left the table no room: give the
                 // replay up, so the chain stays where it was and the table is set from there.
-                let j = chain_head(&info, pi, start_at);
+                let j = chain_head(&info, &force_to, pi, start_at);
                 if pp.keep_all_lines
                     && j < pi
                     && matches!(force_to.get(j).copied().flatten(), Some(ForceTo::Column(_)))
@@ -1095,7 +1095,7 @@ fn compose_with_db(doc: &Document, story: &Story, frames: &[FrameSpec], opts: &C
             }
             // Table anchors must honour the preceding keep-with-next chain too.
             if (cur.fi, cur.col) != start_at && pp.keep_all_lines {
-                let j = chain_head(&info, pi, start_at);
+                let j = chain_head(&info, &force_to, pi, start_at);
                 let dest = (cur.fi, cur.col);
                 let whole = out.frames.get(cur.fi).and_then(|f| f.tables.last()).is_some_and(|t| t.first && t.last);
                 let state = force_to.get(j).copied().flatten();
@@ -2672,10 +2672,14 @@ enum ForceTo {
     Stay,
 }
 
-/// The first paragraph of the Keep with Next chain that ends in column `at` and leads to `pi`.
-fn chain_head(info: &[ParaInfo], pi: usize, at: (usize, usize)) -> usize {
+/// The first paragraph of the Keep with Next chain that sits in column `at` and leads to `pi`: a
+/// paragraph that started in an earlier column and only ends here is not part of it (moving it
+/// whole would leave the columns it started in empty), unless it is the head a replay forced here.
+fn chain_head(info: &[ParaInfo], force_to: &[Option<ForceTo>], pi: usize, at: (usize, usize)) -> usize {
     let mut j = pi;
-    while j > 0 && info.get(j - 1).is_some_and(|p| p.keep_with_next > 0 && p.end == at) {
+    while j > 0
+        && info.get(j - 1).is_some_and(|p| p.keep_with_next > 0 && p.end == at && (p.start == at || force_to.get(j - 1).is_some_and(Option::is_some)))
+    {
         j -= 1;
     }
     j

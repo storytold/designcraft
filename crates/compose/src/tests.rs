@@ -8053,3 +8053,30 @@ fn a_table_kept_with_next_moves_with_the_kept_table_after_it() {
     assert_eq!(frames_of_para(&cs, tables[0]), frames_of_para(&cs, tables[1]));
     assert_eq!(frames_of_table(&cs), vec![ids[1]], "both tables are in the second frame");
 }
+
+#[test]
+fn a_kept_paragraph_that_started_in_an_earlier_column_stays_when_its_table_moves_on() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let long = format!("{LOREM} {LOREM} {LOREM}");
+    let first_rect = Rect::new(0.0, 0.0, 400.0, 130.0);
+    let (first, sid) = d.add_text_frame(SpreadRef::Doc(0), first_rect, lid, &long, ParaFormat::default()).unwrap();
+    let (second, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 160.0, 400.0, 290.0), lid, "", ParaFormat::default()).unwrap();
+    let (third, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 320.0, 400.0, 620.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(first, second).unwrap();
+    d.thread(second, third).unwrap();
+    let st = d.story_mut(sid).unwrap();
+    let end = st.len();
+    let mut table = designcraft_doc::Table::new(77, 4, 2, 0, 0, 200.0);
+    for row in &mut table.rows {
+        row.height = 24.0;
+    }
+    st.insert_table(end, table);
+    let i = st.paras.iter().position(|p| p.table.is_some()).unwrap();
+    st.paras[i].para.keep_all_lines = Some(true);
+    st.paras[i - 1].para.keep_with_next = Some(1);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    assert_eq!(frames_of_table(&cs), vec![third], "the table does not fit the bottom of the second frame");
+    assert_eq!(frames_of_para(&cs, i - 1), vec![first, second], "the paragraph keeps the frames it started in");
+}
