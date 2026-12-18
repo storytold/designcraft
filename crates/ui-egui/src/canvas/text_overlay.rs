@@ -631,7 +631,9 @@ mod tests {
         let base = Point::new(80.0, 30.0);
         let (tex0, img0) = render_at(base);
         let img0 = img0.expect("initial inverse highlight texture");
-        assert_eq!(img0.size, [120, 60], "clipped selection fills the viewport on all sides");
+        let ppp = ctx.pixels_per_point();
+        let covered = [(viewport.width() * ppp).round() as usize, (viewport.height() * ppp).round() as usize];
+        assert_eq!(img0.size, covered, "clipped selection fills the viewport on all sides");
 
         // Stationary view reuses the cached texture.
         let (tex_same, img_same) = render_at(base);
