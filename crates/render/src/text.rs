@@ -260,6 +260,48 @@ fn line_box(l: &Line) -> Option<Rect> {
     Some(Rect::new(x0 - pad, l.baseline - l.ascent - pad, x1 + pad, bottom + pad))
 }
 
+/// Note anchors' marks: orange.
+const NOTE_COLOR: [u8; 3] = [243, 144, 32];
+
+/// Each note anchor of the composed frame, with its line.
+fn note_anchors<'a>(
+    st: &'a designcraft_doc::Story,
+    ft: &'a FrameText,
+) -> impl Iterator<Item = (&'a Line, &'a designcraft_compose::PlacedGlyph)> + 'a {
+    ft.lines.iter().flat_map(move |l| {
+        l.glyphs
+            .iter()
+            .filter(|g| !g.list_label && st.text.get(g.byte..).is_some_and(|t| t.starts_with(designcraft_doc::NOTE_MARK)))
+            .map(move |g| (l, g))
+    })
+}
+
+/// The orange hourglass at a note anchor at line x `x`, as tall as the line. It is drawn before
+/// the glyphs, so the text stays on top of it.
+fn note_hourglass(l: &Line, x: f64) -> BezPath {
+    let asc = l.ascent.max(4.0);
+    let (top, bot) = (l.baseline - asc * 1.08, l.baseline + l.descent.max(asc * 0.25));
+    let mid = (top + bot) / 2.0;
+    let w = (top - bot).abs() * 0.12;
+    let bulge = w * 0.3;
+    let mut p = BezPath::new();
+    p.move_to((x - w, top));
+    p.quad_to((x, top - bulge), (x + w, top));
+    p.line_to((x, mid));
+    p.line_to((x + w, bot));
+    p.quad_to((x, bot + bulge), (x - w, bot));
+    p.line_to((x, mid));
+    p.close_path();
+    p
+}
+
+/// The note anchors' hourglasses of type on a path, in frame space: each at its anchor's place
+/// along the path, turned with the path there.
+fn path_note_marks(st: &designcraft_doc::Story, ft: &FrameText, path: &BezPath, pt: &designcraft_doc::PathType) -> Vec<BezPath> {
+    let map = designcraft_compose::PathTextMap::on_path(path, pt, ft);
+    note_anchors(st, ft).filter_map(|(l, g)| Some(map.place(g.x)? * note_hourglass(l, g.x))).collect()
+}
+
 fn draw_text_indicators(ctx: &mut RenderContext, f: &Frame, cs: &ComposedStory, ft: &FrameText, m: Affine) {
     // Text in fonts that aren't installed: pink behind the glyphs (screen only).
     if f.opts.highlight_missing_fonts && cs.styles.iter().any(|s| s.missing_font) {
@@ -340,27 +382,10 @@ fn draw_text_indicators(ctx: &mut RenderContext, f: &Frame, cs: &ComposedStory, 
     if f.opts.note_indicators
         && let Some(st) = f.doc.story(cs.story).filter(|st| !st.editorial.is_empty())
     {
-        // An orange hourglass at each note anchor, as tall as the line. It is drawn before the glyphs, so the text
-        // stays on top of it.
         ctx.set_transform(m);
-        ctx.set_paint(screen_color([243, 144, 32], 255));
-        for l in &ft.lines {
-            for g in l.glyphs.iter().filter(|g| st.text.get(g.byte..).is_some_and(|t| t.starts_with(designcraft_doc::NOTE_MARK))) {
-                let asc = l.ascent.max(4.0);
-                let (top, bot) = (l.baseline - asc * 1.08, l.baseline + l.descent.max(asc * 0.25));
-                let mid = (top + bot) / 2.0;
-                let w = (top - bot).abs() * 0.12;
-                let bulge = w * 0.3;
-                let mut p = BezPath::new();
-                p.move_to((g.x - w, top));
-                p.quad_to((g.x, top - bulge), (g.x + w, top));
-                p.line_to((g.x, mid));
-                p.line_to((g.x + w, bot));
-                p.quad_to((g.x, bot + bulge), (g.x - w, bot));
-                p.line_to((g.x, mid));
-                p.close_path();
-                ctx.fill_path(&p);
-            }
+        ctx.set_paint(screen_color(NOTE_COLOR, 255));
+        for (l, g) in note_anchors(st, ft) {
+            ctx.fill_path(&note_hourglass(l, g.x));
         }
     }
     if f.opts.condition_indicators && !f.doc.conditions.is_empty() && cs.styles.iter().any(|s| s.condition.is_some()) {
@@ -678,6 +703,14 @@ impl Renderer {
         ctx.set_transform(f.view * xf);
         // A gradient on type on a path spans the path's box.
         let area = path.bounding_box();
+        if f.opts.note_indicators
+            && let Some(st) = doc.story(cs.story).filter(|st| !st.editorial.is_empty())
+        {
+            ctx.set_paint(screen_color(NOTE_COLOR, 255));
+            for mark in path_note_marks(st, ft, path, pt) {
+                ctx.fill_path(&mark);
+            }
+        }
         for (si, bp) in designcraft_compose::path_glyphs(cs, ft, path, pt) {
             let st = &cs.styles[si as usize];
             let fill = TextPaint::of(doc, &st.fill, st.fill_tint).map(|c| (c, false));
