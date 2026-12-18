@@ -2114,8 +2114,11 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=a754ce614e68eaa6f767c8ede383085666f89264#a754ce614e68eaa6f767c8ede383085666f89264"
 dependencies = [
  "craft-atomic",
+ "craft-behavior",
  "craft-theme",
+ "craft-ui",
  "dirs",
+ "egui",
  "serde",
  "serde_json",
 ]

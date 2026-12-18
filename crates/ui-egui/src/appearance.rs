@@ -122,6 +122,9 @@ pub struct ThemeRecord {
     /// DesignCraft's own theme and mode, over the suite's ("Use a different theme in DesignCraft").
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient_app_choice")]
     pub app_theme: Option<AppThemeRecord>,
+    /// The themes marked with a star on the Appearance page, by id.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_strings")]
+    pub favorite_themes: Vec<String>,
 }
 
 /// DesignCraft's own choice as `ui.json` keeps it; each field may be missing.
@@ -138,6 +141,10 @@ pub struct AppThemeRecord {
 
 fn lenient_string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     Ok(Value::deserialize(d)?.as_str().map(str::to_owned))
+}
+
+fn lenient_strings<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Ok(Value::deserialize(d)?.as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default())
 }
 
 fn lenient_bool<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
@@ -390,6 +397,23 @@ pub struct Appearance {
     resolved_for: Option<(Selection, SystemAppearance)>,
     /// The OS's appearance at the last sync.
     system: SystemAppearance,
+    /// What Preferences' Appearance page holds before OK: shown at once, written at OK, dropped by Cancel.
+    draft: Option<Draft>,
+    /// The page changed the draft: the next look it brings is not announced (the chips say it themselves).
+    quiet: bool,
+    /// The theme, variant and contrast last shown, to tell when one changes.
+    announced: Option<(ThemeId, Mode, Contrast)>,
+    /// What to say to assistive technology: the look changed away from the page.
+    announcement: Option<String>,
+}
+
+/// The Appearance page's unsaved choice.
+#[derive(Clone, Debug, Default)]
+pub struct Draft {
+    /// Changes to the suite's selection; OK sends them as one write.
+    pub suite: SelectionChange,
+    /// DesignCraft's own choice as the page holds it; `None` while "Use a different theme in DesignCraft" is off.
+    pub own: Option<AppThemeRecord>,
 }
 
 impl Default for Appearance {
@@ -405,7 +429,16 @@ impl Appearance {
     }
 
     fn with_client(client: SuiteClient) -> Self {
-        Appearance { client, look: Arc::new(level_look(Brightness::default()).clone()), resolved_for: None, system: SystemAppearance::default() }
+        Appearance {
+            client,
+            look: Arc::new(level_look(Brightness::default()).clone()),
+            resolved_for: None,
+            system: SystemAppearance::default(),
+            draft: None,
+            quiet: false,
+            announced: None,
+            announcement: None,
+        }
     }
 
     /// Opens the suite folder this machine shares with the other Craft apps. A nightly stays in memory, apart from
@@ -446,21 +479,134 @@ impl Appearance {
         if choice != record.choice() {
             record.record(&choice);
         }
-        // The suite loads the library themes DesignCraft's own choice names (sent only when they change).
-        self.client.set_app_theme(record.app_choice(&choice.with_defaults(&defaults())).and_then(|own| own.theme));
         // From here on the record holds the choice; an old `brightness` is never read into it again.
         record.theme_migrated = true;
-        let sel = selection(&choice, record);
+        // The page's draft shows over the choice without being written anywhere.
+        let (sel, themes) = match &self.draft {
+            Some(draft) => {
+                let mut shown = record.clone();
+                shown.app_theme.clone_from(&draft.own);
+                let sel = selection(&merged(&draft.suite.applied_to(&chosen), &record.choice()), &shown);
+                let themes = sel.theme.clone();
+                (sel, Some(themes))
+            }
+            None => (selection(&choice, record), record.app_choice(&choice.with_defaults(&defaults())).and_then(|own| own.theme)),
+        };
+        // The suite loads the library themes shown (sent only when they change).
+        self.client.set_app_theme(themes);
         let key = (sel, system);
         if !moved && self.resolved_for.as_ref() == Some(&key) {
+            self.quiet = false;
             return false;
         }
         let client = &self.client;
         let look = resolve_look(&key.0, system, &mut |id| client.theme(id));
         self.resolved_for = Some(key);
         let changed = look.tokens != self.look.tokens || look.def != self.look.def || look.reduced_motion != self.look.reduced_motion;
+        let shown = (look.theme.clone(), look.mode, look.contrast);
+        if self.announced.as_ref() != Some(&shown) {
+            // The first look at start-up and a change made on the page are not news.
+            if self.announced.is_some() && !self.quiet {
+                self.announcement = Some(format!("{}, {}", look.name, name(&ModeChoice::from(look.mode)).unwrap_or_default()));
+            }
+            self.announced = Some(shown);
+        }
+        self.quiet = false;
         self.look = Arc::new(look);
         changed
+    }
+
+    // -- The Appearance page's draft --------------------------------------------------------------------------------
+
+    /// Whether the page holds a draft.
+    pub fn has_draft(&self) -> bool {
+        self.draft.is_some()
+    }
+
+    /// The draft, started from `record` when the page has none yet.
+    pub fn draft_mut(&mut self, record: &ThemeRecord) -> &mut Draft {
+        self.draft.get_or_insert_with(|| Draft {
+            suite: SelectionChange::default(),
+            own: record.app_theme.clone().filter(|own| *own != AppThemeRecord::default()),
+        })
+    }
+
+    /// Takes what the page changed this pass into the draft; the look shows it from the next sync. With
+    /// DesignCraft's own choice on, themes and mode go to it; the rest is the suite's.
+    pub fn edit_draft(&mut self, change: SelectionChange, record: &ThemeRecord) {
+        if change.is_empty() {
+            return;
+        }
+        let draft = self.draft_mut(record);
+        let mut suite = change;
+        if let Some(own) = draft.own.as_mut() {
+            if let Some(id) = suite.theme_light.take() {
+                own.light = Some(id.as_str().to_owned());
+            }
+            if let Some(id) = suite.theme_dark.take() {
+                own.dark = Some(id.as_str().to_owned());
+            }
+            if let Some(mode) = suite.mode.take() {
+                own.mode = choice_name(&Some(mode));
+            }
+        }
+        draft.suite = std::mem::take(&mut draft.suite).then(suite);
+        self.quiet = true;
+    }
+
+    /// Turns "Use a different theme in DesignCraft" on or off in the draft. Off drops what the page picked for
+    /// DesignCraft alone.
+    pub fn set_draft_own(&mut self, on: bool, record: &ThemeRecord) {
+        let draft = self.draft_mut(record);
+        if draft.own.is_some() == on {
+            return;
+        }
+        draft.own = on.then(AppThemeRecord::default);
+        self.quiet = true;
+    }
+
+    /// OK: DesignCraft's own choice goes to the record and the suite's changes go out as one write.
+    pub fn commit_draft(&mut self, record: &mut ThemeRecord) {
+        let Some(draft) = self.draft.take() else { return };
+        record.app_theme = draft.own.filter(|own| *own != AppThemeRecord::default());
+        self.pick(draft.suite, record);
+    }
+
+    /// Cancel: the draft is dropped and the look goes back to the saved choice.
+    pub fn drop_draft(&mut self) {
+        if self.draft.take().is_some() {
+            self.quiet = true;
+        }
+    }
+
+    /// What the Appearance page shows as chosen: the selection on screen (DesignCraft's own laid over the suite's, with
+    /// the draft), complete, for the page's chips and lists.
+    pub fn page_view(&self, record: &ThemeRecord) -> craft_theme_store::SuiteView {
+        let mut view = self.client.view();
+        let sel = self.selection().cloned().unwrap_or_else(|| record.choice().with_defaults(&defaults()));
+        view.shown = SuiteChoice {
+            theme_light: Some(sel.theme.light.clone()),
+            theme_dark: Some(sel.theme.dark.clone()),
+            mode: Some(sel.mode),
+            contrast: Some(sel.contrast),
+            motion: Some(sel.motion),
+            size: None,
+            text_size: None,
+        };
+        view
+    }
+
+    /// Whether "Use a different theme in DesignCraft" is on in the draft (else as saved).
+    pub fn own_on(&self, record: &ThemeRecord) -> bool {
+        match &self.draft {
+            Some(draft) => draft.own.is_some(),
+            None => record.app_theme.as_ref().is_some_and(|own| *own != AppThemeRecord::default()),
+        }
+    }
+
+    /// What the look change away from the page says, once: "Theme: ArtCraft, Dark".
+    pub fn take_announcement(&mut self) -> Option<String> {
+        self.announcement.take()
     }
 
     /// A pick made in DesignCraft: it goes to the suite, and to the record, and shows at once. Returns whether the
@@ -857,5 +1003,61 @@ mod tests {
         assert!(app.run("window.brightness", json!({})).is_err());
         assert_eq!(app.appearance.look().tokens, before.tokens);
         assert!(app.appearance.client().accepted().suite.is_empty());
+    }
+    /// A change the Appearance page made, as `edit_draft` takes it.
+    fn page_picks_dark(app: &mut DesignApp, theme: &str) {
+        let change = SelectionChange { theme_dark: Some(theme_id(theme)), mode: Some(ModeChoice::Dark), ..SelectionChange::default() };
+        app.appearance.edit_draft(change, &app.ui.theme);
+        app.appearance.sync(&mut app.ui.theme, SystemAppearance::default());
+    }
+
+    #[test]
+    fn a_page_pick_shows_at_once_without_a_write_and_cancel_goes_back() {
+        let mut app = app();
+        app.appearance.sync(&mut app.ui.theme, SystemAppearance::default());
+        let opened = app.appearance.look().theme.clone();
+        let suite = app.appearance.client().accepted().suite.clone();
+        let other = if opened.as_str() == "craft.graphite" { PRO } else { "craft.graphite" };
+
+        page_picks_dark(&mut app, other);
+        assert_eq!(app.appearance.look().theme.as_str(), other, "the pick shows at once");
+        assert_eq!(app.appearance.client().accepted().suite, suite, "nothing is written before OK");
+
+        app.appearance.drop_draft();
+        app.appearance.sync(&mut app.ui.theme, SystemAppearance::default());
+        assert_eq!(app.appearance.look().theme, opened, "Cancel goes back to the theme Preferences opened with");
+    }
+
+    #[test]
+    fn ok_writes_the_suite_choice_once_or_leaves_the_suite_alone_for_designcrafts_own() {
+        let mut app = app();
+        app.appearance.sync(&mut app.ui.theme, SystemAppearance::default());
+        page_picks_dark(&mut app, "craft.graphite");
+        app.appearance.commit_draft(&mut app.ui.theme);
+        assert_eq!(
+            app.appearance.client().accepted().suite.theme_dark.as_ref().map(ThemeId::as_str),
+            Some("craft.graphite"),
+            "the suite has the pick"
+        );
+        assert!(!app.appearance.has_draft());
+
+        let suite = app.appearance.client().accepted().suite.clone();
+        app.appearance.set_draft_own(true, &app.ui.theme);
+        page_picks_dark(&mut app, PRO);
+        app.appearance.commit_draft(&mut app.ui.theme);
+        assert_eq!(app.appearance.client().accepted().suite, suite, "with the switch on the suite is unchanged");
+        assert_eq!(app.appearance.look().theme.as_str(), PRO, "DesignCraft shows its own pick");
+        assert_eq!(app.ui.theme.app_theme.as_ref().and_then(|own| own.dark.as_deref()), Some(PRO));
+    }
+
+    #[test]
+    fn a_change_from_outside_the_page_is_announced_and_a_page_pick_is_not() {
+        let mut app = app();
+        app.appearance.sync(&mut app.ui.theme, SystemAppearance::default());
+        assert!(app.appearance.take_announcement().is_none(), "the first look is not news");
+        page_picks_dark(&mut app, "craft.graphite");
+        assert!(app.appearance.take_announcement().is_none(), "the page's chips say their own pick");
+        app.run("window.theme", json!({"theme": PRO})).expect("a command");
+        assert!(app.appearance.take_announcement().is_some_and(|m| m.contains("Pro")), "a command's change is said");
     }
 }
