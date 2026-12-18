@@ -681,6 +681,11 @@ impl Appearance {
         self.pick(change, record);
     }
 
+    /// Whether the contrast chosen (the suite's, with Preferences' draft) is high, not standard or the OS's.
+    pub fn high_contrast_chosen(&self) -> bool {
+        self.selection().is_some_and(|sel| sel.contrast == ContrastChoice::High)
+    }
+
     /// The selection shown now, DesignCraft's own choice laid over the suite's (`None` before the first sync).
     pub fn selection(&self) -> Option<&Selection> {
         self.resolved_for.as_ref().map(|(sel, _)| sel)
@@ -714,7 +719,8 @@ impl Appearance {
     }
 
     /// `window.theme`: puts theme `theme` in `slot` (both slots for a theme with both variants, else its own) for the
-    /// suite or for DesignCraft alone. `theme: None` with [`Scope::App`] turns DesignCraft's own choice off.
+    /// suite or for DesignCraft alone. Without `slot`, a single-variant theme also sets the mode to its variant when
+    /// the other variant shows, so the pick shows. `theme: None` with [`Scope::App`] turns DesignCraft's own choice off.
     pub fn set_theme(&mut self, theme: Option<&str>, slot: Option<&str>, scope: Scope, record: &mut ThemeRecord) -> Result<(), String> {
         let Some(theme) = theme else {
             return match scope {
@@ -739,11 +745,16 @@ impl Appearance {
                 return Err(format!("theme `{theme}` has no {name} variant"));
             }
         }
+        // Decided from what shows now, so the look is brought up to date first.
+        self.sync(record, self.system);
+        let variant = if light { Mode::Light } else { Mode::Dark };
+        let mode = (slot.is_none() && light != dark && self.look.mode != variant).then(|| ModeChoice::from(variant));
         match scope {
             Scope::Suite => {
                 let change = SelectionChange {
                     theme_light: light.then(|| def.id.clone()),
                     theme_dark: dark.then(|| def.id.clone()),
+                    mode,
                     ..SelectionChange::default()
                 };
                 self.pick(change, record);
@@ -756,6 +767,9 @@ impl Appearance {
                     }
                     if dark {
                         own.dark = Some(theme.to_owned());
+                    }
+                    if mode.is_some() {
+                        own.mode = choice_name(&mode);
                     }
                 });
             }
@@ -777,13 +791,18 @@ impl Appearance {
         Ok(())
     }
 
-    /// `window.contrast`: the suite's contrast. An app has no contrast of its own.
+    /// `window.contrast`: the suite's contrast; `toggle` is high, or standard while high is chosen. An app has no
+    /// contrast of its own.
     pub fn set_contrast(&mut self, contrast: &str, scope: Scope, record: &mut ThemeRecord) -> Result<(), String> {
         if scope == Scope::App {
             return Err("contrast is chosen for the whole suite: DesignCraft has no contrast of its own".to_owned());
         }
-        let choice: ContrastChoice =
-            parse_choice(&Some(contrast.to_owned())).ok_or_else(|| format!("unknown contrast `{contrast}`: use standard, high or system"))?;
+        let choice: ContrastChoice = if contrast == "toggle" {
+            self.sync(record, self.system);
+            if self.high_contrast_chosen() { ContrastChoice::Standard } else { ContrastChoice::High }
+        } else {
+            parse_choice(&Some(contrast.to_owned())).ok_or_else(|| format!("unknown contrast `{contrast}`: use standard, high, system or toggle"))?
+        };
         self.pick(SelectionChange { contrast: Some(choice), ..SelectionChange::default() }, record);
         Ok(())
     }
@@ -1076,6 +1095,31 @@ mod tests {
         app.run("window.theme", json!({"theme": PRO})).expect("a pick without scope");
         assert_ne!(app.appearance.look().theme, own_look.theme, "DesignCraft shows the pick");
         assert_eq!(app.appearance.client().accepted().suite, suite, "the suite keeps its choice");
+    }
+
+    #[test]
+    fn a_single_variant_pick_switches_the_mode_so_it_shows_even_with_a_draft_open() {
+        let mut app = app();
+        app.run("window.appearanceMode", json!({"mode": "light"})).expect("light mode");
+        app.run("window.theme", json!({"theme": "craft.one-dark"})).expect("a dark-only built-in");
+        assert_eq!(app.appearance.look().theme.as_str(), "craft.one-dark", "the pick shows");
+
+        // Preferences holds a draft that shows dark; a light-only pick from the menu still shows.
+        app.appearance.edit_draft(SelectionChange { mode: Some(ModeChoice::Dark), ..SelectionChange::default() }, &app.ui.theme);
+        app.appearance.sync(&mut app.ui.theme, SystemAppearance::default());
+        app.run("window.theme", json!({"theme": PRO_LIGHT_GRAY})).expect("a light-only built-in");
+        assert_eq!(app.appearance.look().theme.as_str(), PRO_LIGHT_GRAY, "the pick shows over the draft");
+    }
+
+    #[test]
+    fn high_contrast_toggles_the_suites_contrast() {
+        let mut app = app();
+        let item = json!({"contrast": "toggle"});
+        app.run("window.contrast", item.clone()).expect("toggle on");
+        assert!(app.appearance.high_contrast_chosen());
+        assert_ne!(app.appearance.look().contrast, Contrast::Standard, "high contrast shows");
+        app.run("window.contrast", item).expect("toggle off");
+        assert!(!app.appearance.high_contrast_chosen());
     }
 
     #[test]

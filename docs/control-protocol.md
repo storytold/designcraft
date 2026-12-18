@@ -100,9 +100,9 @@ has a draft or a Cancel.
 
 | Command | Params | What it does |
 |---|---|---|
-| `window.theme` | `{theme, slot?: light\|dark\|both, scope?: suite\|app}` | Picks theme `theme` (an id from `window.appearance`'s `themes`). Without `slot`, a theme with both variants goes in both slots and a single-variant theme in its own. A slot the theme has no variant for, an unknown id or a library theme that can't be loaded is an error that names it, and nothing changes |
+| `window.theme` | `{theme, slot?: light\|dark\|both, scope?: suite\|app}` | Picks theme `theme` (an id from `window.appearance`'s `themes`). Without `slot`, a theme with both variants goes in both slots and a single-variant theme in its own, and the mode (in the same scope) switches to that variant when the other one shows, so the pick shows. A slot the theme has no variant for, an unknown id or a library theme that can't be loaded is an error that names it, and nothing changes |
 | `window.appearanceMode` | `{mode: light\|dark\|system, scope?}` | The mode |
-| `window.contrast` | `{contrast: standard\|high\|system}` | The contrast, always for the suite: `scope: "app"` is an error |
+| `window.contrast` | `{contrast: standard\|high\|system\|toggle}` | The contrast, always for the suite: `scope: "app"` is an error. `toggle` sets high, or standard while high is chosen (Window › Interface Color Theme › High Contrast) |
 | `window.motion` | `{motion: full\|reduced\|system}` | Motion, always for the suite: `scope: "app"` is an error |
 | `window.appearance` | — | `{suite, app, applies, shown, notices, conflict, themes}`: the suite's choice with defaults filled in (`themeLight`, `themeDark`, `mode`, `contrast`, `motion`); DesignCraft's own choice (`themeLight`, `themeDark`, `mode`, each null when not set) or null; `applies` (`app` while DesignCraft has its own choice); what shows (`theme`, `name`, `mode`, `contrast`, `motion`); `notices` (`unknownTheme`, `onlyVariant`, `systemSilent`: why the theme or mode shown differs from the choice); `conflict` (another Craft app's choice blocked the last change); `themes` (`id`, `name`, `variants`, `source: builtin\|library`) |
 | `window.appearanceApplyMine` | — | Sends the change another app's choice blocked again, as Preferences' Apply Mine does; an error when nothing was blocked |

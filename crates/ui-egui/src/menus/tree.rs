@@ -49,7 +49,7 @@ pub(super) fn parse_entries(entries: &[&str]) -> Vec<Item> {
             out.push(Item::Sub("Workspace".into(), items));
         } else if e == "ui:window.theme" {
             // The suite's built-in themes by name (a library theme is picked in Preferences or with `window.theme`),
-            // then the mode.
+            // then the mode and the suite's high contrast.
             let mut items: Vec<Item> = craft_theme::builtins()
                 .iter()
                 .map(|t| Item::Cmd { label: t.name.clone(), id: "window.theme".into(), params: json!({"theme": t.id.as_str()}), shortcut: None })
@@ -58,6 +58,13 @@ pub(super) fn parse_entries(entries: &[&str]) -> Vec<Item> {
             for (label, mode) in [("Light", "light"), ("Dark", "dark"), ("Match System", "system")] {
                 items.push(Item::Cmd { label: label.into(), id: "window.appearanceMode".into(), params: json!({"mode": mode}), shortcut: None });
             }
+            items.push(Item::Sep);
+            items.push(Item::Cmd {
+                label: "High Contrast".into(),
+                id: "window.contrast".into(),
+                params: json!({"contrast": "toggle"}),
+                shortcut: None,
+            });
             out.push(Item::Sub("Interface Color Theme".into(), items));
         } else {
             let (_, id) = e.split_once(':').unwrap_or(("cmd", e));

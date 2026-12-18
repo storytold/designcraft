@@ -167,6 +167,7 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
         "view.togglePresentation" => app.ui.screen_mode == crate::ScreenMode::Presentation,
         "window.brightness" => params.get("brightness").and_then(Value::as_str) == Some(app.ui.brightness.id()),
         "window.theme" => params.get("theme").and_then(Value::as_str) == Some(app.appearance.look().theme.as_str()),
+        "window.contrast" if params.get("contrast").and_then(Value::as_str) == Some("toggle") => app.appearance.high_contrast_chosen(),
         "window.appearanceMode" => {
             let mode = app.appearance.selection().and_then(|sel| serde_json::to_value(sel.mode).ok());
             params.get("mode").is_some_and(|m| Some(m) == mode.as_ref())
