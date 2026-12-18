@@ -364,6 +364,14 @@ impl DesignApp {
     /// window: on macOS Save and message boxes are sheets on it.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn show_file_dialogs<W: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle>(&mut self, parent: Option<&W>) {
+        #[cfg(windows)]
+        crate::dialogs::print_controls::show_driver_dialog(
+            self,
+            parent.and_then(|window| match window.window_handle().ok()?.as_raw() {
+                raw_window_handle::RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+                _ => None,
+            }),
+        );
         self.file_dialogs.show_pending(parent);
     }
 
@@ -441,6 +449,63 @@ impl DesignApp {
         self.asked.push(key.clone());
         let path = path.to_string_lossy().to_string();
         self.file_dialogs.ask_message(message, Asked { key, dialog, step: Step::Replace { path, then } });
+    }
+
+    /// Asks once before a save replaces those of the `files` it is about to write that exist, files
+    /// the Save panel never asked about (the numbered files an export of several images makes
+    /// beside the name chosen). Yes runs `then`; No or Cancel runs nothing. With none existing, it
+    /// runs now. A browser download has no file to replace.
+    #[track_caller]
+    pub(crate) fn ask_replace_files(
+        &mut self,
+        bound: Bound,
+        files: &[String],
+        then: impl FnOnce(&mut DesignApp, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let existing: Vec<String> = files.iter().filter(|f| std::path::Path::new(f).exists()).cloned().collect();
+            let Some(first) = existing.first() else { return then(self, String::new()) };
+            let lang = &self.ui.language;
+            let (title, description) = match existing.as_slice() {
+                [_] => {
+                    let file = std::path::Path::new(first).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    (
+                        crate::i18n::tr(lang, "Replace File?").to_string(),
+                        crate::i18n::tr(lang, "“{file}” already exists. Do you want to replace it?").replace("{file}", &file),
+                    )
+                }
+                _ => (
+                    crate::i18n::tr(lang, "Replace Files?").to_string(),
+                    crate::i18n::tr(lang, "{count} of the files to be written already exist. Do you want to replace them?")
+                        .replace("{count}", &existing.len().to_string()),
+                ),
+            };
+            let message = craft_dialogs::Message {
+                level: craft_dialogs::MessageLevel::Warning,
+                title,
+                description,
+                buttons: craft_dialogs::MessageButtons::YesNo,
+            };
+            let key = AskKey {
+                request: craft_dialogs::Request::Message(message.clone()),
+                doc: self.bound_doc(bound),
+                origin: std::panic::Location::caller(),
+            };
+            if self.asked.contains(&key) {
+                self.file_dialogs.raise();
+                return Ok(Value::Null);
+            }
+            self.asked.push(key.clone());
+            let dialog = self.ui.dialog.as_ref().map(|d| d.id.clone());
+            self.file_dialogs.ask_message(message, Asked { key, dialog, step: Step::Replace { path: first.clone(), then: Box::new(then) } });
+            Ok(Value::Null)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (bound, files);
+            then(self, String::new())
+        }
     }
 
     /// A save path chosen: its folder is where the next save dialog starts.
@@ -554,6 +619,7 @@ fn open_filters(purpose: &str) -> &'static [OpenFilter] {
                     "markdown",
                     "xlsx",
                     "xls",
+                    "ods",
                     "idml",
                     "designcraft",
                     "mp4",
@@ -567,7 +633,7 @@ fn open_filters(purpose: &str) -> &'static [OpenFilter] {
                 ],
             },
             OpenFilter { name: "Graphics", extensions: GRAPHICS },
-            OpenFilter { name: "Text (Word, RTF, plain, Excel)", extensions: &["docx", "rtf", "txt", "md", "markdown", "xlsx", "xls"] },
+            OpenFilter { name: "Text (Word, RTF, plain, Excel, ODS)", extensions: &["docx", "rtf", "txt", "md", "markdown", "xlsx", "xls", "ods"] },
             OpenFilter { name: "Video and sound", extensions: &["mp4", "m4v", "mov", "webm", "mp3", "m4a", "wav", "ogg"] },
         ],
         // A document the Book panel adds, or a document to load styles from: a book is not one.
@@ -713,6 +779,11 @@ mod tests {
         let place = open_filters("place");
         assert!(place.len() > 1, "the place dialog keeps a filter for each kind of file");
         assert!(place.iter().any(|filter| filter.extensions.contains(&"png")));
+        assert!(place.first().is_some_and(|filter| filter.extensions.contains(&"ods")), "ods is missing from the first Place filter");
+        assert!(
+            place.iter().find(|filter| filter.name.starts_with("Text")).is_some_and(|filter| filter.extensions.contains(&"ods")),
+            "ods is missing from the Text Place filter"
+        );
         assert!(place.first().is_some_and(|filter| filter.extensions.contains(&"xls")));
         assert!(place.iter().any(|filter| filter.name.contains("Excel") && filter.extensions.contains(&"xls")));
         let documents = open_filters("");

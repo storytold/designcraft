@@ -18,6 +18,7 @@ mod endnotes;
 mod export;
 pub use export::booklet_spread_is_landscape;
 pub(crate) use export::print_pdf;
+pub use export::{image_file_name, image_labels};
 pub mod export_batch;
 mod file;
 mod file_info;
@@ -58,7 +59,10 @@ pub mod preflight;
 mod prefs;
 mod prepress;
 mod print;
+#[cfg(not(target_arch = "wasm32"))]
+pub use print::job_options as print_job_options;
 mod qr;
+pub mod reference;
 mod rulers;
 mod scripts;
 mod select;
@@ -70,9 +74,10 @@ pub mod table;
 pub mod tabs;
 pub mod text;
 mod thread;
-mod toc;
+pub(crate) mod toc;
 mod transitions;
 mod variables;
+mod wrap_path;
 mod xml;
 mod xref;
 
@@ -216,6 +221,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(editorial::specs());
         v.extend(object::specs());
         v.extend(anchors::specs());
+        v.extend(wrap_path::specs());
         v.extend(articles::specs());
         v.extend(paths::specs());
         v.extend(flex::specs());
@@ -417,7 +423,8 @@ pub fn file_from(b: &[u8]) -> Result<designcraft_doc::Document> {
 pub(crate) use datamerge::sync_placeholders;
 pub(crate) use file::load_document_fonts;
 pub use file::{
-    DOCUMENT_SNIFF_BYTES, RecentPreview, base64_decode, base64_encode, from_bytes, is_document, recent_preview, to_bytes, with_document_extension,
+    DOCUMENT_SNIFF_BYTES, RecentPreview, base64_decode, base64_encode, from_bytes, is_document, is_zipped_package, recent_preview, to_bytes,
+    with_document_extension,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use file::{ReadDocument, read_document};

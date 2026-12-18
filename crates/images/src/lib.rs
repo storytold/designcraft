@@ -10,6 +10,7 @@ pub use craft_svg::tree::usvg;
 pub mod colour;
 mod eps;
 mod jpeg;
+mod paths;
 mod psd;
 mod resolution;
 mod tiff_reduced;
@@ -323,6 +324,7 @@ pub fn svg_tree(bytes: &[u8]) -> Option<usvg::Tree> {
     craft_svg::tree::parse(&xml, &limits, &options).ok()
 }
 
+pub use paths::{PsdKnot, PsdSubpath, SavedPath, saved_paths};
 pub use resolution::{orientation, raster_resolution};
 
 /// Natural size of a placed graphic in points: rasters at their embedded resolution when sane

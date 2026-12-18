@@ -1102,7 +1102,7 @@ fn page(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &P
                     painter.rect_filled(rect, 0.0, tint);
                 }
             }
-            painter.rect_stroke(rect, 0.0, Stroke::new(0.5, Color32::from_gray(0x4a)), StrokeKind::Inside);
+            painter.rect_stroke(rect, 0.0, Stroke::new(0.5, crate::canvas::marks::PAGE_EDGE), StrokeKind::Inside);
             if let Some((prefix, left)) = prefix {
                 let galley = painter.layout_no_wrap(prefix, crate::theme::semibold(9.5), Color32::BLACK);
                 let w = galley.size().x + 2.0;

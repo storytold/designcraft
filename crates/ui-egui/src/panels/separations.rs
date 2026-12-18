@@ -352,7 +352,6 @@ mod tests {
 #[cfg(test)]
 mod plate_action_tests {
     use super::*;
-    use crate::theme::Tokens;
     use designcraft_doc::{Document, Selection};
     use egui::{Event, Key, Modifiers, PointerButton};
     use egui_kittest::{
@@ -418,7 +417,7 @@ mod plate_action_tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }

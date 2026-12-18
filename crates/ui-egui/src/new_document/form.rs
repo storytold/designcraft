@@ -126,7 +126,7 @@ impl ItemSource<usize> for Cards<'_> {}
 /// column that the dialog's body scrolls.
 fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let mut create = false;
-    let window = ui.ctx().content_rect();
+    let window = crate::dialogs::framework::main_window_rect(ui.ctx());
     if one_column(ui.ctx()) {
         // The column scrolls in the room the window leaves under the title and over the footer, so Close and Create stay
         // in view: a body that only the dialog's own scroll held grew past the window and took the footer with it.
@@ -207,7 +207,7 @@ fn preview_check(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
 /// Whether the window is too small for the presets beside the details: too narrow for the two panes, or too short for
 /// their least room. The details, then the presets, stand in one column that the dialog's body scrolls.
 fn one_column(ctx: &egui::Context) -> bool {
-    let window = ctx.content_rect();
+    let window = crate::dialogs::framework::main_window_rect(ctx);
     window.width() * DIALOG_WIDTH_SHARE < TWO_PANES || window.height() * DIALOG_HEIGHT_SHARE - DIALOG_CHROME_H < LEAST_PANE_ROOM
 }
 
@@ -581,7 +581,6 @@ fn details(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
 mod tests {
     use super::super::params;
     use crate::DesignApp;
-    use crate::theme::Tokens;
     use egui::{Event, Key, Modifiers, PointerButton, accesskit::Role, vec2};
     use egui_kittest::{Harness, kittest::Queryable};
     use serde_json::{Value, json};
@@ -601,7 +600,7 @@ mod tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }

@@ -771,6 +771,13 @@ fn the_paragraph_control_panel_has_direction_buttons_under_rtl_features() {
     h.state_mut().app.run("prefs.set", serde_json::json!({"rtlFeatures": false})).unwrap();
     h.run_steps(3);
     assert!(has(&h, "Right-to-Left Paragraph Direction"), "shown for a right-to-left paragraph");
+    // A left-to-right paragraph that holds Arabic text shows them too: that is where someone typing it looks.
+    let app = &mut h.state_mut().app;
+    let g = app.run("frame.create", serde_json::json!({"rect": [72, 320, 400, 500], "content": "text", "text": "الحمد لله."})).unwrap();
+    app.run("text.select", serde_json::json!({"story": g["story"], "anchor": 0, "focus": 2})).unwrap();
+    assert_eq!(crate::panels::text_attrs(app).unwrap()["para"]["direction"], "leftToRight");
+    h.run_steps(3);
+    assert!(has(&h, "Right-to-Left Paragraph Direction"), "shown for a paragraph with Arabic text");
 }
 
 /// The course's chapter 21: the ¶ Control panel has InDesign's Bulleted and Numbered List
@@ -1484,4 +1491,31 @@ fn edit_parent_resize_field(h: &mut egui_kittest::Harness<'_, DesignApp>, value:
     h.event(egui::Event::Text(input.into()));
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
+}
+
+/// Home with a document open shows the start screen over it until another document is opened or a tab is picked (#4415).
+#[test]
+fn home_shows_the_start_screen_over_an_open_document() {
+    fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, out)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|s| texts(&s.shape, out)),
+            egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+            _ => {}
+        }
+    }
+    let welcome = |h: &egui_kittest::Harness<'static, Framed>| {
+        let mut out = Vec::new();
+        h.output().shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut out));
+        out.iter().any(|t| t == "Welcome to DesignCraft")
+    };
+    // `framed_window` opens a document.
+    let mut h = framed_window(app(), Frame::Native, vec2(1400.0, 900.0));
+    assert!(!welcome(&h), "an open document shows its canvas");
+    let home = in_bar(&h, "Home");
+    click_in(&mut h, home.center());
+    assert!(welcome(&h), "Home shows the start screen with a document open");
+    h.state_mut().app.run("file.new", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(!welcome(&h), "a newly opened document leaves Home");
 }
