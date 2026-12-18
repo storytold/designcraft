@@ -955,11 +955,70 @@ impl GlyphSums {
     }
 }
 
+/// Counts over the glyphs, built once per pass, that tell in constant time whether a candidate
+/// line is Japanese or Chinese text with no word space.
+struct CjkLineSums {
+    /// CJK glyphs before each glyph.
+    cjk: Vec<u32>,
+    /// Hangul, word-space and mojikumi glyphs before each glyph.
+    other: Vec<u32>,
+    /// Word spaces in a row from each glyph on.
+    spaces: Vec<u32>,
+}
+
+impl CjkLineSums {
+    /// Only a justified paragraph is rated by them: the counts are empty for any other.
+    fn new(glyphs: &[Glyph], justify: bool) -> Self {
+        if !justify {
+            return Self { cjk: Vec::new(), other: Vec::new(), spaces: Vec::new() };
+        }
+        let mut cjk = vec![0; glyphs.len() + 1];
+        let mut other = vec![0; glyphs.len() + 1];
+        let mut spaces = vec![0; glyphs.len() + 1];
+        for (i, g) in glyphs.iter().enumerate() {
+            cjk[i + 1] = cjk[i] + u32::from(is_cjk(g.ch));
+            other[i + 1] = other[i] + u32::from(is_hangul(g.ch) || g.is_justify_space() || g.moji.active);
+        }
+        for (i, g) in glyphs.iter().enumerate().rev() {
+            spaces[i] = if g.is_justify_space() { spaces[i + 1] + 1 } else { 0 };
+        }
+        Self { cjk, other, spaces }
+    }
+
+    /// Rates a candidate line (the glyphs in `line`) that is Japanese or Chinese text with no word
+    /// space by the space it leaves (`d` of the measure `target`), so the composer prefers fuller
+    /// lines: without this a line with nothing to stretch is hopeless unless it fits to the point.
+    /// Any other line keeps the rating `r`.
+    fn rate_by_space_left(&self, r: f64, justify: bool, (d, target): (f64, f64), line: std::ops::Range<usize>, at_start: bool) -> f64 {
+        if justify && d > 0.0 && self.cjk_without_word_space(line.start, line.end, at_start) { r.min(d / target) } else { r }
+    }
+
+    /// Japanese or Chinese text with no word space: the characters take up what is left. With a
+    /// word space, layout puts what the mojikumi and letter spacing cannot take into the word
+    /// spaces, as the tiers already rate; Hangul is spaced that way. The space a break at a word
+    /// space leaves at the head of the next line is not one (a space that starts the paragraph
+    /// is). With a mojikumi table, the characters take up only what the table allows (the tiers
+    /// rate that), so the rating is for text set without one.
+    ///
+    /// The line is the glyphs from `start` to `end`.
+    fn cjk_without_word_space(&self, start: usize, end: usize, at_start: bool) -> bool {
+        let len = self.cjk.len().saturating_sub(1);
+        let (start, end) = (start.min(len), end.min(len));
+        if start > end {
+            return false;
+        }
+        let lead = if at_start { 0 } else { (self.spaces[start] as usize).min(end - start) };
+        let start = start + lead;
+        self.cjk[end] > self.cjk[start] && self.other[end] == self.other[start]
+    }
+}
+
 fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let PassInput { items, item_glyphs, glyphs, spacing: sp, width, tolerance: tol, emergency } = input;
     let m = items.len();
     let PrefixSums { sw, sy, sz, so, sc, sb } = prefix_sums(items);
     let sums = GlyphSums::new(glyphs);
+    let cjk_sums = CjkLineSums::new(glyphs, sp.justify);
     let has_tabs = glyphs.iter().any(|g| g.ch == '\t' || g.ch == designcraft_doc::story::RIGHT_INDENT_TAB);
     let first_box = items.iter().find(|i| i.kind == Kind::Box);
     let first_hang = first_box.map_or(0.0, |b| b.hang);
@@ -1019,6 +1078,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             let over = so[b] - n.to;
             let over = if over > 1e-9 || sb[b] > sb[n.pos] { over } else { sc[b] - sc[n.pos] };
             let (mut r, feasible) = tiered_ratio(d, y, z, over);
+            r = cjk_sums.rate_by_space_left(r, sp.justify, (d, target), item_glyphs[n.pos]..item_glyphs[b], n.pos == 0);
             if it.emergency && sp.justify && r > 0.0 {
                 // A piece of an overlong word usually has no elastic material: rate it by the
                 // space it leaves, so the fullest piece wins (the break at the last glyph that fits).

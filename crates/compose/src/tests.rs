@@ -14641,6 +14641,34 @@ fn cross_reference_text_breaks_at_its_spaces() {
 }
 
 #[test]
+fn justified_cjk_lines_with_nothing_to_stretch_are_balanced_not_left_hopeless() {
+    // Justified Japanese with no letter spacing to stretch: the composer rated every such line as
+    // hopeless unless it fitted to the point, and broke the paragraph as "「壁」" / the rest. It now
+    // takes the fuller lines. (Without the change the first line below holds 3 characters.)
+    let text = "「壁」から続く断熱の系譜を、家づくりの現場から考える。住まいの性能とは何か。";
+    let justified = ParaAttrs { align: Some(Align::LeftJustified), hyphenate: Some(false), ..Default::default() };
+    let ragged = ParaAttrs { align: Some(Align::Left), hyphenate: Some(false), ..Default::default() };
+    let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 2000.0, 100.0), ragged);
+    let natural: f64 = compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[0].glyphs.iter().map(|g| g.adv).sum();
+    assert_eq!(all_lines(&compose_story(&d, sid, &ComposeOptions::default())).len(), 1);
+    // A measure of 95% of a third of the text: a full line holds 12 of the 36 characters.
+    let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, natural * 0.95 / 3.0, 400.0), justified);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let counts: Vec<usize> = all_lines(&cs).iter().map(|l| l.glyphs.iter().filter(|g| g.visible).count()).collect();
+    // What fits on a line follows from the measure and the characters' natural advance (all the
+    // characters are full-width), not from numbers copied from one run of the composer. Without the
+    // change the lines held [3, 12, 12, 11]: a lone bracket first, and the paragraph spread over
+    // lines that are not full.
+    let total = text.chars().count();
+    let capacity = (natural * 0.95 / 3.0 / (natural / total as f64)).floor() as usize;
+    let (last, full) = counts.split_last().unwrap();
+    assert!(full.iter().all(|&c| c == capacity), "a line but the last is not full ({capacity} fit): {counts:?}");
+    assert!(*last >= 1 && *last <= capacity, "the last line: {counts:?}");
+    assert_eq!(counts.iter().sum::<usize>(), total, "{counts:?}");
+    assert_eq!(counts.len(), total.div_ceil(capacity), "the paragraph needs more lines than it must: {counts:?}");
+}
+
+#[test]
 fn tracking_after_the_last_glyph_of_a_line_does_not_have_to_fit() {
     // InDesign sets a line of tracked text in a measure that holds every glyph but the tracking after the last.
     let (mut d, sid, fid) = doc_with("nnnn", Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs { hyphenate: Some(false), ..Default::default() });
