@@ -141,7 +141,7 @@ mod tests {
     #[test]
     fn every_svg_in_the_set_parses() {
         register();
-        let unparsed: Vec<&str> = ICONS.iter().map(|(n, _)| *n).filter(|n| !has_icon(&IconId::new(*n))).collect();
+        let unparsed: Vec<&str> = ICONS.iter().map(|(n, _)| *n).filter(|n| !has_icon(&IconId::new(n))).collect();
         assert!(unparsed.is_empty(), "icons whose SVG does not parse: {unparsed:?}");
     }
 
