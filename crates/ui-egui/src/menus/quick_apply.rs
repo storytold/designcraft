@@ -34,7 +34,12 @@ pub fn palette(app: &mut DesignApp, ctx: &egui::Context) {
             }
         }
     }
-    let heading = crate::i18n::tr(&lang, if recent.is_empty() { "Commands" } else { "Recent and suggested" }).to_owned();
+    let heading = match (recent.is_empty(), suggested.len() > recent.len()) {
+        (true, _) => "Commands",
+        (false, true) => "Recent and suggested",
+        (false, false) => "Recent",
+    };
+    let heading = crate::i18n::tr(&lang, heading).to_owned();
     let placeholder = placeholder(&lang, &shown);
     let mut open = true;
     // This area only supplies a parent: the palette mounts its own modal layer. The area spans the window from its
@@ -57,13 +62,16 @@ pub fn palette(app: &mut DesignApp, ctx: &egui::Context) {
                 palette.show(ui)
             })
         });
-    app.ui.quick_apply_recent = recents.into_iter().map(|command| command.id).collect();
+    // A pick the app refuses (a table style with no table selected) is not kept as a recent pick.
+    let before = std::mem::replace(&mut app.ui.quick_apply_recent, recents.into_iter().map(|command| command.id).collect());
     // The palette fired its pick on the framework's board too; the app drops what the board fires
     // (`DesignApp::raw_input_hook`), so the command runs once, here.
     if let Some(command) = shown_palette.inner.picked {
         app.ui.palette = None;
         let (id, params) = picked_run(&command);
-        let _ = app.run(&id, params);
+        if app.run(&id, params).is_err() {
+            app.ui.quick_apply_recent = before;
+        }
     } else if !open {
         app.ui.palette = None;
     }
@@ -189,9 +197,10 @@ impl QuickType {
 }
 
 /// The kinds Quick Apply lists, in [`QuickType::ALL`] order: all but those the user left out. A saved kind this version
-/// does not know is ignored.
+/// does not know is ignored; when that leaves none (a later version's file that lists only kinds it added), all.
 pub fn shown_types(ui: &crate::UiState) -> Vec<QuickType> {
-    QuickType::ALL.into_iter().filter(|kind| !ui.quick_apply_hidden.iter().any(|key| key == kind.key())).collect()
+    let shown: Vec<QuickType> = QuickType::ALL.into_iter().filter(|kind| !ui.quick_apply_hidden.iter().any(|key| key == kind.key())).collect();
+    if shown.is_empty() { QuickType::ALL.to_vec() } else { shown }
 }
 
 /// `window.quickApplyTypes`: `{types: [...]}` lists exactly those kinds, `{type, on?}` turns one on or off (toggles

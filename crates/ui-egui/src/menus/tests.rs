@@ -4774,7 +4774,18 @@ fn quick_apply_lists_recent_picks_first_and_only_the_kinds_it_is_told() {
     assert!(row_y(&shapes, "Magenta Box", row_x).is_none(), "a left-out kind's recent pick is not listed");
     assert_eq!(checked(&app, "window.quickApplyTypes", &json!({"type": "objectStyles"})), Some(false));
     assert_eq!(checked(&app, "window.quickApplyTypes", &json!({"type": "tableStyles"})), Some(true));
-    // Quick Apply always lists something.
+    // Quick Apply always lists something: the command and Preferences' OK refuse to leave every kind out, and
+    // Preferences stays open without applying anything.
     assert!(app.run("window.quickApplyTypes", json!({"types": []})).is_err());
+    app.run("app.preferences", json!({})).unwrap();
+    let scale = app.ui.ui_scale;
+    let d = app.ui.dialog.as_mut().expect("Preferences");
+    for kind in QuickType::ALL {
+        d.fields.insert(format!("quickApply.{}", kind.key()), json!(false));
+    }
+    d.fields.insert("uiScale".into(), json!(150.0));
+    assert!(crate::dialogs::confirm(&mut app).is_err());
+    assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("preferences"), "Preferences stays open");
+    assert_eq!(app.ui.ui_scale, scale, "nothing else applied");
     assert_eq!(shown_types(&app.ui).len(), QuickType::ALL.len() - 1);
 }
