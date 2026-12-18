@@ -2,8 +2,8 @@ use super::guides::MovingGuides;
 use super::render::c32;
 use super::rulers::hair;
 use super::{
-    CanvasLayout, Color32, DRect, DesignApp, Document, GuideSel, Item, Point, Pos2, Rect, ScreenMode, SpreadRef, SpreadSlot, Stroke, StrokeKind,
-    Tokens, Xf, in_view,
+    CanvasLayout, Color32, DRect, DesignApp, Document, GuideSel, Point, Pos2, Rect, ScreenMode, SpreadRef, SpreadSlot, Stroke, StrokeKind, Tokens,
+    Xf, in_view,
 };
 
 pub(super) fn dashed(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke, dash: f32, gap: f32) {
@@ -226,20 +226,56 @@ fn draw_guide(cx: &GuideCtx, pr: DRect, g: &designcraft_doc::Guide, selected: bo
     }
 }
 
-/// View › Flattener Preview: red over every object that involves transparency (opacity, blend
-/// modes, effects, knockout) — what flattening or export rasterising affects.
-pub(super) fn draw_flattener_preview(painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
-    fn transparent(it: &Item) -> bool {
-        it.opacity < 1.0 || it.blend != Default::default() || it.effects.any() || it.knockout || it.children().iter().any(|c| transparent(c))
-    }
-    let red = Color32::from_rgba_unmultiplied(230, 30, 30, 110);
+/// Flattener Preview (View menu and Window › Output): the highlight the panel picks over each
+/// spread in view: objects that involve transparency, the objects export draws into the
+/// flattener's images, or the areas it rasterises, at the panel's preset.
+pub(super) fn draw_flattener_preview(
+    app: &DesignApp,
+    painter: &egui::Painter,
+    xf: &Xf,
+    doc: &std::sync::Arc<Document>,
+    layout: &CanvasLayout,
+    t: &Tokens,
+) {
+    use crate::state::FlattenerHighlight as H;
+    let mode = app.ui.flattener_highlight;
+    let ppi = crate::panels::flattener::ppi(app);
+    let clip = painter.clip_rect();
     for slot in &layout.slots {
         let Some(sp) = doc.spread(slot.spread) else { continue };
-        for it in sp.items.iter().filter(|it| !it.hidden && transparent(it)) {
-            let r = it.bounds().inflate(designcraft_render::effect_outset(it), designcraft_render::effect_outset(it));
+        let reach = sp.items.iter().fold(sp.bounds(), |r, it| {
+            let out = designcraft_render::effect_outset(it) + it.stroke.extent();
+            r.union(it.bounds().inflate(out, out))
+        });
+        if !in_view(xf, clip, slot.xf.transform_rect_bbox(reach), 0.0) {
+            continue;
+        }
+        let rects: Vec<DRect> = match (mode, slot.spread) {
+            (H::None, _) => return,
+            (_, SpreadRef::Doc(si)) => {
+                let p = crate::panels::flattener::spread_preview(painter.ctx(), doc, si, ppi);
+                match mode {
+                    H::Transparent => p.transparent.iter().map(|(_, r)| *r).collect(),
+                    H::Affected => p.affected.iter().map(|(_, r)| *r).collect(),
+                    _ => p.regions.clone(),
+                }
+            }
+            // A parent spread isn't exported: only its objects that involve transparency.
+            (H::Transparent, _) => sp
+                .items
+                .iter()
+                .filter(|it| !it.hidden && it.involves_transparency())
+                .map(|it| {
+                    let out = designcraft_render::effect_outset(it) + it.stroke.extent();
+                    it.bounds().inflate(out, out)
+                })
+                .collect(),
+            _ => continue,
+        };
+        for r in rects {
             let r = slot.xf.transform_rect_bbox(r);
-            if in_view(xf, painter.clip_rect(), r, 0.0) {
-                painter.rect_filled(xf.rect(r), 0.0, red);
+            if in_view(xf, clip, r, 0.0) {
+                painter.rect_filled(xf.rect(r), 0.0, t.flattener_highlight);
             }
         }
     }

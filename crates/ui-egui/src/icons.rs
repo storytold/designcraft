@@ -263,6 +263,14 @@ fn paint_tools(pen: &mut Pen, name: &str) -> bool {
             pen.rect(4.5, 7.0, 13.5, 16.0);
             pen.circle(9.0, 11.5, 2.0);
         }
+        "panel-flattener" => {
+            // An object over another, the overlap filled in pixel steps: the area flattening
+            // turns into an image.
+            pen.rect(3.0, 3.0, 12.0, 12.0);
+            pen.rect(8.0, 8.0, 17.0, 17.0);
+            pen.frect(8.0, 8.0, 10.0, 10.0);
+            pen.frect(10.0, 10.0, 12.0, 12.0);
+        }
         "panel-layers" => {
             pen.closed(&[(10.0, 3.0), (18.0, 7.0), (10.0, 11.0), (2.0, 7.0)]);
             pen.line(&[(2.0, 10.5), (10.0, 14.5), (18.0, 10.5)]);

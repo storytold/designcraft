@@ -89,6 +89,8 @@ pub struct Tokens {
     pub readout_text: Color32,
     /// Live-corner widget and corner diamonds.
     pub live_corner: Color32,
+    /// Flattener Preview's highlight over the page.
+    pub flattener_highlight: Color32,
     /// The Windows caption Close button when hovered, and its glyph.
     pub caption_close: Color32,
     pub caption_close_text: Color32,
@@ -137,6 +139,7 @@ impl Tokens {
             readout_bg: hex(0xa8a8a8),
             readout_text: hex(0x1e1e1e),
             live_corner: hex(0xffe500),
+            flattener_highlight: Color32::from_rgba_unmultiplied(230, 30, 30, 110),
             caption_close: hex(0xc42b1c),
             caption_close_text: Color32::WHITE,
         };
