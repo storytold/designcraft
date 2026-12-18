@@ -33,7 +33,9 @@
 //! over them, and only once no hardware adapter of any backend could show the window does the app
 //! start again with them allowed. Each restart leaves out one more adapter or backend, or allows
 //! software once, so it ends when none is left.
-//! One exception: a start that finds no adapter at all while the record blames a backend forgets the record and starts over once ([`RETRIED`], see [`finish`]), keeping the adapters left out so far.
+//! One exception: when the adapter selector ran and found no adapter at all while the record
+//! blames a backend, [`finish`] forgets the record and starts over once ([`RETRIED`], also kept in
+//! `gpu.json` until a frame is shown), keeping the adapters left out so far.
 //!
 //! An adapter can also hang instead of failing: on a hybrid laptop, the discrete GPU never put the
 //! window's first frame on the screen, with no error and no panic, and the app stayed in the
@@ -52,7 +54,7 @@ use eframe::wgpu::{self, Backend, DeviceType, PowerPreference};
 
 /// The argument that tells a restarted app what the window failed on: comma-separated adapter
 /// [`key`]s (`Vulkan:1002:164e`, `Metal:Intel Iris Pro Graphics`), [`backend::Backend::key`]s
-/// (`Dx12`), [`SOFTWARE_LEFT`] and [`SOFTWARE`]. Added by the app itself when it starts again; an
+/// (`Dx12`), [`SOFTWARE_LEFT`], [`SOFTWARE`] and [`RETRIED`]. Added by the app itself when it starts again; an
 /// argument rather than an environment variable, so the processes the app starts (a browser for a
 /// link, `lpr`) don't inherit it.
 pub const SKIP_ARG: &str = "--gpu-skip=";
@@ -63,8 +65,8 @@ const SOFTWARE_LEFT: &str = "software-left";
 /// In a skip list: no hardware adapter could show the window, so software renderers may draw it.
 const SOFTWARE: &str = "software";
 
-/// In a skip list: the record's backend failures were forgotten once for a start that found no
-/// adapter at all, so it isn't done again (see [`finish`]).
+/// In a skip list: the record's backend failures were forgotten once for a start whose adapter
+/// selector found no adapter at all, so it isn't done again (see [`finish`]).
 const RETRIED: &str = "retried";
 
 /// wgpu's variable for choosing an adapter by (part of) its name, any case.
@@ -345,6 +347,9 @@ pub struct Startup {
     adapter: OnceLock<String>,
     /// [`selector`] passed over a software renderer.
     software_left: AtomicBool,
+    /// [`selector`] ran and found no adapter that can show the window. Not set when the graphics
+    /// failed before it ran (creating the surface) or after it picked one.
+    no_adapter: AtomicBool,
     /// The UI's context, which counts the frames run.
     ui: OnceLock<egui::Context>,
     /// When the app was created, the files named at the start opened: the first frame is due.
@@ -410,21 +415,29 @@ impl Startup {
     /// The first frame was presented, or the app exits normally: no driver fault took this start
     /// down ([`backend::Fallback::finished`]).
     pub fn presented(&self) {
-        self.with_fallback(|f| f.finished());
+        self.with_fallback(|f| f.presented());
     }
 
     /// The start's backend couldn't find an adapter that can show the window: forget what the
     /// record blamed, so the next start tries every backend again ([`backend::Fallback::forget`]).
-    pub fn forget_failures(&self) {
-        self.with_fallback(|f| f.forget());
+    /// Returns the record as it was, for [`Startup::restore`].
+    fn forget_failures(&self) -> Option<backend::Record> {
+        self.with_fallback(|f| f.forget())
     }
 
-    /// Whether the record blamed a backend before this start: it moved away from one that never
-    /// showed a frame, or left one out that failed earlier. Such a blame is only proven by the
-    /// process dying at the driver, so a start that finds no adapter at all must not trust it
-    /// ([`finish`]).
-    fn blamed_a_backend(&self) -> bool {
-        self.with_fallback(|f| f.blamed_a_backend()).unwrap_or(false)
+    /// Starting again failed: put the record back as [`Startup::forget_failures`] found it.
+    fn restore(&self, record: Option<backend::Record>) {
+        if let Some(record) = record {
+            self.with_fallback(|f| f.restore(record));
+        }
+    }
+
+    /// Whether the record blames a backend that this start may forget: it moved away from one
+    /// that never showed a frame, or left one out that failed earlier, and the record doesn't
+    /// already say the failures were forgotten once since a frame was last shown. Such a blame is
+    /// only proven by the process dying at the driver, which a kill looks like too ([`finish`]).
+    fn may_forget_failures(&self) -> bool {
+        self.with_fallback(|f| f.blamed_a_backend() && !f.retried()).unwrap_or(false)
     }
 
     /// Clear the record of the backend being tried before starting again (the failure was caught),
@@ -642,6 +655,7 @@ pub fn selector(power: PowerPreference, displays: Vec<DisplayGpu>, startup: Arc<
         log::info!("graphics adapters: {}", if listed.is_empty() { "none".to_string() } else { listed.join("; ") });
         let first = order.first().and_then(|&i| adapters.get(i).zip(candidates.get(i)));
         let Some((adapter, chosen)) = first else {
+            startup.no_adapter.store(true, Ordering::Relaxed);
             return Err(format!("no graphics adapter can show the window (power preference {power:?}, {} adapters)", adapters.len()));
         };
         let why = match chosen.drives(&displays) {
@@ -716,15 +730,21 @@ pub fn finish(outcome: Result<eframe::Result, String>, startup: &Startup) -> Res
         None
     };
     let Some((skip, what)) = next else {
-        // Nothing is left to try. When not even an adapter could be picked, the backend simply
-        // can't show a window here — which says nothing about the driver faults the record
-        // remembers. Without this, a start that was killed before its first frame (so the next
-        // one moved to a fallback backend that can't present on this machine) would leave the
-        // app unable to start at all. Forget the record and start over, once.
-        if graphics_failed && startup.adapter.get().is_none() && startup.blamed_a_backend() && !startup.skip.iter().any(|k| k == RETRIED) {
+        // Nothing is left to try. When the selector ran and not even an adapter could be picked,
+        // the backend simply can't show a window here, which says nothing about the driver faults
+        // the record remembers. Without this, a start that was killed before its first frame (so
+        // the next one moved to a fallback backend that can't present on this machine) would
+        // leave the app unable to start at all. Forget the record and start over, once: the
+        // record keeps that it did, since a real crash looks the same as a kill, so a backend
+        // that really crashes isn't retried on every launch.
+        if retries_without_the_record(graphics_failed, startup.no_adapter.load(Ordering::Relaxed), startup.may_forget_failures(), &startup.skip) {
             log::error!("the window failed ({why}): no graphics adapter could show it; forgetting the recorded failures and starting again");
-            startup.forget_failures();
-            return restart(&retry_skip(&startup.skip), startup).map_err(|e| format!("{why}; starting again failed: {e}"));
+            let before = startup.forget_failures();
+            return restart(&retry_skip(&startup.skip), startup).map_err(|e| {
+                // The record is back as it was, like the other restarts that fail.
+                startup.restore(before);
+                format!("{why}; starting again failed: {e}")
+            });
         }
         return Err(if graphics_failed { format!("{why} ({HELP})") } else { why });
     };
@@ -732,9 +752,19 @@ pub fn finish(outcome: Result<eframe::Result, String>, startup: &Startup) -> Res
     restart(&skip, startup).map_err(|e| format!("{why}; starting again failed: {e}"))
 }
 
+/// Whether a start that failed with nothing left to try forgets the record and starts over: the
+/// graphics failed, [`selector`] ran and found no adapter (not a failure before or after it),
+/// `may_forget` the record's blame ([`Startup::may_forget_failures`]), and no earlier start of
+/// this chain did it already (`skip` holds [`RETRIED`]).
+fn retries_without_the_record(graphics_failed: bool, no_adapter: bool, may_forget: bool, skip: &[String]) -> bool {
+    graphics_failed && no_adapter && may_forget && !skip.iter().any(|k| k == RETRIED)
+}
+
 /// The skip list of the start after one that found no graphics adapter at all: the adapters
-/// earlier restarts left out stay out (nothing recorded says they recovered), while the backend
-/// exclusions go, since dropping those is what this retry is for.
+/// earlier restarts left out stay out (nothing recorded says they recovered; they failed or
+/// hung), while the backend exclusions go, since dropping those is what this retry is for. The
+/// software markers go too, so the retried start passes over software renderers again while a
+/// backend is left; the restarts still end, because [`RETRIED`] stays.
 fn retry_skip(skip: &[String]) -> Vec<String> {
     let mut retry: Vec<String> = skip.iter().filter(|k| leaves_out_an_adapter(k)).cloned().collect();
     retry.push(RETRIED.to_string());

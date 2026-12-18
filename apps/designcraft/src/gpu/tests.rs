@@ -394,13 +394,30 @@ fn the_skip_list_is_an_argument() {
 }
 
 /// The retry after a start that found no adapter at all forgets the recorded backend failures but
-/// keeps the adapters earlier restarts left out: they were hung, and the retry must not pick one
-/// again only to wait for it once more.
+/// keeps the adapters earlier restarts left out: they failed or hung, and the retry must not pick
+/// one again only to fail or wait for it once more.
 #[test]
 fn the_no_adapter_retry_keeps_the_adapters_earlier_restarts_left_out() {
     let skip = vec!["Dx12:10de:2204".to_string(), "Dx12".to_string(), SOFTWARE_LEFT.to_string(), "Gl".to_string(), "Vulkan:1002:164e".into()];
     assert_eq!(retry_skip(&skip), ["Dx12:10de:2204", "Vulkan:1002:164e", RETRIED]);
     assert_eq!(retry_skip(&[]), [RETRIED]);
+}
+
+/// Only a start whose selector found no adapter, while the record blames a backend it may forget,
+/// starts over, and only once.
+#[test]
+fn the_no_adapter_retry_needs_the_selector_to_have_found_none_and_happens_once() {
+    let none: Vec<String> = Vec::new();
+    assert!(retries_without_the_record(true, true, true, &none));
+    // The graphics failed before the selector ran (the surface) or a bug ended the start.
+    assert!(!retries_without_the_record(true, false, true, &none));
+    assert!(!retries_without_the_record(false, true, true, &none));
+    // Nothing blamed, or the record was already forgotten once since the last frame.
+    assert!(!retries_without_the_record(true, true, false, &none));
+    // Once per chain of restarts.
+    assert!(!retries_without_the_record(true, true, true, &[RETRIED.to_string()]));
+    // The retried start's skip list holds the marker, so its own failure doesn't retry.
+    assert!(!retries_without_the_record(true, true, true, &retry_skip(&none)));
 }
 
 #[test]
@@ -567,7 +584,7 @@ fn a_normal_exit_or_another_failure_does_not_restart() {
     assert_eq!(finish(Ok(Ok(())), &startup), Ok(()));
     // No adapter was picked (none can show the window): the error is returned, nothing restarts.
     // Without a record nothing is blamed either, so there is nothing to forget and start over for.
-    assert!(!startup.blamed_a_backend());
+    assert!(!startup.may_forget_failures());
     let none = eframe::Error::Wgpu(eframe::egui_wgpu::WgpuError::CustomNativeAdapterSelectionError("no graphics adapter can show the window".into()));
     assert_eq!(
         finish(Ok(Err(none)), &startup),

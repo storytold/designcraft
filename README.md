@@ -185,7 +185,12 @@ and `apps/designcraft/src/gpu/backend.rs` (the backend).
   records the backend being tried until the first frame has been presented. A record left behind
   means that backend crashed (or the app was killed) at start-up, so the next start tries the next
   backend and says so in the status bar. The list starts over once every backend has failed, or
-  with a new DesignCraft version; delete the file or set `WGPU_BACKEND` to start afresh.
+  with a new DesignCraft version; delete the file or set `WGPU_BACKEND` to start afresh. One more
+  case clears it: a start that finds no adapter at all of its backend, while the record blames
+  one, forgets the recorded failures and starts over once (a kill before the first frame looks
+  like a crash, and the next start's fallback backend may have no adapter that can show the
+  window); `gpu.json` notes that, so a backend that really crashes isn't tried again on every
+  launch, until a frame has been shown.
 - **Adapter.** Among the adapters of those backends, the app picks the one that draws the window
   (eframe's `native_adapter_selector`): adapters that report they can't present to the window are
   never tried; then the one `WGPU_ADAPTER_NAME` names; hardware before software (llvmpipe, WARP);
@@ -210,7 +215,9 @@ and `apps/designcraft/src/gpu/backend.rs` (the backend).
   backend reports no ids (Metal lists every GPU of a dual-GPU Mac as `0000:0000`). What was left
   out travels in the restarted app's `--gpu-skip=` argument (`Vulkan:1002:164e`, `Metal:Intel
   Iris Pro Graphics`, or a whole backend such as `Dx12`), one more on each restart, so the
-  restarts end. When nothing is left, the app logs why and exits with an error. Documents
+  restarts end (that one start over with the recorded backend failures forgotten passes
+  `--gpu-skip=retried` and keeps the adapters left out so far, but drops the backends and the
+  software markers). When nothing is left, the app logs why and exits with an error. Documents
   recovered after a crash stay in the recovery folder until they are saved or closed, so a restart
   never loses them.
 - **If the window's first frame is late** (20 seconds after the app was created and the files
