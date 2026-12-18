@@ -70,6 +70,7 @@ pub(crate) struct State {
     focused: Option<bool>,
     /// Update the modified graphics found by the first check of the document as it is that
     /// started after this time (focus regained with the preference on).
+    #[cfg(not(target_arch = "wasm32"))]
     update_from: Option<std::time::Instant>,
     /// Whether the document, in the state last looked at, links any file: one that doesn't isn't
     /// checked (nor woken every few seconds for it).
@@ -108,7 +109,10 @@ pub(crate) fn tick(app: &mut DesignApp, ctx: &egui::Context, focused: Option<boo
     let regained = focused == Some(true) && was == Some(false);
     let Some(uid) = app.session.active().map(|st| st.uid) else {
         app.link_watch.states.clear();
-        app.link_watch.update_from = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            app.link_watch.update_from = None;
+        }
         return;
     };
     #[cfg(not(target_arch = "wasm32"))]

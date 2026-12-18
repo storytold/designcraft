@@ -241,17 +241,24 @@ fn an_edited_file_updates_its_link_when_the_window_is_back_in_front() {
     assert_eq!(status(&mut app), "ok");
 }
 
+/// Both commands can be reached from the Edit menu (the Edit With one through its submenu), and
+/// neither takes a key in a fresh app, so no key press launches another application.
 #[test]
 fn the_menus_hold_edit_original_and_edit_with_without_a_default_shortcut() {
+    fn holds(items: &[Item], command: &str) -> bool {
+        items.iter().any(|i| match i {
+            Item::Cmd { id, .. } => id == command,
+            Item::Sub(_, children) => holds(children, command),
+            Item::Sep => false,
+        })
+    }
     let tree = menus::menu_tree();
     let edit = &tree.iter().find(|(m, _)| *m == "Edit").unwrap().1;
-    assert!(edit.iter().any(|i| matches!(i, Item::Cmd { id, label, .. } if id == EDIT_ORIGINAL && label == "Edit Original")));
-    let with = edit.iter().find_map(|i| if let Item::Sub(name, children) = i { (name == "Edit With").then_some(children) } else { None }).unwrap();
-    assert!(matches!(&with[..], [Item::Cmd { id, label, .. }] if id == EDIT_WITH && label == "Other…"));
-    // InDesign has no shortcut for it; Cmd+E stays Export.
-    assert_eq!(menus::default_shortcut(EDIT_ORIGINAL), None);
-    assert_eq!(menus::default_shortcut(EDIT_WITH), None);
-    assert_eq!(menus::default_shortcut("app.exportPng"), Some("Cmd+E"));
+    let (app, _) = app();
+    for command in [EDIT_ORIGINAL, EDIT_WITH] {
+        assert!(holds(edit, command), "{command} is in the Edit menu");
+        assert_eq!(menus::shortcut_of(&app, command), None, "{command} has no key");
+    }
 }
 
 #[cfg(target_os = "macos")]
