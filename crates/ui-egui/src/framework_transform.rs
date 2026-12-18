@@ -15,7 +15,7 @@
 
 use crate::DesignApp;
 use crate::panels::SelInfo;
-use craft_behavior::{Codec, IconId, Mixed, NotAValue};
+use craft_behavior::{Codec, Mixed, NotAValue};
 use craft_theme::Srgba;
 use craft_ui_widgets::buttons::{Button, ButtonOutput, IconButton, ToggleButton};
 use craft_ui_widgets::choice::Checkbox;
@@ -146,7 +146,7 @@ pub(crate) fn more_options(ui: &mut egui::Ui, language: &str, id: egui::Id) -> b
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), egui::Sense::hover());
     let at = Rect::from_min_max(pos2(row.max.x - 26.0, row.min.y), pos2(row.max.x - 4.0, row.max.y));
     let label = crate::i18n::tr(language, "More Options");
-    IconButton::new(IconSpec::svg(IconId::new("more"))).id(id).label(label.to_owned()).tooltip(label.to_owned()).show_at(ui, at).clicked()
+    IconButton::new(IconSpec::svg(crate::icons::id("more"))).id(id).label(label.to_owned()).tooltip(label.to_owned()).show_at(ui, at).clicked()
 }
 
 /// A few letters as a framework glyph (`TT`, `T¹`), for a button whose face the app has always lettered; `struck`

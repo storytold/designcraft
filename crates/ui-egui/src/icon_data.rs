@@ -118,6 +118,7 @@ icon_set![
     "margin-outside",
     "margin-top",
     "menu",
+    "more",
     "next",
     "none",
     "numbering",

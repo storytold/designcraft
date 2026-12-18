@@ -182,6 +182,7 @@ The interface's icon set, provenance above (**UI icons**). Where an icon shows a
 | `assets/icons/margin-outside.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (24-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/margin-top.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (24-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/menu.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (24-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/more.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (24-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/next.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (24-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/none.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (24-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/numbering.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (24-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |

@@ -89,19 +89,13 @@ mod framework {
     use craft_ui_widgets::style::Variant;
     use craft_ui_widgets::text::{NumberField, NumberPick};
 
-    /// The bar's artwork: the app's icons, and the three dots of the More menu.
+    /// The bar's artwork: the app's icons.
     #[derive(craft_ui::contract::MemoProps)]
     struct TabGlyph(&'static str);
 
     impl craft_ui_widgets::primitives::Glyph for TabGlyph {
         fn paint(&self, painter: &egui::Painter, tokens: &craft_ui_widgets::style::UiTokens, rect: Rect, color: egui::Color32, _mirrored: bool) {
-            if self.0 == "task-more" {
-                for k in 0..3 {
-                    painter.circle_filled(egui::pos2(rect.min.x + 3.0 + k as f32 * 5.0, rect.center().y), 1.8, color);
-                }
-            } else {
-                crate::icons::paint(painter, tokens, rect, self.0, color);
-            }
+            crate::icons::paint(painter, tokens, rect, self.0, color);
         }
     }
 
@@ -205,7 +199,7 @@ mod framework {
                     object_controls(app, ui, &tr, &mut asks);
                 }
                 // More Options.
-                let more = icon(ui, "task_bar_more", "task-more", &tr("More Options"));
+                let more = icon(ui, "task_bar_more", "more", &tr("More Options"));
                 let _ = Menu::new(tr("More Options")).id_salt("task_bar_more_menu").opened_by(&more.response, Trigger::Click).show(ui, |ui, _| {
                     if MenuItem::new(tr("Hide Bar")).id_salt("hide").show(ui).ran {
                         asks.push(Ask::Hide);
