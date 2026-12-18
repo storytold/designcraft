@@ -1486,11 +1486,22 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.ui.workspace = name.to_string();
             Ok(Value::Null)
         }
+        // The old interface levels: each picks its suite theme, mode and contrast, for every Craft app.
         "window.brightness" => {
-            let b = p.get("brightness").and_then(Value::as_str).and_then(crate::theme::Brightness::parse).unwrap_or(crate::theme::Brightness::Dark);
-            app.ui.brightness = b;
-            app.restyle = true;
-            Ok(Value::Null)
+            let given = p.get("brightness").and_then(Value::as_str);
+            match given.and_then(crate::theme::Brightness::parse) {
+                Some(b) => {
+                    app.appearance.pick(crate::appearance::level_pick(b), &mut app.ui.theme);
+                    // Until the next frame shows the pick, the swatches and menu checks read the level picked.
+                    app.ui.brightness = b;
+                    app.restyle = true;
+                    Ok(Value::Null)
+                }
+                None => Err(format!(
+                    "window.brightness: unknown brightness {}: use dark, mediumDark, mediumLight, light or highContrast",
+                    given.map_or_else(|| "(none given)".to_owned(), |b| format!("`{b}`"))
+                )),
+            }
         }
         _ => return None,
     })
