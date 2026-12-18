@@ -1,16 +1,16 @@
 //! Layers panel: expandable layer rows listing the current spread's objects topmost first
 //! (`<rectangle>`, `<first words…>` for text frames; groups expand to their members), with eye /
 //! lock columns per layer and per object and a selection square in the layer colour. Drag a
-//! layer row to reorder layers, an object row to restack it or move it to another layer (group
-//! members can also be dragged out to the layer), and a filled selection square onto another layer to move
-//! the selection there. A selected row drags the selected objects that share its parent (for a
-//! top-level row, those on its layer). Locked and hidden layers take drops only with Cmd/Ctrl
-//! held.
+//! layer row to reorder layers, an object or group row to restack it, move it to another layer,
+//! nest it inside an ordinary group or move it out to a parent group or layer, and a filled
+//! selection square onto another layer to move the selection there. A selected row drags the
+//! selected objects that share its parent (for a top-level row, those on its layer). Locked and
+//! hidden layers take drops only with Cmd/Ctrl held.
 //!
 //! The panel is one framework `List` (see `framework`): the rows, drops, rename in place and menu run the engine commands
 //! below.
 
-use designcraft_doc::{Content, Document, Item, ItemId, LayerId, SpreadRef};
+use designcraft_doc::{Content, Document, Item, ItemId, ItemLoc, LayerId, SpreadRef};
 use egui::{Color32, Ui};
 use serde_json::json;
 
@@ -75,6 +75,8 @@ enum DropAt {
     LayerSlot(usize),
     /// Onto a layer: to the top of its stack.
     OntoLayer(LayerId),
+    /// Onto a group: to the top of its stack.
+    OntoGroup(ItemId),
     /// In front of (`above`) or behind an object.
     Object { id: ItemId, above: bool },
 }
@@ -106,10 +108,18 @@ fn drop_command(drag: &LayersDrag, at: DropAt, doc: &Document, selected: &[ItemI
             }
             Some(("object.reorder", params))
         }
+        (LayersDrag::Objects { ids: o, .. }, DropAt::OntoGroup(g)) => Some(("object.reorder", json!({"ids": ids(o), "group": g.0, "index": 0}))),
         (LayersDrag::Objects { ids: o, group }, DropAt::Object { id, above }) => {
+            let target_group = doc.find(id).and_then(|loc| {
+                let (_, parent) = loc.path.split_last()?;
+                (!parent.is_empty()).then(|| doc.item_at(&ItemLoc { spread: loc.spread, path: parent.to_vec() }).map(|it| it.id)).flatten()
+            });
             let mut params = json!({"ids": ids(o), if above { "above" } else { "below" }: id.0});
-            if group.is_some() && doc.find(id).is_some_and(|loc| loc.path.len() == 1) {
-                params["extract"] = true.into();
+            if target_group != *group {
+                match target_group {
+                    None => params["extract"] = true.into(),
+                    Some(g) => params["group"] = g.0.into(),
+                }
             }
             Some(("object.reorder", params))
         }
@@ -137,7 +147,7 @@ mod framework {
     use craft_ui_panels::sections::{FooterAction, FooterBar};
     use craft_ui_widgets::contract::{
         Bind, CollectionEvent, ColumnSpec, Common, Component, Cx, DragPreview, DropAt as PlaceAt, DropKind, DropPlace, ListDrag, MeasureCx, PaintUi,
-        Pointer as _, Props as _, ReorderRule, Role, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn,
+        Pointer as _, Props as _, ReorderMove, ReorderRule, Role, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn,
     };
     use craft_ui_widgets::display::{Divider, Shade, Text};
     use craft_ui_widgets::list::{List, ListRow, RowEvent, RowInk, ToggleCell};
@@ -200,6 +210,8 @@ mod framework {
         group: Option<ItemId>,
         depth: usize,
         has_children: bool,
+        /// Whether a dragged object or group can be dropped onto this row's center to land inside it.
+        can_nest: bool,
         open: bool,
         label: String,
         /// The eye cell: the layer is shown, the object is not hidden.
@@ -239,6 +251,7 @@ mod framework {
                     group: None,
                     depth: 0,
                     has_children: true,
+                    can_nest: true,
                     open,
                     label: l.name.clone(),
                     on: l.visible,
@@ -249,7 +262,7 @@ mod framework {
                 if open {
                     let items: Vec<Arc<Item>> = spread.iter().filter(|i| i.layer == l.id).cloned().collect();
                     let walk = Walk { doc, memory, active, layer: l.id, dim: !l.visible, color };
-                    walk.push_objects(&mut rows, &items, None, 1);
+                    walk.push_objects(&mut rows, &items, None, 1, false);
                 }
             }
             let index = rows.iter().enumerate().map(|(at, row)| (row.key, at)).collect();
@@ -263,10 +276,12 @@ mod framework {
 
     impl Walk<'_> {
         /// The rows of `items` (back to front) topmost first, each group's members under it while it is open.
-        fn push_objects(&self, rows: &mut Vec<Line>, items: &[Arc<Item>], group: Option<ItemId>, depth: usize) {
+        fn push_objects(&self, rows: &mut Vec<Line>, items: &[Arc<Item>], group: Option<ItemId>, depth: usize, locked_ancestor: bool) {
             for it in items.iter().rev() {
                 let key = LayerKey::Object(it.id);
                 let expandable = !it.children().is_empty() && it.states.is_empty() && depth <= MAX_DEPTH;
+                let locked_chain = locked_ancestor || it.locked;
+                let can_nest = it.is_group() && it.states.is_empty() && it.flex.is_none() && !locked_chain && depth <= MAX_DEPTH;
                 let open = expandable && self.memory.is_open(&key, self.active);
                 rows.push(Line {
                     key,
@@ -274,6 +289,7 @@ mod framework {
                     group,
                     depth,
                     has_children: expandable,
+                    can_nest,
                     open,
                     label: item_label(self.doc, it),
                     on: !it.hidden,
@@ -282,7 +298,7 @@ mod framework {
                     color: self.color,
                 });
                 if open {
-                    self.push_objects(rows, it.children(), Some(it.id), depth + 1);
+                    self.push_objects(rows, it.children(), Some(it.id), depth + 1, locked_chain);
                 }
             }
         }
@@ -307,6 +323,10 @@ mod framework {
 
         fn has_children(&self, at: usize) -> bool {
             self.rows[at].has_children
+        }
+
+        fn allows_center_drop(&self, at: usize) -> bool {
+            self.rows[at].can_nest
         }
 
         fn open(&self, at: usize) -> bool {
@@ -580,13 +600,13 @@ mod framework {
     // ---------------------------------------------------------------------------------------------------------------
     // Drops
 
-    /// A reorder as the list reports it: the rows it moves and the position among the rows that remain.
+    /// A reorder as the list reports it: the rows it moves, the position among the rows that remain,
+    /// and the tree's destination parent row (`None` at root).
     struct Reorder<'a> {
         grabbed: LayerKey,
         keys: &'a [LayerKey],
         to: usize,
-        /// The tree's destination parent on commit; absent while previewing a possible insertion gap.
-        parent: Option<Option<LayerKey>>,
+        parent: Option<LayerKey>,
     }
 
     /// The objects a drag of the row `grabbed` carries: the selected objects that share its parent when it is selected
@@ -607,6 +627,19 @@ mod framework {
             .collect()
     }
 
+    /// Whether `line` sits inside any object in `keys` (the dragged groups' open children).
+    fn is_descendant_of_any(lines: &Lines, line: &Line, keys: &[LayerKey]) -> bool {
+        let mut cur = line.group;
+        while let Some(g) = cur {
+            let key = LayerKey::Object(g);
+            if keys.contains(&key) {
+                return true;
+            }
+            cur = lines.line(&key).and_then(|l| l.group);
+        }
+        false
+    }
+
     /// Where a layer dropped between the rows that remain goes: a gap between two layers' blocks.
     fn layer_landing(doc: &Document, src: LayerId, remaining: &[&Line], to: usize) -> Option<(LayersDrag, DropAt)> {
         if remaining.get(to).is_some_and(|next| !matches!(next.key, LayerKey::Layer(_))) {
@@ -623,9 +656,8 @@ mod framework {
     }
 
     /// Resolve a gap for one destination parent: above its next object, else below its last object (including the open
-    /// descendants hanging off that object). The caller chooses the existing group or the spread for extraction.
-    fn object_landing(remaining: &[&Line], to: usize, group: Option<ItemId>) -> Option<(LayerId, DropAt)> {
-        let next = remaining.get(to).copied();
+    /// descendants hanging off that object), or onto the destination layer/group itself when empty or collapsed.
+    fn object_landing(above: &[&Line], next: Option<&Line>, group: Option<ItemId>) -> Option<(LayerId, DropAt)> {
         let at_object = |line: &Line| matches!(line.key, LayerKey::Object(_));
         if let Some(n) = next.filter(|n| at_object(n) && n.group == group)
             && let LayerKey::Object(id) = n.key
@@ -635,14 +667,14 @@ mod framework {
         if group.is_none() && next.is_some_and(at_object) {
             return None;
         }
-        let above = &remaining[..to];
-        let before = above.iter().rposition(|r| r.group == group)?;
+        let before = above.iter().rposition(|r| r.group == group || group.is_some_and(|g| r.key == LayerKey::Object(g)))?;
         let b = above[before];
         // What lies between it and the gap must hang off it: the open members of a group.
         if above[before + 1..].iter().any(|r| r.depth <= b.depth) || next.is_some_and(|n| n.depth > b.depth) {
             return None;
         }
         match b.key {
+            LayerKey::Object(id) if group == Some(id) => Some((b.layer, DropAt::OntoGroup(id))),
             LayerKey::Object(id) => Some((b.layer, DropAt::Object { id, above: false })),
             LayerKey::Layer(layer) => Some((layer, DropAt::OntoLayer(layer))),
         }
@@ -659,23 +691,20 @@ mod framework {
         };
         let grabbed = lines.line(&mv.grabbed)?;
         let group = match mv.parent {
-            Some(Some(LayerKey::Object(group))) => Some(group),
-            Some(_) => None,
-            None => grabbed.group,
+            Some(LayerKey::Object(group)) => Some(group),
+            _ => None,
         };
-        // Entering a different group's contents is separate from extracting members to the layer.
-        if group.is_some() && group != grabbed.group {
+        let ids = dragged_objects(lines, &panel.selected, grabbed, id);
+        if group != grabbed.group && !designcraft_engine::cmd::can_reparent(&panel.doc, &ids, group) {
             return None;
         }
-        let (layer, at) = object_landing(&remaining, to, group).or_else(|| {
-            // The preview API supplies only a gap. A committed tree move also supplies the chosen parent, distinguishing
-            // an outdented drop below an open group from an ordinary reorder of its last member.
-            (mv.parent.is_none() && grabbed.group.is_some()).then(|| object_landing(&remaining, to, None)).flatten()
-        })?;
+        let (above_raw, below_raw) = remaining.split_at(to);
+        let above: Vec<&Line> = above_raw.iter().copied().filter(|r| !is_descendant_of_any(lines, r, mv.keys)).collect();
+        let next = below_raw.iter().copied().find(|r| !is_descendant_of_any(lines, r, mv.keys));
+        let (layer, at) = object_landing(&above, next, group)?;
         if panel.layer_closed(layer) && !force {
             return None;
         }
-        let ids = dragged_objects(lines, &panel.selected, grabbed, id);
         Some((LayersDrag::Objects { ids, group: grabbed.group }, at))
     }
 
@@ -810,10 +839,15 @@ mod framework {
                 CollectionEvent::ContextMenu(request) => reported.menu = Some(menu_layer(request.key)),
                 CollectionEvent::EmptyContextMenu { .. } => reported.menu = Some(None),
                 CollectionEvent::Reorder(edit) => reported.commands.extend(settled(edit).and_then(|mv| {
-                    let mv = Reorder { grabbed: mv.key, keys: &mv.keys, to: mv.to, parent: Some(mv.parent) };
+                    let mv = Reorder { grabbed: mv.key, keys: &mv.keys, to: mv.to, parent: mv.parent };
                     let force =
                         if Some(index) == keyboard_reorder { craft_ui_widgets::runtime::pointer::mods(ctx).cmd } else { drop_modifiers(ctx).cmd };
                     let (drag, at) = landing(panel, lines, &mv, force)?;
+                    if let Some(LayerKey::Object(dest)) = mv.parent
+                        && matches!(drag, LayersDrag::Objects { group, .. } if group != Some(dest))
+                    {
+                        memory.open.insert(LayerKey::Object(dest), true);
+                    }
                     drop_command(&drag, at, &panel.doc, &panel.selected)
                 })),
                 CollectionEvent::Dropped { at, payload, .. } if payload.get::<DragSelection>().is_some() => {
@@ -888,6 +922,7 @@ mod framework {
     fn list(ui: &mut Ui, panel: &Panel, lines: &Lines, selection: &mut Selection<LayerKey>, reveal: Option<LayerKey>) -> Listed {
         let words = Words::of(&panel.language);
         let squares: RefCell<Vec<LayerKey>> = RefCell::new(Vec::new());
+        let keyboard_check = Cell::new(false);
         let accepted_keyboard_reorder = Cell::new(false);
         let ctx = ui.ctx().clone();
         let shown = panel.shown();
@@ -906,12 +941,15 @@ mod framework {
             .selection(Bind::bound(selection))
             .can_rename(|key: &LayerKey| matches!(key, LayerKey::Object(_)))
             .rename_draft(|key: &LayerKey| rename_draft(panel, key))
-            .accepts(|drag: &ListDrag<LayerKey>, over: Option<&LayerKey>, insert: usize| {
-                let before = lines.rows[..insert.min(lines.rows.len())].iter().filter(|r| drag.keys.contains(&r.key)).count();
-                let mv = Reorder { grabbed: drag.grabbed, keys: &drag.keys, to: insert.saturating_sub(before), parent: None };
+            .accepts(|_drag: &ListDrag<LayerKey>, over: Option<&LayerKey>, _insert: usize| {
                 // The pinned List passes a row under a pointer gap in a nonempty collection, and None for a stacking key.
-                let keyboard = over.is_none() && !lines.rows.is_empty();
+                keyboard_check.set(over.is_none() && !lines.rows.is_empty());
+                true
+            })
+            .accepts_move(|mv: &ReorderMove<LayerKey>| {
+                let keyboard = keyboard_check.get();
                 let force = if keyboard { craft_ui_widgets::runtime::pointer::mods(&ctx).cmd } else { drop_modifiers(&ctx).cmd };
+                let mv = Reorder { grabbed: mv.key, keys: &mv.keys, to: mv.to, parent: mv.parent };
                 let accepted = landing(panel, lines, &mv, force).is_some();
                 if keyboard && accepted {
                     accepted_keyboard_reorder.set(true);
@@ -1109,10 +1147,23 @@ mod framework {
             lines.index[&key]
         }
 
-        /// The drop of `keys` (grabbed at `grabbed`) released in the gap before row `insert`.
-        fn gap(panel: &Panel, lines: &Lines, grabbed: LayerKey, keys: &[LayerKey], insert: usize, force: bool) -> Option<(LayersDrag, DropAt)> {
+        /// The drop of `keys` (grabbed at `grabbed`) released in the gap before row `insert` inside `parent`.
+        fn gap_in(
+            panel: &Panel,
+            lines: &Lines,
+            grabbed: LayerKey,
+            keys: &[LayerKey],
+            insert: usize,
+            parent: Option<LayerKey>,
+            force: bool,
+        ) -> Option<(LayersDrag, DropAt)> {
             let before = lines.rows[..insert].iter().filter(|r| keys.contains(&r.key)).count();
-            landing(panel, lines, &Reorder { grabbed, keys, to: insert - before, parent: None }, force)
+            landing(panel, lines, &Reorder { grabbed, keys, to: insert - before, parent }, force)
+        }
+
+        /// The drop of `keys` (grabbed at `grabbed`) released in the gap before row `insert` at layer level.
+        fn gap(panel: &Panel, lines: &Lines, grabbed: LayerKey, keys: &[LayerKey], insert: usize, force: bool) -> Option<(LayersDrag, DropAt)> {
+            gap_in(panel, lines, grabbed, keys, insert, None, force)
         }
 
         #[test]
@@ -1130,9 +1181,10 @@ mod framework {
         }
 
         #[test]
-        fn objects_stay_out_of_other_groups_and_members_can_land_on_the_layer() {
-            let scene = scene();
+        fn objects_can_enter_ordinary_groups_and_members_can_land_on_the_layer() {
+            let mut scene = scene();
             let a = LayerKey::Object(scene.a);
+            let g_key = LayerKey::Object(scene.g);
             let (panel, lines) = rows(&scene);
             let members: Vec<ItemId> = lines
                 .rows
@@ -1145,20 +1197,47 @@ mod framework {
                 .collect();
             assert_eq!(members.len(), 2, "the open group lists its members");
             let (first, second) = (LayerKey::Object(members[0]), LayerKey::Object(members[1]));
-            assert_eq!(gap(&panel, &lines, a, &[a], at(&lines, first), false), None, "outsiders stay out of the group");
+            // A top-level object landing inside an open ordinary group targets that group.
+            let entered = gap_in(&panel, &lines, a, &[a], at(&lines, first), Some(g_key), false).expect("outsiders can enter an ordinary group");
+            assert_eq!(entered, (LayersDrag::Objects { ids: vec![scene.a], group: None }, DropAt::Object { id: members[0], above: true }));
+            assert_eq!(
+                drop_command(&entered.0, entered.1, &panel.doc, &panel.selected),
+                Some(("object.reorder", json!({"ids": [scene.a.0], "above": members[0].0, "group": scene.g.0})))
+            );
+            // A group cannot land inside itself.
+            assert_eq!(gap_in(&panel, &lines, g_key, &[g_key], at(&lines, first), Some(g_key), false), None);
             // A member can still reorder among its group's members.
-            let got = gap(&panel, &lines, second, &[second], at(&lines, first), false);
+            let got = gap_in(&panel, &lines, second, &[second], at(&lines, first), Some(g_key), false);
             assert_eq!(
                 got,
                 Some((LayersDrag::Objects { ids: vec![members[1]], group: Some(scene.g) }, DropAt::Object { id: members[0], above: true }))
             );
-            let extracted = gap(&panel, &lines, second, &[second], at(&lines, LayerKey::Object(scene.g)), false).unwrap();
+            let extracted = gap(&panel, &lines, second, &[second], at(&lines, g_key), false).unwrap();
             assert_eq!(extracted.1, DropAt::Object { id: scene.g, above: true });
             assert_eq!(
                 drop_command(&extracted.0, extracted.1, &panel.doc, &panel.selected),
                 Some(("object.reorder", json!({"ids": [members[1].0], "above": scene.g.0, "extract": true})))
             );
             assert_eq!(gap(&panel, &lines, second, &[second], 0, false), None, "objects cannot land above layer rows");
+
+            // Dropping onto a collapsed group lands at the top of that group.
+            let panel = Panel::of(&scene.app).unwrap();
+            let mut memory = Memory::default();
+            for l in &panel.doc.layers {
+                memory.open.insert(LayerKey::Layer(l.id), true);
+            }
+            let closed = Lines::build(&panel.doc, &panel.spread, &memory, panel.active);
+            let onto = gap_in(&panel, &closed, a, &[a], at(&closed, g_key) + 1, Some(g_key), false).expect("collapsed group takes a center drop");
+            assert_eq!(onto.1, DropAt::OntoGroup(scene.g));
+            assert_eq!(
+                drop_command(&onto.0, onto.1, &panel.doc, &panel.selected),
+                Some(("object.reorder", json!({"ids": [scene.a.0], "group": scene.g.0, "index": 0})))
+            );
+
+            // A locked group refuses incoming drops.
+            scene.app.run("object.setFlags", json!({"ids": [scene.g.0], "locked": true})).unwrap();
+            let (panel, lines) = rows(&scene);
+            assert_eq!(gap_in(&panel, &lines, a, &[a], at(&lines, first), Some(g_key), false), None);
         }
 
         #[test]
@@ -1630,6 +1709,96 @@ mod framework_tests {
         drag(&mut h, at, egui::pos2(row.left() + 20.0, row.bottom() - 1.0));
         assert_eq!(doc(&h).spreads[0].items.iter().map(|i| i.id).collect::<Vec<_>>(), [text, group]);
         assert_eq!(doc(&h).item(group).unwrap().children().iter().map(|i| i.id).collect::<Vec<_>>(), [image]);
+    }
+
+    #[test]
+    fn dragging_group_into_and_out_of_another_group() {
+        let mut app = app();
+        let src_text = ItemId(
+            app.run("frame.create", json!({"rect": [10, 20, 90, 70], "content": "text", "text": "Inner text", "caret": false})).unwrap()["id"]
+                .as_u64()
+                .unwrap(),
+        );
+        let src_rect = frame(&mut app);
+        let src = ItemId(app.run("object.group", json!({"ids": [src_text.0, src_rect.0]})).unwrap()["id"].as_u64().unwrap());
+        app.run("transform.rotate", json!({"ids": [src.0], "angle": 15})).unwrap();
+        name(&mut app, src, "Source");
+        name(&mut app, src_text, "Source Text");
+        name(&mut app, src_rect, "Source Rect");
+
+        let dst_a = frame(&mut app);
+        let dst_b = frame(&mut app);
+        let dst = ItemId(app.run("object.group", json!({"ids": [dst_a.0, dst_b.0]})).unwrap()["id"].as_u64().unwrap());
+        app.run("transform.rotate", json!({"ids": [dst.0], "angle": -20})).unwrap();
+        app.run("transform.move", json!({"ids": [dst.0], "dx": 40, "dy": 18})).unwrap();
+        name(&mut app, dst, "Dest");
+        name(&mut app, dst_a, "Dest A");
+        name(&mut app, dst_b, "Dest B");
+        app.run("selection.set", json!({"ids": []})).unwrap();
+
+        let world_of = |h: &Window, id: ItemId| {
+            let d = doc(h);
+            let loc = d.find(id).unwrap();
+            d.parent_xf(&loc) * d.item(id).unwrap().xf
+        };
+        let approx_xf = |a: designcraft_geom::Affine, b: designcraft_geom::Affine| {
+            a.as_coeffs().iter().zip(b.as_coeffs().iter()).all(|(x, y)| (x - y).abs() < 1e-9)
+        };
+
+        let mut h = open(app);
+        let src_text_world = world_of(&h, src_text);
+        let src_rect_world = world_of(&h, src_rect);
+
+        // 1. Reorder at the same hierarchical level (top edge of Dest keeps Source top-level).
+        let from = center(&h, "Source");
+        let dst_row = rect_of(&h, "Dest");
+        drag(&mut h, from, egui::pos2(dst_row.center().x, dst_row.top() + 1.0));
+        assert_eq!(doc(&h).spreads[0].items.iter().map(|i| i.id).collect::<Vec<_>>(), [dst, src]);
+
+        // 2. Drag Source onto collapsed Dest's center: Source nests at the top of Dest and Dest expands.
+        let before_nest = doc(&h).clone();
+        let from = center(&h, "Source");
+        let to = center(&h, "Dest");
+        drag(&mut h, from, to);
+        assert_eq!(doc(&h).spreads[0].items.iter().map(|i| i.id).collect::<Vec<_>>(), [dst]);
+        assert_eq!(doc(&h).item(dst).unwrap().children().iter().map(|i| i.id).collect::<Vec<_>>(), [dst_a, dst_b, src]);
+        assert_eq!(doc(&h).item(src).unwrap().children().iter().map(|i| i.id).collect::<Vec<_>>(), [src_text, src_rect]);
+        assert!(approx_xf(world_of(&h, src_text), src_text_world), "nested text frame keeps spread transform");
+        assert!(approx_xf(world_of(&h, src_rect), src_rect_world), "nested rect keeps spread transform");
+        assert!(shows(&h, "Dest B"), "dropping into a collapsed group expands it");
+
+        // Undo returns Source to top level in one step.
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(doc(&h), &before_nest);
+        steps(&mut h, 3);
+
+        // 3. With both Source and Dest expanded, drag Source between Dest B and Dest A (issue #3853 steps).
+        let expand_src = center(&h, "Expand Source");
+        click_at(&mut h, expand_src);
+        assert!(shows(&h, "Source Text"));
+        let from = center(&h, "Source");
+        let dest_a_row = rect_of(&h, "Dest A");
+        drag(&mut h, from, egui::pos2(dest_a_row.center().x, dest_a_row.top() + 1.0));
+        assert_eq!(doc(&h).spreads[0].items.iter().map(|i| i.id).collect::<Vec<_>>(), [dst]);
+        assert_eq!(doc(&h).item(dst).unwrap().children().iter().map(|i| i.id).collect::<Vec<_>>(), [dst_a, src, dst_b]);
+        assert!(approx_xf(world_of(&h, src_text), src_text_world));
+
+        // 4. Drag Dest into its own nested child Source: refused, hierarchy stays intact.
+        let before_cycle = doc(&h).clone();
+        let from = center(&h, "Dest");
+        let to = center(&h, "Source");
+        drag(&mut h, from, to);
+        assert_eq!(doc(&h), &before_cycle);
+
+        // 5. Drag Source back out of Dest above Dest: returns to top level with children and transforms intact.
+        let from = center(&h, "Source");
+        let dst_row = rect_of(&h, "Dest");
+        drag(&mut h, from, egui::pos2(dst_row.center().x, dst_row.top() + 1.0));
+        assert_eq!(doc(&h).spreads[0].items.iter().map(|i| i.id).collect::<Vec<_>>(), [dst, src]);
+        assert_eq!(doc(&h).item(dst).unwrap().children().iter().map(|i| i.id).collect::<Vec<_>>(), [dst_a, dst_b]);
+        assert_eq!(doc(&h).item(src).unwrap().children().iter().map(|i| i.id).collect::<Vec<_>>(), [src_text, src_rect]);
+        assert!(approx_xf(world_of(&h, src_text), src_text_world));
+        assert!(approx_xf(world_of(&h, src_rect), src_rect_world));
     }
 
     #[test]
