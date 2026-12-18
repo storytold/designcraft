@@ -1490,9 +1490,15 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         // The interface theme: each takes effect at once and is saved, as an OK in Preferences is.
         "window.theme" | "window.appearanceMode" | "window.contrast" | "window.motion" | "window.appearanceApplyMine" => {
             let given = |key: &str| -> Result<&str, String> { p.get(key).and_then(Value::as_str).ok_or_else(|| format!("`{key}` is needed")) };
-            // Theme and mode go where DesignCraft's choice is: its own while it holds one. Contrast and motion go to the
-            // suite unless `scope` says otherwise.
-            let default = if matches!(id, "window.theme" | "window.appearanceMode") { theme_scope(app) } else { crate::appearance::Scope::Suite };
+            // Theme and mode go where DesignCraft's choice is: its own while it holds one.
+            // Contrast and motion go to the suite unless DesignCraft sets that field itself, which would hide the change.
+            let own = app.appearance.own();
+            let default = match id {
+                "window.theme" | "window.appearanceMode" => theme_scope(app),
+                "window.contrast" if own.contrast.is_some() => crate::appearance::Scope::App,
+                "window.motion" if own.motion.is_some() => crate::appearance::Scope::App,
+                _ => crate::appearance::Scope::Suite,
+            };
             let ran = crate::appearance::Scope::parse(p, default).and_then(|scope| {
                 let (look, record) = (&mut app.appearance, &mut app.ui.theme);
                 match id {

@@ -432,9 +432,10 @@ pub fn level_look(level: Brightness) -> &'static Look {
 
 /// DesignCraft's app id, its entry in the suite's selection: the suite's own list of its apps names it, parsed.
 pub fn designcraft() -> AppId {
-    let mut apps = craft_theme::suite_apps();
-    let at = apps.iter().position(|(id, _)| id.as_str() == APP_ID).unwrap_or_default();
-    apps.swap_remove(at).0
+    let mut apps = craft_theme::suite_apps().into_iter().map(|(id, _)| id);
+    let listed = apps.find(|id| id.as_str() == APP_ID);
+    // The list always names DesignCraft (a test checks it); the parse is the fallback should it not.
+    listed.or_else(app_id).unwrap_or_else(|| craft_theme::suite_apps().swap_remove(0).0)
 }
 
 /// The suite's selection as DesignCraft follows it, and the look it shows now.
@@ -453,6 +454,8 @@ pub struct Appearance {
     draft: Option<AppearanceDraft>,
     /// DesignCraft's own choice and favourites from `ui.json` have gone to the suite this run.
     carried: bool,
+    /// DesignCraft held a choice of its own at the last sync.
+    had_own: bool,
     /// The group changed the draft: the next look it brings is not announced (the group says it itself).
     quiet: bool,
     /// The theme, variant and contrast last shown, to tell when one changes.
@@ -484,6 +487,7 @@ impl Appearance {
             system: SystemAppearance::default(),
             draft: None,
             carried: false,
+            had_own: false,
             quiet: false,
             announced: None,
             announcement: None,
@@ -554,16 +558,21 @@ impl Appearance {
         }
     }
 
-    /// Brings the record's copy of DesignCraft's own choice and favourites up to the suite's: none for a suite on
-    /// disk, which keeps them; the suite's for one in memory.
+    /// Brings the record's copy of DesignCraft's own choice and favourites up to the suite's. A suite on disk keeps
+    /// them, so the record lets each go once the suite has stored it (a failed write leaves it for the next start);
+    /// one in memory forgets them at quit, so the record copies the suite's.
     fn keep_own(&self, record: &mut ThemeRecord) {
         if !self.carried {
             return;
         }
         let client = self.client();
         if client.library_folder().is_some() {
-            record.app_theme = None;
-            record.favorite_themes.clear();
+            let stored = client.accepted().entry(&StoreScope::App(self.app.clone()));
+            if record.own_change().applied_to(&stored) == stored {
+                record.app_theme = None;
+            }
+            let favorites = &client.accepted().favorites;
+            record.favorite_themes.retain(|id| ThemeId::parse(id).is_ok_and(|id| !favorites.contains(&id)));
             return;
         }
         let own = client.app_view(&self.app).own;
@@ -581,6 +590,13 @@ impl Appearance {
         // Until the suite's selection is read, nobody's choice is known: the record shows.
         let read = self.client().selection_read();
         let chosen = if read { self.client().shown(&StoreScope::App(self.app.clone())) } else { SuiteChoice::default() };
+        // DesignCraft's own choice cleared since the last sync (here or by another app): what it showed of its own is
+        // no fallback either.
+        let own = read && self.own_on();
+        if self.had_own && !own {
+            record.record(&self.client().shown(&StoreScope::Suite));
+        }
+        self.had_own = own;
         let choice = merged(&chosen, &record.choice());
         if choice != record.choice() {
             record.record(&choice);
@@ -660,7 +676,11 @@ impl Appearance {
 
     /// OK: the draft goes to the suite in one commit (DesignCraft's own choice, or All Apps).
     pub fn commit_draft(&mut self, record: &mut ThemeRecord) {
-        let Some(draft) = self.draft.take() else { return };
+        let Some(mut draft) = self.draft.take() else { return };
+        // A theme installed while Preferences showed another section is picked, as it would be on this one.
+        if let Some(def) = self.follow.take_imported().and_then(|id| self.client().preview(&id)) {
+            draft.change = std::mem::take(&mut draft.change).then(SelectionChange::pick_theme(&def));
+        }
         if draft.same_as_all_apps {
             // DesignCraft follows the suite again: what it showed of its own is no fallback either.
             record.record(&self.client().shown(&StoreScope::Suite));
@@ -677,6 +697,8 @@ impl Appearance {
 
     /// Cancel: the draft is dropped and the look goes back to the saved choice.
     pub fn drop_draft(&mut self) {
+        // A theme installed meanwhile stays installed, unused.
+        self.follow.take_imported();
         if self.draft.take().is_some() {
             self.follow.preview(None);
             self.quiet = true;
@@ -685,7 +707,12 @@ impl Appearance {
 
     /// Whether DesignCraft holds a choice of its own in any field, over the suite's.
     pub fn own_on(&self) -> bool {
-        self.client().app_view(&self.app).own != SuiteChoice::default()
+        self.own() != SuiteChoice::default()
+    }
+
+    /// DesignCraft's own fields, changes on their way included.
+    pub fn own(&self) -> SuiteChoice {
+        self.client().app_view(&self.app).own
     }
 
     /// What the look change away from the group says, once: the theme's name and the variant shown ("Theme: ArtCraft,
@@ -1162,6 +1189,15 @@ mod tests {
         assert_ne!(app.appearance.look().contrast, Contrast::Standard, "high contrast shows");
         app.run("window.contrast", item).expect("toggle off");
         assert!(!app.appearance.high_contrast_chosen());
+    }
+
+    #[test]
+    fn a_contrast_without_scope_reaches_designcrafts_own_contrast_once_it_has_one() {
+        let mut app = app();
+        app.run("window.contrast", json!({"contrast": "high", "scope": "app"})).expect("DesignCraft's own contrast");
+        assert!(app.appearance.high_contrast_chosen());
+        app.run("window.contrast", json!({"contrast": "toggle"})).expect("toggle");
+        assert!(!app.appearance.high_contrast_chosen(), "the toggle changes the contrast that shows");
     }
 
     #[test]

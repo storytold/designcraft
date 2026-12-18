@@ -2692,6 +2692,10 @@ fn take_off_dialog_preview(app: &mut DesignApp, d: &mut Dialog) {
 pub(crate) fn replace_dialog(app: &mut DesignApp, d: Dialog) {
     if let Some(mut old) = app.ui.dialog.take() {
         end_dialog_preview(app, &mut old);
+        // Preferences' unsaved theme goes with it, as Cancel drops it.
+        if old.id == "preferences" {
+            app.appearance.drop_draft();
+        }
     }
     app.ui.dialog = Some(d);
 }

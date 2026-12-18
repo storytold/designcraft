@@ -426,7 +426,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "contrast": {"type": "string", "enum": ["standard", "high", "system"], "description": "Interface contrast, for every Craft app unless scope is app"},
                     "motion": {"type": "string", "enum": ["full", "reduced", "system"], "description": "Interface motion, for every Craft app unless scope is app"},
                     "scope": {"type": "string", "enum": ["suite", "app"],
-                        "description": "Whose theme, mode, contrast, motion and brightness level change: every Craft app's (suite) or DesignCraft's alone (app). Default for theme, mode and level: app while DesignCraft has its own choice, else suite; for contrast and motion: suite"},
+                        "description": "Whose theme, mode, contrast, motion and brightness level change: every Craft app's (suite) or DesignCraft's alone (app). Default for theme, mode and level: app while DesignCraft has its own choice, else suite; for contrast and motion: app while DesignCraft sets that field itself, else suite"},
                     "rulers": {"type": "boolean"}, "guides": {"type": "boolean"}, "frameEdges": {"type": "boolean"},
                     "baselineGrid": {"type": "boolean"}, "documentGrid": {"type": "boolean"}, "textThreads": {"type": "boolean"},
                     "linkBadge": boolean("Show the badge on linked graphics' frames (View › Extras › Show/Hide Link Badge)"),

@@ -560,13 +560,13 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "window.contrast",
         "Interface Contrast",
         None,
-        "{contrast: standard|high|system|toggle, scope?: suite|app (default suite)} — for every Craft app or DesignCraft alone; toggle: high, or standard while high is chosen",
+        "{contrast: standard|high|system|toggle, scope?: suite|app (default: app while DesignCraft sets its own contrast, else suite)} — for every Craft app or DesignCraft alone; toggle: high, or standard while high is chosen",
     ),
     (
         "window.motion",
         "Interface Motion",
         None,
-        "{motion: full|reduced|system, scope?: suite|app (default suite)} — for every Craft app or DesignCraft alone",
+        "{motion: full|reduced|system, scope?: suite|app (default: app while DesignCraft sets its own motion, else suite)} — for every Craft app or DesignCraft alone",
     ),
     (
         "window.appearance",
