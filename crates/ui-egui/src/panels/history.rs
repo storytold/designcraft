@@ -78,7 +78,7 @@ fn body(app: &mut DesignApp, ui: &mut egui::Ui, states: &[Value], current: u64, 
             } else {
                 t.text
             };
-            crate::icons::paint(ui.painter(), icon, "panel-history", if future { t.text_disabled } else { t.icon });
+            crate::icons::paint_in(ui, ui.painter(), icon, "panel-history", if future { t.text_disabled } else { t.icon });
             crate::rtl::paint(
                 ui.painter(),
                 rect.left_center() + vec2(24.0, 0.0),

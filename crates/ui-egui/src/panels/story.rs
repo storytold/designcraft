@@ -64,7 +64,6 @@ fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui, options: Option<Value>
 // STORY_OPTICAL_MARGIN_APPLICATION_END
 
 fn show_direction(app: &mut DesignApp, ui: &mut egui::Ui, options: Option<Value>) {
-    use crate::framework_transform::Artwork;
     use craft_ui_widgets::buttons::ToggleButton;
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _};
     use craft_ui_widgets::display::Text;
@@ -86,10 +85,9 @@ fn show_direction(app: &mut DesignApp, ui: &mut egui::Ui, options: Option<Value>
             for (icon, tip, active, val) in
                 [("story-dir-ltr", "Left to Right", is_ltr, "leftToRight"), ("story-dir-rtl", "Right to Left", is_rtl, "rightToLeft")]
             {
-                let artwork = Artwork(icon);
                 let label = tr(tip);
                 let out = ToggleButton::new(label.clone(), Bind::given(active))
-                    .icon(IconSpec::glyph(&artwork))
+                    .icon(IconSpec::svg(crate::icons::id(icon)))
                     .icon_only()
                     .tooltip(label)
                     .id_salt(icon)

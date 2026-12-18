@@ -81,7 +81,6 @@ fn shows_text_controls(app: &DesignApp) -> bool {
 
 fn control_bar_menu(app: &mut DesignApp, ui: &mut egui::Ui, menu_rect: egui::Rect) {
     use crate::ControlBarDock;
-    use crate::framework_transform::Artwork;
     use craft_theme::ControlSize;
     use craft_ui_widgets::buttons::IconButton;
     use craft_ui_widgets::contract::{PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
@@ -92,7 +91,7 @@ fn control_bar_menu(app: &mut DesignApp, ui: &mut egui::Ui, menu_rect: egui::Rec
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
     let label = tr("Control Panel Menu");
     let button_rect = egui::Rect::from_center_size(menu_rect.center(), egui::vec2(24.0, 24.0));
-    let opener = IconButton::new(IconSpec::glyph(&Artwork("menu")))
+    let opener = IconButton::new(IconSpec::svg(crate::icons::id("menu")))
         .id(egui::Id::unique("control-bar-menu-button"))
         .size(ControlSize::Sm)
         .label(label.clone())
@@ -169,7 +168,7 @@ const TRACKING: &[f64] = &[-100.0, -75.0, -50.0, -25.0, -10.0, -5.0, 0.0, 5.0, 1
 pub(crate) fn icon_field(ui: &mut egui::Ui, icon: &str, tip: &str, field: NumField) -> Option<f64> {
     let t = Tokens::get(ui.ctx());
     let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-    icons::paint(ui.painter(), r, icon, t.icon);
+    icons::paint_in(ui, ui.painter(), r, icon, t.icon);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tip));
     let label = resp.id;
     resp.on_hover_text(tip);

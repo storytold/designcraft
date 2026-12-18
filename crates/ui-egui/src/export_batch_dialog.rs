@@ -205,10 +205,7 @@ impl ExportControls {
         use craft_ui_widgets::contract::{Props as _, Show as _};
         use craft_ui_widgets::primitives::IconSpec;
         let id = self.id(ui, "remove", label);
-        let out = craft_ui_widgets::buttons::IconButton::new(IconSpec::svg(std::borrow::Cow::Borrowed("trash").into()))
-            .id(id)
-            .label(label.to_owned())
-            .show(ui);
+        let out = craft_ui_widgets::buttons::IconButton::new(IconSpec::svg(crate::icons::id("trash"))).id(id).label(label.to_owned()).show(ui);
         let clicked = out.clicked();
         ExportButton { response: out.response, clicked }
     }

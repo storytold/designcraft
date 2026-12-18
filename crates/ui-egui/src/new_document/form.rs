@@ -24,13 +24,13 @@ use craft_ui_widgets::layout_components::{Grid, Row, Stack};
 use craft_ui_widgets::list::ThumbAspect;
 use craft_ui_widgets::pickers::Select;
 use craft_ui_widgets::popover::Popover;
-use craft_ui_widgets::primitives::{ContentPainterCx, Glyph, IconSpec};
-use craft_ui_widgets::style::{SurfaceKind, TypeRole, UiTokens};
+use craft_ui_widgets::primitives::{ContentPainterCx, IconSpec};
+use craft_ui_widgets::style::{SurfaceKind, TypeRole};
 use craft_ui_widgets::tabs::{Tab, TabKind, TabStrip};
 use craft_ui_widgets::text::{NumberField, StepArrows, TextField};
 use craft_ui_widgets::tile_grid::{CardText, GridZoom, Tile, TileGrid};
 use designcraft_geom::Unit;
-use egui::{Color32, Rect, Ui};
+use egui::{Rect, Ui};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 
@@ -75,25 +75,6 @@ const CARD_ASPECT: f32 = 1.5;
 const CARD_THUMB_SIDE: f32 = 160.0;
 /// The grid's zoom for [`CARD_PICTURE_SIDE`].
 const CARD_ZOOM: f64 = (CARD_PICTURE_SIDE / CARD_THUMB_SIDE) as f64;
-
-/// One of the app's icons, by its name in `crate::icons`.
-#[derive(craft_ui::contract::MemoProps)]
-struct AppIcon(&'static str);
-
-impl Glyph for AppIcon {
-    fn paint(&self, painter: &egui::Painter, _tokens: &UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
-        crate::icons::paint(painter, rect, self.0, color);
-    }
-}
-
-static CLOCK: AppIcon = AppIcon("clock");
-static PORTRAIT: AppIcon = AppIcon("orient-portrait");
-static LANDSCAPE: AppIcon = AppIcon("orient-landscape");
-static BIND_LTR: AppIcon = AppIcon("bind-ltr");
-static BIND_RTL: AppIcon = AppIcon("bind-rtl");
-static LINKED: AppIcon = AppIcon("link");
-static UNLINKED: AppIcon = AppIcon("link-broken");
-static PRESET_SAVE: AppIcon = AppIcon("preset-save");
 
 fn tr(app: &DesignApp, s: &str) -> String {
     crate::i18n::tr(&app.ui.language, s).to_owned()
@@ -223,7 +204,7 @@ fn tabs(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
         &mut |key, _| {
             let label = TABS.iter().find(|(held, _)| held == key).map_or("", |(_, label)| *label);
             let tab = Tab::new(tr(app, label));
-            if *key == "recent" { tab.icon(IconSpec::glyph(&CLOCK)) } else { tab }
+            if *key == "recent" { tab.icon(IconSpec::svg(crate::icons::id("clock"))) } else { tab }
         },
     );
     for event in strip.response.events {
@@ -414,7 +395,11 @@ fn cell(ui: &mut Ui, caption: String, add: impl FnOnce(&mut Ui)) {
 /// The Save Document Preset button and its popover: the preset's name, then Save Preset (or Enter in the name).
 fn save_preset_control(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let label = tr(app, "Save Document Preset");
-    let button = IconButton::new(IconSpec::glyph(&PRESET_SAVE)).id_salt("new_document_save_preset").label(label.clone()).tooltip(label).show(ui);
+    let button = IconButton::new(IconSpec::svg(crate::icons::id("preset-save")))
+        .id_salt("new_document_save_preset")
+        .label(label.clone())
+        .tooltip(label)
+        .show(ui);
     let was_open = d.b(PRESET_POPOVER);
     let mut open = was_open != button.clicked();
     let mut save = None;
@@ -471,8 +456,8 @@ fn edges(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, group: &str) {
         });
         let out = ToggleButton::new(tr(app, "Make all settings the same"), Bind::given(linked))
             .id_salt(("new_document_link", group))
-            .icon(IconSpec::glyph(&UNLINKED))
-            .on_icon(IconSpec::glyph(&LINKED))
+            .icon(IconSpec::svg(crate::icons::id("link-broken")))
+            .on_icon(IconSpec::svg(crate::icons::id("link")))
             .icon_only()
             .show(ui);
         if let Some(on) = out.events.committed() {
@@ -523,8 +508,8 @@ fn details(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
         cell(ui, tr(app, "Orientation"), |ui| {
             let portrait = !matches!((measure(d, "width"), measure(d, "height")), (Some(w), Some(h)) if w > h);
             let entries = [
-                Entry::new(true, tr(app, "Portrait")).icon(IconSpec::glyph(&PORTRAIT)),
-                Entry::new(false, tr(app, "Landscape")).icon(IconSpec::glyph(&LANDSCAPE)),
+                Entry::new(true, tr(app, "Portrait")).icon(IconSpec::svg(crate::icons::id("orient-portrait"))),
+                Entry::new(false, tr(app, "Landscape")).icon(IconSpec::svg(crate::icons::id("orient-landscape"))),
             ];
             let out =
                 Segmented::new(tr(app, "Orientation"), Bind::given(Mixed::Same(portrait)), &entries).id_salt("new_document_orientation").show(ui);
@@ -541,8 +526,8 @@ fn details(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
             cell(ui, tr(app, "Binding"), |ui| {
                 let right_to_left = d.s("binding") == "rightToLeft";
                 let entries = [
-                    Entry::new(false, tr(app, "Left to Right")).icon(IconSpec::glyph(&BIND_LTR)),
-                    Entry::new(true, tr(app, "Right to Left")).icon(IconSpec::glyph(&BIND_RTL)),
+                    Entry::new(false, tr(app, "Left to Right")).icon(IconSpec::svg(crate::icons::id("bind-ltr"))),
+                    Entry::new(true, tr(app, "Right to Left")).icon(IconSpec::svg(crate::icons::id("bind-rtl"))),
                 ];
                 let out =
                     Segmented::new(tr(app, "Binding"), Bind::given(Mixed::Same(right_to_left)), &entries).id_salt("new_document_binding").show(ui);
