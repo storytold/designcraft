@@ -148,7 +148,7 @@ mod tests {
     /// Icons that sit side by side in one control or menu must not share a drawing.
     #[test]
     fn look_alike_groups_have_pairwise_different_documents() {
-        let groups: [&[&str]; 4] = [
+        let groups: [&[&str]; 5] = [
             &["align-to", "align-to-key", "align-to-margins", "align-to-page", "align-to-spread"],
             &[
                 "dist-top",
@@ -167,6 +167,25 @@ mod tests {
                 "objalign-bottom",
             ],
             &["pf-add", "pf-subtract", "pf-intersect", "pf-exclude", "pf-minus-back"],
+            &[
+                "path-join",
+                "path-open",
+                "path-close",
+                "path-reverse",
+                "shape-rect",
+                "shape-rounded",
+                "shape-beveled",
+                "shape-inverse",
+                "shape-ellipse",
+                "shape-triangle",
+                "shape-polygon",
+                "shape-line",
+                "shape-orthogonal",
+                "point-plain",
+                "point-corner",
+                "point-smooth",
+                "point-symmetrical",
+            ],
             &["vjust-top", "vjust-center", "vjust-bottom", "vjust-justify", "text-columns", "text-gutter", "text-inset", "text-autosize"],
         ];
         let document = |name: &str| -> Vec<u8> {
