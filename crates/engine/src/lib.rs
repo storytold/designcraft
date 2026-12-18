@@ -1256,16 +1256,17 @@ impl Session {
 
     /// Mutate the active document (copy-on-write) and bump the revision.
     pub fn edit<T>(&mut self, f: impl FnOnce(&mut Document, &mut Selection) -> Result<T>) -> Result<T> {
-        self.edit_noting(|doc, sel, _| f(doc, sel))
+        self.edit_noting(|doc, sel, _| f(doc, sel)).map(|(r, _)| r)
     }
 
     /// [`Self::edit`] for a command that knows the replacements it makes in the endnote frame's text (Find/Change): it
     /// sets them in the third argument, ranges in the frame's text as it was, so they reach the endnotes where they were
-    /// made.
+    /// made. Also returns, for each of them in order, whether an endnote kept it (one the frame's rebuild undoes was not
+    /// made).
     pub fn edit_noting<T>(
         &mut self,
         f: impl FnOnce(&mut Document, &mut Selection, &mut Option<Vec<designcraft_doc::TextEdit>>) -> Result<T>,
-    ) -> Result<T> {
+    ) -> Result<(T, Vec<bool>)> {
         let st = self.doc_mut()?;
         let mut doc = (*st.doc).clone();
         let mut sel = st.selection.clone();
@@ -1289,7 +1290,7 @@ impl Session {
         let caret = sel.text.filter(|t| Some(t.story) == doc.endnote_story && t.cell.is_none() && t.anchor == t.focus).map(|t| t.focus);
         // An edit there that can't be kept as made changes nothing, and says why, rather than report what the rebuild
         // would undo.
-        doc.keep_endnote_frame_text(&st.doc, caret, frame_edits.as_deref()).map_err(|why| crate::cmd::bad("endnote frame", why))?;
+        let kept = doc.keep_endnote_frame_text(&st.doc, caret, frame_edits.as_deref()).map_err(|why| crate::cmd::bad("endnote frame", why))?;
         doc.keep_endnote_frame_formatting(&st.doc);
         doc.sync_endnote_story();
         // Text and frames copied or deleted: anchored items keep ids and stories of their own. The
@@ -1301,7 +1302,7 @@ impl Session {
         st.selection = sel;
         st.bump_revision();
         self.reset_find_scope();
-        Ok(r)
+        Ok((r, kept))
     }
 }
 

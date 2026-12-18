@@ -109,7 +109,7 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let text = super::text_param(p, "text");
     let at = ts.anchor.max(ts.focus);
-    s.edit(|d, sel| {
+    let mut out = s.edit(|d, sel| {
         // The endnote frame: a text frame in the margins of a new last page.
         let mut frame = None;
         if d.endnote_story.is_none() {
@@ -137,8 +137,24 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             _ => Some(TextSel { anchor: caret, focus: caret, ..ts }),
         };
         Ok(json!({"story": ts.story.0, "id": id, "frame": frame}))
-    })
+    })?;
+    // Where the endnote frame has no room for the new endnote's end, no line shows a caret there: it stays after the
+    // new reference, and the result says the endnote is overset.
+    let st = s.doc()?;
+    let (doc, sel) = (st.doc.clone(), st.selection.text);
+    if let Some(t) = sel.filter(|t| Some(t.story) == doc.endnote_story)
+        && crate::compose::caret(&s.cache.get(&doc, t.story, None), t.focus).is_none()
+    {
+        let caret = at + designcraft_doc::ENDNOTE_REF.len_utf8();
+        s.doc_mut()?.selection.text = Some(TextSel { anchor: caret, focus: caret, ..ts });
+        out["overset"] = json!(true);
+        out["warning"] = json!(OVERSET);
+    }
+    Ok(out)
 }
+
+/// Insert Endnote's warning when the endnote frame has no room to show the new endnote.
+pub const OVERSET: &str = "The new endnote is overset: the endnote frame has no room to show it";
 
 #[cfg(test)]
 mod tests {
@@ -536,6 +552,142 @@ mod tests {
         assert_eq!(note(&s, notes[0]), "Z");
         s.execute("text.insert", &json!({"text": "X"})).unwrap();
         assert_eq!((note(&s, notes[0]).as_str(), note(&s, notes[1]).as_str()), ("Z", "Xtail"));
+    }
+
+    /// A body text "ab" with an endnote after each letter, both endnotes "cat".
+    fn two_cat_endnotes() -> (Session, StoryId, [u64; 2], StoryId) {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "ab"})).unwrap();
+        let body = StoryId(a["story"].as_u64().unwrap());
+        let mut ids = [0; 2];
+        for (k, at) in [(1, 2), (0, 1)] {
+            s.execute("text.select", &json!({"story": body.0, "anchor": at, "focus": at})).unwrap();
+            ids[k] = s.execute("endnote.insert", &json!({"text": "cat"})).unwrap()["id"].as_u64().unwrap();
+        }
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        (s, body, ids, esid)
+    }
+
+    /// A document-wide Change All that takes out a body reference (its endnote with it) and changes text in another
+    /// endnote changes that endnote too: the edit in the endnote that went is not counted, the one in the endnote that
+    /// stays is kept and counted.
+    #[test]
+    fn change_all_that_removes_a_reference_keeps_edits_to_the_other_endnotes() {
+        let (mut s, body, [first, second], _) = two_cat_endnotes();
+        let find = format!("a{}|cat", designcraft_doc::ENDNOTE_REF);
+        let out = s.execute("find.change", &json!({"find": find, "grep": true, "change": ""})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert!(d.stories[&body].endnote(first).is_none(), "the first reference went, and its endnote");
+        let kept = d.stories[&body].endnote(second).unwrap().text.text.clone();
+        assert!(!kept.contains("cat"), "the other endnote's match changed: {kept:?}");
+        assert_eq!(out["count"], 2, "the body match and the endnote that stays");
+    }
+
+    /// Find/Change counts only replacements the endnote frame keeps: a match in the generated heading is put back by the
+    /// frame's rebuild, so it isn't counted, and Change on it alone changes nothing.
+    #[test]
+    fn find_change_counts_only_what_the_endnote_frame_keeps() {
+        let (mut s, body, [first, second], esid) = two_cat_endnotes();
+        s.execute("endnote.options", &json!({"heading": "cat"})).unwrap();
+        let out = s.execute("find.change", &json!({"find": "cat", "change": "dog", "scope": "story", "story": esid.0})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        for id in [first, second] {
+            assert_eq!(d.stories[&body].endnote(id).unwrap().text.text, "dog");
+        }
+        assert!(d.stories[&esid].text.starts_with("cat\n"), "the heading is generated");
+        assert_eq!(out["count"], 2, "the two endnotes, not the heading");
+        // Change on the heading alone.
+        s.execute("text.select", &json!({"story": esid.0, "anchor": 0, "focus": 3})).unwrap();
+        let out = s.execute("find.change", &json!({"find": "cat", "change": "dog", "found": true, "scope": "story", "story": esid.0})).unwrap();
+        assert_eq!(out["count"], 0, "{out}");
+    }
+
+    /// An empty endnote has no text to cross into: changing the generated tab before it and the return after it is
+    /// put back by the rebuild, not refused, whether by Find/Change or by deleting the selection.
+    #[test]
+    fn an_empty_endnote_is_not_crossed_by_generated_text_around_it() {
+        for by_find in [true, false] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"pages": 1})).unwrap();
+            let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "ab"})).unwrap();
+            let body = StoryId(a["story"].as_u64().unwrap());
+            for (at, text) in [(2, "Second"), (1, "")] {
+                s.execute("text.select", &json!({"story": body.0, "anchor": at, "focus": at})).unwrap();
+                s.execute("endnote.insert", &json!({"text": text})).unwrap();
+            }
+            let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+            let shown = s.doc().unwrap().doc.stories[&esid].text.clone();
+            let at = shown.find("\t\n").unwrap();
+            let out = if by_find {
+                s.execute("find.change", &json!({"find": "^t^p", "change": "", "scope": "story", "story": esid.0}))
+            } else {
+                s.execute("text.select", &json!({"story": esid.0, "anchor": at, "focus": at + 2})).unwrap();
+                s.execute("text.delete", &json!({}))
+            };
+            assert!(out.is_ok(), "by find {by_find}: {out:?}");
+            assert_eq!(s.doc().unwrap().doc.stories[&esid].text, shown, "by find {by_find}: put back by the rebuild");
+        }
+    }
+
+    /// Insert Endnote where the endnote frame has no room for the new endnote leaves a caret that can be seen (in the
+    /// body, after the new reference) and says the endnote is overset, rather than move the caret to where no line shows.
+    #[test]
+    fn an_overset_new_endnote_keeps_a_visible_caret() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "ab"})).unwrap();
+        let body = a["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": body, "anchor": 1, "focus": 1})).unwrap();
+        // Its end, where the caret would go, is past what the endnote frame holds.
+        let out = s.execute("endnote.insert", &json!({"text": "word ".repeat(6000)})).unwrap();
+        assert_eq!(out["overset"], true, "{out}");
+        let d = s.doc().unwrap().doc.clone();
+        let t = s.doc().unwrap().selection.text.unwrap();
+        let cs = s.cache.get(&d, t.story, None);
+        assert!(crate::compose::caret(&cs, t.focus).is_some(), "the caret has a place on a line: {t:?}");
+    }
+
+    /// With Track Changes on, deleting forward a space typed at an endnote's start (before its return, which the frame
+    /// shows as a space too) takes out that space and keeps the return.
+    #[test]
+    fn tracked_forward_delete_of_typing_keeps_an_endnotes_return() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "ab"})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 1, "focus": 1})).unwrap();
+        let r = s.execute("endnote.insert", &json!({"text": "\nX"})).unwrap();
+        let (sid, id) = (StoryId(r["story"].as_u64().unwrap()), r["id"].as_u64().unwrap());
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        let entry = s.doc().unwrap().doc.endnote_frame_span(sid, id).unwrap().start;
+        s.execute("changes.track", &json!({"on": true})).unwrap();
+        s.execute("text.select", &json!({"story": esid.0, "anchor": entry, "focus": entry})).unwrap();
+        s.execute("text.insert", &json!({"text": " "})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.stories[&sid].endnote(id).unwrap().text.text, " \nX");
+        s.execute("text.select", &json!({"story": esid.0, "anchor": entry, "focus": entry})).unwrap();
+        s.execute("text.delete", &json!({"forward": true})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.stories[&sid].endnote(id).unwrap().text.text, "\nX");
+    }
+
+    /// The input method's delete-surrounding with a commit that the endnote frame refuses changes nothing: the
+    /// deletion before it is not left in the endnote.
+    #[test]
+    fn a_refused_delete_surrounding_leaves_the_endnote_whole() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "ab"})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 1, "focus": 1})).unwrap();
+        let r = s.execute("endnote.insert", &json!({"text": "AB"})).unwrap();
+        let (sid, id) = (StoryId(r["story"].as_u64().unwrap()), r["id"].as_u64().unwrap());
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        let entry = s.doc().unwrap().doc.endnote_frame_span(sid, id).unwrap().start;
+        // From the heading through "A".
+        s.execute("text.select", &json!({"story": esid.0, "anchor": 2, "focus": entry + 1})).unwrap();
+        let before = s.doc().unwrap().selection.text;
+        let out = s.execute("text.deleteSurrounding", &json!({"after": 1, "commit": "X"}));
+        assert!(out.is_err(), "the commit crosses from generated text into the endnote: {out:?}");
+        assert_eq!(s.doc().unwrap().doc.stories[&sid].endnote(id).unwrap().text.text, "AB");
+        assert_eq!(s.doc().unwrap().selection.text, before, "the selection unchanged");
     }
 
     #[test]
