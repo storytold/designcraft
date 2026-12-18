@@ -414,6 +414,24 @@ fn own_profiles_and_grey_stay() {
     assert_eq!(image_profiles(&r.bytes), [rgb_icc(), rgb_icc()]);
 }
 
+/// A profiled image that Compression writes as JPEG keeps its profile outside PDF/X-4, as it
+/// does lossless.
+#[test]
+fn jpeg_compression_keeps_the_image_profile() {
+    let mut d = Document::new(&NewDocument::default());
+    place(&mut d, "tagged.png", png(false, Some(rgb_icc())), (4.0, 2.0), (72.0, 72.0));
+    let jpeg = crate::CompressionSettings {
+        color: crate::ImageCompression { compression: crate::ImageCodec::Jpeg, ..Default::default() },
+        ..Default::default()
+    };
+    for (compression, dct) in [(crate::CompressionSettings::default(), false), (jpeg, true)] {
+        let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { compression, compress: false, ..Default::default() }).unwrap();
+        assert_eq!(String::from_utf8_lossy(&r.bytes).contains("/DCTDecode"), dct);
+        assert_eq!(image_spaces(&r.bytes), ["[ICCBased"], "JPEG: {dct}");
+        assert_eq!(image_profiles(&r.bytes), [rgb_icc()], "JPEG: {dct}");
+    }
+}
+
 /// Encode a 4 × 2 RGB or RGBA image with `icc` embedded in `format`.
 fn encode_with_icc(format: craft_image_codecs::Format, rgba: bool, color: [u8; 4], icc: Vec<u8>) -> Vec<u8> {
     let (layout, pixels) = if rgba {
@@ -784,6 +802,47 @@ fn x4_checks_read_object_streams() {
     out.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{xref}\n%%EOF\n").as_bytes());
     let issues = check_pdfx4(&out);
     assert!(!issues.iter().any(|i| i == NO_INTENT || i == NO_INFO), "{issues:?}");
+}
+
+/// #2947, #2948: the page boxes nest as PDF/X requires. The CropBox and the BleedBox lie within the MediaBox, the
+/// TrimBox (or ArtBox) within the BleedBox and the MediaBox, and the CropBox, the visible page,
+/// doesn't cut into the TrimBox. Boxes that agree to a hundredth of a point pass.
+#[test]
+fn page_boxes_must_nest() {
+    let boxes = |entries: &str| -> Vec<String> {
+        check_pdfx4(&tiny_pdf(entries, "")).into_iter().filter(|i| i.contains(" box") && !i.starts_with("every page")).collect()
+    };
+    // tiny_pdf's MediaBox is [0 0 100 100].
+    assert_eq!(boxes("/BleedBox[0 0 100 100]/TrimBox[9 9 91 91]"), Vec::<String>::new());
+    assert_eq!(boxes("/TrimBox[0 0 100.004 100]"), Vec::<String>::new(), "within a hundredth of a point");
+    assert_eq!(boxes("/CropBox[0 0 100 100]/TrimBox[9 9 91 91]"), Vec::<String>::new());
+    assert_eq!(boxes("/CropBox[30 30 60 60]/TrimBox[9 9 91 91]"), ["the crop box cuts into the trim box"]);
+    assert_eq!(boxes("/CropBox[-10 -10 110 110]/TrimBox[9 9 91 91]"), ["the crop box extends past the media box"]);
+    // A box past the media on one side can still be cut by the CropBox on another.
+    assert_eq!(
+        boxes("/CropBox[10 0 100 100]/TrimBox[5 0 105 100]"),
+        ["the trim box extends past the media box", "the crop box cuts into the trim box"]
+    );
+    // A box wholly off the media is past it, and has nothing on it for the CropBox to cut.
+    assert_eq!(boxes("/CropBox[0 0 90 100]/TrimBox[110 10 120 90]"), ["the trim box extends past the media box"]);
+    // A box just past the media edge, within the hundredth of a point, is on it and can be cut.
+    assert_eq!(boxes("/CropBox[0 0 90 100]/TrimBox[100.002 10 100.008 90]"), ["the crop box cuts into the trim box"]);
+    // The hundredth of a point is in points: with /UserUnit 10 a user unit is ten of them.
+    assert_eq!(boxes("/UserUnit 10/TrimBox[0 0 100.0005 100]"), Vec::<String>::new());
+    assert_eq!(boxes("/UserUnit 10/TrimBox[0 0 100.005 100]"), ["the trim box extends past the media box"]);
+    assert_eq!(boxes("/TrimBox[0 0 300 400]"), ["the trim box extends past the media box"]);
+    assert_eq!(boxes("/BleedBox[0 0 300 400]/TrimBox[9 9 91 91]"), ["the bleed box extends past the media box"]);
+    assert_eq!(boxes("/BleedBox[10 10 90 90]/TrimBox[9 9 91 91]"), ["the trim box extends past the bleed box"]);
+    assert_eq!(boxes("/ArtBox[-5 0 50 50]"), ["the art box extends past the media box"]);
+}
+
+/// #3646: the nesting check counts a box as the trim check does. A box of five numbers is no
+/// box, so a page with one is told it needs a trim box and nothing about where that box lies.
+#[test]
+fn boxes_that_are_not_rectangles_are_not_nested() {
+    let issues = check_pdfx4(&tiny_pdf("/BleedBox[0 0 300 300 1]/TrimBox[0 0 300 300 1]", ""));
+    assert!(issues.iter().any(|i| i == "every page needs a trim box"), "{issues:?}");
+    assert!(!issues.iter().any(|i| i.contains("extends past") || i.contains("cuts into")), "{issues:?}");
 }
 
 /// A one-page PDF whose page dictionary (with `entries`) is in an object stream, found through a

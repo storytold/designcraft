@@ -36,13 +36,26 @@ pub struct Rules<'a> {
     rows: &'a [MojikumiAki],
     assumed_base: bool,
 }
+/// The built-in set `name` names (with or without IDML's `$ID/`).
+fn preset(name: &str) -> Option<Base> {
+    match name.trim_start_matches("$ID/") {
+        "SimpChineseDefault" | "TradChineseDefault" => Some(Base::Chinese),
+        "LineEndAllOneHalfEmEnum" | "kMojikumiDefaultName1" => Some(Base::LineEndHalfEm),
+        "LineEndAllOneEmEnum" | "kMojikumiDefaultName10" => Some(Base::LineEndOneEm),
+        _ => None,
+    }
+}
+
 impl<'a> Rules<'a> {
     pub fn resolve(styles: &'a Styles, name: &str) -> Result<Option<Self>, String> {
         if matches!(name, "" | "Nothing" | "None") {
             return Ok(None);
         }
         let key = name.strip_prefix("MojikumiTable/").unwrap_or(name);
-        let table = styles.mojikumi_tables.iter().find(|t| t.name == key);
+        // A built-in set's own name is that set, whatever the document's tables are called: a
+        // table that happens to share the name is reached by its `MojikumiTable/` reference.
+        let built_in = key == name && preset(name).is_some();
+        let table = styles.mojikumi_tables.iter().filter(|_| !built_in).find(|t| t.name == key);
         // A custom table whose base set is missing (IDML leaves `BasedOnMojikumiSet`
         // out when it cannot name the base) or is `Nothing` keeps its rows on the
         // half-em default set.
@@ -53,12 +66,7 @@ impl<'a> Rules<'a> {
             Some(t) => t.based_on.as_str(),
             None => key,
         };
-        let base_set = match base.trim_start_matches("$ID/") {
-            "SimpChineseDefault" | "TradChineseDefault" => Base::Chinese,
-            "LineEndAllOneHalfEmEnum" | "kMojikumiDefaultName1" => Base::LineEndHalfEm,
-            "LineEndAllOneEmEnum" | "kMojikumiDefaultName10" => Base::LineEndOneEm,
-            _ => return Err(format!("unknown base preset `{base}`")),
-        };
+        let Some(base_set) = preset(base) else { return Err(format!("unknown base preset `{base}`")) };
         let rows = table.map_or(&[][..], |t| t.overrides.as_slice());
         for r in rows {
             if !valid_class(r.target_class) || !valid_class(r.side_class) {
@@ -166,6 +174,15 @@ impl<'a> Rules<'a> {
                 discrete: false,
             };
         }
+        // Prefixed abbreviations (class 8: ￥ ＄ ...) are set solid against a following half-width
+        // digit, postfixed ones (class 9: ％ ℃ ...) against a preceding one: JLREQ Table 1 leaves
+        // the pairs cl-12 / cl-24 and cl-24 / cl-13 blank (solid), and 3.1.11 adds no spacing
+        // between them in line adjustment. The members are those of JLREQ Annex A.12, A.13 and A.24
+        // (the classes here are this crate's, not JLREQ's). An ideograph keeps its quarter em from a
+        // digit (cl-19 / cl-24 in Table 1). A custom table's row for the pair is applied first.
+        if (left == 8 && right == 25) || (left == 25 && right == 9) {
+            return Aki::default();
+        }
         let roman = |c| matches!(c, 18 | 25);
         let ideograph = |c| matches!(c, 3 | 7..=9 | 11 | 12 | 24 | 33);
         if (roman(left) && ideograph(right)) || (ideograph(left) && roman(right)) {
@@ -231,6 +248,13 @@ pub fn class(c: char) -> i16 {
         | 'ー' | '々' | 'ゝ' | 'ゞ' | 'ヽ' | 'ヾ' => 3,
         '\u{3040}'..='\u{309f}' => 11,
         '\u{30a0}'..='\u{30ff}' | '\u{31f0}'..='\u{31ff}' => 33,
+        // Characters JLREQ Annex A.19 lists as ideographic characters (cl-19), as full-width forms:
+        // they are set like ideographs, with no space against kana and a quarter em against digits and
+        // Roman letters. Only these are classified so far; the neighbouring arrows, operators,
+        // numerals, enclosed characters and shapes stay as they were until each is checked against
+        // the annex. Annex A.27 lists the same code points again as proportional forms (Western
+        // characters, cl-27): this classifies by code point and does not tell the two apart.
+        '§' | '†' | '※' | '○' | '★' | '①' | 'Ⅱ' => 12,
         '０'..='９' => 24,
         '0'..='9' => 25,
         '\u{2e80}'..='\u{a4cf}' | '\u{ac00}'..='\u{d7af}' | '\u{f900}'..='\u{faff}' | '\u{ff01}'..='\u{ff60}' | '\u{20000}'..='\u{323af}' => 12,
@@ -242,6 +266,66 @@ pub fn class(c: char) -> i16 {
 mod tests {
     use super::*;
     use crate::cjk::MojikumiTable;
+
+    #[test]
+    fn abbreviation_signs_are_set_solid_against_half_width_digits() {
+        let styles = Styles::default();
+        let rules = Rules::resolve(&styles, "LineEndAllOneHalfEmEnum").unwrap().unwrap();
+        let (digit, yen, percent, kanji) = (class('6'), class('￥'), class('％'), class('漢'));
+        assert_eq!((digit, yen, percent), (25, 8, 9));
+        assert_eq!(rules.pair(yen, digit).desired, 0.0, "￥96");
+        assert_eq!(rules.pair(digit, percent).desired, 0.0, "96％");
+        assert_eq!(rules.pair(class('＄'), digit).desired, 0.0, "＄96");
+        assert_eq!(rules.pair(digit, class('℃')).desired, 0.0, "96℃");
+        // An ideograph keeps its quarter em from a digit, on either side.
+        assert_eq!(rules.pair(kanji, digit).desired, 0.25);
+        assert_eq!(rules.pair(digit, kanji).desired, 0.25);
+        // Full-width digits are ideographs (class 24) and already solid against the signs.
+        let wide = class('９');
+        assert_eq!(wide, 24);
+        assert_eq!(rules.pair(yen, wide).desired, 0.0, "￥９");
+        assert_eq!(rules.pair(wide, percent).desired, 0.0, "９％");
+    }
+
+    #[test]
+    fn a_custom_table_overrides_the_solid_setting_of_abbreviation_signs() {
+        let mut styles = Styles::default();
+        styles.mojikumi_tables.push(MojikumiTable {
+            name: "Yen".into(),
+            based_on: "SimpChineseDefault".into(),
+            overrides: vec![MojikumiAki {
+                target_class: 25,
+                side_class: 8,
+                after: false,
+                minimum: 0.0,
+                desired: 0.125,
+                maximum: 0.25,
+                priority: 2,
+                does_not_float: false,
+            }],
+        });
+        let rule = Rules::resolve(&styles, "MojikumiTable/Yen").unwrap().unwrap();
+        assert_eq!(rule.pair(8, 25).desired, 0.125, "the table's row wins over the built-in rule");
+        // A pair the table does not mention keeps the built-in rule.
+        assert_eq!(rule.pair(25, 9).desired, 0.0);
+    }
+
+    #[test]
+    fn symbols_listed_as_ideographic_characters_are_class_12() {
+        let styles = Styles::default();
+        let rules = Rules::resolve(&styles, "LineEndAllOneHalfEmEnum").unwrap().unwrap();
+        let digit = class('6');
+        for c in ['※', '○', '★', '①', 'Ⅱ', '§', '†'] {
+            assert_eq!(class(c), 12, "{c}");
+            assert_eq!(rules.pair(class(c), class('こ')).desired, 0.0, "{c}こ");
+            assert_eq!(rules.pair(class(c), digit).desired, 0.25, "{c}6");
+        }
+        // The neighbours not classified yet: the minus sign (a Western character in the annex),
+        // arrows, operators, enclosed characters and shapes.
+        for c in ['\u{2212}', '→', '\u{2211}', '\u{2260}', '\u{2191}', '\u{2461}', '\u{25a1}', '\u{2663}', '¶', '‖', '‡'] {
+            assert_ne!(class(c), 12, "{c:?}");
+        }
+    }
 
     #[test]
     fn overrides_are_directional_and_unknown_tables_are_not_silently_applied() {
@@ -323,6 +407,20 @@ mod tests {
         assert_eq!(one.pair(22, class('（')).desired, 0.0);
         assert_eq!(one.pair(class('。'), class('一')).desired, half.pair(class('。'), class('一')).desired);
         assert!(Rules::resolve(&styles, "$ID/kMojikumiDefaultName10").unwrap().is_some());
+    }
+
+    /// A document table named as a built-in set does not take the built-in set's place: the bare name is the built-in set, and
+    /// the table is reached by its `MojikumiTable/` reference.
+    #[test]
+    fn a_built_in_sets_name_is_that_set_beside_a_document_table_of_the_same_name() {
+        let mut styles = Styles::default();
+        let table = crate::cjk::MojikumiTable { name: "LineEndAllOneEmEnum".into(), based_on: "SimpChineseDefault".into(), ..Default::default() };
+        styles.mojikumi_tables.push(table);
+        // The Chinese base keeps an opening bracket's blank at the line start; the line-end sets do not.
+        let at_line_start = |name: &str| Rules::resolve(&styles, name).unwrap().unwrap().pair(22, class('（')).desired;
+        let built_in = Rules::resolve(&Styles::default(), "LineEndAllOneEmEnum").unwrap().unwrap().pair(22, class('（')).desired;
+        assert_eq!(at_line_start("LineEndAllOneEmEnum"), built_in, "the bare name is the built-in set");
+        assert_ne!(at_line_start("MojikumiTable/LineEndAllOneEmEnum"), built_in, "the table keeps its own base");
     }
 
     #[test]

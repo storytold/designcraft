@@ -117,6 +117,64 @@ mod application_inheritance_tests {
     }
 
     #[test]
+    fn a_character_style_applied_at_a_caret_styles_the_next_typing() {
+        let (mut s, story) = setup("ab");
+        s.execute("style.character.create", &json!({"name": "Emphasis", "chars": {"underline": true}})).unwrap();
+        select(&mut s, &story, 1, 1);
+        s.execute("style.character.apply", &json!({"name": "Emphasis"})).unwrap();
+        assert_eq!(attrs(&mut s)["characterStyle"], "Emphasis");
+        s.execute("text.insert", &json!({"text": "x"})).unwrap();
+        select(&mut s, &story, 1, 2);
+        assert_eq!(attrs(&mut s)["characterStyle"], "Emphasis", "the typed text takes the style");
+        select(&mut s, &story, 0, 1);
+        assert_ne!(attrs(&mut s)["characterStyle"], "Emphasis", "the text before the caret keeps its own");
+
+        // The pending style follows a rename, and a deleted one is dropped: typing never names a missing style.
+        s.execute("style.character.create", &json!({"name": "Strong"})).unwrap();
+        select(&mut s, &story, 3, 3);
+        s.execute("style.character.apply", &json!({"name": "Strong"})).unwrap();
+        s.execute("style.character.edit", &json!({"name": "Strong", "rename": "Bold Lead"})).unwrap();
+        assert_eq!(attrs(&mut s)["characterStyle"], "Bold Lead");
+        s.execute("style.character.delete", &json!({"name": "Bold Lead"})).unwrap();
+        s.execute("text.insert", &json!({"text": "y"})).unwrap();
+        select(&mut s, &story, 3, 4);
+        let typed = attrs(&mut s)["characterStyle"].clone();
+        assert!(typed != "Bold Lead" && typed != "Strong", "{typed}");
+
+        // A deleted style stays dropped when its name is created again before typing.
+        s.execute("style.character.create", &json!({"name": "Again"})).unwrap();
+        select(&mut s, &story, 4, 4);
+        s.execute("style.character.apply", &json!({"name": "Again"})).unwrap();
+        s.execute("style.character.delete", &json!({"name": "Again"})).unwrap();
+        s.execute("style.character.create", &json!({"name": "Again"})).unwrap();
+        s.execute("text.insert", &json!({"text": "z"})).unwrap();
+        select(&mut s, &story, 4, 5);
+        assert_ne!(attrs(&mut s)["characterStyle"], "Again");
+
+        // clearOverrides at a caret also drops the overrides typing would copy from the surrounding run.
+        s.execute("style.character.create", &json!({"name": "Big", "chars": {"size": 40}})).unwrap();
+        select(&mut s, &story, 0, 5);
+        s.execute("type.char", &json!({"size": 18})).unwrap();
+        select(&mut s, &story, 2, 2);
+        assert_eq!(attrs(&mut s)["chars"]["size"], 18.0);
+        s.execute("style.character.apply", &json!({"name": "Big", "clearOverrides": true})).unwrap();
+        assert_eq!(attrs(&mut s)["chars"]["size"], 40.0);
+        s.execute("text.insert", &json!({"text": "w"})).unwrap();
+        select(&mut s, &story, 2, 3);
+        assert_eq!(attrs(&mut s)["chars"]["size"], 40.0);
+
+        // A later explicit choice wins over the style's clear, in an empty story too.
+        let (mut s, story) = setup("");
+        s.execute("style.character.create", &json!({"name": "Big", "chars": {"size": 40}})).unwrap();
+        select(&mut s, &story, 0, 0);
+        s.execute("style.character.apply", &json!({"name": "Big", "clearOverrides": true})).unwrap();
+        s.execute("type.char", &json!({"size": 18})).unwrap();
+        s.execute("text.insert", &json!({"text": "x"})).unwrap();
+        select(&mut s, &story, 0, 1);
+        assert_eq!(attrs(&mut s)["chars"]["size"], 18.0);
+    }
+
+    #[test]
     fn paragraph_capture_source_follows_later_style_edits_and_undo() {
         let (mut s, story) = setup("First\nSecond");
         select(&mut s, &story, 0, 5);
@@ -195,6 +253,56 @@ mod application_inheritance_tests {
         assert_ne!(attrs(&mut s)["chars"]["size"], 18.0);
         select(&mut s, &story, 6, 12);
         assert_eq!(attrs(&mut s)["chars"]["size"], 18.0);
+    }
+
+    #[test]
+    fn clearing_character_style_overrides_applies_the_style_and_keeps_other_text() {
+        let (mut s, story) = setup("First Second");
+        s.execute("style.paragraph.create", &json!({"name": "Body", "para": {"spaceAfter": 6}, "chars": {"size": 10}})).unwrap();
+        s.execute("style.character.create", &json!({"name": "Italic", "chars": {"fontStyle": "Italic"}})).unwrap();
+        select(&mut s, &story, 0, 12);
+        s.execute("style.paragraph.apply", &json!({"name": "Body"})).unwrap();
+        s.execute("type.para", &json!({"spaceAfter": 14})).unwrap();
+        s.execute("type.char", &json!({"fontStyle": "Regular", "size": 18})).unwrap();
+
+        // Without clearOverrides, local overrides stay and mask the character style.
+        select(&mut s, &story, 0, 5);
+        s.execute("style.character.apply", &json!({"name": "Italic"})).unwrap();
+        let kept = attrs(&mut s);
+        assert_eq!(kept["characterStyle"], "Italic");
+        assert_eq!(kept["chars"]["fontStyle"], "Regular");
+        assert_eq!(kept["chars"]["size"], 18.0);
+        assert_eq!(kept["characterStyleOverrides"], 1);
+
+        // With clearOverrides, local character overrides go while paragraph overrides and other text stay.
+        let before_clear = s.doc().unwrap().doc.clone();
+        let undo_len = s.doc().unwrap().history.undo.len();
+        s.execute("style.character.apply", &json!({"name": "Italic", "clearOverrides": true})).unwrap();
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo_len + 1);
+        let cleared = attrs(&mut s);
+        assert_eq!(cleared["characterStyle"], "Italic");
+        assert_eq!(cleared["chars"]["fontStyle"], "Italic");
+        assert_eq!(cleared["chars"]["size"], 10.0);
+        assert_eq!(cleared["characterStyleOverrides"], 0);
+        assert_eq!(cleared["charOverrides"], 0);
+        assert_eq!(cleared["para"]["spaceAfter"], 14.0);
+
+        select(&mut s, &story, 6, 12);
+        let untouched = attrs(&mut s);
+        assert_eq!(untouched["chars"]["fontStyle"], "Regular");
+        assert_eq!(untouched["chars"]["size"], 18.0);
+
+        // Applying [None] with clearOverrides clears local character overrides back to the paragraph.
+        s.execute("style.character.apply", &json!({"name": designcraft_doc::NO_CHAR_STYLE, "clearOverrides": true})).unwrap();
+        let none = attrs(&mut s);
+        assert_eq!(none["characterStyle"], designcraft_doc::NO_CHAR_STYLE);
+        assert_eq!(none["chars"]["size"], 10.0);
+        assert_eq!(none["charOverrides"], 0);
+
+        // Undo restores the pre-clear state cleanly.
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc, before_clear);
     }
 }
 
@@ -390,24 +498,39 @@ pub(super) fn apply_para(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn apply_char(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("style.character.apply", "missing name"))?.to_string();
+    let clear = p.get("clearOverrides").and_then(Value::as_bool).unwrap_or(false);
     if s.doc()?.doc.styles.char_style(&name).is_none() {
         return Err(bad("style.character.apply", format!("no character style `{name}`")));
+    }
+    // A caret: the style is for what is typed there next.
+    if crate::cmd::text::set_typing_char_style(s, &name, clear)? {
+        return ok();
     }
     let targets = crate::cmd::text::format_targets_pub(s);
     s.edit(|d, _| {
         let styles = d.styles.clone();
         for t in &targets {
             if let Some(st) = d.text_story_mut(t.story, t.cell) {
-                apply_char_style(st, &styles, &name, &t.range);
+                apply_char_style(st, &styles, &name, &t.range, clear);
             }
         }
         ok()
     })
 }
 
-/// Character style `name` applied to `r` in `st`: the text's overrides that the style (over its
-/// paragraph) now gives go.
-pub(crate) fn apply_char_style(st: &mut designcraft_doc::Story, styles: &Styles, name: &str, r: &std::ops::Range<usize>) {
+/// Character style `name` applied to `r` in `st`: `clear` drops local character overrides instead
+/// of keeping those that differ from the style (over its paragraph).
+pub(crate) fn apply_char_style(st: &mut designcraft_doc::Story, styles: &Styles, name: &str, r: &std::ops::Range<usize>, clear: bool) {
+    if clear {
+        let range = r.start.min(st.len())..r.end.min(st.len());
+        if !range.is_empty() {
+            st.format_chars(range, |f| {
+                f.style = name.to_string();
+                f.over = CharAttrs::default();
+            });
+        }
+        return;
+    }
     for (pi, range) in st.paras_touching(r.clone()) {
         let range = range.start.max(r.start)..range.end.saturating_add(1).min(st.len()).min(r.end);
         if range.is_empty() {
@@ -490,6 +613,7 @@ pub(super) fn create_para(s: &mut Session, p: &Value) -> Result<Value> {
     let base = str_param(p, "name").unwrap_or("Paragraph Style 1").to_string();
     let based_on = style_name_param("style.paragraph.create", p, "basedOn")?;
     let next = style_name_param("style.paragraph.create", p, "nextStyle")?;
+    let shortcut = super::shortcut::param("style.paragraph.create", p)?.unwrap_or_default();
     let mut para: ParaAttrs =
         attrs("style.paragraph.create", "para", p, |a: &mut ParaAttrs, k, v| a.set_json_over(k, v, &designcraft_doc::ParaProps::default()))?;
     continue_numbering(p.get("para"), &mut para);
@@ -531,7 +655,8 @@ pub(super) fn create_para(s: &mut Session, p: &Value) -> Result<Value> {
         {
             return Err(bad("style.paragraph.create", format!("no style `{n}`")));
         }
-        d.styles_mut().paragraph.push(ParagraphStyle { name: name.clone(), based_on, next_style: next, para, chars, shortcut: String::new() });
+        super::shortcut::check_free("style.paragraph.create", &d.styles, &shortcut, (true, &name))?;
+        d.styles_mut().paragraph.push(ParagraphStyle { name: name.clone(), based_on, next_style: next, para, chars, shortcut });
         // Minimum ≤ Desired ≤ Maximum holds over what the style resolves to.
         let (resolved, _) = d.styles.resolve_para_style(&name);
         crate::cmd::text::validate_justification_order(&resolved, rows, "style.paragraph.create")?;
@@ -600,6 +725,7 @@ pub(super) fn edit_para(s: &mut Session, p: &Value) -> Result<Value> {
     let based = p.get("basedOn").cloned();
     let next = p.get("nextStyle").cloned();
     let reset = p.get("resetToBase").and_then(Value::as_bool).unwrap_or(false);
+    let shortcut = super::shortcut::param("style.paragraph.edit", p)?;
     for (key, v) in [("basedOn", &based), ("nextStyle", &next)] {
         if v.as_ref().is_some_and(|v| !v.is_string() && !v.is_null()) {
             return Err(bad("style.paragraph.edit", format!("`{key}` must be a style name or null")));
@@ -618,6 +744,9 @@ pub(super) fn edit_para(s: &mut Session, p: &Value) -> Result<Value> {
             && d.styles.para(n).is_none()
         {
             return Err(bad("style.paragraph.edit", format!("no style `{n}`")));
+        }
+        if let Some(sc) = &shortcut {
+            super::shortcut::check_free("style.paragraph.edit", &d.styles, sc, (true, &name))?;
         }
         // Reset To Base: what the style set of its own goes before the edits apply.
         if reset {
@@ -661,6 +790,9 @@ pub(super) fn edit_para(s: &mut Session, p: &Value) -> Result<Value> {
             Some(Value::String(n)) => st.next_style = Some(n),
             Some(Value::Null) => st.next_style = None,
             _ => {}
+        }
+        if let Some(sc) = shortcut {
+            st.shortcut = sc;
         }
         if let Some(n) = rename.clone() {
             // Every use: other styles, stories, table cells, footnotes, object styles, running headers.
@@ -730,9 +862,9 @@ fn redirect_style_refs(d: &mut designcraft_doc::Document, para: bool, from: &str
         rename(&mut st.default_paragraph);
         let (fo, eo) = (&mut d.footnote_options, &mut d.endnote_options);
         [&mut fo.para_style, &mut eo.para_style, &mut eo.heading_style].into_iter().for_each(rename);
-        d.toc.iter_mut().flat_map(|t| t.entries.iter_mut().map(|e| &mut e.style)).for_each(rename);
-        for t in d.toc.iter_mut() {
-            let formats = t.entries.iter_mut().map(|e| &mut e.entry_style).chain([&mut t.title_style]);
+        for (entries, title_style) in toc_settings(&mut d.tocs, &mut d.toc_styles) {
+            entries.iter_mut().map(|e| &mut e.style).for_each(rename);
+            let formats = entries.iter_mut().map(|e| &mut e.entry_style).chain([title_style]);
             for r in formats.filter(|r| r.as_deref() == Some(from)) {
                 *r = Some(to.to_string());
             }
@@ -753,9 +885,9 @@ fn redirect_style_refs(d: &mut designcraft_doc::Document, para: bool, from: &str
         rename(&mut st.default_character);
         rename(&mut d.footnote_options.ref_char_style);
     }
-    // The table of contents' character styles ([None] is stored as no style).
-    if !para && let Some(toc) = d.toc.as_mut() {
-        for e in &mut toc.entries {
+    // The tables of contents' and TOC styles' character styles ([None] is stored as no style).
+    if !para {
+        for e in toc_settings(&mut d.tocs, &mut d.toc_styles).flat_map(|(entries, _)| entries.iter_mut()) {
             for n in [&mut e.page_number_style, &mut e.separator_style] {
                 if n.as_deref() == Some(from) {
                     *n = Some(to.to_string()).filter(|t| t != designcraft_doc::NO_CHAR_STYLE);
@@ -782,6 +914,16 @@ fn redirect_style_refs(d: &mut designcraft_doc::Document, para: bool, from: &str
         });
     }
     rename_running_headers(d, para, from, to);
+}
+
+/// The entries and title style of every table of contents and saved TOC style, which name
+/// paragraph and character styles.
+fn toc_settings<'a>(
+    tocs: &'a mut [designcraft_doc::Toc],
+    styles: &'a mut [designcraft_doc::TocStyle],
+) -> impl Iterator<Item = (&'a mut Vec<designcraft_doc::TocEntry>, &'a mut Option<String>)> {
+    let tocs = tocs.iter_mut().map(|t| (&mut t.entries, &mut t.title_style));
+    tocs.chain(styles.iter_mut().map(|t| (&mut t.entries, &mut t.title_style)))
 }
 
 /// Point the Running Header variables that pick up paragraph (`para`) or character style `from`
@@ -821,7 +963,7 @@ pub(super) fn group_styles(s: &mut Session, p: &Value) -> Result<Value> {
     let names: Vec<String> =
         p.get("names").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
     let group = str_param(p, "group").unwrap_or("").trim_matches('/').to_string();
-    s.edit(|d, _| {
+    let result = s.edit(|d, _| {
         let mut renamed = serde_json::Map::new();
         for n in &names {
             if n.starts_with('[') {
@@ -843,7 +985,16 @@ pub(super) fn group_styles(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         Ok(json!({"renamed": renamed}))
-    })
+    })?;
+    // A character style chosen at the caret follows its rename.
+    if !para && let Some(renamed) = result["renamed"].as_object() {
+        for (from, to) in renamed {
+            if let Some(to) = to.as_str() {
+                crate::cmd::text::rename_typing_char_style(s, from, to);
+            }
+        }
+    }
+    Ok(result)
 }
 
 pub(super) fn delete_para(s: &mut Session, p: &Value) -> Result<Value> {
@@ -867,7 +1018,7 @@ fn delete_style(s: &mut Session, p: &Value, para: bool) -> Result<Value> {
     if repl == name {
         return Err(bad(id, "`replaceWith` can't be the deleted style"));
     }
-    s.edit(|d, _| {
+    let deleted = s.edit(|d, _| {
         let st = &d.styles;
         let exists = |n: &str| if para { st.para(n).is_some() } else { n == designcraft_doc::NO_CHAR_STYLE || st.char_style(n).is_some() };
         if !exists(&name) {
@@ -906,7 +1057,16 @@ fn delete_style(s: &mut Session, p: &Value, para: bool) -> Result<Value> {
         // Every other use: styles, stories, table cells, nested and GREP styles, notes, defaults, list labels, running headers.
         redirect_style_refs(d, para, &name, &repl);
         ok()
-    })
+    })?;
+    if !para {
+        // A style chosen at the caret moves to the replacement, as every stored use does; [None] leaves the caret without one.
+        if repl == designcraft_doc::NO_CHAR_STYLE {
+            crate::cmd::text::drop_typing_char_style(s, &name);
+        } else {
+            crate::cmd::text::rename_typing_char_style(s, &name, &repl);
+        }
+    }
+    Ok(deleted)
 }
 
 pub(super) fn create_char(s: &mut Session, p: &Value) -> Result<Value> {
@@ -933,6 +1093,7 @@ pub(super) fn create_char(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Based on [None] is based on nothing.
     let based_on = style_name_param("style.character.create", p, "basedOn")?.filter(|b| b != designcraft_doc::NO_CHAR_STYLE);
+    let shortcut = super::shortcut::param("style.character.create", p)?.unwrap_or_default();
     s.edit(|d, _| {
         if let Some(b) = &based_on
             && d.styles.char_style(b).is_none()
@@ -940,7 +1101,8 @@ pub(super) fn create_char(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad("style.character.create", format!("no character style `{b}`")));
         }
         let name = Styles::unique_name(|n| d.styles.char_style(n).is_some(), &base);
-        d.styles_mut().character.push(CharacterStyle { name: name.clone(), based_on, chars, shortcut: String::new() });
+        super::shortcut::check_free("style.character.create", &d.styles, &shortcut, (false, &name))?;
+        d.styles_mut().character.push(CharacterStyle { name: name.clone(), based_on, chars, shortcut });
         Ok(json!({"name": name}))
     })
 }
@@ -968,6 +1130,7 @@ pub(super) fn edit_char(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(b)) => Some(Some(b.clone())),
         Some(_) => return Err(bad("style.character.edit", "`basedOn` is a style name or null")),
     };
+    let shortcut = super::shortcut::param("style.character.edit", p)?;
     s.edit(|d, _| {
         if let Some(Some(b)) = &based {
             if d.styles.char_style(b).is_none() {
@@ -985,8 +1148,14 @@ pub(super) fn edit_char(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad("style.character.edit", format!("a character style named `{n}` already exists")));
             }
         }
+        if let Some(sc) = &shortcut {
+            super::shortcut::check_free("style.character.edit", &d.styles, sc, (false, &name))?;
+        }
         let st = d.styles_mut().char_style_mut(&name).ok_or_else(|| bad("style.character.edit", format!("no character style `{name}`")))?;
         st.chars.merge(&chars);
+        if let Some(sc) = shortcut {
+            st.shortcut = sc;
+        }
         for k in &unset {
             st.chars.set_json(k, &Value::Null).map_err(|e| bad("style.character.edit", e))?;
         }
@@ -998,7 +1167,12 @@ pub(super) fn edit_char(s: &mut Session, p: &Value) -> Result<Value> {
             rename_style(d, false, &name, n);
         }
         ok()
-    })
+    })?;
+    // A style chosen at the caret follows the rename too.
+    if let Some(n) = &rename {
+        crate::cmd::text::rename_typing_char_style(s, &name, n);
+    }
+    ok()
 }
 
 /// #777: the params descriptions name the attributes, and a wrong one is the command's error.
@@ -1352,14 +1526,27 @@ mod delete_tests {
             d.settings.epub_split = designcraft_doc::EpubSplit::Style("Table Body".into());
             let kind = VarKind::RunningHeader { style: "Table Body".into(), use_: Default::default(), character: false };
             d.text_variables.push(TextVariable::new("Section", kind));
-            d.toc = Some(Toc {
+            d.tocs = vec![Toc {
+                scope: Default::default(),
+                idml_include_book_documents: None,
                 story,
+                style: None,
                 title: "Contents".into(),
                 entries: vec![TocEntry { entry_style: Some("Table Body".into()), ..TocEntry::new("Table Body", 1) }],
                 page_numbers: false,
                 title_style: Some("Table Body".into()),
                 create_bookmarks: false,
-            });
+            }];
+            d.toc_styles = vec![designcraft_doc::TocStyle {
+                name: "Saved".into(),
+                title: "Contents".into(),
+                title_style: Some("Table Body".into()),
+                entries: vec![TocEntry { entry_style: Some("Table Body".into()), ..TocEntry::new("Table Body", 1) }],
+                page_numbers: true,
+                create_bookmarks: false,
+                scope: Default::default(),
+                idml_include_book_documents: None,
+            }];
             Ok(())
         })
         .unwrap();
@@ -1373,6 +1560,12 @@ mod delete_tests {
         assert_eq!(d.endnote_options.heading_style, "Body");
         assert_eq!(d.settings.epub_split, designcraft_doc::EpubSplit::Style("Body".into()), "EPUB Split Document follows the replacement");
         assert_eq!(header(&s, "Section"), ("Body".into(), false));
+        let saved = &d.toc_styles[0];
+        assert_eq!(
+            (saved.entries[0].style.as_str(), saved.entries[0].entry_style.as_deref(), saved.title_style.as_deref()),
+            ("Body", Some("Body"), Some("Body")),
+            "saved TOC styles follow the replacement"
+        );
         let after = s.execute("preflight.run", &json!({})).unwrap();
         assert!(!after.to_string().contains("Table Body"), "{after}");
     }

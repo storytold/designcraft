@@ -1,9 +1,10 @@
-use super::flatten::{flatten, rasterize_effects, rasterize_layered, shadow_masks, transparent};
+use super::flatten::{flatten, rasterize_effects, rasterize_layered, shadow_masks, transparent, undecodable_in_effects};
 use super::formats::write_file;
 use super::{EngineError, Marks, PdfOptions, Result, Session, Standard, Value, bad, json, str_param};
+use designcraft_pdf::{CompressionSettings, ImageCodec, ImageCompression, MonoCompression, OutputSettings};
 
 /// The `pages` parameter: a range string ("1-3,5"), a list or a number of 1-based positions.
-pub(super) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Option<Vec<usize>>> {
+pub(crate) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Option<Vec<usize>>> {
     Ok(match p.get("pages") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => Some(designcraft_pdf::parse_page_range(s, page_count).map_err(|e| bad(id, e.to_string()))?),
@@ -36,10 +37,109 @@ pub(super) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Opti
     })
 }
 
-pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
-    const ID: &str = "file.exportPdf";
+/// `v` without its null members, at any depth: a null setting is one left out.
+fn without_nulls(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => Value::Object(m.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), without_nulls(v))).collect()),
+        v => v.clone(),
+    }
+}
 
-    let pages = pages_param(ID, p, page_count)?;
+/// `v` (at `path`) deserialized as craft-pdf settings type `T`; an unknown key, an unknown choice
+/// id or a value of the wrong type is an error naming its key.
+fn settings_object<T: Default + serde::Serialize + serde::de::DeserializeOwned>(id: &str, path: &str, v: &Value) -> Result<T> {
+    let Value::Object(m) = v else { return Err(bad(id, format!("`{path}` must be an object"))) };
+    let known = match serde_json::to_value(T::default()) {
+        Ok(Value::Object(known)) => known,
+        _ => serde_json::Map::new(),
+    };
+    for (k, v) in m {
+        if !known.contains_key(k) {
+            let keys: Vec<&str> = known.keys().map(String::as_str).collect();
+            return Err(bad(id, format!("unknown `{path}.{k}` (one of {})", keys.join(", "))));
+        }
+        if let Err(e) = serde_json::from_value::<T>(json!({ k: v })) {
+            return Err(bad(id, format!("bad `{path}.{k}`: {e}")));
+        }
+    }
+    serde_json::from_value(v.clone()).map_err(|e| bad(id, format!("bad `{path}`: {e}")))
+}
+
+/// The `compression` parameter (Compression), craft-pdf's settings model. A class that gives
+/// `ppi` but no `abovePpi` downsamples above 1.5 × `ppi`. With the legacy `compressImages`, a
+/// colour or grey class whose codec is `auto` and which names a quality is JPEG at it (one that
+/// names none is JPEG quality 90; see `PdfOptions::compress_images`).
+fn compression_param(id: &str, p: &Value, legacy_jpeg: bool) -> Result<CompressionSettings> {
+    let v = match p.get("compression") {
+        None | Some(Value::Null) => return Ok(CompressionSettings::default()),
+        Some(v @ Value::Object(_)) => without_nulls(v),
+        Some(v) => return Err(bad(id, format!("bad `compression`: {v} (an object with color, gray and mono classes)"))),
+    };
+    for (class, c) in v.as_object().into_iter().flatten() {
+        let path = format!("compression.{class}");
+        match class.as_str() {
+            "color" | "gray" => settings_object::<ImageCompression>(id, &path, c).map(drop)?,
+            "mono" => settings_object::<MonoCompression>(id, &path, c).map(drop)?,
+            _ => {}
+        }
+    }
+    let mut settings: CompressionSettings = settings_object(id, "compression", &v)?;
+    designcraft_pdf::check_compression(&settings).map_err(|e| bad(id, e.to_string()))?;
+    designcraft_pdf::check_compression_values(&settings).map_err(|e| bad(id, e.to_string()))?;
+    let given = |class: &str, key: &str| v.get(class).and_then(|c| c.get(key)).is_some();
+    let derived_above = |class: &str, ppi: f64| (given(class, "ppi") && !given(class, "abovePpi")).then_some(ppi * 1.5);
+    for (class, c) in [("color", &mut settings.color), ("gray", &mut settings.gray)] {
+        if let Some(above) = derived_above(class, c.ppi) {
+            c.above_ppi = above;
+        }
+        if legacy_jpeg && c.compression == ImageCodec::Auto && given(class, "quality") {
+            c.compression = ImageCodec::Jpeg;
+        }
+    }
+    if let Some(above) = derived_above("mono", settings.mono.ppi) {
+        settings.mono.above_ppi = above;
+    }
+    Ok(settings)
+}
+
+/// The `output` parameter (Output), craft-pdf's settings model: `conversion` and `destination`;
+/// the other keys are refused unless left at their defaults (see `designcraft_pdf::check_output`).
+/// The destination is a CMYK profile the colour settings already know (built in, or loaded with
+/// `color.loadProfile`), or sRGB, which writes every colour as RGB and no CMYK profile (placed
+/// PDF and SVG content keeps its own colours, and any CMYK profile they need): reading the
+/// options loads nothing.
+fn output_param(id: &str, p: &Value) -> Result<OutputSettings> {
+    let v = match p.get("output") {
+        None | Some(Value::Null) => return Ok(OutputSettings::default()),
+        Some(v @ Value::Object(_)) => without_nulls(v),
+        Some(v) => return Err(bad(id, format!("bad `output`: {v} (an object with conversion and destination)"))),
+    };
+    let mut output: OutputSettings = settings_object(id, "output", &v)?;
+    designcraft_pdf::check_output(&output).map_err(|e| bad(id, e.to_string()))?;
+    let destination = output.destination.trim();
+    if !destination.is_empty() && destination != designcraft_pdf::DOCUMENT_CMYK && destination != designcraft_color::cms::SRGB {
+        let known =
+            designcraft_color::cms::profiles().into_iter().any(|i| i.kind == designcraft_color::cms::ProfileKind::Cmyk && i.name == destination);
+        if !known {
+            return Err(bad(
+                id,
+                format!(
+                    "`output.destination` `{destination}` is not sRGB or a CMYK profile the colour settings know (load it with color.loadProfile first)"
+                ),
+            ));
+        }
+    }
+    output.destination = destination.to_string();
+    Ok(output)
+}
+
+pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
+    options_for("file.exportPdf", p, page_count)
+}
+
+/// [`options`], naming command `id` in what it refuses.
+pub(crate) fn options_for(id: &str, p: &Value, page_count: usize) -> Result<PdfOptions> {
+    let pages = pages_param(id, p, page_count)?;
     let spreads = p.get("spreads").and_then(Value::as_bool).unwrap_or(false);
     let bleed = p.get("bleed").and_then(Value::as_bool).unwrap_or(false);
     let marks = match p.get("marks") {
@@ -57,20 +157,25 @@ pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
         _ => Marks::NONE,
     };
     let standard = match str_param(p, "standard") {
-        Some(s) => Standard::parse(s).ok_or_else(|| bad(ID, format!("unknown standard `{s}` (none, x4, x1a, a2b)")))?,
+        Some(s) => Standard::parse(s).ok_or_else(|| bad(id, format!("unknown standard `{s}` (none, x4, x1a, a2b)")))?,
         None => Standard::None,
     };
     let created = match p.get("created") {
         None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_i64().ok_or_else(|| bad(ID, "`created`: Unix seconds, an integer"))?),
+        Some(v) => Some(v.as_i64().ok_or_else(|| bad(id, "`created`: Unix seconds, an integer"))?),
     };
+    let compress_images = p.get("compressImages").and_then(Value::as_bool).unwrap_or(false);
+    let compression = compression_param(id, p, compress_images)?;
     Ok(PdfOptions {
         pages,
         spreads,
         bleed,
         marks,
         standard,
-        compress_images: p.get("compressImages").and_then(Value::as_bool).unwrap_or(false),
+        compress_images,
+        compress: compression.compress_text,
+        compression,
+        output: output_param(id, p)?,
         title: str_param(p, "title").map(str::to_string),
         author: str_param(p, "author").map(str::to_string),
         tagged: p.get("tagged").and_then(Value::as_bool).unwrap_or(false),
@@ -80,18 +185,9 @@ pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
     })
 }
 
-/// Object number of the first page of a PDF (its page tree's first kid).
-fn first_page_ref(pdf: &[u8]) -> Option<usize> {
-    let s = String::from_utf8_lossy(pdf);
-    let i = s.find("/Kids[")? + 6;
-    s[i..].split_whitespace().next()?.parse().ok()
-}
-
 /// Every page sharing a spread with one of `pages` (0-based), for an export that puts whole
 /// spreads on a sheet. The pages come back in document order.
-fn with_their_spreads(s: &Session, pages: &[usize]) -> Vec<usize> {
-    let Some(st) = s.active() else { return pages.to_vec() };
-    let d = &st.doc;
+pub(crate) fn with_their_spreads(d: &designcraft_doc::Document, pages: &[usize]) -> Vec<usize> {
     let spreads: std::collections::BTreeSet<usize> = pages.iter().filter_map(|p| d.page_loc(*p)).map(|(si, _)| si).collect();
     if spreads.is_empty() {
         return pages.to_vec();
@@ -99,15 +195,31 @@ fn with_their_spreads(s: &Session, pages: &[usize]) -> Vec<usize> {
     (0..d.page_count()).filter(|p| d.page_loc(*p).is_some_and(|(si, _)| spreads.contains(&si))).collect()
 }
 
+/// What the pages exported with options `p` lose or draw wrongly, as warnings: the text they have
+/// no room for (#1465) and the characters drawn as the font's missing-glyph box (#3339).
+///
+/// Text the pages have no room for is not in the file: say so, as preflight does. A spread export puts the whole spread on the sheet, so choosing page 2
+/// exports page 3 as well and page 3's overset is as absent from the file as page 2's would be.
+/// The selection is widened to the spreads it touches before the warnings are collected (noted
+/// in review).
+pub(crate) fn content_warnings(d: &designcraft_doc::Document, cache: &designcraft_compose::Cache, p: &Value) -> Result<Vec<String>> {
+    let pages = warned_pages(d, p)?;
+    let mut out = crate::cmd::preflight::overset_warnings_in(d, cache, pages.as_deref());
+    // Characters drawn as the font's missing-glyph box are in the file as boxes (#3339).
+    out.extend(crate::cmd::preflight::missing_glyph_warnings_in(d, cache, pages.as_deref()));
+    Ok(out)
+}
+
+/// The pages (0-based) whose problems an export with options `p` warns about, `None` for all:
+/// the selection widened to the spreads it touches when the export puts whole spreads on a sheet.
+fn warned_pages(d: &designcraft_doc::Document, p: &Value) -> Result<Option<Vec<usize>>> {
+    let opts = options(p, d.page_count())?;
+    Ok(opts.pages.as_deref().map(|pages| if opts.spreads { with_their_spreads(d, pages) } else { pages.to_vec() }))
+}
+
 pub(super) fn export_pdf(s: &mut Session, p: &Value) -> Result<Value> {
     let mut r = pdf_export(s, p)?;
-    // Text the pages have no room for is not in the file: say so, as preflight does (#1465).
-    // A spread export puts the whole spread on the sheet, so choosing page 2 exports page 3 as
-    // well and page 3's overset is as absent from the file as page 2's would be. The selection
-    // is widened to the spreads it touches before the warnings are collected (noted in review).
-    let opts = options(p, s.doc()?.doc.page_count())?;
-    let warn_pages = opts.pages.as_deref().map(|pages| if opts.spreads { with_their_spreads(s, pages) } else { pages.to_vec() });
-    r.warnings.extend(crate::cmd::preflight::overset_warnings(s, warn_pages.as_deref()));
+    r.warnings.extend(content_warnings(&s.doc()?.doc, &s.cache, p)?);
     match str_param(p, "path") {
         Some(path) => {
             write_file(path, &r.bytes)?;
@@ -121,13 +233,100 @@ pub(super) fn export_pdf(s: &mut Session, p: &Value) -> Result<Value> {
 pub(crate) fn flatten_ppi(id: &str, p: &Value) -> Result<Option<f64>> {
     Ok(match p.get("flatten") {
         None | Some(Value::Null) | Some(Value::Bool(false)) => None,
-        Some(Value::String(s)) if s == "high" => Some(300.0),
-        Some(Value::String(s)) if s == "medium" => Some(150.0),
-        Some(Value::String(s)) if s == "low" => Some(72.0),
+        Some(Value::String(s)) if crate::flattener::preset_ppi(s).is_some() => crate::flattener::preset_ppi(s),
         Some(Value::Bool(true)) => Some(300.0),
         Some(v) => Some(v.as_f64().filter(|v| (36.0..=1200.0).contains(v)).ok_or_else(|| bad(id, "`flatten`: high|medium|low or 36–1200 ppi"))?),
     })
 }
+
+/// How many placements of `d` that its export still draws have layer visibility overrides: on
+/// document spreads, in groups, on the parent pages that show them, anchored in the stories of
+/// text frames that print, in the cells and notes of those stories, and graphic cells. A parent
+/// page's placement counts once for each page that shows it. Hidden and nonprinting items, the
+/// stories only they use, and a story no frame draws any more (its frame replaced by an image,
+/// as the transparency flattener and effect rasterization do) count nothing: nothing applies
+/// their choice.
+fn layer_overrides(d: &designcraft_doc::Document) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    let mut n: usize = d.spreads.iter().flat_map(|sp| &sp.items).map(|it| item_overrides(d, it, 0, &mut seen)).sum();
+    for (si, sp) in d.spreads.iter().enumerate() {
+        for pi in 0..sp.pages.len() {
+            for shown in d.shown_parent_items(designcraft_doc::SpreadRef::Doc(si), pi) {
+                n += item_overrides(d, shown.item, 0, &mut seen);
+            }
+        }
+    }
+    n
+}
+
+/// Whether the transparency flattener's images show a placement with layer overrides: one of
+/// the objects (or the parent items) they were rendered from has one. The renderer ignores the
+/// choice, so each image shows the placed PDF at its default layers, whether or not the copy
+/// still holds the placement (a threaded frame stays under its image, and so does everything the
+/// image covers below the object it replaced).
+fn flattened_overrides(d: &designcraft_doc::Document, regions: &[super::flatten::Covered]) -> bool {
+    use designcraft_doc::SpreadRef;
+    regions.iter().any(|c| {
+        let Some(sp) = d.spreads.get(c.spread) else { return false };
+        let reaches = |it: &designcraft_doc::Item, dx: f64| {
+            let b = it.bounds();
+            designcraft_geom::Rect::new(b.x0 + dx, b.y0, b.x1 + dx, b.y1).intersect(c.reach).area() > 0.0
+        };
+        let mut seen = std::collections::HashSet::new();
+        let own = sp.items.iter().take(c.items).any(|it| reaches(it, 0.0) && item_overrides(d, it, 0, &mut seen) > 0);
+        own || (0..sp.pages.len()).any(|pi| {
+            d.shown_parent_items(SpreadRef::Doc(c.spread), pi)
+                .iter()
+                .any(|shown| reaches(shown.item, shown.dx) && item_overrides(d, shown.item, 0, &mut seen) > 0)
+        })
+    })
+}
+
+fn graphic_chosen(g: &designcraft_doc::Graphic) -> bool {
+    g.layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides)
+}
+
+fn item_overrides(
+    d: &designcraft_doc::Document,
+    it: &designcraft_doc::Item,
+    depth: usize,
+    seen: &mut std::collections::HashSet<designcraft_doc::StoryId>,
+) -> usize {
+    if it.hidden || it.nonprinting || depth > MAX_OVERRIDE_DEPTH {
+        return 0;
+    }
+    let own = usize::from(it.graphic().is_some_and(graphic_chosen));
+    let inside: usize = it.children().iter().map(|child| item_overrides(d, child, depth + 1, seen)).sum();
+    let text = it.text_frame().map_or(0, |frame| {
+        if !seen.insert(frame.story) {
+            return 0;
+        }
+        d.story(frame.story).map_or(0, |st| story_overrides(d, st, depth + 1, seen))
+    });
+    own + inside + text
+}
+
+fn story_overrides(
+    d: &designcraft_doc::Document,
+    st: &designcraft_doc::Story,
+    depth: usize,
+    seen: &mut std::collections::HashSet<designcraft_doc::StoryId>,
+) -> usize {
+    if depth > MAX_OVERRIDE_DEPTH {
+        return 0;
+    }
+    let anchored: usize = st.objects.iter().map(|o| item_overrides(d, &o.item, depth + 1, seen)).sum();
+    let cells: usize = st
+        .tables
+        .values()
+        .flat_map(|t| &t.cells)
+        .map(|c| usize::from(c.graphic.as_ref().is_some_and(graphic_chosen)) + story_overrides(d, &c.text, depth + 1, seen))
+        .sum();
+    let notes: usize = st.notes.iter().chain(&st.endnotes).map(|n| story_overrides(d, &n.text, depth + 1, seen)).sum();
+    anchored + cells + notes
+}
+
+const MAX_OVERRIDE_DEPTH: usize = 64;
 
 /// The print PDF of `opts`' pages: the transparency flattener at `ppi` (if any), placed PDFs
 /// with hidden layers and soft effects as images, the PDF boxes of placed graphics, the PDF
@@ -146,19 +345,26 @@ pub(crate) fn print_pdf(
         opts.flatten_dpi = ppi.unwrap_or(300.0) as f32;
     }
     let flattened = if x1a { None } else { ppi.map(|ppi| flatten(d, cache, ppi)) };
+    let covered: &[super::flatten::Covered] = flattened.as_ref().map_or(&[], |f| &f.2);
     let base: &designcraft_doc::Document = flattened.as_ref().map_or(d, |f| &f.0);
     let (layered, layer_count) = if opts.standard == Standard::PdfA2b { rasterize_layered(base)? } else { (None, 0) };
     let base2: &designcraft_doc::Document = layered.as_ref().unwrap_or(base);
     let shadows = if x1a { shadow_masks(base2, cache, f64::from(opts.flatten_dpi)) } else { Default::default() };
     let (fx_doc, fx_count) = rasterize_effects(base2, cache, &shadows);
+    let undecodable = if fx_count > 0 { undecodable_in_effects(base2, &shadows) } else { Vec::new() };
     opts.shadows = std::sync::Arc::new(shadows);
     let opts = &opts;
     let doc: &designcraft_doc::Document = fx_doc.as_ref().unwrap_or(base2);
     let boxed = crate::cmd::interchange::with_pdf_boxes(doc);
     let doc: &designcraft_doc::Document = &boxed;
     let mut r = designcraft_pdf::export_pdf_with_report(doc, cache, opts).map_err(|e| EngineError::Other(e.to_string()))?;
-    // Flattening and effect rasterization replace placements, so inspect the source too.
-    if d.has_graphic_layer_visibility_overrides() && !r.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING) {
+    // Flattening and effect rasterization replace placements (and drop their layer choice), so
+    // warn when the exported document has fewer placements with one than the source. A flattened
+    // image also shows what it covers at the PDF's default layers, even where the copy keeps the
+    // placement under it. Placed PDFs still drawn as vectors apply their choice or warn themselves.
+    if (layer_overrides(d) > layer_overrides(doc) || flattened_overrides(d, covered))
+        && !r.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING)
+    {
         r.warnings.push(designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING.into());
     }
     // Transparency Blend Space: the page group of pages with transparency. CMYK print output
@@ -166,7 +372,9 @@ pub(crate) fn print_pdf(
     let spreads = designcraft_pdf::sheet_spreads(doc, opts);
     let blended: Vec<bool> = spreads.iter().map(|si| doc.spreads.get(*si).is_some_and(|sp| sp.items.iter().any(|it| transparent(it)))).collect();
     if !designcraft_pdf::print_color(doc, opts) && blended.iter().any(|b| *b) {
-        match designcraft_pdf::add_blend_space(&r.bytes, &blended, doc.settings.blend_space == designcraft_doc::BlendSpace::Cmyk) {
+        // An RGB export (PDF/A, sRGB Output) blends in RGB whatever the document's blend space.
+        let cmyk = doc.settings.blend_space == designcraft_doc::BlendSpace::Cmyk && !designcraft_pdf::rgb_output(opts);
+        match designcraft_pdf::add_blend_space(&r.bytes, &blended, cmyk) {
             Some(b) => r.bytes = b,
             None => r.warnings.push("the transparency blend space couldn't be set".into()),
         }
@@ -174,10 +382,16 @@ pub(crate) fn print_pdf(
     if fx_count > 0 {
         r.warnings.push(format!("{fx_count} object(s) with soft effects (shadows, glows, feathers, bevels) exported as images"));
     }
+    for name in undecodable {
+        let w = format!("image `{name}` could not be decoded and was skipped");
+        if !r.warnings.contains(&w) {
+            r.warnings.push(w);
+        }
+    }
     if layer_count > 0 {
         r.warnings.push(format!("{layer_count} placed PDF(s) with hidden layers exported as images"));
     }
-    if let Some((_, n)) = &flattened
+    if let Some((_, n, _)) = &flattened
         && *n > 0
     {
         r.warnings.push(format!("transparency flattened: {n} region(s) rasterised"));
@@ -195,12 +409,12 @@ pub(crate) fn pdf_export(s: &Session, p: &Value) -> Result<designcraft_pdf::Expo
 pub(crate) fn pdf_report(doc: &designcraft_doc::Document, cache: &designcraft_compose::Cache, p: &Value) -> Result<designcraft_pdf::ExportReport> {
     let opts = options(p, doc.page_count())?;
     let ppi = flatten_ppi("file.exportPdf", p)?;
-    let (cat, dest) = view_options(p)?;
+    let (cat, dest) = view_options("file.exportPdf", p)?;
     let mut r = print_pdf(doc, cache, &opts, ppi)?;
     let spreads = designcraft_pdf::sheet_spreads(doc, &opts);
     let mut cat = cat;
     if let Some(dest) = dest
-        && let Some(first) = first_page_ref(&r.bytes)
+        && let Some(first) = designcraft_pdf::first_page_ref(&r.bytes)
     {
         cat.push_str(&format!("/OpenAction[{first} 0 R{dest}]"));
     }
@@ -232,7 +446,7 @@ pub(crate) fn pdf_report(doc: &designcraft_doc::Document, cache: &designcraft_co
 
 /// The catalog entries of the interactive view options in `p` (page mode and layout) and the
 /// destination the first page opens at (`view`); unknown values are refused.
-fn view_options(p: &Value) -> Result<(String, Option<&'static str>)> {
+fn view_options(id: &str, p: &Value) -> Result<(String, Option<&'static str>)> {
     let mut cat = String::new();
     if p.get("fullScreen").and_then(Value::as_bool) == Some(true) {
         cat.push_str("/PageMode/FullScreen");
@@ -245,7 +459,7 @@ fn view_options(p: &Value) -> Result<(String, Option<&'static str>)> {
         Some("twoUp") => cat.push_str("/PageLayout/TwoPageLeft"),
         Some("twoUpCover") => cat.push_str("/PageLayout/TwoPageRight"),
         Some("twoUpContinuous") => cat.push_str("/PageLayout/TwoColumnRight"),
-        Some(o) => return Err(bad("file.exportPdf", format!("unknown pageLayout `{o}`"))),
+        Some(o) => return Err(bad(id, format!("unknown pageLayout `{o}`"))),
         None => {}
     }
     // The first page opens with this view (pages are objects in order, so refer by index 0).
@@ -254,17 +468,17 @@ fn view_options(p: &Value) -> Result<(String, Option<&'static str>)> {
         Some("fitPage") => Some("/Fit"),
         Some("fitWidth") => Some("/FitH null"),
         Some("actual") => Some("/XYZ null null 1"),
-        Some(o) => return Err(bad("file.exportPdf", format!("unknown view `{o}` (fitPage, fitWidth, actual)"))),
+        Some(o) => return Err(bad(id, format!("unknown view `{o}` (fitPage, fitWidth, actual)"))),
     };
     Ok((cat, dest))
 }
 
 /// Refuses PDF options `p` that [`pdf_report`] would refuse for a document of `pages` pages,
-/// without exporting: `file.package` checks them before it writes anything.
-pub(crate) fn check_pdf_options(p: &Value, pages: usize) -> Result<()> {
-    options(p, pages)?;
-    flatten_ppi("file.exportPdf", p)?;
-    view_options(p)?;
+/// without exporting: `file.package` checks them before it writes anything. A refusal names command `id`.
+pub(crate) fn check_pdf_options(id: &str, p: &Value, pages: usize) -> Result<()> {
+    options_for(id, p, pages)?;
+    flatten_ppi(id, p)?;
+    view_options(id, p)?;
     Ok(())
 }
 
@@ -420,6 +634,26 @@ mod print_group_tests {
         s.execute("file.new", &json!({})).unwrap();
         s.execute("file.place", &json!({"base64": base64_encode(pdf), "name": "logo.pdf", "x": 72, "y": 72})).unwrap();
         s
+    }
+
+    /// RGB exports (Output into sRGB, PDF/A) blend in RGB, also in a document that blends in CMYK.
+    #[test]
+    fn rgb_exports_blend_in_rgb() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("edit.transparencyBlendSpace", &json!({"space": "cmyk"})).unwrap();
+        s.execute("frame.create", &json!({"rect": [10, 10, 90, 40]})).unwrap();
+        s.execute("object.fill", &json!({"swatch": "[Black]"})).unwrap();
+        s.execute("object.opacity", &json!({"opacity": 0.5})).unwrap();
+        let groups = |s: &mut Session, p: serde_json::Value| {
+            let r = s.execute("file.exportPdf", &p).unwrap();
+            let t = String::from_utf8_lossy(&base64_decode(r["base64"].as_str().unwrap())).into_owned();
+            (t.contains("/S/Transparency/CS/DeviceCMYK"), t.contains("/S/Transparency/CS/DeviceRGB"))
+        };
+        assert!(groups(&mut s, json!({})).0, "print output blends in CMYK");
+        let srgb = json!({"output": {"conversion": "destination", "destination": designcraft_color::cms::SRGB}});
+        assert_eq!(groups(&mut s, srgb), (false, true), "sRGB: (CMYK group, RGB group)");
+        assert_eq!(groups(&mut s, json!({"standard": "a2b"})), (false, true), "PDF/A: (CMYK group, RGB group)");
     }
 
     /// A placed PDF's transparency group blends in CMYK in a print document and in RGB in a
@@ -750,5 +984,253 @@ mod overset_tests {
         let (x1a, _) = export(&mut s, json!({"standard": "x1a"}));
         let x1a_text = String::from_utf8_lossy(&x1a);
         assert!(!x1a_text.contains("/DefaultCMYK"), "PDF/X-1a must not carry ICCBased DefaultCMYK");
+    }
+}
+
+#[cfg(test)]
+mod missing_glyph_tests {
+    use serde_json::json;
+
+    use crate::Session;
+
+    fn boxes(s: &mut Session, params: serde_json::Value) -> Vec<String> {
+        let r = s.execute("file.exportPdf", &params).unwrap();
+        let ws = r["warnings"].as_array().cloned().unwrap_or_default();
+        ws.iter().filter_map(|w| w.as_str()).filter(|w| w.contains("missing-glyph")).map(str::to_owned).collect()
+    }
+
+    /// Hindi set in a font with no Devanagari exported as a page of boxes with `warnings` empty,
+    /// so a script could not tell anything was wrong; preflight listed the same characters (#3339).
+    #[test]
+    fn an_export_warns_about_characters_drawn_as_missing_glyph_boxes() {
+        // Some font has them, for when fallback fonts are on.
+        designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_with("DC Test Export Glyph Helper", &['न', 'म']).unwrap());
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 2, "facingPages": false, "margins": 0})).unwrap();
+        let id =
+            s.execute("frame.create", &json!({"rect": [20, 20, 280, 180], "content": "text", "text": "Hello नमन"})).unwrap()["id"].as_u64().unwrap();
+
+        let all = boxes(&mut s, json!({}));
+        assert_eq!(all.len(), 1, "{all:?}");
+        let w = &all[0];
+        assert!(w.contains("page 1") && w.contains(&format!("frame {id}")), "where: {w}");
+        assert!(w.contains('न') && w.contains('म') && !w.contains("Hello"), "which characters: {w}");
+
+        // Page 2 has no boxes on it.
+        assert!(boxes(&mut s, json!({"pages": [2]})).is_empty());
+
+        // Drawn from a fallback font, they are not boxes.
+        s.execute("document.preferences", &json!({"glyphFallback": true})).unwrap();
+        assert!(boxes(&mut s, json!({})).is_empty());
+    }
+
+    /// A nonprinting frame is not in the PDF, so its boxes aren't either (#3935 review).
+    #[test]
+    fn a_frame_the_pdf_leaves_out_is_not_reported() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 1, "facingPages": false, "margins": 0})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [20, 20, 280, 180], "content": "text", "text": "नमन"})).unwrap()["id"].clone();
+        assert_eq!(boxes(&mut s, json!({})).len(), 1, "drawn, so reported");
+        s.execute("selection.set", &json!({"ids": [id]})).unwrap();
+        s.execute("object.attributes", &json!({"nonprinting": true})).unwrap();
+        let w = boxes(&mut s, json!({}));
+        assert!(w.is_empty(), "nonprinting: not in the PDF: {w:?}");
+    }
+
+    /// A frame anchored in text is drawn where its host frame is; `Document::find` has no anchored
+    /// frames, so its boxes went unreported (#3935 review).
+    #[test]
+    fn an_anchored_frame_is_reported_on_its_host_frames_page() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 2, "facingPages": false, "margins": 0})).unwrap();
+        // Spread 1 is page 2: one page a spread.
+        let host = s.execute("frame.create", &json!({"spread": 1, "rect": [20, 20, 280, 180], "content": "text", "text": "Before after."})).unwrap();
+        let inner = s.execute("frame.create", &json!({"rect": [20, 20, 120, 60], "content": "text", "text": "नमन"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("anchored.insert", &json!({"ids": [inner], "story": host["story"], "pos": 7})).unwrap();
+        let w = boxes(&mut s, json!({}));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("page 2") && w[0].contains(&format!("frame {inner}")), "{}", w[0]);
+        assert!(boxes(&mut s, json!({"pages": [1]})).is_empty(), "page 1 has neither frame");
+    }
+
+    /// A parent frame's section marker is the section's text on each page that shows it. Checked
+    /// once with no page, it was the Latin placeholder, and a Hindi marker went unreported (#3935
+    /// review).
+    #[test]
+    fn a_parent_frame_is_checked_with_each_pages_text() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 2, "facingPages": false, "margins": 0})).unwrap();
+        let marker = designcraft_doc::story::SECTION_MARKER.to_string();
+        s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [20, 20, 280, 60], "content": "text", "text": marker}))
+            .unwrap();
+        s.execute("layout.section", &json!({"page": 2, "marker": "नमन"})).unwrap();
+        let w = boxes(&mut s, json!({}));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("page 2") && !w[0].contains("page 1") && w[0].contains('न'), "only page 2's section is Hindi: {}", w[0]);
+
+        // Page 2 hides its parent's items, so its marker is not in the PDF (#3935 review).
+        std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).spreads[1]).pages[0].show_parent_items = false;
+        let w = boxes(&mut s, json!({}));
+        assert!(w.is_empty(), "{w:?}");
+    }
+
+    /// A frame anchored in a parent page's text is drawn on the pages that show that parent
+    /// page; its host's position on the parent spread named no page (#3935 review).
+    #[test]
+    fn a_frame_anchored_on_a_parent_page_is_reported_on_the_pages_that_show_it() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 2, "facingPages": false, "margins": 0})).unwrap();
+        let parent = json!({"kind": "parent", "index": 0});
+        let host =
+            s.execute("frame.create", &json!({"spread": parent, "rect": [20, 20, 280, 180], "content": "text", "text": "Before after."})).unwrap();
+        let inner = s.execute("frame.create", &json!({"rect": [20, 20, 120, 60], "content": "text", "text": "नमन"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("anchored.insert", &json!({"ids": [inner], "story": host["story"], "pos": 7})).unwrap();
+        let w = boxes(&mut s, json!({}));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("pages 1, 2") && w[0].contains(&format!("frame {inner}")), "{}", w[0]);
+    }
+}
+
+#[cfg(test)]
+mod compression_option_tests {
+    use designcraft_pdf::{CompressionSettings, Downsample, ImageCodec, JpegQuality, MonoCodec};
+    use serde_json::json;
+
+    use super::options;
+
+    /// `compression` per class through craft-pdf's model: a threshold of 1.5 × the target when
+    /// only the target is given; bad values are errors that name their key.
+    #[test]
+    fn compression_parameter() {
+        let o = options(&json!({}), 1).unwrap();
+        assert_eq!(o.compression, CompressionSettings::default());
+        assert!(o.compress, "content streams are compressed by default");
+        let o = options(
+            &json!({"compression": {
+                "color": {"downsample": "bicubic", "ppi": 300, "abovePpi": 450, "compression": "jpeg", "quality": "high"},
+                "gray": {"downsample": "average", "ppi": 150, "compression": "jpeg", "quality": "medium"},
+                "mono": {"downsample": "subsample", "ppi": 1200, "abovePpi": 1800, "compression": "zip"},
+                "compressText": false
+            }}),
+            1,
+        )
+        .unwrap();
+        let c = &o.compression;
+        assert_eq!((c.color.downsample, c.color.compression, c.color.quality), (Downsample::Bicubic, ImageCodec::Jpeg, JpegQuality::High));
+        assert!(c.color.above_ppi > c.color.ppi);
+        assert_eq!((c.gray.downsample, c.gray.quality), (Downsample::Average, JpegQuality::Medium));
+        assert_eq!(c.gray.above_ppi, c.gray.ppi * 1.5, "no threshold: 1.5 × the target");
+        assert_eq!((c.mono.downsample, c.mono.compression), (Downsample::Subsample, MonoCodec::Zip));
+        assert!(!o.compress, "compressText: false leaves content streams uncompressed");
+        // A null is a setting left out.
+        let o = options(&json!({"compression": {"color": {"quality": null}, "gray": null}}), 1).unwrap();
+        assert_eq!(o.compression, CompressionSettings::default());
+        for (bad, key) in [
+            (json!({"color": {"quality": "best"}}), "compression.color.quality"),
+            (json!({"color": {"quality": 90}}), "compression.color.quality"),
+            (json!({"color": {"downsample": "lanczos"}}), "compression.color.downsample"),
+            (json!({"color": {"ppi": -300}}), "compression.color.ppi"),
+            (json!({"gray": {"abovePpi": "450"}}), "compression.gray.abovePpi"),
+            (json!({"mono": {"quality": "high"}}), "compression.mono.quality"),
+            (json!({"color": {"qualty": "high"}}), "compression.color.qualty"),
+            (json!({"color": 300}), "compression.color"),
+            (json!({"compressText": "yes"}), "compression.compressText"),
+            (json!([]), "compression"),
+        ] {
+            let e = options(&json!({"compression": bad}), 1).unwrap_err().to_string();
+            assert!(e.contains(key), "{bad}: {e}");
+        }
+    }
+
+    /// Codecs this writer can't produce are refused, naming the setting and what it takes,
+    /// rather than written as something else.
+    #[test]
+    fn compression_refuses_codecs_it_cannot_write() {
+        for (bad, key, supported) in [
+            (json!({"color": {"compression": "jpeg2000"}}), "compression.color.compression", "jpeg"),
+            (json!({"gray": {"compression": "none"}}), "compression.gray.compression", "zip"),
+            (json!({"mono": {"compression": "ccittG4"}}), "compression.mono.compression", "zip"),
+            (json!({"mono": {"compression": "runLength"}}), "compression.mono.compression", "zip"),
+        ] {
+            let e = options(&json!({"compression": bad}), 1).unwrap_err().to_string();
+            assert!(e.contains(key) && e.contains(supported), "{bad}: {e}");
+        }
+        // The export refuses them too when the options come from elsewhere.
+        let mut compression = CompressionSettings::default();
+        compression.mono.compression = MonoCodec::CcittG3;
+        let doc = designcraft_doc::Document::new(&designcraft_doc::build::NewDocument::default());
+        let opts = designcraft_pdf::PdfOptions { compression, ..Default::default() };
+        assert!(designcraft_pdf::export_pdf(&doc, &designcraft_compose::Cache::new(), &opts).is_err());
+    }
+
+    /// The legacy `compressImages` makes a class with codec `auto` JPEG; an explicit `zip` stays
+    /// lossless, and a named quality is kept.
+    #[test]
+    fn legacy_compress_images_keeps_an_explicit_zip() {
+        let o = options(&json!({"compressImages": true, "compression": {"color": {"compression": "zip"}, "gray": {"quality": "low"}}}), 1).unwrap();
+        assert!(o.compress_images);
+        assert_eq!(o.compression.color.compression, ImageCodec::Zip, "an explicit zip stays lossless");
+        assert_eq!((o.compression.gray.compression, o.compression.gray.quality), (ImageCodec::Jpeg, JpegQuality::Low), "a named quality is kept");
+        let o = options(&json!({"compression": {"gray": {"quality": "low"}}}), 1).unwrap();
+        assert_eq!(o.compression.gray.compression, ImageCodec::Auto, "without compressImages the codec stays auto");
+    }
+}
+
+#[cfg(test)]
+mod output_option_tests {
+    use designcraft_pdf::{ColorConversion, OutputSettings};
+    use serde_json::json;
+
+    use super::options;
+
+    fn output(conversion: ColorConversion, destination: &str) -> OutputSettings {
+        OutputSettings { conversion, destination: destination.into(), ..Default::default() }
+    }
+
+    /// `output`: the conversion by id and a destination the colour settings know; an unknown
+    /// destination is an error and nothing is loaded.
+    #[test]
+    fn output_parameter() {
+        assert_eq!(options(&json!({}), 1).unwrap().output, OutputSettings::default());
+        let generic = designcraft_color::cms::GENERIC_CMYK;
+        let o = options(&json!({"output": {"conversion": "preserveNumbers", "destination": generic}}), 1).unwrap();
+        assert_eq!(o.output, output(ColorConversion::PreserveNumbers, generic));
+        let o = options(&json!({"output": {"conversion": "destination"}}), 1).unwrap();
+        assert_eq!(o.output, output(ColorConversion::Destination, ""));
+        // Spaces around a name are not part of it.
+        let o = options(&json!({"output": {"conversion": "destination", "destination": format!(" {generic} ")}}), 1).unwrap();
+        assert_eq!(o.output.destination, generic);
+        let srgb = designcraft_color::cms::SRGB;
+        let o = options(&json!({"output": {"conversion": "destination", "destination": srgb}}), 1).unwrap();
+        assert_eq!(o.output, output(ColorConversion::Destination, srgb));
+        for bad in [
+            json!({"destination": "Some CMYK profile that isn't loaded"}),
+            json!({"conversion": "rgb"}),
+            json!({"conversion": 1}),
+            json!({"colorConversion": "destination"}),
+            json!({"destination": "/tmp/some.icc"}),
+            json!("destination"),
+        ] {
+            assert!(options(&json!({"output": bad}), 1).is_err(), "{bad}");
+        }
+    }
+
+    /// Output settings the export doesn't honour are refused, naming the key, unless left at
+    /// their defaults.
+    #[test]
+    fn unhonoured_output_settings_are_refused() {
+        let defaults = json!({"conversion": "destination", "profiles": null, "outputIntent": "", "trapped": false});
+        assert!(options(&json!({"output": defaults}), 1).is_ok());
+        for (key, value) in [
+            ("profiles", json!("destination")),
+            ("outputIntent", json!("Coated FOGRA39")),
+            ("outputCondition", json!("Offset")),
+            ("outputConditionId", json!("FOGRA39")),
+            ("registry", json!("http://www.color.org")),
+            ("trapped", json!(true)),
+        ] {
+            let e = options(&json!({"output": {key: value}}), 1).unwrap_err().to_string();
+            assert!(e.contains(&format!("output.{key}")), "{key}: {e}");
+        }
     }
 }

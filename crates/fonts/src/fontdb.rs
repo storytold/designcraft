@@ -19,7 +19,7 @@ impl FontSource {
     pub fn path(&self) -> Option<&std::path::Path> {
         match self {
             FontSource::Installed(p) | FontSource::Document(p) => Some(p),
-            FontSource::Bundled | FontSource::Memory => None,
+            FontSource::Bundled | FontSource::Memory | FontSource::DocumentContents(_) => None,
         }
     }
 }
@@ -92,12 +92,13 @@ pub struct FontDb {
     /// when it was read: [`FontDb::reload_fonts`] reads again the files that changed since.
     #[cfg(not(target_arch = "wasm32"))]
     installed_files: Mutex<HashMap<std::path::PathBuf, FileStamp>>,
-    /// The (family, style) pairs, lowercased, looked for in the catalog because the loaded faces
-    /// lack that style: each is looked for once per scan of the font folders (see
-    /// [`FontDb::load_cataloged_style`]).
+    /// Styles already looked for in the catalog, by canonical family name, because the loaded
+    /// faces lack them. Cached misses share read access and compare normalized styles without
+    /// allocating. A rescan clears these attempts (see [`FontDb::load_cataloged_style`]).
     #[cfg(not(target_arch = "wasm32"))]
-    styles_tried: Mutex<std::collections::HashSet<(String, String)>>,
-    /// The folders the system font scan reads (the platform's font folders for [`FontDb::global`]).
+    styles_tried: RwLock<HashMap<String, Vec<String>>>,
+    /// The folders the system font scan reads ([`system_font_dirs`] for [`FontDb::global`]: the
+    /// platform's font folders, the suite's font store and, on macOS, the Office fonts folder).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     font_dirs: Vec<std::path::PathBuf>,
     /// Lists the font files outside `font_dirs` that the system font scan reads too, asked again by
@@ -118,11 +119,14 @@ pub struct FontDb {
 
 /// The font files outside the font folders that the platform has available, which
 /// [`FontDb::global`]'s scan reads too: on macOS, those CoreText's font manager lists, such as the
-/// fonts font services and font managers register from their own folders. None elsewhere.
+/// fonts font services and font managers register from their own folders; on Windows, those
+/// DirectWrite's collection and GDI hold and the full paths the registry lists, such as fonts
+/// programs install into their own folders. None elsewhere.
 #[cfg(target_os = "macos")]
 use crate::mac_fonts::available_font_files as platform_font_files;
 
 mod db;
+mod document;
 mod face;
 mod fallback;
 mod names;
@@ -130,6 +134,7 @@ mod outline;
 mod scoped;
 mod system;
 
+pub use document::is_document_font_name;
 #[cfg(test)]
 pub(crate) use face::last_resort_face;
 pub use face::{
@@ -149,8 +154,8 @@ use outline::FlipPen;
 pub use scoped::ScopedFonts;
 #[cfg(all(not(target_arch = "wasm32"), test))]
 use system::file_face_names;
-#[cfg(all(test, not(any(target_os = "macos", windows))))]
-use system::unix_font_dirs;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use system::font_dirs_in;
 #[cfg(not(target_arch = "wasm32"))]
 use system::{CatalogEntry, FileStamp};
 pub use system::{ReloadedFonts, system_font_dirs};

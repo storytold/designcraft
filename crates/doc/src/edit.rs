@@ -155,8 +155,12 @@ impl Document {
     pub fn find(&self, id: ItemId) -> Option<ItemLoc> {
         for r in self.spread_refs() {
             let mut path = Vec::new();
-            if find_in(&self.spread(r)?.items, id, &mut path) {
-                return Some(ItemLoc { spread: r, path });
+            for (i, it) in self.spread(r)?.items.iter().enumerate() {
+                path.push(i);
+                if it.id == id || find_in(it.children(), id, &mut path) {
+                    return Some(ItemLoc { spread: r, path });
+                }
+                path.pop();
             }
         }
         None
@@ -220,15 +224,16 @@ impl Document {
     /// Spread-space transform of the parent group chain of the item at `loc` (identity at top level).
     pub fn parent_xf(&self, loc: &ItemLoc) -> designcraft_geom::Affine {
         let mut xf = designcraft_geom::Affine::IDENTITY;
-        if let Some(sp) = self.spread(loc.spread) {
-            let mut items = &sp.items;
-            for &i in &loc.path[..loc.path.len().saturating_sub(1)] {
-                let it = &items[i];
+        let ancestors = &loc.path[..loc.path.len().saturating_sub(1)];
+        if let (Some(sp), Some((&first, rest))) = (self.spread(loc.spread), ancestors.split_first())
+            && let Some(top) = sp.items.get(first)
+        {
+            xf *= top.xf;
+            let mut items = top.children();
+            for &i in rest {
+                let Some(it) = items.get(i) else { break };
                 xf *= it.xf;
-                items = match &it.content {
-                    Content::Group { items } => items,
-                    _ => break,
-                };
+                items = it.children();
             }
         }
         xf
@@ -238,8 +243,13 @@ impl Document {
     pub fn insert_item(&mut self, r: SpreadRef, item: Item, index: Option<usize>) -> Result<ItemId> {
         let id = item.id;
         let sp = self.spread_mut(r).ok_or_else(|| DocError::Invalid(format!("no spread {r:?}")))?;
-        let i = index.unwrap_or(sp.items.len()).min(sp.items.len());
-        sp.items.insert(i, Arc::new(item));
+        match index {
+            None => sp.items.push(Arc::new(item)),
+            Some(i) => {
+                let i = i.min(sp.items.len());
+                sp.items.insert(i, Arc::new(item));
+            }
+        }
         Ok(id)
     }
 
@@ -299,11 +309,11 @@ impl Document {
         self.stories.insert(sid, Arc::new(story));
         let mut item = Item::new(id, layer, Shape::Rectangle, shapes::rectangle(rect));
         item.object_style = self.styles.default_text_frame.clone();
-        // Applied before the content exists, so the frame keeps default text frame options.
+        item.content = Content::Text(TextFrame { story: sid, options: TextFrameOptions::default() });
+        // Applied once the frame holds its text, so the style's Text Frame General Options apply too.
         if let Some(os) = self.styles.object_style(&self.styles.default_text_frame) {
             os.apply_to(&mut item);
         }
-        item.content = Content::Text(TextFrame { story: sid, options: TextFrameOptions::default() });
         self.insert_item(r, item, None)?;
         Ok((id, sid))
     }
@@ -509,11 +519,8 @@ impl Document {
         }
         // Generated text is rebuilt from its source data. Merging body text into it would
         // silently discard that text on the next update (endnotes update after every edit).
-        let generated = |sid| {
-            self.endnote_story == Some(sid)
-                || self.toc.as_ref().is_some_and(|t| t.story == sid)
-                || self.index.as_ref().is_some_and(|i| i.story == sid)
-        };
+        let generated =
+            |sid| self.endnote_story == Some(sid) || self.toc_of_story(sid).is_some() || self.index.as_ref().is_some_and(|i| i.story == sid);
         let (fs, ts) = (story(from), story(to));
         if fs.is_some_and(generated) && ts.and_then(|sid| self.story(sid)).is_some_and(|st| !st.text.is_empty()) {
             return Err(DocError::Invalid("cannot merge body text into a generated story".into()));
@@ -544,6 +551,7 @@ impl Document {
     fn give_empty_story(&mut self, id: ItemId) -> Result<StoryId> {
         let sid = StoryId(self.alloc());
         let mut st = Story::new(sid);
+        st.direction = self.new_story_direction();
         st.frames.push(id);
         let it = self.item_mut(id).ok_or(DocError::NoItem(id))?;
         it.content = Content::Text(TextFrame { story: sid, options: TextFrameOptions::default() });
@@ -638,37 +646,62 @@ impl Document {
     }
 
     /// Hit test: the frontmost visible, unlocked-layer item on spread `si` containing `p` (spread space).
-    /// Frames hit by area if they have a fill or are text/graphic frames; otherwise near the outline.
+    /// Which parts of an item count is [`item_hit`]'s rule.
     pub fn hit_item(&self, si: usize, p: Point, tol: f64) -> Option<ItemId> {
-        let sp = self.spreads.get(si)?;
-        let mut items: Vec<&Arc<Item>> = sp.items.iter().collect();
-        items.sort_by_key(|i| self.layer_rank(i.layer));
-        for it in items.into_iter().rev() {
-            let layer = self.layer(it.layer);
-            if it.hidden || layer.is_some_and(|l| !l.visible || l.locked) {
-                continue;
-            }
-            if item_hit(it, p, tol) {
-                return Some(it.id);
-            }
-        }
-        None
+        self.hit_items(si, p, tol).next()
     }
 
-    /// Hit test on a parent spread (master page): like [`Self::hit_item`], but also skips locked
-    /// items. Items on hidden or locked layers can't be picked there either.
-    pub fn hit_parent_item(&self, sr: SpreadRef, p: Point, tol: f64) -> Option<ItemId> {
-        let sp = self.spread(sr)?;
-        let mut items: Vec<&Arc<Item>> = sp.items.iter().collect();
+    /// Every top-level item under `p` on document spread `si`, frontmost first; the items
+    /// [`Self::hit_item`] could pick (see [`Self::hit_stack`]).
+    pub fn hit_items(&self, si: usize, p: Point, tol: f64) -> impl Iterator<Item = ItemId> + '_ {
+        self.hit_stack(SpreadRef::Doc(si), p, tol)
+    }
+
+    /// Every top-level item under `p` on spread `sr` (spread space), frontmost first as drawn: by
+    /// layer, then stacking order. Hidden items and items on hidden or locked layers are skipped,
+    /// and on parent spreads locked items too. The stack for putting something into an object
+    /// (typing, threading, placing, dropping), where an empty closed shape counts by its area; the
+    /// Selection tool reads [`Self::pick_stack`].
+    pub fn hit_stack(&self, sr: SpreadRef, p: Point, tol: f64) -> impl Iterator<Item = ItemId> + '_ {
+        self.stack(sr, move |it| hit_by(it, p, tol, Hit::Content))
+    }
+
+    /// The items a selection click at `p` on spread `sr` can pick, frontmost first: the stack a
+    /// click takes the first of and a Cmd-click steps through. Like [`Self::hit_stack`], but an
+    /// empty unfilled shape with no content type is picked only near its outline (see
+    /// [`item_pick`]), so a click inside one reaches the objects behind it. An object in
+    /// `selected`, or holding one, counts by its area as in [`Self::hit_stack`]: a selected
+    /// object is dragged from anywhere inside it.
+    pub fn pick_stack<'a>(&'a self, sr: SpreadRef, p: Point, tol: f64, selected: &'a [ItemId]) -> impl Iterator<Item = ItemId> + 'a {
+        // Only an object under the pointer that the outline test misses is searched for a
+        // selected member, so a large selection costs nothing on hover.
+        let holds_selected = move |it: &Item| {
+            let mut found = false;
+            it.walk(&mut |c| found |= selected.contains(&c.id));
+            found
+        };
+        self.stack(sr, move |it| {
+            let (select, content) = hit_modes(it, p, tol);
+            select || content && holds_selected(it)
+        })
+    }
+
+    fn stack<'a>(&'a self, sr: SpreadRef, hit: impl Fn(&Item) -> bool + 'a) -> impl Iterator<Item = ItemId> + 'a {
+        let parent = matches!(sr, SpreadRef::Parent(_));
+        let mut items: Vec<&Arc<Item>> = self.spread(sr).map(|sp| sp.items.iter().collect()).unwrap_or_default();
         items.sort_by_key(|i| self.layer_rank(i.layer));
         items
             .into_iter()
             .rev()
-            .find(|it| {
-                let layer = self.layer(it.layer);
-                !it.locked && !it.hidden && !layer.is_some_and(|l| !l.visible || l.locked) && item_hit(it, p, tol)
-            })
+            .filter(move |it| !it.hidden && !(parent && it.locked) && !self.layer(it.layer).is_some_and(|l| !l.visible || l.locked) && hit(it))
             .map(|it| it.id)
+    }
+
+    /// Hit test on a parent spread (master page): like [`Self::hit_item`], but also skips locked
+    /// items. Items on hidden or locked layers can't be picked there either. The first of
+    /// [`Self::hit_stack`].
+    pub fn hit_parent_item(&self, sr: SpreadRef, p: Point, tol: f64) -> Option<ItemId> {
+        self.hit_stack(sr, p, tol).next()
     }
 
     /// The gap at `p` (spread space) on spread `sr`: between left and right neighbours (vertical
@@ -1049,28 +1082,67 @@ fn story_has_hit(st: &Story, depth: usize, hit: &impl Fn(&Item) -> bool) -> bool
             || st.notes.iter().chain(&st.endnotes).any(|n| story_has_hit(&n.text, depth + 1, hit)))
 }
 
-/// Does `p` (in the item's parent space) hit `it`?
+/// What a hit test is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hit {
+    /// Putting something into the object: an empty closed shape takes text or a graphic anywhere
+    /// inside it.
+    Content,
+    /// Selecting it: an empty unfilled shape with no content type is only lines, so a click
+    /// inside one passes through to what lies behind.
+    Select,
+}
+
+/// Does `p` (in the item's parent space) hit `it`? Filled objects, frames with content, empty
+/// graphic frames and closed rectangles, ellipses and polygons are hit by their whole area, as a
+/// click that types, threads or places into an empty frame needs; other paths near the outline.
+/// A selection click reads [`item_pick`].
 pub fn item_hit(it: &Item, p: Point, tol: f64) -> bool {
+    hit_by(it, p, tol, Hit::Content)
+}
+
+/// Does a selection click at `p` (in the item's parent space) pick `it`? As [`item_hit`], except
+/// that a shape with no fill, no content and content type unassigned is picked only near its
+/// outline. An empty graphic frame (the placeholder drawn with an X) still counts by its area.
+pub fn item_pick(it: &Item, p: Point, tol: f64) -> bool {
+    hit_by(it, p, tol, Hit::Select)
+}
+
+fn hit_by(it: &Item, p: Point, tol: f64, mode: Hit) -> bool {
+    let (select, content) = hit_modes(it, p, tol);
+    if mode == Hit::Select { select } else { content }
+}
+
+/// What [`hit_by`] answers for [`Hit::Select`] and for [`Hit::Content`], from one outline test.
+fn hit_modes(it: &Item, p: Point, tol: f64) -> (bool, bool) {
     // A group is hit through its children. A frame with items pasted into it shows them clipped
     // to its path, so it is hit by its own area: not where a nested image runs past the frame.
     if let Content::Group { items } = &it.content
         && !it.has_nested_items()
     {
         let inner = it.xf.inverse() * p;
-        return items.iter().any(|c| item_hit(c, inner, tol));
+        return items.iter().fold((false, false), |(s, c), child| {
+            let (cs, cc) = hit_modes(child, inner, tol);
+            (s || cs, c || cc)
+        });
     }
     let inner = it.xf.inverse() * p;
     let bp = it.path.to_bezpath();
     let area = !it.fill.is_none()
         || matches!(it.content, Content::Text(_) | Content::Graphic(_))
         || it.has_nested_items()
-        || it.path.is_closed() && it.shape != Shape::Path;
-    if area && it.path.is_closed() && designcraft_geom::hit::fill_contains(&bp, designcraft_geom::FillRule::NonZero, inner) {
-        return true;
+        || it.is_empty_graphic_frame()
+        || it.graphic_type && matches!(it.content, Content::Unassigned);
+    let closed = it.path.is_closed();
+    let area_content = area || closed && it.shape != Shape::Path;
+    let inside = area_content && closed && designcraft_geom::hit::fill_contains(&bp, designcraft_geom::FillRule::NonZero, inner);
+    if inside && area {
+        return (true, true);
     }
     // Type on a path: the letters stand over the path, so a click on them hits it too.
     let reach = if it.text_frame().is_some_and(|t| t.options.path.is_some()) { PATH_TYPE_REACH } else { 0.0 };
-    designcraft_geom::hit::stroke_contains(&bp, it.stroke.weight.max(1.0), tol + reach, inner)
+    let near = designcraft_geom::hit::stroke_contains(&bp, it.stroke.weight.max(1.0), tol + reach, inner);
+    (near, near || inside)
 }
 
 /// The frontmost descendant of `it` under `p` that `want` accepts, looking inside nested groups;
@@ -1146,12 +1218,16 @@ mod placed_item_tests {
         assert!(item_hit(&group, Point::new(60.0, 60.0), 1.0));
     }
 
-    /// Placing or dropping a graphic fills a frame holding only nested graphics, not one holding
-    /// other objects.
+    /// Placing or dropping a graphic fills a frame holding one nested graphic, not one holding
+    /// several, or other objects.
     #[test]
-    fn a_frame_with_only_nested_graphics_takes_a_graphic() {
+    fn a_frame_with_one_nested_graphic_takes_a_graphic() {
         let frame = frame_with_nested_image();
         assert!(frame.takes_graphic());
+        let mut several = frame.clone();
+        let Content::Group { items } = &mut several.content else { panic!("a nested image") };
+        items.push(items[0].clone());
+        assert!(!several.takes_graphic(), "one graphic would replace them all");
         let mut other = frame.clone();
         other.content = Content::Group { items: vec![Arc::new(Item::new(ItemId(3), LayerId(1), Shape::Rectangle, Default::default()))] };
         assert!(!other.takes_graphic());
@@ -1160,6 +1236,7 @@ mod placed_item_tests {
         assert!(!group.takes_graphic(), "a group of images is not a frame");
     }
 
+    /// Verify nested placement edits preserve unrelated copy-on-write branches.
     #[test]
     fn exhaustive_placements_keep_unselected_branches_shared() {
         let mut d = Document::new(&Default::default());
@@ -1170,7 +1247,7 @@ mod placed_item_tests {
         item.content = Content::Group { items: vec![Arc::new(Item::new(ItemId(d.alloc()), layer, Shape::Rectangle, Default::default()))] };
         let child = item.children()[0].id;
         let mut table = crate::Table::new(1, 1, 1, 0, 0, 20.0);
-        table.cells[0].text.insert_object(0, crate::AnchoredObject { item, position: Default::default() });
+        table.cells[0].text.insert_object(0, crate::AnchoredObject { item, position: Default::default(), caption_id: None });
         d.story_mut(sid).unwrap().insert_table(0, table);
         let untouched = StoryId(d.alloc());
         d.stories.insert(untouched, Arc::new(Story::new(untouched)));
@@ -1189,6 +1266,7 @@ mod placed_item_tests {
         assert!(d.parents.iter().zip(&unchanged.parents).all(|(a, b)| Arc::ptr_eq(a, b)));
         assert!(d.stories.iter().all(|(id, st)| Arc::ptr_eq(st, &unchanged.stories[id])));
     }
+    /// Verify recursive placement traversal respects its maximum nesting depth.
     #[test]
     fn exhaustive_placements_bound_nested_stories_and_groups() {
         let mut d = Document::new(&Default::default());
@@ -1211,7 +1289,11 @@ mod placed_item_tests {
         let mut story = Story::new(sid);
         story.insert_object(
             0,
-            crate::AnchoredObject { item: Item::new(nested, layer, Shape::Rectangle, Default::default()), position: Default::default() },
+            crate::AnchoredObject {
+                item: Item::new(nested, layer, Shape::Rectangle, Default::default()),
+                position: Default::default(),
+                caption_id: None,
+            },
         );
         for _ in 0..MAX_PLACEMENT_DEPTH + 2 {
             let mut outer = Story::new(sid);
@@ -1222,5 +1304,21 @@ mod placed_item_tests {
         assert!(!d.placed_items().iter().any(|i| i.id == nested));
         assert_eq!(d.update_placed_items(|i| i.id == nested, |_| calls += 1), 0);
         assert_eq!(calls, 0);
+    }
+
+    /// A text frame made by any command takes the default text frame style's Text Frame General
+    /// Options, as well as its fill and stroke.
+    #[test]
+    fn a_new_text_frame_takes_the_default_styles_text_frame_options() {
+        let mut d = Document::new(&Default::default());
+        let layer = d.default_layer();
+        let name = d.styles.default_text_frame.clone();
+        let os = d.styles_mut().object.iter_mut().find(|o| o.name == name).unwrap();
+        os.text_frame = Some(crate::TextFrameOptions { columns: 3, inset: [5.0; 4], ..Default::default() });
+        os.fill = Some(crate::Fill { swatch: "[Paper]".into(), ..Default::default() });
+        let (id, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 80.0, 80.0), layer, "Body", Default::default()).unwrap();
+        let it = d.item(id).unwrap();
+        let o = &it.text_frame().unwrap().options;
+        assert_eq!((o.columns, o.inset, it.fill.swatch.as_str()), (3, [5.0; 4], "[Paper]"));
     }
 }

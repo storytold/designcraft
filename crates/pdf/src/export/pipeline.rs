@@ -145,10 +145,14 @@ pub(crate) fn mark_start(opts: &PdfOptions, bleed: [f64; 4]) -> f64 {
 }
 
 /// Whether an export is CMYK print output: transparency blends in CMYK, in the document's CMYK
-/// working space (which PDF/X also carries as its output intent). True when the document blends
-/// in CMYK, and always in PDF/X; PDF/A exports are RGB.
+/// working space or the Output destination when converting (which PDF/X also carries as its
+/// output intent). True when the document blends in CMYK, in PDF/X, and with an Output colour
+/// conversion to CMYK; RGB exports ([`crate::rgb_output`]: PDF/A, sRGB Output) are not.
 pub fn print_color(doc: &Document, opts: &PdfOptions) -> bool {
-    opts.standard != Standard::PdfA2b && (doc.settings.blend_space == designcraft_doc::BlendSpace::Cmyk || opts.standard.is_pdfx())
+    !crate::rgb_output(opts)
+        && (doc.settings.blend_space == designcraft_doc::BlendSpace::Cmyk
+            || opts.standard.is_pdfx()
+            || opts.output.conversion != crate::ColorConversion::None)
 }
 
 /// Like [`export_pdf`], also returning warnings about approximated or dropped features.
@@ -163,27 +167,56 @@ pub(crate) fn export_pdf_with_cms(doc: &Document, cache: &Cache, opts: &PdfOptio
     write::guard(|| export_pdf_with_report_inner(doc, cache, opts, cms))
 }
 
+/// Whether a PDF of this standard gets its form fields (`add_form_fields` leaves them out of
+/// PDF/X and PDF/A).
+pub(crate) fn form_fields_exported(standard: Standard) -> bool {
+    !matches!(standard, Standard::PdfX4 | Standard::PdfX1a | Standard::PdfA2b)
+}
+
 /// Form fields (Buttons and Forms) and, for interactive PDF, video and sound; not in PDF/X
 /// or PDF/A: this update comes after krilla's validator ran, and its NeedAppearances fields and
 /// Screen annotations aren't allowed in PDF/A.
-fn add_form_fields(bytes: &mut Vec<u8>, warnings: &mut Vec<String>, doc: &Document, sheets: &[Sheet], opts: &PdfOptions) {
+///
+/// False when fields were left out because the written file's structure couldn't be read, so the
+/// frames whose text stood in for their widgets must be drawn again.
+fn add_form_fields(bytes: &mut Vec<u8>, warnings: &mut Vec<String>, doc: &Document, sheets: &[Sheet], opts: &PdfOptions) -> bool {
     let fields = crate::forms::collect(doc, sheets);
     let media = if opts.media { crate::forms::collect_media(doc, sheets) } else { Vec::new() };
     if fields.is_empty() && media.is_empty() {
-        return;
+        return true;
     }
-    match opts.standard {
-        Standard::PdfX4 => warnings.push("PDF/X-4: form fields and media were left out".into()),
-        Standard::PdfX1a => warnings.push("PDF/X-1a: form fields and media were left out".into()),
-        Standard::PdfA2b => warnings.push("PDF/A-2b: form fields and media were left out".into()),
-        _ => match crate::forms::add_fields(&*bytes, &fields, &media) {
-            Some(b) => *bytes = b,
-            None => warnings.push("form fields and media couldn't be added to this PDF".into()),
-        },
+    if !form_fields_exported(opts.standard) {
+        warnings.push(format!("{}: form fields and media were left out", opts.standard.label()));
+        return true;
+    }
+    match crate::forms::add_fields(&*bytes, &fields, &media) {
+        Some(b) => {
+            *bytes = b;
+            true
+        }
+        None => {
+            warnings.push("form fields and media couldn't be added to this PDF".into());
+            // Media alone leaves no frame text behind, so only fields need the export redone.
+            fields.is_empty()
+        }
     }
 }
 
 fn export_pdf_with_report_inner(doc: &Document, cache: &Cache, opts: &PdfOptions, cms: &designcraft_color::cms::Cms) -> Result<ExportReport> {
+    export_with_form_fields(doc, cache, opts, cms, true)
+}
+
+/// `hide_field_text`: leave a form-field frame's text out of the page for its widget, and draw it
+/// instead when the fields can't be added (the export is redone once without this).
+fn export_with_form_fields(
+    doc: &Document,
+    cache: &Cache,
+    opts: &PdfOptions,
+    cms: &designcraft_color::cms::Cms,
+    hide_field_text: bool,
+) -> Result<ExportReport> {
+    crate::check_compression(&opts.compression)?;
+    crate::check_output(&opts.output)?;
     let sheets = sheets(doc, opts)?;
     let (version, archival) = match opts.standard {
         Standard::None => (PdfVersion::Pdf17, None),
@@ -193,13 +226,43 @@ fn export_pdf_with_report_inner(doc: &Document, cache: &Cache, opts: &PdfOptions
     };
     let configuration = write::configuration(version, archival)?;
     let mut warnings = Vec::new();
+    // Output: colour conversion to a CMYK destination; PDF/A stays RGB. Into sRGB the export
+    // writes RGB only (`rgb_only`), which PDF/X can't be.
+    let srgb = crate::srgb_destination(&opts.output);
+    let to_cmyk = match opts.standard {
+        Standard::PdfA2b if opts.output.conversion != crate::ColorConversion::None && !srgb => {
+            warnings.push("PDF/A: Output colour conversion was left out (PDF/A exports are RGB)".to_string());
+            None
+        }
+        Standard::PdfA2b => None,
+        s if srgb => {
+            if s.is_pdfx() {
+                warnings.push(format!("{}: the sRGB destination was left out (PDF/X output is CMYK)", s.label()));
+            }
+            None
+        }
+        _ => crate::color_out::CmykConverter::with_source(&opts.output, std::sync::Arc::new(cms.clone()))?,
+    };
     let mut x1a_process = None;
     let (base, cmyk_icc) = if print_color(doc, opts) {
-        // An output intent only for PDF/X, as in InDesign.
-        let (settings, icc, warning) = crate::pdfx::print_settings_and_profile_with(cms, opts.standard.is_pdfx())?;
-        if opts.standard == Standard::PdfX1a {
-            let profile = crate::pdfx::output_profile(cms, warning.is_some());
-            x1a_process = crate::pdfx1a::ProcessConversion::new(&profile, cms.settings().bpc);
+        // An output intent only for PDF/X, as in InDesign; a converting export blends in, and
+        // names as its output intent, the destination.
+        let intent_cms = to_cmyk.as_ref().map_or(cms, |conv| conv.destination());
+        let (settings, icc, warning) = crate::pdfx::print_settings_and_profile_with(intent_cms, opts.standard.is_pdfx())?;
+        // The profile written then no longer names the space the colours were converted for.
+        let warning = match (warning, &to_cmyk) {
+            (Some(_), Some(conv)) => Some(format!(
+                "Output: the profile of the destination `{}` couldn't be written to the PDF, so the file names Coated FOGRA39 while its colours are for the destination",
+                conv.destination().settings().cmyk
+            )),
+            (warning, _) => warning,
+        };
+        // Without an Output conversion only: the converter turns every RGB colour into the
+        // destination's CMYK itself, from the same display RGB, intent and black point compensation.
+        if opts.standard == Standard::PdfX1a && to_cmyk.is_none() {
+            let profile = crate::pdfx::output_profile(intent_cms, warning.is_some());
+            let colors = intent_cms.settings();
+            x1a_process = crate::pdfx1a::ProcessConversion::new(&profile, colors.intent, colors.bpc);
         }
         warnings.extend(warning);
         let pdfx_version = (opts.standard == Standard::PdfX4).then(|| "PDF/X-4".to_string());
@@ -211,6 +274,7 @@ fn export_pdf_with_report_inner(doc: &Document, cache: &Cache, opts: &PdfOptions
     let title = opts.title.clone().unwrap_or_else(|| doc.title.clone());
     let created = opts.created.or_else(export_time);
     let metadata = Metadata { created: created.map(date_time), ..file_info_metadata(doc, opts.title.as_deref(), opts.author.as_deref()) };
+    let display_doc_title = metadata.title.as_deref().is_some_and(|title| !title.trim().is_empty());
     let mut writer = Writer::new(settings, metadata);
     let pdf = writer.document_mut();
 
@@ -221,15 +285,22 @@ fn export_pdf_with_report_inner(doc: &Document, cache: &Cache, opts: &PdfOptions
         cache,
         composed: HashMap::new(),
         opts,
+        field_items: if hide_field_text && form_fields_exported(opts.standard) {
+            crate::forms::field_items(doc, &sheets)
+        } else {
+            Default::default()
+        },
         clip: Rect::ZERO,
         warnings,
         images: HashMap::new(),
         outputs: HashMap::new(),
         images_by_content: ImageContentCache::default(),
+        placed_widths: HashMap::new(),
         #[cfg(test)]
         image_conversions: 0,
         pdfs: HashMap::new(),
         variants: HashMap::new(),
+        kept_layers: HashMap::new(),
         has_optional_content: false,
         #[cfg(test)]
         pdf_preparations: 0,
@@ -239,7 +310,9 @@ fn export_pdf_with_report_inner(doc: &Document, cache: &Cache, opts: &PdfOptions
         svgs: HashMap::new(),
         fonts: HashMap::new(),
         reverse_cmaps: HashMap::new(),
-        rgb_only: archival.is_some(),
+        rgb_only: crate::rgb_output(opts),
+        srgb: srgb && crate::rgb_output(opts),
+        to_cmyk,
         x1a_process,
         tags: Vec::new(),
         story_tags: HashMap::new(),
@@ -249,12 +322,16 @@ fn export_pdf_with_report_inner(doc: &Document, cache: &Cache, opts: &PdfOptions
         text_area: None,
         para_tags: HashMap::new(),
     };
-    if ex.rgb_only {
+    let views: Vec<(usize, Rect)> = sheets.iter().map(|sh| (sh.spread, sh.bleed)).collect();
+    ex.placed_widths = ex.placed_widths_on(&views);
+    if archival.is_some() {
         ex.warn("PDF/A: CMYK colours were converted to RGB (no CMYK output intent profile is available yet)");
     }
     if let Some(o) = crate::links::outline(doc, &sheets) {
         pdf.set_outline(o);
     }
+    // Link annotations on tagged text by (story, paragraph), for the structure tree.
+    let mut link_tags: HashMap<(designcraft_doc::StoryId, usize), Vec<Identifier>> = HashMap::new();
     for (sheet_idx, sh) in sheets.iter().enumerate() {
         let size = Size::from_wh(sh.media.width().max(1.0) as f32, sh.media.height().max(1.0) as f32).ok_or(PdfError::NoPages)?;
         let local = |r: Rect| {
@@ -286,13 +363,21 @@ fn export_pdf_with_report_inner(doc: &Document, cache: &Cache, opts: &PdfOptions
         }
         s.pop();
         s.finish();
-        for a in crate::links::annotations(doc, cache, &sheets, sheet_idx) {
+        let (plain, linked) = crate::links::annotations(doc, cache, &sheets, sheet_idx);
+        for a in plain {
             page.add_annotation(a);
+        }
+        for (a, key) in linked {
+            if opts.tagged && ex.story_tags.contains_key(&key.0) {
+                link_tags.entry(key).or_default().push(page.add_tagged_annotation(a));
+            } else {
+                page.add_annotation(a);
+            }
         }
         page.finish();
     }
     if opts.tagged {
-        pdf.set_tag_tree(ex.tag_tree());
+        pdf.set_tag_tree(ex.tag_tree(link_tags));
     }
     ex.check_placed_versions()?;
     if let Some(error) = ex.layer_error {
@@ -303,7 +388,12 @@ fn export_pdf_with_report_inner(doc: &Document, cache: &Cache, opts: &PdfOptions
     if ex.has_optional_content {
         bytes = crate::optional_content::register(&bytes)?;
     }
-    add_form_fields(&mut bytes, &mut warnings, doc, &sheets, opts);
+    let added = add_form_fields(&mut bytes, &mut warnings, doc, &sheets, opts);
+    if !added && hide_field_text {
+        // The field frames' text was left out for widgets that never arrived: export again with it
+        // drawn, so the page shows the text rather than nothing (#2810).
+        return export_with_form_fields(doc, cache, opts, cms, false);
+    }
     if opts.standard == Standard::PdfX4 {
         // The XMP dates krilla doesn't write, then check the result after DefaultCMYK is attached.
         match crate::pdfx::make_pdfx4(&bytes, created) {
@@ -319,6 +409,13 @@ fn export_pdf_with_report_inner(doc: &Document, cache: &Cache, opts: &PdfOptions
     }
     if opts.standard == Standard::PdfX1a {
         bytes = crate::pdfx1a::flatten_x1a(&bytes, opts.flatten_dpi, &page_graphics(doc, &sheets), &mut warnings)?;
+    }
+    if display_doc_title {
+        // Apply after standard conversion too: PDF/X-1a writes a new catalog when flattening.
+        match crate::transitions::display_document_title(&bytes) {
+            Some(b) => bytes = b,
+            None => warnings.push("the PDF document title viewer preference couldn't be set".into()),
+        }
     }
     warnings.dedup();
     Ok(ExportReport { bytes, pages: sheets.len(), warnings })

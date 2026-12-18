@@ -321,7 +321,14 @@ impl Cms {
         match &self.cmyk {
             CmykSpace::Generic(_) => {
                 static P: OnceLock<Option<Arc<craft_cms::Profile>>> = OnceLock::new();
-                P.get_or_init(|| icc_out::generic_cmyk_profile().ok().map(|p| Arc::new(p.clone()))).clone()
+                P.get_or_init(|| match icc_out::generic_cmyk_profile() {
+                    Ok(p) => Some(Arc::new(p.clone())),
+                    Err(e) => {
+                        log::error!("Generic CMYK ICC profile unavailable: {e}");
+                        None
+                    }
+                })
+                .clone()
             }
             CmykSpace::Device => None,
             CmykSpace::Icc(p) => Some(p.profile().clone()),

@@ -230,7 +230,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Package…",
             ["File"],
             None,
-            "{dir: folder to create, idml?: true, pdf?: false|true|{…options of file.exportPdf}, instructions?: text} — the document (its placed files relinked to Links/), Links/, the font files that draw its text in Document Fonts/ (fallback fonts included; unless their licence restricts it), an IDML copy (linking the files in Links/, nothing embedded), an optional PDF and a report → {dir, files, report, warnings: link and PDF export warnings}",
+            "{dir: folder to create, idml?: true, pdf?: false|true|{…options of file.exportPdf}, instructions?: text} — the document (its placed files relinked to Links/), Links/, the font files that draw its text in Document Fonts/ (fallback fonts included; unless their licence restricts it), an IDML copy (linking the files in Links/, nothing embedded), an optional PDF and a report → {dir, files, report, warnings: link and PDF export warnings, and each Bounding Box crop of a PDF that can't be read, which the IDML copy writes with only its size}",
             has_doc,
             package
         ),
@@ -239,7 +239,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Copy Link(s) To…",
             [],
             None,
-            "{dir, assets?: [asset ids] (default: all)} — write the placed files to `dir` and relink to the copies → {copied}",
+            "{dir, assets?: [asset ids] (default: all)} — write the placed files to `dir` and relink to the copies → {copied, files: [path]}",
             has_doc,
             copy_links
         ),
@@ -357,10 +357,17 @@ fn write_links(
         let name = link_name(a.link.as_deref().unwrap_or(&a.name), id, &mut taken);
         let path = dir.join(&name);
         root.write(&path, bytes.as_slice())?;
+        // `dir` may be relative; links are read from the document, not from where this ran.
+        let mut full = std::path::absolute(&path).map_err(|e| path_error(&path, e))?;
+        // A `..` left in it (Unix) was taken through any link before it when the file was
+        // written, but may be taken by name when the link is read: store where the copy is.
+        if full.components().any(|c| c == std::path::Component::ParentDir) {
+            full = std::fs::canonicalize(dir).map_err(|e| path_error(dir, e))?.join(&name);
+        }
         let mut na = (**a).clone();
         let link = match relative_to {
             Some(folder) => format!("{folder}/{name}"),
-            None => path.to_string_lossy().to_string(),
+            None => full.to_string_lossy().to_string(),
         };
         // The copy is the linked file now, and the original's size and time say nothing of it.
         // Its own are too recent to vouch for it yet: the first check compares the bytes and
@@ -375,7 +382,7 @@ fn write_links(
             na.link_hash = Some(hash.clone());
             na.set_link(Some(link), Some(fingerprint));
             na.data = na.data.with_source(LinkedSource {
-                path: path.to_string_lossy().into_owned(),
+                path: full.to_string_lossy().into_owned(),
                 relative: None,
                 document: None,
                 len: fingerprint.size,
@@ -398,26 +405,34 @@ fn copy_font(root: &OutputRoot, face: &FontFace, dir: &Path, copied: &mut Vec<Pa
     let from = match &face.source {
         FontSource::Bundled => return " — included with DesignCraft".into(),
         FontSource::Memory => return " — not copied: no font file".into(),
-        FontSource::Installed(p) | FontSource::Document(p) => p,
+        FontSource::Installed(p) | FontSource::Document(p) => p.clone(),
+        // Named by its path in what was handed over: a key and a file name here, not a file to read.
+        FontSource::DocumentContents(name) => PathBuf::from(name),
     };
     if face.restricted_licence() {
         return " — not copied: its licence doesn't allow it".into();
     }
-    if copied.contains(from) {
+    if copied.contains(&from) {
         return String::new();
     }
     // A document's font file is read under the automation roots in force now; installed fonts
     // are the system's, outside any root.
     if matches!(face.source, FontSource::Document(_))
-        && let Err(e) = crate::file_access::check_read(from)
+        && let Err(e) = crate::file_access::check_read(&from)
     {
         return format!(" — not copied: {e}");
     }
     let name = safe_component(&from.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(), "font");
     let to = dir.join(unique_name(font_file_name(name, face.data()), taken));
-    match root.validate_directory(dir).and_then(|_| root.copy(from, face.data(), &to)) {
+    // A font handed over as contents is written from them; a font file is copied, keeping its
+    // permissions.
+    let written = root.validate_directory(dir).and_then(|_| match &face.source {
+        FontSource::DocumentContents(_) => root.write(&to, face.data()),
+        _ => root.copy(&from, face.data(), &to),
+    });
+    match written {
         Ok(()) => {
-            copied.push(from.clone());
+            copied.push(from);
             files.push(to);
             String::new()
         }
@@ -474,7 +489,7 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) | Some(Value::Bool(false)) => None,
         Some(Value::Bool(true)) => Some(json!({})),
         Some(o @ Value::Object(_)) => {
-            super::export::check_pdf_options(o, st.doc.page_count())?;
+            super::export::check_pdf_options("file.exportPdf", o, st.doc.page_count())?;
             Some(o.clone())
         }
         Some(v) => return Err(bad("file.package", format!("`pdf` is true, false or PDF export options, not {v}"))),
@@ -525,7 +540,10 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         let path = package_output_path(&dir, &title, "idml")?;
         // The images are in Links/ beside it: link them there, without embedded copies.
         let opts = designcraft_idml::ExportOptions { embed_images: false };
-        root.write(&path, &designcraft_idml::export_idml_with(&packed, &opts))?;
+        // Bounding Box crops get the box they are drawn with, as Export IDML writes them.
+        let (boxed, unread) = super::interchange::with_recorded_boxes(&packed);
+        root.write(&path, &designcraft_idml::export_idml_with(&boxed, &opts))?;
+        warnings.extend(unread);
         files.push(path);
         if super::interchange::has_applicable_pdf_layer_overrides(&packed) {
             idml_layer_note = "\nPlaced PDF layers\nThe IDML copy links the placed PDFs, so it shows their file defaults. The DesignCraft document keeps each placement's Object Layer Options choice.\n";
@@ -586,7 +604,9 @@ fn copy_links(s: &mut Session, p: &Value) -> Result<Value> {
         doc.assets = relinked.assets;
         Ok(())
     })?;
-    Ok(json!({"copied": written.len(), "warnings": warnings}))
+    // The paths as well as the count: a caller that reports every file a run writes cannot
+    // report files the command does not name, and `write_links` already knows them (#1214).
+    Ok(json!({"copied": written.len(), "files": written.iter().map(|f| f.to_string_lossy().to_string()).collect::<Vec<_>>(), "warnings": warnings}))
 }
 
 #[cfg(test)]

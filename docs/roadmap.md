@@ -45,7 +45,7 @@ In order. Each closes a beta blocker from [gaps.md](gaps.md).
 3. **IDML real-file corpus** (gap 3): a pinned corpus, a survival metric, and fixes for #193,
    #338, #339, #340. 60–100 h.
 4. **Composition oracle** (gap 4): synthetic stories set in InDesign 2026 vs DesignCraft;
-   optical kerning; the overset rule. 80–140 h.
+   optical kerning; frame-fit parity. 80–140 h.
 5. **Start on any GPU; find every installed font** (gaps 5, 6). 25–50 h.
 
 ## Milestones
@@ -65,7 +65,7 @@ set exists; depth gaps are in gaps.md.
 | M7 | Long documents (sections, TOC, index, footnotes, books) | ✅ except Books (shallow) |
 | M8 | Tables | ✅ core (table/cell styles, rotation); diagonal lines in IDML, anchored objects in cells (#163) |
 | M9 | Performance (MT composition, tiles) | in progress: parallel compose 6.7×, damage regions; incremental composition next |
-| M10 | Find/Change, spelling, Preflight | ✅ (spelling English only) |
+| M10 | Find/Change, spelling, Preflight | ✅ (spelling: English built in, other languages with an installed dictionary) |
 | M11 | Layout power features (liquid/alternate layouts, data merge) | present, shallow; Flex Layout (new in InDesign 2026) ✗ |
 | M12 | Interactive & digital (EPUB, HTML, interactive PDF) | present; HTML basic (#314), fixed-layout EPUB as images |
 | M13 | Automation (scripts, batch) | ✅ own command scripts, CLI, MCP; ExtendScript/UXP compatibility ✗ |

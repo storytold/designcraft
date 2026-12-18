@@ -377,6 +377,34 @@ impl Story {
         self.chars.last().map_or(&NO_FORMAT, |r| &r.format)
     }
 
+    /// Paragraphs that tracked changes delete (`ranges` are the paragraphs): all their text is
+    /// deleted, and so is their return or the return before them (then they join a paragraph and
+    /// add nothing to it). Composing skips them, and list numbering counts none of them.
+    pub fn deleted_paras(&self, ranges: &[std::ops::Range<usize>]) -> Vec<bool> {
+        let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
+        for (r, f) in self.runs() {
+            if f.over.change != Some(crate::ChangeMark::Deleted) {
+                continue;
+            }
+            match spans.last_mut() {
+                Some(l) if l.end == r.start => l.end = r.end,
+                _ => spans.push(r),
+            }
+        }
+        if spans.is_empty() {
+            return vec![false; ranges.len()];
+        }
+        let covered = |r: std::ops::Range<usize>| {
+            r.is_empty() || spans.get(spans.partition_point(|s| s.end <= r.start)).is_some_and(|s| s.start <= r.start && s.end >= r.end)
+        };
+        let return_deleted = |r: &std::ops::Range<usize>| r.end < self.text.len() && covered(r.end..r.end + 1);
+        ranges
+            .iter()
+            .enumerate()
+            .map(|(i, r)| covered(r.clone()) && (return_deleted(r) || i.checked_sub(1).and_then(|p| ranges.get(p)).is_some_and(return_deleted)))
+            .collect()
+    }
+
     /// Iterate `(range, format)` of character runs.
     pub fn runs(&self) -> impl Iterator<Item = (std::ops::Range<usize>, &CharFormat)> {
         let mut start = 0;
@@ -561,6 +589,54 @@ impl Story {
         }
         self.normalize();
         self.rev = self.rev.wrapping_add(1);
+    }
+
+    /// [`Story::format_chars`] over many ranges in one pass: `pieces` ascend and don't overlap, and
+    /// `f` gets each piece's own value. Splitting and merging the runs happens once, not per range.
+    pub fn format_pieces<T>(&mut self, pieces: &[(std::ops::Range<usize>, T)], mut f: impl FnMut(&mut CharFormat, &T)) {
+        // Each piece's ends floor to character boundaries, as in `format_chars`, so no run splits a char.
+        let pieces: Vec<(std::ops::Range<usize>, &T)> =
+            pieces.iter().map(|(p, v)| (floor_char_boundary(&self.text, p.start)..floor_char_boundary(&self.text, p.end), v)).collect();
+        let mut out: Vec<CharRun> = Vec::with_capacity(self.chars.len() + pieces.len());
+        let (mut j, mut start) = (0, 0);
+        for r in std::mem::take(&mut self.chars) {
+            let end = start + r.len;
+            let mut pos = start;
+            if r.len == 0 {
+                out.push(r);
+                continue;
+            }
+            while pos < end {
+                while pieces.get(j).is_some_and(|(p, _)| p.end <= pos) {
+                    j += 1;
+                }
+                let (cut, piece) = match pieces.get(j) {
+                    Some((p, v)) if p.start <= pos => (p.end.min(end), Some(v)),
+                    Some((p, _)) => (p.start.min(end), None),
+                    None => (end, None),
+                };
+                let mut format = r.format.clone();
+                if let Some(v) = piece {
+                    f(&mut format, v);
+                }
+                out.push(CharRun { len: cut - pos, format });
+                pos = cut;
+            }
+            start = end;
+        }
+        self.chars = out;
+        self.normalize();
+        self.rev = self.rev.wrapping_add(1);
+    }
+
+    /// Apply `f` to paragraph `index` (as [`Story::format_paras`] does, keeping its table).
+    pub fn format_para(&mut self, index: usize, f: impl FnOnce(&mut ParaFormat)) {
+        if let Some(p) = self.paras.get_mut(index) {
+            let table = p.table;
+            f(p);
+            p.table = table;
+            self.rev = self.rev.wrapping_add(1);
+        }
     }
 
     /// Apply `f` to every paragraph intersecting `range` (an empty range = the paragraph at it).
@@ -903,5 +979,35 @@ last");
         let at = s.len();
         s.insert_with(at, "c", bold);
         assert_eq!(s.chars.len(), 3000);
+    }
+
+    /// `format_pieces` gives the same runs as one `format_chars` per piece.
+    #[test]
+    fn format_pieces_matches_format_chars() {
+        let mut a = st("one two\nthree four five\n\nsix");
+        let mut b = a.clone();
+        a.format_chars(4..9, |f| f.style = "X".into());
+        b.format_chars(4..9, |f| f.style = "X".into());
+        let n = a.len();
+        let pieces = [(0..2, 1u32), (2..4, 2), (6..11, 3), (11..n, 4)];
+        for (r, v) in &pieces {
+            a.format_chars(r.clone(), |f| f.style = format!("S{v}"));
+        }
+        b.format_pieces(&pieces, |f, v| f.style = format!("S{v}"));
+        assert_eq!(a.chars, b.chars);
+    }
+
+    /// A piece that ends inside a multi-byte char floors to its boundary, like `format_chars`.
+    #[test]
+    fn format_pieces_floors_to_char_boundaries() {
+        let mut a = st("é");
+        let mut b = a.clone();
+        a.format_chars(1..2, |f| f.style = "X".into());
+        b.format_pieces(&[(1..2, ())], |f, ()| f.style = "X".into());
+        assert_eq!(a.chars, b.chars);
+        assert!(b.check().is_ok(), "{:?}", b.check());
+        let mut c = st("aé");
+        c.format_pieces(&[(0..2, ())], |f, ()| f.style = "X".into());
+        assert!(c.check().is_ok(), "{:?}", c.check());
     }
 }

@@ -76,7 +76,8 @@ pub fn damage_with(old: &Document, new: &Document, cache: Option<&designcraft_co
                 stories.extend(text_stories(o));
             }
         }
-        let order = |v: &[Arc<Item>]| v.iter().map(|i| i.id).filter(|id| olds.contains_key(id) && news.contains_key(id)).collect::<Vec<_>>();
+        let order =
+            |v: &designcraft_doc::ItemList| v.iter().map(|i| i.id).filter(|id| olds.contains_key(id) && news.contains_key(id)).collect::<Vec<_>>();
         if order(&a.items) != order(&b.items) {
             // Reordered: repaint every item whose rank changed (cheap to over-approximate).
             for it in b.items.iter() {
@@ -150,7 +151,7 @@ fn text_stories(it: &Item) -> Vec<StoryId> {
 
 /// Does the story show text generated from other stories or pages?
 fn shows_other_text(d: &Document, s: &Story) -> bool {
-    !s.xrefs.is_empty() || s.text.chars().any(|c| designcraft_doc::vars::var_index(c).is_some()) || d.toc.as_ref().is_some_and(|t| t.story == s.id)
+    !s.xrefs.is_empty() || s.text.chars().any(|c| designcraft_doc::vars::var_index(c).is_some()) || d.toc_of_story(s.id).is_some()
 }
 
 /// Area an item paints (spread coordinates), or None when it can't be bounded cheaply.
@@ -499,8 +500,8 @@ mod tests {
             let changed = changed_pixels_in_damage(&old, &d);
             assert!(changed.iter().any(|p| !Rect::new(98.0, 98.0, 312.0, 242.0).contains(*p)), "glow {glow}: the effect paints outside the object");
         }
-        // A hardened glow on a scaled object: its growth is stroked through the transform, so it
-        // reaches three times as far on the spread as the glow's size says.
+        // A hardened glow on a scaled object: its growth is a dilation that grows with the item's
+        // transform, so it reaches three times as far on the spread as the glow's size says.
         let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
         let lid = d.default_layer();
         let id = ItemId(d.alloc());

@@ -2,7 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use designcraft_doc::{Content, DataField, DataFieldKind, DataSource, Delimiter, HyperlinkDest, Selection, SourceStatus, StoryId, TextSel};
+use designcraft_doc::{
+    Content, DataField, DataFieldKind, DataSource, Delimiter, DelimiterOrigin, HyperlinkDest, Selection, SourceStatus, StoryId, TextSel,
+};
 use serde_json::{Value, json};
 
 use super::parse::{self, parse_csv};
@@ -349,16 +351,290 @@ fn data_source_discarded_quoted_fields_keep_records_and_warning_lines() {
 }
 
 #[test]
-fn data_source_delimiter_override_and_known_extensions_win() {
+fn data_source_delimiter_override_and_tsv_extension_win() {
     let body = "Name;City\nAda;London\n";
     let csv = parse::table_from_bytes(body.as_bytes(), "people.csv", None).unwrap();
-    assert_eq!(csv.delimiter, Delimiter::Comma);
-    assert_eq!(csv.rows, vec![vec!["Ada;London"]]);
-    let explicit = parse::table_from_bytes(body.as_bytes(), "people.csv", Some(Delimiter::Semicolon)).unwrap();
-    assert_eq!(explicit.rows, vec![vec!["Ada", "London"]]);
+    assert_eq!(csv.delimiter, Delimiter::Semicolon);
+    assert_eq!(csv.rows, vec![vec!["Ada", "London"]]);
+    let explicit_comma = parse::table_from_bytes(body.as_bytes(), "people.csv", Some(Delimiter::Comma)).unwrap();
+    assert_eq!(explicit_comma.delimiter, Delimiter::Comma);
+    assert_eq!(explicit_comma.rows, vec![vec!["Ada;London"]]);
+    let explicit_semi = parse::table_from_bytes(body.as_bytes(), "people.csv", Some(Delimiter::Semicolon)).unwrap();
+    assert_eq!(explicit_semi.rows, vec![vec!["Ada", "London"]]);
     let tab = parse::table_from_bytes(b"Name,Title\tCity\nAda,Analyst\tLondon", "people.tsv", None).unwrap();
     assert_eq!(tab.delimiter, Delimiter::Tab);
     assert_eq!(tab.rows, vec![vec!["Ada,Analyst", "London"]]);
+}
+
+/// #2874: a tab-delimited `.csv` file splits into separate fields and merges their values,
+/// while `.csv` files whose header splits on unquoted `,` stay comma-delimited.
+/// Spreadsheet exports in a Windows code page or as UTF-16 "Unicode text" attach with their
+/// letters intact; only the code page one warns, since its encoding was guessed.
+#[test]
+fn data_source_reads_code_page_and_utf16_exports() {
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    let cp1252 = b"Name;Stra\xdfe\nM\xfcller;K\xf6nigsweg 1\n";
+    let selected = exec(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(cp1252), "name": "Adressen.csv"}));
+    assert_eq!(selected["fields"], json!([{"name": "Name", "kind": "text"}, {"name": "Stra\u{df}e", "kind": "text"}]));
+    assert_eq!(s.documents()[0].doc.data_merge.sources[0].rows, vec![vec!["M\u{fc}ller", "K\u{f6}nigsweg 1"]]);
+    assert!(selected["warnings"][0].as_str().is_some_and(|w| w.contains("UTF-8")), "{}", selected["warnings"]);
+
+    let mut utf16 = vec![0xFF, 0xFE];
+    utf16.extend("Name\tOrt\nZo\u{eb}\tK\u{f8}benhavn\n".encode_utf16().flat_map(u16::to_le_bytes));
+    let selected = exec(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(&utf16), "name": "export.txt"}));
+    assert_eq!(s.documents()[0].doc.data_merge.sources[0].rows, vec![vec!["Zo\u{eb}", "K\u{f8}benhavn"]]);
+    assert_eq!(selected["warnings"], json!([]));
+
+    let bare: Vec<u8> = "Name\nAda\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let msg = err(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(&bare), "name": "bare.csv"}));
+    assert!(msg.contains("byte order mark"), "{msg}");
+    let cyrillic: Vec<u8> =
+        "\u{418}\u{43c}\u{44f};\u{413}\u{43e}\u{440}\u{43e}\u{434}\n\u{410}\u{43d}\u{44f};\u{41c}\u{43e}\u{441}\u{43a}\u{432}\u{430}\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+    let msg = err(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(&cyrillic), "name": "cyr.csv"}));
+    assert!(msg.contains("byte order mark"), "{msg}");
+    let stray = exec(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(b"Name\nA\0B\n"), "name": "stray.csv"}));
+    assert_eq!(stray["records"], 1, "a stray NUL in UTF-8 text is not UTF-16");
+
+    let mut cut = utf16.clone();
+    cut.push(b'x');
+    let selected = exec(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(&cut), "name": "export.txt"}));
+    assert!(selected["warnings"][0].as_str().is_some_and(|w| w.contains("UTF-8")), "a cut-off UTF-16 file warns: {}", selected["warnings"]);
+}
+
+#[test]
+fn csv_name_sniffs_tab_and_semicolon_separators() {
+    let tab_csv = "Name\tPosition\tStrasse\tPLZ\tOrt\nAda\tLead\tHauptstr 1\t10115\tBerlin\nGrace\tAdmiral\tRing 2\t80331\tMunich\n";
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    let selected =
+        exec(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(tab_csv.as_bytes()), "name": "CSV-Visitenkarten.csv"}));
+    assert_eq!(selected["records"], 2);
+    assert_eq!(
+        selected["fields"],
+        json!([
+            {"name": "Name", "kind": "text"},
+            {"name": "Position", "kind": "text"},
+            {"name": "Strasse", "kind": "text"},
+            {"name": "PLZ", "kind": "text"},
+            {"name": "Ort", "kind": "text"},
+        ])
+    );
+    let source = &s.documents()[0].doc.data_merge.sources[0];
+    assert_eq!(source.delimiter, Delimiter::Tab);
+    assert_eq!(source.rows, vec![vec!["Ada", "Lead", "Hauptstr 1", "10115", "Berlin"], vec!["Grace", "Admiral", "Ring 2", "80331", "Munich"]]);
+    let frame = text_frame(&mut s, [36.0, 36.0, 300.0, 120.0], "", None);
+    let story = frame["story"].as_u64().unwrap();
+    exec(&mut s, "data.placeholder.add", json!({"field": "Name", "role": "text", "story": story, "at": 0}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Ort", "role": "text", "story": story, "at": 8}));
+    let merged = exec(&mut s, "data.merge", json!({}));
+    assert_eq!(merged["records"], 2);
+    assert_eq!(texts(&s), vec!["AdaBerlin", "GraceMunich"]);
+
+    // Non-comma `.csv` files (including fully quoted `;`/`\t` headers containing commas) fall
+    // through to sniffing, while headers that split coherently on an unquoted `,` stay Comma.
+    for (name, body, expected_delimiter, expected_fields, expected_rows) in [
+        ("people.csv", "Name;City\nAda;London\n", Delimiter::Semicolon, vec!["Name", "City"], vec![vec!["Ada", "London"]]),
+        ("people.csv", "\"Name, First\"\tOrt\nAda\tBerlin\n", Delimiter::Tab, vec!["Name, First", "Ort"], vec![vec!["Ada", "Berlin"]]),
+        (
+            "people.csv",
+            "\"Name\";\"Last, First\"\n\"Ada\";\"Lovelace, Countess\"\n",
+            Delimiter::Semicolon,
+            vec!["Name", "Last, First"],
+            vec![vec!["Ada", "Lovelace, Countess"]],
+        ),
+        (
+            "people.csv",
+            "\"Name\"\t\"Last, First\"\n\"Ada\"\t\"Lovelace, Countess\"\n",
+            Delimiter::Tab,
+            vec!["Name", "Last, First"],
+            vec![vec!["Ada", "Lovelace, Countess"]],
+        ),
+        (
+            "export.csv",
+            "id,notes; comments\n1,a; b; c\n2,d; e; f\n",
+            Delimiter::Comma,
+            vec!["id", "notes; comments"],
+            vec![vec!["1", "a; b; c"], vec!["2", "d; e; f"]],
+        ),
+        ("people.csv", "Ort,\"Name;Vorname\"\nBerlin,\"a;b;c\"\n", Delimiter::Comma, vec!["Ort", "Name;Vorname"], vec![vec!["Berlin", "a;b;c"]]),
+        (
+            "people.csv",
+            "\"Name\",\"Last; First\"\n\"Ada\",\"Lovelace; Countess\"\n",
+            Delimiter::Comma,
+            vec!["Name", "Last; First"],
+            vec![vec!["Ada", "Lovelace; Countess"]],
+        ),
+        ("people.csv", "Name,Note\tx\nAda,hi\tthere\n", Delimiter::Comma, vec!["Name", "Note\tx"], vec![vec!["Ada", "hi\tthere"]]),
+        ("people.csv", "\"Name\tLabel\",City\nAda,London\n", Delimiter::Comma, vec!["Name\tLabel", "City"], vec![vec!["Ada", "London"]]),
+        (
+            "people.csv",
+            "\"\"\nName;Team;Role,Email\nAda;Core;Eng,ada@example.com\n",
+            Delimiter::Comma,
+            vec!["Name;Team;Role", "Email"],
+            vec![vec!["Ada;Core;Eng", "ada@example.com"]],
+        ),
+        (
+            "people.csv",
+            "Last, First\tEmail\tCity\nAda Lovelace\tada@example.com\tLondon\n",
+            Delimiter::Tab,
+            vec!["Last, First", "Email", "City"],
+            vec![vec!["Ada Lovelace", "ada@example.com", "London"]],
+        ),
+        (
+            "people.csv",
+            "Last, First;Email;City\nAda Lovelace;ada@example.com;London\n",
+            Delimiter::Semicolon,
+            vec!["Last, First", "Email", "City"],
+            vec![vec!["Ada Lovelace", "ada@example.com", "London"]],
+        ),
+        (
+            "people.csv",
+            "\"Name\",\"Note;Tag\"\nAda;Team\nGrace,Hello;2\n",
+            Delimiter::Comma,
+            vec!["Name", "Note;Tag"],
+            vec![vec!["Ada;Team", ""], vec!["Grace", "Hello;2"]],
+        ),
+        ("people.csv", "\"\"\nName\tCity\nAda\tLondon\n", Delimiter::Tab, vec!["Name", "City"], vec![vec!["Ada", "London"]]),
+        ("people.csv", "\"\"\nName;City\nAda;London\n", Delimiter::Semicolon, vec!["Name", "City"], vec![vec!["Ada", "London"]]),
+        ("people.csv", "alpha;beta\r\ngamma\r\n", Delimiter::Comma, vec!["alpha;beta"], vec![vec!["gamma"]]),
+        ("people.csv", "alpha\tbeta\r\ngamma\r\n", Delimiter::Comma, vec!["alpha\tbeta"], vec![vec!["gamma"]]),
+    ] {
+        let parsed = parse::table_from_bytes(body.as_bytes(), name, None).unwrap();
+        assert_eq!(parsed.delimiter, expected_delimiter, "{body:?}");
+        assert_eq!(parsed.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), expected_fields, "{body:?}");
+        assert_eq!(parsed.rows, expected_rows, "{body:?}");
+    }
+    let blank_tab_rows = format!("{}a;b\nc;d\n", "\t \t\n".repeat(25));
+    let after_blanks = parse::table_from_bytes(blank_tab_rows.as_bytes(), "people.csv", None).unwrap();
+    assert_eq!(after_blanks.delimiter, Delimiter::Semicolon);
+    assert_eq!(after_blanks.rows, vec![vec!["c", "d"]]);
+}
+
+/// #2874: updating a legacy saved single-field Comma source re-sniffs it, while deliberate
+/// explicit or already-detected single-column Comma sources keep their delimiter and schema.
+#[test]
+fn update_resniffs_legacy_single_field_comma_source_and_keeps_deliberate_comma() {
+    let dir = scratch("update_resniff");
+    let tab_path = dir.join("CSV-Visitenkarten.csv");
+    write(&tab_path, "Name\tOrt\nAda\tBerlin\n");
+
+    // 1. Legacy saved document (no `delimiterOrigin` field in JSON): Update re-sniffs and repairs it.
+    let mut legacy_doc = designcraft_doc::Document::new(&designcraft_doc::build::NewDocument::default());
+    let legacy_source: DataSource = serde_json::from_value(json!({
+        "id": 1,
+        "path": tab_path.to_string_lossy(),
+        "name": "CSV-Visitenkarten.csv",
+        "delimiter": "comma",
+        "fields": [{"name": "Name\tOrt", "kind": "text"}],
+        "rows": [["Ada\tBerlin"]],
+        "status": "ok",
+    }))
+    .unwrap();
+    assert_eq!(legacy_source.delimiter_origin, DelimiterOrigin::Legacy);
+    legacy_doc.data_merge.sources.push(legacy_source);
+    let legacy_file = dir.join("legacy.designcraft");
+    std::fs::write(&legacy_file, designcraft_format::save(&legacy_doc).unwrap()).unwrap();
+
+    let mut s = Session::new();
+    exec(&mut s, "file.open", json!({"path": &legacy_file}));
+    assert_eq!(s.documents()[0].doc.data_merge.sources[0].delimiter_origin, DelimiterOrigin::Legacy);
+    let fixed = exec(&mut s, "data.source.update", json!({}));
+    assert_eq!(fixed["fields"], json!([{"name": "Name", "kind": "text"}, {"name": "Ort", "kind": "text"}]));
+    let source = &s.documents()[0].doc.data_merge.sources[0];
+    assert_eq!(source.delimiter, Delimiter::Tab);
+    assert_eq!(source.delimiter_origin, DelimiterOrigin::Detected);
+    assert_eq!(source.rows, vec![vec!["Ada", "Berlin"]]);
+
+    // 2. Deliberate explicit Comma choice on a single-column source whose header contains `;`:
+    // Update (even after save + reopen) preserves Comma, field name, and placeholder resolution.
+    let explicit_path = dir.join("single_explicit.csv");
+    write(&explicit_path, "Notes;Tag\nAlpha;1\n");
+    let mut s2 = Session::new();
+    new_doc(&mut s2, 1);
+    let selected = exec(&mut s2, "data.source.select", json!({"path": &explicit_path, "delimiter": "comma"}));
+    assert_eq!(selected["fields"], json!([{"name": "Notes;Tag", "kind": "text"}]));
+    assert_eq!(s2.documents()[0].doc.data_merge.sources[0].delimiter_origin, DelimiterOrigin::Explicit);
+    let frame = text_frame(&mut s2, [36.0, 36.0, 300.0, 120.0], "", None);
+    let story = frame["story"].as_u64().unwrap();
+    exec(&mut s2, "data.placeholder.add", json!({"field": "Notes;Tag", "role": "text", "story": story, "at": 0}));
+    let saved_explicit = dir.join("explicit.designcraft");
+    exec(&mut s2, "file.save", json!({"path": &saved_explicit}));
+
+    write(&explicit_path, "Notes;Tag\nAlpha;1\nBeta;2\n");
+    let mut s3 = Session::new();
+    exec(&mut s3, "file.open", json!({"path": &saved_explicit}));
+    let updated = exec(&mut s3, "data.source.update", json!({}));
+    assert_eq!(updated["fields"], json!([{"name": "Notes;Tag", "kind": "text"}]));
+    let explicit_src = &s3.documents()[0].doc.data_merge.sources[0];
+    assert_eq!(explicit_src.delimiter, Delimiter::Comma);
+    assert_eq!(explicit_src.delimiter_origin, DelimiterOrigin::Explicit);
+    assert_eq!(explicit_src.rows, vec![vec!["Alpha;1"], vec!["Beta;2"]]);
+    let merged = exec(&mut s3, "data.merge", json!({}));
+    assert_eq!(merged["records"], 2);
+    assert_eq!(texts(&s3), vec!["Alpha;1", "Beta;2"]);
+
+    // 3. Auto-detected genuine single-column Comma source whose header contains `;`:
+    // Update keeps Comma even if a later edit adds an unquoted `;` in a data row.
+    let detected_path = dir.join("single_detected.csv");
+    write(&detected_path, "\"Notes; Comments\"\n\"First; item\"\n");
+    let mut s4 = Session::new();
+    new_doc(&mut s4, 1);
+    let auto = exec(&mut s4, "data.source.select", json!({"path": &detected_path}));
+    assert_eq!(auto["fields"], json!([{"name": "Notes; Comments", "kind": "text"}]));
+    assert_eq!(s4.documents()[0].doc.data_merge.sources[0].delimiter, Delimiter::Comma);
+    assert_eq!(s4.documents()[0].doc.data_merge.sources[0].delimiter_origin, DelimiterOrigin::Detected);
+    write(&detected_path, "\"Notes; Comments\"\n\"First; item\"\nSecond; item\n");
+    let updated_auto = exec(&mut s4, "data.source.update", json!({}));
+    assert_eq!(updated_auto["fields"], json!([{"name": "Notes; Comments", "kind": "text"}]));
+    let detected_src = &s4.documents()[0].doc.data_merge.sources[0];
+    assert_eq!(detected_src.delimiter, Delimiter::Comma);
+    assert_eq!(detected_src.delimiter_origin, DelimiterOrigin::Detected);
+    assert_eq!(detected_src.rows, vec![vec!["First; item"], vec!["Second; item"]]);
+}
+
+/// #2874: updating an older document without `delimiterOrigin` preserves the saved Comma delimiter
+/// when a placeholder or typed `<<Field>>` marker already binds to that single field.
+#[test]
+fn update_preserves_legacy_comma_source_with_active_field_bindings() {
+    let dir = scratch("update_legacy_bound");
+    let csv_path = dir.join("notes.csv");
+    write(&csv_path, "Notes;Tag\nAlpha;1\n");
+
+    for (label, anchored) in [("anchored", true), ("typed", false)] {
+        let mut s = Session::new();
+        new_doc(&mut s, 1);
+        let frame = text_frame(&mut s, [36.0, 36.0, 300.0, 120.0], if anchored { "" } else { "<<Notes;Tag>>" }, None);
+        let story = frame["story"].as_u64().unwrap();
+        exec(&mut s, "data.source.select", json!({"path": &csv_path, "delimiter": "comma"}));
+        if anchored {
+            exec(&mut s, "data.placeholder.add", json!({"field": "Notes;Tag", "role": "text", "story": story, "at": 0}));
+        }
+        // Simulate a pre-provenance save by resetting `delimiter_origin` to `Legacy` before writing.
+        let mut legacy_doc = s.documents()[0].doc.as_ref().clone();
+        legacy_doc.data_merge.sources[0].delimiter_origin = DelimiterOrigin::Legacy;
+        let doc_file = dir.join(format!("legacy_{label}.designcraft"));
+        std::fs::write(&doc_file, designcraft_format::save(&legacy_doc).unwrap()).unwrap();
+
+        write(&csv_path, "Notes;Tag\nAlpha;1\nBeta;2\n");
+        let mut reopened = Session::new();
+        exec(&mut reopened, "file.open", json!({"path": &doc_file}));
+        assert_eq!(reopened.documents()[0].doc.data_merge.sources[0].delimiter_origin, DelimiterOrigin::Legacy);
+
+        let updated = exec(&mut reopened, "data.source.update", json!({}));
+        assert_eq!(updated["fields"], json!([{"name": "Notes;Tag", "kind": "text"}]), "{label}");
+        let src = &reopened.documents()[0].doc.data_merge.sources[0];
+        assert_eq!(src.delimiter, Delimiter::Comma, "{label}");
+        assert_eq!(src.rows, vec![vec!["Alpha;1"], vec!["Beta;2"]], "{label}");
+
+        let merged = exec(&mut reopened, "data.merge", json!({}));
+        assert_eq!(merged["records"], 2, "{label}");
+        assert_eq!(texts(&reopened), vec!["Alpha;1", "Beta;2"], "{label}");
+        write(&csv_path, "Notes;Tag\nAlpha;1\n");
+    }
 }
 
 #[test]
@@ -408,7 +684,7 @@ fn kind_marks_and_hard_errors_do_not_attach() {
     let bad = scratch("bad").join("bad.csv");
     std::fs::write(&bad, [0xFFu8, 0xFE, 0x00]).unwrap();
     let msg = err(&mut s, "data.source.select", json!({"path": bad}));
-    assert!(msg.contains("not UTF-8"), "{msg}");
+    assert!(msg.contains("no header"), "{msg}");
     assert_eq!(s.documents()[0].doc.data_merge.sources[0].fields[0].name, "Photo");
 
     assert!(err(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(b",City\nAda,Town\n"), "name": "e.csv"})).contains("empty"));
@@ -848,6 +1124,35 @@ fn an_image_field_at_the_insertion_point_merges_as_an_inline_image() {
     assert!((wide.1 - width).abs() < 0.01 && (wide.2 - width / 8.0).abs() < 0.01, "a wide image is scaled down to the frame: {wide:?}");
 }
 
+/// An image merged at a text insertion point is a new graphic frame: it takes the default graphic
+/// frame style's fill, stroke, corners and effects.
+#[test]
+fn a_merged_inline_image_takes_the_whole_default_graphic_frame_style() {
+    let dir = scratch("inline-image-style");
+    let data = dir.join("data");
+    write_png_sized(&data.join("pics").join("small.png"), 40, 20);
+    write(&data.join("cards.csv"), "Name,@Photo\nAda,pics/small.png\n");
+
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    exec(
+        &mut s,
+        "style.object.edit",
+        json!({"name": designcraft_doc::BASIC_GRAPHICS_FRAME, "fill": "[Paper]", "stroke": {"swatch": "[Black]", "weight": 2}, "corners": {"shape": "rounded", "size": 5}, "feather": 3}),
+    );
+    exec(&mut s, "data.source.select", json!({"path": data.join("cards.csv")}));
+    let made = text_frame(&mut s, [36.0, 36.0, 236.0, 236.0], "Photo: ", None);
+    exec(&mut s, "text.select", json!({"story": made["story"], "anchor": 7, "focus": 7}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Photo"}));
+    exec(&mut s, "data.merge", json!({}));
+    let doc = &s.documents()[s.active_index().unwrap()].doc;
+    let images: Vec<_> = doc.stories.values().flat_map(|st| &st.objects).filter(|o| matches!(o.item.content, Content::Graphic(_))).collect();
+    assert_eq!(images.len(), 1);
+    let it = &images[0].item;
+    assert_eq!((it.fill.swatch.as_str(), it.stroke.swatch.as_str(), it.stroke.weight, it.effects.feather), ("[Paper]", "[Black]", 2.0, 3.0));
+    assert!(!it.corners.is_none(), "the style's corners");
+}
+
 /// A QR field at a text insertion point is refused instead of merging its payload as text.
 #[test]
 fn a_qr_field_at_the_insertion_point_is_refused() {
@@ -1088,18 +1393,6 @@ fn tiling_rows_first_bottom_inset_and_refusals() {
     assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap_or("").contains("its own page")));
 
     let mut s = Session::new();
-    exec(&mut s, "file.new", json!({}));
-    text_frame(&mut s, [72.0, 72.0, 172.0, 172.0], "<<Name>>", None);
-    select_csv(&mut s, "Name\nA\nB\n");
-    exec(&mut s, "data.options", json!({"perPage": "multiple"}));
-    let before = s.documents().len();
-    let msg = err(&mut s, "data.merge", json!({}));
-    let after = s.documents().len();
-    println!("GATING tiling refusal added no document (before {before}, after {after})");
-    assert!(msg.contains("facing pages"), "{msg}");
-    assert_eq!(before, after);
-
-    let mut s = Session::new();
     new_doc(&mut s, 2);
     text_frame(&mut s, [72.0, 72.0, 172.0, 172.0], "<<Name>>", None);
     select_csv(&mut s, "Name\nA\nB\n");
@@ -1176,11 +1469,11 @@ fn check_missing_merge_source(dir: &Path) {
     assert_eq!(missing.documents()[0].history.undo.len(), missing_undo);
 }
 
-fn check_refused_facing_page_merge(dir: &Path) {
+fn check_refused_merge(dir: &Path) {
     let refuse = dir.join("refuse.csv");
     write(&refuse, "Name\nAda\nGrace\n");
     let mut refused = Session::new();
-    exec(&mut refused, "file.new", json!({}));
+    exec(&mut refused, "file.new", json!({"pages": 2}));
     text_frame(&mut refused, [36.0, 36.0, 240.0, 80.0], "", None);
     exec(&mut refused, "data.source.select", json!({"path": &refuse}));
     exec(&mut refused, "data.placeholder.add", json!({"field": "Name"}));
@@ -1189,7 +1482,7 @@ fn check_refused_facing_page_merge(dir: &Path) {
     std::fs::write(&refuse, &body).unwrap();
     let refuse_undo = refused.documents()[0].history.undo.len();
     let msg = err(&mut refused, "data.merge", json!({"perPage": "multiple"}));
-    assert!(msg.contains("facing pages"), "{msg}");
+    assert!(msg.contains("one page"), "{msg}");
     assert_eq!(refused.documents().len(), 1);
     assert_eq!(refused.documents()[0].doc.data_merge.sources[0].status, SourceStatus::Ok);
     assert_eq!(refused.documents()[0].history.undo.len(), refuse_undo);
@@ -1310,7 +1603,7 @@ fn update_remove_preview_inline_rows_and_old_files() {
     assert!(s.documents()[s.active_index().unwrap()].doc.data_merge.sources.is_empty());
 
     check_missing_merge_source(&dir);
-    check_refused_facing_page_merge(&dir);
+    check_refused_merge(&dir);
     check_preview_update_save(&mut s, &dir, &csv, &id);
 }
 
@@ -1386,6 +1679,7 @@ fn relative_path_and_reopen() {
         relative_path: Some("data.csv".into()),
         name: "data.csv".into(),
         delimiter: Delimiter::Comma,
+        delimiter_origin: DelimiterOrigin::Detected,
         sheet: None,
         fields: vec![DataField { name: "Name".into(), kind: DataFieldKind::Text }],
         rows: vec![vec!["Ada".into()]],
@@ -1549,6 +1843,37 @@ fn facing_pages_merge_tiles_short_blocks_without_stacking() {
     assert_eq!(origins.len(), 3, "one text frame per record");
     let unique: std::collections::BTreeSet<_> = origins.iter().collect();
     assert_eq!(unique.len(), 3, "no two records may share a page and coordinates: {origins:?}");
+}
+
+/// A new print document has facing pages, so Multiple records must tile there too: the copies
+/// on the right-hand page of a spread land on that page, not on top of the left-hand page's.
+#[test]
+fn facing_pages_multiple_records_fill_left_and_right_pages() {
+    let mut s = Session::new();
+    exec(&mut s, "file.new", json!({"facingPages": true, "pages": 1, "width": 612, "height": 792}));
+    text_frame(&mut s, [72.0, 72.0, 272.0, 272.0], "<<Name>>", None);
+    select_csv(&mut s, "Name\nA\nB\nC\nD\nE\nF\nG\nH\nI\nJ\nK\nL\nM\nN\nO\n");
+    exec(&mut s, "data.options", json!({"perPage": "multiple"}));
+    let r = exec(&mut s, "data.merge", json!({}));
+    assert!(r["pages"].as_u64().unwrap() >= 3, "the records need a right-hand page: {r}");
+
+    let doc = &s.documents()[s.active_index().unwrap()].doc;
+    let mut per_page = std::collections::BTreeMap::<usize, Vec<(i32, i32)>>::new();
+    for sp in &doc.spreads {
+        for it in &sp.items {
+            let b = it.bounds();
+            per_page.entry(doc.page_of_item(it.id).unwrap_or(usize::MAX)).or_default().push((b.x0.round() as i32, b.y0.round() as i32));
+        }
+    }
+    let first = per_page.get(&0).map(Vec::len).unwrap_or(0);
+    assert!(first > 1, "several records share the first page: {per_page:?}");
+    for page in 0..2 {
+        let spots = per_page.get(&page).cloned().unwrap_or_default();
+        let unique: std::collections::BTreeSet<_> = spots.iter().collect();
+        assert_eq!(spots.len(), first, "page {page} is as full as the first: {per_page:?}");
+        assert_eq!(unique.len(), spots.len(), "no two records overlap on page {page}: {per_page:?}");
+    }
+    assert!(per_page.get(&2).is_some_and(|spots| !spots.is_empty()), "the right-hand page gets records: {per_page:?}");
 }
 
 // #1522: each record's copy of an anchored object needs its own id, or the merged file won't reopen.
@@ -2006,7 +2331,7 @@ fn merged_file_excludes_linked_source_but_template_can_merge_again() {
         let mut contents = Vec::new();
         entry.read_to_end(&mut contents).unwrap();
         for excluded in ["FIRST_UNUSED_3054", "SECOND_EXCLUDED_3054", "SECOND_UNUSED_3054", "source.csv"] {
-            assert!(!contents.windows(excluded.len()).any(|part| part == excluded.as_bytes()), "{excluded} remains in {}", entry.name());
+            assert!(!contents.windows(excluded.len()).any(|part| part == excluded.as_bytes()), "{excluded} remains in {}", entry.name().unwrap());
         }
     }
     exec(&mut s, "file.activate", json!({"index": 0}));
@@ -2016,4 +2341,91 @@ fn merged_file_excludes_linked_source_but_template_can_merge_again() {
     assert!(source.path.is_some());
     assert_eq!(exec(&mut s, "data.merge", json!({}))["records"], 1);
     assert_eq!(texts(&s), vec!["FIRST_VISIBLE_3054"]);
+}
+
+/// The merged document opens on its first spread. Nothing asked for a view, so the new
+/// document's default view decided where the canvas looks, and on a multi-spread result its
+/// centre lands past spread 0 (#3049).
+#[test]
+fn data_merge_opens_the_first_spread() {
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    text_frame(&mut s, [36.0, 36.0, 240.0, 80.0], "<<City>>", None);
+    select_csv(&mut s, "Name,City\nAda,London\nGrace,Paris\n");
+    exec(&mut s, "data.placeholder.add", json!({"field": "City"}));
+    let merged = exec(&mut s, "data.merge", json!({}));
+    assert_eq!(merged["records"], 2);
+    let Some(crate::UiRequest::View { params }) = s.ui_requests.iter().find(|r| matches!(r, crate::UiRequest::View { .. })) else {
+        panic!("the merge asks the canvas for a view on the merged document");
+    };
+    assert_eq!(
+        params["showSpread"],
+        serde_json::to_value(designcraft_doc::SpreadRef::Doc(0)).unwrap(),
+        "the merged document opens on its first spread"
+    );
+}
+
+/// Copied guides hold their source coordinates: the pages they land on settle to the template's
+/// sizes after the guides are copied, and relayout must not carry them a second time.
+#[test]
+fn merge_copies_guides_of_a_right_to_left_template_with_mixed_page_widths() {
+    let mut s = Session::new();
+    exec(&mut s, "file.new", json!({"facingPages": true, "pages": 4, "width": 612, "height": 792}));
+    exec(&mut s, "layout.documentSetup", json!({"binding": "rightToLeft"}));
+    s.edit(|d, _| {
+        for (i, w) in [612.0, 500.0, 400.0, 612.0].into_iter().enumerate() {
+            let (si, pi) = d.page_loc(i).unwrap();
+            std::sync::Arc::make_mut(&mut d.spreads[si]).pages[pi].width = w;
+        }
+        for sp in &mut d.spreads {
+            std::sync::Arc::make_mut(sp).relayout();
+        }
+        Ok(())
+    })
+    .unwrap();
+    // The right page of the second spread starts where the narrower left page next to it ends.
+    let (page, left) = {
+        let d = &s.doc().unwrap().doc;
+        (d.page(1).map(|p| (p.side, p.x, p.width)).unwrap(), d.page(2).map(|p| (p.x, p.width)).unwrap())
+    };
+    assert_eq!(page.0, designcraft_doc::PageSide::Right);
+    assert_eq!(page.1, left.0 + left.1, "{page:?} next to {left:?}");
+    assert!(left.1 < page.2, "the pages differ in width");
+    let offset = 50.0;
+    let guide = page.1 + offset;
+    exec(&mut s, "guide.add", json!({"spread": 1, "page": 0, "orientation": "vertical", "position": guide}));
+    let pages = s.doc().unwrap().doc.page_count();
+    select_csv(&mut s, "Title\nOne\nTwo\n");
+    text_frame(&mut s, [20.0, 20.0, 200.0, 100.0], "<<Title>>", None);
+    assert_eq!(exec(&mut s, "data.merge", json!({}))["records"], 2);
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.page_count(), 2 * pages);
+    let offsets: Vec<(usize, f64)> = (0..d.page_count())
+        .filter_map(|i| d.page(i).map(|p| (i, p)))
+        .flat_map(|(i, p)| p.guides.iter().map(move |g| (i, g.position - p.x)))
+        .collect();
+    assert_eq!(offsets, [(1, offset), (1 + pages, offset)], "the guide stays {offset} pt into its page in both records");
+}
+
+/// A record's copy can share a spread with the next record's first page; that page settling to its
+/// size must not carry the guides already copied.
+#[test]
+fn merge_keeps_copied_guides_when_records_share_a_spread() {
+    let mut s = Session::new();
+    exec(&mut s, "file.new", json!({"facingPages": true, "pages": 2, "width": 612, "height": 792}));
+    exec(&mut s, "layout.documentSetup", json!({"binding": "rightToLeft"}));
+    exec(&mut s, "layout.pageSize", json!({"pages": [1], "width": 300}));
+    exec(&mut s, "layout.pageSize", json!({"pages": [2], "width": 400}));
+    exec(&mut s, "guide.add", json!({"spread": 1, "page": 0, "orientation": "vertical", "position": 433}));
+    select_csv(&mut s, "Title\nOne\nTwo\nThree\nFour\n");
+    text_frame(&mut s, [20.0, 20.0, 200.0, 100.0], "<<Title>>", None);
+    exec(&mut s, "data.merge", json!({}));
+    let d = &s.doc().unwrap().doc;
+    let at: Vec<(usize, f64)> =
+        (0..d.page_count()).filter_map(|i| d.page(i).map(|p| (i, p))).flat_map(|(i, p)| p.guides.iter().map(move |g| (i, g.position))).collect();
+    // Each copy keeps the template's coordinate, as the merge always did.
+    for (page, position) in at.iter().filter(|(i, _)| *i >= 2) {
+        assert_eq!(*position, 433.0, "copy on page {page}: {at:?}");
+    }
+    assert_eq!(at.iter().filter(|(i, _)| *i >= 2).count(), 3, "{at:?}");
 }
