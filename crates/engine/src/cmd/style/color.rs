@@ -298,10 +298,16 @@ fn shown_color_at(
     Some(designcraft_color::Color::rgb8(over(r, paper[0]), over(g, paper[1]), over(b, paper[2])))
 }
 
+enum SampleHit {
+    Pixel(designcraft_doc::ItemId, designcraft_color::Color),
+    Blocked,
+    Pass,
+}
+
 /// The pixel of the placed graphic (raster image, SVG, PDF or EPS) at `at` on spread `sr`, as its
 /// preview draws it: the frontmost visible graphic whose frame shows that point (locked ones too,
-/// as sampling changes nothing). `(frame, colour)`; `None` over no graphic, a transparent pixel, or
-/// a non-graphic asset (media, unrecognised blob).
+/// as sampling changes nothing). `(frame, colour)`; `None` when a filled frame or non-graphic
+/// asset covers the point, or no opaque graphic pixel lies under it.
 pub(crate) fn image_color_at(
     d: &designcraft_doc::Document,
     sr: designcraft_doc::SpreadRef,
@@ -310,11 +316,14 @@ pub(crate) fn image_color_at(
     let sp = d.spread(sr)?;
     let mut items: Vec<&designcraft_doc::Item> = sp.items.iter().map(|i| &**i).collect();
     items.sort_by_key(|i| d.layer_rank(i.layer));
-    items
-        .into_iter()
-        .rev()
-        .filter(|it| d.layer(it.layer).is_none_or(|l| l.visible))
-        .find_map(|it| sample_item(d, it, designcraft_geom::Affine::IDENTITY, at, 0))
+    for it in items.into_iter().rev().filter(|it| d.layer(it.layer).is_none_or(|l| l.visible)) {
+        match sample_item(d, it, designcraft_geom::Affine::IDENTITY, at, 0) {
+            SampleHit::Pixel(id, color) => return Some((id, color)),
+            SampleHit::Blocked => return None,
+            SampleHit::Pass => {}
+        }
+    }
+    None
 }
 
 fn sample_item(
@@ -323,35 +332,59 @@ fn sample_item(
     outer: designcraft_geom::Affine,
     at: designcraft_geom::Point,
     depth: usize,
-) -> Option<(designcraft_doc::ItemId, designcraft_color::Color)> {
+) -> SampleHit {
     use designcraft_doc::Content;
     if it.hidden || depth > 64 {
-        return None;
+        return SampleHit::Pass;
     }
     let xf = outer * it.xf;
     match &it.content {
         // Only the active state of a multi-state object shows.
         Content::Group { .. } => {
+            if it.has_nested_items()
+                && !designcraft_geom::hit::fill_contains(&it.path.to_bezpath(), designcraft_geom::FillRule::NonZero, xf.inverse() * at)
+            {
+                return SampleHit::Pass;
+            }
             let shown: Vec<_> = it.shown_children().collect();
-            shown.into_iter().rev().find_map(|c| sample_item(d, c, xf, at, depth + 1))
+            for c in shown.into_iter().rev() {
+                match sample_item(d, c, xf, at, depth + 1) {
+                    SampleHit::Pass => {}
+                    hit => return hit,
+                }
+            }
+            if it.has_nested_items() && !it.fill.is_none() { SampleHit::Blocked } else { SampleHit::Pass }
         }
         Content::Graphic(g) => {
             let inner = xf.inverse() * at;
             if !designcraft_geom::hit::fill_contains(&it.path.to_bezpath(), designcraft_geom::FillRule::NonZero, inner) {
-                return None;
+                return SampleHit::Pass;
+            }
+            if !d.assets.get(&g.asset).is_some_and(|a| a.is_graphic()) {
+                return SampleHit::Blocked;
             }
             // A clipping path hides the image outside it.
-            if let Some((region, even_odd)) = g.clip_region() {
+            let clipped = g.clip_region().is_some_and(|(region, even_odd)| {
                 let rule = if even_odd { designcraft_geom::FillRule::EvenOdd } else { designcraft_geom::FillRule::NonZero };
-                if !designcraft_geom::hit::fill_contains(&region, rule, inner) {
-                    return None;
+                !designcraft_geom::hit::fill_contains(&region, rule, inner)
+            });
+            if !clipped {
+                let gp = g.xf.inverse() * inner;
+                if let Some([r, gr, b, _]) = designcraft_render::sample_graphic_pixel(d, it, g, xf, gp, SAMPLE_SCALE) {
+                    return SampleHit::Pixel(it.id, designcraft_color::Color::rgb8(r, gr, b));
                 }
             }
-            let gp = g.xf.inverse() * inner;
-            let [r, gr, b, _] = designcraft_render::sample_graphic_pixel(d, it, g, xf, gp, SAMPLE_SCALE)?;
-            Some((it.id, designcraft_color::Color::rgb8(r, gr, b)))
+            if !it.fill.is_none() { SampleHit::Blocked } else { SampleHit::Pass }
         }
-        _ => None,
+        _ => {
+            if !it.fill.is_none()
+                && designcraft_geom::hit::fill_contains(&it.path.to_bezpath(), designcraft_geom::FillRule::NonZero, xf.inverse() * at)
+            {
+                SampleHit::Blocked
+            } else {
+                SampleHit::Pass
+            }
+        }
     }
 }
 

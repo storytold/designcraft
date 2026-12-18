@@ -929,6 +929,52 @@ mod sample_color_tests {
         let [red, green, blue, _] = Color::from_hex(r["color"].as_str().unwrap()).unwrap().to_rgba8(1.0);
         assert!(red > green.saturating_add(150) && red > blue.saturating_add(150), "red from EPS preview: {r}");
     }
+
+    #[test]
+    fn overlapping_transparent_graphics_respect_frame_fill() {
+        let blue_png = designcraft_render::Rendered { width: 1, height: 1, pixels: vec![0, 0, 255, 255] }.to_png();
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect x="0" y="0" width="100" height="100" fill="#ff0000"/></svg>"##;
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.place", &json!({"base64": crate::cmd::file::base64_encode(&blue_png), "name": "bg.png", "x": 50, "y": 50, "width": 200}))
+            .unwrap();
+        let front = s
+            .execute("file.place", &json!({"base64": crate::cmd::file::base64_encode(svg), "name": "fg.svg", "x": 72, "y": 72, "width": 144}))
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let target = s.execute("frame.create", &json!({"rect": [300, 300, 400, 400]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [target]})).unwrap();
+        s.set_tool("eyedropper");
+
+        let click = |s: &mut Session, x: f64, y: f64| {
+            let pt = s.layout().to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+            s.pointer(&designcraft_tools::PointerEvent::new(designcraft_tools::PointerKind::Down, pt.x, pt.y), crate::ViewInfo::at_zoom(1.0))
+                .unwrap();
+        };
+
+        // Unfilled front SVG: the blue photo shows through its transparent right half and is sampled.
+        click(&mut s, 180.0, 100.0);
+        let fill = s.doc().unwrap().doc.item(ItemId(target)).unwrap().fill.swatch.clone();
+        let [r, g, b, _] = swatch_color(&s, &fill).to_rgba8(1.0);
+        assert!(b > r.saturating_add(150) && b > g.saturating_add(150), "blue behind unfilled transparent SVG, got [{r}, {g}, {b}]");
+
+        // Filled front SVG: its fill hides the photo behind it, so clicking the transparent area
+        // falls back to object.matchAttributes (copying the front frame's fill swatch and stroke).
+        s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [front]})).unwrap();
+        s.execute("object.stroke", &json!({"swatch": "[Black]", "weight": 4.0, "ids": [front]})).unwrap();
+        assert!(s.execute("color.sample", &json!({"at": [180, 100]})).is_err(), "filled front frame blocks sampling behind it");
+        click(&mut s, 180.0, 100.0);
+        let t = s.doc().unwrap().doc.item(ItemId(target)).unwrap();
+        assert_eq!(t.fill.swatch, "[Black]");
+        assert_eq!(t.stroke.weight, 4.0);
+
+        // Opaque red left half of the filled front SVG still samples red.
+        click(&mut s, 100.0, 100.0);
+        let fill = s.doc().unwrap().doc.item(ItemId(target)).unwrap().fill.swatch.clone();
+        let [r, g, b, _] = swatch_color(&s, &fill).to_rgba8(1.0);
+        assert!(r > g.saturating_add(150) && r > b.saturating_add(150), "red from opaque SVG half, got [{r}, {g}, {b}]");
+    }
 }
 
 #[cfg(test)]
