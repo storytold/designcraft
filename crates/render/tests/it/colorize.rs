@@ -112,3 +112,131 @@ fn colour_images_and_missing_swatches_are_left_alone() {
     assert_eq!(shown(grey, Fill::swatch("Gone")), plain);
     assert!(plain[0][0] < 10, "the image is drawn: {plain:?}");
 }
+
+/// Synthetic 1-bit TIFF (`photometric`: 0 = WhiteIsZero, 1 = BlackIsZero), uncompressed,
+/// `width` (a multiple of 8) × `height`, every row repeating `row_bytes`.
+fn one_bit_tiff(width: u32, height: u32, photometric: u32, row_bytes: &[u8]) -> Vec<u8> {
+    let strip: Vec<u8> = std::iter::repeat_n(row_bytes, height as usize).flatten().copied().collect();
+    let ifd_offset = 8u32 + u32::try_from(strip.len()).unwrap();
+    let ifd_offset = ifd_offset + (ifd_offset & 1);
+    let entries: [(u16, u16, u32); 8] = [
+        (256, 3, width),
+        (257, 3, height),
+        (258, 3, 1),
+        (259, 3, 1),
+        (262, 3, photometric),
+        (273, 4, 8),
+        (278, 3, height),
+        (279, 4, u32::try_from(strip.len()).unwrap()),
+    ];
+    let mut t = b"II*\0".to_vec();
+    t.extend(ifd_offset.to_le_bytes());
+    t.extend(&strip);
+    if t.len() % 2 == 1 {
+        t.push(0);
+    }
+    t.extend(u16::try_from(entries.len()).unwrap().to_le_bytes());
+    for (tag, kind, value) in entries {
+        t.extend(tag.to_le_bytes());
+        t.extend(kind.to_le_bytes());
+        t.extend(1u32.to_le_bytes());
+        if kind == 3 {
+            t.extend(u16::try_from(value).unwrap().to_le_bytes());
+            t.extend([0, 0]);
+        } else {
+            t.extend(value.to_le_bytes());
+        }
+    }
+    t.extend(0u32.to_le_bytes());
+    t
+}
+
+/// A 1-bit TIFF placed with no content fill (`Fill::none()`) and no frame fill over a cyan
+/// rectangle behind it: white pixels are transparent (revealing cyan) and black pixels draw
+/// black, for both WhiteIsZero and BlackIsZero, and also when decoded via the reduced mip path.
+#[test]
+fn uncoloured_one_bit_tiff_leaves_white_transparent_over_items_behind() {
+    let render_over_cyan = |file: Vec<u8>, px: (u32, u32), fill: Fill| -> ([u8; 4], [u8; 4]) {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        // Solid cyan backdrop behind the graphic frame.
+        let mut bg = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(100.0, 100.0, 260.0, 180.0)));
+        bg.fill = Fill::swatch(CYAN);
+        bg.stroke = Stroke::default();
+        d.insert_item(SpreadRef::Doc(0), bg, None).unwrap();
+
+        let aid = AssetId(d.alloc());
+        d.assets.insert(
+            aid,
+            Arc::new(Asset {
+                page: 0,
+                id: aid,
+                name: "dieline.tif".into(),
+                mime: "image/tiff".into(),
+                link: None,
+                data: designcraft_doc::AssetData::embedded(file),
+                pixels: Some(px),
+                ..Default::default()
+            }),
+        );
+        // Frame with [None] fill on top of the cyan backdrop.
+        let mut frame = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(100.0, 100.0, 260.0, 180.0)));
+        frame.fill = Fill::none();
+        frame.stroke = Stroke::default();
+        frame.content = Content::Graphic(Graphic {
+            layer_options: None,
+            asset: aid,
+            size: (160.0, 80.0),
+            xf: Affine::translate((100.0, 100.0)),
+            clip: None,
+            auto_fit: Default::default(),
+            fit_align: 4,
+            crop: [0.0; 4],
+            wrap: Default::default(),
+            fill,
+        });
+        d.insert_item(SpreadRef::Doc(0), frame, None).unwrap();
+
+        let mut r = Renderer::new();
+        r.threads = 0;
+        let img = r.render_page(&d, &Cache::new(), 0, 1.0, false, &RenderOptions::default()).unwrap();
+        (img.pixel(140, 140), img.pixel(220, 140))
+    };
+
+    let cyan = swatch_rgb(CYAN, 1.0);
+    let black = swatch_rgb(designcraft_color::swatch::BLACK, 1.0);
+    // WhiteIsZero: left half 0 (white -> transparent), right half 1 (black).
+    let white_is_zero = one_bit_tiff(8, 1, 0, &[0b0000_1111]);
+    let (left, right) = render_over_cyan(white_is_zero.clone(), (8, 1), Fill::none());
+    assert!(near(left, cyan), "WhiteIsZero white reveals cyan behind it: {left:?}");
+    assert!(near(right, black), "WhiteIsZero black draws [Black]: {right:?}");
+
+    // Deleted swatch on a 1-bit TIFF also falls back to default black with transparent white.
+    let (left_gone, right_gone) = render_over_cyan(white_is_zero, (8, 1), Fill::swatch("Gone"));
+    assert!(near(left_gone, cyan), "missing swatch keeps white transparent: {left_gone:?}");
+    assert!(near(right_gone, black), "missing swatch draws [Black]: {right_gone:?}");
+
+    // BlackIsZero: left half 1 (white -> transparent), right half 0 (black).
+    let black_is_zero = one_bit_tiff(8, 1, 1, &[0b1111_0000]);
+    let (left, right) = render_over_cyan(black_is_zero, (8, 1), Fill::none());
+    assert!(near(left, cyan), "BlackIsZero white reveals cyan behind it: {left:?}");
+    assert!(near(right, black), "BlackIsZero black draws [Black]: {right:?}");
+
+    // Wide 1-bit WhiteIsZero TIFF rendered at 160 pt wide exercises the reduced TIFF decode path.
+    let mut wide_row = vec![0x00u8; 40];
+    wide_row.extend(std::iter::repeat_n(0xFFu8, 40));
+    let wide = one_bit_tiff(640, 160, 0, &wide_row);
+    let (left, right) = render_over_cyan(wide, (640, 160), Fill::none());
+    assert!(near(left, cyan), "reduced-decode 1-bit TIFF white reveals cyan: {left:?}");
+    assert!(near(right, black), "reduced-decode 1-bit TIFF black draws [Black]: {right:?}");
+
+    // Non-bitmap rasters with Fill::none() keep opaque white (8-bit grey TIFF and opaque B&W GIF).
+    let mut grey_tiff = Vec::new();
+    image::codecs::tiff::TiffEncoder::new(std::io::Cursor::new(&mut grey_tiff)).write_image(&[255u8, 0], 2, 1, ExtendedColorType::L8).unwrap();
+    let (left_grey, _) = render_over_cyan(grey_tiff, (2, 1), Fill::none());
+    assert!(left_grey[0] > 240 && left_grey[1] > 240 && left_grey[2] > 240, "8-bit grey white stays opaque: {left_grey:?}");
+
+    let bw_gif = [[255u8, 255, 255, 255], [0, 0, 0, 255]].concat();
+    let (left_gif, _) = render_over_cyan(encode(&bw_gif, 2, ExtendedColorType::Rgba8, true), (2, 1), Fill::none());
+    assert!(left_gif[0] > 240 && left_gif[1] > 240 && left_gif[2] > 240, "opaque B&W GIF white stays opaque: {left_gif:?}");
+}

@@ -12,12 +12,16 @@ pub mod asset_io;
 pub mod atomic;
 pub mod autosize;
 pub mod cmd;
+#[cfg(not(target_arch = "wasm32"))]
+mod disk_version;
 pub mod dtd;
 pub mod file_access;
+pub mod flattener;
 pub mod guard;
 pub mod io;
 pub mod links;
 pub mod math;
+pub mod profile;
 pub mod recovery;
 pub mod sample;
 pub mod script;
@@ -84,6 +88,11 @@ pub struct Interaction {
     pub preview: Option<(String, Value)>,
     /// The document's revision when the gesture began: a cancel puts it back.
     pub revision: u64,
+    /// A number no other interaction has had, also one begun later with the same label at the
+    /// same revision.
+    pub id: u64,
+    /// A tool's gesture opened it, not a dialog's preview.
+    pub tool: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -92,6 +101,10 @@ pub struct DocState {
     pub selection: Selection,
     pub history: History,
     pub path: Option<String>,
+    /// Fingerprint of the exact bytes last read or written. Recovery states with
+    /// no verified baseline must use Save As rather than trusting the current disk contents.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) disk_version: Option<disk_version::DiskVersion>,
     /// Names the document state for caches keyed `(uid, revision)` (see
     /// [`DocState::bump_revision`]).
     pub revision: u64,
@@ -109,6 +122,10 @@ pub struct DocState {
     /// Recovery entries this state actually opened or published, for repeated-open and cleanup.
     /// Bounded, deduplicated checkpoint addresses; never inferred from uid alone.
     pub(crate) recovery_entries: Vec<(std::path::PathBuf, u64)>,
+    /// The document as each deliberate removal of a primary frame or page left it. Smart Text
+    /// Reflow holds back while the primary story's inputs match one of these (several, so that
+    /// undoing a later removal keeps an earlier one).
+    pub(crate) reflow_holds: Vec<Arc<Document>>,
     /// Unfilled document while data-merge preview is showing a record. Not saved.
     pub preview_stash: Option<Arc<Document>>,
     /// 1-based record currently previewed.
@@ -117,6 +134,26 @@ pub struct DocState {
     pub fonts: Option<Arc<FontScope>>,
     /// What the open found for its linked files, and their background check.
     pub links: cmd::native_links::OpenLinks,
+    /// Monotonic counter incremented when `edit.undo`/`edit.redo` removes page IDs from `doc`.
+    pub page_removal_seq: u64,
+    /// Minimum `page_removal_seq` still tracked exactly in [`Self::page_removed_at`] after pruning.
+    pub page_removed_floor: u64,
+    /// Latest `page_removal_seq` at which each `PageId` was removed by undo/redo.
+    pub page_removed_at: Arc<std::collections::HashMap<designcraft_doc::PageId, u64>>,
+    /// Ephemeral print options travel with a desktop worker's document snapshot.
+    #[cfg(windows)]
+    staged_print_driver_settings: StagedPrintDriverSettings,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Default)]
+struct StagedPrintDriverSettings(Option<craft_print::DriverSettings>);
+
+#[cfg(windows)]
+impl std::fmt::Debug for StagedPrintDriverSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StagedPrintDriverSettings").field("configured", &self.0.is_some()).finish_non_exhaustive()
+    }
 }
 
 /// A document's font scope ([`designcraft_fonts::FontDb::load_document_fonts`]): its fonts are
@@ -147,6 +184,12 @@ fn next_revision() -> u64 {
     NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+static NEXT_INTERACTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub(crate) fn next_interaction() -> u64 {
+    NEXT_INTERACTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl DocState {
     /// Initialize saved/live document identity, revision, epoch, active default layer, empty history with limit 1,000 and the initial path.
     pub fn new(mut doc: Document, path: Option<String>) -> Self {
@@ -162,6 +205,8 @@ impl DocState {
             selection: Selection::default(),
             history: History { limit: 1000, ..Default::default() },
             path,
+            #[cfg(not(target_arch = "wasm32"))]
+            disk_version: None,
             revision,
             saved_revision: revision,
             active_layer,
@@ -170,10 +215,48 @@ impl DocState {
             uid: identity_epoch,
             identity_epoch,
             recovery_entries: Vec::new(),
+            reflow_holds: Vec::new(),
             preview_stash: None,
             preview_record: None,
             fonts: None,
             links: Default::default(),
+            page_removal_seq: 0,
+            page_removed_floor: 0,
+            page_removed_at: Arc::new(std::collections::HashMap::new()),
+            #[cfg(windows)]
+            staged_print_driver_settings: Default::default(),
+        }
+    }
+
+    /// Clone all document state except undo/redo history so [`Session::guarded`] avoids copying up
+    /// to 1,000 history entries on every command.
+    pub(crate) fn clone_without_history(&self) -> Self {
+        DocState {
+            doc: self.doc.clone(),
+            selection: self.selection.clone(),
+            history: History { limit: self.history.limit, ..Default::default() },
+            path: self.path.clone(),
+            #[cfg(not(target_arch = "wasm32"))]
+            disk_version: self.disk_version.clone(),
+            revision: self.revision,
+            saved_revision: self.saved_revision,
+            saved_doc: self.saved_doc.clone(),
+            active_layer: self.active_layer,
+            interaction: self.interaction.clone(),
+            editing_parents: self.editing_parents,
+            uid: self.uid,
+            identity_epoch: self.identity_epoch,
+            recovery_entries: self.recovery_entries.clone(),
+            reflow_holds: self.reflow_holds.clone(),
+            preview_stash: self.preview_stash.clone(),
+            preview_record: self.preview_record,
+            fonts: self.fonts.clone(),
+            links: self.links.clone(),
+            page_removal_seq: self.page_removal_seq,
+            page_removed_floor: self.page_removed_floor,
+            page_removed_at: Arc::clone(&self.page_removed_at),
+            #[cfg(windows)]
+            staged_print_driver_settings: self.staged_print_driver_settings.clone(),
         }
     }
     /// The stories of the text selection, selected cells, and selected text frames, in target order without duplicates.
@@ -188,6 +271,34 @@ impl DocState {
             }
         }
         stories
+    }
+
+    /// Records any `PageId`s present in `old_doc` that were dropped from `self.doc` by undo/redo so
+    /// cached UI selections do not carry over if a subsequent command reuses those IDs before UI
+    /// reconciliation runs.
+    pub fn record_removed_pages(&mut self, old_doc: &Document) {
+        const MAX_PAGE_REMOVED_ENTRIES: usize = 1024;
+        let live: std::collections::HashSet<designcraft_doc::PageId> = self.doc.pages().map(|(_, _, p)| p.id).collect();
+        let removed: Vec<_> = old_doc.pages().filter_map(|(_, _, p)| (!live.contains(&p.id)).then_some(p.id)).collect();
+        if !removed.is_empty() {
+            self.page_removal_seq = self.page_removal_seq.saturating_add(1);
+            let seq = self.page_removal_seq;
+            let map = Arc::make_mut(&mut self.page_removed_at);
+            for id in removed {
+                map.insert(id, seq);
+            }
+            if map.len() > MAX_PAGE_REMOVED_ENTRIES {
+                map.retain(|_, &mut s| s == seq);
+                self.page_removed_floor = self.page_removed_floor.max(seq.saturating_sub(1));
+                if map.len() > MAX_PAGE_REMOVED_ENTRIES {
+                    map.clear();
+                    self.page_removed_floor = seq;
+                }
+                if map.capacity() > MAX_PAGE_REMOVED_ENTRIES * 2 {
+                    map.shrink_to(MAX_PAGE_REMOVED_ENTRIES);
+                }
+            }
+        }
     }
 
     /// The document changed: it gets a revision no document state had before. A cancelled
@@ -253,7 +364,8 @@ pub struct Prefs {
     /// interface language. It hides interface only: layout, file formats and commands work either way.
     pub rtl_features: Option<bool>,
     /// Preferences › Type › Smart Text Reflow: pages follow the primary text frame's story
-    /// (added while it oversets, empty ones at the end removed).
+    /// (added while it oversets, empty ones at the end removed). After a primary frame or a page
+    /// is removed, the story stays as it is until one of its layout inputs changes.
     pub smart_text_reflow: bool,
     /// Preferences › Autocorrect: typing a space or punctuation after a listed word replaces it.
     pub autocorrect: bool,
@@ -455,9 +567,14 @@ pub struct Session {
     pub prefs: Prefs,
     pub cache: Arc<Cache>,
     pub(crate) tool: Box<dyn designcraft_tools::Tool>,
+    /// UID of the active document when the current tool gesture/state was established.
+    pub(crate) tool_doc: Option<u64>,
     /// The selection tool a Cmd-held press borrows for one gesture while another tool stays
     /// chosen (#919). Dropped on release.
     pub(crate) temp_tool: Option<Box<dyn designcraft_tools::Tool>>,
+    /// The tool's gesture began while another interaction (a dialog's preview) was open, so its
+    /// Begin was refused: its previews, commit and cancel are dropped until it ends.
+    pub(crate) refused_gesture: bool,
     /// The selection tool (`selection` or `directSelection`) chosen last: the one Cmd borrows.
     pub(crate) last_selection_tool: &'static str,
     pub journal: Vec<(String, Value)>,
@@ -497,10 +614,16 @@ pub struct Session {
     pub(crate) text_unit: Option<designcraft_doc::TextSel>,
     /// Character formatting chosen at a bare caret, for the text typed there next.
     pub(crate) typing_format: Option<cmd::text::TypingFormat>,
+    /// Where End last put the caret at a soft line break, on the end of the line it was pressed on
+    /// (which is also the start of the next line): the caret, and the document revision after the
+    /// move. Any other move, selection change or edit makes it stale.
+    pub(crate) line_end_caret: Option<(designcraft_doc::TextSel, u64)>,
     /// The open Object Library (File › New / Open Library).
     pub library: Option<cmd::library::Library>,
     /// The open book (File › Open Book).
     pub book: Option<cmd::book::Book>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) pending_book_toc: Option<cmd::book::PendingToc>,
     /// Content Collector conveyor: collected objects as snippets (name, bytes).
     pub conveyor: Vec<(String, Vec<u8>)>,
     /// New Document's Preview: the preview document's uid and the uid of the document that was
@@ -510,6 +633,13 @@ pub struct Session {
     /// polled): a file of the recorded size and time isn't read again, and one touched but not
     /// changed is read once.
     pub(crate) link_checks: cmd::LinkListChecks,
+    /// Per-nesting-level history rollback logs while [`Session::guarded`] is active.
+    pub(crate) guard_history: Vec<guard::GuardFrame>,
+    /// The background image loads [`Session::refresh_outlines`] last saw
+    /// (`designcraft_render::images::generation`).
+    outline_images: u64,
+    /// A refresh skipped a document with an open interaction; the next call retries.
+    outlines_deferred: bool,
 }
 
 impl Default for Session {
@@ -536,7 +666,9 @@ impl Session {
             prefs: Prefs::default(),
             cache: Arc::new(Cache::new()),
             tool: designcraft_tools::create("selection"),
+            tool_doc: None,
             temp_tool: None,
+            refused_gesture: false,
             last_selection_tool: "selection",
             journal: vec![],
             #[cfg(not(target_arch = "wasm32"))]
@@ -548,6 +680,9 @@ impl Session {
             recovery_owner: recovery::Owner::new(),
             text_clipboard: None,
             link_checks: Default::default(),
+            guard_history: Vec::new(),
+            outline_images: 0,
+            outlines_deferred: false,
             ui_requests: vec![],
             loaded: None,
             loaded_queue: Default::default(),
@@ -555,9 +690,12 @@ impl Session {
             text_drag: false,
             text_unit: None,
             typing_format: None,
+            line_end_caret: None,
             library: None,
             conveyor: Vec::new(),
             book: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_book_toc: None,
             untitled: 0,
             new_document_preview: None,
         }
@@ -598,6 +736,12 @@ impl Session {
     pub fn active(&self) -> Option<&DocState> {
         self.active.and_then(|i| self.docs.get(i))
     }
+    /// Whether the caret `sel` is where End last put it at a soft line break, still on the line End
+    /// was pressed on (nothing has moved or changed since).
+    pub fn line_end_held(&self, sel: designcraft_doc::TextSel) -> bool {
+        let rev = self.active().map(|st| st.revision);
+        self.line_end_caret.is_some_and(|(c, r)| c == sel && Some(r) == rev)
+    }
     pub fn active_mut(&mut self) -> Option<&mut DocState> {
         self.active.and_then(|i| self.docs.get_mut(i))
     }
@@ -636,6 +780,7 @@ impl Session {
             self.stop_data_preview();
             self.unload_place_cursor();
             self.active = Some(i);
+            self.sync_tool_doc();
         }
     }
     pub fn add_document(&mut self, mut d: DocState) -> usize {
@@ -654,6 +799,7 @@ impl Session {
         self.unload_place_cursor();
         self.docs.push(d);
         self.active = Some(self.docs.len() - 1);
+        self.sync_tool_doc();
         self.docs.len() - 1
     }
     /// Put the unfilled template back. Preview is session state and must not be saved.
@@ -679,8 +825,10 @@ impl Session {
                 self.unload_place_cursor();
             }
             self.reset_find_scope();
-            self.docs.remove(i);
+            let removed = self.docs.remove(i);
+            self.guard_save_removed_history(removed.uid, removed.history);
             self.active = if self.docs.is_empty() { None } else { Some(i.min(self.docs.len() - 1)) };
+            self.sync_tool_doc();
             if self.docs.is_empty() {
                 // Retire this document generation's cache. In-flight render jobs may still
                 // own it, but must not repopulate the idle session's cache after closing.
@@ -727,6 +875,17 @@ impl Session {
         if self.tool.composing() && id != "file.recovery.save" && spec.is_some_and(|c| c.journal || c.undoable) {
             self.end_composition()?;
         }
+        // A command that changes the document or selection settles an active selection-only tool
+        // gesture first so its open interaction neither suppresses undo nor lets a later Drag or
+        // Escape restore the press-time document over the edit.
+        if id != "file.recovery.save"
+            && let Some(c) = spec
+            && (c.journal || c.undoable)
+            && self.has_selection_interaction()
+            && self.check_enabled(c, id, params).is_ok()
+        {
+            self.settle_selection_gesture();
+        }
         self.guarded(id, |s| s.execute_unguarded(id, params, spec))
     }
 
@@ -746,6 +905,9 @@ impl Session {
         // Preview restoration can replace the document before a Find handler resolves bounds.
         self.discard_stale_find_scope();
         let before = self.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
+        let before_revision = self.active().map(|d| d.revision);
+        let stabilized_toc = cmd::toc::stabilizes(self, id, params);
+        let find_before = if matches!(id, "toc.generate" | "toc.update") { self.find_context.clone() } else { None };
         // What an undoable command runs is part of its undo step.
         let nested = self.in_undo_step;
         self.in_undo_step = nested || spec.undoable;
@@ -760,6 +922,12 @@ impl Session {
                 return Err(e);
             }
         };
+        // Free Transform works on frames: a command that selected a placed graphic's content
+        // (Select Content, selection.set) leaves its frame selected instead, whose handles the
+        // tool can drag.
+        if self.tool_id() == "freeTransform" && self.active().is_some_and(|st| st.selection.content) {
+            self.free_transform_frame();
+        }
         // Most commands retain all existing success passes. The typed opt-in is used only
         // by combined numbering: a genuine handler edit still runs EVERY pass in order,
         // while a true no-op cannot accidentally settle unrelated pending document work.
@@ -778,23 +946,30 @@ impl Session {
                 st.active_layer = st.doc.working_layer();
             }
             self.record_transform(id, params);
-            if self.prefs.smart_text_reflow && spec.undoable {
-                self.smart_reflow();
+            // A stabilized Entire Book TOC ran these passes on each candidate already.
+            if !stabilized_toc {
+                self.layout_after_edit(spec, before.as_ref());
             }
-            // Live captions follow their sources.
-            if spec.undoable
-                && let Some(st) = self.active_mut()
-                && st.interaction.is_none()
-                && cmd::captions::has_live(&st.doc)
+            // Whether an open Book lists the document: without one, no update of every table reaches the Entire Book table.
+            let listed = !stabilized_toc
+                && matches!(id, "toc.generate" | "toc.update")
+                && self.active().is_some_and(|st| cmd::toc::book_toc(&st.doc).is_some())
+                && cmd::book::lists_active(self);
+            if !stabilized_toc
+                && matches!(id, "toc.generate" | "toc.update")
+                && let (Some((_, old, selection)), Some(st)) = (before.as_ref(), self.active_mut())
+                && let Err(e) = cmd::toc::validate_book_layout(id, old, &st.doc, listed)
             {
-                let mut d = (*st.doc).clone();
-                if cmd::captions::refresh_live(&mut d) {
-                    cmd::captions::clamp_text_selection(&d, &mut st.selection);
-                    st.doc = Arc::new(d);
-                    st.bump_revision();
+                st.doc = old.clone();
+                st.selection = selection.clone();
+                if let Some(revision) = before_revision {
+                    st.revision = revision;
                 }
+                // The rejected edit reset the Find/Change domain; the restored document still has it.
+                self.find_context = find_before;
+                self.cache.clear();
+                return Err(e);
             }
-            self.autosize_changed(spec, before.as_ref());
             self.keep_guide_selection_valid(before.as_ref(), id);
             self.record_undo_step(spec, before, nested);
         }
@@ -802,6 +977,9 @@ impl Session {
             self.journal.push((id.to_string(), params.clone()));
         }
         self.discard_stale_find_scope();
+        // Colour settings and loaded profiles change outside any document edit (and an undo
+        // brings back outlines traced under older ones): retrace what they changed.
+        self.refresh_outlines();
         Ok(r)
     }
 
@@ -842,6 +1020,28 @@ impl Session {
         Ok(())
     }
 
+    /// The same post-edit layout sequence for ordinary edits and isolated Book TOC candidates.
+    fn layout_after_edit(&mut self, spec: &CommandSpec, before: Option<&(u64, Arc<Document>, Selection)>) {
+        if self.prefs.smart_text_reflow && spec.undoable {
+            let old = before.filter(|(uid, _, _)| self.active().is_some_and(|st| st.uid == *uid)).map(|(_, doc, _)| doc.as_ref());
+            self.smart_reflow(old);
+        }
+        // Live captions follow their sources.
+        if spec.undoable
+            && let Some(st) = self.active_mut()
+            && st.interaction.is_none()
+            && cmd::captions::has_live(&st.doc)
+        {
+            let mut d = (*st.doc).clone();
+            if cmd::captions::refresh_live(&mut d) {
+                cmd::captions::clamp_text_selection(&d, &mut st.selection);
+                st.doc = Arc::new(d);
+                st.bump_revision();
+            }
+        }
+        self.autosize_changed(spec, before);
+    }
+
     /// Auto-size frames fit the text the command changed, in the same undo step.
     fn autosize_changed(&mut self, spec: &CommandSpec, before: Option<&(u64, Arc<Document>, Selection)>) {
         if spec.undoable
@@ -874,7 +1074,7 @@ impl Session {
     /// selection from before the command. A command run by an undoable one leaves the step to it:
     /// one command is one undo step.
     fn record_undo_step(&mut self, spec: &CommandSpec, before: Option<(u64, Arc<Document>, Selection)>, nested: bool) {
-        if let (Some((uid, old, selection)), Some(st)) = (before, self.active_mut())
+        if let (Some((uid, old, selection)), Some(st)) = (before, self.active())
             && st.uid == uid
             && !Arc::ptr_eq(&old, &st.doc)
             && st.interaction.is_none()
@@ -882,19 +1082,77 @@ impl Session {
             && !nested
         {
             let entry = HistoryEntry { label: spec.label.to_string(), doc: old, selection };
-            push_undo(st, entry);
+            self.record_undo_entry(entry);
         }
     }
 
+    /// Push one undo entry on the active document and record an O(1) rollback delta if
+    /// [`Self::guarded`] is active.
+    pub(crate) fn record_undo_entry(&mut self, entry: HistoryEntry) {
+        let Some(st) = self.active_mut() else { return };
+        let uid = st.uid;
+        let (evicted, old_redo) = push_undo(st, entry);
+        self.guard_record_push(uid, evicted, old_redo);
+    }
+
     /// Smart Text Reflow for the primary story: add threaded pages while it oversets; remove
-    /// trailing pages whose only object is an empty frame of it.
-    fn smart_reflow(&mut self) {
+    /// trailing pages whose only object is an empty frame of it. After a command removes a
+    /// primary frame or a page, do neither until one of the story's layout inputs changes.
+    fn smart_reflow(&mut self, before: Option<&Document>) {
         let Some(st) = self.active() else { return };
         if st.interaction.is_some() {
             return;
         }
         let Some(sid) = st.doc.settings.primary_story else { return };
         let Some(story) = st.doc.story(sid) else { return };
+        // Removing a page or a primary frame is deliberate, even when the remaining text
+        // becomes overset: remember this reduced document.
+        let removed = before.filter(|doc| doc.settings.primary_story == Some(sid)).is_some_and(|old| {
+            if old.page_count() > st.doc.page_count() {
+                return true;
+            }
+            old.story(sid).filter(|previous| previous.frames != story.frames).is_some_and(|previous| {
+                let remaining: std::collections::BTreeSet<_> = story.frames.iter().copied().collect();
+                previous.frames.iter().any(|frame| !remaining.contains(frame))
+            })
+        });
+        if removed {
+            let held = st.doc.clone();
+            // Drop the holds no state shows any more (the document before this command is not in
+            // the history yet): a redo branch an edit threw away, steps that fell off the history.
+            let reachable: Vec<_> = st
+                .history
+                .undo
+                .iter()
+                .chain(&st.history.redo)
+                .map(|e| &*e.doc)
+                .chain([&*st.doc])
+                .chain(before)
+                .filter_map(|d| Some((d.settings.primary_story?, Cache::inputs_of(d, d.settings.primary_story?)?)))
+                .collect();
+            let keep: Vec<bool> = st
+                .reflow_holds
+                .iter()
+                .map(|h| h.settings.primary_story.and_then(|p| Some((p, Cache::inputs_of(h, p)?))).is_some_and(|inputs| reachable.contains(&inputs)))
+                .collect();
+            if let Some(st) = self.active_mut() {
+                let mut keep = keep.into_iter();
+                st.reflow_holds.retain(|_| keep.next().unwrap_or(true));
+                st.reflow_holds.push(held);
+                if st.reflow_holds.len() > st.history.limit.max(1) {
+                    st.reflow_holds.remove(0);
+                }
+            }
+            return;
+        }
+        // Use the renderer's existing dependency policy, including when its cache is cold.
+        // No composition or independent document comparison is needed.
+        if !st.reflow_holds.is_empty()
+            && let Some(current) = Cache::inputs_of(&st.doc, sid)
+            && st.reflow_holds.iter().any(|held| held.settings.primary_story == Some(sid) && Cache::inputs_of(held, sid).as_ref() == Some(&current))
+        {
+            return;
+        }
         let cs = self.cache.get(&st.doc, sid, None);
         let overset = cs.overset_at.is_some();
         let empty_tail = story.frames.len() > 1 && story.frames.last().is_some_and(|f| cs.frame(*f).is_none_or(|ft| ft.range.is_empty()));
@@ -904,6 +1162,10 @@ impl Session {
         let mut d = (*st.doc).clone();
         if overset {
             let _ = cmd::place_text_autoflow(&mut d, sid, 500, "Smart Text Reflow", true);
+            // The rest fits on no page: no new revision or undo step for it.
+            if d.page_count() == st.doc.page_count() && d.story(sid).is_some_and(|s| s.frames == story.frames) {
+                return;
+            }
         } else {
             // Drop the last pages while all they hold is empty frames of the story.
             while let Some(story) = d.story(sid) {
@@ -929,6 +1191,16 @@ impl Session {
 
     /// Remember a move/rotate/scale/shear/flip for Transform Again.
     fn record_transform(&mut self, id: &str, params: &Value) {
+        // A drag that began as a shear (Cmd held) and went on as a resize: the shear it previewed
+        // is not what it commits.
+        if id == "transform.resize" && self.active().is_some_and(|st| st.interaction.is_some()) {
+            let (list, _, was_live) = &mut self.transforms;
+            if *was_live && list.last().is_some_and(|l| l.0 == "transform.shear") {
+                list.pop();
+                *was_live = false;
+            }
+            return;
+        }
         if !matches!(id, "transform.move" | "transform.rotate" | "transform.scale" | "transform.shear" | "transform.flip") {
             return;
         }
@@ -939,6 +1211,12 @@ impl Session {
         if let Some(o) = p.as_object_mut() {
             o.remove("ids");
             o.remove("id");
+            // A shear's origin is a point on the spread: Transform Again repeats it about the
+            // reference point (`ref`) of whatever it is applied to. `own` stays: a turned
+            // frame's shear repeats along each target's own axes.
+            if id == "transform.shear" {
+                o.remove("origin");
+            }
         }
         let (list, on, was_live) = &mut self.transforms;
         if *on != sel {
@@ -955,17 +1233,68 @@ impl Session {
         command_specs().iter().map(|c| c.info(self)).collect()
     }
 
+    /// Bring the contour wrap outlines of every open document up to date where something other
+    /// than a document edit changed them: Detect Edges outlines traced under other colour
+    /// settings (Color Settings, a loaded profile), and outlines of linked images whose bytes
+    /// were loaded after the document was read (for drawing them). Until this runs, text keeps
+    /// wrapping around an outline the image no longer has, or around the frame. It changes no
+    /// saved content, so a document that was unmodified stays so.
+    pub fn refresh_outlines(&mut self) {
+        self.outline_images = designcraft_render::images::generation();
+        self.outlines_deferred = false;
+        let colour = designcraft_color::cms::generation();
+        for st in &mut self.docs {
+            let stale = st.doc.alpha_outlines.iter().any(|o| o.kind == designcraft_doc::OutlineKind::Edges && o.colour != colour);
+            if !stale && !crate::cmd::alpha_wrap::pending(&st.doc) {
+                continue;
+            }
+            // A cancelled interaction restores its snapshot, which would drop the refreshed
+            // outline and leave the unchanged document dirty: retry once it has ended.
+            if st.interaction.is_some() {
+                self.outlines_deferred = true;
+                continue;
+            }
+            let clean = !st.is_dirty();
+            let mut doc = (*st.doc).clone();
+            crate::cmd::alpha_wrap::sync(&mut doc);
+            st.doc = Arc::new(doc);
+            if clean {
+                st.saved_doc = st.doc.clone();
+            }
+            st.bump_revision();
+        }
+    }
+
+    /// [`Session::refresh_outlines`] once a background image load has finished since it last
+    /// ran: cheap to call on every frame.
+    pub fn refresh_outlines_after_image_loads(&mut self) {
+        if self.outlines_deferred || designcraft_render::images::generation() != self.outline_images {
+            self.refresh_outlines();
+        }
+    }
+
     /// Mutate the active document (copy-on-write) and bump the revision.
     pub fn edit<T>(&mut self, f: impl FnOnce(&mut Document, &mut Selection) -> Result<T>) -> Result<T> {
         let st = self.doc_mut()?;
         let mut doc = (*st.doc).clone();
         let mut sel = st.selection.clone();
+        let anchored = sel.anchored;
+        let anchored_id = anchored.and_then(|a| doc.story(a.story)?.objects.get(a.index)).map(|o| o.item.id);
         let r = f(&mut doc, &mut sel)?;
+        // An anchored selection names its object by place in the story: an edit that inserts or
+        // removes objects before it would leave it naming another. Follow the object instead (a
+        // command that chose a new selection keeps its choice).
+        if sel.anchored == anchored
+            && let Some(a) = anchored
+        {
+            sel.anchored = anchored_id.and_then(|id| follow_anchored(&doc, a, id));
+        }
         crate::cmd::sync_placeholders(&mut doc);
         crate::cmd::flex::sync(&mut doc);
         crate::cmd::alpha_wrap::sync(&mut doc);
         // The generated endnote story first: it replaces its text, anchored frames pasted into it
-        // included.
+        // included. Formatting applied to endnote text in the frame goes into the endnotes first.
+        doc.keep_endnote_frame_formatting(&st.doc);
         doc.sync_endnote_story();
         // Text and frames copied or deleted: anchored items keep ids and stories of their own. The
         // repair copies and removes stories with their endnotes, so the endnotes follow it.
@@ -980,15 +1309,24 @@ impl Session {
     }
 }
 
-fn push_undo(st: &mut DocState, e: HistoryEntry) {
-    st.history.undo.push(e);
-    st.history.redo.clear();
-    if st.history.undo.len() > st.history.limit.max(1) {
-        st.history.undo.remove(0);
+/// Where the anchored object `a` named before an edit is now: the object of its story with item
+/// `id`, the one nearest its old place when copies share the id (pasted text); `None` when it is
+/// gone.
+fn follow_anchored(doc: &Document, a: designcraft_doc::AnchoredSel, id: designcraft_doc::ItemId) -> Option<designcraft_doc::AnchoredSel> {
+    let objects = &doc.story(a.story)?.objects;
+    if objects.get(a.index).is_some_and(|o| o.item.id == id) {
+        return Some(a);
     }
+    let index = objects.iter().enumerate().filter(|(_, o)| o.item.id == id).map(|(k, _)| k).min_by_key(|k| k.abs_diff(a.index))?;
+    Some(designcraft_doc::AnchoredSel { index, ..a })
 }
 
-pub(crate) use push_undo as record_undo;
+fn push_undo(st: &mut DocState, e: HistoryEntry) -> (Option<HistoryEntry>, Vec<HistoryEntry>) {
+    st.history.undo.push(e);
+    let old_redo = std::mem::take(&mut st.history.redo);
+    let evicted = (st.history.undo.len() > st.history.limit.max(1)).then(|| st.history.undo.remove(0));
+    (evicted, old_redo)
+}
 
 #[cfg(test)]
 mod tests;

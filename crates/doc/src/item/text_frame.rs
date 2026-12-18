@@ -329,11 +329,12 @@ pub enum WrapSide {
 pub enum ContourType {
     /// The placed graphic's rectangle (within the frame).
     BoundingBox,
-    /// Edges detected in the image. Composition follows the frame path.
+    /// The outline of the image's pixels darker than 255 minus the threshold over white (a
+    /// picture on a light background).
     DetectEdges,
     /// The image's alpha channel. Composition follows the outline of the image's visible pixels.
     AlphaChannel,
-    /// A path saved in the image. Composition follows the frame path.
+    /// A path saved in the image (Image Path): [`TextWrap::contour_path`] names it.
     PhotoshopPath,
     /// The frame's path.
     GraphicFrame,
@@ -354,20 +355,40 @@ pub struct TextWrap {
     pub contour: ContourType,
     /// A custom wrap boundary in the item's inner space, offsets already included. Bounding-box
     /// and contour wraps follow it instead of the frame; other modes use its bounds. Resizing the
-    /// item transforms it with the path; other path edits keep it as it is.
+    /// item transforms it with the path; other path edits keep it as it is. Boxed, with
+    /// `contour_path`, to keep the wrap (two in every graphic frame) small: items are built on the
+    /// stack as nested imports recurse.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub path: Option<PathData>,
-    /// Contour Options › Include Inside Edges: an Alpha Channel contour also lets text into the
-    /// transparent holes it encloses (off: holes are blocked with the shape around them).
+    pub path: Option<Box<PathData>>,
+    /// `path` is a User-Modified Path: edited on the canvas or set whole, rather than an outline
+    /// stored with the contour type it was traced or taken from (as IDML stores one).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub user_modified: bool,
+    /// Contour Options › Include Inside Edges: an Alpha Channel or Detect Edges contour also lets
+    /// text into the transparent (or light) holes it encloses (off: holes are blocked with the
+    /// shape around them).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub inside_edges: bool,
-    /// Alpha Channel contour: pixels more opaque than this (0..254) count as the image.
+    /// Alpha Channel contour: pixels more opaque than this (0..254) count as the image. Detect
+    /// Edges: pixels darker than 255 minus this, over white.
     #[serde(skip_serializing_if = "is_default_alpha_threshold")]
     pub alpha_threshold: u8,
+    /// Image Path contour: the name of the path saved in the image it follows; empty for the
+    /// image's clipping path, or its first path when it has none.
+    #[serde(skip_serializing_if = "is_empty_name")]
+    pub contour_path: Box<str>,
 }
 
 /// DesignCraft's default alpha threshold for Alpha Channel contour wraps.
 pub const DEFAULT_ALPHA_THRESHOLD: u8 = 25;
+
+// Two wraps sit in every graphic frame item: a larger wrap makes each item, and the stack of a
+// nested import, larger.
+const _: () = assert!(std::mem::size_of::<TextWrap>() <= 64);
+
+fn is_empty_name<T: AsRef<str> + ?Sized>(s: &T) -> bool {
+    s.as_ref().is_empty()
+}
 
 fn is_default_alpha_threshold(t: &u8) -> bool {
     *t == DEFAULT_ALPHA_THRESHOLD
@@ -382,8 +403,10 @@ impl Default for TextWrap {
             side: WrapSide::default(),
             contour: ContourType::default(),
             path: None,
+            user_modified: false,
             inside_edges: false,
             alpha_threshold: DEFAULT_ALPHA_THRESHOLD,
+            contour_path: Box::default(),
         }
     }
 }
@@ -391,6 +414,25 @@ impl Default for TextWrap {
 impl TextWrap {
     pub fn is_default(&self) -> bool {
         *self == TextWrap::default()
+    }
+
+    /// Drops the custom boundary, so the wrap follows its contour type again.
+    pub fn clear_path(&mut self) {
+        self.path = None;
+        self.user_modified = false;
+    }
+
+    /// For a contour wrap that follows an outline the engine reads from a raster (Alpha Channel,
+    /// Detect Edges, Image Path): what the outline follows and the threshold it is traced at (0
+    /// for a path). None for other wraps.
+    pub fn traced(&self) -> Option<(crate::OutlineKind, u8)> {
+        use crate::OutlineKind;
+        match (self.mode, self.contour) {
+            (WrapMode::Contour, ContourType::AlphaChannel) => Some((OutlineKind::Alpha, self.alpha_threshold)),
+            (WrapMode::Contour, ContourType::DetectEdges) => Some((OutlineKind::Edges, self.alpha_threshold)),
+            (WrapMode::Contour, ContourType::PhotoshopPath) => Some((OutlineKind::Path(self.contour_path.to_string()), 0)),
+            _ => None,
+        }
     }
 }
 
