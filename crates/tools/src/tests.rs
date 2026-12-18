@@ -413,6 +413,27 @@ fn parent_hit_reaches_base_parent_items_topmost_first() {
     assert_eq!(hit(&d, 120.0, 120.0), None);
 }
 
+#[test]
+fn override_click_across_the_spine_picks_the_visible_parent_and_uses_its_owning_page() {
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+    let parent = d.parents[0].id;
+    d.apply_parent(&[1, 2], Some(parent)).unwrap();
+    let lid = d.default_layer();
+    let mut frame =
+        |left, right| d.add_text_frame(SpreadRef::Parent(0), Rect::new(left, 100.0, right, 200.0), lid, "", ParaFormat::default()).unwrap().0;
+    let back = frame(550.0, 850.0);
+    let front = frame(460.0, 720.0);
+    let override_click = |d: &Document| {
+        let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(d, false));
+        let p = l.to_canvas(SpreadRef::Doc(1), Point::new(640.0, 150.0));
+        let mut t = create("selection");
+        click(&mut t, &ctx(d, &s, &c, &l), p, Mods { cmd: true, shift: true, ..Default::default() })
+    };
+    assert_eq!(override_click(&d), vec![Action::Exec("layout.overrideParentItems".into(), serde_json::json!({"page": 1, "ids": [front.0]}))]);
+    Arc::make_mut(&mut d.spreads[1]).pages[0].overridden.push(front);
+    assert_eq!(override_click(&d), vec![Action::Exec("layout.overrideParentItems".into(), serde_json::json!({"page": 2, "ids": [back.0]}))]);
+}
+
 /// While editing parent pages, a click doesn't pick items on a hidden or locked layer (#2221).
 #[test]
 fn parent_mode_hit_skips_hidden_and_locked_layers() {
