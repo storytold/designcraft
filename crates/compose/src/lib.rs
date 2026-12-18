@@ -222,6 +222,14 @@ impl PlacedGlyph {
     }
 }
 
+/// A CJK character as a drop cap counts it (see `drop_cap`): a letter or a digit set upright in
+/// vertical text (Hangul, Han, kana), but not CJK punctuation (「, （, 、), which doesn't count, nor
+/// a fullwidth Latin letter or digit (Ａ, ａ, １), which is a letter or a digit like the halfwidth
+/// ones and has their cap height.
+fn cjk_drop_cap_char(c: char) -> bool {
+    upright_in_vertical(c) && c.is_alphanumeric() && !matches!(c, '０'..='９' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ')
+}
+
 /// Characters set upright (unrotated) in vertical text.
 pub fn upright_in_vertical(c: char) -> bool {
     matches!(c as u32,
@@ -289,7 +297,7 @@ pub struct Deco {
     pub path: Option<designcraft_geom::BezPath>,
     /// Shown on screen only (not printed or exported).
     pub nonprinting: bool,
-    /// Set to overprint (paragraph shading or border); PDF export doesn't overprint yet.
+    /// Set to overprint (paragraph shading or border).
     pub overprint: bool,
     /// The paragraphs (story indices, as [`Line::para`]) a rule, shading or border belongs to;
     /// `None` for the frame's own (column rules, the footnote separator).
@@ -6258,6 +6266,18 @@ fn word_space_ratio(line: &[Glyph], add: &[f64], spaces: &[usize]) -> f64 {
     if ratio_n > 0 { ratio_sum / ratio_n as f64 } else { 1.0 }
 }
 
+/// Alignment for an unjustified line in `align`, preserving tab stops when `has_tab` is set.
+fn last_line_align(align: Align, has_tab: bool, direction: designcraft_doc::TextDirection) -> Align {
+    match align {
+        Align::LeftJustified => Align::Left,
+        Align::CenterJustified => Align::Center,
+        Align::RightJustified => Align::Right,
+        Align::FullyJustified if !has_tab && direction == designcraft_doc::TextDirection::RightToLeft => Align::Right,
+        Align::FullyJustified => Align::Left,
+        a => a,
+    }
+}
+
 /// Where a squeezed last line of `width` sits in a measure that may still be too narrow: the
 /// offset from the measure's start and whether it is set from that start though its alignment
 /// would put it elsewhere. A centred line hangs out on both sides like one with nothing to
@@ -6341,8 +6361,12 @@ fn layout_line(
     let spaces: Vec<usize> = line.iter().enumerate().skip(seg).filter(|(_, g)| g.is_justify_space() && !g.locked_advance).map(|(i, _)| i).collect();
     let align = page_alignment(pp.align, left_page);
     let justify_this = align.is_justified() && (!last || align == Align::FullyJustified || forced_mid) && seg_justifies;
-    // How a line that isn't justified aligns.
-    let last_align = unjustified_alignment(align);
+    // How a line that isn't justified aligns: a justified paragraph's last line by its last-line
+    // alignment. Justify All Lines has no last-line alignment of its own (its last line is
+    // justified too), so a line it leaves unjustified starts at the right edge in a right-to-left
+    // paragraph without a tab, and at the left edge otherwise (a line with a tab keeps its tab
+    // stops, in either direction).
+    let last_align = last_line_align(align, last_tab.is_some(), pp.direction);
     // A justified paragraph's last line may have been composed with shrunk spaces: shrink it too.
     let squeeze_last = !justify_this
         && seg_justifies
@@ -6889,7 +6913,7 @@ fn drop_cap_stroke_top(outline: &designcraft_geom::kurbo::BezPath) -> Option<f64
 /// also take the lines they reach beside it (see [`DropCap::lines`]). Tabs inside
 /// it advance to the stops of `tabs` (stops and the start-side indent; in right-to-left paragraphs
 /// both measured from the column's right edge). Spaces right after it join it at its size without
-/// widening it.
+/// widening it. A CJK drop cap, which has no cap height, is sized by its ink instead.
 #[allow(clippy::too_many_arguments)]
 fn split_drop_cap(
     db: &ScopedFonts<'_>,
@@ -6956,9 +6980,32 @@ fn split_drop_cap(
         Some(b) if b > 0.0 && own_size > 0.0 && (own_size / b).is_finite() => own_size / b,
         _ => 1.0,
     };
-    let k = if own > 0.0 { (drop + cap) / own * ratio } else { 1.0 };
+    // A CJK drop cap (Hangul, Han, kana) has no cap height: its ink runs above the cap line and
+    // below the baseline. It's sized by its ink instead, ink to ink as a Latin cap is (the body's
+    // capitals are inked from the cap line down to the baseline): from the ink top of the CJK text
+    // after it down to that text's ink depth below line `lines`' baseline, and raised (or, inked
+    // only above it, lowered) so its ink bottom sits there. The text's ink is measured on its
+    // first CJK characters (up to 16) and stands for every line: line `lines` isn't set until the
+    // cap's size is known, so a character deeper or shallower than the sample there doesn't move
+    // the cap (body text of one font and size is inked alike). Spaces and punctuation (CJK punctuation too)
+    // don't count, neither for whether it's CJK nor for its ink or the text's (a quote or a
+    // bracket may reach past it); a letter or a digit that isn't CJK (Latin, fullwidth Ａ or １
+    // too) makes it a mixed cap, sized by the cap height.
+    let cjk = dc.iter().any(|g| cjk_drop_cap_char(g.ch)) && dc.iter().all(|g| g.len == 0 || cjk_drop_cap_char(g.ch) || !g.ch.is_alphanumeric());
+    let (ink_top, ink_bottom) = if cjk { ink_extent(db, dc.iter().filter(|g| cjk_drop_cap_char(g.ch))) } else { (0.0, 0.0) };
+    let (body_top, body_bottom) =
+        if cjk { ink_extent(db, glyphs.iter().filter(|g| g.len > 0 && cjk_drop_cap_char(g.ch)).take(16)) } else { (0.0, 0.0) };
+    // A one-line drop cap isn't enlarged (see below), so it stays on its baseline. A flat cap
+    // (一, ー, 〜: ink under a third of an em tall) is a stroke, not a letter-sized shape: sized by
+    // its ink it would be blown up to fill the drop, so it keeps the cap height.
+    let tall = ink_top + ink_bottom > 0.0 && ink_top + ink_bottom >= own_size / 3.0;
+    // Text inked only below its baseline has a negative top, but it has ink to measure.
+    let by_ink = cjk && lines > 1 && tall && body_top + body_bottom > 0.0;
+    let (own, target) = if by_ink { (ink_top + ink_bottom, drop + body_top + body_bottom) } else { (own, drop + cap) };
+    let k = if own > 0.0 { target / own * ratio } else { 1.0 };
     let k = if lines == 1 { k.min(1.0) } else { k };
     let k = if k.is_finite() && k > 0.0 { k.min(1000.0) } else { 1.0 };
+    let raise = if by_ink { ink_bottom * k - body_bottom } else { 0.0 };
     for g in dc.iter_mut().chain(after.iter_mut()) {
         g.adv *= k;
         g.track *= k;
@@ -6973,6 +7020,9 @@ fn split_drop_cap(
         g.xh *= k;
         g.size *= k;
         g.space *= k;
+    }
+    for g in &mut dc {
+        g.dy -= raise;
     }
     // Its combining marks: glyphs with ink (not tabs or other controls) classed as marks by the
     // font, set without an advance, or, in a font that classes no glyphs (it may give marks an
@@ -7050,7 +7100,25 @@ fn split_drop_cap(
     // Measured before the spaces join: in a Hebrew run a space whose face has ה would set the height.
     let cap = tallest(&dc, hebrew).0;
     dc.append(&mut after);
+    // A CJK cap sized by its ink reaches its ink top above the baseline.
+    let cap = if by_ink { own * k - body_bottom } else { cap };
     Some(DropCap { glyphs: dc, end, lines, width, drop, lsb, cap, below })
+}
+
+/// How far `glyphs`' ink reaches above and below the baseline, in points (the highest top and the
+/// lowest bottom; glyphs without ink don't count). Both are signed: ink wholly above the baseline
+/// has a negative bottom. (0, 0) when none has ink.
+fn ink_extent<'g>(db: &ScopedFonts<'_>, glyphs: impl IntoIterator<Item = &'g Glyph>) -> (f64, f64) {
+    glyphs
+        .into_iter()
+        .filter_map(|g| {
+            let ink = designcraft_geom::Shape::bounding_box(&*db.outline(g.face.get(), g.gid));
+            // Outlines are y-down: y0 is the top, y1 the bottom.
+            let (t, b) = (-(g.dy + ink.y0 * g.sy), g.dy + ink.y1 * g.sy);
+            (ink.height() > 0.0 && t.is_finite() && b.is_finite()).then_some((t, b))
+        })
+        .reduce(|(top, bottom), (t, b)| (top.max(t), bottom.max(b)))
+        .unwrap_or((0.0, 0.0))
 }
 
 impl DropCap {

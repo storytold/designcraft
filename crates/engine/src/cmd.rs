@@ -62,6 +62,7 @@ mod print;
 #[cfg(not(target_arch = "wasm32"))]
 pub use print::job_options as print_job_options;
 mod qr;
+pub mod reference;
 mod rulers;
 mod scripts;
 mod select;

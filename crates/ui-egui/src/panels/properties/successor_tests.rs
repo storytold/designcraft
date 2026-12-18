@@ -224,7 +224,9 @@ fn links_panel_distinguishes_same_named_sources_and_keeps_link_actions() {
 #[test]
 fn links_panel_keeps_long_source_paths_inside_a_narrow_panel() {
     let path = "/project/assets/studio-a/very-long-folder-name/another-long-folder-name/photo.svg";
-    let (app, _, _) = linked_graphics(&[Some(path)]);
+    let (mut app, _, _) = linked_graphics(&[Some(path)]);
+    // Nothing is selected at first, so the row is chosen by the click below.
+    app.session.active_mut().unwrap().selection.items.clear();
     let mut h = links_harness(app, 240.0);
     let source = h.get_by_label(path).rect();
     assert!(source.width() < 150.0, "the source is truncated to its column: {source:?}");

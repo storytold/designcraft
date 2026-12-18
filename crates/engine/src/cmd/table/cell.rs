@@ -610,6 +610,16 @@ mod arabic_tests {
             assert_eq!(only_table(&s).options.direction, expected, "table.insert in a {direction} paragraph");
         }
     }
+
+    /// A direction that is not a string is refused like an unknown one, not ignored.
+    #[test]
+    fn table_insert_refuses_a_direction_that_is_not_a_string() {
+        let (mut s, _) = styled_frame("leftToRight", "x");
+        for direction in [json!(1), json!(true), json!("up")] {
+            assert!(s.execute("table.insert", &json!({"rows": 1, "cols": 2, "direction": direction})).is_err(), "{direction}");
+        }
+        s.execute("table.insert", &json!({"rows": 1, "cols": 2, "direction": null})).unwrap();
+    }
 }
 
 #[cfg(test)]

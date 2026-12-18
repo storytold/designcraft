@@ -413,6 +413,26 @@ impl ToolContext<'_> {
     }
 }
 
+/// What a preview line or path stands for. The UI picks the colour, so a preview can follow the
+/// interface theme.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OverlayRole {
+    /// The selection colour: pen previews and the outline an anchored object will take.
+    Selection,
+    /// The colour of a layer, a colour the document stores.
+    Layer([u8; 3]),
+    /// Marks on an object whose layer has no colour: the path-type brackets.
+    ObjectDefault,
+    /// The pencil stroke when its layer has no colour.
+    StrokeDefault,
+    /// The pencil stroke while it erases.
+    Erase,
+    /// The underline of text an input method is composing.
+    MarkedText,
+    /// The line between a gradient's two ends.
+    GradientAxis,
+}
+
 /// Visual feedback (canvas coordinates) drawn by the UI.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Overlay {
@@ -420,13 +440,13 @@ pub enum Overlay {
     /// Preview outline of a frame being drawn.
     Path {
         path: BezPath,
-        color: [u8; 3],
+        role: OverlayRole,
         dashed: bool,
     },
     Line {
         a: Point,
         b: Point,
-        color: [u8; 3],
+        role: OverlayRole,
         dashed: bool,
     },
     /// Measurement pill near the cursor.

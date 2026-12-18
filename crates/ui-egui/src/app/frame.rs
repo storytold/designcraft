@@ -93,6 +93,10 @@ impl DesignApp {
             theme::apply(ctx, &theme::Tokens::for_brightness(self.ui.brightness));
             self.restyle = false;
         }
+        let rtl = crate::i18n::is_rtl(&self.ui.language);
+        if ctx.global_style().right_to_left != rtl {
+            ctx.all_styles_mut(|s| s.right_to_left = rtl);
+        }
     }
 
     /// Maximize the main window, once its monitor is known, when it doesn't fit the monitor less its taskbar. The start
@@ -107,6 +111,11 @@ impl DesignApp {
         self.window_fitted = true;
         if maximize && !cfg!(any(target_os = "macos", target_arch = "wasm32")) {
             log::info!("the window doesn't fit its monitor, so it opens maximized");
+            // The size the window returns to on Restore Down: the start size would again run under the taskbar.
+            let restored = ctx.input(|i| i.viewport().monitor_size.map(|monitor| restore_size(i.content_rect().size(), monitor)));
+            if let Some(size) = restored {
+                self.pending_window_commands.push(egui::ViewportCommand::InnerSize(size));
+            }
             self.pending_window_commands.push(egui::ViewportCommand::Maximized(true));
             ctx.request_repaint();
         }
@@ -176,6 +185,12 @@ impl DesignApp {
         if !presenting {
             chrome::doc_tabs(self, ui);
         }
+        // Home shows the start screen under the tabs, so a tab click goes back to its document. Presentation has no
+        // tabs and shows the document itself.
+        if !presenting && self.home_visible() {
+            chrome::start_screen(self, ui);
+            return;
+        }
         let split_layout = (self.split && !presenting).then(|| split_panes(ui.available_rect_before_wrap())).flatten();
         if let Some((first, divider, second)) = split_layout {
             // Two panes with a divider; each has its own view (zoom, scroll) and render cache.
@@ -243,6 +258,14 @@ fn opens_maximized(v: &egui::ViewportInfo, content: egui::Vec2) -> Option<bool> 
     Some(plain && !craft_window_sdk::desktop::fits(window, monitor))
 }
 
+/// The size a window that doesn't fit its monitor returns to on Restore Down: `window` shrunk to 90 % of the monitor less
+/// the taskbar, the share a New Window takes, and never larger than it already is.
+fn restore_size(window: egui::Vec2, monitor: egui::Vec2) -> egui::Vec2 {
+    const SHARE: f32 = 0.9;
+    let work = egui::vec2(monitor.x, (monitor.y - super::TASKBAR).max(1.0));
+    egui::vec2(window.x.min((work.x * SHARE).floor()), window.y.min((work.y * SHARE).floor()))
+}
+
 /// The width of the line between the split view's panes, in points.
 const SPLIT_DIVIDER: f32 = 2.0;
 
@@ -268,7 +291,7 @@ mod split_tests {
 
 #[cfg(test)]
 mod fit_tests {
-    use super::opens_maximized;
+    use super::{opens_maximized, restore_size};
     use egui::{Rect, ViewportInfo, pos2, vec2};
 
     fn shown(window: egui::Vec2, monitor: egui::Vec2) -> ViewportInfo {
@@ -289,5 +312,15 @@ mod fit_tests {
         // Wayland: no window rect, so the content's size decides.
         let positionless = ViewportInfo { monitor_size: Some(small), ..Default::default() };
         assert_eq!(opens_maximized(&positionless, window), Some(true));
+    }
+
+    /// Restore Down on the 1536 × 864 pt monitor gives a window that clears the taskbar, not the 1440 × 900 pt start size.
+    #[test]
+    fn the_restored_window_fits_the_monitor_less_the_taskbar() {
+        let restored = restore_size(vec2(1440.0, 900.0), vec2(1536.0, 864.0));
+        assert_eq!(restored, vec2(1382.0, 734.0));
+        assert!(restored.y + 48.0 <= 864.0);
+        // A window already smaller than that keeps its size.
+        assert_eq!(restore_size(vec2(800.0, 600.0), vec2(1536.0, 864.0)), vec2(800.0, 600.0));
     }
 }
