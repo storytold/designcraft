@@ -190,8 +190,9 @@ pub(super) fn guide_spread(app: &DesignApp) -> Option<Value> {
 /// focus, Select All, Copy, Cut, Paste, Undo and Redo act on that field, as in any Mac app.
 pub fn activate_native(app: &mut DesignApp, ctx: &egui::Context, id: &str, params: &Value) {
     // A text field in a dialog's own window, when that window has the keyboard.
+    let field_window = super::window_fields::field_window(ctx);
     if params.is_null()
-        && let Some(window) = super::window_fields::field_window(ctx)
+        && let Some(window) = field_window
         && forward_to_window(ctx, window, id)
     {
         return;
@@ -199,11 +200,11 @@ pub fn activate_native(app: &mut DesignApp, ctx: &egui::Context, id: &str, param
     if params.is_null() && ctx.text_edit_focused() && forward_to_text_edit(app, ctx, id) {
         return;
     }
-    // The menu bar takes ⇧⌘M before the window: with a field focused (Story Editor, Find/Change),
-    // a dialog or Quick Apply open, an input method composing or a context menu open, the
-    // character would land at the canvas caret behind it. The window's shortcuts stop for the
-    // same cases.
-    if params.is_null() && (ctx.text_edit_focused() || super::keys::keys_taken(app, ctx)) && TEXT_INSERTS.contains(&id) {
+    // The menu bar takes ⇧⌘M before the window: with a field focused (Story Editor, Find/Change,
+    // a field in a dialog's own window), a dialog or Quick Apply open, an input method composing
+    // or a context menu open, the character would land at the canvas caret behind it. The
+    // window's shortcuts stop for the same cases.
+    if params.is_null() && (ctx.text_edit_focused() || field_window.is_some() || super::keys::keys_taken(app, ctx)) && TEXT_INSERTS.contains(&id) {
         return;
     }
     // The canvas text editor is not an egui TextEdit, so its clipboard events must pass through

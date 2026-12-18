@@ -368,7 +368,7 @@ mod tests {
     }
 
     /// The menu bar's Select All and Copy act on the focused Version text of About in an OS window of its own, whose
-    /// focus and input are that window's, and leave the document behind it alone.
+    /// focus and input are that window's, and they and Insert Em Space leave the document behind it alone.
     #[test]
     fn menu_bar_select_all_and_copy_reach_a_field_in_a_dialogs_own_window() {
         let ctx = crate::test_window::context();
@@ -445,6 +445,14 @@ mod tests {
         frame(&mut app, None);
         assert_eq!(WINDOW.with(|w| w.borrow().2.clone()), vec![expected], "Copy copies the whole Version text");
         assert!(app.session.active().unwrap().selection.items.is_empty(), "Select All leaves the canvas behind About alone");
+
+        let story = app.run("frame.create", json!({"rect": [36, 260, 300, 400], "content": "text", "text": "ab"})).unwrap()["story"].clone();
+        app.run("text.select", json!({"story": story, "anchor": 1, "focus": 1})).unwrap();
+        frame(&mut app, Some("app.insertEmSpace"));
+        frame(&mut app, None);
+        let doc = &app.session.doc().unwrap().doc;
+        let text = &doc.story(designcraft_doc::StoryId(story.as_u64().unwrap())).unwrap().text;
+        assert_eq!(text, "ab", "Insert Em Space types nothing at the canvas caret behind About");
     }
 
     #[test]
