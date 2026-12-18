@@ -617,7 +617,19 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
                                 ctx.warned_objects = true;
                             }
                         } else {
-                            st.insert_with(st.len(), text, last_format.clone().unwrap_or_default());
+                            if listed && text.chars().any(designcraft_doc::is_break_char) {
+                                // A break inside an object's text ends a list paragraph too.
+                                let mut split = String::with_capacity(text.len() + 1);
+                                for c in text.chars() {
+                                    split.push(c);
+                                    if designcraft_doc::is_break_char(c) {
+                                        split.push('\n');
+                                    }
+                                }
+                                st.insert_with(st.len(), &split, last_format.clone().unwrap_or_default());
+                            } else {
+                                st.insert_with(st.len(), text, last_format.clone().unwrap_or_default());
+                            }
                         }
                     }
                 }
