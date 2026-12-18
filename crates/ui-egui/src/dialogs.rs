@@ -3991,12 +3991,8 @@ pub fn cancel(app: &mut DesignApp) {
         {
             let _ = app.run("app.language", json!({"lang": lang}));
         }
-        // The Color Theme shown while choosing goes back too.
-        if let Some(b) = d.fields.get("openedBrightness").and_then(Value::as_str)
-            && b != app.ui.brightness.id()
-        {
-            let _ = app.run("window.brightness", json!({"brightness": b}));
-        }
+        // The theme shown while choosing goes back too.
+        app.appearance.drop_draft();
     }
 }
 
@@ -4937,10 +4933,9 @@ fn confirm_part4(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             };
             app.run(view, json!({}))?;
             app.run("window.richBlack", json!({"on": d.b("richBlack")}))?;
-            // Interface: the theme (already showing, unless set without a click) and the Tools panel.
-            if let Some(b) = d.fields.get("brightness").and_then(Value::as_str).filter(|b| *b != app.ui.brightness.id()) {
-                app.run("window.brightness", json!({"brightness": b}))?;
-            }
+            // Interface: the theme (already showing; one suite write for what changed) and the Tools panel.
+            app.appearance.commit_draft(&mut app.ui.theme);
+            app.restyle = true;
             if d.fields.contains_key("toolsColumns") {
                 app.run("window.toolsDoubleColumn", json!({"on": d.s("toolsColumns") == "double"}))?;
             }

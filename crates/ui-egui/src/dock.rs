@@ -229,9 +229,9 @@ mod visual_regressions {
                     let tokens = Tokens::for_brightness(brightness);
                     crate::theme::apply(&ctx, &tokens);
                     let mut app = DesignApp::new(designcraft_engine::Session::new(), Default::default());
-                    // The interface brightness the window shows, which the framework's dock follows through the frame's
+                    // The interface level the window shows, which the framework's dock follows through the frame's
                     // root values (`DesignApp::raw_input_hook`), as the shipping window gives them each frame.
-                    app.ui.brightness = brightness;
+                    app.run("window.brightness", serde_json::json!({"brightness": brightness.id()})).expect("a known level");
                     let frame = |app: &mut DesignApp| {
                         let mut input = scaled_input(vec2(width, 640.0), scale);
                         app.raw_input_hook(&ctx, &mut input);

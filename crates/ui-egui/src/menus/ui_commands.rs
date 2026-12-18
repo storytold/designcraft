@@ -508,7 +508,38 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ),
     ("window.deleteWorkspace", "Delete Workspace…", None, "{name}"),
     ("window.resetWorkspace", "Reset Workspace", None, "{} — back to the current workspace as saved (or its defaults)"),
-    ("window.brightness", "Interface Color Theme", None, "{brightness: dark|mediumDark|mediumLight|light|highContrast}"),
+    (
+        "window.brightness",
+        "Interface Brightness Level",
+        None,
+        "{brightness: dark|mediumDark|mediumLight|light|highContrast, scope?: suite|app (default as window.theme)} — the earlier interface levels: each picks its theme and mode, and the suite's contrast",
+    ),
+    (
+        "window.theme",
+        "Interface Color Theme",
+        None,
+        "{theme: id|null, slot?: light|dark|both (default: both for a theme with both variants, else its own, and the mode switches to that variant when the other one shows), mode?: light|dark|system (set in the same pick, as an Appearance menu row does), scope?: suite|app (default: app while DesignCraft has its own choice, else suite)} — picks a theme from window.appearance's themes, for every Craft app or for DesignCraft alone; {theme: null, scope: \"app\"} turns DesignCraft's own choice off",
+    ),
+    (
+        "window.appearanceMode",
+        "Interface Mode",
+        None,
+        "{mode: light|dark|system|next, scope?: suite|app (default as window.theme)} — next: the other of light and dark from the mode shown",
+    ),
+    (
+        "window.contrast",
+        "Interface Contrast",
+        None,
+        "{contrast: standard|high|system|toggle} — for every Craft app (no app scope); toggle: high, or standard while high is chosen",
+    ),
+    ("window.motion", "Interface Motion", None, "{motion: full|reduced|system} — for every Craft app"),
+    (
+        "window.appearance",
+        "Interface Appearance",
+        None,
+        "{} → {suite, app (null when DesignCraft follows the suite), applies: suite|app, shown: {theme, name, mode, contrast, motion}, notices, conflict, themes: [{id, name, variants, source: builtin|library}]}",
+    ),
+    ("window.appearanceApplyMine", "Apply My Interface Theme", None, "{} — sends the theme change another Craft app's choice blocked again"),
 ];
 
 pub fn ui_label(id: &str) -> Option<(&'static str, Option<&'static str>)> {

@@ -1020,6 +1020,8 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Style Name Conflicts", "התנגשויות בשמות סגנונות"),
     ("Symbols", "סמלים"),
     ("System default", "ברירת מחדל של המערכת"),
+    ("Sync with System", "סנכרון עם המערכת"),
+    ("Next Mode", "המצב הבא"),
     ("Table Dimensions", "ממדי טבלה"),
     ("Text Display Options", "אפשרויות תצוגת טקסט"),
     ("The fill isn't a gradient.", "המילוי אינו מעבר צבע."),

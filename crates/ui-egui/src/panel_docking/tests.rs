@@ -1399,30 +1399,28 @@ fn a_canvas_click_leaves_an_open_flyout_open() {
     assert!(!saved.dock_auto_collapse, "the older key is not read");
 }
 
-/// Iconic columns paint DesignCraft's own panel icons: the dock reads each panel's artwork from its spec (the legacy
-/// `DockContent::paint_icon`), and the artwork draws shapes in the colour it is given; a panel without an icon, the
-/// canvas, paints nothing.
+/// Iconic columns paint each panel's icon from its spec (the legacy `DockContent::paint_icon`): every panel names its
+/// icon in DesignCraft's SVG set, which paints shapes, and a panel without an icon, the canvas, has none.
 #[test]
-fn panel_icons_are_painted_in_code() {
+fn panel_icons_come_from_the_app_icon_set() {
     use super::PanelSpecs as _;
+    use craft_ui::primitives::IconSource;
     let specs = super::Specs { language: "en".into(), titles: Vec::new() };
-    assert!(specs.spec(&"pages".to_string()).icon.is_some(), "Pages has an icon");
+    for (panel, _, icon) in crate::dock::all_panels() {
+        let source = specs.spec(&panel.to_string()).icon.map(|spec| spec.source);
+        assert_eq!(source, Some(IconSource::Svg(crate::icons::boxed_id(icon))), "{panel}");
+    }
     assert!(specs.spec(&CANVAS.to_string()).icon.is_none(), "the canvas has none");
+    let pages = specs.spec(&"pages".to_string()).icon.expect("Pages has an icon");
     let ctx = egui::Context::default();
-    let paint = |panel: &str| {
-        // The framework glyph of an artwork paints `icons::paint` of its drawing's name.
-        let Some(artwork) = super::panel_artwork(panel) else { return (false, 0) };
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let painter = ui.ctx().layer_painter(egui::LayerId::background());
-            let rect = Rect::from_min_size(Pos2::ZERO, vec2(20.0, 20.0));
-            crate::icons::paint(&painter, rect, artwork.0, egui::Color32::RED);
-        });
-        output.textures_delta.clear();
-        (true, output.shapes.len())
-    };
-    let (painted, shapes) = paint("pages");
-    assert!(painted && shapes > 0, "{painted} {shapes}");
-    assert_eq!(paint(CANVAS), (false, 0));
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let painter = ui.ctx().layer_painter(egui::LayerId::background());
+        let env = craft_ui_widgets::runtime::env::Env::of(ui);
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(20.0, 20.0));
+        craft_ui::primitives::paint_icon(&painter, &env.tokens, craft_ui_widgets::runtime::env::Direction::Ltr, rect, &pages);
+    });
+    output.textures_delta.clear();
+    assert!(!output.shapes.is_empty(), "the Pages icon paints nothing");
 }
 
 /// Every docking label in DesignCraft's wording is translated in the shared catalog's languages.

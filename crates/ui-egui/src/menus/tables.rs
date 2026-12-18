@@ -584,7 +584,8 @@ pub const MENUS: &[(&str, &[&str])] = &[
     ),
     (
         "Window",
-        // InDesign's order: Arrange, Workspace, then the panels alphabetically with their groups.
+        // InDesign's order: Arrange, Workspace, then the panels alphabetically with their groups. Appearance follows
+        // Workspace, as in the suite's other apps (macOS has it in the app menu instead).
         &[
             ">Arrange",
             "ui:window.newWindow",
@@ -594,6 +595,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:window.previousDocument",
             "<",
             "ui:window.workspace",
+            "ui:window.theme",
             "-",
             "ui:window.panel|Articles|{\"panel\": \"articles\"}",
             ">Color",
@@ -662,8 +664,6 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:window.hidePanels",
             "ui:window.hidePanelsExceptTools",
             "ui:window.toolsDoubleColumn",
-            "-",
-            "ui:window.brightness",
         ],
     ),
     (

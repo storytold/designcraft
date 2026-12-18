@@ -125,7 +125,7 @@ pub(crate) fn tool_catalog(lang: &str, keymap: &craft_keymap::Keymap) -> Option<
         .iter()
         .filter_map(|def| {
             let tool = crate::keys::tool_of(&def.command)?;
-            let icon = TOOL_GROUPS.iter().flat_map(|g| g.iter()).find(|t| t.id == tool).map(|t| t.icon);
+            let icon = TOOL_GROUPS.iter().flat_map(|g| g.iter()).find(|t| t.id == tool).and_then(|t| crate::icons::registered(t.icon));
             let mut def = def.clone();
             def.defaults = keymap.bindings(&def.command);
             def.label = crate::i18n::tr(lang, &def.label).to_owned();
@@ -159,7 +159,7 @@ pub(crate) fn tool_catalog(lang: &str, keymap: &craft_keymap::Keymap) -> Option<
 mod framework {
     use super::{VIEW_OPTIONS, transform_dialog_of, view_command_of};
     use crate::DesignApp;
-    use crate::framework_transform::{self as kit, Artwork, MenuRow};
+    use crate::framework_transform::{self as kit, MenuRow};
     use crate::theme::Tokens;
     use craft_behavior::Mixed;
     use craft_color_ui::ui::{Paint, PairWell, SwatchPair, Well};
@@ -173,7 +173,7 @@ mod framework {
     use craft_ui_widgets::layout_components::{Row, Stack};
     use craft_ui_widgets::menu::{Menu, MenuItem};
     use craft_ui_widgets::primitives::{Glyph, IconSpec};
-    use craft_ui_widgets::style::UiTokens;
+    use craft_ui_widgets::style::{GlyphRole, UiTokens};
     use designcraft_tools::{SPLIT_IN_TWO_COLUMNS, TOOL_GROUPS, ToolInfo};
     use egui::{Color32, Rect, Ui, vec2};
     use serde_json::{Value, json};
@@ -185,22 +185,16 @@ mod framework {
         ALL.get_or_init(|| TOOL_GROUPS.iter().flat_map(|group| group.iter()).collect())
     }
 
-    /// Each tool's artwork, as the native panel draws it, by the tool's place in [`tools`].
-    fn artwork() -> &'static [Artwork] {
-        static ART: OnceLock<Vec<Artwork>> = OnceLock::new();
-        ART.get_or_init(|| tools().iter().map(|tool| Artwork(tool.icon)).collect())
-    }
-
     /// The rail's slots in `columns` columns: a slot per tool group (its current tool shown, the others in its
     /// flyout), or, in two columns, a slot per tool of a group InDesign lays out tool by tool. An empty group ends the
     /// group of slots before it.
     fn slots(columns: usize) -> Vec<ToolSlot<u8>> {
-        let (all, art) = (tools(), artwork());
+        let all = tools();
         let tool = |info: &ToolInfo| {
             let at = all.iter().position(|t| t.id == info.id).unwrap_or(0);
-            // The app's own artwork: the icon sets have no InDesign tool drawings. (Framework gap fixed on
-            // design-port/framework-gaps: `RailTool::icon`.)
-            RailTool::new(at as u8, crate::keys::tool(info.id)).icon(IconSpec::glyph(&art[at]))
+            // The app's own icon, boxed for the rail's `size.icon.lg` glyph: the framework's icon sets have no InDesign
+            // tool drawings.
+            RailTool::new(at as u8, crate::keys::tool(info.id)).icon(IconSpec::svg(crate::icons::boxed_id(info.icon)))
         };
         let mut slots: Vec<ToolSlot<u8>> = Vec::new();
         for (gi, group) in TOOL_GROUPS.iter().enumerate() {
@@ -276,11 +270,12 @@ mod framework {
                     Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
                         let icon = if cols == 1 { "double-chevron-right" } else { "double-chevron-left" };
                         let label = tr("Toggle double column");
-                        let toggled = IconButton::new(IconSpec::glyph(&Artwork(icon)))
+                        let toggled = IconButton::new(IconSpec::svg(crate::icons::id(icon)))
                             .id(egui::Id::unique("tools-double-column"))
                             .label(label.clone())
                             .tooltip(label)
                             .size(ControlSize::Sm)
+                            .glyphs(GlyphRole::Tool)
                             .enabled(!crowded)
                             .show(ui)
                             .clicked();
@@ -354,14 +349,16 @@ mod framework {
             .flatten()
     }
 
-    /// An icon button of the panel's artwork `icon`, named and tipped `label`, on while `on`.
+    /// An icon button of the panel's artwork `icon` at the small icon side (`crate::icons::small_side`), named and tipped
+    /// `label`, on while `on`.
     fn button(ui: &mut Ui, key: &str, icon: &'static str, label: &str, on: bool) -> ButtonOutput {
-        IconButton::new(IconSpec::glyph(&Artwork(icon)))
+        IconButton::new(IconSpec::svg(crate::icons::id(icon)))
             .id(egui::Id::unique(("tools-footer", key)))
             .label(label.to_owned())
             .tooltip(label.to_owned())
             .selected(on)
             .size(ControlSize::Sm)
+            .glyphs(GlyphRole::Tool)
             .show(ui)
     }
 

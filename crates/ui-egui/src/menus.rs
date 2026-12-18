@@ -46,8 +46,8 @@ pub use state::{
 };
 pub use tables::{CLASSIC_GROUPS, MENUS, TYPOGRAPHY_GROUPS, WORKSPACE_OPEN_PANELS, WORKSPACES, workspace_open_panel};
 pub use tree::{
-    AppMenuItem, MAC_APP_MENU, OPEN_RECENT, all_menu_items, has_shown_item, menu_key, menu_tree, native_label, native_menu_tree, recent_items,
-    recent_label,
+    APPEARANCE, AppMenuItem, MAC_APP_MENU, OPEN_RECENT, all_menu_items, appearance_items, has_shown_item, menu_key, menu_tree, native_label,
+    native_menu_tree, recent_items, recent_label,
 };
 pub use ui_commands::{CJK_ONLY, UI_COMMANDS, shown, ui_label};
 
@@ -99,7 +99,8 @@ mod swedish_tests {
                         labels.push(label.clone());
                         stack.extend(children.iter());
                     }
-                    Item::Cmd { label, id, .. } if id != "app.language" => labels.push(label.clone()),
+                    // Language and theme names are proper names, not interface text.
+                    Item::Cmd { label, id, .. } if id != "app.language" && id != "window.theme" => labels.push(label.clone()),
                     _ => {}
                 }
             }

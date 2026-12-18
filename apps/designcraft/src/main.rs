@@ -686,6 +686,10 @@ fn main() -> std::process::ExitCode {
                     app.status(format!("Recovered {n} unsaved document{} from the last session.", if n == 1 { "" } else { "s" }));
                 }
                 load_prefs(&mut app);
+                // The theme the Craft apps share; without saved preferences it stays in memory.
+                if !no_prefs() {
+                    app.appearance = designcraft_ui_egui::appearance::Appearance::open(&cc.egui_ctx);
+                }
                 // After `load_prefs`, which replaces the UI state and with it the status line.
                 if let Some(note) = portable_note {
                     app.status(note);

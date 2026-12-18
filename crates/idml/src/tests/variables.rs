@@ -117,6 +117,37 @@ fn text_variables_show_their_values_and_round_trip() {
     assert_eq!(glyphs(&back).0, glyphs(&d).0);
 }
 
+/// InDesign writes a custom text variable's contents as a `<Contents>` child of the preference's
+/// `Properties`, not as an attribute: it is read from there.
+#[test]
+fn a_custom_text_variable_reads_its_contents_from_properties() {
+    let defs = r#"
+  <TextVariable Self="dTextVariablenCust" Name="Cust" VariableType="CustomTextType">
+    <CustomTextVariablePreference><Properties><Contents type="string">Custom Text</Contents></Properties></CustomTextVariablePreference>
+  </TextVariable>
+  <TextVariable Self="dTextVariablenAttr" Name="Attr" VariableType="CustomTextType">
+    <CustomTextVariablePreference Contents="As attribute"/>
+  </TextVariable>
+  <idPkg:Story"#;
+    let map = DESIGNMAP.replacen("\n  <idPkg:Story", defs, 1);
+    let bytes = zip_files(&[
+        ("designmap.xml", &map),
+        ("META-INF/metadata.xml", XMP),
+        ("Resources/Graphic.xml", GRAPHIC),
+        ("Resources/Styles.xml", STYLES),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+        ("Stories/Story_s1.xml", STORY),
+    ]);
+    let d = import_idml_with(&bytes, &|_| None).unwrap();
+    let kind = |n: &str| d.text_variables.iter().find(|v| v.name == n).map(|v| v.kind.clone());
+    assert_eq!(kind("Cust"), Some(VarKind::Custom { text: "Custom Text".into() }));
+    assert_eq!(kind("Attr"), Some(VarKind::Custom { text: "As attribute".into() }));
+    let back = import_idml(&export_idml(&d)).unwrap();
+    assert_eq!(back.text_variables.iter().find(|v| v.name == "Cust").map(|v| v.kind.clone()), kind("Cust"));
+}
+
 #[test]
 fn predefined_variables_round_trip() {
     let mut d = Document::new(&NewDocument::default());

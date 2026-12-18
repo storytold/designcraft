@@ -1398,6 +1398,18 @@ fn close_open_subpaths(bp: designcraft_geom::BezPath) -> designcraft_geom::BezPa
     out
 }
 
+/// The rows of a frame grid story's frame ([`designcraft_doc::framegrid`]), in inner space.
+/// Grid-aligned lines sit on them in place of the baseline grid's lines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameRows {
+    /// Top of the first row.
+    pub top: f64,
+    /// Row height: the grid's cell across lines.
+    pub cell: f64,
+    /// From one row's top to the next: the cell plus the grid's line aki.
+    pub pitch: f64,
+}
+
 /// One frame of the thread, ready for composition.
 #[derive(Clone, Debug)]
 pub struct FrameSpec {
@@ -1421,6 +1433,8 @@ pub struct FrameSpec {
     pub parent: bool,
     /// Baseline grid in inner space: (first grid line y, increment).
     pub grid: Option<(f64, f64)>,
+    /// A frame grid's rows in inner space, in place of the baseline grid (see [`FrameRows`]).
+    pub frame_grid: Option<FrameRows>,
     /// The frame is on a left page (for towards/away-from-spine alignment).
     pub left_page: bool,
     /// The frame is on a right page of a facing spread (spine-relative anchored objects mirror
@@ -1682,6 +1696,13 @@ pub(crate) fn frame_specs_placed(doc: &Document, sid: StoryId, placed: &[(ItemId
         };
         // Type on a path: one line as long as the path (from the start offset).
         let (area, opts) = frame_text_area(doc, st, item, tf);
+        // A frame grid's rows start at the top of the text area and replace the baseline grid, in
+        // every frame of the story: type on a path has no rows and follows neither grid.
+        let frame_grid = st.frame_grid.filter(|_| tf.options.path.is_none()).map(|g| {
+            let g = g.sanitized();
+            FrameRows { top: area.y0, cell: g.cell(false).1, pitch: g.row_pitch(false) }
+        });
+        let grid = if st.frame_grid.is_some() { None } else { grid };
         // A non-rectangular frame keeps the top inset inward from its outline; its rectangular text
         // area (all four insets) still bounds the lines.
         let outline = match &tf.options.path {
@@ -1702,6 +1723,8 @@ pub(crate) fn frame_specs_placed(doc: &Document, sid: StoryId, placed: &[(ItemId
         } else {
             (area, exclusions, grid, page_rect, outline)
         };
+        // Vertical frame grids aren't set on their rows yet.
+        let frame_grid = if vertical { None } else { frame_grid };
         out.push(FrameSpec {
             id: fid,
             area,
@@ -1714,6 +1737,7 @@ pub(crate) fn frame_specs_placed(doc: &Document, sid: StoryId, placed: &[(ItemId
             page,
             parent: matches!(spread_ref, Some(designcraft_doc::SpreadRef::Parent(_))),
             grid,
+            frame_grid,
             left_page,
             right_page,
             page_rect,
@@ -2631,21 +2655,65 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         if cur.last_baseline.is_some() {
             baseline += cur.last_reference - reference;
         }
+        // A frame grid's first line, under an Ascent or Em Box Height first baseline, starts with
+        // its own em box at the column top, so it goes on the first row whatever the face's
+        // ascender (InDesign, observed black-box: Ascent sets as Em Box Height there).
+        // An empty line has no glyph to measure: in a frame grid its em box is its paragraph mark's,
+        // where a glyph of the mark's face has its own ([`em_box`]; InDesign gives an empty 36 pt
+        // paragraph the rows a 36 pt em box needs).
+        let mark_box_of = |line: &[Glyph], asc: f64, desc: f64| {
+            (f.frame_grid.is_some() && line.iter().all(|g| g.adv <= 0.0))
+                .then(|| em_box(&mark_em.face, mark_em.height, asc, desc))
+                .filter(|(top, bottom)| top.is_finite() && bottom.is_finite())
+        };
+        let mark_box = mark_box_of(line_glyphs, asc, desc);
+        // Where the mark's face puts its roman baseline and ICF in that em box, for the rows'
+        // reference points: the ones a character of that face would take.
+        let mark_cell = mark_box.map(|(top, bottom)| {
+            let (icf_top, icf_bottom) = icf_insets(&mark_em.face);
+            (-top / (bottom - top).max(1e-9), icf_top, 1.0 - icf_bottom)
+        });
+        // A line's reference point below its baseline: an empty line's is on its mark's em box.
+        let offset_of = |line: &[Glyph], mark_box: Option<(f64, f64)>, r: designcraft_doc::cjk::CharacterAlignment| {
+            use designcraft_doc::cjk::CharacterAlignment as R;
+            match mark_box {
+                Some((top, bottom)) => match r {
+                    R::Baseline => 0.0,
+                    R::EmTop => top,
+                    R::EmCenter => (top + bottom) / 2.0,
+                    R::EmBottom => bottom,
+                    R::IcfTop => top + 0.05 * (bottom - top),
+                    R::IcfBottom => bottom - 0.05 * (bottom - top),
+                },
+                None => grid::reference_offset(line, r),
+            }
+        };
+        let reference_offset = |r: designcraft_doc::cjk::CharacterAlignment| offset_of(line_glyphs, mark_box, r);
+        let em_start = (f.frame_grid.is_some()
+            && cur.last_baseline.is_none()
+            && matches!(f.opts.first_baseline, FirstBaseline::Ascent | FirstBaseline::EmboxHeight))
+        .then(|| {
+            let above = -reference_offset(designcraft_doc::cjk::CharacterAlignment::EmTop);
+            col.y0 + above.max(f.opts.first_baseline_min)
+        })
+        .filter(|b| b.is_finite());
         // A step so small that the column holds more steps than an f64 can count is no grid: the
         // line is placed as it is without one.
         let countable = |g_start: f64, inc: f64| [baseline, col.y0, col.y1].iter().all(|y| ((y - g_start) / inc).is_finite());
-        let grid = f.grid.filter(|&(g_start, inc)| {
-            inc > 0.0
-                && inc.is_finite()
-                && countable(g_start, inc)
-                && (pp.grid_align == GridAlign::AllLines || (pp.grid_align == GridAlign::FirstLineOnly && line_no == 0))
-        });
+        let aligned = pp.grid_align == GridAlign::AllLines || (pp.grid_align == GridAlign::FirstLineOnly && line_no == 0);
+        // A frame grid's rows replace the baseline grid; its ICF references take the line's em box.
+        let line_ref = if f.frame_grid.is_some() { grid::frame_line_reference(pp.grid_reference) } else { pp.grid_reference };
+        let grid = match f.frame_grid {
+            Some(rows) => Some(rows.grid_for(line_glyphs, pp.grid_reference, mark_cell)),
+            None => f.grid,
+        }
+        .filter(|&(g_start, inc)| aligned && inc > 0.0 && inc.is_finite() && g_start.is_finite() && countable(g_start, inc));
         if let Some((g_start, inc)) = grid {
             let n = pp.grid_gyoudori.min(grid::MAX_GYOUDORI);
             match para_block.filter(|(at, _)| line_no > 0 && *at == (cur.fi, cur.col)) {
                 Some((_, end)) => grid_end = Some(end),
                 None => {
-                    let r = grid::reference_offset(line_glyphs, pp.grid_reference);
+                    let r = reference_offset(line_ref);
                     let block = n > 0 && pp.paragraph_gyoudori && line_no == 0;
                     let span = if block {
                         // From this line's reference point to the paragraph's last line's:
@@ -2657,17 +2725,18 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
                         for (j, next_break) in breaks.iter().enumerate().skip(k + 1) {
                             let (ns, ne) = (g0 + next_break.start, g0 + next_break.end);
                             let next_glyphs = glyphs.get(ns..ne.max(ns)).unwrap_or_default();
-                            let RubyLeading { lead: next_ordinary, below: next_below, above: next_above, .. } = line_metrics(LineMetricsInput {
-                                line: next_glyphs,
-                                all: glyphs,
-                                s: ns,
-                                base_leading: mark_leading,
-                                base_size: mark_chars.size,
-                                db,
-                                base: mark_chars,
-                                styles: styles_tab,
-                                vertical: f.vertical,
-                            });
+                            let RubyLeading { asc: next_asc, desc: next_desc, lead: next_ordinary, below: next_below, above: next_above, .. } =
+                                line_metrics(LineMetricsInput {
+                                    line: next_glyphs,
+                                    all: glyphs,
+                                    s: ns,
+                                    base_leading: mark_leading,
+                                    base_size: mark_chars.size,
+                                    db,
+                                    base: mark_chars,
+                                    styles: styles_tab,
+                                    vertical: f.vertical,
+                                });
                             let next_ordinary = match last_line_mark {
                                 Some(mark) if j + 1 == breaks.len() => next_ordinary.max(mark),
                                 _ => next_ordinary,
@@ -2678,16 +2747,42 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
                             prev = next_reference;
                             prev_aki = aki_below(next_model, next_ordinary);
                             prev_below = next_below;
-                            last_r = grid::reference_offset(next_glyphs, pp.grid_reference);
+                            last_r = offset_of(next_glyphs, mark_box_of(next_glyphs, next_asc, next_desc), line_ref);
                         }
                         (down + last_r - r).max(0.0)
                     } else {
                         0.0
                     };
-                    let lines = if block { grid::lines_for(span, inc, n) } else { n.max(1) };
-                    let free = cur.grid_next.filter(|(b, _)| cur.last_baseline == Some(*b)).map(|(_, y)| y);
-                    let band = grid::Band { natural: baseline + r, free, pending: cur.pending, fixed: n > 0, lines, span };
+                    let lines = match f.frame_grid {
+                        _ if block => grid::lines_for(span, inc, n),
+                        // Auto gyoudori in a frame grid: the rows the line's em box needs.
+                        Some(rows) if n == 0 => {
+                            let em = reference_offset(designcraft_doc::cjk::CharacterAlignment::EmBottom)
+                                - reference_offset(designcraft_doc::cjk::CharacterAlignment::EmTop);
+                            rows.rows_for(em)
+                        }
+                        _ => n.max(1),
+                    };
+                    // A frame grid's `g_start` moves with the line's reference, so the end of a band
+                    // is kept from the row tops and taken back to this line's reference here.
+                    let row_shift = f.frame_grid.map_or(0.0, |rows| g_start - rows.top);
+                    // At the top of a column, a frame grid's first row is free: gyoudori given starts there.
+                    let free = cur
+                        .grid_next
+                        .filter(|(b, _)| cur.last_baseline == Some(*b))
+                        .map(|(_, y)| y + row_shift)
+                        .or_else(|| (f.frame_grid.is_some() && cur.last_baseline.is_none()).then_some(g_start));
+                    let band = grid::Band {
+                        natural: em_start.unwrap_or(baseline) + r,
+                        free,
+                        pending: cur.pending,
+                        fixed: n > 0,
+                        lines,
+                        span,
+                        at_reference: f.frame_grid.is_some(),
+                    };
                     let (y, end) = grid::place((g_start, inc), pp.grid_reference, band);
+                    let end = end - row_shift;
                     baseline = y - r;
                     grid_end = Some(end);
                     if block {
@@ -4039,6 +4134,7 @@ fn finish_paragraph(input: ParagraphFinishInput<'_>) -> ParagraphFinish {
             aki_below: cur.aki_below,
             ruby_below: cur.ruby_below.filter(|(fi, column, _)| *fi == cur.fi && *column == cur.col).map(|(_, _, room)| room),
             pending: if spans_in(cur.fi) { pp.space_after.max(pp.span_space_after) } else { pp.space_after },
+            grid_next: cur.grid_next.filter(|(b, _)| *b == l.baseline),
         };
         cur.band = Band { para: pi + 1, line0: ft.lines.len(), above: Some(top_band), tail: None };
     }
@@ -5433,6 +5529,8 @@ struct Resume {
     aki_below: Option<f64>,
     ruby_below: Option<(usize, usize, f64)>,
     pending: f64,
+    /// The cursor's `grid_next`: every sub-column starts on the grid line the first one does.
+    grid_next: Option<(f64, f64)>,
     /// A table ended the line above, so its space after is not waiting below it.
     after_table: bool,
 }
@@ -5485,6 +5583,9 @@ struct Above {
     ruby_below: Option<f64>,
     /// The spanning paragraph's space after.
     pending: f64,
+    /// The grid end of the spanning paragraph's last line, with its baseline: every column under
+    /// it starts on the first row after the rows it took.
+    grid_next: Option<(f64, f64)>,
 }
 
 /// Balancing the columns above a spanning paragraph: a search for the lowest column bottom at
@@ -5628,6 +5729,7 @@ impl Cursor {
             aki_below: self.aki_below,
             ruby_below: self.ruby_below,
             pending: self.pending,
+            grid_next: self.grid_next,
             after_table: self.after_table,
         }
     }
@@ -5652,6 +5754,7 @@ impl Cursor {
         self.aki_below = r.aki_below;
         self.ruby_below = r.ruby_below;
         self.pending = r.pending;
+        self.grid_next = r.grid_next;
         self.after_table = r.after_table;
     }
     /// Within a split block, the next sub-column when there's one to go to.
@@ -5683,11 +5786,13 @@ impl Cursor {
                 self.aki_below = a.aki_below;
                 self.ruby_below = a.ruby_below.map(|room| (self.fi, self.col, room));
                 self.pending = a.pending;
+                self.grid_next = a.grid_next;
             }
             None => {
                 self.last_baseline = None;
                 self.aki_below = None;
                 self.pending = 0.0;
+                self.grid_next = None;
             }
         }
     }
@@ -5820,12 +5925,18 @@ fn em_box(face: &designcraft_fonts::FontFace, height: f64, ascent: f64, descent:
 /// [`cjk_em_box`] inset by the font's own ICF insets (`BASE` `icft`/`icfb`, else 5% of the em).
 fn cjk_icf_box(g: &Glyph) -> (f64, f64) {
     let (top, bottom) = cjk_em_box(g);
-    let (em_top, em_bottom) = g.face.em_box();
-    let (icf_top, icf_bottom) = g.face.icf_box();
-    let em = (em_top - em_bottom).max(1e-9);
+    let (inset_top, inset_bottom) = icf_insets(&g.face);
     let height = bottom - top;
+    (top + inset_top * height, bottom - inset_bottom * height)
+}
+/// A face's ICF insets from the top and the bottom of its em box, as fractions of the em: the
+/// font's own (`BASE` `icft`/`icfb`), else 5 %.
+fn icf_insets(face: &designcraft_fonts::FontFace) -> (f64, f64) {
+    let (em_top, em_bottom) = face.em_box();
+    let (icf_top, icf_bottom) = face.icf_box();
+    let em = (em_top - em_bottom).max(1e-9);
     let inset = |v: f64| if v.is_finite() { v.clamp(0.0, 0.5) } else { 0.05 };
-    (top + inset((em_top - icf_top) / em) * height, bottom - inset((icf_bottom - em_bottom) / em) * height)
+    (inset((em_top - icf_top) / em), inset((icf_bottom - em_bottom) / em))
 }
 /// Em box that character alignment lines up, relative to the baseline (y down) at the glyph's
 /// size: the font's `BASE` em box, else 0.88 em above and 0.12 em below the baseline. A font's
@@ -5948,11 +6059,17 @@ fn line_metrics(m: LineMetricsInput<'_, '_>) -> RubyLeading {
         // x-height and descent), so keep those maxima outside this block.
         if !g.list_label {
             own_text = true;
-            tops.typo_ascent = tops.typo_ascent.max(g.typo_ascent + up);
+            // The first baseline offsets do not rise with a raised run, nor with the lift of
+            // superscript (measured in InDesign, with fixed and auto leading); the CJK alignment
+            // shift counts as before.
+            let first_up = align.max(0.0);
+            tops.typo_ascent = tops.typo_ascent.max(g.typo_ascent + first_up);
             // The em box sits at the unshifted baseline: a baseline shift moves only the drawn glyphs.
             tops.em = tops.em.max(em_box_top(&g.face, g.size) + align.max(0.0));
             lead = lead.max(g.leading);
         }
+        // The Cap Height and x Height offsets still rise with a raised run (only the Ascent offset
+        // was measured).
         tops.cap = tops.cap.max(g.cap + up);
         tops.xh = tops.xh.max(g.xh + up);
         desc = desc.max(g.descent - shift.min(0.0));
@@ -7865,30 +7982,6 @@ fn vertical_justify(
         let tables = ft.tables.iter().filter(|t| spanned || t.column == c).map(|t| t.rect.y1).fold(f64::NEG_INFINITY, f64::max);
         let last_baseline = idx.iter().map(|&i| ft.lines[i].baseline).fold(tables, f64::max);
         let ink_bottom = idx.iter().map(|&i| ft.lines[i].baseline + ft.lines[i].descent).fold(tables, f64::max);
-        // The bottom of the text is the last baseline, as the top is the first baseline: the
-        // descenders of the last line hang below it, into the bottom inset. With Bottom and
-        // Justify they stay inside the frame when the text has room to move: above its bottom
-        // edge and, in a shaped frame, inside its outline, so the last baseline stays above the
-        // inset when the inset is smaller than the descent. When a column's last line is already
-        // past the edge, every column's last baseline stops on that column's. A last line that
-        // cannot move keeps its descenders where Top sets them, even past the edge. Above
-        // footnotes, and in vertical frames, the descenders stay inside the text area, as when
-        // the lines are fitted.
-        // `space`: the room under the bottom of the text.
-        let inside = f.vertical || note_top <= f.area.y1;
-        let space = if inside { limit - ink_bottom } else { limit - last_baseline };
-        let last_inside = !inside && f.opts.vertical_justification != VerticalJustification::Center;
-        let bare = f.outline.as_ref().filter(|_| last_inside).map(|o| o.without_inset());
-        // Center and Bottom move the lines together: the nearest text wrap under them is the
-        // bottom of the room they move down into, so the room is the least any line has before a
-        // wrap stops it. Justify checks each row's room below.
-        let space = match f.opts.vertical_justification {
-            VerticalJustification::Justify => space,
-            _ => idx.iter().map(|&i| rooms[i]).fold(space, f64::min),
-        };
-        if space <= 0.0 {
-            continue;
-        }
         // Segments of one line (beside an object) share a row and move together.
         let rows: Vec<usize> = idx
             .iter()
@@ -7902,6 +7995,51 @@ fn vertical_justify(
             })
             .collect();
         let n = rows.last().copied().unwrap_or(0);
+        // Lines aligned to the baseline grid move by whole grid steps, so they stay on the grid.
+        // With Justify only the last row has to land on the grid (the first row doesn't move).
+        let on_grid = |i: usize| {
+            let line = &ft.lines[i];
+            match grid_aligns.get(line.para) {
+                Some(GridAlign::AllLines) => true,
+                Some(GridAlign::FirstLineOnly) => line.first_in_para,
+                _ => false,
+            }
+        };
+        let center = f.opts.vertical_justification == VerticalJustification::Center;
+        // A frame grid's lines move by whole rows, as a baseline grid's move by whole steps. A frame
+        // grid comes first, as it does when the lines are placed.
+        let rows_step = f.frame_grid.map(|rows| rows.pitch).filter(|p| *p > 0.0 && p.is_finite());
+        let step = rows_step.or(f.countable_grid().map(|(_, inc)| inc)).filter(|_| match f.opts.vertical_justification {
+            VerticalJustification::Justify => idx.iter().zip(&rows).any(|(&i, &k)| k == n && on_grid(i)),
+            _ => idx.iter().any(|&i| on_grid(i)),
+        });
+        // The bottom of the text is the last baseline, as the top is the first baseline: the
+        // descenders of the last line hang below it, into the bottom inset. With Bottom and
+        // Justify they stay inside the frame when the text has room to move: above its bottom
+        // edge and, in a shaped frame, inside its outline, so the last baseline stays above the
+        // inset when the inset is smaller than the descent. When a column's last line is already
+        // past the edge, every column's last baseline stops on that column's. A last line that
+        // cannot move keeps its descenders where Top sets them, even past the edge. Above
+        // footnotes, and in vertical frames, the descenders stay inside the text area, as when
+        // the lines are fitted.
+        // `space`: the room under the bottom of the text.
+        let inside = f.vertical || note_top <= f.area.y1;
+        let space = if inside { limit - ink_bottom } else { limit - last_baseline };
+        // Lines that move by a frame grid's rows end on the last row that holds their em box, as
+        // InDesign's do (observed): the descenders of that row may hang below the frame.
+        let on_rows = rows_step.is_some() && step.is_some();
+        let last_inside = !inside && !on_rows && f.opts.vertical_justification != VerticalJustification::Center;
+        let bare = f.outline.as_ref().filter(|_| last_inside).map(|o| o.without_inset());
+        // Center and Bottom move the lines together: the nearest text wrap under them is the
+        // bottom of the room they move down into, so the room is the least any line has before a
+        // wrap stops it. Justify checks each row's room below.
+        let space = match f.opts.vertical_justification {
+            VerticalJustification::Justify => space,
+            _ => idx.iter().map(|&i| rooms[i]).fold(space, f64::min),
+        };
+        if space <= 0.0 {
+            continue;
+        }
         // The lowest the last row's ink may reach: on the held baseline, but no lower than the
         // frame's edge or the ink the held column already hangs to, so larger descenders in another
         // column don't go further past the edge than the held column's.
@@ -8083,21 +8221,6 @@ fn vertical_justify(
             }
             lo
         };
-        // Lines aligned to the baseline grid move by whole grid steps, so they stay on the grid.
-        // With Justify only the last row has to land on the grid (the first row doesn't move).
-        let on_grid = |i: usize| {
-            let line = &ft.lines[i];
-            match grid_aligns.get(line.para) {
-                Some(GridAlign::AllLines) => true,
-                Some(GridAlign::FirstLineOnly) => line.first_in_para,
-                _ => false,
-            }
-        };
-        let center = f.opts.vertical_justification == VerticalJustification::Center;
-        let step = f.countable_grid().map(|(_, inc)| inc).filter(|_| match f.opts.vertical_justification {
-            VerticalJustification::Justify => idx.iter().zip(&rows).any(|(&i, &k)| k == n && on_grid(i)),
-            _ => idx.iter().any(|&i| on_grid(i)),
-        });
         let shift = match step {
             None => shifts(most_room(space)),
             // A step so small that the room holds more steps than an f64 can count: the lines take
@@ -8110,7 +8233,10 @@ fn vertical_justify(
                 // The last baseline stays above the bottom of the text, and the rows above it fit.
                 let most = (space / inc + 1e-9).floor().min((room / unit + 1e-9).floor()).max(0.0);
                 // Bottom and Justify take the lowest grid line, Center the one nearest the middle.
-                let target = if center { (space / 2.0 / inc).round().min(most) } else { most };
+                // In a frame grid Center counts the free rows and leaves the odd one after the
+                // lines (InDesign, observed: 2 lines in 17 rows start on row 7, not 8).
+                let middle = if rows_step.is_some() { ((space / inc + 1e-9).floor() / 2.0).floor() } else { (space / 2.0 / inc).round() };
+                let target = if center { middle.min(most) } else { most };
                 // A shaped frame can narrow and widen again, so the target step may not fit: take
                 // the fitting step nearest it, up to `most` (the lower one on a tie, and no step
                 // when that is as near), and leave the lines in place when none within
@@ -8888,6 +9014,7 @@ mod column_allocation_safety_tests {
             page: None,
             parent: false,
             grid: None,
+            frame_grid: None,
             left_page: false,
             right_page: false,
             page_rect: None,

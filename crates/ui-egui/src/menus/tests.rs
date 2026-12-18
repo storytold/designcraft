@@ -3357,7 +3357,7 @@ fn the_window_menu_is_in_indesigns_order_and_reaches_every_panel() {
             Item::Sep => None,
         })
         .collect();
-    assert_eq!(&names[..4], ["Arrange", "Workspace", "Articles", "Color"]);
+    assert_eq!(&names[..5], ["Arrange", "Workspace", "Appearance", "Articles", "Color"]);
     let sub = |name: &str| {
         window
             .iter()
@@ -3415,6 +3415,10 @@ fn hide_and_show_menu_items() {
     run_ui(&mut app, "window.hideMenuItem", &json!({"item": key, "hidden": false})).unwrap().unwrap();
     assert!(app.ui.hidden_menu_items.is_empty());
     assert!(items.len() > 100, "every menu's items are listed: {}", items.len());
+    let mut unique = items.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), items.len(), "each (menu, label) is listed once, so Edit › Menus has one row per key");
 }
 
 /// The Type menu as drawn: the name of every row it shows.
@@ -3762,9 +3766,10 @@ fn mac_settings_follow_about_in_the_app_menu_and_leave_edit() {
     let (Some(about), Some(settings)) = (pos("help.about"), pos("app.preferences")) else { panic!("About and Settings are in the app menu") };
     assert!(about < settings);
     assert_eq!(MAC_APP_MENU.get(settings - 1), Some(&AppMenuItem::Sep));
-    // Language follows Settings, as in the suite's other apps, titled in the interface language.
+    // Language and Appearance follow Settings, as in the suite's other apps, titled in the interface language.
     assert_eq!(MAC_APP_MENU.get(settings + 1), Some(&AppMenuItem::Language));
-    assert_eq!(MAC_APP_MENU.get(settings + 2), Some(&AppMenuItem::Sep));
+    assert_eq!(MAC_APP_MENU.get(settings + 2), Some(&AppMenuItem::Appearance));
+    assert_eq!(MAC_APP_MENU.get(settings + 3), Some(&AppMenuItem::Sep));
     let label = |command: &str| {
         MAC_APP_MENU.iter().find_map(|m| match m {
             AppMenuItem::Cmd { label, command: c, .. } if *c == command => Some(*label),
@@ -3792,6 +3797,66 @@ fn mac_settings_follow_about_in_the_app_menu_and_leave_edit() {
         assert!(!matches!(entries.first(), Some(Item::Sep)) && !matches!(entries.last(), Some(Item::Sep)), "{title}: separator at an end");
         assert!(entries.windows(2).all(|w| !matches!(w, [Item::Sep, Item::Sep])), "{title}: doubled separator");
     }
+}
+
+#[test]
+fn appearance_moves_from_window_to_the_mac_app_menu() {
+    let window = |tree: Vec<(&'static str, Vec<Item>)>| tree.into_iter().find(|(t, _)| *t == "Window").map(|(_, e)| e).unwrap_or_default();
+    assert!(window(menu_tree()).iter().any(|e| matches!(e, Item::Sub(name, _) if name == APPEARANCE)), "Window › Appearance in the window");
+    let mut native = Vec::new();
+    for (_, entries) in native_menu_tree() {
+        walk(&entries, &mut native);
+    }
+    assert!(!native.iter().any(|(_, id, _)| id == "window.theme"), "the macOS menu bar has the theme rows only in the app menu");
+    assert!(!window(native_menu_tree()).iter().any(|e| matches!(e, Item::Sub(name, _) if name == APPEARANCE)));
+    assert!(MAC_APP_MENU.contains(&AppMenuItem::Appearance));
+}
+
+#[test]
+fn an_appearance_row_shows_its_theme_in_its_mode_and_takes_the_check() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let rows = appearance_items();
+    let checked_rows = |app: &crate::DesignApp| {
+        rows.iter()
+            .filter_map(|r| match r {
+                Item::Cmd { id, params, .. } if checked(app, id, params) == Some(true) => Some(params.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    app.run("window.appearanceMode", json!({"mode": "light"})).expect("light mode");
+    let light = app.appearance.look().theme.clone();
+    assert_eq!(checked_rows(&app).len(), 1, "one row is checked: {:?}", checked_rows(&app));
+
+    let params = rows
+        .iter()
+        .find_map(|r| match r {
+            Item::Cmd { id, params, .. } if id == "window.theme" && params["mode"] == "dark" && params["theme"] != light.as_str() => {
+                Some(params.clone())
+            }
+            _ => None,
+        })
+        .expect("a dark row for another theme");
+    app.run("window.theme", params.clone()).expect("the row runs");
+    let look = app.appearance.look().clone();
+    assert_eq!(Some(look.theme.as_str()), params["theme"].as_str(), "the row's theme shows");
+    assert_eq!(look.mode, craft_theme::Mode::Dark, "in the row's mode");
+    assert_eq!(checked_rows(&app), [params], "the check follows the pick");
+
+    let (toggle, toggle_params) = match rows.last() {
+        Some(Item::Cmd { id, params, .. }) => (id.clone(), params.clone()),
+        other => panic!("the mode toggle is last: {other:?}"),
+    };
+    assert_eq!(checked(&app, &toggle, &toggle_params), None, "the toggle is a plain row");
+    app.run(&toggle, toggle_params).expect("the toggle runs");
+    assert_eq!(app.appearance.look().mode, craft_theme::Mode::Light, "the toggle shows the other mode");
+
+    let sync = match rows.first() {
+        Some(Item::Cmd { id, params, .. }) => (id.clone(), params.clone()),
+        other => panic!("Sync with System is first: {other:?}"),
+    };
+    app.run(&sync.0, sync.1.clone()).expect("Sync with System runs");
+    assert_eq!(checked_rows(&app), [sync.1], "only Sync with System is checked");
 }
 
 /// Web save: a download that couldn't start is an error and leaves the document unsaved; one

@@ -51,7 +51,7 @@ const PARA_MODE: &str = "ctl_text_para_mode";
 pub(crate) fn icon_field(ui: &mut egui::Ui, icon: &str, tip: &str, field: NumField) -> Option<f64> {
     let t = Tokens::get(ui.ctx());
     let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-    icons::paint(ui.painter(), r, icon, t.icon);
+    icons::paint_in(ui, ui.painter(), r, icon, t.icon);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tip));
     let label = resp.id;
     resp.on_hover_text(tip);
