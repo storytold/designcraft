@@ -8078,5 +8078,12 @@ fn a_kept_paragraph_that_started_in_an_earlier_column_stays_when_its_table_moves
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     assert!(!cs.is_overset());
     assert_eq!(frames_of_table(&cs), vec![third], "the table does not fit the bottom of the second frame");
-    assert_eq!(frames_of_para(&cs, i - 1), vec![first, second], "the paragraph keeps the frames it started in");
+    assert_eq!(
+        frames_of_para(&cs, i - 1),
+        vec![first, second, third],
+        "the paragraph keeps the frames it started in, and its last line goes on with the table"
+    );
+    let total = cs.frames.iter().flat_map(|f| &f.lines).filter(|l| l.para == i - 1).count();
+    let in_third = cs.frames.iter().find(|f| f.frame == third).map_or(0, |f| f.lines.iter().filter(|l| l.para == i - 1).count());
+    assert!(in_third >= 1 && in_third < total, "only the last lines move, not the whole paragraph");
 }
