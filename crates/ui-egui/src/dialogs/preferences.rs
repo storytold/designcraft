@@ -708,6 +708,8 @@ mod tests {
                     ready = true;
                     return;
                 }
+                // The app brings the look up to the suite and the page's draft each frame (`app/frame.rs`).
+                app.appearance.sync(&mut app.ui.theme, craft_theme::SystemAppearance::default());
                 crate::dialogs::show(app, ui.ctx());
             },
             app,
