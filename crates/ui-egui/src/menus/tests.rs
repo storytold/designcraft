@@ -46,6 +46,8 @@ fn the_object_menu_is_in_indesigns_order() {
             "object.hide",
             "object.showAll",
             "-",
+            "app.objectStylesPanel",
+            "-",
             "app.qrCode",
             "-",
             "object.textFrameOptions",
@@ -59,6 +61,7 @@ fn the_object_menu_is_in_indesigns_order() {
             "object.cornerOptions",
             "-",
             "app.layerOptions",
+            "app.pdfPage",
             "object.exportOptions",
             "Captions",
             "Clipping Path",
@@ -235,7 +238,11 @@ fn click<S>(h: &mut egui_kittest::Harness<'_, S>, pos: egui::Pos2) {
 
 /// The menu bar alone in a window of `size`, as the app bar shows it.
 fn bar_harness(app: DesignApp, size: egui::Vec2) -> egui_kittest::Harness<'static, DesignApp> {
-    let mut h = crate::test_window::builder::<DesignApp>().with_size(size).with_step_dt(1.0 / 60.0).build_ui_state(
+    // The window's UI fonts, as `DesignApp::ui` installs them before it draws anything: a Mac's shortcut glyphs (⇧) are in them,
+    // not in egui's own fonts.
+    let ctx = crate::test_window::context();
+    crate::theme::install_fonts(&ctx, &app.ui.language);
+    let mut h = egui_kittest::HarnessBuilder::<DesignApp>::default().with_context(ctx).with_size(size).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut DesignApp| {
             ui.horizontal(|ui| menu_bar(app, ui));
         },
@@ -289,7 +296,8 @@ fn oversized_edit_menu_scrolls_to_preferences() {
     // (and the strips at its ends); it has no scroll bar track, which the egui menu's version of this test pressed.
     let in_view = |h: &egui_kittest::Harness<'_, DesignApp>| {
         let menu = shown_rect(h, Role::Menu, "Edit")?;
-        shown_rect(h, Role::MenuItem, "Preferences…").filter(|row| screen.contains_rect(*row) && menu.contains_rect(*row))
+        // AccessKit clips an off-screen row to an empty rect at the visible edge, which `contains_rect` accepts.
+        shown_rect(h, Role::MenuItem, "Preferences…").filter(|row| row.area() > 0.0 && screen.contains_rect(*row) && menu.contains_rect(*row))
     };
     assert!(in_view(&h).is_none(), "Preferences… starts out of view");
     for _ in 0..20 {
@@ -967,6 +975,41 @@ fn every_interface_language_is_selectable_persisted_and_keeps_document_data() {
         let restored: crate::UiState = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(restored.language, *code);
     }
+}
+
+/// Checks that `app.language` gates Turkish (`tr`) on the same catalog-availability check as the
+/// Preferences picker and native menu: rejecting `tr` without altering the stored language when
+/// absent, and accepting and translating when embedded.
+#[test]
+fn turkish_app_language_gates_on_embedded_catalog() {
+    const SHARED_TSV: &str = "\tFile\tDosya\n";
+    const APP_TSV: &str = "count\tNumber:\tSayı:\n";
+    static EMBEDDED: &[(&str, &str, &str)] = &[("tr", SHARED_TSV, APP_TSV)];
+    static CATALOG: std::sync::OnceLock<crate::i18n::SharedCatalog> = std::sync::OnceLock::new();
+
+    crate::i18n::with_test_turkish_catalog(None, || {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        run_ui(&mut app, "app.language", &json!({"lang": "de"})).unwrap().unwrap();
+        assert_eq!(app.ui.language, "de");
+        assert!(!crate::i18n::picker_languages().iter().any(|(c, _)| *c == "tr"));
+        assert!(!crate::i18n::is_supported_language("tr"));
+        assert!(run_ui(&mut app, "app.language", &json!({"lang": "tr"})).unwrap().is_err());
+        assert_eq!(app.ui.language, "de");
+        assert_eq!(checked(&app, "app.language", &json!({"lang": "de"})), Some(true));
+        assert_eq!(checked(&app, "app.language", &json!({"lang": "tr"})), Some(false));
+    });
+
+    let catalog = CATALOG.get_or_init(|| crate::i18n::SharedCatalog::new(EMBEDDED, "tr"));
+    crate::i18n::with_test_turkish_catalog(Some(catalog), || {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        assert!(crate::i18n::picker_languages().iter().any(|(c, _)| *c == "tr"));
+        assert!(crate::i18n::is_supported_language("tr"));
+        assert_eq!(run_ui(&mut app, "app.language", &json!({"lang": "tr"})).unwrap().unwrap(), json!("tr"));
+        assert_eq!(app.ui.language, "tr");
+        assert_eq!(checked(&app, "app.language", &json!({"lang": "tr"})), Some(true));
+        assert_eq!(crate::i18n::tr(&app.ui.language, "File"), "Dosya");
+        assert_eq!(crate::i18n::tr_context(&app.ui.language, "Number:", "count"), "Sayı:");
+    });
 }
 
 #[test]
@@ -2644,6 +2687,7 @@ fn searched_ui_commands_run_without_parameters_and_keep_preferences() {
         "app.storyEditor",
         "app.characterStylesPanel",
         "app.paragraphStylesPanel",
+        "app.objectStylesPanel",
         "app.characterPanel",
         "app.paragraphPanel",
         "app.glyphsPanel",
@@ -2882,6 +2926,7 @@ fn the_table_menu_follows_indesigns_order() {
         "Convert Text to Table…",
         "Convert Table to Text…",
         "-",
+        "Table Options >",
         "Cell Options >",
         "-",
         "Insert >",
@@ -2938,6 +2983,8 @@ fn the_type_menu_follows_indesigns_order() {
         "Paragraph",
         "Tabs",
         "Glyphs",
+        "Special Characters",
+        "Story",
         "-",
         "Character Styles",
         "Paragraph Styles",
@@ -3025,6 +3072,43 @@ fn story_text(app: &crate::DesignApp, story: &Value) -> String {
     d.story(designcraft_doc::StoryId(story.as_u64().unwrap())).unwrap().text.clone()
 }
 
+/// With the caret in a paragraph, a paragraph style's shortcut applies that style to it and types nothing.
+#[test]
+fn a_paragraph_style_shortcut_applies_the_style_at_the_caret() {
+    use egui::{Key, Modifiers};
+    let ctx = egui::Context::default();
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let frame = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "ab"})).unwrap();
+    let story = frame["story"].clone();
+    app.run("style.paragraph.create", json!({"name": "Caption", "shortcut": "Cmd+Alt+Shift+7"})).unwrap();
+    app.run("text.select", json!({"story": story, "anchor": 1, "focus": 1})).unwrap();
+    let style = |app: &mut crate::DesignApp| app.run("type.selectionAttrs", json!({})).unwrap()["paragraphStyle"].clone();
+    assert_ne!(style(&mut app), "Caption");
+    // The first frame installs the fonts and reads no keys.
+    native_frame(&mut app, &ctx, Vec::new(), None);
+    press(&mut app, &ctx, Key::Num7, Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT);
+    assert_eq!(style(&mut app), "Caption", "the shortcut applied the style");
+    assert_eq!(story_text(&app, &story), "ab", "the press typed nothing");
+}
+
+/// A style given a chord an app command holds doesn't take it: the press runs the command (⇧⌘F, Justify All Lines).
+#[test]
+fn an_app_command_chord_runs_the_command_not_the_style() {
+    use egui::{Key, Modifiers};
+    let ctx = egui::Context::default();
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let frame = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "ab"})).unwrap();
+    app.run("style.paragraph.create", json!({"name": "Caption", "shortcut": "Cmd+Shift+F"})).unwrap();
+    app.run("text.select", json!({"story": frame["story"], "anchor": 1, "focus": 1})).unwrap();
+    native_frame(&mut app, &ctx, Vec::new(), None);
+    press(&mut app, &ctx, Key::F, Modifiers::COMMAND | Modifiers::SHIFT);
+    let attrs = app.run("type.selectionAttrs", json!({})).unwrap();
+    assert_eq!(attrs["para"]["align"], "fullyJustified", "the command ran");
+    assert_ne!(attrs["paragraphStyle"], "Caption", "the style was not applied");
+}
+
 #[test]
 fn type_shortcuts_insert_spaces_justify_all_lines_and_open_paragraph_rules() {
     use egui::{Key, Modifiers};
@@ -3090,6 +3174,31 @@ fn insert_white_space_shows_the_em_and_en_space_shortcuts() {
             "{label}"
         );
     }
+}
+
+#[test]
+fn indent_to_here_types_from_its_shortcut_and_from_a_key_of_the_users_own() {
+    use egui::{Key, Modifiers};
+    let ctx = egui::Context::default();
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let story = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "ab"})).unwrap()["story"].clone();
+    let here = designcraft_doc::INDENT_HERE;
+    let count = |app: &DesignApp| story_text(app, &story).matches(here).count();
+    // ⌘\ is Indent to Here's alone; bare \ stays the Line tool's.
+    let owners: Vec<String> = effective_shortcuts(&app).into_iter().filter(|(_, s)| s == "Cmd+\\").map(|(id, _)| id).collect();
+    assert_eq!(owners, ["app.insertIndentToHere"]);
+    app.run("text.select", json!({"story": story, "anchor": 1, "focus": 1})).unwrap();
+    // A new context's first frame reads no keys.
+    native_frame(&mut app, &ctx, vec![], None);
+    press(&mut app, &ctx, Key::Backslash, Modifiers::COMMAND);
+    assert_eq!(story_text(&app, &story), format!("a{here}b"), "⌘\\ types the character at the caret");
+    // A key the user gives it in Keyboard Shortcuts takes over from ⌘\.
+    run_ui(&mut app, "window.setShortcut", &json!({"id": "app.insertIndentToHere", "shortcut": "Cmd+Alt+Shift+9"})).unwrap().unwrap();
+    press(&mut app, &ctx, Key::Backslash, Modifiers::COMMAND);
+    assert_eq!(count(&app), 1, "⌘\\ no longer types it");
+    press(&mut app, &ctx, Key::Num9, Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT);
+    assert!(count(&app) > 1, "the user's key types it");
 }
 
 #[test]
@@ -3248,7 +3357,7 @@ fn the_window_menu_is_in_indesigns_order_and_reaches_every_panel() {
             Item::Sep => None,
         })
         .collect();
-    assert_eq!(&names[..4], ["Arrange", "Workspace", "Articles", "Color"]);
+    assert_eq!(&names[..5], ["Arrange", "Workspace", "Appearance", "Articles", "Color"]);
     let sub = |name: &str| {
         window
             .iter()
@@ -3306,6 +3415,10 @@ fn hide_and_show_menu_items() {
     run_ui(&mut app, "window.hideMenuItem", &json!({"item": key, "hidden": false})).unwrap().unwrap();
     assert!(app.ui.hidden_menu_items.is_empty());
     assert!(items.len() > 100, "every menu's items are listed: {}", items.len());
+    let mut unique = items.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), items.len(), "each (menu, label) is listed once, so Edit › Menus has one row per key");
 }
 
 /// The Type menu as drawn: the name of every row it shows.
@@ -3653,9 +3766,10 @@ fn mac_settings_follow_about_in_the_app_menu_and_leave_edit() {
     let (Some(about), Some(settings)) = (pos("help.about"), pos("app.preferences")) else { panic!("About and Settings are in the app menu") };
     assert!(about < settings);
     assert_eq!(MAC_APP_MENU.get(settings - 1), Some(&AppMenuItem::Sep));
-    // Language follows Settings, as in the suite's other apps, titled in the interface language.
+    // Language and Appearance follow Settings, as in the suite's other apps, titled in the interface language.
     assert_eq!(MAC_APP_MENU.get(settings + 1), Some(&AppMenuItem::Language));
-    assert_eq!(MAC_APP_MENU.get(settings + 2), Some(&AppMenuItem::Sep));
+    assert_eq!(MAC_APP_MENU.get(settings + 2), Some(&AppMenuItem::Appearance));
+    assert_eq!(MAC_APP_MENU.get(settings + 3), Some(&AppMenuItem::Sep));
     let label = |command: &str| {
         MAC_APP_MENU.iter().find_map(|m| match m {
             AppMenuItem::Cmd { label, command: c, .. } if *c == command => Some(*label),
@@ -3683,6 +3797,66 @@ fn mac_settings_follow_about_in_the_app_menu_and_leave_edit() {
         assert!(!matches!(entries.first(), Some(Item::Sep)) && !matches!(entries.last(), Some(Item::Sep)), "{title}: separator at an end");
         assert!(entries.windows(2).all(|w| !matches!(w, [Item::Sep, Item::Sep])), "{title}: doubled separator");
     }
+}
+
+#[test]
+fn appearance_moves_from_window_to_the_mac_app_menu() {
+    let window = |tree: Vec<(&'static str, Vec<Item>)>| tree.into_iter().find(|(t, _)| *t == "Window").map(|(_, e)| e).unwrap_or_default();
+    assert!(window(menu_tree()).iter().any(|e| matches!(e, Item::Sub(name, _) if name == APPEARANCE)), "Window › Appearance in the window");
+    let mut native = Vec::new();
+    for (_, entries) in native_menu_tree() {
+        walk(&entries, &mut native);
+    }
+    assert!(!native.iter().any(|(_, id, _)| id == "window.theme"), "the macOS menu bar has the theme rows only in the app menu");
+    assert!(!window(native_menu_tree()).iter().any(|e| matches!(e, Item::Sub(name, _) if name == APPEARANCE)));
+    assert!(MAC_APP_MENU.contains(&AppMenuItem::Appearance));
+}
+
+#[test]
+fn an_appearance_row_shows_its_theme_in_its_mode_and_takes_the_check() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let rows = appearance_items();
+    let checked_rows = |app: &crate::DesignApp| {
+        rows.iter()
+            .filter_map(|r| match r {
+                Item::Cmd { id, params, .. } if checked(app, id, params) == Some(true) => Some(params.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    app.run("window.appearanceMode", json!({"mode": "light"})).expect("light mode");
+    let light = app.appearance.look().theme.clone();
+    assert_eq!(checked_rows(&app).len(), 1, "one row is checked: {:?}", checked_rows(&app));
+
+    let params = rows
+        .iter()
+        .find_map(|r| match r {
+            Item::Cmd { id, params, .. } if id == "window.theme" && params["mode"] == "dark" && params["theme"] != light.as_str() => {
+                Some(params.clone())
+            }
+            _ => None,
+        })
+        .expect("a dark row for another theme");
+    app.run("window.theme", params.clone()).expect("the row runs");
+    let look = app.appearance.look().clone();
+    assert_eq!(Some(look.theme.as_str()), params["theme"].as_str(), "the row's theme shows");
+    assert_eq!(look.mode, craft_theme::Mode::Dark, "in the row's mode");
+    assert_eq!(checked_rows(&app), [params], "the check follows the pick");
+
+    let (toggle, toggle_params) = match rows.last() {
+        Some(Item::Cmd { id, params, .. }) => (id.clone(), params.clone()),
+        other => panic!("the mode toggle is last: {other:?}"),
+    };
+    assert_eq!(checked(&app, &toggle, &toggle_params), None, "the toggle is a plain row");
+    app.run(&toggle, toggle_params).expect("the toggle runs");
+    assert_eq!(app.appearance.look().mode, craft_theme::Mode::Light, "the toggle shows the other mode");
+
+    let sync = match rows.first() {
+        Some(Item::Cmd { id, params, .. }) => (id.clone(), params.clone()),
+        other => panic!("Sync with System is first: {other:?}"),
+    };
+    app.run(&sync.0, sync.1.clone()).expect("Sync with System runs");
+    assert_eq!(checked_rows(&app), [sync.1], "only Sync with System is checked");
 }
 
 /// Web save: a download that couldn't start is an error and leaves the document unsaved; one
@@ -4257,4 +4431,12 @@ fn insert_math_expression_inserts_beside_other_selections() {
     activate(&mut app, "math.insert", &Value::Null);
     let d = app.ui.dialog.as_ref().expect("the dialog opens");
     assert!(d.fields.get("id").is_none() && d.s("latex").is_empty());
+}
+
+#[test]
+fn the_object_styles_command_opens_the_object_styles_panel() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    run_ui(&mut app, "app.objectStylesPanel", &json!({})).unwrap().unwrap();
+    assert!(crate::panel_docking::showing(&app, "objectStyles"));
 }

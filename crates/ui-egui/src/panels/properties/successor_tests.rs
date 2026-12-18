@@ -69,7 +69,7 @@ fn links_harness(app: DesignApp, width: f32) -> Harness<'static, DesignApp> {
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), "");
-                crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }
@@ -108,7 +108,7 @@ fn stroke_panel_shows_the_text_stroke_options_while_text_is_selected() {
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), "");
-                crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }
@@ -135,7 +135,7 @@ fn text_stroke_panel_keeps_the_weight_in_range() {
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), "");
-                crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }
@@ -166,7 +166,7 @@ fn properties_text_stroke_weight_keeps_the_character_range() {
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), "");
-                crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }
@@ -224,7 +224,9 @@ fn links_panel_distinguishes_same_named_sources_and_keeps_link_actions() {
 #[test]
 fn links_panel_keeps_long_source_paths_inside_a_narrow_panel() {
     let path = "/project/assets/studio-a/very-long-folder-name/another-long-folder-name/photo.svg";
-    let (app, _, _) = linked_graphics(&[Some(path)]);
+    let (mut app, _, _) = linked_graphics(&[Some(path)]);
+    // Nothing is selected at first, so the row is chosen by the click below.
+    app.session.active_mut().unwrap().selection.items.clear();
     let mut h = links_harness(app, 240.0);
     let source = h.get_by_label(path).rect();
     assert!(source.width() < 150.0, "the source is truncated to its column: {source:?}");
@@ -1777,4 +1779,20 @@ fn named_field<'h>(h: &'h Harness<'_, DesignApp>, name: &'h str) -> egui_kittest
     h.query_all_by(|n| matches!(n.role(), egui::accesskit::Role::TextInput | egui::accesskit::Role::SpinButton) && n.label().as_deref() == Some(name))
         .last()
         .unwrap_or_else(|| panic!("no field named {name}"))
+}
+
+/// Properties › Object Style lists the document's object styles and applies the one chosen to the selected frame.
+#[test]
+fn properties_object_style_dropdown_applies_the_chosen_style() {
+    let mut app = ln::document();
+    let id = ln::rectangle(&mut app);
+    for name in ["Framed", "Plain"] {
+        app.run("style.object.create", json!({"name": name, "fromSelection": false})).unwrap();
+    }
+    let style_of = |app: &DesignApp| app.session.active().unwrap().doc.item(designcraft_doc::ids::ItemId(id)).unwrap().object_style.clone();
+    assert_ne!(style_of(&app), "Framed");
+    let mut h = ln::open(app, object_style_section);
+    ln::pick(&mut h, "Object Style", "Framed");
+    ln::steps(&mut h, 3);
+    assert_eq!(style_of(h.state()), "Framed");
 }

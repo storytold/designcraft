@@ -1,4 +1,5 @@
-//! Design tokens (InDesign's four interface brightness levels), fonts and egui style.
+//! DesignCraft's interface colours (a view over the resolved suite theme, see [`crate::appearance`]), fonts and
+//! egui style.
 
 use std::sync::Arc;
 
@@ -12,7 +13,7 @@ pub enum Brightness {
     MediumDark,
     MediumLight,
     Light,
-    /// Accessibility: black chrome, white text, yellow selection and focus.
+    /// Accessibility: the suite's high contrast on its dark Pro theme.
     HighContrast,
 }
 
@@ -42,7 +43,7 @@ impl Brightness {
 }
 
 /// Every colour the UI uses. Widgets never hard-code colours.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tokens {
     pub dark: bool,
     pub app_bar: Color32,
@@ -64,7 +65,6 @@ pub struct Tokens {
     pub pasteboard: Color32,
     pub ruler: Color32,
     pub ruler_tick: Color32,
-    pub tab_inactive: Color32,
     pub button: Color32,
     pub radius: u8,
     /// 1 pt chrome edges.
@@ -78,194 +78,79 @@ pub struct Tokens {
     pub section_divider: Color32,
     /// Panel tab strips, doc-tab bar, dock headers.
     pub tab_strip: Color32,
-    /// Smart guides and spacing marks drawn over the page.
-    pub smart_guide: Color32,
-    /// Measurement labels on the canvas (smart dimensions, gaps).
-    pub measure_bg: Color32,
-    pub measure_text: Color32,
     /// The readout beside the cursor while drawing, moving or measuring ("W: 3.13 cm"): InDesign's
     /// light grey box, with dark text in every brightness but High Contrast.
     pub readout_bg: Color32,
     pub readout_text: Color32,
-    /// Live-corner widget and corner diamonds.
-    pub live_corner: Color32,
-    /// The Windows caption Close button when hovered, and its glyph.
-    pub caption_close: Color32,
-    pub caption_close_text: Color32,
+    /// Status colours on interface surfaces (status bar, Links panel); marks over the page use `canvas::marks`.
+    pub bad: Color32,
+    pub good: Color32,
+    /// Drop shadows under floating chrome.
+    pub shadow: Color32,
 }
 
-fn hex(s: u32) -> Color32 {
-    Color32::from_rgb((s >> 16) as u8, (s >> 8) as u8, s as u8)
+/// The readout's InDesign grey and its text, which stay in every theme but in high contrast.
+const READOUT_BG: Color32 = Color32::from_rgb(0xa8, 0xa8, 0xa8);
+const READOUT_TEXT: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x1e);
+
+fn color(c: craft_theme::Rgba) -> Color32 {
+    let [r, g, b, a] = c.0;
+    Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
 impl Tokens {
+    /// The tokens of an old brightness level: the suite theme it maps to, with DesignCraft's rules
+    /// ([`crate::appearance::level_look`]).
     pub fn for_brightness(b: Brightness) -> Self {
-        let dark = Tokens {
-            dark: true,
-            app_bar: hex(0x262626),
-            panel: hex(0x323232),
-            panel_darker: hex(0x282828),
-            input: hex(0x1f1f1f),
-            input_border: hex(0x4a4a4a),
-            divider: hex(0x1e1e1e),
-            text: hex(0xd8d8d8),
-            text_strong: hex(0xf2f2f2),
-            text_dim: hex(0xa3a3a3),
-            text_disabled: hex(0x6a6a6a),
-            icon: hex(0xc8c8c8),
-            hover: hex(0x424242),
-            tool_active: hex(0x1b1b1b),
-            accent: hex(0x378ef0),
-            accent_strong: hex(0x1473e6),
-            row_selected: hex(0x2d4f7c),
-            pasteboard: hex(0x232323),
-            ruler: hex(0x2e2e2e),
-            ruler_tick: hex(0x9a9a9a),
-            tab_inactive: hex(0x262626),
-            button: hex(0x404040),
-            radius: 1,
-            border: hex(0x1e1e1e),
-            field_border: hex(0x5a5a5a),
-            well: hex(0x1b1b1b),
-            well_rim: hex(0x3a3a3a),
-            ruler_text: hex(0xd8d8d8),
-            section_divider: hex(0x282828),
-            tab_strip: hex(0x282828),
-            smart_guide: hex(0x00c853),
-            measure_bg: Color32::from_rgba_unmultiplied(70, 70, 70, 230),
-            measure_text: Color32::WHITE,
-            readout_bg: hex(0xa8a8a8),
-            readout_text: hex(0x1e1e1e),
-            live_corner: hex(0xffe500),
-            caption_close: hex(0xc42b1c),
-            caption_close_text: Color32::WHITE,
-        };
-        match b {
-            Brightness::Dark => dark,
-            // Measured from InDesign 2026 (plan/indesign/11-observed-ui.md §1).
-            Brightness::MediumDark => Tokens {
-                app_bar: hex(0x535353),
-                panel: hex(0x535353),
-                panel_darker: hex(0x424242),
-                input: hex(0x454545),
-                input_border: hex(0x747474),
-                divider: hex(0x4b4b4b),
-                text: hex(0xffffff),
-                text_strong: hex(0xffffff),
-                text_dim: hex(0xb0b0b0),
-                text_disabled: hex(0x8a8a8a),
-                icon: hex(0xc2c2c2),
-                hover: hex(0x606060),
-                tool_active: hex(0x303030),
-                row_selected: hex(0x4a6a92),
-                pasteboard: hex(0x5e5e5e),
-                ruler: hex(0x1f1f1f),
-                ruler_tick: hex(0x858585),
-                tab_inactive: hex(0x424242),
-                button: hex(0x535353),
-                border: hex(0x383838),
-                field_border: hex(0x747474),
-                well: hex(0x303030),
-                well_rim: hex(0x565656),
-                ruler_text: hex(0xffffff),
-                section_divider: hex(0x4b4b4b),
-                tab_strip: hex(0x424242),
-                ..dark
-            },
-            Brightness::MediumLight => Tokens {
-                dark: false,
-                app_bar: hex(0xa8a8a8),
-                panel: hex(0xb8b8b8),
-                panel_darker: hex(0xaaaaaa),
-                input: hex(0xd6d6d6),
-                input_border: hex(0x8c8c8c),
-                divider: hex(0x9c9c9c),
-                text: hex(0x1e1e1e),
-                text_strong: hex(0x000000),
-                text_dim: hex(0x3c3c3c),
-                text_disabled: hex(0x7a7a7a),
-                icon: hex(0x2a2a2a),
-                hover: hex(0xc8c8c8),
-                tool_active: hex(0x9a9a9a),
-                row_selected: hex(0x8eb2e0),
-                pasteboard: hex(0xa0a0a0),
-                ruler: hex(0xc0c0c0),
-                ruler_tick: hex(0x3a3a3a),
-                tab_inactive: hex(0xa6a6a6),
-                button: hex(0xb8b8b8),
-                border: hex(0x8c8c8c),
-                field_border: hex(0x7a7a7a),
-                well: hex(0x9a9a9a),
-                well_rim: hex(0x8a8a8a),
-                ruler_text: hex(0x1e1e1e),
-                section_divider: hex(0x9c9c9c),
-                tab_strip: hex(0xa6a6a6),
-                ..dark
-            },
-            Brightness::Light => Tokens {
-                dark: false,
-                app_bar: hex(0xe4e4e4),
-                panel: hex(0xf0f0f0),
-                panel_darker: hex(0xe2e2e2),
-                input: hex(0xffffff),
-                input_border: hex(0xb4b4b4),
-                divider: hex(0xd0d0d0),
-                text: hex(0x1e1e1e),
-                text_strong: hex(0x000000),
-                text_dim: hex(0x555555),
-                text_disabled: hex(0x9a9a9a),
-                icon: hex(0x2c2c2c),
-                hover: hex(0xdddddd),
-                tool_active: hex(0xcfcfcf),
-                row_selected: hex(0xc4dbf7),
-                pasteboard: hex(0xd4d4d4),
-                ruler: hex(0xf2f2f2),
-                ruler_tick: hex(0x4a4a4a),
-                tab_inactive: hex(0xdcdcdc),
-                button: hex(0xf0f0f0),
-                border: hex(0xc4c4c4),
-                field_border: hex(0xa8a8a8),
-                well: hex(0xcfcfcf),
-                well_rim: hex(0xbdbdbd),
-                ruler_text: hex(0x1e1e1e),
-                section_divider: hex(0xd0d0d0),
-                tab_strip: hex(0xe2e2e2),
-                ..dark
-            },
-            Brightness::HighContrast => Tokens {
-                app_bar: hex(0x000000),
-                panel: hex(0x000000),
-                panel_darker: hex(0x000000),
-                input: hex(0x000000),
-                input_border: hex(0xffffff),
-                divider: hex(0xffffff),
-                text: hex(0xffffff),
-                text_strong: hex(0xffffff),
-                text_dim: hex(0xe6e6e6),
-                text_disabled: hex(0xa0a0a0),
-                icon: hex(0xffffff),
-                hover: hex(0x3d3d00),
-                tool_active: hex(0x5c5c00),
-                accent: hex(0xffeb3b),
-                accent_strong: hex(0xffd600),
-                row_selected: hex(0x5c5c00),
-                pasteboard: hex(0x1a1a1a),
-                ruler: hex(0x000000),
-                ruler_tick: hex(0xffffff),
-                tab_inactive: hex(0x000000),
-                button: hex(0x000000),
-                border: hex(0xffffff),
-                field_border: hex(0xffffff),
-                well: hex(0x5c5c00),
-                well_rim: hex(0xffeb3b),
-                ruler_text: hex(0xffffff),
-                section_divider: hex(0xffffff),
-                tab_strip: hex(0x000000),
-                // White on InDesign's grey is too faint here: black, as the rest of the chrome.
-                readout_bg: hex(0x000000),
-                readout_text: Color32::WHITE,
-                ..dark
-            },
+        crate::appearance::level_look(b).tokens
+    }
+
+    /// DesignCraft's colours from a resolved suite theme shown in `mode` and `contrast`; `ruler` is the ruler fill,
+    /// which no suite token carries.
+    pub fn from_resolved(t: &craft_theme::Tokens, mode: craft_theme::Mode, contrast: craft_theme::Contrast, ruler: craft_theme::Rgba) -> Self {
+        use craft_theme::ColorToken as C;
+        let c = |token: C| color(t.color(token));
+        let dark = mode == craft_theme::Mode::Dark;
+        let high = contrast == craft_theme::Contrast::High;
+        let text = c(C::TextNormal);
+        let well = c(C::AccentSoft);
+        Tokens {
+            dark,
+            app_bar: c(C::SurfaceChrome),
+            panel: c(C::SurfacePanel),
+            panel_darker: c(C::SurfaceBackground),
+            input: c(C::SurfaceSunken),
+            input_border: c(C::LineControlEdge),
+            divider: c(C::LineDivider),
+            text,
+            // No suite token is stronger than normal text: white on dark, black on light.
+            text_strong: if dark { Color32::WHITE } else { Color32::BLACK },
+            text_dim: c(C::TextFaint),
+            text_disabled: c(C::TextDisabled),
+            icon: c(C::TextMuted),
+            hover: c(C::StateHover),
+            tool_active: c(C::StatePressed),
+            accent: c(C::AccentSolid),
+            accent_strong: c(C::AccentStrong),
+            row_selected: c(C::StateSelected),
+            pasteboard: c(C::SurfaceCanvas),
+            ruler: color(ruler),
+            ruler_tick: c(C::LineMark),
+            button: c(C::SurfaceControl),
+            radius: t.shape.radius.control.round().clamp(0.0, 255.0) as u8,
+            border: c(C::LineBorder),
+            field_border: c(C::LineControlEdge),
+            well,
+            well_rim: if high { c(C::AccentBorder) } else { well.lerp_to_gamma(text, 0.2) },
+            ruler_text: text,
+            section_divider: c(C::LineDivider),
+            tab_strip: c(C::SurfaceBackground),
+            // High contrast draws the readout as the rest of the chrome.
+            readout_bg: if high { c(C::SurfacePanel) } else { READOUT_BG },
+            readout_text: if high { text } else { READOUT_TEXT },
+            bad: c(C::StatusBadSolid),
+            good: c(C::StatusGoodSolid),
+            shadow: c(C::SurfaceShadow),
         }
     }
 }
@@ -304,9 +189,17 @@ fn note_framework_faces(ctx: &egui::Context) {
         .install(ctx);
 }
 
-/// Whether [`install_fonts`] would find the installed fonts cataloged.
+/// Whether [`install_fonts`] would find the installed fonts cataloged and their faces read.
 pub fn system_fonts_ready() -> bool {
-    designcraft_fonts::FontDb::global().system_fonts_cataloged()
+    if !designcraft_fonts::FontDb::global().system_fonts_cataloged() {
+        return false;
+    }
+    // The first frame may have come before the scan finished: start reading the faces now.
+    #[cfg(not(target_arch = "wasm32"))]
+    if !cfg!(test) {
+        read_ui_fonts(designcraft_fonts::CRAFT_FONTS);
+    }
+    cfg!(test) || SYSTEM_FACES.get().is_some()
 }
 
 /// An installed font the UI falls back to for a script the built-in faces lack.
@@ -383,8 +276,11 @@ const SYSTEM_UI_FONTS: &[(&str, char, &[&str])] = &[
 /// Traditional Chinese (font names in the font menus), Indic, Southeast Asian and other scripts
 /// in any build. egui can't find system fonts itself; the document font scan (not on the web)
 /// does.
-fn system_ui_fonts(craft: &[designcraft_fonts::CraftFont]) -> Option<Vec<SystemFont>> {
-    static FACES: std::sync::OnceLock<Vec<SystemFont>> = std::sync::OnceLock::new();
+///
+/// Reading them opens the fallback faces' files — several megabytes each for the CJK ones, tens
+/// of megabytes in all — so on the desktop they are read on their own thread ([`read_ui_fonts`])
+/// and the interface keeps the built-in faces until they arrive. `None` while that runs.
+fn system_ui_fonts(craft: &'static [designcraft_fonts::CraftFont]) -> Option<Vec<SystemFont>> {
     let db = designcraft_fonts::FontDb::global();
     // Never wait for the font scan here (the first frame): it runs in the background, and the
     // faces are read once, when it is done.
@@ -401,7 +297,37 @@ fn system_ui_fonts(craft: &[designcraft_fonts::CraftFont]) -> Option<Vec<SystemF
         let _ = db.load_system_fonts();
         return Some(installed_ui_fonts(db, craft));
     }
-    Some(FACES.get_or_init(|| installed_ui_fonts(db, craft)).to_vec())
+    if let Some(faces) = SYSTEM_FACES.get() {
+        return Some(faces.clone());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    read_ui_fonts(craft);
+    #[cfg(target_arch = "wasm32")]
+    {
+        // The web has no threads, and only its few bundled fonts.
+        let _ = SYSTEM_FACES.set(installed_ui_fonts(db, craft));
+    }
+    SYSTEM_FACES.get().cloned()
+}
+
+/// The installed fallback faces, once read.
+static SYSTEM_FACES: std::sync::OnceLock<Vec<SystemFont>> = std::sync::OnceLock::new();
+
+/// Read the installed faces on their own thread: the first frame draws with the built-in faces
+/// meanwhile, and the app's existing retry installs them once [`system_fonts_ready`] says so.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_ui_fonts(craft: &'static [designcraft_fonts::CraftFont]) {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let read = move || installed_ui_fonts(designcraft_fonts::FontDb::global(), craft);
+        if let Err(e) = std::thread::Builder::new().name("ui-fonts".into()).spawn(move || {
+            let _ = SYSTEM_FACES.set(read());
+        }) {
+            // No thread to spare: read them here.
+            log::warn!("reading the installed interface fonts here: {e}");
+            let _ = SYSTEM_FACES.set(read());
+        }
+    });
 }
 
 /// The faces of [`SYSTEM_UI_FONTS`] that `db` has, for the scripts `craft` doesn't cover.
@@ -537,6 +463,16 @@ pub(crate) fn font_definitions(craft: &'static [designcraft_fonts::CraftFont], l
     add(&mut fonts, "ui", include_bytes!("../../../assets/fonts/SourceSans3-Regular.ttf"));
     add(&mut fonts, "ui-semibold", include_bytes!("../../../assets/fonts/SourceSans3-Semibold.ttf"));
     add(&mut fonts, "mono", include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf"));
+    // The hidden-character marks: one family per stroke weight (see `canvas::hidden_marks`).
+    let hidden: [(usize, &'static [u8]); 3] = [
+        (1, include_bytes!("../../../assets/fonts/hidden-chars/DesignCraftHidden1.ttf")),
+        (3, include_bytes!("../../../assets/fonts/hidden-chars/DesignCraftHidden3.ttf")),
+        (4, include_bytes!("../../../assets/fonts/hidden-chars/DesignCraftHidden4.ttf")),
+    ];
+    for (n, bytes) in hidden {
+        add(&mut fonts, &format!("hidden{n}"), bytes);
+        fonts.families.insert(FontFamily::Name(format!("hidden{n}").into()), vec![format!("hidden{n}")]);
+    }
     fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "ui".into());
     fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "mono".into());
     fonts.families.insert(FontFamily::Name("semibold".into()), vec!["ui-semibold".into(), "ui".into()]);
@@ -655,6 +591,11 @@ pub fn apply(ctx: &egui::Context, t: &Tokens) {
         s.spacing.menu_margin = egui::Margin::same(4);
         s.animation_time = 0.06;
     });
+}
+
+/// The tokens of the default brightness: what tests and kits apply when they don't pick a level.
+pub fn default_tokens() -> Tokens {
+    Tokens::for_brightness(Brightness::default())
 }
 
 impl Tokens {
@@ -1129,17 +1070,18 @@ mod readout_tests {
     }
 
     /// The readout beside the cursor ("W: 3.13 cm" while drawing a frame) is InDesign's light
-    /// grey box in every brightness, with text that stays readable on it; High Contrast keeps
-    /// it black.
+    /// grey box at every standard-contrast level, with text that stays readable on it; high
+    /// contrast draws it as the chrome, still readable.
     #[test]
     fn the_cursor_readout_is_indesigns_light_grey_with_readable_text() {
         for b in [Brightness::Dark, Brightness::MediumDark, Brightness::MediumLight, Brightness::Light] {
             let t = Tokens::for_brightness(b);
-            assert_eq!(t.readout_bg, egui::Color32::from_rgb(0xa8, 0xa8, 0xa8), "{b:?}");
-            assert!(contrast(t.readout_text, t.readout_bg) >= 4.5, "{b:?}");
+            let bg = t.readout_bg;
+            assert!(bg.r() == bg.g() && bg.g() == bg.b() && luminance(bg) > 0.3, "{b:?}: the box is a light grey");
+            assert!(contrast(t.readout_text, bg) >= 4.5, "{b:?}");
         }
         let hc = Tokens::for_brightness(Brightness::HighContrast);
-        assert_eq!(hc.readout_bg, egui::Color32::BLACK);
+        assert_eq!(hc.readout_bg, hc.panel, "high contrast draws the readout as the chrome");
         assert!(contrast(hc.readout_text, hc.readout_bg) >= 4.5);
     }
 }

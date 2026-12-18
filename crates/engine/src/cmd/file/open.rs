@@ -92,6 +92,7 @@ pub(super) fn file_open(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(not(target_arch = "wasm32"))]
 pub struct ReadDocument {
     path: String,
+    disk_version: crate::disk_version::DiskVersion,
     content: ReadContent,
 }
 
@@ -125,12 +126,13 @@ pub fn read_document(path: &str, cancel: &std::sync::atomic::AtomicBool) -> Resu
     }
     // The content decides first: a file's extension may be missing or wrong. The extension
     // then routes files whose content isn't recognised to the reader that explains why.
+    let disk_version = crate::disk_version::DiskVersion::read(path, &bytes)?;
     let format = craft_file_formats::detect(path, &bytes);
     let native =
         matches!(craft_file_formats::detect("", &bytes), Some(craft_file_formats::Format::DesignCraft | craft_file_formats::Format::DesignCraftJson));
     let legacy = (format == Some(craft_file_formats::Format::Indd) && !native).then(|| load_bytes(&bytes).ok()).flatten();
     if format == Some(craft_file_formats::Format::Idml) || (!native && format == Some(craft_file_formats::Format::Indd) && legacy.is_none()) {
-        return Ok(ReadDocument { path: path.to_string(), content: ReadContent::Interchange(bytes) });
+        return Ok(ReadDocument { path: path.to_string(), disk_version, content: ReadContent::Interchange(bytes) });
     }
     if !native && legacy.is_none() {
         return Err(bad("file.open", format!("{path}: not a DesignCraft or IDML file")));
@@ -150,7 +152,7 @@ pub fn read_document(path: &str, cancel: &std::sync::atomic::AtomicBool) -> Resu
     crate::cmd::interchange::resolve_packaged_links(&mut d, Some(file));
     crate::cmd::datamerge::resolve_sources_on_open(&mut d, Some(file));
     let links = crate::cmd::native_links::resolve(&mut d, Some(file), true);
-    Ok(ReadDocument { path: path.to_string(), content: ReadContent::Native { doc: Box::new(d), warnings, links } })
+    Ok(ReadDocument { path: path.to_string(), disk_version, content: ReadContent::Native { doc: Box::new(d), warnings, links } })
 }
 
 /// Open the document [`read_document`] read as the active document, with its fonts and the
@@ -158,7 +160,7 @@ pub fn read_document(path: &str, cancel: &std::sync::atomic::AtomicBool) -> Resu
 /// → what `file.open` answers.
 #[cfg(not(target_arch = "wasm32"))]
 fn install_document(s: &mut Session, read: ReadDocument) -> Result<Value> {
-    let ReadDocument { path, content } = read;
+    let ReadDocument { path, disk_version, content } = read;
     let r = match content {
         ReadContent::Interchange(bytes) => crate::cmd::interchange::open_idml_file(s, bytes, &path)?,
         ReadContent::Native { doc, mut warnings, links } => {
@@ -173,6 +175,9 @@ fn install_document(s: &mut Session, read: ReadDocument) -> Result<Value> {
             json!({"index": i, "documentFonts": faces, "warnings": warnings, "linkChecks": checks})
         }
     };
+    // An imported IDML may have no automatic save destination, but Save As/Copy back to its
+    // source still needs the version read before import (including a staged worker result).
+    s.doc_mut()?.disk_version = Some(disk_version);
     s.prefs.note_recent_file(&path);
     Ok(r)
 }
@@ -181,6 +186,14 @@ fn install_document(s: &mut Session, read: ReadDocument) -> Result<Value> {
 /// (`d.font_scope`) → (the scope, for the document's state to hold; faces; a warning for each
 /// font file skipped). Nothing on the web (no folders).
 pub(crate) fn load_document_fonts(d: &mut Document, path: &str) -> (Option<Arc<crate::FontScope>>, usize, Vec<String>) {
+    let loaded = document_fonts(path);
+    d.font_scope = loaded.0.as_ref().map_or(0, |scope| scope.0);
+    loaded
+}
+
+/// [`load_document_fonts`] before there is a document to give them to: an import that reads the
+/// package's fonts (a bullet stored as a glyph of one) looks them up in the scope.
+pub(crate) fn document_fonts(path: &str) -> (Option<Arc<crate::FontScope>>, usize, Vec<String>) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use designcraft_fonts::DOCUMENT_FONTS_FOLDER;
@@ -189,13 +202,12 @@ pub(crate) fn load_document_fonts(d: &mut Document, path: &str) -> (Option<Arc<c
         // the fonts crate asks the automation roots about the folder and each font file, so fonts
         // outside the read root stay unloaded.
         let r = designcraft_fonts::FontDb::global().load_document_fonts(&folder, &|p| crate::file_access::check_read(p));
-        d.font_scope = r.scope;
         let scope = (r.scope != 0).then(|| Arc::new(crate::FontScope(r.scope)));
         (scope, r.faces, r.skipped.into_iter().map(|s| format!("{DOCUMENT_FONTS_FOLDER}: {s}")).collect())
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (d, path);
+        let _ = path;
         (None, 0, Vec::new())
     }
 }
@@ -221,24 +233,44 @@ fn document_fonts_folder(dir: &std::path::Path) -> std::path::PathBuf {
 
 pub(super) fn file_open_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let b = base64_decode(str_param(p, "base64").unwrap_or(""));
+    open_bytes(s, str_param(p, "name"), &b, Some(p), true)
+}
+
+/// Open the document `bytes` (named `name`) taken out of a package. It isn't looked at as a
+/// package again: a package inside a package would open the next, without end.
+pub(super) fn open_document_bytes(s: &mut Session, name: &str, bytes: &[u8]) -> Result<Value> {
+    open_bytes(s, Some(name), bytes, None, false)
+}
+
+/// Open `b`, named `name`: an IDML or InDesign file, a zipped package (only when `packages`), or
+/// a DesignCraft document. `params` are the `file.openBytes` parameters the bytes came in, handed
+/// on to an IDML open as they are (without them, the bytes are encoded for it).
+fn open_bytes(s: &mut Session, title: Option<&str>, b: &[u8], params: Option<&Value>, packages: bool) -> Result<Value> {
+    let name = title.unwrap_or_default();
     // IDML packages are recognised by their stored `mimetype` first entry, INDD files by their
     // signature (or their name).
-    let name = str_param(p, "name").unwrap_or_default();
-    let format = craft_file_formats::detect(name, &b);
+    let format = craft_file_formats::detect(name, b);
     let native =
-        matches!(craft_file_formats::detect("", &b), Some(craft_file_formats::Format::DesignCraft | craft_file_formats::Format::DesignCraftJson));
-    let legacy = (format == Some(craft_file_formats::Format::Indd) && !native).then(|| load_bytes(&b).ok()).flatten();
+        matches!(craft_file_formats::detect("", b), Some(craft_file_formats::Format::DesignCraft | craft_file_formats::Format::DesignCraftJson));
+    let legacy = (format == Some(craft_file_formats::Format::Indd) && !native).then(|| load_bytes(b).ok()).flatten();
     if format == Some(craft_file_formats::Format::Idml) || (!native && format == Some(craft_file_formats::Format::Indd) && legacy.is_none()) {
-        return crate::cmd::interchange::open_idml(s, p);
+        return match params {
+            Some(p) => crate::cmd::interchange::open_idml(s, p),
+            None => crate::cmd::interchange::open_idml(s, &json!({"name": name, "base64": super::bytes::base64_encode(b)})),
+        };
+    }
+    // A zip of a package folder: its document, with the fonts of the Document Fonts folder beside it.
+    if packages && super::package::is_zipped_package(b) {
+        return super::package::open_zipped_package(s, b);
     }
     let (mut d, warnings) = match legacy {
         Some(loaded) => loaded,
-        None => load_bytes(&b)?,
+        None => load_bytes(b)?,
     };
     crate::cmd::datamerge::resolve_sources_on_open(&mut d, None);
     // No file to resolve relative links against, and nothing moved to links.
     let links = crate::cmd::native_links::resolve(&mut d, None, false);
-    if let Some(n) = str_param(p, "name") {
+    if let Some(n) = title {
         // Titled as an IDML file opened from bytes is: without its extension.
         d.title = without_native_extension(n).to_string();
     }

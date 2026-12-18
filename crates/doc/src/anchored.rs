@@ -679,6 +679,27 @@ mod tests {
     }
 
     #[test]
+    fn a_selected_anchored_text_frame_finds_the_table_of_contents_of_its_story() {
+        let (mut d, host) = doc();
+        let (toc_story, _) = anchor(&mut d, host, "Contents");
+        d.tocs.push(crate::Toc {
+            scope: Default::default(),
+            idml_include_book_documents: None,
+            story: toc_story,
+            style: None,
+            title: String::new(),
+            entries: Vec::new(),
+            page_numbers: true,
+            title_style: None,
+            create_bookmarks: false,
+        });
+        let sel = |story, index| crate::Selection { anchored: Some(crate::AnchoredSel { story, index }), ..Default::default() };
+        assert_eq!(d.toc_at(&sel(host, 0)), Some(0));
+        assert_eq!(d.toc_at(&sel(host, 1)), None);
+        assert_eq!(d.toc_at(&crate::Selection::default()), None);
+    }
+
+    #[test]
     fn invalid_fragment_item_ids_cannot_poison_the_document_allocator() {
         let (mut d, sid) = doc();
         let mut object = AnchoredObject::default();
@@ -755,6 +776,58 @@ mod tests {
         linked(&cell.text.notes[0].text);
         d.check().unwrap();
         assert_eq!(d.fix_anchored_text_frames(), 0, "repair is idempotent");
+    }
+
+    /// A caption aimed at a graphic and a caption claimed twice are different mistakes with different messages.
+    #[test]
+    fn caption_check_separates_non_text_target_from_duplicate_claim() {
+        use crate::{Content, Graphic, Shape};
+        let (mut d, sid) = doc();
+        anchor(&mut d, sid, "Caption");
+        let mut graphics = Vec::new();
+        for _ in 0..2 {
+            let id = ItemId(d.alloc());
+            let mut item = Item::new(id, d.default_layer(), Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 30.0, 20.0)));
+            item.content = Content::Graphic(Graphic {
+                layer_options: None,
+                asset: AssetId(999),
+                size: (30.0, 20.0),
+                xf: designcraft_geom::Affine::IDENTITY,
+                clip: None,
+                auto_fit: Default::default(),
+                fit_align: 4,
+                crop: [0.0; 4],
+                wrap: Default::default(),
+                fill: Default::default(),
+            });
+            graphics.push(AnchoredObject::new(item, Default::default()));
+        }
+        let second = graphics[1].item.id;
+        let mut first = graphics[0].clone();
+        first.caption_id = Some(second);
+        d.story_mut(sid).unwrap().insert_object(0, graphics[1].clone());
+        d.story_mut(sid).unwrap().insert_object(0, first);
+        let message = match d.check() {
+            Err(crate::DocError::Invalid(m)) => m,
+            other => panic!("expected an invalid caption, got {other:?}"),
+        };
+        assert!(message.contains("is not anchored text"), "{message}");
+
+        let (mut d, sid) = doc();
+        let (_, text) = anchor(&mut d, sid, "Caption");
+        let mut a = graphics[0].clone();
+        let mut b = graphics[1].clone();
+        a.item.id = ItemId(d.alloc());
+        b.item.id = ItemId(d.alloc());
+        a.caption_id = Some(text);
+        b.caption_id = Some(text);
+        d.story_mut(sid).unwrap().insert_object(0, b);
+        d.story_mut(sid).unwrap().insert_object(0, a);
+        let message = match d.check() {
+            Err(crate::DocError::Invalid(m)) => m,
+            other => panic!("expected an invalid caption, got {other:?}"),
+        };
+        assert!(message.contains("claimed by more than one object"), "{message}");
     }
 
     #[test]

@@ -51,6 +51,13 @@ pub(crate) fn install_with(ctx: &egui::Context, chrome: craft_host::target::Wind
     use craft_window_sdk::policy::{CaptionFamily, Captions, Decision, Desktop, DesktopKind, Frame};
     // The running platform's window services, so floating dock panels open OS windows of their own where it allows.
     let shell = ShellInfo::default().backend(backend).window(WindowInfo::new(WindowKind::Main).chrome(chrome));
+    // A test draws the menu bar in the window, as on every OS but macOS: there the framework leaves the bar to the screen's
+    // (the app's `native_menu`), and a window of a test would show none.
+    #[cfg(test)]
+    let shell = {
+        let caps = shell.caps.difference(craft_host::target::Caps::NATIVE_MENU_BAR);
+        shell.caps(caps)
+    };
     #[cfg(not(test))]
     let system = std::sync::Arc::new(craft_window_sdk::system::SystemWindows);
     // Tests press buttons and keys through egui events alone, so the OS's own button and Cmd state says nothing about
@@ -93,11 +100,6 @@ impl craft_window_sdk::system::WindowSystem for SyntheticInput {
 
     fn command_held(&self) -> Option<bool> {
         None
-    }
-
-    /// Never warps: the running platform's warp moves the real mouse pointer, and a test must leave the desktop alone.
-    fn warp_pointer(&self, _: [f32; 2]) -> bool {
-        false
     }
 
     fn monitors(&self) -> Vec<craft_behavior::Monitor> {
@@ -708,7 +710,7 @@ pub(crate) fn menu<K: Clone>(ui: &mut egui::Ui, id: egui::Id, label: &str, opene
 }
 
 /// The framework's unit for a document unit, or `None` when its number field cannot show it as the app does.
-fn unit_kind(unit: Unit) -> Option<UnitKind> {
+pub(crate) fn unit_kind(unit: Unit) -> Option<UnitKind> {
     Some(match unit {
         Unit::Points => UnitKind::Points,
         Unit::Inches | Unit::InchesDecimal => UnitKind::Inches,
@@ -724,10 +726,17 @@ fn unit_kind(unit: Unit) -> Option<UnitKind> {
 /// A length in points as the app writes and reads it in a document unit: `format_measure` and `parse_measure`, the
 /// spelling of every measurement field of the app (`3p6`, `2c4`, `12 pt + 1p`). Empty text is no value.
 #[derive(Clone)]
-struct MeasureCodec {
+pub(crate) struct MeasureCodec {
     unit: Unit,
     /// The value is derived (automatic leading): it shows in parentheses, as "(14.4 pt)".
     derived: bool,
+}
+
+impl MeasureCodec {
+    /// The codec of a length shown in `unit` as the app writes it.
+    pub(crate) fn new(unit: Unit) -> Self {
+        Self { unit, derived: false }
+    }
 }
 
 impl Codec for MeasureCodec {
@@ -814,7 +823,10 @@ pub(crate) fn length_field_for_target(
 
 /// Object fields keep same-target drafts through value changes, never across documents, objects, or direct selection.
 pub(crate) fn object_edit_target(app: &DesignApp) -> Option<egui::Id> {
-    app.session.active().map(|st| egui::Id::unique((st.uid, st.identity_epoch, &st.selection.items, st.selection.content, &st.selection.anchors)))
+    app.session.active().map(|st| {
+        let sel = &st.selection;
+        egui::Id::unique((st.uid, st.identity_epoch, &sel.items, sel.content, &sel.anchors, &sel.wrap_anchors))
+    })
 }
 
 /// Guide fields are tied to the guide's document incarnation and the locator used by `guide.move`, not its position.
@@ -872,15 +884,14 @@ mod synthetic_input_tests {
     use super::*;
     use craft_window_sdk::system::{SystemWindows, WindowSystem};
 
-    /// The test windows' platform tells nothing about the mouse buttons or Cmd, never moves the OS pointer, and passes
-    /// the rest through to the running platform's services.
+    /// The test windows' platform tells nothing about the mouse buttons or Cmd, and passes the rest through to the
+    /// running platform's services.
     #[test]
     fn synthetic_input_reports_no_buttons_or_command_and_forwards_the_rest() {
         let system = SyntheticInput;
         assert_eq!(system.buttons_held(), None, "a test's drags are its own events, never the OS's buttons");
         assert_eq!(system.command_held(), None);
         assert_eq!(system.desktop_pointer(), SystemWindows.desktop_pointer());
-        assert!(!system.warp_pointer([10.0, 20.0]), "a test never moves the OS pointer");
         assert_eq!(system.monitors(), SystemWindows.monitors());
         // The input method's answer is the running platform's; asked, never compared (it touches AppKit on the Mac).
         let _ = system.discard_marked_text();
