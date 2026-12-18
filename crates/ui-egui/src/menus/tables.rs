@@ -663,7 +663,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:window.hidePanelsExceptTools",
             "ui:window.toolsDoubleColumn",
             "-",
-            "ui:window.brightness",
+            "ui:window.theme",
         ],
     ),
     (

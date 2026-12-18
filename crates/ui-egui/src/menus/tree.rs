@@ -47,16 +47,17 @@ pub(super) fn parse_entries(entries: &[&str]) -> Vec<Item> {
             items.push(cmd_item("window.resetWorkspace", Value::Null));
             items.push(cmd_item("window.newWorkspace", Value::Null));
             out.push(Item::Sub("Workspace".into(), items));
-        } else if e == "ui:window.brightness" {
-            let items = crate::theme::Brightness::ALL
+        } else if e == "ui:window.theme" {
+            // The suite's built-in themes by name (a library theme is picked in Preferences or with `window.theme`),
+            // then the mode.
+            let mut items: Vec<Item> = craft_theme::builtins()
                 .iter()
-                .map(|b| Item::Cmd {
-                    label: b.label().to_string(),
-                    id: "window.brightness".into(),
-                    params: json!({"brightness": b.id()}),
-                    shortcut: None,
-                })
+                .map(|t| Item::Cmd { label: t.name.clone(), id: "window.theme".into(), params: json!({"theme": t.id.as_str()}), shortcut: None })
                 .collect();
+            items.push(Item::Sep);
+            for (label, mode) in [("Light", "light"), ("Dark", "dark"), ("Match System", "system")] {
+                items.push(Item::Cmd { label: label.into(), id: "window.appearanceMode".into(), params: json!({"mode": mode}), shortcut: None });
+            }
             out.push(Item::Sub("Interface Color Theme".into(), items));
         } else {
             let (_, id) = e.split_once(':').unwrap_or(("cmd", e));

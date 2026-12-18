@@ -12,8 +12,8 @@
 use std::sync::{Arc, OnceLock};
 
 use craft_theme::{
-    AppChoice, AppDefaults, AppId, ColorToken, ComponentSet, Contrast, ContrastCheck, ContrastChoice, Fallback, Mode, ModeChoice, Resolved, Rgba,
-    Selection, Size, SuiteChoice, SystemAppearance, TextSize, ThemeDef, ThemeId, ThemePair, resolve_selection, resolve_sized,
+    AppChoice, AppDefaults, AppId, ColorToken, ComponentSet, Contrast, ContrastCheck, ContrastChoice, Fallback, Mode, ModeChoice, MotionChoice,
+    Resolved, Rgba, Selection, Size, SuiteChoice, SystemAppearance, TextSize, ThemeDef, ThemeId, ThemePair, resolve_selection, resolve_sized,
 };
 use craft_theme_store::{SelectionChange, SuiteClient};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -151,6 +151,11 @@ fn lenient_app_choice<'de, D: Deserializer<'de>>(d: D) -> Result<Option<AppTheme
 /// A suite enum value from its name, as `selection.json` writes it.
 fn parse_choice<T: serde::de::DeserializeOwned>(s: &Option<String>) -> Option<T> {
     s.as_ref().and_then(|s| serde_json::from_value(Value::String(s.clone())).ok())
+}
+
+/// A suite enum value's name, as `selection.json` writes it.
+fn name<T: Serialize>(value: &T) -> Option<String> {
+    serde_json::to_value(value).ok().and_then(|v| v.as_str().map(str::to_owned))
 }
 
 fn choice_name<T: Serialize>(value: &Option<T>) -> Option<String> {
@@ -441,6 +446,8 @@ impl Appearance {
         if choice != record.choice() {
             record.record(&choice);
         }
+        // The suite loads the library themes DesignCraft's own choice names (sent only when they change).
+        self.client.set_app_theme(record.app_choice(&choice.with_defaults(&defaults())).and_then(|own| own.theme));
         // From here on the record holds the choice; an old `brightness` is never read into it again.
         record.theme_migrated = true;
         let sel = selection(&choice, record);
@@ -462,6 +469,203 @@ impl Appearance {
         record.record(&change.applied_to(&record.choice()));
         self.client.change(change);
         self.sync(record, self.system)
+    }
+
+    /// The selection shown now, DesignCraft's own choice laid over the suite's (`None` before the first sync).
+    pub fn selection(&self) -> Option<&Selection> {
+        self.resolved_for.as_ref().map(|(sel, _)| sel)
+    }
+
+    /// Theme `id` as the suite knows it: a built-in or a library theme, loaded or not. An error names it and why it
+    /// can't be picked.
+    fn known_theme(&self, id: &str) -> Result<ThemeDef, String> {
+        let parsed = ThemeId::parse(id).map_err(|_| format!("`{id}` is not a theme id"))?;
+        if let Some(def) = self.client.preview(&parsed) {
+            return Ok(def);
+        }
+        let problem = self.client.problems().iter().find_map(|p| match p {
+            craft_theme_store::Problem::Theme { stem, error } if stem == id => Some(error.to_string()),
+            _ => None,
+        });
+        Err(match problem {
+            Some(why) => format!("theme `{id}` can't be loaded: {why}"),
+            None => format!("unknown theme `{id}`"),
+        })
+    }
+
+    /// Shows a change to DesignCraft's own choice.
+    fn show_own_change(&mut self, record: &mut ThemeRecord) -> bool {
+        self.sync(record, self.system)
+    }
+
+    /// `window.theme`: puts theme `theme` in `slot` (both slots for a theme with both variants, else its own) for the
+    /// suite or for DesignCraft alone. `theme: None` with [`Scope::App`] turns DesignCraft's own choice off.
+    pub fn set_theme(&mut self, theme: Option<&str>, slot: Option<&str>, scope: Scope, record: &mut ThemeRecord) -> Result<(), String> {
+        let Some(theme) = theme else {
+            return match scope {
+                Scope::App => {
+                    record.app_theme = None;
+                    self.show_own_change(record);
+                    Ok(())
+                }
+                Scope::Suite => Err("a theme is needed; `theme: null` turns DesignCraft's own choice off with `scope: \"app\"`".to_owned()),
+            };
+        };
+        let def = self.known_theme(theme)?;
+        let has = |mode: Mode| def.variants.mode_for(mode) == mode;
+        let (light, dark) = match slot {
+            None => (has(Mode::Light), has(Mode::Dark)),
+            Some("light") => (true, false),
+            Some("dark") => (false, true),
+            Some("both") => (true, true),
+            Some(other) => return Err(format!("unknown slot `{other}`: use light, dark or both")),
+        };
+        for (wanted, mode, name) in [(light, Mode::Light, "light"), (dark, Mode::Dark, "dark")] {
+            if wanted && !has(mode) {
+                return Err(format!("theme `{theme}` has no {name} variant"));
+            }
+        }
+        match scope {
+            Scope::Suite => {
+                let change = SelectionChange {
+                    theme_light: light.then(|| def.id.clone()),
+                    theme_dark: dark.then(|| def.id.clone()),
+                    ..SelectionChange::default()
+                };
+                self.pick(change, record);
+            }
+            Scope::App => {
+                let own = record.app_theme.get_or_insert_with(AppThemeRecord::default);
+                if light {
+                    own.light = Some(theme.to_owned());
+                }
+                if dark {
+                    own.dark = Some(theme.to_owned());
+                }
+                self.show_own_change(record);
+            }
+        }
+        Ok(())
+    }
+
+    /// `window.appearanceMode`: the mode for the suite or for DesignCraft alone.
+    pub fn set_mode(&mut self, mode: &str, scope: Scope, record: &mut ThemeRecord) -> Result<(), String> {
+        let choice: ModeChoice = parse_choice(&Some(mode.to_owned())).ok_or_else(|| format!("unknown mode `{mode}`: use light, dark or system"))?;
+        match scope {
+            Scope::Suite => {
+                self.pick(SelectionChange { mode: Some(choice), ..SelectionChange::default() }, record);
+            }
+            Scope::App => {
+                record.app_theme.get_or_insert_with(AppThemeRecord::default).mode = choice_name(&Some(choice));
+                self.show_own_change(record);
+            }
+        }
+        Ok(())
+    }
+
+    /// `window.contrast`: the suite's contrast. An app has no contrast of its own.
+    pub fn set_contrast(&mut self, contrast: &str, scope: Scope, record: &mut ThemeRecord) -> Result<(), String> {
+        if scope == Scope::App {
+            return Err("contrast is chosen for the whole suite: DesignCraft has no contrast of its own".to_owned());
+        }
+        let choice: ContrastChoice =
+            parse_choice(&Some(contrast.to_owned())).ok_or_else(|| format!("unknown contrast `{contrast}`: use standard, high or system"))?;
+        self.pick(SelectionChange { contrast: Some(choice), ..SelectionChange::default() }, record);
+        Ok(())
+    }
+
+    /// `window.motion`: the suite's motion. An app has no motion of its own.
+    pub fn set_motion(&mut self, motion: &str, scope: Scope, record: &mut ThemeRecord) -> Result<(), String> {
+        if scope == Scope::App {
+            return Err("motion is chosen for the whole suite: DesignCraft has no motion of its own".to_owned());
+        }
+        let choice = match motion {
+            "full" => MotionChoice::Full,
+            "reduced" => MotionChoice::Reduced,
+            "system" => MotionChoice::System,
+            _ => return Err(format!("unknown motion `{motion}`: use full, reduced or system")),
+        };
+        self.pick(SelectionChange { motion: Some(choice), ..SelectionChange::default() }, record);
+        Ok(())
+    }
+
+    /// `window.appearanceApplyMine`: sends the change another app's choice blocked again, as Preferences' Apply Mine
+    /// does.
+    pub fn apply_mine(&mut self, record: &mut ThemeRecord) -> Result<(), String> {
+        let Some((_, mine)) = self.client.conflict().cloned() else {
+            return Err("no theme change of yours was blocked by another Craft app: nothing to apply".to_owned());
+        };
+        record.record(&mine.applied_to(&record.choice()));
+        self.client.apply_mine();
+        self.sync(record, self.system);
+        Ok(())
+    }
+
+    /// `window.appearance`: the suite's choice, DesignCraft's own, which applies, what shows, and the themes to pick.
+    pub fn report(&self, record: &ThemeRecord) -> Value {
+        let suite = record.choice().with_defaults(&defaults());
+        let look = &self.look;
+        let own = record.app_theme.as_ref().filter(|own| **own != AppThemeRecord::default());
+        let notices: Vec<Value> = look
+            .notices
+            .iter()
+            .map(|n| match n {
+                Fallback::UnknownTheme(id) => serde_json::json!({"kind": "unknownTheme", "theme": id.as_str()}),
+                Fallback::OnlyVariant(mode) => serde_json::json!({"kind": "onlyVariant", "mode": name(&ModeChoice::from(*mode))}),
+                Fallback::SystemSilent => serde_json::json!({"kind": "systemSilent"}),
+            })
+            .collect();
+        let variants = |def: &ThemeDef| -> Vec<&str> {
+            [(Mode::Light, "light"), (Mode::Dark, "dark")].into_iter().filter(|(m, _)| def.variants.mode_for(*m) == *m).map(|(_, n)| n).collect()
+        };
+        let mut themes: Vec<Value> = craft_theme::builtins()
+            .iter()
+            .map(|def| serde_json::json!({"id": def.id.as_str(), "name": def.name, "variants": variants(def), "source": "builtin"}))
+            .collect();
+        themes.extend(
+            self.client.snapshot().index.iter().map(
+                |entry| serde_json::json!({"id": entry.id.as_str(), "name": entry.name, "variants": variants(&entry.theme), "source": "library"}),
+            ),
+        );
+        serde_json::json!({
+            "suite": {
+                "themeLight": suite.theme.light.as_str(),
+                "themeDark": suite.theme.dark.as_str(),
+                "mode": name(&suite.mode),
+                "contrast": name(&suite.contrast),
+                "motion": name(&suite.motion),
+            },
+            "app": own.map(|own| serde_json::json!({"themeLight": own.light, "themeDark": own.dark, "mode": own.mode})),
+            "applies": if own.is_some() { "app" } else { "suite" },
+            "shown": {
+                "theme": look.theme.as_str(),
+                "name": look.name,
+                "mode": name(&ModeChoice::from(look.mode)),
+                "contrast": name(&ContrastChoice::from(look.contrast)),
+                "motion": if look.reduced_motion { "reduced" } else { "full" },
+            },
+            "notices": notices,
+            "conflict": self.client.conflict().is_some(),
+            "themes": themes,
+        })
+    }
+}
+
+/// Whose choice a theme command changes: the suite's (every Craft app that follows it) or DesignCraft's alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Suite,
+    App,
+}
+
+impl Scope {
+    /// The `scope` parameter: `suite` (the default) or `app`.
+    pub fn parse(params: &Value) -> Result<Scope, String> {
+        match params.get("scope").and_then(Value::as_str) {
+            None | Some("suite") => Ok(Scope::Suite),
+            Some("app") => Ok(Scope::App),
+            Some(other) => Err(format!("unknown scope `{other}`: use suite or app")),
+        }
     }
 }
 
@@ -610,6 +814,39 @@ mod tests {
         assert!(before.dark && !after.dark, "the next frame shows the light mode");
         assert_ne!(before.panel, after.panel);
         assert_eq!(app.ui.theme.appearance_mode.as_deref(), Some("light"), "DesignCraft's record follows the suite");
+    }
+
+    #[test]
+    fn an_unknown_theme_is_refused_and_changes_nothing() {
+        let mut app = app();
+        app.run("window.theme", json!({"theme": "craft.graphite"})).expect("a built-in theme");
+        let before = app.appearance.look().clone();
+        let suite = app.appearance.client().accepted().suite.clone();
+        let err = app.run("window.theme", json!({"theme": "craft.no-such-theme"})).expect_err("an unknown theme is refused");
+        assert!(err.contains("craft.no-such-theme"), "the error names the theme: {err}");
+        assert_eq!(app.appearance.look().theme, before.theme);
+        assert_eq!(app.appearance.look().tokens, before.tokens);
+        assert_eq!(app.appearance.client().accepted().suite, suite, "nothing goes to the suite");
+    }
+
+    #[test]
+    fn designcrafts_own_theme_leaves_the_suite_alone_until_turned_off() {
+        let mut app = app();
+        app.run("window.theme", json!({"theme": "craft.graphite"})).expect("a suite pick");
+        let suite = app.appearance.client().accepted().suite.clone();
+        let suite_look = app.appearance.look().clone();
+
+        app.run("window.theme", json!({"theme": PRO, "scope": "app"})).expect("DesignCraft's own pick");
+        assert_ne!(app.appearance.look().theme, suite_look.theme, "DesignCraft shows its own theme");
+        assert_eq!(app.appearance.client().accepted().suite, suite, "the suite keeps its choice");
+        let report = app.run("window.appearance", json!({})).expect("a report");
+        assert_eq!(report["applies"], "app");
+        assert_eq!(report["suite"]["themeDark"], suite_look.theme.as_str(), "the report keeps the suite's choice apart");
+
+        app.run("window.theme", json!({"theme": null, "scope": "app"})).expect("own choice off");
+        assert_eq!(app.appearance.look().theme, suite_look.theme, "the suite's choice shows again");
+        assert_eq!(app.appearance.look().tokens, suite_look.tokens);
+        assert_eq!(app.run("window.appearance", json!({})).expect("a report")["applies"], "suite");
     }
 
     #[test]

@@ -298,6 +298,14 @@ const NOT_SEARCHED: &[&str] = &[
     // Without a value these reset the interface to 100% and the dark theme.
     "window.uiScale",
     "window.brightness",
+    // The interface theme commands take their value from the Interface Color Theme menu and Preferences; the report
+    // and Apply Mine are for automation and the Preferences notice.
+    "window.theme",
+    "window.appearanceMode",
+    "window.contrast",
+    "window.motion",
+    "window.appearance",
+    "window.appearanceApplyMine",
     // A panel, and where it goes.
     "window.floatPanel",
     "window.dockPanel",

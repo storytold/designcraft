@@ -15,7 +15,7 @@
 //!   sends them (marked text with its converting clause in characters, then the committed text)
 //! - `ui.move {x, y}` / `ui.click {x, y, button?, count?, shift?…}` / `ui.drag {x, y, toX, toY, steps?}`:
 //!   real egui pointer input in screen points (reaches every widget: panels, flyouts, dialogs)
-//! - `ui.set {brightness?, panel?, dockTab?, rulers?, outline?, …}`
+//! - `ui.set {brightness?, theme?, appearanceMode?, contrast?, motion?, scope?, panel?, dockTab?, rulers?, outline?, …}`
 //! - `ui.dialog.set {field, value}` / `ui.dialog.confirm` / `ui.dialog.cancel`
 //! - `ui.resize {width, height}`, `ui.focus`, `ui.screenshot {path?, inline?}` (`inline`: the PNG in the reply as `pngBase64`)
 //! - `ui.render {path?, scale?}`: render the active artboard headlessly (PNG)
@@ -141,6 +141,31 @@ fn framework_opacity(app: &DesignApp) -> Value {
     crate::framework_opacity::inspect(app)
 }
 
+/// `ui.set`'s interface theme params, for the suite or (`scope: "app"`) DesignCraft alone; the first refusal is the
+/// reply.
+fn set_theme(app: &mut DesignApp, p: &Value) -> Result<(), String> {
+    let scope = p.get("scope").cloned().unwrap_or(Value::Null);
+    let mut result = Ok(());
+    for (key, command, param) in [
+        ("theme", "window.theme", "theme"),
+        ("appearanceMode", "window.appearanceMode", "mode"),
+        ("contrast", "window.contrast", "contrast"),
+        ("motion", "window.motion", "motion"),
+    ] {
+        let Some(value) = p.get(key) else { continue };
+        let mut params = json!({ param: value });
+        if !scope.is_null() {
+            params["scope"] = scope.clone();
+        }
+        if let Err(e) = app.run(command, params)
+            && result.is_ok()
+        {
+            result = Err(e);
+        }
+    }
+    result
+}
+
 pub fn inspect(app: &DesignApp, ctx: &egui::Context) -> Value {
     let r = ctx.content_rect();
     json!({
@@ -166,6 +191,8 @@ pub fn inspect(app: &DesignApp, ctx: &egui::Context) -> Value {
         "separations": crate::separations::inspect(app),
         "dialog": app.ui.dialog.as_ref().map(|d| serde_json::to_value(d).unwrap_or_default()),
         "activeDocument": app.session.active_index(),
+        // The interface theme: `window.appearance`'s report.
+        "appearance": app.appearance.report(&app.ui.theme),
         "perf": {"frameMs": app.perf.frame_ms, "renderMs": app.perf.render_ms, "fps": app.perf.fps, "patches": app.canvas.patches},
         // The Transform fields' rects, as the craft UI framework laid them out.
         "frameworkTransform": framework_transform(app),
@@ -418,6 +445,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
             if let Some(b) = s("brightness") {
                 r = app.run("window.brightness", json!({"brightness": b}));
             }
+            r = r.and(set_theme(app, p).map(|()| Value::Null));
             if let Some(pn) = s("panel") {
                 r = app.run("window.panel", json!({"panel": pn}));
             }

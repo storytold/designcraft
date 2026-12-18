@@ -1503,6 +1503,31 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                 )),
             }
         }
+        // The interface theme: each takes effect at once and is saved, as an OK in Preferences is.
+        "window.theme" | "window.appearanceMode" | "window.contrast" | "window.motion" | "window.appearanceApplyMine" => {
+            let given = |key: &str| -> Result<&str, String> { p.get(key).and_then(Value::as_str).ok_or_else(|| format!("`{key}` is needed")) };
+            let ran = crate::appearance::Scope::parse(p).and_then(|scope| {
+                let (look, record) = (&mut app.appearance, &mut app.ui.theme);
+                match id {
+                    "window.theme" => match p.get("theme") {
+                        Some(Value::Null) => look.set_theme(None, None, scope, record),
+                        _ => look.set_theme(Some(given("theme")?), p.get("slot").and_then(Value::as_str), scope, record),
+                    },
+                    "window.appearanceMode" => look.set_mode(given("mode")?, scope, record),
+                    "window.contrast" => look.set_contrast(given("contrast")?, scope, record),
+                    "window.motion" => look.set_motion(given("motion")?, scope, record),
+                    _ => look.apply_mine(record),
+                }
+            });
+            match ran {
+                Ok(()) => {
+                    app.restyle = true;
+                    Ok(Value::Null)
+                }
+                Err(e) => Err(format!("{id}: {e}")),
+            }
+        }
+        "window.appearance" => Ok(app.appearance.report(&app.ui.theme)),
         _ => return None,
     })
 }

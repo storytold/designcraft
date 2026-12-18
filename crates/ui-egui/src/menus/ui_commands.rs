@@ -508,7 +508,28 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ),
     ("window.deleteWorkspace", "Delete Workspace…", None, "{name}"),
     ("window.resetWorkspace", "Reset Workspace", None, "{} — back to the current workspace as saved (or its defaults)"),
-    ("window.brightness", "Interface Color Theme", None, "{brightness: dark|mediumDark|mediumLight|light|highContrast}"),
+    (
+        "window.brightness",
+        "Interface Brightness Level",
+        None,
+        "{brightness: dark|mediumDark|mediumLight|light|highContrast} — the earlier interface levels: each picks its suite theme, mode and contrast",
+    ),
+    (
+        "window.theme",
+        "Interface Color Theme",
+        None,
+        "{theme: id|null, slot?: light|dark|both (default: both for a theme with both variants, else its own), scope?: suite|app (default suite)} — picks a theme from window.appearance's themes, for every Craft app or for DesignCraft alone; {theme: null, scope: \"app\"} turns DesignCraft's own choice off",
+    ),
+    ("window.appearanceMode", "Interface Mode", None, "{mode: light|dark|system, scope?: suite|app (default suite)}"),
+    ("window.contrast", "Interface Contrast", None, "{contrast: standard|high|system} — for every Craft app (no app scope)"),
+    ("window.motion", "Interface Motion", None, "{motion: full|reduced|system} — for every Craft app"),
+    (
+        "window.appearance",
+        "Interface Appearance",
+        None,
+        "{} → {suite, app (null when DesignCraft follows the suite), applies: suite|app, shown: {theme, name, mode, contrast, motion}, notices, conflict, themes: [{id, name, variants, source: builtin|library}]}",
+    ),
+    ("window.appearanceApplyMine", "Apply My Interface Theme", None, "{} — sends the theme change another Craft app's choice blocked again"),
 ];
 
 pub fn ui_label(id: &str) -> Option<(&'static str, Option<&'static str>)> {
