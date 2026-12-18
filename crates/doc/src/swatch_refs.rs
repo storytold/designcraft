@@ -1,11 +1,12 @@
 //! Every place a document names a swatch: renaming a swatch makes them follow the new name, and
-//! objects pasted from another document bring the swatches they name.
+//! objects and text (with its tables and notes) pasted from another document bring the swatches
+//! they name.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use designcraft_color::SwatchValue;
+use designcraft_color::{Swatch, SwatchValue};
 
 use crate::attrs::{CharAttrs, ParaAttrs};
 use crate::item::{Fill, Item, Stroke, TextFrameOptions};
@@ -34,10 +35,11 @@ fn frame_stories(it: &Item, depth: u32, out: &mut BTreeSet<crate::StoryId>) {
 
 /// Collect, as `n` sees them, the swatch names in story `st` and the texts inside it (its table
 /// cells, footnotes and endnotes, and theirs), and into `frames` the stories of the text frames
-/// anchored in any of them. `st` is borrowed from the document and nothing of it is changed or
-/// copied whole: its own runs go through a copy that leaves its tables and notes out, and a table
-/// is read through its options and then one cell at a time, so a 250 000-cell table is never
-/// copied to be read (noted in review).
+/// anchored in any of them. `st` is borrowed from the document and nothing of it is changed. What
+/// is visited is a copy: the story's own text and runs (its tables and notes are shared, not
+/// deep-copied, and left out of the copy), and each table's options and each cell, whose text is
+/// copied again when it is walked in turn. So a 250 000-cell table is never copied as a whole,
+/// but the text of every cell is copied twice.
 fn collect_names(n: &Names, st: &Story, depth: u32, frames: &mut BTreeSet<crate::StoryId>) {
     if depth > MAX_ITEM_DEPTH {
         return;
@@ -87,6 +89,9 @@ impl Names<'_> {
             }
             if let Some(tf) = &mut o.text_frame {
                 n.frame(tf);
+            }
+            if let Some(e) = &mut o.effects {
+                n.effects(e);
             }
         }
         for c in &mut styles.cell {
@@ -150,6 +155,7 @@ impl Names<'_> {
     fn para(&self, p: &mut ParaAttrs) {
         for r in [&mut p.rule_above, &mut p.rule_below].into_iter().flatten() {
             self.s(&mut r.color);
+            self.s(&mut r.gap_color);
         }
         self.o(&mut p.shading_color);
         self.o(&mut p.border_color);
@@ -186,7 +192,11 @@ impl Names<'_> {
         }
         self.fill(&mut it.fill);
         self.stroke(&mut it.stroke);
-        let e = &mut it.effects;
+        self.effects(&mut it.effects);
+        self.item_rest(it, depth);
+    }
+
+    fn effects(&self, e: &mut crate::item::Effects) {
         for c in [
             &mut e.drop_shadow.color,
             &mut e.inner_shadow.color,
@@ -198,6 +208,10 @@ impl Names<'_> {
         ] {
             self.s(c);
         }
+    }
+
+    /// What [`Self::item`] visits after its fill, stroke and effects.
+    fn item_rest(&self, it: &mut Item, depth: u32) {
         if let Some(tf) = it.text_frame_mut() {
             self.frame(&mut tf.options);
         }
@@ -392,22 +406,65 @@ impl Document {
             collect_names(&n, st, 0, &mut inner);
             todo.extend(inner.into_iter().filter(|s| seen.insert(*s)));
         }
-        // The swatches those are built from, from `src`.
+        self.adopt_named(&src.swatches, used.into_inner())
+    }
+
+    /// [`Document::adopt_swatches`] for formatted text pasted from another document: the swatches
+    /// `text` (a copied story slice, with its tables and notes) names that this document lacks,
+    /// copied from `src`, the source document's swatches when the text was copied.
+    pub fn adopt_text_swatches(&mut self, src: &[Swatch], text: &Story) -> usize {
+        let used = RefCell::new(BTreeSet::new());
+        let collect = |v: &mut String| {
+            used.borrow_mut().insert(v.clone());
+        };
+        let n = Names { visit: &collect };
+        // Read as a pasted frame's story is, without copying its tables.
+        collect_names(&n, text, 0, &mut BTreeSet::new());
+        self.adopt_named(src, used.into_inner())
+    }
+
+    /// Copy from `src` the swatches that this document's styles name and its styles `before` did
+    /// not (the styles that came from `src` since), which this document lacks, with the swatches
+    /// those are built from. Returns how many were added.
+    pub fn adopt_style_swatches(&mut self, src: &Document, before: &crate::styles::Styles) -> usize {
+        // The styles that came in, by kind and name; collecting changes nothing, but the walk
+        // takes what it visits mutably.
+        let mut added = (*self.styles).clone();
+        added.paragraph.retain(|s| before.para(&s.name).is_none());
+        added.character.retain(|s| before.char_style(&s.name).is_none());
+        added.object.retain(|s| before.object_style(&s.name).is_none());
+        added.cell.retain(|s| !before.cell.iter().any(|b| b.name == s.name));
+        added.table.retain(|s| !before.table.iter().any(|b| b.name == s.name));
+        let used = RefCell::new(BTreeSet::new());
+        let collect = |v: &mut String| {
+            used.borrow_mut().insert(v.clone());
+        };
+        Names { visit: &collect }.styles(&mut added);
+        let n = self.adopt_named(&src.swatches, used.into_inner());
+        // Gradients that came with the styles show this document's colours for their stops.
+        self.refresh_gradient_stops();
+        n
+    }
+
+    /// Copy from `src` the swatches in `used` that this document lacks, with the swatches they are
+    /// built from (a tint's base, a gradient's stop swatches), in `src`'s order so they line up in
+    /// the Swatches panel as they did there. Returns how many were added.
+    fn adopt_named(&mut self, src: &[Swatch], used: BTreeSet<String>) -> usize {
+        let find = |name: &str| src.iter().find(|w| w.name == name);
         let mut needed = BTreeSet::new();
-        let mut todo: Vec<String> = used.into_inner().into_iter().collect();
+        let mut todo: Vec<String> = used.into_iter().collect();
         while let Some(name) = todo.pop() {
             if self.swatch(&name).is_some() || !needed.insert(name.clone()) {
                 continue;
             }
-            match src.swatch(&name).map(|w| &w.value) {
+            match find(&name).map(|w| &w.value) {
                 Some(SwatchValue::Tint { base, .. }) => todo.push(base.clone()),
                 Some(SwatchValue::Gradient { gradient }) => todo.extend(gradient.stops.iter().filter_map(|s| s.swatch.clone())),
                 _ => {}
             }
         }
-        // In `src`'s order, so they line up in the Swatches panel as they did there.
         let mut added = 0;
-        for w in &src.swatches {
+        for w in src {
             if needed.contains(&w.name) && self.swatch(&w.name).is_none() {
                 self.swatches.push(w.clone());
                 added += 1;

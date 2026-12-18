@@ -13,10 +13,12 @@
 //! ([`crate::reuse`]).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use designcraft_doc::numbering::NumberStarts;
-use designcraft_doc::{Document, Item, Story, StoryId, Styles};
+use designcraft_doc::{Document, Item, ItemId, ItemLoc, Story, StoryId, Styles};
+use designcraft_geom::PathData;
 
 use crate::reuse::{Reuse, Trace};
 use crate::vars::RunningIndex;
@@ -131,6 +133,36 @@ pub struct Cache {
     /// A cache this one reads without writing to: a composition or index found there for the same
     /// inputs is used, and anything composed is kept here only.
     base: Option<Arc<Cache>>,
+    /// Text wrap outlines to edit ([`Cache::wrap_edit_path`]), by item and wrap: those of the items
+    /// still in the document (outdated ones are dropped when the map is full).
+    wrap_paths: Mutex<HashMap<(ItemId, bool), WrapPathEntry>>,
+    /// The size `wrap_paths` may reach before the next scan for outdated outlines: twice what the
+    /// last scan kept (at least [`MAX_WRAP_PATHS`]), so a selection of many live items doesn't
+    /// rescan on every new key.
+    wrap_prune_at: AtomicUsize,
+}
+
+/// A text wrap outline to edit, with what it was made from: the item's allocation (held, so it
+/// can't be edited in place or its address reused), its parent's transform and the document's
+/// traced outlines.
+struct WrapPathEntry {
+    item: Arc<Item>,
+    parent: [u64; 6],
+    outlines: u64,
+    path: Option<Arc<PathData>>,
+}
+
+/// How many wrap outlines [`Cache::wrap_edit_path`] holds before it drops those of items that are gone or
+/// edited. The outlines of the items still there are kept, so a large selection does not recompute them.
+const MAX_WRAP_PATHS: usize = 64;
+
+/// The allocation of the item at `loc`.
+fn item_arc<'a>(doc: &'a Document, loc: &ItemLoc) -> Option<&'a Arc<Item>> {
+    let mut it = doc.spread(loc.spread)?.items.get(*loc.path.first()?)?;
+    for &i in &loc.path[1..] {
+        it = it.children().get(i)?;
+    }
+    Some(it)
 }
 
 /// A signature's hash, standing in for it in another story's signature.
@@ -253,6 +285,38 @@ impl Cache {
     /// The cache given to [`Cache::over`].
     pub fn base(&self) -> Option<&Arc<Cache>> {
         self.base.as_ref()
+    }
+
+    /// [`crate::wrap_edit_path`] for item `id` (`content`: its placed graphic's wrap), kept while
+    /// the item, its parent's transform and the document's traced outlines stay the same: the
+    /// canvas draws it on every repaint and the tools look for its points on every pointer move.
+    pub fn wrap_edit_path(&self, doc: &Document, id: ItemId, content: bool) -> Option<Arc<PathData>> {
+        let loc = doc.find(id)?;
+        let item = item_arc(doc, &loc)?;
+        let parent_xf = doc.parent_xf(&loc);
+        let parent = parent_xf.as_coeffs().map(f64::to_bits);
+        let outlines = outlines_hash(doc);
+        let key = (id, content);
+        {
+            let g = self.wrap_paths.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(e) = g.get(&key)
+                && Arc::ptr_eq(&e.item, item)
+                && e.parent == parent
+                && e.outlines == outlines
+            {
+                return e.path.clone();
+            }
+        }
+        let path = crate::wrap_edit_path(doc, item, parent_xf, content).map(Arc::new);
+        let mut g = self.wrap_paths.lock().unwrap_or_else(PoisonError::into_inner);
+        if g.len() >= MAX_WRAP_PATHS.max(self.wrap_prune_at.load(Ordering::Relaxed)) && !g.contains_key(&key) {
+            // Drop the outlines of items that are gone or edited since; those of the items still
+            // there stay, however many are selected.
+            g.retain(|(id, _), e| doc.find(*id).and_then(|l| item_arc(doc, &l)).is_some_and(|it| Arc::ptr_eq(it, &e.item)));
+            self.wrap_prune_at.store(g.len().saturating_mul(2), Ordering::Relaxed);
+        }
+        g.insert(key, WrapPathEntry { item: Arc::clone(item), parent, outlines, path: path.clone() });
+        path
     }
 
     /// The composed story, from cache or freshly composed. `page` is the absolute page a

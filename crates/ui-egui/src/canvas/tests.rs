@@ -2,7 +2,7 @@ use designcraft_geom::Unit;
 use egui_kittest::{Harness, kittest::Queryable};
 
 use super::rulers::{RULER_UNITS, ruler_units};
-use super::text_overlay::inverse_under;
+use super::text_overlay::{ProofScope, dynamic_misspellings, inverse_under};
 use super::*;
 
 /// H (歯) joins the ruler menus with Show CJK Features only, as in InDesign's Japanese ruler
@@ -208,7 +208,7 @@ fn canvas_frame_shapes(app: &mut DesignApp, ctx: &egui::Context) -> Vec<egui::ep
 /// The spine-coloured vertical hairlines at screen x `x` that run the full height of `page`
 /// (the spine of one spread shares its x with the pages of the spreads above and below it).
 fn vertical_lines_at(shapes: &[egui::epaint::ClippedShape], x: f32, page: Rect) -> usize {
-    let spine = page_decor::PAGE_EDGE;
+    let spine = super::marks::PAGE_EDGE;
     shapes
         .iter()
         .filter(|c| match &c.shape {
@@ -283,7 +283,7 @@ fn the_spine_line_remains_visible_in_preview_modes() {
         app.ui.screen_mode = mode;
         let shapes = canvas_shapes(&mut app);
         let spine_lines =
-            shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == page_decor::PAGE_EDGE)).count();
+            shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == super::marks::PAGE_EDGE)).count();
         assert_eq!(spine_lines, 1, "mode={mode:?}");
     }
 }
@@ -746,11 +746,89 @@ fn finished_image_decodes_rerender_the_canvas_in_batches() {
     assert_eq!(image_generation(&mut seen, 9, 1000.0 + IMAGE_BATCH_MS, false), (9, None), "all taken by one render");
 }
 
+/// The canvas renders again for the images it drew while they decoded, and only for those: a
+/// decode for another view (a Pages panel thumbnail of a page out of view) leaves it alone.
+#[test]
+fn only_decodes_the_canvas_drew_as_pending_render_it_again() {
+    // Bytes of this test's own, so no other test has them decoded, and larger than the canvas
+    // draws them, so the level it draws isn't the one placing decoded.
+    let png = |seed: u8| {
+        let pixels = (0..2400 * 1600).flat_map(|i: u32| [seed, (i % 251) as u8, (i % 241) as u8, 255]).collect();
+        designcraft_render::Rendered { width: 2400, height: 1600, pixels }.to_png()
+    };
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", serde_json::json!({})).unwrap();
+    let mut h = crate::test_window::open(app, vec2(900.0, 600.0));
+    let settled = |h: &Harness<'_, crate::test_window::Window>| {
+        let canvas = &h.state().app.canvas;
+        canvas.pending.is_none() && canvas.shown.is_some_and(|s| !s.images_pending)
+    };
+    let drew_pending = |h: &Harness<'_, crate::test_window::Window>| h.state().app.canvas.shown.is_some_and(|s| s.images_pending);
+    // Placed into the open window, so the frames that draw it while it decodes can be seen.
+    let b64 = designcraft_engine::cmd::base64_encode(&png(31));
+    h.state_mut().app.run("file.place", serde_json::json!({"base64": b64, "name": "in-view.png", "x": 72, "y": 72, "width": 300})).unwrap();
+    let mut seen_pending = false;
+    for _ in 0..1000 {
+        h.run_steps(1);
+        seen_pending |= drew_pending(&h);
+        if settled(&h) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(seen_pending, "the first render drew the image still decoding");
+    assert!(settled(&h), "the canvas renders the placed image again once it has decoded");
+
+    // A link check in a test running beside this one renders the canvas again, rightly (the link
+    // generation is process-wide). Measure again, with the canvas settled, until the link
+    // generation held still over the whole window.
+    for attempt in 0..20u8 {
+        for _ in 0..1000 {
+            if settled(&h) {
+                break;
+            }
+            h.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(settled(&h), "the canvas settles before the measurement");
+        let token = h.state().app.canvas.token;
+        let links = h.state().app.canvas.shown.map(|s| s.links);
+        let before = designcraft_render::images::generation();
+        let elsewhere = designcraft_doc::AssetData::embedded(png(97 + attempt));
+        let _ = designcraft_render::images::mip_now(&elsewhere, 0, 100.0, 1.0);
+        for _ in 0..1000 {
+            if designcraft_render::images::generation() != before {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_ne!(designcraft_render::images::generation(), before, "the other image decoded");
+        // Past the batching delay, so a canvas following every decode would have rendered by now.
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(render::IMAGE_BATCH_MS as u64 / 5));
+            h.run_steps(1);
+        }
+        if Some(designcraft_doc::asset_data::link_generation()) == links {
+            assert_eq!(h.state().app.canvas.token, token, "no render for an image the canvas doesn't show");
+            return;
+        }
+    }
+    panic!("the link generation kept moving, so the canvas was never measured");
+}
+
 #[test]
 fn display_option_change_drops_the_render_in_flight() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
-    let shown =
-        crate::Shown { doc: (1, 2, 3, false), origin: Point::new(0.0, 0.0), zoom: 1.0, size: (10.0, 10.0), editing_parents: false, images: 0 };
+    let shown = crate::Shown {
+        doc: (1, 2, 3, false),
+        origin: Point::new(0.0, 0.0),
+        zoom: 1.0,
+        size: (10.0, 10.0),
+        editing_parents: false,
+        images: 0,
+        images_pending: false,
+        links: 0,
+    };
     invalidate_on_display_change(&mut app);
     app.canvas.shown = Some(shown);
     app.canvas.pending = Some((7, shown));
@@ -1271,6 +1349,83 @@ fn parent_guides_on_a_page_are_not_picked_there() {
     h.state_mut().run("guide.add", json!({"orientation": "vertical", "position": 100})).unwrap();
     h.run_steps(2);
     assert!(matches!(at(h.state()), Some((SpreadRef::Doc(0), 0, 0, _))), "the page's own guide is");
+}
+
+/// A new document with a guide added by `guide` (JSON for `guide.add`) on the base layer.
+fn app_with_guide(guide: serde_json::Value) -> (DesignApp, u64) {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.run("guide.add", guide).unwrap();
+    let layer = app.session.doc().unwrap().doc.layers[0].id.0;
+    (app, layer)
+}
+
+/// What stops the guides found at `at` (spread coordinates on spread 0) from being grabbed.
+fn blocks_at(app: &DesignApp, at: Point) -> Vec<Option<guides::GuideBlock>> {
+    let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+    let layout = CanvasLayout::new(&app.session.active().unwrap().doc, false);
+    let slot = layout.slots.iter().find(|s| s.spread == SpreadRef::Doc(0)).unwrap();
+    guides::guides_near(app, &xf, xf.to_screen(slot.xf * at)).into_iter().map(|g| g.block).collect()
+}
+
+#[test]
+fn a_guide_on_a_layer_that_locks_guides_says_so_apart_from_a_locked_layer() {
+    let (mut app, layer) = app_with_guide(json!({"orientation": "vertical", "position": 100}));
+    app.run("layer.set", json!({"id": layer, "lockGuides": true})).unwrap();
+    let mut h = harness(app);
+    let blocks = blocks_at(h.state(), Point::new(100.0, 300.0));
+    assert_eq!(blocks, vec![Some(guides::GuideBlock::LayerGuides)]);
+    h.state_mut().run("layer.set", json!({"id": layer, "locked": true})).unwrap();
+    h.run_steps(2);
+    assert_eq!(blocks_at(h.state(), Point::new(100.0, 300.0)), vec![Some(guides::GuideBlock::Layer)]);
+    assert_ne!(guides::GuideBlock::Layer.message(), guides::GuideBlock::LayerGuides.message());
+}
+
+#[test]
+fn a_spread_guide_from_a_parent_page_is_found_across_the_pasteboard() {
+    let (app, _) = app_with_guide(
+        json!({"spread": {"kind": "parent", "index": 0}, "page": 1, "orientation": "horizontal", "position": 300, "spreadGuide": true}),
+    );
+    let h = harness(app);
+    let page = h.state().session.active().unwrap().doc.spread(SpreadRef::Doc(0)).unwrap().pages[0].bounds();
+    let beyond_page = Point::new(page.x0 - 30.0, 300.0);
+    let blocks = blocks_at(h.state(), beyond_page);
+    assert_eq!(blocks, vec![Some(guides::GuideBlock::Parent)], "pasteboard part of the inherited guide");
+}
+
+#[test]
+fn a_vertical_spread_guide_is_found_only_where_it_is_drawn() {
+    let (app, _) = app_with_guide(json!({"orientation": "vertical", "position": 100, "spreadGuide": true}));
+    let h = harness(app);
+    let sp = h.state().session.active().unwrap().doc.spread(SpreadRef::Doc(0)).unwrap().bounds();
+    let found = |y: f64| !blocks_at(h.state(), Point::new(100.0, y)).is_empty();
+    assert!(found(sp.y1 + 20.0), "drawn just below the spread");
+    assert!(!found(sp.y1 + 60.0), "blank pasteboard beyond the drawn end");
+    assert!(!found(sp.y0 - 60.0));
+}
+
+#[test]
+fn pressing_a_guide_in_a_preview_mode_explains_nothing() {
+    let (mut app, layer) = app_with_guide(json!({"orientation": "vertical", "position": 100}));
+    app.run("layer.set", json!({"id": layer, "locked": true})).unwrap();
+    let mut h = harness(app);
+    let xf = Xf::new(h.state().canvas_rect.unwrap(), h.state().view().unwrap());
+    let layout = CanvasLayout::new(&h.state().session.active().unwrap().doc, false);
+    let slot = layout.slots.iter().find(|s| s.spread == SpreadRef::Doc(0)).unwrap();
+    let p = xf.to_screen(slot.xf * Point::new(100.0, 300.0));
+    let press_guide = |h: &mut Harness<'static, DesignApp>, mode| {
+        h.state_mut().ui.screen_mode = mode;
+        h.state_mut().ui.status.clear();
+        h.hover_at(p);
+        h.step();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            h.step();
+        }
+        h.state().ui.status.clone()
+    };
+    assert!(!press_guide(&mut h, ScreenMode::Normal).is_empty(), "explained in the normal view");
+    assert!(press_guide(&mut h, ScreenMode::Preview).is_empty(), "guides are not drawn in Preview");
 }
 
 #[test]
@@ -4051,6 +4206,8 @@ fn hidden_marks_paint_at_any_zoom() {
         '\u{200B}',
         '\u{AD}',
         '\u{200C}',
+        '\u{200E}',
+        '\u{200F}',
         '\t',
         story::RIGHT_INDENT_TAB,
         story::INDENT_HERE,
@@ -4100,6 +4257,8 @@ fn hidden_marks_paint_at_any_zoom() {
         MarkKind::Destination,
         MarkKind::Note,
         MarkKind::TableAnchor,
+        MarkKind::LeftToRightMark,
+        MarkKind::RightToLeftMark,
         MarkKind::Hidden,
         MarkKind::Tint,
     ];
@@ -4128,7 +4287,18 @@ fn hidden_marks_paint_at_any_zoom() {
     let ctx = egui::Context::default();
     ctx.set_fonts(crate::theme::font_definitions(&[], "en"));
     // Marks drawn in code, not from a font glyph.
-    let in_code = |k: &MarkKind| matches!(k, MarkKind::HyphenBar | MarkKind::Pilcrow | MarkKind::DottedLine | MarkKind::TableAnchor | MarkKind::Tint);
+    let in_code = |k: &MarkKind| {
+        matches!(
+            k,
+            MarkKind::HyphenBar
+                | MarkKind::Pilcrow
+                | MarkKind::DottedLine
+                | MarkKind::TableAnchor
+                | MarkKind::LeftToRightMark
+                | MarkKind::RightToLeftMark
+                | MarkKind::Tint
+        )
+    };
     for zoom in [0.02, 1.0, 16.0] {
         let xf = Xf::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)), &View { zoom, ..View::default() });
         let from_font = hidden_character_marks(&app, &xf, &doc, &layout).iter().filter(|m| !in_code(&m.kind)).count();
@@ -4147,6 +4317,40 @@ fn hidden_marks_paint_at_any_zoom() {
             }
         }
         assert_eq!(glyphs, from_font, "zoom {zoom}: every font mark lays out a glyph of its own");
+    }
+}
+
+/// The left-to-right and right-to-left marks each show a small arrow (and only that) with Show Hidden Characters on, the two
+/// arrows differ, and nothing extra is drawn with it off.
+#[test]
+fn direction_marks_show_arrows_only_with_hidden_characters_on() {
+    // The line and circle shapes the canvas draws for a frame with `text`, with the marks on or off. Text shapes are left out:
+    // the text itself and the font-drawn marks are those.
+    let shapes = |text: &str, on: bool| -> Vec<String> {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [36, 36, 336, 136], "content": "text", "text": text})).unwrap();
+        app.run("edit.deselectAll", json!({})).unwrap();
+        app.ui.hidden_characters = on;
+        let ctx = crate::test_window::context();
+        let mut out = Vec::new();
+        for _ in 0..2 {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))), ..Default::default() };
+            let mut run = ctx.run_ui(raw, |ui| show(&mut app, ui));
+            run.textures_delta.clear();
+            out = run.shapes.iter().filter(|s| !matches!(s.shape, egui::Shape::Text(_))).map(|s| format!("{:?}", s.shape)).collect();
+        }
+        out
+    };
+    let added = |text: &str| -> Vec<String> {
+        let plain = shapes("ab", true);
+        shapes(text, true).into_iter().filter(|s| !plain.contains(s)).collect()
+    };
+    let (ltr, rtl) = (added("a\u{200E}b"), added("a\u{200F}b"));
+    assert!(!ltr.is_empty() && !rtl.is_empty(), "each direction mark draws something: {ltr:?} {rtl:?}");
+    assert_ne!(ltr, rtl, "the two arrows differ");
+    for text in ["a\u{200E}b", "a\u{200F}b"] {
+        assert_eq!(shapes(text, false).len(), shapes("ab", false).len(), "{text:?} draws nothing extra with the marks off");
     }
 }
 
@@ -4407,6 +4611,36 @@ fn space_follows_the_selected_input_source() {
     assert_eq!(story_text(&mut app, &sid), "\u{3000}     a\u{3000}");
 }
 
+/// Typing in one story must not re-proof the others; a language or dictionary change must.
+#[test]
+fn dynamic_spelling_reproofs_only_after_a_relevant_change() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let ctx = egui::Context::default();
+    let mut doc = (*app.session.active().unwrap().doc).clone();
+    let layer = doc.default_layer();
+    let rect = designcraft_geom::Rect::new(0.0, 0.0, 200.0, 100.0);
+    let add = |doc: &mut designcraft_doc::Document, text: &str| {
+        doc.add_text_frame(designcraft_doc::SpreadRef::Doc(0), rect, layer, text, Default::default()).unwrap().1
+    };
+    let (edited, other) = (add(&mut doc, "jumpd"), add(&mut doc, "lazzy zqcached"));
+    let marks = |doc: &designcraft_doc::Document, id| dynamic_misspellings(&ctx, ProofScope::new(1, doc), doc, doc.stories.get(&id).unwrap());
+    let (first, unrelated) = (marks(&doc, edited), marks(&doc, other));
+    assert!(!first.is_empty());
+    assert!(std::sync::Arc::ptr_eq(&first, &marks(&doc, edited)), "unchanged: cached");
+    doc.story_mut(edited).unwrap().replace(0..0, "wrng ");
+    assert!(marks(&doc, edited).len() > first.len(), "the edited story is checked again");
+    assert!(std::sync::Arc::ptr_eq(&unrelated, &marks(&doc, other)), "the other story stays cached");
+    doc.user_words.push("lazzy".into());
+    assert!(marks(&doc, other).len() < unrelated.len(), "the user dictionary counts at once");
+    app.run("spelling.ignoreWord", json!({"word": "zqcached"})).unwrap();
+    assert!(marks(&doc, other).is_empty(), "Ignore All counts at once");
+    for style in &mut std::sync::Arc::make_mut(&mut doc.styles).paragraph {
+        style.chars.language = Some("[No Language]".into());
+    }
+    assert!(marks(&doc, edited).is_empty(), "a style's language counts at once");
+}
+
 /// Selected text shows what lies under it inverted: paper turns black, black turns white,
 /// and a half-covered pixel is half inverted.
 #[test]
@@ -4495,7 +4729,8 @@ fn the_text_highlight_follows_the_display_options() {
     }
     assert_eq!(quiet, 10, "the canvas's render settles");
     let cached = |h: &Harness<'_, crate::test_window::Window>| {
-        h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(egui::Id::unique("inverse_sel_tex"))).map(|(k, _)| k)
+        let cache_id = super::text_overlay::inverse_selection_texture_id(&h.state().app);
+        h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(cache_id)).map(|(k, _)| k)
     };
     let before = cached(&h).expect("the highlight is drawn");
     h.run_steps(2);
@@ -4511,7 +4746,7 @@ fn plain_highlights(h: &Harness<'_, crate::test_window::Window>) -> Vec<Rect> {
     h.output()
         .shapes
         .iter()
-        .filter(|c| matches!(&c.shape, egui::Shape::Path(p) if p.fill == super::text_overlay::PLAIN_HIGHLIGHT))
+        .filter(|c| matches!(&c.shape, egui::Shape::Path(p) if p.fill == super::marks::PLAIN_HIGHLIGHT))
         .map(|c| c.clip_rect)
         .collect()
 }
@@ -4558,11 +4793,13 @@ fn page_left(h: &Harness<'_, crate::test_window::Window>) -> f32 {
 fn a_turned_view_draws_the_plain_highlight_while_zooming() {
     let mut h = crate::test_window::open(text_past_the_page_edge(), vec2(900.0, 600.0));
     let rendered = |h: &Harness<'_, crate::test_window::Window>| {
-        h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(egui::Id::unique("inverse_sel_tex"))).is_some()
+        let cache_id = super::text_overlay::inverse_selection_texture_id(&h.state().app);
+        h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(cache_id)).is_some()
     };
     h.state_mut().app.view_mut().unwrap().rotation = 1;
     // What the unturned view drew when the window opened goes; a turned view adds nothing.
-    h.ctx.data_mut(|d| d.remove::<(egui::Id, egui::TextureHandle)>(egui::Id::unique("inverse_sel_tex")));
+    let cache_id = super::text_overlay::inverse_selection_texture_id(&h.state().app);
+    h.ctx.data_mut(|d| d.remove::<(egui::Id, egui::TextureHandle)>(cache_id));
     h.run_steps(6);
     assert!(!rendered(&h), "selected in a turned view: nothing rendered");
     for zoom in [1.0, 1.5, 2.0] {
@@ -4662,7 +4899,7 @@ fn soft_wrapped_line_gets_no_stray_highlight_when_next_line_is_selected() {
     });
     output.textures_delta.clear();
     let plain: Vec<_> =
-        output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.fill == super::text_overlay::PLAIN_HIGHLIGHT)).collect();
+        output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.fill == super::marks::PLAIN_HIGHLIGHT)).collect();
     assert_eq!(plain.len(), 1, "only the selected second line must be highlighted, not the soft-wrapped line above it");
 
     // Path text: short enough that "world" oversets (`last_in_para == false`); selecting only the

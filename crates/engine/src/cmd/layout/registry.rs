@@ -8,9 +8,7 @@ use super::margins::{
     move_column_guide, scale_columns, set_margins_columns, set_page_width, shift_page_boxes_for_repagination,
 };
 use super::pages::{document_setup, page_options, page_size};
-use super::parents::{
-    parent_label_taken, parent_name_param, parent_options, parent_page_size, parent_page_target, parent_prefix_param, parent_ref, parent_spread_index,
-};
+use super::parents::{new_parent, parent_options, parent_page_size, parent_page_target, parent_ref, parent_spread_index};
 use super::sections::{ChapterEdit, SectionEdit, chapter_numbering, start_number};
 use super::{CommandSpec, LAYER_COLORS, Layer, LayerId, Margins, Result, SpreadId, Value, bad, cmd, has_doc, json, ok, str_param};
 
@@ -305,40 +303,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Parent…",
             ["Layout", "Pages"],
             None,
-            "{prefix?: 1–4 characters without `-` (default: the next free letter), name?: \"Parent\", basedOn?: id|\"A-Parent\"|\"A\"|null} → {id, prefix}",
+            "{prefix?: 1–4 characters without `-` (default: the next free letter), name?: \"Parent\", basedOn?: id|\"A-Parent\"|\"A\"|null, pages?: 1–10, preset?: page size name, width?: points, height?: points, orientation?: portrait|landscape (applied after width/height: it puts the shorter side as width for portrait, as height for landscape, so it can swap them)} → {id, prefix}",
             has_doc,
-            |s, p| {
-                const ID: &str = "layout.parents.new";
-                let name = parent_name_param(ID, p)?.unwrap_or_else(|| "Parent".into());
-                let prefix = parent_prefix_param(ID, p)?;
-                let base = parent_ref(ID, &s.doc()?.doc, p.get("basedOn"))?.flatten();
-                s.edit(|d, _| {
-                    let prefix = prefix.unwrap_or_else(|| d.next_parent_prefix());
-                    let label = designcraft_doc::ParentInfo { prefix: prefix.clone(), name: name.clone(), based_on: None }.label();
-                    if parent_label_taken(d, &label, None) {
-                        return Err(bad(ID, format!("a parent named {label} exists")));
-                    }
-                    let src = d.page(0).cloned();
-                    let (columns, margins) = src
-                        .as_ref()
-                        .map_or_else(|| (designcraft_doc::Columns::default(), Margins::uniform(36.0)), |p| (p.columns.clone(), p.margins));
-                    let id = d.add_parent(&prefix, &name, columns.count, columns.gutter, margins);
-                    // Dragged column guides carry over to the parent pages they still fit, mirrored
-                    // on the parent page across the spine from the first page.
-                    if let (Some(src), Some(sp)) = (&src, d.parents.iter_mut().find(|x| x.id == id)) {
-                        for pg in &mut std::sync::Arc::make_mut(sp).pages {
-                            let columns = pg.columns_from(src);
-                            if columns.valid_positions(pg.margin_rect().width()).is_some() {
-                                pg.columns.positions = columns.positions;
-                            }
-                        }
-                    }
-                    if let Some(info) = d.parents.iter_mut().find(|x| x.id == id).map(std::sync::Arc::make_mut).and_then(|x| x.parent.as_mut()) {
-                        info.based_on = base;
-                    }
-                    Ok(json!({"id": id.0, "prefix": prefix}))
-                })
-            }
+            new_parent
         ),
         cmd!(
             "layout.parents.duplicate",
@@ -425,7 +392,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Parent Options…",
             [],
             None,
-            "{parent: id|\"B-Parent\"|\"B\", prefix?: 1–4 characters without `-`, name?, basedOn?: id|\"A-Parent\"|\"A\"|null (= [None])} — rename the parent; with a base it shows the base's items under its own, and so do the pages that use it → {parent, prefix, name, basedOn}",
+            "{parent: id|\"B-Parent\"|\"B\", prefix?: 1–4 characters without `-`, name?, basedOn?: id|\"A-Parent\"|\"A\"|null (= [None]), pages?: 1–10, preset?: page size name, width?: points, height?: points, orientation?: portrait|landscape (applied after width/height: it puts the shorter side as width for portrait, as height for landscape, so it can swap them)} — edit a parent spread's name, base, page count, size and orientation → {parent, prefix, name, basedOn}",
             has_doc,
             parent_options
         ),
@@ -512,6 +479,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     });
                     if let Some(f) = p.get("facingPages").and_then(Value::as_bool) {
                         d.settings.facing_pages = f;
+                        if !f {
+                            unlock_single_pages(d);
+                        }
                     }
                     if let Some(b) = p.get("binding").and_then(Value::as_str) {
                         d.settings.right_to_left_binding = b == "rightToLeft";
@@ -555,6 +525,10 @@ pub fn specs() -> Vec<CommandSpec> {
                             d.delete_pages(&(n..have).collect::<Vec<_>>())?;
                         }
                     }
+                    // A spread that lost pages to the new count may be single now.
+                    if p.get("facingPages").and_then(Value::as_bool) == Some(false) {
+                        unlock_single_pages(d);
+                    }
                     // Adjust Layout repaginates first so it can move objects from their repaginated
                     // pages; otherwise the pages are resized first and repaginated last, which keeps
                     // each object at its distance from its page's left edge.
@@ -563,14 +537,18 @@ pub fn specs() -> Vec<CommandSpec> {
                         shift_page_boxes_for_repagination(d, before)
                     });
                     // Pages with a liquid rule re-flow their objects (Adjust Layout aside).
-                    let liquid_before: Vec<(usize, usize, designcraft_geom::Rect)> = if adjust {
+                    // The guides count where they were with the objects, not where they moved with their page.
+                    let liquid_before: Vec<(usize, usize, designcraft_geom::Rect, Vec<f64>)> = if adjust {
                         vec![]
                     } else {
                         d.spreads
                             .iter()
                             .enumerate()
                             .flat_map(|(si, sp)| {
-                                sp.pages.iter().enumerate().filter(|(_, pg)| !pg.liquid.is_off()).map(move |(pi, pg)| (si, pi, pg.bounds()))
+                                sp.pages.iter().enumerate().filter(|(_, pg)| !pg.liquid.is_off()).map(move |(pi, pg)| {
+                                    let guides = pg.guides.iter().filter(|g| g.liquid && g.orientation == designcraft_doc::Orientation::Vertical);
+                                    (si, pi, pg.bounds(), guides.map(|g| g.position).collect())
+                                })
                             })
                             .collect()
                     };
@@ -606,8 +584,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     } else {
                         d.repaginate();
                     }
-                    for (si, pi, old) in liquid_before {
-                        crate::cmd::liquid::apply(d, designcraft_doc::SpreadRef::Doc(si), pi, old);
+                    for (si, pi, old, guides) in liquid_before {
+                        crate::cmd::liquid::apply_judging_guides_at(d, designcraft_doc::SpreadRef::Doc(si), pi, old, Some(guides));
                     }
                     Ok(document_setup(d))
                 })
@@ -755,6 +733,41 @@ pub fn specs() -> Vec<CommandSpec> {
                 let spread = p.get("spread").and_then(Value::as_u64).ok_or_else(|| bad("layout.pages.toSpread", "missing spread"))? as usize;
                 s.edit(|d, _| {
                     d.page_to_spread(page - 1, spread)?;
+                    Ok(json!({"spreads": d.spreads.len()}))
+                })
+            }
+        ),
+        cmd!(
+            "layout.pages.splitSpread",
+            "Split Spread into Single Pages",
+            ["Layout", "Pages"],
+            None,
+            "{spread?: 0-based, page?: 1-based page (its spread, instead of `spread`)} → {spreads} — every page of the spread becomes a spread of its own, keeping its side, margins, objects and ruler guides; facing pages stay on, and the new spreads stop shuffling. PDF export of pages then has the bleed on all four sides",
+            has_doc,
+            |s, p| {
+                // Absent or null is no selector; a value that isn't a whole number is refused, not ignored.
+                let index = |key: &str| -> Result<Option<usize>> {
+                    match p.get(key) {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(v) => v
+                            .as_u64()
+                            .and_then(|n| usize::try_from(n).ok())
+                            .map(Some)
+                            .ok_or_else(|| bad("layout.pages.splitSpread", format!("{key} must be a whole number in range"))),
+                    }
+                };
+                let page = index("page")?;
+                if page == Some(0) {
+                    return Err(bad("layout.pages.splitSpread", "page is 1-based"));
+                }
+                let spread = index("spread")?;
+                s.edit(|d, _| {
+                    let si = match (page, spread) {
+                        (Some(n), _) => d.page_loc(n - 1).ok_or_else(|| bad("layout.pages.splitSpread", "no such page"))?.0,
+                        (None, Some(si)) => si,
+                        (None, None) => return Err(bad("layout.pages.splitSpread", "missing spread or page")),
+                    };
+                    d.split_spread(si).map_err(|e| bad("layout.pages.splitSpread", e.to_string()))?;
                     Ok(json!({"spreads": d.spreads.len()}))
                 })
             }
@@ -1122,7 +1135,7 @@ fn page_indices(id: &str, count: usize, p: &Value) -> Result<Vec<usize>> {
 /// The page indices `layout.pages.applyParent` was given: either a list of 0-based indices or a
 /// 1-based range string (`"1-5, 8"`, `"8-"`, `"all"`). Empty or invalid strings are refused rather
 /// than silently becoming all pages or a no-op.
-fn apply_parent_pages(id: &str, count: usize, p: &Value) -> Result<Vec<usize>> {
+pub(super) fn apply_parent_pages(id: &str, count: usize, p: &Value) -> Result<Vec<usize>> {
     match p.get("pages") {
         Some(Value::String(s)) => {
             let trimmed = s.trim();
@@ -1144,7 +1157,7 @@ fn apply_parent_pages(id: &str, count: usize, p: &Value) -> Result<Vec<usize>> {
 }
 
 /// How many pages a list of indices names, counting a repeated index once.
-fn distinct_pages(pages: &[usize]) -> usize {
+pub(super) fn distinct_pages(pages: &[usize]) -> usize {
     let mut v = pages.to_vec();
     v.sort_unstable();
     v.dedup();
@@ -1333,6 +1346,13 @@ fn duplicate_spreads(d: &mut designcraft_doc::Document, requested_spreads: &[usi
     }
     let page = first_copy_id.and_then(|id| d.pages().find(|(_, _, pg)| pg.id == id).map(|(abs, _, _)| abs)).unwrap_or(0);
     Ok(json!({"page": page}))
+}
+
+/// Split pages only mean something with facing pages; without them every single-page spread shuffles again.
+fn unlock_single_pages(d: &mut designcraft_doc::Document) {
+    for sp in d.spreads.iter_mut().filter(|sp| !sp.allow_shuffle && sp.pages.len() == 1) {
+        std::sync::Arc::make_mut(sp).allow_shuffle = true;
+    }
 }
 
 #[cfg(test)]

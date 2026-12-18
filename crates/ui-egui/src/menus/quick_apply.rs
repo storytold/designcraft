@@ -284,6 +284,8 @@ pub fn quick_apply_items(session: &designcraft_engine::Session, query: &str, cjk
 const NOT_SEARCHED: &[&str] = &[
     // The agent settings, which Preferences › AI Agents shows.
     "app.agentSettings",
+    // The Special Characters panel's view, which its menu sets.
+    "window.specialCharactersView",
     // The workspace to switch to or delete.
     "window.workspace",
     "window.deleteWorkspace",
@@ -293,9 +295,17 @@ const NOT_SEARCHED: &[&str] = &[
     "window.resetShortcuts",
     "window.importShortcuts",
     "window.hideMenuItem",
-    // Without a value these reset the interface to 100% and the dark theme.
+    // Without a value `window.uiScale` resets the interface to 100%; `window.brightness` needs one and refuses without.
     "window.uiScale",
     "window.brightness",
+    // The interface theme commands take their value from the Appearance menu and Preferences; the report
+    // and Apply Mine are for automation and the Preferences notice.
+    "window.theme",
+    "window.appearanceMode",
+    "window.contrast",
+    "window.motion",
+    "window.appearance",
+    "window.appearanceApplyMine",
     // A panel, and where it goes.
     "window.floatPanel",
     "window.dockPanel",

@@ -303,13 +303,15 @@ impl Exporter<'_> {
         // Paragraph shading and rules under the text.
         self.as_artifact(s, |me, s| {
             for d in ft.decos.iter().filter(|d| !d.nonprinting) {
-                if d.overprint {
-                    me.warn("overprint is not exported yet");
-                }
                 if let Some(c) = me.swatch_color(&d.color, d.tint) {
+                    let op = me.overprints(&d.color, d.tint, d.overprint);
+                    let pushed = me.push_overprint(s, op, false);
                     match &d.path {
                         Some(p) => me.fill_path(s, p, c),
                         None => me.fill_rect(s, d.rect, c),
+                    }
+                    if pushed {
+                        s.pop();
                     }
                 }
             }
@@ -334,7 +336,12 @@ impl Exporter<'_> {
             self.as_artifact(s, |me, s| {
                 for (rule, r) in underlines {
                     if let Some(c) = me.swatch_color(&rule.color, rule.tint) {
+                        let op = me.overprints(&rule.color, rule.tint, false);
+                        let pushed = me.push_overprint(s, op, false);
                         me.fill_rect(s, r, c);
+                        if pushed {
+                            s.pop();
+                        }
                     }
                 }
             });
@@ -345,7 +352,12 @@ impl Exporter<'_> {
         self.as_artifact(s, |me, s| {
             for (rule, r) in text_rules(cs, ft, false) {
                 if let Some(c) = me.swatch_color(&rule.color, rule.tint) {
+                    let op = me.overprints(&rule.color, rule.tint, false);
+                    let pushed = me.push_overprint(s, op, false);
                     me.fill_rect(s, r, c);
+                    if pushed {
+                        s.pop();
+                    }
                 }
             }
             for n in &ft.notes {
@@ -389,10 +401,15 @@ impl Exporter<'_> {
                     if let Some(paint) = self.fill_paint(&fill, t.rect)
                         && let Some(path) = to_path(&c.rect.to_path(0.1))
                     {
+                        let op = self.overprints(sw, *tint, false);
+                        let pushed = self.push_overprint(s, op, false);
                         s.set_stroke(None);
                         s.set_fill(Some(paint_fill(paint)));
                         s.draw_path(&path);
                         s.set_fill(None);
+                        if pushed {
+                            s.pop();
+                        }
                     }
                 }
             }
@@ -429,6 +446,7 @@ impl Exporter<'_> {
     fn cell_stroke(&mut self, s: &mut Surface, seg: &designcraft_compose::StrokeSeg, capped: (designcraft_geom::Point, designcraft_geom::Point)) {
         let st = &seg.stroke;
         let Some(col) = self.swatch_color(&st.color, st.tint) else { return };
+        let op = self.overprints(&st.color, st.tint, false);
         let kind = self.doc.stroke_kind(&st.kind);
         let mut bp = BezPath::new();
         bp.move_to(seg.a);
@@ -445,19 +463,28 @@ impl Exporter<'_> {
             && st.gap_color != designcraft_color::swatch::NONE
             && let Some(gap) = self.swatch_color(&st.gap_color, st.gap_tint)
         {
+            let gap_op = self.overprints(&st.gap_color, st.gap_tint, false);
+            let pushed = self.push_overprint(s, gap_op, gap_op);
             s.set_fill(None);
             s.set_stroke(Some(Stroke { paint: gap.into(), width: st.weight as f32, line_cap: krilla::paint::LineCap::Butt, ..Default::default() }));
             s.draw_path(&cp);
             s.set_stroke(None);
+            if pushed {
+                s.pop();
+            }
         }
         // Stripes, wavy and hash types are fills along the edge.
         if let Some(o) = kind.outline(&capped, st.weight, 0.05)
-            && let Some(op) = to_path(&o)
+            && let Some(outline) = to_path(&o)
         {
+            let pushed = self.push_overprint(s, op, op);
             s.set_stroke(None);
             s.set_fill(Some(solid_fill(col, 1.0)));
-            s.draw_path(&op);
+            s.draw_path(&outline);
             s.set_fill(None);
+            if pushed {
+                s.pop();
+            }
             return;
         }
         let len = seg.a.distance(seg.b);
@@ -479,10 +506,14 @@ impl Exporter<'_> {
             }
             None => (krilla::paint::LineCap::Square, None),
         };
+        let pushed = self.push_overprint(s, op, op);
         s.set_fill(None);
         s.set_stroke(Some(Stroke { paint: col.into(), width: st.weight as f32, line_cap: cap, dash, ..Default::default() }));
         s.draw_path(&p);
         s.set_stroke(None);
+        if pushed {
+            s.pop();
+        }
     }
 
     fn fill_rect(&self, s: &mut Surface, r: Rect, c: krilla::color::Color) {
@@ -518,10 +549,9 @@ impl Exporter<'_> {
                 let single = chars.next().filter(|_| chars.next().is_none());
                 match single {
                     Some(c) => {
-                        let mut ups = c.to_uppercase();
-                        let upper = ups.next().unwrap_or(c);
-                        let one = ups.next().is_none();
-                        if all_caps && one && upper != c {
+                        // Compose draws the first uppercase char (`ß` -> `S`), so use the same one.
+                        let upper = c.to_uppercase().next().unwrap_or(c);
+                        if all_caps && upper != c {
                             text.push(upper);
                         } else {
                             text.push_str(t);
