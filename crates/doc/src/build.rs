@@ -438,16 +438,7 @@ impl Document {
                 was_left.insert(p.id, p.side == PageSide::Left);
                 abs += 1;
             }
-            // A spread guide goes with the page it lies over in this spread, which may not be
-            // the page that stores it, nor stay in a spread with it.
-            for (i, p) in sp.pages.iter().enumerate() {
-                for (k, g) in p.guides.iter().enumerate() {
-                    if g.spread && g.orientation == Orientation::Vertical {
-                        let owner = &sp.pages[sp.page_under_guide(i, g.position)];
-                        guide_owners.push(GuideOwner { stored: p.id, index: k, owner: owner.id, owner_x: owner.x, position: g.position });
-                    }
-                }
-            }
+            record_guides(&sp, &mut guide_owners);
             let mut sp = Arc::unwrap_or_clone(sp);
             let mut per: Vec<Vec<(usize, Arc<Item>)>> = vec![Vec::new(); sp.pages.len()];
             for it in std::mem::take(&mut sp.items) {
@@ -537,28 +528,8 @@ impl Document {
                 flush(&mut cur, &mut spreads, id);
             }
         }
-        // `relayout` saw pages from different old spreads, so it cannot tell which page a spread
-        // guide lay over: put each at its owner's shift (its position unchanged when the owner
-        // did not move), and onto the owner's page when the two ended in different spreads.
-        let places: HashMap<PageId, (usize, usize)> =
-            spreads.iter().enumerate().flat_map(|(si, sp)| sp.pages.iter().enumerate().map(move |(pi, p)| (p.id, (si, pi)))).collect();
-        let mut moved: Vec<((usize, usize), usize, (usize, usize))> = Vec::new();
-        for go in &guide_owners {
-            let (Some(&(ss, sp_i)), Some(&(os, op))) = (places.get(&go.stored), places.get(&go.owner)) else { continue };
-            let dx = spreads[os].pages[op].x - go.owner_x;
-            spreads[ss].pages[sp_i].guides[go.index].position = go.position + dx;
-            if ss != os {
-                moved.push(((ss, sp_i), go.index, (os, op)));
-            }
-        }
-        // Take them off the storing pages from the back, so the indices stay good, then keep them
-        // in their old order on the owners.
-        moved.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
-        let mut taken: Vec<((usize, usize), usize, Guide)> =
-            moved.iter().map(|&(from, k, to)| (to, k, spreads[from.0].pages[from.1].guides.remove(k))).collect();
-        taken.reverse();
-        for (to, _, g) in taken {
-            spreads[to.0].pages[to.1].guides.push(g);
+        if !guide_owners.is_empty() {
+            restore_guides(&mut spreads.iter_mut().collect::<Vec<_>>(), &guide_owners);
         }
         let mut out: Vec<Arc<Spread>> = spreads.into_iter().map(Arc::new).collect();
         // Re-insert kept (non-shuffling) spreads at roughly their old page positions.
@@ -907,6 +878,8 @@ impl Document {
         let src = Arc::make_mut(self.spreads.get_mut(si).ok_or(DocError::NoPage(from))?);
         let src_id = src.id;
         let stays = to >= first && to < first.saturating_add(src.pages.len());
+        let mut guide_owners = Vec::new();
+        record_guides(src, &mut guide_owners);
         lift_items(src, &mut lifted);
         let mut page = src.pages.remove(pi);
         (page.side, page.columns) = old;
@@ -918,7 +891,9 @@ impl Document {
             }
             match self.page_loc(to) {
                 Some((di, dp)) if dp > 0 => {
-                    lift_items(Arc::make_mut(self.spreads.get_mut(di).ok_or(DocError::NoPage(to))?), &mut lifted);
+                    let dst = Arc::make_mut(self.spreads.get_mut(di).ok_or(DocError::NoPage(to))?);
+                    record_guides(dst, &mut guide_owners);
+                    lift_items(dst, &mut lifted);
                     (di, dp)
                 }
                 loc => {
@@ -933,8 +908,9 @@ impl Document {
         let dst = Arc::make_mut(self.spreads.get_mut(di).ok_or(DocError::NoPage(to))?);
         let dst_id = dst.id;
         dst.pages.insert(dp.min(dst.pages.len()), page);
-        for sp in self.spreads.iter_mut().filter(|s| s.id == src_id || s.id == dst_id) {
-            let sp = Arc::make_mut(sp);
+        let changed = self.spreads.iter_mut().filter(|s| s.id == src_id || s.id == dst_id).map(Arc::make_mut);
+        let mut changed: Vec<_> = changed.collect();
+        for sp in &mut changed {
             // A pair's sides decide which way it is laid out, so they go with the position.
             if let [a, b] = sp.pages.as_mut_slice() {
                 // A page that crosses the spine takes its dragged column guides with its margins.
@@ -956,6 +932,7 @@ impl Document {
                 }
             }
         }
+        restore_guides(&mut changed, &guide_owners);
         Ok(())
     }
 
@@ -1384,7 +1361,7 @@ pub struct ShownParentItem<'a> {
 /// Deepest `based_on` chain followed.
 pub const MAX_PARENT_DEPTH: usize = 64;
 
-/// A vertical spread guide of a spread being taken apart by [`Document::repaginate`]: where it was
+/// A vertical spread guide of a spread being taken apart: where it was
 /// stored (page and guide index), the page it lay over, that page's old x and its own position.
 struct GuideOwner {
     stored: PageId,
@@ -1392,6 +1369,45 @@ struct GuideOwner {
     owner: PageId,
     owner_x: f64,
     position: f64,
+}
+
+fn record_guides(sp: &Spread, guide_owners: &mut Vec<GuideOwner>) {
+    // A spread guide goes with the page it lies over in this spread, which may not be
+    // the page that stores it, nor stay in a spread with it.
+    for (i, p) in sp.pages.iter().enumerate() {
+        for (k, g) in p.guides.iter().enumerate() {
+            if g.spread && g.orientation == Orientation::Vertical {
+                let owner = &sp.pages[sp.page_under_guide(i, g.position)];
+                guide_owners.push(GuideOwner { stored: p.id, index: k, owner: owner.id, owner_x: owner.x, position: g.position });
+            }
+        }
+    }
+}
+
+fn restore_guides(spreads: &mut [&mut Spread], guide_owners: &[GuideOwner]) {
+    // `relayout` saw pages from different old spreads, so it cannot tell which page a spread
+    // guide lay over: put each at its owner's shift (its position unchanged when the owner
+    // did not move), and onto the owner's page when the two ended in different spreads.
+    let places: HashMap<PageId, (usize, usize)> =
+        spreads.iter().enumerate().flat_map(|(si, sp)| sp.pages.iter().enumerate().map(move |(pi, p)| (p.id, (si, pi)))).collect();
+    let mut moved: Vec<((usize, usize), usize, (usize, usize))> = Vec::new();
+    for go in guide_owners {
+        let (Some(&(ss, sp_i)), Some(&(os, op))) = (places.get(&go.stored), places.get(&go.owner)) else { continue };
+        let dx = spreads[os].pages[op].x - go.owner_x;
+        spreads[ss].pages[sp_i].guides[go.index].position = go.position + dx;
+        if ss != os {
+            moved.push(((ss, sp_i), go.index, (os, op)));
+        }
+    }
+    // Take them off the storing pages from the back, so the indices stay good, then keep them
+    // in their old order on the owners.
+    moved.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    let mut taken: Vec<((usize, usize), usize, Guide)> =
+        moved.iter().map(|&(from, k, to)| (to, k, spreads[from.0].pages[from.1].guides.remove(k))).collect();
+    taken.reverse();
+    for (to, _, g) in taken {
+        spreads[to.0].pages[to.1].guides.push(g);
+    }
 }
 
 /// Are `a` and `b` the same spreads laid out the same way, spread ids aside? Pages are compared
@@ -1704,6 +1720,28 @@ mod tests {
         let back = d.page(0).unwrap();
         assert_eq!(back.side, PageSide::Right);
         assert!((from_spine(back) - 100.0).abs() < 1e-9, "{:?}", back.column_rects());
+    }
+
+    #[test]
+    fn moving_a_page_out_of_a_kept_spread_carries_the_guide_over_it() {
+        let mut d = Document::new(&NewDocument { pages: 5, facing_pages: false, ..Default::default() });
+        d.page_to_spread(2, 1).unwrap();
+        d.page_to_spread(3, 1).unwrap();
+        // Store the guide on the first page of the spread, over its middle page.
+        let sp = Arc::make_mut(&mut d.spreads[1]);
+        let position = sp.pages[1].x + 100.0;
+        sp.pages[0].guides.push(Guide { orientation: Orientation::Vertical, position, spread: true, locked: false, layer: None, liquid: false });
+
+        // With shuffling enabled, repagination separates the pages before the same move.
+        let mut shuffled = d.clone();
+        Arc::make_mut(&mut shuffled.spreads[1]).allow_shuffle = true;
+        shuffled.repaginate();
+        shuffled.move_page(2, 4).unwrap();
+        d.move_page(2, 4).unwrap();
+        let expected = shuffled.page(4).unwrap();
+        assert_eq!(expected.guides.len(), 1);
+        assert_eq!(d.page(4).unwrap().guides, expected.guides);
+        assert!(d.page(1).unwrap().guides.is_empty());
     }
 
     /// Spreads that don't shuffle hold several pages, so page and spread indices differ. Every
