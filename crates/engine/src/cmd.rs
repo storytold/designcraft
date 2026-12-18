@@ -23,7 +23,7 @@ pub mod export_batch;
 mod file;
 mod file_info;
 pub(crate) mod find;
-mod history;
+pub(crate) mod history;
 pub use edit::copied_objects_text;
 pub use find::same_find_domain;
 pub(crate) mod flex;

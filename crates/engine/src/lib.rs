@@ -904,6 +904,8 @@ impl Session {
         #[cfg(test)]
         check_params(id, params)?;
         self.check_enabled(spec, id, params)?;
+        // A history state out of range is refused before the preview below ends, so the refusal leaves it showing.
+        cmd::history::requested_state(self, id, params)?;
         // Preview is temporary. Save, merge, and every other edit restore the template first.
         // Queries stay read-only so the panel can poll fields during a preview. `data.preview`
         // itself is the one command that fills the live document.

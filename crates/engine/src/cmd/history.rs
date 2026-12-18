@@ -115,12 +115,9 @@ pub(crate) fn redo_once(s: &mut Session) -> Result<String> {
 }
 
 fn go(s: &mut Session, p: &Value) -> Result<Value> {
-    let (current, max) = lengths(s)?;
-    let index = required_index("edit.history.go", p)?;
-    if index > max {
-        return Err(bad("edit.history.go", "history state is out of range"));
-    }
+    let index = state_of(s, "edit.history.go", p)?;
     s.stop_data_preview();
+    let current = s.doc()?.history.undo.len();
     if index < current {
         for _ in index..current {
             undo_once(s)?;
@@ -134,15 +131,9 @@ fn go(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn delete_state(s: &mut Session, p: &Value) -> Result<Value> {
-    let (current, max) = lengths(s)?;
-    let index = required_index("edit.history.delete", p)?;
-    if index == 0 {
-        return Err(bad("edit.history.delete", "the first history state stays"));
-    }
-    if index > max {
-        return Err(bad("edit.history.delete", "history state is out of range"));
-    }
+    let index = state_of(s, "edit.history.delete", p)?;
     s.stop_data_preview();
+    let current = s.doc()?.history.undo.len();
     let target = index - 1;
     let uid = s.doc()?.uid;
     s.guard_save_doc_history(uid);
@@ -183,11 +174,7 @@ fn clear(s: &mut Session) -> Result<Value> {
 }
 
 fn new_document(s: &mut Session, p: &Value) -> Result<Value> {
-    let (current, max) = lengths(s)?;
-    let index = optional_index("edit.history.newDocument", p, current)?;
-    if index > max {
-        return Err(bad("edit.history.newDocument", "history state is out of range"));
-    }
+    let index = state_of(s, "edit.history.newDocument", p)?;
     s.stop_data_preview();
     let (doc, selection, fonts) = {
         let st = s.doc()?;
@@ -243,8 +230,30 @@ fn states(s: &Session) -> Result<Value> {
     Ok(json!({"current": current, "states": rows}))
 }
 
-/// The current state's index and the last one. Callers check their index against these before
-/// they end a data-merge preview, so a refused call leaves the preview showing.
+/// The history state `p` names for `edit.history.go`, `edit.history.delete` or `edit.history.newDocument`, refused
+/// when it can't be gone to, deleted or copied; `None` for every other command. The dispatcher asks before it ends a
+/// data-merge preview, so a refused call leaves the preview showing.
+pub(crate) fn requested_state(s: &Session, id: &str, p: &Value) -> Result<Option<usize>> {
+    if !matches!(id, "edit.history.go" | "edit.history.delete" | "edit.history.newDocument") {
+        return Ok(None);
+    }
+    let (current, max) = lengths(s)?;
+    let index = if id == "edit.history.newDocument" { optional_index(id, p, current)? } else { required_index(id, p)? };
+    if id == "edit.history.delete" && index == 0 {
+        return Err(bad(id, "the first history state stays"));
+    }
+    if index > max {
+        return Err(bad(id, "history state is out of range"));
+    }
+    Ok(Some(index))
+}
+
+/// [`requested_state`] for one of its commands.
+fn state_of(s: &Session, id: &str, p: &Value) -> Result<usize> {
+    requested_state(s, id, p)?.ok_or_else(|| bad(id, "index must be a state number"))
+}
+
+/// The current state's index and the last one.
 fn lengths(s: &Session) -> Result<(usize, usize)> {
     let st = s.doc()?;
     Ok((st.history.undo.len(), st.history.undo.len().saturating_add(st.history.redo.len())))
@@ -393,6 +402,25 @@ mod tests {
         assert_eq!(states(&mut s)["current"], 2);
         s.execute("edit.history.go", &json!({"index": 0})).unwrap();
         assert_eq!(items(&s), 0, "the cancelled preview left the undo stack describing the document");
+    }
+
+    /// A state out of range is refused before the dispatcher ends a data-merge preview, so the preview stays.
+    #[test]
+    fn a_refused_history_state_leaves_the_data_merge_preview() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        frame(&mut s);
+        s.execute("data.source.select", &json!({"bytes": crate::cmd::base64_encode(b"Name\nAda\nGrace\n"), "name": "people.csv"})).unwrap();
+        s.execute("data.preview", &json!({"record": 1})).unwrap();
+        for (id, params) in [
+            ("edit.history.go", json!({"index": 9})),
+            ("edit.history.delete", json!({"index": 0})),
+            ("edit.history.newDocument", json!({"index": 9})),
+        ] {
+            assert!(s.execute(id, &params).is_err(), "{id} refuses {params}");
+            assert!(s.doc().unwrap().preview_stash.is_some(), "{id}: the preview stays");
+        }
+        assert_eq!(s.documents().len(), 1);
     }
 
     #[test]
