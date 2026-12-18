@@ -251,7 +251,7 @@ How to read an entry:
 **Export Book to PDF…**
 
 ```text
-{path?} — every document in order as one PDF → {path, bytes, pages} (no path: {base64, …})
+{path?, pages?: "1-3,5" or [n] (counted through the book, in book order), …the options of file.exportPdf (bleed, marks, spreads, flatten, compressImages, title; standard, tagged, media, author, created, view, pageLayout, fullScreen, bookmarksPanel and advanceSeconds only when the pages come from one chapter)} — every document in order as one PDF; refused while numberingNeedsUpdate is set (reordered, or an Entire Book table of contents not yet saved: Update Numbering or save it first) and while the Book has an Entire Book table of contents that is out of date, see book.tocFreshness → {path, bytes, pages, warnings} (no path: {base64, …})
 ```
 
 ### `book.list`
@@ -259,7 +259,15 @@ How to read an entry:
 **Book**
 
 ```text
-{} → {path, styleSource, documents: [{path, pages, firstPage}]}
+{} → {path, styleSource, numberingNeedsUpdate, documents: [{path (as the book stores it), file (resolved against the book's folder; the stored path when it can't be resolved), pages, firstPage}]}
+```
+
+### `book.move`
+
+**Move Book Document**
+
+```text
+{from, to} — zero-based indices; to is the final index after removal (0..document count). Saves only the manifest; then Update Numbering and TOC
 ```
 
 ### `book.new`
@@ -278,12 +286,20 @@ How to read an entry:
 {path} → {documents}
 ```
 
+### `book.openDocument`
+
+**Open Book Document**
+
+```text
+{index} — open the chapter at this zero-based Book index, resolving its path relative to the Book file
+```
+
 ### `book.outsideFolder`
 
 **Chapters Outside the Book's Folder**
 
 ```text
-{command?: "book.paginate"|"book.syncStyles"} — the chapters that update would rewrite outside the book's own folder, links resolved, to ask about first (default book.paginate, which writes them all) → {chapters}
+{command?: "book.paginate"|"book.syncStyles"|"book.refreshToc"} — the chapters outside the book's own folder that update may rewrite, links resolved, to ask about first (default book.paginate, which rewrites only those whose numbering changes; book.refreshToc and an Entire Book toc.generate or toc.update may rewrite them all) → {chapters}
 ```
 
 ### `book.paginate`
@@ -291,7 +307,15 @@ How to read an entry:
 **Update Numbering**
 
 ```text
-{allowOutside?: bool} — each document starts numbering where the previous one ended, and takes its chapter number (automatic: one more than the previous document's; same as previous; or its own start) (files are saved; chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {pages, chapters, outsideFolder}
+{allowOutside?: bool} — each document starts numbering where the previous one ended, and takes its chapter number (automatic: one more than the previous document's; same as previous; or its own start), and the Book's numberingNeedsUpdate flag is cleared (files are saved; chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {pages, chapters, outsideFolder}
+```
+
+### `book.refreshToc`
+
+**Refresh Table of Contents**
+
+```text
+{allowOutside?: bool} — close all Book documents first; stabilize one configured Entire Book TOC and Book numbering in at most four passes, then save (chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {story, entries, tocs: [{story, entries}], passes, fresh, pendingSave, history}
 ```
 
 ### `book.remove`
@@ -316,6 +340,14 @@ How to read an entry:
 
 ```text
 {allowOutside?: bool} — paragraph and character styles and swatches of the style source go into every document (by name) (chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {synced, outsideFolder}
+```
+
+### `book.tocFreshness`
+
+**Book Table of Contents Freshness**
+
+```text
+{check?: bool} → {configured, fresh, reason?}; read-only validation of saved Book TOC sources, numbering and content. configured is false with fresh false and a reason when the Book could not be checked for an Entire Book table (an unreadable chapter, or a size limit). With check false it only looks for an Entire Book table and returns {configured} without fresh when there is one
 ```
 
 ## bookmark
@@ -459,7 +491,7 @@ How to read an entry:
 **Sample Color (Eyedropper)**
 
 ```text
-{at: [x,y] (spread coords), spread?, target?: fill|stroke, ids?, matchFrom?: id} → {color: "#rrggbb", swatch, from: image id} — the Eyedropper on a placed image: the image's colour at the point (an unnamed colour) fills the selected text, else the selected objects. With no opaque image pixel there, `matchFrom` gives the object whose attributes apply instead (object.matchAttributes)
+{at: [x,y] (spread coords), spread?, target?: fill|stroke, ids?, matchFrom?: id} → {color: "#rrggbb", swatch, from: image id} — the Eyedropper on a placed image: the colour the page shows at the point as the canvas draws it in Normal view (an unnamed colour; Preview mode and Proof Colors are not followed, so non-printing objects over the image are sampled too) fills the selected text, else the selected objects. With no opaque image pixel there, `matchFrom` gives the object whose attributes apply instead (object.matchAttributes)
 ```
 
 ### `color.settings`
@@ -948,12 +980,28 @@ How to read an entry:
 {path?, embedImages?: true} — writes an IDML package to `path`, or returns {base64} without a path; `warnings` names each image written as a link because the embedded-image limit was reached, and each Bounding Box crop of a PDF that can't be read, written with only its size, and says when hyphenation exceptions are not written. An own-file path refuses with onDiskChanged if the disk contents changed, or diskVersionUnavailable when verification is unavailable; use a different path to keep the edits
 ```
 
+### `file.exportJpeg`
+
+**Export JPEG…** · menu: File
+
+```text
+{path?: "page.jpg" (several images become page-1.jpg, page-2.jpg, …; a spread, page-2-3.jpg), pages?: "1-3,5" | [1,3] (1-based positions; default all), spreads?: bool (one image per spread the pages are on, rather than one per page), ppi?: number (72..=1200; default 300), quality?: int (1..=100; default 85), colorSpace?: rgb|cmyk|gray (default rgb; cmyk converts to the working CMYK space of the colour settings and embeds its profile when it has one; converted from the RGB rendering, so a 100% K black comes out as a rich black), bleed?: bool (include the document bleed)} → {files: [{path, page, pages, bytes, width, height}], pages, warnings} (no path: {images: [{page, pages, base64, …}], pages, warnings}); the file records the ppi as its print resolution
+```
+
 ### `file.exportPdf`
 
 **Export PDF…** · menu: File
 
 ```text
-{path?, pages?: "1-3,5" | [1,3] (1-based positions: "1" is the first page, which ui.render and app.export take as page 0; default all), flatten?: high|medium|low|ppi (Transparency Flattener: spreads with transparency are rasterised; with standard x1a, the resolution complex transparent regions are rasterized at: high 300, medium 150, low 72, default 300), spreads?: bool, fullScreen?: bool, bookmarksPanel?: bool, pageLayout?: single|continuous|twoUp|twoUpCover|twoUpContinuous, view?: fitPage|fitWidth|actual, advanceSeconds?: number (interactive PDF), bleed?: bool (document bleed), marks?: bool | {crop?, bleed?, pageInfo?, weight?, offset?}, standard?: "none"|"x4"|"x1a"|"a2b" (x1a: PDF/X-1a:2003, the PDF/X-4 file flattened in its inks by craft-prepress: no transparency, only CMYK, gray and spot color), compressImages?: bool, tagged?: bool (structure tree: stories as paragraphs, figures with alt text), media?: bool (interactive: embed placed video and sound), title?, author?, created?: int (creation date in Unix seconds; default now, for reproducible files)} → {path, bytes, pages, warnings} (no path: {base64, …})
+{path?, pages?: "1-3,5" | [1,3] (1-based positions: "1" is the first page, which ui.render and app.export take as page 0; default all), flatten?: high|medium|low|ppi (Transparency Flattener: spreads with transparency are rasterised; with standard x1a, the resolution complex transparent regions are rasterized at: high 300, medium 150, low 72, default 300), spreads?: bool, fullScreen?: bool, bookmarksPanel?: bool, pageLayout?: single|continuous|twoUp|twoUpCover|twoUpContinuous, view?: fitPage|fitWidth|actual, advanceSeconds?: number (interactive PDF), bleed?: bool (document bleed), marks?: bool | {crop?, bleed?, pageInfo?, weight?, offset?}, standard?: "none"|"x4"|"x1a"|"a2b" (x1a: PDF/X-1a:2003, the PDF/X-4 file flattened in its inks by craft-prepress: no transparency, only CMYK, gray and spot color), compressImages?: bool (legacy: colour and grey classes whose compression is auto are JPEG, at their quality when they name one, else 90; never a CMYK raster), compression?: {color?, gray?: {downsample?: none|bicubic|average|subsample, ppi?: 9–2400 (target), abovePpi?: 9–2400 (images above it are downsampled; default 1.5× ppi), compression?: auto|zip|jpeg (auto: a JPEG stays JPEG, other images lossless), quality?: maximum|high|medium|low|minimum (JPEG 95|80|60|40|20)}, mono?: {downsample?, ppi?, abovePpi?, compression?: zip (monochrome images are always written lossless, including a black-and-white JPEG the class downsamples)}, compressText?: bool (default true)} (Compression, craft-pdf's settings model; default no downsampling, auto; jpeg2000, none and the CCITT and run-length codecs are refused; the effective resolution is pixels over the widest width the image is drawn at; a JPEG is re-encoded only when downsampled or converted into the Output destination; a CMYK raster (a placed CMYK TIFF, Photoshop file or JPEG, or an image converted into the destination) is written as CMYK JPEG when it is opaque and the colour class's compression is jpeg, or auto with a JPEG source, else lossless, and a CMYK JPEG neither downsampled nor converted into another profile is passed through; transparent and monochrome images stay lossless), output?: {conversion?: none|destination|preserveNumbers (destination: RGB becomes the destination CMYK, and working-space CMYK is converted when the destination is another profile, and a CMYK JPEG with its own CMYK profile is converted from it unless it is the destination; preserveNumbers keeps CMYK numbers; rendering intent and black point compensation from color.settings), destination?: a CMYK profile name from color.settings (default, or "Document CMYK": the working CMYK; load a file with color.loadProfile first), or "sRGB IEC61966-2.1" (either conversion: colours, spot colours, CMYK images, gradients and blending in sRGB, with no CMYK and no CMYK profile in the file, except what placed PDF and SVG content brings, which keeps its own colours; left out with a warning in PDF/X)} (Output, craft-pdf's settings model; a converting export blends in the destination and, in PDF/X, names it as the output intent; PDF/A stays RGB; profiles, outputIntent, outputCondition, outputConditionId, registry and trapped are refused unless left at their defaults), tagged?: bool (structure tree: stories as paragraphs, figures with alt text), media?: bool (interactive: embed placed video and sound), title?, author?, created?: int (creation date in Unix seconds; default now, for reproducible files)} → {path, bytes, pages, warnings} (no path: {base64, …})
+```
+
+### `file.exportPng`
+
+**Export PNG…** · menu: File
+
+```text
+{path?: "page.png" (several images become page-1.png, page-2.png, …; a spread, page-2-3.png), pages?: "1-3,5" | [1,3] (1-based positions; default all), spreads?: bool (one image per spread the pages are on, rather than one per page), ppi?: number (72..=1200; default 300), colorSpace?: rgb|gray (default rgb), transparent?: bool (no canvas or paper fill, so the PNG's alpha is the artwork's), bleed?: bool (include the document bleed)} → {files: [{path, page, pages, bytes, width, height}], pages, warnings} (no path: {images: [{page, pages, base64, …}], pages, warnings}); the file records the ppi as its print resolution
 ```
 
 ### `file.exportPptx`
@@ -986,6 +1034,14 @@ How to read an entry:
 
 ```text
 {path?} — the tagged content in reading order → {path, bytes} (no path: {text})
+```
+
+### `file.flattenerPreview`
+
+**Flattener Preview**
+
+```text
+{flatten?: high|medium|low|ppi (as file.exportPdf; default medium), page?: 1-based page position (default: every spread)} — what Export PDF's transparency flattener rasterises → {ppi, spreads: [{spread, whole (every page an image, for transparent parent items), regions: [{x, y, width, height}] (pt, spread), transparent: [ids], affected: [ids] (drawn into the regions)}]}; parent items are listed by their ids on the parent; an object on a layer that doesn't print makes no region (export's image of it doesn't print), though export's warning counts it
 ```
 
 ### `file.idmlLosses`
@@ -1060,6 +1116,14 @@ How to read an entry:
 {path | base64, name?} — opens an IDML package, or an InDesign document or template (.indd, .indt: converted to IDML first; its conversion warnings join `warnings`), as a new document (linked images are read next to the file or from its Links/ folder; the fonts in a `Document Fonts` folder beside it load first) → {index, documentFonts, warnings: conversion warnings, package parts missing, font files skipped, GREP styles whose pattern can't compile}
 ```
 
+### `file.openPackage`
+
+**Open Package**
+
+```text
+{files: [{path, base64}]} — a package folder handed over as files (the web build can't look beside a file): opens its document (DesignCraft, IDML or InDesign; the one nearest the top) with the fonts of the `Document Fonts` folder beside it, for that document alone (as file.open loads them beside a file). A zip of a package given to file.openBytes opens the same way → {index, document: its path, documentFonts: faces loaded, warnings}
+```
+
 ### `file.openRecent`
 
 **Open Recent File**
@@ -1081,7 +1145,7 @@ How to read an entry:
 **Place…** · menu: File · shortcut: `Cmd+D`
 
 ```text
-{path?|base64?, name?, embed? (keep the file's bytes in the document; default: a graphic placed from a path links to its file, base64 bytes and the web always embed), frame?: id (place into), spread?, x?, y?, width?: finite number > 0 (null: absent), height? (video/audio), pdfPage?: n (1-based, Image Import Options), pdfCrop?: crop|art|trim|bleed|media|contentVisible|contentAll (the box the graphic shows; `width` is the whole page's), loadCursor? (with no frame to fill and no x/y, an image loads into the place cursor, as File › Place), append? (with loadCursor: queue the image after those already loaded instead of replacing them), layoutPage?: n (IDML / .designcraft: that page's objects as a group), page?, rect?: [x0,y0,x1,y1] (text: a new frame there), autoflow? (threads one frame per page column from the first frame on, adding pages until the text fits), removeStyles?, styleMap?: {imported name: document style}, styleConflicts?: useExisting|redefine|autoRename, link? (keep the file linked in the Links panel; default: the linkTextFiles preference)} — places an image into `frame` when given; otherwise any explicit x/y/spread/width creates a new frame; otherwise uses the selected empty or graphic frame, or creates a new frame; text files (.txt, .docx, .rtf, .md) and Excel workbooks (.xlsx, as a table) go into the insertion point, the selected frame or a new frame on `page`/`rect`
+{path?|base64?, name?, embed? (keep the file's bytes in the document; default: a graphic placed from a path links to its file, base64 bytes and the web always embed), frame?: id (place into), spread?, x?, y?, width?: finite number > 0 (null: absent), height? (video/audio), pdfPage?: n (1-based, Image Import Options), pdfCrop?: crop|art|trim|bleed|media|contentVisible|contentAll (the box the graphic shows; `width` is the whole page's), loadCursor? (with no frame to fill and no x/y, an image loads into the place cursor, as File › Place), append? (with loadCursor: queue the image after those already loaded instead of replacing them), layoutPage?: n (IDML / .designcraft: that page's objects as a group), page?, rect?: [x0,y0,x1,y1] (text: a new frame there), autoflow? (threads one frame per page column from the first frame on, adding pages until the text fits), removeStyles?, styleMap?: {imported name: document style}, styleConflicts?: useExisting|redefine|autoRename, link? (keep the file linked in the Links panel; default: the linkTextFiles preference)} — places an image into `frame` when given; otherwise any explicit x/y/spread/width creates a new frame; otherwise uses the selected empty or graphic frame, or creates a new frame; text files (.txt, .docx, .rtf, .md) and spreadsheets (.xlsx, .xls, .ods, as a table) go into the insertion point, the selected frame or a new frame on `page`/`rect`
 ```
 
 ### `file.presets`
@@ -1097,7 +1161,7 @@ How to read an entry:
 **Print…** · menu: File · shortcut: `Cmd+P`
 
 ```text
-{printer?, copies?: 1, collate?: true, duplex?: "default"|"off"|"longEdge"|"shortEdge", scaling?: "shrinkToFit"|"exact", grayscale?: false, sequence?: "all"|"odd"|"even" (1-based page positions; cannot be combined with `spreads`), reverseOrder?: false, driverOptions?: {ppdKey: value} (CUPS PPD options; refused on non-CUPS backends), pages?: "1-3,5", layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs}
+{printer?, copies?: 1, collate?: true, duplex?: "default"|"off"|"longEdge"|"shortEdge", scaling?: "shrinkToFit"|"exact", grayscale?: false (convert pages to Rec.709 gray and request monochrome), media?: a paper key from file.printerMedia for the selected CUPS queue, sequence?: "all"|"odd"|"even" (1-based page positions; cannot be combined with `spreads`), reverseOrder?: false, driverOptions?: {ppdKey: value} (CUPS PPD options; refused on non-CUPS backends), pages?: "1-3,5", layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing or grayscale conversion), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs, submissions: [{title, receipt}]}
 ```
 
 ### `file.printBooklet`
@@ -1105,7 +1169,15 @@ How to read an entry:
 **Print Booklet…** · menu: File
 
 ```text
-{path?, type?: saddleStitch|twoUpConsecutive, spaceBetween? (pt)} — printer spreads as PDF (pages imposed in booklet order) → {path, bytes, sheets} (no path: {base64, …})
+{path?, type?: saddleStitch|twoUpConsecutive, spaceBetween? (pt), paper?: preset name (layout.pageSize presets) or [w, h] (pt), orientation?: portrait|landscape, print?: bool (send it to a printer instead of returning or writing it; not with `path`), printer?, copies?, collate?, duplex?: "auto"|"default"|"off"|"longEdge"|"shortEdge" (auto, the default: two-sided, flipping on the short edge of a landscape sheet and the long edge of a portrait one), scaling?, grayscale?, driverOptions? (as file.print), dryRun?: bool (build and preview the print job, submit nothing)} — printer spreads as PDF (pages imposed in booklet order); with `paper`, each sheet is that size (orientation default: the spread's), spreads scaled down to fit and centred → {path, bytes, sheets} (no path: {base64, …}); with `print`: {printer, copies, sheets, bytes, command, warnings}
+```
+
+### `file.printerMedia`
+
+**Printer Paper Sizes**
+
+```text
+{printer} → {sizes: [{key, label}], default}
 ```
 
 ### `file.printerOptions`
@@ -1314,6 +1386,14 @@ How to read an entry:
 {} → [{family, style, characters, inStylesOnly (true when only paragraph, character or composite styles no text uses name it; characters 0), missing, styleMissing, source: bundled|installed|document|added (null when missing), matchStatus: exact|styleSubstitute|missing, resolvedFamily, resolvedStyle, replacementFamily, replacementStyle, fsType, restrictedLicence, bitmapOnly, noSubsetting, editable, previewPrint (the OS/2 fsType embedding bits of the face that sets the text and what they mean; null when missing or the face has no OS/2 table)}] (missing first)
 ```
 
+### `font.loadDocumentFonts`
+
+**Load Document Fonts**
+
+```text
+{files: [{path, base64}], index?} — the font files (.ttf, .otf, .ttc, .otc) of a folder handed over become the own fonts of document `index` (default: the active one; it stays active), in place of any it had: those in a `Document Fonts` folder among the files, else all of them. For a document opened by itself in a browser, which can't look beside it. Not an edit. When no font among them loads, an error naming why each was skipped, and the document keeps the fonts it had → {documentFonts: faces loaded, warnings: files skipped}
+```
+
 ### `font.reload`
 
 **Reload Fonts** · menu: Type
@@ -1413,7 +1493,7 @@ How to read an entry:
 **Create Frame**
 
 ```text
-{spread?: index | {kind: doc|parent, index} (a parent spread: index into `parents` of document.inspect), rect: [x0,y0,x1,y1] (spread coords), shape?: rectangle|ellipse|polygon, content?: graphic|text|unassigned, sides?: 6, starInset?: 0–100 (%), text?: string, caret?: bool, vertical?: bool (text: a new vertical story)}
+{spread?: index | {kind: doc|parent, index} (a parent spread: index into `parents` of document.inspect), rect: [x0,y0,x1,y1] (spread coords), shape?: rectangle|ellipse|polygon, content?: graphic|text|unassigned, sides?: 6, starInset?: 0–100 (%), text?: string, caret?: bool, vertical?: bool (text: a new vertical story)}. A graphic frame takes the default graphic frame style; a text frame takes the default text frame style, with its Text Frame General Options and paragraph style
 ```
 
 ### `frame.grid`
@@ -1856,6 +1936,14 @@ How to read an entry:
 {pages: [0-based page indices] | 1-based range string ("1-5, 8", "8-", "all"), parent: id|"A-Parent"|"A"|null (null or "[None]" clears)} → {applied: how many pages took the parent}
 ```
 
+### `layout.pages.copyFromDocument`
+
+**Copy Pages from Document**
+
+```text
+{document: index of the open document they come from (not this one), pages: [0-based page indices of that document] | 1-based range string, before?: 0-based page index (0: at the start), after?: 0-based page index (neither: at the end)} → {page: the first copy (0-based), pages: how many} — as `layout.pages.moveToDocument` brings them
+```
+
 ### `layout.pages.delete`
 
 **Delete Pages** · menu: Layout › Pages
@@ -1886,6 +1974,22 @@ How to read an entry:
 
 ```text
 {from, to} or {pages: [0-based page indices], before?: 0..=pageCount, after?: 0-based page index, to?: final start index}
+```
+
+### `layout.pages.moveToDocument`
+
+**Move Pages to Document…** · menu: Layout › Pages
+
+```text
+{pages: [0-based page indices] | 1-based range string ("1-3, 5", "all"), document: index of the open document they go to (not this one), before?: 0-based page index of that document (0: at the start), after?: 0-based page index of that document (neither: at the end), deleteAfterMoving?: bool (default true; false copies them)} → {document, page: the first of them there (0-based), pages: how many} — with their objects, and the styles, swatches, graphics, layers and parents those use that the other document lacks (one of the same name there is used as it is); an undo step in each document
+```
+
+### `layout.pages.splitSpread`
+
+**Split Spread into Single Pages** · menu: Layout › Pages
+
+```text
+{spread?: 0-based, page?: 1-based page (its spread, instead of `spread`)} → {spreads} — every page of the spread becomes a spread of its own, keeping its side, margins, objects and ruler guides; facing pages stay on, and the new spreads stop shuffling. PDF export of pages then has the bleed on all four sides
 ```
 
 ### `layout.pages.toSpread`
@@ -2099,7 +2203,7 @@ How to read an entry:
 **Links**
 
 ```text
-{} → [{asset, name, path, storage: linked|embedded (where a save keeps the bytes), status: ok|modified|missing|embedded|checking (a linked file still being hashed), refused?: why a missing link isn't followed (a path on another computer, a device), pixels, pdfCrop (placed PDFs: the box shown), uses: [{id, page, pageIndex (0-based, for ordering by page), ppi, layers?: [{name, visible}] when the placement overrides the file's layer visibility (Object Layer Options)}]}], then linked text files: [{story, name, path, status (also tooLarge: unchanged size, too big to check), edited (the story was changed in the layout), uses: [{id, page, pageIndex}]}]
+{} → [{asset, name, path, storage: linked|embedded (where a save keeps the bytes), status: ok|modified|missing|embedded|checking (a linked file still being hashed), refused?: why a missing link isn't followed (a path on another computer, a device), pixels, pdfCrop (placed PDFs: the box shown), pdfPage (placed PDFs: the page shown, 1-based), uses: [{id, page, pageIndex (0-based, for ordering by page), ppi, layers?: [{name, visible}] when the placement overrides the file's layer visibility (Object Layer Options)}]}], then linked text files: [{story, name, path, status (also tooLarge: unchanged size, too big to check), edited (the story was changed in the layout), uses: [{id, page, pageIndex}]}]
 ```
 
 ### `links.progress`
@@ -2131,7 +2235,7 @@ How to read an entry:
 **Relink to Folder…** · menu: Window › Links
 
 ```text
-{dir?: folder to look in (default: each link's own folder), extension?: e.g. "tif" (Relink File Extension), assets?: [ids], missingOnly?: bool (default true with `dir`)} → {relinked, notFound: [names]}; like links.relink, layer options of graphics relinked to a flat raster are cleared, and the whole relink fails when a placement can't be reached
+{dir?: folder to look in (default: each link's own folder), extension?: e.g. "tif" (Relink File Extension), assets?: [ids], missingOnly?: bool (default true with `dir`)} → {relinked, notFound: [names], failed: [{name, error}: found files that couldn't be loaded, their graphics left as they were]}; like links.relink, layer options of graphics relinked to a flat raster are cleared, and the whole relink fails when a placement can't be reached
 ```
 
 ### `links.unembed`
@@ -2455,7 +2559,7 @@ How to read an entry:
 **Distribute** · menu: Window › Object & Layout › Align
 
 ```text
-{axis: horizontal|vertical, by?: centers|spacing, spacing?: points, ids?}
+{axis: horizontal|vertical, by?: centers|spacing, edge?: top|vcenter|bottom|left|hcenter|right (Distribute Objects: that line of each object; `axis` follows from it), spacing?: points (with edge, the lines this far apart; without edge, the gaps between objects), to?: selection|keyObject|margins|page|spread (default: keyObject while a key object is set), ids?} → without spacing, evenly between the outermost objects, which stay put (the key object moves like any other), or across the margins, page or spread (two objects are enough then); with spacing, from the key object (to: keyObject), which stays put, else from the first object (margins, page and spread then play no part). Locked objects count but stay put; an error when one would have to move to the margins, page or spread, or around the key object
 ```
 
 ### `object.dropShadow`
@@ -2615,7 +2719,7 @@ How to read an entry:
 **Apply Attributes (Eyedropper)**
 
 ```text
-{from: id, ids?} — copy fill, stroke, corners, opacity, effects, wrap
+{from: id, ids?, target?: fill|stroke} — copy fill, stroke, corners, opacity, effects, wrap; with text selected, no ids or id and no objects selected, the text takes from's fill colour (its stroke colour with target stroke)
 ```
 
 ### `object.opacity`
@@ -2648,6 +2752,22 @@ How to read an entry:
 
 ```text
 {id?} → [{name, visible, default}] — the layers of the selected placed PDF
+```
+
+### `object.pdfPage`
+
+**Placed PDF Page…** · menu: Object
+
+```text
+{ids?, page: n (1-based), crop?: crop|art|trim|bleed|media|contentVisible|contentAll (default: keep the current one)} — show another page (or artboard) of the selected placed PDFs, in place of the one shown
+```
+
+### `object.pdfPageInfo`
+
+**Placed PDF Page**
+
+```text
+{id?} → {id, page (1-based), pages, crop, artboards (the file is an .ai)} — the page shown by the placed PDF
 ```
 
 ### `object.primaryTextFrame`
@@ -2767,7 +2887,15 @@ How to read an entry:
 **Text Wrap** · menu: Window · shortcut: `Cmd+Alt+W`
 
 ```text
-{mode?: none|boundingBox|contour|jumpObject|jumpToNextColumn (boundingBox when absent, unless side, contour, insideEdges or threshold is given; null or those: each object's own, unchanged), offset?: number|[t,l,b,r] (a null side keeps each object's own), invert?: bool, side?: bothSides|leftSide|rightSide|towardsSpine|awayFromSpine|largestArea, contour?: boundingBox|graphicFrame|sameAsClipping|alphaChannel, insideEdges?: bool (alphaChannel: text may enter transparent holes), content?: bool (the placed graphic instead of its frame; default: whether the selection is the frame's content), threshold?: 0..254 (alphaChannel: pixels more opaque count; default 25), ids?}; offset or contour drops an imported custom wrap boundary
+{mode?: none|boundingBox|contour|jumpObject|jumpToNextColumn (boundingBox when absent, unless side, contour, contourPath, insideEdges or threshold is given; null or those: each object's own, unchanged), offset?: number|[t,l,b,r] (a null side keeps each object's own), invert?: bool, side?: bothSides|leftSide|rightSide|towardsSpine|awayFromSpine|largestArea, contour?: boundingBox|graphicFrame|sameAsClipping|alphaChannel|detectEdges|photoshopPath (Image Path: a path saved in a PSD, JPEG or TIFF image), contourPath?: string (photoshopPath: the saved path's name; empty: the image's clipping path, else its first path), insideEdges?: bool (alphaChannel, detectEdges: text may enter transparent or light holes), content?: bool (the placed graphic instead of its frame; default: whether the selection is the frame's content), threshold?: 0..254 (alphaChannel: pixels more opaque count; detectEdges: pixels darker than 255 − threshold over white count; default 25), ids?}; offset or contour drops a custom wrap boundary (imported, or a user-modified path), and so does contourPath on an Image Path wrap (other wraps keep their boundary and path name); another mode drops a user-modified path; returns {changed, warnings}: warnings say why an Image Path contour follows the frame: the linked image isn't loaded, its paths can't be read, it has no saved paths or none of that name, or the path has no closed shape or is too complex to follow
+```
+
+### `object.textWrapPath`
+
+**Text Wrap Outline**
+
+```text
+{id, content?: bool (prefer the placed graphic's wrap; default the frame's, or the graphic's when only it wraps), path?: [{anchors: [{p, in?, out?}], closed?: bool}] (spread coords) | null} — without path, reports the outline the wrap follows → {custom: bool (a user-modified path), mode, subpaths: [{closed, anchors: [{p, in, out}]}]} (spread coords; anchor indices as the anchor commands with `wrap: true` take them); a path sets it as the wrap's user-modified outline; null drops it, so the wrap follows its contour type again
 ```
 
 ### `object.transparencyGroup`
@@ -2819,7 +2947,7 @@ How to read an entry:
 **Add Anchor Point**
 
 ```text
-{id, at: [x,y] (spread coords; the nearest point on the path), tolerance?: pt (default 4)} → {subpath, anchor}
+{id, at: [x,y] (spread coords; the nearest point on the path), tolerance?: pt (default 4), wrap?: bool (on the object's text wrap outline instead), content?: bool (with wrap: prefer the placed graphic's wrap)} → {subpath, anchor}
 ```
 
 ### `path.appendAnchor`
@@ -2867,7 +2995,7 @@ How to read an entry:
 **Delete Anchor Point**
 
 ```text
-{id, subpath, anchor} — removes the point (and the object when no path is left)
+{id, subpath, anchor, wrap?: bool (a point of the object's text wrap outline instead), content?: bool (with wrap: prefer the placed graphic's wrap)} — removes the point (and the object when no path is left; a wrap outline with no point left turns the wrap off)
 ```
 
 ### `path.deletePoints`
@@ -2875,7 +3003,7 @@ How to read an entry:
 **Delete Points**
 
 ```text
-{points?: [[id, subpath, index]]} — the Direct Selection tool's selected points by default, in one undo step (Properties › Quick Actions › Delete Point(s)); a subpath left with one point goes, and an object with none is removed → {deleted, removed: [id]}
+{points?: [[id, subpath, index]], wrap?: bool (points of the objects' text wrap outlines), content?: bool (with wrap: prefer the placed graphic's wrap; default: whether the selection is the frame's content)} — the Direct Selection tool's selected points by default (its selected wrap outline points when no path point is selected), in one undo step (Properties › Quick Actions › Delete Point(s)); a subpath left with one point goes, and an object with none is removed → {deleted, removed: [id]}
 ```
 
 ### `path.erase`
@@ -2899,7 +3027,7 @@ How to read an entry:
 **Move Anchors**
 
 ```text
-{id, anchors: [[subpath, index]], dx, dy, handle?: in|out} | {points: [[id, subpath, index, dx?, dy?]], dx?, dy?} (anchors of several paths, as Direct Selection drags them: one step; a point's own dx, dy win over the shared ones) — spread space
+{id, anchors: [[subpath, index]], dx, dy, handle?: in|out, wrap?: bool, content?: bool} | {points: [[id, subpath, index, dx?, dy?]], dx?, dy?, wrap?: bool, content?: bool} (anchors of several paths, as Direct Selection drags them: one step; a point's own dx, dy win over the shared ones) — spread space; with wrap, the anchors of the objects' text wrap outlines (as object.textWrapPath lists them), which the first edit makes a user-modified path; content prefers a placed graphic's wrap
 ```
 
 ### `path.reverse`
@@ -2949,7 +3077,7 @@ How to read an entry:
 **Place Contact Sheet** · menu: File
 
 ```text
-{columns?: 3, rows?: 4, gutter?: 6, margin?: 36} — place all loaded images on new pages
+{columns?: 3, rows?: 4, gutter?: 6, columnGutter?, rowGutter?, margin?: 36} — place all loaded images on new pages
 ```
 
 ### `place.cycle`
@@ -2973,7 +3101,7 @@ How to read an entry:
 **Place Image Grid**
 
 ```text
-{spread?, rect: [x0,y0,x1,y1], columns?: 1, rows?: 1, gutter?: 6} — place queued images in row order
+{spread?, rect: [x0,y0,x1,y1], columns?: 1, rows?: 1, gutter?: 6, columnGutter?, rowGutter?} — place queued images in row order
 ```
 
 ### `place.load`
@@ -3111,7 +3239,7 @@ How to read an entry:
 **Select**
 
 ```text
-{ids: [id], add?: bool, content?: bool, anchors?: [[id, subpath, index]] (Direct Selection: the selected anchor points; their paths are selected too)}
+{ids: [id], add?: bool, content?: bool, anchors?: [[id, subpath, index]] (Direct Selection: the selected anchor points; their paths are selected too), wrapAnchors?: [[id, subpath, index]] (Direct Selection: the selected points of the objects' text wrap outlines, as object.textWrapPath lists them; the objects are selected too)}
 ```
 
 ### `selection.toggle`
@@ -3150,12 +3278,20 @@ How to read an entry:
 {word}
 ```
 
+### `spelling.at`
+
+**Spelling at Caret**
+
+```text
+{story, at} → {language, tag, checked, issue}: the language of the word at byte offset `at` (else of the character at `at`, else before it), whether it has a dictionary, and the misspelling around `at` with its suggestions, or null; null for generated text
+```
+
 ### `spelling.change`
 
 **Change**
 
 ```text
-{story, start, end, to}
+{story, start, end, to, word?} — `word`: the text expected at start..end; refused when it differs
 ```
 
 ### `spelling.check`
@@ -3163,7 +3299,15 @@ How to read an entry:
 **Check Spelling…** · menu: Edit › Spelling · shortcut: `Cmd+I`
 
 ```text
-{story?, suggestions?: true} → [{story, start, end, word, suggestions}]
+{story?, suggestions?: true} → [{story, start, end, word, suggestions, kind, message, language, tag}]: `language` is the proofing language's code (`en`, `fr`: no dialect); `tag` is the run's BCP-47 tag, as `spelling.at` and `spelling.status` give it (null for English with no tag)
+```
+
+### `spelling.ignoreWord`
+
+**Ignore All**
+
+```text
+{word} — ignore the word everywhere until the app closes (not saved in the document)
 ```
 
 ### `spelling.setWords`
@@ -3172,6 +3316,14 @@ How to read an entry:
 
 ```text
 {words: [word]} — replace the document's user dictionary
+```
+
+### `spelling.status`
+
+**Spelling Dictionaries**
+
+```text
+{} → {languages: [{language, tag, checked}]} for the languages the document's text uses; text in an unchecked language has no marks, which doesn't mean it is correct
 ```
 
 ### `spelling.words`
@@ -3271,7 +3423,7 @@ How to read an entry:
 **Story Column Direction** · menu: Type › Story Column Direction
 
 ```text
-{story?, frame?: a text frame of the story, direction: leftToRight|rightToLeft} — column progression, independent of paragraph direction
+{story?, frame?: a text frame of the story (default: the stories of the selection), direction: leftToRight|rightToLeft} — column progression, independent of paragraph direction
 ```
 
 ### `story.setText`
@@ -3350,12 +3502,28 @@ How to read an entry:
 {name, fromSelection?: bool (the target cell's look), fill?, tint?, insets?: n|[t,l,b,r], vj?: top|center|bottom|justify, firstBaseline?: ascent|capHeight|leading|xHeight|fixed|emboxHeight, firstBaselineMin?: pt, stroke?: {weight?, color?, tint?, type?, gapColor?, gapTint?} (all four edges; values as table.setCell's stroke), paragraphStyle?, basedOn?: cell style name, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} → {name}
 ```
 
+### `style.cell.delete`
+
+**Delete Cell Style**
+
+```text
+{name, replaceWith?: cell style (default [None], which keeps the cells' look)} — its cells, the table styles naming it and the styles based on it take the replacement
+```
+
+### `style.cell.duplicate`
+
+**Duplicate Cell Style**
+
+```text
+{name, to?: name of the copy (default "<name> copy"; made unique)} → {name}
+```
+
 ### `style.cell.edit`
 
 **Cell Style Options…**
 
 ```text
-{name, …same as style.cell.create} — cells using the style follow
+{name, rename?: new name (every use follows), basedOn?: a cell style that doesn't descend from this one, fill?, tint?, insets?: n|[t,l,b,r], vj?: top|center|bottom|justify, firstBaseline?, firstBaselineMin?, stroke?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, paragraphStyle?} → {name} — cells using the style follow (a rename alone leaves their overrides)
 ```
 
 ### `style.character.apply`
@@ -3363,7 +3531,7 @@ How to read an entry:
 **Apply Character Style**
 
 ```text
-{name, clearOverrides?: bool}
+{name, clearOverrides?: bool} — with a text selection or frames, applies the style; with only a caret, no edit is made: the style is kept for the next typed text
 ```
 
 ### `style.character.create`
@@ -3371,7 +3539,7 @@ How to read an entry:
 **New Character Style…**
 
 ```text
-{name, basedOn?: style | "[None]", chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}, fromSelection?: bool (default false)} — if true, capture the first selected character's style/local overrides (caret: typing format), then overlay chars (null unsets); only explicit fill names are validated; paragraph formatting stays inherited; no text target: chars only → {name} (made unique)
+{name, basedOn?: style | "[None]", chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}, fromSelection?: bool (default false), shortcut?: chord text such as "Cmd+Alt+1" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another paragraph or character style holds, Cmd and Ctrl counting as one; "" clears)} — if true, capture the first selected character's style/local overrides (caret: typing format), then overlay chars (null unsets); only explicit fill names are validated; paragraph formatting stays inherited; no text target: chars only → {name} (made unique)
 ```
 
 ### `style.character.delete`
@@ -3387,7 +3555,7 @@ How to read an entry:
 **Character Style Options…**
 
 ```text
-{name, rename?, basedOn?: style | "[None]" | null, chars?: {character attribute (as type.char names them: fontFamily, fontStyle, size, …): value | null (no longer set)}} — renaming updates every use
+{name, rename?, basedOn?: style | "[None]" | null, chars?: {character attribute (as type.char names them: fontFamily, fontStyle, size, …): value | null (no longer set)}, shortcut?: chord text such as "Cmd+Alt+1" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another paragraph or character style holds, Cmd and Ctrl counting as one; "" clears)} — renaming updates every use
 ```
 
 ### `style.character.redefine`
@@ -3435,7 +3603,7 @@ How to read an entry:
 **List Styles**
 
 ```text
-{} → paragraph and character style names
+{} → {paragraph, character, object, cell, table: style names; shortcuts: {paragraph, character: {style name: chord}}}
 ```
 
 ### `style.load`
@@ -3443,7 +3611,7 @@ How to read an entry:
 **Load Styles…**
 
 ```text
-{path | base64, name?: the file's name (`.idml` reads IDML), paragraph?: [name], character?: [name], conflicts?: redefine|useExisting|autoRename} — paragraph and character styles of another document (.designcraft or .idml): all of a kind, or the named ones (`[]`: none). The styles, swatches and lists they name come along where this document has none. A style this document defines differently under the same name takes the loaded definition (redefine, the default), stays as it is (useExisting), or the loaded one gets a new name (autoRename) → {paragraph: {added, replaced, renamed: {name: new name}}, character: {…}, swatches: [name], warnings?: [what the import of an .idml file could not keep of the paragraph styles loaded, such as a bullet glyph of a font that is not available]}
+{path | base64, name?: the file's name (`.idml` reads IDML), paragraph?: [name], character?: [name], conflicts?: redefine|useExisting|autoRename} — paragraph and character styles of another document (.designcraft or .idml): all of a kind, or the named ones (`[]`: none). The styles, swatches and lists they name come along where this document has none. A style this document defines differently under the same name takes the loaded definition (redefine, the default), stays as it is (useExisting), or the loaded one gets a new name (autoRename) → {paragraph: {added, replaced, renamed: {name: new name}}, character: {…}, swatches: [name], warnings?: [what the import of an .idml file could not keep of the paragraph styles loaded, such as a bullet glyph of a font that is not available], shortcutsDropped?: [a loaded style's shortcut that was not kept, with the reason: another style holds the chord, or it is not one a style may hold]} — a shortcut isn't part of a style's definition: a style that differs only by it is the same, and a replaced style whose loaded copy has no shortcut keeps its own
 ```
 
 ### `style.load.list`
@@ -3451,7 +3619,7 @@ How to read an entry:
 **List Styles in File**
 
 ```text
-{path | base64, name?} → {paragraph: [{name, conflict}], character: [{name, conflict}]} — the styles `style.load` would bring; `conflict`: this document defines a style of that name differently
+{path | base64, name?} → {paragraph: [{name, conflict}], character: [{name, conflict}]} — the styles `style.load` would bring; `conflict`: this document defines a style of that name differently (shortcuts aside)
 ```
 
 ### `style.object.apply`
@@ -3478,6 +3646,22 @@ How to read an entry:
 {name, fromSelection?: true (fill, stroke, corners, effects and text frame options of the first selected item), fill?: swatch | {swatch?, tint?}, stroke?: {swatch?, weight?, tint?, type?, …} (swatches must exist; tint and gapTint 0–1; unknown fill, stroke and stroke type keys are refused), corners?: {shape?, size?} | {corners: [{shape, size}] ×4}, paragraphStyle?: a paragraph style (null: none; the text of a frame the style is applied to takes it), applyNextStyle?: bool (each paragraph after the first takes the Next Style of the one before), textFrame?: {columns? (1–40), columnsKind?, gutter?, columnWidth?, balanceColumns?, inset?: [top, left, bottom, right] | one number for all four, verticalJustification?: top|center|bottom|justify, vjParagraphSpacingLimit?, ignoreWrap?} | null (Text Frame General Options, named as `document.inspect` names text frame options; lengths 0–15552 pt; other keys are refused; a frame keeps its baseline, auto-size and column rule settings; null: the style sets none), effects?: {dropShadow?, feather?, innerShadow?, outerGlow?, innerGlow?, bevel?, satin?, gradientFeather?, directionalFeather?}, dropShadow?: {on?, color?, opacity? (0–1), angle?, globalLight?, distance?, size?, spread?}, feather?: width, innerShadow?, outerGlow?, innerGlow?, bevel?, satin?, gradientFeather?, directionalFeather?} → {name} (made unique)
 ```
 
+### `style.object.delete`
+
+**Delete Object Style…**
+
+```text
+{name, replaceWith?: an object style (default [None]: items keep their look and have no style; otherwise they take the style's settings)} — built-in styles (names in [brackets]) can't be deleted; styles based on it take its own base style; a default frame style naming it falls back to the replacement (or the built-in default for [None]) → {name, replacedWith, restyled}
+```
+
+### `style.object.duplicate`
+
+**Duplicate Object Style**
+
+```text
+{name, to?: the copy's name (default "<name> copy", made unique; not a [built-in] name)} — [None] can't be duplicated → {name}
+```
+
 ### `style.object.edit`
 
 **Object Style Options…**
@@ -3499,7 +3683,7 @@ How to read an entry:
 **New Paragraph Style…**
 
 ```text
-{name, basedOn?, nextStyle?, para?: {paragraph attributes, as type.para names them: align, leftIndent, firstLineIndent, spaceBefore, spaceAfter, ignoreOpticalMargin, …; startAt?: null = continue numbering; grepStyles?: [{style, pattern}]: a pattern that can't compile is an error}, chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}, fromSelection?: bool}
+{name, basedOn?, nextStyle?, para?: {paragraph attributes, as type.para names them: align, leftIndent, firstLineIndent, spaceBefore, spaceAfter, ignoreOpticalMargin, …; startAt?: null = continue numbering; grepStyles?: [{style, pattern}]: a pattern that can't compile is an error}, chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}, fromSelection?: bool, shortcut?: chord text such as "Cmd+Alt+1" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another paragraph or character style holds, Cmd and Ctrl counting as one; "" clears)}
 ```
 
 ### `style.paragraph.delete`
@@ -3515,7 +3699,7 @@ How to read an entry:
 **Paragraph Style Options…**
 
 ```text
-{name, rename?, basedOn?, nextStyle?: style | null ([Same style]), resetToBase?: bool (Reset To Base: the style sets nothing of its own; `para`/`chars` then apply over its Based On), para?: {paragraph attributes, as type.para names them: align, leftIndent, spaceBefore, ignoreOpticalMargin, …; ruleAbove?/ruleBelow?: only the named rule fields change; startAt?: null = continue numbering; kinsoku?: set | null (default rules); a grepStyles pattern that can't compile is an error}, chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}}
+{name, rename?, basedOn?, nextStyle?: style | null ([Same style]), resetToBase?: bool (Reset To Base: the style sets nothing of its own; `para`/`chars` then apply over its Based On), para?: {paragraph attributes, as type.para names them: align, leftIndent, spaceBefore, ignoreOpticalMargin, …; ruleAbove?/ruleBelow?: only the named rule fields change; startAt?: null = continue numbering; kinsoku?: set | null (default rules); a grepStyles pattern that can't compile is an error}, chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}, shortcut?: chord text such as "Cmd+Alt+1" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another paragraph or character style holds, Cmd and Ctrl counting as one; "" clears)}
 ```
 
 ### `style.paragraph.redefine`
@@ -3542,12 +3726,28 @@ How to read an entry:
 {name, basedOn?: table style name, header?, body?, footer?, leftColumn?, rightColumn?: cell style names, border?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, altRows?: {first, firstColor, next, nextColor}, spaceBefore?, spaceAfter?} → {name}
 ```
 
+### `style.table.delete`
+
+**Delete Table Style**
+
+```text
+{name, replaceWith?: table style (default [Basic Table], which keeps the tables' look)} — its tables and the styles based on it take the replacement
+```
+
+### `style.table.duplicate`
+
+**Duplicate Table Style**
+
+```text
+{name, to?: name of the copy (default "<name> copy"; made unique)} → {name}
+```
+
 ### `style.table.edit`
 
 **Table Style Options…**
 
 ```text
-{name, …same as style.table.create} — tables using the style follow
+{name, rename?: new name (every use follows), basedOn?: a table style that doesn't descend from this one, header?, body?, footer?, leftColumn?, rightColumn?: cell style names, headerSameAsBody?, footerSameAsBody?, leftColumnSameAsBody?, rightColumnSameAsBody?: bool (the region takes the body's cell style), border?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, altRows?: {first, firstColor, next, nextColor}, spaceBefore?, spaceAfter?} → {name} — tables using the style follow (a rename alone leaves their overrides)
 ```
 
 ## swatch
@@ -3783,7 +3983,7 @@ How to read an entry:
 **Create Table**
 
 ```text
-{rows?: body rows (4, at most 500), cols? | columns? (4, at most 200), headerRows? (0), footerRows? (0, each at most 100), tableStyle?: name, width?} — at the text insertion point, styled in the same step
+{rows?: body rows (4, at most 500), cols? | columns? (4, at most 200), headerRows? (0), footerRows? (0, each at most 100), tableStyle?: name, width?, direction?: leftToRight|rightToLeft (default: the direction of the paragraph at the insertion point)} — at the text insertion point, styled in the same step
 ```
 
 ### `table.insertColumn`
@@ -4147,7 +4347,7 @@ How to read an entry:
 **Table of Contents Entries**
 
 ```text
-{entries | styles} → [{level, text, page}] without changing the document
+{entries | styles, scope?: "currentDocument"|"entireBook"} → [{level, text, page, document?}] without changing the document
 ```
 
 ### `toc.generate`
@@ -4155,7 +4355,39 @@ How to read an entry:
 **Table of Contents…** · menu: Layout
 
 ```text
-{entries: [{style, level?: 1 (1-9), entryStyle?: paragraph style of its entries (default "TOC Level n"), pageNumber?: "after"|"before"|"none", separator?: text between entry and number (default a tab), pageNumberStyle?: character style of the page number, separatorStyle?: character style of the separator, sort?: bool (Sort Entries in Alphabetical Order: among their siblings, each with the entries under it)}] | styles: [names] (levels 1, 2, …), title?: "Contents", titleStyle?: paragraph style of the title (default "TOC Title"), pageNumbers?: true, createBookmarks?: bool (generate PDF bookmarks; keeps the existing setting when omitted, which is off for a new table), replace?: true (regenerate the existing table of contents in place; false makes a new frame), page?: 1-based page for a new frame (its margins), rect?: [x0,y0,x1,y1] (spread coords)} → {story, entries}
+{style?: saved TOC style to start from (the other params override its settings; `entries`/`styles` may then be left out), entries: [{style, level?: 1 (1-9), entryStyle?: paragraph style of its entries (default "TOC Level n"), pageNumber?: "after"|"before"|"none", separator?: text between entry and number (default a tab), pageNumberStyle?: character style of the page number, separatorStyle?: character style of the separator, sort?: bool (Sort Entries in Alphabetical Order: among their siblings, each with the entries under it)}] | styles: [names] (levels 1, 2, …), title?: "Contents", titleStyle?: paragraph style of the title (default "TOC Title"), pageNumbers?: true, scope?: "currentDocument"|"entireBook" (Book order; bounded stabilization for Generate/Update; one Entire Book table per book), createBookmarks?: bool (generate PDF bookmarks, Current Document only: Entire Book destinations span documents; keeps the setting of the style, else of the table it regenerates, when omitted, which is off for a new table), allowOutside?: bool (Entire Book: may rewrite chapters outside the book's folder, see book.outsideFolder), replace?: true (regenerate in place the table of contents of the same scope made from the same TOC style, or without `style` from no style: the one the selection is in, else the first; false, or no such table, makes a new frame), page?: 1-based page for a new frame (its margins; a new Entire Book table with no `rect` takes that page's empty primary text frame instead), rect?: [x0,y0,x1,y1] (spread coords)} → {story, entries}; an Entire Book table also returns tocs: [{story, entries}], passes, fresh, pendingSave (the TOC document must be saved) and history
+```
+
+### `toc.sourceStyles`
+
+**Table of Contents Source Styles**
+
+```text
+{scope?: "currentDocument"|"entireBook"} → {styles, bookAvailable, bookError?} the paragraph styles a table of contents can list: those of this document, with bookAvailable and bookError saying whether it is a chapter of the open book; with scope entireBook, those of every chapter in the book instead, or an error (no result) when the document is not a chapter of the open book or a chapter can't be read
+```
+
+### `toc.style.delete`
+
+**Delete TOC Style**
+
+```text
+{name} — delete a saved TOC style; tables of contents made from it keep their settings and no longer name a style → {name, styles: count}
+```
+
+### `toc.style.save`
+
+**Save TOC Style**
+
+```text
+{name: 1-256 characters (replaces a saved style of that name), entries | styles, title?: "Contents", titleStyle?, pageNumbers?: true, scope?: "currentDocument"|"entireBook", createBookmarks?: false (Current Document only)} — the settings `toc.generate` takes, saved as a TOC style → {name, styles: count}
+```
+
+### `toc.styles`
+
+**TOC Styles**
+
+```text
+{} → [{name, title, titleStyle?, entries, pageNumbers, createBookmarks?, scope?, idmlIncludeBookDocuments?}] the saved TOC styles
 ```
 
 ### `toc.update`
@@ -4163,7 +4395,7 @@ How to read an entry:
 **Update Table of Contents** · menu: Layout
 
 ```text
-{} — regenerate the existing table of contents
+{allowOutside?: bool (Entire Book: may rewrite chapters outside the book's folder, see book.outsideFolder)} — regenerate the table of contents the selection is in, else every table of contents (an Entire Book one through bounded Book stabilization, which also returns passes, fresh, pendingSave and history) → {story, entries (of the first), tocs: [{story, entries}]}
 ```
 
 ## tool
@@ -4271,7 +4503,7 @@ How to read an entry:
 **Shear** · menu: Object › Transform
 
 ```text
-{angle (degrees), ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), ids?}
+{angle (degrees), axis?: horizontal|vertical (default horizontal: points slide sideways), ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), origin?: [x, y] (spread coords: the point that stays, overriding ref; the Free Transform tool passes the middle of the edge across from the dragged handle, or the selection's centre with Alt held), own?: bool (the axis and origin are in each object's own space, for a turned object; without origin, ref is a point of each object's own box), ids?}
 ```
 
 ## type
@@ -4465,7 +4697,7 @@ How to read an entry:
 **Paragraph Formatting**
 
 ```text
-{attrs: {align?, leftIndent?, rightIndent?, spaceBefore?, spaceAfter?, sameParaStyleSpacing? (pt, each 0..15552), firstLineIndent?, lastLineIndent? (pt, each -15552..15552), wordSpaceMin?/wordSpaceDesired?/wordSpaceMax? (0..10, 1 = 100%), letterSpaceMin?/…Desired?/…Max? (-1..5), glyphScaleMin?/…Desired?/…Max? (0.5..2) (each row Minimum ≤ Desired ≤ Maximum), autoLeading? (0..5 of the type size), singleWordJustify?: left|center|right|fullyJustified, dropCapLines?, dropCapChars?, dropCapStyle?, dropCapAlignLeft?, dropCapScaleDescenders?, hyphenate?: bool (default true), composer?, opticalMargin?: bool (hang at each character's own size; a story with story.options opticalMargin overrides it), ignoreOpticalMargin?: bool (no hang in the paragraph), tabs?, ruleAbove?/ruleBelow?: {on?, weight?, color?, tint?, columnWidth?, offset?, leftIndent?, rightIndent?} (only the named rule fields change), …}}
+{mirrorAlign?: bool (with a direction in attrs that differs from a paragraph's own and no align, the paragraph's alignment mirrors too: left and right swap, and left-justified and right-justified swap), attrs: {align?, leftIndent?, rightIndent?, spaceBefore?, spaceAfter?, sameParaStyleSpacing? (pt, each 0..15552), firstLineIndent?, lastLineIndent? (pt, each -15552..15552), wordSpaceMin?/wordSpaceDesired?/wordSpaceMax? (0..10, 1 = 100%), letterSpaceMin?/…Desired?/…Max? (-1..5), glyphScaleMin?/…Desired?/…Max? (0.5..2) (each row Minimum ≤ Desired ≤ Maximum), autoLeading? (0..5 of the type size), singleWordJustify?: left|center|right|fullyJustified, dropCapLines?, dropCapChars?, dropCapStyle?, dropCapAlignLeft?, dropCapScaleDescenders?, hyphenate?: bool (default true), composer?, opticalMargin?: bool (hang at each character's own size; a story with story.options opticalMargin overrides it), ignoreOpticalMargin?: bool (no hang in the paragraph), tabs?, ruleAbove?/ruleBelow?: {on?, weight?, color?, tint?, columnWidth?, offset?, leftIndent?, rightIndent?} (only the named rule fields change), …}}
 ```
 
 ### `type.pathOptions`
@@ -4513,7 +4745,7 @@ How to read an entry:
 **Selection Attributes**
 
 ```text
-{mixed?: bool} → resolved character/paragraph attributes at the text selection; `ownChars`: what the text has of its own over its paragraph (its character style's attributes and its overrides, what a character style made from the selection sets); with mixed, paraMixed lists the paragraph attributes that differ across the selected paragraphs; the selection's start as `selectedText` (one line, up to 60 characters); `storyOptions` {opticalMargin, opticalMarginSize} of the stories story.options would change (null where they differ)
+{mixed?: bool} → resolved character/paragraph attributes at the text selection; `ownChars`: what the text has of its own over its paragraph (its character style's attributes and its overrides, what a character style made from the selection sets); with mixed, paraMixed lists the paragraph attributes that differ across the selected paragraphs; the selection's start as `selectedText` (one line, up to 60 characters); `rightToLeftText`: whether the paragraph at the selection's start (in any selected frame) holds right-to-left (Arabic, Hebrew, …) letters; `storyOptions` {opticalMargin, opticalMarginSize, direction, vertical} of the selected stories (null where they differ)
 ```
 
 ### `type.shatai`

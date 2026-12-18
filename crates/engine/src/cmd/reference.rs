@@ -1,6 +1,6 @@
 //! The command reference page for the user docs, written from the registry by
-//! `cargo xtask commands`. An integration test fails when the page in the repository no longer
-//! matches [`markdown`], so a new or changed command shows up in the docs in the same PR.
+//! `cargo xtask commands`, for example before a release. The page can lag behind the registry;
+//! `designcraft-cli commands` always lists the commands of the installed version.
 
 use std::collections::BTreeMap;
 

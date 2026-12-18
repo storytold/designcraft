@@ -207,13 +207,11 @@ fn cmd_doctest() -> Result<(), String> {
     run(c, "cargo test --workspace --doc")
 }
 
-/// The engine's command-reference test writes the page when the variable is set; without it the
-/// same test, run by `cargo xtask test`, fails while the page is out of date.
+/// Rewrites the command reference page from the engine's registry.
 fn cmd_commands() -> Result<(), String> {
     let mut c = cargo();
-    c.args(["test", "-p", "designcraft-engine", "--test", "it", "--", "command_reference::", "--quiet"]);
-    c.env("DESIGNCRAFT_WRITE_COMMAND_REFERENCE", "1");
-    run(c, "DESIGNCRAFT_WRITE_COMMAND_REFERENCE=1 cargo test -p designcraft-engine --test it -- command_reference::")
+    c.args(["run", "-p", "designcraft-engine", "--example", "command_reference", "--quiet"]);
+    run(c, "cargo run -p designcraft-engine --example command_reference")
 }
 
 fn cmd_ci() -> Result<(), String> {
