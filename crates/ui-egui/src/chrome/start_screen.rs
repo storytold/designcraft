@@ -213,7 +213,6 @@ mod framework {
                 },
             );
         }
-        Text::new(crate::i18n::tr(lang, "Recent files on this device")).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
         choice
     }
 
@@ -271,11 +270,14 @@ mod framework {
                         }
                     });
                 });
+                let provider_shown = app.file_providers.recent_group(&lang).is_some();
                 if let Some(choice) = provider_recents(&app.file_providers, &lang, ui) {
                     asks.push(Ask::Run("file.openProviderResource", json!({"connectionId": choice.connection_id, "resourceId": choice.resource_id})));
                 }
                 if !rows.is_empty() {
-                    Text::new(tr("Recent files")).role(TypeRole::BodyStrong).sizing(Sizing::FillWidth).show(ui);
+                    // Under a provider's group the device list needs a name of its own.
+                    let heading = if provider_shown { "Recent files on this device" } else { "Recent files" };
+                    Text::new(tr(heading)).role(TypeRole::BodyStrong).sizing(Sizing::FillWidth).show(ui);
                     TileRow::new().id_salt("start_recent").show(ui, |ui, _| {
                         for (i, path) in &rows {
                             let stat = recent_file_stat(&ctx, path);
@@ -492,8 +494,8 @@ mod tests {
         h.run_steps(3);
         let first = h.get_by_label("Project 00.designcraft").rect();
         let presets = h.get_by_label("Document presets").rect();
-        let device = h.get_by_label("Recent files on this device").rect();
-        assert!(presets.bottom() < 360.0 && device.top() < presets.top());
+        assert!(presets.bottom() < 360.0);
+        assert!(h.query_by_label("Recent files on this device").is_none(), "provider_recents leaves the device heading to its caller");
         h.event(egui::Event::PointerMoved(first.center()));
         h.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
@@ -504,7 +506,7 @@ mod tests {
         });
         h.run_steps(20);
         let last = h.get_by_label("Project 99.designcraft");
-        assert!(last.rect().bottom() < device.top());
+        assert!(last.rect().bottom() < presets.top());
         last.click();
         h.run_steps(2);
         let choice = h.state().as_ref().unwrap();

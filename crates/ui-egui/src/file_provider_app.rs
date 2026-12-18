@@ -10,6 +10,8 @@ pub(crate) mod drafts;
 
 const MAX_CONTINUATIONS: usize = 16;
 const FINISH_DRAFT: &str = "Finish the numeric edit or use Edit › Discard Numeric Drafts on its document";
+const PENDING_OPERATIONS: &str = "Finish or cancel pending provider operations first";
+const LANGUAGE_KEY: &str = "file-provider-ui-language";
 const EMBED_LINKS: &str =
     "Embed the linked files in desktop DesignCraft before saving to a provider. You can also use desktop Save a Copy with linked files embedded.";
 
@@ -73,7 +75,7 @@ pub(crate) fn application_block(app: &DesignApp) -> Option<&'static str> {
     if app.egui_ctx.as_ref().is_some_and(drafts::any_pending) {
         Some(FINISH_DRAFT)
     } else if provider_operations_pending(app) {
-        Some("Finish or cancel pending provider operations first")
+        Some(PENDING_OPERATIONS)
     } else {
         None
     }
@@ -98,7 +100,7 @@ pub(crate) fn discard_active_numeric_drafts(app: &mut DesignApp) -> Result<Value
     if discarded == 0 {
         return Err("no numeric drafts in the active document".into());
     }
-    app.status("Discarded numeric drafts");
+    app.status(crate::i18n::tr(&app.ui.language, "Discarded numeric drafts"));
     Ok(json!({"discarded":discarded}))
 }
 
@@ -129,7 +131,17 @@ pub(crate) fn guard_command(app: &DesignApp, id: &str, params: &Value) -> Result
     Ok(())
 }
 
+/// Every refusal reaches the status bar: menus and shortcuts drop the returned error.
 pub(crate) fn save(app: &mut DesignApp, save_as: bool, after: Option<After>) -> Result<Value, String> {
+    let result = begin_save(app, save_as, after);
+    if let Err(error) = &result {
+        let shown = crate::i18n::tr(&app.ui.language, error).to_owned();
+        app.status(shown);
+    }
+    result
+}
+
+fn begin_save(app: &mut DesignApp, save_as: bool, after: Option<After>) -> Result<Value, String> {
     if after.is_some() && app.provider_after.len() >= MAX_CONTINUATIONS {
         return Err("finish or cancel pending save continuations before starting another".into());
     }
@@ -137,7 +149,6 @@ pub(crate) fn save(app: &mut DesignApp, save_as: bool, after: Option<After>) -> 
     let connection = host.connection().ok_or("file provider is not connected")?;
     let doc = app.session.active().ok_or("no document")?;
     if numeric_pending_for(app, (doc.uid, doc.identity_epoch)) {
-        app.status(FINISH_DRAFT);
         return Err(FINISH_DRAFT.into());
     }
     if provider_pending_for(app, doc.uid) {
@@ -147,7 +158,6 @@ pub(crate) fn save(app: &mut DesignApp, save_as: bool, after: Option<After>) -> 
         return Err("leave Data Merge Preview before saving with a file provider".into());
     }
     if doc.doc.used_assets().iter().any(|id| doc.doc.assets.get(id).is_some_and(|asset| asset.storage == Storage::Linked)) {
-        app.status(EMBED_LINKS);
         return Err(EMBED_LINKS.into());
     }
     let (uid, revision, identity_epoch, snapshot) = (doc.uid, doc.revision, doc.identity_epoch, doc.clone());
@@ -159,7 +169,7 @@ pub(crate) fn save(app: &mut DesignApp, save_as: bool, after: Option<After>) -> 
     if let Some(callback) = after {
         app.provider_after.insert(request.clone(), PendingAfter { uid, identity_epoch, revision, connection, ready: false, callback });
     }
-    app.status("Choose where to save the native project");
+    app.status(crate::i18n::tr(&app.ui.language, "Choose where to save the native project"));
     Ok(json!({"pending":"fileProvider","requestId":request}))
 }
 
@@ -180,6 +190,13 @@ pub(crate) fn open_resource(app: &mut DesignApp, params: &Value) -> Result<Value
 pub(crate) fn observe_ui(app: &DesignApp, ctx: &egui::Context) {
     let live: Vec<_> = app.session.documents().iter().map(|doc| (doc.uid, doc.identity_epoch)).collect();
     drafts::scope(ctx, active_identity(app), app.file_providers.connected(), &live);
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(LANGUAGE_KEY), app.ui.language.clone()));
+}
+
+/// The hover text of a numeric field that cannot start another edit, in the interface language.
+pub(crate) fn field_busy_hint(ctx: &egui::Context) -> String {
+    let language = ctx.data(|data| data.get_temp::<String>(egui::Id::unique(LANGUAGE_KEY))).unwrap_or_default();
+    crate::i18n::tr(&language, "Finish or cancel a pending numeric edit before starting another").to_owned()
 }
 
 fn ime_pending(app: &DesignApp, identity: (u64, u64)) -> bool {
@@ -222,14 +239,18 @@ fn apply_save(app: &mut DesignApp, host: &Host, request: String, capture: Captur
         if let Some(after) = app.provider_after.get_mut(&request) {
             after.ready = true;
         }
-        app.status("Saved with file provider");
+        app.status(crate::i18n::tr(&app.ui.language, "Saved with file provider"));
     } else {
         if app.provider_after.remove(&request).is_some() {
             app.cancel_quit();
         }
-        if status == "failed" {
-            app.status("File provider save failed; the document is still unsaved");
-        }
+        // The chooser prompt must not outlive the save; nothing reached the provider.
+        let message = match status.as_str() {
+            "failed" => "File provider save failed; the document is still unsaved",
+            "download" => "Downloaded to this device; the project was not saved with the file provider",
+            _ => "File provider save cancelled; the document is still unsaved",
+        };
+        app.status(crate::i18n::tr(&app.ui.language, message));
     }
 }
 

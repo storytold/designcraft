@@ -237,8 +237,7 @@ impl<'a> NumField<'a> {
         let Some(key) = crate::file_provider_app::drafts::field_key(ui, ui.scope_id().with(self.id)) else {
             // Capacity is checked before creating a TextEdit or its String buffer.
             let value = self.value.map(|value| self.fmt(value)).unwrap_or_default();
-            ui.add_sized(vec2(self.width, FIELD_H), egui::Label::new(value))
-                .on_hover_text("Finish or cancel a pending numeric edit before starting another");
+            ui.add_sized(vec2(self.width, FIELD_H), egui::Label::new(value)).on_hover_text(crate::file_provider_app::field_busy_hint(ui.ctx()));
             return None;
         };
         let (rect, _) = ui.allocate_exact_size(vec2(self.width, FIELD_H), Sense::hover());

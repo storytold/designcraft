@@ -16,13 +16,14 @@ impl DesignApp {
             if (close_requested || self.quit_requested)
                 && let Some(reason) = provider_block
             {
-                self.status(reason);
+                self.status(crate::i18n::tr(&self.ui.language, reason));
             }
             if close_requested {
                 self.close_requested_pending = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             }
-            if host_pending || crate::file_provider_app::provider_operations_pending(self) {
+            // The host wakes the app when a provider operation settles; only host orders poll.
+            if host_pending {
                 ctx.request_repaint();
             }
             return;
