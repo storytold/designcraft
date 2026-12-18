@@ -532,6 +532,9 @@ pub fn paint_chip(p: &egui::Painter, r: egui::Rect, color: Option<Color32>, grad
     }
 }
 
+/// The centre of a stroke chip: one dark grey in every theme, so a white or light stroke ring still shows.
+pub const STROKE_CHIP_CENTRE: Color32 = Color32::from_gray(20);
+
 /// A stroke chip: a ring of the colour around a dark centre (None = white with a red slash).
 pub fn paint_stroke_chip(p: &egui::Painter, r: egui::Rect, color: Option<Color32>, inner: Color32) {
     match color {

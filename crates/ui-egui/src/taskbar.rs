@@ -127,7 +127,7 @@ mod framework {
     /// A swatch button (its chip) and the menu of the document's swatches it opens: the swatch picked.
     fn swatch_menu(ui: &mut Ui, salt: &str, label: &str, tip: &str, doc: &designcraft_doc::Document, current: &str, stroke: bool) -> Option<String> {
         let (col, grad) = widgets::swatch_colors(doc, current, 1.0);
-        let inner = crate::theme::Tokens::get(ui.ctx()).input;
+        let inner = widgets::STROKE_CHIP_CENTRE;
         let opener = Button::new(label.to_owned())
             .painted(" ".to_owned())
             .id_salt(format!("{salt}_button"))

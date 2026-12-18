@@ -18,7 +18,7 @@ fn depth_marks_wait_for_composition_after_editing() {
         match shape {
             egui::epaint::Shape::Vec(shapes) => shapes.iter().map(|s| marks(s, tick)).sum(),
             egui::epaint::Shape::LineSegment { points, stroke }
-                if stroke.color == crate::theme::default_tokens().bad || (stroke.color == tick && (points[1].x - points[0].x - 8.0).abs() < 0.01) =>
+                if stroke.color == super::OVERSET_RED || (stroke.color == tick && (points[1].x - points[0].x - 8.0).abs() < 0.01) =>
             {
                 1
             }

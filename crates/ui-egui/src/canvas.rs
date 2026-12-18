@@ -21,7 +21,7 @@ mod guides;
 pub(crate) mod hidden_marks;
 mod ime;
 mod input;
-mod marks;
+pub(crate) mod marks;
 mod page_decor;
 mod place_cursor;
 mod render;
@@ -367,7 +367,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     crate::separations::paint(app, ui.ctx(), &painter, &xf, &layout, screen);
     let hair = 1.0 / ui.ctx().pixels_per_point();
     for slot in &in_sight {
-        painter.rect_stroke(xf.rect(slot.bounds), 0.0, Stroke::new(hair, crate::theme::Tokens::get(ui.ctx()).page_edge), StrokeKind::Outside);
+        painter.rect_stroke(xf.rect(slot.bounds), 0.0, Stroke::new(hair, marks::PAGE_EDGE), StrokeKind::Outside);
         if let Some(spread) = doc.spread(slot.spread) {
             page_decor::draw_spine(&painter, &xf, slot, spread);
         }

@@ -522,7 +522,7 @@ pub(super) mod framework {
     impl Glyph for Chip {
         fn paint(&self, painter: &egui::Painter, _tokens: &UiTokens, rect: Rect, _color: egui::Color32, _mirrored: bool) {
             if self.stroke {
-                widgets::paint_stroke_chip(painter, rect, self.color, crate::theme::Tokens::get(painter.ctx()).input);
+                widgets::paint_stroke_chip(painter, rect, self.color, widgets::STROKE_CHIP_CENTRE);
             } else {
                 widgets::paint_chip(painter, rect, self.color, self.gradient);
             }

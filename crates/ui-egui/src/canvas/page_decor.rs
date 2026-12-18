@@ -92,15 +92,12 @@ fn draw_bleed_and_slug(painter: &egui::Painter, xf: &Xf, doc: &Document, slot: &
 }
 
 /// The spine: a hairline at each edge where two pages of a spread meet
-/// ([`designcraft_doc::Spread::page_seams`]), in the spread edge's colour (`Tokens::page_edge`: one dark edge on any paper colour, so the binding edge reads like the spread's own edge). Screen
+/// ([`designcraft_doc::Spread::page_seams`]), in the spread edge's colour ([`super::marks::PAGE_EDGE`]). Screen
 /// only; the paper is one rectangle and exports never show a seam.
 pub(super) fn draw_spine(painter: &egui::Painter, xf: &Xf, slot: &SpreadSlot, sp: &designcraft_doc::Spread) {
     let pt = |p: Point| xf.to_screen(slot.xf * p);
     for (x, y0, y1) in sp.page_seams() {
-        painter.line_segment(
-            [pt(Point::new(x, y0)), pt(Point::new(x, y1))],
-            Stroke::new(hair(painter), crate::theme::Tokens::get(painter.ctx()).page_edge),
-        );
+        painter.line_segment([pt(Point::new(x, y0)), pt(Point::new(x, y1))], Stroke::new(hair(painter), super::marks::PAGE_EDGE));
     }
 }
 
@@ -213,7 +210,7 @@ fn draw_guide(cx: &GuideCtx, pr: DRect, g: &designcraft_doc::Guide, selected: bo
         return;
     }
     let stroke = if selected {
-        let color = g.layer.and_then(|l| doc.layer(l)).map_or(crate::theme::Tokens::get(painter.ctx()).overlay.guide_selected, |l| c32(l.color));
+        let color = g.layer.and_then(|l| doc.layer(l)).map_or(super::marks::SELECTION, |l| c32(l.color));
         Stroke::new(2.0, color)
     } else {
         Stroke::new(hair(painter), Color32::from_rgb(74, 227, 255))
