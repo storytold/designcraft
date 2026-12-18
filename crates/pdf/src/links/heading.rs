@@ -54,7 +54,15 @@ impl<'a> Headings<'a> {
         Self { pages, sheets, index }
     }
 
-    pub fn destination(&self, doc: &Document, frame: &FramePage, cs: &ComposedStory, spans: &Spans, range: Range<usize>) -> Option<usize> {
+    pub fn destination<'b>(
+        &'b self,
+        doc: &Document,
+        clips: &mut AncestorClips<'b>,
+        frame: &FramePage,
+        cs: &ComposedStory,
+        spans: &Spans,
+        range: Range<usize>,
+    ) -> Option<usize> {
         if !frame.moved {
             return Some(frame.local);
         }
@@ -64,7 +72,7 @@ impl<'a> Headings<'a> {
         for at in spans.overlapping(range.start, range.end) {
             let ft = &cs.frames[at];
             let Some(place) = self.pages.get(&ft.frame) else { return Some(frame.local) };
-            let Some(pages) = self.ink_pages(doc, place, cs, ft, range.clone()) else { return Some(frame.local) };
+            let Some(pages) = self.ink_pages(doc, clips, place, cs, ft, range.clone()) else { return Some(frame.local) };
             hits.extend(pages);
         }
         hits.sort_unstable();
@@ -78,7 +86,15 @@ impl<'a> Headings<'a> {
         }
     }
 
-    fn ink_pages(&self, doc: &Document, place: &FramePage, cs: &ComposedStory, ft: &FrameText, range: Range<usize>) -> Option<Vec<usize>> {
+    fn ink_pages<'b>(
+        &self,
+        doc: &Document,
+        clips: &mut AncestorClips<'b>,
+        place: &'b FramePage,
+        cs: &ComposedStory,
+        ft: &FrameText,
+        range: Range<usize>,
+    ) -> Option<Vec<usize>> {
         let loc = &place.loc;
         let SpreadRef::Doc(si) = loc.spread else { return None };
         if place.widget || !shown_with(doc, loc, true) {
@@ -94,7 +110,7 @@ impl<'a> Headings<'a> {
             let abs = place.first + i;
             let trim = page.bounds();
             let clip = self.index.sheet_of_page(abs).map_or(trim, |s| self.sheets[s].bleed);
-            let area = visible_area(doc, loc, trim, clip)?;
+            let area = clips.visible_area(doc, loc, abs, trim, clip)?;
             if area.area() > 0. {
                 views.push((abs, area));
             }
@@ -141,30 +157,65 @@ fn walk(it: &designcraft_doc::Item, parent: Affine, loc: &mut ItemLoc, record: &
     }
 }
 
-/// Apply the painter's sheet culling at every level. A pasted-into frame
-/// clips its children, a group does not. Leave unfamiliar clips unresolved.
-fn visible_area(doc: &Document, loc: &ItemLoc, mut area: Rect, clip: Rect) -> Option<Rect> {
-    let (&top, rest) = loc.path.split_first()?;
-    let mut it = doc.spread(loc.spread)?.items.get(top)?.as_ref();
-    let mut parent = Affine::IDENTITY;
-    for child in rest.iter().map(Some).chain([None]) {
-        if it.opacity <= 0. || !reaches(it, parent, clip) {
-            return Some(Rect::ZERO);
-        }
-        parent *= it.xf;
-        if it.has_nested_items() {
-            let path = parent * designcraft_geom::corners::apply(&it.path, &it.corners);
-            let bounds = path.bounding_box();
-            if path.segments().count() != 4 || path.area().abs() != bounds.area() {
-                return None;
+// The absolute page fixes the spread, trim and bleed. A path prefix identifies
+// a placement on that spread, even when two placements share an item ID.
+#[derive(Default)]
+pub(super) struct AncestorClips<'a> {
+    by_page: HashMap<(usize, &'a [usize]), Option<Visibility>>,
+    #[cfg(test)]
+    ancestor_checks: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Visibility {
+    Culled,
+    Visible(Rect),
+}
+
+impl<'a> AncestorClips<'a> {
+    fn visible_area(&mut self, doc: &Document, loc: &'a ItemLoc, abs: usize, mut area: Rect, clip: Rect) -> Option<Rect> {
+        let (&top, rest) = loc.path.split_first()?;
+        let mut it = doc.spread(loc.spread)?.items.get(top)?.as_ref();
+        let mut parent = Affine::IDENTITY;
+        for (depth, &child) in rest.iter().enumerate() {
+            // Group bounds walk the entire subtree. Share that work across
+            // siblings, including when the page culls the whole group.
+            let visibility = *self.by_page.entry((abs, &loc.path[..=depth])).or_insert_with(|| {
+                #[cfg(test)]
+                {
+                    self.ancestor_checks += 1;
+                }
+                visibility(it, parent, area, clip)
+            });
+            match visibility? {
+                Visibility::Culled => return Some(Rect::ZERO),
+                Visibility::Visible(rect) => area = rect,
             }
-            area = area.intersect(bounds);
+            parent *= it.xf;
+            it = it.children().get(child)?;
         }
-        if let Some(&i) = child {
-            it = it.children().get(i)?;
+        match visibility(it, parent, area, clip)? {
+            Visibility::Culled => Some(Rect::ZERO),
+            Visibility::Visible(rect) => Some(rect),
         }
     }
-    Some(area)
+}
+
+/// Apply the painter's sheet culling at every level. A pasted-into frame
+/// clips its children, a group does not. Leave unfamiliar clips unresolved.
+fn visibility(it: &designcraft_doc::Item, parent: Affine, mut area: Rect, clip: Rect) -> Option<Visibility> {
+    if it.opacity <= 0. || !reaches(it, parent, clip) {
+        return Some(Visibility::Culled);
+    }
+    if it.has_nested_items() {
+        let path = parent * it.xf * designcraft_geom::corners::apply(&it.path, &it.corners);
+        let bounds = path.bounding_box();
+        if path.segments().count() != 4 || path.area().abs() != bounds.area() {
+            return None;
+        }
+        area = area.intersect(bounds);
+    }
+    Some(Visibility::Visible(area))
 }
 
 /// A contour enters the open rectangle, or the ink surrounds it. Split
@@ -191,4 +242,40 @@ fn paints(path: &BezPath, area: Rect) -> bool {
         cuts.sort_by(f64::total_cmp);
         cuts.windows(2).any(|w| inside(seg.eval((w[0] + w[1]) * 0.5)))
     }) || path.winding(area.center()) != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use designcraft_doc::{Content, Item, Shape, build::NewDocument};
+    use designcraft_geom::{path::PathData, shapes};
+    use std::sync::Arc;
+
+    #[test]
+    fn siblings_check_the_group_once_per_page() {
+        let mut doc = Document::new(&NewDocument::default());
+        let spread = SpreadRef::Doc(0);
+        let layer = doc.default_layer();
+        let mut group = Item::new(ItemId(1), layer, Shape::Group, PathData::default());
+        group.xf = Affine::translate((3., 1.));
+        let paths: Vec<_> = (0..160).map(|i| ItemLoc { spread, path: vec![0, i] }).collect();
+        let items = (0..paths.len())
+            .map(|i| {
+                let y = i as f64 * 2.;
+                Arc::new(Item::new(ItemId(i as u64 + 2), layer, Shape::Rectangle, shapes::rectangle(Rect::new(0., y, 10., y + 1.))))
+            })
+            .collect();
+        group.content = Content::Group { items };
+        doc.insert_item(spread, group, None).unwrap();
+
+        let pages = [Rect::new(0., 0., 400., 400.), Rect::new(400., 0., 800., 400.)];
+        let mut clips = AncestorClips::default();
+        for path in &paths {
+            for (page, trim) in pages.into_iter().enumerate() {
+                let area = clips.visible_area(&doc, path, page, trim, trim).unwrap();
+                assert_eq!(area, if page == 0 { trim } else { Rect::ZERO });
+            }
+        }
+        assert_eq!(clips.ancestor_checks, pages.len());
+    }
 }

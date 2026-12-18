@@ -622,11 +622,14 @@ pub(crate) fn toc_links(ex: &crate::export::Exporter, sheets: &[Sheet], index: &
     let doc = ex.doc;
     let toc_stories: HashSet<_> = doc.tocs.iter().map(|toc| toc.story).collect();
     let frame_pages = std::cell::OnceCell::new();
+    let mut clips = heading::AncestorClips::default();
     doc.tocs
         .iter()
         .filter_map(|toc| {
             let story = doc.story(toc.story)?;
-            Some(links_for_toc(doc, ex.cache, toc, story, &toc_stories, || frame_pages.get_or_init(|| heading::Headings::new(ex, sheets, index))))
+            Some(links_for_toc(doc, ex.cache, toc, story, &toc_stories, &mut clips, || {
+                frame_pages.get_or_init(|| heading::Headings::new(ex, sheets, index))
+            }))
         })
         .collect()
 }
@@ -637,6 +640,7 @@ fn links_for_toc<'a>(
     toc: &designcraft_doc::Toc,
     story: &designcraft_doc::Story,
     toc_stories: &HashSet<designcraft_doc::StoryId>,
+    clips: &mut heading::AncestorClips<'a>,
     headings: impl Fn() -> &'a heading::Headings<'a>,
 ) -> TocLinks {
     let mut out = TocLinks::default();
@@ -682,7 +686,7 @@ fn links_for_toc<'a>(
             lines
                 .entry(line)
                 .and_modify(|page| *page = None)
-                .or_insert_with(|| frame_pages.destination(doc, placement, &composed, &frame_spans, range));
+                .or_insert_with(|| frame_pages.destination(doc, clips, placement, &composed, &frame_spans, range));
         }
     }
     // A hyperlink the document already has on a line wins.
