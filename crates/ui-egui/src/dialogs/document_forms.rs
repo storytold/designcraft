@@ -7,7 +7,7 @@ use super::frame_forms::{captioned, check, field, message, select, text, text_ch
 use super::framework::Form;
 use super::{Bound, Dialog, FILE_INFO_FIELDS, SETUP_EDGES, load_color_profile};
 use crate::DesignApp;
-use craft_behavior::{ColumnWidth, IconId};
+use craft_behavior::ColumnWidth;
 use craft_ui_panels::sections::{GroupBox, Section};
 use craft_ui_widgets::buttons::Button;
 use craft_ui_widgets::choice::Segmented;
@@ -244,7 +244,7 @@ fn document_setup(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
         });
         // Adjust Layout sets `adjustLayout` and accepts at once.
         Row::new().id_salt("document_setup_adjust").fill_width().show(ui, |ui, _| {
-            Icon::new(IconSpec::svg(IconId::new("info"))).id_salt("document_setup_info").show(ui);
+            Icon::new(IconSpec::svg(crate::icons::id("info"))).id_salt("document_setup_info").show(ui);
             message(ui, &tr("Adjust page elements to document changes"));
             adjust |= Button::new(tr("Adjust Layout")).id_salt("document_setup_adjust_button").show(ui).clicked();
         });
