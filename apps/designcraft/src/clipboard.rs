@@ -141,13 +141,31 @@ fn clipboard(backend: impl ClipboardBackend + 'static) -> Clipboard {
     Clipboard::new(backend).limits(LIMITS)
 }
 
-/// The clipboard's PDF, else EPS, else bitmap, else the first image file of copied files.
+/// The clipboard's PDF, else EPS, that Paste can read, else bitmap, else the first image file of copied files.
 fn read_image(clipboard: &mut Clipboard) -> Option<ClipboardImage> {
-    // A PDF or EPS that can't be read (also one too large) leaves the bitmap beside it to paste.
-    let flavor = [&[PDF, EPS, BITMAP][..], &[BITMAP]].into_iter().find_map(|mimes| {
+    let mut read = |mimes: &[&str]| {
         let read = clipboard.try_read_later(mimes).map_err(|e| log::warn!("clipboard image: {e}")).ok().flatten()?;
         read().map_err(|e| log::warn!("clipboard image: {e}")).ok().flatten()
-    });
+    };
+    // A PDF or EPS that can't be transferred (also one too large) or read leaves the formats after
+    // it to paste. One that transfers but can't be read still pastes when nothing after it does,
+    // so Paste says why.
+    let mut order: &[&str] = &[PDF, EPS, BITMAP];
+    let mut unreadable = None;
+    let flavor = loop {
+        match read(order) {
+            Some(f) if matches!(&*f.mime, PDF | EPS) && !designcraft_engine::cmd::is_readable_vector(&f.data) => {
+                order = order.iter().position(|m| *m == f.mime).map_or(&[][..], |i| &order[i + 1..]);
+                unreadable.get_or_insert(f);
+            }
+            Some(f) => break Some(f),
+            None if order.len() > 1 => order = &[BITMAP],
+            None => break unreadable,
+        }
+        if order.is_empty() {
+            break unreadable;
+        }
+    };
     if let Some(flavor) = flavor {
         return match &*flavor.mime {
             PDF => Some(ClipboardImage::File { name: "Pasted graphic.pdf".into(), bytes: flavor.data }),
@@ -291,8 +309,11 @@ mod tests {
         assert_eq!(svg_text(&[0xff, 0xff, 0xff]), None);
     }
 
-    /// Another app's copy: a PDF of this many bytes beside a 2 × 1 bitmap.
-    struct PdfAndBitmap(usize);
+    /// Another app's copy: a PDF of these bytes, with a 2 × 1 bitmap beside it when `bitmap` is set.
+    struct PdfAndBitmap {
+        pdf: Vec<u8>,
+        bitmap: bool,
+    }
 
     impl ClipboardBackend for PdfAndBitmap {
         fn write(&mut self, _: &[Flavor]) -> Result<usize, ClipboardError> {
@@ -301,12 +322,11 @@ mod tests {
 
         fn read(&mut self, mimes: &[&str], _: u64) -> Result<Option<Flavor>, ClipboardError> {
             if mimes.contains(&PDF) {
-                // Zeroed, so the pages of a large one are never touched.
-                return Ok(Some(Flavor::new(PDF, vec![0; self.0])));
+                return Ok(Some(Flavor::new(PDF, self.pdf.clone())));
             }
             let mut rgba8 = [2u32.to_le_bytes(), 1u32.to_le_bytes()].concat();
             rgba8.extend([255; 8]);
-            Ok(mimes.contains(&BITMAP).then(|| Flavor::new(RGBA8, rgba8)))
+            Ok((self.bitmap && mimes.contains(&BITMAP)).then(|| Flavor::new(RGBA8, rgba8)))
         }
 
         fn read_image(&mut self, _: u64) -> Result<Option<craft_platform::clipboard::ClipboardImage>, ClipboardError> {
@@ -318,18 +338,27 @@ mod tests {
         }
 
         fn has(&mut self, mimes: &[&str]) -> bool {
-            mimes.contains(&PDF) || mimes.contains(&BITMAP)
+            mimes.contains(&PDF) || (self.bitmap && mimes.contains(&BITMAP))
         }
     }
 
     #[test]
-    fn a_pdf_larger_than_paste_takes_is_not_read_and_the_bitmap_beside_it_pastes() {
-        let pasted = |pdf| read_image(&mut clipboard(PdfAndBitmap(pdf)));
-        assert!(matches!(pasted(1000), Some(ClipboardImage::File { bytes, .. }) if bytes.len() == 1000), "a PDF Paste takes");
-        assert!(
-            matches!(pasted(MAX_PASTED_BYTES as usize + 1), Some(ClipboardImage::Pixels { width: 2, height: 1, .. })),
-            "one byte over the limit: the bitmap"
-        );
+    fn a_pdf_that_is_too_large_or_unreadable_leaves_the_bitmap_beside_it_to_paste() {
+        let pasted = |pdf: &[u8], bitmap| read_image(&mut clipboard(PdfAndBitmap { pdf: pdf.to_vec(), bitmap }));
+        let pdf = {
+            let mut s = designcraft_engine::Session::new();
+            s.execute("file.new", &serde_json::json!({})).unwrap();
+            let pdf = s.execute("file.exportPdf", &serde_json::json!({})).unwrap();
+            designcraft_engine::cmd::base64_decode(pdf["base64"].as_str().unwrap())
+        };
+        let is_pdf = |image: Option<ClipboardImage>, pdf: &[u8]| matches!(image, Some(ClipboardImage::File { bytes, .. }) if bytes == pdf);
+        let is_bitmap = |image| matches!(image, Some(ClipboardImage::Pixels { width: 2, height: 1, .. }));
+        assert!(is_pdf(pasted(&pdf, true), &pdf), "a PDF Paste takes");
+        // Zeroed, so the pages of a large one are never touched.
+        assert!(is_bitmap(pasted(&vec![0; MAX_PASTED_BYTES as usize + 1], true)), "one byte over the limit: the bitmap");
+        let damaged = b"%PDF-1.7\n%%EOF\n";
+        assert!(is_bitmap(pasted(damaged, true)), "a PDF that can't be read: the bitmap");
+        assert!(is_pdf(pasted(damaged, false), damaged), "with no bitmap, the PDF, so Paste says why it can't");
     }
 
     /// The in-memory clipboard, whose writes fail while `fail` is set. Clones share it, so a test

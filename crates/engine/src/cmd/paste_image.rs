@@ -73,6 +73,12 @@ pub fn pasted_png(width: u32, height: u32, rgba: Vec<u8>) -> std::result::Result
     designcraft_images::png_from_rgba(width, height, rgba).ok_or_else(|| "the image on the clipboard can't be stored".to_string())
 }
 
+/// Whether [`edit.pasteImage`](specs) can place `bytes` as a vector graphic: a PDF or an EPS whose
+/// page size it reads. A clipboard read uses it to take the bitmap beside a PDF or EPS it can't.
+pub fn is_readable_vector(bytes: &[u8]) -> bool {
+    (designcraft_images::is_pdf(bytes) || designcraft_images::is_eps(bytes)) && designcraft_render::natural_size(bytes, 0).is_some()
+}
+
 /// An image file's pixels: (width, height, unpremultiplied RGBA). `None` when it is not a raster
 /// DesignCraft reads or has more pixels than [`MAX_PASTED_PIXELS`].
 pub fn pasted_pixels(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
