@@ -181,4 +181,15 @@ Caf\'e9 \u8364? price\tab tab\line next\par
         assert_eq!(import(br"{\rtf1 {\b \u8364} AB}").unwrap().story.text, "\u{20AC} AB");
         assert_eq!(import(br"{\rtf1 {\uc2\b \u8364} ABC}").unwrap().story.text, "\u{20AC} ABC");
     }
+
+    /// Many `\par` paragraphs import as one story (#1588).
+    #[test]
+    fn many_paragraphs_import() {
+        let body = "text\\par\n".repeat(10_000);
+        let rtf = format!("{{\\rtf1\\ansi {body}}}");
+        let st = import(rtf.as_bytes()).unwrap().story;
+        st.check().unwrap();
+        assert_eq!(st.paras.len(), 10_000);
+        assert_eq!(st.text, vec!["text"; 10_000].join("\n"));
+    }
 }
