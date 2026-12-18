@@ -49,6 +49,7 @@ fn composer_choices_set_the_composer_and_world_ready_together() {
 #[test]
 fn a_panel_link_keeps_its_open_flyout() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("window.workspace", serde_json::json!({"name": "Advanced"})).unwrap();
     show_panel(&mut app, "stroke");
     assert_eq!(app.ui.docking_flyout.as_deref(), Some("stroke"));
     show_panel(&mut app, "stroke");
@@ -293,4 +294,15 @@ fn relink_to_folder_asks_for_a_folder_and_relinks() {
     let rows = app.session.execute("links.list", &json!({})).unwrap();
     assert_eq!(rows[0]["status"], "ok", "{rows:?}");
     assert!(app.ui.status.contains("Relinked 1"), "status line says what happened: {:?}", app.ui.status);
+}
+
+#[test]
+fn direction_attrs_mirrors_left_right_and_justified_alignments() {
+    use designcraft_doc::Align;
+    assert_eq!(super::mirrored_align(Align::Left), Align::Right);
+    assert_eq!(super::mirrored_align(Align::Right), Align::Left);
+    assert_eq!(super::mirrored_align(Align::LeftJustified), Align::RightJustified);
+    assert_eq!(super::mirrored_align(Align::RightJustified), Align::LeftJustified);
+    assert_eq!(super::mirrored_align(Align::Center), Align::Center);
+    assert_eq!(super::mirrored_align(Align::FullyJustified), Align::FullyJustified);
 }

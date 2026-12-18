@@ -15,7 +15,7 @@
 //!   sends them (marked text with its converting clause in characters, then the committed text)
 //! - `ui.move {x, y}` / `ui.click {x, y, button?, count?, shift?…}` / `ui.drag {x, y, toX, toY, steps?}`:
 //!   real egui pointer input in screen points (reaches every widget: panels, flyouts, dialogs)
-//! - `ui.set {brightness?, panel?, dockTab?, rulers?, outline?, …}`
+//! - `ui.set {brightness?, theme?, appearanceMode?, contrast?, motion?, scope?, panel?, dockTab?, rulers?, outline?, …}`
 //! - `ui.dialog.set {field, value}` / `ui.dialog.confirm` / `ui.dialog.cancel`
 //! - `ui.resize {width, height}`, `ui.focus`, `ui.screenshot {path?, inline?}` (`inline`: the PNG in the reply as `pngBase64`)
 //! - `ui.render {path?, scale?}`: render the active artboard headlessly (PNG)
@@ -141,6 +141,41 @@ fn framework_opacity(app: &DesignApp) -> Value {
     crate::framework_opacity::inspect(app)
 }
 
+/// `ui.set`'s result so far, with the next part's: every failing part's error is kept, joined in order.
+fn both(r: Result<Value, String>, next: Result<Value, String>) -> Result<Value, String> {
+    match (r, next) {
+        (Err(a), Err(b)) => Err(format!("{a}; {b}")),
+        (Err(e), Ok(_)) | (Ok(_), Err(e)) => Err(e),
+        (Ok(_), Ok(v)) => Ok(v),
+    }
+}
+
+/// `ui.set`'s interface theme parts (`brightness`, `theme`, `appearanceMode`, `contrast`, `motion`), for the suite or
+/// (`scope: "app"`) DesignCraft alone, each with `scope` when given. A null value is no value and is skipped, except
+/// `theme: null` with a scope, which clears that scope's theme. Every failing part's error is in the reply.
+fn set_theme(app: &mut DesignApp, p: &Value) -> Result<(), String> {
+    let scope = p.get("scope").cloned().unwrap_or(Value::Null);
+    let mut result = Ok(Value::Null);
+    for (key, command, param) in [
+        ("brightness", "window.brightness", "brightness"),
+        ("theme", "window.theme", "theme"),
+        ("appearanceMode", "window.appearanceMode", "mode"),
+        ("contrast", "window.contrast", "contrast"),
+        ("motion", "window.motion", "motion"),
+    ] {
+        let Some(value) = p.get(key) else { continue };
+        if value.is_null() && !(key == "theme" && !scope.is_null()) {
+            continue;
+        }
+        let mut params = json!({ param: value });
+        if !scope.is_null() {
+            params["scope"] = scope.clone();
+        }
+        result = both(result, app.run(command, params));
+    }
+    result.map(drop)
+}
+
 pub fn inspect(app: &DesignApp, ctx: &egui::Context) -> Value {
     let r = ctx.content_rect();
     json!({
@@ -166,6 +201,8 @@ pub fn inspect(app: &DesignApp, ctx: &egui::Context) -> Value {
         "separations": crate::separations::inspect(app),
         "dialog": app.ui.dialog.as_ref().map(|d| serde_json::to_value(d).unwrap_or_default()),
         "activeDocument": app.session.active_index(),
+        // The interface theme: `window.appearance`'s report.
+        "appearance": app.appearance.report(),
         "perf": {"frameMs": app.perf.frame_ms, "renderMs": app.perf.render_ms, "fps": app.perf.fps, "patches": app.canvas.patches},
         // The Transform fields' rects, as the craft UI framework laid them out.
         "frameworkTransform": framework_transform(app),
@@ -415,11 +452,9 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
         }
         "ui.set" => {
             let mut r = Ok(Value::Null);
-            if let Some(b) = s("brightness") {
-                r = app.run("window.brightness", json!({"brightness": b}));
-            }
+            r = both(r, set_theme(app, p).map(|()| Value::Null));
             if let Some(pn) = s("panel") {
-                r = app.run("window.panel", json!({"panel": pn}));
+                r = both(r, app.run("window.panel", json!({"panel": pn})));
             }
             if let Some(st) = s("status") {
                 app.ui.status = st.to_string();
@@ -444,30 +479,33 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                         _ => app.ui.text_threads,
                     };
                     if cur != want {
-                        r = app.run(flag, json!({}));
+                        r = both(r, app.run(flag, json!({})));
                     }
                 }
             }
             if let Some(m) = s("screenMode") {
-                r = app.run("view.screenMode", json!({"mode": m}));
+                r = both(r, app.run("view.screenMode", json!({"mode": m})));
             }
             if let Some(z) = p.get("zoom").and_then(Value::as_f64) {
-                r = app.run("view.zoom", json!({"zoom": z}));
+                r = both(r, app.run("view.zoom", json!({"zoom": z})));
             }
             if let Some(pg) = p.get("page").and_then(Value::as_u64) {
                 crate::canvas::go_to_page(app, (pg as usize).saturating_sub(1));
             }
             if let Some(f) = s("fit") {
-                r = app.run(if f == "page" { "view.fitPage" } else { "view.fitSpread" }, json!({}));
+                r = both(r, app.run(if f == "page" { "view.fitPage" } else { "view.fitSpread" }, json!({})));
             }
             if let Some(v) = p.get("controlBar").and_then(Value::as_bool) {
                 app.ui.control_bar = v;
             }
+            if let Some(dock) = p.get("controlBarDock").filter(|v| !v.is_null()) {
+                r = both(r, app.run("window.controlBarDock", json!({"dock": dock})));
+            }
             if p.get("closePanel").is_some() {
-                r = crate::panel_docking::close_visible(app).map(|_| Value::Null);
+                r = both(r, crate::panel_docking::close_visible(app).map(|_| Value::Null));
             }
             if let Some(v) = p.get("dockExpanded").and_then(Value::as_bool) {
-                r = crate::panel_docking::set_iconic(app, !v);
+                r = both(r, crate::panel_docking::set_iconic(app, !v));
             }
             wrap(r)
         }
@@ -501,6 +539,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                 "contactSheet" => crate::dialogs::contact_sheet_dialog(app, fields),
                 "printBooklet" => crate::dialogs::print_booklet_dialog(app, fields),
                 "applyParent" => crate::dialogs::apply_parent_dialog(app, fields),
+                "newParent" | "parentOptions" => crate::dialogs::parent_dialog(app, id, fields),
                 "fittingOptions" => {
                     let mut d = crate::dialogs::Dialog::new(id, fields);
                     d.unit = app.session.active().map_or(designcraft_geom::Unit::Picas, |s| s.doc.settings.horizontal_units);

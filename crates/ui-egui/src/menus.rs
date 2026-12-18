@@ -16,6 +16,7 @@ mod state;
 mod tables;
 mod tree;
 mod ui_commands;
+pub(crate) mod window_fields;
 
 /// A label as a framework menu row takes it: `&` doubled, since a single one marks the row's mnemonic.
 pub(crate) use bar::row_label;
@@ -30,9 +31,11 @@ pub use invoke::{activate, activate_native, close_document};
 #[cfg(not(target_arch = "wasm32"))]
 pub use keys::paste_chord_command;
 pub use keys::{forwarded_shortcuts, shortcuts, window_escape};
+#[cfg(test)]
+use quick_apply::palette_entries;
 #[cfg(not(target_arch = "wasm32"))]
 pub use quick_apply::quick_apply_catalog;
-pub use quick_apply::{QuickItem, command_search, palette, quick_apply_items};
+pub use quick_apply::{QuickItem, QuickType, command_search, palette, quick_apply_items, shown_types};
 #[cfg(test)]
 use quick_apply::{picked_run, quick_commands, style_command};
 pub use run::run_ui;
@@ -43,10 +46,10 @@ pub use state::{
     checked, default_shortcut, enabled, menu_enabled, native_key_equivalent, native_menu_enabled, shortcut_label, shortcut_of, shortcut_text,
     tool_shortcut_label,
 };
-pub use tables::{CLASSIC_GROUPS, MENUS, TYPOGRAPHY_GROUPS, WORKSPACE_OPEN_PANELS, WORKSPACES, workspace_open_panel};
+pub use tables::{CLASSIC_GROUPS, MENUS, TYPOGRAPHY_GROUPS, WORKSPACES, workspace_groups};
 pub use tree::{
-    AppMenuItem, MAC_APP_MENU, OPEN_RECENT, all_menu_items, has_shown_item, menu_key, menu_tree, native_label, native_menu_tree, recent_items,
-    recent_label,
+    APPEARANCE, AppMenuItem, MAC_APP_MENU, OPEN_RECENT, all_menu_items, appearance_items, has_shown_item, menu_key, menu_tree, native_label,
+    native_menu_tree, recent_items, recent_label,
 };
 pub use ui_commands::{CJK_ONLY, UI_COMMANDS, shown, ui_label};
 
@@ -81,14 +84,13 @@ mod tests;
 mod swedish_tests {
     use super::*;
 
-    #[test]
-    fn swedish_interface_is_selectable_and_translates_every_menu_label() {
+    fn assert_interface_translates_every_menu_label(lang: &str, expected_file: &str, has_entry: fn(&str) -> bool) {
         let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
-        run_ui(&mut app, "app.language", &json!({"lang": "sv"})).unwrap().unwrap();
-        assert_eq!(app.ui.language, "sv");
-        assert_eq!(checked(&app, "app.language", &json!({"lang": "sv"})), Some(true));
-        assert_eq!(crate::i18n::tr("sv", "File"), "Arkiv");
-        // Every menu title, item and submenu has a Swedish entry.
+        run_ui(&mut app, "app.language", &json!({"lang": lang})).unwrap().unwrap();
+        assert_eq!(app.ui.language, lang);
+        assert_eq!(checked(&app, "app.language", &json!({"lang": lang})), Some(true));
+        assert_eq!(crate::i18n::tr(lang, "File"), expected_file);
+        // Every menu title, item and submenu has a catalog entry.
         let mut untranslated = Vec::new();
         for (title, entries) in menu_tree() {
             let mut labels = vec![title.to_string()];
@@ -99,14 +101,25 @@ mod swedish_tests {
                         labels.push(label.clone());
                         stack.extend(children.iter());
                     }
-                    Item::Cmd { label, id, .. } if id != "app.language" => labels.push(label.clone()),
+                    // Language and theme names are proper names, not interface text.
+                    Item::Cmd { label, id, .. } if id != "app.language" && id != "window.theme" => labels.push(label.clone()),
                     _ => {}
                 }
             }
-            // Swedish shares many words with English ("Layout", "Cyan"), so look for a catalog entry.
+            // Languages like Swedish share many words with English ("Layout", "Cyan"), so look for a catalog entry.
             let size = |l: &str| l.strip_suffix(" pt").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-            untranslated.extend(labels.into_iter().filter(|l| l.chars().any(char::is_alphabetic) && !size(l) && !crate::i18n::swedish_has(l)));
+            untranslated.extend(labels.into_iter().filter(|l| l.chars().any(char::is_alphabetic) && !size(l) && !has_entry(l)));
         }
-        assert!(untranslated.is_empty(), "untranslated Swedish menu labels: {untranslated:?}");
+        assert!(untranslated.is_empty(), "untranslated {lang} menu labels: {untranslated:?}");
+    }
+
+    #[test]
+    fn swedish_interface_is_selectable_and_translates_every_menu_label() {
+        assert_interface_translates_every_menu_label("sv", "Arkiv", crate::i18n::swedish_has);
+    }
+
+    #[test]
+    fn hebrew_interface_is_selectable_and_translates_every_menu_label() {
+        assert_interface_translates_every_menu_label("he", "קובץ", crate::i18n::hebrew_has);
     }
 }

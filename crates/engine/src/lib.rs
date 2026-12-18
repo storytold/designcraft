@@ -16,6 +16,7 @@ pub mod cmd;
 mod disk_version;
 pub mod dtd;
 pub mod file_access;
+pub mod flattener;
 pub mod guard;
 pub mod io;
 pub mod links;
@@ -77,6 +78,8 @@ pub struct History {
     pub undo: Vec<HistoryEntry>,
     pub redo: Vec<HistoryEntry>,
     pub limit: usize,
+    /// Name of the oldest row after the undo limit drops it, or after Clear History.
+    pub origin: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -121,6 +124,10 @@ pub struct DocState {
     /// Recovery entries this state actually opened or published, for repeated-open and cleanup.
     /// Bounded, deduplicated checkpoint addresses; never inferred from uid alone.
     pub(crate) recovery_entries: Vec<(std::path::PathBuf, u64)>,
+    /// The document revision the checkpoint in each recovery folder holds, so a document nobody
+    /// has touched since is not serialized and rewritten on every recovery tick. A revision names
+    /// a document state (see [`DocState::bump_revision`]), so an equal revision is equal content.
+    pub(crate) recovery_revisions: Vec<recovery::CheckpointRecord>,
     /// The document as each deliberate removal of a primary frame or page left it. Smart Text
     /// Reflow holds back while the primary story's inputs match one of these (several, so that
     /// undoing a later removal keeps an earlier one).
@@ -144,6 +151,20 @@ pub struct DocState {
     pub page_removed_floor: u64,
     /// Latest `page_removal_seq` at which each `PageId` was removed by undo/redo.
     pub page_removed_at: Arc<std::collections::HashMap<designcraft_doc::PageId, u64>>,
+    /// Ephemeral print options travel with a desktop worker's document snapshot.
+    #[cfg(windows)]
+    staged_print_driver_settings: StagedPrintDriverSettings,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Default)]
+struct StagedPrintDriverSettings(Option<craft_print::DriverSettings>);
+
+#[cfg(windows)]
+impl std::fmt::Debug for StagedPrintDriverSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StagedPrintDriverSettings").field("configured", &self.0.is_some()).finish_non_exhaustive()
+    }
 }
 
 /// A document's font scope ([`designcraft_fonts::FontDb::load_document_fonts`]): its fonts are
@@ -205,6 +226,7 @@ impl DocState {
             uid: identity_epoch,
             identity_epoch,
             recovery_entries: Vec::new(),
+            recovery_revisions: Vec::new(),
             reflow_holds: Vec::new(),
             preview_stash: None,
             preview_record: None,
@@ -215,6 +237,8 @@ impl DocState {
             page_removal_seq: 0,
             page_removed_floor: 0,
             page_removed_at: Arc::new(std::collections::HashMap::new()),
+            #[cfg(windows)]
+            staged_print_driver_settings: Default::default(),
         }
     }
 
@@ -237,6 +261,7 @@ impl DocState {
             uid: self.uid,
             identity_epoch: self.identity_epoch,
             recovery_entries: self.recovery_entries.clone(),
+            recovery_revisions: self.recovery_revisions.clone(),
             reflow_holds: self.reflow_holds.clone(),
             preview_stash: self.preview_stash.clone(),
             preview_record: self.preview_record,
@@ -247,6 +272,8 @@ impl DocState {
             page_removal_seq: self.page_removal_seq,
             page_removed_floor: self.page_removed_floor,
             page_removed_at: Arc::clone(&self.page_removed_at),
+            #[cfg(windows)]
+            staged_print_driver_settings: self.staged_print_driver_settings.clone(),
         }
     }
     /// The stories of the text selection, selected cells, and selected text frames, in target order without duplicates.
@@ -889,6 +916,8 @@ impl Session {
         #[cfg(test)]
         check_params(id, params)?;
         self.check_enabled(spec, id, params)?;
+        // A history state out of range is refused before the preview below ends, so the refusal leaves it showing.
+        cmd::history::requested_state(self, id, params)?;
         // Preview is temporary. Save, merge, and every other edit restore the template first.
         // Queries stay read-only so the panel can poll fields during a preview. `data.preview`
         // itself is the one command that fills the live document.
@@ -1029,6 +1058,7 @@ impl Session {
             if cmd::captions::refresh_live(&mut d) {
                 cmd::captions::clamp_text_selection(&d, &mut st.selection);
                 st.doc = Arc::new(d);
+                // A new document state: a recovery checkpoint of the old caption is out of date.
                 st.bump_revision();
             }
         }
@@ -1084,8 +1114,8 @@ impl Session {
     pub(crate) fn record_undo_entry(&mut self, entry: HistoryEntry) {
         let Some(st) = self.active_mut() else { return };
         let uid = st.uid;
-        let (evicted, old_redo) = push_undo(st, entry);
-        self.guard_record_push(uid, evicted, old_redo);
+        let pushed = push_undo(st, entry);
+        self.guard_record_push(uid, pushed);
     }
 
     /// Smart Text Reflow for the primary story: add threaded pages while it oversets; remove
@@ -1314,11 +1344,25 @@ fn follow_anchored(doc: &Document, a: designcraft_doc::AnchoredSel, id: designcr
     Some(designcraft_doc::AnchoredSel { index, ..a })
 }
 
-fn push_undo(st: &mut DocState, e: HistoryEntry) -> (Option<HistoryEntry>, Vec<HistoryEntry>) {
+/// Push `e`, returning what a rollback puts back: the entries the limit dropped (oldest first),
+/// the redo stack, and the history's origin from before.
+fn push_undo(st: &mut DocState, e: HistoryEntry) -> PushedUndo {
     st.history.undo.push(e);
     let old_redo = std::mem::take(&mut st.history.redo);
-    let evicted = (st.history.undo.len() > st.history.limit.max(1)).then(|| st.history.undo.remove(0));
-    (evicted, old_redo)
+    let origin = st.history.origin.clone();
+    // A lowered limit can drop several entries at once.
+    let drop_n = st.history.undo.len().saturating_sub(st.history.limit.max(1));
+    let evicted: Vec<HistoryEntry> = st.history.undo.drain(..drop_n).collect();
+    if let Some(last) = evicted.last() {
+        st.history.origin = Some(last.label.clone());
+    }
+    PushedUndo { evicted, old_redo, origin }
+}
+
+pub(crate) struct PushedUndo {
+    pub evicted: Vec<HistoryEntry>,
+    pub old_redo: Vec<HistoryEntry>,
+    pub origin: Option<String>,
 }
 
 #[cfg(test)]
