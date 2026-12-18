@@ -26,6 +26,19 @@ pub(super) fn window_control_available(app: &DesignApp, id: &str) -> bool {
 
 /// Is a command enabled (for menu greying)?
 pub fn enabled(app: &DesignApp, id: &str) -> bool {
+    if id == "app.exportBookPdf" {
+        return app.session.book.is_some();
+    }
+    if id == crate::edit_original::EDIT_ORIGINAL {
+        return (app.services.launch.is_some() || app.services.open_path.is_some()) && app.session.active().is_some();
+    }
+    if id == crate::reveal::REVEAL {
+        return (app.services.reveal.is_some() || app.services.open_path.is_some()) && app.session.active().is_some();
+    }
+    // The Control panel is drawn only over a document, and not in Presentation mode.
+    if id == "window.controlBarFocus" {
+        return app.session.active().is_some() && app.ui.screen_mode != crate::ScreenMode::Presentation;
+    }
     if waits_for_ime(app, id) {
         return false;
     }
@@ -59,7 +72,7 @@ pub fn shortcut_of(app: &DesignApp, id: &str) -> Option<String> {
 /// run nowhere (#2710).
 pub fn native_key_equivalent(sc: &str) -> bool {
     let Ok(binding) = craft_keymap::Binding::parse(sc) else { return false };
-    let chord = binding.trigger.chord;
+    let Some(chord) = binding.trigger.chord() else { return false };
     let (mods, key) = (chord.mods, chord.key);
     if mods.cmd || mods.ctrl {
         return true;
@@ -129,10 +142,22 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
             app.session.selection_has_list(if id == "list.bullets" { designcraft_doc::ListType::Bullets } else { designcraft_doc::ListType::Numbers })
         }
         "window.controlBar" => app.ui.control_bar && app.ui.hidden_panels == 0,
+        "window.controlBarMode" => match params.get("mode").and_then(Value::as_str) {
+            Some("character") => !app.ui.control_bar_para_mode,
+            Some("paragraph") => app.ui.control_bar_para_mode,
+            None => app.ui.control_bar_para_mode,
+            Some(_) => return None,
+        },
+        "window.controlBarDock" => match params.get("dock").and_then(Value::as_str) {
+            Some("top") => app.ui.control_bar_dock == crate::ControlBarDock::Top,
+            Some("bottom") => app.ui.control_bar_dock == crate::ControlBarDock::Bottom,
+            None => app.ui.control_bar_dock == crate::ControlBarDock::Bottom,
+            Some(_) => return None,
+        },
         "window.split" => app.split,
         "window.newWindow" => app.second_window,
         "view.proofColors" => app.ui.proof_colors,
-        "view.flattenerPreview" => app.ui.flattener_preview,
+        "view.flattenerPreview" => app.ui.flattener_highlight != crate::state::FlattenerHighlight::None,
         "view.tagMarkers" => app.ui.tag_markers,
         "view.screenMode" => {
             let mode = match params.get("mode").and_then(Value::as_str) {
@@ -163,6 +188,25 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
         "view.togglePreview" => app.ui.screen_mode == crate::ScreenMode::Preview,
         "view.togglePresentation" => app.ui.screen_mode == crate::ScreenMode::Presentation,
         "window.brightness" => params.get("brightness").and_then(Value::as_str) == Some(app.ui.brightness.id()),
+        "window.theme" => {
+            let look = app.appearance.look();
+            let shows = params.get("theme").and_then(Value::as_str) == Some(look.theme.as_str());
+            match params.get("mode").and_then(Value::as_str) {
+                // An Appearance row: the theme shown in the mode shown, while a mode is chosen (Sync with System is
+                // the checked row while the system's is).
+                Some(mode) => {
+                    let system = app.appearance.selection().is_some_and(|sel| sel.mode == craft_theme::ModeChoice::System);
+                    shows && !system && (mode == "dark") == (look.mode == craft_theme::Mode::Dark)
+                }
+                None => shows,
+            }
+        }
+        // The Appearance menu's mode toggle is a plain row.
+        "window.appearanceMode" if params.get("mode").and_then(Value::as_str) == Some("next") => return None,
+        "window.appearanceMode" => {
+            let mode = app.appearance.selection().and_then(|sel| serde_json::to_value(sel.mode).ok());
+            params.get("mode").is_some_and(|m| Some(m) == mode.as_ref())
+        }
         "type.storyDirection" => {
             let st = app.session.active()?;
             let sid = st
@@ -171,6 +215,18 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
                 .map(|t| t.story)
                 .or_else(|| st.selection.items.iter().find_map(|i| st.doc.item(*i)?.text_frame().map(|t| t.story)))?;
             st.doc.story(sid)?.vertical == params.get("vertical").and_then(Value::as_bool)?
+        }
+        // The rows that set a direction show the one the selection has.
+        "type.para" => {
+            let direction = serde_json::from_value(params.get("attrs")?.get("direction")?.clone()).ok()?;
+            app.session.selection_has_para_direction(direction)
+        }
+        "story.setDirection" => {
+            let direction: designcraft_doc::TextDirection = serde_json::from_value(params.get("direction")?.clone()).ok()?;
+            // No document yet: a check row all the same, so the native menu bar builds it as one.
+            let Some(st) = app.session.active() else { return Some(false) };
+            let stories = st.selected_story_ids();
+            !stories.is_empty() && stories.iter().all(|sid| st.doc.story(*sid).is_some_and(|story| story.direction == direction))
         }
         _ => return None,
     })
@@ -189,6 +245,12 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     }
     if matches!(id, "app.cellOptionsDialog" | "app.diagonalLinesDialog") {
         return enabled(app, "table.setCell");
+    }
+    if id == "app.insertIndentToHere" {
+        return enabled(app, "text.insert");
+    }
+    if id == "app.alternatingFillsDialog" {
+        return enabled(app, "table.options");
     }
     if id == "app.graphicCell" {
         return enabled(app, "table.placeGraphic");
@@ -221,6 +283,10 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     if id == "table.goToRow" {
         return enabled(app, "table.selectColumn");
     }
+    // Story Direction runs on a named story/frame from anywhere; the menu items need selected text or a text frame.
+    if id == "story.setDirection" {
+        return enabled(app, "type.storyDirection");
+    }
     if id == "guide.selectAll" && (!app.ui.guides || app.ui.guides_locked) {
         return false;
     }
@@ -252,4 +318,49 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
 /// commands a focused text field takes are always available to it.
 pub fn native_menu_enabled(app: &DesignApp, ctx: &egui::Context, id: &str) -> bool {
     (ctx.text_edit_focused() && TEXT_FIELD_COMMANDS.contains(&id)) || menu_enabled(app, id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn story_set_direction_menu_requires_text_or_frame_selection() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        assert!(!menu_enabled(&app, "story.setDirection"));
+        let frame = app.run("frame.create", json!({"rect": [0, 0, 100, 100], "content": "text", "text": "a"})).unwrap();
+        let fid = frame["id"].as_u64().unwrap();
+        app.run("selection.set", json!({"ids": [fid]})).unwrap();
+        assert!(menu_enabled(&app, "story.setDirection"));
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        assert!(!menu_enabled(&app, "story.setDirection"));
+    }
+
+    #[test]
+    fn direction_menu_rows_are_check_rows_without_a_document() {
+        let app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        assert_eq!(checked(&app, "story.setDirection", &json!({"direction": "rightToLeft"})), Some(false));
+        assert_eq!(checked(&app, "type.para", &json!({"attrs": {"direction": "rightToLeft"}, "mirrorAlign": true})), Some(false));
+    }
+
+    #[test]
+    fn direction_menu_rows_check_the_direction_of_the_selection() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let frame = app.run("frame.create", json!({"rect": [0, 0, 100, 100], "content": "text", "text": "a"})).unwrap();
+        app.run("selection.set", json!({"ids": [frame["id"].as_u64().unwrap()]})).unwrap();
+        let (para, story) = (|dir: &str| json!({"attrs": {"direction": dir}, "mirrorAlign": true}), |dir: &str| json!({"direction": dir}));
+        assert_eq!(checked(&app, "type.para", &para("leftToRight")), Some(true));
+        assert_eq!(checked(&app, "type.para", &para("rightToLeft")), Some(false));
+        assert_eq!(checked(&app, "story.setDirection", &story("leftToRight")), Some(true));
+        app.run("story.setDirection", story("rightToLeft")).unwrap();
+        app.run("type.para", para("rightToLeft")).unwrap();
+        assert_eq!(checked(&app, "type.para", &para("rightToLeft")), Some(true));
+        assert_eq!(checked(&app, "type.para", &para("leftToRight")), Some(false));
+        assert_eq!(checked(&app, "story.setDirection", &story("rightToLeft")), Some(true));
+        assert_eq!(checked(&app, "story.setDirection", &story("leftToRight")), Some(false));
+        assert_eq!(checked(&app, "type.para", &json!({"attrs": {"align": "left"}})), None);
+    }
 }

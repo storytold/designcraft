@@ -340,19 +340,26 @@ fn draw_text_indicators(ctx: &mut RenderContext, f: &Frame, cs: &ComposedStory, 
     if f.opts.note_indicators
         && let Some(st) = f.doc.story(cs.story).filter(|st| !st.editorial.is_empty())
     {
-        // A small flag at each note anchor, in the notes' amber.
+        // An orange hourglass at each note anchor, as tall as the line. It is drawn before the glyphs, so the text
+        // stays on top of it.
         ctx.set_transform(m);
-        ctx.set_paint(screen_color([232, 160, 32], 255));
+        ctx.set_paint(screen_color([243, 144, 32], 255));
         for l in &ft.lines {
             for g in l.glyphs.iter().filter(|g| st.text.get(g.byte..).is_some_and(|t| t.starts_with(designcraft_doc::NOTE_MARK))) {
-                let h = l.ascent.max(4.0);
+                let asc = l.ascent.max(4.0);
+                let (top, bot) = (l.baseline - asc * 1.08, l.baseline + l.descent.max(asc * 0.25));
+                let mid = (top + bot) / 2.0;
+                let w = (top - bot).abs() * 0.12;
+                let bulge = w * 0.3;
                 let mut p = BezPath::new();
-                p.move_to((g.x - h * 0.25, l.baseline - h));
-                p.line_to((g.x + h * 0.25, l.baseline - h));
-                p.line_to((g.x, l.baseline - h * 0.55));
+                p.move_to((g.x - w, top));
+                p.quad_to((g.x, top - bulge), (g.x + w, top));
+                p.line_to((g.x, mid));
+                p.line_to((g.x + w, bot));
+                p.quad_to((g.x, bot + bulge), (g.x - w, bot));
+                p.line_to((g.x, mid));
                 p.close_path();
                 ctx.fill_path(&p);
-                ctx.fill_rect(&kurbo::Rect::new(g.x - h * 0.03, l.baseline - h * 0.6, g.x + h * 0.03, l.baseline + l.descent * 0.5));
             }
         }
     }

@@ -411,18 +411,28 @@ pub fn tool_definitions() -> Vec<Value> {
             "ui_set",
             "Set UI state",
             &app_only(
-                "Change UI state: panel to open or close, brightness, status text, rulers/guides/frameEdges/baselineGrid/documentGrid/textThreads/linkBadge, \
-                 Control bar, dock expanded, screenMode, zoom, page (1-based), fit (page|spread).",
+                "Change UI state: panel to open or close, interface theme (theme, appearanceMode, contrast, motion; brightness for the earlier levels), \
+                 status text, rulers/guides/frameEdges/baselineGrid/documentGrid/textThreads/linkBadge, \
+                 Control bar (and dock position: top|bottom), dock expanded, screenMode, zoom, page (1-based), fit (page|spread). \
+                 ui_inspect → appearance lists the themes and what shows.",
             ),
             obj(
                 json!({
                     "panel": string("Panel: properties, pages, layers, swatches, paragraphStyles, characterStyles, stroke, character, paragraph, textWrap, links"),
-                    "brightness": {"type": "string", "enum": ["dark", "mediumDark", "mediumLight", "light"]},
+                    "brightness": {"type": "string", "enum": ["dark", "mediumDark", "mediumLight", "light", "highContrast"],
+                        "description": "An earlier interface level: picks its suite theme, mode and contrast"},
+                    "theme": string("Interface theme id (ui_inspect → appearance.themes), for both modes if it has both variants"),
+                    "appearanceMode": {"type": "string", "enum": ["light", "dark", "system"]},
+                    "contrast": {"type": "string", "enum": ["standard", "high", "system"], "description": "Interface contrast, for every Craft app"},
+                    "motion": {"type": "string", "enum": ["full", "reduced", "system"], "description": "Interface motion, for every Craft app"},
+                    "scope": {"type": "string", "enum": ["suite", "app"],
+                        "description": "Whose theme, mode and brightness level change: every Craft app's (suite) or DesignCraft's alone (app). Default: app while DesignCraft has its own theme choice, else suite"},
                     "rulers": {"type": "boolean"}, "guides": {"type": "boolean"}, "frameEdges": {"type": "boolean"},
                     "baselineGrid": {"type": "boolean"}, "documentGrid": {"type": "boolean"}, "textThreads": {"type": "boolean"},
                     "linkBadge": boolean("Show the badge on linked graphics' frames (View › Extras › Show/Hide Link Badge)"),
                     "status": string("Status bar text"),
                     "controlBar": boolean("Show the Control bar"),
+                    "controlBarDock": {"type": "string", "enum": ["top", "bottom"], "description": "Dock the Control bar at the top or bottom of the window"},
                     "closePanel": boolean("Close the panel that is showing"),
                     "dockExpanded": boolean("Expand the panel dock (false: icons only)"),
                     "screenMode": {"type": "string", "enum": ["normal", "preview", "bleed", "slug", "presentation"]},

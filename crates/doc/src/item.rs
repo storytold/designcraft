@@ -131,6 +131,11 @@ pub struct Item {
     /// Flex Layout: this frame lays out the objects nested in it (see [`crate::flex`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flex: Option<crate::flex::FlexLayout>,
+    /// The file gave this frame the content type Graphic (IDML `ContentType="GraphicType"`), whatever
+    /// its object style: while it holds nothing it is a placeholder, picked by its whole area. Content ›
+    /// Unassigned clears it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub graphic_type: bool,
 }
 
 fn identity() -> Affine {
@@ -186,6 +191,7 @@ impl Item {
             isolate: false,
             knockout: false,
             flex: None,
+            graphic_type: false,
         }
     }
 
@@ -207,6 +213,35 @@ impl Item {
     /// Does this item, or the graphic it holds, wrap text?
     pub fn has_wrap(&self) -> bool {
         self.wrap.mode != WrapMode::None || self.graphic().is_some_and(|g| g.wrap.mode != WrapMode::None)
+    }
+    /// The text wrap whose outline Direct Selection, the Pen tool and automation edit: the placed
+    /// graphic's when `content` prefers it and it wraps, else the item's own when it wraps (a
+    /// group's own wrap is never chosen), else the graphic's. `Some(true)` names the graphic's
+    /// wrap; None when neither wraps.
+    pub fn wrap_edit_target(&self, content: bool) -> Option<bool> {
+        let graphic = self.graphic().is_some_and(|g| g.wrap.mode != WrapMode::None);
+        let own = self.wrap.mode != WrapMode::None && !self.is_group();
+        if content && graphic {
+            Some(true)
+        } else if own {
+            Some(false)
+        } else {
+            graphic.then_some(true)
+        }
+    }
+    /// The wrap [`Item::wrap_edit_target`] names: the item's own or its graphic's.
+    pub fn wrap_of(&self, content: bool) -> &TextWrap {
+        match &self.content {
+            Content::Graphic(g) if content => &g.wrap,
+            _ => &self.wrap,
+        }
+    }
+    /// Mutable [`Item::wrap_of`].
+    pub fn wrap_of_mut(&mut self, content: bool) -> &mut TextWrap {
+        match &mut self.content {
+            Content::Graphic(g) if content => &mut g.wrap,
+            _ => &mut self.wrap,
+        }
     }
     pub fn graphic(&self) -> Option<&Graphic> {
         match &self.content {
@@ -282,6 +317,12 @@ impl Item {
         self.shape != Shape::Group && matches!(&self.content, Content::Group { items } if !items.is_empty())
     }
 
+    /// An empty graphic frame: a placeholder for a graphic, drawn with an X across it and picked
+    /// by its whole area.
+    pub fn is_empty_graphic_frame(&self) -> bool {
+        self.object_style == crate::styles::BASIC_GRAPHICS_FRAME && matches!(self.content, Content::Unassigned)
+    }
+
     /// A frame a placed or dropped graphic fills: an empty one, one holding a graphic, or one
     /// holding one graphic pasted into it (as a document from InDesign keeps a frame's image). One
     /// holding several isn't: a single graphic would replace them all.
@@ -316,7 +357,7 @@ impl Item {
     /// Bounds of the outline under `outer` (then this item's own transform). A group's are its
     /// children's outlines transformed by the full transform, which a rotated group's box of its
     /// children's boxes would overstate.
-    fn bounds_under(&self, outer: Affine) -> Option<Rect> {
+    pub fn bounds_under(&self, outer: Affine) -> Option<Rect> {
         let xf = outer * self.xf;
         if !self.is_group() {
             return self.path.transformed(xf).bounds();
@@ -336,18 +377,25 @@ impl Item {
 
     /// Visible bounds including stroke weight (approximate for inside/outside alignment).
     pub fn visible_bounds(&self) -> Rect {
-        let b = self.bounds();
-        if self.stroke.is_none() {
-            return b;
+        let mut w = self.stroke_outset();
+        // Arrowheads on open paths.
+        if !self.stroke.is_none() && !self.path.is_closed() {
+            w = w.max(self.stroke.extent() - self.stroke.weight);
         }
-        let w = match self.stroke.align {
+        self.bounds().inflate(w, w)
+    }
+
+    /// How far a visible stroke's line reaches outside the path: half its weight centred, all of
+    /// it outside, none inside or when the stroke is none. Arrowheads are not counted.
+    pub fn stroke_outset(&self) -> f64 {
+        if self.stroke.is_none() {
+            return 0.0;
+        }
+        match self.stroke.align {
             StrokeAlign::Center => self.stroke.weight / 2.0,
             StrokeAlign::Inside => 0.0,
             StrokeAlign::Outside => self.stroke.weight,
-        };
-        // Arrowheads on open paths.
-        let w = if self.path.is_closed() { w } else { w.max(self.stroke.extent() - self.stroke.weight) };
-        b.inflate(w, w)
+        }
     }
 
     /// The text frame's text area (inner space): inside the part of a visible stroke that lies

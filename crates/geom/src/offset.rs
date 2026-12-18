@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use kurbo::{BezPath, PathEl, Point, Stroke, StrokeOpts, Vec2};
 
 /// Maximum input elements across `path` and each clip before falling back to a bounding box.
-const MAX_INPUT_ELEMENTS: usize = 8192;
+pub const MAX_INPUT_ELEMENTS: usize = 8192;
 /// Maximum flattened vertices per path.
 const MAX_FLAT_POINTS: usize = 16384;
 /// Largest coordinate magnitude or extent flattened without losing sub-point precision or overflowing grid keys.

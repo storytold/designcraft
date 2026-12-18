@@ -18,6 +18,7 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
 pub mod about;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod agents;
+pub mod appearance;
 pub mod canvas;
 pub mod channel;
 pub mod chrome;
@@ -30,6 +31,7 @@ pub mod edit_original;
 pub mod effects_dialog;
 pub mod export_batch_dialog;
 pub mod i18n;
+mod icon_data;
 pub mod icons;
 pub mod keys;
 pub(crate) mod link_watch;
@@ -48,6 +50,7 @@ mod prefs;
 pub mod render_worker;
 pub mod reveal;
 mod rtl;
+mod screen_picker;
 mod section_options;
 pub mod separations;
 mod shortcut_import;
@@ -99,11 +102,14 @@ pub use app::opens_as_document;
 pub use clock::now_ms;
 pub use key_names::{drop_key_name_text, is_key_name};
 pub use services::{
-    ClipboardChangeFn, ClipboardFn, ClipboardImage, ClipboardImageFn, DownloadFn, Inbox, OpenAsyncFn, PointerFn, ReadFn, Services, WindowFrameFn,
-    WriteFn,
+    ClipboardChangeFn, ClipboardFn, ClipboardImage, ClipboardImageFn, DownloadFn, Inbox, OpenAsyncFn, PointerFn, ReadFn, ScreenCaptureFn, Services,
+    WindowFrameFn, WriteFn,
 };
 pub(crate) use state::second_window_viewport;
-pub use state::{CanvasCache, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, SavedWorkspace, ScreenMode, Shown, UiState, View};
+pub use state::{
+    CanvasCache, ControlBarDock, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, PropertiesMore, SavedWorkspace, ScreenMode,
+    Shown, UiState, View, next_import_batch,
+};
 
 /// The bounded admission policy for `ui.screenshot` captures.
 pub(crate) const SCREENSHOT_MAX_REQUESTS: usize = 4;
@@ -230,6 +236,8 @@ pub struct DesignApp {
     /// Live preflight: the issues last found for the active document.
     pub(crate) preflight: preflight_worker::State,
     pub canvas_rect: Option<egui::Rect>,
+    /// The Color Picker eyedropper's screen pick: one at a time, ticked and shown once per pass.
+    pub(crate) screen_pick: screen_picker::Picks,
     /// Window › Arrange › Split Window: two views of the document side by side.
     pub split: bool,
     /// Window › Arrange › New Window: the second view in its own window (pane 1).
@@ -240,6 +248,9 @@ pub struct DesignApp {
     pub pane: u8,
     /// The pane last clicked (menu zoom and scroll go there).
     pub focus_pane: u8,
+    /// The document that was active when Home was pressed: the start screen shows over it until another document is
+    /// opened or a tab is picked.
+    pub(crate) home_over: Option<u64>,
     pub other_pane: Option<(CanvasCache, Option<egui::Rect>)>,
     /// Power Zoom in progress: the zoom to return to and the canvas point it will centre on.
     pub power_zoom: Option<(f64, designcraft_geom::Point)>,
@@ -259,6 +270,8 @@ pub struct DesignApp {
     clipboard_guard_installed: bool,
     /// Story open in the Story Editor.
     pub story_editor: Option<story_editor::Target>,
+    /// The spelling section of the text context menu, worked out at the right-click.
+    pub spelling_context: Option<menus::SpellingContext>,
     control_rx: Option<Receiver<ControlRequest>>,
     /// Agents in the open window through the ArtCraft Launcher's switch ([`agents::Agents`]).
     #[cfg(not(target_arch = "wasm32"))]
@@ -306,6 +319,8 @@ pub struct DesignApp {
     /// being cataloged: the fonts are installed again when they are).
     fonts_system: bool,
     pub restyle: bool,
+    /// The suite's theme selection and the look it resolves to.
+    pub appearance: appearance::Appearance,
     fonts_ready: bool,
     /// Files the operating system asked to open (macOS Finder, Dock, Open With), opened once the
     /// window is ready; see [`DesignApp::open_documents_later`].
@@ -314,6 +329,8 @@ pub struct DesignApp {
     /// The desktop host uses our caption controls and window drag/resize regions (Windows).
     pub custom_titlebar: bool,
     pub(crate) window_maximized: bool,
+    /// The main window was checked against its monitor (`fit_window_once`).
+    window_fitted: bool,
     pub(crate) pending_window_commands: Vec<egui::ViewportCommand>,
     /// The host installed a native menu bar (macOS): don't draw menus in the window.
     pub native_menu: bool,
@@ -406,6 +423,8 @@ pub struct DesignApp {
     pub(crate) edit_original: edit_original::State,
     /// Linked graphics whose files changed or went missing (the canvas's link badges).
     pub(crate) link_watch: link_watch::State,
+    /// What the Data Merge panel's last command reported (a refusal or warnings), shown in the panel.
+    pub(crate) data_merge_notice: Option<panels::datamerge::Notice>,
 }
 
 /// The preview a panel opened with `edit.preview`: it stays open while a panel holds it each frame.
@@ -449,7 +468,8 @@ pub fn rtl_features(app: &DesignApp) -> bool {
 
 /// Whether a right-to-left control is shown: under [`rtl_features`], or when what it sets is
 /// already right to left (a right-to-left bound document, table or paragraph), so the preference
-/// never hides a setting the document uses.
+/// never hides a setting the document uses. Paragraph direction also shows for a paragraph that
+/// holds right-to-left text, where someone typing Arabic or Hebrew looks for it.
 pub fn show_rtl_control(app: &DesignApp, already_right_to_left: bool) -> bool {
     already_right_to_left || rtl_features(app)
 }
@@ -478,6 +498,7 @@ pub(crate) mod test_window {
         ctx.set_embed_viewports(true);
         crate::framework_transform::install(&ctx);
         crate::cursors::install(&ctx);
+        crate::menus::window_fields::install(&ctx);
         // The framework's services get a frame to route keys and focus in, as `DesignApp::raw_input_hook` gives them
         // each frame in the shipping window; a test that calls the hook replaces it each frame.
         craft_ui_widgets::runtime::frame::set_input(

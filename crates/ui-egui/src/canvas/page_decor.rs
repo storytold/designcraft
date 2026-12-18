@@ -1,18 +1,15 @@
 use super::guides::MovingGuides;
+use super::marks::FLATTENER_HIGHLIGHT;
 use super::render::c32;
 use super::rulers::hair;
 use super::{
-    CanvasLayout, Color32, DRect, DesignApp, Document, GuideSel, Item, Point, Pos2, Rect, ScreenMode, SpreadRef, SpreadSlot, Stroke, StrokeKind,
-    Tokens, Xf, in_view,
+    CanvasLayout, Color32, DRect, DesignApp, Document, GuideSel, Point, Pos2, Rect, ScreenMode, SpreadRef, SpreadSlot, Stroke, StrokeKind, Tokens,
+    Xf, in_view,
 };
 
 pub(super) fn dashed(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke, dash: f32, gap: f32) {
     painter.extend(egui::Shape::dashed_line(&[a, b], stroke, dash, gap));
 }
-
-/// The hairline around each spread and at its spine, where its pages meet: one dark grey on any
-/// paper colour and in either theme, so the binding edge reads like the spread's own edge.
-pub(super) const PAGE_EDGE: Color32 = Color32::from_rgb(0x4a, 0x4a, 0x4a);
 
 /// The most baseline grid lines drawn on a page: one per point of the tallest page (216 in).
 pub(super) const MAX_BASELINES: usize = 216 * 72;
@@ -95,12 +92,12 @@ fn draw_bleed_and_slug(painter: &egui::Painter, xf: &Xf, doc: &Document, slot: &
 }
 
 /// The spine: a hairline at each edge where two pages of a spread meet
-/// ([`designcraft_doc::Spread::page_seams`]), in the spread edge's colour ([`PAGE_EDGE`]). Screen
+/// ([`designcraft_doc::Spread::page_seams`]), in the spread edge's colour ([`super::marks::PAGE_EDGE`]). Screen
 /// only; the paper is one rectangle and exports never show a seam.
 pub(super) fn draw_spine(painter: &egui::Painter, xf: &Xf, slot: &SpreadSlot, sp: &designcraft_doc::Spread) {
     let pt = |p: Point| xf.to_screen(slot.xf * p);
     for (x, y0, y1) in sp.page_seams() {
-        painter.line_segment([pt(Point::new(x, y0)), pt(Point::new(x, y1))], Stroke::new(hair(painter), PAGE_EDGE));
+        painter.line_segment([pt(Point::new(x, y0)), pt(Point::new(x, y1))], Stroke::new(hair(painter), super::marks::PAGE_EDGE));
     }
 }
 
@@ -193,6 +190,9 @@ fn draw_page_guides(
     }
 }
 
+/// How far a vertical spread guide reaches above and below its spread, in points.
+pub(super) const SPREAD_GUIDE_OVERHANG: f64 = 36.0;
+
 /// One guide as a line: across the pasteboard for a spread guide, across its page otherwise.
 fn draw_guide(cx: &GuideCtx, pr: DRect, g: &designcraft_doc::Guide, selected: bool) {
     let GuideCtx { painter, xf, doc, slot, sp, pasteboard, clip } = *cx;
@@ -202,7 +202,7 @@ fn draw_guide(cx: &GuideCtx, pr: DRect, g: &designcraft_doc::Guide, selected: bo
     let (a, bb) = match g.orientation {
         designcraft_doc::Orientation::Horizontal => (Point::new(span.x0, g.position), Point::new(span.x1, g.position)),
         designcraft_doc::Orientation::Vertical => {
-            let span = if g.spread { sp.bounds().inflate(0.0, 36.0) } else { pr };
+            let span = if g.spread { sp.bounds().inflate(0.0, SPREAD_GUIDE_OVERHANG) } else { pr };
             (Point::new(g.position, span.y0), Point::new(g.position, span.y1))
         }
     };
@@ -210,7 +210,7 @@ fn draw_guide(cx: &GuideCtx, pr: DRect, g: &designcraft_doc::Guide, selected: bo
         return;
     }
     let stroke = if selected {
-        let color = g.layer.and_then(|l| doc.layer(l)).map_or(Color32::from_rgb(79, 153, 255), |l| c32(l.color));
+        let color = g.layer.and_then(|l| doc.layer(l)).map_or(super::marks::SELECTION, |l| c32(l.color));
         Stroke::new(2.0, color)
     } else {
         Stroke::new(hair(painter), Color32::from_rgb(74, 227, 255))
@@ -223,20 +223,49 @@ fn draw_guide(cx: &GuideCtx, pr: DRect, g: &designcraft_doc::Guide, selected: bo
     }
 }
 
-/// View › Flattener Preview: red over every object that involves transparency (opacity, blend
-/// modes, effects, knockout) — what flattening or export rasterising affects.
-pub(super) fn draw_flattener_preview(painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
-    fn transparent(it: &Item) -> bool {
-        it.opacity < 1.0 || it.blend != Default::default() || it.effects.any() || it.knockout || it.children().iter().any(|c| transparent(c))
-    }
-    let red = Color32::from_rgba_unmultiplied(230, 30, 30, 110);
+/// Flattener Preview (View menu and Window › Output): the highlight the panel picks over each
+/// spread in view: objects that involve transparency, the objects export draws into the
+/// flattener's images, or the areas it rasterises, at the panel's preset.
+pub(super) fn draw_flattener_preview(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &std::sync::Arc<Document>, layout: &CanvasLayout) {
+    use crate::state::FlattenerHighlight as H;
+    let mode = app.ui.flattener_highlight;
+    let ppi = crate::panels::flattener::ppi(app);
+    let clip = painter.clip_rect();
     for slot in &layout.slots {
         let Some(sp) = doc.spread(slot.spread) else { continue };
-        for it in sp.items.iter().filter(|it| !it.hidden && transparent(it)) {
-            let r = it.bounds().inflate(designcraft_render::effect_outset(it), designcraft_render::effect_outset(it));
+        let reach = sp.items.iter().fold(sp.bounds(), |r, it| {
+            let out = designcraft_render::effect_outset(it) + it.stroke.extent();
+            r.union(it.bounds().inflate(out, out))
+        });
+        if !in_view(xf, clip, slot.xf.transform_rect_bbox(reach), 0.0) {
+            continue;
+        }
+        let rects: Vec<DRect> = match (mode, slot.spread) {
+            (H::None, _) => return,
+            (_, SpreadRef::Doc(si)) => {
+                let p = crate::panels::flattener::spread_preview(painter.ctx(), doc, si, ppi);
+                match mode {
+                    H::Transparent => p.transparent.iter().map(|(_, r)| *r).collect(),
+                    H::Affected => p.affected.iter().map(|(_, r)| *r).collect(),
+                    _ => p.regions.clone(),
+                }
+            }
+            // A parent spread isn't exported: only its objects that involve transparency.
+            (H::Transparent, _) => sp
+                .items
+                .iter()
+                .filter(|it| !it.hidden && it.involves_transparency())
+                .map(|it| {
+                    let out = designcraft_render::effect_outset(it) + it.stroke.extent();
+                    it.bounds().inflate(out, out)
+                })
+                .collect(),
+            _ => continue,
+        };
+        for r in rects {
             let r = slot.xf.transform_rect_bbox(r);
-            if in_view(xf, painter.clip_rect(), r, 0.0) {
-                painter.rect_filled(xf.rect(r), 0.0, red);
+            if in_view(xf, clip, r, 0.0) {
+                painter.rect_filled(xf.rect(r), 0.0, FLATTENER_HIGHLIGHT);
             }
         }
     }
