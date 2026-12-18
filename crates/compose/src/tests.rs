@@ -1774,6 +1774,61 @@ fn center_aligned_table_searches_both_sides_of_blocked_midpoint() {
     assert!(above.y1 <= 45.0 + 1e-3 && above.y0 >= 24.0, "expected table above wrap at y=25..45, got {above:?}");
 }
 
+/// When the zero-shift wrap-VJ trial returns `None` for a non-budget reason (here a trial
+/// truncation mismatch where `keep_with_next` with the following paragraph caps paragraph 0 across
+/// frames during full composition, while the truncated trial stops at `trial_end_para = 0` and
+/// lays all of paragraph 0 in frame 0), the column must remain unsettled so `finish_composition`
+/// falls back to legacy vertical justification instead of trapping Bottom/Center text at the top.
+#[test]
+fn wrap_vj_failed_zero_shift_trial_falls_back_to_legacy_alignment() {
+    use designcraft_doc::VerticalJustification;
+    for vj in [VerticalJustification::Bottom, VerticalJustification::Center] {
+        let (mut d, sid, fid1) =
+            doc_with("First line word word word word word\nNext frame paragraph", Rect::new(0.0, 0.0, 110.0, 120.0), ParaAttrs::default());
+        let lid = d.default_layer();
+        d.item_mut(fid1).unwrap().text_frame_mut().unwrap().options.vertical_justification = vj;
+        let (fid2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(150.0, 0.0, 260.0, 200.0), lid, "", ParaFormat::default()).unwrap();
+        d.thread(fid1, fid2).unwrap();
+        {
+            let st = d.story_mut(sid).unwrap();
+            st.paras[0].para.keep_with_next = Some(1);
+            st.paras[1].para.space_before = Some(100.0);
+        }
+        // Partial-width top-left wrap enables wrap-aware VJ while leaving the space below clear.
+        let mut wrap = designcraft_doc::Item::new(
+            ItemId(d.alloc()),
+            lid,
+            designcraft_doc::Shape::Rectangle,
+            designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 30.0, 20.0)),
+        );
+        wrap.wrap.mode = WrapMode::BoundingBox;
+        wrap.wrap.side = WrapSide::BothSides;
+        d.insert_item(SpreadRef::Doc(0), wrap, None).unwrap();
+
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset());
+        let f1_lines = &cs.frame(fid1).unwrap().lines;
+        let f2_lines = &cs.frame(fid2).unwrap().lines;
+        assert!(
+            !f1_lines.is_empty() && f2_lines.first().is_some_and(|l| l.para == 0),
+            "{vj:?}: expected keep_with_next cap to split paragraph 0 across frames"
+        );
+        let last = f1_lines.last().unwrap();
+        let first = &f1_lines[0];
+        if vj == VerticalJustification::Bottom {
+            assert!(
+                last.baseline > 100.0 && last.baseline + last.descent <= 120.0 + 1e-3,
+                "Bottom column with failed zero-shift trial stayed near top instead of falling back to legacy Bottom alignment: {last:?}"
+            );
+        } else {
+            assert!(
+                first.baseline > 40.0 && last.baseline < 90.0,
+                "Center column with failed zero-shift trial stayed near top instead of falling back to legacy Center alignment: first={first:?}, last={last:?}"
+            );
+        }
+    }
+}
+
 /// An Alpha Channel contour counts only where the graphic's clipping path shows the image: here
 /// the visible pixels are in the right half and the clipping path shows the left half, so the
 /// image wraps nothing; inverted, the clipping path shows the right half and the image wraps.

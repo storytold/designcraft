@@ -8362,8 +8362,6 @@ fn resolve_wrap_vj(input: WrapVjInput<'_, '_>) -> Option<(Vec<Vec<f64>>, Vec<Vec
                 if budget.exhausted {
                     break 'frames;
                 }
-                set_col_settled(&mut settled, fi, c, spanned, true);
-                any_settled = true;
                 continue;
             };
             let ascent_pad = (ft.lines[idx[0]].ascent - (top_first_baseline - col_y0)).max(0.0);
