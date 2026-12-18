@@ -1131,6 +1131,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Swap Fill and Stroke (Shift+X)", "Byt plats på fyllning och kontur (Shift+X)"),
     ("Synchronize", "Synkronisera"),
     ("System default", "Systemstandard"),
+    ("Match System", "Följ systemet"),
     ("Table Dimensions", "Tabelldimensioner"),
     ("Text Display Options", "Alternativ för textvisning"),
     ("Text Message", "Textmeddelande"),

@@ -98,7 +98,8 @@ mod swedish_tests {
                         labels.push(label.clone());
                         stack.extend(children.iter());
                     }
-                    Item::Cmd { label, id, .. } if id != "app.language" => labels.push(label.clone()),
+                    // Language and theme names are proper names, not interface text.
+                    Item::Cmd { label, id, .. } if id != "app.language" && id != "window.theme" => labels.push(label.clone()),
                     _ => {}
                 }
             }
