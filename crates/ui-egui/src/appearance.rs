@@ -248,8 +248,9 @@ pub struct Look {
     pub theme: ThemeId,
     /// Its display name.
     pub name: String,
-    /// The theme with DesignCraft's rules as `apps.designcraft` pins: what the framework resolves too.
-    pub def: Arc<ThemeDef>,
+    /// The theme with DesignCraft's rules as `apps.designcraft` pins: what the framework resolves too. `None` when no
+    /// theme was found, not even a built-in: the framework shows its own default.
+    pub def: Option<Arc<ThemeDef>>,
     /// The variant shown.
     pub mode: Mode,
     pub contrast: Contrast,
@@ -339,27 +340,28 @@ pub fn resolve_look(sel: &Selection, system: SystemAppearance, lookup: &mut dyn 
     let def = found
         .filter(|def| def.id == shown.theme)
         .or_else(|| craft_theme::builtins().iter().find(|t| t.id == shown.theme).cloned())
-        .unwrap_or_else(|| craft_theme::builtins()[0].clone());
+        .or_else(|| craft_theme::builtins().first().cloned());
     let appearance = shown.appearance;
     let mode = shown.resolved.variant_used;
-    let (def, resolved, ruler) = match &app {
-        Some(app) if appearance.contrast == Contrast::Standard => {
+    let (def, resolved, ruler) = match (&app, def) {
+        (Some(app), Some(def)) if appearance.contrast == Contrast::Standard => {
             let rules = Rules::of(&shown.resolved);
             let def = rules.pinned(&def, mode, app);
             let resolved = resolve_sized(&def, appearance, Some(app), &defaults.sizes);
-            (def, resolved, rules.ruler)
+            (Some(def), resolved, rules.ruler)
         }
         // High contrast: the suite's own colours, and the ruler as the chrome.
-        _ => {
+        (_, def) => {
             let chrome = shown.resolved.tokens.color(ColorToken::SurfaceChrome);
             (def, shown.resolved, chrome)
         }
     };
     let tokens = Tokens::from_resolved(&resolved.tokens, mode, appearance.contrast, ruler);
+    let name = def.as_ref().map_or_else(|| shown.theme.as_str().to_owned(), |def| def.name.clone());
     Look {
         theme: shown.theme,
-        name: def.name.clone(),
-        def: Arc::new(def),
+        name,
+        def: def.map(Arc::new),
         mode,
         contrast: appearance.contrast,
         reduced_motion: appearance.reduced_motion,
@@ -374,7 +376,7 @@ pub fn resolve_look(sel: &Selection, system: SystemAppearance, lookup: &mut dyn 
 /// default; a library theme, which a browser doesn't load, gives the built-in the suite falls back to.
 pub fn tokens_of_stored(json: Option<&str>, system_dark: bool) -> Tokens {
     let record: ThemeRecord = json.and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default();
-    let sel = selection(&SuiteChoice::default(), &record);
+    let sel = selection(&record.choice(), &record);
     let system = SystemAppearance { mode: Some(if system_dark { Mode::Dark } else { Mode::Light }), ..SystemAppearance::default() };
     resolve_look(&sel, system, &mut |id| craft_theme::builtins().iter().find(|t| t.id == *id).cloned()).tokens
 }
@@ -413,8 +415,8 @@ pub struct Appearance {
     quiet: bool,
     /// The theme, variant and contrast last shown, to tell when one changes.
     announced: Option<(ThemeId, Mode, Contrast)>,
-    /// What to say to assistive technology: the look changed away from the page.
-    announcement: Option<String>,
+    /// What to say to assistive technology: the look changed away from the page (the theme's name and variant).
+    announcement: Option<(String, Mode)>,
 }
 
 /// The Appearance page's unsaved choice.
@@ -451,14 +453,14 @@ impl Appearance {
         }
     }
 
-    /// Opens the suite folder this machine shares with the other Craft apps. A nightly stays in memory, apart from
-    /// the stable apps' choice; so does a run with `CRAFT_SUITE_DIR` set empty.
+    /// Opens the suite folder this machine shares with the other Craft apps. A nightly and a portable install stay
+    /// in memory, apart from the installed apps' choice; so does a run with `CRAFT_SUITE_DIR` set empty.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open(ctx: &egui::Context) -> Self {
         use craft_theme_store::{StoreOptions, SuiteDir, SuiteWatch};
         let ctx = ctx.clone();
         let options = StoreOptions::new(concat!("designcraft ", env!("CARGO_PKG_VERSION")));
-        let dir = SuiteDir::resolve(crate::channel::is_nightly());
+        let dir = SuiteDir::resolve(crate::channel::is_nightly() || designcraft_engine::profile::is_portable());
         Self::with_client(SuiteClient::new(SuiteWatch::open(&dir, options, move || ctx.request_repaint())))
     }
 
@@ -517,7 +519,7 @@ impl Appearance {
         if self.announced.as_ref() != Some(&shown) {
             // The first look at start-up and a change made on the page are not news.
             if self.announced.is_some() && !self.quiet {
-                self.announcement = Some(format!("{}, {}", look.name, name(&ModeChoice::from(look.mode)).unwrap_or_default()));
+                self.announcement = Some((look.name.clone(), look.mode));
             }
             self.announced = Some(shown);
         }
@@ -579,7 +581,12 @@ impl Appearance {
     pub fn commit_draft(&mut self, record: &mut ThemeRecord) {
         let Some(draft) = self.draft.take() else { return };
         record.app_theme = draft.own.filter(|own| *own != AppThemeRecord::default());
-        self.pick(draft.suite, record);
+        // Nothing for the suite: no write, which would also clear other apps' notices.
+        if draft.suite.is_empty() {
+            self.sync(record, self.system);
+        } else {
+            self.pick(draft.suite, record);
+        }
     }
 
     /// Cancel: the draft is dropped and the look goes back to the saved choice.
@@ -614,8 +621,9 @@ impl Appearance {
         }
     }
 
-    /// What the look change away from the page says, once: "Theme: ArtCraft, Dark".
-    pub fn take_announcement(&mut self) -> Option<String> {
+    /// What the look change away from the page says, once: the theme's name and the variant shown ("Theme: ArtCraft,
+    /// Dark" once translated).
+    pub fn take_announcement(&mut self) -> Option<(String, Mode)> {
         self.announcement.take()
     }
 
@@ -942,7 +950,7 @@ mod tests {
         let hc = level_look(Brightness::HighContrast);
         assert_eq!(hc.contrast, Contrast::High);
         assert!(
-            app_id().and_then(|app| hc.def.apps.get(&app)).is_none_or(|own| own.pins.dark.is_empty()),
+            app_id().and_then(|app| hc.def.as_ref()?.apps.get(&app)).is_none_or(|own| own.pins.dark.is_empty()),
             "high contrast shows the suite's own colours"
         );
     }
@@ -1107,6 +1115,6 @@ mod tests {
         page_picks_dark(&mut app, "craft.graphite");
         assert!(app.appearance.take_announcement().is_none(), "the page's chips say their own pick");
         app.run("window.theme", json!({"theme": PRO})).expect("a command");
-        assert!(app.appearance.take_announcement().is_some_and(|m| m.contains("Pro")), "a command's change is said");
+        assert!(app.appearance.take_announcement().is_some_and(|(name, _)| name.contains("Pro")), "a command's change is said");
     }
 }

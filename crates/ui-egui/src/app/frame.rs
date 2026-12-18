@@ -95,10 +95,12 @@ impl DesignApp {
             self.restyle = true;
         }
         // A theme change from the menu, a command or another app is said aloud; a pick on the Appearance page isn't.
-        if let Some(message) = self.appearance.take_announcement() {
+        if let Some((name, mode)) = self.appearance.take_announcement() {
             use craft_ui::runtime::access::{Politeness, announce};
-            let theme = crate::i18n::tr(&self.ui.language, "Theme");
-            announce(ctx, format!("{theme}: {message}"), Politeness::Polite);
+            let lang = &self.ui.language;
+            let theme = crate::i18n::tr(lang, "Theme");
+            let variant = crate::i18n::tr(lang, if mode == craft_theme::Mode::Dark { "Dark" } else { "Light" });
+            announce(ctx, format!("{theme}: {name}, {variant}"), Politeness::Polite);
         }
         if self.restyle {
             self.ui.brightness = self.appearance.look().level();

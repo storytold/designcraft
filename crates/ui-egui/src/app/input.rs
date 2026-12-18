@@ -28,7 +28,10 @@ impl DesignApp {
         use craft_ui_widgets::runtime::env::{Direction, RootEnv};
         let direction = if crate::i18n::is_rtl(&self.ui.language) { Direction::Rtl } else { Direction::Ltr };
         let look = self.appearance.look();
-        let mut root = RootEnv::new().library_theme(look.def.clone()).direction(direction).mode(look.mode);
+        let mut root = RootEnv::new().direction(direction).mode(look.mode);
+        if let Some(def) = &look.def {
+            root = root.library_theme(def.clone());
+        }
         root.contrast = if look.contrast == Contrast::High { ContrastChoice::High } else { ContrastChoice::Standard };
         root.motion = if look.reduced_motion { MotionChoice::Reduced } else { MotionChoice::Full };
         // The framework sets egui's zoom from this each frame: it has to be the app's UI Size, which `ui_setup` sets too.

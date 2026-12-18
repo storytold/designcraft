@@ -477,7 +477,7 @@ fn appearance(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
             .show(ui);
         match out.action {
             Some(0) => {
-                if let Err(e) = app.appearance.apply_mine(&mut app.ui.theme) {
+                if let Err(e) = app.run("window.appearanceApplyMine", json!({})) {
                     d.fields.insert("status".into(), json!(e));
                 }
             }
