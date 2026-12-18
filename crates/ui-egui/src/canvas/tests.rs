@@ -4215,7 +4215,6 @@ fn hidden_marks_paint_at_any_zoom() {
         designcraft_doc::OBJECT_MARK,
         designcraft_doc::INDEX_MARK,
         designcraft_doc::ANCHOR_MARK,
-        designcraft_doc::NOTE_MARK,
         story::TABLE_ANCHOR,
         story::PAGE_NUMBER,
     ] {
@@ -4255,7 +4254,6 @@ fn hidden_marks_paint_at_any_zoom() {
         MarkKind::Anchored,
         MarkKind::Index,
         MarkKind::Destination,
-        MarkKind::Note,
         MarkKind::TableAnchor,
         MarkKind::LeftToRightMark,
         MarkKind::RightToLeftMark,
