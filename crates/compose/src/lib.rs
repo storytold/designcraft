@@ -8912,7 +8912,12 @@ impl PathTextMap {
     /// The map of `item` (type on a path) for its composed frame `ft`; None for other frames.
     pub fn new(item: &designcraft_doc::Item, ft: &FrameText) -> Option<Self> {
         let pt = item.text_frame()?.options.path.as_ref()?;
-        let warp = designcraft_geom::warp::PathWarp::new(&item.path.to_bezpath(), pt.flip);
+        Some(Self::on_path(&item.path.to_bezpath(), pt, ft))
+    }
+
+    /// The map of the composed frame `ft` laid on `path` (in frame space) with options `pt`.
+    pub fn on_path(path: &designcraft_geom::BezPath, pt: &designcraft_doc::PathType, ft: &FrameText) -> Self {
+        let warp = designcraft_geom::warp::PathWarp::new(path, pt.flip);
         let (on, baseline) = match ft.lines.first() {
             Some(l) => (
                 match pt.align {
@@ -8925,7 +8930,18 @@ impl PathTextMap {
             ),
             None => (0.0, 0.0),
         };
-        Some(PathTextMap { warp, start: pt.start, on, baseline })
+        PathTextMap { warp, start: pt.start, on, baseline }
+    }
+
+    /// The transform that carries the composed line around line x `x` onto the path: x along the
+    /// path, turned with the path's direction there. None past the path's end.
+    pub fn place(&self, x: f64) -> Option<designcraft_geom::Affine> {
+        let (q, a) = self.warp.at(self.start + x)?;
+        Some(
+            designcraft_geom::Affine::translate(q.to_vec2())
+                * designcraft_geom::Affine::rotate(a)
+                * designcraft_geom::Affine::translate((-x, -self.on)),
+        )
     }
 
     /// A point of the composed line, on the path: along it by x, across it by y.
