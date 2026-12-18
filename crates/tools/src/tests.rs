@@ -3645,6 +3645,13 @@ fn vertical_drag_leaves_an_object_already_past_the_pasteboard_sideways_where_it_
     let Some(Action::Preview(_, p)) = drag.last() else { panic!("{drag:?}") };
     assert_eq!(p["dx"].as_f64(), Some(0.0), "{p}");
     assert!((p["dy"].as_f64().unwrap() - 30.0).abs() < 1e-6, "{p}");
+    // A little hand drift outward is held, not turned into a jump back to the edge; drift inward moves.
+    let drift_out = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p0.x + 1.0, p0.y + 30.0));
+    let Some(Action::Preview(_, p_out)) = drift_out.last() else { panic!("{drift_out:?}") };
+    assert_eq!(p_out["dx"].as_f64(), Some(0.0), "{p_out}");
+    let drift_in = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p0.x - 1.0, p0.y + 30.0));
+    let Some(Action::Preview(_, p_in)) = drift_in.last() else { panic!("{drift_in:?}") };
+    assert!((p_in["dx"].as_f64().unwrap() + 1.0).abs() < 1e-6, "{p_in}");
 }
 
 #[test]

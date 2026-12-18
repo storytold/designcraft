@@ -1353,18 +1353,16 @@ impl SelectionTool {
         // pasteboard (horizontal edges, outer vertical edges, or a large object staying on its spread).
         if !content && !item_bounds0.is_empty() {
             let shift = Vec2::new(dx, dy);
-            let pairs: Vec<(Rect, Rect)> = item_bounds0
+            let pairs: Vec<(Rect, Rect, Option<Vec2>)> = item_bounds0
                 .iter()
                 .filter_map(|&(item_spread, top_level, b0)| {
                     let dest = if target != origin_spread && (ev.mods.alt || top_level) { target } else { item_spread };
                     let slot = cx.layout.slot(dest)?;
                     let pb = slot.xf.inverse().transform_rect_bbox(slot.pasteboard);
-                    Some((pb, b0 + shift))
+                    Some((pb, b0 + shift, (dest == item_spread).then_some(shift)))
                 })
                 .collect();
-            // An axis the drag does not move is left alone: an object already past the pasteboard
-            // there (after a numeric move) does not jump sideways on a purely vertical drag.
-            let sc = crate::layout::clamp_items_to_pasteboards(&pairs, !spread_x_locked && dx != 0.0, !spread_y_locked && dy != 0.0);
+            let sc = crate::layout::clamp_items_to_pasteboards(&pairs, !spread_x_locked, !spread_y_locked);
             if sc != Vec2::ZERO {
                 dx += sc.x;
                 dy += sc.y;

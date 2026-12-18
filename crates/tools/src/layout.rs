@@ -115,31 +115,38 @@ pub fn spread_item_bounds(sp: &Spread) -> Option<Rect> {
 
 /// Shared canvas correction keeping at least `MIN_PASTEBOARD_OVERLAP` (or each object's size if
 /// smaller) of every selected item inside `pb` on moved axes, preserving relative positions.
-/// Falls back to clamping the union when the selected items together span wider/taller than `pb`.
-pub fn clamp_group_to_pasteboard(pb: Rect, items: &[Rect], move_x: bool, move_y: bool) -> Vec2 {
+/// `items` are the bounds after the drag moved them by `shift`. Falls back to clamping the union
+/// when the selected items together span wider/taller than `pb`.
+pub fn clamp_group_to_pasteboard(pb: Rect, items: &[Rect], shift: Vec2, move_x: bool, move_y: bool) -> Vec2 {
     if finite_rect(pb).is_none() || items.is_empty() {
         return Vec2::ZERO;
     }
-    clamp_pairs(items.iter().map(|&r| (pb, r)), move_x, move_y)
+    clamp_pairs(items.iter().map(|&r| (pb, r, Some(shift))), move_x, move_y)
 }
 
 /// Shared correction keeping at least `MIN_PASTEBOARD_OVERLAP` (or each object's size if smaller)
-/// of every `(pasteboard, item_bounds)` pair inside its own pasteboard on moved axes.
-pub fn clamp_items_to_pasteboards(items: &[(Rect, Rect)], move_x: bool, move_y: bool) -> Vec2 {
+/// of every `(pasteboard, item_bounds, shift)` item inside its own pasteboard on moved axes. The
+/// bounds are those after the drag; `shift` is how far the drag moved them within that
+/// pasteboard's spread, or `None` for an item brought in from another spread.
+///
+/// The limits follow the drag: an item that was already outside before it (a numeric move can do
+/// that) is not pulled back, it only cannot go further out, so it never jumps on an axis the user
+/// isn't dragging along.
+pub fn clamp_items_to_pasteboards(items: &[(Rect, Rect, Option<Vec2>)], move_x: bool, move_y: bool) -> Vec2 {
     if items.is_empty() {
         return Vec2::ZERO;
     }
     clamp_pairs(items.iter().copied(), move_x, move_y)
 }
 
-fn clamp_pairs(pairs: impl Iterator<Item = (Rect, Rect)> + Clone, move_x: bool, move_y: bool) -> Vec2 {
-    let axis = |get: fn(Rect) -> (f64, f64)| -> f64 {
+fn clamp_pairs(pairs: impl Iterator<Item = (Rect, Rect, Option<Vec2>)> + Clone, move_x: bool, move_y: bool) -> Vec2 {
+    let axis = |get: fn(Rect) -> (f64, f64), moved: fn(Vec2) -> f64| -> f64 {
         let mut lo = f64::NEG_INFINITY;
         let mut hi = f64::INFINITY;
         let mut min_lo = f64::INFINITY;
         let mut max_hi = f64::NEG_INFINITY;
         let mut any = false;
-        for (pb, r) in pairs.clone() {
+        for (pb, r, shift) in pairs.clone() {
             if finite_rect(pb).is_none() || finite_rect(r).is_none() {
                 continue;
             }
@@ -154,6 +161,12 @@ fn clamp_pairs(pairs: impl Iterator<Item = (Rect, Rect)> + Clone, move_x: bool, 
             if !item_lo.is_finite() || !item_hi.is_finite() {
                 continue;
             }
+            // Undoing the drag's own movement is always allowed: an item that began outside is
+            // held where the drag put it, not pulled back.
+            let (item_lo, item_hi) = match shift.map(moved).filter(|m| m.is_finite()) {
+                Some(m) => (item_lo.min(-m), item_hi.max(-m)),
+                None => (item_lo, item_hi),
+            };
             lo = lo.max(item_lo);
             hi = hi.min(item_hi);
             min_lo = min_lo.min(item_lo);
@@ -172,8 +185,8 @@ fn clamp_pairs(pairs: impl Iterator<Item = (Rect, Rect)> + Clone, move_x: bool, 
         };
         if d.is_finite() { d } else { 0.0 }
     };
-    let dx = if move_x { axis(|r| (r.x0, r.x1)) } else { 0.0 };
-    let dy = if move_y { axis(|r| (r.y0, r.y1)) } else { 0.0 };
+    let dx = if move_x { axis(|r| (r.x0, r.x1), |v| v.x) } else { 0.0 };
+    let dy = if move_y { axis(|r| (r.y0, r.y1), |v| v.y) } else { 0.0 };
     Vec2::new(dx, dy)
 }
 
@@ -452,23 +465,42 @@ mod tests {
     #[test]
     fn clamp_keeps_part_of_large_object_visible_inside_pasteboard() {
         let pb = Rect::new(-612.0, -72.0, 1224.0, 864.0);
-        // Large 200x200 box moved completely below the pasteboard: pulled back so 12 pt stay in.
-        let off = Rect::new(100.0, 900.0, 300.0, 1100.0);
-        let corr = clamp_items_to_pasteboards(&[(pb, off)], true, true);
-        let clamped = off + corr;
+        // Where a drag by `by` leaves `start` once clamped.
+        let dragged = |start: Rect, by: Vec2| {
+            let moved = start + by;
+            moved + clamp_items_to_pasteboards(&[(pb, moved, Some(by))], true, true)
+        };
+        // Large 200x200 box dragged completely below the pasteboard: pulled back so 12 pt stay in.
+        let start = Rect::new(100.0, 700.0, 300.0, 900.0);
+        let clamped = dragged(start, Vec2::new(0.0, 400.0));
         assert_eq!(clamped.y0, pb.y1 - MIN_PASTEBOARD_OVERLAP);
-        assert_eq!(clamped.x0, off.x0);
+        assert_eq!(clamped.x0, start.x0);
         // Small 6x6 object stays wholly inside.
-        let tiny = Rect::new(-700.0, 100.0, -694.0, 106.0);
-        let clamped_tiny = tiny + clamp_items_to_pasteboards(&[(pb, tiny)], true, true);
+        let tiny = Rect::new(100.0, 100.0, 106.0, 106.0);
+        let clamped_tiny = dragged(tiny, Vec2::new(-2000.0, 0.0));
         assert_eq!(clamped_tiny.x0, pb.x0);
         assert_eq!(clamped_tiny.x1, pb.x0 + 6.0);
         // Multi-selection: clamping keeps each item selectable (not just their union).
-        let a = Rect::new(pb.x0 - 40.0, 100.0, pb.x0 - 20.0, 120.0);
-        let b = Rect::new(pb.x0 + 40.0, 100.0, pb.x0 + 60.0, 120.0);
-        let corr_group = clamp_group_to_pasteboard(pb, &[a, b], true, true);
-        assert_eq!((a + corr_group).x1, pb.x0 + MIN_PASTEBOARD_OVERLAP);
-        assert_eq!((b + corr_group).x0 - (a + corr_group).x0, b.x0 - a.x0);
+        let (a, b) = (Rect::new(pb.x0 + 10.0, 100.0, pb.x0 + 30.0, 120.0), Rect::new(pb.x0 + 90.0, 100.0, pb.x0 + 110.0, 120.0));
+        let by = Vec2::new(-300.0, 0.0);
+        let corr_group = clamp_group_to_pasteboard(pb, &[a + by, b + by], by, true, true);
+        assert_eq!((a + by + corr_group).x1, pb.x0 + MIN_PASTEBOARD_OVERLAP);
+        assert_eq!((b + by + corr_group).x0 - (a + by + corr_group).x0, b.x0 - a.x0);
+    }
+
+    #[test]
+    fn clamp_does_not_pull_an_item_that_began_outside() {
+        let pb = Rect::new(-612.0, -72.0, 1224.0, 864.0);
+        // Mostly past the right edge before the drag (a numeric move can do that).
+        let out = Rect::new(pb.x1 - 5.0, 100.0, pb.x1 + 50.0, 200.0);
+        let corr = |by: Vec2, prior: Option<Vec2>| clamp_items_to_pasteboards(&[(pb, out + by, prior)], true, true);
+        // A vertical drag leaves it where it is sideways.
+        assert_eq!(corr(Vec2::new(0.0, 30.0), Some(Vec2::new(0.0, 30.0))).x, 0.0);
+        // It can move back in, but not further out.
+        assert_eq!(corr(Vec2::new(-40.0, 0.0), Some(Vec2::new(-40.0, 0.0))).x, 0.0);
+        assert_eq!(corr(Vec2::new(40.0, 0.0), Some(Vec2::new(40.0, 0.0))).x, -40.0);
+        // Brought from another spread it has no earlier place here, so it is pulled in.
+        assert!(corr(Vec2::new(0.0, 30.0), None).x < 0.0);
     }
 
     #[test]
