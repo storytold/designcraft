@@ -58,8 +58,12 @@ fn still_current(drawn: &Drawn, doc: &Arc<designcraft_doc::Document>, cache: &Ar
 /// older one: (older, newer, cache, the spreads they changed).
 type Changes = (Weak<designcraft_doc::Document>, Weak<designcraft_doc::Document>, Weak<designcraft_compose::Cache>, Option<Vec<SpreadRef>>);
 
-/// The comparisons with the current document, so each older document is compared with it once.
-static CHANGES: Mutex<Vec<Changes>> = Mutex::new(Vec::new());
+thread_local! {
+    /// The comparisons with the current document, so each older document is compared with it
+    /// once. Thumbnails are drawn on the interface thread only; per thread, tests running in
+    /// parallel don't evict each other's comparisons.
+    static CHANGES: std::cell::RefCell<Vec<Changes>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 
 #[cfg(test)]
 thread_local! {
@@ -75,16 +79,21 @@ fn changed_spreads(
     cache: &Arc<designcraft_compose::Cache>,
 ) -> Option<Vec<SpreadRef>> {
     let (o, d, c) = (Arc::downgrade(old), Arc::downgrade(doc), Arc::downgrade(cache));
-    let mut known = CHANGES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(k) = known.iter().find(|k| Weak::ptr_eq(&k.0, &o) && Weak::ptr_eq(&k.1, &d) && Weak::ptr_eq(&k.2, &c)) {
-        return k.3.clone();
+    let found = CHANGES.with_borrow_mut(|known| {
+        let found = known.iter().find(|k| Weak::ptr_eq(&k.0, &o) && Weak::ptr_eq(&k.1, &d) && Weak::ptr_eq(&k.2, &c)).map(|k| k.3.clone());
+        if found.is_none() {
+            // Comparisons with an earlier current document are not asked for again.
+            known.retain(|k| Weak::ptr_eq(&k.1, &d));
+        }
+        found
+    });
+    if let Some(spreads) = found {
+        return spreads;
     }
-    // Comparisons with an earlier current document are not asked for again.
-    known.retain(|k| Weak::ptr_eq(&k.1, &d));
     #[cfg(test)]
     THUMB_COMPARISONS.with(|n| n.set(n.get() + 1));
     let spreads = compare(old, doc, cache);
-    known.push((o, d, c, spreads.clone()));
+    CHANGES.with_borrow_mut(|known| known.push((o, d, c, spreads.clone())));
     spreads
 }
 
