@@ -269,7 +269,10 @@ fn note_anchors<'a>(
     ft: &'a FrameText,
 ) -> impl Iterator<Item = (&'a Line, &'a designcraft_compose::PlacedGlyph)> + 'a {
     ft.lines.iter().flat_map(move |l| {
-        l.glyphs.iter().filter(|g| st.text.get(g.byte..).is_some_and(|t| t.starts_with(designcraft_doc::NOTE_MARK))).map(move |g| (l, g))
+        l.glyphs
+            .iter()
+            .filter(|g| !g.list_label && st.text.get(g.byte..).is_some_and(|t| t.starts_with(designcraft_doc::NOTE_MARK)))
+            .map(move |g| (l, g))
     })
 }
 
