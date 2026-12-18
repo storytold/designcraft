@@ -671,6 +671,8 @@ pub(crate) fn collapse_tcy(glyphs: &mut [Glyph], vertical: bool) {
             across += g.adv;
             g.adv = step;
             g.dx = 0.0;
+            // The glyph's advance is the em step now, with no tracking in it to hang.
+            g.track_hang = 0.0;
         }
         i = j;
     }
@@ -789,12 +791,16 @@ fn shape_run(
         let after = p.trailing_aki.unwrap_or(0.0).clamp(0.0, 100.0) * em;
         g.dx += before - left * tsume;
         g.adv += before + after - (left + right) * tsume;
+        // Tsume takes the room beside the outline, tracking included; only what is left hangs.
+        g.track_hang = (g.track_hang - right * tsume).max(0.0).min(g.adv);
     }
     crate::shatai::fit_advances(run, p);
     if p.jidori > 0 && !run.is_empty() && !run.iter().any(|g| g.ch.is_control()) {
         let clusters: Vec<usize> = run.iter().enumerate().filter(|(_, g)| g.len > 0).map(|(i, _)| i).collect();
         let natural: f64 = run.iter().map(|g| g.adv).sum();
         let target = f64::from(p.jidori.min(10000)) * em;
+        // The grid sets each cell's width: no tracking hangs past it.
+        run.iter_mut().for_each(|g| g.track_hang = 0.0);
         if clusters.len() == 1 {
             if let Some(g) = run.first_mut() {
                 g.dx += (target - natural) * 0.5;
@@ -1302,7 +1308,8 @@ fn shape_segment(
             space,
             break_after: None,
             cjk_hang: 0.0,
-            track_hang: if last_in_cluster { tracking.max(0.0) } else { 0.0 },
+            // A soft hyphen has no width, so no tracking after it either.
+            track_hang: if last_in_cluster && ch != SOFT_HYPHEN { tracking.max(0.0) } else { 0.0 },
             moji: crate::mojikumi::Metrics {
                 body,
                 explicit_before: p.leading_aki.is_some(),

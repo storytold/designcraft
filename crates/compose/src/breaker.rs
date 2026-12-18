@@ -26,6 +26,8 @@ pub struct Break {
 #[derive(Clone, Copy, Debug)]
 pub struct Spacing {
     pub justify: bool,
+    /// The last line of the paragraph is justified too (Fully Justified).
+    pub justify_last: bool,
     pub word_min: f64,
     pub word_desired: f64,
     pub word_max: f64,
@@ -61,6 +63,7 @@ impl Default for Spacing {
     fn default() -> Self {
         Spacing {
             justify: false,
+            justify_last: false,
             word_min: 0.8,
             word_desired: 1.0,
             word_max: 1.33,
@@ -341,8 +344,25 @@ pub(crate) fn hang_right(g: &Glyph, sp: &Spacing) -> f64 {
     if sp.optical { hang(g.ch).1 * g.adv * optical_scale(g, sp) } else { 0.0 }
 }
 
-fn right_hang(g: &Glyph, sp: &Spacing) -> f64 {
-    g.cjk_hang.max(g.track_hang).max(hang_right(g, sp)) - g.moji.end
+/// Whether `g` takes part in the line's visible width: it has width and is no space. The glyph
+/// the line's trailing tracking is read from (as in `layout_line`) is the last of these.
+fn is_visible(g: &Glyph) -> bool {
+    g.adv > 0.0 && !g.is_space()
+}
+
+/// The tracking after the visible glyph `g` that hangs when it ends a line (`end`: the last line
+/// of the paragraph). A justified line is shrunk flush to the measure instead, so it hangs none.
+fn track_hang(g: Option<&Glyph>, sp: &Spacing, end: bool) -> f64 {
+    match g {
+        Some(g) if !sp.justify || (end && !sp.justify_last) => g.track_hang,
+        _ => 0.0,
+    }
+}
+
+/// How far `g` hangs past the line's end; `track` is the tracking that hangs after the line's last
+/// visible glyph (see [`track_hang`]).
+fn right_hang(g: &Glyph, track: f64, sp: &Spacing) -> f64 {
+    g.cjk_hang.max(track).max(hang_right(g, sp)) - g.moji.end
 }
 
 /// The part of a hyphen after `g` (of width `hw`) that hangs past the line's end.
@@ -398,17 +418,25 @@ fn items(glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[bool], sp: &S
     // The last glyph that isn't a soft hyphen, kept as the loop goes (a run of soft hyphens
     // searched back over all of them for every one).
     let mut last_plain: Option<&Glyph> = None;
+    // The last glyph with width that isn't a space: the tracking after it hangs at a line end.
+    let mut last_visible: Option<&Glyph> = None;
     for (i, g) in glyphs.iter().enumerate() {
         // Set before the soft-hyphen case below reads it; a soft hyphen leaves it as it was.
         if g.ch != SOFT_HYPHEN {
             last_plain = Some(g);
         }
-        let prev_hang = if i > 0 { right_hang(&glyphs[i - 1], sp) } else { 0.0 };
+        let prev_hang = if i > 0 { right_hang(&glyphs[i - 1], track_hang(last_visible, sp, false), sp) } else { 0.0 };
+        if is_visible(g) {
+            last_visible = Some(g);
+        }
         if hangs[i] {
             continue;
         }
         if is_forced(g.ch) {
-            it.push(Item::glue(0.0, INF, 0.0));
+            // The glue is a break candidate too: it hangs like the penalty after it.
+            let mut gl = Item::glue(0.0, INF, 0.0);
+            gl.hang = prev_hang;
+            it.push(gl);
             ig.push(i);
             let mut p = Item::penalty(0.0, -INF, false);
             p.hang = prev_hang;
@@ -435,7 +463,11 @@ fn items(glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[bool], sp: &S
                 ig.push(i);
             } else {
                 // Ragged right (Knuth): glue(0, s, 0) penalty(0) glue(w, -s, 0).
-                it.push(Item::glue(0.0, sp.ragged_stretch, 0.0));
+                // The glue is a break candidate too: it hangs like the penalty after it, or a line
+                // that fits only through the hang would be dropped there.
+                let mut gl = Item::glue(0.0, sp.ragged_stretch, 0.0);
+                gl.hang = prev_hang;
+                it.push(gl);
                 ig.push(i);
                 let mut p = Item::penalty(0.0, 0.0, false);
                 p.hang = prev_hang;
@@ -467,14 +499,15 @@ fn items(glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[bool], sp: &S
         ig.push(i);
         let next_is_space = glyphs.get(i + 1).is_none_or(|n| n.is_space());
         if i + 1 < n && !next_is_space && !g.no_break && g.break_after != Some(false) {
+            let track = track_hang(last_visible, sp, false);
             if matches!(g.ch, '-' | '\u{2010}') {
                 let mut p = Item::penalty(0.0, 50.0, true);
-                p.hang = right_hang(g, sp);
+                p.hang = right_hang(g, track, sp);
                 p.edge_elastic = crate::mojikumi::end_elastic(g, sp.justify, sp.kinsoku_priority != 3);
                 push_inword(&mut it, &mut ig, p, i + 1, sp);
             } else if matches!(g.ch, '\u{2013}' | '\u{2014}' | '/') || g.break_after.unwrap_or_else(|| cjk_break(g, &glyphs[i + 1], sp)) {
                 let mut p = Item::penalty(0.0, 0.0, false);
-                p.hang = right_hang(g, sp);
+                p.hang = right_hang(g, track, sp);
                 p.edge_elastic = crate::mojikumi::end_elastic(g, sp.justify, sp.kinsoku_priority != 3);
                 push_inword(&mut it, &mut ig, p, i + 1, sp);
             } else if hyph_after[i] {
@@ -487,15 +520,20 @@ fn items(glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[bool], sp: &S
             } else if emergency_after.get(i) == Some(&true) {
                 let mut p = Item::penalty(0.0, EMERGENCY_PENALTY, false);
                 p.emergency = true;
+                // No hyphen follows, so the tracking after the piece's last glyph hangs.
+                p.hang = right_hang(g, track, sp);
                 push_inword(&mut it, &mut ig, p, i + 1, sp);
             }
         }
     }
     // Paragraph end: fill glue + forced break.
-    it.push(Item::glue(0.0, INF, 0.0));
+    let end_hang = if n > 0 { right_hang(&glyphs[n - 1], track_hang(last_visible, sp, true), sp) } else { 0.0 };
+    let mut gl = Item::glue(0.0, INF, 0.0);
+    gl.hang = end_hang;
+    it.push(gl);
     ig.push(n);
     let mut p = Item::penalty(0.0, -INF, false);
-    p.hang = if n > 0 { right_hang(&glyphs[n - 1], sp) } else { 0.0 };
+    p.hang = end_hang;
     if let Some(g) = glyphs.last() {
         p.edge_elastic = crate::mojikumi::end_elastic(g, sp.justify, sp.kinsoku_priority != 3);
     }
@@ -529,7 +567,7 @@ pub fn knuth_plass(glyphs: &[Glyph], hyph_after: &[bool], sp: &Spacing, width: &
     // lines are slivers much narrower than the measure, and a word that fits a full line goes
     // there instead of being split.
     let widest = (0..=glyphs.len().min(64)).map(width).fold(1.0, f64::max);
-    if let Some(emergency_after) = overlong_words(&items, &ig, glyphs, widest) {
+    if let Some(emergency_after) = overlong_words(&items, &ig, glyphs, sp, widest) {
         (items, ig) = self::items(glyphs, hyph_after, &emergency_after, sp);
     }
     for tolerance in [2.5, 12.0, f64::INFINITY] {
@@ -569,7 +607,7 @@ pub fn first_word_width(glyphs: &[Glyph], hyph_after: &[bool], sp: &Spacing) -> 
 /// word fits. A word is a run of boxes between two break opportunities (so a word with hyphenation
 /// points only gets emergency breaks where a part between them is still too wide), measured at
 /// its narrowest (fully shrunk) width. Emergency breaks respect no-break text and kinsoku.
-fn overlong_words(items: &[Item], ig: &[usize], glyphs: &[Glyph], measure: f64) -> Option<Vec<bool>> {
+fn overlong_words(items: &[Item], ig: &[usize], glyphs: &[Glyph], sp: &Spacing, measure: f64) -> Option<Vec<bool>> {
     let mut out: Option<Vec<bool>> = None;
     let mut seg: Option<(usize, usize)> = None;
     let mut w = 0.0;
@@ -583,8 +621,7 @@ fn overlong_words(items: &[Item], ig: &[usize], glyphs: &[Glyph], measure: f64) 
             Kind::Penalty if it.p >= INF => {}
             Kind::Glue | Kind::Penalty => {
                 if let Some((a, b)) = seg.take()
-                    // The tracking after the word's last glyph hangs, so it does not make the word overlong.
-                    && w - glyphs.get(b).map_or(0.0, |g| g.track_hang) > measure + FIT_EPS
+                    && w - hanging_tracking(items, ig, glyphs, sp, k, a, b) > measure + FIT_EPS
                 {
                     let marks = out.get_or_insert_with(|| vec![false; glyphs.len()]);
                     for i in a..b {
@@ -608,6 +645,17 @@ fn overlong_words(items: &[Item], ig: &[usize], glyphs: &[Glyph], measure: f64) 
         }
     }
     out
+}
+
+/// The tracking that hangs when a line breaks after the word `a..=b` (glyphs) at item `k`: that of
+/// its last visible glyph, unless the break adds a hyphen, which the tracking would lie before.
+fn hanging_tracking(items: &[Item], ig: &[usize], glyphs: &[Glyph], sp: &Spacing, k: usize, a: usize, b: usize) -> f64 {
+    let hyphen = items.get(k..).unwrap_or_default().iter().take_while(|i| i.kind != Kind::Box).any(|i| i.kind == Kind::Penalty && i.auto);
+    if hyphen {
+        return 0.0;
+    }
+    let last = glyphs.get(a..=b).and_then(|word| word.iter().rev().find(|g| is_visible(g)));
+    track_hang(last, sp, ig.get(k).is_some_and(|&g| g >= glyphs.len()))
 }
 
 /// Upper bound on the hyphen-count states tracked per breakpoint.
@@ -943,7 +991,13 @@ pub fn greedy(
                     shrink += sp.space_elastic(g).1;
                 }
                 last_ok = Some((i, false));
-                if x <= w + FIT_EPS {
+                // The tracking after the glyph before the space hangs, as at a hyphen below.
+                let before = i
+                    .checked_sub(1)
+                    .filter(|&j| j >= start)
+                    .and_then(|j| glyphs.get(j))
+                    .map_or(0.0, |p| right_hang(p, track_hang(glyphs[start..i].iter().rev().find(|v| is_visible(v)), sp, false), sp));
+                if x - before <= w + FIT_EPS {
                     last_natural = last_ok;
                 }
                 last_space = Some((i, x));
@@ -951,7 +1005,7 @@ pub fn greedy(
                 i += 1;
                 continue;
             }
-            let hang_r = right_hang(g, sp);
+            let hang_r = right_hang(g, track_hang(glyphs[start..=i].iter().rev().find(|v| is_visible(v)), sp, i + 1 == n), sp);
             let adv = if g.ch == '\t' { tab(line, x, i) } else { g.adv };
             let end_shrink = crate::mojikumi::end_elastic(g, sp.justify, sp.kinsoku_priority != 3)[1];
             let available = shrink + sp.box_elastic(g).1.iter().sum::<f64>() + end_shrink;

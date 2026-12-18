@@ -6674,11 +6674,13 @@ fn a_word_longer_than_the_line_breaks_at_the_column_edge() {
                 let lines = tracked_lines(&long, 72.0, para, tracking);
                 let what = format!("{composer:?} {align:?} tracking {tracking}");
                 assert!(lines.len() >= 4, "{what}: {} lines", lines.len());
-                for l in &lines {
+                for (n, l) in lines.iter().enumerate() {
                     let ink: Vec<_> = l.glyphs.iter().filter(|g| g.visible && g.adv > 0.0).collect();
                     let right = ink.iter().map(|g| g.x + g.adv.min(natural[&g.byte])).fold(l.x0, f64::max);
                     // As in InDesign, the tracking after the last glyph of a line hangs: it doesn't have to fit.
-                    let trailing = tracking / 1000.0 * 12.0;
+                    // A justified line that isn't the paragraph's last is shrunk flush instead.
+                    let flush = align == Align::LeftJustified && n + 1 < lines.len();
+                    let trailing = if flush { 0.0 } else { tracking / 1000.0 * 12.0 };
                     assert!(
                         l.end_x - trailing <= l.x1 + 0.02 && right - trailing <= l.x1 + 0.02,
                         "{what}: line {:?} ends at {} past {}",
@@ -8687,4 +8689,163 @@ fn trailing_tracking_does_not_move_aligned_lines_that_already_fit() {
             }
         }
     }
+}
+
+/// Lines of `text` in a frame `width` wide with tracking 500 on every character, for `para`.
+fn tracked_with(text: &str, width: f64, para: &ParaAttrs) -> Vec<Line> {
+    tracked_lines(text, width, para.clone(), 500.0)
+}
+
+/// The tracking of 500 on 12 pt text.
+const TRACK_500: f64 = 500.0 / 1000.0 * 12.0;
+
+#[test]
+fn tracking_hangs_after_every_word_that_ends_a_ragged_line() {
+    use designcraft_doc::Composer;
+    for composer in [Composer::Paragraph, Composer::SingleLine] {
+        let para = ParaAttrs { composer: Some(composer), align: Some(Align::Left), hyphenate: Some(false), ..Default::default() };
+        let two = tracked_with("nnnn nnnn", 1e5, &para).remove(0);
+        // Holds the two words but not the tracking after the second.
+        let width = two.end_x - two.x0 - TRACK_500 + 0.5;
+        assert_eq!(tracked_with("nnnn nnnn", width, &para).len(), 1, "{composer:?}: two words");
+        let lines = tracked_with("nnnn nnnn nnnn", width, &para);
+        assert_eq!(lines.len(), 2, "{composer:?}: three words");
+        assert_eq!(&"nnnn nnnn nnnn"[lines[0].range.clone()], "nnnn nnnn ", "{composer:?}: the first line holds two words");
+    }
+}
+
+#[test]
+fn justified_lines_shrink_flush_instead_of_hanging_their_tracking() {
+    use designcraft_doc::Composer;
+    for composer in [Composer::Paragraph, Composer::SingleLine] {
+        for tracking in [50.0, 300.0] {
+            let para = ParaAttrs { composer: Some(composer), align: Some(Align::LeftJustified), hyphenate: Some(false), ..Default::default() };
+            let lines = tracked_lines(&[LOREM; 3].join(" "), 220.0, para, tracking);
+            assert!(lines.len() > 4);
+            for l in &lines[..lines.len() - 1] {
+                assert!(l.end_x <= l.x1 + 0.02, "{composer:?} tracking {tracking}: line {:?} ends at {} past {}", l.range, l.end_x, l.x1);
+            }
+        }
+    }
+}
+
+#[test]
+fn tsume_leaves_no_tracking_to_hang() {
+    use designcraft_doc::Composer;
+    for composer in [Composer::Paragraph, Composer::SingleLine] {
+        let para = ParaAttrs { composer: Some(composer), hyphenate: Some(false), ..Default::default() };
+        let measure = |width: f64| {
+            let (mut d, sid, _) = doc_with("nnnn", Rect::new(0.0, 0.0, width, 4000.0), para.clone());
+            d.story_mut(sid).unwrap().format_chars(0..4, |f| {
+                f.over.tracking = Some(500.0);
+                f.over.tsume = Some(1.0);
+            });
+            all_lines(&compose_story(&d, sid, &ComposeOptions::default())).into_iter().cloned().collect::<Vec<_>>()
+        };
+        let one = measure(1e5).remove(0);
+        let lines = measure(one.end_x - one.x0 - TRACK_500 + 0.5);
+        assert!(lines.len() > 1, "{composer:?}: the word is {} wide and was set on one line", one.end_x - one.x0);
+    }
+}
+
+#[test]
+fn tate_chu_yoko_leaves_no_tracking_to_hang() {
+    use designcraft_doc::Composer;
+    let compose = |width: f64| {
+        let mut d = Document::new(&designcraft_doc::build::NewDocument::default());
+        let lid = d.default_layer();
+        let para = ParaAttrs { composer: Some(Composer::Paragraph), hyphenate: Some(false), ..Default::default() };
+        let (_, sid) =
+            d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 400.0, width), lid, "ab12", ParaFormat { para, ..Default::default() }).unwrap();
+        d.story_mut(sid).unwrap().vertical = true;
+        d.story_mut(sid).unwrap().format_chars(0..4, |f| f.over.tracking = Some(500.0));
+        d.story_mut(sid).unwrap().format_chars(2..4, |f| f.over.tate_chu_yoko = Some(true));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs).into_iter().cloned().collect::<Vec<_>>()
+    };
+    let one = compose(1e4);
+    assert_eq!(one.len(), 1);
+    // The line runs along the frame's height here: the end is how far the glyphs advance.
+    let along: f64 = one[0].glyphs.iter().map(|g| g.adv).sum();
+    let lines = compose(along - TRACK_500 + 0.5);
+    assert!(lines.len() > 1, "set in {} lines", lines.len());
+}
+
+#[test]
+fn a_hyphenated_part_of_a_word_keeps_its_emergency_breaks() {
+    let para = ParaAttrs { composer: Some(designcraft_doc::Composer::Paragraph), align: Some(Align::Left), ..Default::default() };
+    let first = tracked_with("nnnnnnnn", 1e5, &para).remove(0);
+    let part = first.end_x - first.x0;
+    // The first part is too wide by less than its last tracking, but a hyphen after it would lie inside the line.
+    let lines = tracked_with("nnnnnnnn\u{ad}nnnn", part - TRACK_500 / 2.0, &para);
+    for l in &lines {
+        let hung = l.glyphs.last().is_some_and(|g| g.len == 0 && g.rendered_char == '-');
+        let hang = if hung { 0.0 } else { TRACK_500 };
+        assert!(l.end_x - hang <= l.x1 + 0.02, "line {:?} ends at {} past {}", l.range, l.end_x, l.x1);
+    }
+}
+
+#[test]
+fn right_aligned_lines_that_fit_through_the_optical_hang_stay_in_place() {
+    let para = ParaAttrs { align: Some(Align::Right), optical_margin: Some(true), hyphenate: Some(false), ..Default::default() };
+    let text = "\u{201C}nnnn";
+    let left = ParaAttrs { align: Some(Align::Left), ..para.clone() };
+    let wide = tracked_with(text, 1e5, &left).remove(0);
+    let hang = wide.x0 - wide.glyphs[0].x;
+    assert!(hang > 0.1, "the quote hangs {hang}");
+    // Fits only because the quote hangs on the left.
+    let lines = tracked_with(text, wide.end_x - wide.x0, &para);
+    assert_eq!(lines.len(), 1);
+    let l = &lines[0];
+    assert!((l.end_x - l.x1).abs() < 0.02, "ends at {}, edge {}", l.end_x, l.x1);
+    assert!((l.glyphs[0].x - (l.x0 - hang)).abs() < 0.02, "starts at {}", l.glyphs[0].x);
+}
+
+#[test]
+fn emergency_breaks_hang_the_tracking_with_both_composers() {
+    use designcraft_doc::Composer;
+    let text = "n".repeat(16);
+    for composer in [Composer::Paragraph, Composer::SingleLine] {
+        let para = ParaAttrs { composer: Some(composer), align: Some(Align::Left), hyphenate: Some(false), ..Default::default() };
+        let one = tracked_with(&text, 1e5, &para).remove(0);
+        let step = (one.end_x - one.x0) / 16.0;
+        let lines = tracked_with(&text, 4.0 * step - TRACK_500 + 0.5, &para);
+        assert_eq!(lines.len(), 4, "{composer:?}: {:?}", lines.iter().map(|l| l.range.clone()).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn a_word_followed_by_zero_width_text_hangs_its_tracking() {
+    let para =
+        ParaAttrs { composer: Some(designcraft_doc::Composer::Paragraph), align: Some(Align::Left), hyphenate: Some(false), ..Default::default() };
+    let word = tracked_with("nnnn", 1e5, &para).remove(0);
+    let width = word.end_x - word.x0 - TRACK_500 + 0.5;
+    assert_eq!(tracked_with("nnnn", width, &para).len(), 1);
+    // Two hidden letters after the word take no room, so the word still ends the line.
+    let (mut d, sid, _) = doc_with("nnnnxx", Rect::new(0.0, 0.0, width, 4000.0), para);
+    d.conditions.push(designcraft_doc::Condition { name: "Hidden".into(), color: [0, 0, 0], visible: false });
+    d.story_mut(sid).unwrap().format_chars(0..4, |f| f.over.tracking = Some(500.0));
+    d.story_mut(sid).unwrap().format_chars(4..6, |f| f.over.conditions = Some(vec!["Hidden".into()]));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(all_lines(&cs).len(), 1);
+}
+
+#[test]
+fn push_out_first_hangs_the_tracking_at_a_space() {
+    let text = "nn-nn nnnn nnnn";
+    let mut ends = Vec::new();
+    for kinsoku in [None, Some("KinsokuPushOutFirst".to_string())] {
+        let para = ParaAttrs {
+            composer: Some(designcraft_doc::Composer::SingleLine),
+            align: Some(Align::Left),
+            hyphenate: Some(false),
+            kinsoku_type: kinsoku,
+            ..Default::default()
+        };
+        let two = tracked_with("nn-nn nnnn", 1e5, &para).remove(0);
+        let lines = tracked_with(text, two.end_x - two.x0 - TRACK_500 + 0.5, &para);
+        ends.push(lines[0].range.end);
+    }
+    assert_eq!(&text[..ends[0]], "nn-nn nnnn ", "the default holds two words");
+    assert_eq!(ends[1], ends[0], "push-out-first the same");
 }
