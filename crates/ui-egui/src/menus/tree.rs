@@ -333,12 +333,14 @@ fn recent_menu_items(app: &DesignApp, ui: &mut egui::Ui, pick: &mut Option<Pick>
     }
 }
 
-/// Every menu item as (menu path, label), for Edit › Menus.
+/// Every menu item as (menu path, label), for Edit › Menus. Rows with the same path and label (a theme in Appearance's
+/// light and dark groups) are one item: a hidden item is keyed by both, so it hides them together.
 pub fn all_menu_items() -> Vec<(String, String)> {
     fn walk(items: &[Item], path: &str, out: &mut Vec<(String, String)>) {
         for it in items {
             match it {
                 Item::Sub(name, children) => walk(children, &format!("{path}/{name}"), out),
+                Item::Cmd { label, .. } if out.iter().any(|(p, l)| p == path && l == label) => {}
                 Item::Cmd { label, .. } => out.push((path.to_string(), label.clone())),
                 Item::Sep => {}
             }

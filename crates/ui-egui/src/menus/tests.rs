@@ -3415,6 +3415,10 @@ fn hide_and_show_menu_items() {
     run_ui(&mut app, "window.hideMenuItem", &json!({"item": key, "hidden": false})).unwrap().unwrap();
     assert!(app.ui.hidden_menu_items.is_empty());
     assert!(items.len() > 100, "every menu's items are listed: {}", items.len());
+    let mut unique = items.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), items.len(), "each (menu, label) is listed once, so Edit › Menus has one row per key");
 }
 
 /// The Type menu as drawn: the name of every row it shows.
