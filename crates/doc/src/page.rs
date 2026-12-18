@@ -518,14 +518,17 @@ impl Spread {
         best.or_else(|| (0..self.pages.len()).min_by(|&a, &b| self.pages[a].x.total_cmp(&self.pages[b].x))).unwrap_or(stored)
     }
     /// Lay the pages out with no gaps from x = 0: left to right, or right to left for a
-    /// right-to-left bound run (its pages list the Right ones first, then the Left ones). Vertical ruler guides move
+    /// right-to-left bound pair (its first page is the right one). A parent spread of more pages
+    /// is bound right to left when its pages list the Right ones first, then the Left ones; a
+    /// document spread of more pages is always left to right. Vertical ruler guides move
     /// with their page ([`Page::move_to`]); a spread guide moves with the page it lay over in the
     /// old layout, whichever page stores it.
     pub fn relayout(&mut self) {
-        let rtl = self.pages.len() >= 2
-            && self.pages[0].side == PageSide::Right
-            && self.pages[self.pages.len() - 1].side == PageSide::Left
-            && self.pages.windows(2).all(|w| !(w[0].side == PageSide::Left && w[1].side == PageSide::Right));
+        let (first, last) = (self.pages.first().map(|p| p.side), self.pages.last().map(|p| p.side));
+        let bound_rtl = first == Some(PageSide::Right) && last == Some(PageSide::Left);
+        let rtl = bound_rtl
+            && (self.pages.len() == 2
+                || (self.parent.is_some() && self.pages.windows(2).all(|w| !(w[0].side == PageSide::Left && w[1].side == PageSide::Right))));
         let old_x: Vec<f64> = self.pages.iter().map(|p| p.x).collect();
         let mut order: Vec<usize> = (0..self.pages.len()).collect();
         if rtl {
@@ -749,6 +752,19 @@ mod tests {
         assert_eq!(s.page_at_x(700.0), Some(1));
         assert_eq!(s.page_at_x(-50.0), Some(0));
         assert_eq!(s.page_at_x(5000.0), Some(1));
+    }
+
+    /// Only parent spreads are bound right to left beyond a pair: a document spread of three or
+    /// more pages that starts Right and ends Left keeps its left-to-right layout.
+    #[test]
+    fn relayout_keeps_a_document_spread_of_three_pages_left_to_right() {
+        let pages = vec![page(PageSide::Right, 0.0), page(PageSide::Left, 612.0), page(PageSide::Left, 1224.0)];
+        let mut sp = Spread { id: SpreadId(1), pages, items: crate::ItemList::new(), parent: None, allow_shuffle: true };
+        sp.relayout();
+        assert!(sp.pages[0].x < sp.pages[1].x && sp.pages[1].x < sp.pages[2].x);
+        sp.parent = Some(ParentInfo { prefix: "A".into(), name: "Parent".into(), based_on: None });
+        sp.relayout();
+        assert!(sp.pages[0].x > sp.pages[1].x && sp.pages[1].x > sp.pages[2].x, "a parent spread is bound right to left");
     }
 
     #[test]
