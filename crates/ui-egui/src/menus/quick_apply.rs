@@ -62,15 +62,16 @@ pub fn palette(app: &mut DesignApp, ctx: &egui::Context) {
                 palette.show(ui)
             })
         });
-    // A pick the app refuses (a table style with no table selected) is not kept as a recent pick.
     let before = std::mem::replace(&mut app.ui.quick_apply_recent, recents.into_iter().map(|command| command.id).collect());
     // The palette fired its pick on the framework's board too; the app drops what the board fires
     // (`DesignApp::raw_input_hook`), so the command runs once, here.
     if let Some(command) = shown_palette.inner.picked {
         app.ui.palette = None;
         let (id, params) = picked_run(&command);
-        if app.run(&id, params).is_err() {
+        // A refused pick says why in the status bar, as a refused menu command does, and isn't kept as recent.
+        if let Err(error) = app.run(&id, params) {
             app.ui.quick_apply_recent = before;
+            app.status_error("Quick Apply", error);
         }
     } else if !open {
         app.ui.palette = None;
@@ -233,7 +234,8 @@ fn placeholder(lang: &str, shown: &[QuickType]) -> String {
         return crate::i18n::tr(lang, "Search styles and commands…").to_owned();
     }
     let names: Vec<&str> = shown.iter().map(|kind| crate::i18n::tr(lang, kind.label())).collect();
-    crate::i18n::tr(lang, "Search {types}…").replace("{types}", &names.join(", "))
+    // The separator between the kinds' names, translated with the hint.
+    crate::i18n::tr(lang, "Search {types}…").replace("{types}", &names.join(crate::i18n::tr(lang, ", ")))
 }
 
 /// The command the palette lists for the searched command `id`: for an engine command whose default key a UI command

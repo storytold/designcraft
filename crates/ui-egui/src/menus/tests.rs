@@ -4774,6 +4774,18 @@ fn quick_apply_lists_recent_picks_first_and_only_the_kinds_it_is_told() {
     assert!(row_y(&shapes, "Magenta Box", row_x).is_none(), "a left-out kind's recent pick is not listed");
     assert_eq!(checked(&app, "window.quickApplyTypes", &json!({"type": "objectStyles"})), Some(false));
     assert_eq!(checked(&app, "window.quickApplyTypes", &json!({"type": "tableStyles"})), Some(true));
+    // A pick the app refuses (a table style with no table selected) says why and isn't kept as recent.
+    let recent = app.ui.quick_apply_recent.clone();
+    app.ui.status.clear();
+    app.ui.palette = Some(String::new());
+    frames(&mut app, 3);
+    quick_apply_frame(&mut app, &ctx, vec![egui::Event::Text("grid table".into())]);
+    quick_apply_frame(&mut app, &ctx, vec![]);
+    quick_apply_frame(&mut app, &ctx, vec![enter(true), enter(false)]);
+    quick_apply_frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.ui.palette, None, "picking closes Quick Apply");
+    assert_eq!(app.ui.quick_apply_recent, recent, "the refused table style is not kept");
+    assert!(!app.ui.status.is_empty(), "the status bar says why nothing happened");
     // Quick Apply always lists something: the command and Preferences' OK refuse to leave every kind out, and
     // Preferences stays open without applying anything.
     assert!(app.run("window.quickApplyTypes", json!({"types": []})).is_err());
