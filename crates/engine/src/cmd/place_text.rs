@@ -54,13 +54,19 @@ fn map_styles(
     let mut rename: std::collections::HashMap<String, String> = map.clone();
     if conflict == Conflict::AutoRename {
         let st = &d.styles;
+        let mut taken_para: std::collections::HashSet<String> =
+            st.paragraph.iter().map(|p| p.name.clone()).chain(imp.para_styles.iter().map(|s| s.name.clone())).collect();
         for s in imp.para_styles.iter().filter(|s| !map.contains_key(&s.name) && st.para(&s.name).is_some()) {
-            if let Some(n) = (1..=st.paragraph.len() + 1).map(|i| format!("{}_wrd_{i}", s.name)).find(|n| st.para(n).is_none()) {
+            if let Some(n) = (1..=taken_para.len() + 1).map(|i| format!("{}_wrd_{i}", s.name)).find(|n| !taken_para.contains(n)) {
+                taken_para.insert(n.clone());
                 rename.insert(s.name.clone(), n);
             }
         }
+        let mut taken_char: std::collections::HashSet<String> =
+            st.character.iter().map(|c| c.name.clone()).chain(imp.char_styles.iter().map(|s| s.name.clone())).collect();
         for s in imp.char_styles.iter().filter(|s| !map.contains_key(&s.name) && st.char_style(&s.name).is_some()) {
-            if let Some(n) = (1..=st.character.len() + 1).map(|i| format!("{}_wrd_{i}", s.name)).find(|n| st.char_style(n).is_none()) {
+            if let Some(n) = (1..=taken_char.len() + 1).map(|i| format!("{}_wrd_{i}", s.name)).find(|n| !taken_char.contains(n)) {
+                taken_char.insert(n.clone());
                 rename.insert(s.name.clone(), n);
             }
         }
@@ -1135,6 +1141,53 @@ mod pdf_page_tests {
         let bad = crate::cmd::base64_encode(b"\xD0\xCF\x11\xE0bad");
         let err = s.execute("file.place", &json!({"base64": bad, "name": "broken.doc"})).unwrap_err();
         assert!(err.to_string().contains("can't read"), "{err}");
+    }
+
+    #[test]
+    fn legacy_doc_auto_rename_avoids_colliding_with_other_imported_styles() {
+        use craft_wordmodel::para::Paragraph;
+        use craft_wordmodel::props::{CharProps, ParaProps};
+        use craft_wordmodel::styles::{Style, StyleKind};
+        use craft_wordmodel::{Document, para_block};
+        use std::sync::Arc;
+
+        let mut doc = Document::new();
+        let styles = &mut Arc::make_mut(&mut doc.styles).styles;
+        styles.push(Style {
+            id: "Body".into(),
+            name: "Body".into(),
+            kind: StyleKind::Paragraph,
+            based_on: Some("Normal".into()),
+            chr: CharProps { size: Some(11.0), ..Default::default() },
+            para: ParaProps::default(),
+            ..Default::default()
+        });
+        styles.push(Style {
+            id: "BodyWrd1".into(),
+            name: "Body_wrd_1".into(),
+            kind: StyleKind::Paragraph,
+            based_on: Some("Normal".into()),
+            chr: CharProps { size: Some(16.0), ..Default::default() },
+            para: ParaProps::default(),
+            ..Default::default()
+        });
+        doc.body = vec![
+            para_block(Paragraph::with_text("First", CharProps::default()).styled("Body")),
+            para_block(Paragraph::with_text("Second", CharProps::default()).styled("BodyWrd1")),
+        ];
+        let b64 = crate::cmd::base64_encode(&craft_doc_binary::write(&doc).unwrap());
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Body", "chars": {"size": 9}})).unwrap();
+
+        let r = s.execute("file.place", &json!({"base64": b64, "name": "collide.doc", "styleConflicts": "autoRename"})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let st = d.story(designcraft_doc::StoryId(r["story"].as_u64().unwrap())).unwrap();
+        assert_eq!(st.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["Body_wrd_2", "Body_wrd_1"]);
+        assert_eq!(d.styles.para("Body").unwrap().chars.size, Some(9.0));
+        assert_eq!(d.styles.para("Body_wrd_1").unwrap().chars.size, Some(16.0));
+        assert_eq!(d.styles.para("Body_wrd_2").unwrap().chars.size, Some(11.0));
     }
 
     fn ods_package(files: &[(&str, &str)]) -> Vec<u8> {

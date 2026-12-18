@@ -957,3 +957,36 @@ fn legacy_doc_refuses_character_budget_overrun_instead_of_truncating() {
         other => panic!("expected TooLarge when character budget is exceeded, got {other:?}"),
     }
 }
+
+#[test]
+fn paragraph_run_cursor_handles_zero_length_utf8_and_many_alternating_runs() {
+    use craft_wordmodel::para::{Paragraph, Run};
+    use craft_wordmodel::props::CharProps;
+    use craft_wordmodel::{Document, para_block};
+
+    let mut d = Document::new();
+    let mut text = String::new();
+    let mut runs = Vec::new();
+    // Leading zero-length run plus alternating bold/italic single-character runs (including multi-byte UTF-8).
+    runs.push(Run { len: 0, props: CharProps { italic: Some(true), ..Default::default() } });
+    for i in 0..2_000usize {
+        let ch = if i % 2 == 0 { "é" } else { "b" };
+        text.push_str(ch);
+        runs.push(Run { len: ch.len(), props: CharProps { bold: Some(i % 2 == 0), italic: Some(i % 2 == 1), ..Default::default() } });
+        if i % 100 == 0 {
+            runs.push(Run { len: 0, props: CharProps::default() });
+        }
+    }
+    let mut p = Paragraph::with_text(&text, CharProps::default());
+    p.runs = runs;
+    d.body = vec![para_block(p)];
+
+    let imp = super::import_document(&d);
+    assert_eq!(imp.story.text, text);
+    assert_eq!(imp.story.format_after(0).over.font_style.as_deref(), Some("Bold"));
+    assert_eq!(imp.story.format_after("é".len()).over.font_style.as_deref(), Some("Italic"));
+    let last_offset = text.len() - "b".len();
+    assert_eq!(imp.story.format_after(last_offset).over.font_style.as_deref(), Some("Italic"));
+    let prev_offset = last_offset - "é".len();
+    assert_eq!(imp.story.format_after(prev_offset).over.font_style.as_deref(), Some("Bold"));
+}

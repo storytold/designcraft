@@ -523,17 +523,18 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
             text.clear();
         }
     };
+    let mut run_idx = 0usize;
+    let mut run_start = 0usize;
     for (at, c) in p.text.char_indices() {
-        let run = p
-            .runs
-            .iter()
-            .scan(0usize, |offset, r| {
-                let range = *offset..offset.saturating_add(r.len);
-                *offset = range.end;
-                Some((range, r))
-            })
-            .find(|(range, _)| range.contains(&at))
-            .map(|(_, r)| r);
+        while let Some(r) = p.runs.get(run_idx) {
+            let end = run_start.saturating_add(r.len);
+            if at < end {
+                break;
+            }
+            run_start = end;
+            run_idx += 1;
+        }
+        let run = p.runs.get(run_idx).filter(|_| at >= run_start);
 
         if run.is_some_and(|r| r.props.del.is_some()) {
             if c == craft_wordmodel::para::OBJ {
