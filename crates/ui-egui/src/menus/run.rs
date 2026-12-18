@@ -273,6 +273,18 @@ fn run_ui_inner(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
     if let Some(result) = crate::panel_docking::command(app, id, p) {
         return Some(result);
     }
+    if id == crate::edit_original::EDIT_ORIGINAL && app.services.launch.is_none() && app.services.open_path.is_some() {
+        return Some(open_link(app, p, false));
+    }
+    if id == crate::reveal::REVEAL && app.services.reveal.is_none() && app.services.open_path.is_some() {
+        return Some(open_link(app, p, true));
+    }
+    if let Some(result) = crate::edit_original::run(app, id, p) {
+        return Some(result);
+    }
+    if let Some(result) = crate::reveal::run(app, id, p) {
+        return Some(result);
+    }
     run_ui_part1(app, id, p)
         .or_else(|| run_ui_part2(app, id, p))
         .or_else(|| run_ui_part3(app, id, p))
@@ -1319,8 +1331,6 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.ui.control_bar_para_mode = next;
             Ok(json!(if next { "paragraph" } else { "character" }))
         }
-        "links.editOriginal" => open_link(app, p, false),
-        "links.reveal" => open_link(app, p, true),
         "window.controlBarFocus" => {
             if app.session.active().is_none() {
                 return Some(Err("window.controlBarFocus: the Control panel shows only while a document is open".into()));

@@ -27,12 +27,14 @@ pub mod credits;
 pub mod cursors;
 pub mod dialogs;
 pub mod dock;
+pub mod edit_original;
 pub mod effects_dialog;
 pub mod export_batch_dialog;
 pub mod i18n;
 mod icon_data;
 pub mod icons;
 pub mod keys;
+pub(crate) mod link_watch;
 #[cfg(not(target_arch = "wasm32"))]
 mod links_worker;
 pub mod menus;
@@ -46,6 +48,7 @@ pub mod panels;
 mod preflight_worker;
 mod prefs;
 pub mod render_worker;
+pub mod reveal;
 mod rtl;
 mod screen_picker;
 mod section_options;
@@ -416,6 +419,10 @@ pub struct DesignApp {
     /// the geometry a test needs to say whether the keyboard landed on the component or beside it.
     pub(crate) framework_opacity_component_stops: Vec<(usize, egui::Rect)>,
     pub(crate) updates_rt: updates_ui::Runtime,
+    /// Edit › Edit Original: the files opened in other applications, picked up on focus.
+    pub(crate) edit_original: edit_original::State,
+    /// Linked graphics whose files changed or went missing (the canvas's link badges).
+    pub(crate) link_watch: link_watch::State,
     /// What the Data Merge panel's last command reported (a refusal or warnings), shown in the panel.
     pub(crate) data_merge_notice: Option<panels::datamerge::Notice>,
 }
