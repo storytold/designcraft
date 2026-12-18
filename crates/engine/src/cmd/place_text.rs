@@ -44,38 +44,55 @@ impl Conflict {
 }
 
 /// Map imported style names (`styleMap`) and resolve name clashes in the import before it lands.
-/// Returns `map` with the names Auto Rename chose.
+/// Paragraph and character mappings are each validated against their own destination namespace so a
+/// deleted style in one namespace cannot fall through to a same-named style in the other.
+/// Returns the active mappings with the names Auto Rename chose.
 fn map_styles(
     d: &Document,
     imp: &mut designcraft_textimport::Imported,
     map: &std::collections::HashMap<String, String>,
     conflict: Conflict,
 ) -> std::collections::HashMap<String, String> {
-    let mut rename: std::collections::HashMap<String, String> = map.clone();
+    let st = &d.styles;
+    let para_map: std::collections::HashMap<String, String> =
+        map.iter().filter(|(_, to)| st.para(to).is_some()).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let char_map: std::collections::HashMap<String, String> =
+        map.iter().filter(|(_, to)| st.char_style(to).is_some()).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut para_rename = para_map.clone();
+    let mut char_rename = char_map.clone();
     if conflict == Conflict::AutoRename {
-        let st = &d.styles;
-        for s in imp.para_styles.iter().filter(|s| !map.contains_key(&s.name) && st.para(&s.name).is_some()) {
+        for s in imp.para_styles.iter().filter(|s| !para_map.contains_key(&s.name) && st.para(&s.name).is_some()) {
             if let Some(n) = (1..=st.paragraph.len() + 1).map(|i| format!("{}_wrd_{i}", s.name)).find(|n| st.para(n).is_none()) {
-                rename.insert(s.name.clone(), n);
+                para_rename.insert(s.name.clone(), n);
             }
         }
-        for s in imp.char_styles.iter().filter(|s| !map.contains_key(&s.name) && st.char_style(&s.name).is_some()) {
+        for s in imp.char_styles.iter().filter(|s| !char_map.contains_key(&s.name) && st.char_style(&s.name).is_some()) {
             if let Some(n) = (1..=st.character.len() + 1).map(|i| format!("{}_wrd_{i}", s.name)).find(|n| st.char_style(n).is_none()) {
-                rename.insert(s.name.clone(), n);
+                char_rename.insert(s.name.clone(), n);
             }
         }
     }
-    if rename.is_empty() {
-        return rename;
+    if para_rename.is_empty() && char_rename.is_empty() {
+        return std::collections::HashMap::new();
     }
+    let mut para_names: std::collections::HashSet<String> = imp.para_styles.iter().map(|s| s.name.clone()).collect();
+    let mut char_names: std::collections::HashSet<String> = imp.char_styles.iter().map(|s| s.name.clone()).collect();
     // Mapped styles aren't imported; renamed ones come in under their new name.
-    imp.para_styles.retain(|s| !map.contains_key(&s.name));
-    imp.char_styles.retain(|s| !map.contains_key(&s.name));
-    for s in imp.para_styles.iter_mut().chain(imp.char_styles.iter_mut()) {
-        if let Some(n) = rename.get(&s.name) {
+    imp.para_styles.retain(|s| !para_map.contains_key(&s.name));
+    imp.char_styles.retain(|s| !char_map.contains_key(&s.name));
+    for s in &mut imp.para_styles {
+        if let Some(n) = para_rename.get(&s.name) {
             s.name = n.clone();
         }
-        if let Some(b) = s.based_on.as_ref().and_then(|b| rename.get(b)) {
+        if let Some(b) = s.based_on.as_ref().and_then(|b| para_rename.get(b)) {
+            s.based_on = Some(b.clone());
+        }
+    }
+    for s in &mut imp.char_styles {
+        if let Some(n) = char_rename.get(&s.name) {
+            s.name = n.clone();
+        }
+        if let Some(b) = s.based_on.as_ref().and_then(|b| char_rename.get(b)) {
             s.based_on = Some(b.clone());
         }
     }
@@ -83,17 +100,32 @@ fn map_styles(
     imp.story.for_each_text_mut(&mut |s| {
         let n = s.len();
         s.format_paras(0..n, |p| {
-            if let Some(m) = rename.get(&p.style) {
+            para_names.insert(p.style.clone());
+            if let Some(m) = para_rename.get(&p.style) {
                 p.style = m.clone();
             }
         });
         s.format_chars(0..n, |f| {
-            if let Some(m) = rename.get(&f.style) {
+            if !f.style.is_empty() {
+                char_names.insert(f.style.clone());
+            }
+            if let Some(m) = char_rename.get(&f.style) {
                 f.style = m.clone();
             }
         });
     });
-    rename
+    let mut kept = std::collections::HashMap::new();
+    for (k, v) in para_rename {
+        if para_names.contains(&k) || !char_names.contains(&k) {
+            kept.insert(k, v);
+        }
+    }
+    for (k, v) in char_rename {
+        if char_names.contains(&k) || !para_names.contains(&k) {
+            kept.insert(k, v);
+        }
+    }
+    kept
 }
 
 fn add_styles(d: &mut Document, imp: &designcraft_textimport::Imported, conflict: Conflict) {
@@ -192,9 +224,7 @@ pub(crate) fn reimport(
         imp.char_styles.clear();
     }
     let conflict = Conflict::parse(&link.style_conflicts, "links.update")?;
-    // A mapping to a style the document no longer has is dropped: that style is imported again.
-    let map: std::collections::HashMap<String, String> =
-        link.style_map.into_iter().filter(|(_, to)| d.styles.para(to).is_some() || d.styles.char_style(to).is_some()).collect();
+    let map: std::collections::HashMap<String, String> = link.style_map.into_iter().collect();
     let map = map_styles(d, &mut imp, &map, conflict);
     add_styles(d, &imp, conflict);
     let story = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
@@ -654,14 +684,7 @@ pub(crate) fn drop_loaded_text(
         TextTarget::NewFrame { spread, layer, rect } => d.add_text_frame(spread, rect, layer, "", ParaFormat::default())?.0,
     };
     let mut imp = text.imported.clone();
-    // A mapping to a style removed while the text waited in the cursor is dropped, matching reimport.
-    let valid_map: std::collections::HashMap<String, String> = text
-        .style_map
-        .iter()
-        .filter(|(_, to)| d.styles.para(to).is_some() || d.styles.char_style(to).is_some())
-        .map(|(from, to)| (from.clone(), to.clone()))
-        .collect();
-    let map = map_styles(d, &mut imp, &valid_map, conflict);
+    let map = map_styles(d, &mut imp, &text.style_map, conflict);
     add_styles(d, &imp, conflict);
     // Empty frames become text frames.
     let sid = match d.item(fid).map(|i| i.content.clone()) {

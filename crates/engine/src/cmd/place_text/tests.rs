@@ -770,15 +770,20 @@ fn place_text_drop_drops_deleted_style_map_destination_and_keeps_valid_ones() {
     s.execute("file.new", &json!({"preset": "Letter"})).unwrap();
     s.execute("style.paragraph.create", &json!({"name": "Headline"})).unwrap();
     s.execute("style.paragraph.create", &json!({"name": "KeepBody"})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "DropChar"})).unwrap();
+    s.execute("style.character.create", &json!({"name": "Headline"})).unwrap();
+    s.execute("style.character.create", &json!({"name": "DropChar"})).unwrap();
 
     const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
     let styles = format!(
         r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/></w:style>
-        <w:style w:type="paragraph" w:styleId="Body"><w:name w:val="Body"/></w:style></w:styles>"#
+        <w:style w:type="paragraph" w:styleId="Body"><w:name w:val="Body"/></w:style>
+        <w:style w:type="character" w:styleId="Emph"><w:name w:val="Emph"/></w:style>
+        <w:style w:type="character" w:styleId="Tag"><w:name w:val="Tag"/></w:style></w:styles>"#
     );
     let doc = format!(
-        r#"<w:document {W}><w:body><w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>Heading</w:t></w:r></w:p>
-        <w:p><w:pPr><w:pStyle w:val="Body"/></w:pPr><w:r><w:t>Copy</w:t></w:r></w:p></w:body></w:document>"#
+        r#"<w:document {W}><w:body><w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:rPr><w:rStyle w:val="Emph"/></w:rPr><w:t>Heading</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Body"/></w:pPr><w:r><w:rPr><w:rStyle w:val="Tag"/></w:rPr><w:t>Copy</w:t></w:r></w:p></w:body></w:document>"#
     );
     let docx_b64 = crate::cmd::base64_encode(&super::word_package(&doc, &styles));
     s.execute(
@@ -787,18 +792,25 @@ fn place_text_drop_drops_deleted_style_map_destination_and_keeps_valid_ones() {
             "base64": docx_b64,
             "name": "doc.docx",
             "loadCursor": true,
-            "styleMap": {"Title": "Headline", "Body": "KeepBody"}
+            "styleMap": {"Title": "Headline", "Body": "KeepBody", "Emph": "Headline", "Tag": "DropChar"}
         }),
     )
     .unwrap();
 
-    // Delete one mapped destination while the text waits in the cursor.
+    // Delete paragraph Headline (while character Headline remains) and character DropChar (while paragraph DropChar remains).
     s.execute("style.paragraph.delete", &json!({"name": "Headline"})).unwrap();
+    s.execute("style.character.delete", &json!({"name": "DropChar"})).unwrap();
     let drop_res = s.execute("place.drop", &json!({"rect": [36, 36, 260, 200]})).unwrap();
     let sid = StoryId(drop_res["story"].as_u64().unwrap());
     let d = &s.doc().unwrap().doc;
     let st = d.story(sid).unwrap();
-    assert!(d.styles.para("Title").is_some(), "dropped mapping imports Title instead of referencing deleted Headline");
+    assert!(d.styles.para("Title").is_some(), "dropped paragraph mapping imports Title instead of referencing deleted Headline");
     assert!(d.styles.para("Headline").is_none());
+    assert!(d.styles.char_style("Headline").is_some(), "same-named character style remains intact");
+    assert!(d.styles.char_style("Emph").is_none(), "valid character mapping still maps Emph to character Headline");
+    assert!(d.styles.char_style("Tag").is_some(), "dropped character mapping imports Tag instead of referencing deleted DropChar");
     assert_eq!(st.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["Title", "KeepBody"]);
+    assert_eq!(st.format_after(0).style, "Headline");
+    let copy_pos = st.text.find("Copy").unwrap();
+    assert_eq!(st.format_after(copy_pos).style, "Tag");
 }
