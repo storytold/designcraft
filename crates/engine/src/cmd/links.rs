@@ -662,7 +662,9 @@ fn shown<'a>(d: &'a Document, cache: &Cache, aid: AssetId) -> Vec<Shown<'a>> {
                 if let Content::Graphic(g) = &it.content
                     && g.asset == aid
                 {
-                    let page = first.map(|f| f + sp.page_at_x(it.bounds().center().x).unwrap_or(0));
+                    // Spread space: a placement inside a moved group is on the page the group puts it on.
+                    let x = it.transform_bounds_under(xf).center().x;
+                    let page = first.map(|f| f + sp.page_at_x(x).unwrap_or(0));
                     out.push(Shown { item: it, page, parent_xf: xf });
                 }
             });
