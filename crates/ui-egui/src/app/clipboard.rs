@@ -555,6 +555,21 @@ mod tests {
         assert_eq!(clip.borrow().object_reads, 2, "DesignCraft's flavour, then craft-objects");
     }
 
+    #[test]
+    fn craft_objects_with_nothing_designcraft_can_paste_leave_the_svg_beside_them_to_paste() {
+        let (mut app, clip) = app_over(None);
+        let nothing = craft_objects::bundle::encode(&craft_objects::model::Payload::new(Default::default())).unwrap();
+        {
+            let mut c = clip.borrow_mut();
+            (c.objects, c.svg) = (Some(nothing), Some(SVG.into()));
+        }
+        app.run("edit.paste", json!({})).unwrap();
+        let st = app.session.doc().unwrap();
+        let it = st.doc.item(*st.selection.items.first().expect("the SVG's line is selected")).unwrap();
+        assert_eq!(it.shape, designcraft_doc::Shape::GraphicLine, "the SVG's line");
+        assert!(app.session.clipboard.is_none(), "the empty bundle is not the session's clipboard");
+    }
+
     /// A text frame at `y` holding a table of `rows` rows, selected as text; its story.
     fn select_table(app: &mut DesignApp, rows: u32, y: f64) -> u64 {
         let frame = json!({"rect": [72.0, y, 400.0, y + 200.0], "content": "text", "text": "Before"});
