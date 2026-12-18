@@ -9512,6 +9512,30 @@ fn gyoudori_two_lines_centres_a_heading_in_two_grid_lines() {
 }
 
 #[test]
+fn every_column_under_a_spanning_gyoudori_heading_starts_on_the_same_grid_line() {
+    // On the baseline grid too (InDesign, observed): a heading across both columns takes three
+    // grid lines, and the text under it starts on the grid line after them in the second column
+    // as in the first. The grid lines are farther apart than the leading, so the leading alone
+    // would put the second column's first line inside the heading's grid lines.
+    use designcraft_doc::cjk::CharacterAlignment as R;
+    let para = ParaAttrs { grid_align: Some(designcraft_doc::GridAlign::AllLines), grid_reference: Some(R::EmCenter), ..Default::default() };
+    let text = format!("HEAD\n{}", ["AB"; 30].join("\n"));
+    let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 300.0, 480.0), para);
+    d.story_mut(sid).unwrap().format_paras(0..4, |p| {
+        p.para.span_columns = Some(SpanColumns::Span(0));
+        p.para.grid_gyoudori = Some(3);
+    });
+    let tf = d.item_mut(fid).unwrap().text_frame_mut().unwrap();
+    tf.options.baseline_grid = Some(designcraft_doc::FrameBaselineGrid::new(0.0, 24.0));
+    tf.options.columns = 2;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    let second = lines.iter().position(|l| l.x0 > lines[1].x0 + 1.0).expect("the text reaches the second column");
+    assert!(lines[1].baseline > lines[0].baseline, "the first column starts under the heading");
+    assert!((lines[second].baseline - lines[1].baseline).abs() < 1e-6, "{} {}", lines[1].baseline, lines[second].baseline);
+}
+
+#[test]
 fn paragraph_gyoudori_centres_the_whole_paragraph() {
     use designcraft_doc::cjk::CharacterAlignment as R;
     let para = ParaAttrs {
