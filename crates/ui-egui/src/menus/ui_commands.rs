@@ -518,9 +518,14 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "window.theme",
         "Interface Color Theme",
         None,
-        "{theme: id|null, slot?: light|dark|both (default: both for a theme with both variants, else its own, and the mode switches to that variant when the other one shows), scope?: suite|app (default: app while DesignCraft has its own choice, else suite)} — picks a theme from window.appearance's themes, for every Craft app or for DesignCraft alone; {theme: null, scope: \"app\"} turns DesignCraft's own choice off",
+        "{theme: id|null, slot?: light|dark|both (default: both for a theme with both variants, else its own, and the mode switches to that variant when the other one shows), mode?: light|dark|system (set in the same pick, as an Appearance menu row does), scope?: suite|app (default: app while DesignCraft has its own choice, else suite)} — picks a theme from window.appearance's themes, for every Craft app or for DesignCraft alone; {theme: null, scope: \"app\"} turns DesignCraft's own choice off",
     ),
-    ("window.appearanceMode", "Interface Mode", None, "{mode: light|dark|system, scope?: suite|app (default as window.theme)}"),
+    (
+        "window.appearanceMode",
+        "Interface Mode",
+        None,
+        "{mode: light|dark|system|next, scope?: suite|app (default as window.theme)} — next: the other of light and dark from the mode shown",
+    ),
     (
         "window.contrast",
         "Interface Contrast",

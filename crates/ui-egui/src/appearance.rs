@@ -165,6 +165,11 @@ fn name<T: Serialize>(value: &T) -> Option<String> {
     serde_json::to_value(value).ok().and_then(|v| v.as_str().map(str::to_owned))
 }
 
+/// A mode choice by its name: light, dark or system.
+fn parse_mode(mode: &str) -> Result<ModeChoice, String> {
+    parse_choice(&Some(mode.to_owned())).ok_or_else(|| format!("unknown mode `{mode}`: use light, dark or system"))
+}
+
 fn choice_name<T: Serialize>(value: &Option<T>) -> Option<String> {
     value.as_ref().and_then(|v| serde_json::to_value(v).ok()).and_then(|v| v.as_str().map(str::to_owned))
 }
@@ -719,9 +724,18 @@ impl Appearance {
     }
 
     /// `window.theme`: puts theme `theme` in `slot` (both slots for a theme with both variants, else its own) for the
-    /// suite or for DesignCraft alone. Without `slot`, a single-variant theme also sets the mode to its variant when
-    /// the other variant shows, so the pick shows. `theme: None` with [`Scope::App`] turns DesignCraft's own choice off.
-    pub fn set_theme(&mut self, theme: Option<&str>, slot: Option<&str>, scope: Scope, record: &mut ThemeRecord) -> Result<(), String> {
+    /// suite or for DesignCraft alone, and sets `mode` in the same pick (an Appearance menu row: the theme in one
+    /// slot, shown in that mode). Without `slot` or `mode`, a single-variant theme also sets the mode to its variant
+    /// when the other variant shows, so the pick shows. `theme: None` with [`Scope::App`] turns DesignCraft's own
+    /// choice off.
+    pub fn set_theme(
+        &mut self,
+        theme: Option<&str>,
+        slot: Option<&str>,
+        mode: Option<&str>,
+        scope: Scope,
+        record: &mut ThemeRecord,
+    ) -> Result<(), String> {
         let Some(theme) = theme else {
             return match scope {
                 Scope::App => {
@@ -731,6 +745,7 @@ impl Appearance {
                 Scope::Suite => Err("a theme is needed; `theme: null` turns DesignCraft's own choice off with `scope: \"app\"`".to_owned()),
             };
         };
+        let given_mode = mode.map(parse_mode).transpose()?;
         let def = self.known_theme(theme)?;
         let has = |mode: Mode| def.variants.mode_for(mode) == mode;
         let (light, dark) = match slot {
@@ -748,7 +763,7 @@ impl Appearance {
         // Decided from what shows now, so the look is brought up to date first.
         self.sync(record, self.system);
         let variant = if light { Mode::Light } else { Mode::Dark };
-        let mode = (slot.is_none() && light != dark && self.look.mode != variant).then(|| ModeChoice::from(variant));
+        let mode = given_mode.or_else(|| (slot.is_none() && light != dark && self.look.mode != variant).then(|| ModeChoice::from(variant)));
         match scope {
             Scope::Suite => {
                 let change = SelectionChange {
@@ -777,9 +792,16 @@ impl Appearance {
         Ok(())
     }
 
-    /// `window.appearanceMode`: the mode for the suite or for DesignCraft alone.
+    /// `window.appearanceMode`: the mode for the suite or for DesignCraft alone; `next` is the other of light and dark
+    /// from the mode shown (the Appearance menu's toggle row).
     pub fn set_mode(&mut self, mode: &str, scope: Scope, record: &mut ThemeRecord) -> Result<(), String> {
-        let choice: ModeChoice = parse_choice(&Some(mode.to_owned())).ok_or_else(|| format!("unknown mode `{mode}`: use light, dark or system"))?;
+        let choice = if mode == "next" {
+            // Decided from what shows now, so the look is brought up to date first.
+            self.sync(record, self.system);
+            ModeChoice::from(if self.look.mode == Mode::Dark { Mode::Light } else { Mode::Dark })
+        } else {
+            parse_mode(mode)?
+        };
         match scope {
             Scope::Suite => {
                 self.pick(SelectionChange { mode: Some(choice), ..SelectionChange::default() }, record);

@@ -1514,8 +1514,11 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                 let (look, record) = (&mut app.appearance, &mut app.ui.theme);
                 match id {
                     "window.theme" => match p.get("theme") {
-                        Some(Value::Null) => look.set_theme(None, None, scope, record),
-                        _ => look.set_theme(Some(given("theme")?), p.get("slot").and_then(Value::as_str), scope, record),
+                        Some(Value::Null) => look.set_theme(None, None, None, scope, record),
+                        _ => {
+                            let (slot, mode) = (p.get("slot").and_then(Value::as_str), p.get("mode").and_then(Value::as_str));
+                            look.set_theme(Some(given("theme")?), slot, mode, scope, record)
+                        }
                     },
                     "window.appearanceMode" => look.set_mode(given("mode")?, scope, record),
                     "window.contrast" => look.set_contrast(given("contrast")?, scope, record),

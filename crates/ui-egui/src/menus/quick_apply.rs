@@ -298,7 +298,7 @@ const NOT_SEARCHED: &[&str] = &[
     // Without a value `window.uiScale` resets the interface to 100%; `window.brightness` needs one and refuses without.
     "window.uiScale",
     "window.brightness",
-    // The interface theme commands take their value from the Interface Color Theme menu and Preferences; the report
+    // The interface theme commands take their value from the Appearance menu and Preferences; the report
     // and Apply Mine are for automation and the Preferences notice.
     "window.theme",
     "window.appearanceMode",
