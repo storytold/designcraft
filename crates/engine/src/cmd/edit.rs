@@ -195,6 +195,12 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
             Ok(json!({"pos": end, "formatted": true}))
         });
     }
+    // A text copy with no plain text (a footnote or endnote reference alone) puts U+FFFC on the
+    // system clipboard as its stand-in. Without formatting there is no text to paste (#4146).
+    let stand_in = clip.as_ref().is_some_and(|(slice, p, _)| plain(slice).is_empty() && p == "\u{FFFC}");
+    if !formatted && stand_in && text.as_deref().is_none_or(|t| t == "\u{FFFC}") {
+        return Err(super::bad("edit.paste", "the clipboard holds no text"));
+    }
     // U+FFFC stands for objects with no text.
     let text = if own { Some(copied_objects_text(s)).filter(|m| m != "\u{FFFC}") } else { text };
     let text = text.or_else(|| clip.map(|(_, p, _)| p)).ok_or_else(|| super::bad("edit.paste", "clipboard is empty"))?;
