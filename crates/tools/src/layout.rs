@@ -503,7 +503,8 @@ mod tests {
         assert_eq!(corr(Vec2::new(0.0, 30.0), Some(Vec2::new(0.0, 30.0))).x, 0.0);
         // It can move back in, but not further out.
         assert_eq!(corr(Vec2::new(-40.0, 0.0), Some(Vec2::new(-40.0, 0.0))).x, 0.0);
-        assert_eq!(corr(Vec2::new(40.0, 0.0), Some(Vec2::new(40.0, 0.0))).x, -40.0);
+        let by = Vec2::new(40.0, 0.0);
+        assert_eq!((out + by + corr(by, Some(by))).x0, out.x0, "dragging further out leaves it where it began");
         // Brought from another spread it has no earlier place here, so it is pulled in.
         assert!(corr(Vec2::new(0.0, 30.0), None).x < 0.0);
     }
