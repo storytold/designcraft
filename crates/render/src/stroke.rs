@@ -107,6 +107,66 @@ fn pixels<'a>(f: &Frame, want: &'a images::Want, proxy: Option<&'a designcraft_d
     }
 }
 
+/// Straight RGBA pixel of placed graphic `g` (in `it`, with spread transform `xf`) at
+/// graphic-space point `gp`, using the same page box (`pdf_crop`), PDF layer visibility
+/// (`it.pdf_hidden_layers`), mip level (`scale` pixels per spread point) and proxy fallback as
+/// drawing. `None` outside the graphic or page, on a transparent pixel, or when no pixels decode.
+pub fn sample_graphic_pixel(
+    doc: &designcraft_doc::Document,
+    it: &Item,
+    g: &designcraft_doc::Graphic,
+    xf: Affine,
+    gp: designcraft_geom::Point,
+    scale: f64,
+) -> Option<[u8; 4]> {
+    let (w, h) = g.size;
+    // Written so that NaN (a degenerate transform) is outside too.
+    if !(w > 0.0 && h > 0.0 && gp.x >= 0.0 && gp.y >= 0.0 && gp.x < w && gp.y < h) {
+        return None;
+    }
+    let asset = doc.assets.get(&g.asset).filter(|a| a.is_graphic())?;
+    let on_screen = (Affine::scale(scale) * xf * g.xf).determinant().abs().sqrt();
+    if !(on_screen.is_finite() && on_screen > 0.0) {
+        return None;
+    }
+    let [l, t, r, b] = super::pdf_raster::shown_box(asset).unwrap_or([0.0, 0.0, 1.0, 1.0]);
+    let (page_w, page_h) = (w / (r - l), h / (b - t));
+    let page = Rect::new(-l * page_w, -t * page_h, (1.0 - l) * page_w, (1.0 - t) * page_h);
+    if !(page_w.is_finite()
+        && page_h.is_finite()
+        && page_w > 0.0
+        && page_h > 0.0
+        && gp.x >= page.x0
+        && gp.y >= page.y0
+        && gp.x < page.x1
+        && gp.y < page.y1)
+    {
+        return None;
+    }
+    let pdf = asset.data.resident().map_or(asset.mime == "application/pdf", |bytes| is_pdf(&bytes));
+    let (bytes, page_idx, proxy) = if pdf && it.has_pdf_layer_override() {
+        match pdf_layers::layered(&asset.data, &it.pdf_hidden_layers, true, |_| false) {
+            pdf_layers::Layered::Ready(v) => (v, asset.page, None),
+            _ => return None,
+        }
+    } else {
+        (asset.data.clone(), asset.page, asset.proxy.as_ref().map(|p| &p.data))
+    };
+    let pm = images::mip(&bytes, page_idx, page_w, on_screen).or_else(|| proxy.and_then(|p| images::mip(p, 0, page_w, on_screen)))?;
+    let (pw, ph) = (u32::from(pm.width()), u32::from(pm.height()));
+    let px = (((gp.x - page.x0) / page_w * f64::from(pw)) as u32).min(pw.checked_sub(1)?);
+    let py = (((gp.y - page.y0) / page_h * f64::from(ph)) as u32).min(ph.checked_sub(1)?);
+    let idx = (py as usize).checked_mul(pw as usize)?.checked_add(px as usize)?;
+    let p = *pm.data().get(idx)?;
+    if p.a == 0 {
+        return None;
+    }
+    let unpremul = |c: u8| {
+        if p.a == 255 { c } else { ((u32::from(c) * 255 + u32::from(p.a) / 2) / u32::from(p.a)).min(255) as u8 }
+    };
+    Some([unpremul(p.r), unpremul(p.g), unpremul(p.b), p.a])
+}
+
 /// `stroke` as round dots `weight` wide, one every `2 × weight`. Kurbo's stroker drops
 /// zero-length dashes, so each dot is a dash a hair long, centred where the zero-length dash
 /// would be (so the path's ends get dots too).

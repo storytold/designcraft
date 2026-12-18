@@ -267,6 +267,10 @@ pub(super) fn sample_color(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(result)
 }
 
+/// One pixel an eighth of a point wide: inside a single image pixel up to 576 ppi, so the colour is
+/// not averaged with its neighbours.
+const SAMPLE_SCALE: f64 = 8.0;
+
 /// The colour the page shows at `at` on spread `sr`, as the canvas draws it over the paper: the
 /// file's pixel changed by what the page does to it (a swatch applied to a greyscale image, its
 /// opacity and effects, text and strokes over it), without the `hidden` objects. Blacks show as
@@ -280,11 +284,8 @@ fn shown_color_at(
     at: designcraft_geom::Point,
     hidden: Vec<designcraft_doc::ItemId>,
 ) -> Option<designcraft_color::Color> {
-    // One pixel an eighth of a point wide: inside a single image pixel up to 576 ppi, so the
-    // colour is not averaged with its neighbours.
-    const SCALE: f64 = 8.0;
     let placed = [designcraft_render::Placed { spread: sr, xf: designcraft_geom::Affine::IDENTITY }];
-    let view = designcraft_geom::Affine::scale(SCALE) * designcraft_geom::Affine::translate((-at.x, -at.y));
+    let view = designcraft_geom::Affine::scale(SAMPLE_SCALE) * designcraft_geom::Affine::translate((-at.x, -at.y));
     let opts = designcraft_render::RenderOptions { paper: true, hidden, rich_black: true, blend_space_view: true, ..Default::default() };
     let img = designcraft_render::Renderer::new().render(d, cache, &placed, (1, 1), view, &opts);
     let [r, g, b, a] = <[u8; 4]>::try_from(img.pixels.get(..4)?).ok()?;
@@ -297,9 +298,16 @@ fn shown_color_at(
     Some(designcraft_color::Color::rgb8(over(r, paper[0]), over(g, paper[1]), over(b, paper[2])))
 }
 
-/// The pixel of the placed raster image at `at` on spread `sr`, as its file has it: the frontmost
-/// visible image whose frame shows that point (locked ones too, as sampling changes nothing).
-/// (image frame, colour); None over no image, a transparent pixel, or a graphic that is not a raster (PDF, EPS).
+enum SampleHit {
+    Pixel(designcraft_doc::ItemId, designcraft_color::Color),
+    Blocked,
+    Pass,
+}
+
+/// The pixel of the placed graphic (raster image, SVG, PDF or EPS) at `at` on spread `sr`, as its
+/// preview draws it: the frontmost visible graphic whose frame shows that point (locked ones too,
+/// as sampling changes nothing). `(frame, colour)`; `None` when a filled frame or non-graphic
+/// asset covers the point, or no opaque graphic pixel lies under it.
 pub(crate) fn image_color_at(
     d: &designcraft_doc::Document,
     sr: designcraft_doc::SpreadRef,
@@ -308,11 +316,14 @@ pub(crate) fn image_color_at(
     let sp = d.spread(sr)?;
     let mut items: Vec<&designcraft_doc::Item> = sp.items.iter().map(|i| &**i).collect();
     items.sort_by_key(|i| d.layer_rank(i.layer));
-    items
-        .into_iter()
-        .rev()
-        .filter(|it| d.layer(it.layer).is_none_or(|l| l.visible))
-        .find_map(|it| sample_item(d, it, designcraft_geom::Affine::IDENTITY, at, 0))
+    for it in items.into_iter().rev().filter(|it| d.layer(it.layer).is_none_or(|l| l.visible)) {
+        match sample_item(d, it, designcraft_geom::Affine::IDENTITY, at, 0) {
+            SampleHit::Pixel(id, color) => return Some((id, color)),
+            SampleHit::Blocked => return None,
+            SampleHit::Pass => {}
+        }
+    }
+    None
 }
 
 fn sample_item(
@@ -321,45 +332,59 @@ fn sample_item(
     outer: designcraft_geom::Affine,
     at: designcraft_geom::Point,
     depth: usize,
-) -> Option<(designcraft_doc::ItemId, designcraft_color::Color)> {
+) -> SampleHit {
     use designcraft_doc::Content;
     if it.hidden || depth > 64 {
-        return None;
+        return SampleHit::Pass;
     }
     let xf = outer * it.xf;
     match &it.content {
         // Only the active state of a multi-state object shows.
         Content::Group { .. } => {
+            if it.has_nested_items()
+                && !designcraft_geom::hit::fill_contains(&it.path.to_bezpath(), designcraft_geom::FillRule::NonZero, xf.inverse() * at)
+            {
+                return SampleHit::Pass;
+            }
             let shown: Vec<_> = it.shown_children().collect();
-            shown.into_iter().rev().find_map(|c| sample_item(d, c, xf, at, depth + 1))
+            for c in shown.into_iter().rev() {
+                match sample_item(d, c, xf, at, depth + 1) {
+                    SampleHit::Pass => {}
+                    hit => return hit,
+                }
+            }
+            if it.has_nested_items() && !it.fill.is_none() { SampleHit::Blocked } else { SampleHit::Pass }
         }
         Content::Graphic(g) => {
             let inner = xf.inverse() * at;
             if !designcraft_geom::hit::fill_contains(&it.path.to_bezpath(), designcraft_geom::FillRule::NonZero, inner) {
-                return None;
+                return SampleHit::Pass;
+            }
+            if !d.assets.get(&g.asset).is_some_and(|a| a.is_graphic()) {
+                return SampleHit::Blocked;
             }
             // A clipping path hides the image outside it.
-            if let Some((region, even_odd)) = g.clip_region() {
+            let clipped = g.clip_region().is_some_and(|(region, even_odd)| {
                 let rule = if even_odd { designcraft_geom::FillRule::EvenOdd } else { designcraft_geom::FillRule::NonZero };
-                if !designcraft_geom::hit::fill_contains(&region, rule, inner) {
-                    return None;
+                !designcraft_geom::hit::fill_contains(&region, rule, inner)
+            });
+            if !clipped {
+                let gp = g.xf.inverse() * inner;
+                if let Some([r, gr, b, _]) = designcraft_render::sample_graphic_pixel(d, it, g, xf, gp, SAMPLE_SCALE) {
+                    return SampleHit::Pixel(it.id, designcraft_color::Color::rgb8(r, gr, b));
                 }
             }
-            let gp = g.xf.inverse() * inner;
-            let (w, h) = g.size;
-            // Written so that NaN (a degenerate transform) is outside too.
-            if !(w > 0.0 && h > 0.0 && gp.x >= 0.0 && gp.y >= 0.0 && gp.x < w && gp.y < h) {
-                return None;
-            }
-            let asset = d.assets.get(&g.asset).filter(|a| a.is_raster())?;
-            let img = designcraft_images::decode_rgba(&asset.data.load().ok()?)?;
-            let (pw, ph) = img.dimensions();
-            let px = ((gp.x / w * f64::from(pw)) as u32).min(pw.checked_sub(1)?);
-            let py = ((gp.y / h * f64::from(ph)) as u32).min(ph.checked_sub(1)?);
-            let [r, gr, b, a] = img.get_pixel_checked(px, py)?.0;
-            (a > 0).then(|| (it.id, designcraft_color::Color::rgb8(r, gr, b)))
+            if !it.fill.is_none() { SampleHit::Blocked } else { SampleHit::Pass }
         }
-        _ => None,
+        _ => {
+            if !it.fill.is_none()
+                && designcraft_geom::hit::fill_contains(&it.path.to_bezpath(), designcraft_geom::FillRule::NonZero, xf.inverse() * at)
+            {
+                SampleHit::Blocked
+            } else {
+                SampleHit::Pass
+            }
+        }
     }
 }
 
