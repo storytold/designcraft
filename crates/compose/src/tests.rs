@@ -1406,6 +1406,44 @@ fn an_image_contour_stops_at_its_frame() {
     assert!((low.x0 - 254.0).abs() < 0.5, "{}", low.x0);
 }
 
+/// An outline taken from the placed graphic is not along the frame's stroke: its wrap keeps the
+/// offset alone, however thick the frame's stroke is.
+#[test]
+fn a_graphic_contour_keeps_the_offset_alone_inside_a_thickly_stroked_frame() {
+    let (mut d, sid, _) = doc_with(&[LOREM; 2].join(" "), Rect::new(0.0, 0.0, 300.0, 800.0), ParaAttrs::default());
+    let lid = d.default_layer();
+    let mut it = designcraft_doc::Item::new(
+        ItemId(d.alloc()),
+        lid,
+        designcraft_doc::Shape::Rectangle,
+        designcraft_geom::shapes::rectangle(Rect::new(0.0, 50.0, 150.0, 150.0)),
+    );
+    it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        layer_options: None,
+        asset: designcraft_doc::AssetId(d.alloc()),
+        size: (200.0, 200.0),
+        xf: designcraft_geom::Affine::IDENTITY,
+        clip: None,
+        auto_fit: designcraft_doc::Fitting::None,
+        fit_align: 4,
+        crop: [0.0; 4],
+        wrap: Default::default(),
+        fill: Default::default(),
+    });
+    it.stroke = designcraft_doc::Stroke { swatch: "Black".into(), weight: 10.0, align: designcraft_doc::StrokeAlign::Center, ..Default::default() };
+    it.wrap.mode = WrapMode::Contour;
+    it.wrap.side = WrapSide::RightSide;
+    it.wrap.contour = designcraft_doc::ContourType::BoundingBox;
+    it.wrap.offsets = [4.0; 4];
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let beside: Vec<&Line> = cs.frames[0].lines.iter().filter(|l| l.baseline - l.ascent > 54.0 && l.baseline < 146.0).collect();
+    assert!(beside.len() >= 3, "{} lines beside the frame", beside.len());
+    for l in beside {
+        assert!((l.x0 - 154.0).abs() < 0.5, "line at {} starts at {}", l.baseline, l.x0);
+    }
+}
+
 /// A clipping path (Detect Edges with a large inset) that overhangs its frame: a Same As
 /// Clipping wrap follows it only within the frame.
 #[test]

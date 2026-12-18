@@ -953,9 +953,12 @@ fn wrap_exclusion(
     let contour = if wrap.mode == WrapMode::Contour { outline() } else { None }.and_then(|src| {
         // The contour is in the frame's inner space: the stroke's reach there, along x and along y
         // (a transform may scale one axis more than the other), is its own reach carried through
-        // the transform from the stroked object's space to the frame's.
+        // the transform from the stroked object's space to the frame's. Only an outline that is the
+        // frame's own path lies along the stroke: one taken from the placed graphic (clipped by the
+        // frame) keeps the offset alone, as the stroke is not at its edges.
         let to_frame = inv * xf;
         let [fa, fb, fc, fd, ..] = to_frame.as_coeffs();
+        let outset = if src.frame.is_none() { outset } else { 0.0 };
         let mut c = Contour::of(&src.path, to_frame, o[0])?.with_reach([outset * fa.hypot(fc), outset * fb.hypot(fd)]);
         if let Some(frame) = &src.frame {
             c = c.within(frame, inv * xf);
