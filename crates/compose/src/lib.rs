@@ -4852,6 +4852,7 @@ fn spacing_for(pp: &ParaProps, base_size: f64, story: &Story, cjk: bool) -> Spac
     let (optical, optical_size) = optical_for(pp, story);
     Spacing {
         justify: pp.align.is_justified(),
+        justify_last: pp.align == Align::FullyJustified,
         word_min: pp.word_space_min,
         word_desired: pp.word_space_desired,
         word_max: pp.word_space_max,
@@ -4968,6 +4969,7 @@ fn apply_desired_spacing(glyphs: &mut [Glyph], pp: &ParaProps) {
             g.track *= gs;
             g.sx *= gs;
             g.dx *= gs;
+            g.track_hang *= gs;
         }
     }
 }
@@ -6407,27 +6409,33 @@ fn layout_line(
     let hl = first.map_or(0.0, |g| breaker::hang_left(g, sp));
     let optical_right = lastg.map_or(0.0, |g| breaker::hang_right(g, sp));
     let cjk_right = lastg.map_or(0.0, |g| g.cjk_hang);
+    let track_last = lastg.map_or(0.0, |g| g.track_hang);
     let regular_hang = pp.kinsoku_hang == designcraft_doc::cjk::KinsokuHang::Regular;
     let tab_measure = TabMeasure { x0, x1, tab_origin, hl, optical_right, cjk_right, regular_hang };
     let (leaders, last_tab) = layout_tabs(&mut line, pp, tab_measure);
+    // Justification adjusts only the text after the last tab (InDesign keeps tab stops aligned);
+    // a line whose last tab is a right, centre, character or right-indent tab is not justified.
+    let seg = last_tab.map_or(0, |(i, _)| i + 1);
+    let seg_justifies = last_tab.is_none_or(|(_, left)| left);
+    let align = page_alignment(pp.align, left_page);
+    let justify_this = align.is_justified() && (!last || align == Align::FullyJustified || forced_mid) && seg_justifies;
     // The measure grows by the hang of the edge glyphs.
     let (mut x0, mut measure) = (x0, measure);
-    if sp.optical || pp.kinsoku_hang != designcraft_doc::cjk::KinsokuHang::None {
+    // The tracking after the last glyph hangs only as far as the line would otherwise overflow
+    // (counting the room the left hang adds), so it decides whether the line fits and does not
+    // move aligned lines that already do. A justified line shrinks flush to the measure instead.
+    let overflow = (line.iter().map(|g| g.adv).sum::<f64>() - (measure + hl)).max(0.0);
+    let track_right = if justify_this { 0.0 } else { track_last.min(overflow) };
+    if sp.optical || pp.kinsoku_hang != designcraft_doc::cjk::KinsokuHang::None || track_right > 0.0 {
         let cjk_right = if regular_hang { cjk_right.min((line.iter().map(|g| g.adv).sum::<f64>() - measure).max(0.0)) } else { cjk_right };
-        let hr = optical_right.max(cjk_right);
+        let hr = optical_right.max(cjk_right).max(track_right);
         x0 -= hl;
         measure += hl + hr;
     }
     let natural: f64 = line.iter().map(|g| g.adv).sum();
     let mut extra = measure - natural;
-    // Justification adjusts only the text after the last tab (InDesign keeps tab stops aligned);
-    // a line whose last tab is a right, centre, character or right-indent tab is not justified.
-    let seg = last_tab.map_or(0, |(i, _)| i + 1);
-    let seg_justifies = last_tab.is_none_or(|(_, left)| left);
     // Spaces inside a jidori run keep the run's fitted width, as in the breaker.
     let spaces: Vec<usize> = line.iter().enumerate().skip(seg).filter(|(_, g)| g.is_justify_space() && !g.locked_advance).map(|(i, _)| i).collect();
-    let align = page_alignment(pp.align, left_page);
-    let justify_this = align.is_justified() && (!last || align == Align::FullyJustified || forced_mid) && seg_justifies;
     // How a line that isn't justified aligns: a justified paragraph's last line by its last-line
     // alignment. Justify All Lines has no last-line alignment of its own (its last line is
     // justified too), so a line it leaves unjustified starts at the right edge in a right-to-left
