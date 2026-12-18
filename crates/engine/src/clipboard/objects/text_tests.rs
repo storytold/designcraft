@@ -16,7 +16,7 @@ use super::{from_objects, text_from_objects, to_objects};
 use crate::clipboard::ClipSnapshot;
 
 fn round_trip(payload: &co::Payload) -> (Arc<Document>, co::Report) {
-    let bytes = bundle::encode(payload).expect("encodes");
+    let bytes = bundle::encode(payload, &Limits::DEFAULT).expect("encodes");
     let decoded = bundle::decode(&bytes, &Limits::DEFAULT).expect("decodes");
     let (snap, report) = from_objects(decoded).expect("converts");
     (snap.doc, report)
@@ -185,7 +185,7 @@ fn text_on_a_compound_path_is_measured_and_outlined_along_the_subpath_written() 
 fn pasted_text_takes_the_destinations_style_and_keeps_its_local_look() {
     let (d, ..) = text_document();
     let (clip, _) = {
-        let bytes = bundle::encode(&payload_of(d)).unwrap();
+        let bytes = bundle::encode(&payload_of(d), &Limits::DEFAULT).unwrap();
         from_objects(bundle::decode(&bytes, &Limits::DEFAULT).unwrap()).unwrap()
     };
     let mut s = crate::Session::new();

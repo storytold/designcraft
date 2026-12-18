@@ -70,18 +70,9 @@ impl SystemClip {
     /// the copy as this process's (`own`) for [`own`](Self::own).
     pub fn write(&self, formats: ClipboardFormats, own: Option<OwnCopy>) {
         let ClipboardFormats { private, objects, pdf, png, text } = formats;
-        // A copy with an app flavour over the limit would be refused whole: leave that flavour out,
-        // so the others still go. Paste in this process takes the snapshot anyway.
-        let within = |mime: &'static str, bytes: Vec<u8>| {
-            let fits = bytes.len() as u64 <= LIMITS.app_bytes;
-            if !fits {
-                log::warn!("clipboard: the copy's {mime} is too large to put on the clipboard");
-            }
-            fits.then(|| Flavor::new(mime, bytes))
-        };
         let parts: Vec<CopyPart> = [
-            private.and_then(|bytes| within(PRIVATE.mime, bytes)),
-            objects.and_then(|bytes| within(CRAFT_OBJECTS.mime, bytes)),
+            private.map(|bytes| Flavor::new(PRIVATE.mime, bytes)),
+            objects.map(|bytes| Flavor::new(CRAFT_OBJECTS.mime, bytes)),
             pdf.map(|pdf| Flavor::new(PDF, pdf)),
             png.map(|png| Flavor::new(PNG, png)),
             text.as_deref().map(Flavor::text),

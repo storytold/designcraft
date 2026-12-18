@@ -58,7 +58,7 @@ impl CopiedObjects {
         let doc = &self.clip.doc;
         ClipboardFormats {
             objects: guarded("craft-objects", || {
-                craft_objects::bundle::encode(&objects::to_objects(&self.clip, &cache))
+                craft_objects::bundle::encode(&objects::to_objects(&self.clip, &cache), &craft_objects::Limits::DEFAULT)
                     .map_err(|e| log::warn!("the copied objects' craft-objects flavour: {e}"))
                     .ok()
             }),
@@ -96,7 +96,7 @@ impl CopiedTable {
         let cache = Cache::over(self.cache.clone());
         ClipboardFormats {
             objects: guarded("craft-objects", || {
-                craft_objects::bundle::encode(&objects::table_to_objects(&self.doc, &cache, self.story, &self.table))
+                craft_objects::bundle::encode(&objects::table_to_objects(&self.doc, &cache, self.story, &self.table), &craft_objects::Limits::DEFAULT)
                     .map_err(|e| log::warn!("the copied table's craft-objects flavour: {e}"))
                     .ok()
             }),

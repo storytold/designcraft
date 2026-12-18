@@ -558,7 +558,8 @@ mod tests {
     #[test]
     fn craft_objects_with_nothing_designcraft_can_paste_leave_the_svg_beside_them_to_paste() {
         let (mut app, clip) = app_over(None);
-        let nothing = craft_objects::bundle::encode(&craft_objects::model::Payload::new(Default::default())).unwrap();
+        let nothing =
+            craft_objects::bundle::encode(&craft_objects::model::Payload::new(Default::default()), &craft_objects::Limits::DEFAULT).unwrap();
         {
             let mut c = clip.borrow_mut();
             (c.objects, c.svg) = (Some(nothing), Some(SVG.into()));
@@ -649,7 +650,7 @@ mod tests {
     }
 
     fn objects_bundle() -> Vec<u8> {
-        craft_objects::bundle::encode(&craft_objects::fixtures::minimal()).unwrap()
+        craft_objects::bundle::encode(&craft_objects::fixtures::minimal(), &craft_objects::Limits::DEFAULT).unwrap()
     }
 
     #[test]

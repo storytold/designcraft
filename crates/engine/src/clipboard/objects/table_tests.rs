@@ -74,7 +74,7 @@ fn a_table_round_trips_with_merges_header_edges_fill_and_run_formatting() {
         assert!(!lost, "nothing in this table is outside the format (rtl {rtl})");
         let node = w.node(co::NodeKind::Table(written));
         w.payload.nodes.push(node);
-        let bytes = bundle::encode(&w.payload).expect("encodes");
+        let bytes = bundle::encode(&w.payload, &Limits::DEFAULT).expect("encodes");
         let decoded = bundle::decode(&bytes, &Limits::DEFAULT).expect("decodes");
 
         let mut r = Reader::new(Document::new(&NewDocument::default()), &decoded.payload, decoded.report.clone());
@@ -139,7 +139,7 @@ fn a_copied_text_frame_writes_its_table_in_the_text_flow_and_outlines_it() {
     d.story_mut(sid).unwrap().insert_table(before.len(), table(false));
     let snap = crate::clipboard::ClipSnapshot { doc: Arc::new(d), origin: 0.0 };
     let payload = super::to_objects(&snap, &designcraft_compose::Cache::new());
-    let bytes = bundle::encode(&payload).expect("encodes");
+    let bytes = bundle::encode(&payload, &Limits::DEFAULT).expect("encodes");
     let p = bundle::decode(&bytes, &Limits::DEFAULT).expect("decodes").payload;
 
     let story = p.stories.iter().find(|s| !s.frames.is_empty()).expect("the frame's story");
@@ -179,7 +179,7 @@ fn a_copied_text_frame_writes_its_table_in_the_text_flow_and_outlines_it() {
 
 /// The craft-libs sample, pasted as objects.
 fn sample_clipping() -> (ClipSnapshot, co::Report) {
-    let bytes = bundle::encode(&fixtures::vector()).expect("encodes");
+    let bytes = bundle::encode(&fixtures::vector(), &Limits::DEFAULT).expect("encodes");
     from_objects(bundle::decode(&bytes, &Limits::DEFAULT).expect("decodes")).expect("converts")
 }
 
@@ -297,7 +297,7 @@ fn a_pasted_table_arrives_at_the_caret_or_in_a_new_frame() {
             t.rows.iter_mut().for_each(|r| r.height = 1.0);
         }
     }
-    let bytes = bundle::encode(&payload).expect("encodes");
+    let bytes = bundle::encode(&payload, &Limits::DEFAULT).expect("encodes");
     s.clipboard = Some(from_objects(bundle::decode(&bytes, &Limits::DEFAULT).expect("decodes")).expect("converts").0);
     s.text_clipboard = None;
     let ids = s.execute("edit.paste", &json!({})).unwrap()["ids"].clone();
@@ -317,7 +317,7 @@ fn decoded_table(payload_of: impl FnOnce(&mut co::Payload) -> co::Table) -> craf
     let mut payload = co::Payload::new(co::Generator { app: "test".into(), version: "1".into() });
     let table = payload_of(&mut payload);
     payload.nodes.push(co::Node::new(co::NodeId(1), co::NodeKind::Table(table)));
-    let bytes = bundle::encode(&payload).expect("encodes");
+    let bytes = bundle::encode(&payload, &Limits::DEFAULT).expect("encodes");
     bundle::decode(&bytes, &Limits::DEFAULT).expect("decodes")
 }
 
@@ -328,7 +328,7 @@ fn a_table_over_designcrafts_limits_pastes_as_a_reported_loss() {
     let mut payload = fixtures::vector();
     let node = payload.nodes.iter_mut().find(|n| matches!(n.kind, co::NodeKind::Table(_))).expect("the placed table");
     node.kind = co::NodeKind::Table(co::Table::new(vec![2.0; designcraft_doc::MAX_TABLE_COLS + 1], vec![co::TableRow::new(10.0)]));
-    let bytes = bundle::encode(&payload).expect("encodes");
+    let bytes = bundle::encode(&payload, &Limits::DEFAULT).expect("encodes");
     let (snap, report) = from_objects(bundle::decode(&bytes, &Limits::DEFAULT).expect("decodes")).expect("converts");
     assert!(report.dropped().contains(&co::Feature::Table), "{:?}", report.dropped());
     let tables: Vec<&Arc<Table>> = snap.doc.stories.values().flat_map(|st| st.tables.values()).collect();

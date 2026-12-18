@@ -24,7 +24,7 @@ fn item(d: &mut Document, shape: Shape, path: PathData, xf: Affine) -> Item {
 
 /// Encode and decode as another process would, then read back.
 fn round_trip(payload: &co::Payload) -> (Arc<Document>, craft_objects::Report) {
-    let bytes = bundle::encode(payload).expect("encodes");
+    let bytes = bundle::encode(payload, &Limits::DEFAULT).expect("encodes");
     let decoded = bundle::decode(&bytes, &Limits::DEFAULT).expect("decodes");
     let (snap, report) = from_objects(decoded).expect("converts");
     assert_eq!(snap.origin, 0.0);
