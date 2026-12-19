@@ -1931,6 +1931,7 @@ fn paragraph_substitution(input: SubstitutionInput<'_, '_, '_>) -> SubstCtx {
     }
     if !story.xrefs.is_empty() {
         sub.xrefs = xref::texts_after(targets, story, prange.clone(), marks.xrefs, opts.xrefs.as_deref(), starts);
+        sub.xref_spans = xref::styled_spans_after(targets, story, prange.clone(), marks.xrefs, opts.xrefs.as_deref(), starts);
     }
     if notes.active() {
         notes.number_refs(doc, prange.clone(), cur_frame.and_then(|f| f.page), &mut sub);

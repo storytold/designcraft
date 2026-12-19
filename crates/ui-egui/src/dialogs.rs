@@ -3673,6 +3673,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "justification" => crate::i18n::tr(&app.ui.language, "Justification"),
         "hyphenation" => crate::i18n::tr(&app.ui.language, "Hyphenation Settings"),
         "insertXref" => crate::i18n::tr(&app.ui.language, "New Cross-Reference"),
+        "xrefFormats" => crate::i18n::tr(&app.ui.language, "Cross-Reference Formats"),
         "findFont" => crate::i18n::tr(&app.ui.language, "Find/Replace Font"),
         "polygonSettings" => crate::i18n::tr(&app.ui.language, "Polygon Settings"),
         "userDictionary" => crate::i18n::tr(&app.ui.language, "User Dictionary"),
@@ -3989,16 +3990,22 @@ pub fn cancel(app: &mut DesignApp) {
     {
         app.status(e);
     }
-    if let Some(d) = d
-        && d.id == "preferences"
-    {
-        if let Some(lang) = d.fields.get("openedLanguage").and_then(Value::as_str)
-            && lang != app.ui.language
+    if let Some(d) = d {
+        if d.id == "xrefFormats"
+            && let Some(Value::Object(prev)) = d.fields.get("_returnTo")
         {
-            let _ = app.run("app.language", json!({"lang": lang}));
+            app.ui.dialog = Some(Dialog::new("insertXref", Value::Object(prev.clone())));
+            return;
         }
-        // The theme shown while choosing goes back too.
-        app.appearance.drop_draft();
+        if d.id == "preferences" {
+            if let Some(lang) = d.fields.get("openedLanguage").and_then(Value::as_str)
+                && lang != app.ui.language
+            {
+                let _ = app.run("app.language", json!({"lang": lang}));
+            }
+            // The theme shown while choosing goes back too.
+            app.appearance.drop_draft();
+        }
     }
 }
 
@@ -5257,6 +5264,148 @@ fn confirm_footnote_options(app: &mut DesignApp, d: Dialog) -> Result<Value, Str
     app.run("footnote.options", p)
 }
 
+/// Build the Cross-Reference Formats dialog seeded from `st.doc.xref_formats`, bound to `st`,
+/// optionally preselecting `selected_name`, carrying live destination `preview` values and a saved
+/// `New Cross-Reference` draft (`return_to`) to restore on OK or Cancel.
+pub(crate) fn xref_formats_dialog(
+    st: &designcraft_engine::DocState,
+    selected_name: Option<&str>,
+    preview: Option<&designcraft_doc::xref::XrefValues>,
+    return_to: Option<Map<String, Value>>,
+) -> Dialog {
+    let doc = &st.doc;
+    let entries: Vec<Value> = doc
+        .xref_formats
+        .iter()
+        .map(|f| {
+            json!({
+                "name": f.name,
+                "definition": f.definition,
+                "charStyle": f.char_style,
+                "originalName": f.name,
+            })
+        })
+        .collect();
+    let selected = selected_name.and_then(|name| doc.xref_formats.iter().position(|f| f.name == name)).unwrap_or(0);
+    let mut fields = Map::new();
+    fields.insert("formats".into(), Value::Array(entries));
+    fields.insert("selected".into(), json!(selected));
+    fields.insert("document".into(), json!({"uid": st.uid, "epoch": st.identity_epoch}));
+    if let Some(v) = preview {
+        fields.insert(
+            "_preview".into(),
+            json!({
+                "para": v.para,
+                "paraNum": v.para_num,
+                "page": v.page,
+                "anchorName": v.anchor_name,
+                "chapter": v.chapter,
+                "fileName": v.file_name,
+            }),
+        );
+    }
+    if let Some(ret) = return_to {
+        fields.insert("_returnTo".into(), Value::Object(ret));
+    }
+    let mut d = Dialog::new("xrefFormats", Value::Object(fields));
+    d.document = Some((st.uid, st.identity_epoch));
+    d.contents = Some(st.doc.clone());
+    d
+}
+
+/// True when the dialog's draft `formats` array matches `existing` in order, fields, and identity
+/// (no edits, renames, deletions, or new formats replacing an existing name).
+fn xref_formats_unchanged(d: &Dialog, existing: &[designcraft_doc::XrefFormat]) -> bool {
+    let Some(entries) = d.fields.get("formats").and_then(Value::as_array) else { return false };
+    if entries.len() != existing.len() {
+        return false;
+    }
+    entries.iter().zip(existing).all(|(entry, cur)| {
+        let name_ok = entry.get("name").and_then(Value::as_str).map(str::trim) == Some(cur.name.as_str());
+        let def_ok = entry.get("definition").and_then(Value::as_str) == Some(cur.definition.as_str());
+        let cs_val = entry.get("charStyle");
+        let cs_ok = cs_val.is_none_or(|v| v.is_null() || v.is_string())
+            && designcraft_doc::xref::normalize_char_style(cs_val.and_then(Value::as_str))
+                == designcraft_doc::xref::normalize_char_style(cur.char_style.as_deref());
+        let orig_ok = match entry.get("originalName") {
+            Some(Value::String(orig)) => orig == &cur.name,
+            None => true,
+            _ => false,
+        };
+        name_ok && def_ok && cs_ok && orig_ok
+    })
+}
+
+/// Open the Cross-Reference Formats dialog via the control channel (`ui.dialog.open`), binding it
+/// to the active document even when the caller supplies prefilled `formats`.
+pub(crate) fn open_xref_formats_dialog(app: &DesignApp, fields: Value) -> Result<Dialog, String> {
+    let st = app.session.active().ok_or("no document open")?;
+    let mut d = xref_formats_dialog(st, None, None, None);
+    if let Value::Object(map) = fields {
+        for (k, v) in map {
+            if k != "document" {
+                d.fields.insert(k, v);
+            }
+        }
+    }
+    Ok(d)
+}
+
+/// Confirm the Cross-Reference Formats dialog, rejecting document mismatches or conflicting
+/// external format changes, and skipping no-op saves.
+fn confirm_xref_formats(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    let reject = |app: &mut DesignApp, msg: String| {
+        let mut d = d.clone();
+        d.fields.insert("status".into(), json!(msg));
+        d.announce_status = true;
+        app.ui.dialog = Some(d);
+        Err(msg)
+    };
+    let state = dialog_document(app, &d);
+    if matches!(state, DialogDocument::Inactive | DialogDocument::Gone) {
+        return reject(app, "Cross-Reference Formats: the document the dialog opened on is no longer active".to_owned());
+    }
+    let opening_formats = d.contents.as_ref().map(|doc| doc.xref_formats.as_slice());
+    let current_formats = app.session.active().map(|st| st.doc.xref_formats.as_slice());
+    let draft_matches_opening = opening_formats.is_some_and(|open| xref_formats_unchanged(&d, open));
+    let formats_changed_externally = matches!(state, DialogDocument::Changed) && opening_formats != current_formats;
+    if draft_matches_opening || current_formats.is_some_and(|cur| xref_formats_unchanged(&d, cur)) {
+        // No user changes in the draft (or already matches current): never overwrite external format edits.
+        restore_xref_return_to(app, &d);
+        return Ok(Value::Null);
+    }
+    if formats_changed_externally {
+        return reject(app, "Cross-Reference Formats: the document's cross-reference formats changed while the dialog was open".to_owned());
+    }
+    let formats = d.fields.get("formats").cloned().unwrap_or_else(|| json!([]));
+    let r = app.run("xref.setFormats", json!({"formats": formats}));
+    if let Err(e) = &r {
+        return reject(app, e.clone());
+    }
+    restore_xref_return_to(app, &d);
+    r
+}
+
+fn restore_xref_return_to(app: &mut DesignApp, d: &Dialog) {
+    if let Some(Value::Object(prev)) = d.fields.get("_returnTo") {
+        let mut ret = Dialog::new("insertXref", Value::Object(prev.clone()));
+        let selected_idx = d.fields.get("selected").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let chosen = d
+            .fields
+            .get("formats")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.get(selected_idx))
+            .and_then(|f| f.get("name"))
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        if let Some(name) = chosen {
+            ret.fields.insert("format".into(), json!(name));
+        }
+        app.ui.dialog = Some(ret);
+    }
+}
+
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
@@ -5281,6 +5430,7 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             };
             app.run("xref.insert", params)
         }
+        "xrefFormats" => confirm_xref_formats(app, d),
         "footnoteOptions" => confirm_footnote_options(app, d),
         "alert" => Ok(Value::Null),
         crate::effects_dialog::ID => crate::effects_dialog::confirm(app, &d),

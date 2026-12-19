@@ -251,6 +251,29 @@ impl<'d> XrefTargets<'d> {
         let def = self.doc.xref_format(&x.format).map_or("<fullPara />", |f| f.definition.as_str());
         xref::expand_within(def, &v, max)
     }
+
+    /// Like [`Self::shown`], returning styled runs carrying each component's optional character style.
+    pub fn shown_spans<'s>(
+        &self,
+        x: &CrossRef,
+        page: Option<&str>,
+        starts: &dyn Fn() -> &'s NumberStarts,
+        max: usize,
+    ) -> Option<Vec<xref::XrefSpan>> {
+        let fmt = self.doc.xref_format(&x.format);
+        let default_style = fmt.and_then(|f| xref::normalize_char_style(f.char_style.as_deref()));
+        let default_styles = || default_style.clone().into_iter().collect::<Vec<String>>();
+        if x.text.is_some() {
+            let text = self.shown(x, page, starts, max)?;
+            return Some(if text.is_empty() { Vec::new() } else { vec![xref::XrefSpan { text, char_styles: default_styles() }] });
+        }
+        let Some(mut v) = self.values(x.target, starts) else {
+            return Some(vec![xref::XrefSpan { text: "??".into(), char_styles: default_styles() }]);
+        };
+        v.page = page.unwrap_or("?").to_string();
+        let def = fmt.map_or("<fullPara />", |f| f.definition.as_str());
+        xref::expand_styled_within(def, default_style.as_deref(), &v, max)
+    }
 }
 
 #[cfg(test)]
