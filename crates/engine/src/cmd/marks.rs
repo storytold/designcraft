@@ -27,22 +27,31 @@ fn offset(v: u64) -> usize {
     usize::try_from(v).unwrap_or(usize::MAX)
 }
 
+/// Parameter `key`, absent or null as `None`; any other value must be an unsigned integer, so a
+/// malformed id is an error rather than a quiet fall back to the selection or the whole text.
+fn uint(p: &Value, key: &str) -> Result<Option<u64>> {
+    match p.get(key).filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(v) => v.as_u64().map(Some).ok_or_else(|| bad(ID, format!("`{key}` must be an unsigned integer"))),
+    }
+}
+
 fn marks(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.doc()?;
-    let sid = match p.get("story").and_then(Value::as_u64) {
+    let sid = match uint(p, "story")? {
         Some(id) => StoryId(id),
         None => d.selection.text.map(|t| t.story).ok_or_else(|| bad(ID, "no story"))?,
     };
     let host = d.doc.story(sid).ok_or_else(|| bad(ID, "no story"))?;
-    let st = match ["table", "row", "col"].map(|k| p.get(k).and_then(Value::as_u64)) {
+    let st = match [uint(p, "table")?, uint(p, "row")?, uint(p, "col")?] {
         [None, None, None] => host,
         [Some(table), Some(row), Some(col)] => {
             host.cell_story(&[CellAddr { table, row: offset(row), col: offset(col) }]).ok_or_else(|| bad(ID, "no such cell"))?
         }
         _ => return Err(bad(ID, "give table, row and col together")),
     };
-    let from = p.get("from").and_then(Value::as_u64).map_or(0, offset);
-    let to = p.get("to").and_then(Value::as_u64).map_or(usize::MAX, offset);
+    let from = uint(p, "from")?.map_or(0, offset);
+    let to = uint(p, "to")?.map_or(usize::MAX, offset);
     let points: Vec<Value> = st.points(from..to).map(|pt| point_json(st, pt)).collect();
     let spans: Vec<Value> = st
         .attr_spans(from..to)

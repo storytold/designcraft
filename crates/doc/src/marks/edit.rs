@@ -258,6 +258,8 @@ impl Story {
         if a == b || (a..=b).contains(&to) {
             return range;
         }
+        // A damaged story's lists are first matched to their markers, so every payload is put back.
+        self.fix_points();
         // Each kind's payloads and the list span of the moved markers, before the edit.
         struct Save<'a> {
             st: &'a Story,
@@ -279,9 +281,17 @@ impl Story {
         let Save { saved, spans, .. } = save;
 
         let piece = self.extract(a..b);
+        // Objects in the moved tables' cells: the paste below drops their links to captions outside
+        // the moved text. Their item ids stay (the delete freed them).
+        let cell_links = crate::anchored::captions_in_tables(&piece);
         self.delete(a..b);
         let at = floor_char_boundary(&self.text, if to > b { to - (b - a) } else { to });
+        let old_tables: std::collections::HashSet<u64> = self.tables.keys().copied().collect();
         let end = self.insert_story(at, &piece);
+        if !cell_links.is_empty() {
+            let moved: std::collections::HashSet<u64> = self.tables.keys().copied().filter(|id| !old_tables.contains(id)).collect();
+            crate::anchored::restore_captions_in_tables(self, &moved, &cell_links);
+        }
 
         // The delete dropped links to the moved payloads and the insert gave them blank ids:
         // put the saved payloads back, the moved ones at their new place.
@@ -296,7 +306,7 @@ impl Story {
                 let Some(span) = self.spans.next() else { return };
                 let mut list = K::list(self.saved).clone();
                 if K::list(self.st).len() != list.len() {
-                    // A damaged story (payloads and markers out of step): keep what the edit made.
+                    // Out of step although repaired above: keep what the edit made.
                     return;
                 }
                 let n = list.len();
