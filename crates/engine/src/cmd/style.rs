@@ -271,9 +271,12 @@ pub fn specs() -> Vec<CommandSpec> {
             "Move to Group",
             [],
             None,
-            "{kind: paragraph|character, names: [style names], group: \"Heads\" | \"Heads/Display\" | \"\" (out of any group)} — styles are named Group/Name; every use is renamed → {renamed: {old: new}}",
+            "{kind: paragraph|character|cell|table, names: [style names], group: \"Heads\" | \"Heads/Display\" | \"\" (out of any group)} — styles are named Group/Name; every use is renamed (for cell and table styles: the table styles naming a cell style, the cells and tables using it); built-in styles ([…]) can't be grouped → {renamed: {old: new}}",
             has_doc,
-            group_styles
+            |s, p| match str_param(p, "kind") {
+                Some("cell" | "table") => sort::group_table_styles(s, p),
+                _ => group_styles(s, p),
+            }
         ),
         cmd!(
             "swatch.load",
