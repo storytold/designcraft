@@ -215,6 +215,7 @@ pub struct Fallback {
     /// `gpu.json`, when the record is persisted.
     path: Option<PathBuf>,
     expected: Record,
+    cleanup_pending: bool,
     record: Record,
 }
 
@@ -260,7 +261,15 @@ impl Fallback {
             ),
         }
         let instance = instance_backends(choice.backend, &choice.record.failed);
-        Some(Fallback { backend: choice.backend, switched_from: choice.switched_from, instance, path, expected: previous, record: choice.record })
+        Some(Fallback {
+            backend: choice.backend,
+            switched_from: choice.switched_from,
+            instance,
+            path,
+            expected: previous,
+            cleanup_pending: false,
+            record: choice.record,
+        })
     }
 
     /// Mark this start just before window creation, before wgpu can load a driver.
@@ -300,7 +309,7 @@ impl Fallback {
     /// Returns the backend that was being tried, for [`Fallback::retry`].
     pub fn finished(&mut self) -> Option<Backend> {
         let trying = self.record.trying.take();
-        if trying.is_some() {
+        if trying.is_some() || self.cleanup_pending {
             self.save();
         }
         trying
@@ -328,14 +337,19 @@ impl Fallback {
     // Serialize the comparison and write. Once another launch has advanced the
     // record, this launch must also abstain from later adapter and cleanup writes.
     fn save(&mut self) {
-        let Some(path) = self.path.take() else { return };
-        match self.save_if_current(&path) {
-            Ok(true) => {
-                self.expected = self.record.clone();
-                self.path = Some(path);
+        let Some(path) = self.path.as_deref() else { return };
+        self.cleanup_pending = false;
+        match self.save_if_current(path) {
+            Ok(true) => self.expected.clone_from(&self.record),
+            Ok(false) => {
+                self.path = None;
+                log::info!("graphics: keeping a newer startup record");
             }
-            Ok(false) => log::info!("graphics: keeping a newer startup record"),
-            Err(e) => log::warn!("graphics: {}: {e}", path.display()),
+            Err(e) => {
+                // A later exit can retry cleanup even though finished() already took trying.
+                self.cleanup_pending = self.record.trying.is_none();
+                log::warn!("graphics: {}: {e}", path.display());
+            }
         }
     }
 
@@ -344,7 +358,9 @@ impl Fallback {
             std::fs::create_dir_all(dir)?;
         }
         let guard = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("json.lock"))?;
-        guard.try_lock()?;
+        // A competing launch may only be checking its snapshot. Wait for its
+        // decision before comparing ours, so contention cannot lose cleanup.
+        guard.lock()?;
         if read(path) != self.expected {
             return Ok(false);
         }
@@ -553,6 +569,22 @@ mod tests {
         pending.finished();
         assert_eq!(read(&path), other);
         let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    }
+
+    #[test]
+    fn completion_retries_after_the_lock_file_becomes_accessible() {
+        let path = temp_path("retry-cleanup");
+        let lock = path.with_extension("json.lock");
+        let mut start = Fallback::prepare_unforced(Some(path.clone()), V, &[]).expect("candidates");
+        start.record_start();
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        assert_eq!(start.finished(), Some(start.backend));
+        assert_eq!(read(&path).trying, Some(start.backend));
+        std::fs::remove_dir(&lock).unwrap();
+        assert_eq!(start.finished(), None, "completion reports the backend only once");
+        assert_eq!(read(&path).trying, None, "a later clean exit must clear the marker");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
