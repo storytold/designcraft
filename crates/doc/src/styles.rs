@@ -9,6 +9,9 @@ use crate::attrs::{CharAttrs, CharProps, ParaAttrs, ParaProps};
 use crate::item::{Effects, Fill, Item, Stroke, TextFrameOptions};
 use crate::story::{BASIC_PARAGRAPH, CharFormat, NO_CHAR_STYLE, ParaFormat, Story};
 
+mod table_attrs;
+pub use table_attrs::{CellAttr, TableAttr};
+
 pub const NO_PARA_STYLE: &str = "[No Paragraph Style]";
 pub const BASIC_GRAPHICS_FRAME: &str = "[Basic Graphics Frame]";
 pub const BASIC_TEXT_FRAME: &str = "[Basic Text Frame]";
@@ -193,6 +196,9 @@ pub struct Styles {
     pub default_character: String,
     pub default_text_frame: String,
     pub default_graphic_frame: String,
+    /// The table style new tables take; "" = [Basic Table].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub default_table: String,
     /// Whether the [Basic Graphics Frame] stroke has the current built-in value or one set in the
     /// document. False in documents saved by versions whose built-in stroke was 1 pt [Black]
     /// ([`crate::Document::drop_legacy_graphic_frame_stroke`]).
@@ -270,6 +276,7 @@ impl Default for Styles {
             default_character: NO_CHAR_STYLE.into(),
             default_text_frame: BASIC_TEXT_FRAME.into(),
             default_graphic_frame: BASIC_GRAPHICS_FRAME.into(),
+            default_table: String::new(),
             graphic_frame_stroke_current: true,
         }
     }
@@ -568,6 +575,9 @@ pub struct CellStyle {
     pub strokes: [CellStrokeAttrs; 4],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paragraph_style: Option<String>,
+    /// Keyboard shortcut chord; one chord belongs to at most one style of any kind.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub shortcut: String,
 }
 
 /// A table style: cell styles per region, the border, alternating row fills and spacing.
@@ -613,6 +623,9 @@ pub struct TableStyle {
     pub space_before: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub space_after: Option<f64>,
+    /// Keyboard shortcut chord; one chord belongs to at most one style of any kind.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub shortcut: String,
 }
 
 impl CellStyle {
