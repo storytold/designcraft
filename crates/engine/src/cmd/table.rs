@@ -18,7 +18,9 @@ use super::{CommandSpec, bad, cmd, f64_or, has_doc, has_text, ok, str_param, tab
 use crate::{Result, Session};
 
 mod cell;
+mod clear;
 mod content;
+mod navigate;
 mod options;
 mod registry;
 mod selection;
@@ -27,6 +29,8 @@ mod structure;
 mod styles;
 mod target;
 
+pub(crate) use clear::clear_cells;
+pub(crate) use navigate::{Arrow, extend_cells, leave_cell};
 pub use registry::specs;
 pub(crate) use selection::{one_selected_cell_to_text, step_cell};
 pub(crate) use sizing::composed_row_heights;

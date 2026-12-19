@@ -482,6 +482,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "cmd:table.delete",
             "<",
             ">Select",
+            "cmd:table.selectCell",
             "cmd:table.selectRow",
             "cmd:table.selectColumn",
             "cmd:table.selectTable",
