@@ -225,6 +225,9 @@ struct Item {
     cjk: f64,
     /// A word space set as a box (a no-break space): its line has a word space.
     space_box: bool,
+    /// A forced break whose line is set justified: its stretch is held to the pass's tolerance
+    /// like any other line's, instead of being taken whatever it is.
+    rated: bool,
 }
 
 const NONE: usize = usize::MAX;
@@ -247,6 +250,7 @@ impl Item {
             over: 0.0,
             cjk: 0.0,
             space_box: false,
+            rated: false,
         }
     }
     fn glue(w: f64, st: f64, sh: f64) -> Item {
@@ -266,6 +270,7 @@ impl Item {
             over: 0.0,
             cjk: 0.0,
             space_box: false,
+            rated: false,
         }
     }
     fn penalty(w: f64, p: f64, flagged: bool) -> Item {
@@ -285,6 +290,7 @@ impl Item {
             over: 0.0,
             cjk: 0.0,
             space_box: false,
+            rated: false,
         }
     }
 }
@@ -305,6 +311,15 @@ const TAB_FIT_EPS: f64 = 0.1;
 /// (no glyph on the line yet) takes `FIT_EPS`.
 fn glyph_fit_eps(g: Option<&Glyph>) -> f64 {
     if g.is_some_and(|g| g.ch == '\t') { TAB_FIT_EPS } else { FIT_EPS }
+}
+
+/// Is a line ended by the forced break `c` set justified, as the line layout does? A forced line
+/// break leaves a justified paragraph's line justified; a column, frame or page break ends the
+/// paragraph's last line, justified only in a Fully Justified paragraph. A line that is set
+/// justified cannot take the unlimited stretch of a ragged last line: its stretch is rated, so the
+/// paragraph is not broken to leave a lone word that the layout then spreads across the measure.
+fn line_end_is_justified(c: char, sp: &Spacing) -> bool {
+    sp.justify_last || (sp.justify && c == designcraft_doc::story::FORCED_LINE_BREAK)
 }
 
 /// Penalty for an emergency break inside a word wider than the measure: high, so a paragraph
@@ -545,10 +560,11 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
         if is_forced(g.ch) {
             // The fill glue is a break opportunity of its own: it carries the hang of the break after
             // it, or a line that only fits by hanging its last glyph would be given up here.
-            let mut fill = Item::glue(0.0, INF, 0.0);
+            let mut fill = Item::glue(0.0, if line_end_is_justified(g.ch, sp) { 0.0 } else { INF }, 0.0);
             fill.hang = prev_hang;
             let mut p = Item::penalty(0.0, -INF, false);
             p.hang = prev_hang;
+            p.rated = line_end_is_justified(g.ch, sp);
             if let Some(prev) = i.checked_sub(1).and_then(|j| glyphs.get(j)) {
                 p.edge_elastic = crate::mojikumi::end_elastic(prev, sp.justify, !sp.push_out_only());
                 fill.edge_elastic = p.edge_elastic;
@@ -656,13 +672,14 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
     let last = (0..n).rev().find(|&i| !hangs[i]);
     let end_hang = last.map_or(0.0, |i| right_hang(&glyphs[i], track_hang(last_visible, sp, true), sp));
     let end_elastic = last.map_or([0.0; 2], |i| crate::mojikumi::end_elastic(&glyphs[i], sp.justify, !sp.push_out_only()));
-    let mut fill = Item::glue(0.0, INF, 0.0);
+    let mut fill = Item::glue(0.0, if sp.justify_last { 0.0 } else { INF }, 0.0);
     fill.hang = end_hang;
     fill.edge_elastic = end_elastic;
     it.push(fill);
     ig.push(n);
     let mut p = Item::penalty(0.0, -INF, false);
     p.hang = end_hang;
+    p.rated = sp.justify_last;
     p.edge_elastic = end_elastic;
     it.push(p);
     ig.push(n);
@@ -1089,7 +1106,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             } else {
                 last_removed = Some(a);
             }
-            if !feasible || (r > tol && !forced) {
+            if !feasible || (r > tol && (!forced || it.rated)) {
                 continue;
             }
             // Push out first: a line that would have to be closed up is not taken while the

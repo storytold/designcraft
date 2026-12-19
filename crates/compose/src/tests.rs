@@ -17166,3 +17166,29 @@ fn wrap_edit_path_keeps_a_narrow_ring_and_a_backtracking_open_path() {
     let path = wrap_edit_path(&d, &open, Affine::IDENTITY, false).expect("an open path has an outline");
     assert!(path.bounds().unwrap().x1 >= 99.0, "the far end of a doubling-back path survives");
 }
+
+/// A justified line that ends in a forced line break (or a Fully Justified paragraph's last line)
+/// is set justified, so the breaker rates its stretch like any other line: nine words that fill
+/// the measure and a tenth alone before the break are not chosen, as the layout would spread
+/// that lone word across the whole measure ("k a p p a"; issue #4159).
+#[test]
+fn a_justified_line_before_a_forced_break_is_not_left_a_lone_word() {
+    let words = "alpha beta gamma delta epsilon zeta eta theta iota kappa";
+    let width_of = |text: &str| {
+        let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 2000.0, 100.0), ParaAttrs { align: Some(Align::Left), ..Default::default() });
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let l = all_lines(&cs)[0];
+        l.end_x - l.x0
+    };
+    // Just wide enough for the first nine words, so the tenth cannot join them.
+    let measure = width_of(&words[..words.rfind(' ').unwrap()]) * 1.01;
+    for (align, text) in [(Align::LeftJustified, format!("{words}\u{2028}next line after break")), (Align::FullyJustified, words.to_string())] {
+        let para = ParaAttrs { align: Some(align), hyphenate: Some(false), ..Default::default() };
+        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, measure, 400.0), para);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let at = text.find("kappa").unwrap();
+        let line = all_lines(&cs).into_iter().find(|l| l.range.contains(&at)).unwrap();
+        let on_line = text[line.range.clone()].split_whitespace().count();
+        assert!(on_line > 1, "{align:?}: the line holds one word: {:?}", &text[line.range.clone()]);
+    }
+}
