@@ -69,10 +69,38 @@ pub(crate) const SECTIONS: &[Section] = &[
     page(
         "general",
         "General",
-        &["Interface Language", "Language", "When Scaling", "Include Stroke Weight", "Transform", "Page Numbering", "Absolute Numbering"],
+        &[
+            "Interface Language",
+            "Language",
+            "When Scaling",
+            "Include Stroke Weight",
+            "Transform",
+            "Dimensions Include Stroke Weight",
+            "Transformations are Totals",
+            "Page Numbering",
+            "Absolute Numbering (instead of Section Numbering)",
+        ],
         general,
     ),
-    page("interface", "Interface", &["Appearance", "Color Theme", "Theme", "Dark", "Light", "Tools Panel:", "Control Panel:"], interface),
+    page(
+        "interface",
+        "Interface",
+        &[
+            "Appearance",
+            "Color Theme",
+            "Theme",
+            "Dark",
+            "Light",
+            "Panels",
+            "Tools Panel:",
+            "Single Column",
+            "Double Column",
+            "Control Panel:",
+            "Dock at Top",
+            "Dock at Bottom",
+        ],
+        interface,
+    ),
     page("uiScaling", "UI Scaling", &["UI Size:", "Zoom", "Panels", "Auto-Collapse Iconic Panels"], ui_scaling),
     page("quickApply", "Quick Apply", &["Quick Apply Lists", "Styles", "Commands"], quick_apply_page),
     page(
@@ -86,6 +114,7 @@ pub(crate) const SECTIONS: &[Section] = &[
             "Show CJK Features",
             "Show Right-to-Left Features",
             "Smart Text Reflow",
+            "Add and remove pages as the primary text frame's story grows and shrinks",
         ],
         type_page,
     ),
@@ -93,55 +122,115 @@ pub(crate) const SECTIONS: &[Section] = &[
     page(
         "composition",
         "Composition",
-        &["Highlight", "Keep Violations", "H&J Violations", "Custom Tracking/Kerning", "Substituted Fonts", "Missing Glyphs", "Fallback Fonts"],
+        &[
+            "Highlight",
+            "Keep Violations",
+            "H&J Violations",
+            "Custom Tracking/Kerning",
+            "Substituted Fonts",
+            "Missing Glyphs",
+            "Draw Missing Glyphs from Fallback Fonts",
+        ],
         composition_page,
     ),
     page(
         "units",
         "Units & Increments",
-        &["Ruler Units", "Origin:", "Horizontal:", "Vertical:", "Measurement", "Keyboard Increments", "Cursor Key:", "Kerning/Tracking:"],
+        &[
+            "Ruler Units",
+            "Origin:",
+            "Spread",
+            "Page",
+            "Spine",
+            "Horizontal:",
+            "Vertical:",
+            "Measurement",
+            "Keyboard Increments",
+            "Cursor Key:",
+            "Kerning/Tracking:",
+        ],
         units_page,
     ),
     document_page(
         "grids",
         "Grids",
-        &["Baseline Grid", "Document Grid", "Increment Every:", "Gridline", "Subdivisions:", "Grids in Back", "View Threshold:"],
+        &[
+            "Baseline Grid",
+            "Color:",
+            "Start:",
+            "Relative To:",
+            "Top of Page",
+            "Top Margin",
+            "Increment Every:",
+            "View Threshold:",
+            "Document Grid",
+            "Horizontal Gridline Every:",
+            "Vertical Gridline Every:",
+            "Subdivisions:",
+            "Grids in Back",
+        ],
         grids_page,
     ),
     document_page(
         "guides",
         "Guides & Pasteboard",
         &[
+            "Color",
             "Guide Color",
             "Margins:",
             "Columns:",
             "Bleed:",
             "Slug:",
             "Pasteboard Options",
+            "Horizontal Margins:",
+            "Vertical Margins:",
             "Smart Guides",
+            "Align to Object Edges",
+            "Align to Object Centers",
             "Smart Dimensions",
             "Smart Spacing",
             "Snap to Zone",
         ],
         guides_page,
     ),
-    document_page("dictionary", "Dictionary", &["User Dictionary", "Words"], dictionary_page),
-    page("spelling", "Spelling", &["Dynamic Spelling", "Misspelled Words", "Underline"], spelling),
-    page("autocorrect", "Autocorrect", &["Enable Autocorrect", "Correction", "Misspelled Word"], autocorrect_page),
-    page("notes", "Notes", &["Show Note Anchors in Layout View", "Note Anchors"], notes),
-    page("trackChanges", "Track Changes", &["Added Text", "Highlight"], track_changes),
+    document_page("dictionary", "Dictionary", &["User Dictionary (this document)", "Words, one per line:"], dictionary_page),
+    page("spelling", "Spelling", &["Dynamic Spelling", "Enable Dynamic Spelling (underline misspelled words)"], spelling),
+    page("autocorrect", "Autocorrect", &["Enable Autocorrect", "Misspelled word → Correction (one per line):"], autocorrect_page),
+    page("notes", "Notes", &["Show Note Anchors in Layout View"], notes),
+    page("trackChanges", "Track Changes", &["Added Text (highlighted)", "Highlight"], track_changes),
     page("storyEditor", "Story Editor Display", &["Text Display Options", "Font Size:"], story_editor),
     page("display", "Display Performance", &["Default View:", "Fast", "Typical", "High Quality"], display),
     document_page(
         "black",
         "Appearance of Black",
-        &["Rich Black", "On Screen:", "Printing / Exporting:", "[Black] Overprint", "Overprint"],
+        &[
+            "Options for Black on RGB and Grayscale Devices",
+            "On Screen:",
+            "Display All Blacks Accurately",
+            "Display All Blacks as Rich Black",
+            "Printing / Exporting:",
+            "Output All Blacks Accurately",
+            "Output All Blacks as Rich Black",
+            "Rich Black",
+            "[Black] Overprint",
+            "Overprint [Black] Swatch at 100%",
+        ],
         black_page,
     ),
     page(
         "files",
         "File Handling",
-        &["Document Recovery Data", "Recent Items", "Links", "Placing Text Files", "Saving", "Save documents as:", "InDesign Markup"],
+        &[
+            "Document Recovery Data",
+            "Save recovery data every:",
+            "Number of Recent Items to Display:",
+            "Links",
+            "Create Links When Placing Text Files",
+            "Saving",
+            "Save documents as:",
+            "DesignCraft (.designcraft)",
+            "InDesign Markup (.idml)",
+        ],
         files_page,
     ),
     // The shared Agents page of the Craft apps, listed while this window takes agents. Without the suite's `AI-MCP` flag
@@ -333,16 +422,21 @@ impl PreferencesDraft for Host<'_> {
                 Ok(())
             }
             Err(e) => {
-                // `confirm` puts a refused draft back with the refusal as its status. A refusal it doesn't put back
-                // keeps the draft open too, to be fixed or cancelled.
+                // `confirm` puts a draft back when it refused it before changing anything. A refusal it doesn't put
+                // back came after some settings were saved, which Cancel couldn't undo: the dialog closes with the
+                // message in the status line.
                 match self.app.ui.dialog.take().filter(|d| d.id == "preferences") {
-                    Some(d) => self.d = d,
+                    Some(d) => {
+                        self.d = d;
+                        self.app.ui.dialog = Some(self.d.clone());
+                        Err(crate::i18n::tr(&self.app.ui.language, &e).to_owned())
+                    }
                     None => {
-                        self.d.fields.insert("status".into(), json!(e));
+                        self.app.status(e);
+                        self.done = true;
+                        Ok(())
                     }
                 }
-                self.app.ui.dialog = Some(self.d.clone());
-                Err(crate::i18n::tr(&self.app.ui.language, &e).to_owned())
             }
         }
     }
@@ -571,10 +665,16 @@ fn general(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
         let current = languages.iter().map(|(code, _)| *code).find(|code| *code == app.ui.language).unwrap_or("");
         let out = Select::new(tr("Interface Language"), Bind::given(current), &entries).id_salt("preferences_language").show(ui);
         // A pick takes effect at once, like any other app setting; Cancel goes back to the language it opened with.
-        if let Some(code) = edited(out.events, current)
-            && let Err(e) = app.run("app.language", json!({"lang": code}))
-        {
-            d.fields.insert("status".into(), json!(e));
+        // A pick that took also clears a refusal's message, as the theme pick does, so the window's footer drops it.
+        if let Some(code) = edited(out.events, current) {
+            match app.run("app.language", json!({"lang": code})) {
+                Ok(_) => {
+                    d.fields.remove("status");
+                }
+                Err(e) => {
+                    d.fields.insert("status".into(), json!(e));
+                }
+            }
         }
     });
     group(ui, &tr("When Scaling"), |ui| check(ui, d, "scaleStrokes", &tr("Include Stroke Weight")));
