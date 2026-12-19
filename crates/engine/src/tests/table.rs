@@ -2142,4 +2142,46 @@ fn shift_right_before_a_table_selects_its_anchor() {
     let st = s.doc().unwrap();
     let story = st.doc.story(doc::StoryId(sid)).unwrap();
     assert!(story.tables.is_empty() && !story.text.contains(designcraft_doc::TABLE_ANCHOR));
+
+// TBL-P05 clear and tab
+
+#[test]
+fn a_raw_tab_stays_in_the_cell_and_a_plain_one_moves_on() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+    let caret = |s: &Session| s.doc().unwrap().selection.text.unwrap();
+    let before = caret(&s);
+    let cell = before.cell.unwrap();
+    let len = |s: &Session| s.doc().unwrap().doc.text_story(before.story, Some(cell)).unwrap().len();
+    let len_before = len(&s);
+    s.execute("text.insert", &json!({"text": "\t", "raw": true})).unwrap();
+    assert!(len(&s) > len_before, "the tab is typed into the cell");
+    assert_eq!(caret(&s).cell, Some(cell), "the caret stays in its cell");
+    s.execute("text.insert", &json!({"text": "\t"})).unwrap();
+    assert_ne!(caret(&s).cell, Some(cell), "the Tab key moves to another cell");
+}
+
+#[test]
+fn delete_with_cells_selected_empties_exactly_those_cells() {
+    let (mut s, _, _) = session_with_frame();
+    s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap();
+    for row in 0..3 {
+        for col in 0..3 {
+            s.execute("table.setCell", &json!({"row": row, "col": col, "text": format!("r{row}c{col}")})).unwrap();
+        }
+    }
+    let rows = |s: &mut Session| s.execute("table.get", &json!({})).unwrap()["rows"].as_array().map(Vec::len);
+    let rows_before = rows(&mut s);
+    s.execute("table.select", &json!({"rows": [0, 1], "cols": [0, 1]})).unwrap();
+    s.execute("text.delete", &json!({})).unwrap();
+    let t = s.execute("table.get", &json!({})).unwrap();
+    for c in t["cells"].as_array().unwrap() {
+        let (row, col) = (c["row"].as_u64().unwrap(), c["col"].as_u64().unwrap());
+        if row <= 1 && col <= 1 {
+            assert_eq!(c["text"], "", "selected cell ({row}, {col}) is emptied");
+        } else {
+            assert_eq!(c["text"], format!("r{row}c{col}"), "cell ({row}, {col}) outside the selection keeps its text");
+        }
+    }
+    assert_eq!(rows(&mut s), rows_before, "rows stay");
 }

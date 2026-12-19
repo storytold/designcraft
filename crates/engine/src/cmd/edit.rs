@@ -454,6 +454,10 @@ pub fn specs() -> Vec<CommandSpec> {
             "{ids?} — delete selected items (or the selected text, points or ruler guides)",
             has_doc,
             |s, p| {
+                // Selected table cells are emptied.
+                if s.doc()?.selection.cells.is_some() && p.get("ids").is_none() {
+                    return super::table::clear_cells(s, &json!({}));
+                }
                 if s.doc()?.selection.text.is_some() && p.get("ids").is_none() {
                     return super::text::delete_selection(s);
                 }
