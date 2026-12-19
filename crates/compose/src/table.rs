@@ -357,7 +357,9 @@ fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, host
 }
 
 /// Lay out `table` (anchored at byte `anchor` of paragraph `pi`) from the cursor. Returns false
-/// when it doesn't fit the remaining frames (overset).
+/// when it doesn't fit the remaining frames (overset). `first_row_met` is the (frame, column) a
+/// Keep with Next chain was sent on to with the first body row: that row's start option is met
+/// there, below the chain.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn place_table(
     doc: &Document,
@@ -371,6 +373,7 @@ pub(crate) fn place_table(
     out: &mut ComposedStory,
     notes: &mut crate::notes::Notes,
     opts: &ComposeOptions,
+    first_row_met: Option<(usize, usize)>,
 ) -> bool {
     if cur.fi >= frames.len() || table.nrows() == 0 || table.ncols() == 0 || !skip_path_frames(cur, frames) {
         return false;
@@ -575,7 +578,8 @@ pub(crate) fn place_table(
         } else {
             let at_col_top = cur.last_baseline.is_none() && (top - col.y0).abs() < 1e-6;
             // A row its start option has just moved needs no further move.
-            forced = forced.or(row_start(table.rows[r].start, body_placed == 0 && at_col_top, cur, frames, doc).filter(|_| started != Some(r)));
+            let met = started == Some(r) || (r == header && first_row_met == Some((cur.fi, cur.col)));
+            forced = forced.or(row_start(table.rows[r].start, body_placed == 0 && at_col_top, cur, frames, doc).filter(|_| !met));
             let room = bottom - (col.y0 + if first_frag || o.repeat_header { sum(0, header) } else { 0.0 });
             // A run is only judged against an empty column once it is at the top of one that its row
             // start doesn't still move on from.

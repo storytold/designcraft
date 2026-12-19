@@ -2235,16 +2235,18 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
     let head = chain_head(info, deleted, paragraph, start_at);
     let state = if head < paragraph { force_to.get(head).copied().flatten() } else { None };
     let split_here = state == Some(ForceTo::Stay);
-    let placed = if split_here {
-        let unkept = designcraft_doc::ParaProps { keep_all_lines: false, ..props.clone() };
-        table::place_table(doc, table, anchor, paragraph, &unkept, frames, columns, cursor, out, notes, opts)
-    } else {
-        table::place_table(doc, table, anchor, paragraph, props, frames, columns, cursor, out, notes, opts)
-    };
-    let budget = *restores < (4 * paragraph_count + 64) * (*balance_runs + 1);
     // The chain before the table that was sent on with it, if any.
     let replayed = replayed_head(story, info, deleted, force_to, paragraph)
         .or_else(|| (head < paragraph && state.and_then(ForceTo::dest).is_some()).then_some(head));
+    let first_row_replay = replayed.filter(|&h| force_to.get(h).copied().flatten().is_some_and(ForceTo::first_row));
+    let first_row_dest = first_row_replay.and_then(|h| force_to.get(h).copied().flatten()).and_then(ForceTo::dest);
+    let placed = if split_here {
+        let unkept = designcraft_doc::ParaProps { keep_all_lines: false, ..props.clone() };
+        table::place_table(doc, table, anchor, paragraph, &unkept, frames, columns, cursor, out, notes, opts, first_row_dest)
+    } else {
+        table::place_table(doc, table, anchor, paragraph, props, frames, columns, cursor, out, notes, opts, first_row_dest)
+    };
+    let budget = *restores < (4 * paragraph_count + 64) * (*balance_runs + 1);
     if !placed {
         // A chain replayed ahead of its table that left the table no room: give the replay up, so
         // the chain stays where it was and the table is set from there.
@@ -2268,7 +2270,6 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
     let dest = (cursor.fi, cursor.col);
     let whole = out.frames.get(cursor.fi).and_then(|f| f.tables.last()).is_some_and(|t| t.first && t.last);
     let first_at = first_fragment_at(out, anchor, start_at.0);
-    let first_row_replay = replayed.filter(|&h| force_to.get(h).copied().flatten().is_some_and(ForceTo::first_row));
     if dest != start_at && props.keep_all_lines && head < paragraph && budget && first_row_replay.is_none() && !state.is_some_and(ForceTo::first_row)
     {
         // A head that started in an earlier column and only ends where the table was is not moved
@@ -2317,13 +2318,18 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
     // A table whose first row went on from the column its chain ends in, split or not, takes the
     // chain along to that row's column (#2935). A kept table that moved whole is handled above.
     if let Some(h) = first_row_replay {
-        // Below the replayed chain the first row went on again: no column holds the chain with
-        // it, so the chain goes back and the table is set from where it was. A table that fitted
-        // never goes overset for its heading.
-        if budget && first_at != force_to.get(h).copied().flatten().and_then(ForceTo::dest) {
+        if budget && first_at != first_row_dest {
             *restores += 1;
-            keep_chain_in_place(h, force_to, force_col, line_cap);
             rewind(h, snaps, note_snaps, notes, out, cursor, list_counter, force_col, line_cap, no_hyph);
+            // Below the replayed chain the first row went on again, and the table still fits: the
+            // chain is tried with the row in that later column. Where none holds both, the table
+            // is not placed and the chain goes back (above), so a table that fitted never goes
+            // overset for its heading.
+            match (force_to[h], first_at) {
+                (Some(ForceTo::Column(d, f)), Some(to)) if to > d => force_to[h] = Some(ForceTo::Column(to, f)),
+                (Some(ForceTo::Tail(d, f)), Some(to)) if to > d => force_to[h] = Some(ForceTo::Tail(to, f)),
+                _ => keep_chain_in_place(h, force_to, force_col, line_cap),
+            }
             return TableParagraphResult::Restart(h);
         }
     } else if head < paragraph
@@ -4747,7 +4753,20 @@ fn compose_run(
                 pi = j;
                 continue 'paras;
             }
-            LinePlacement::Overset => break 'paras,
+            LinePlacement::Overset => {
+                // A Keep with Next chain sent on with its table that runs out of frames itself goes
+                // back where it was, which held it, and the table is set from there.
+                if let Some(h) = replay_holding(story, &info, &deleted, &force_to, pi)
+                    && restores < (4 * np + 64) * (balance_runs + 1)
+                {
+                    restores += 1;
+                    keep_chain_in_place(h, &mut force_to, &mut force_col, &mut line_cap);
+                    rewind(h, &snaps, &note_snaps, &mut notes, &mut out, &mut cur, &mut list_counter, &mut force_col, &mut line_cap, &mut no_hyph);
+                    pi = h;
+                    continue 'paras;
+                }
+                break 'paras;
+            }
             LinePlacement::StoryComplete => break 'paras,
             LinePlacement::Complete { line_no, col_first_line, first_line_rect } => (line_no, col_first_line, first_line_rect),
         };
@@ -5413,6 +5432,15 @@ fn replayed_head(story: &Story, info: &[ParaInfo], deleted: &[bool], force_to: &
         }
     }
     None
+}
+
+/// The head of the replayed Keep with Next chain that paragraph `pi` belongs to, `pi` itself
+/// included.
+fn replay_holding(story: &Story, info: &[ParaInfo], deleted: &[bool], force_to: &[Option<ForceTo>], pi: usize) -> Option<usize> {
+    if force_to.get(pi).copied().flatten().and_then(ForceTo::dest).is_some() {
+        return Some(pi);
+    }
+    replayed_head(story, info, deleted, force_to, pi)
 }
 
 /// Moves the cursor on with `next`, column by column, to where a Keep with Next chain was told to

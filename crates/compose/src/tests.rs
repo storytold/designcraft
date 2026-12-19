@@ -17342,6 +17342,32 @@ fn a_kept_heading_moves_with_the_first_row_of_a_split_table() {
     let fi = first_fragment_frame(&cs);
     assert_eq!(last_line_frame(&cs, i - 2), fi, "the heading goes on");
     assert_eq!(last_line_frame(&cs, i - 1), fi, "the bridge goes on");
+
+    // The second frame holds the first row alone, not below the heading; the third holds both.
+    let (mut d, sid, _, i) = text_then_table("One\u{2028}Two\nHeading", &[48.0, 26.0, 45.0, 100.0], &rows);
+    d.story_mut(sid).unwrap().paras[i - 1].para.keep_with_next = Some(1);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let fi = first_fragment_frame(&cs);
+    assert!(fi > 1, "the first row goes on past the frame too short for both");
+    assert_eq!(last_line_frame(&cs, i - 1), fi, "the heading goes on with the first row");
+}
+
+#[test]
+fn a_kept_heading_moves_with_a_first_row_that_starts_in_the_next_column() {
+    // The first frame has room for a row below the heading, but the row starts in the next column.
+    let (mut d, sid, _, i) = text_then_table("One\u{2028}Two\nHeading", &[80.0, 69.0, 120.0], &[25.0; 4]);
+    let st = d.story_mut(sid).unwrap();
+    st.paras[i - 1].para.keep_with_next = Some(1);
+    st.table_mut(77).unwrap().rows[0].start = StartParagraph::NextColumn;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let fi = first_fragment_frame(&cs);
+    assert!(fi > 0, "the first row starts past the first frame");
+    assert_eq!(last_line_frame(&cs, i - 1), fi, "the heading goes on with the first row");
+    let heading = cs.frames[fi].lines.iter().rfind(|l| l.para == i - 1).unwrap();
+    let first = cs.frames[fi].tables.iter().find(|t| t.first).unwrap();
+    assert!(heading.baseline <= first.rect.y0 + 1e-6, "the heading is above the table");
 }
 
 /// Frames of 48, 48 and 48 pt and a last one that only takes the empty paragraph after the table:
