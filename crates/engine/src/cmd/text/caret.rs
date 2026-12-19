@@ -110,6 +110,14 @@ pub(super) fn select_at(s: &mut Session, p: &Value, unit: &str) -> Result<Value>
     let frame = id_param(p, "frame").ok_or_else(|| bad(ID, "missing frame"))?;
     let pt = point_param(p, "point").ok_or_else(|| bad(ID, "missing point"))?;
     let (sid, b, cell) = hit_byte_with(s, frame, pt, compose::hit_char).ok_or_else(|| bad(ID, "not a text frame"))?;
+    if let Some(c) = cell
+        && crate::cmd::table::is_graphic_cell(&s.doc()?.doc, sid, cell)
+    {
+        s.text_drag = false;
+        s.typing_format = None;
+        s.text_unit = None;
+        return select_graphic_cell(s, sid, frame, c);
+    }
     let (a, e) = unit_at(s, sid, cell, b, unit, ID)?;
     s.text_drag = false;
     s.typing_format = None;
@@ -248,6 +256,11 @@ pub(super) fn place(s: &mut Session, p: &Value, extend: bool) -> Result<Value> {
         st.bump_revision();
         return Ok(json!({"story": sid.0, "cells": range}));
     }
+    if let Some(c) = cell
+        && crate::cmd::table::is_graphic_cell(&st.doc, sid, cell)
+    {
+        return select_graphic_cell(s, sid, frame, c);
+    }
     let t = match (extend, st.selection.text) {
         (true, Some(t)) if t.story == sid && t.cell == cell => TextSel { focus: b, frame: Some(frame), ..t },
         _ => TextSel { story: sid, anchor: b, focus: b, frame: Some(frame), cell },
@@ -255,6 +268,22 @@ pub(super) fn place(s: &mut Session, p: &Value, extend: bool) -> Result<Value> {
     st.selection = Selection::text(t);
     st.bump_revision();
     Ok(json!({"story": sid.0, "pos": b, "cell": cell}))
+}
+
+/// A click in graphic cell `c` (which has no text to put a caret in) selects the cell, with the
+/// caret at the start of its empty text.
+fn select_graphic_cell(s: &mut Session, sid: StoryId, frame: ItemId, c: CellAddr) -> Result<Value> {
+    let st = s.doc_mut()?;
+    let (row, col) = st.doc.story(sid).and_then(|x| x.tables.get(&c.table)).map_or((c.row, c.col), |t| t.owner(c.row, c.col));
+    let cell = CellAddr { row, col, ..c };
+    let range = designcraft_doc::CellRange::cell(row, col);
+    st.selection = Selection {
+        cells: Some(designcraft_doc::TableSel { story: sid, table: c.table, range }),
+        text: Some(TextSel { story: sid, anchor: 0, focus: 0, frame: Some(frame), cell: Some(cell) }),
+        ..Default::default()
+    };
+    st.bump_revision();
+    Ok(json!({"story": sid.0, "pos": 0, "cell": cell, "cells": range, "graphicCell": true}))
 }
 
 pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {

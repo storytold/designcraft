@@ -2184,4 +2184,25 @@ fn delete_with_cells_selected_empties_exactly_those_cells() {
         }
     }
     assert_eq!(rows(&mut s), rows_before, "rows stay");
+
+// TBL-P05 graphic cells
+
+#[test]
+fn a_click_in_a_graphic_cell_selects_the_cell() {
+    let (mut s, sid, fid) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let png = designcraft_render::Rendered { width: 1, height: 1, pixels: vec![255, 0, 0, 255] }.to_png();
+    s.execute("table.placeGraphic", &json!({"row": 1, "col": 1, "base64": crate::cmd::base64_encode(&png), "name": "cell.png"})).unwrap();
+    let rect = {
+        let st = s.doc().unwrap();
+        let cs = s.cache.get(&st.doc, doc::StoryId(sid), None);
+        cs.frames[0].tables[0].cell(1, 1).unwrap().rect
+    };
+    let r = s.execute("text.placeCaret", &json!({"frame": fid, "point": [rect.center().x, rect.center().y]})).unwrap();
+    assert_eq!(r["graphicCell"], true);
+    let cells = s.doc().unwrap().selection.cells.expect("the click selects the graphic cell");
+    assert_eq!((cells.table, cells.range), (tid, designcraft_doc::CellRange::cell(1, 1)));
+    assert!(s.execute("text.insert", &json!({"text": "x"})).is_err());
+    let cell = designcraft_doc::CellAddr { table: tid, row: 1, col: 1 };
+    assert!(s.doc().unwrap().doc.text_story(doc::StoryId(sid), Some(cell)).unwrap().text.is_empty(), "the hidden text stays empty");
 }
