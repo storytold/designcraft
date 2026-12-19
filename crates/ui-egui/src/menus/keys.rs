@@ -41,7 +41,12 @@ pub fn shortcuts(app: &mut DesignApp, ctx: &egui::Context) {
         return;
     }
     let typing = app.session.wants_text();
-    let keys = ctx.input_mut(|i| take_keys(app, i, typing));
+    let naming = crate::list_select::naming(ctx);
+    let mut keys = ctx.input_mut(|i| take_keys(app, i, typing, naming));
+    if naming {
+        // Escape stops select-by-name in the list.
+        keys.escape = false;
+    }
     run_keys(app, ctx, keys, typing);
 }
 
@@ -61,7 +66,7 @@ pub fn forwarded_shortcuts(app: &mut DesignApp, ctx: &egui::Context, events: Vec
     let mut input = ctx.input(|i| i.clone());
     input.events = events;
     input.modifiers = modifiers;
-    let keys = take_keys(app, &mut input, typing);
+    let keys = take_keys(app, &mut input, typing, false);
     run_keys(app, ctx, keys, typing);
     crate::canvas::forwarded_keys(app, input.events, modifiers);
 }
@@ -110,11 +115,12 @@ struct Keys {
 }
 
 /// Takes the presentation keys and the command, panel and tool shortcuts out of `input`'s key
-/// presses.
-fn take_keys(app: &mut DesignApp, input: &mut egui::InputState, typing: bool) -> Keys {
+/// presses. While `naming` (a list panel's select-by-name holds the focus) typed letters stay for the list, as
+/// while typing text.
+fn take_keys(app: &mut DesignApp, input: &mut egui::InputState, typing: bool, naming: bool) -> Keys {
     let presentation = if app.ui.screen_mode == ScreenMode::Presentation { presentation_keys(input) } else { Vec::new() };
     let contexts: &[&str] = if typing { &[crate::keys::TEXT_CONTEXT] } else { &[] };
-    let active = craft_keymap::Active { panel: None, contexts, typing };
+    let active = craft_keymap::Active { panel: None, contexts, typing: typing || naming };
     let native = &app.native_shortcuts;
     // Presses the dispatcher leaves alone: Clear (the active tool deletes) and the keys the
     // native menu's accelerators already handled. An item holds one key equivalent, its
@@ -134,7 +140,7 @@ fn take_keys(app: &mut DesignApp, input: &mut egui::InputState, typing: bool) ->
         !leave
     };
     let hits = app.key_dispatcher.dispatch_filtered(input, &app.keymap, &active, accept);
-    let styles = style_keys(app, input, typing);
+    let styles = style_keys(app, input, typing || naming);
     let escape = input.events.iter().any(
         |e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, modifiers, .. } if !modifiers.command && !modifiers.alt),
     );

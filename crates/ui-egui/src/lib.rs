@@ -35,6 +35,7 @@ pub mod icons;
 pub mod keys;
 #[cfg(not(target_arch = "wasm32"))]
 mod links_worker;
+pub mod list_select;
 pub mod menus;
 mod new_document;
 mod object_control;
