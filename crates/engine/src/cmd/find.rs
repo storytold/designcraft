@@ -771,7 +771,8 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         (None, None)
     };
-    let (count, changed) = s.edit(|d, sel| {
+    let selected = s.doc()?.selection.clone();
+    let ((count, changed), kept) = s.edit_noting(|d, sel, frame_edits| {
         let styles = d.styles.clone();
         let mut count = 0usize;
         let mut built = 0usize;
@@ -842,6 +843,11 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 for (range, new) in edits.iter().rev() {
                     d.adjust_text_ranges(sid, range.clone(), new.len());
                 }
+                // In the endnote frame, the replacements go into the endnotes where they were made.
+                if Some(sid) == d.endnote_story && !edits.is_empty() {
+                    *frame_edits =
+                        Some(edits.iter().map(|(range, new)| designcraft_doc::TextEdit { old: range.clone(), new_len: new.len() }).collect());
+                }
             }
             // Change leaves the changed text selected.
             if let Some((_, _, range)) = &found
@@ -859,6 +865,15 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok((count, changed))
     })?;
+    // In the endnote frame, a replacement the frame's rebuild undid (in generated text, or in an endnote the same
+    // command took out) wasn't made: it isn't counted, and Change on it leaves the found text selected as it was.
+    let undone = kept.iter().filter(|k| !**k).count();
+    let count = count.saturating_sub(undone);
+    // Change makes one replacement: undone, it is the found text's.
+    let changed = changed.filter(|_| undone == 0);
+    if found.is_some() && undone > 0 {
+        s.doc_mut()?.selection = selected;
+    }
     // Change: Find Next goes on after the changed text, in the search's domain.
     if let (Some((sid, cell, old)), Some(len)) = (&found, changed) {
         let mut context = context;
