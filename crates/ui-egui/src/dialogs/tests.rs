@@ -3309,6 +3309,7 @@ fn toc_dialog_scope_membership_remote_styles_and_saved_preselection() {
     d.fields.insert("scope".into(), json!("currentDocument"));
     refresh_toc_sources(&mut app, &mut d);
     assert!(!d.fields["styles"].as_array().unwrap().contains(&json!("Remote Only")));
+    app.run("book.save", json!({})).unwrap();
     app.run("book.close", json!({})).unwrap();
     open_toc(&mut app);
     let d = app.ui.dialog.as_ref().unwrap();

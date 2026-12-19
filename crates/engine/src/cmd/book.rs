@@ -27,9 +27,12 @@ pub struct Book {
     /// Keys this build doesn't know, kept so rewriting a later build's manifest doesn't drop them.
     #[serde(flatten)]
     pub(crate) extra: serde_json::Map<String, Value>,
-    /// The manifest bytes this session last read or wrote; every manifest write checks the file still holds them.
+    /// The manifest bytes this session last read or wrote; Save Book checks the file still holds them.
     #[serde(skip)]
     pub(crate) on_disk: Vec<u8>,
+    /// The session's book differs from what it last read or wrote: book changes wait for Save Book. Session only.
+    #[serde(skip)]
+    pub modified: bool,
     /// Selected document indices: sorted, without duplicates, each below `documents.len()`. Session only.
     #[serde(skip)]
     pub selection: Vec<usize>,
@@ -53,9 +56,12 @@ impl Default for SyncOptions {
     }
 }
 
-/// The refusal of a manifest write when the book file no longer holds the bytes this session last read or wrote.
+/// The refusal of Save Book when the book file no longer holds the bytes this session last read or wrote.
 pub const CHANGED_ON_DISK: &str =
     "the book file changed on disk since this session read it; reopen the book, or run book.save with {\"overwrite\": true} to replace it";
+
+/// The refusal of a command that would drop the session's book while it has unsaved changes.
+pub const UNSAVED: &str = "the book has unsaved changes; run book.save first, or pass {\"discard\": true} to close without saving";
 
 /// A book file (.dcbook, any case), saved from the Book panel: the app's File › Open and the
 /// headless `app.open` both open it as a book, so the check lives here for both to share.
@@ -71,6 +77,15 @@ fn no_book() -> EngineError {
     bad("book", "no book open")
 }
 
+/// Refuses `command`, which replaces or drops the session's book, while that book has unsaved changes and the caller
+/// didn't pass `discard`.
+fn refuse_unsaved(s: &Session, command: &str, p: &Value) -> Result<()> {
+    if s.book.as_ref().is_some_and(|b| b.modified) && p.get("discard").and_then(Value::as_bool) != Some(true) {
+        return Err(bad(command, UNSAVED));
+    }
+    Ok(())
+}
+
 /// Write the manifest; the bytes written, so a later check compares against what this command wrote.
 #[cfg(not(target_arch = "wasm32"))]
 fn save(b: &Book) -> Result<Vec<u8>> {
@@ -79,41 +94,22 @@ fn save(b: &Book) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Write the manifest only while the file still holds `expected`, the bytes this command last read or wrote,
-/// so another session's newer manifest is not overwritten. A deleted file counts as changed. Returns the bytes
-/// written.
+/// Write the manifest only while the file still holds `expected`, the bytes this session last read or wrote, so
+/// another session's newer manifest is not overwritten. A file deleted since it was read is written again. Returns the
+/// bytes written.
 #[cfg(not(target_arch = "wasm32"))]
 fn save_unless_changed(b: &Book, expected: &[u8]) -> Result<Vec<u8>> {
-    write_unless_changed(b, expected, false)
-}
-
-/// [`save_unless_changed`]; with `recreate`, a file deleted since it was read is written again (Save Book).
-#[cfg(not(target_arch = "wasm32"))]
-fn write_unless_changed(b: &Book, expected: &[u8], recreate: bool) -> Result<Vec<u8>> {
     let bytes = serde_json::to_vec_pretty(b).map_err(|e| EngineError::Other(e.to_string()))?;
     let expected = crate::io::digest_stream(expected).map_err(|e| EngineError::Other(e.to_string()))?;
     // Compared with write authority only, as a document save checks its own file: a book in the write root needs no
     // read root to be updated.
     crate::io::write_file_checked(&b.path, &bytes, || match crate::io::file_matches_for_write(&b.path, &expected) {
         Ok(true) => Ok(()),
-        Err(e) if recreate && e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Ok(false) => Err(CHANGED_ON_DISK.to_string()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(CHANGED_ON_DISK.to_string()),
         Err(e) => Err(e.to_string()),
     })
     .map_err(EngineError::Other)?;
-    Ok(bytes)
-}
-
-/// The manifest's bytes when the file still describes `b`: another session's saved change refuses the command
-/// before it writes any chapter.
-#[cfg(not(target_arch = "wasm32"))]
-fn current_manifest(b: &Book, cmd: &str) -> Result<Vec<u8>> {
-    let bytes = crate::io::read_file(&b.path).map_err(EngineError::Other)?;
-    let disk: Book = serde_json::from_slice(&bytes).map_err(|e| bad(cmd, e.to_string()))?;
-    if serde_json::to_value(&disk).map_err(|e| bad(cmd, e.to_string()))? != serde_json::to_value(b).map_err(|e| bad(cmd, e.to_string()))? {
-        return Err(bad(cmd, "Book manifest changed on disk; reopen the Book and retry"));
-    }
     Ok(bytes)
 }
 
@@ -124,16 +120,6 @@ fn save(_: &Book) -> Result<Vec<u8>> {
 
 #[cfg(target_arch = "wasm32")]
 fn save_unless_changed(_: &Book, _: &[u8]) -> Result<Vec<u8>> {
-    Err(EngineError::Other("books need a file system".into()))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn write_unless_changed(_: &Book, _: &[u8], _: bool) -> Result<Vec<u8>> {
-    Err(EngineError::Other("books need a file system".into()))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn current_manifest(_: &Book, _: &str) -> Result<Vec<u8>> {
     Err(EngineError::Other("books need a file system".into()))
 }
 
@@ -657,8 +643,7 @@ fn toc_freshness(s: &Session, p: &Value) -> Result<Value> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-/// The numbering result and the manifest bytes read just before the chapters were written.
-fn paginate(s: &Session, p: &Value) -> Result<(Value, Vec<u8>)> {
+fn paginate(s: &Session, p: &Value) -> Result<Value> {
     let b = s.book.as_ref().ok_or_else(no_book)?;
     within_batch_limit(b.documents.len(), "book.paginate")?;
     let outside = written_outside(b, "book.paginate");
@@ -666,7 +651,7 @@ fn paginate(s: &Session, p: &Value) -> Result<(Value, Vec<u8>)> {
     if b.documents.is_empty() {
         // The same shape as a book with chapters, so a caller reads one field either way
         // (noted in review).
-        return Ok((json!({"pages": 0, "chapters": [], "outsideFolder": []}), current_manifest(b, "book.paginate")?));
+        return Ok(json!({"pages": 0, "chapters": [], "outsideFolder": []}));
     }
     let mut batch = ChapterBatch::new(b.documents.len(), "book.paginate")?;
     let mut numbering = Numbering::new();
@@ -682,11 +667,8 @@ fn paginate(s: &Session, p: &Value) -> Result<(Value, Vec<u8>)> {
             batch.stage(path, &d, loaded)?;
         }
     }
-    // The chapters are numbered in this session's order, so a newer manifest from another session is found before any
-    // chapter is written.
-    let manifest = current_manifest(b, "book.paginate")?;
     batch.commit()?;
-    Ok((json!({"pages": numbering.next.saturating_sub(1), "chapters": chapters, "outsideFolder": outside}), manifest))
+    Ok(json!({"pages": numbering.next.saturating_sub(1), "chapters": chapters, "outsideFolder": outside}))
 }
 
 /// `list` with only the last entry of each name, in the order of those last entries.
@@ -767,7 +749,7 @@ fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn paginate(_: &Session, _: &Value) -> Result<(Value, Vec<u8>)> {
+fn paginate(_: &Session, _: &Value) -> Result<Value> {
     Err(EngineError::Other("books need a file system".into()))
 }
 
@@ -1052,6 +1034,7 @@ fn save_as(s: &mut Session, p: &Value) -> Result<Value> {
     let folder = chapter(&b, "-").ok().and_then(|f| std::path::Path::new(&f).parent().map(real_location));
     b.documents = old.documents.iter().map(|stored| moved_path(old, stored, folder.as_deref())).collect();
     b.on_disk = save(&b)?;
+    b.modified = false;
     let result = json!({"path": b.path, "bytes": b.on_disk.len()});
     s.book = Some(b);
     // A TOC confirmation names the old book file.
@@ -1335,7 +1318,7 @@ fn list(s: &mut Session) -> Result<Value> {
     }
     let sync_options = serde_json::to_value(&b.sync_options).map_err(|e| EngineError::Other(e.to_string()))?;
     let result = json!({
-        "path": b.path, "styleSource": b.style_source, "numberingNeedsUpdate": b.numbering_needs_update, "documents": docs,
+        "path": b.path, "modified": b.modified, "styleSource": b.style_source, "numberingNeedsUpdate": b.numbering_needs_update, "documents": docs,
         "selection": b.selection, "syncOptions": sync_options, "blockedBy": blocked
     });
     let kept: HashSet<std::path::PathBuf> = probed.into_iter().filter_map(|(_, _, key)| key).collect();
@@ -1437,7 +1420,7 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
             *i += n;
         }
     }
-    b.on_disk = save_unless_changed(&b, &b.on_disk)?;
+    b.modified = true;
     s.book = Some(b);
     let mut result = json!({"added": n});
     if let Some(file) = converted {
@@ -1465,7 +1448,7 @@ fn replace(s: &mut Session, p: &Value) -> Result<Value> {
     *slot = file.clone();
     // The style source and the selection stay at `index`, so they name the new document.
     b.numbering_needs_update = true;
-    b.on_disk = save_unless_changed(&b, &b.on_disk)?;
+    b.modified = true;
     s.book = Some(b);
     // A TOC confirmation made for the old document can no longer be published by saving.
     s.pending_book_toc = None;
@@ -1499,7 +1482,7 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
         b.style_source = 0;
     }
     b.selection = b.selection.iter().filter(|&&i| removed.binary_search(&i).is_err()).map(|&i| i - below(i)).collect();
-    b.on_disk = save_unless_changed(&b, &b.on_disk)?;
+    b.modified = true;
     s.book = Some(b);
     Ok(json!({"removed": removed.len()}))
 }
@@ -1521,16 +1504,18 @@ fn remove(_: &mut Session, _: &Value) -> Result<Value> {
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(noundo "book.new", "New Book", ["File", "New"], None, "{path} — an empty book file (.dcbook)", always, |s, p| {
+        cmd!(noundo "book.new", "New Book", ["File", "New"], None, "{path, discard?: bool} — an empty book file (.dcbook), which replaces the open book; refused while the open book has unsaved changes, unless discard drops them", always, |s, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("book.new", "`path` required"))?.to_string();
+            refuse_unsaved(s, "book.new", p)?;
             let mut b = Book { path, ..Default::default() };
             b.on_disk = save(&b)?;
             s.book = Some(b);
             forget_members(s);
             ok()
         }),
-        cmd!(noundo "book.open", "Open Book", [], None, "{path} → {documents}", always, |s, p| {
+        cmd!(noundo "book.open", "Open Book", [], None, "{path, discard?: bool} — open a book file, which replaces the open book; refused while the open book has unsaved changes, unless discard drops them → {documents}", always, |s, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("book.open", "`path` required"))?.to_string();
+            refuse_unsaved(s, "book.open", p)?;
             #[cfg(not(target_arch = "wasm32"))]
             let bytes = crate::io::read_file(&path).map_err(EngineError::Other)?;
             #[cfg(target_arch = "wasm32")]
@@ -1552,7 +1537,8 @@ pub fn specs() -> Vec<CommandSpec> {
             let path = chapter(b, stored)?;
             s.execute("file.open", &json!({"path": path}))
         }),
-        cmd!(noundo "book.close", "Close Book", [], None, "{}", has_book, |s, _| {
+        cmd!(noundo "book.close", "Close Book", [], None, "{discard?: bool} — refused while the book has unsaved changes, unless discard closes it without saving them", has_book, |s, p| {
+            refuse_unsaved(s, "book.close", p)?;
             s.book = None;
             forget_members(s);
             // The TOC confirmation belonged to this book.
@@ -1569,7 +1555,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(query "book.select", "Select Book Documents", [], None,
         "{documents: [index], mode?: \"replace\"|\"add\"|\"toggle\"} — the Book panel's selection, kept only in this session (default replace; replace with [] clears) → {selection}", has_book, select),
         cmd!(noundo "book.move", "Move Book Document", [], None,
-        "{from, to} — zero-based indices; to is the final index after removal (0..document count). Saves only the manifest; then Update Numbering and TOC", has_book, |s, p| {
+        "{from, to} — zero-based indices; to is the final index after removal (0..document count). Changes only the session's book (book.save writes it); then Update Numbering and TOC", has_book, |s, p| {
             let index = |key| p.get(key).and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok())
                 .ok_or_else(|| bad("book.move", format!("`{key}` must be a non-negative index")));
             let from = index("from")?;
@@ -1581,8 +1567,6 @@ pub fn specs() -> Vec<CommandSpec> {
             if from == to {
                 return Ok(json!({"moved": false, "numberingNeedsUpdate": b.numbering_needs_update}));
             }
-            // The indices are the ones this session shows, so a manifest another session changed is refused first.
-            let before = current_manifest(&b, "book.move")?;
             let document = b.documents.remove(from);
             b.documents.insert(to, document);
             b.style_source = moved_index(b.style_source, from, to);
@@ -1591,8 +1575,7 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             b.selection.sort_unstable();
             b.numbering_needs_update = true;
-            // Commit the cloned manifest atomically before publishing any changed session state.
-            b.on_disk = save_unless_changed(&b, &before)?;
+            b.modified = true;
             s.book = Some(b);
             // A TOC confirmation made for the old order can no longer be published by saving.
             #[cfg(not(target_arch = "wasm32"))]
@@ -1610,14 +1593,15 @@ pub fn specs() -> Vec<CommandSpec> {
                 return Err(bad("book.styleSource", format!("no document {i}")));
             }
             b.style_source = i;
-            b.on_disk = save_unless_changed(&b, &b.on_disk)?;
+            b.modified = true;
             s.book = Some(b);
             ok()
         }),
         cmd!(noundo "book.save", "Save Book", [], None,
-        "{overwrite?: bool} — write the session's book to its file: recreates a deleted file; a file another session changed is replaced only with overwrite → {path, bytes}", has_book, |s, p| {
+        "{overwrite?: bool} — write the session's book, with every book change since it was opened or last saved, to its file: recreates a deleted file; a file another session changed is replaced only with overwrite → {path, bytes}", has_book, |s, p| {
             let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
-            b.on_disk = if p.get("overwrite").and_then(Value::as_bool) == Some(true) { save(&b)? } else { write_unless_changed(&b, &b.on_disk, true)? };
+            b.on_disk = if p.get("overwrite").and_then(Value::as_bool) == Some(true) { save(&b)? } else { save_unless_changed(&b, &b.on_disk)? };
+            b.modified = false;
             let result = json!({"path": b.path, "bytes": b.on_disk.len()});
             s.book = Some(b);
             Ok(result)
@@ -1642,31 +1626,28 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             let options = serde_json::to_value(&b.sync_options).map_err(|e| EngineError::Other(e.to_string()))?;
             if changed {
-                b.on_disk = save_unless_changed(&b, &b.on_disk)?;
+                b.modified = true;
                 s.book = Some(b);
             }
             Ok(options)
         }),
         cmd!(query "book.list", "Book", [], None,
-        "{} → {path, styleSource, numberingNeedsUpdate, selection, syncOptions, blockedBy: the index of the first document that is not available, or null, documents: [{path (as the book stores it), file (resolved against the book's folder; the stored path when it can't be resolved), status: available|missing|refused|unreadable, error (when not available), pages, firstPage (counted through the available documents), firstName, lastName (the document's own page names), expectedFirstPage (continuous numbering; null from the first unavailable document on), numberingCurrent, open, modified (open with unsaved changes)}]}; a document is read again only when its file's length or modified time changed", has_book, |s, _| list(s)),
-        cmd!(noundo "book.paginate", "Update Numbering", [], None, "{allowOutside?: bool} — each document starts numbering where the previous one ended, and takes its chapter number (automatic: one more than the previous document's; same as previous; or its own start), and the Book's numberingNeedsUpdate flag is cleared (files are saved; chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {pages, chapters, outsideFolder}", has_book, |s, p| {
+        "{} → {path, modified (book changes not yet saved with book.save), styleSource, numberingNeedsUpdate, selection, syncOptions, blockedBy: the index of the first document that is not available, or null, documents: [{path (as the book stores it), file (resolved against the book's folder; the stored path when it can't be resolved), status: available|missing|refused|unreadable, error (when not available), pages, firstPage (counted through the available documents), firstName, lastName (the document's own page names), expectedFirstPage (continuous numbering; null from the first unavailable document on), numberingCurrent, open, modified (open with unsaved changes)}]}; a document is read again only when its file's length or modified time changed", has_book, |s, _| list(s)),
+        cmd!(noundo "book.paginate", "Update Numbering", [], None, "{allowOutside?: bool} — each document starts numbering where the previous one ended, and takes its chapter number (automatic: one more than the previous document's; same as previous; or its own start), and the Book's numberingNeedsUpdate flag is cleared in the session's book (book.save writes it; the documents are saved at once; chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {pages, chapters, outsideFolder}", has_book, |s, p| {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let n = s.book.as_ref().ok_or_else(no_book)?.documents.len();
                 within_batch_limit(n, "book.paginate")?;
                 refuse_unavailable(s, "book.paginate", &(0..n).collect::<Vec<_>>(), "updating numbering")?;
             }
-            // Clearing the flag rewrites the manifest, which the final write checks against the bytes read before the chapters.
-            let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
             let paginated = paginate(s, p);
             forget_members(s);
-            let (result, before) = paginated?;
-            if b.numbering_needs_update {
+            let result = paginated?;
+            if let Some(b) = s.book.as_mut()
+                && b.numbering_needs_update
+            {
                 b.numbering_needs_update = false;
-                b.on_disk = save_unless_changed(&b, &before).map_err(|e| {
-                    bad("book.paginate", format!("the chapters were saved but the numbering flag was not cleared, so run Update Numbering again: {e}"))
-                })?;
-                s.book = Some(b);
+                b.modified = true;
             }
             Ok(result)
         }),
@@ -1841,6 +1822,7 @@ mod tests {
             if from == to {
                 assert_eq!(std::fs::read(&path).unwrap(), before);
             }
+            s.execute("book.save", &json!({})).unwrap();
             s.execute("book.close", &json!({})).unwrap();
             s.execute("book.open", &json!({"path":path})).unwrap();
             let b = s.book.as_ref().unwrap();
@@ -1851,7 +1833,7 @@ mod tests {
     }
 
     #[test]
-    fn book_move_invalid_indices_and_save_failure_leave_state_unchanged() {
+    fn book_move_invalid_indices_change_nothing_and_a_failed_save_keeps_the_move_unsaved() {
         let (dir, mut s) = reorder_fixture().unwrap();
         let path = s.book.as_ref().unwrap().path.clone();
         let before = std::fs::read(&path).unwrap();
@@ -1867,15 +1849,20 @@ mod tests {
             assert_eq!(std::fs::read(&path).unwrap(), before);
             assert_eq!(s.book.as_ref().unwrap().documents, ["A", "B", "C", "D", "E"]);
         }
-        // The manifest reads fine and matches, but may not be written: the failure is in saving it.
+        // The move changes only the session's book; the manifest may not be written, so Save Book fails and the move
+        // stays unsaved.
         let elsewhere = tempfile::tempdir().unwrap();
         let roots = crate::file_access::AutomationRoots::new(&[dir.path()], &[elsewhere.path()]).unwrap().unwrap();
-        let error = crate::file_access::confine(Some(&roots), || s.execute("book.move", &json!({"from":0,"to":4}))).unwrap_err();
+        let error = crate::file_access::confine(Some(&roots), || {
+            s.execute("book.move", &json!({"from":0,"to":4}))?;
+            s.execute("book.save", &json!({}))
+        })
+        .unwrap_err();
         assert!(error.to_string().contains("write root"), "{error}");
         let b = s.book.as_ref().unwrap();
-        assert_eq!(b.documents, ["A", "B", "C", "D", "E"]);
-        assert_eq!(b.style_source, 1);
-        assert!(!b.numbering_needs_update);
+        assert_eq!(b.documents, ["B", "C", "D", "E", "A"]);
+        assert_eq!(b.documents[b.style_source], "B");
+        assert!(b.numbering_needs_update && b.modified);
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
@@ -1939,7 +1926,8 @@ mod tests {
         assert_eq!(r["pages"], 5);
         let bytes = super::super::file::base64_decode(r["base64"].as_str().unwrap());
         assert_eq!(designcraft_render::pdf_page_count(&bytes), Some(5));
-        // A fresh session reopens the book.
+        // A fresh session reopens the saved book.
+        s.execute("book.save", &json!({})).unwrap();
         let mut t = Session::new();
         assert_eq!(t.execute("book.open", &json!({"path": p("book.dcbook")})).unwrap()["documents"], 2);
         std::fs::remove_dir_all(&dir).ok();
@@ -1990,7 +1978,8 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn assert_book_style_source(s: &Session, path: &std::path::Path, index: usize, source: Option<&str>) {
+    fn assert_book_style_source(s: &mut Session, path: &std::path::Path, index: usize, source: Option<&str>) {
+        s.execute("book.save", &json!({})).unwrap();
         let mut reopened = Session::new();
         reopened.execute("book.open", &json!({"path": path.to_str().unwrap()})).unwrap();
         for book in [s.book.as_ref().unwrap(), reopened.book.as_ref().unwrap()] {
@@ -2020,7 +2009,7 @@ mod tests {
         ] {
             let mut s = open_book_fixture(&path, documents, source);
             s.execute("book.add", &json!({"path": inserted, "at": at})).unwrap();
-            assert_book_style_source(&s, &path, expected_index, expected_source);
+            assert_book_style_source(&mut s, &path, expected_index, expected_source);
         }
     }
 
@@ -2043,7 +2032,7 @@ mod tests {
         ] {
             let mut s = open_book_fixture(&path, documents, source);
             s.execute("book.remove", &json!({"index": removed})).unwrap();
-            assert_book_style_source(&s, &path, expected_index, expected_source);
+            assert_book_style_source(&mut s, &path, expected_index, expected_source);
         }
     }
 
