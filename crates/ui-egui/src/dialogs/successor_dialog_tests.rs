@@ -678,6 +678,31 @@ fn preferences_form_with_no_document_sets_the_units_of_new_documents() {
     assert!(!kit::draft(&h).b("defaults"));
 }
 
+/// Preferences with no document open edits what new documents start with beyond the units: OK saves a Grids value and a
+/// guide colour without making a document, and the next new document has them.
+#[test]
+fn preferences_form_with_no_document_sets_the_grids_and_guide_colours_of_new_documents() {
+    let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    app.run("app.preferences", json!({"section": "grids"})).unwrap();
+    let factory = designcraft_doc::DocSettings::default();
+    let subdivisions = factory.grid.subdivisions + 2;
+    let margin = [10u8, 120, 30];
+    assert_ne!(margin, factory.margin_color);
+    let mut h = kit::harness_sized(app, vec2(1178.0, 814.0));
+    assert!(kit::shows(&h, "Document Grid"), "Grids opens with no document");
+    let d = h.state_mut().ui.dialog.as_mut().unwrap();
+    d.fields.insert("grid.subdivisions".into(), json!(subdivisions));
+    d.fields.insert("marginColor".into(), json!(margin));
+    kit::steps(&mut h, 2);
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    assert!(h.state().session.active().is_none(), "no document made, so no undo step");
+    h.state_mut().run("file.new", json!({})).unwrap();
+    let st = &h.state().session.doc().unwrap().doc.settings;
+    assert_eq!((st.grid.subdivisions, st.margin_color), (subdivisions, margin), "the new document starts with them");
+}
+
 /// Successor of `file_handling_shows_the_recent_items_count_as_a_whole_number`: File Handling shows the number of recent items
 /// as 20, without a decimal.
 #[test]

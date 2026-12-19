@@ -16,7 +16,7 @@ use craft_ui_widgets::text::{HexField, NumberField, StepArrows, TextField};
 use craft_ui_widgets::value_drag::Slider;
 use designcraft_geom::Unit;
 use egui::Ui;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::Dialog;
 use super::framework::Form;
@@ -25,54 +25,142 @@ use crate::DesignApp;
 /// Edit › Preferences. It opens as wide as the native window was, so the options pane has room beside the list.
 pub(crate) const FORM: Form = Form::new(show).width(650.0).opens_at_width();
 
-/// The sections with a document open: application options and the document's own settings (InDesign keeps those with
-/// the document).
-const DOCUMENT_SECTIONS: &[(&str, &str)] = &[
-    ("general", "General"),
-    ("interface", "Interface"),
-    ("uiScaling", "UI Scaling"),
-    ("quickApply", "Quick Apply"),
-    ("type", "Type"),
-    ("advancedType", "Advanced Type"),
-    ("composition", "Composition"),
-    ("units", "Units & Increments"),
-    ("grids", "Grids"),
-    ("guides", "Guides & Pasteboard"),
-    ("dictionary", "Dictionary"),
-    ("spelling", "Spelling"),
-    ("autocorrect", "Autocorrect"),
-    ("notes", "Notes"),
-    ("trackChanges", "Track Changes"),
-    ("storyEditor", "Story Editor Display"),
-    ("display", "Display Performance"),
-    ("black", "Appearance of Black"),
-    ("files", "File Handling"),
+/// One page of Preferences: its place in the section list, how it draws, and what it loads into and applies from the
+/// draft beyond what `app.preferences` and the dialog's OK do for every page.
+pub(crate) struct Section {
+    pub id: &'static str,
+    /// The English label, the translation key.
+    pub label: &'static str,
+    /// English control labels and synonyms that find the page in the search.
+    pub keywords: &'static [&'static str],
+    pub show: fn(&mut DesignApp, &mut Ui, &mut Dialog),
+    /// Adds the page's own draft keys, after `preferences_draft` has built the rest.
+    pub load: Option<fn(&DesignApp, Source, &mut Map<String, Value>)>,
+    /// Adds the page's own changes to `Apply`, after the dialog's checks and before anything changes.
+    pub apply: Option<fn(&mut DesignApp, &Dialog, &mut Apply) -> Result<(), String>>,
+    /// The draft keys, or "prefix." prefixes, Reset Page sets back to their factory values.
+    pub fields: &'static [&'static str],
+    pub shown: fn(&DesignApp) -> bool,
+}
+
+/// Where a draft's values come from: the app as it is, or the factory values (Reset Page).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Source {
+    Current,
+    Defaults,
+}
+
+/// What the pages' `apply` adds to the dialog's OK. Each map is merged into the call OK makes anyway, so one check
+/// covers everything before anything changes; a key a page sets wins over the same key set for every page.
+#[derive(Default)]
+pub(crate) struct Apply {
+    /// Merged into `prefs.set`.
+    pub prefs: Map<String, Value>,
+    /// Merged into `document.preferences`, or with no document open into the new-document defaults.
+    pub document: Map<String, Value>,
+    /// Sent as one `window.preferences`.
+    pub ui: Map<String, Value>,
+    /// Commands run in order after the rest.
+    pub then: Vec<(String, Value)>,
+}
+
+fn always(_: &DesignApp) -> bool {
+    true
+}
+
+/// A page whose load and apply are the dialog's own.
+const fn page(
+    id: &'static str,
+    label: &'static str,
+    keywords: &'static [&'static str],
+    show: fn(&mut DesignApp, &mut Ui, &mut Dialog),
+    fields: &'static [&'static str],
+) -> Section {
+    Section { id, label, keywords, show, load: None, apply: None, fields, shown: always }
+}
+
+/// Every Preferences page in list order. The list is the same with and without a document: with none, the document's
+/// own settings are the ones new documents start with.
+pub(crate) const SECTIONS: &[Section] = &[
+    page(
+        "general",
+        "General",
+        &["Interface Language", "Language", "When Scaling", "Include Stroke Weight", "Transform", "Page Numbering", "Absolute Numbering"],
+        general,
+        &["scaleStrokes", "dimensionsIncludeStroke", "transformationsAreTotals", "absolutePageNumbers"],
+    ),
+    page("interface", "Interface", &["Appearance", "Color Theme", "Theme", "Dark", "Light", "Tools Panel:", "Control Panel:"], interface, &["toolsColumns", "controlBarDock"]),
+    page("uiScaling", "UI Scaling", &["UI Size:", "Zoom", "Panels", "Auto-Collapse Iconic Panels"], ui_scaling, &["uiScale", "autoCollapseIconicPanels"]),
+    page("quickApply", "Quick Apply", &["Quick Apply Lists", "Styles", "Commands"], quick_apply_page, &["quickApply."]),
+    page(
+        "type",
+        "Type",
+        &["Type Options", "Use Typographer's Quotes", "Quotes", "Show Font Names in English", "Show CJK Features", "Show Right-to-Left Features", "Smart Text Reflow"],
+        type_page,
+        &["typographersQuotes", "showFontNamesInEnglish", "cjkFeatures", "rtlFeatures", "smartTextReflow"],
+    ),
+    page("advancedType", "Advanced Type", &["Character Settings", "Superscript:", "Subscript:", "Size", "Position"], advanced_type_page, &["adv."]),
+    page(
+        "composition",
+        "Composition",
+        &["Highlight", "Keep Violations", "H&J Violations", "Custom Tracking/Kerning", "Substituted Fonts", "Missing Glyphs", "Fallback Fonts"],
+        composition_page,
+        &["highlightKeeps", "highlightHj", "highlightCustomTracking", "highlightSubstitutedFonts", "glyphFallback"],
+    ),
+    page(
+        "units",
+        "Units & Increments",
+        &["Ruler Units", "Origin:", "Horizontal:", "Vertical:", "Measurement", "Keyboard Increments", "Cursor Key:", "Kerning/Tracking:"],
+        units_page,
+        &["rulerOrigin", "horizontalUnits", "verticalUnits", "keyboardIncrement", "kerningIncrement"],
+    ),
+    page(
+        "grids",
+        "Grids",
+        &["Baseline Grid", "Document Grid", "Increment Every:", "Gridline", "Subdivisions:", "Grids in Back", "View Threshold:"],
+        grids_page,
+        &["bg.", "grid."],
+    ),
+    page(
+        "guides",
+        "Guides & Pasteboard",
+        &["Guide Color", "Margins:", "Columns:", "Bleed:", "Slug:", "Pasteboard Options", "Smart Guides", "Smart Dimensions", "Smart Spacing", "Snap to Zone"],
+        guides_page,
+        &["marginColor", "columnColor", "bleedColor", "slugColor", "pasteboard.", "snap."],
+    ),
+    // The user words belong to the document and aren't reset.
+    page("dictionary", "Dictionary", &["User Dictionary", "Words"], dictionary_page, &[]),
+    page("spelling", "Spelling", &["Dynamic Spelling", "Misspelled Words", "Underline"], spelling, &["dynamicSpelling"]),
+    page("autocorrect", "Autocorrect", &["Enable Autocorrect", "Correction", "Misspelled Word"], autocorrect_page, &["autocorrect", "autocorrectText"]),
+    page("notes", "Notes", &["Show Note Anchors in Layout View", "Note Anchors"], notes, &["showNoteAnchors"]),
+    page("trackChanges", "Track Changes", &["Added Text", "Highlight"], track_changes, &["showAddedText"]),
+    page("storyEditor", "Story Editor Display", &["Text Display Options", "Font Size:"], story_editor, &["storyEditorSize"]),
+    page("display", "Display Performance", &["Default View:", "Fast", "Typical", "High Quality"], display, &["displayQuality"]),
+    page(
+        "black",
+        "Appearance of Black",
+        &["Rich Black", "On Screen:", "Printing / Exporting:", "[Black] Overprint", "Overprint"],
+        black_page,
+        &["richBlack", "richBlackOutput", "overprintBlack"],
+    ),
+    page(
+        "files",
+        "File Handling",
+        &["Document Recovery Data", "Recent Items", "Links", "Placing Text Files", "Saving", "Save documents as:", "InDesign Markup"],
+        files_page,
+        &["recoveryMinutes", "recentFilesMax", "linkTextFiles", "saveFormat"],
+    ),
+    // The shared Agents page of the Craft apps, listed while this window takes agents. Without the suite's `AI-MCP` flag
+    // it shows Let AI agents use this window, Allow Agent Control and Control Port; with it the launcher's rows (the
+    // ArtCraft Launcher's switch decides; the page has no switch of its own). Its settings are saved as they change, so
+    // Reset Page has nothing to set.
+    Section {
+        shown: agents_section_shown,
+        ..page("agents", "AI Agents", &["Let AI agents use this window", "Allow Agent Control", "Control Port", "MCP", "Automation"], agents_page, &[])
+    },
 ];
 
-/// The sections with no document open: application options, and Units & Increments for new documents.
-const APP_SECTIONS: &[(&str, &str)] = &[
-    ("general", "General"),
-    ("interface", "Interface"),
-    ("uiScaling", "UI Scaling"),
-    ("quickApply", "Quick Apply"),
-    ("type", "Type"),
-    ("composition", "Composition"),
-    ("units", "Units & Increments"),
-    ("spelling", "Spelling"),
-    ("autocorrect", "Autocorrect"),
-    ("notes", "Notes"),
-    ("trackChanges", "Track Changes"),
-    ("storyEditor", "Story Editor Display"),
-    ("display", "Display Performance"),
-    ("files", "File Handling"),
-];
-
-/// The AI Agents section: the shared Agents page of the Craft apps, listed while this window takes agents. Without the
-/// suite's `AI-MCP` flag it shows Let AI agents use this window, Allow Agent Control and Control Port; with it the launcher's rows (the ArtCraft
-/// Launcher's switch decides; the page has no switch of its own).
-const AGENTS_SECTION: (&str, &str) = ("agents", "AI Agents");
-
-/// Whether Preferences lists [`AGENTS_SECTION`].
+/// Whether Preferences lists the AI Agents page.
 #[cfg(not(target_arch = "wasm32"))]
 fn agents_section_shown(app: &DesignApp) -> bool {
     app.agents().is_some()
@@ -161,22 +249,18 @@ fn edited<T: Bindable>(events: EditEvents<T>, before: T) -> Option<T> {
 
 /// The section list on the left, a divider down the dialog's body, and the chosen section's options on the right.
 fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
-    let has_doc = d.fields.contains_key("horizontalUnits") && !d.b("defaults");
-    let mut sections = if has_doc { DOCUMENT_SECTIONS } else { APP_SECTIONS }.to_vec();
-    if agents_section_shown(app) {
-        sections.push(AGENTS_SECTION);
-    }
-    let sections = sections.as_slice();
+    let sections: Vec<&'static Section> = SECTIONS.iter().filter(|section| (section.shown)(app)).collect();
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
     // A section the list doesn't have shows General, as the native body does.
     let shown = d.s("section");
-    let current = sections.iter().map(|(id, _)| *id).find(|id| *id == shown).unwrap_or("general");
+    let chosen = sections.iter().copied().find(|section| section.id == shown).or_else(|| SECTIONS.iter().find(|section| section.id == "general"));
+    let current = chosen.map_or("general", |section| section.id);
     Row::new().id_salt("preferences_form").fill_width().show(ui, |ui, _| {
         // The sections read as navigation, as the native window's selectable list did: one Tab stop, the arrow keys
         // move through it and pick, and the picked row is highlighted. The column scrolls to the sections past the fold.
         Stack::new().id_salt("preferences_sections").scroll(Scroll::vertical()).room_height(super::framework::body_room(ui)).show(ui, |ui, _| {
-            let captions: Vec<(&str, String)> = sections.iter().map(|(id, label)| (*id, tr(label))).collect();
+            let captions: Vec<(&str, String)> = sections.iter().map(|section| (section.id, tr(section.label))).collect();
             if let Some(next) = crate::dialogs::framework::section_list(ui, "preferences", tr("Preferences"), &captions, current) {
                 d.fields.insert("section".into(), json!(next));
             }
@@ -192,42 +276,8 @@ fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
             .pad(Pad::Control)
             .gap(Gap::Section)
             .show(ui, |ui, _| {
-                match current {
-                    "dictionary" => dictionary(ui, d, &lang),
-                    "spelling" => group(ui, &tr("Dynamic Spelling"), |ui| {
-                        check(ui, d, "dynamicSpelling", &tr("Enable Dynamic Spelling (underline misspelled words)"));
-                    }),
-                    "autocorrect" => autocorrect(ui, d, &lang),
-                    "notes" => group(ui, &tr("Options"), |ui| check(ui, d, "showNoteAnchors", &tr("Show Note Anchors in Layout View"))),
-                    "trackChanges" => group(ui, &tr("Show"), |ui| check(ui, d, "showAddedText", &tr("Added Text (highlighted)"))),
-                    "storyEditor" => group(ui, &tr("Text Display Options"), |ui| {
-                        slider(ui, d, "storyEditorSize", &tr("Font Size:"), Range { default: 14.0, min: 8.0, max: 36.0, step: 1.0 }, " pt");
-                    }),
-                    "files" => files(ui, d, &lang),
-                    "type" => type_options(ui, d, &lang),
-                    "composition" => composition(ui, d, &lang),
-                    "advancedType" => advanced_type(ui, d, &lang),
-                    "black" => black(ui, d, &lang),
-                    "interface" => interface(app, ui, d),
-                    "uiScaling" => {
-                        group(ui, &tr("UI Scaling"), |ui| {
-                            slider(ui, d, "uiScale", &tr("UI Size:"), Range { default: 100.0, min: 50.0, max: 200.0, step: 5.0 }, "%");
-                        });
-                        group(ui, &tr("Panels"), |ui| check(ui, d, "autoCollapseIconicPanels", &tr("Auto-Collapse Iconic Panels")));
-                    }
-                    "quickApply" => quick_apply(ui, d, &lang),
-                    "grids" => grids(ui, d, &lang),
-                    "guides" => guides(ui, d, &lang),
-                    "display" => group(ui, &tr("Options"), |ui| {
-                        let choices = [("fast", "Fast"), ("typical", "Typical"), ("high", "High Quality")];
-                        // An unknown quality shows as High Quality, as the native field does.
-                        let cur = d.s("displayQuality");
-                        let held = if matches!(cur.as_str(), "fast" | "typical") { cur } else { "high".to_owned() };
-                        choose_text(ui, d, "displayQuality", &tr("Default View:"), &held, &choices, &lang);
-                    }),
-                    "units" => units(ui, d, &lang),
-                    "agents" => agents_section(app, ui, &lang),
-                    _ => general(app, ui, d),
+                if let Some(chosen) = chosen {
+                    (chosen.show)(app, ui, d);
                 }
                 if let Some(status) = d.fields.get("status").and_then(Value::as_str) {
                     Text::new(tr(status)).shade(Shade::Muted).show(ui);
@@ -235,6 +285,110 @@ fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
             });
     });
     None
+}
+
+/// The line that says whose settings a page's document settings are: the open document's, or with none open the ones
+/// new documents start with. It is plain text before the controls, so a screen reader reads it first.
+fn scope(ui: &mut Ui, d: &Dialog, lang: &str) {
+    let line = if d.b("defaults") { "No document is open: these settings apply to new documents." } else { "These settings apply to this document." };
+    Text::new(crate::i18n::tr(lang, line).to_owned()).shade(Shade::Muted).show(ui);
+}
+
+fn ui_scaling(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    let tr = |s: &str| crate::i18n::tr(&app.ui.language, s).to_owned();
+    group(ui, &tr("UI Scaling"), |ui| {
+        slider(ui, d, "uiScale", &tr("UI Size:"), Range { default: 100.0, min: 50.0, max: 200.0, step: 5.0 }, "%");
+    });
+    group(ui, &tr("Panels"), |ui| check(ui, d, "autoCollapseIconicPanels", &tr("Auto-Collapse Iconic Panels")));
+}
+
+fn quick_apply_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    quick_apply(ui, d, &app.ui.language);
+}
+
+fn type_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    type_options(ui, d, &app.ui.language);
+}
+
+fn advanced_type_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    scope(ui, d, &app.ui.language);
+    advanced_type(ui, d, &app.ui.language);
+}
+
+fn composition_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    composition(ui, d, &app.ui.language);
+}
+
+fn units_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    scope(ui, d, &app.ui.language);
+    units(ui, d, &app.ui.language);
+}
+
+fn grids_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    scope(ui, d, &app.ui.language);
+    grids(ui, d, &app.ui.language);
+}
+
+fn guides_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    scope(ui, d, &app.ui.language);
+    guides(ui, d, &app.ui.language);
+}
+
+fn dictionary_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    dictionary(ui, d, &app.ui.language);
+}
+
+fn spelling(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    let tr = |s: &str| crate::i18n::tr(&app.ui.language, s).to_owned();
+    group(ui, &tr("Dynamic Spelling"), |ui| {
+        check(ui, d, "dynamicSpelling", &tr("Enable Dynamic Spelling (underline misspelled words)"));
+    });
+}
+
+fn autocorrect_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    autocorrect(ui, d, &app.ui.language);
+}
+
+fn notes(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    let tr = |s: &str| crate::i18n::tr(&app.ui.language, s).to_owned();
+    group(ui, &tr("Options"), |ui| check(ui, d, "showNoteAnchors", &tr("Show Note Anchors in Layout View")));
+}
+
+fn track_changes(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    let tr = |s: &str| crate::i18n::tr(&app.ui.language, s).to_owned();
+    group(ui, &tr("Show"), |ui| check(ui, d, "showAddedText", &tr("Added Text (highlighted)")));
+}
+
+fn story_editor(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    let tr = |s: &str| crate::i18n::tr(&app.ui.language, s).to_owned();
+    group(ui, &tr("Text Display Options"), |ui| {
+        slider(ui, d, "storyEditorSize", &tr("Font Size:"), Range { default: 14.0, min: 8.0, max: 36.0, step: 1.0 }, " pt");
+    });
+}
+
+fn display(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
+    group(ui, &tr("Options"), |ui| {
+        let choices = [("fast", "Fast"), ("typical", "Typical"), ("high", "High Quality")];
+        // An unknown quality shows as High Quality, as the native field does.
+        let cur = d.s("displayQuality");
+        let held = if matches!(cur.as_str(), "fast" | "typical") { cur } else { "high".to_owned() };
+        choose_text(ui, d, "displayQuality", &tr("Default View:"), &held, &choices, &lang);
+    });
+}
+
+fn black_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    black(ui, d, &app.ui.language);
+}
+
+fn files_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    files(ui, d, &app.ui.language);
+}
+
+fn agents_page(app: &mut DesignApp, ui: &mut Ui, _: &mut Dialog) {
+    let lang = app.ui.language.clone();
+    agents_section(app, ui, &lang);
 }
 
 /// A heading over a group of options, in the strong body weight the native window's semibold headings had.
@@ -497,6 +651,11 @@ fn appearance(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
 fn dictionary(ui: &mut Ui, d: &mut Dialog, lang: &str) {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
     group(ui, &tr("User Dictionary (this document)"), |ui| {
+        // The words are kept with each document, so there are none to edit for new documents.
+        if d.b("defaults") {
+            Text::new(tr("Open a document to edit its user dictionary.")).shade(Shade::Muted).show(ui);
+            return;
+        }
         Text::new(tr("Words, one per line:")).show(ui);
         multiline(ui, d, "userWords", &tr("Words, one per line:"), 8);
     });
@@ -560,6 +719,8 @@ fn composition(ui: &mut Ui, d: &mut Dialog, lang: &str) {
         check(ui, d, "highlightSubstitutedFonts", &tr("Substituted Fonts"));
     });
     if d.fields.contains_key("glyphFallback") {
+        // Only this row is the document's: the scope line sits over it, not over the page.
+        scope(ui, d, lang);
         group(ui, &tr("Missing Glyphs"), |ui| check(ui, d, "glyphFallback", &tr("Draw Missing Glyphs from Fallback Fonts")));
     }
 }
@@ -596,6 +757,8 @@ fn black(ui: &mut Ui, d: &mut Dialog, lang: &str) {
         );
     });
     if d.fields.contains_key("overprintBlack") {
+        // Only this group is the document's: the scope line sits over it, not over the page.
+        scope(ui, d, lang);
         group(ui, &tr("[Black] Overprint"), |ui| check(ui, d, "overprintBlack", &tr("Overprint [Black] Swatch at 100%")));
     }
 }
@@ -789,19 +952,19 @@ mod tests {
     fn the_section_list_shows_the_chosen_sections_options() {
         let mut h = open(with_preferences("general"));
         assert!(shows(&h, "Interface Language"), "General comes first");
-        for (_, label) in DOCUMENT_SECTIONS {
+        for label in SECTIONS.iter().filter(|section| section.id != "agents").map(|section| section.label) {
             assert_eq!(h.query_all_by_role_and_label(Role::ListItem, label).count(), 1, "{label} is listed once");
         }
         click(&mut h, Role::ListItem, "Units & Increments");
         assert_eq!(dialog(&h).s("section"), "units");
         assert!(shows(&h, "Ruler Units") && shows(&h, "Keyboard Increments"));
         assert!(!shows(&h, "When Scaling"), "only the chosen section shows");
-        // Without a document the list is the application's, with Units & Increments for new documents.
+        // Without a document the list is the same: the document pages set what new documents start with.
         let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
         app.ui.language = String::new();
         crate::menus::activate(&mut app, "app.preferences", &Value::Null);
         let h = open(app);
-        assert!(h.query_by_role_and_label(Role::ListItem, "Grids").is_none(), "Grids belong to a document");
+        assert!(h.query_by_role_and_label(Role::ListItem, "Grids").is_some(), "Grids set new documents' grids");
         assert!(h.query_by_role_and_label(Role::ListItem, "Units & Increments").is_some());
     }
 

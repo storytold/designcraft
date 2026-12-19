@@ -22,7 +22,7 @@ pub(crate) mod import_forms;
 mod layout_forms;
 mod options;
 pub(crate) mod paragraph_forms;
-mod preferences;
+pub(crate) mod preferences;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod print_controls;
 mod special_forms;
@@ -4913,22 +4913,54 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
             if let Some(format) = Some(d.s("saveFormat")).filter(|f| f == "designcraft" || f == "idml") {
                 prefs["saveFormat"] = json!(format);
             }
-            // No document open: the Units & Increments new documents start with, saved with the
-            // rest in one `prefs.set` (which checks everything before it changes anything). A value
-            // that doesn't read, or that it refuses, keeps the dialog open to be fixed, with no
-            // preference changed.
-            let saved = default_units_of(&d).and_then(|du| {
-                if let Some(du) = du {
-                    prefs["defaultUnits"] = du;
+            // Every check comes before anything changes: the units' text, each page's own apply, then
+            // `prefs.set`, which checks everything it is given before it changes anything. A value that
+            // doesn't read, or that it refuses, keeps the dialog open to be fixed, with no preference
+            // changed.
+            let default_units = match default_units_of(&d) {
+                Ok(du) => du,
+                Err(e) => return refuse_preferences(app, d, e),
+            };
+            let mut document =
+                if d.b("defaults") || d.fields.contains_key("horizontalUnits") { preferences_document(&d) } else { Map::new() };
+            let mut page = preferences::Apply::default();
+            for section in preferences::SECTIONS {
+                if !(section.shown)(app) {
+                    continue;
                 }
-                app.run("prefs.set", prefs)
-            });
-            if let Err(e) = saved {
-                let mut d = d.clone();
-                d.fields.insert("status".into(), json!(e));
-                app.status(e.clone());
-                app.ui.dialog = Some(d);
-                return Err(e);
+                if let Some(apply) = section.apply
+                    && let Err(e) = apply(app, &d, &mut page)
+                {
+                    return refuse_preferences(app, d, e);
+                }
+            }
+            // No document open: the document settings are what new documents start with, the Units &
+            // Increments in `defaultUnits` and the rest in `documentDefaults`, in the same `prefs.set`.
+            if d.b("defaults") {
+                let mut defaults: Map<String, Value> = std::mem::take(&mut document)
+                    .into_iter()
+                    .filter(|(k, _)| !DEFAULT_UNIT_KEYS.contains(&k.as_str()) && preferences_draft_names(&d, k))
+                    .collect();
+                let mut units = default_units.unwrap_or_else(|| json!({}));
+                for (k, v) in page.document {
+                    if DEFAULT_UNIT_KEYS.contains(&k.as_str()) {
+                        units[k] = v;
+                    } else {
+                        defaults.insert(k, v);
+                    }
+                }
+                prefs["defaultUnits"] = units;
+                if !defaults.is_empty() {
+                    prefs["documentDefaults"] = Value::Object(defaults);
+                }
+            } else {
+                document.extend(page.document);
+            }
+            if let Value::Object(prefs) = &mut prefs {
+                prefs.extend(page.prefs);
+            }
+            if let Err(e) = app.run("prefs.set", prefs) {
+                return refuse_preferences(app, d, e);
             }
             app.ui.dynamic_spelling = d.b("dynamicSpelling");
             if d.fields.contains_key("userWords") {
@@ -4978,64 +5010,14 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
                 }
                 app.run("view.snapPreferences", snap)?;
             }
-            if d.b("defaults") {
-                // The default units went with the preferences above.
-                return Ok(Value::Null);
+            let out = if document.is_empty() { Value::Null } else { app.run("document.preferences", Value::Object(document))? };
+            if !page.ui.is_empty() {
+                app.run("window.preferences", Value::Object(page.ui))?;
             }
-            let Some(horizontal) = d.fields.get("horizontalUnits") else { return Ok(Value::Null) };
-            let mut doc = json!({"horizontalUnits": horizontal});
-            // Fields can come from `ui.dialog.open`; rulers it doesn't name keep their units.
-            if let Some(vertical) = d.fields.get("verticalUnits") {
-                doc["verticalUnits"] = vertical.clone();
+            for (id, params) in page.then {
+                app.run(&id, params)?;
             }
-            if let Some(o) = d.fields.get("rulerOrigin").filter(|o| o.is_string()) {
-                doc["rulerOrigin"] = o.clone();
-            }
-            let mut bg = json!({"relativeTo": d.s("bg.relativeTo"), "color": d.fields.get("bg.color").cloned().unwrap_or(json!([140, 205, 230]))});
-            if let Some(v) = d.m("bg.start") {
-                bg["start"] = json!(v.max(0.0));
-            }
-            if let Some(v) = d.m("bg.increment").filter(|v| *v > 0.0) {
-                bg["increment"] = json!(v);
-            }
-            if let Some(v) = d.n("bg.viewThreshold") {
-                bg["viewThreshold"] = json!((v / 100.0).clamp(0.05, 40.0));
-            }
-            doc["baselineGrid"] = bg;
-            let mut grid = json!({"inBack": d.b("grid.inBack"), "color": d.fields.get("grid.color").cloned().unwrap_or(json!([200, 200, 200]))});
-            for k in ["horizontal", "vertical"] {
-                if let Some(v) = d.m(&format!("grid.{k}")).filter(|v| *v > 0.0) {
-                    grid[k] = json!(v);
-                }
-            }
-            if let Some(v) = d.n("grid.subdivisions") {
-                grid["subdivisions"] = json!(v.clamp(1.0, 100.0) as u32);
-            }
-            doc["grid"] = grid;
-            for k in ["marginColor", "columnColor", "bleedColor", "slugColor"] {
-                if let Some(v) = d.fields.get(k) {
-                    doc[k] = v.clone();
-                }
-            }
-            if let (Some(h), Some(v)) = (d.m("pasteboard.h"), d.m("pasteboard.v")) {
-                doc["pasteboard"] = json!([h.max(0.0), v.max(0.0)]);
-            }
-            if let Some(v) = d.fields.get("keyboardIncrement").and_then(Value::as_str).and_then(|s| parse_measure(s, Unit::Points).ok()) {
-                doc["keyboardIncrement"] = json!(v.max(0.001));
-            }
-            if let Some(v) = d.n("kerningIncrement").filter(|v| v.is_finite()) {
-                doc["kerningIncrement"] = json!(v.clamp(1.0, 1000.0));
-            }
-            let mut adv = json!({});
-            for k in ["superscriptSize", "superscriptPosition", "subscriptSize", "subscriptPosition"] {
-                if let Some(v) = d.n(&format!("adv.{k}")) {
-                    adv[k] = json!(if k.ends_with("Size") { v.clamp(1.0, 200.0) } else { v.clamp(-500.0, 500.0) });
-                }
-            }
-            doc["advancedType"] = adv;
-            doc["overprintBlack"] = json!(d.b("overprintBlack"));
-            doc["glyphFallback"] = json!(d.b("glyphFallback"));
-            app.run("document.preferences", doc)
+            Ok(out)
         }
         _ => confirm_part5(app, d),
     }
@@ -5774,6 +5756,93 @@ pub(crate) fn list_parts(app: &DesignApp) -> (Vec<String>, Vec<String>, designcr
     let families = crate::panels::font_menu(app).into_iter().map(|f| f.family).collect();
     (styles, families, crate::panels::fonts(app), crate::panels::font_scope(app))
 }
+
+/// The document settings the Preferences draft `d` sets, in `document.preferences` form.
+fn preferences_document(d: &Dialog) -> Map<String, Value> {
+    let mut doc = json!({});
+    if let Some(horizontal) = d.fields.get("horizontalUnits") {
+        doc["horizontalUnits"] = horizontal.clone();
+    }
+    // Fields can come from `ui.dialog.open`; rulers it doesn't name keep their units.
+    if let Some(vertical) = d.fields.get("verticalUnits") {
+        doc["verticalUnits"] = vertical.clone();
+    }
+    if let Some(o) = d.fields.get("rulerOrigin").filter(|o| o.is_string()) {
+        doc["rulerOrigin"] = o.clone();
+    }
+    let mut bg = json!({"relativeTo": d.s("bg.relativeTo"), "color": d.fields.get("bg.color").cloned().unwrap_or(json!([140, 205, 230]))});
+    if let Some(v) = d.m("bg.start") {
+        bg["start"] = json!(v.max(0.0));
+    }
+    if let Some(v) = d.m("bg.increment").filter(|v| *v > 0.0) {
+        bg["increment"] = json!(v);
+    }
+    if let Some(v) = d.n("bg.viewThreshold") {
+        bg["viewThreshold"] = json!((v / 100.0).clamp(0.05, 40.0));
+    }
+    doc["baselineGrid"] = bg;
+    let mut grid = json!({"inBack": d.b("grid.inBack"), "color": d.fields.get("grid.color").cloned().unwrap_or(json!([200, 200, 200]))});
+    for k in ["horizontal", "vertical"] {
+        if let Some(v) = d.m(&format!("grid.{k}")).filter(|v| *v > 0.0) {
+            grid[k] = json!(v);
+        }
+    }
+    if let Some(v) = d.n("grid.subdivisions") {
+        grid["subdivisions"] = json!(v.clamp(1.0, 100.0) as u32);
+    }
+    doc["grid"] = grid;
+    for k in ["marginColor", "columnColor", "bleedColor", "slugColor"] {
+        if let Some(v) = d.fields.get(k) {
+            doc[k] = v.clone();
+        }
+    }
+    if let (Some(h), Some(v)) = (d.m("pasteboard.h"), d.m("pasteboard.v")) {
+        doc["pasteboard"] = json!([h.max(0.0), v.max(0.0)]);
+    }
+    if let Some(v) = d.fields.get("keyboardIncrement").and_then(Value::as_str).and_then(|s| parse_measure(s, Unit::Points).ok()) {
+        doc["keyboardIncrement"] = json!(v.max(0.001));
+    }
+    if let Some(v) = d.n("kerningIncrement").filter(|v| v.is_finite()) {
+        doc["kerningIncrement"] = json!(v.clamp(1.0, 1000.0));
+    }
+    let mut adv = json!({});
+    for k in ["superscriptSize", "superscriptPosition", "subscriptSize", "subscriptPosition"] {
+        if let Some(v) = d.n(&format!("adv.{k}")) {
+            adv[k] = json!(if k.ends_with("Size") { v.clamp(1.0, 200.0) } else { v.clamp(-500.0, 500.0) });
+        }
+    }
+    doc["advancedType"] = adv;
+    doc["overprintBlack"] = json!(d.b("overprintBlack"));
+    doc["glyphFallback"] = json!(d.b("glyphFallback"));
+    match doc {
+        Value::Object(doc) => doc,
+        _ => Map::new(),
+    }
+}
+
+/// Whether the Preferences draft `d` holds the fields of the document setting `key`. A draft from `ui.dialog.open` may
+/// name only some of them; a setting it doesn't name keeps its saved new-document default.
+fn preferences_draft_names(d: &Dialog, key: &str) -> bool {
+    let prefix = match key {
+        "baselineGrid" => "bg.",
+        "grid" => "grid.",
+        "pasteboard" => "pasteboard.",
+        "advancedType" => "adv.",
+        _ => return d.fields.contains_key(key),
+    };
+    d.fields.keys().any(|k| k.starts_with(prefix))
+}
+
+/// Keeps Preferences open on the refusal `e`, shown in its status line and the app's, with nothing changed.
+fn refuse_preferences(app: &mut DesignApp, mut d: Dialog, e: String) -> Result<Value, String> {
+    d.fields.insert("status".into(), json!(e));
+    app.status(e.clone());
+    app.ui.dialog = Some(d);
+    Err(e)
+}
+
+/// The document settings new documents take from `defaultUnits`; the rest go in `documentDefaults`.
+const DEFAULT_UNIT_KEYS: &[&str] = &["horizontalUnits", "verticalUnits", "rulerOrigin", "keyboardIncrement", "kerningIncrement"];
 
 /// Preferences with no document open: the Units & Increments new documents start with, as
 /// `prefs.set`'s `defaultUnits` (None with a document open). An increment that doesn't read is an
