@@ -756,8 +756,10 @@ pub(super) fn table_style_duplicate(s: &mut Session, p: &Value) -> Result<Value>
     })
 }
 
-/// `name` and `replaceWith` (default `default`) of a style deletion, checked.
-fn delete_params(p: &Value, cmd: &str, default: &str) -> Result<(String, String)> {
+/// `name` and `replaceWith` (default `default`) of a style deletion, checked, and whether the
+/// uses lose the deleted style's formatting: `preserveFormatting: false`, read only when the
+/// replacement is the built-in `default`.
+fn delete_params(p: &Value, cmd: &str, default: &str) -> Result<(String, String, bool)> {
     let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "missing name"))?.to_string();
     let repl = str_param(p, "replaceWith").unwrap_or(default).to_string();
     if name == default {
@@ -766,14 +768,105 @@ fn delete_params(p: &Value, cmd: &str, default: &str) -> Result<(String, String)
     if repl == name {
         return Err(bad(cmd, "`replaceWith` can't be the deleted style"));
     }
-    Ok((name, repl))
+    let strip = repl == default
+        && match p.get("preserveFormatting") {
+            None => false,
+            Some(Value::Bool(keep)) => !keep,
+            Some(_) => return Err(bad(cmd, "`preserveFormatting` must be true or false")),
+        };
+    Ok((name, repl, strip))
+}
+
+/// Deleting with Preserve Formatting off: the attributes `style` (resolved) sets and `cell` does
+/// not override go back to a new cell's values, and the cell loses the style name. Paragraphs
+/// keep their paragraph style.
+fn strip_cell_style(style: &designcraft_doc::CellStyle, cell: &mut designcraft_doc::Cell) {
+    use designcraft_doc::CellAttr as A;
+    let blank = designcraft_doc::Cell::default();
+    let overridden = style.differs(cell);
+    for a in style.defined().into_iter().filter(|a| !overridden.contains(a)) {
+        let side = match a {
+            A::InsetLeft | A::StrokeLeft => 1,
+            A::InsetBottom | A::StrokeBottom => 2,
+            A::InsetRight | A::StrokeRight => 3,
+            _ => 0,
+        };
+        match a {
+            A::Fill => cell.fill = blank.fill.clone(),
+            A::FillTint => cell.fill_tint = blank.fill_tint,
+            A::InsetTop | A::InsetLeft | A::InsetBottom | A::InsetRight => cell.insets[side] = blank.insets[side],
+            A::Vj => cell.vj = blank.vj,
+            A::FirstBaseline => cell.first_baseline = blank.first_baseline,
+            A::FirstBaselineMin => cell.first_baseline_min = blank.first_baseline_min,
+            A::StrokeTop | A::StrokeLeft | A::StrokeBottom | A::StrokeRight => {
+                cell.strokes[side] = blank.strokes[side].clone();
+                cell.border_overrides[side] = blank.border_overrides[side];
+                cell.stroke_defined[side] = blank.stroke_defined[side];
+            }
+            A::ParagraphStyle => {}
+        }
+    }
+    cell.style.clear();
+}
+
+/// Deleting with Preserve Formatting off: the table options `style` (resolved) sets and `t` does
+/// not override go back to a new table's values, cells still holding the region style `style`
+/// gives them lose it as in [`strip_cell_style`], and the table loses the style name.
+fn strip_table_style(style: &designcraft_doc::TableStyle, cells: &[designcraft_doc::CellStyle], t: &mut Table) {
+    use designcraft_doc::TableAttr as A;
+    let blank = designcraft_doc::TableOptions::default();
+    let overridden = style.differs(t);
+    let attrs: Vec<_> = style.defined().into_iter().filter(|a| !overridden.contains(a)).collect();
+    let o = &mut t.options;
+    let sides: Vec<usize> = attrs
+        .iter()
+        .filter_map(|a| match a {
+            A::BorderTop => Some(0),
+            A::BorderLeft => Some(1),
+            A::BorderBottom => Some(2),
+            A::BorderRight => Some(3),
+            _ => None,
+        })
+        .collect();
+    if !sides.is_empty() {
+        let mut borders = std::array::from_fn::<_, 4, _>(|i| o.border_for(i).clone());
+        for i in sides {
+            borders[i] = blank.border_for(i).clone();
+        }
+        // The legacy uniform accessor stays representative, as `TableStyle::apply_only` keeps it.
+        o.border = borders[0].clone();
+        o.borders = borders.map(Some);
+    }
+    for a in attrs {
+        match a {
+            A::RowFills => o.alt_rows = blank.alt_rows.clone(),
+            A::ColumnFills => o.alt_cols = blank.alt_cols.clone(),
+            A::RowStrokes => o.row_strokes = blank.row_strokes.clone(),
+            A::ColumnStrokes => o.column_strokes = blank.column_strokes.clone(),
+            A::SpaceBefore => o.space_before = blank.space_before,
+            A::SpaceAfter => o.space_after = blank.space_after,
+            A::BorderTop | A::BorderLeft | A::BorderBottom | A::BorderRight => {}
+        }
+    }
+    let nc = t.columns.len();
+    for r in 0..t.rows.len() {
+        for c in 0..nc {
+            // The highest-precedence region style is the one the cell was left holding.
+            let Some(region) = style.region_styles(t, r, c).pop() else { continue };
+            if let Some(cell) = t.cells.get_mut(r * nc + c).filter(|cell| cell.style == region) {
+                strip_cell_style(&designcraft_doc::resolve_cell_style(cells, &region), cell);
+            }
+        }
+    }
+    t.style.clear();
 }
 
 /// `style.cell.delete`: the cells using the style, the table styles naming it and the styles
-/// based on it take `replaceWith` (default [None], which keeps the cells' look).
+/// based on it take `replaceWith` (default [None], which keeps the cells' look unless
+/// `preserveFormatting` is false).
 pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.cell.delete";
-    let (name, repl) = delete_params(p, ID, designcraft_doc::NO_CELL_STYLE)?;
+    let (name, repl, strip) = delete_params(p, ID, designcraft_doc::NO_CELL_STYLE)?;
     s.edit(|d, _| {
         let parent = d.styles.cell.iter().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no cell style `{name}`")))?.based_on.clone();
         if !d.styles.cell.iter().any(|c| c.name == repl) {
@@ -815,6 +908,7 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Its cells take the replacement; cells of the styles based on it follow their new parent.
         let to = designcraft_doc::resolve_cell_style(&d.styles.cell, &repl);
+        let gone = designcraft_doc::resolve_cell_style(&before.cell, &name);
         let based: Vec<_> = based.iter().filter(|n| **n != name).map(|n| designcraft_doc::resolve_cell_style(&d.styles.cell, n)).collect();
         let uses = |c: &designcraft_doc::Cell| c.style == name || based.iter().any(|b| b.name == c.style);
         change_document_tables(
@@ -825,6 +919,9 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
                     if cell.style == name {
                         // The built-in style is no style: the cells keep their look, even when it was edited.
                         if repl == designcraft_doc::NO_CELL_STYLE {
+                            if strip {
+                                strip_cell_style(&gone, cell);
+                            }
                             cell.style.clear();
                         } else {
                             to.apply_to(cell);
@@ -840,10 +937,11 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// `style.table.delete`: the tables using the style and the styles based on it take
-/// `replaceWith` (default [Basic Table], which keeps the tables' look).
+/// `replaceWith` (default [Basic Table], which keeps the tables' look unless `preserveFormatting`
+/// is false).
 pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.table.delete";
-    let (name, repl) = delete_params(p, ID, designcraft_doc::BASIC_TABLE)?;
+    let (name, repl, strip) = delete_params(p, ID, designcraft_doc::BASIC_TABLE)?;
     s.edit(|d, _| {
         let parent = d.styles.table.iter().find(|t| t.name == name).ok_or_else(|| bad(ID, format!("no table style `{name}`")))?.based_on.clone();
         if !d.styles.table.iter().any(|t| t.name == repl) {
@@ -877,12 +975,16 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Its tables take the replacement; tables of the styles based on it follow their new parent.
         let to = d.styles.resolve_table_style(&repl);
+        let gone = before.resolve_table_style(&name);
         let based: Vec<_> = based.iter().filter(|n| **n != name).map(|n| d.styles.resolve_table_style(n)).collect();
         let cells = d.styles.cell.clone();
         let uses = |t: &designcraft_doc::Table| t.style == name || based.iter().any(|b| b.name == t.style);
         change_document_tables(d, uses, |t| {
             if t.style == name && repl == designcraft_doc::BASIC_TABLE {
                 // The built-in style is no style: the tables keep their look, even when it was edited.
+                if strip {
+                    strip_table_style(&gone, &cells, t);
+                }
                 t.style.clear();
                 return;
             }
