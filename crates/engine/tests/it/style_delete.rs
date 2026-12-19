@@ -89,6 +89,18 @@ fn preserve_formatting_keeps_the_texts_look_when_a_style_is_deleted() {
         s.execute("style.delete", &delete(false)).unwrap();
         assert!(size_at(&s, sid, 1) < big, "{kind}: without it the text takes the plain style's size");
     }
+
+    // A parent deleted with its child in one call: the child's text keeps what it inherited.
+    let mut s = new_doc();
+    let sid = text(&mut s, "Hello");
+    let plain = size_at(&s, sid, 1);
+    s.execute("style.paragraph.create", &json!({"name": "Base", "chars": {"size": plain * 2.0 + 10.0}})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Head", "basedOn": "Base"})).unwrap();
+    apply(&mut s, "paragraph", sid, 0..5, "Head");
+    let big = size_at(&s, sid, 1);
+    assert!(big > plain, "the child inherits the larger size");
+    s.execute("style.delete", &json!({"kind": "paragraph", "names": ["Base", "Head"], "replaceWith": NO_PARA_STYLE})).unwrap();
+    assert_eq!(size_at(&s, sid, 1), big, "the inherited size stays when the parent goes first in the list");
 }
 
 #[test]

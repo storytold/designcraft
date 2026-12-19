@@ -93,6 +93,25 @@ fn delete_one(d: &mut Document, kind: StyleKind, name: &str, repl: &str, preserv
     }
 }
 
+/// The positions of `doomed`, each style before the styles it is based on: a style that keeps its text's look must
+/// be resolved while its based-on chain is whole, and deleting a parent re-bases its children.
+fn deepest_first(st: &Styles, kind: StyleKind, doomed: &[Doomed]) -> Vec<usize> {
+    let parents: std::collections::HashMap<String, Option<String>> = super::copies::chain_of(st, kind).into_iter().collect();
+    let depth = |name: &str| {
+        let mut n = 0;
+        let mut at = parents.get(name).cloned().flatten();
+        // Bounded by the list length, so a based-on loop can't hang.
+        while let Some(p) = at.filter(|_| n < parents.len()) {
+            n += 1;
+            at = parents.get(&p).cloned().flatten();
+        }
+        n
+    };
+    let mut order: Vec<usize> = (0..doomed.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(depth(&doomed[i].name)));
+    order
+}
+
 /// Delete `doomed` in one undo step, and with `group` every stored group path under it; the
 /// caret's pending character style follows its replacement.
 fn run(s: &mut Session, cmd: &str, kind: StyleKind, doomed: &[Doomed], group: Option<&str>) -> Result<Deleted> {
@@ -100,12 +119,15 @@ fn run(s: &mut Session, cmd: &str, kind: StyleKind, doomed: &[Doomed], group: Op
         return Err(bad(cmd, "Preserve Formatting off is not available for object styles yet"));
     }
     check(cmd, &s.doc()?.doc.styles, kind, doomed, group)?;
+    let order = deepest_first(&s.doc()?.doc.styles, kind, doomed);
     let done = s.edit(|d, _| {
-        let mut done = Vec::with_capacity(doomed.len());
-        for Doomed { name, repl, preserve } in doomed {
+        let mut done = vec![None; doomed.len()];
+        for at in order {
+            let Doomed { name, repl, preserve } = &doomed[at];
             let restyled = delete_one(d, kind, name, repl, *preserve).map_err(|e| bad(cmd, e))?;
-            done.push((name.clone(), repl.clone(), restyled));
+            done[at] = Some((name.clone(), repl.clone(), restyled));
         }
+        let done: Vec<_> = done.into_iter().flatten().collect();
         if let Some(g) = group {
             d.styles_mut().groups.remove_tree(kind, g);
         }

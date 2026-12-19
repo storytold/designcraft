@@ -110,7 +110,7 @@ fn retarget(st: &mut Styles, kind: StyleKind, map: &HashMap<&str, &str>) {
 }
 
 /// `(name, based on)` of each of the kind's styles.
-fn chain_of(st: &Styles, kind: StyleKind) -> Vec<(String, Option<String>)> {
+pub(super) fn chain_of(st: &Styles, kind: StyleKind) -> Vec<(String, Option<String>)> {
     macro_rules! pairs {
         ($list:expr) => {
             $list.iter().map(|x| (x.name.clone(), x.based_on.clone())).collect()
@@ -181,7 +181,7 @@ fn plan_duplicate(
     let copy = Styles::unique_name(|n| taken.contains(n), &wanted);
     taken.insert(copy.clone());
     let g = group_of(&copy);
-    if !g.is_empty() && !paths.contains(g) && !copies.store.iter().any(|q| q == g) {
+    if !g.is_empty() && check_group_path(g).is_ok() && !paths.contains(g) && !copies.store.iter().any(|q| q == g) {
         copies.store.push(g.to_string());
     }
     copies.styles.push((name.to_string(), copy));
@@ -208,7 +208,8 @@ fn duplicate_styles(s: &mut Session, cmd: &str, kind: StyleKind, names: &[(Strin
 fn copy_group(cmd: &str, st: &Styles, kind: StyleKind, group: &str, to: &str, copies: &mut Copies, taken: &mut HashSet<String>) -> Result<()> {
     check_group_path(to).map_err(|reason| bad(cmd, format!("`{to}` is not a group name: {reason}")))?;
     let stored = st.groups.of(kind);
-    let names: Vec<&str> = st.names(kind).into_iter().filter(|n| !kind.is_builtin(n) && in_group(n, group).is_some()).collect();
+    let names: Vec<&str> =
+        st.names(kind).into_iter().filter(|n| !kind.is_builtin(n) && check_group_path(group_of(n)).is_ok() && in_group(n, group).is_some()).collect();
     let deepest = stored
         .iter()
         .map(String::as_str)
