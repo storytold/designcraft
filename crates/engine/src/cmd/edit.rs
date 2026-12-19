@@ -562,11 +562,14 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste",
             ["Edit"],
             Some("Cmd+V"),
-            "{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), at?: [x, y] (spread coords: the new text frame's centre)}",
+            "{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), at?: [x, y] (spread coords: the new text frame's centre)} — with cells selected, or an insertion point in a cell and text holding a TAB, tab-separated text fills the cells from the top-left selected cell, rows on lines and columns on TABs, each cell keeping its formatting; refused when the table is too small. Result for a cell paste: {cells, rows, cols, skipped, warnings?}",
             // The system clipboard may hold text from another app, so Paste is always available.
             has_doc,
             |s, p| {
                 let text = super::str_param(p, "text").filter(|t| !t.is_empty());
+                if let Some(r) = cells::paste_cells(s, text, true)? {
+                    return Ok(r);
+                }
                 if s.doc()?.selection.text.is_some() {
                     return paste_text(s, text.map(str::to_string), true);
                 }
