@@ -1,12 +1,15 @@
-//! Excel workbooks (`.xlsx`) → a story holding one table: the first worksheet's used range, cell
-//! values as shown text (shared and inline strings, numbers, booleans). Data merge uses
-//! [`records`], which keeps empty cells and can name a sheet.
+//! Excel workbooks (`.xlsx`) → a story: the worksheet and cells the Spreadsheet Import Options
+//! choose, values as the spreadsheet shows them, with the cells' looks and pictures when asked.
+//! Data merge uses [`records`], which keeps empty cells and can name a sheet.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use designcraft_doc::{CharFormat, ParaFormat, Story, StoryId, Table};
+use craft_drawingml::color::Rgba;
+use craft_drawingml::theme::Theme;
+use craft_xlsx::CellRef;
 
-use crate::{ImportError, Imported};
+use crate::sheet::{self, CellLook, ColSpan, GridCell, Kind, NameRef, Picture, SheetData, SheetRef};
+use crate::{ImportError, Imported, RangeName, SheetImport, SheetInfo, SheetTable, SheetsInfo};
 
 pub(crate) fn display(value: craft_xlsx::Value) -> String {
     match value {
@@ -154,46 +157,316 @@ pub fn records(bytes: &[u8], sheet: Option<&str>) -> Result<Vec<Vec<String>>, Im
 pub(crate) const MAX_PLACE_TEXT_BYTES: usize = 64 << 20;
 pub(crate) const MAX_PLACE_CELLS: usize = 400_000;
 
-pub(crate) fn table_from_cells(cells: Vec<(usize, usize, String)>, cut: bool, mut warnings: Vec<String>) -> Imported {
-    if cut {
-        warnings.push(format!(
-            "the worksheet holds more than {} cells or {} MB of text: the rest was not read",
-            MAX_PLACE_CELLS,
-            MAX_PLACE_TEXT_BYTES / (1 << 20)
-        ));
-    }
-    if cells.is_empty() {
-        warnings.push("the worksheet is empty".into());
-    }
-    const MAX_CELLS: usize = 100_000;
-    const MAX_COLS: usize = 1_000;
-    let (r0, c0) = cells.iter().fold((usize::MAX, usize::MAX), |(r, c), (a, b, _)| (r.min(*a), c.min(*b)));
-    let (r1, c1) = cells.iter().fold((0, 0), |(r, c), (a, b, _)| (r.max(*a), c.max(*b)));
-    let (nrows, ncols) = if cells.is_empty() { (1, 1) } else { ((r1 - r0).saturating_add(1), (c1 - c0).saturating_add(1)) };
-    let ncols_kept = ncols.min(MAX_COLS);
-    if ncols_kept < ncols {
-        warnings.push(format!("only the first {ncols_kept} columns were placed"));
-    }
-    let nrows_kept = nrows.min((MAX_CELLS / ncols_kept).max(1));
-    if nrows_kept < nrows {
-        warnings.push(format!("only the first {nrows_kept} rows were placed"));
-    }
-    let mut rows: Vec<Vec<String>> = vec![vec![String::new(); ncols_kept]; nrows_kept];
-    for (r, c, v) in cells.into_iter().filter(|(_, _, value)| !value.is_empty()) {
-        if let Some(cell) = rows.get_mut(r - r0).and_then(|row| row.get_mut(c - c0)) {
-            *cell = v;
-        }
-    }
-    let mut story = Story::new(StoryId(0));
-    let width = 72.0 * ncols_kept as f64;
-    let table = Table::from_strings(1, &rows, width, &ParaFormat::default(), &CharFormat::default());
-    story.insert_table(0, table);
-    Imported { story, para_styles: vec![], char_styles: vec![], default_para: None, warnings, pictures: vec![], colors: vec![] }
+fn corrupt(e: impl std::fmt::Display) -> ImportError {
+    ImportError::Corrupt(e.to_string())
 }
 
+fn open(bytes: &[u8]) -> Result<craft_xlsx::Package<'_>, ImportError> {
+    craft_xlsx::Package::open(bytes, &craft_xlsx::Limits::default()).map_err(corrupt)
+}
+
+/// Chart, dialog and macro sheets are not worksheets; a relationship type a lax writer got wrong
+/// still reads as one.
+fn is_worksheet(entry: &craft_xlsx::SheetEntry) -> bool {
+    !matches!(entry.kind, craft_xlsx::SheetKind::Chartsheet | craft_xlsx::SheetKind::Dialogsheet | craft_xlsx::SheetKind::Macrosheet)
+}
+
+/// File › Place of a workbook: the worksheet and cells `opts` choose.
+pub(crate) fn import_with(bytes: &[u8], opts: &SheetImport) -> Result<Imported, ImportError> {
+    let mut package = open(bytes)?;
+    let workbook = package.workbook().map_err(corrupt)?;
+    let sheets: Vec<SheetRef> = workbook.sheets.iter().map(|s| SheetRef { name: &s.name, worksheet: is_worksheet(s) }).collect();
+    let names: Vec<NameRef> = workbook
+        .defined_names
+        .iter()
+        .map(|n| NameRef { name: &n.name, scope: n.local_sheet_id.map(|i| i as usize), formula: &n.formula })
+        .collect();
+    let (at, window) = sheet::resolve(opts, &sheets, &names)?;
+    let entry = workbook.sheets.get(at).ok_or_else(|| ImportError::Corrupt("the workbook has no sheets".into()))?;
+    let data = read_sheet(&mut package, entry, workbook.date_1904, opts)?;
+    Ok(sheet::build(data, opts, window))
+}
+
+#[cfg(test)]
 pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
-    let (cells, cut, warnings) = sheet_cells(bytes, None, MAX_PLACE_CELLS, MAX_PLACE_TEXT_BYTES)?;
-    Ok(table_from_cells(cells, cut, warnings))
+    import_with(bytes, &SheetImport::default())
+}
+
+/// Adds `len` bytes of pictures to `total` when they fit the reader's picture limits.
+fn fits(total: &mut usize, len: usize) -> bool {
+    let ok = len <= craft_xlsx::MAX_PICTURE && total.saturating_add(len) <= craft_xlsx::MAX_PICTURES_TOTAL;
+    if ok {
+        *total += len;
+    }
+    ok
+}
+
+fn sniff_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"\x89PNG") {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+/// The cells, looks, sizes, hidden rows and columns, merges and pictures of one worksheet, under
+/// the place caps.
+fn read_sheet(
+    package: &mut craft_xlsx::Package,
+    entry: &craft_xlsx::SheetEntry,
+    date_1904: bool,
+    opts: &SheetImport,
+) -> Result<SheetData, ImportError> {
+    let strings = package.shared_strings().map_err(corrupt)?;
+    let styles = package.styles().map_err(corrupt)?;
+    let formatted = opts.table.formatted();
+    let theme = if formatted { package.theme().ok().flatten() } else { None };
+    let want_pictures = opts.pictures && opts.table != SheetTable::TabbedText;
+    let cell_pictures = if want_pictures { package.cell_pictures().map_err(corrupt)? } else { Vec::new() };
+    let default_font = styles.as_ref().and_then(|s| s.fonts.first()).and_then(|f| f.name.clone());
+    let mut data = SheetData { formatting: true, ..SheetData::default() };
+    let mut look_of: HashMap<u32, Option<usize>> = HashMap::new();
+    let mut other_family = false;
+    let mut text_bytes = 0usize;
+    let mut picture_bytes = 0usize;
+    let mut unusable = 0usize;
+    let mut cut = false;
+    let result = package.sheet(entry, |row| {
+        if row.hidden || row.height.is_some() {
+            data.rows.insert(row.index, (row.hidden, row.height));
+        }
+        for cell in row.cells {
+            let in_cell = cell
+                .value_metadata
+                .and_then(|vm| cell_pictures.get((vm as usize).checked_sub(1)?))
+                .and_then(Option::as_ref);
+            let has_picture = in_cell.is_some();
+            if let Some(p) = in_cell {
+                match p.image_type() {
+                    Some((mime, _)) if fits(&mut picture_bytes, p.image.len()) => {
+                        data.pictures.push(Picture { at: cell.at, mime: mime.into(), bytes: p.image.clone() });
+                    }
+                    _ => unusable += 1,
+                }
+            }
+            let value = match cell.value {
+                // A value that doesn't read as its type says (`inf`, `n/a` in a number cell) is
+                // shown as written.
+                craft_xlsx::CellValue::Invalid(raw) => craft_xlsx::Value::Text(raw.into()),
+                value => value.resolve(&strings, date_1904),
+            };
+            // A picture in a cell keeps an error value for older readers; the picture is the content.
+            let (text, kind) = match value {
+                _ if has_picture => (String::new(), Kind::Empty),
+                craft_xlsx::Value::Empty => (String::new(), Kind::Empty),
+                craft_xlsx::Value::Number(n) => {
+                    let code = styles.as_ref().and_then(|s| s.cell_number_format(cell.style));
+                    (crate::numfmt::shown(code, n, date_1904, opts.decimals), Kind::Number)
+                }
+                craft_xlsx::Value::Text(t) => (t.to_string(), Kind::Text),
+                craft_xlsx::Value::Bool(b) => (if b { "TRUE" } else { "FALSE" }.to_string(), Kind::Bool),
+                craft_xlsx::Value::Error(e) => (e.to_string(), Kind::Error),
+            };
+            let kind = if text.is_empty() { Kind::Empty } else { kind };
+            let look = match (&styles, formatted) {
+                (Some(st), true) => *look_of.entry(cell.style).or_insert_with(|| {
+                    let (look, family) = look_from(st, cell.style, theme.as_ref(), default_font.as_deref());
+                    other_family |= family;
+                    data.add_look(look)
+                }),
+                _ => None,
+            };
+            if kind == Kind::Empty && !look.and_then(|l| data.looks.get(l)).is_some_and(CellLook::paints) {
+                continue;
+            }
+            text_bytes = text_bytes.saturating_add(text.len());
+            if data.cells.len() >= MAX_PLACE_CELLS || text_bytes > MAX_PLACE_TEXT_BYTES {
+                cut = true;
+                return Err(craft_xlsx::Error::TooLarge("worksheet text or cell limit reached".into()));
+            }
+            data.cells.push((cell.at, GridCell { text, kind, look }));
+        }
+        Ok(())
+    });
+    let part = match result {
+        Ok(part) => Some(part),
+        Err(_) if cut => None,
+        Err(error) => return Err(corrupt(error)),
+    };
+    data.cut = cut;
+    if let Some(part) = part {
+        if want_pictures {
+            unusable += floating_pictures(package, &part, &mut data, &mut picture_bytes)?;
+        }
+        data.merges = part.merges;
+        data.cols = part.columns.iter().map(|c| ColSpan { first: c.first, last: c.last, hidden: c.hidden, width: c.width }).collect();
+        data.default_width = part.features.format.and_then(|f| f.default_col_width);
+    }
+    // A workbook without a styles part shows its cells in General form; nothing is lost.
+    data.warnings = package.warnings().iter().filter(|w| *w != "no styles part").cloned().collect();
+    if unusable > 0 {
+        data.warnings.push(format!("{unusable} pictures were not placed: too large or in an unsupported format"));
+    }
+    if other_family {
+        data.warnings.push("font families from the spreadsheet were not applied".into());
+    }
+    Ok(data)
+}
+
+/// The pictures of the sheet's drawing, each on the cell of its top left corner. Returns how many
+/// were too large to read.
+fn floating_pictures(
+    package: &mut craft_xlsx::Package,
+    part: &craft_xlsx::SheetPart,
+    data: &mut SheetData,
+    total: &mut usize,
+) -> Result<usize, ImportError> {
+    let Some((_, drawing, rels)) = package.drawing(part).map_err(corrupt)? else { return Ok(0) };
+    let mut too_big = 0;
+    for anchor in drawing.anchors() {
+        if anchor.kind() != craft_xlsx::ObjectKind::Picture {
+            continue;
+        }
+        let at = match &anchor.placement {
+            craft_xlsx::Placement::TwoCell { from, .. } | craft_xlsx::Placement::OneCell { from, .. } => CellRef::new(from.row, from.col),
+            craft_xlsx::Placement::Absolute { .. } => {
+                data.loose_pictures += 1;
+                continue;
+            }
+        };
+        let Some(target) = anchor.picture_rel().and_then(|id| rels.by_id(id)).filter(|r| !r.external).map(|r| r.target.clone()) else {
+            data.loose_pictures += 1;
+            continue;
+        };
+        let Ok(Some(bytes)) = package.opc().read(&target) else {
+            data.loose_pictures += 1;
+            continue;
+        };
+        if !fits(total, bytes.len()) {
+            too_big += 1;
+            continue;
+        }
+        data.pictures.push(Picture { at, mime: sniff_mime(&bytes).into(), bytes });
+    }
+    Ok(too_big)
+}
+
+/// A cell format as a [`CellLook`], and whether its font names a family other than the
+/// workbook's default.
+fn look_from(styles: &craft_xlsx::Styles, xf: u32, theme: Option<&Theme>, default_font: Option<&str>) -> (CellLook, bool) {
+    let mut look = CellLook::default();
+    let Some(xf) = styles.cell_xfs.get(xf as usize) else { return (look, false) };
+    let palette = styles.palette();
+    let rgb = |c: &craft_xlsx::Color| color_rgb(c, palette, theme);
+    let mut other_family = false;
+    if let Some(f) = styles.fonts.get(xf.font_id as usize) {
+        look.bold = f.bold.unwrap_or(false);
+        look.italic = f.italic.unwrap_or(false);
+        look.strike = f.strike.unwrap_or(false);
+        look.underline = f.underline.is_some_and(|u| u != craft_xlsx::Underline::None);
+        look.size = f.size;
+        look.color = f.color.as_ref().and_then(rgb);
+        other_family = f.name.is_some() && f.name.as_deref() != default_font;
+    }
+    look.fill = match styles.fills.get(xf.fill_id as usize) {
+        Some(craft_xlsx::Fill::Pattern(p)) if !matches!(p.pattern, None | Some(craft_xlsx::Pattern::None)) => p.fg.as_ref().and_then(rgb),
+        _ => None,
+    };
+    if let Some(a) = &xf.alignment {
+        look.h = a.horizontal.unwrap_or_default();
+        look.v = a.vertical.unwrap_or_default();
+    }
+    if let Some(b) = styles.borders.get(xf.border_id as usize) {
+        let edge = |e: &Option<craft_xlsx::BorderEdge>| {
+            e.as_ref().filter(|e| e.style != craft_xlsx::BorderStyle::None).map(|e| (e.style, e.color.as_ref().and_then(rgb)))
+        };
+        look.borders = [edge(&b.top), edge(&b.left), edge(&b.bottom), edge(&b.right)];
+    }
+    (look, other_family)
+}
+
+/// A colour's RGB: theme colours from the workbook theme, indexed ones from its palette, with
+/// the tint applied.
+fn color_rgb(c: &craft_xlsx::Color, palette: &[u32], theme: Option<&Theme>) -> Option<[u8; 3]> {
+    let base = match c.source {
+        craft_xlsx::ColorSource::Theme(i) => {
+            // Theme indexes 0 to 3 are lt1, dk1, lt2, dk2; the scheme lists dk1, lt1, dk2, lt2.
+            let slot = match i {
+                0 => 1,
+                1 => 0,
+                2 => 3,
+                3 => 2,
+                n => n as usize,
+            };
+            let t = theme?.colors.colors.get(slot)?;
+            (u32::from(t.r) << 16) | (u32::from(t.g) << 8) | u32::from(t.b)
+        }
+        _ => c.rgb(palette)?,
+    };
+    Some(tinted(base, c.tint))
+}
+
+/// Excel's tint: lightness scaled toward black (negative) or white (positive).
+fn tinted(rgb: u32, tint: f64) -> [u8; 3] {
+    let [_, r, g, b] = rgb.to_be_bytes();
+    if tint == 0.0 || !tint.is_finite() {
+        return [r, g, b];
+    }
+    let (h, s, l) = Rgba::rgb(r, g, b).to_hsl();
+    let l = if tint < 0.0 { l * (1.0 + tint) } else { l * (1.0 - tint) + tint };
+    let c = Rgba::from_hsl(h, s, l, 255);
+    [c.r, c.g, c.b]
+}
+
+/// The worksheets and range names of a workbook, for the Spreadsheet Import Options.
+pub(crate) fn sheets(bytes: &[u8]) -> Result<SheetsInfo, ImportError> {
+    let mut package = open(bytes)?;
+    let workbook = package.workbook().map_err(corrupt)?;
+    let strings = package.shared_strings().map_err(corrupt)?;
+    let mut out = SheetsInfo { format: "xlsx", formatting: true, pictures: true, hidden_cells: true, ..SheetsInfo::default() };
+    for entry in workbook.sheets.iter().filter(|s| is_worksheet(s)) {
+        out.sheets.push(SheetInfo {
+            name: entry.name.clone(),
+            hidden: !matches!(entry.visibility, craft_xlsx::Visibility::Visible),
+            used_range: used_range_of(&mut package, entry, &strings, workbook.date_1904).map(|r| r.a1()),
+        });
+    }
+    for n in workbook.defined_names.iter().filter(|n| !n.hidden && !n.name.starts_with("_xlnm.")) {
+        let Some((named, range)) = sheet::parse_ref(&n.formula) else { continue };
+        let scope = n.local_sheet_id.and_then(|i| workbook.sheets.get(i as usize)).map(|s| s.name.clone());
+        let Some(target) = named.or_else(|| scope.clone()) else { continue };
+        if workbook.sheets.iter().any(|s| s.name == target && is_worksheet(s)) {
+            out.names.push(RangeName { name: n.name.clone(), sheet: scope, range: sheet::sheet_range(&target, range) });
+        }
+    }
+    Ok(out)
+}
+
+/// The used range of a worksheet: its cells' coordinates only, under the place cell cap.
+fn used_range_of(package: &mut craft_xlsx::Package, entry: &craft_xlsx::SheetEntry, strings: &[craft_xlsx::StringItem], date_1904: bool) -> Option<craft_xlsx::Range> {
+    let mut cells = Vec::new();
+    let result = package.sheet(entry, |row| {
+        for cell in row.cells {
+            let filled = match cell.value.resolve(strings, date_1904) {
+                craft_xlsx::Value::Empty => matches!(cell.value, craft_xlsx::CellValue::Invalid(_)),
+                craft_xlsx::Value::Text(t) => !t.is_empty(),
+                _ => true,
+            };
+            if filled {
+                if cells.len() >= MAX_PLACE_CELLS {
+                    return Err(craft_xlsx::Error::TooLarge("worksheet cell limit reached".into()));
+                }
+                cells.push(cell.at);
+            }
+        }
+        Ok(())
+    });
+    let merges = result.map(|part| part.merges).unwrap_or_default();
+    sheet::used_range(cells, &merges)
 }
 
 #[cfg(test)]
