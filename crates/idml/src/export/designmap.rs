@@ -213,31 +213,41 @@ pub(super) const CONTAINER: &str = craft_idml::CONTAINER_XML;
 
 /// A cross-reference format as InDesign building blocks, carrying format-wide and `<cs>` character styles.
 fn xref_format_el(i: usize, f: &designcraft_doc::XrefFormat) -> El {
+    enum CsFrame {
+        Inherit,
+        Reset,
+        Style(String),
+    }
     let me = xref_format_self(i);
     let style_id = |cs: Option<&str>| match designcraft_doc::xref::normalize_char_style(cs) {
         Some(name) => names::style_self("CharacterStyle", CHAR_BUILTINS, &name),
         None => "n".to_string(),
     };
+    let frame_style_id = |frame: &CsFrame| match frame {
+        CsFrame::Inherit => "n".to_string(),
+        CsFrame::Reset => names::style_self("CharacterStyle", CHAR_BUILTINS, designcraft_doc::NO_CHAR_STYLE),
+        CsFrame::Style(name) => names::style_self("CharacterStyle", CHAR_BUILTINS, name),
+    };
     let mut root =
         El::new("CrossReferenceFormat").attr("Self", &me).attr("Name", &f.name).attr("AppliedCharacterStyle", style_id(f.char_style.as_deref()));
     let mut index = 0usize;
-    let mut push_block = |root: &mut El, kind: &str, text: &str, delimiter: &str, include: bool, cs: Option<&str>| {
+    let mut push_block = |root: &mut El, kind: &str, text: &str, delimiter: &str, include: bool, cs: &CsFrame| {
         root.push(
             El::new("BuildingBlock")
                 .attr("Self", format!("{me}BuildingBlock{index}"))
                 .attr("BlockType", kind)
-                .attr("AppliedCharacterStyle", style_id(cs))
+                .attr("AppliedCharacterStyle", frame_style_id(cs))
                 .attr("CustomText", if text.is_empty() { "$ID/" } else { text })
                 .attr("AppliedDelimiter", if delimiter.is_empty() { "$ID/" } else { delimiter })
                 .attr("IncludeDelimiter", if include { "true" } else { "false" }),
         );
         index += 1;
     };
-    let mut style_stack: Vec<Option<String>> = vec![None];
+    let mut style_stack: Vec<CsFrame> = vec![CsFrame::Inherit];
     let mut rest = f.definition.as_str();
     while let Some(start) = rest.find('<') {
-        let cur = style_stack.last().and_then(|s| s.as_deref());
-        let Some(end) = xref_tag_end(&rest[start..]) else { break };
+        let cur = style_stack.last().unwrap_or(&CsFrame::Inherit);
+        let Some(end) = designcraft_doc::xref::tag_end(&rest[start..]) else { break };
         if start > 0 {
             push_block(&mut root, "CustomStringBuildingBlock", &rest[..start], "", false, cur);
         }
@@ -253,11 +263,14 @@ fn xref_format_el(i: usize, f: &designcraft_doc::XrefFormat) -> El {
         }
         let self_closing = raw_tag.ends_with('/');
         let tag = raw_tag.trim_end_matches('/').trim();
-        let attr = |key: &str| tag.find(&format!("{key}=\"")).and_then(|pos| tag[pos + key.len() + 2..].split('"').next()).unwrap_or("");
         match tag.split_whitespace().next().unwrap_or("") {
             "cs" => {
                 if !self_closing && style_stack.len() < 32 {
-                    style_stack.push(designcraft_doc::xref::normalize_char_style(Some(attr("name"))));
+                    let frame = match designcraft_doc::xref::normalize_char_style(designcraft_doc::xref::attr(tag, "name").as_deref()) {
+                        Some(name) => CsFrame::Style(name),
+                        None => CsFrame::Reset,
+                    };
+                    style_stack.push(frame);
                 }
             }
             "fullPara" => push_block(&mut root, "FullParagraphBuildingBlock", "", "", false, cur),
@@ -267,28 +280,20 @@ fn xref_format_el(i: usize, f: &designcraft_doc::XrefFormat) -> El {
             "txtAnchrName" => push_block(&mut root, "BookmarkNameBuildingBlock", "", "", false, cur),
             "chapNum" => push_block(&mut root, "ChapterNumberBuildingBlock", "", "", false, cur),
             "fileName" => push_block(&mut root, "FileNameBuildingBlock", "", "", false, cur),
-            "partialPara" => push_block(&mut root, "PartialParagraphBuildingBlock", "", attr("delim"), attr("includeDelim") == "true", cur),
+            "partialPara" => {
+                let delim = designcraft_doc::xref::attr(tag, "delim").unwrap_or_default();
+                let include = designcraft_doc::xref::attr(tag, "includeDelim").as_deref() == Some("true");
+                push_block(&mut root, "PartialParagraphBuildingBlock", "", &delim, include, cur);
+            }
             _ => push_block(&mut root, "CustomStringBuildingBlock", &rest[start..start + end + 1], "", false, cur),
         }
         rest = &rest[start + end + 1..];
     }
     if !rest.is_empty() {
-        let cur = style_stack.last().and_then(|s| s.as_deref());
+        let cur = style_stack.last().unwrap_or(&CsFrame::Inherit);
         push_block(&mut root, "CustomStringBuildingBlock", rest, "", false, cur);
     }
     root
-}
-
-fn xref_tag_end(s: &str) -> Option<usize> {
-    let mut in_quote = false;
-    for (k, c) in s.char_indices() {
-        match c {
-            '"' => in_quote = !in_quote,
-            '>' if !in_quote => return Some(k),
-            _ => {}
-        }
-    }
-    s.find('>')
 }
 /// Package metadata: the creation and modification times that date variables show.
 pub(super) fn metadata_xmp(d: &Document) -> String {

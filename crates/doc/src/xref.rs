@@ -69,16 +69,68 @@ pub struct XrefFormat {
     pub char_style: Option<String>,
 }
 
-/// One run of expanded cross-reference text, with an optional character style name.
+/// One run of expanded cross-reference text, with its ordered character-style layers
+/// (outermost to innermost, after any explicit `[None]` reset; empty inherits surrounding text).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct XrefSpan {
     pub text: String,
-    pub char_style: Option<String>,
+    pub char_styles: Vec<String>,
 }
 
-/// Normalize a cross-reference character style name (`None` for empty or `[None]`).
+/// Normalize a cross-reference character style name (`None` for blank or `[None]`, preserving spaces in valid names).
 pub fn normalize_char_style(style: Option<&str>) -> Option<String> {
-    style.map(str::trim).filter(|s| !s.is_empty() && *s != crate::NO_CHAR_STYLE).map(str::to_owned)
+    style.filter(|s| !s.trim().is_empty() && *s != crate::NO_CHAR_STYLE).map(str::to_owned)
+}
+
+/// Escape an attribute value for a cross-reference building-block tag (e.g. `<cs name="…">`).
+pub fn escape_attr(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Decode attribute escapes written by [`escape_attr`], leaving unknown `&…` sequences literal.
+pub fn unescape_attr(value: &str) -> String {
+    if !value.contains('&') {
+        return value.to_owned();
+    }
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        if let Some(after) = tail.strip_prefix("&quot;") {
+            out.push('"');
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix("&amp;") {
+            out.push('&');
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix("&lt;") {
+            out.push('<');
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix("&gt;") {
+            out.push('>');
+            rest = after;
+        } else {
+            out.push('&');
+            rest = &tail[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Format an opening `<cs name="…">` tag with the character style name properly escaped.
+pub fn cs_open_tag(style: &str) -> String {
+    format!("<cs name=\"{}\">", escape_attr(style))
 }
 
 pub fn default_formats() -> Vec<XrefFormat> {
@@ -130,6 +182,19 @@ pub fn expand_styled(definition: &str, default_style: Option<&str>, v: &XrefValu
     expand_styled_within(definition, default_style, v, usize::MAX).unwrap_or_default()
 }
 
+/// Compute the ordered style layers active at the top of `style_stack`: everything after the last
+/// explicit `None` (`[None]` reset) is layered from outermost to innermost.
+fn active_styles(style_stack: &[Option<String>]) -> Vec<String> {
+    let start = style_stack.iter().rposition(Option::is_none).map_or(0, |k| k + 1);
+    let mut out = Vec::with_capacity(style_stack.len().saturating_sub(start));
+    for s in style_stack[start..].iter().flatten() {
+        if out.last() != Some(s) {
+            out.push(s.clone());
+        }
+    }
+    out
+}
+
 /// [`expand_styled`], giving up (`None`) once the total text is over `max` bytes.
 pub fn expand_styled_within(definition: &str, default_style: Option<&str>, v: &XrefValues, max: usize) -> Option<Vec<XrefSpan>> {
     const MAX_STYLE_DEPTH: usize = 32;
@@ -138,10 +203,10 @@ pub fn expand_styled_within(definition: &str, default_style: Option<&str>, v: &X
     let mut total: usize = 0;
     let mut prev = ' ';
     let mut rest = definition;
-    let mut push = |chunk: &str, style: &Option<String>| -> bool { push_styled_chunk(&mut spans, &mut total, &mut prev, style, chunk, max) };
+    let mut push = |chunk: &str, styles: &[String]| -> bool { push_styled_chunk(&mut spans, &mut total, &mut prev, styles, chunk, max) };
 
     while let Some(i) = rest.find('<') {
-        let cur = style_stack.last().cloned().flatten();
+        let cur = active_styles(&style_stack);
         if !push(&rest[..i], &cur) {
             return None;
         }
@@ -205,7 +270,7 @@ pub fn expand_styled_within(definition: &str, default_style: Option<&str>, v: &X
         }
         rest = &rest[i + j + 1..];
     }
-    let cur = style_stack.last().cloned().flatten();
+    let cur = active_styles(&style_stack);
     if !push(rest, &cur) {
         return None;
     }
@@ -248,7 +313,7 @@ pub fn rename_char_style(definition: &mut String, from: &str, to: &str) {
                 } else {
                     stripped_stack.push(false);
                     if matched {
-                        out.push_str(&format!("<cs name=\"{to}\">"));
+                        out.push_str(&cs_open_tag(to));
                     } else {
                         out.push_str(raw_slice);
                     }
@@ -264,7 +329,7 @@ pub fn rename_char_style(definition: &mut String, from: &str, to: &str) {
 }
 
 /// Append `chunk` to `spans` with typographic quotes, enforcing the `max` byte budget.
-fn push_styled_chunk(spans: &mut Vec<XrefSpan>, total: &mut usize, prev: &mut char, style: &Option<String>, chunk: &str, max: usize) -> bool {
+fn push_styled_chunk(spans: &mut Vec<XrefSpan>, total: &mut usize, prev: &mut char, styles: &[String], chunk: &str, max: usize) -> bool {
     if chunk.is_empty() {
         return true;
     }
@@ -283,17 +348,17 @@ fn push_styled_chunk(spans: &mut Vec<XrefSpan>, total: &mut usize, prev: &mut ch
         *total = next;
         transformed.push(emitted);
     }
-    if let Some(last) = spans.last_mut().filter(|s| &s.char_style == style) {
+    if let Some(last) = spans.last_mut().filter(|s| s.char_styles == styles) {
         last.text.push_str(&transformed);
     } else {
-        spans.push(XrefSpan { text: transformed, char_style: style.clone() });
+        spans.push(XrefSpan { text: transformed, char_styles: styles.to_vec() });
     }
     true
 }
 
 /// Byte index of the `>` that ends the tag starting at `s`, skipping quoted attribute values.
 /// An unterminated quote falls back to the first `>`, so only that malformed tag is affected.
-fn tag_end(s: &str) -> Option<usize> {
+pub fn tag_end(s: &str) -> Option<usize> {
     let mut in_quote = false;
     for (k, c) in s.char_indices() {
         match c {
@@ -305,10 +370,11 @@ fn tag_end(s: &str) -> Option<usize> {
     s.find('>')
 }
 
-fn attr(tag: &str, key: &str) -> Option<String> {
+/// Extract and unescape `key="…"` from a cross-reference building-block tag.
+pub fn attr(tag: &str, key: &str) -> Option<String> {
     let k = tag.find(&format!("{key}=\""))? + key.len() + 2;
     let e = tag[k..].find('"')?;
-    Some(tag[k..k + e].to_string())
+    Some(unescape_attr(&tag[k..k + e]))
 }
 
 impl Story {
@@ -636,21 +702,37 @@ mod tests {
     }
 
     #[test]
-    fn expand_styled_splits_cs_spans_and_inherits_default_style() {
+    fn expand_styled_layers_styles_resets_none_and_preserves_quotes_and_spaces() {
         let v = XrefValues { para: "Intro".into(), page: "7".into(), ..Default::default() };
-        let def = "\"<cs name=\"Italic\"><paraText /></cs>\" on <cs name=\"Bold\">page <pageNum /></cs>";
+        let def = "\"<cs name=\"Italic\"><paraText /></cs>\" on <cs name=\"[None]\">plain</cs> <cs name=\"Bold\">page <pageNum /></cs>";
         let spans = expand_styled(def, Some("Base"), &v);
         assert_eq!(
             spans,
             vec![
-                XrefSpan { text: "\u{201C}".into(), char_style: Some("Base".into()) },
-                XrefSpan { text: "Intro".into(), char_style: Some("Italic".into()) },
-                XrefSpan { text: "\u{201D} on ".into(), char_style: Some("Base".into()) },
-                XrefSpan { text: "page 7".into(), char_style: Some("Bold".into()) },
+                XrefSpan { text: "\u{201C}".into(), char_styles: vec!["Base".into()] },
+                XrefSpan { text: "Intro".into(), char_styles: vec!["Base".into(), "Italic".into()] },
+                XrefSpan { text: "\u{201D} on ".into(), char_styles: vec!["Base".into()] },
+                XrefSpan { text: "plain".into(), char_styles: vec![] },
+                XrefSpan { text: " ".into(), char_styles: vec!["Base".into()] },
+                XrefSpan { text: "page 7".into(), char_styles: vec!["Base".into(), "Bold".into()] },
             ]
         );
+        // Nested <cs> layers accumulate and restore outer layers on </cs>.
+        let nested = expand_styled("<cs name=\"Outer\"><cs name=\"Inner\">x</cs>y</cs>", None, &v);
+        assert_eq!(
+            nested,
+            vec![
+                XrefSpan { text: "x".into(), char_styles: vec!["Outer".into(), "Inner".into()] },
+                XrefSpan { text: "y".into(), char_styles: vec!["Outer".into()] },
+            ]
+        );
+        // Double quotes, ampersands, and trailing spaces in style names survive encoding/decoding.
+        let quoted_name = "Big \"Emph\" & Co ";
+        let quoted_def = format!("{}<paraText /></cs>", cs_open_tag(quoted_name));
+        let quoted_spans = expand_styled(&quoted_def, Some("Trail "), &v);
+        assert_eq!(quoted_spans, vec![XrefSpan { text: "Intro".into(), char_styles: vec!["Trail ".into(), quoted_name.into()] }]);
         // Plain expansion strips character-style tags while preserving typographic quotes.
-        assert_eq!(expand(def, &v), "\u{201C}Intro\u{201D} on page 7");
+        assert_eq!(expand(def, &v), "\u{201C}Intro\u{201D} on plain page 7");
         // Stray closing tag and deep nesting stay safe and respect the byte budget.
         assert_eq!(expand("a </cs> b", &v), "a  b");
         let deep = format!("{}ok{}", "<cs name=\"A\">".repeat(64), "</cs>".repeat(64));
@@ -659,11 +741,14 @@ mod tests {
     }
 
     #[test]
-    fn rename_char_style_updates_and_unwraps_cs_tags() {
-        let mut def = "<cs name=\"Emph\"><paraText /></cs> <cs name=\"Keep\"><cs name=\"Emph\"><pageNum /></cs></cs>".to_string();
-        rename_char_style(&mut def, "Emph", "Italic");
-        assert_eq!(def, "<cs name=\"Italic\"><paraText /></cs> <cs name=\"Keep\"><cs name=\"Italic\"><pageNum /></cs></cs>");
-        rename_char_style(&mut def, "Italic", crate::NO_CHAR_STYLE);
+    fn rename_char_style_updates_escaped_names_and_unwraps_deleted_tags() {
+        let mut def = "<cs name=\"Emph \"><paraText /></cs> <cs name=\"Keep\"><cs name=\"Emph \"><pageNum /></cs></cs>".to_string();
+        rename_char_style(&mut def, "Emph ", "Big \"Italic\" & Co");
+        assert_eq!(
+            def,
+            "<cs name=\"Big &quot;Italic&quot; &amp; Co\"><paraText /></cs> <cs name=\"Keep\"><cs name=\"Big &quot;Italic&quot; &amp; Co\"><pageNum /></cs></cs>"
+        );
+        rename_char_style(&mut def, "Big \"Italic\" & Co", crate::NO_CHAR_STYLE);
         assert_eq!(def, "<paraText /> <cs name=\"Keep\"><pageNum /></cs>");
     }
 }

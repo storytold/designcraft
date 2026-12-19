@@ -262,12 +262,13 @@ impl<'d> XrefTargets<'d> {
     ) -> Option<Vec<xref::XrefSpan>> {
         let fmt = self.doc.xref_format(&x.format);
         let default_style = fmt.and_then(|f| xref::normalize_char_style(f.char_style.as_deref()));
+        let default_styles = || default_style.clone().into_iter().collect::<Vec<String>>();
         if x.text.is_some() {
             let text = self.shown(x, page, starts, max)?;
-            return Some(if text.is_empty() { Vec::new() } else { vec![xref::XrefSpan { text, char_style: default_style }] });
+            return Some(if text.is_empty() { Vec::new() } else { vec![xref::XrefSpan { text, char_styles: default_styles() }] });
         }
         let Some(mut v) = self.values(x.target, starts) else {
-            return Some(vec![xref::XrefSpan { text: "??".into(), char_style: default_style }]);
+            return Some(vec![xref::XrefSpan { text: "??".into(), char_styles: default_styles() }]);
         };
         v.page = page.unwrap_or("?").to_string();
         let def = fmt.map_or("<fullPara />", |f| f.definition.as_str());

@@ -754,7 +754,7 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                 return Some(Err("no document open".into()));
             };
             let format = p.get("format").and_then(Value::as_str);
-            app.ui.dialog = Some(crate::dialogs::xref_formats_dialog(&st.doc, format, None, None));
+            app.ui.dialog = Some(crate::dialogs::xref_formats_dialog(st, format, None, None));
             Ok(Value::Null)
         }
         "app.deleteAllGuides" => {

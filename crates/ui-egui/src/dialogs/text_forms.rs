@@ -1155,11 +1155,11 @@ fn insert_xref(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
             message(ui, &tr(&status), false);
         }
     });
-    if open_formats {
+    if open_formats && let Some(st) = app.session.active() {
         let preview = xref_target_preview(&doc, &app.session.cache, d);
         let cur_format = d.s("format");
         let saved = d.fields.clone();
-        *d = super::xref_formats_dialog(&doc, Some(&cur_format), preview.as_ref(), Some(saved));
+        *d = super::xref_formats_dialog(st, Some(&cur_format), preview.as_ref(), Some(saved));
         ui.ctx().request_repaint();
     }
     None
@@ -1226,16 +1226,27 @@ fn xref_formats(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
     let lang = app.ui.language.clone();
     let lang = lang.as_str();
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
-    let doc = app.session.active()?.doc.clone();
-
-    // Seed from the active document if opened without pre-populated entries.
-    if !d.fields.get("formats").is_some_and(Value::is_array) {
-        let seeded = super::xref_formats_dialog(&doc, None, None, None);
-        if let Some(f) = seeded.fields.get("formats") {
-            d.fields.insert("formats".into(), f.clone());
+    let doc = {
+        let st = app.session.active()?;
+        // Seed from the active document if opened without pre-populated entries.
+        if !d.fields.get("formats").is_some_and(Value::is_array) {
+            let seeded = super::xref_formats_dialog(st, None, None, None);
+            if let Some(f) = seeded.fields.get("formats") {
+                d.fields.insert("formats".into(), f.clone());
+            }
+            if let Some(doc_field) = seeded.fields.get("document") {
+                d.fields.entry("document".to_string()).or_insert_with(|| doc_field.clone());
+            }
+            if d.document.is_none() {
+                d.document = seeded.document;
+            }
+            if d.contents.is_none() {
+                d.contents = seeded.contents;
+            }
+            d.fields.entry("selected".to_string()).or_insert_with(|| json!(0));
         }
-        d.fields.entry("selected".to_string()).or_insert_with(|| json!(0));
-    }
+        st.doc.clone()
+    };
 
     let mut entries = d.fields.get("formats").and_then(Value::as_array).cloned().unwrap_or_default();
     if entries.is_empty() {
@@ -1360,7 +1371,7 @@ fn xref_formats(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
                                         } else {
                                             for cs in &custom_char_styles {
                                                 if MenuItem::new(cs.clone()).id_salt(("xref_cs", cs.clone())).show(ui).ran {
-                                                    let open = format!("<cs name=\"{cs}\">");
+                                                    let open = designcraft_doc::xref::cs_open_tag(cs);
                                                     let inner = open.len();
                                                     inserted_token = Some((format!("{open}</cs>"), Some(inner)));
                                                 }
@@ -1400,17 +1411,13 @@ fn xref_formats(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
                 let spans = designcraft_doc::xref::expand_styled_within(&cur_def, norm_default.as_deref(), &preview_values, 4096).unwrap_or_default();
                 let preview_text: String = spans.iter().map(|s| s.text.as_str()).collect();
                 let styled_summary: Option<String> = {
-                    let styled: Vec<&designcraft_doc::xref::XrefSpan> = spans.iter().filter(|s| s.char_style.is_some()).collect();
+                    let styled: Vec<&designcraft_doc::xref::XrefSpan> = spans.iter().filter(|s| !s.char_styles.is_empty()).collect();
                     if styled.is_empty() {
                         None
-                    } else if styled.len() == spans.len()
-                        && styled.windows(2).all(|w| w[0].char_style == w[1].char_style)
-                        && let Some(cs) = styled[0].char_style.as_deref()
-                    {
-                        Some(format!("{} {cs}", tr("Character Style:")))
+                    } else if styled.len() == spans.len() && styled.windows(2).all(|w| w[0].char_styles == w[1].char_styles) {
+                        Some(format!("{} {}", tr("Character Style:"), styled[0].char_styles.join(" + ")))
                     } else {
-                        let parts: Vec<String> =
-                            styled.iter().filter_map(|s| Some(format!("\"{}\" [{}]", s.text, s.char_style.as_deref()?))).collect();
+                        let parts: Vec<String> = styled.iter().map(|s| format!("\"{}\" [{}]", s.text, s.char_styles.join(" + "))).collect();
                         Some(format!("{} {}", tr("Character Style:"), parts.join(", ")))
                     }
                 };
@@ -1455,7 +1462,7 @@ fn xref_formats(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
         d.fields.remove("status");
     } else if action_new {
         let name = xref_unique_name(&entries, &tr("New Format"), None);
-        entries.push(json!({"name": name, "definition": "", "charStyle": null}));
+        entries.push(json!({"name": name, "definition": "", "charStyle": null, "originalName": null}));
         selected = entries.len().saturating_sub(1);
         d.fields.remove("status");
     } else if action_duplicate {
@@ -1465,7 +1472,7 @@ fn xref_formats(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
         let mut copy = entries[selected].clone();
         if let Some(obj) = copy.as_object_mut() {
             obj.insert("name".into(), json!(name));
-            obj.remove("originalName");
+            obj.insert("originalName".into(), Value::Null);
         }
         let insert_at = (selected + 1).min(entries.len());
         entries.insert(insert_at, copy);
@@ -1872,5 +1879,31 @@ mod tests {
         let doc = &h.state().session.doc().unwrap().doc;
         assert_eq!(doc.xref_formats.len(), initial_len + 1);
         assert_eq!(doc.xref_format("Bare Page").unwrap().definition, "<pageNum />");
+    }
+
+    #[test]
+    fn xref_formats_dialog_binds_to_source_document_and_skips_noop_ok() {
+        let (mut app, _) = kit::two_paragraphs();
+        // Pressing OK without edits must not add an undo step or dirty the document.
+        app.run("app.xrefFormatsDialog", json!({})).unwrap();
+        let mut h = kit::harness(app);
+        let undo_before = kit::undo_steps(&h);
+        let rev_before = h.state().session.active().unwrap().revision;
+        kit::click(&mut h, &[Role::Button], "OK", 0);
+        kit::steps(&mut h, 2);
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(kit::undo_steps(&h), undo_before, "no-op OK adds no undo step");
+        assert_eq!(h.state().session.active().unwrap().revision, rev_before, "no-op OK does not bump revision");
+
+        // Switching to another document while Cross-Reference Formats is open must refuse OK
+        // and leave the other document's formats untouched.
+        let mut app2 = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app2.run("file.new", json!({"pages": 1})).unwrap();
+        app2.run("xref.defineFormat", json!({"name": "OnlyInDocA", "definition": "A:<pageNum />"})).unwrap();
+        app2.run("app.xrefFormatsDialog", json!({})).unwrap();
+        app2.run("file.new", json!({"pages": 1})).unwrap();
+        assert!(crate::dialogs::confirm(&mut app2).is_err(), "OK rejected after active document changed");
+        assert!(app2.ui.dialog.is_some(), "dialog stays open with status on document mismatch");
+        assert!(app2.session.active().unwrap().doc.xref_format("OnlyInDocA").is_none(), "doc B was not overwritten");
     }
 }

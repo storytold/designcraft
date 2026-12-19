@@ -161,12 +161,19 @@ impl<'r> Importer<'r> {
     pub(super) fn xref_format(&mut self, e: &El) {
         let values = craft_idml::model::CrossReferenceFormatValues::from_el(&crate::xml::to_craft(e));
         let name = values.name;
-        let style_of = |el: &El| {
-            el.get("AppliedCharacterStyle")
-                .filter(|s| *s != "n")
-                .and_then(|r| designcraft_doc::xref::normalize_char_style(Some(&self.listed_char_style_ref(r))))
+        let char_style = e
+            .get("AppliedCharacterStyle")
+            .filter(|s| *s != "n")
+            .and_then(|r| designcraft_doc::xref::normalize_char_style(Some(&self.listed_char_style_ref(r))))
+            .filter(|n| self.styles.char_style(n).is_some());
+        let block_style_of = |el: &El| -> Option<String> {
+            let r = el.get("AppliedCharacterStyle").filter(|s| *s != "n")?;
+            let resolved = self.listed_char_style_ref(r);
+            if resolved == designcraft_doc::NO_CHAR_STYLE {
+                return char_style.is_some().then(|| designcraft_doc::NO_CHAR_STYLE.to_owned());
+            }
+            designcraft_doc::xref::normalize_char_style(Some(&resolved)).filter(|n| self.styles.char_style(n).is_some())
         };
-        let char_style = style_of(e);
         // BuildingBlock elements appear in the same order as `values.blocks`; collect their styles.
         let mut block_styles = e
             .children
@@ -191,7 +198,7 @@ impl<'r> Importer<'r> {
                     )
                 )
             })
-            .map(style_of);
+            .map(block_style_of);
         let mut def = String::new();
         let mut open_style: Option<String> = None;
         for block in values.blocks {
@@ -202,7 +209,7 @@ impl<'r> Importer<'r> {
                     def.push_str("</cs>");
                 }
                 if let Some(cs) = &bstyle {
-                    def.push_str(&format!("<cs name=\"{cs}\">"));
+                    def.push_str(&designcraft_doc::xref::cs_open_tag(cs));
                 }
                 open_style = bstyle;
             }
@@ -215,9 +222,11 @@ impl<'r> Importer<'r> {
                 Block::BookmarkName => def.push_str("<txtAnchrName />"),
                 Block::ChapterNumber => def.push_str("<chapNum />"),
                 Block::FileName => def.push_str("<fileName />"),
-                Block::PartialParagraph { delimiter, include_delimiter } => {
-                    def.push_str(&format!("<partialPara delim=\"{}\" includeDelim=\"{}\" />", delimiter, include_delimiter))
-                }
+                Block::PartialParagraph { delimiter, include_delimiter } => def.push_str(&format!(
+                    "<partialPara delim=\"{}\" includeDelim=\"{}\" />",
+                    designcraft_doc::xref::escape_attr(&delimiter),
+                    include_delimiter
+                )),
             }
         }
         if open_style.is_some() {

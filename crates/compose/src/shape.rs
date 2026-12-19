@@ -654,24 +654,22 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
             let at = first.range.start;
             let begin = glyphs.len();
             if let Some(spans) = sub.xref_spans.get(&at) {
+                let total_len: usize = spans.iter().map(|s| s.text.len()).sum();
+                let mut full_text = String::with_capacity(total_len);
                 for span in spans {
-                    if span.text.is_empty() {
-                        continue;
-                    }
-                    let props = match &span.char_style {
-                        Some(cs) => styles.resolve_char(&first.props, &designcraft_doc::CharFormat { style: cs.clone(), over: Default::default() }),
-                        None => first.props.clone(),
-                    };
-                    let style = table.intern(db, &props);
+                    full_text.push_str(&span.text);
+                }
+                let mut shape_piece = |seg: std::ops::Range<usize>, props: &CharProps| {
+                    let style = table.intern(db, props);
                     let env = table.env_for(first.env, style);
                     let face = db.face(&props.font_family, &props.font_style);
                     let seg_begin = glyphs.len();
-                    shape_segment(
+                    shape_segment_in_context(
                         db,
                         &story.text,
                         first.range.clone(),
-                        Some(&span.text),
-                        &props,
+                        Some((&full_text, seg.clone())),
+                        props,
                         &face,
                         env,
                         &StyleRuns(&[(at, style)]),
@@ -680,11 +678,40 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
                     );
                     // Preserve breakable spaces at span boundaries (shape_segment marks them only for gi > 0).
                     if seg_begin > begin
-                        && span.text.starts_with(' ')
+                        && full_text.get(seg).is_some_and(|s| s.starts_with(' '))
                         && let Some(first_glyph) = glyphs.get_mut(seg_begin)
                     {
                         first_glyph.ch = ' ';
                     }
+                    adjust_shaped_run(db, &mut glyphs[seg_begin..], props);
+                };
+                let mut offset = 0usize;
+                for span in spans {
+                    if span.text.is_empty() {
+                        continue;
+                    }
+                    let end = offset + span.text.len();
+                    let props = span.char_styles.iter().fold(first.props.clone(), |cp, cs| {
+                        styles.resolve_char(&cp, &designcraft_doc::CharFormat { style: cs.clone(), over: Default::default() })
+                    });
+                    if let Some(composite) = styles.composite_font(&props.font_family) {
+                        let mut segments: Vec<(usize, usize, Option<&designcraft_doc::cjk::CompositeFontEntry>)> = Vec::new();
+                        for (pos, c) in span.text.char_indices() {
+                            let entry = composite.entry(c);
+                            if let Some((_, seg_end, _)) = segments.last_mut().filter(|(_, _, previous)| *previous == entry) {
+                                *seg_end = pos + c.len_utf8();
+                            } else {
+                                segments.push((pos, pos + c.len_utf8(), entry));
+                            }
+                        }
+                        for (a, b, entry) in segments {
+                            let sub_props = composite_props(db, &props, entry);
+                            shape_piece(offset + a..offset + b, &sub_props);
+                        }
+                    } else {
+                        shape_piece(offset..end, &props);
+                    }
+                    offset = end;
                 }
             }
             if glyphs.len() == begin {
@@ -954,7 +981,10 @@ fn shape_run(
 ) {
     let start = out.len();
     shape_run_raw(db, text, range, p, env, styles, sub, out);
-    let run = &mut out[start..];
+    adjust_shaped_run(db, &mut out[start..], p);
+}
+
+fn adjust_shaped_run(db: &ScopedFonts<'_>, run: &mut [Glyph], p: &CharProps) {
     if p.kerning == Kerning::Optical {
         crate::optical::kern_run(db, run, p.tracking / 1000.0 * p.size);
     }
@@ -1604,9 +1634,28 @@ fn shape_segment(
     out: &mut Vec<Glyph>,
     mode: Upright,
 ) {
+    shape_segment_in_context(db, text, range, replacement.map(|s| (s, 0..s.len())), p, face, auto_leading, styles, out, mode);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shape_segment_in_context(
+    db: &ScopedFonts<'_>,
+    text: &str,
+    range: std::ops::Range<usize>,
+    replacement_ctx: Option<(&str, std::ops::Range<usize>)>,
+    p: &CharProps,
+    face: &Arc<FontFace>,
+    auto_leading: TypeEnv,
+    styles: &StyleRuns<'_>,
+    out: &mut Vec<Glyph>,
+    mode: Upright,
+) {
+    let replacement = replacement_ctx.as_ref().and_then(|(full, seg)| full.get(seg.clone()));
     // Generated labels need the same coverage fallback as ordinary text. Keep the
     // original marker address and one carrier even when several faces draw the label.
-    if let Some(label) = replacement.filter(|_| auto_leading.glyph_fallback) {
+    if let Some((full, seg)) = replacement_ctx.as_ref().filter(|_| auto_leading.glyph_fallback)
+        && let Some(label) = full.get(seg.clone())
+    {
         let lang = designcraft_doc::language_tag(&p.language);
         let mut segments: Vec<(usize, usize, Arc<FontFace>)> = Vec::new();
         // The same for every character of the label: worked out once, not per character.
@@ -1627,7 +1676,18 @@ fn shape_segment(
         if segments.iter().any(|(_, _, selected)| selected.id() != face.id()) {
             let begin = out.len();
             for (a, b, selected) in segments {
-                shape_segment(db, text, range.clone(), label.get(a..b), p, &selected, auto_leading, styles, out, mode);
+                shape_segment_in_context(
+                    db,
+                    text,
+                    range.clone(),
+                    Some((*full, seg.start + a..seg.start + b)),
+                    p,
+                    &selected,
+                    auto_leading,
+                    styles,
+                    out,
+                    mode,
+                );
             }
             for (i, glyph) in out[begin..].iter_mut().enumerate() {
                 glyph.len = if i == 0 { range.len() } else { 0 };
@@ -1676,9 +1736,9 @@ fn shape_segment(
     let starts = stand_in.as_ref().map(|(_, s)| s.as_slice());
     let shaping = stand_in.as_ref().map_or(src, |(s, _)| s.as_str());
     for (r, up) in upright_runs(src, vertical && !p.tate_chu_yoko, mode.rotate_roman) {
-        let around = match replacement {
+        let around = match &replacement_ctx {
             None => (text.get(..range.start + r.start).unwrap_or(""), text.get(range.start + r.end..).unwrap_or("")),
-            Some(_) => ("", ""),
+            Some((full, seg)) => (full.get(..seg.start + r.start).unwrap_or(""), full.get(seg.start + r.end..).unwrap_or("")),
         };
         let sr = stand_in_offset(starts, r.start, true)..stand_in_offset(starts, r.end, true);
         let context = designcraft_fonts::ShapeContext {

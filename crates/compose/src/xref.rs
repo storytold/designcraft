@@ -149,7 +149,7 @@ pub(crate) fn styled_spans_after<'s>(
         if let Some(x) = story.xrefs.get(before + k) {
             let page = index.and_then(|idx| idx.page(x.target));
             let spans = targets.shown_spans(x, page, starts, usize::MAX).unwrap_or_default();
-            if spans.iter().any(|s| s.char_style.is_some()) {
+            if spans.iter().any(|s| !s.char_styles.is_empty()) {
                 out.insert(range.start + i, spans);
             }
         }

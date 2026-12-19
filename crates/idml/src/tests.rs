@@ -1699,7 +1699,7 @@ fn round_trips_cross_references() {
 #[test]
 fn cross_reference_format_character_styles_round_trip_through_idml() {
     let mut d = Document::new(&NewDocument::default());
-    for name in ["Bold", "Italic"] {
+    for name in ["Bold", "Italic", "Emph ", "Big \"Quote\""] {
         d.styles_mut().character.push(designcraft_doc::CharacterStyle {
             name: name.into(),
             based_on: None,
@@ -1712,12 +1712,50 @@ fn cross_reference_format_character_styles_round_trip_through_idml() {
         definition: "<cs name=\"Italic\"><paraText /></cs> on <cs name=\"Bold\">page <pageNum /></cs>".into(),
         char_style: Some("Italic".into()),
     });
+    // Explicit [None] reset stays distinct from unwrapped text that inherits format-wide Italic.
+    d.xref_formats.push(designcraft_doc::XrefFormat {
+        name: "Reset Ref".into(),
+        definition: "inherited <cs name=\"[None]\">plain</cs>".into(),
+        char_style: Some("Italic".into()),
+    });
+    d.xref_formats.push(designcraft_doc::XrefFormat {
+        name: "Inherited Ref".into(),
+        definition: "inherited plain".into(),
+        char_style: Some("Italic".into()),
+    });
+    d.xref_formats.push(designcraft_doc::XrefFormat {
+        name: "Special Names".into(),
+        definition: "<cs name=\"Big &quot;Quote&quot;\"><paraText /></cs> <cs name=\"Emph \"><pageNum /></cs>".into(),
+        char_style: Some("Emph ".into()),
+    });
     d.check().unwrap();
     let back = import_idml(&export_idml(&d)).unwrap();
     back.check().unwrap();
     let fmt = back.xref_format("Styled Ref").expect("format survived IDML round-trip");
     assert_eq!(fmt.char_style.as_deref(), Some("Italic"));
     assert_eq!(fmt.definition, "<cs name=\"Italic\"><paraText /></cs> on <cs name=\"Bold\">page <pageNum /></cs>");
+    let reset = back.xref_format("Reset Ref").expect("reset format survived");
+    let inherited = back.xref_format("Inherited Ref").expect("inherited format survived");
+    assert_eq!(reset.char_style.as_deref(), Some("Italic"));
+    assert_eq!(reset.definition, "inherited <cs name=\"[None]\">plain</cs>");
+    assert_eq!(inherited.char_style.as_deref(), Some("Italic"));
+    assert_eq!(inherited.definition, "inherited plain");
+    let special = back.xref_format("Special Names").expect("special-name format survived");
+    assert_eq!(special.char_style.as_deref(), Some("Emph "));
+    assert_eq!(special.definition, "<cs name=\"Big &quot;Quote&quot;\"><paraText /></cs> <cs name=\"Emph \"><pageNum /></cs>");
+
+    // Importing a format that names an undefined character style drops the unknown name.
+    let xml = r#"<Document Self="d" DOMVersion="19.0">
+        <CrossReferenceFormat Self="xf1" Name="Ghost" AppliedCharacterStyle="CharacterStyle/Missing">
+            <BuildingBlock Self="bb0" BlockType="CustomStringBuildingBlock" AppliedCharacterStyle="CharacterStyle/AlsoMissing" CustomText="hi" AppliedDelimiter="$ID/" IncludeDelimiter="false"/>
+        </CrossReferenceFormat>
+        <Spread Self="sp1"><Page Self="p1"/></Spread>
+    </Document>"#;
+    let idml = zip_files(&[("designmap.xml", xml)]);
+    let imported = import_idml(&idml).unwrap();
+    let ghost = imported.xref_format("Ghost").expect("Ghost format imported");
+    assert_eq!(ghost.char_style, None, "undefined format character style dropped on import");
+    assert_eq!(ghost.definition, "hi", "undefined block character style dropped on import");
 }
 
 /// A cross-reference source sits either inside a character range (holding the text directly) or at
