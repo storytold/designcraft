@@ -165,8 +165,21 @@ fn used_range(d: &Dialog, sheet: &str) -> String {
 }
 
 /// The range names the workbook lists, as `place.sheets` gave them.
-pub(crate) fn range_names(d: &Dialog) -> Vec<String> {
+fn range_names(d: &Dialog) -> Vec<String> {
     entries(d, "names").iter().filter_map(|n| n["name"].as_str().map(str::to_owned)).collect()
+}
+
+/// Is `range` one of the workbook's range names? Case doesn't matter, as when placing.
+pub(crate) fn is_range_name(d: &Dialog, range: &str) -> bool {
+    range_names(d).iter().any(|n| n.eq_ignore_ascii_case(range))
+}
+
+/// The `range` OK passes for the Cell Range field's `range`: none for an empty field, and none
+/// for the chosen sheet's used range as the dialog showed it, so the engine's own used range,
+/// which takes in the pictures past the cells, applies.
+pub(crate) fn range_param(d: &Dialog, range: &str) -> Value {
+    let sheet = d.fields.get("sheet").and_then(Value::as_str).unwrap_or_default();
+    if range.is_empty() || range.eq_ignore_ascii_case(&used_range(d, sheet)) { Value::Null } else { Value::String(range.to_owned()) }
 }
 
 /// Is `text` a cell or a cell range in A1 form (`A1:G15`, `B3`, `$A$1:$C$9`)? Case and `$` signs don't matter.

@@ -4,6 +4,8 @@ use designcraft_doc::{Document, Story, TABLE_ANCHOR, Table, TextSel};
 
 /// The refusal for a caret in a cell that holds a graphic (as `text.insert` gives it).
 pub(super) const GRAPHIC_CELL: &str = "a graphic cell holds no text; use Table › Convert Cell to Text Cell first";
+/// Why a spreadsheet or a file with tables placed into a table cell arrives as tabbed text.
+pub(super) const TABBED: &str = "tables were placed as tabbed text: a table cell can't hold a table";
 
 /// Does the text selection sit in a table cell that holds a graphic?
 pub(super) fn in_graphic_cell(d: &Document, t: &TextSel) -> bool {
@@ -83,7 +85,7 @@ pub(super) fn for_cell(story: &Story) -> (Story, Vec<String>) {
     }
     let mut warnings = Vec::new();
     if converted {
-        warnings.push("tables were placed as tabbed text: a table cell can't hold a table".to_string());
+        warnings.push(TABBED.to_string());
     }
     if dropped {
         warnings.push("notes and anchored objects were left out of the cell".to_string());

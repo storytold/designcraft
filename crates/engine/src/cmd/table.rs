@@ -27,6 +27,7 @@ mod structure;
 mod styles;
 mod target;
 
+pub(crate) use content::{cell_graphic, fit_in_cell};
 pub use registry::specs;
 pub(crate) use selection::{one_selected_cell_to_text, step_cell};
 pub(crate) use sizing::composed_row_heights;

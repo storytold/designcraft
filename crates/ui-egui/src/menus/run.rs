@@ -73,9 +73,6 @@ fn toggle_tabs_panel(app: &mut DesignApp) {
     }
 }
 
-/// Asks for a file to open for `purpose`, then runs the UI command `id` again with `p` and the
-/// chosen file under `key`.
-#[track_caller]
 /// Is the file at `path` a workbook: by its name (`.xlsx`, `.xls`, `.ods`), or, for a name that says nothing about its
 /// format, by its content, as the importer tells?
 fn is_spreadsheet_path(app: &DesignApp, path: &str) -> bool {
@@ -131,6 +128,9 @@ fn spreadsheet_import_options(app: &mut DesignApp, path: &str) -> Result<Value, 
     Ok(Value::Null)
 }
 
+/// Asks for a file to open for `purpose`, then runs the UI command `id` again with `p` and the
+/// chosen file under `key`.
+#[track_caller]
 fn rerun_with_path(app: &mut DesignApp, purpose: &str, id: &str, p: &Value, key: &'static str) -> Result<Value, String> {
     let (id, p) = (id.to_string(), p.clone());
     app.ask_open(purpose, Bound::Document, move |app, path| run_ui(app, &id, &with_path(&p, key, path)).unwrap_or(Ok(Value::Null)))

@@ -14,6 +14,7 @@ craft-rtf = { workspace = true }
 craft-xlsx = { workspace = true }
 craft-drawingml = { workspace = true }
 craft-ods = { workspace = true }
+craft-opc = { workspace = true }
 craft-xls = { workspace = true }
 craft-docx = { workspace = true }
 craft-wordmodel = { workspace = true }

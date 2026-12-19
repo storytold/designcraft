@@ -300,15 +300,28 @@ fn read_sheet(
         data.cols = part.columns.iter().map(|c| ColSpan { first: c.first, last: c.last, hidden: c.hidden, width: c.width }).collect();
         data.default_width = part.features.format.and_then(|f| f.default_col_width);
     }
+    data.warnings = sheet_warnings(package, cut, want_pictures, unusable, other_family);
+    Ok(data)
+}
+
+/// What a sheet read says: the package's warnings, and what the read left out. `cut`: the place
+/// caps stopped the read, so the sheet part's metadata (and with `pictures`, its drawing), which
+/// come with a finished read only, were not read.
+fn sheet_warnings(package: &craft_xlsx::Package, cut: bool, pictures: bool, unusable: usize, other_family: bool) -> Vec<String> {
     // A workbook without a styles part shows its cells in General form; nothing is lost.
-    data.warnings = package.warnings().iter().filter(|w| *w != "no styles part").cloned().collect();
+    let mut warnings: Vec<String> = package.warnings().iter().filter(|w| *w != "no styles part").cloned().collect();
+    if cut && pictures {
+        warnings.push("hidden columns, merges, column widths and floating pictures past the read limit were not read".into());
+    } else if cut {
+        warnings.push("hidden columns, merges and column widths past the read limit were not read".into());
+    }
     if unusable > 0 {
-        data.warnings.push(format!("{unusable} pictures were not placed: too large or in an unsupported format"));
+        warnings.push(format!("{unusable} pictures were not placed: too large or in an unsupported format"));
     }
     if other_family {
-        data.warnings.push("font families from the spreadsheet were not applied".into());
+        warnings.push("font families from the spreadsheet were not applied".into());
     }
-    Ok(data)
+    warnings
 }
 
 /// The pictures of the sheet's drawing, each on the cell of its top left corner. Returns how many
@@ -336,9 +349,17 @@ fn floating_pictures(
             data.loose_pictures += 1;
             continue;
         };
-        let Ok(Some(bytes)) = package.opc().read(&target) else {
-            data.loose_pictures += 1;
-            continue;
+        // Read no further than one picture may be: a larger one is counted, not inflated.
+        let bytes = match package.opc().read_optional_limited(&target, craft_xlsx::MAX_PICTURE as u64) {
+            Ok(Some(bytes)) => bytes,
+            Err(craft_opc::Error::PartTooLarge { .. } | craft_opc::Error::PackageTooLarge { .. }) => {
+                too_big += 1;
+                continue;
+            }
+            Ok(None) | Err(_) => {
+                data.loose_pictures += 1;
+                continue;
+            }
         };
         if !fits(total, bytes.len()) {
             too_big += 1;

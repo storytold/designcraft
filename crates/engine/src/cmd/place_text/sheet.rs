@@ -4,8 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use designcraft_doc::{Asset, AssetId, Document, Fitting, Graphic, ParaFormat, RowHeightMode, SheetAlign, SheetImport, SheetTable, Story, Table};
-use designcraft_geom::{Affine, Rect};
+use designcraft_doc::{Asset, AssetId, Document, ParaFormat, RowHeightMode, SheetAlign, SheetImport, SheetTable, Story, Table};
 use designcraft_textimport::{Imported, ImportedPicture};
 use serde_json::Value;
 
@@ -79,8 +78,8 @@ fn unknown_style<'a>(d: &Document, sheet: &'a SheetImport) -> Option<&'a str> {
 }
 
 /// Inside the place or update step: turns the import's colours into swatches and its pictures
-/// into assets, renaming their uses in `imp.story`, applies the table style, and curls quotes.
-/// Returns the warnings it adds.
+/// into assets, renaming their uses in `imp.story`, and applies the table style ([`quotes`] curls
+/// the quotes). Returns the warnings it adds.
 pub(crate) fn adopt(d: &mut Document, imp: &mut Imported, sheet: &SheetImport, missing: MissingStyle) -> Result<Vec<String>> {
     let mut warnings = Vec::new();
     if let Some(name) = unknown_style(d, sheet) {
@@ -124,16 +123,23 @@ pub(crate) fn adopt(d: &mut Document, imp: &mut Imported, sheet: &SheetImport, m
             warnings.push(format!("{unread} pictures were not placed: the image could not be read"));
         }
     }
-    if sheet.quotes {
-        let marks = crate::cmd::text::quote_marks(&d.styles.resolve_para(&ParaFormat::default()).1.language);
-        requote(&mut imp.story, marks);
-        for table in imp.story.tables.values_mut() {
-            for cell in &mut Arc::make_mut(table).cells {
-                requote(&mut cell.text, marks);
-            }
+    Ok(warnings)
+}
+
+/// With the options' quotes on, curls the straight quotes of `story` and its tables' cells in the
+/// document's default language. Every placed or updated import goes through it, a refreshed
+/// Formatted on First Import table too.
+pub(crate) fn quotes(d: &Document, story: &mut Story, sheet: &SheetImport) {
+    if !sheet.quotes {
+        return;
+    }
+    let marks = crate::cmd::text::quote_marks(&d.styles.resolve_para(&ParaFormat::default()).1.language);
+    requote(story, marks);
+    for table in story.tables.values_mut() {
+        for cell in &mut Arc::make_mut(table).cells {
+            requote(&mut cell.text, marks);
         }
     }
-    Ok(warnings)
 }
 
 /// Puts the picture `p` into its cell of `table` as an embedded graphic, fitted proportionally;
@@ -146,27 +152,8 @@ fn graphic_cell(d: &mut Document, table: &mut Table, p: &ImportedPicture) -> boo
     if !(nw.is_finite() && nh.is_finite() && nw > 0.0 && nh > 0.0) {
         return false;
     }
-    let Some(cell) = table.cell(p.row, p.col) else { return false };
-    let (rs, cs) = (cell.row_span.max(1) as usize, cell.col_span.max(1) as usize);
-    let ins = cell.insets;
-    let rows = p.row..p.row.saturating_add(rs).min(table.nrows());
-    let w: f64 = table.columns.get(p.col..p.col.saturating_add(cs).min(table.ncols())).map_or(0.0, |c| c.iter().map(|x| x.width).sum());
-    let bw = (w - ins[1] - ins[3]).max(1.0);
-    let want = bw * nh / nw + ins[0] + ins[2];
-    let tall: f64 = table.rows.get(rows.clone()).map_or(0.0, |r| r.iter().map(|x| x.height).sum());
-    if rs == 1
-        && tall < want
-        && let Some(row) = table.rows.get_mut(p.row).filter(|r| r.mode == RowHeightMode::AtLeast)
-    {
-        row.height = want;
-    }
-    let h: f64 = table.rows.get(rows).map_or(0.0, |r| r.iter().map(|x| x.height).sum());
-    let bh = (h - ins[0] - ins[2]).max(1.0);
-    let k = (bw / nw).min(bh / nh);
-    let xf = Affine::translate(((bw - nw * k) / 2.0, (bh - nh * k) / 2.0)) * Affine::scale(k);
-    if crate::cmd::file::validate_placement((nw, nh), Rect::new(0.0, 0.0, bw, bh), xf, "file.place").is_err() {
-        return false;
-    }
+    raise_row(table, p, nw, nh);
+    let Ok(xf) = crate::cmd::table::fit_in_cell(table, (p.row, p.col), (nw, nh), false, "file.place") else { return false };
     let mut asset = Asset {
         name: format!("Spreadsheet picture R{}C{}", p.row + 1, p.col + 1),
         mime: designcraft_render::image_mime(&p.bytes).to_string(),
@@ -178,32 +165,43 @@ fn graphic_cell(d: &mut Document, table: &mut Table, p: &ImportedPicture) -> boo
     let fresh = AssetId(d.alloc());
     let aid = d.add_asset(Asset { id: fresh, ..asset });
     let Some(cell) = table.cell_mut(p.row, p.col) else { return false };
-    cell.graphic = Some(Graphic {
-        layer_options: None,
-        asset: aid,
-        size: (nw, nh),
-        xf,
-        clip: None,
-        auto_fit: Fitting::FitProportionally,
-        fit_align: 4,
-        crop: [0.0; 4],
-        wrap: Default::default(),
-        fill: Default::default(),
-    });
+    cell.graphic = Some(crate::cmd::table::cell_graphic(aid, (nw, nh), xf, false));
     true
 }
 
-/// Straight quotes in `story` as `marks`, each story starting as if after a space; the runs keep
-/// their formatting.
+/// Raises the one row of `p`'s cell, when it grows with its content, so a picture of natural size
+/// `nw` by `nh` shows at the cell's width.
+fn raise_row(table: &mut Table, p: &ImportedPicture, nw: f64, nh: f64) {
+    let Some(cell) = table.cell(p.row, p.col) else { return };
+    if cell.row_span > 1 {
+        return;
+    }
+    let cs = cell.col_span.max(1) as usize;
+    let ins = cell.insets;
+    let w: f64 = table.columns.get(p.col..p.col.saturating_add(cs).min(table.ncols())).map_or(0.0, |c| c.iter().map(|x| x.width).sum());
+    let want = (w - ins[1] - ins[3]).max(1.0) * nh / nw + ins[0] + ins[2];
+    if let Some(row) = table.rows.get_mut(p.row).filter(|r| r.mode == RowHeightMode::AtLeast && r.height < want) {
+        row.height = want;
+    }
+}
+
+/// Straight quotes in `story` as `marks`, the story starting as if after a space. Curling swaps
+/// characters one for one, so each run keeps its characters and takes their new byte length.
 fn requote(story: &mut Story, marks: [char; 4]) {
     if !story.text.contains(['"', '\'']) {
         return;
     }
     let curled = crate::cmd::text::curl_quotes(&story.text, ' ', marks);
-    let changed: Vec<(usize, char, char)> =
-        story.text.char_indices().zip(curled.chars()).filter(|((_, a), b)| a != b).map(|((i, a), b)| (i, a, b)).collect();
-    // From the end, so the offsets before each change stay valid.
-    for (at, was, now) in changed.into_iter().rev() {
-        story.replace(at..at + was.len_utf8(), now.encode_utf8(&mut [0; 4]));
+    let (mut was, mut now) = (story.text.chars(), curled.chars());
+    for run in &mut story.chars {
+        let (mut left, mut len) = (run.len, 0);
+        while left > 0 {
+            let (Some(a), Some(b)) = (was.next(), now.next()) else { break };
+            left = left.saturating_sub(a.len_utf8());
+            len += b.len_utf8();
+        }
+        run.len = len;
     }
+    story.text = curled;
+    story.rev = story.rev.wrapping_add(1);
 }

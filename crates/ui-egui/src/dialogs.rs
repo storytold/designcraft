@@ -5191,7 +5191,7 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 Err(e)
             };
             let range = d.fields.get("range").and_then(Value::as_str).unwrap_or_default().trim().to_owned();
-            if !range.is_empty() && !import_forms::is_cell_range(&range) && !import_forms::range_names(&d).contains(&range) {
+            if !range.is_empty() && !import_forms::is_cell_range(&range) && !import_forms::is_range_name(&d, &range) {
                 return refuse(app, d, "Cell Range must be like A1:G15 or a range name".into());
             }
             let text = |k: &str| d.fields.get(k).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map_or(Value::Null, |s| json!(s));
@@ -5199,7 +5199,7 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             // Options the file's format can't give are not asked for: an .ods places every row and no pictures.
             let sheet = json!({
                 "sheet": text("sheet"),
-                "range": if range.is_empty() { Value::Null } else { json!(range) },
+                "range": import_forms::range_param(&d, &range),
                 "hidden": d.b("hidden") || !d.b("canHidden"),
                 "table": table,
                 "tableStyle": if table == "unformatted" { text("tableStyle") } else { Value::Null },

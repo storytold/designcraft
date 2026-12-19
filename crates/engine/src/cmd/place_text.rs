@@ -254,6 +254,9 @@ pub(crate) fn reimport(
         link.style_map.into_iter().filter(|(_, to)| d.styles.para(to).is_some() || d.styles.char_style(to).is_some()).collect();
     let map = map_styles(d, &mut imp, &map, conflict);
     add_styles(d, &imp, conflict);
+    if spreadsheet {
+        sheet::quotes(d, &mut imp.story, &options);
+    }
     let once = spreadsheet && options.table == designcraft_doc::SheetTable::FormattedOnce;
     // A story without a table to refresh is rebuilt.
     let refreshed = match d.story_mut(sid) {
@@ -572,6 +575,30 @@ fn add_flow_frame(
     Ok(fid)
 }
 
+/// `file.place`'s Spreadsheet Import Options for a file: the `sheet` param for a spreadsheet, the
+/// defaults for any other file. A caret or selection in a table cell (or a footnote) takes the
+/// text, and a cell can't hold a table, so a spreadsheet comes in as tabbed text whatever `table`
+/// says; the second value is the warning that says so when `table` asked for a table. Refuses a
+/// caret in a graphic cell, and options the document can't honour.
+fn sheet_options(s: &Session, p: &Value, spreadsheet: bool) -> Result<(designcraft_doc::SheetImport, Option<&'static str>)> {
+    let mut options = if spreadsheet { sheet::param(p, "file.place")? } else { designcraft_doc::SheetImport::default() };
+    let mut forced = None;
+    if let Some(t) = s.doc()?.selection.text.filter(|t| t.cell.is_some()) {
+        if cell::in_graphic_cell(&s.doc()?.doc, &t) {
+            return Err(bad("file.place", cell::GRAPHIC_CELL));
+        }
+        if spreadsheet && options.table != designcraft_doc::SheetTable::TabbedText {
+            forced = Some(cell::TABBED);
+        }
+        options.table = designcraft_doc::SheetTable::TabbedText;
+        options.table_style = None;
+    }
+    if spreadsheet {
+        sheet::check(&s.doc()?.doc, &options, "file.place")?;
+    }
+    Ok((options, forced))
+}
+
 pub(super) fn place_text(
     s: &mut Session,
     p: &Value,
@@ -580,21 +607,8 @@ pub(super) fn place_text(
     path: Option<String>,
     before: Option<designcraft_doc::Fingerprint>,
 ) -> Result<Value> {
-    let mut options = sheet::param(p, "file.place")?;
-    // A caret or selection in a table cell (or a footnote) takes the text; a cell can't hold a
-    // table, so a spreadsheet comes in as tabbed text whatever `table` says.
-    let in_cell = s.doc()?.selection.text.filter(|t| t.cell.is_some());
-    if let Some(t) = in_cell {
-        if cell::in_graphic_cell(&s.doc()?.doc, &t) {
-            return Err(bad("file.place", cell::GRAPHIC_CELL));
-        }
-        options.table = designcraft_doc::SheetTable::TabbedText;
-        options.table_style = None;
-    }
     let spreadsheet = designcraft_textimport::is_spreadsheet(name, bytes);
-    if spreadsheet {
-        sheet::check(&s.doc()?.doc, &options, "file.place")?;
-    }
+    let (options, forced) = sheet_options(s, p, spreadsheet)?;
     let mut imp = designcraft_textimport::import_with(name, bytes, &options).map_err(|e| bad("file.place", e.to_string()))?;
     let remove = p.get("removeStyles").and_then(Value::as_bool).unwrap_or(false);
     if remove {
@@ -625,6 +639,7 @@ pub(super) fn place_text(
     let page = p.get("page").and_then(Value::as_u64).map(|v| (v as usize).saturating_sub(1));
     let rect = super::rect_param(p, "rect");
     let mut warnings = imp.warnings.clone();
+    warnings.extend(forced.map(String::from));
     if too_large {
         warnings.push("not linked: the file is too large to keep linked".into());
     }
@@ -633,6 +648,7 @@ pub(super) fn place_text(
         add_styles(d, &imp, conflict);
         if spreadsheet {
             warnings.extend(sheet::adopt(d, &mut imp, &options, sheet::MissingStyle::Fail)?);
+            sheet::quotes(d, &mut imp.story, &options);
         }
         if !had_notes {
             adopt_note_style(d, &imp.story, imp.default_para.as_ref().map(|n| map.get(n).unwrap_or(n).as_str()));

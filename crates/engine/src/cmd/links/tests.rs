@@ -1284,21 +1284,21 @@ fn first_table(s: &Session, sid: StoryId) -> designcraft_doc::Table {
 
 /// Update Link follows the mode a spreadsheet was placed with. Formatted on First Import keeps
 /// the table's formatting (here a fill edited in the layout) and takes the file's new texts and
-/// row; Formatted rebuilds the table, so the edited fill goes.
+/// row; Formatted rebuilds the table, so the edited fill goes. Both curl the new text's quotes.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_link_update_follows_the_formatting_mode() {
     let dir = TempDir::new("sheet-modes");
     let a1 = |v: &str| format!(r#"<c r="A1" s="1" t="inlineStr"><is><t>{v}</t></is></c>"#);
     let first = workbook(&format!(r#"<row r="1">{}<c r="B1"><v>2</v></c></row>"#, a1("Tea")), &[]);
-    let second = workbook(&format!(r#"<row r="1">{}<c r="B1"><v>2</v></c></row><row r="2"><c r="A2"><v>3</v></c></row>"#, a1("Coffee")), &[]);
+    let second = workbook(&format!(r#"<row r="1">{}<c r="B1"><v>2</v></c></row><row r="2"><c r="A2"><v>3</v></c></row>"#, a1("\"Coffee\"")), &[]);
     for mode in ["formattedOnce", "formatted"] {
         let path = dir.0.join(format!("{mode}.xlsx"));
         std::fs::write(&path, &first).unwrap();
         set_age(&path, 60);
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
-        let sid = placed_sheet(&mut s, &path, json!({"table": mode}));
+        let sid = placed_sheet(&mut s, &path, json!({"table": mode, "quotes": true}));
         let before = first_table(&s, sid);
         s.execute("table.setCell", &json!({"story": sid.0, "table": before.id, "rows": [0, 0], "cols": [0, 0], "fill": "[Black]"})).unwrap();
         let edited = first_table(&s, sid).cell(0, 0).unwrap().fill.clone();
@@ -1309,12 +1309,13 @@ fn a_link_update_follows_the_formatting_mode() {
         assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 1, "{mode}");
         let after = first_table(&s, sid);
         let cell = after.cell(0, 0).unwrap();
-        assert_eq!(cell.text.text, "Coffee", "{mode}: the file's new value");
+        assert_eq!(cell.text.text.trim_matches(|c: char| !c.is_alphanumeric()), "Coffee", "{mode}: the file's new value");
+        assert!(!cell.text.text.contains('"'), "{mode}: the new value's quotes are curled: {:?}", cell.text.text);
         assert_eq!(after.nrows(), before.nrows() + 1, "{mode}: the file's new row");
         if mode == "formattedOnce" {
             assert_eq!(cell.fill, edited, "the fill edited in the layout stays");
         } else {
-            assert_ne!(cell.fill, edited, "a rebuild replaces the edited fill");
+            assert_eq!(cell.fill, before.cell(0, 0).unwrap().fill, "a rebuild brings back the file's fill");
         }
     }
 }

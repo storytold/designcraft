@@ -2956,6 +2956,7 @@ dependencies = [
  "craft-idml",
  "craft-markdown",
  "craft-ods",
+ "craft-opc",
  "craft-rtf",
  "craft-wordmodel",
  "craft-xls",

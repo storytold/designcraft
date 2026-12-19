@@ -58,13 +58,15 @@ fn cell_display(cell: &craft_ods::Cell, decimals: Option<u8>) -> (String, Kind) 
     (text, kind)
 }
 
-fn read(bytes: &[u8], only_sheet: usize) -> Result<craft_ods::Workbook, ImportError> {
+/// The workbook under the place caps: the cells of sheet `only_sheet` only, or of every sheet
+/// (`None`, the caps counting over all of them).
+fn read(bytes: &[u8], only_sheet: Option<usize>) -> Result<craft_ods::Workbook, ImportError> {
     let options = craft_ods::Options {
         max_cells: MAX_COLLECTED_CELLS,
         max_merges: MAX_MERGES,
         max_text: MAX_TEXT_BYTES,
         truncate_text: true,
-        only_sheet: Some(only_sheet),
+        only_sheet,
         ..craft_ods::Options::default()
     };
     craft_ods::read(bytes, &options).map_err(|e| match e {
@@ -76,7 +78,43 @@ fn read(bytes: &[u8], only_sheet: usize) -> Result<craft_ods::Workbook, ImportEr
 
 /// The sheet names, read without their cells.
 fn sheet_names(bytes: &[u8]) -> Result<Vec<String>, ImportError> {
-    Ok(read(bytes, usize::MAX)?.sheets.into_iter().map(|s| s.name).collect())
+    Ok(read(bytes, Some(usize::MAX))?.sheets.into_iter().map(|s| s.name).collect())
+}
+
+/// Every sheet with its cells, in one read; `None` when together they pass the place caps or
+/// their text is cut, so each sheet is read on its own instead.
+fn read_all(bytes: &[u8]) -> Result<Option<craft_ods::Workbook>, ImportError> {
+    match read(bytes, None) {
+        Ok(book) if !book.text_truncated => Ok(Some(book)),
+        Ok(_) | Err(ImportError::TooLarge(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The workbook read for placing the sheet `opts` names (the first when it names none), and that
+/// sheet's position: one read when every sheet fits the caps together, else the names, then the
+/// one sheet.
+fn read_chosen(bytes: &[u8], opts: &SheetImport) -> Result<(craft_ods::Workbook, usize), ImportError> {
+    if opts.sheet.is_none() {
+        return Ok((read(bytes, Some(0))?, 0));
+    }
+    let all = read_all(bytes)?;
+    let names = match &all {
+        Some(book) => book.sheets.iter().map(|s| s.name.clone()).collect(),
+        None => sheet_names(bytes)?,
+    };
+    let sheets: Vec<SheetRef> = names.iter().map(|n| SheetRef { name: n, worksheet: true }).collect();
+    let at = sheet::resolve(&SheetImport { range: None, ..opts.clone() }, &sheets, &[])?.0;
+    match all {
+        Some(book) => Ok((book, at)),
+        None => Ok((read(bytes, Some(at))?, at)),
+    }
+}
+
+/// The used range of a sheet as read, in A1 form.
+fn sheet_used_range(ws: &craft_ods::Sheet) -> Option<String> {
+    let cells = ws.cells.iter().filter(|(_, c)| !c.covered && cell_display(c, None).1 != Kind::Empty).map(|(at, _)| *at);
+    sheet::used_range(cells, &ws.merges).map(|r| r.a1())
 }
 
 #[cfg(test)]
@@ -86,15 +124,7 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
 
 /// File › Place of a spreadsheet: the worksheet and cells `opts` choose.
 pub(crate) fn import_with(bytes: &[u8], opts: &SheetImport) -> Result<Imported, ImportError> {
-    let at = match &opts.sheet {
-        None => 0,
-        Some(_) => {
-            let names = sheet_names(bytes)?;
-            let sheets: Vec<SheetRef> = names.iter().map(|n| SheetRef { name: n, worksheet: true }).collect();
-            sheet::resolve(&SheetImport { range: None, ..opts.clone() }, &sheets, &[])?.0
-        }
-    };
-    let workbook = read(bytes, at)?;
+    let (workbook, at) = read_chosen(bytes, opts)?;
     let ws = workbook.sheets.get(at).ok_or_else(|| ImportError::Corrupt("the workbook has no sheets".into()))?;
     let names = [SheetRef { name: &ws.name, worksheet: true }];
     let (_, window) = sheet::resolve(&SheetImport { sheet: None, ..opts.clone() }, &names, &[])?;
@@ -124,13 +154,13 @@ pub(crate) fn import_with(bytes: &[u8], opts: &SheetImport) -> Result<Imported, 
 /// The worksheets of a spreadsheet, for the Spreadsheet Import Options (`.ods` has no range names).
 pub(crate) fn sheets(bytes: &[u8]) -> Result<SheetsInfo, ImportError> {
     let mut out = SheetsInfo { format: "ods", ..SheetsInfo::default() };
+    if let Some(book) = read_all(bytes)? {
+        out.sheets = book.sheets.iter().map(|ws| SheetInfo { name: ws.name.clone(), hidden: false, used_range: sheet_used_range(ws) }).collect();
+        return Ok(out);
+    }
     for (i, name) in sheet_names(bytes)?.into_iter().enumerate() {
         // A sheet over the read caps shows no used range; placing it reports why.
-        let used_range = read(bytes, i).ok().and_then(|book| {
-            let ws = book.sheets.into_iter().nth(i)?;
-            let cells = ws.cells.iter().filter(|(_, c)| !c.covered && cell_display(c, None).1 != Kind::Empty).map(|(at, _)| *at);
-            sheet::used_range(cells, &ws.merges).map(|r| r.a1())
-        });
+        let used_range = read(bytes, Some(i)).ok().and_then(|book| sheet_used_range(book.sheets.get(i)?));
         out.sheets.push(SheetInfo { name, hidden: false, used_range });
     }
     Ok(out)
