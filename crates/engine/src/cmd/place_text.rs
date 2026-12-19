@@ -226,14 +226,17 @@ fn text_link(
 }
 
 /// Update Link of a linked text file: `bytes` (read from `path`) imported again into the story
-/// with the import options it was placed with, keeping its frames. Returns the import's warnings.
+/// with the import options it was placed with, keeping its frames. Returns the import's warnings,
+/// and whether the story kept its formatting: a spreadsheet placed Formatted on First Import has
+/// only its table's cell texts replaced. A file that no longer has the linked worksheet or range
+/// name fails with the import error before anything changes.
 pub(crate) fn reimport(
     d: &mut Document,
     sid: StoryId,
     path: &str,
     bytes: &[u8],
     before: Option<designcraft_doc::Fingerprint>,
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, bool)> {
     let link =
         d.story(sid).and_then(|s| s.file_link.clone()).ok_or_else(|| bad("links.update", format!("story {} isn't linked to a file", sid.0)))?;
     let name = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().to_string());
@@ -251,15 +254,27 @@ pub(crate) fn reimport(
         link.style_map.into_iter().filter(|(_, to)| d.styles.para(to).is_some() || d.styles.char_style(to).is_some()).collect();
     let map = map_styles(d, &mut imp, &map, conflict);
     add_styles(d, &imp, conflict);
-    if spreadsheet {
-        let more = sheet::adopt(d, &mut imp, &options, sheet::MissingStyle::Warn)?;
+    let once = spreadsheet && options.table == designcraft_doc::SheetTable::FormattedOnce;
+    // A story without a table to refresh is rebuilt.
+    let refreshed = match d.story_mut(sid) {
+        Some(story) if once => refresh::refresh(story, &imp.story),
+        _ => None,
+    };
+    let kept = refreshed.is_some();
+    if let Some(more) = refreshed {
         imp.warnings.extend(more);
+    } else {
+        if spreadsheet {
+            let more = sheet::adopt(d, &mut imp, &options, sheet::MissingStyle::Warn)?;
+            imp.warnings.extend(more);
+        }
+        let story = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
+        fill(story, &imp.story);
     }
     let story = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
-    fill(story, &imp.story);
     let sheet = spreadsheet.then_some(options);
     story.file_link = Some(TextFileLink { sheet, ..text_link(path, bytes, before, map, conflict, link.remove_styles, story) });
-    Ok(imp.warnings)
+    Ok((imp.warnings, kept))
 }
 
 /// Is the story overset in its frames, how much text do its full frames hold (bytes, frames), and
