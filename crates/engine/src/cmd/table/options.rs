@@ -32,11 +32,11 @@ fn enum_param<T: serde::de::DeserializeOwned>(p: &Value, key: &str, accepted: &s
 }
 
 /// A count parameter: a non-negative number, rounded down and clamped into `lo..=hi`.
-fn count_param(p: &Value, key: &str, lo: usize, hi: usize) -> Result<Option<usize>> {
+fn count_param(p: &Value, key: &str, lo: u64, hi: u64) -> Result<Option<usize>> {
     match p.get(key).filter(|v| !v.is_null()) {
         None => Ok(None),
         Some(v) => match v.as_f64() {
-            Some(n) if n.is_finite() && n >= 0.0 => Ok(Some((n.floor().min(hi as f64) as usize).max(lo))),
+            Some(n) if n.is_finite() && n >= 0.0 => Ok(Some(usize::try_from((n.floor().min(hi as f64) as u64).max(lo)).unwrap_or(usize::MAX))),
             _ => Err(bad(CMD, format!("`{key}` must be a whole number from {lo} to {hi}"))),
         },
     }
@@ -72,7 +72,7 @@ fn parse_caption(s: &Session, p: &Value) -> Result<Option<CaptionEdit>> {
     Ok(Some(CaptionEdit { paragraphs, position, style }))
 }
 
-pub(super) const MAX_CAPTION_PARAGRAPHS: usize = 20;
+pub(super) const MAX_CAPTION_PARAGRAPHS: u64 = 20;
 
 pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, CMD)?;
