@@ -199,8 +199,9 @@ fn justified(lay: &CellLayout, room: f64, limit: f64) -> Arc<ComposedStory> {
     Arc::new(t)
 }
 
-/// How Justify moves a paragraph decoration: its paragraphs' first line moves down by `top` and
-/// their last by `bottom`; `from` and `to` are those lines' baselines before the move.
+/// How a paragraph decoration follows its lines (Justify spreads them, an overset cut ends them):
+/// its paragraphs' first line moves down by `top` and their last by `bottom`; `from` and `to` are
+/// those lines' baselines before the move.
 struct Spread {
     top: f64,
     bottom: f64,
@@ -929,6 +930,9 @@ pub(crate) fn place_table(
             return false;
         }
         col = col_rect(cur);
+        // A row its start option moved aligns in the column it moved to, as a table kept whole
+        // does (no `if`: `place_table` is at its complexity limit).
+        (x_off, pinned_to_start) = Some(col).filter(|_| started == Some(r)).map_or((x_off, pinned_to_start), offset_in);
         reserve = column_reserve(notes, cur, col);
         y = col.y0;
         top = y;
@@ -1058,19 +1062,44 @@ fn clip_overset(lay: &CellLayout, clip_height: f64) -> Arc<ComposedStory> {
         frame.lines.truncate(keep);
         frame.objects.retain(|o| o.line < keep);
         frame.tables.retain(|table| table.line < keep);
-        // The rules, shading and borders of paragraphs that are all overset go with them, and
-        // the footnote separator (a frame-level decoration) goes when every note does.
+        // The rules, shading and borders of paragraphs that are all overset go with them, those
+        // of a paragraph the cut splits end at its last line kept, and the footnote separator (a
+        // frame-level decoration) goes when every note does.
         let had_notes = !frame.notes.is_empty();
         frame.notes.retain(|note| keep > 0 && note.rect.y1 <= clip_height + 0.01);
         let separator = !had_notes || !frame.notes.is_empty();
         let shown: std::collections::BTreeSet<usize> = frame.lines.iter().map(|l| l.para).collect();
         frame.decos.retain(|d| d.paras.as_ref().map_or(separator, |paras| paras.start < paras.end && shown.range(paras.clone()).next().is_some()));
+        trim_cut_decos(&mut frame.decos, &f.lines, keep);
         frame.range.end = frame.lines.last().map_or(frame.range.start, |l| l.range.end);
     }
     if let Some(at) = overset_at {
         t.overset_at = Some(at);
     }
     Arc::new(t)
+}
+
+/// The decorations of paragraphs that the cut before line `keep` (of `lines`, the lines before the
+/// cut) splits: a box (shading, a border) ends at the last line kept, its bottom moving up with
+/// it, and a rule below goes with the paragraph's overset end.
+fn trim_cut_decos(decos: &mut Vec<Deco>, lines: &[Line], keep: usize) {
+    decos.retain_mut(|d| {
+        let Some(paras) = &d.paras else { return true };
+        let on: Vec<(usize, &Line)> = lines.iter().enumerate().filter(|(_, l)| paras.contains(&l.para)).collect();
+        let (Some(&(_, first)), Some(&(last_k, last))) = (on.first(), on.last()) else { return true };
+        let Some(&(kept_k, kept)) = on.iter().rev().find(|(k, _)| *k < keep) else { return true };
+        if kept_k == last_k {
+            return true;
+        }
+        match d.role {
+            DecoRole::RuleAbove => true,
+            DecoRole::RuleBelow => false,
+            DecoRole::Box => {
+                Spread { top: 0.0, bottom: kept.baseline - last.baseline, from: first.baseline, to: last.baseline }.apply(d);
+                true
+            }
+        }
+    });
 }
 
 /// Build one fragment from its rows and push it (with its glyph-less line) to the current frame.
@@ -2430,6 +2459,30 @@ mod height_tests {
         for y1 in drawn {
             assert!(placed.origin.y + y1 <= placed.rect.y1 + 0.01, "nothing is drawn below the row");
         }
+    }
+
+    /// A row maximum that cuts a shaded paragraph ends its shading at the last line kept, inside
+    /// the cell, and its rule below goes with the overset end.
+    #[test]
+    fn a_maximum_that_cuts_a_paragraph_ends_its_shading_in_the_cell() {
+        let text = (1..=50).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\u{2028}");
+        let mut cell = text_cell(&text, 4.0);
+        let below = designcraft_doc::Rule { on: true, weight: 1.0, offset: 2.0, ..Default::default() };
+        cell.text.format_paras(0..cell.text.len(), |p| {
+            p.para.shading_on = Some(true);
+            p.para.rule_below = Some(below.clone());
+        });
+        let mut table = single_table(cell);
+        table.rows[0].max_height = 120.0;
+        let composed = compose_table(table, 1000.0);
+        let placed = composed.frames[0].tables[0].cell(0, 0).unwrap();
+        assert!(placed.overset);
+        let frame = &placed.text.frames[0];
+        let shading = frame.decos.iter().find(|d| d.role == DecoRole::Box).expect("the shading of the lines kept");
+        let last = frame.lines.last().unwrap();
+        assert!(shading.rect.y1 >= last.baseline, "it reaches the last line kept");
+        assert!(placed.origin.y + shading.rect.y1 <= placed.rect.y1 + 0.01, "and ends inside the cell");
+        assert!(frame.decos.iter().all(|d| d.role != DecoRole::RuleBelow), "the rule below is overset with the paragraph's end");
     }
 
     #[test]
