@@ -560,7 +560,10 @@ pub(crate) use toc::PendingToc;
 /// bounded Book stabilization; `all` also regenerates the document's other tables in each pass.
 /// `consent` carries `allowOutside` for chapters outside the book's folder.
 pub(super) fn active_toc(s: &mut Session, params: Option<&Value>, consent: &Value, all: bool) -> Result<Value> {
-    toc::active(s, params, consent, all)
+    let result = toc::active(s, params, consent, all);
+    // Stabilization may have rewritten other chapters.
+    forget_members(s);
+    result
 }
 
 /// After the active document was saved: records Book TOC freshness it confirmed, or why that
@@ -589,17 +592,17 @@ pub(crate) fn pending_toc_save(_: &Session) -> Option<String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-struct Numbering {
+pub(crate) struct Numbering {
     next: u32,
     chapter: u32,
 }
 #[cfg(not(target_arch = "wasm32"))]
 impl Numbering {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { next: 1, chapter: 0 }
     }
     /// Whether the chapter's pages had to be laid out again for their new numbers.
-    fn apply(&mut self, d: &mut designcraft_doc::Document) -> Result<bool> {
+    pub(crate) fn apply(&mut self, d: &mut designcraft_doc::Document) -> Result<bool> {
         start_at(d, self.next);
         // The new numbers can change which side a page is on. A chapter whose pages are already
         // where they belong keeps its spreads (and their ids), so a second update leaves it alone.
@@ -631,7 +634,9 @@ fn refresh_available(s: &Session) -> std::result::Result<(), String> {
 fn refresh_toc(s: &mut Session, p: &Value) -> Result<Value> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        toc::refresh(s, p)
+        let refreshed = toc::refresh(s, p);
+        forget_members(s);
+        refreshed
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -778,6 +783,10 @@ mod safety_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "book/manifest_tests.rs"]
 mod manifest_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "book/member_tests.rs"]
+mod member_tests;
 
 /// `book.exportPdf` options a merge of several chapters would silently lose.
 fn refuse_unmergeable(p: &Value) -> Result<()> {
@@ -1055,6 +1064,461 @@ fn save_as(_: &mut Session, _: &Value) -> Result<Value> {
     Err(EngineError::Other("books need a file system".into()))
 }
 
+/// A zero-based index parameter value; one too large for this platform reads as `usize::MAX`, which no book has.
+fn index_value(v: &Value) -> Option<usize> {
+    v.as_u64().map(|i| usize::try_from(i).unwrap_or(usize::MAX))
+}
+
+/// The documents a command acts on, from its `documents` parameter: every index in book order when it is absent,
+/// else the listed indices deduplicated and in book order.
+pub fn targets(b: &Book, p: &Value, cmd: &str) -> Result<Vec<usize>> {
+    let list = match p.get("documents") {
+        None | Some(Value::Null) => return Ok((0..b.documents.len()).collect()),
+        Some(Value::Array(list)) => list,
+        Some(other) => return Err(bad(cmd, format!("`documents` is an array of document indices, not {other}"))),
+    };
+    if list.is_empty() {
+        return Err(bad(cmd, "`documents` is empty; leave it out to use the whole book"));
+    }
+    let mut out = Vec::with_capacity(list.len());
+    for v in list {
+        let i = index_value(v).ok_or_else(|| bad(cmd, format!("`documents` holds {v}, not a document index")))?;
+        if i >= b.documents.len() {
+            return Err(bad(cmd, format!("no document {i}")));
+        }
+        out.push(i);
+    }
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+/// Where index `i` is after `book.move` takes the document at `from` to `to`.
+fn moved_index(i: usize, from: usize, to: usize) -> usize {
+    if i == from {
+        to
+    } else if from < i && i <= to {
+        i - 1
+    } else if to <= i && i < from {
+        i + 1
+    } else {
+        i
+    }
+}
+
+fn select(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "book.select";
+    let b = s.book.as_mut().ok_or_else(no_book)?;
+    let list = p.get("documents").and_then(Value::as_array).ok_or_else(|| bad(CMD, "`documents` required: an array of document indices"))?;
+    let mut picked = Vec::with_capacity(list.len());
+    for v in list {
+        let i = index_value(v).ok_or_else(|| bad(CMD, format!("`documents` holds {v}, not a document index")))?;
+        if i >= b.documents.len() {
+            return Err(bad(CMD, format!("no document {i}")));
+        }
+        picked.push(i);
+    }
+    picked.sort_unstable();
+    picked.dedup();
+    let mut selection = b.selection.clone();
+    match p.get("mode") {
+        None => selection = picked,
+        Some(Value::String(mode)) if mode == "replace" => selection = picked,
+        Some(Value::String(mode)) if mode == "add" => selection.extend(picked),
+        Some(Value::String(mode)) if mode == "toggle" => {
+            for i in picked {
+                match selection.binary_search(&i) {
+                    Ok(at) => {
+                        selection.remove(at);
+                    }
+                    Err(at) => selection.insert(at, i),
+                }
+            }
+        }
+        Some(other) => return Err(bad(CMD, format!("`mode` is replace, add or toggle, not {other}"))),
+    }
+    selection.sort_unstable();
+    selection.dedup();
+    b.selection = selection;
+    Ok(json!({"selection": b.selection}))
+}
+
+/// What `book.list` read from a member file, kept while the file's length and modified time stay the same.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq)]
+pub struct MemberInfo {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    pub pages: usize,
+    /// The document's own number for its first page (`Document::page_number(0)`).
+    pub first_number: u32,
+    pub first_name: String,
+    pub last_name: String,
+    pub chapter_number: u32,
+}
+
+/// A member of the open book: loaded, or why not.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq)]
+pub enum MemberStatus {
+    Available(MemberInfo),
+    /// There is no regular file at the resolved path.
+    Missing(String),
+    /// The stored path can't be resolved, or the automation roots refuse it.
+    Refused(String),
+    /// The file exists but does not load.
+    Unreadable(String),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl MemberStatus {
+    pub fn info(&self) -> Option<&MemberInfo> {
+        match self {
+            Self::Available(info) => Some(info),
+            _ => None,
+        }
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        match self {
+            Self::Available(_) => None,
+            Self::Missing(e) | Self::Refused(e) | Self::Unreadable(e) => Some(e),
+        }
+    }
+
+    fn word(&self) -> &'static str {
+        match self {
+            Self::Available(_) => "available",
+            Self::Missing(_) => "missing",
+            Self::Refused(_) => "refused",
+            Self::Unreadable(_) => "unreadable",
+        }
+    }
+}
+
+/// The member file at `path` (resolved), from `cache` while its length and modified time are unchanged, and its
+/// canonical path when it has one.
+#[cfg(not(target_arch = "wasm32"))]
+fn probe(cache: &mut HashMap<std::path::PathBuf, MemberInfo>, path: &str) -> (MemberStatus, Option<std::path::PathBuf>) {
+    if let Err(e) = crate::file_access::check_read(path) {
+        return (MemberStatus::Refused(format!("{path}: {e}")), None);
+    }
+    let meta = match crate::io::metadata(path) {
+        Ok(meta) if meta.is_file() => meta,
+        Ok(_) => return (MemberStatus::Missing(format!("{path} is not a file")), None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (MemberStatus::Missing(format!("{path}: {e}")), None),
+        Err(e) => return (MemberStatus::Unreadable(format!("{path}: {e}")), None),
+    };
+    let key = match crate::io::canonicalize(path) {
+        Ok(key) => key,
+        Err(e) => return (MemberStatus::Unreadable(format!("{path}: {e}")), None),
+    };
+    let (len, modified) = (meta.len(), meta.modified().ok());
+    if let Some(info) = cache.get(&key)
+        && modified.is_some()
+        && info.len == len
+        && info.modified == modified
+    {
+        return (MemberStatus::Available(info.clone()), Some(key));
+    }
+    match load(path) {
+        Ok(d) => {
+            let pages = d.page_count();
+            let info = MemberInfo {
+                len,
+                modified,
+                pages,
+                first_number: d.page_number(0),
+                first_name: d.page_name(0),
+                last_name: d.page_name(pages.saturating_sub(1)),
+                chapter_number: d.settings.chapter_number,
+            };
+            // A file system without modified times can't tell a changed file, so nothing is kept for it.
+            if modified.is_some() {
+                cache.insert(key.clone(), info.clone());
+            }
+            (MemberStatus::Available(info), Some(key))
+        }
+        Err(e) => {
+            cache.remove(&key);
+            (MemberStatus::Unreadable(e.to_string()), Some(key))
+        }
+    }
+}
+
+/// The open book's document at `index`, read through the session's member cache.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn member_status(s: &mut Session, index: usize) -> Result<MemberStatus> {
+    let b = s.book.as_ref().ok_or_else(no_book)?;
+    let stored = b.documents.get(index).ok_or_else(|| bad("book", format!("no document {index}")))?;
+    Ok(match chapter(b, stored) {
+        Ok(path) => probe(&mut s.book_members, &path).0,
+        Err(e) => MemberStatus::Refused(e.to_string()),
+    })
+}
+
+/// Drop what the member cache read: a chapter batch or a conversion just wrote member files.
+fn forget_members(s: &mut Session) {
+    #[cfg(not(target_arch = "wasm32"))]
+    s.book_members.clear();
+    #[cfg(target_arch = "wasm32")]
+    let _ = s;
+}
+
+/// A document's name as the Book panel shows it: the stored path's file name.
+#[cfg(not(target_arch = "wasm32"))]
+fn member_name(stored: &str) -> &str {
+    std::path::Path::new(stored).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(stored)
+}
+
+/// Refuse `command` while a document at one of `indices` is missing or can't be read, before any other chapter is
+/// read for the update; `before` ends the message ("updating numbering").
+#[cfg(not(target_arch = "wasm32"))]
+fn refuse_unavailable(s: &mut Session, command: &str, indices: &[usize], before: &str) -> Result<()> {
+    for &i in indices {
+        if member_status(s, i)?.info().is_none() {
+            let b = s.book.as_ref().ok_or_else(no_book)?;
+            let name = b.documents.get(i).map_or("", |stored| member_name(stored));
+            return Err(bad(command, format!("{name} is missing or can't be read; replace or remove it before {before}")));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn list(s: &mut Session) -> Result<Value> {
+    let b = s.book.as_ref().ok_or_else(no_book)?;
+    let mut probed = Vec::with_capacity(b.documents.len());
+    for stored in &b.documents {
+        probed.push(match chapter(b, stored) {
+            Ok(file) => {
+                let (status, key) = probe(&mut s.book_members, &file);
+                (file, status, key)
+            }
+            Err(e) => (stored.clone(), MemberStatus::Refused(e.to_string()), None),
+        });
+    }
+    // Open documents are looked up only when a member has a file to compare, so a book of unresolvable paths
+    // touches no file.
+    let mut open: Option<Vec<(std::path::PathBuf, bool)>> = None;
+    let (mut first, mut expected, mut blocked) = (1usize, Some(1usize), None);
+    let mut docs = Vec::with_capacity(probed.len());
+    for (i, (stored, (file, status, key))) in b.documents.iter().zip(&probed).enumerate() {
+        let (is_open, modified) = key.as_ref().map_or((false, false), |key| {
+            let open =
+                open.get_or_insert_with(|| s.docs.iter().filter_map(|d| Some((identity(d.path.as_deref()?).ok()?, d.is_dirty()))).collect());
+            open.iter().find(|(id, _)| id == key).map_or((false, false), |(_, dirty)| (true, *dirty))
+        });
+        let row = match status.info() {
+            Some(m) => {
+                let current = expected.and_then(|e| u32::try_from(e).ok()).is_some_and(|e| e == m.first_number);
+                let row = json!({
+                    "path": stored, "file": file, "status": status.word(), "pages": m.pages, "firstPage": first,
+                    "firstName": m.first_name, "lastName": m.last_name, "expectedFirstPage": expected,
+                    "numberingCurrent": current, "open": is_open, "modified": modified
+                });
+                first = first.saturating_add(m.pages);
+                expected = expected.map(|e| e.saturating_add(m.pages));
+                row
+            }
+            None => {
+                blocked = blocked.or(Some(i));
+                expected = None;
+                json!({
+                    "path": stored, "file": file, "status": status.word(), "error": status.error(), "pages": null,
+                    "firstPage": null, "firstName": null, "lastName": null, "expectedFirstPage": null,
+                    "numberingCurrent": false, "open": is_open, "modified": modified
+                })
+            }
+        };
+        docs.push(row);
+    }
+    let sync_options = serde_json::to_value(&b.sync_options).map_err(|e| EngineError::Other(e.to_string()))?;
+    let result = json!({
+        "path": b.path, "styleSource": b.style_source, "numberingNeedsUpdate": b.numbering_needs_update, "documents": docs,
+        "selection": b.selection, "syncOptions": sync_options, "blockedBy": blocked
+    });
+    let kept: HashSet<std::path::PathBuf> = probed.into_iter().filter_map(|(_, _, key)| key).collect();
+    s.book_members.retain(|key, _| kept.contains(key));
+    Ok(result)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn list(_: &mut Session) -> Result<Value> {
+    Err(EngineError::Other("books need a file system".into()))
+}
+
+/// The path `book.add` or `book.replace` stores for `path`, and whether it is a converted copy. A document is checked
+/// by loading it. An interchange file (IDML, or InDesign that is not a DesignCraft document) is refused without
+/// `convert_to`; with it, it is opened, saved as `convert_to` and closed through the file commands, so it imports as
+/// File › Open does. The source file is never written.
+#[cfg(not(target_arch = "wasm32"))]
+fn member_file(s: &mut Session, command: &str, path: &str, convert_to: Option<&str>, overwrite: bool) -> Result<(String, bool)> {
+    let bytes = crate::io::read_file(path).map_err(EngineError::Other)?;
+    let interchange =
+        craft_file_formats::detect(path, &bytes) == Some(craft_file_formats::Format::Idml) || super::interchange::is_indd(path, &bytes);
+    if !interchange {
+        from_loaded(path, &bytes, 0)?;
+        return Ok((path.to_string(), false));
+    }
+    drop(bytes);
+    let Some(convert_to) = convert_to else {
+        return Err(bad(command, format!("{path} is an interchange file; pass {{\"convertTo\": \"<new>.designcraft\"}} to add a converted copy")));
+    };
+    // An `.idml` name would be saved as IDML again.
+    let target = super::file::with_document_extension(convert_to);
+    let source = identity(path)?;
+    if s.docs.iter().any(|d| d.path.as_deref().is_some_and(|open| identity(open).is_ok_and(|open| open == source))) {
+        return Err(bad(command, format!("close {path} first")));
+    }
+    if crate::io::exists(&target) && !overwrite {
+        return Err(bad(command, format!("{target} exists")));
+    }
+    let opened = s.execute("file.open", &json!({"path": path}))?;
+    let saved = s.execute("file.saveAs", &json!({"path": target}));
+    // Closed whether or not the save worked, so a failed conversion leaves no document open.
+    let closed = match opened.get("index") {
+        Some(index) => s.execute("file.close", &json!({"index": index})),
+        None => Err(bad(command, format!("{path}: the opened document has no index to close"))),
+    };
+    let saved = saved?;
+    closed?;
+    let written = saved.get("path").and_then(Value::as_str).map_or(target, str::to_string);
+    forget_members(s);
+    Ok((written, true))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn add(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "book.add";
+    let paths: Vec<String> = match (str_param(p, "path"), p.get("paths")) {
+        (Some(path), None) => vec![path.to_string()],
+        (None, Some(Value::Array(list))) if !list.is_empty() => list
+            .iter()
+            .map(|v| v.as_str().map(str::to_string).ok_or_else(|| bad(CMD, format!("`paths` holds {v}, not a file path"))))
+            .collect::<Result<_>>()?,
+        (None, Some(_)) => return Err(bad(CMD, "`paths` is a non-empty array of file paths")),
+        (Some(_), Some(_)) => return Err(bad(CMD, "pass `path` or `paths`, not both")),
+        (None, None) => return Err(bad(CMD, "`path` or `paths` required")),
+    };
+    let convert_to = str_param(p, "convertTo");
+    if convert_to.is_some() && p.get("paths").is_some() {
+        return Err(bad(CMD, "`convertTo` takes a single `path`"));
+    }
+    let overwrite = p.get("overwrite").and_then(Value::as_bool) == Some(true);
+    s.book.as_ref().ok_or_else(no_book)?;
+    // Every file is checked (and an interchange file converted) before any is added.
+    let mut files = Vec::with_capacity(paths.len());
+    let mut converted = None;
+    for path in &paths {
+        let (file, was_converted) = member_file(s, CMD, path, convert_to, overwrite)?;
+        if was_converted {
+            converted = Some(file.clone());
+        }
+        files.push(file);
+    }
+    let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
+    let n = files.len();
+    let at = p.get("at").and_then(index_value).map_or(b.documents.len(), |i| i.min(b.documents.len()));
+    // Keep a valid existing source attached to its chapter when inserting before it.
+    let shift_source = b.style_source < b.documents.len() && at <= b.style_source;
+    // The documents from `at` on start at later page numbers now.
+    if at < b.documents.len() {
+        b.numbering_needs_update = true;
+    }
+    let tail = b.documents.split_off(at);
+    b.documents.extend(files);
+    b.documents.extend(tail);
+    if shift_source {
+        b.style_source += n;
+    }
+    for i in &mut b.selection {
+        if *i >= at {
+            *i += n;
+        }
+    }
+    b.on_disk = save_unless_changed(&b, &b.on_disk)?;
+    s.book = Some(b);
+    let mut result = json!({"added": n});
+    if let Some(file) = converted {
+        result["convertedTo"] = json!(file);
+    }
+    Ok(result)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn replace(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "book.replace";
+    let index = p.get("index").and_then(index_value).ok_or_else(|| bad(CMD, "`index` required"))?;
+    let path = str_param(p, "path").ok_or_else(|| bad(CMD, "`path` required"))?.to_string();
+    let b = s.book.as_ref().ok_or_else(no_book)?;
+    let stored = b.documents.get(index).ok_or_else(|| bad(CMD, format!("no document {index}")))?;
+    if let (Ok(old), Ok(new)) = (chapter(b, stored).and_then(|file| identity(&file)), identity(&path))
+        && old == new
+    {
+        return Ok(json!({"replaced": false}));
+    }
+    let overwrite = p.get("overwrite").and_then(Value::as_bool) == Some(true);
+    let (file, converted) = member_file(s, CMD, &path, str_param(p, "convertTo"), overwrite)?;
+    let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
+    let slot = b.documents.get_mut(index).ok_or_else(|| bad(CMD, format!("no document {index}")))?;
+    *slot = file.clone();
+    // The style source and the selection stay at `index`, so they name the new document.
+    b.numbering_needs_update = true;
+    b.on_disk = save_unless_changed(&b, &b.on_disk)?;
+    s.book = Some(b);
+    // A TOC confirmation made for the old document can no longer be published by saving.
+    s.pending_book_toc = None;
+    let mut result = json!({"replaced": true});
+    if converted {
+        result["convertedTo"] = json!(file);
+    }
+    Ok(result)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn remove(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "book.remove";
+    let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
+    let removed = if p.get("documents").is_some() {
+        targets(&b, p, CMD)?
+    } else {
+        let i = p.get("index").and_then(index_value).ok_or_else(|| bad(CMD, "`index` or `documents` required"))?;
+        if i >= b.documents.len() {
+            return Err(bad(CMD, format!("no document {i}")));
+        }
+        vec![i]
+    };
+    // `removed` is sorted: how many removed indices lie below `i`.
+    let below = |i: usize| removed.partition_point(|&r| r < i);
+    for &i in removed.iter().rev() {
+        b.documents.remove(i);
+    }
+    b.style_source -= below(b.style_source);
+    if b.style_source >= b.documents.len() {
+        b.style_source = 0;
+    }
+    b.selection = b.selection.iter().filter(|&&i| removed.binary_search(&i).is_err()).map(|&i| i - below(i)).collect();
+    b.on_disk = save_unless_changed(&b, &b.on_disk)?;
+    s.book = Some(b);
+    Ok(json!({"removed": removed.len()}))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn add(_: &mut Session, _: &Value) -> Result<Value> {
+    Err(EngineError::Other("books need a file system".into()))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn replace(_: &mut Session, _: &Value) -> Result<Value> {
+    Err(EngineError::Other("books need a file system".into()))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn remove(_: &mut Session, _: &Value) -> Result<Value> {
+    Err(EngineError::Other("books need a file system".into()))
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "book.new", "New Book", ["File", "New"], None, "{path} — an empty book file (.dcbook)", always, |s, p| {
@@ -1062,6 +1526,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let mut b = Book { path, ..Default::default() };
             b.on_disk = save(&b)?;
             s.book = Some(b);
+            forget_members(s);
             ok()
         }),
         cmd!(noundo "book.open", "Open Book", [], None, "{path} → {documents}", always, |s, p| {
@@ -1075,6 +1540,7 @@ pub fn specs() -> Vec<CommandSpec> {
             b.on_disk = bytes;
             let n = b.documents.len();
             s.book = Some(b);
+            forget_members(s);
             Ok(json!({"documents": n}))
         }),
         cmd!(noundo "book.openDocument", "Open Book Document", [], None,
@@ -1088,6 +1554,7 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(noundo "book.close", "Close Book", [], None, "{}", has_book, |s, _| {
             s.book = None;
+            forget_members(s);
             // The TOC confirmation belonged to this book.
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -1095,21 +1562,12 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             ok()
         }),
-        cmd!(noundo "book.add", "Add Document", [], None, "{path, at?: index}", has_book, |s, p| {
-            let path = str_param(p, "path").ok_or_else(|| bad("book.add", "`path` required"))?.to_string();
-            load(&path)?;
-            let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
-            let at = p.get("at").and_then(Value::as_u64).map_or(b.documents.len(), |i| (i as usize).min(b.documents.len()));
-            // Keep a valid existing source attached to its chapter when inserting before it.
-            let shift_source = b.style_source < b.documents.len() && at <= b.style_source;
-            b.documents.insert(at, path);
-            if shift_source {
-                b.style_source += 1;
-            }
-            b.on_disk = save_unless_changed(&b, &b.on_disk)?;
-            s.book = Some(b);
-            ok()
-        }),
+        cmd!(noundo "book.add", "Add Document", [], None,
+        "{path, at?: index, convertTo?: path, overwrite?: bool} or {paths: [path], at?: index} — insert the documents at `at` (default the end), in order; every file is checked before any is added. An interchange file (IDML, InDesign) needs convertTo with a single path: it is opened, saved there as a DesignCraft document (an existing file only with overwrite) and closed, and the copy is added; the source is never written → {added, convertedTo?}", has_book, add),
+        cmd!(noundo "book.replace", "Replace Document", [], None,
+        "{index, path, convertTo?: path, overwrite?: bool} — the document at this zero-based index is replaced by `path` at the same position (and stays the style source if it was), checked and converted as book.add does; the same file changes nothing → {replaced, convertedTo?}", has_book, replace),
+        cmd!(query "book.select", "Select Book Documents", [], None,
+        "{documents: [index], mode?: \"replace\"|\"add\"|\"toggle\"} — the Book panel's selection, kept only in this session (default replace; replace with [] clears) → {selection}", has_book, select),
         cmd!(noundo "book.move", "Move Book Document", [], None,
         "{from, to} — zero-based indices; to is the final index after removal (0..document count). Saves only the manifest; then Update Numbering and TOC", has_book, |s, p| {
             let index = |key| p.get(key).and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok())
@@ -1127,10 +1585,11 @@ pub fn specs() -> Vec<CommandSpec> {
             let before = current_manifest(&b, "book.move")?;
             let document = b.documents.remove(from);
             b.documents.insert(to, document);
-            b.style_source = if b.style_source == from { to }
-                else if from < b.style_source && b.style_source <= to { b.style_source.saturating_sub(1) }
-                else if to <= b.style_source && b.style_source < from { b.style_source.saturating_add(1) }
-                else { b.style_source };
+            b.style_source = moved_index(b.style_source, from, to);
+            for i in &mut b.selection {
+                *i = moved_index(*i, from, to);
+            }
+            b.selection.sort_unstable();
             b.numbering_needs_update = true;
             // Commit the cloned manifest atomically before publishing any changed session state.
             b.on_disk = save_unless_changed(&b, &before)?;
@@ -1142,23 +1601,8 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({"moved": true, "numberingNeedsUpdate": true}))
         }),
-        cmd!(noundo "book.remove", "Remove Document", [], None, "{index}", has_book, |s, p| {
-            let i = p.get("index").and_then(Value::as_u64).ok_or_else(|| bad("book.remove", "`index` required"))? as usize;
-            let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
-            if i >= b.documents.len() {
-                return Err(bad("book.remove", format!("no document {i}")));
-            }
-            b.documents.remove(i);
-            if i < b.style_source {
-                b.style_source -= 1;
-            }
-            if b.style_source >= b.documents.len() {
-                b.style_source = 0;
-            }
-            b.on_disk = save_unless_changed(&b, &b.on_disk)?;
-            s.book = Some(b);
-            ok()
-        }),
+        cmd!(noundo "book.remove", "Remove Document", [], None,
+        "{index} or {documents: [index]} — remove the documents at these zero-based indices; the style source stays with its document, or moves to the next one when it is removed → {removed}", has_book, remove),
         cmd!(noundo "book.styleSource", "Style Source", [], None, "{index}", has_book, |s, p| {
             let i = p.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
             let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
@@ -1203,23 +1647,20 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(options)
         }),
-        cmd!(query "book.list", "Book", [], None, "{} → {path, styleSource, numberingNeedsUpdate, documents: [{path (as the book stores it), file (resolved against the book's folder; the stored path when it can't be resolved), pages, firstPage}]}", has_book, |s, _| {
-            let b = s.book.as_ref().ok_or_else(no_book)?;
-            let mut first = 1usize;
-            let mut docs = Vec::new();
-            for p in &b.documents {
-                let file = chapter(b, p);
-                let pages = file.as_ref().map_err(|e| EngineError::Other(e.to_string())).and_then(|p| load(p)).map(|d| d.page_count()).unwrap_or(0);
-                let file = file.unwrap_or_else(|_| p.clone());
-                docs.push(json!({"path": p, "file": file, "pages": pages, "firstPage": first}));
-                first = first.saturating_add(pages);
-            }
-            Ok(json!({"path": b.path, "styleSource": b.style_source, "numberingNeedsUpdate": b.numbering_needs_update, "documents": docs}))
-        }),
+        cmd!(query "book.list", "Book", [], None,
+        "{} → {path, styleSource, numberingNeedsUpdate, selection, syncOptions, blockedBy: the index of the first document that is not available, or null, documents: [{path (as the book stores it), file (resolved against the book's folder; the stored path when it can't be resolved), status: available|missing|refused|unreadable, error (when not available), pages, firstPage (counted through the available documents), firstName, lastName (the document's own page names), expectedFirstPage (continuous numbering; null from the first unavailable document on), numberingCurrent, open, modified (open with unsaved changes)}]}; a document is read again only when its file's length or modified time changed", has_book, |s, _| list(s)),
         cmd!(noundo "book.paginate", "Update Numbering", [], None, "{allowOutside?: bool} — each document starts numbering where the previous one ended, and takes its chapter number (automatic: one more than the previous document's; same as previous; or its own start), and the Book's numberingNeedsUpdate flag is cleared (files are saved; chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {pages, chapters, outsideFolder}", has_book, |s, p| {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let n = s.book.as_ref().ok_or_else(no_book)?.documents.len();
+                within_batch_limit(n, "book.paginate")?;
+                refuse_unavailable(s, "book.paginate", &(0..n).collect::<Vec<_>>(), "updating numbering")?;
+            }
             // Clearing the flag rewrites the manifest, which the final write checks against the bytes read before the chapters.
             let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
-            let (result, before) = paginate(s, p)?;
+            let paginated = paginate(s, p);
+            forget_members(s);
+            let (result, before) = paginated?;
             if b.numbering_needs_update {
                 b.numbering_needs_update = false;
                 b.on_disk = save_unless_changed(&b, &before).map_err(|e| {
@@ -1230,7 +1671,16 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(result)
         }),
         cmd!(noundo "book.syncStyles", "Synchronize Book", [], None, "{allowOutside?: bool} — the kinds book.syncOptions turns on (paragraph styles, character styles, swatches) go from the style source into every document (by name) (chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {synced, categories, outsideFolder}", has_book, |s, p| {
-            sync_styles(s, p)
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let source = s.book.as_ref().ok_or_else(no_book)?.style_source;
+                if source < s.book.as_ref().map_or(0, |b| b.documents.len()) {
+                    refuse_unavailable(s, "book.syncStyles", &[source], "synchronizing")?;
+                }
+            }
+            let synced = sync_styles(s, p);
+            forget_members(s);
+            synced
         }),
         cmd!(query "book.outsideFolder", "Chapters Outside the Book's Folder", [], None, "{command?: \"book.paginate\"|\"book.syncStyles\"|\"book.refreshToc\"} — the chapters outside the book's own folder that update may rewrite, links resolved, to ask about first (default book.paginate, which rewrites only those whose numbering changes; book.refreshToc and an Entire Book toc.generate or toc.update may rewrite them all) → {chapters}", has_book, |s, p| {
             let b = s.book.as_ref().ok_or_else(no_book)?;
