@@ -515,6 +515,8 @@ pub(super) fn cell_style_duplicate(s: &mut Session, p: &Value) -> Result<Value> 
     s.edit(|d, _| {
         let mut copy = d.styles.cell.iter().find(|c| c.name == name).cloned().ok_or_else(|| bad(ID, format!("no cell style `{name}`")))?;
         copy.name = designcraft_doc::Styles::unique_name(|n| d.styles.cell.iter().any(|c| c.name == n), &base);
+        // A chord belongs to one style; the copy starts without one.
+        copy.shortcut = Default::default();
         let made = copy.name.clone();
         let mut after: Vec<_> = d.styles.cell.iter().map(|c| (c.name.clone(), c.based_on.clone())).collect();
         after.push((made.clone(), copy.based_on.clone()));
@@ -540,16 +542,18 @@ fn table_style_fields(ts: &mut designcraft_doc::TableStyle, p: &Value, strokes: 
             *f = v;
         }
     }
-    // Naming a cell style for a region takes the region off Same as Body; regions not named keep their flag. A
-    // `<region>SameAsBody` flag sent with it wins.
+    // Naming a cell style for a region takes the region off Same as Body, and taking the region out (`null`) takes its
+    // flag out too; regions not named keep their flag. A `<region>SameAsBody` flag sent with it wins.
     for (k, same, flag) in [
         ("header", "headerSameAsBody", &mut ts.header_same_as_body),
         ("footer", "footerSameAsBody", &mut ts.footer_same_as_body),
         ("leftColumn", "leftColumnSameAsBody", &mut ts.left_column_same_as_body),
         ("rightColumn", "rightColumnSameAsBody", &mut ts.right_column_same_as_body),
     ] {
-        if p.get(k).is_some_and(Value::is_string) {
-            *flag = Some(false);
+        match p.get(k) {
+            Some(Value::String(_)) => *flag = Some(false),
+            Some(Value::Null) if p.get(same).is_none() => *flag = None,
+            _ => {}
         }
         if let Some(b) = p.get(same).and_then(Value::as_bool) {
             *flag = Some(b);
@@ -675,25 +679,6 @@ fn alt_strokes_param(s: &Session, p: &Value, key: &str, cmd: &str) -> Result<Opt
     })))
 }
 
-/// The options of a table as a new table style takes them (`fromSelection`, and the New Table Style dialog's
-/// prefill): the four border edges, the row and column fills and strokes, and the space before and after.
-fn table_style_from(ts: &mut designcraft_doc::TableStyle, o: &designcraft_doc::TableOptions) {
-    ts.borders = std::array::from_fn(|i| stroke_attrs(o.border_for(i)));
-    // A table without a fill pattern gives the style a pattern of no rows, which applies as none.
-    let fills = |f: &Option<designcraft_doc::AltFills>| match f {
-        Some(f) => designcraft_doc::AltFillsAttrs::from_fills(f),
-        None => designcraft_doc::AltFillsAttrs { first: Some(0), ..Default::default() },
-    };
-    // A table without a stroke pattern has the default one, whose counts of zero draw nothing.
-    let strokes = |s: &Option<designcraft_doc::AltStrokes>| alt_strokes_attrs(&s.clone().unwrap_or_default());
-    ts.row_fills = fills(&o.alt_rows);
-    ts.column_fills = fills(&o.alt_cols);
-    ts.row_strokes = strokes(&o.row_strokes);
-    ts.column_strokes = strokes(&o.column_strokes);
-    ts.space_before = Some(o.space_before);
-    ts.space_after = Some(o.space_after);
-}
-
 pub(super) fn table_style_create(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.table.create";
     let base = str_param(p, "name").unwrap_or("Table Style 1").to_string();
@@ -702,7 +687,7 @@ pub(super) fn table_style_create(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("fromSelection").and_then(Value::as_bool).unwrap_or(false) {
         let g = target(s, p, ID)?;
         let t = s.doc()?.doc.story(g.story).and_then(|st| st.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
-        table_style_from(&mut ts, &t.options);
+        ts = designcraft_doc::TableStyle::from_table(&t.options);
     }
     let strokes = TableStyleStrokes::parse(s, p, ID)?;
     table_style_fields(&mut ts, p, strokes, ID)?;
@@ -805,6 +790,8 @@ pub(super) fn table_style_duplicate(s: &mut Session, p: &Value) -> Result<Value>
     s.edit(|d, _| {
         let mut copy = d.styles.table.iter().find(|t| t.name == name).cloned().ok_or_else(|| bad(ID, format!("no table style `{name}`")))?;
         copy.name = designcraft_doc::Styles::unique_name(|n| d.styles.table.iter().any(|t| t.name == n), &base);
+        // A chord belongs to one style; the copy starts without one.
+        copy.shortcut = Default::default();
         let made = copy.name.clone();
         let mut after: Vec<_> = d.styles.table.iter().map(|t| (t.name.clone(), t.based_on.clone())).collect();
         after.push((made.clone(), copy.based_on.clone()));

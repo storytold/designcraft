@@ -112,6 +112,10 @@ fn a_chord_belongs_to_one_style_across_all_kinds() {
     let err = s.execute("style.paragraph.edit", &json!({"name": "Body Text", "shortcut": "Cmd+Alt+2"})).unwrap_err().to_string();
     assert!(err.contains("Grid"), "{err}");
     assert_eq!(s.execute("style.list", &json!({})).unwrap()["shortcuts"], before);
+
+    // A copy of the table style doesn't take its chord.
+    s.execute("style.table.duplicate", &json!({"name": "Grid"})).unwrap();
+    assert_eq!(s.execute("style.list", &json!({})).unwrap()["shortcuts"], before);
 }
 
 #[test]
