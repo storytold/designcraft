@@ -2737,6 +2737,37 @@ mod framework_tests {
         assert!(st.text.contains("After"), "the text after the table stays: {:?}", st.text);
     }
 
+    /// Typing in a cell after a table nested in that cell adds the text to the cell and keeps the nested table: the
+    /// cell's fields hold its text around the nested table, never the nested table's anchor.
+    #[test]
+    fn typing_after_a_nested_table_keeps_it() {
+        let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+        app.ui.language = "en".to_owned();
+        app.run("file.new", json!({})).unwrap();
+        let r = app.run("frame.create", json!({"rect": [72, 72, 372, 672], "content": "text", "text": "Before\nAfter", "caret": false})).unwrap();
+        let sid = r["story"].as_u64().unwrap();
+        app.run("text.select", json!({"story": sid, "anchor": 7, "focus": 7})).unwrap();
+        let outer = app.run("table.insert", json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+        // The caret is in the new table's first cell, so this table nests there.
+        let inner = app.run("table.insert", json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+        app.run("app.storyEditor", json!({"story": sid})).unwrap();
+        let mut h = harness(app, vec2(560.0, 520.0));
+        // In tree order: the outer cell's text before the nested table, the nested cell, the outer cell's text after.
+        h.query_all_by(|n| {
+            n.role() == egui::accesskit::Role::MultilineTextInput && n.label().is_some_and(|label| label.starts_with("Row 1, Column 1"))
+        })
+        .last()
+        .expect("the outer cell has a field after the nested table")
+        .focus();
+        steps(&mut h, 2);
+        event(&mut h, Event::Text("x".into()));
+        steps(&mut h, 3);
+        let st = story(&h);
+        let cell = &st.find_table(outer).and_then(|t| t.cell(0, 0)).expect("the outer table stays").text;
+        assert!(cell.text.contains('x'), "the outer cell holds the typing: {:?}", cell.text);
+        assert!(st.find_table(inner).is_some() && cell.text.contains(designcraft_doc::TABLE_ANCHOR), "the nested table stays: {:?}", cell.text);
+    }
+
     /// Down Arrow on the last row of the text before a table moves the focus to the table's header row, and Down Arrow
     /// again to the field of its first cell.
     #[test]

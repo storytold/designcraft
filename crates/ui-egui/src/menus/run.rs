@@ -629,11 +629,18 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                 Some(t) => {
                     app.story_editor = if app.story_editor == Some(t) { None } else { Some(t) };
                     crate::story_editor::follow_target(app);
+                    let in_cell = app.session.active().and_then(|st| st.selection.text).filter(|s| s.story == t.story);
+                    if app.story_editor == Some(t)
+                        && let Some((cell, caret)) = in_cell.and_then(|s| Some((s.cell?, s.focus)))
+                    {
+                        crate::story_editor::reveal_cell(app, cell, caret);
+                    }
                     Ok(Value::Null)
                 }
                 None => Err("select a text frame or place the cursor in text".into()),
             }
         }
+        "app.storyEditorTable" => crate::story_editor::table_command(app, p),
         "app.findChange" => {
             app.session.reset_find_scope();
             app.ui.dialog = Some(crate::dialogs::Dialog::new("findChange", json!({})));
