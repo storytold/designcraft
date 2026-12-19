@@ -127,8 +127,8 @@ fn drop_command(drag: &LayersDrag, at: DropAt, doc: &Document, selected: &[ItemI
     }
 }
 
-/// Nesting limit for listing group members.
-const MAX_DEPTH: usize = 32;
+/// Nesting limit for listing group members (matches engine `MAX_GROUP_DEPTH`).
+const MAX_DEPTH: usize = 64;
 
 /// The panel: one framework `List` of layer rows and the object rows under them, with the footer bar and the layer menu.
 pub fn show(app: &mut DesignApp, ui: &mut Ui) {
@@ -279,9 +279,9 @@ mod framework {
         fn push_objects(&self, rows: &mut Vec<Line>, items: &[Arc<Item>], group: Option<ItemId>, depth: usize, locked_ancestor: bool) {
             for it in items.iter().rev() {
                 let key = LayerKey::Object(it.id);
-                let expandable = !it.children().is_empty() && it.states.is_empty() && depth <= MAX_DEPTH;
+                let expandable = !it.children().is_empty() && it.states.is_empty() && depth < MAX_DEPTH;
                 let locked_chain = locked_ancestor || it.locked;
-                let can_nest = it.is_group() && it.states.is_empty() && it.flex.is_none() && !locked_chain && depth <= MAX_DEPTH;
+                let can_nest = it.is_group() && it.states.is_empty() && it.flex.is_none() && !locked_chain && depth < MAX_DEPTH;
                 let open = expandable && self.memory.is_open(&key, self.active);
                 rows.push(Line {
                     key,

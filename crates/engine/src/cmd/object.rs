@@ -2612,14 +2612,21 @@ fn plan_reparent(d: &Document, ids: &[ItemId], dest_group: Option<ItemId>) -> Re
                 return Err(bad(C, "group nesting limit reached"));
             }
             let dest_world = d.parent_xf(&dest_loc) * dest_item.xf;
-            if dest_world.determinant().abs() < 1e-12 {
+            let det = dest_world.determinant();
+            if !dest_world.as_coeffs().iter().all(|c| c.is_finite()) || !det.is_finite() || det.abs() < 1e-12 {
                 return Err(bad(C, "destination group transform is singular"));
             }
-            (dest_loc.path, Some(dest_item.layer), dest_world.inverse())
+            let dest_inv = dest_world.inverse();
+            if !dest_inv.as_coeffs().iter().all(|c| c.is_finite()) {
+                return Err(bad(C, "destination group transform is singular"));
+            }
+            (dest_loc.path, Some(dest_item.layer), dest_inv)
         }
     };
     let lca = src_parent.iter().zip(dest_path.iter()).take_while(|(a, b)| a == b).count();
-    for depth in (lca + 1)..=src_parent.len() {
+    // Include `lca` itself when shared: reparenting under a shared Flex container or pasted-into
+    // frame alters its direct children or child bounds (and triggers Flex reflow).
+    for depth in lca.max(1)..=src_parent.len() {
         let group = d.item_at(&ItemLoc { spread: loc.spread, path: src_parent[..depth].to_vec() }).ok_or_else(|| bad(C, "no source group"))?;
         if !is_ordinary_group(group) {
             return Err(bad(C, "only members of ordinary groups can be extracted"));
@@ -2634,7 +2641,11 @@ fn plan_reparent(d: &Document, ids: &[ItemId], dest_group: Option<ItemId>) -> Re
     for &id in ids {
         path_editable(d, id, C)?;
     }
-    Ok(Some(ReparentPlan { spread: loc.spread, dest_layer, xf_delta: dest_inv * d.parent_xf(&loc) }))
+    let xf_delta = dest_inv * d.parent_xf(&loc);
+    if !xf_delta.as_coeffs().iter().all(|c| c.is_finite()) {
+        return Err(bad(C, "group transform is not finite"));
+    }
+    Ok(Some(ReparentPlan { spread: loc.spread, dest_layer, xf_delta }))
 }
 
 /// Whether `object.reorder` would allow reparenting `ids` to the spread (`None`) or into
@@ -2659,9 +2670,7 @@ fn reparent_to(d: &mut Document, ids: &[ItemId], dest_group: Option<ItemId>) -> 
         let mut item = d.take_item(id)?;
         let it = Arc::make_mut(&mut item);
         it.xf = plan.xf_delta * it.xf;
-        if let Some(dl) = plan.dest_layer
-            && it.layer != dl
-        {
+        if let Some(dl) = plan.dest_layer {
             set_layer_deep(it, dl, 0);
         }
         match dest_group {
@@ -7710,6 +7719,62 @@ mod reorder_tests {
         let before = s.doc().unwrap().doc.clone();
         assert!(s.execute("object.reorder", &json!({"ids": [solo], "group": other})).is_err());
         assert_eq!(*s.doc().unwrap().doc, *before, "a locked destination group refuses incoming objects");
+
+        // Shared Flex ancestor: moving a direct child into a sibling group inside the same Flex
+        // container, or between two groups inside the same Flex container, is rejected atomically.
+        let (f_g1a, f_g1b, f_g2a, f_g2b, f_solo) = (frame(&mut s), frame(&mut s), frame(&mut s), frame(&mut s), frame(&mut s));
+        let f_g1 = s.execute("object.group", &json!({"ids": [f_g1a, f_g1b]})).unwrap()["id"].as_u64().unwrap();
+        let f_g2 = s.execute("object.group", &json!({"ids": [f_g2a, f_g2b]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("flex.add", &json!({"ids": [f_solo, f_g1, f_g2]})).unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        for bad in [json!({"ids": [f_solo], "group": f_g1}), json!({"ids": [f_g1a], "group": f_g2})] {
+            assert!(s.execute("object.reorder", &bad).is_err(), "{bad}");
+            assert_eq!(*s.doc().unwrap().doc, *before, "{bad}");
+        }
+
+        // Non-finite destination group transforms (NaN / Inf) are rejected atomically.
+        let (n1, n2) = (frame(&mut s), frame(&mut s));
+        let bad_dst = s.execute("object.group", &json!({"ids": [n1, n2]})).unwrap()["id"].as_u64().unwrap();
+        for bad_xf in [
+            designcraft_geom::Affine::new([f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0]),
+            designcraft_geom::Affine::new([1.0, 0.0, 0.0, 1.0, f64::INFINITY, 0.0]),
+        ] {
+            s.edit(|d, _| {
+                d.item_mut(ItemId(bad_dst)).unwrap().xf = bad_xf;
+                ok()
+            })
+            .unwrap();
+            let before_solo_xf = s.doc().unwrap().doc.item(ItemId(solo)).unwrap().xf;
+            assert!(s.execute("object.reorder", &json!({"ids": [solo], "group": bad_dst})).is_err());
+            assert_eq!(s.doc().unwrap().doc.item(ItemId(solo)).unwrap().xf, before_solo_xf);
+            assert!(s.doc().unwrap().doc.item(ItemId(bad_dst)).unwrap().children().iter().all(|c| c.id.0 != solo));
+        }
+    }
+
+    #[test]
+    fn moving_mixed_layer_group_assigns_destination_layer_to_all_descendants() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let l1 = s.doc().unwrap().doc.layers[0].id.0;
+        let l2 = s.execute("layer.new", &json!({"name": "Art"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("layer.activate", &json!({"id": l1})).unwrap();
+        let on_l1 = frame(&mut s);
+        s.execute("layer.activate", &json!({"id": l2})).unwrap();
+        let on_l2 = frame(&mut s);
+        // `object.group` puts the group root on `l1` while `on_l2` retains `l2`.
+        let mixed = s.execute("object.group", &json!({"ids": [on_l1, on_l2]})).unwrap()["id"].as_u64().unwrap();
+        assert_eq!(s.doc().unwrap().doc.item(ItemId(mixed)).unwrap().layer.0, l1);
+        assert_eq!(s.doc().unwrap().doc.item(ItemId(on_l2)).unwrap().layer.0, l2);
+
+        s.execute("layer.activate", &json!({"id": l1})).unwrap();
+        let (d1, d2) = (frame(&mut s), frame(&mut s));
+        let dst = s.execute("object.group", &json!({"ids": [d1, d2]})).unwrap()["id"].as_u64().unwrap();
+
+        s.execute("object.reorder", &json!({"ids": [mixed], "group": dst})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.item(ItemId(mixed)).unwrap().layer.0, l1);
+        assert_eq!(d.item(ItemId(on_l1)).unwrap().layer.0, l1);
+        assert_eq!(d.item(ItemId(on_l2)).unwrap().layer.0, l1, "mixed-layer child adopts destination group's layer");
     }
 
     #[test]
