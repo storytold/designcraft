@@ -2269,12 +2269,7 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
     let whole = out.frames.get(cursor.fi).and_then(|f| f.tables.last()).is_some_and(|t| t.first && t.last);
     let first_at = first_fragment_at(out, anchor, start_at.0);
     let first_row_replay = replayed.filter(|&h| force_to.get(h).copied().flatten().is_some_and(ForceTo::first_row));
-    if dest != start_at
-        && props.keep_all_lines
-        && head < paragraph
-        && budget
-        && first_row_replay.is_none()
-        && !state.is_some_and(ForceTo::first_row)
+    if dest != start_at && props.keep_all_lines && head < paragraph && budget && first_row_replay.is_none() && !state.is_some_and(ForceTo::first_row)
     {
         // A head that started in an earlier column and only ends where the table was is not moved
         // whole (that would leave the columns it started in empty): as in the text keep options,

@@ -451,7 +451,7 @@ impl<'r> Importer<'r> {
         }
         for sid in on_path {
             let Some(st) = self.stories.get_mut(&sid) else { continue };
-            let n = tables_to_text(st);
+            let n = st.tables_to_text();
             if n > 0 {
                 let name = self.story_ids.iter().find(|(_, v)| **v == sid).map_or("?", |(k, _)| k.as_str());
                 self.warnings.push(format!("IDML: story {name} is text on a path; {n} table(s) converted to text"));
@@ -626,18 +626,3 @@ impl StoryBuilder {
 
 /// Deepest table-in-cell or note nesting the drop cap pass walks into.
 pub(super) const MAX_STORY_NESTING: usize = 32;
-
-/// Replaces each table in `st` with its text, cells separated by tabs and rows by returns, as
-/// Convert Table to Text does; the text takes the format at the table's anchor. Returns how many
-/// tables it replaced.
-fn tables_to_text(st: &mut Story) -> usize {
-    let (mut from, mut n) = (0, 0);
-    while let Some(i) = st.text.get(from..).and_then(|rest| rest.find(designcraft_doc::TABLE_ANCHOR)) {
-        let a = from + i;
-        let text = st.para_table(st.para_at(a)).map(|t| t.text_with("\t", "\n")).unwrap_or_default();
-        st.replace(a..a + designcraft_doc::TABLE_ANCHOR.len_utf8(), &text);
-        from = a + text.len();
-        n += 1;
-    }
-    n
-}

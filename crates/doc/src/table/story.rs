@@ -80,6 +80,21 @@ impl Story {
         self.text[r.clone()].find(TABLE_ANCHOR).map(|k| r.start + k)
     }
 
+    /// Replaces each table with its text, cells separated by tabs and rows by returns, as Convert
+    /// Table to Text does; the text takes the format at the table's anchor. Returns how many
+    /// tables it replaced.
+    pub fn tables_to_text(&mut self) -> usize {
+        let (mut from, mut n) = (0, 0);
+        while let Some(i) = self.text.get(from..).and_then(|rest| rest.find(TABLE_ANCHOR)) {
+            let a = from + i;
+            let text = self.para_table(self.para_at(a)).map(|t| t.text_with("\t", "\n")).unwrap_or_default();
+            self.replace(a..a + TABLE_ANCHOR.len_utf8(), &text);
+            from = a + text.len();
+            n += 1;
+        }
+        n
+    }
+
     /// The table anchored at or right before byte `pos` (a caret next to the anchor).
     pub fn table_at(&self, pos: usize) -> Option<u64> {
         let pi = self.para_at(pos);
