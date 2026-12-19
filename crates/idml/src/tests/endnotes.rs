@@ -509,13 +509,20 @@ const FRAME_CSR: &str = r#"<CharacterStyleRange AppliedCharacterStyle="Character
 /// An inline text frame `a1` showing story `s9`.
 const INLINE_FRAME: &str = r#"<TextFrame Self="a1" ParentStory="s9" PreviousTextFrame="n" NextTextFrame="n" ItemTransform="1 0 0 1 0 0"><Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray><PathPointType Anchor="0 0"/><PathPointType Anchor="0 20"/><PathPointType Anchor="60 20"/><PathPointType Anchor="60 0"/></PathPointArray></GeometryPathType></PathGeometry></Properties><AnchoredObjectSetting AnchoredPosition="InlinePosition"/></TextFrame>"#;
 
-/// A package with endnote `n1` ("Kept.", range `r1`), the endnote texts `more`, story `s9` for [`INLINE_FRAME`], and
-/// `links` in `designmap.xml`, imported; it must import.
+/// A package with endnote `n1` (text "Kept.", range `r1`), the endnote texts `more`, story `s9` for [`INLINE_FRAME`],
+/// and `links` in `designmap.xml`, imported; it must import, and keep "Kept.".
 fn with_frame_story(more: &[&str], links: &str) -> crate::Imported {
+    let r = with_ranges(&range("r1", "n1", "Kept."), more, "", links);
+    assert_eq!(body(&r.document).endnotes[0].text.text, "Kept.");
+    r
+}
+
+/// [`with_frame_story`] with range `first` for `n1`, and `body_text` before the reference in the body story.
+fn with_ranges(first: &str, more: &[&str], body_text: &str, links: &str) -> crate::Imported {
     let inner = r#"<?xml version="1.0" encoding="UTF-8"?><idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="16.0"><Story Self="s9"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle"><CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Inner.</Content></CharacterStyleRange></ParagraphStyleRange></Story></idPkg:Story>"#;
-    let ranges: Vec<String> = std::iter::once(range("r1", "n1", "Kept.")).chain(more.iter().map(|m| m.to_string())).collect();
-    let ranges: Vec<&str> = ranges.iter().map(String::as_str).collect();
-    let mut files = package_files(&[r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#], &ranges, links, |name, s| match name {
+    let ranges: Vec<&str> = std::iter::once(first).chain(more.iter().copied()).collect();
+    let refs = format!(r#"{body_text}<Endnote Self="n1" EndnoteTextRange="r1"/>"#);
+    let mut files = package_files(&[&refs], &ranges, links, |name, s| match name {
         "designmap.xml" => s.replace(
             r#"<idPkg:Story src="Stories/Story_e1.xml"/>"#,
             r#"<idPkg:Story src="Stories/Story_e1.xml"/><idPkg:Story src="Stories/Story_s9.xml"/>"#,
@@ -526,7 +533,6 @@ fn with_frame_story(more: &[&str], links: &str) -> crate::Imported {
     let bytes = zip_files(&files.iter().map(|(n, t)| (*n, t.as_str())).collect::<Vec<_>>());
     let r = crate::import_idml_report(&bytes, &|_| None).expect("the import reports what it dropped, not fail");
     r.document.check().unwrap();
-    assert_eq!(body(&r.document).endnotes[0].text.text, "Kept.");
     r
 }
 
@@ -560,8 +566,9 @@ fn a_hyperlink_from_a_frame_in_dropped_endnote_text_is_dropped() {
     assert!(r.warnings.iter().any(|w| w.contains("Box link") && w.contains("endnote text that was left out")), "{:?}", r.warnings);
 }
 
-/// A range name used twice: the first range read stays, the later one is dropped with what it holds (its inline frame
-/// too) and reported.
+/// A range name used twice: the first range read stays, with all it holds, and the later one is dropped unread and
+/// reported. Its inline frame doesn't get in; nor do the names it shares with the first: a cross-reference's (the
+/// first's still points at its destination) or a frame's (a link from the first's frame is kept).
 #[test]
 fn a_repeated_endnote_range_name_keeps_the_first() {
     let again = format!(
@@ -569,6 +576,25 @@ fn a_repeated_endnote_range_name_keeps_the_first() {
     );
     let r = with_frame_story(&[&again], "");
     assert!(r.warnings.iter().any(|w| w.contains("r1") && w.contains("more than once")), "{:?}", r.warnings);
+
+    // The same cross-reference name in both.
+    let xref = |text: &str| {
+        format!(
+            r#"<EndnoteRange Self="r1" SourceEndnote="n1">{FRAME_CSR}<Content><?ACE 4?>	See </Content></CharacterStyleRange><CrossReferenceSource Self="x1" AppliedFormat="n">{FRAME_CSR}<Content>{text}</Content></CharacterStyleRange></CrossReferenceSource></EndnoteRange>"#
+        )
+    };
+    let link = r#"<Hyperlink Self="h1" Name="To here" Source="x1" Visible="true" DestinationUniqueKey="1"><Properties><Destination type="object">htd1</Destination></Properties></Hyperlink>"#;
+    let r = with_ranges(&xref("above"), &[&xref("again")], r#"<HyperlinkTextDestination Self="htd1" Name="Here"/>"#, link);
+    let st = body(&r.document);
+    assert_eq!(st.endnotes[0].text.xrefs.first().map(|x| x.target), Some(st.anchors[0].id), "the first's cross-reference points at the anchor");
+
+    // The same frame name in both, with a link from it.
+    let boxed = format!(
+        r#"<EndnoteRange Self="r1" SourceEndnote="n1">{FRAME_CSR}<Content><?ACE 4?>	Boxed </Content>{INLINE_FRAME}</CharacterStyleRange></EndnoteRange>"#
+    );
+    let link = r#"<HyperlinkURLDestination Self="u1" Name="Site" DestinationURL="https://example.com/" Hidden="false"/><HyperlinkPageItemSource Self="hs1" Name="box" SourcePageItem="a1" Hidden="false"/><Hyperlink Self="h1" Name="Box link" Source="hs1" Visible="true" DestinationUniqueKey="1"><Properties><Destination type="object">u1</Destination></Properties></Hyperlink>"#;
+    let r = with_ranges(&boxed, &[&boxed], "", link);
+    assert_eq!(r.document.hyperlinks.len(), 1, "the link from the first's frame: {:?}", r.warnings);
 }
 
 /// An index topic's See cross-reference doesn't go into the endnote story, even when that story comes first: the

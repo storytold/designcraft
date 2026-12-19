@@ -316,19 +316,19 @@ impl<'r> Importer<'r> {
     /// An endnote's text, read in the formatting of the ranges around its `EndnoteRange`.
     fn endnote_range_node(&mut self, container: &craft_idml::model::Container, pf: &ParaFormat, pchars: &CharAttrs, cf: &CharFormat) {
         let container_el = crate::xml::from_craft(container.to_el());
+        let me = container_el.get("Self").unwrap_or("").to_string();
+        // A second range of the same name: the first one read stays, and this one isn't read, so nothing in it (a
+        // cross-reference's or a frame's name) takes the place of the first one's.
+        if self.endnote_ranges.contains_key(&me) {
+            self.warnings.push(format!("endnote text {me} appears more than once, so the later one was dropped"));
+            return;
+        }
         let source = craft_idml::model::Story::from_el(&crate::xml::to_craft(&container_el));
         let read = self.xref_order.len();
         let mut note = self.story_from_model(StoryId(0), source, pf.clone(), pchars, cf);
         let sep = self.endnote_options.separator.clone();
         if !sep.is_empty() && note.text.starts_with(&sep) {
             note.delete(0..sep.len());
-        }
-        let me = container_el.get("Self").unwrap_or("").to_string();
-        // A second range of the same name: the first one read stays, and this one goes with what it holds.
-        if self.endnote_ranges.contains_key(&me) {
-            self.forget_items_in(&note);
-            self.warnings.push(format!("endnote text {me} appears more than once, so the later one was dropped"));
-            return;
         }
         // The endnote's own cross-references, read after those of any story inside it: they are named by the range
         // until its text is attached, so their destinations can still be joined.
