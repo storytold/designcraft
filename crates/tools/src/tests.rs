@@ -3692,18 +3692,19 @@ fn place_gun_text_click_drag_frame_and_keys() {
         t.pointer(&cx, &PointerEvent::new(PointerKind::Up, p.x, p.y).with_mods(mods))
     };
 
-    // Clicking a text frame or an unassigned enclosed frame targets it.
+    // Clicking a text frame, unassigned frame, or incompatible item passes its id so the engine
+    // places into eligible targets and rejects graphic/non-enclosing targets without consuming the queue.
     assert_eq!(click(&mut t, 100.0, 100.0, Mods::default()), vec![Action::Exec("place.drop".into(), serde_json::json!({"frame": tf.0}))]);
     assert_eq!(
         click(&mut t, 250.0, 100.0, Mods { shift: true, ..Mods::default() }),
         vec![Action::Exec("place.drop".into(), serde_json::json!({"frame": unassigned.0, "autoflow": true}))]
     );
-    // Clicking a graphic frame, a graphic line, or empty canvas places at the click point.
+    assert_eq!(click(&mut t, 400.0, 100.0, Mods::default()), vec![Action::Exec("place.drop".into(), serde_json::json!({"frame": graphic.0}))]);
+    assert_eq!(click(&mut t, 150.0, 220.0, Mods::default()), vec![Action::Exec("place.drop".into(), serde_json::json!({"frame": line.0}))]);
+    // Clicking genuinely empty canvas places at the click point.
     let spread = spread_json(SpreadRef::Doc(0));
-    for (x, y) in [(400.0, 100.0), (150.0, 220.0), (120.0, 320.0)] {
-        let out = click(&mut t, x, y, Mods::default());
-        assert_eq!(out, vec![Action::Exec("place.drop".into(), serde_json::json!({"spread": spread, "x": x, "y": y}))]);
-    }
+    let out = click(&mut t, 120.0, 320.0, Mods::default());
+    assert_eq!(out, vec![Action::Exec("place.drop".into(), serde_json::json!({"spread": spread, "x": 120.0, "y": 320.0}))]);
     let out = click(&mut t, 120.0, 320.0, Mods { shift: true, ..Mods::default() });
     assert_eq!(out, vec![Action::Exec("place.drop".into(), serde_json::json!({"spread": spread, "x": 120.0, "y": 320.0, "autoflow": true}))]);
 

@@ -144,15 +144,7 @@ impl Tool for PlaceGun {
                 let click = (ev.pos - a).hypot() < cx.tol(3.0);
                 if click {
                     let frame = match cx.loaded {
-                        Some(crate::LoadedCursor::Text) => cx.hit_text_frame(a).or_else(|| cx.hit(a)).and_then(|(_, id)| {
-                            cx.doc
-                                .item(id)
-                                .is_some_and(|i| {
-                                    matches!(i.content, designcraft_doc::Content::Text(_))
-                                        || (matches!(i.content, designcraft_doc::Content::Unassigned) && i.path.encloses_area())
-                                })
-                                .then_some(id)
-                        }),
+                        Some(crate::LoadedCursor::Text) => cx.hit_text_frame(a).or_else(|| cx.hit(a)).map(|(_, id)| id),
                         Some(crate::LoadedCursor::Graphic(_)) | None => {
                             cx.hit(a).and_then(|(_, id)| cx.doc.item(id).is_some_and(|i| i.path.encloses_area() && i.takes_graphic()).then_some(id))
                         }

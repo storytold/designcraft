@@ -116,38 +116,41 @@ impl DesignApp {
     /// Import Options pause the batch: the files after it wait in the dialog and carry on when it
     /// is confirmed, and Cancel ends the batch. Any other dialog (an alert, one already open) stops
     /// it, as the inbox's does. Every file that loads the cursor adds to what the earlier ones
-    /// loaded, in the order the files were chosen (images and queued text files in a row load
-    /// together, before the file after them). A file that can't be placed gets an alert and stops
-    /// the batch; its error is returned, so automation doesn't carry on as if the batch had
-    /// loaded.
+    /// loaded, in the order the files were chosen (images in a row load together, before the file
+    /// after them). A file that can't be placed gets an alert and stops the batch; its error is
+    /// returned, so automation doesn't carry on as if the batch had loaded.
     pub(crate) fn place_paths(&mut self, paths: Vec<String>) -> Result<(), String> {
-        let mut queued = Vec::new();
+        let mut images = Vec::new();
         // Several files go to the place cursor, even a PDF or text file first with a frame selected.
         let batch = paths.len() > 1;
         // Items already in the place cursor stay: the batch queues after them.
         let mut loaded = self.session.loaded.is_some();
         let mut paths = paths.into_iter();
         loop {
-            // `None` at the end loads the queued items left.
+            // `None` at the end loads the images left.
             let path = paths.next();
             if let Some(p) = &path
-                && (is_cursor_image(p) || ((batch || loaded) && designcraft_textimport::is_text_file(p)))
+                && is_cursor_image(p)
             {
-                queued.push(json!({"path": p}));
+                images.push(json!({"path": p}));
                 continue;
             }
-            if path.is_none() && queued.is_empty() {
+            if path.is_none() && images.is_empty() {
                 return Ok(());
             }
             if self.ui.dialog.is_some() {
                 self.status(crate::i18n::tr(&self.ui.language, "Place cancelled while a dialog is open"));
                 return Ok(());
             }
-            if !queued.is_empty() {
-                let r = self.load_place_cursor(std::mem::take(&mut queued), loaded)?;
+            if !images.is_empty() {
+                let r = self.load_place_cursor(std::mem::take(&mut images), loaded)?;
                 loaded |= r.get("loaded").and_then(Value::as_bool) == Some(true);
             }
             let Some(p) = path else { return Ok(()) };
+            if self.ui.dialog.is_some() {
+                self.status(crate::i18n::tr(&self.ui.language, "Place cancelled while a dialog is open"));
+                return Ok(());
+            }
             let r = self.place_path(&p, batch || loaded)?;
             loaded |= r.get("loaded").and_then(Value::as_bool) == Some(true);
             if let Some(d) = self.ui.dialog.as_mut().filter(|d| d.id == "pdfImport") {
@@ -157,10 +160,17 @@ impl DesignApp {
         }
     }
 
-    /// `place.load` of `files` (`{path}` or `{name, base64}` each), queued after the images
-    /// already loaded when `append`. An image that can't be read gets an alert, as a placed one does.
+    /// `place.load` of `files` (`{path}` or `{name, base64}` each), queued after the items
+    /// already loaded when `append`. An item that can't be read gets an alert, as a placed one does.
     fn load_place_cursor(&mut self, files: Vec<Value>, append: bool) -> Result<Value, String> {
-        self.open_named_file("place.load", json!({"files": files, "append": append}), String::new())
+        let file = match files.as_slice() {
+            [only] => match only.get("path").and_then(Value::as_str) {
+                Some(path) => std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().to_string()),
+                None => only.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
+            },
+            _ => String::new(),
+        };
+        self.open_named_file("place.load", json!({"files": files, "append": append}), file)
     }
 
     /// Load Styles: ask the host for a document whose styles to load; `kind` is `paragraph`,
@@ -389,10 +399,7 @@ impl DesignApp {
                 && !file.name.to_ascii_lowercase().ends_with(".pdf")
                 && (is_cursor_image(&file.name) || designcraft_render::image_size(&file.bytes).is_some())
         };
-        let cursor_text = |file: &ImportedFile| file.request.purpose == "place" && designcraft_textimport::is_text_file(&file.name);
-        let cursor_item = |file: &ImportedFile| cursor_image(file) || cursor_text(file);
-        // Consecutive place-cursor items (images, or placed text files) for the same document load
-        // the place cursor together.
+        // Consecutive place-cursor images for the same document load the place cursor together.
         let mut files = files.into_iter().peekable();
         while let Some(file) = files.next() {
             if file.request.purpose == "shortcuts" {
@@ -401,14 +408,14 @@ impl DesignApp {
             }
             let placing = matches!(file.request.purpose.as_str(), "place" | "drop");
             let mut group = vec![];
-            if cursor_item(&file) {
+            if cursor_image(&file) {
                 while let Some(next) =
-                    files.next_if(|n| cursor_item(n) && n.request.target == file.request.target && n.request.purpose == file.request.purpose)
+                    files.next_if(|n| cursor_image(n) && n.request.target == file.request.target && n.request.purpose == file.request.purpose)
                 {
                     group.push(next);
                 }
             }
-            // Several cursor items, or one dropped image (a browser drop has no position to place
+            // Several images, or one dropped image (a browser drop has no position to place
             // it at or frame to fill): into the place cursor.
             if !group.is_empty() || (file.request.purpose == "drop" && cursor_image(&file)) {
                 if self.ui.dialog.is_some() {
@@ -679,7 +686,8 @@ impl DesignApp {
         if warnings.is_empty() {
             return;
         }
-        self.status(format!("{file}: {}", warnings.join("; ")));
+        let summary = warnings.join("; ");
+        self.status(if file.is_empty() { summary } else { format!("{file}: {summary}") });
         // Find Font, offered for the document's missing fonts, stays up: the status line keeps
         // the warnings.
         if self.ui.dialog.as_ref().is_none_or(|d| d.id != "findFont") {
@@ -1832,6 +1840,38 @@ pub(crate) mod browser_import_tests {
         dialogs::confirm(&mut app).unwrap();
         assert!(app.ui.dialog.is_none());
         assert_eq!(loaded_names(&app), ["one.txt", "pic.png", "two.pdf", "two.txt"]);
+    }
+
+    /// A failing text file in a mixed Place batch keeps earlier images loaded and names itself in
+    /// the error alert; a text file with import warnings names itself and stops the batch so a
+    /// following file's dialog cannot overwrite the warning alert.
+    #[test]
+    fn mixed_place_batch_preserves_prior_images_on_text_error_and_keeps_warning_alert() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |n: &str| dir.path().join(n).to_string_lossy().to_string();
+        std::fs::write(path("a.svg"), image()).unwrap();
+        std::fs::write(path("bad.docx"), b"not a zip archive").unwrap();
+        std::fs::write(path("warn.md"), b"See [example](https://example.com)").unwrap();
+        std::fs::write(path("two.pdf"), pdf_pages(2)).unwrap();
+        std::fs::write(path("c.svg"), image()).unwrap();
+
+        let mut app = app();
+        app.services.read = Some(Box::new(|p| std::fs::read(p).map_err(|e| e.to_string())));
+        assert!(app.place_paths(vec![path("a.svg"), path("bad.docx"), path("c.svg")]).is_err());
+        assert_eq!(loaded_names(&app), ["a.svg"], "earlier images survive a failing text file");
+        let alert = app.ui.dialog.as_ref().expect("failing text file opens an alert");
+        assert_eq!(alert.id, "alert");
+        assert_eq!(alert.s("file"), "bad.docx");
+
+        let mut app = self::app();
+        app.services.read = Some(Box::new(|p| std::fs::read(p).map_err(|e| e.to_string())));
+        app.place_paths(vec![path("a.svg"), path("warn.md"), path("two.pdf")]).unwrap();
+        assert_eq!(loaded_names(&app), ["a.svg", "warn.md"]);
+        let alert = app.ui.dialog.as_ref().expect("warning alert stays open");
+        assert_eq!(alert.id, "alert");
+        assert_eq!(alert.s("title"), "Import Warnings");
+        assert_eq!(alert.s("file"), "warn.md");
+        assert!(!alert.s("message").is_empty());
     }
 
     /// Images around a single-page PDF load into the cursor in the order they were chosen.

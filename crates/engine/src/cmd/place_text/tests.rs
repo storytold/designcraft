@@ -1144,6 +1144,61 @@ fn place_text_honors_explicit_spread_and_coordinates() {
     let placed = &d.spreads[1].items[0];
     assert_eq!(placed.bounds().y0, 240.0);
     assert_eq!(d.story(sid).unwrap().text, "Placed at coordinates");
+
+    // Explicit `rect` with a text frame selected also creates a new frame at that rect.
+    s.execute("selection.set", &json!({"ids": [selected]})).unwrap();
+    let b64_rect = crate::cmd::base64_encode(b"Placed at rect");
+    let res = s.execute("file.place", &json!({"base64": b64_rect, "name": "rect.txt", "rect": [220.0, 200.0, 420.0, 320.0]})).unwrap();
+    let rect_sid = StoryId(res["story"].as_u64().unwrap());
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.story(kept_story).unwrap().text, "Keep");
+    assert_eq!(d.spreads[0].items.len(), 2);
+    assert_eq!(d.spreads[0].items[1].bounds(), Rect::new(220.0, 200.0, 420.0, 320.0));
+    assert_eq!(d.story(rect_sid).unwrap().text, "Placed at rect");
+}
+
+#[test]
+fn place_gun_click_on_graphic_frame_keeps_loaded_text_queue_intact() {
+    use designcraft_doc::{Content, ItemId};
+    use designcraft_tools::{PointerEvent, PointerKind};
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"preset": "Letter", "pages": 1, "margins": 36})).unwrap();
+    let v = crate::ViewInfo::at_zoom(1.0);
+
+    let graphic = ItemId(s.execute("frame.create", &json!({"rect": [50, 50, 200, 150], "content": "graphic"})).unwrap()["id"].as_u64().unwrap());
+    let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![180; 64] }.to_png();
+    s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(&png), "name": "photo.png", "frame": graphic.0})).unwrap();
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+
+    let files = json!([
+        {"base64": crate::cmd::base64_encode(b"First story"), "name": "first.txt"},
+        {"base64": crate::cmd::base64_encode(b"Second story"), "name": "second.txt"}
+    ]);
+    s.execute("place.load", &json!({"files": files})).unwrap();
+    assert_eq!(s.tool_id(), "placeGun");
+
+    // Clicking the graphic frame through PlaceGun rejects without creating a frame or advancing the queue.
+    let on_graphic = s.layout().to_canvas(SpreadRef::Doc(0), designcraft_geom::Point::new(120.0, 100.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, on_graphic.x, on_graphic.y), v).unwrap();
+    let err = s.pointer(&PointerEvent::new(PointerKind::Up, on_graphic.x, on_graphic.y), v).unwrap_err();
+    assert!(err.to_string().contains("cannot hold text"), "{err}");
+    assert_eq!(s.tool_id(), "placeGun");
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), 1);
+    assert!(matches!(s.doc().unwrap().doc.item(graphic).unwrap().content, Content::Graphic(_)));
+    assert_eq!(s.loaded.as_ref().and_then(crate::LoadedPlace::as_text).map(|t| t.name.as_str()), Some("first.txt"));
+    assert_eq!(s.loaded_queue.len(), 1);
+
+    // Clicking genuinely empty space afterwards places the queued story and advances to the next item.
+    let on_empty = s.layout().to_canvas(SpreadRef::Doc(0), designcraft_geom::Point::new(120.0, 300.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, on_empty.x, on_empty.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, on_empty.x, on_empty.y), v).unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.spreads[0].items.len(), 2);
+    let Content::Text(tf) = &d.spreads[0].items[1].content else { panic!("expected placed text frame") };
+    assert_eq!(d.story(tf.story).unwrap().text, "First story");
+    assert_eq!(s.loaded.as_ref().and_then(crate::LoadedPlace::as_text).map(|t| t.name.as_str()), Some("second.txt"));
+    assert!(s.loaded_queue.is_empty());
 }
 
 #[test]
