@@ -1049,6 +1049,7 @@ fn stroke_order_key(order: StrokeOrder, row: bool, stroke: &CellStroke) -> (i64,
 // ---------- hit testing and carets in cells ----------
 
 /// The cell under `p` (frame inner space) in frame `fi`: (table, row, col, story byte in the cell).
+/// Repeated header and footer cells are locked and left out; [`hit_repeated_cell`] finds them.
 pub fn hit_cell(cs: &ComposedStory, fi: usize, p: Point) -> Option<(u64, usize, usize, usize)> {
     hit_cell_with(cs, fi, p, crate::hit)
 }
@@ -1066,7 +1067,7 @@ pub fn hit_cell_with(
         if !t.rect.contains(p) {
             continue;
         }
-        for c in &t.cells {
+        for c in t.cells.iter().filter(|c| !c.repeated) {
             if c.rect.contains(p) {
                 let local = Point::new(p.x - c.origin.x, p.y - c.origin.y);
                 let b = hit(&c.text, 0, local).unwrap_or(0);
@@ -1075,6 +1076,29 @@ pub fn hit_cell_with(
         }
     }
     None
+}
+
+/// The repeated header or footer cell under `p` (frame inner space) in frame `fi`: (table, row,
+/// col). Its text is edited only where the row first (header) or last (footer) shows.
+pub fn hit_repeated_cell(cs: &ComposedStory, fi: usize, p: Point) -> Option<(u64, usize, usize)> {
+    let ft = cs.frames.get(fi)?;
+    ft.tables
+        .iter()
+        .filter(|t| t.rect.contains(p))
+        .find_map(|t| t.cells.iter().find(|c| c.repeated && c.rect.contains(p)).map(|c| (t.table, c.row, c.col)))
+}
+
+/// `p` moved up or down into the nearest row of its fragment that is not repeated, for a drag
+/// that reaches a repeated header or footer row. `None` when no repeated cell is under `p` or
+/// the fragment has no other row.
+pub fn off_repeated_row(cs: &ComposedStory, fi: usize, p: Point) -> Option<Point> {
+    let ft = cs.frames.get(fi)?;
+    let t = ft.tables.iter().find(|t| t.rect.contains(p) && t.cells.iter().any(|c| c.repeated && c.rect.contains(p)))?;
+    let dist = |&(_, top, bottom): &(usize, f64, f64)| if p.y < top { top - p.y } else { p.y - bottom };
+    let &(_, top, bottom) = t.rows.iter().filter(|r| r.2 > r.1).min_by(|a, b| dist(a).total_cmp(&dist(b)))?;
+    // Inside the band, not on its edge, so the hit lands in that row's cell.
+    let inset = ((bottom - top) / 2.0).min(1.0);
+    Some(Point::new(p.x, p.y.clamp(top + inset, bottom - inset)))
 }
 
 /// A row or column border under the pointer, found by [`hit_border`].
