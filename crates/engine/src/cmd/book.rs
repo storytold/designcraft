@@ -1263,8 +1263,7 @@ fn refuse_unavailable(s: &Session, command: &str, indices: &[usize], before: &st
     let b = s.book.as_ref().ok_or_else(no_book)?;
     for &i in indices {
         let stored = b.documents.get(i).ok_or_else(|| bad(command, format!("no document {i}")))?;
-        let present = chapter(b, stored)
-            .is_ok_and(|path| crate::io::is_file(&path));
+        let present = chapter(b, stored).is_ok_and(|path| crate::io::is_file(&path));
         if !present {
             return Err(bad(command, format!("{} is missing or can't be read; replace or remove it before {before}", member_name(stored))));
         }

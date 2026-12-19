@@ -187,7 +187,8 @@ fn book_action(app: &DesignApp, ui: &mut egui::Ui, salt: &'static str, label: &s
 
 /// Set by Close Book: the next frame focuses Open….
 const BOOK_FOCUS_OPEN: &str = "book_focus_open";
-/// Set by Replace Document…: the next frame focuses the document list with the replaced row as its lead.
+/// Set by Replace Document… and by a move while the list has focus: the next frame focuses the document list with that
+/// row as its lead. The list's id follows the document sequence, so the focus would otherwise stay with the old list.
 const BOOK_FOCUS_ROW: &str = "book_focus_row";
 /// The document list's lead and anchor, which the engine's selection does not hold, with the book they belong to.
 const BOOK_SELECTION_MARKS: &str = "book_selection_marks";
@@ -526,23 +527,25 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
         picked.sort_unstable();
         picked.dedup();
         if picked != engine_selection {
-            acts.insert(0, BookAction::Select { documents: picked, by_key });
+            acts.insert(0, BookAction::Select { documents: picked.clone(), by_key });
         }
+        // The engine takes the list's selection at the end of the frame; the buttons act on it already, as the rows show it.
+        let selected = picked;
         Divider::horizontal().show(ui);
         Row::new().id_salt("book_actions").wrap(true).show(ui, |ui, _| {
             if book_button(app_ref, ui, "book_add", &tr("Add Document…")) {
                 acts.push(BookAction::Add);
             }
-            if book_action(app_ref, ui, "book_replace", &tr("Replace Document…"), engine_selection.len() == 1)
-                && let [index] = engine_selection.as_slice()
+            if book_action(app_ref, ui, "book_replace", &tr("Replace Document…"), selected.len() == 1)
+                && let [index] = selected.as_slice()
             {
                 acts.push(BookAction::Replace(*index));
             }
-            if book_action(app_ref, ui, "book_open_selected", &tr("Open"), !engine_selection.is_empty()) {
-                acts.push(BookAction::OpenDocuments(engine_selection.clone()));
+            if book_action(app_ref, ui, "book_open_selected", &tr("Open"), !selected.is_empty()) {
+                acts.push(BookAction::OpenDocuments(selected.clone()));
             }
-            if book_action(app_ref, ui, "book_remove_selected", &tr("Remove"), !engine_selection.is_empty()) {
-                acts.push(BookAction::RemoveDocuments(engine_selection.clone()));
+            if book_action(app_ref, ui, "book_remove_selected", &tr("Remove"), !selected.is_empty()) {
+                acts.push(BookAction::RemoveDocuments(selected.clone()));
             }
             if book_button(app_ref, ui, "book_paginate", &tr("Update Numbering")) {
                 acts.push(BookAction::Paginate);
@@ -630,6 +633,9 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                         app.status_error("Book", e);
                         continue;
                     }
+                }
+                if ctx.memory(|m| m.has_focus(list_id)) {
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(BOOK_FOCUS_ROW), to));
                 }
                 // The list's lead and anchor follow their documents, as the engine's selection does.
                 let marks_id = egui::Id::unique(BOOK_SELECTION_MARKS);
