@@ -88,7 +88,7 @@ fn resize_track(sizes: &[f64], index: usize, delta: f64, keep: bool) -> Option<V
 }
 
 /// The frame a border drag names must hold the table's story and be editable.
-fn check_border_frame(st: &crate::DocState, p: &Value, story: designcraft_doc::StoryId) -> Result<()> {
+pub(super) fn check_border_frame(st: &crate::DocState, p: &Value, story: designcraft_doc::StoryId) -> Result<()> {
     const ID: &str = "table.resizeBorder";
     if let Some(fid) = crate::cmd::id_param(p, "frame") {
         let it = st.doc.item(fid).ok_or_else(|| bad(ID, format!("no frame {}", fid.0)))?;
