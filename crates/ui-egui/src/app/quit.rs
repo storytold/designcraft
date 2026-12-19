@@ -53,8 +53,8 @@ impl DesignApp {
                     accepted: HashMap::new(),
                     pending: None,
                     saving: None,
-                    book_pending: false,
-                    book_discarded: false,
+                    book_pending: None,
+                    book_discarded: None,
                 });
             }
         }
@@ -78,7 +78,7 @@ impl DesignApp {
             }
             return;
         }
-        if q.book_pending {
+        if q.book_pending.is_some() {
             let asking = self.ui.dialog.as_ref().is_some_and(|d| {
                 d.id == "closeDocument"
                     && d.fields.get("quitting").and_then(Value::as_bool) == Some(true)
@@ -112,7 +112,7 @@ impl DesignApp {
 
     /// Every unsaved document and the open book have an answer, and no question is showing.
     fn quit_approved(&self) -> bool {
-        self.quitting.as_ref().is_some_and(|q| q.pending.is_none() && !q.book_pending)
+        self.quitting.as_ref().is_some_and(|q| q.pending.is_none() && q.book_pending.is_none())
             && self.ui.dialog.is_none()
             && self.next_unapproved_document().is_none()
             && !self.book_unanswered()
@@ -122,9 +122,9 @@ impl DesignApp {
         self.session.book.as_ref().is_some_and(|b| b.modified)
     }
 
-    /// The open book has unsaved changes that Quit has not asked about, or that came after a Save.
+    /// The open book has unsaved changes that Quit has not asked about, or that came after its answer.
     fn book_unanswered(&self) -> bool {
-        self.book_modified() && self.quitting.as_ref().is_some_and(|q| !q.book_discarded)
+        self.book_modified() && self.quitting.as_ref().is_some_and(|q| q.book_discarded != crate::panels::library::book_mark(self))
     }
 
     fn next_unapproved_document(&self) -> Option<(usize, u64)> {
@@ -195,17 +195,33 @@ impl DesignApp {
 
     /// Save/Don't Save for the open book during Quit. A Save that fails stops Quit and says why.
     pub(crate) fn confirm_quit_book(&mut self, discard: bool) -> Result<Value, String> {
-        if !self.quitting.as_ref().is_some_and(|q| q.book_pending) {
+        let Some(asked) = self.quitting.as_mut().and_then(|q| q.book_pending.take()) else {
             return Err("Quit confirmation is no longer active".into());
+        };
+        // Don't Save covers the book as it was asked about: a change since, or another book, is asked about again.
+        if discard {
+            if let Some(q) = self.quitting.as_mut() {
+                q.book_discarded = Some(asked);
+            }
+            return Ok(Value::Null);
         }
-        if !discard && let Err(e) = self.run("book.save", json!({})) {
+        // Save writes the book that was asked about; another book opened meanwhile is asked about again.
+        if self.session.book.as_ref().map(|b| &b.path) != Some(&asked.0) {
+            return Ok(Value::Null);
+        }
+        if let Err(e) = self.run("book.save", json!({})) {
+            let e = if e.contains("changed on disk") {
+                crate::i18n::tr(
+                    &self.ui.language,
+                    "The book file changed on disk since it was opened. Quit is cancelled: use Save Book in the Book panel to replace it.",
+                )
+                .to_string()
+            } else {
+                e
+            };
             self.status_error("Book", &e);
             self.cancel_quit();
             return Err(e);
-        }
-        if let Some(q) = self.quitting.as_mut() {
-            q.book_pending = false;
-            q.book_discarded = discard;
         }
         Ok(Value::Null)
     }
@@ -217,8 +233,9 @@ impl DesignApp {
         let title = path.file_stem().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         self.ui.dialog =
             Some(crate::dialogs::Dialog::new("closeDocument", json!({"book": true, "title": title, "discard": false, "quitting": true})));
+        let mark = crate::panels::library::book_mark(self);
         if let Some(q) = self.quitting.as_mut() {
-            q.book_pending = true;
+            q.book_pending = mark;
         }
     }
 

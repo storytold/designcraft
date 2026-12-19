@@ -44,6 +44,10 @@ fn save_book_refuses_a_book_file_another_session_saved_until_overwrite() {
     assert!(e.contains("changed on disk") && e.contains("overwrite"), "{e}");
     assert_eq!(std::fs::read(p("book.dcbook")).unwrap(), theirs, "the other session's manifest is kept");
     assert!(s.book.as_ref().unwrap().modified, "the refused save leaves the change unsaved");
+    // Save As onto the book's own file is a save: its overwrite agrees only to replace an existing file.
+    let e = s.execute("book.saveAs", &json!({"path": p("book.dcbook"), "overwrite": true})).unwrap_err().to_string();
+    assert!(e.contains("changed on disk"), "{e}");
+    assert_eq!(std::fs::read(p("book.dcbook")).unwrap(), theirs, "Save As onto the book's own file keeps the other session's manifest");
 
     s.execute("book.save", &json!({"overwrite": true})).unwrap();
     let saved = read_json(dir.path().join("book.dcbook").as_path()).unwrap();

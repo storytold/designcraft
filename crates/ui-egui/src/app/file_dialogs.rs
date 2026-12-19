@@ -513,6 +513,9 @@ impl DesignApp {
                     // file the dialog never asked about: nothing is written.
                     if picked.to_str().is_none() {
                         self.status(crate::i18n::tr(&self.ui.language, SAVE_PATH_NOT_UNICODE));
+                        if let Some(cancelled) = cancelled {
+                            cancelled(self);
+                        }
                         continue;
                     }
                     let path = picked_save_path(picked.clone(), ext.as_deref());

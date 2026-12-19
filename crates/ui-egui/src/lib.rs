@@ -438,10 +438,11 @@ struct QuitState {
     pending: Option<u64>,
     /// The document whose Save answer went to a save dialog that hasn't answered yet.
     saving: Option<u64>,
-    /// The open book's unsaved changes are being asked about.
-    book_pending: bool,
-    /// The book's answer was Don't Save (a Save that worked leaves nothing unsaved to ask about).
-    book_discarded: bool,
+    /// The open book whose unsaved changes are being asked about, as `book_mark` gives it.
+    book_pending: Option<(String, Vec<u8>)>,
+    /// The book whose answer was Don't Save, as it was then: a change since needs its own answer (a Save that worked
+    /// leaves nothing unsaved to ask about).
+    book_discarded: Option<(String, Vec<u8>)>,
 }
 
 /// Whether CJK-only interface is shown (Preferences › Type › Show CJK Features): the explicit

@@ -223,8 +223,8 @@ config works across the suite) keep the agent to the folders you give it:
   ask about first (#1597). Consent only allows chapters outside the book's folder: a chapter outside every write root is
   still refused. The chapters are listed by the file an update would write (links resolved).
 - Book changes (`book.add`, `book.remove`, `book.move`, `book.replace`, `book.styleSource`, `book.syncOptions`)
-  stay in the session until `book.save` writes the book file, and `book.close` refuses unsaved changes unless given
-  `{"discard": true}`.
+  stay in the session until `book.save` writes the book file, and `book.close`, `book.open` and `book.new` refuse
+  unsaved changes unless given `{"discard": true}`.
 - Each flag may be given more than once (#1552): a path inside any of the read roots may be read,
   one inside any of the write roots written, so one session can read a project folder and a shared
   assets folder, or write to an output folder and a scratch folder, without widening a root to

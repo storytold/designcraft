@@ -573,7 +573,12 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
         match act {
             BookAction::New => {
                 let asked = with_saved_book(app, "Save the changes to {name} first?", |app, discard| {
+                    let held = book_mark(app);
                     app.ask_save("Book.dcbook", Bound::App, move |app, path| {
+                        // Don't Save agreed to drop the changes the question was about, not ones made since.
+                        if discard && book_mark(app) != held {
+                            return book_changed(app, "New Book…");
+                        }
                         app.run("book.new", with_discard(json!({"path": path}), discard)).or_else(|e| report_err(app, "Book", e))
                     })
                 });
@@ -581,7 +586,11 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             }
             BookAction::Open => {
                 let asked = with_saved_book(app, "Save the changes to {name} first?", |app, discard| {
+                    let held = book_mark(app);
                     app.ask_open("book", Bound::App, move |app, path| {
+                        if discard && book_mark(app) != held {
+                            return book_changed(app, "Open…");
+                        }
                         app.run("book.open", with_discard(json!({"path": path}), discard)).or_else(|e| report_err(app, "Book", e))
                     })
                 });
@@ -591,14 +600,20 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 let _ = save_book(app, false, None);
             }
             BookAction::SaveAs => {
-                let stem = app.session.book.as_ref().map(|b| book_stem(&b.path)).unwrap_or_default();
+                let book = app.session.book.as_ref().map(|b| b.path.clone());
+                let stem = book.as_deref().map(book_stem).unwrap_or_default();
                 // The save dialog has already asked before replacing an existing file.
-                let asked = app.ask_save(&format!("{stem}.dcbook"), Bound::App, |app, path| {
+                let asked = app.ask_save(&format!("{stem}.dcbook"), Bound::App, move |app, path| {
+                    if app.session.book.as_ref().map(|b| b.path.clone()) != book {
+                        return book_changed(app, "Save Book As…");
+                    }
                     match app.run("book.saveAs", json!({"path": path, "overwrite": true})) {
                         Ok(result) => {
                             book_saved(app, &result);
                             Ok(result)
                         }
+                        // The book's own file, changed by another session: Save Book asks before replacing it.
+                        Err(e) if e.contains("changed on disk") => save_book(app, false, None),
                         Err(e) => report_err(app, "Book", e),
                     }
                 });
@@ -609,7 +624,13 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 report(app, "Book", asked);
             }
             BookAction::Add => {
-                let asked = app.ask_open_many("document", Bound::App, None, add_documents);
+                let book = app.session.book.as_ref().map(|b| b.path.clone());
+                let asked = app.ask_open_many("document", Bound::App, None, move |app, paths| {
+                    if app.session.book.as_ref().map(|b| b.path.clone()) != book {
+                        return book_changed(app, "Add Document…");
+                    }
+                    add_documents(app, paths)
+                });
                 report(app, "Book", asked);
             }
             BookAction::Paginate => {
@@ -637,12 +658,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 if ctx.memory(|m| m.has_focus(list_id)) {
                     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(BOOK_FOCUS_ROW), to));
                 }
-                // The list's lead and anchor follow their documents, as the engine's selection does.
-                let marks_id = egui::Id::unique(BOOK_SELECTION_MARKS);
-                if let Some((book, lead, anchor)) = ctx.data(|d| d.get_temp::<(String, Option<usize>, Option<usize>)>(marks_id)) {
-                    let follow = |k: Option<usize>| k.map(|k| moved_index(k, from, to));
-                    ctx.data_mut(|d| d.insert_temp(marks_id, (book, follow(lead), follow(anchor))));
-                }
+                follow_marks(&ctx, |k| Some(moved_index(k, from, to)));
                 let (path, total) =
                     app.session.book.as_ref().map(|b| (b.documents.get(to).cloned().unwrap_or_default(), b.documents.len())).unwrap_or_default();
                 let message = crate::i18n::tr(&app.ui.language, "{name} moved to position {n} of {total}")
@@ -672,24 +688,29 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 }
             }
             BookAction::Remove(i) => {
-                let _ = app.run("book.remove", json!({"index": i}));
-            }
-            BookAction::RemoveDocuments(documents) => {
-                if let Err(e) = app.run("book.remove", json!({"documents": documents})) {
-                    app.status_error("Book", e);
+                if app.run("book.remove", json!({"index": i})).is_ok() {
+                    follow_marks(&ctx, |k| removed_index(k, &[i]));
                 }
             }
+            BookAction::RemoveDocuments(mut documents) => match app.run("book.remove", json!({"documents": documents})) {
+                Ok(_) => {
+                    documents.sort_unstable();
+                    documents.dedup();
+                    follow_marks(&ctx, |k| removed_index(k, &documents));
+                }
+                Err(e) => app.status_error("Book", e),
+            },
             BookAction::Replace(index) => {
                 // The answer replaces this document only while the book still lists it there.
-                let held = app.session.book.as_ref().map(|b| (b.path.clone(), b.documents.get(index).cloned()));
+                let held = replace_target(app, index);
                 let asked = app.ask_open("document", Bound::App, move |app, path| {
-                    if app.session.book.as_ref().map(|b| (b.path.clone(), b.documents.get(index).cloned())) != held {
+                    if replace_target(app, index) != held {
                         let why =
                             crate::i18n::tr(&app.ui.language, "The book changed while the file dialog was open. Choose Replace Document… again.")
                                 .to_string();
                         return report_err(app, "Book", why);
                     }
-                    replace_document(app, index, path)
+                    replace_document(app, index, path, held)
                 });
                 report(app, "Book", asked);
             }
@@ -774,6 +795,34 @@ pub(crate) fn with_saved_book(
     )
 }
 
+/// The open book's file and its manifest as Save Book would write it: an answer given about the book holds only while
+/// this is unchanged.
+pub(crate) fn book_mark(app: &DesignApp) -> Option<(String, Vec<u8>)> {
+    app.session.book.as_ref().map(|b| (b.path.clone(), serde_json::to_vec(b).unwrap_or_default()))
+}
+
+/// The book changed while a file dialog was open, so its answer is not used; `action` is the button to choose again.
+fn book_changed(app: &mut DesignApp, action: &str) -> Result<serde_json::Value, String> {
+    let lang = app.ui.language.clone();
+    let why = crate::i18n::tr(&lang, "The book changed while the file dialog was open. Choose {action} again.")
+        .replace("{action}", crate::i18n::tr(&lang, action));
+    report_err(app, "Book", why)
+}
+
+/// The list's lead and anchor follow their documents, as the engine's selection does: `to` gives a document's new
+/// index, or `None` when it is gone.
+fn follow_marks(ctx: &egui::Context, to: impl Fn(usize) -> Option<usize>) {
+    let marks_id = egui::Id::unique(BOOK_SELECTION_MARKS);
+    if let Some((book, lead, anchor)) = ctx.data(|d| d.get_temp::<(String, Option<usize>, Option<usize>)>(marks_id)) {
+        ctx.data_mut(|d| d.insert_temp(marks_id, (book, lead.and_then(&to), anchor.and_then(&to))));
+    }
+}
+
+/// Where the document at index `k` sits after the documents at the sorted indices `removed` were removed.
+fn removed_index(k: usize, removed: &[usize]) -> Option<usize> {
+    removed.binary_search(&k).is_err().then(|| k - removed.partition_point(|&r| r < k))
+}
+
 /// Where the document at index `k` sits after the document at `from` moved to final index `to`.
 fn moved_index(k: usize, from: usize, to: usize) -> usize {
     if k == from {
@@ -831,12 +880,23 @@ fn add_documents(app: &mut DesignApp, paths: Vec<String>) -> Result<serde_json::
             natives.push(path);
         }
     }
+    let mut skipped = Vec::new();
     if !natives.is_empty()
         && let Err(e) = app.run("book.add", json!({"paths": natives}))
     {
-        return report_err(app, "Book", e);
+        // None of the native files was added; the interchange files are still offered, and the summary names all.
+        let names: Vec<String> = natives.iter().map(|p| file_name(p)).collect();
+        skipped.push(format!("{} ({e})", names.join(", ")));
+        for (_, natives_before) in &mut converts {
+            *natives_before = 0;
+        }
     }
-    convert_next(app, base, converts, 0, Vec::new())
+    convert_next(app, base, converts, 0, skipped)
+}
+
+/// The file name of `path`, as the status line names a file.
+fn file_name(path: &str) -> String {
+    std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 /// Asks for the name of the next interchange file's converted copy and adds it at its place;
@@ -855,25 +915,32 @@ fn convert_next(
         }
         return Ok(serde_json::Value::Null);
     };
-    let source = std::path::Path::new(&path);
-    let folder = source.parent().filter(|f| !f.as_os_str().is_empty()).map(std::path::Path::to_path_buf);
-    let file_name = source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
+    let folder = std::path::Path::new(&path).parent().filter(|f| !f.as_os_str().is_empty()).map(std::path::Path::to_path_buf);
     let name = format!("{}.designcraft", book_stem(&path));
-    let (rest, mut passed) = (queue.clone(), skipped.clone());
+    let (rest, mut passed, cancelled_name) = (queue.clone(), skipped.clone(), file_name(&path));
+    let book = app.session.book.as_ref().map(|b| b.path.clone());
     app.ask_save_in(
         &name,
         folder,
         Bound::App,
         move |app, to| {
+            if app.session.book.as_ref().map(|b| b.path.clone()) != book {
+                return book_changed(app, "Add Document…");
+            }
             // The save dialog has already asked before replacing an existing file.
             let at = base + natives_before + added;
             match app.run("book.add", json!({"path": path, "convertTo": to, "at": at, "overwrite": true})) {
                 Ok(_) => convert_next(app, base, queue, added + 1, skipped),
-                Err(e) => report_err(app, "Book", e),
+                // The rest are still offered; the summary names this file with why it wasn't added.
+                Err(e) => {
+                    let mut skipped = skipped;
+                    skipped.push(format!("{} ({e})", file_name(&path)));
+                    convert_next(app, base, queue, added, skipped)
+                }
             }
         },
         move |app| {
-            passed.push(file_name);
+            passed.push(cancelled_name);
             let _ = convert_next(app, base, rest, added, passed);
         },
     )
@@ -881,7 +948,8 @@ fn convert_next(
 
 /// Replace Document…: `path` takes the place of the document at `index`; an interchange file
 /// first asks for its converted copy's name.
-fn replace_document(app: &mut DesignApp, index: usize, path: String) -> Result<serde_json::Value, String> {
+/// `held` is the book's file and the stored path at `index` when Replace Document… was chosen.
+fn replace_document(app: &mut DesignApp, index: usize, path: String, held: Option<(String, Option<String>)>) -> Result<serde_json::Value, String> {
     if !is_interchange(&path) {
         return finish_replace(app, json!({"index": index, "path": path}));
     }
@@ -893,11 +961,21 @@ fn replace_document(app: &mut DesignApp, index: usize, path: String) -> Result<s
         folder,
         Bound::App,
         move |app, to| {
+            if replace_target(app, index) != held {
+                let why =
+                    crate::i18n::tr(&app.ui.language, "The book changed while the file dialog was open. Choose Replace Document… again.").to_string();
+                return report_err(app, "Book", why);
+            }
             // The save dialog has already asked before replacing an existing file.
             finish_replace(app, json!({"index": index, "path": path, "convertTo": to, "overwrite": true}))
         },
         |_| {},
     )
+}
+
+/// The book's file and the stored path at `index`: Replace Document… acts only while they are unchanged.
+fn replace_target(app: &DesignApp, index: usize) -> Option<(String, Option<String>)> {
+    app.session.book.as_ref().map(|b| (b.path.clone(), b.documents.get(index).cloned()))
 }
 
 /// Runs `book.replace`, says what it did and returns the focus to the replaced row.

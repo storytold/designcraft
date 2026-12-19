@@ -113,6 +113,16 @@ fn save_unless_changed(b: &Book, expected: &[u8]) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Save Book: write the session's book to its file, refusing a file another session changed unless `overwrite`.
+fn save_book(s: &mut Session, overwrite: bool) -> Result<Value> {
+    let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
+    b.on_disk = if overwrite { save(&b)? } else { save_unless_changed(&b, &b.on_disk)? };
+    b.modified = false;
+    let result = json!({"path": b.path, "bytes": b.on_disk.len()});
+    s.book = Some(b);
+    Ok(result)
+}
+
 #[cfg(target_arch = "wasm32")]
 fn save(_: &Book) -> Result<Vec<u8>> {
     Err(EngineError::Other("books need a file system".into()))
@@ -433,6 +443,9 @@ const _: () = {
 struct ChapterBatch {
     directory: tempfile::TempDir,
     chapters: Vec<(String, tempfile::TempPath, [u8; 32])>,
+    /// The canonical files staged so far: a book that lists one file twice would otherwise have its second write
+    /// refused by the first one's change, after that first write.
+    files: HashSet<std::path::PathBuf>,
     command: &'static str,
 }
 
@@ -444,13 +457,17 @@ impl ChapterBatch {
             .prefix(".designcraft-book-")
             .tempdir()
             .map_err(|e| EngineError::Other(format!("{command}: cannot stage chapter changes: {e}")))?;
-        Ok(Self { directory, chapters: Vec::with_capacity(chapters), command })
+        Ok(Self { directory, chapters: Vec::with_capacity(chapters), files: HashSet::new(), command })
     }
 
     /// Stage `doc` to replace the chapter at `path`, whose bytes had the sha256 `loaded` when
     /// `doc` was read from them.
     fn stage(&mut self, path: &str, doc: &designcraft_doc::Document, loaded: [u8; 32]) -> Result<()> {
         use std::io::Write;
+
+        if !self.files.insert(identity(path)?) {
+            return Err(bad(self.command, format!("{path} is in the book twice; remove one before updating")));
+        }
 
         // Propagate serialization errors; an empty fallback must never replace a chapter.
         let bytes = designcraft_format::save(doc).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
@@ -595,13 +612,20 @@ impl Numbering {
         let repaginated = d.repaginate_if_needed();
         let pages = u32::try_from(d.page_count()).map_err(|_| bad("book.paginate", "too many pages for continuous numbering"))?;
         self.next = self.next.checked_add(pages).ok_or_else(|| bad("book.paginate", "too many pages for continuous numbering"))?;
-        self.chapter = match d.settings.chapter_source {
-            designcraft_doc::ChapterSource::Automatic => self.chapter.saturating_add(1),
-            designcraft_doc::ChapterSource::UserDefined => d.settings.chapter_number.max(1),
-            designcraft_doc::ChapterSource::SameAsPrevious => self.chapter.max(1),
-        };
+        self.chapter = chapter_after(self.chapter, d.settings.chapter_source, d.settings.chapter_number);
         d.settings.chapter_number = self.chapter;
         Ok(repaginated)
+    }
+}
+
+/// The chapter number Update Numbering gives a document whose chapter `source` and stored `number` these are, after a
+/// document numbered `previous` (0 before the first).
+#[cfg(not(target_arch = "wasm32"))]
+fn chapter_after(previous: u32, source: designcraft_doc::ChapterSource, number: u32) -> u32 {
+    match source {
+        designcraft_doc::ChapterSource::Automatic => previous.saturating_add(1),
+        designcraft_doc::ChapterSource::UserDefined => number.max(1),
+        designcraft_doc::ChapterSource::SameAsPrevious => previous.max(1),
     }
 }
 
@@ -1025,14 +1049,33 @@ fn save_as(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "a book file name ends in .dcbook"));
     }
     let old = s.book.as_ref().ok_or_else(no_book)?;
-    let current = real_location(std::path::Path::new(&path)) == real_location(std::path::Path::new(&old.path));
-    if !current && crate::io::exists(&path) && p.get("overwrite").and_then(Value::as_bool) != Some(true) {
+    // The book's own file is saved as Save Book saves it: a file another session changed is refused whatever
+    // `overwrite` says, because `overwrite` only agrees to replace an existing file.
+    if real_location(std::path::Path::new(&path)) == real_location(std::path::Path::new(&old.path)) {
+        return save_book(s, false);
+    }
+    // Asked with write authority, so a file in a write root outside every read root still counts as existing.
+    if crate::io::write_target(&path).map_err(EngineError::Other)?.existed && p.get("overwrite").and_then(Value::as_bool) != Some(true) {
         return Err(bad(CMD, format!("{path} exists")));
     }
     let mut b = Book { path, ..old.clone() };
     // The new book's folder as `outside_indices` finds it, so both use one rule for what is inside.
     let folder = chapter(&b, "-").ok().and_then(|f| std::path::Path::new(&f).parent().map(real_location));
     b.documents = old.documents.iter().map(|stored| moved_path(old, stored, folder.as_deref())).collect();
+    // The TOC checkpoint names chapters by their stored names, so it follows them to keep naming the same files.
+    let renamed: HashMap<&str, &str> =
+        old.documents.iter().zip(&b.documents).filter(|(was, now)| was != now).map(|(was, now)| (was.as_str(), now.as_str())).collect();
+    if let Some(state) = b.toc_state.as_mut().filter(|_| !renamed.is_empty()) {
+        for (list, key) in [("chapters", "name"), ("headings", "document")] {
+            for item in state.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Some(name) = item.get_mut(key)
+                    && let Some(now) = name.as_str().and_then(|n| renamed.get(n))
+                {
+                    *name = json!(now);
+                }
+            }
+        }
+    }
     b.on_disk = save(&b)?;
     b.modified = false;
     let result = json!({"path": b.path, "bytes": b.on_disk.len()});
@@ -1139,6 +1182,7 @@ pub struct MemberInfo {
     pub first_name: String,
     pub last_name: String,
     pub chapter_number: u32,
+    pub chapter_source: designcraft_doc::ChapterSource,
 }
 
 /// A member of the open book: loaded, or why not.
@@ -1216,6 +1260,7 @@ fn probe(cache: &mut HashMap<std::path::PathBuf, MemberInfo>, path: &str) -> (Me
                 first_name: d.page_name(0),
                 last_name: d.page_name(pages.saturating_sub(1)),
                 chapter_number: d.settings.chapter_number,
+                chapter_source: d.settings.chapter_source,
             };
             // A file system without modified times can't tell a changed file, so nothing is kept for it.
             if modified.is_some() {
@@ -1288,6 +1333,8 @@ fn list(s: &mut Session) -> Result<Value> {
     // touches no file.
     let mut open: Option<Vec<(std::path::PathBuf, bool)>> = None;
     let (mut first, mut expected, mut blocked) = (1usize, Some(1usize), None);
+    // The chapter number of the document before, as Update Numbering would give it.
+    let mut chapter = Some(0u32);
     let mut docs = Vec::with_capacity(probed.len());
     for (i, (stored, (file, status, key))) in b.documents.iter().zip(&probed).enumerate() {
         let (is_open, modified) = key.as_ref().map_or((false, false), |key| {
@@ -1296,7 +1343,8 @@ fn list(s: &mut Session) -> Result<Value> {
         });
         let row = match status.info() {
             Some(m) => {
-                let current = expected.and_then(|e| u32::try_from(e).ok()).is_some_and(|e| e == m.first_number);
+                chapter = chapter.map(|c| chapter_after(c, m.chapter_source, m.chapter_number));
+                let current = expected.and_then(|e| u32::try_from(e).ok()).is_some_and(|e| e == m.first_number) && chapter == Some(m.chapter_number);
                 let row = json!({
                     "path": stored, "file": file, "status": status.word(), "pages": m.pages, "firstPage": first,
                     "firstName": m.first_name, "lastName": m.last_name, "expectedFirstPage": expected,
@@ -1309,6 +1357,7 @@ fn list(s: &mut Session) -> Result<Value> {
             None => {
                 blocked = blocked.or(Some(i));
                 expected = None;
+                chapter = None;
                 json!({
                     "path": stored, "file": file, "status": status.word(), "error": status.error(), "pages": null,
                     "firstPage": null, "firstName": null, "lastName": null, "expectedFirstPage": null,
@@ -1355,16 +1404,31 @@ fn member_file(s: &mut Session, command: &str, path: &str, convert_to: Option<&s
     if s.docs.iter().any(|d| d.path.as_deref().is_some_and(|open| identity(open).is_ok_and(|open| open == source))) {
         return Err(bad(command, format!("close {path} first")));
     }
-    if crate::io::exists(&target) && !overwrite {
-        return Err(bad(command, format!("{target} exists")));
+    // Asked with write authority, so a file in a write root outside every read root still counts as existing.
+    let destination = crate::io::write_target(&target).map_err(EngineError::Other)?;
+    if destination.existed {
+        // A link to the source would write the converted copy over it.
+        if let Ok(original) = crate::io::write_target(path)
+            && (original.path == destination.path || crate::io::same_existing_write_file(&original, &destination))
+        {
+            return Err(bad(command, format!("{target} is the source file {path}; choose another name")));
+        }
+        if !overwrite {
+            return Err(bad(command, format!("{target} exists")));
+        }
     }
+    let active = s.active().map(|d| d.uid);
     let opened = s.execute("file.open", &json!({"path": path}))?;
     let saved = s.execute("file.saveAs", &json!({"path": target}));
-    // Closed whether or not the save worked, so a failed conversion leaves no document open.
+    // Closed whether or not the save worked, so a failed conversion leaves no document open, and the document that
+    // was active before is active again.
     let closed = match opened.get("index") {
         Some(index) => s.execute("file.close", &json!({"index": index})),
         None => Err(bad(command, format!("{path}: the opened document has no index to close"))),
     };
+    if let Some(i) = active.and_then(|uid| s.documents().iter().position(|d| d.uid == uid)) {
+        s.set_active(i);
+    }
     let saved = saved?;
     closed?;
     let written = saved.get("path").and_then(Value::as_str).map_or(target, str::to_string);
@@ -1603,15 +1667,10 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(noundo "book.save", "Save Book", [], None,
         "{overwrite?: bool} — write the session's book, with every book change since it was opened or last saved, to its file: recreates a deleted file; a file another session changed is replaced only with overwrite → {path, bytes}", has_book, |s, p| {
-            let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
-            b.on_disk = if p.get("overwrite").and_then(Value::as_bool) == Some(true) { save(&b)? } else { save_unless_changed(&b, &b.on_disk)? };
-            b.modified = false;
-            let result = json!({"path": b.path, "bytes": b.on_disk.len()});
-            s.book = Some(b);
-            Ok(result)
+            save_book(s, p.get("overwrite").and_then(Value::as_bool) == Some(true))
         }),
         cmd!(noundo "book.saveAs", "Save Book As…", [], None,
-        "{path, overwrite?: bool} — write the book to a new .dcbook file and keep working on that one; the old file is not touched, and stored document paths are rewritten to name the same files (an existing file needs overwrite) → {path, bytes}", has_book, save_as),
+        "{path, overwrite?: bool} — write the book to a new .dcbook file and keep working on that one; the old file is not touched, and stored document paths are rewritten to name the same files (an existing file needs overwrite). The book's own file is saved as book.save saves it, without overwrite → {path, bytes}", has_book, save_as),
         cmd!(noundo "book.syncOptions", "Synchronize Options", [], None,
         "{paragraphStyles?: bool, characterStyles?: bool, swatches?: bool} — the kinds book.syncStyles copies from the style source; stored in the book, at least one on (no params: the stored options) → {paragraphStyles, characterStyles, swatches}", has_book, |s, p| {
             let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();

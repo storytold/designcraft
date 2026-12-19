@@ -853,5 +853,9 @@ fn a_copied_book_keeps_its_freshness_checkpoint() -> TestResult {
     f.s.execute("book.close", &json!({}))?;
     f.s.execute("book.open", &json!({"path": copy.join("test.dcbook")}))?;
     assert!(fresh(&mut f)?, "{}", f.s.execute("book.tocFreshness", &json!({}))?);
+    // Save As into a subfolder stores the chapters by new names; the checkpoint follows them.
+    std::fs::create_dir_all(copy.join("sub"))?;
+    f.s.execute("book.saveAs", &json!({"path": copy.join("sub").join("test.dcbook")}))?;
+    assert!(fresh(&mut f)?, "{}", f.s.execute("book.tocFreshness", &json!({}))?);
     Ok(())
 }

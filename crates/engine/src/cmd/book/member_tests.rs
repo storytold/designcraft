@@ -119,7 +119,10 @@ fn an_idml_document_is_added_only_as_a_converted_copy() {
     s.execute("file.new", &json!({"pages": 2})).unwrap();
     let idml = s.execute("file.exportIdml", &json!({})).unwrap();
     std::fs::write(p("source.idml"), crate::cmd::base64_decode(idml["base64"].as_str().unwrap())).unwrap();
-    s.execute("file.close", &json!({})).unwrap();
+    // Two documents stay open, the first active, as the user left them.
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.activate", &json!({"index": 0})).unwrap();
+    let active = s.active().unwrap().uid;
     s.execute("book.new", &json!({"path": p("book.dcbook")})).unwrap();
     let (manifest, source) = (std::fs::read(p("book.dcbook")).unwrap(), std::fs::read(p("source.idml")).unwrap());
 
@@ -133,6 +136,7 @@ fn an_idml_document_is_added_only_as_a_converted_copy() {
     assert_eq!(s.book.as_ref().unwrap().documents, std::slice::from_ref(&converted));
     assert!(crate::cmd::file::is_document(&std::fs::read(&converted).unwrap()), "a native document was added");
     assert_eq!(std::fs::read(p("source.idml")).unwrap(), source, "the source is never written");
-    assert!(s.documents().is_empty(), "the conversion closed the document it opened");
+    assert_eq!(s.documents().len(), 2, "the conversion closed the document it opened");
+    assert_eq!(s.active().map(|d| d.uid), Some(active), "the document active before the conversion is active again");
     s.execute("book.paginate", &json!({})).unwrap();
 }
