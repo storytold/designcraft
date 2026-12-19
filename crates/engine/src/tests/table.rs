@@ -2648,6 +2648,62 @@ fn a_paste_that_would_nest_too_deep_is_refused() {
     assert_eq!(s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().table_tree_depth(), doc::MAX_TABLE_NESTING);
 }
 
+/// `story.replaceRange` with `cell` edits that cell's text only: the outer story and the other cells keep their text,
+/// and the cell's untouched text keeps its character format.
+#[test]
+fn replace_range_in_a_cell_touches_only_that_cell() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("text.insert", &json!({"text": "Alpha"})).unwrap();
+    s.execute("table.nextCell", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": "Beta"})).unwrap();
+    let cell = doc::CellAddr { table: tid, row: 0, col: 0 };
+    let text = doc::TextSel { anchor: 0, focus: 5, cell: Some(cell), ..doc::TextSel::caret(doc::StoryId(sid), 0) };
+    s.doc_mut().unwrap().selection = doc::Selection { text: Some(text), ..Default::default() };
+    s.execute("type.char", &json!({"attrs": {"size": 20}})).unwrap();
+    let texts = |s: &Session| {
+        let d = &s.doc().unwrap().doc;
+        let outer = d.story(doc::StoryId(sid)).unwrap().text.clone();
+        let cells: Vec<String> = d.story(doc::StoryId(sid)).unwrap().find_table(tid).unwrap().cells.iter().map(|c| c.text.text.clone()).collect();
+        (outer, cells)
+    };
+    let format = |s: &Session| s.doc().unwrap().doc.text_story(doc::StoryId(sid), Some(cell)).unwrap().char_format_at(0).clone();
+    let (outer, cells) = texts(&s);
+    let before = format(&s);
+
+    let r = s.execute("story.replaceRange", &json!({"story": sid, "cell": {"table": tid, "row": 0, "col": 0}, "start": 5, "end": 5, "text": " One"}));
+    assert_eq!(r.unwrap()["length"], json!("Alpha One".len()));
+    check(&s);
+    let (outer_after, cells_after) = texts(&s);
+    assert_eq!(outer_after, outer, "the outer story is unchanged");
+    assert_eq!(cells_after[0], "Alpha One");
+    assert_eq!(cells_after[1..], cells[1..], "the other cells are unchanged");
+    assert_eq!(format(&s), before, "the cell's untouched text keeps its format");
+}
+
+/// `story.replaceRange` refuses a cell it can't edit and a bad range in a cell, and changes nothing.
+#[test]
+fn replace_range_refuses_bad_cell_addresses() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let cell = |row: usize, col: usize| json!({"table": tid, "row": row, "col": col});
+    s.execute("story.replaceRange", &json!({"story": sid, "cell": cell(1, 0), "start": 0, "end": 0, "text": "é"})).unwrap();
+    s.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 1]})).unwrap();
+    s.execute("table.merge", &json!({})).unwrap();
+    let bad = [
+        json!({"story": sid, "cell": cell(0, 1), "start": 0, "end": 0, "text": "x"}),
+        json!({"story": sid, "cell": cell(9, 0), "start": 0, "end": 0, "text": "x"}),
+        json!({"story": sid, "cell": {"table": u64::MAX, "row": 0, "col": 0}, "start": 0, "end": 0, "text": "x"}),
+        json!({"story": sid, "cell": cell(1, 0), "start": 1, "end": 1, "text": "x"}),
+        json!({"story": sid, "cell": cell(1, 0), "start": 2, "end": 0, "text": "x"}),
+    ];
+    for params in bad {
+        let before = s.doc().unwrap().revision;
+        assert!(s.execute("story.replaceRange", &params).is_err(), "refused: {params}");
+        assert_eq!(s.doc().unwrap().revision, before, "a refusal changes nothing: {params}");
+    }
+}
+
 #[test]
 fn merging_cells_keeps_a_nested_table() {
     let (mut s, sid, _) = session_with_frame();

@@ -291,6 +291,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("app.insertEnSpace", "En Space", Some("Cmd+Shift+N"), "{} — an en space at the insertion point"),
     ("app.insertIndentToHere", "Indent to Here", Some("Cmd+\\"), "{} — an Indent to Here character in the selected text"),
     ("app.storyEditor", "Edit in Story Editor", Some("Cmd+Y"), "{story?}"),
+    (
+        "app.storyEditorTable",
+        "Story Editor Table View",
+        None,
+        "{table: id of a table in the open story or in one of its cells, expanded?: bool, arrange?: rows|columns} — how the Story Editor shows that table; returns {table, expanded, arrange}",
+    ),
     ("view.zoomIn", "Zoom In", Some("Cmd+="), "{at?: [x, y] window pixels, kept in place when over the canvas}"),
     ("view.zoomOut", "Zoom Out", Some("Cmd+-"), "{at?: [x, y] window pixels, kept in place when over the canvas}"),
     ("view.fitPage", "Fit Page in Window", Some("Cmd+0"), "{}"),

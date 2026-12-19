@@ -3455,7 +3455,7 @@ How to read an entry:
 **Edit Story**
 
 ```text
-{story, start, end, text} — replace a byte range keeping surrounding formatting
+{story, cell?: {table, row, col} (a table cell of the story; row and col 0-based), start, end, text} — replace a byte range of the story's text, or of the cell's text, keeping surrounding formatting
 ```
 
 ### `story.setDirection`
