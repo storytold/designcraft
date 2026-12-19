@@ -366,6 +366,28 @@ fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, host
     CellLayout { text: Arc::new(cs), content_h, align_h: align_h.max(note_bottom), line_heights }
 }
 
+/// Whether `mode` breaks between a fragment in frame `here` and its neighbour in frame `other`
+/// (None: it has none), so the header rows (neighbour before) or footer rows (after) show. A frame
+/// without a page (pasteboard, parent page) is a page of its own.
+fn parted(frames: &[FrameSpec], mode: Break, here: usize, other: Option<usize>) -> bool {
+    match (mode, other) {
+        (Break::EveryColumn, _) | (_, None) => true,
+        (Break::OncePerFrame, Some(other)) => other != here,
+        (Break::OncePerPage, Some(other)) => other != here && !(frames[here].page.is_some() && same_page(&frames[here], &frames[other])),
+    }
+}
+
+/// Whether a table fragment in the cursor's column that does not end the body shows the footer
+/// rows. Its neighbour is the column the table would continue into.
+fn footer_shows(o: &designcraft_doc::TableOptions, frames: &[FrameSpec], cols: &[Vec<Rect>], cur: &Cursor) -> bool {
+    o.repeat_footer
+        && (o.footer_break == Break::EveryColumn || {
+            let mut next = cur.clone();
+            next.next_column(cols);
+            parted(frames, o.footer_break, cur.fi, (next.fi < frames.len()).then_some(next.fi))
+        })
+}
+
 /// Lay out `table` (anchored at byte `anchor` of paragraph `pi`) from the cursor. Returns false
 /// when it doesn't fit the remaining frames (overset).
 #[allow(clippy::too_many_arguments)]
@@ -565,25 +587,7 @@ pub(crate) fn place_table(
             *y += heights[r];
         }
     };
-    // A frame without a page (pasteboard, parent page) is a page of its own.
-    let same_page_at = |a: usize, b: usize| a == b || (frames[a].page.is_some() && same_page(&frames[a], &frames[b]));
-    // Whether `mode` breaks between a fragment in frame `here` and its neighbour in frame `other`
-    // (None: it has none), so the header rows (neighbour before) or footer rows (after) show.
-    let parted = |mode: Break, here: usize, other: Option<usize>| match (mode, other) {
-        (Break::EveryColumn, _) | (_, None) => true,
-        (Break::OncePerFrame, Some(other)) => other != here,
-        (Break::OncePerPage, Some(other)) => !same_page_at(here, other),
-    };
-    // Whether a fragment in the cursor's column that does not end the body shows the footer rows.
-    // Its neighbour is the column the table would continue into.
-    let footer_in = |cur: &Cursor| {
-        o.repeat_footer
-            && (o.footer_break == Break::EveryColumn || {
-                let mut next = cur.clone();
-                next.next_column(cols);
-                parted(o.footer_break, cur.fi, (next.fi < frames.len()).then_some(next.fi))
-            })
-    };
+    let footer_in = |cur: &Cursor| footer_shows(o, frames, cols, cur);
     // The fragment that ends the body shows the footer rows unless Skip Last hides them.
     let last_footer_h = if o.skip_last_footer { 0.0 } else { footer_h };
     // The frame of the last emitted fragment; whether one showed the header rows; where the last
@@ -672,7 +676,7 @@ pub(crate) fn place_table(
         body_placed = 0;
         // Headers: the first fragment's header moves along with it; later fragments repeat it
         // where the break mode says. The first one shown is the one to edit.
-        header_here = if first_frag { !o.skip_first_header } else { o.repeat_header && parted(o.header_break, cur.fi, prev_fi) };
+        header_here = if first_frag { !o.skip_first_header } else { o.repeat_header && parted(frames, o.header_break, cur.fi, prev_fi) };
         if header_here {
             place_rows(0..header, &mut y, header_shown, &mut frag_rows);
         }
