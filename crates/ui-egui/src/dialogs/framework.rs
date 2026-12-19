@@ -171,12 +171,15 @@ const BODY_HEIGHT: f32 = 440.0;
 /// What a dialog's title, footer and padding take of the window's height.
 const DIALOG_CHROME_HEIGHT: f32 = 150.0;
 
-/// The height a tall form's body keeps before it scrolls: [`BODY_HEIGHT`], or what a small main window leaves under the
-/// dialog's title and footer. The form scrolls in a `Stack` of its own, because the dialog's own body scroll takes no
+/// The most of the main window's height a dialog takes (craft-libs' dialog share), in the window or in its own.
+const DIALOG_HEIGHT_SHARE: f32 = 0.9;
+
+/// The height a tall form's body keeps before it scrolls: [`BODY_HEIGHT`], or what a small main window's dialog leaves
+/// under its title and footer. The form scrolls in a `Stack` of its own, because the dialog's own body scroll takes no
 /// wheel while the dialog is in an OS window of its own; the body stays shorter than that window, so its scroll is the
 /// only one.
 pub(crate) fn body_room(ui: &Ui) -> f32 {
-    (main_window_rect(ui.ctx()).height() - DIALOG_CHROME_HEIGHT).clamp(120.0, BODY_HEIGHT)
+    (main_window_rect(ui.ctx()).height() * DIALOG_HEIGHT_SHARE - DIALOG_CHROME_HEIGHT).clamp(120.0, BODY_HEIGHT)
 }
 
 /// The main window's content rect, which a dialog sizes itself against: a dialog in a window of its own is in another
