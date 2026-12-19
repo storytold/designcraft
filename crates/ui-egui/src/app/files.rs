@@ -242,22 +242,13 @@ impl DesignApp {
     /// Take the folders handed over out of `inbox` and import each (see [`Self::import_folder`]):
     /// a folder's files arrive with a `folder:` purpose and its batch, named by their paths in it.
     /// Two folders handed over at once stay two.
-    fn import_folders(&mut self, inbox: &crate::Inbox) {
+    fn import_folders(&mut self, inbox: &crate::Inbox) -> (Vec<FontWarnings>, Vec<String>) {
         let folders: Vec<ImportedFile> = {
             let mut files = inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let (folders, rest) = std::mem::take(&mut *files).into_iter().partition(|f| f.request.purpose.starts_with("folder:"));
             *files = rest;
             folders
         };
-        if folders.is_empty() {
-            return;
-        }
-        // A dialog already open when the folders arrive cancels them. Alerts that the folders'
-        // own imports show (import warnings, for example) must not cancel the folders after them.
-        if self.ui.dialog.as_ref().is_some_and(|d| d.id != "findFont") {
-            self.status(crate::i18n::tr(&self.ui.language, "Folder cancelled while a dialog is open; choose it again"));
-            return;
-        }
         let mut folders = folders;
         let (mut warnings, mut errors): (Vec<FontWarnings>, Vec<String>) = (Vec::new(), Vec::new());
         while let Some((purpose, batch)) = folders.first().map(|f| (f.request.purpose.clone(), f.request.batch)) {
@@ -265,22 +256,24 @@ impl DesignApp {
                 folders.into_iter().partition(|f| f.request.purpose == purpose && f.request.batch == batch);
             folders = rest;
             let Some(first) = folder.first() else { continue };
+            // A dialog open before a folder cancels it and the folders after it. Document Fonts
+            // warnings do not open a dialog until all folders are imported (see
+            // `show_folder_warnings`), so they do not cancel the folders that follow.
+            if self.ui.dialog.as_ref().is_some_and(|d| d.id != "findFont") {
+                self.status(crate::i18n::tr(&self.ui.language, "Folder cancelled while a dialog is open; choose it again"));
+                break;
+            }
             let request = ImportRequest { purpose: purpose.trim_start_matches("folder:").to_string(), ..first.request.clone() };
             if let Err(e) = self.import_folder(&request, folder, &mut warnings) {
                 errors.push(e);
             }
         }
-        self.show_folder_warnings(&warnings);
-        // A folder error stays in the status line, also when another folder showed warnings.
-        if !errors.is_empty() {
-            let errors = errors.join("; ");
-            let warnings = std::mem::take(&mut self.ui.status);
-            self.status(if warnings.is_empty() { errors } else { format!("{errors}; {warnings}") });
-        }
+        (warnings, errors)
     }
 
     /// Show the warnings of all the folders' Document Fonts loads together: one alert keeps every
-    /// warning, and the status line names each folder and its warnings.
+    /// warning, and the status line names each folder and its warnings. An alert from another
+    /// import stays up; the warnings still go to the status line.
     fn show_folder_warnings(&mut self, warnings: &[FontWarnings]) {
         let (mut all_warnings, mut all_items, mut status) = (Vec::new(), Vec::new(), Vec::new());
         for w in warnings {
@@ -299,9 +292,15 @@ impl DesignApp {
         if all_warnings.is_empty() {
             return;
         }
+        let status = status.join("; ");
+        if self.ui.dialog.as_ref().is_some_and(|d| d.id != "findFont") {
+            let current = std::mem::take(&mut self.ui.status);
+            self.status(if current.is_empty() { status } else { format!("{current}; {status}") });
+            return;
+        }
         let files: Vec<&str> = warnings.iter().map(|w| w.label.as_str()).collect();
         self.show_warnings("Import Warnings", &files.join("; "), &json!({"warnings": all_warnings, "warningItems": all_items}));
-        self.status(status.join("; "));
+        self.status(status);
     }
 
     /// A folder handed over (picked or dropped), each file named by its path in it: `package`
@@ -422,13 +421,21 @@ impl DesignApp {
             }
         }
         let Some(inbox) = self.services.inbox.clone() else { return };
-        self.import_folders(&inbox);
+        let (warnings, errors) = self.import_folders(&inbox);
         let files = std::mem::take(&mut *inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         let files = self.relink_from_inbox(files);
         // A browser delivers one Place's files together. Several go to the place cursor, even a
         // PDF first with a frame selected, as a native batch's do.
         let batch = files.iter().filter(|f| f.request.purpose == "place").count() > 1;
         self.import_delivered(files, batch);
+        // The folders' warnings show after the other deliveries: their alert must not cancel an
+        // unrelated file that came in the same drain.
+        self.show_folder_warnings(&warnings);
+        if !errors.is_empty() {
+            let errors = errors.join("; ");
+            let current = std::mem::take(&mut self.ui.status);
+            self.status(if current.is_empty() { errors } else { format!("{errors}; {current}") });
+        }
     }
 
     /// Imports `files` in the order they came; placed ones are added to the place cursor when
@@ -2261,6 +2268,65 @@ mod folder_tests {
         assert!(app.ui.status.contains("Import cancelled: the originating document has closed"), "{}", app.ui.status);
         assert!(app.ui.status.contains("broken.ttf"), "{}", app.ui.status);
         assert!(app.ui.dialog.as_ref().is_some_and(|d| d.s("message").contains("broken.ttf")));
+    }
+
+    /// A folder's Document Fonts warnings do not cancel an ordinary file handed over in the same
+    /// drain: the file still opens, and the warning alert shows after it.
+    #[test]
+    fn a_folder_warning_does_not_cancel_an_unrelated_file() {
+        const FAMILY: &str = "UI Package Drain Family";
+        let (mut app, _) = app_with_folder(Vec::new());
+        let b64 = designcraft_engine::cmd::base64_encode(&document_bytes(FAMILY));
+        app.run("file.openBytes", json!({"name": "Issue.designcraft", "base64": b64})).unwrap();
+        app.ui.dialog = None;
+        let inbox = app.services.inbox.clone().unwrap();
+        let target = app.session.active().map(|d| d.uid);
+        let mut s = designcraft_engine::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let other = designcraft_engine::cmd::to_bytes(&s.doc().unwrap().doc).unwrap();
+        inbox.lock().unwrap().extend([
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:documentFonts".into(), batch: 1, target, ..Default::default() },
+                name: "Issue/Document Fonts/f.ttf".into(),
+                bytes: font(FAMILY),
+            },
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:documentFonts".into(), batch: 1, target, ..Default::default() },
+                name: "Issue/Document Fonts/broken.ttf".into(),
+                bytes: b"not a font".to_vec(),
+            },
+            ImportedFile { request: ImportRequest { purpose: "open".into(), ..Default::default() }, name: "Other.designcraft".into(), bytes: other },
+        ]);
+        app.drain_inbox();
+        assert_eq!(app.session.documents().len(), 2, "the unrelated file opens: {}", app.ui.status);
+        assert!(!app.ui.status.contains("cancelled"), "{}", app.ui.status);
+        assert!(app.ui.status.contains("broken.ttf"), "{}", app.ui.status);
+        let d = app.ui.dialog.as_ref().unwrap_or_else(|| panic!("the folder's warning alert: status={} dialog=None", app.ui.status));
+        assert!(d.s("message").contains("broken.ttf"), "{}", d.s("message"));
+    }
+
+    /// An alert raised by one folder stops the folders after it, so its diagnostic stays up.
+    #[test]
+    fn a_folder_alert_stops_the_next_folder() {
+        const FAMILY: &str = "UI Package Stopped Family";
+        let (mut app, _) = app_with_folder(Vec::new());
+        let inbox = app.services.inbox.clone().unwrap();
+        inbox.lock().unwrap().extend([
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:package".into(), batch: 1, ..Default::default() },
+                name: "Bad/Bad.designcraft".into(),
+                bytes: b"not a document".to_vec(),
+            },
+            ImportedFile {
+                request: ImportRequest { purpose: "folder:package".into(), batch: 2, ..Default::default() },
+                name: "Good/Good.designcraft".into(),
+                bytes: document_bytes(FAMILY),
+            },
+        ]);
+        app.drain_inbox();
+        assert!(app.session.documents().is_empty(), "the folder after the alert does not open");
+        assert!(app.ui.status.contains("Folder cancelled while a dialog is open"), "{}", app.ui.status);
+        assert!(app.ui.dialog.as_ref().is_some_and(|d| d.id == "alert"));
     }
 
     /// A dropped folder: a package opens; a folder of fonts goes to the open document; with no
